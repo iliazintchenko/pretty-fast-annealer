@@ -28,7 +28,12 @@
 //                          one budget of steps, the level dropping at every cover found, pfa_cover_search(); the
 //                          greedy start, pfa_cover_greedy()
 //   maxsat.c               (weighted partial) Max-SAT: noSAT-MaxSATv3's local search at zero temperature with the
-//                          clause weights as the memory, under one budget of flips, pfa_maxsat_run()
+//                          clause weights as the memory, one trajectory that stops and continues, pfa_maxsat_run()
+//   cd.c                   conflict-driven search over clauses: learning, restarts, target values, chronological
+//                          backtracking, under assumptions and forced first values, pfa_cd_solve()
+//   cd_elim.c              its preprocessing: bounded variable elimination and subsumption, with reconstruction
+//   maxsat_loop.c          unweighted Max-SAT: the loop over the two kernels on one clock of counted work,
+//                          pfa_maxsat_solve()
 //   eliminate.c           categorical variables: pfa_eliminate(), before the anneal
 //   fold.c                 pfa_fold_spin(), pfa_fold_sparse_spin(), pfa_fold_categorical(), pfa_fold_swap(): one
 //                          state takes from another every part that it has lower, between the repetitions
@@ -169,5 +174,8 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "colour_loop.c"
 #include "cover.c"
 #include "maxsat.c"
+#include "cd.c"
+#include "cd_elim.c"
+#include "maxsat_loop.c"
 #include "eliminate.c"
 #include "fold.c"

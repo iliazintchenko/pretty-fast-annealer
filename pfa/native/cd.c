@@ -1,0 +1,588 @@
+// Conflict-driven search over clauses (CDCL): decide a variable, propagate the unit clauses that follow, and at a
+// conflict learn the clause that excludes it and jump back to where that clause is unit. Written from the algorithms
+// as published (MiniSat's structure, Glucose's restarts and clause-database reduction), no solver's code.
+// A literal is 2·variable + (1 if negated), variables from 0. The clauses live in one arena of 32-bit words: a header
+// (size and flags), the literals, and for a learned clause its LBD (the number of decision levels among its literals)
+// and its activity. Every clause is watched at its first two literals; the watch of a literal carries a blocker, some
+// other literal of the clause, and when that is true the clause is not read; the watch of a binary clause carries the
+// other literal and the clause is never read. The decision variable is the unassigned one of greatest activity (a
+// heap; the variables of every conflict's derivation are bumped by an increment that grows geometrically), and its
+// value is the preference when one is set (pfa_cd_prefer: forced on every decision, never overwritten), otherwise the
+// value it last had. Learning is to the first unique implication point with recursive minimisation. A restart comes
+// when the mean LBD of the last 50 learned clauses exceeds the mean over the run by 1/0.8, and is put off while the
+// trail is 1.4 times its recent mean; the learned clauses are halved, the greatest LBD and least activity first,
+// those of LBD ≤ 2 and the binary ones kept, at conflict counts that grow by a rising interval. Reduction happens at
+// level 0, after a restart forced for it, together with the removal of the clauses satisfied at level 0 and of their
+// false literals: the arena is copied compact and the watches rebuilt from it, so no clause reference outlives it.
+// Chronological backtracking (Nadel and Ryvchin, SAT 2018; Möhle and Biere, SAT 2019), from the papers: when the level
+// the learned clause is unit at lies more than CD_CHRONO levels below the conflict's, the search goes back one level
+// only and the trail below stays, not unassigned and propagated again. What that changes: an implied literal's level
+// is the highest level among the other literals of its reason, which can be below the current one, so the trail is no
+// longer in level order; going back to a level keeps the literals of lower levels that lie above its start, moved
+// down in order, and propagates them again (a clause one of them left watched as satisfied may have lost the literal
+// that satisfied it); a conflict's level is the highest among the false clause's literals, the search first goes back
+// to it, and a false clause with one literal at that level is no conflict but a late implication, which becomes its
+// reason below that level; the derivation walks the trail over the literals of the conflict's level only; literals
+// of level 0 can lie anywhere on the trail and are counted, not read off its start.
+// Target values (Biere and Fleury's target phases, from the paper): at every conflict the trail below the conflict's
+// level propagated without conflict; the values of the longest such trail are kept, and a variable without a forced
+// value is first tried at its value there, otherwise at the value it last had. The target is forgotten at growing
+// intervals, its values then the last values.
+// The search's clock is the work it counts (CD_W_*); the wall clock is read for the deadline alone.
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define CD_NONE UINT32_MAX
+#define CD_BIN 0x80000000u         // in a watch's clause reference: a binary clause, the blocker is its other literal
+#define CD_LEARNT 1u               // header flags; the size is the header >> CD_SHIFT
+#define CD_DEAD 2u
+#define CD_KEEP 4u                 // its LBD fell since the last reduction: spared by the next one
+#define CD_SHIFT 3
+#define CD_LQ 50                   // LBDs averaged for the restart
+#define CD_TQ 5000                 // trail sizes averaged for its postponement
+#define CD_CHRONO 100              // levels between the conflict and the jump's target past which the search goes back one level only
+// The work counted (S->work), the search's clock: a literal propagated, a watch visited, a clause read (in
+// propagation, as a reason, in a reduction), a literal scanned in one, a literal of the derivation, a literal
+// unassigned, a decision, a word of the arena copied, a variable of a pass over all of them. The weights are fixed
+// numbers: nanoseconds per count fitted once to sixteen instances, under which a unit took 0.80 to 1.76 ns
+// there, median 1.04; the flip kernel's MS_W_* are in the same unit.
+#define CD_W_PROP 4
+#define CD_W_WATCH 2
+#define CD_W_CLAUSE 30
+#define CD_W_LIT 1
+#define CD_W_ANA 4
+#define CD_W_UNDO 6
+#define CD_W_DEC 32
+#define CD_W_WORD 8
+#define CD_W_VAR 8
+#define CD_WORK(S, K, cnt) ((S)->work += CD_W_##K * (uint64_t)(cnt))
+
+typedef struct { uint32_t c; int32_t blk; } CDWatch;
+typedef struct { CDWatch *a; uint32_t n, cap; } CDList;
+
+typedef struct CD {
+    int n, cap, ok;                // variables, variables allocated, 0 once the formula is refuted
+    uint32_t *arena; uint64_t na, acap;
+    CDList *W;                     // per literal p: the clauses that watch ¬p, visited when p becomes true
+    uint8_t *val;                  // per literal: 0 false, 1 true, 2 unassigned
+    int32_t *level; uint32_t *reason;               // per variable: its decision level, the clause that implied it
+    int32_t *trail, *lim; int ntrail, nlim, limcap, qhead;   // assigned literals in order, where each level starts
+    int nassume, nzero;            // the call's assumptions, literals of level 0
+    uint64_t *lstamp, stamp;       // per level: the last LBD count that saw it
+    double *act, inc, decay;       // variable activities, the increment, its decay (0.8 rising to 0.95)
+    int32_t *heap, *hpos; int nheap;                // unassigned variables (and some assigned) by activity
+    uint8_t *target; int target_len; int64_t rephase_at, rephase_k;   // the longest conflict-free trail's values (2: none), its length; when it is next forgotten
+    uint8_t *phase, *pref, *seen, *model;           // last value, preferred value (2: none), marks, the last model
+    int32_t *out, *stack, *toclear;                 // the clause being learned, minimisation's stack and marks
+    int32_t *addbuf; int addcap;                    // the clause being added
+    uint32_t *learnts, nlearnts, lcap; float cinc;  // learned clauses, the clause activity increment
+    uint32_t lq[CD_LQ], lqn, lqi; uint64_t lqsum;   // the last LBDs
+    uint32_t tq[CD_TQ], tqn, tqi; uint64_t tqsum;   // the last trail sizes at conflicts
+    uint64_t lbdsum;               // over all conflicts
+    uint64_t next_reduce, reduce_gap, reduce_inc, simp_at; int fixed;   // schedules; level-0 literals at the last collect
+    double restart_k, block_r;
+    int64_t conflicts, decisions, props, restarts;
+    uint64_t work;                 // CD_W_*
+} CD;
+
+static double cd_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
+
+#define CD_FIT(p, cap, need) do { if ((uint64_t)(need) > (uint64_t)(cap)) { (cap) = 2 * (need) + 2; \
+    (p) = realloc((p), (size_t)(cap) * sizeof *(p)); assert(p); } } while (0)
+
+// ---- the activity heap ------------------------------------------------------------------------------------------
+static inline void cd_up(CD *S, int i) {
+    int32_t *h = S->heap, v = h[i]; double a = S->act[v];
+    while (i > 0) { int p = (i - 1) >> 1; if (S->act[h[p]] >= a) break; h[i] = h[p]; S->hpos[h[i]] = i; i = p; }
+    h[i] = v; S->hpos[v] = i;
+}
+static inline void cd_down(CD *S, int i) {
+    int32_t *h = S->heap, v = h[i]; double a = S->act[v];
+    for (;;) {
+        int c = 2 * i + 1;
+        if (c >= S->nheap) break;
+        if (c + 1 < S->nheap && S->act[h[c + 1]] > S->act[h[c]]) c++;
+        if (S->act[h[c]] <= a) break;
+        h[i] = h[c]; S->hpos[h[i]] = i; i = c;
+    }
+    h[i] = v; S->hpos[v] = i;
+}
+static inline void cd_hpush(CD *S, int v) {
+    if (S->hpos[v] < 0) { S->heap[S->nheap] = v; S->hpos[v] = S->nheap++; cd_up(S, S->hpos[v]); }
+}
+static inline int cd_hpop(CD *S) {
+    int v = S->heap[0];
+    S->hpos[v] = -1;
+    if (--S->nheap) { S->heap[0] = S->heap[S->nheap]; S->hpos[S->heap[0]] = 0; cd_down(S, 0); }
+    return v;
+}
+static inline void cd_bumpvar(CD *S, int v, double by) {
+    if ((S->act[v] += by) > 1e100) {   // rescale: the order is unchanged
+        for (int i = 0; i < S->n; i++) S->act[i] *= 1e-100;
+        S->inc *= 1e-100;
+    }
+    if (S->hpos[v] >= 0) cd_up(S, S->hpos[v]);
+}
+static void cd_bumpclause(CD *S, uint32_t *h) {
+    float a; uint32_t *slot = h + 2 + (h[0] >> CD_SHIFT);
+    memcpy(&a, slot, 4); a += S->cinc; memcpy(slot, &a, 4);
+    if (a > 1e20f) {
+        for (uint32_t i = 0; i < S->nlearnts; i++) {
+            uint32_t *g = S->arena + S->learnts[i]; g += 2 + (g[0] >> CD_SHIFT);
+            memcpy(&a, g, 4); a *= 1e-20f; memcpy(g, &a, 4);
+        }
+        S->cinc *= 1e-20f;
+    }
+}
+
+// ---- assignment -------------------------------------------------------------------------------------------------
+static inline void cd_enqueue(CD *S, int32_t p, uint32_t from, int lv) {
+    S->val[p] = 1; S->val[p ^ 1] = 0;
+    S->level[p >> 1] = lv; S->reason[p >> 1] = from; S->nzero += !lv;
+    S->trail[S->ntrail++] = p;
+}
+static void cd_newlevel(CD *S) {
+    if (S->nlim + 2 > S->limcap) {
+        int had = S->limcap;
+        S->limcap = 2 * had + 16;
+        S->lim = realloc(S->lim, (size_t)S->limcap * sizeof *S->lim);
+        S->lstamp = realloc(S->lstamp, (size_t)S->limcap * sizeof *S->lstamp);
+        for (int i = had; i < S->limcap; i++) S->lstamp[i] = 0;
+    }
+    S->lim[S->nlim++] = S->ntrail;
+}
+// Back to level lev: every literal of a higher level unassigned, its value saved as the phase (not when save is 0).
+// Below the start of level lev + 1 every literal is of level lev or lower; above it those that are stay, moved down
+// in order, and are propagated again with whatever is enqueued next.
+static void cd_cancel(CD *S, int lev, int save) {
+    if (S->nlim <= lev) return;
+    int cut = S->lim[lev], stay = 0;
+    CD_WORK(S, UNDO, S->ntrail - cut);
+    for (int i = S->ntrail - 1; i >= cut; i--) {
+        int32_t p = S->trail[i];
+        if (S->level[p >> 1] <= lev) { stay++; continue; }
+        S->val[p] = S->val[p ^ 1] = 2;
+        if (save) S->phase[p >> 1] = !(p & 1);
+        cd_hpush(S, p >> 1);
+    }
+    if (stay) {
+        int j = cut;
+        for (int i = cut; i < S->ntrail; i++) if (S->val[S->trail[i]] == 1) S->trail[j++] = S->trail[i];
+        assert(j == cut + stay);
+    }
+    S->ntrail = cut + stay; S->qhead = cut; S->nlim = lev;
+}
+
+// ---- clauses ----------------------------------------------------------------------------------------------------
+static inline void cd_watch(CD *S, int32_t p, uint32_t c, int32_t blk) {
+    CDList *w = &S->W[p];
+    CD_FIT(w->a, w->cap, w->n + 1);
+    w->a[w->n++] = (CDWatch){c, blk};
+}
+static void cd_attach(CD *S, uint32_t c) {
+    uint32_t *h = S->arena + c, bin = (h[0] >> CD_SHIFT) == 2 ? CD_BIN : 0; int32_t *l = (int32_t *)(h + 1);
+    cd_watch(S, l[0] ^ 1, c | bin, l[1]);
+    cd_watch(S, l[1] ^ 1, c | bin, l[0]);
+}
+static uint32_t cd_alloc(CD *S, const int32_t *lits, uint32_t n, int learnt, uint32_t lbd) {
+    uint64_t need = S->na + 1 + n + (learnt ? 2 : 0);
+    assert(need < CD_BIN);
+    CD_FIT(S->arena, S->acap, need);
+    uint32_t c = (uint32_t)S->na, *h = S->arena + c;
+    h[0] = n << CD_SHIFT | (learnt ? CD_LEARNT : 0);
+    memcpy(h + 1, lits, n * sizeof *lits);
+    if (learnt) {
+        h[1 + n] = lbd; memcpy(h + 2 + n, &S->cinc, 4);
+        CD_FIT(S->learnts, S->lcap, S->nlearnts + 1);
+        S->learnts[S->nlearnts++] = c;
+    }
+    S->na = need;
+    return c;
+}
+
+// Unit propagation of the trail from qhead. Returns the clause found false, CD_NONE if none. An implied literal's
+// level is the highest among the false literals of its clause: the current one when the literal propagated is of the
+// current level, else found by reading them.
+static uint32_t cd_propagate(CD *S) {
+    uint8_t *val = S->val; uint32_t confl = CD_NONE; uint64_t nprop = 0, nwatch = 0, nclause = 0, nlit = 0;
+    while (S->qhead < S->ntrail) {
+        int32_t p = S->trail[S->qhead++], np = p ^ 1; int pl = S->level[p >> 1];
+        CDWatch *ws = S->W[p].a, *i = ws, *j = ws, *end = ws + S->W[p].n;
+        S->props++;
+        while (i < end) {
+            CDWatch w = *i++;
+            uint8_t bv = val[w.blk];
+            if (bv == 1) { *j++ = w; continue; }
+            if (w.c & CD_BIN) {
+                *j++ = w;
+                if (bv == 0) { confl = w.c ^ CD_BIN; break; }
+                cd_enqueue(S, w.blk, w.c ^ CD_BIN, pl);
+                continue;
+            }
+            uint32_t *h = S->arena + w.c, size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
+            if (l[0] == np) { l[0] = l[1]; l[1] = np; }   // the false literal second
+            int32_t first = l[0]; uint32_t k;
+            w.blk = first; nclause++;
+            if (val[first] == 1) { *j++ = w; continue; }
+            for (k = 2; k < size; k++)
+                if (val[l[k]] != 0) break;
+            nlit += k;
+            if (k < size) {   // another literal to watch
+                l[1] = l[k]; l[k] = np;
+                cd_watch(S, l[1] ^ 1, w.c, first);
+                continue;
+            }
+            *j++ = w;
+            if (val[first] == 0) { confl = w.c; break; }
+            int lv = pl;
+            if (pl < S->nlim)
+                for (k = 2; k < size; k++) { int u = S->level[l[k] >> 1]; if (u > lv) lv = u; }
+            cd_enqueue(S, first, w.c, lv);
+        }
+        nprop++; nwatch += (uint64_t)(i - ws);
+        if (confl != CD_NONE) {
+            while (i < end) *j++ = *i++;
+            S->qhead = S->ntrail;
+        }
+        S->W[p].n = (uint32_t)(j - ws);
+    }
+    CD_WORK(S, PROP, nprop); CD_WORK(S, WATCH, nwatch); CD_WORK(S, CLAUSE, nclause); CD_WORK(S, LIT, nlit);
+    return confl;
+}
+
+// ---- learning ---------------------------------------------------------------------------------------------------
+static uint32_t cd_lbd(CD *S, const int32_t *l, uint32_t n) {
+    uint32_t k = 0;
+    S->stamp++;
+    for (uint32_t i = 0; i < n; i++) {
+        int lv = S->level[l[i] >> 1];
+        if (S->lstamp[lv] != S->stamp) { S->lstamp[lv] = S->stamp; k++; }
+    }
+    return k;
+}
+// The reason of a propagated literal; of a binary clause with that literal first. A longer one has it first when
+// propagation made it the reason, anywhere when it was a false clause with one literal at its level.
+static inline uint32_t *cd_reason(CD *S, uint32_t c) {
+    uint32_t *h = S->arena + c; int32_t *l = (int32_t *)(h + 1);
+    if (h[0] >> CD_SHIFT == 2 && S->val[l[0]] == 0) { int32_t t = l[0]; l[0] = l[1]; l[1] = t; }
+    return h;
+}
+// Whether the false literal p of the learned clause follows from the others: every literal of its reason is in the
+// clause, at level 0, or follows likewise. abs is the set of the clause's levels mod 32: a literal of another level
+// cannot follow. The marks set on the way stay when it does and are taken back when it does not.
+static int cd_redundant(CD *S, int32_t p, uint32_t abs, int *nclear) {
+    int top = *nclear, ns = 0;
+    S->stack[ns++] = p;
+    while (ns) {
+        uint32_t *h = cd_reason(S, S->reason[S->stack[--ns] >> 1]), size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
+        CD_WORK(S, CLAUSE, 1); CD_WORK(S, LIT, size);
+        for (uint32_t j = 0; j < size; j++) {   // the implied literal itself is marked
+            int v = l[j] >> 1;
+            if (S->seen[v] || S->level[v] == 0) continue;
+            if (S->reason[v] == CD_NONE || !(abs >> (S->level[v] & 31) & 1)) {
+                while (*nclear > top) S->seen[S->toclear[--*nclear]] = 0;
+                return 0;
+            }
+            S->seen[v] = 1; S->stack[ns++] = l[j]; S->toclear[(*nclear)++] = v;
+        }
+    }
+    return 1;
+}
+// The clause learned from the conflict, into S->out, at the conflict's level (the current one, two of the false
+// clause's literals at it): the false clause resolved with the reasons of that level's literals, last assigned first
+// (the trail holds literals of lower levels among them: passed over), until one literal of that level is left (the
+// first unique implication point), which goes first; then minimised; the literal of the highest remaining level
+// second, that level returned as the one the clause is unit at. The variables met are bumped, the learned clauses met
+// are bumped and their LBD renewed.
+static uint32_t cd_analyze(CD *S, uint32_t confl, int *back, uint32_t *lbd) {
+    uint8_t *seen = S->seen; int32_t *out = S->out, p = -1; uint32_t n = 1, i, k; int open = 0, idx = S->ntrail - 1, nclear = 0;
+    do {
+        uint32_t *h = p < 0 ? S->arena + confl : cd_reason(S, confl), size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
+        CD_WORK(S, CLAUSE, 1); CD_WORK(S, ANA, size);
+        if (h[0] & CD_LEARNT) {
+            cd_bumpclause(S, h);
+            if (h[1 + size] > 2 && (k = cd_lbd(S, l, size)) + 1 < h[1 + size]) {
+                if (h[1 + size] <= 30) h[0] |= CD_KEEP;
+                h[1 + size] = k;
+            }
+        }
+        for (uint32_t j = 0; j < size; j++) {   // the literal resolved on is still marked
+            int v = l[j] >> 1;
+            if (seen[v] || S->level[v] == 0) continue;
+            seen[v] = 1; cd_bumpvar(S, v, S->inc);
+            if (S->level[v] >= S->nlim) open++; else out[n++] = l[j];
+        }
+        if (p >= 0) seen[p >> 1] = 0;
+        while (!seen[S->trail[idx] >> 1] || S->level[S->trail[idx] >> 1] < S->nlim) idx--;
+        p = S->trail[idx--]; confl = S->reason[p >> 1];
+    } while (--open > 0);
+    seen[p >> 1] = 0;
+    out[0] = p ^ 1;
+    uint32_t abs = 0;
+    for (i = 1; i < n; i++) { abs |= 1u << (S->level[out[i] >> 1] & 31); S->toclear[nclear++] = out[i] >> 1; }
+    for (i = k = 1; i < n; i++)
+        if (S->reason[out[i] >> 1] == CD_NONE || !cd_redundant(S, out[i], abs, &nclear)) out[k++] = out[i];
+    n = k;
+    while (nclear) seen[S->toclear[--nclear]] = 0;
+    *back = 0;
+    if (n > 1) {
+        for (i = 2, k = 1; i < n; i++)
+            if (S->level[out[i] >> 1] > S->level[out[k] >> 1]) k = i;
+        int32_t t = out[1]; out[1] = out[k]; out[k] = t;
+        *back = S->level[out[1] >> 1];
+    }
+    *lbd = cd_lbd(S, out, n);
+    return n;
+}
+
+// ---- the clause database, at level 0 ----------------------------------------------------------------------------
+typedef struct { uint64_t key; uint32_t c; } CDKey;
+static int cd_cmp(const void *a, const void *b) {
+    uint64_t x = ((const CDKey *)a)->key, y = ((const CDKey *)b)->key;
+    return x < y ? -1 : x > y;
+}
+// Half of the learned clauses marked dead, the greatest LBD first and within one LBD the least activity; binary
+// clauses, LBD ≤ 2 and the clauses whose LBD fell since the last reduction are not taken (the last extend the half).
+// The next reduction is a longer interval away, longer still when the clauses are good.
+static void cd_reduce(CD *S) {
+    uint32_t m = S->nlearnts, limit = m / 2; uint64_t round = (uint64_t)S->conflicts / S->reduce_gap + 1;
+    CD_WORK(S, CLAUSE, 16 * (uint64_t)m);   // read, sorted, marked
+    if (m) {
+        CDKey *keys = malloc(m * sizeof *keys);
+        for (uint32_t i = 0; i < m; i++) {
+            uint32_t c = S->learnts[i], *h = S->arena + c, size = h[0] >> CD_SHIFT;
+            keys[i] = (CDKey){(uint64_t)(size == 2 ? 0xffffffffu : ~h[1 + size]) << 32 | h[2 + size], c};   // a positive float's bits order as it does
+        }
+        qsort(keys, m, sizeof *keys, cd_cmp);
+        uint32_t *mid = S->arena + keys[m / 2].c, *last = S->arena + keys[m - 1].c;
+        if (mid[1 + (mid[0] >> CD_SHIFT)] <= 3) S->reduce_gap += 1000;
+        if (last[1 + (last[0] >> CD_SHIFT)] <= 5) S->reduce_gap += 1000;
+        for (uint32_t i = 0; i < m; i++) {
+            uint32_t *h = S->arena + keys[i].c, size = h[0] >> CD_SHIFT;
+            if (size > 2 && h[1 + size] > 2 && !(h[0] & CD_KEEP) && i < limit) h[0] |= CD_DEAD;
+            else { if (h[0] & CD_KEEP) limit++; h[0] &= ~CD_KEEP; }
+        }
+        free(keys);
+    }
+    S->reduce_gap += S->reduce_inc;
+    S->next_reduce = round * S->reduce_gap;
+}
+// The arena copied without the dead clauses, the clauses satisfied at level 0 and the literals false there, and the
+// watches rebuilt from the copy. At level 0 after propagation a clause not satisfied has no assigned literal left
+// after this, so any two of its literals can be watched, and no reason is ever read again: they are cleared.
+static void cd_collect(CD *S) {
+    assert(S->nlim == 0 && S->qhead == S->ntrail);
+    uint32_t *old = S->arena; uint64_t end = S->na;
+    CD_WORK(S, WORD, end); CD_WORK(S, VAR, 2 * S->n + S->ntrail);
+    S->arena = malloc((size_t)(end + 1) * sizeof *old); S->acap = end + 1; S->na = 0; S->nlearnts = 0;
+    for (int p = 0; p < 2 * S->n; p++) S->W[p].n = 0;
+    for (uint64_t at = 0; at < end; ) {
+        uint32_t *h = old + at, n = h[0] >> CD_SHIFT, learnt = h[0] & CD_LEARNT, k = 0, sat = 0; int32_t *l = (int32_t *)(h + 1);
+        at += 1 + n + (learnt ? 2 : 0);
+        if (h[0] & CD_DEAD) continue;
+        for (uint32_t i = 0; i < n && !sat; i++) {
+            uint8_t v = S->val[l[i]];
+            if (v == 1) sat = 1; else if (v == 2) l[k++] = l[i];
+        }
+        if (sat) continue;
+        assert(k >= 2);
+        uint32_t c = (uint32_t)S->na, *g = S->arena + c;
+        g[0] = k << CD_SHIFT | (h[0] & (CD_LEARNT | CD_KEEP));
+        memcpy(g + 1, l, k * sizeof *l);
+        if (learnt) { g[1 + k] = h[1 + n] < k ? h[1 + n] : k; g[2 + k] = h[2 + n]; S->learnts[S->nlearnts++] = c; }
+        S->na += 1 + k + (learnt ? 2 : 0);
+        cd_attach(S, c);
+    }
+    free(old);
+    for (int i = 0; i < S->ntrail; i++) S->reason[S->trail[i] >> 1] = CD_NONE;
+    S->fixed = S->ntrail; S->simp_at = (uint64_t)S->props + S->na;
+}
+
+// ---- the interface ----------------------------------------------------------------------------------------------
+static void cd_reserve(CD *S, int cap) {
+    S->W = realloc(S->W, 2 * (size_t)cap * sizeof *S->W);
+    memset(S->W + 2 * S->cap, 0, 2 * (size_t)(cap - S->cap) * sizeof *S->W);
+    S->val = realloc(S->val, 2 * (size_t)cap);
+#define CD_VAR(a, extra) S->a = realloc(S->a, ((size_t)cap + extra) * sizeof *S->a)
+    CD_VAR(level, 0); CD_VAR(reason, 0); CD_VAR(trail, 0); CD_VAR(act, 0); CD_VAR(heap, 0); CD_VAR(hpos, 0);
+    CD_VAR(phase, 0); CD_VAR(target, 0); CD_VAR(pref, 0); CD_VAR(seen, 0); CD_VAR(model, 0); CD_VAR(out, 1); CD_VAR(stack, 0); CD_VAR(toclear, 0);
+#undef CD_VAR
+    S->cap = cap;
+}
+int pfa_cd_new_var(CD *S) {
+    if (S->n == S->cap) cd_reserve(S, 2 * S->cap + 16);
+    int v = S->n++;
+    S->val[2 * v] = S->val[2 * v + 1] = 2;
+    S->level[v] = 0; S->reason[v] = CD_NONE; S->act[v] = 0; S->hpos[v] = -1;
+    S->phase[v] = 0; S->target[v] = 2; S->pref[v] = 2; S->seen[v] = 0; S->model[v] = 0;
+    cd_hpush(S, v);
+    return v;
+}
+CD *pfa_cd_new(int nvars) {
+    CD *S = calloc(1, sizeof *S);
+    S->ok = 1; S->inc = 1; S->decay = 0.8; S->cinc = 1;
+    S->rephase_at = 1000; S->rephase_k = 1;
+    S->reduce_gap = S->next_reduce = 2000; S->reduce_inc = 300; S->restart_k = 0.8; S->block_r = 1.4;
+    cd_reserve(S, nvars + 16);
+    cd_newlevel(S); S->nlim = 0;   // lim and lstamp allocated
+    while (S->n < nvars) pfa_cd_new_var(S);
+    return S;
+}
+void pfa_cd_free(CD *S) {
+    for (int p = 0; p < 2 * S->cap; p++) free(S->W[p].a);
+    free(S->W); free(S->val); free(S->level); free(S->reason); free(S->trail); free(S->lim); free(S->lstamp);
+    free(S->act); free(S->heap); free(S->hpos); free(S->phase); free(S->target); free(S->pref); free(S->seen); free(S->model);
+    free(S->out); free(S->stack); free(S->toclear); free(S->learnts); free(S->arena); free(S->addbuf); free(S);
+}
+
+// A clause added at level 0, between solves: repeated literals once, a clause with a variable both ways or with a
+// literal true at level 0 dropped, the literals false at level 0 left out, a unit enqueued and propagated.
+// Returns 0 once the formula is refuted.
+int pfa_cd_add(CD *S, const int32_t *lits, int n) {
+    assert(S->nlim == 0);
+    if (!S->ok) return 0;
+    CD_FIT(S->addbuf, S->addcap, n);
+    int32_t *buf = S->addbuf; int k = 0, drop = 0;
+    for (int i = 0; i < n; i++) {   // seen: 1 + the sign the variable is in the clause with
+        int32_t p = lits[i]; int v = p >> 1;
+        assert(p >= 0 && v < S->n);
+        if (S->val[p] == 1 || S->seen[v] == 2 - (p & 1)) drop = 1;
+        else if (S->val[p] == 2 && !S->seen[v]) { S->seen[v] = 1 + (p & 1); buf[k++] = p; }
+    }
+    for (int i = 0; i < k; i++) S->seen[buf[i] >> 1] = 0;
+    if (drop) return 1;
+    if (k == 0) return S->ok = 0;
+    if (k == 1) { cd_enqueue(S, buf[0], CD_NONE, 0); return S->ok = cd_propagate(S) == CD_NONE; }
+    cd_attach(S, cd_alloc(S, buf, (uint32_t)k, 0, 0));
+    return 1;
+}
+// The value each of the first n variables is first tried at, on every decision until changed; 2: the last value it had.
+void pfa_cd_prefer(CD *S, const uint8_t *val, int n) { assert(n <= S->n); memcpy(S->pref, val, (size_t)n); }
+
+// The level to go back to from a conflict at the current level whose clause is unit at level jump: one level only
+// when the jump is longer than the distance and does not end among the assumptions' levels.
+static inline int cd_back(const CD *S, int jump) {
+    return jump >= S->nassume && S->nlim - jump > CD_CHRONO ? S->nlim - 1 : jump;
+}
+// Back to level 0 and what is left there from above propagated; 0 if that refutes the formula.
+static int cd_home(CD *S) {
+    cd_cancel(S, 0, 1);
+    if (cd_propagate(S) != CD_NONE) S->ok = 0;
+    return S->ok;
+}
+
+// 1 with a model (pfa_cd_model), 0 if refuted under the assumptions (for good when there are none), -1 at a limit:
+// max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a time of cd_now (0: none;
+// the one place the search reads the clock: it ends the run, it decides nothing before). The assumptions are the first decisions, one level each; one found
+// false there refutes. Ends at level 0; the learned clauses, activities and phases stay for the next call.
+int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflicts, uint64_t work_end, double deadline) {
+    assert(S->nlim == 0);
+    if (!S->ok) return 0;
+    int64_t stop = max_conflicts < 0 ? INT64_MAX : S->conflicts + max_conflicts;
+    double t_end = deadline;
+    if (!work_end) work_end = UINT64_MAX;
+    uint64_t ticks = 0; int64_t timed = S->props;   // the clock is read every 256 decisions or 2^18 propagations, whichever comes first
+    S->nassume = nassume; CD_WORK(S, VAR, nassume);
+    for (;;) {
+        uint32_t confl = cd_propagate(S);
+        if (confl != CD_NONE) {
+            // the conflict's level cl: the highest among the false clause's literals; how many are at it (when one:
+            // `late`), the highest level below it
+            uint32_t *h = S->arena + confl, size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), late = -1; int cl = 0, below = 0, cnt = 0;
+            for (uint32_t i = 0; i < size; i++) {
+                int u = S->level[l[i] >> 1];
+                if (u > cl) { below = cl; cl = u; cnt = 1; late = l[i]; }
+                else if (u == cl) cnt++;
+                else if (u > below) below = u;
+            }
+            if (cl == 0) { cd_cancel(S, 0, 1); return S->ok = 0; }
+            // the target: the values of the longest trail that propagated without conflict (the levels below this one);
+            // a variable without a forced value is first tried at its target value. Forgotten at growing intervals.
+            int len = S->lim[S->nlim - 1];
+            if (len > S->target_len) { for (int i = 0; i < len; i++) S->target[S->trail[i] >> 1] = !(S->trail[i] & 1); S->target_len = len; CD_WORK(S, VAR, len); }
+            if (cnt == 1) {   // not a conflict: the clause implied its one literal of level cl at the level `below`
+                cd_cancel(S, cl - 1, 1);
+                cd_enqueue(S, late, confl, below);
+                continue;
+            }
+            int ntrail = S->ntrail;
+            cd_cancel(S, cl, 1);
+            S->conflicts++;
+            if (S->conflicts >= S->rephase_at) {
+                for (int v = 0; v < S->n; v++) { if (S->target[v] != 2) S->phase[v] = S->target[v]; S->target[v] = 2; }
+                CD_WORK(S, VAR, S->n);
+                S->target_len = 0; S->rephase_at = S->conflicts + 1000 * ++S->rephase_k;
+            }
+            if (S->conflicts % 5000 == 0 && S->decay < 0.95) S->decay += 0.01;
+            // the trail's recent mean; a trail well above it late in the run puts the restart off
+            if (S->tqn == CD_TQ) S->tqsum -= S->tq[S->tqi]; else S->tqn++;
+            S->tq[S->tqi] = (uint32_t)ntrail; S->tqsum += (uint32_t)ntrail; S->tqi = (S->tqi + 1) % CD_TQ;
+            if (S->conflicts > 10000 && S->lqn == CD_LQ && ntrail > S->block_r * ((double)S->tqsum / S->tqn))
+                S->lqn = S->lqi = 0, S->lqsum = 0;
+            int back; uint32_t lbd, n = cd_analyze(S, confl, &back, &lbd);
+            cd_cancel(S, cd_back(S, back), 1);
+            if (n == 1) cd_enqueue(S, S->out[0], CD_NONE, 0);
+            else { uint32_t c = cd_alloc(S, S->out, n, 1, lbd); cd_attach(S, c); cd_enqueue(S, S->out[0], c, back); }
+            S->inc /= S->decay; S->cinc /= 0.999f;
+            if (S->lqn == CD_LQ) S->lqsum -= S->lq[S->lqi]; else S->lqn++;
+            S->lq[S->lqi] = lbd; S->lqsum += lbd; S->lqi = (S->lqi + 1) % CD_LQ; S->lbdsum += lbd;
+            continue;
+        }
+        if (S->conflicts >= stop || S->work >= work_end || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, cd_now() > t_end)))
+            return cd_home(S) ? -1 : 0;
+        int due = (uint64_t)S->conflicts >= S->next_reduce;
+        if (due || (S->lqn == CD_LQ && (double)S->lqsum / CD_LQ * S->restart_k > (double)S->lbdsum / (double)S->conflicts)) {
+            S->lqn = S->lqi = 0; S->lqsum = 0;
+            int full = due || (S->nzero > S->fixed && (uint64_t)S->props >= S->simp_at);
+            cd_cancel(S, 0, 1);
+            S->restarts++;
+            if (full) {
+                if (cd_propagate(S) != CD_NONE) return S->ok = 0;
+                if (due) cd_reduce(S);
+                cd_collect(S);
+            }
+            continue;   // what stayed above the start of the level is propagated first
+        }
+        int32_t next = -1;
+        while (S->nlim < nassume && next < 0) {
+            int32_t p = assume[S->nlim];
+            if (S->val[p] == 1) cd_newlevel(S);   // already true: a level of its own, empty
+            else if (S->val[p] == 0) { cd_home(S); return 0; }
+            else next = p;
+        }
+        if (next < 0) {
+            int v = -1;
+            while (S->nheap && v < 0) { int u = cd_hpop(S); if (S->val[2 * u] == 2) v = u; }
+            if (v < 0) {   // every variable assigned
+                for (int u = 0; u < S->n; u++) S->model[u] = S->val[2 * u];
+                CD_WORK(S, VAR, S->n);
+                cd_home(S);
+                return 1;
+            }
+            S->decisions++; CD_WORK(S, DEC, 1);
+            next = 2 * v + !(S->pref[v] != 2 ? S->pref[v] : S->target[v] != 2 ? S->target[v] : S->phase[v]);
+        }
+        cd_newlevel(S);
+        cd_enqueue(S, next, CD_NONE, S->nlim);
+    }
+}
+void pfa_cd_model(CD *S, uint8_t *val) { memcpy(val, S->model, (size_t)S->n); }
+
+// Unit propagation of the assumptions from level 0, nothing kept: the values as 0/1, 2 unassigned (the literals fixed
+// at level 0 included). Returns 0 on a conflict, the values then being those at the conflict.
+int pfa_cd_propagate(CD *S, const int32_t *assume, int nassume, uint8_t *val_out) {
+    assert(S->nlim == 0);
+    int ok = S->ok;
+    for (int i = 0; i < nassume && ok; i++) {
+        int32_t p = assume[i];
+        if (S->val[p] == 0) ok = 0;
+        else if (S->val[p] == 2) { cd_newlevel(S); cd_enqueue(S, p, CD_NONE, S->nlim); ok = cd_propagate(S) == CD_NONE; }
+    }
+    for (int v = 0; v < S->n; v++) val_out[v] = S->val[2 * v];
+    CD_WORK(S, VAR, S->n + nassume);
+    cd_cancel(S, 0, 0);
+    return ok;
+}

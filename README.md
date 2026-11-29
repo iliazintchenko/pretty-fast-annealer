@@ -244,12 +244,13 @@ class are the loop, a kernel run cold, restarts that keep what the best state ha
 one budget number. The kernel is whatever move the class demands, and is usually the move the class's own best
 solver already uses: the Boltzmann step over spins, Taillard's exchange update on quadratic assignment, Lin and
 Kernighan's chain on tours, the route moves of the hybrid genetic search on routes, the critical-block tabu search on
-shops, TabuCol on colourings, the weighted two-stage exchange on covers, the clause-weighting flip on Max-SAT. The
+shops, TabuCol on colourings, the weighted two-stage exchange on covers, the clause-weighting flip and the
+conflict-driven move on Max-SAT. The
 reference is therefore different for
 every class, and it is the state of the art of that class: optimised simulated annealing on spin glasses, robust tabu
 search and the memetic algorithms on quadratic assignment, LKH on tours, HGS-CVRP on routes, the tabu searches and the
-constraint-programming solvers on shops, the memetic algorithm HEAD on colourings, NuMVC on covers, the NuWLS local
-search without its SAT solver on Max-SAT. The sections below say
+constraint-programming solvers on shops, the memetic algorithm HEAD on colourings, NuMVC on covers, the winners of
+the MaxSAT Evaluation's anytime track on Max-SAT. The sections below say
 what is mapped how and what is whose; the measurements live with the problem sets.
 
 ### Spin glasses: the step against Metropolis
@@ -823,55 +824,73 @@ that trajectory.
 
 `pfa.maxsat()` takes hard clauses, which must all hold, and soft clauses with weights, and seeks the assignment that
 satisfies the hard clauses with the least weight of soft clauses falsified: weighted partial Max-SAT, the form in
-which scheduling, planning, explanation and verification problems arrive at the MaxSAT Evaluation. The state of the
-art there is a pair: complete solvers (RC2, the core-boosted Loandra of Berg, Demirović and Stuckey) on the
-instances they finish, and on the rest local searches paired with a SAT solver that supplies the first feasible
-assignment, SPB-MaxSAT-c-Band and Chu, Cai and Luo's NuWLS-c at the top of the 2024 anytime track. The local search
-inside those is the line SATLike (Lei and Cai) to NuWLS: dynamic clause weights and a flip at zero temperature. The
-pure local search in the same track, with no SAT solver at all, is Lübke's noSAT-MaxSAT, NuWLS-c-2023's search
-reimplemented standalone, and that is the kernel and the reference here, since what the conjecture tests is the
-search, not the SAT solver in front of it.
+which scheduling, planning, explanation and verification problems arrive at the MaxSAT Evaluation. On the instances
+no solver finishes, the state of the art is the evaluation's anytime track, and its winners are hybrids of two
+searches: a conflict-driven SAT solver that finds assignments and bounds their cost, and a clause-weighting local
+search that improves them. The line runs from SATLike (Lei and Cai) and Open-WBO-Inc through NuWLS-c (Chu, Cai and
+Luo), SPB-MaxSAT-c-Band and Nadel's TT-Open-WBO-Inc to the winners of the 2026 unweighted track, PASMaxSAT-c at the
+short time limit and Aperture-KBG at the long one. Those two are the reference. PFA's solver on this class has the
+same two searches as two moves on one assignment, each written here from the published algorithms with no SAT solver
+linked, under one loop.
 
-- **The state.** Per clause the count of its true literals and, when that count is one, the variable that holds it;
-  per variable its score, the weighted change in falsified clauses if it flips, positive when flipping helps; the
-  variables of positive score as a list with positions; the falsified hard and soft clauses as two such lists. A
-  flip's update is one pass over the variable's clauses, each literal's clause read from one array by position
-  (the reference keeps a pointer per literal), and the variable's occurrences are a flat range, so the kernel runs at
-  1.3 to 1.9 times the reference's flips per second on the same trajectory.
-- **The move.** The kernel (`maxsat.c`) is noSAT-MaxSATv3 as its code runs it, which is NuWLS-c-2023 without the SAT
+- **The state.** For the flip: per clause the count of its true literals and, when that count is one, the variable
+  that holds it; per variable its score, the weighted change in falsified clauses if it flips, positive when flipping
+  helps; the variables of positive score as a list with positions; the falsified hard and soft clauses as two such
+  lists. A flip's update is one pass over the variable's clauses, each literal's clause read from one array by
+  position and the variable's occurrences a flat range. For the conflict-driven move: the hard clauses, and every
+  soft clause with one more variable that is true when the clause is given up; the assigned literals in order with
+  their levels and reasons; two watched literals per clause; the learned clauses. Both work on the one best
+  assignment.
+- **The flip.** The kernel (`maxsat.c`) is noSAT-MaxSATv3 as its code runs it, which is NuWLS-c-2023 without the SAT
   solver, Chu, Cai and Luo's weighting with the frequency-fitness pick Lübke added. At zero temperature the variable
-  of greatest score flips, drawn as the best of fifty samples from the positive-score list when that list is longer
-  than fifty, ties to the first drawn. At a local optimum, no variable with positive score, the memory moves: every
-  falsified hard clause's weight rises by one, and when every hard clause holds every soft clause's weight rises by
-  its increment (one unweighted, its weight over the mean soft weight when weighted, in fixed point); then a falsified
-  clause is drawn at random, hard before soft, and its least-flipped variable flips. Instances with no hard clauses
-  run the non-partial regime, a smoothing step with small probability and bounded soft weights. The sixth class at
-  zero temperature with the weights as the memory, as on covers: the clauses a walk keeps failing to satisfy grow
-  heavy until satisfying them pays.
-- **The loop, the restart and the fold.** The reference's restart is part of the transcribed kernel: a try is ten
-  million flips; a try that improved the best continues in place; a try that did not restarts from the best
-  assignment with decimation, unit propagation with random choices under a best-of-sample rule on the variables
-  assigned longest ago in the previous decimation, or from a random assignment after three tries without
-  improvement, and when the current assignment violates a hard clause the hard clauses are first solved alone by the
-  same kernel. The budget is flips in all, and a target cost returns early. The fold was measured before being
-  built, as on covers: two trajectories' best assignments after a prefix, merged with the variables they agree on
-  kept and the rest drawn at random, and continued by the kernel through its own restart path, against one
-  trajectory simply continued, at equal flips on one core, on six evaluation instances and twenty pairs each. Where a
-  child was built it reached the target earlier than the continued trajectory as often as later (30 against 34), and
-  needed more flips from the merge than the trajectory did from the same point. Here the two bests are not near
-  copies, they differ on a tenth to a third of the variables, each one short of the target; the merge is still no
-  better a start than the walk's own next step. The fold is not built, and the loop on Max-SAT is the kernel under
-  the budget.
+  of greatest score flips, drawn as the best of a sample from the positive-score list when that list is long. At a
+  local optimum, no variable with positive score, the memory moves: every falsified hard clause's weight rises, and
+  when every hard clause holds every soft clause's weight rises by its increment; then a falsified clause is drawn,
+  hard before soft, and one of its variables flips. With soft clauses of one weight the pick is the hybrids' own:
+  the drawn clause's variable of greatest score, ties to the one flipped longest ago, with a little noise
+  (SPB-MaxSAT-c), and the soft clause drawn by a bandit over the falsified ones (its Band variant). Instances with
+  no hard clauses run the non-partial regime, a smoothing step with small probability and bounded soft weights. The
+  sixth class at zero temperature with the weights as the memory, as on covers: the clauses a walk keeps failing to
+  satisfy grow heavy until satisfying them pays.
+- **The conflict-driven move.** Decide a variable, propagate what follows, and at a conflict learn the clause that
+  excludes it and go back (`cd.c`: MiniSat's structure, Glucose's restarts and clause reduction, target values,
+  chronological backtracking, and before it is loaded bounded variable elimination with subsumption, `cd_elim.c`).
+  It is used as a move from the best assignment: every variable is first tried at its value there and every soft
+  clause first tried satisfied, the polarity rule of TT-Open-WBO-Inc, which is what makes a model come back near the
+  best and not anywhere. The move is made under an assumption, in the order of that solver's SAT stage: one soft
+  clause the best falsifies held satisfied (Polosat); the soft clauses in an order, each held satisfied if it can be
+  under those held before (Mrs. Beaver); and the cost held below the best through a totalizer over the given-up
+  variables, where a model is a better assignment and a refutation proves the best optimal.
+- **The loop.** The clock is counted work, not time: both kernels count the memory they touch in one unit, and every
+  slice, share and rate of the loop is read off that count, so a run is a function of the seed and the budget and is
+  the same on any machine under any load. The first assignment is the conflict-driven side's first model. Then
+  cycles of a slice of flips and a slice of conflict-driven moves, the cycle shared in proportion to each side's
+  recent gain per unit of work. Each side starts from the other's best: the flips are one trajectory kept across
+  slices with its weights, counts and bandit, moved to the conflict-driven side's assignment when that is better
+  with all of that memory kept, and the conflict-driven side's first values are the best assignment.
+- **The restart and the fold.** A try of flips that did not improve is followed by one from the best assignment with
+  the weights reset, never from a random one. The tries' lengths grow geometrically while tries bring no improvement
+  of their own and return to the shortest when one does: some instances are solved only by many short tries from
+  the best and others only by one long climb, and no fixed length serves both. The fold was measured before being
+  built, as on covers: two trajectories' best assignments merged, the variables they agree on kept and the rest
+  drawn at random, against one trajectory continued at equal flips; the child reached the target no earlier, so the
+  fold is not built. Two more exchanges between the sides were measured and not kept: the conflict-driven side's
+  short learned clauses given to the flip side as hard clauses, which changed nothing, and a native counter in place
+  of the totalizer's clauses for the cost bound, under which the bound stalls.
 
-What is PFA's on Max-SAT is the clause-of-position array and the flat occurrence ranges, the budget as one number,
-the measurement that the fold adds nothing on this class, and the certificate: the kernel built with the C library's
-generator reproduces the reference's flip sequence exactly
-over two hundred thousand flips on each of six evaluation instances. On the 2024 anytime track's unweighted
-instances where the pure local search is listed at the best known within 60 seconds, the kernel and the reference
-at equal wall on one core reach that cost on the same instances with the same frequency over seeds, the kernel
-earlier on most where the time is measurable; on thirteen of forty-five the shipped reference does not reproduce
-the evaluation's own row (no feasible assignment on nine of them in sixty seconds, and in three hours on one), and
-neither does the kernel, so those decide nothing.
+What is the references' on Max-SAT is each of the two searches and the three assumptions. What is PFA's is the clock
+of counted work, which makes the hybrid's schedule repeatable; the one flip trajectory that stops, continues and is
+moved with its memory; the growing tries; the grace before Polosat's yield is judged, without which the clock decided
+whether it ran at all; and the clause-of-position array and flat occurrence ranges of the flip. The flip kernel
+built with the C library's generator reproduces its reference's flip sequence exactly.
+
+The standing, at equal wall on one core with the references built and run on the same machine: on the part of the
+2026 anytime unweighted set measured so far, PFA's cost is below PASMaxSAT-c's on more instances than it is above
+and equal on the rest, and its evaluation score is higher; against Aperture-KBG only a few instances are measured.
+The set is not run in full, a few instances remain where a reference is lower, and on one PFA finds no assignment
+within the limit where Aperture does, so the class is open. With soft clauses of unequal weights the loop is not
+built: the solver there is the flip alone, which matches its own reference, the pure local search, and not the
+hybrids.
 
 ## Usage
 
@@ -880,7 +899,7 @@ neither does the kernel, so those decide nothing.
 `sparse_swap.c`, which draw from the tree of sums of `sums.c`; `eliminate.c` and `fold.c`; and for tours `tour.c`,
 `tour_chain.c`, `alpha.c`, `tour_fold.c` and `tour_ipt.c`; for routes `route.c` and `route_fold.c`; for shops
 `shop.c` and `shop_loop.c`; for colourings `colour.c` and `colour_loop.c`; for covers `cover.c`; and for Max-SAT
-`maxsat.c`. The three
+`maxsat.c`, `cd.c`, `cd_elim.c` and `maxsat_loop.c`. The three
 array kernels use the one SIMD path that matches the machine; the rest is the same code on every path:
 
 | path | files | used on |
@@ -940,9 +959,9 @@ a cover of that size is found (see Covers).
 `pfa.maxsat(hard, soft, weights, num_steps, seed)` returns the least weight of falsified soft clauses found and the
 assignment, one 0/1 per variable, for clauses given in the DIMACS convention (nonzero ints, the sign the polarity,
 variables numbered from 1; `variables` sets their number when the last are unnamed), `weights` one positive int per
-soft clause, all ones when omitted. `num_steps` is the budget, the number of flips; `target` returns as soon as a
-feasible assignment of at most that cost is found; the cost is −1 when no assignment satisfied every hard clause
-(see Max-SAT).
+soft clause, all ones when omitted. `num_steps` is the budget in units of counted work, the memory the kernels
+touch; `target` returns as soon as a feasible assignment of at most that cost is found, and the run also ends when
+the best is proven optimal; the cost is −1 when no assignment satisfied every hard clause (see Max-SAT).
 
 `examples/spins.py` solves a small problem given over 0/1 variables, `examples/colouring.py` finds the fewest colours
 for a random graph, `examples/qap.py` solves a quadratic assignment and `examples/partition.py` cuts a graph

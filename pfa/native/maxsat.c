@@ -12,6 +12,13 @@
 // decimation (unit propagation with random choices under a best-of-sample rule on the variables longest unassigned
 // in the previous decimation) of the best assignment, or of a random one after three tries without improvement; a
 // try that improved continues without a restart. The weights are the search's memory in place of a tabu.
+// The search is one trajectory that can be stopped and continued: ms_open builds the state, ms_go runs it to a limit
+// and returns with everything kept (the assignment, the weights, the scores, the flip counts and stamps, the bandit,
+// the try's counters, the generator), ms_close frees it. The one-call entry points are these three in a row.
+// Three rules beyond the reference's, each a flag, for the unweighted partial case, where the loop (maxsat_loop.c)
+// sets them: MS_F_STAY, MS_F_NOISE, MS_F_BANDIT (below). Two more are fields the loop sets after ms_open: from_best
+// (a try that did not improve is followed by one from the best assignment) and geo (the tries' lengths grow).
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,11 +55,49 @@ typedef struct {
     // the result
     uint8_t *best; uint64_t best_cost; int status;  // 0 optimum, 1 feasible, 3 infeasible
     uint64_t total_flips, best_flip, budget, tries; double best_time;
+    uint64_t work, work_end, best_work;             // the work counted (MS_W_*), ms_go's limit on it, the work at the best
     int32_t *trace; long ntrace, ktrace;
     uint64_t rng;
-    double t0, seconds;
+    double t0, t_built, until; int seconds;         // opened at, built at; ms_go's limit as a time of ms_now, when seconds is set
+    // the trajectory's place between calls of ms_go
+    int from_best;                 // a try that did not improve is followed by one from the best assignment (0: from where it is)
+    int own;                       // the try under way improved the best by its own flips (a move to the other side's assignment does not count)
+    uint64_t geo, cap_flips;        // tries of geo * 4^(tries without improvement) flips, at most cap_flips (0: every try max_flips)
+    uint64_t max_flips, f, wo, avg;                 // flips of a try, flips into the try under way, tries without improvement, the mean soft weight
+    int reuse, skip, in_try;                        // a decimation was made, the try improved (no restart after it), a try is under way
+    int hard; uint64_t hf, nrandom;                 // a try of ms_solve_hard is under way, its flips; starts from a random assignment
     int init_set;                  // a given start assignment stands in for the first random one
+    int flags;                     // MS_F_*
+    uint64_t *stamp;               // the flip a variable was last flipped at (MS_F_NOISE)
+    uint64_t rd, rw;               // the noise, in 1e-8
+    double *cscore; uint32_t *ctimes; uint32_t sel[54]; uint64_t ltimes, pre_cost;   // the bandit
+    void (*on_best)(void *, int64_t); void *on_ctx;   // called with the cost the moment a better feasible assignment is recorded
 } MS;
+// The rules beyond the reference's, unweighted partial only:
+//   MS_F_STAY    no decimation at any start: a restart continues from the assignment it has, the weights reset
+//   MS_F_NOISE   SPB-MaxSAT-c's pick (Alg_nuweighting.h): with probability rd a random positive-score variable, and at
+//                a local optimum with probability rw a random variable of the drawn clause, otherwise the clause's
+//                variable of greatest score in place of its least-flipped; ties to the variable flipped longest ago
+//   MS_F_BANDIT  SPB-MaxSAT-c-Band's clause at a local optimum with the hard clauses holding: of 12 sampled falsified
+//                soft clauses the one of greatest value + 0.15 sqrt(ln t / n), rewarded over the last 54 picks with
+//                discount 0.72
+#define MS_F_STAY 1
+#define MS_F_NOISE 4
+#define MS_F_BANDIT 8
+
+// The work counted (S->work), the search's clock: a flip, an occurrence of the flipped variable (its clause's count,
+// weight and literal read: the memory touched at random), a literal of a clause scanned, a variable sampled or
+// scanned at the pick, a soft clause of the weight update, a literal of a pass over the whole formula (the state
+// built from an assignment, the hard clauses checked, the decimation). The weights are fixed numbers: nanoseconds per
+// count fitted once to sixteen instances, under which a unit took 0.77 to 1.78 ns there, median 1.05; the
+// conflict-driven kernel's CD_W_* are in the same unit.
+#define MS_W_FLIP 30
+#define MS_W_OCC 10
+#define MS_W_SCAN 1
+#define MS_W_PICK 4
+#define MS_W_SOFT 4
+#define MS_W_PASS 16
+#define MS_WORK(S, K, cnt) ((S)->work += MS_W_##K * (uint64_t)(cnt))
 
 static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
 
@@ -88,13 +133,16 @@ static int ms_feasible(const MS *S) {
     return 1;
 }
 
+static int ms_feasible_w(MS *S) { MS_WORK(S, PASS, (uint64_t)S->off[S->nh]); return ms_feasible(S); }
+
 static int ms_done(const MS *S) { return S->status == 0 || (S->nfh == 0 && S->nfs == 0); }
 
 static int ms_update_result(MS *S, int infeasible) {
     if (!infeasible && S->cost < S->best_cost) {
         memcpy(S->best, S->val, S->n);
-        S->best_cost = S->cost; S->best_flip = S->total_flips; S->best_time = ms_now() - S->t0;
+        S->best_cost = S->cost; S->best_flip = S->total_flips; S->best_time = ms_now() - S->t0; S->best_work = S->work;   // the time: reported only
         S->status = S->cost == 0 ? 0 : 1;
+        if (S->on_best) S->on_best(S->on_ctx, (int64_t)S->cost);
         return 1;
     }
     return 0;
@@ -103,7 +151,7 @@ static int ms_update_result(MS *S, int infeasible) {
 static void ms_init_vars(MS *S, int force_random) {
     if (!force_random && S->status != 3) memcpy(S->val, S->best, S->n);
     else if (S->init_set) S->init_set = 0;
-    else for (uint32_t v = 0; v < S->n; v++) S->val[v] = (uint8_t)ms_coin(S, 50000000u);
+    else { S->nrandom++; for (uint32_t v = 0; v < S->n; v++) S->val[v] = (uint8_t)ms_coin(S, 50000000u); }
 }
 
 // ---- decimation (nsms_decimation) ----
@@ -120,6 +168,7 @@ static void ms_unit_del(MS *S, uint32_t c) {
 }
 
 static void ms_decimation(MS *S, int reuse) {
+    MS_WORK(S, PASS, 2 * ((uint64_t)S->off[S->m]));
     S->nun = S->n;
     for (uint32_t v = 0; v < S->n; v++) { S->un[v] = v; S->unpos[v] = v; if (!reuse) S->prevdec[v] = MS_NONE; }
     S->nhu = S->nsu = 0;
@@ -171,6 +220,7 @@ static inline uint64_t ms_umul(uint64_t a, uint64_t b, unsigned shift) { if (a >
 static void ms_hw_reset(MS *S) { S->nhw = 0; for (uint32_t c = 0; c < S->m; c++) S->hwpos[c] = MS_NONE; }
 
 static void ms_init_weights(MS *S, uint64_t avg) {
+    MS_WORK(S, SOFT, (uint64_t)S->m);
     uint64_t one = 1ULL << S->shift, sinc = S->sinc << S->shift, coef = S->scoef << S->shift;
     if (S->partial) {
         for (uint32_t c = 0; c < S->nh; c++) S->cw[c] = one;
@@ -197,8 +247,10 @@ static void ms_update_scores(MS *S, uint32_t c, int64_t inc) {
 static void ms_update_weights(MS *S) {
     if (S->partial) {
         uint64_t inc = S->hinc << S->shift;
+        if (S->nfh == 0) MS_WORK(S, SOFT, (uint64_t)(S->m - S->nh));
         for (uint32_t i = 0; i < S->nfh; i++) {
             uint32_t c = S->fh[i]; S->cw[c] += inc;
+            MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
             for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); S->score[v] += (int64_t)inc; ms_dec_add(S, v); }
         }
         if (S->nfh == 0) {
@@ -210,6 +262,7 @@ static void ms_update_weights(MS *S) {
         }
     } else if (ms_coin(S, S->sprob)) {               // smooth
         uint64_t dec = S->sinc << S->shift;
+        MS_WORK(S, SOFT, (uint64_t)S->nhw);
         for (long i = 0; i < (long)S->nhw; i++) {
             uint32_t c = S->hw[i];
             if (S->fspos[c] == MS_NONE) {
@@ -220,6 +273,7 @@ static void ms_update_weights(MS *S) {
         }
     } else {                                           // increase the falsified soft clauses under their bounds
         uint64_t inc = S->sinc << S->shift, offb = S->soff << S->shift;
+        MS_WORK(S, SCAN, (uint64_t)S->nfs);
         for (uint32_t i = 0; i < S->nfs; i++) {
             uint32_t c = S->fs[i];
             if (S->cw[c] >= S->tuned[c] + offb) continue;
@@ -232,6 +286,7 @@ static void ms_update_weights(MS *S) {
 
 // ---- the state from the assignment and the weights ----
 static void ms_init_algo(MS *S) {
+    MS_WORK(S, PASS, (uint64_t)S->off[S->m]);
     S->cost = 0; S->ndec = 0; S->nfh = 0; S->nfs = 0;
     for (uint32_t v = 0; v < S->n; v++) { S->score[v] = 0; S->decpos[v] = MS_NONE; }
     for (uint32_t c = 0; c < S->m; c++) {
@@ -250,7 +305,93 @@ static void ms_init_algo(MS *S) {
     for (uint32_t v = 0; v < S->n; v++) ms_dec_add(S, v);
 }
 
+// SPB-MaxSAT-c-Band's clause at a local optimum with the hard clauses holding (pick_var, update_clause_scores)
+static uint32_t ms_bandit(MS *S) {
+    enum { ARMS = 12, BACK = 54 }; const double lambda = 0.15, gamma = 0.72, cap = 81 * 20;
+    uint32_t smp[ARMS];
+    MS_WORK(S, PICK, (ARMS + BACK));
+    for (int i = 0; i < ARMS; i++) smp[i] = S->fs[ms_rnd(S, S->nfs)];
+    double mn = S->cscore[smp[0]], mx = mn;
+    for (int i = 1; i < ARMS; i++) { double x = S->cscore[smp[i]]; if (x < mn) mn = x; if (x > mx) mx = x; }
+    uint32_t c = smp[0];
+    if (mx == mn) {
+        for (int i = 1; i < ARMS; i++) {
+            if (S->ctimes[smp[i]] < S->ctimes[c]) c = smp[i];
+            else if (S->ctimes[smp[i]] == S->ctimes[c] && S->cw[smp[i]] > S->cw[c]) c = smp[i];
+        }
+    } else {
+        double lg = log((double)(S->ltimes + 1)), best = S->cscore[c] + lambda * sqrt(lg / (double)(S->ctimes[c] + 1));
+        for (int i = 1; i < ARMS; i++) {
+            double x = S->cscore[smp[i]] + lambda * sqrt(lg / (double)(S->ctimes[smp[i]] + 1));
+            if (x > best) { best = x; c = smp[i]; }
+        }
+    }
+    uint64_t slot = S->ltimes % BACK;
+    S->sel[slot] = c; S->ctimes[c]++;
+    if (S->ltimes > 0) {
+        uint64_t opt = S->best_cost < S->cost ? S->best_cost : S->cost;
+        double r = (double)((int64_t)S->pre_cost - (int64_t)S->cost) / (double)((int64_t)S->pre_cost - (int64_t)opt + 1);
+        int exceed = 0;
+        if (S->ltimes < BACK) {
+            for (uint64_t i = 0; i < S->ltimes; i++) {
+                S->cscore[S->sel[i]] += pow(gamma, (double)(S->ltimes - 1 - i)) * r;
+                if (fabs(S->cscore[S->sel[i]]) > cap) exceed = 1;
+            }
+        } else {
+            for (uint64_t i = 0; i < BACK; i++) {
+                if (i == slot) continue;
+                double d = i < slot ? pow(gamma, (double)(slot - 1 - i)) : pow(gamma, (double)(slot + BACK - 1 - i));
+                S->cscore[S->sel[i]] += d * r;
+                if (fabs(S->cscore[S->sel[i]]) > cap) exceed = 1;
+            }
+        }
+        if (exceed) for (uint32_t k = S->nh; k < S->m; k++) S->cscore[k] /= 2.0;
+    }
+    S->pre_cost = S->cost; S->ltimes++;
+    return c;
+}
+
+static uint32_t ms_select_x(MS *S) {                  // the pick under MS_F_NOISE, MS_F_BANDIT (SPB pick_var)
+    int tie = (S->flags & MS_F_NOISE) != 0;
+    if (S->ndec > 0) {
+        MS_WORK(S, PICK, (S->ndec > S->bms ? S->bms : S->ndec));
+        if ((S->flags & MS_F_NOISE) && ms_coin(S, S->rd)) return S->dec[ms_rnd(S, S->ndec)];
+        if (S->ndec > S->bms) {
+            uint32_t b = S->dec[ms_rnd(S, S->ndec)]; int64_t bs = S->score[b];
+            for (uint64_t i = 1; i < S->bms; i++) {
+                uint32_t v = S->dec[ms_rnd(S, S->ndec)];
+                if (S->score[v] > bs || (tie && S->score[v] == bs && S->stamp[v] < S->stamp[b])) { b = v; bs = S->score[v]; }
+            }
+            return b;
+        }
+        uint32_t b = S->dec[0]; int64_t bs = S->score[b];
+        for (uint32_t i = 1; i < S->ndec; i++) {
+            uint32_t v = S->dec[i];
+            if (S->score[v] > bs || (tie && S->score[v] == bs && S->stamp[v] < S->stamp[b])) { b = v; bs = S->score[v]; }
+        }
+        return b;
+    }
+    ms_update_weights(S);
+    uint32_t c;
+    if (S->nfh > 0) c = S->fh[ms_rnd(S, S->nfh)];
+    else if ((S->flags & MS_F_BANDIT) && S->m >= 12) c = ms_bandit(S);
+    else c = S->fs[ms_rnd(S, S->nfs)];
+    int32_t p0 = S->off[c], p1 = S->off[c + 1];
+    MS_WORK(S, PICK, (uint64_t)(p1 - p0));
+    if ((S->flags & MS_F_NOISE) && ms_coin(S, S->rw)) return ms_var(S->lits[p0 + (int32_t)ms_rnd(S, (uint32_t)(p1 - p0))]);
+    uint32_t b = ms_var(S->lits[p0]);
+    if (S->flags & MS_F_NOISE) {
+        for (int32_t p = p0 + 1; p < p1; p++) {
+            uint32_t v = ms_var(S->lits[p]);
+            if (S->score[v] > S->score[b] || (tie && S->score[v] == S->score[b] && S->stamp[v] < S->stamp[b])) b = v;
+        }
+    } else for (int32_t p = p0 + 1; p < p1; p++) { uint32_t v = ms_var(S->lits[p]); if (S->flips[v] < S->flips[b]) b = v; }
+    return b;
+}
+
 static uint32_t ms_select(MS *S) {
+    if (S->flags & ~MS_F_STAY) return ms_select_x(S);
+    MS_WORK(S, PICK, (S->ndec > S->bms ? S->bms : S->ndec));
     if (S->ndec > S->bms) {
         uint32_t b = S->dec[ms_rnd(S, S->ndec)]; int64_t bs = S->score[b];
         for (uint64_t i = 1; i < S->bms; i++) { uint32_t v = S->dec[ms_rnd(S, S->ndec)]; if (S->score[v] > bs) { b = v; bs = S->score[v]; } }
@@ -264,20 +405,23 @@ static uint32_t ms_select(MS *S) {
     ms_update_weights(S);
     uint32_t c = S->nfh > 0 ? S->fh[ms_rnd(S, S->nfh)] : S->fs[ms_rnd(S, S->nfs)];
     uint32_t b = ms_var(S->lits[S->off[c]]);
+    MS_WORK(S, PICK, (uint64_t)(S->off[c + 1] - S->off[c]));
     for (int32_t p = S->off[c] + 1; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); if (S->flips[v] < S->flips[b]) b = v; }
     return b;
 }
 
 static void ms_flip(MS *S, uint32_t v) {
     S->val[v] = !S->val[v]; S->flips[v]++; S->total_flips++;
+    if (S->stamp) S->stamp[v] = S->total_flips;
     if (S->trace && S->ktrace < S->ntrace) S->trace[S->ktrace++] = (int32_t)v;
+    uint64_t scan = 0;
     for (int32_t i = S->voff[v]; i < S->voff[v + 1]; i++) {
         int32_t pos = S->vlit[i]; uint32_t c = ms_clause_of(S, pos);
         if (c >= S->m) continue;
         int64_t cs = (int64_t)S->cw[c];
         if (ms_true(S, S->lits[pos])) {
             if (++S->nsat[c] == 1) {
-                S->score[v] -= cs;
+                S->score[v] -= cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); S->score[u] -= cs; ms_dec_del(S, u); }
                 S->satvar[c] = v;
                 if (ms_hard(S, c)) ms_ldel(c, S->fh, S->fhpos, &S->nfh);
@@ -285,11 +429,12 @@ static void ms_flip(MS *S, uint32_t v) {
             } else if (S->nsat[c] == 2) { uint32_t u = S->satvar[c]; S->score[u] += cs; ms_dec_add(S, u); }
         } else {
             if (--S->nsat[c] == 1) {
+                scan += (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1;   // to the true literal: half on average, counted not measured
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) {
                     uint32_t u = ms_var(S->lits[p]); S->score[u] -= cs; ms_dec_del(S, u); S->satvar[c] = u; break;
                 }
             } else if (S->nsat[c] == 0) {
-                S->score[S->satvar[c]] += cs;
+                S->score[S->satvar[c]] += cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); S->score[u] += cs; ms_dec_add(S, u); }
                 S->satvar[c] = MS_NONE;
                 if (ms_hard(S, c)) ms_ladd(c, S->fh, S->fhpos, &S->nfh);
@@ -297,10 +442,18 @@ static void ms_flip(MS *S, uint32_t v) {
             }
         }
     }
+    MS_WORK(S, FLIP, 1); MS_WORK(S, OCC, S->voff[v + 1] - S->voff[v]); MS_WORK(S, SCAN, scan);
 }
 
+// The limits: flips, work, and the deadline (the one place the search reads the clock: it ends the run, it decides
+// nothing before).
 static inline int ms_stop(const MS *S) {
-    return S->total_flips >= S->budget || (S->seconds > 0 && (S->total_flips & 1023) == 0 && ms_now() - S->t0 >= S->seconds);
+    return S->total_flips >= S->budget || S->work >= S->work_end || (S->seconds && (S->total_flips & 1023) == 0 && ms_now() >= S->until);
+}
+
+static void ms_reset_x(MS *S) {                       // the stamps and the bandit, cleared with the weights
+    if (S->stamp) memset(S->stamp, 0, S->n * sizeof(uint64_t));
+    if (S->cscore) { for (uint32_t c = 0; c < S->m; c++) { S->cscore[c] = 1.0; S->ctimes[c] = 0; } S->ltimes = 0; }
 }
 
 // nsms_params: the reference's settings by the instance's kind
@@ -317,121 +470,187 @@ static void ms_params(MS *S) {
 }
 
 // The hard clauses alone until they hold (p_initVars → solveHard): the clauses in use are the hard ones, the
-// parameters the unweighted partial ones, random starts, each try max_flips flips.
-static void ms_solve_hard(MS *S, uint64_t max_flips, int force_random, int *reuse) {
+// parameters the unweighted partial ones, random starts, each try max_flips flips. Returns whether they hold; stopped
+// inside a try (S->hard), the next call continues it.
+static int ms_solve_hard(MS *S, int force_random) {
     uint32_t m = S->m; S->m = S->nh;
     MS saved = *S;                                    // parameters only; the arrays are shared
     S->weighted = 0; S->partial = 1; ms_params(S);
-    S->nfh = MS_NONE;                                 // ms_done false on the first check
-    while (!ms_done(S) && !ms_stop(S)) {
-        ms_init_vars(S, force_random);
-        ms_decimation(S, *reuse); *reuse = 1;
-        for (uint32_t c = 0; c < S->m; c++) S->cw[c] = 1ULL << S->shift;
-        ms_init_algo(S);
-        for (uint64_t f = 0; f < max_flips && !ms_done(S) && !ms_stop(S); f++) ms_flip(S, ms_select(S));
-        S->tries++;
+    if (!S->hard) S->nfh = MS_NONE;                   // ms_done false on the first check
+    for (;;) {
+        if (!S->hard) {
+            if (ms_done(S) || ms_stop(S)) break;
+            ms_init_vars(S, force_random);
+            if (!(S->flags & MS_F_STAY)) { ms_decimation(S, S->reuse); S->reuse = 1; }
+            MS_WORK(S, SOFT, (uint64_t)S->m);
+            for (uint32_t c = 0; c < S->m; c++) S->cw[c] = 1ULL << S->shift;
+            ms_init_algo(S);
+            S->hf = 0; S->hard = 1;
+        }
+        for (; S->hf < S->max_flips && !ms_done(S) && !ms_stop(S); S->hf++) ms_flip(S, ms_select(S));
+        if (S->hf < S->max_flips && !ms_done(S)) break;   // stopped inside the try
+        S->tries++; S->hard = 0;
     }
     S->weighted = saved.weighted; S->partial = saved.partial; S->bms = saved.bms; S->hinc = saved.hinc; S->sinc = saved.sinc;
     S->sprob = saved.sprob; S->scoef = saved.scoef; S->soff = saved.soff; S->max_tries_wo = saved.max_tries_wo;
     S->m = m;
+    return !S->hard && S->nfh == 0;
 }
 
-// n variables, m clauses with hard ones first (nh of them), as literal ranges off[m + 1] into lits (a literal is
-// 2 v + negated); w[m] the weights, 0 for hard; occ_order, if given, the order the clauses' literals are appended to
-// the variables' occurrence lists (the reference appends in file order; NULL for 0..m-1); no clause is empty, has a
-// repeated variable, and every soft weight is positive. The search runs max_flips flips per try until budget flips
-// in all, seconds, or a feasible assignment of cost at most target. Writes the best assignment to best_out (0/1 per
-// variable) and the first ntrace flipped variables to trace, returns the best cost (-1 if no feasible assignment).
-// stats: flips, tries, the flip of the best, seconds, status, seconds at the best. init, if given, is the assignment
-// the first try starts from in place of the random one (kept if it satisfies the hard clauses, else the hard clauses
-// are solved alone from it); it then goes through the start's decimation like any restart from the best.
-static int64_t ms_run(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w, const int32_t *occ_order,
-                      long max_flips, long budget, double seconds, int64_t target, uint64_t seed,
-                      uint8_t *best_out, int32_t *trace, long ntrace, double *stats, const uint8_t *init) {
-    MS S; memset(&S, 0, sizeof S);
-    S.n = (uint32_t)n; S.m = S.mall = (uint32_t)m; S.nh = (uint32_t)nh; S.off = off; S.lits = lits; S.w = w;
-    S.budget = (uint64_t)budget; S.seconds = seconds; S.t0 = ms_now(); S.trace = trace; S.ntrace = ntrace;
-    S.rng = (seed << 1) | 1;
+// The state built: n variables, m clauses with hard ones first (nh of them), as literal ranges off[m + 1] into lits (a
+// literal is 2 v + negated); w[m] the weights, 0 for hard; occ_order, if given, the order the clauses' literals are
+// appended to the variables' occurrence lists (the reference appends in file order; NULL for 0..m-1); no clause is
+// empty, has a repeated variable, and every soft weight is positive. The clause arrays and best_out are the caller's
+// and must outlive the state. A try is max_flips flips. best_out receives the best assignment (0/1 per variable) at
+// every improvement, trace the first ntrace flipped variables. init, if given, is the assignment the first try starts
+// from in place of the random one (kept if it satisfies the hard clauses, else the hard clauses are solved alone from
+// it; a start that satisfies them is recorded as it is, any other goes through the start's decimation). on_best, if
+// given, is called with on_ctx and the cost at every improvement of the best, when it is found. No flip is made here.
+static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w, const int32_t *occ_order,
+                   long max_flips, uint64_t seed, uint8_t *best_out, int32_t *trace, long ntrace, const uint8_t *init, int flags,
+                   void (*on_best)(void *, int64_t), void *on_ctx) {
+    MS *S = calloc(1, sizeof *S); S->flags = flags; S->on_best = on_best; S->on_ctx = on_ctx;
+    S->n = (uint32_t)n; S->m = S->mall = (uint32_t)m; S->nh = (uint32_t)nh; S->off = off; S->lits = lits; S->w = w;
+    S->t0 = ms_now(); S->trace = trace; S->ntrace = ntrace; S->max_flips = (uint64_t)max_flips;
+    S->cap_flips = S->max_flips;
+    S->rng = (seed << 1) | 1;
 #ifdef PFA_MAXSAT_LIBC_RAND
     srand((unsigned)seed);
 #endif
     int32_t L = off[m];
-    S.pcl = malloc(L * sizeof(int32_t));
-    for (int c = 0; c < m; c++) for (int32_t p = off[c]; p < off[c + 1]; p++) S.pcl[p] = c;
-    S.voff = calloc(n + 1, sizeof(int32_t)); S.vlit = malloc(L * sizeof(int32_t));
-    for (int32_t p = 0; p < L; p++) S.voff[ms_var(lits[p]) + 1]++;
-    for (int v = 0; v < n; v++) S.voff[v + 1] += S.voff[v];
-    int32_t *fill = malloc(n * sizeof(int32_t)); memcpy(fill, S.voff, n * sizeof(int32_t));
+    S->pcl = malloc(L * sizeof(int32_t));
+    for (int c = 0; c < m; c++) for (int32_t p = off[c]; p < off[c + 1]; p++) S->pcl[p] = c;
+    S->voff = calloc(n + 1, sizeof(int32_t)); S->vlit = malloc(L * sizeof(int32_t));
+    for (int32_t p = 0; p < L; p++) S->voff[ms_var(lits[p]) + 1]++;
+    for (int v = 0; v < n; v++) S->voff[v + 1] += S->voff[v];
+    int32_t *fill = malloc(n * sizeof(int32_t)); memcpy(fill, S->voff, n * sizeof(int32_t));
     for (int i = 0; i < m; i++) {
         int c = occ_order ? occ_order[i] : i;
-        for (int32_t p = off[c]; p < off[c + 1]; p++) S.vlit[fill[ms_var(lits[p])]++] = p;
+        for (int32_t p = off[c]; p < off[c + 1]; p++) S->vlit[fill[ms_var(lits[p])]++] = p;
     }
     free(fill);
-    S.val = calloc(n, 1); S.best = best_out;
-    if (init) { memcpy(S.val, init, n); S.init_set = 1; }
-    S.cw = malloc(m * sizeof(uint64_t)); S.tuned = malloc(m * sizeof(uint64_t));
-    S.nsat = malloc(m * sizeof(uint32_t)); S.satvar = malloc(m * sizeof(uint32_t));
-    S.score = malloc(n * sizeof(int64_t));
-    S.dec = malloc(n * sizeof(uint32_t)); S.decpos = malloc(n * sizeof(uint32_t));
-    S.fh = malloc(m * sizeof(uint32_t)); S.fhpos = malloc(m * sizeof(uint32_t));
-    S.fs = malloc(m * sizeof(uint32_t)); S.fspos = malloc(m * sizeof(uint32_t));
-    S.hw = malloc(m * sizeof(uint32_t)); S.hwpos = malloc(m * sizeof(uint32_t));
-    S.flips = calloc(n, sizeof(uint64_t));
-    S.un = malloc(n * sizeof(uint32_t)); S.unpos = malloc(n * sizeof(uint32_t));
-    S.hu = malloc(m * sizeof(int32_t)); S.huposc = malloc(m * sizeof(int32_t));
-    S.su = malloc(m * sizeof(int32_t)); S.suposc = malloc(m * sizeof(int32_t));
-    S.prevdec = malloc(n * sizeof(uint32_t)); S.crem = malloc(m); S.cnl = malloc(m * sizeof(uint32_t));
+    S->val = calloc(n, 1); S->best = best_out;
+    if (init) { memcpy(S->val, init, n); S->init_set = 1; }
+    S->cw = malloc(m * sizeof(uint64_t)); S->tuned = malloc(m * sizeof(uint64_t));
+    S->nsat = malloc(m * sizeof(uint32_t)); S->satvar = malloc(m * sizeof(uint32_t));
+    S->score = malloc(n * sizeof(int64_t));
+    S->dec = malloc(n * sizeof(uint32_t)); S->decpos = malloc(n * sizeof(uint32_t));
+    S->fh = malloc(m * sizeof(uint32_t)); S->fhpos = malloc(m * sizeof(uint32_t));
+    S->fs = malloc(m * sizeof(uint32_t)); S->fspos = malloc(m * sizeof(uint32_t));
+    S->hw = malloc(m * sizeof(uint32_t)); S->hwpos = malloc(m * sizeof(uint32_t));
+    S->flips = calloc(n, sizeof(uint64_t));
+    S->un = malloc(n * sizeof(uint32_t)); S->unpos = malloc(n * sizeof(uint32_t));
+    S->hu = malloc(m * sizeof(int32_t)); S->huposc = malloc(m * sizeof(int32_t));
+    S->su = malloc(m * sizeof(int32_t)); S->suposc = malloc(m * sizeof(int32_t));
+    S->prevdec = malloc(n * sizeof(uint32_t)); S->crem = malloc(m); S->cnl = malloc(m * sizeof(uint32_t));
 
-    S.partial = nh > 0; S.weighted = 0;
+    S->partial = nh > 0; S->weighted = 0;
     uint64_t total = 0;
-    for (int c = nh; c < m; c++) { total += (uint64_t)w[c]; if (w[c] != 1) S.weighted = 1; }
-    ms_params(&S);
-    S.shift = 0;
-    if (S.weighted) { unsigned msb = 32; uint64_t t = total; while (t >>= 1) msb++; int r = 63 - (int)msb; S.shift = r > 0 ? (unsigned)r : 0; }
-    uint32_t nsoft = (uint32_t)(m - nh);
-    uint64_t avg = nsoft > 0 ? ms_udiv(total << S.shift, (uint64_t)nsoft << S.shift, S.shift) : 0;
-
-    S.status = 3; S.best_cost = UINT64_MAX;
-    int reuse = 0, skip = 0; uint64_t wo = 0;
-    S.nfh = MS_NONE;
-    while (!ms_done(&S) && !ms_stop(&S)) {
-        if (!skip) {
-            int force = wo >= S.max_tries_wo;
-            int given = S.init_set && ms_feasible(&S);   // a given start that satisfies the hard clauses is the state: recorded as it is, not decimated first
-            if (S.partial) { if (!ms_feasible(&S)) ms_solve_hard(&S, (uint64_t)max_flips, force, &reuse); }   // p_initVars: the current assignment stands when feasible
-            else ms_init_vars(&S, force);
-            if (!given) { ms_decimation(&S, reuse); reuse = 1; }
-            ms_init_weights(&S, avg);
-            ms_init_algo(&S);
-            S.init_set = 0;
-        }
-        skip = 0;
-        for (uint64_t f = 0; f < (uint64_t)max_flips && !ms_done(&S) && !ms_stop(&S); f++) {
-            skip |= ms_update_result(&S, S.nfh > 0);
-            if (S.status != 3 && (int64_t)S.best_cost <= target) break;
-            ms_flip(&S, ms_select(&S));
-        }
-        skip |= ms_update_result(&S, S.nfh > 0);
-        if (S.status != 3 && (int64_t)S.best_cost <= target) break;
-        wo = skip ? 0 : wo + 1;
-        S.tries++;
+    for (int c = nh; c < m; c++) { total += (uint64_t)w[c]; if (w[c] != 1) S->weighted = 1; }
+    ms_params(S);
+    S->shift = 0;
+    if (S->weighted) { unsigned msb = 32; uint64_t t = total; while (t >>= 1) msb++; int r = 63 - (int)msb; S->shift = r > 0 ? (unsigned)r : 0; }
+    if (flags & ~MS_F_STAY) {
+        if (S->weighted || !S->partial) abort();         // those rules are written for the unweighted partial case only
+        if (flags & MS_F_NOISE) { S->stamp = calloc(n, sizeof(uint64_t)); S->rd = 8900000; S->rw = 9100000; }
+        if (flags & MS_F_BANDIT) { S->cscore = malloc(m * sizeof(double)); S->ctimes = malloc(m * sizeof(uint32_t)); }
     }
-    if (stats) { stats[0] = (double)S.total_flips; stats[1] = (double)S.tries; stats[2] = (double)S.best_flip; stats[3] = ms_now() - S.t0; stats[4] = S.status; stats[5] = S.best_time; }
-    free(S.pcl); free(S.voff); free(S.vlit); free(S.val); free(S.cw); free(S.tuned); free(S.nsat); free(S.satvar); free(S.score);
-    free(S.dec); free(S.decpos); free(S.fh); free(S.fhpos); free(S.fs); free(S.fspos); free(S.hw); free(S.hwpos); free(S.flips);
-    free(S.un); free(S.unpos); free(S.hu); free(S.huposc); free(S.su); free(S.suposc); free(S.prevdec); free(S.crem); free(S.cnl);
-    return S.status == 3 ? -1 : (int64_t)S.best_cost;
+    uint32_t nsoft = (uint32_t)(m - nh);
+    S->avg = nsoft > 0 ? ms_udiv(total << S->shift, (uint64_t)nsoft << S->shift, S->shift) : 0;
+
+    S->status = 3; S->best_cost = UINT64_MAX;
+    S->nfh = MS_NONE;                                    // ms_done false before the first start
+    MS_WORK(S, PASS, 2 * (uint64_t)L); S->work_end = UINT64_MAX;   // the occurrence lists built
+    S->t_built = ms_now();
+    return S;
+}
+
+static int ms_hit(const MS *S, int64_t target) { return S->status != 3 && (int64_t)S->best_cost <= target; }
+
+// The trajectory continued until `budget` flips in all since ms_open, S->work reaches work_end, the deadline `until`
+// (of ms_now; 0: none), or a feasible assignment of cost at most target. Stopped inside a try, the try stays open and
+// the next call makes the flip this one would have made next: any cut of a run into calls is the same flips.
+static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64_t target) {
+    S->budget = budget; S->work_end = work_end; S->seconds = until > 0; S->until = until;
+    for (;;) {
+        if (!S->in_try) {
+            if (ms_done(S) || ms_stop(S)) return;
+            if (!S->skip) {
+                int force = S->wo >= S->max_tries_wo;
+                int given = S->init_set && ms_feasible_w(S);   // a given start that satisfies the hard clauses is the state: recorded as it is, not decimated first
+                if (S->from_best && S->partial && !S->hard && S->status != 3) memcpy(S->val, S->best, S->n);   // a try that did not improve is followed by one from the best
+                if (S->partial) {                            // p_initVars: the current assignment stands when feasible
+                    if ((S->hard || !ms_feasible_w(S)) && !ms_solve_hard(S, force)) return;   // stopped before they held: continued at the next call
+                } else ms_init_vars(S, force);
+                if (!given && !(S->flags & MS_F_STAY)) { ms_decimation(S, S->reuse); S->reuse = 1; }
+                ms_init_weights(S, S->avg);
+                ms_reset_x(S);
+                ms_init_algo(S);
+                S->init_set = 0;
+            }
+            S->skip = 0; S->f = 0; S->in_try = 1; S->own = 0;
+            if (S->geo) { uint64_t L = S->geo; for (uint64_t k = 0; k < S->wo && L < S->cap_flips; k++) L *= 4; S->max_flips = L < S->cap_flips ? L : S->cap_flips; }
+        }
+        for (; S->f < S->max_flips && !ms_done(S) && !ms_stop(S); S->f++) {
+            { int u = ms_update_result(S, S->nfh > 0); S->skip |= u; S->own |= u; }
+            if (ms_hit(S, target)) return;
+            ms_flip(S, ms_select(S));
+        }
+        { int u = ms_update_result(S, S->nfh > 0); S->skip |= u; S->own |= u; }
+        if (ms_hit(S, target)) return;
+        if (S->f < S->max_flips && !ms_done(S)) return;   // stopped inside the try
+        S->wo = S->own ? 0 : S->wo + 1; S->tries++; S->in_try = 0;   // only the try's own improvement brings the length back to the shortest
+    }
+}
+
+// The state moved to the assignment x, which satisfies the hard clauses and costs less than the best: x is the best
+// from here. The weights, the flip counts and stamps, the bandit's values and the generator stay; the try under way
+// counts as one that improved (a try of ms_solve_hard under way is dropped); the bandit's last cost is the new
+// state's, so the move is no reward. Not before the first start (the weights are set there).
+static void ms_jump(MS *S, const uint8_t *x) {
+    memcpy(S->val, x, S->n);
+    ms_init_algo(S);
+    if (S->nfh || S->cost >= S->best_cost) abort();
+    memcpy(S->best, x, S->n); S->best_cost = S->cost; S->status = S->cost == 0 ? 0 : 1;
+    S->pre_cost = S->cost; S->skip = 1; S->hard = 0;
+}
+
+static void ms_close(MS *S) {
+    free(S->stamp); free(S->cscore); free(S->ctimes);
+    free(S->pcl); free(S->voff); free(S->vlit); free(S->val); free(S->cw); free(S->tuned); free(S->nsat); free(S->satvar); free(S->score);
+    free(S->dec); free(S->decpos); free(S->fh); free(S->fhpos); free(S->fs); free(S->fspos); free(S->hw); free(S->hwpos); free(S->flips);
+    free(S->un); free(S->unpos); free(S->hu); free(S->huposc); free(S->su); free(S->suposc); free(S->prevdec); free(S->crem); free(S->cnl);
+    free(S);
+}
+
+// One call: the state built, run and freed. The search runs max_flips flips per try until budget flips in all,
+// `work` units of work after the building (0: no limit), the deadline seconds from the call (0: none), or a feasible
+// assignment of cost at most target. Writes the best assignment to best_out and the first ntrace flipped variables to
+// trace, returns the best cost (-1 if no feasible assignment). stats[8]: flips, tries, the flip of the best, seconds,
+// status, seconds at the best, the work counted, the work at the best. init as in ms_open.
+static int64_t ms_run(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w, const int32_t *occ_order,
+                      long max_flips, long budget, uint64_t work, double seconds, int64_t target, uint64_t seed,
+                      uint8_t *best_out, int32_t *trace, long ntrace, double *stats, const uint8_t *init) {
+    MS *S = ms_open(n, m, nh, off, lits, w, occ_order, max_flips, seed, best_out, trace, ntrace, init, 0, NULL, NULL);
+    ms_go(S, (uint64_t)budget, work > 0 ? S->work + work : UINT64_MAX, seconds > 0 ? S->t0 + seconds : 0, target);
+    if (stats) {   // a try the limit cut counts as a try
+        stats[0] = (double)S->total_flips; stats[1] = (double)(S->tries + ((S->in_try || S->hard) && !ms_hit(S, target))); stats[2] = (double)S->best_flip;
+        stats[3] = ms_now() - S->t0; stats[4] = S->status; stats[5] = S->best_time; stats[6] = (double)S->work; stats[7] = (double)S->best_work;
+    }
+    int64_t best = S->status == 3 ? -1 : (int64_t)S->best_cost;
+    ms_close(S);
+    return best;
 }
 
 int64_t pfa_maxsat_run(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w, const int32_t *occ_order,
-                       long max_flips, long budget, double seconds, int64_t target, uint64_t seed,
+                       long max_flips, long budget, uint64_t work, double seconds, int64_t target, uint64_t seed,
                        uint8_t *best_out, int32_t *trace, long ntrace, double *stats) {
-    return ms_run(n, m, nh, off, lits, w, occ_order, max_flips, budget, seconds, target, seed, best_out, trace, ntrace, stats, NULL);
+    return ms_run(n, m, nh, off, lits, w, occ_order, max_flips, budget, work, seconds, target, seed, best_out, trace, ntrace, stats, NULL);
 }
 
 // The same from a given assignment (init, 0/1 per variable).
 int64_t pfa_maxsat_run_from(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w, const int32_t *occ_order,
-                            long max_flips, long budget, double seconds, int64_t target, uint64_t seed,
+                            long max_flips, long budget, uint64_t work, double seconds, int64_t target, uint64_t seed,
                             uint8_t *best_out, int32_t *trace, long ntrace, double *stats, const uint8_t *init) {
-    return ms_run(n, m, nh, off, lits, w, occ_order, max_flips, budget, seconds, target, seed, best_out, trace, ntrace, stats, init);
+    return ms_run(n, m, nh, off, lits, w, occ_order, max_flips, budget, work, seconds, target, seed, best_out, trace, ntrace, stats, init);
 }
