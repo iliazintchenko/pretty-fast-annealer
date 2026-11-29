@@ -9,7 +9,11 @@
 // falsifies tried satisfied) while it yields 2.5 improving models a second, judged once it has run a second in all;
 // Mrs. Beaver passes (the soft clauses in an order, each held satisfied if it can be under those held before) while
 // twice the soft clauses times the cost is a million or more; then the cost bound, an output of a totalizer over the
-// relaxation variables assumed false, until a model or the refutation that proves the best optimal. The two slices
+// relaxation variables assumed false, until a model or the refutation that proves the best optimal. Before any of
+// these, when the bound's encoding is too large (the passes' condition), the disjoint cores: every soft clause
+// assumed satisfied, the refutation's failed assumptions a core, soft clauses that cannot all hold, which is trimmed
+// and assumed no longer, until a model, which satisfies every soft clause outside the cores (the first phase of the
+// core-guided solvers: Fu and Malik; Marques-Silva and Planes' MSU3; the disjoint-core phase of RC2). The two slices
 // share the cycle in proportion to each side's gain per second, smoothed, within 1/8 and 7/8. Every conflict-driven
 // call has every variable's first value forced to the best assignment (TORC's rule).
 // The flip side is one trajectory, opened after the first model and continued by every flip slice with its weights,
@@ -28,9 +32,12 @@
 // (lp_record_at); the forced values and the totalizer's propagation take the best's values of the variables left.
 
 #define LP_TOT 3000000             // soft clauses times cost above which no totalizer is built
-#define LP_PASSES 1000000          // twice the soft clauses times (cost - 1) from which the passes run in place of the bound
+#ifndef LP_PASSES
+#define LP_PASSES 1000000          // twice the soft clauses times (cost - 1) from which the passes run in place of the bound, the cores first
+#endif
 #define LP_CALL 1000               // conflicts of one Polosat or pass call
 #define LP_BOUND 20000             // of one call under the bound
+#define LP_CORE 5000               // of one call of the cores' stage after the first, which has LP_CALL
 #define LP_SEC 1e9                 // work units of one nominal second (a unit of MS_W_*, CD_W_*, LP_W_* is about a nanosecond on a mid-sized instance)
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
@@ -52,6 +59,7 @@ typedef struct {
     double t0, deadline; uint64_t seed, rng;            // the start and the deadline as times of ms_now (0: none)
     uint64_t lwork, wend, w_best; int64_t softlits, target;   // the loop's own work, the limit on all work (UINT64_MAX: none), the work at the best
     double polo_ran;                                    // nominal seconds Polosat has run
+    int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
     CD *cd; int root;                                   // the conflict-driven side; the totalizer's first output, -1 before it is built
     EL *el; int kn; uint8_t *xo;                        // the preprocessing (NULL: none), the kernel's count of original variables, the kernel's model over the original ones
     int64_t best; uint8_t *bx, *bsat; int bsat_ok, pref_ok;   // the best cost (-1: none) and assignment, the soft clauses it satisfies
@@ -94,7 +102,7 @@ static void lp_show(void *ctx, int64_t cost) {
     if (pfa_maxsat_on_best && (P->shown < 0 || cost < P->shown)) { P->shown = cost; pfa_maxsat_on_best(cost); }
 }
 
-// who: 0 first model, 1 flip, 2 Polosat, 3 pass, 4 bound; at, work: the time (reported only) and the work it was found at
+// who: 0 first model, 1 flip, 2 Polosat, 3 pass, 4 bound, 5 cores; at, work: the time (reported only) and the work it was found at
 static int lp_record_at(LP *P, int64_t cost, const uint8_t *x, int who, double at, uint64_t work) {
     if (P->best >= 0 && cost >= P->best) return 0;
     lp_show(P, cost);
@@ -275,8 +283,48 @@ static int lp_beaver(LP *P, double until) {
     return 1;
 }
 
+// The disjoint cores until `until`: every soft clause not yet in a core is assumed satisfied; the failed assumptions of
+// a refutation are a core, which is trimmed (refuted again under its own assumptions alone, the failed ones of that
+// the core, while it shrinks by a tenth or more, at most three times), its clauses are assumed no longer and the
+// lower bound rises by one. A model ends the stage: it satisfies every soft clause outside the cores. A call at its
+// limit ends it too; the first call has LP_CALL conflicts, so where no core comes at once the stage costs little.
+// The restarts of these calls keep the assumptions' levels (there can be millions). Returns 0 when the lower bound
+// reaches the best.
+static int lp_cores(LP *P, double until) {
+    int ns = P->ns;
+    while (!P->cores_off && lp_now(P) < until && !lp_over(P) && !lp_hit(P)) {
+        int k = 0;
+        for (int s = 0; s < ns; s++) if (!P->relaxed[s]) P->cas[k++] = lp_keep(P, s);
+        P->lwork += LP_W_VAR * (uint64_t)ns;
+        P->cd->keep = 1;
+        int r = lp_solve(P, P->cas, k, P->ncores ? LP_CORE : LP_CALL);
+        if (r == 1) { lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 5); P->cores_off = 1; }
+        else if (r == 0) {
+            const int32_t *c; int n = pfa_cd_core(P->cd, &c);
+            int32_t *cur = malloc((size_t)n * sizeof *cur); memcpy(cur, c, (size_t)n * sizeof *cur);
+            for (int round = 0; round < 3 && n > 1; round++) {
+                if (lp_solve(P, cur, n, LP_CALL) != 0) break;   // not refuted within the limit: the core as it is
+                int m = pfa_cd_core(P->cd, &c), small = m * 10 <= n * 9;
+                memcpy(cur, c, (size_t)m * sizeof *cur); n = m;
+                if (!small) break;
+            }
+            for (int i = 0; i < n; i++) { int s = (cur[i] >> 1) - P->kn; if (s >= 0 && s < ns) P->relaxed[s] = 1; }
+            free(cur);
+            P->ncores++;
+            if (P->best >= 0 && P->ncores >= P->best) { P->cd->keep = 0; return 0; }
+        } else if (!lp_over(P)) P->cores_off = 1;
+        P->cd->keep = 0;
+    }
+    return 1;
+}
+
 // The conflict-driven moves until `until`, their place kept. Returns 0 once the best is proven optimal.
 static int lp_moves(LP *P, double until) {
+    if (!P->cores_off && !P->ncores && 2 * (int64_t)P->ns * (P->best - 1) < LP_PASSES) P->cores_off = 1;   // the bound's encoding fits: no cores
+    if (!P->cores_off) {
+        if (!lp_cores(P, until)) return 0;
+        if (!P->cores_off) return 1;
+    }
     if (!P->polo_off) {
         int slow = lp_polosat(P, until);
         P->polo_off = slow || (lp_now(P) < until && !lp_over(P));   // too slow, or an epoch without gain: over for good
@@ -316,7 +364,7 @@ static void lp_flip(LP *P, double secs) {
 // and the work), a feasible assignment of cost at most target, or the proof that the best is optimal; writes the best
 // assignment to best_out (0/1 per variable) and returns its cost, -1 if no assignment satisfying the hard clauses was
 // found. trace: the first ntrace improvements as (seconds, cost, who: 0 first model, 1 flip, 2 Polosat, 3 pass,
-// 4 bound). flags: LP_F_*. stats[20]: 0 flips, 1 conflicts, 2 propagations, 3 proven optimal, 4 seconds at the best,
+// 4 bound, 5 cores). flags: LP_F_*. stats[20]: 0 flips, 1 conflicts, 2 propagations, 3 proven optimal, 4 seconds at the best,
 // the work 5 in all, 6 of the flip side, 7 of the conflict-driven side, 8 of the loop itself, 9 at the best, 10 flip
 // slices, 11 conflict-driven calls, 12 their models, the flip trajectory's 13 moves to the other side's assignment,
 // 14 tries, 15 starts from a random assignment, 16 own best cost (-1: none), 17 seconds in flip slices, 18 in
@@ -336,6 +384,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     P->order = malloc(sz * sizeof *P->order); P->ord = malloc(sz * sizeof *P->ord);
     P->held = malloc(sz * sizeof *P->held); P->tmp = malloc(sz * sizeof *P->tmp);
     for (int s = 0; s < ns; s++) P->order[s] = s;
+    P->relaxed = calloc(sz, 1); P->cas = malloc(sz * sizeof *P->cas);
 
     // the preprocessing of the hard clauses (cd_elim.c), every variable of a soft clause frozen
     EL *E = NULL;
@@ -409,6 +458,6 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     if (E) el_free(E);
     free(P->fx); free(P->xo); free(P->kw);
     free(P->bx); free(P->x); free(P->pref); free(P->bsat); free(P->xsat); free(P->csat); free(P->osat); free(P->as); free(P->rem);
-    free(P->order); free(P->ord); free(P->held); free(P->tmp);
+    free(P->order); free(P->ord); free(P->held); free(P->tmp); free(P->relaxed); free(P->cas);
     return best;
 }

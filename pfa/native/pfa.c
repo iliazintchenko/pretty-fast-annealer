@@ -30,7 +30,8 @@
 //   maxsat.c               (weighted partial) Max-SAT: noSAT-MaxSATv3's local search at zero temperature with the
 //                          clause weights as the memory, one trajectory that stops and continues, pfa_maxsat_run()
 //   cd.c                   conflict-driven search over clauses: learning, restarts, target values, chronological
-//                          backtracking, under assumptions and forced first values, pfa_cd_solve()
+//                          backtracking, under assumptions and forced first values, with the failed assumptions of
+//                          a refutation (a core), pfa_cd_solve()
 //   cd_elim.c              its preprocessing: bounded variable elimination and subsumption, with reconstruction
 //   maxsat_loop.c          unweighted Max-SAT: the loop over the two kernels on one clock of counted work,
 //                          pfa_maxsat_solve()

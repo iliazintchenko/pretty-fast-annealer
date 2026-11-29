@@ -76,6 +76,7 @@ typedef struct CD {
     int32_t *heap, *hpos; int nheap;                // unassigned variables (and some assigned) by activity
     uint8_t *target; int target_len; int64_t rephase_at, rephase_k;   // the longest conflict-free trail's values (2: none), its length; when it is next forgotten
     uint8_t *phase, *pref, *seen, *model;           // last value, preferred value (2: none), marks, the last model
+    int32_t *core; int ncore, corecap, keep;        // the failed assumptions of the last refuted call; set: a restart keeps the assumptions' levels
     int32_t *out, *stack, *toclear;                 // the clause being learned, minimisation's stack and marks
     int32_t *addbuf; int addcap;                    // the clause being added
     uint32_t *learnts, nlearnts, lcap; float cinc;  // learned clauses, the clause activity increment
@@ -435,7 +436,7 @@ void pfa_cd_free(CD *S) {
     for (int p = 0; p < 2 * S->cap; p++) free(S->W[p].a);
     free(S->W); free(S->val); free(S->level); free(S->reason); free(S->trail); free(S->lim); free(S->lstamp);
     free(S->act); free(S->heap); free(S->hpos); free(S->phase); free(S->target); free(S->pref); free(S->seen); free(S->model);
-    free(S->out); free(S->stack); free(S->toclear); free(S->learnts); free(S->arena); free(S->addbuf); free(S);
+    free(S->out); free(S->stack); free(S->toclear); free(S->learnts); free(S->arena); free(S->addbuf); free(S->core); free(S);
 }
 
 // A clause added at level 0, between solves: repeated literals once, a clause with a variable both ways or with a
@@ -474,10 +475,33 @@ static int cd_home(CD *S) {
     return S->ok;
 }
 
+// The assumption p was found false at its turn: p and the assumptions its negation follows from, into S->core. The
+// trail is walked from its end over the marked literals: a decision is an assumption (no other decision stands while
+// the assumptions are being placed), an implied literal marks the others of its reason; level 0 needs no assumption.
+static void cd_final(CD *S, int32_t p) {
+    CD_FIT(S->core, S->corecap, S->nlim + 2);
+    S->ncore = 0; S->core[S->ncore++] = p;
+    if (S->level[p >> 1] == 0) return;
+    int open = 1; S->seen[p >> 1] = 1;
+    for (int i = S->ntrail - 1; i >= 0 && open; i--) {
+        int32_t q = S->trail[i]; int v = q >> 1;
+        if (!S->seen[v]) continue;
+        S->seen[v] = 0; open--;
+        if (S->reason[v] == CD_NONE) { S->core[S->ncore++] = q; continue; }
+        uint32_t *h = cd_reason(S, S->reason[v]), size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
+        CD_WORK(S, CLAUSE, 1); CD_WORK(S, ANA, size);
+        for (uint32_t j = 0; j < size; j++) { int u = l[j] >> 1; if (u != v && S->level[u] > 0 && !S->seen[u]) { S->seen[u] = 1; open++; } }
+    }
+    assert(open == 0);
+}
+// The failed assumptions of the last call that returned 0, a core: their count (0: refuted without any) and the literals.
+int pfa_cd_core(CD *S, const int32_t **out) { *out = S->core; return S->ncore; }
+
 // 1 with a model (pfa_cd_model), 0 if refuted under the assumptions (for good when there are none), -1 at a limit:
 // max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a time of cd_now (0: none;
 // the one place the search reads the clock: it ends the run, it decides nothing before). The assumptions are the first decisions, one level each; one found
-// false there refutes. Ends at level 0; the learned clauses, activities and phases stay for the next call.
+// false there refutes, and the assumptions that made it false are the call's core (pfa_cd_core). Ends at level 0; the
+// learned clauses, activities and phases stay for the next call.
 int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflicts, uint64_t work_end, double deadline) {
     assert(S->nlim == 0);
     if (!S->ok) return 0;
@@ -485,7 +509,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
     double t_end = deadline;
     if (!work_end) work_end = UINT64_MAX;
     uint64_t ticks = 0; int64_t timed = S->props;   // the clock is read every 256 decisions or 2^18 propagations, whichever comes first
-    S->nassume = nassume; CD_WORK(S, VAR, nassume);
+    S->nassume = nassume; CD_WORK(S, VAR, nassume); S->ncore = 0;
     for (;;) {
         uint32_t confl = cd_propagate(S);
         if (confl != CD_NONE) {
@@ -537,7 +561,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
         if (due || (S->lqn == CD_LQ && (double)S->lqsum / CD_LQ * S->restart_k > (double)S->lbdsum / (double)S->conflicts)) {
             S->lqn = S->lqi = 0; S->lqsum = 0;
             int full = due || (S->nzero > S->fixed && (uint64_t)S->props >= S->simp_at);
-            cd_cancel(S, 0, 1);
+            cd_cancel(S, full || !S->keep ? 0 : S->nassume, 1);   // with keep the assumptions are not placed again after a restart
             S->restarts++;
             if (full) {
                 if (cd_propagate(S) != CD_NONE) return S->ok = 0;
@@ -550,7 +574,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
         while (S->nlim < nassume && next < 0) {
             int32_t p = assume[S->nlim];
             if (S->val[p] == 1) cd_newlevel(S);   // already true: a level of its own, empty
-            else if (S->val[p] == 0) { cd_home(S); return 0; }
+            else if (S->val[p] == 0) { cd_final(S, p); cd_home(S); return 0; }
             else next = p;
         }
         if (next < 0) {
