@@ -290,7 +290,9 @@ static int lp_beaver(LP *P, double until) {
 // a refutation are a core, which is trimmed (refuted again under its own assumptions alone, the failed ones of that
 // the core, while it shrinks by a tenth or more, at most three times), its clauses are assumed no longer and the
 // lower bound rises by one. A model ends the stage: it satisfies every soft clause outside the cores. A call at its
-// limit ends it too; the first call has LP_CALL conflicts, so where no core comes at once the stage costs little.
+// limit ends it too. The stage is entered only if a probe finds a conflict by unit propagation alone under every soft
+// clause assumed (lp_moves): a search call that finds no core left the kernel's learned clauses and activities in a
+// state from which Polosat then stalled on a family of instances, and the propagation leaves nothing behind.
 // The stage has a budget, as much work as the run did before it, and its calls are cut there: on an instance where a
 // call under every assumption is slow the cores come too slowly to end, and the other moves would wait for nothing.
 // The restarts of these calls keep the assumptions' levels (there can be millions). Returns 0 when the lower bound
@@ -330,6 +332,11 @@ static int lp_cores(LP *P, double until) {
 // The conflict-driven moves until `until`, their place kept. Returns 0 once the best is proven optimal.
 static int lp_moves(LP *P, double until) {
     if (!P->cores_off && !P->ncores && 2 * (int64_t)P->ns * (P->best - 1) < LP_PASSES) P->cores_off = 1;   // the bound's encoding fits: no cores
+    if (!P->cores_off && !P->core_end) {   // the probe: every soft clause assumed satisfied must conflict by unit propagation alone
+        for (int s = 0; s < P->ns; s++) P->cas[s] = lp_keep(P, s);
+        P->lwork += LP_W_VAR * (uint64_t)P->ns;
+        if (pfa_cd_propagate(P->cd, P->cas, P->ns, P->x)) P->cores_off = 1;
+    }
     if (!P->cores_off) {
         if (!lp_cores(P, until)) return 0;
         if (!P->cores_off) return 1;
@@ -346,7 +353,7 @@ static int lp_moves(LP *P, double until) {
     return 1;
 }
 
-// A flip slice of `secs` nominal seconds of work: the trajectory opened on the original formula, or continued, moved
+// A flip slice of `secs` nominal seconds of flips: the trajectory opened on the original formula, or continued, moved
 // first to the best when the conflict-driven side has improved it since. Not called with the run over.
 static void lp_flip(LP *P, double secs) {
     int nh = P->nh, m = nh + P->ns; double t = lp_wall(P);
@@ -363,8 +370,13 @@ static void lp_flip(LP *P, double secs) {
         } else   // without a hard clause: the kernel as its reference runs it, from its own start (the decimation), which is the run's first assignment
             S = P->ms = ms_open(P->n, m, 0, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, 0, lp_show, P);
     } else if (S->status != 3 && (uint64_t)P->best < S->best_cost) { ms_jump(S, P->bx); P->jumps++; }
-    uint64_t f0 = S->total_flips, used = lp_work(P) - w0;   // the opening and the move are of the slice
-    ms_go(S, 1ULL << 62, S->work + (used < w ? w - used : 0), P->deadline, P->target);
+    // the slice is `w` of flips: the opening and the move to the best are counted on the clock but not taken out of
+    // it. A move is a pass over the whole formula, and on a large instance it is longer than a short slice: taken
+    // out of the slice it left no flip at all whenever the other side had improved, so the flips showed no gain and
+    // kept the smallest share for the whole run.
+    uint64_t f0 = S->total_flips;
+    if (P->wend - lp_work(P) < w) w = P->wend - lp_work(P);
+    ms_go(S, 1ULL << 62, S->work + w, P->deadline, P->target);
     P->slices++; P->flips += (int64_t)(S->total_flips - f0);
     if (S->status != 3) lp_record_at(P, (int64_t)S->best_cost, P->fx, 1, S->t0 - P->t0 + S->best_time, lp_work(P) - S->work + S->best_work);   // status 3: the slice ended before the first flip
     P->t_flip += lp_wall(P) - t;
