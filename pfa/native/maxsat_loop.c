@@ -48,7 +48,7 @@
 #define LP_SW(P, s) ((P)->sw ? (P)->sw[s] : 1)   // soft clause s's weight
 #define LP_UNITS(P) ((P)->best / (P)->gcd)   // the cost in the totalizer's units
 #define LP_FITS(P) ((double)(P)->nleaf * (double)LP_UNITS(P) <= LP_TOT)   // the bound's totalizer can be built
-#define LP_BIG(P) (2.0 * (double)(P)->nleaf * (double)(LP_UNITS(P) - 1) >= LP_PASSES)   // the bound's encoding too large: the passes, the cores before them
+#define LP_BIG(P) ((P)->weighted || 2.0 * (double)(P)->nleaf * (double)(LP_UNITS(P) - 1) >= LP_PASSES)   // the passes, the cores before them: the bound's encoding too large, or weights (the passes then hold the heaviest clauses first and come before the bound whatever its size)
 #define LP_W_VAR 2                 // the loop's own work: a variable of a pass over an assignment or a list of soft clauses,
 #define LP_W_LIT 3                 // a literal of a pass over the soft clauses,
 #define LP_W_ELIM 4                // a literal read by the preprocessing (its ticks)
@@ -401,8 +401,9 @@ static void lp_flip(LP *P, double secs) {
 // sw the soft clauses' positive weights in their order, NULL when every one is 1; no clause empty or with a repeated
 // variable. The cost is the weight of the soft clauses falsified. With weights that differ the bound's totalizer
 // counts a soft clause as many times as its weight over the weights' greatest common divisor (so the bound exists
-// where the weights are small integers, and every size rule reads those leaves), the passes hold the heaviest soft
-// clauses first, the flip kernel runs its weighted rules, and a core adds its lightest clause to the lower bound.
+// where the weights are small integers), the passes hold the heaviest soft clauses first and always come before the
+// bound, which takes over when they stall (measured against the bound by size and against no bound), the flip kernel
+// runs its weighted rules, and a core adds its lightest clause to the lower bound.
 // Runs until `work` units of work are
 // counted (0: no limit), the deadline `seconds` from the call (0: none; with none the run is a function of the seed
 // and the work), a feasible assignment of cost at most target, or the proof that the best is optimal; writes the best

@@ -912,7 +912,8 @@ With soft clauses of unequal weights the same loop runs with the cost a weighted
 rules, Polosat and the passes with the heaviest soft clauses held first, a core adding its lightest clause to the
 lower bound, and the cost bound through the same totalizer with a soft clause counted as many times as its weight,
 which exists where the weights are small integers (a binary adder for the weighted sum was measured and propagates
-too weakly to help). The published results of the
+too weakly to help). With weights the passes always come first and the bound takes over when they stall: holding
+the heaviest clauses first makes the passes the stronger move there. The published results of the
 weighted track are decided by the first assignment: the hybrids that take it from Glucose find none on a sizeable
 share of the instances within the short limit, and Aperture's configurations that take it from a Kissat descendant find one
 on nearly all and lead by that margin. PFA's kernel finds one on most of the instances where the Glucose-based
