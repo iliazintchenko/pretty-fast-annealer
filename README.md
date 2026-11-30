@@ -899,10 +899,11 @@ The standing, at equal wall on one core with the reference built and run on the 
 2026 anytime unweighted set measured so far, PFA's cost is below PASMaxSAT-c's on more instances than it is above
 and equal on the rest, and its evaluation score is higher; against Aperture-KBG only a few instances are measured.
 Against the evaluation's published results of every solver, which come from another machine and so only indicate:
-on the quarter of the set run so far PFA's score is above each solver's, and on several instances its cost is below
-every published one. The set is not run in full. On some instances a solver is still lower, by a wide margin on a
-few with a rugged landscape where every solver's result swings from run to run, and on one where the first core
-call does not end; on a few PFA finds no assignment within the limit where others do. The class is open. With soft
+over the whole set PFA's score is above each solver's, it is at the best known cost on about half of the instances,
+and on a number of them its cost is below every published one. On some instances a solver is still lower, by a wide
+margin on a few with a rugged landscape where every solver's result swings from run to run, and on a few where a
+core-guided solver ends and PFA's cores do not; on one instance PFA finds no assignment within the limit where a
+single solver does. The class is open. With soft
 clauses of unequal weights the loop is not built: the solver there is the flip alone, which matches its own
 reference, the pure local search, and not the hybrids.
 
