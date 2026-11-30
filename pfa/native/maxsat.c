@@ -608,8 +608,19 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
 // counts as one that improved (a try of ms_solve_hard under way is dropped); the bandit's last cost is the new
 // state's, so the move is no reward. Not before the first start (the weights are set there).
 static void ms_jump(MS *S, const uint8_t *x) {
-    memcpy(S->val, x, S->n);
-    ms_init_algo(S);
+    // the variables that differ are flipped one by one when their occurrences are few against a pass over the formula
+    // (the counts of true literals, the scores and the lists follow as in any flip; the flip counts, the stamps and
+    // the flips made stay as they were): on a large formula a pass at every move costs more than a short slice
+    uint64_t occ = 0, nd = 0;
+    for (uint32_t v = 0; v < S->n; v++) if (S->val[v] != x[v]) { nd++; occ += (uint64_t)(S->voff[v + 1] - S->voff[v]); }
+    MS_WORK(S, SCAN, (uint64_t)S->n);
+    if (!S->hard && 2 * (MS_W_FLIP * nd + 2 * MS_W_OCC * occ) < MS_W_PASS * (uint64_t)S->off[S->m]) {
+        for (uint32_t v = 0; v < S->n; v++) if (S->val[v] != x[v]) {
+            uint64_t st = S->stamp ? S->stamp[v] : 0;
+            ms_flip(S, v);
+            S->flips[v]--; S->total_flips--; if (S->stamp) S->stamp[v] = st;
+        }
+    } else { memcpy(S->val, x, S->n); ms_init_algo(S); }
     if (S->nfh || S->cost >= S->best_cost) abort();
     memcpy(S->best, x, S->n); S->best_cost = S->cost; S->status = S->cost == 0 ? 0 : 1;
     S->pre_cost = S->cost; S->skip = 1; S->hard = 0;

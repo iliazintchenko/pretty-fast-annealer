@@ -353,7 +353,7 @@ static int lp_moves(LP *P, double until) {
     return 1;
 }
 
-// A flip slice of `secs` nominal seconds of flips: the trajectory opened on the original formula, or continued, moved
+// A flip slice of `secs` nominal seconds of work: the trajectory opened on the original formula, or continued, moved
 // first to the best when the conflict-driven side has improved it since. Not called with the run over.
 static void lp_flip(LP *P, double secs) {
     int nh = P->nh, m = nh + P->ns; double t = lp_wall(P);
@@ -370,13 +370,13 @@ static void lp_flip(LP *P, double secs) {
         } else   // without a hard clause: the kernel as its reference runs it, from its own start (the decimation), which is the run's first assignment
             S = P->ms = ms_open(P->n, m, 0, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, 0, lp_show, P);
     } else if (S->status != 3 && (uint64_t)P->best < S->best_cost) { ms_jump(S, P->bx); P->jumps++; }
-    // the slice is `w` of flips: the opening and the move to the best are counted on the clock but not taken out of
-    // it. A move is a pass over the whole formula, and on a large instance it is longer than a short slice: taken
-    // out of the slice it left no flip at all whenever the other side had improved, so the flips showed no gain and
+    // the opening and the move to the best are of the slice, but half of it is flips whatever they cost: where a move
+    // was longer than a short slice (a pass over a large formula; the kernel now flips only the variables that
+    // differ) the slice made no flip at all whenever the other side had improved, so the flips showed no gain and
     // kept the smallest share for the whole run.
-    uint64_t f0 = S->total_flips;
-    if (P->wend - lp_work(P) < w) w = P->wend - lp_work(P);
-    ms_go(S, 1ULL << 62, S->work + w, P->deadline, P->target);
+    uint64_t f0 = S->total_flips, used = lp_work(P) - w0, left = used < w / 2 ? w - used : w / 2;
+    if (P->wend - lp_work(P) < left) left = P->wend - lp_work(P);
+    ms_go(S, 1ULL << 62, S->work + left, P->deadline, P->target);
     P->slices++; P->flips += (int64_t)(S->total_flips - f0);
     if (S->status != 3) lp_record_at(P, (int64_t)S->best_cost, P->fx, 1, S->t0 - P->t0 + S->best_time, lp_work(P) - S->work + S->best_work);   // status 3: the slice ended before the first flip
     P->t_flip += lp_wall(P) - t;
