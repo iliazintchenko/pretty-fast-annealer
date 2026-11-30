@@ -9,7 +9,8 @@
 // a slice of conflict-driven moves in the order of TT-Open-WBO-Inc's SAT stage: Polosat (each soft clause the best
 // falsifies tried satisfied) while it yields 2.5 improving models a second, judged once it has run a second in all;
 // Mrs. Beaver passes (the soft clauses in an order, each held satisfied if it can be under those held before) while
-// twice the soft clauses times the cost is a million or more; then the cost bound, an output of a totalizer over the
+// twice the soft clauses times the cost is a million or more, or until they stall where the bound can be built; then
+// the cost bound, an output of a totalizer over the
 // relaxation variables assumed false, until a model or the refutation that proves the best optimal. Before any of
 // these, when the bound's encoding is too large (the passes' condition), the disjoint cores: every soft clause
 // assumed satisfied, the refutation's failed assumptions a core, soft clauses that cannot all hold, which is trimmed
@@ -39,6 +40,7 @@
 #define LP_CALL 1000               // conflicts of one Polosat or pass call
 #define LP_BOUND 20000             // of one call under the bound
 #define LP_CORE 5000               // of one call of the cores' stage after the first, which has LP_CALL
+#define LP_HAND 200                // pass calls in a row without a better best after which the bound takes over, where its totalizer fits
 #define LP_SEC 1e9                 // work units of one nominal second (a unit of MS_W_*, CD_W_*, LP_W_* is about a nanosecond on a mid-sized instance)
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
@@ -61,6 +63,7 @@ typedef struct {
     uint64_t lwork, wend, w_best; int64_t softlits, target;   // the loop's own work, the limit on all work (UINT64_MAX: none), the work at the best
     double polo_ran;                                    // nominal seconds Polosat has run
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
+    int nopass; int64_t pstreak;                        // the passes are over for good (the bound took over); pass calls in a row without a better best
     uint64_t core_end, call_end;                        // the work the stage ends at (0: not begun); the work a conflict-driven call ends at (UINT64_MAX: the run's)
     CD *cd; int root;                                   // the conflict-driven side; the totalizer's first output, -1 before it is built
     EL *el; int kn; uint8_t *xo;                        // the preprocessing (NULL: none), the kernel's count of original variables, the kernel's model over the original ones
@@ -254,7 +257,10 @@ static inline uint32_t lp_rnd(LP *P, uint32_t n) {
 // the best, and held if a model comes back, which becomes the pass's model, given up otherwise; the pass ends when as
 // many are given up as the best costs. Passes 0 and 1 of every four start from the best and after each model move the
 // clauses it satisfies to the front; the others start from the best Polosat ended with. The order is reversed between
-// passes, shuffled before every fourth. Returns 1 when the pass is over.
+// passes, shuffled before every fourth. Returns 1 when the pass is over. After LP_HAND calls in a row without a better
+// best, when the bound's totalizer fits (soft clauses times cost at most LP_TOT), the passes end for good and the
+// bound takes over (Aperture's forced handover): on the instances that end in the passes with a few units left, the
+// passes stall for hundreds of calls while the bound from the same assignment still finds better.
 static int lp_beaver(LP *P, double until) {
     int ns = P->ns, front = P->pass % 4 < 2;
     if (P->pos == 0) {
@@ -269,13 +275,14 @@ static int lp_beaver(LP *P, double until) {
         if (P->csat[i]) { P->nheld++; continue; }
         if (lp_solve(P, P->held, P->nheld + 1, LP_CALL) == 1) {
             P->nheld++; if (front) P->lwork += LP_W_VAR * (uint64_t)(ns - P->pos);
-            lp_record(P, lp_mask(P, P->xo, P->csat), P->xo, 3);
+            if (lp_record(P, lp_mask(P, P->xo, P->csat), P->xo, 3)) P->pstreak = 0; else P->pstreak++;
             if (front) {
                 int k = P->pos, nt = 0;
                 for (int j = P->pos; j < ns; j++) { int s = P->ord[j]; if (P->csat[s]) P->ord[k++] = s; else P->tmp[nt++] = s; }
                 memcpy(P->ord + k, P->tmp, (size_t)nt * sizeof *P->ord);
             }
-        } else if (++P->bad >= P->best) P->pos = ns;
+        } else { P->pstreak++; if (++P->bad >= P->best) P->pos = ns; }
+        if (P->pstreak >= LP_HAND && (int64_t)P->ns * P->best <= LP_TOT) { P->nopass = 1; break; }   // the passes stall and the bound can be built: the bound from here
     }
     if (P->pos < ns) return 0;
     P->pass++; P->pos = 0;
@@ -347,7 +354,7 @@ static int lp_moves(LP *P, double until) {
         if (P->polo_off) { lp_bsat(P); memcpy(P->osat, P->bsat, (size_t)P->ns); }
     }
     while (lp_now(P) < until && !lp_over(P) && !lp_hit(P)) {
-        if (P->mid || 2 * (int64_t)P->ns * (P->best - 1) >= LP_PASSES) P->mid = !lp_beaver(P, until);
+        if (!P->nopass && (P->mid || 2 * (int64_t)P->ns * (P->best - 1) >= LP_PASSES)) P->mid = !lp_beaver(P, until);
         else if (lp_bound(P) == 0) return 0;
     }
     return 1;

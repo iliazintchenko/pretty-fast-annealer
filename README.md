@@ -860,7 +860,9 @@ linked, under one loop.
   best and not anywhere. The move is made under an assumption, in the order of that solver's SAT stage: one soft
   clause the best falsifies held satisfied (Polosat); the soft clauses in an order, each held satisfied if it can be
   under those held before (Mrs. Beaver); and the cost held below the best through a totalizer over the given-up
-  variables, where a model is a better assignment and a refutation proves the best optimal.
+  variables, where a model is a better assignment and a refutation proves the best optimal. When the passes go a
+  long stretch without a better assignment and the bound can be encoded, the bound takes over for good, the
+  handover Aperture forces: the passes stall near the end where the bound from the same assignment still improves.
 - **The core move.** The move of the core-guided solvers (Fu and Malik; Marques-Silva and Planes; the disjoint-core
   phase of Ignatiev, Morgado and Marques-Silva's RC2), which the hybrids above do not make: every soft clause is
   assumed satisfied at once, and when that is refuted the kernel names the assumptions the refutation used, a core,
