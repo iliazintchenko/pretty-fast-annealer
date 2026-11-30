@@ -1513,11 +1513,11 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     one positive int per soft clause, all ones if None. An assignment satisfying every hard clause with the least
     total weight of falsified soft clauses is sought. The solver is the loop over two kernels, the weighted flip
     search and the conflict-driven search, each started from the other's best (see the README); with weights that
-    differ the cost bound is not built and a proof of optimality comes only from the cores. num_steps is the budget
-    in units of counted work, the memory the kernels touch, about a nanosecond each; a run is a function of the seed
-    and the budget. A feasible assignment of cost at most target returns early, and so does the proof that the best
-    is optimal. Returns (cost, assignment), assignment one 0/1 per variable; cost is -1 when no assignment
-    satisfying the hard clauses was found.
+    differ the cost bound is built where the weights are small integers. num_steps is the budget in units of counted
+    work, the memory the kernels touch, about a nanosecond each; a run is a function of the seed and the budget. A
+    feasible assignment of cost at most target returns early, and so does the proof that the best is optimal.
+    Returns (cost, assignment), assignment one 0/1 per variable; cost is -1 when no assignment satisfying the hard
+    clauses was found.
     """
     hard, soft = list(hard), list(soft)
     weights = [1] * len(soft) if weights is None else [int(w) for w in weights]

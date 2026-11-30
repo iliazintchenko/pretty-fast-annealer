@@ -910,13 +910,15 @@ single solver does. The class is open.
 
 With soft clauses of unequal weights the same loop runs with the cost a weighted sum: the flip kernel on its weighted
 rules, Polosat and the passes with the heaviest soft clauses held first, a core adding its lightest clause to the
-lower bound; the cost bound, which needs a weighted encoding, is not built yet. The published results of the
+lower bound, and the cost bound through the same totalizer with a soft clause counted as many times as its weight,
+which exists where the weights are small integers (a binary adder for the weighted sum was measured and propagates
+too weakly to help). The published results of the
 weighted track are decided by the first assignment: the hybrids that take it from Glucose find none on a sizeable
 share of the instances within the short limit, and Aperture's configurations that take it from a Kissat descendant find one
 on nearly all and lead by that margin. PFA's kernel finds one on most of the instances where the Glucose-based
 hybrids find none, and on a sample across every family of that track its score is above each of theirs and below
 Aperture's two Kissat-based configurations; what remains there is the instances whose first assignment needs
-inprocessing, and the weighted bound.
+inprocessing, and a bound for large weights.
 
 ## Usage
 

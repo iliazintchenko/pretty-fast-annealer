@@ -46,7 +46,9 @@
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
 #define LP_POLO_FROM 1.0           // nominal seconds Polosat runs in all before the rate is judged (see lp_polosat)
 #define LP_SW(P, s) ((P)->sw ? (P)->sw[s] : 1)   // soft clause s's weight
-#define LP_BIG(P) ((P)->weighted || 2 * (int64_t)(P)->ns * ((P)->best - 1) >= LP_PASSES)   // the bound's encoding too large (with weights no bound is built)
+#define LP_UNITS(P) ((P)->best / (P)->gcd)   // the cost in the totalizer's units
+#define LP_FITS(P) ((double)(P)->nleaf * (double)LP_UNITS(P) <= LP_TOT)   // the bound's totalizer can be built
+#define LP_BIG(P) (2.0 * (double)(P)->nleaf * (double)(LP_UNITS(P) - 1) >= LP_PASSES)   // the bound's encoding too large: the passes, the cores before them
 #define LP_W_VAR 2                 // the loop's own work: a variable of a pass over an assignment or a list of soft clauses,
 #define LP_W_LIT 3                 // a literal of a pass over the soft clauses,
 #define LP_W_ELIM 4                // a literal read by the preprocessing (its ticks)
@@ -67,6 +69,7 @@ typedef struct {
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
     int nopass; int64_t pstreak;                        // the passes are over for good (the bound took over); pass calls in a row without a better best
     const int64_t *sw; int weighted; int64_t lb;        // the soft clauses' weights (NULL: all one), whether they differ; the cores' lower bound
+    int64_t gcd, nleaf;                                 // the weights' greatest common divisor (1 without weights); the totalizer's leaves, a soft clause weight/gcd of them
     uint64_t core_end, call_end;                        // the work the stage ends at (0: not begun); the work a conflict-driven call ends at (UINT64_MAX: the run's)
     CD *cd; int root;                                   // the conflict-driven side; the totalizer's first output, -1 before it is built
     EL *el; int kn; uint8_t *xo;                        // the preprocessing (NULL: none), the kernel's count of original variables, the kernel's model over the original ones
@@ -172,9 +175,9 @@ static int lp_solve(LP *P, const int32_t *as, int nas, int64_t conflicts) {
 // are (that direction only): from the merged nodes' outputs a_i and b_j, b_j -> o_j, a_i -> o_i, a_i and b_j ->
 // o_(i+j). Returns the last node's first output.
 static int lp_tot(LP *P, int cap) {
-    int ns = P->ns, head = 0, tail = ns;
+    int ns = (int)P->nleaf, head = 0, tail = ns;   // with weights a soft clause is weight/gcd leaves: the outputs count the cost in units of the gcd
     int32_t *first = malloc(2 * (size_t)ns * sizeof *first), *size = malloc(2 * (size_t)ns * sizeof *size), c[3];
-    for (int s = 0; s < ns; s++) { first[s] = P->kn + s; size[s] = 1; }
+    for (int s = 0, at = 0; s < P->ns; s++) for (int64_t k = 0; k < LP_SW(P, s) / P->gcd; k++) { first[at] = P->kn + s; size[at++] = 1; }
     for (; tail - head > 1; head += 2) {
         int a = first[head], na = size[head], b = first[head + 1], nb = size[head + 1];
         int k = na + nb < cap ? na + nb : cap, o = P->cd->n;
@@ -196,15 +199,15 @@ static int lp_tot(LP *P, int cap) {
 // One improving attempt from the best: under the bound, cost < best, when the totalizer is there or fits; else one
 // soft clause the best falsifies tried satisfied. 1 if the best improved, 0 if it is proven optimal, -1 otherwise.
 static int lp_bound(LP *P) {
-    int32_t a; int r, bounded = !P->weighted && (P->root >= 0 || (int64_t)P->ns * P->best <= LP_TOT);
+    int32_t a; int r, bounded = P->root >= 0 || LP_FITS(P);
     if (bounded) {
         if (P->root < 0) {
             double t = lp_wall(P); uint64_t na = P->cd->na;
-            P->root = lp_tot(P, (int)P->best + 1);
+            P->root = lp_tot(P, (int)LP_UNITS(P) + 1);
             P->x = realloc(P->x, (size_t)P->cd->n); P->pref = realloc(P->pref, (size_t)P->cd->n);
             P->pref_ok = 0; P->t_cd += lp_wall(P) - t; P->lwork += 4 * CD_W_WORD * (P->cd->na - na);
         }
-        a = 2 * (P->root + (int)P->best - 1) + 1;
+        a = 2 * (P->root + (int)LP_UNITS(P) - 1) + 1;
         r = lp_solve(P, &a, 1, LP_BOUND);
     } else {
         lp_bsat(P);
@@ -286,7 +289,7 @@ static int lp_beaver(LP *P, double until) {
                 memcpy(P->ord + k, P->tmp, (size_t)nt * sizeof *P->ord);
             }
         } else { P->pstreak++; if ((P->bad += LP_SW(P, i)) >= P->best) P->pos = ns; }
-        if (P->pstreak >= LP_HAND && !P->weighted && (int64_t)P->ns * P->best <= LP_TOT) { P->nopass = 1; break; }   // the passes stall and the bound can be built: the bound from here
+        if (P->pstreak >= LP_HAND && LP_FITS(P)) { P->nopass = 1; break; }   // the passes stall and the bound can be built: the bound from here
     }
     if (P->pos < ns) return 0;
     P->pass++; P->pos = 0;
@@ -396,9 +399,11 @@ static void lp_flip(LP *P, double secs) {
 
 // n variables, m clauses, the nh hard ones first, as literal ranges off[m + 1] into lits (a literal is 2 v + negated);
 // sw the soft clauses' positive weights in their order, NULL when every one is 1; no clause empty or with a repeated
-// variable. The cost is the weight of the soft clauses falsified. With weights that differ the cost bound is not built
-// (the passes and Polosat run throughout, the passes holding the heaviest soft clauses first), the flip kernel runs its
-// weighted rules, and a core adds its lightest clause to the lower bound. Runs until `work` units of work are
+// variable. The cost is the weight of the soft clauses falsified. With weights that differ the bound's totalizer
+// counts a soft clause as many times as its weight over the weights' greatest common divisor (so the bound exists
+// where the weights are small integers, and every size rule reads those leaves), the passes hold the heaviest soft
+// clauses first, the flip kernel runs its weighted rules, and a core adds its lightest clause to the lower bound.
+// Runs until `work` units of work are
 // counted (0: no limit), the deadline `seconds` from the call (0: none; with none the run is a function of the seed
 // and the work), a feasible assignment of cost at most target, or the proof that the best is optimal; writes the best
 // assignment to best_out (0/1 per variable) and returns its cost, -1 if no assignment satisfying the hard clauses was
@@ -420,6 +425,13 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     int ns = m - nh;
     P->n = n; P->nh = nh; P->ns = ns; P->flags = flags; P->off = off; P->lits = lits; P->target = target; P->sw = sw;
     for (int s = 0; sw && s < ns; s++) if (sw[s] != sw[0]) P->weighted = 1;
+    P->gcd = 1; P->nleaf = ns;
+    if (P->weighted) {   // the totalizer's leaves: a soft clause counted weight/gcd times (too many where the weights are large: no bound then, the passes)
+        int64_t g = 0; double leaves = 0;
+        for (int s = 0; s < ns; s++) { int64_t x = sw[s], y = g; while (y) { int64_t t = x % y; x = y; y = t; } g = x; }
+        for (int s = 0; s < ns; s++) leaves += (double)(sw[s] / g);
+        P->gcd = g; P->nleaf = leaves < 4e18 ? (int64_t)leaves : INT64_MAX / 4;
+    }
     P->t0 = ms_now(); P->deadline = seconds > 0 ? P->t0 + seconds : 0; P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
     P->softlits = off[m] - off[nh];
     P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX;
