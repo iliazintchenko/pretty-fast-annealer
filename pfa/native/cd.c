@@ -16,7 +16,8 @@
 // false literals: the arena is copied compact and the watches rebuilt from it, so no clause reference outlives it.
 // Chronological backtracking (Nadel and Ryvchin, SAT 2018; Möhle and Biere, SAT 2019), from the papers: when the level
 // the learned clause is unit at lies more than CD_CHRONO levels below the conflict's, the search goes back one level
-// only and the trail below stays, not unassigned and propagated again. What that changes: an implied literal's level
+// only and the trail below stays, not unassigned and propagated again (after the first CD_CHRONO_C conflicts, or
+// before them where the jump would undo more than CD_CHRONO_BIG literals: see cd_back). What that changes: an implied literal's level
 // is the highest level among the other literals of its reason, which can be below the current one, so the trail is no
 // longer in level order; going back to a level keeps the literals of lower levels that lie above its start, moved
 // down in order, and propagates them again (a clause one of them left watched as satisfied may have lost the literal
@@ -43,7 +44,9 @@
 #define CD_SHIFT 3
 #define CD_LQ 50                   // LBDs averaged for the restart
 #define CD_TQ 5000                 // trail sizes averaged for its postponement
-#define CD_CHRONO 100              // levels between the conflict and the jump's target past which the search goes back one level only
+#define CD_CHRONO 100              // levels between the conflict and the jump's target past which the search goes back one level only,
+#define CD_CHRONO_C 4000           // once this many conflicts have been met (Nadel and Ryvchin's C),
+#define CD_CHRONO_BIG 100000       // or before them when the jump would undo more literals than this
 // The work counted (S->work), the search's clock: a literal propagated, a watch visited, a clause read (in
 // propagation, as a reason, in a reduction), a literal scanned in one, a literal of the derivation, a literal
 // unassigned, a decision, a word of the arena copied, a variable of a pass over all of them. The weights are fixed
@@ -464,8 +467,12 @@ int pfa_cd_add(CD *S, const int32_t *lits, int n) {
 void pfa_cd_prefer(CD *S, const uint8_t *val, int n) { assert(n <= S->n); memcpy(S->pref, val, (size_t)n); }
 
 // The level to go back to from a conflict at the current level whose clause is unit at level jump: one level only
-// when the jump is longer than the distance and does not end among the assumptions' levels.
+// when the jump is longer than the distance and does not end among the assumptions' levels. Not in the first
+// CD_CHRONO_C conflicts unless the jump would undo more than CD_CHRONO_BIG literals: keeping the trail is what a
+// huge trail needs from the first conflict, and on a small one it kept stale decisions and cost a first assignment
+// that the plain jump finds in a few thousand conflicts.
 static inline int cd_back(const CD *S, int jump) {
+    if (S->conflicts < CD_CHRONO_C && S->ntrail - S->lim[jump] <= CD_CHRONO_BIG) return jump;
     return jump >= S->nassume && S->nlim - jump > CD_CHRONO ? S->nlim - 1 : jump;
 }
 // Back to level 0 and what is left there from above propagated; 0 if that refutes the formula.
