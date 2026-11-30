@@ -60,6 +60,7 @@ typedef struct {
     uint64_t lwork, wend, w_best; int64_t softlits, target;   // the loop's own work, the limit on all work (UINT64_MAX: none), the work at the best
     double polo_ran;                                    // nominal seconds Polosat has run
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
+    uint64_t core_end, call_end;                        // the work the stage ends at (0: not begun); the work a conflict-driven call ends at (UINT64_MAX: the run's)
     CD *cd; int root;                                   // the conflict-driven side; the totalizer's first output, -1 before it is built
     EL *el; int kn; uint8_t *xo;                        // the preprocessing (NULL: none), the kernel's count of original variables, the kernel's model over the original ones
     int64_t best; uint8_t *bx, *bsat; int bsat_ok, pref_ok;   // the best cost (-1: none) and assignment, the soft clauses it satisfies
@@ -150,7 +151,8 @@ static int lp_solve(LP *P, const int32_t *as, int nas, int64_t conflicts) {
     double t = lp_wall(P);
     lp_prefer(P);
     uint64_t w = lp_work(P);
-    int r = w >= P->wend ? -1 : pfa_cd_solve(P->cd, as, nas, conflicts, P->wend == UINT64_MAX ? 0 : P->cd->work + (P->wend - w), P->deadline);
+    uint64_t lim = P->call_end < P->wend ? P->call_end : P->wend;
+    int r = w >= lim ? -1 : pfa_cd_solve(P->cd, as, nas, conflicts, lim == UINT64_MAX ? 0 : P->cd->work + (lim - w), P->deadline);
     P->calls++;
     if (r == 1) { pfa_cd_model(P->cd, P->x); lp_orig(P); P->models++; P->lwork += LP_W_VAR * (uint64_t)(P->cd->n + P->n); }
     P->t_cd += lp_wall(P) - t;
@@ -288,11 +290,16 @@ static int lp_beaver(LP *P, double until) {
 // the core, while it shrinks by a tenth or more, at most three times), its clauses are assumed no longer and the
 // lower bound rises by one. A model ends the stage: it satisfies every soft clause outside the cores. A call at its
 // limit ends it too; the first call has LP_CALL conflicts, so where no core comes at once the stage costs little.
+// The stage has a budget, as much work as the run did before it, and its calls are cut there: on an instance where a
+// call under every assumption is slow the cores come too slowly to end, and the other moves would wait for nothing.
 // The restarts of these calls keep the assumptions' levels (there can be millions). Returns 0 when the lower bound
 // reaches the best.
 static int lp_cores(LP *P, double until) {
     int ns = P->ns;
+    if (!P->core_end) P->core_end = 2 * lp_work(P);
+    P->call_end = P->core_end;
     while (!P->cores_off && lp_now(P) < until && !lp_over(P) && !lp_hit(P)) {
+        if (lp_work(P) >= P->core_end) { P->cores_off = 1; break; }
         int k = 0;
         for (int s = 0; s < ns; s++) if (!P->relaxed[s]) P->cas[k++] = lp_keep(P, s);
         P->lwork += LP_W_VAR * (uint64_t)ns;
@@ -311,10 +318,11 @@ static int lp_cores(LP *P, double until) {
             for (int i = 0; i < n; i++) { int s = (cur[i] >> 1) - P->kn; if (s >= 0 && s < ns) P->relaxed[s] = 1; }
             free(cur);
             P->ncores++;
-            if (P->best >= 0 && P->ncores >= P->best) { P->cd->keep = 0; return 0; }
+            if (P->best >= 0 && P->ncores >= P->best) { P->cd->keep = 0; P->call_end = UINT64_MAX; return 0; }
         } else if (!lp_over(P)) P->cores_off = 1;
         P->cd->keep = 0;
     }
+    P->call_end = UINT64_MAX;
     return 1;
 }
 
@@ -376,7 +384,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     P->n = n; P->nh = nh; P->ns = ns; P->flags = flags; P->off = off; P->lits = lits; P->target = target;
     P->t0 = ms_now(); P->deadline = seconds > 0 ? P->t0 + seconds : 0; P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
     P->softlits = off[m] - off[nh];
-    P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1;
+    P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX;
     size_t sz = (size_t)ns + 1;
     P->bx = malloc((size_t)n + 1); P->fx = malloc((size_t)n + 1); P->xo = malloc((size_t)n + 1); P->x = malloc((size_t)n + sz); P->pref = malloc((size_t)n + sz);
     P->bsat = malloc(sz); P->xsat = malloc(sz); P->csat = malloc(sz); P->osat = malloc(sz);
