@@ -1,4 +1,4 @@
-// Unweighted partial Max-SAT, the loop over the two kernels: the flip search (maxsat.c) and the conflict-driven search
+// Partial Max-SAT, with or without weights, the loop over the two kernels: the flip search (maxsat.c) and the conflict-driven search
 // (cd.c), which holds the hard clauses and every soft clause with a relaxation variable (true: the clause is given up).
 // The loop's clock is counted work, not time: each kernel counts what it touches (MS_W_*, CD_W_*) in one unit, about
 // a nanosecond on a mid-sized instance, and LP_SEC = 1e9 of them are a nominal second; every slice, share and rate
@@ -45,6 +45,8 @@
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
 #define LP_POLO_FROM 1.0           // nominal seconds Polosat runs in all before the rate is judged (see lp_polosat)
+#define LP_SW(P, s) ((P)->sw ? (P)->sw[s] : 1)   // soft clause s's weight
+#define LP_BIG(P) ((P)->weighted || 2 * (int64_t)(P)->ns * ((P)->best - 1) >= LP_PASSES)   // the bound's encoding too large (with weights no bound is built)
 #define LP_W_VAR 2                 // the loop's own work: a variable of a pass over an assignment or a list of soft clauses,
 #define LP_W_LIT 3                 // a literal of a pass over the soft clauses,
 #define LP_W_ELIM 4                // a literal read by the preprocessing (its ticks)
@@ -64,6 +66,7 @@ typedef struct {
     double polo_ran;                                    // nominal seconds Polosat has run
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
     int nopass; int64_t pstreak;                        // the passes are over for good (the bound took over); pass calls in a row without a better best
+    const int64_t *sw; int weighted; int64_t lb;        // the soft clauses' weights (NULL: all one), whether they differ; the cores' lower bound
     uint64_t core_end, call_end;                        // the work the stage ends at (0: not begun); the work a conflict-driven call ends at (UINT64_MAX: the run's)
     CD *cd; int root;                                   // the conflict-driven side; the totalizer's first output, -1 before it is built
     EL *el; int kn; uint8_t *xo;                        // the preprocessing (NULL: none), the kernel's count of original variables, the kernel's model over the original ones
@@ -88,14 +91,14 @@ static inline int lp_over(const LP *P) { return lp_work(P) >= P->wend || (P->dea
 static inline int32_t lp_keep(const LP *P, int s) { return 2 * (P->kn + s) + 1; }   // the literal: soft clause s is not given up
 static inline int lp_hit(const LP *P) { return P->best >= 0 && P->best <= P->target; }   // the target reached: the run is over
 
-// Which soft clauses x satisfies, into sat; returns how many it does not.
+// Which soft clauses x satisfies, into sat; returns the weight of those it does not (their count without weights).
 static int64_t lp_mask(LP *P, const uint8_t *x, uint8_t *sat) {
     int64_t cost = 0;
     P->lwork += LP_W_LIT * (uint64_t)P->softlits;
     for (int s = 0; s < P->ns; s++) {
         int t = 0;
         for (int32_t p = P->off[P->nh + s]; p < P->off[P->nh + s + 1] && !t; p++) t = x[P->lits[p] >> 1] != (P->lits[p] & 1);
-        sat[s] = (uint8_t)t; cost += !t;
+        sat[s] = (uint8_t)t; if (!t) cost += LP_SW(P, s);
     }
     return cost;
 }
@@ -193,7 +196,7 @@ static int lp_tot(LP *P, int cap) {
 // One improving attempt from the best: under the bound, cost < best, when the totalizer is there or fits; else one
 // soft clause the best falsifies tried satisfied. 1 if the best improved, 0 if it is proven optimal, -1 otherwise.
 static int lp_bound(LP *P) {
-    int32_t a; int r, bounded = P->root >= 0 || (int64_t)P->ns * P->best <= LP_TOT;
+    int32_t a; int r, bounded = !P->weighted && (P->root >= 0 || (int64_t)P->ns * P->best <= LP_TOT);
     if (bounded) {
         if (P->root < 0) {
             double t = lp_wall(P); uint64_t na = P->cd->na;
@@ -205,7 +208,8 @@ static int lp_bound(LP *P) {
         r = lp_solve(P, &a, 1, LP_BOUND);
     } else {
         lp_bsat(P);
-        int64_t k = P->calls % P->best; int s = 0;
+        int64_t nf = 0; for (int t = 0; t < P->ns; t++) nf += !P->bsat[t];
+        int64_t k = P->calls % nf; int s = 0;
         for (;; s++) if (!P->bsat[s] && k-- == 0) break;
         a = lp_keep(P, s);
         r = lp_solve(P, &a, 1, LP_CALL);
@@ -281,8 +285,8 @@ static int lp_beaver(LP *P, double until) {
                 for (int j = P->pos; j < ns; j++) { int s = P->ord[j]; if (P->csat[s]) P->ord[k++] = s; else P->tmp[nt++] = s; }
                 memcpy(P->ord + k, P->tmp, (size_t)nt * sizeof *P->ord);
             }
-        } else { P->pstreak++; if (++P->bad >= P->best) P->pos = ns; }
-        if (P->pstreak >= LP_HAND && (int64_t)P->ns * P->best <= LP_TOT) { P->nopass = 1; break; }   // the passes stall and the bound can be built: the bound from here
+        } else { P->pstreak++; if ((P->bad += LP_SW(P, i)) >= P->best) P->pos = ns; }
+        if (P->pstreak >= LP_HAND && !P->weighted && (int64_t)P->ns * P->best <= LP_TOT) { P->nopass = 1; break; }   // the passes stall and the bound can be built: the bound from here
     }
     if (P->pos < ns) return 0;
     P->pass++; P->pos = 0;
@@ -325,10 +329,11 @@ static int lp_cores(LP *P, double until) {
                 memcpy(cur, c, (size_t)m * sizeof *cur); n = m;
                 if (!small) break;
             }
-            for (int i = 0; i < n; i++) { int s = (cur[i] >> 1) - P->kn; if (s >= 0 && s < ns) P->relaxed[s] = 1; }
+            int64_t least = INT64_MAX;   // the core's lightest clause: what the core adds to the lower bound
+            for (int i = 0; i < n; i++) { int s = (cur[i] >> 1) - P->kn; if (s >= 0 && s < ns) { P->relaxed[s] = 1; if (LP_SW(P, s) < least) least = LP_SW(P, s); } }
             free(cur);
-            P->ncores++;
-            if (P->best >= 0 && P->ncores >= P->best) { P->cd->keep = 0; P->call_end = UINT64_MAX; return 0; }
+            P->ncores++; if (least != INT64_MAX) P->lb += least;
+            if (P->best >= 0 && P->lb >= P->best) { P->cd->keep = 0; P->call_end = UINT64_MAX; return 0; }
         } else if (!lp_over(P)) P->cores_off = 1;
         P->cd->keep = 0;
     }
@@ -338,7 +343,7 @@ static int lp_cores(LP *P, double until) {
 
 // The conflict-driven moves until `until`, their place kept. Returns 0 once the best is proven optimal.
 static int lp_moves(LP *P, double until) {
-    if (!P->cores_off && !P->ncores && 2 * (int64_t)P->ns * (P->best - 1) < LP_PASSES) P->cores_off = 1;   // the bound's encoding fits: no cores
+    if (!P->cores_off && !P->ncores && !LP_BIG(P)) P->cores_off = 1;   // the bound's encoding fits: no cores
     if (!P->cores_off && !P->core_end) {   // the probe: every soft clause assumed satisfied must conflict by unit propagation alone
         for (int s = 0; s < P->ns; s++) P->cas[s] = lp_keep(P, s);
         P->lwork += LP_W_VAR * (uint64_t)P->ns;
@@ -354,7 +359,7 @@ static int lp_moves(LP *P, double until) {
         if (P->polo_off) { lp_bsat(P); memcpy(P->osat, P->bsat, (size_t)P->ns); }
     }
     while (lp_now(P) < until && !lp_over(P) && !lp_hit(P)) {
-        if (!P->nopass && (P->mid || 2 * (int64_t)P->ns * (P->best - 1) >= LP_PASSES)) P->mid = !lp_beaver(P, until);
+        if (!P->nopass && (P->mid || LP_BIG(P))) P->mid = !lp_beaver(P, until);
         else if (lp_bound(P) == 0) return 0;
     }
     return 1;
@@ -369,10 +374,10 @@ static void lp_flip(LP *P, double secs) {
     MS *S = P->ms;
     if (!S) {
         P->kw = malloc((size_t)(m + 1) * sizeof *P->kw);
-        for (int c = 0; c < m; c++) P->kw[c] = c >= nh;
+        for (int c = 0; c < m; c++) P->kw[c] = c >= nh ? LP_SW(P, c - nh) : 0;
         P->lwork += LP_W_VAR * (uint64_t)P->off[m];
         if (nh) {
-            S = P->ms = ms_open(P->n, m, nh, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->bx, LP_KFLAGS, lp_show, P);
+            S = P->ms = ms_open(P->n, m, nh, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->bx, P->weighted ? MS_F_STAY : LP_KFLAGS, lp_show, P);   // with weights the kernel's own weighted rules
             S->max_tries_wo = UINT64_MAX; S->from_best = 1; S->geo = LP_GEO;
         } else   // without a hard clause: the kernel as its reference runs it, from its own start (the decimation), which is the run's first assignment
             S = P->ms = ms_open(P->n, m, 0, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, 0, lp_show, P);
@@ -390,7 +395,10 @@ static void lp_flip(LP *P, double secs) {
 }
 
 // n variables, m clauses, the nh hard ones first, as literal ranges off[m + 1] into lits (a literal is 2 v + negated);
-// every soft clause of weight one; no clause empty or with a repeated variable. Runs until `work` units of work are
+// sw the soft clauses' positive weights in their order, NULL when every one is 1; no clause empty or with a repeated
+// variable. The cost is the weight of the soft clauses falsified. With weights that differ the cost bound is not built
+// (the passes and Polosat run throughout, the passes holding the heaviest soft clauses first), the flip kernel runs its
+// weighted rules, and a core adds its lightest clause to the lower bound. Runs until `work` units of work are
 // counted (0: no limit), the deadline `seconds` from the call (0: none; with none the run is a function of the seed
 // and the work), a feasible assignment of cost at most target, or the proof that the best is optimal; writes the best
 // assignment to best_out (0/1 per variable) and returns its cost, -1 if no assignment satisfying the hard clauses was
@@ -400,11 +408,18 @@ static void lp_flip(LP *P, double secs) {
 // slices, 11 conflict-driven calls, 12 their models, the flip trajectory's 13 moves to the other side's assignment,
 // 14 tries, 15 starts from a random assignment, 16 own best cost (-1: none), 17 seconds in flip slices, 18 in
 // conflict-driven calls, 19 improvements.
-int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t *lits, uint64_t work, double seconds, int64_t target,
+static const int64_t *lp_sort_w;
+static int lp_by_weight(const void *a, const void *b) {   // heavier first, then by index
+    int32_t i = *(const int32_t *)a, j = *(const int32_t *)b; int64_t x = lp_sort_w[i], y = lp_sort_w[j];
+    return x > y ? -1 : x < y ? 1 : (i > j) - (i < j);
+}
+
+int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *sw, uint64_t work, double seconds, int64_t target,
                          uint64_t seed, int flags, uint8_t *best_out, double *trace, long ntrace, double *stats) {
     LP L, *P = &L; memset(P, 0, sizeof L);
     int ns = m - nh;
-    P->n = n; P->nh = nh; P->ns = ns; P->flags = flags; P->off = off; P->lits = lits; P->target = target;
+    P->n = n; P->nh = nh; P->ns = ns; P->flags = flags; P->off = off; P->lits = lits; P->target = target; P->sw = sw;
+    for (int s = 0; sw && s < ns; s++) if (sw[s] != sw[0]) P->weighted = 1;
     P->t0 = ms_now(); P->deadline = seconds > 0 ? P->t0 + seconds : 0; P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
     P->softlits = off[m] - off[nh];
     P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX;
@@ -415,6 +430,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     P->order = malloc(sz * sizeof *P->order); P->ord = malloc(sz * sizeof *P->ord);
     P->held = malloc(sz * sizeof *P->held); P->tmp = malloc(sz * sizeof *P->tmp);
     for (int s = 0; s < ns; s++) P->order[s] = s;
+    if (P->weighted) { lp_sort_w = sw; qsort(P->order, (size_t)ns, sizeof *P->order, lp_by_weight); }   // the passes hold the heaviest soft clauses first
     P->relaxed = calloc(sz, 1); P->cas = malloc(sz * sizeof *P->cas);
 
     // without a hard clause the first assignment is the flip kernel's, from its own start, at once

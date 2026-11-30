@@ -178,9 +178,9 @@ _lib.pfa_maxsat_run.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, 
 _lib.pfa_maxsat_run.restype = ctypes.c_int64
 _lib.pfa_maxsat_run_from.argtypes = _lib.pfa_maxsat_run.argtypes + [_u8]   # ... and the assignment the first try starts from
 _lib.pfa_maxsat_run_from.restype = ctypes.c_int64
-# the loop over the two kernels (unweighted): n, m, hard clauses, off, lits, work in all, seconds, target, seed, flags,
-# the best assignment out, the trace out and its length, stats
-_lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
+# the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all, seconds,
+# target, seed, flags, the best assignment out, the trace out and its length, stats
+_lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
                                   ctypes.c_uint64, ctypes.c_int, _u8, ctypes.c_void_p, ctypes.c_long, _f64]
 _lib.pfa_maxsat_solve.restype = ctypes.c_int64
 _lib.pfa_shop_gt.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, _i32]
@@ -1511,13 +1511,13 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     Weighted partial Max-SAT: hard and soft are lists of clauses, a clause a sequence of nonzero ints in the DIMACS
     convention (the sign the polarity, variables numbered from 1; variables defaults to the largest named); weights
     one positive int per soft clause, all ones if None. An assignment satisfying every hard clause with the least
-    total weight of falsified soft clauses is sought. When the soft clauses all weigh the same the solver is the loop
-    over two kernels, the weighted flip search and the conflict-driven search, each started from the other's best;
-    with unequal weights it is the flip search alone (see the README). num_steps is the budget in units of counted
-    work, the memory the kernels touch, about a nanosecond each; a run is a function of the seed and the budget. A
-    feasible assignment of cost at most target returns early, and so does the proof that the best is optimal.
-    Returns (cost, assignment), assignment one 0/1 per variable; cost is -1 when no assignment satisfying the hard
-    clauses was found.
+    total weight of falsified soft clauses is sought. The solver is the loop over two kernels, the weighted flip
+    search and the conflict-driven search, each started from the other's best (see the README); with weights that
+    differ the cost bound is not built and a proof of optimality comes only from the cores. num_steps is the budget
+    in units of counted work, the memory the kernels touch, about a nanosecond each; a run is a function of the seed
+    and the budget. A feasible assignment of cost at most target returns early, and so does the proof that the best
+    is optimal. Returns (cost, assignment), assignment one 0/1 per variable; cost is -1 when no assignment
+    satisfying the hard clauses was found.
     """
     hard, soft = list(hard), list(soft)
     weights = [1] * len(soft) if weights is None else [int(w) for w in weights]
@@ -1532,10 +1532,11 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     best, st = np.zeros(max(n, 1), dtype=np.uint8), np.zeros(20)
     rng = int(np.random.default_rng(seed).integers(1, 2**63))
     unit = int(w[nh]) if nh < len(w) else 1
-    if np.all(w[nh:] == unit):   # every soft clause the same weight: the count of falsified ones, by the loop
-        cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, int(num_steps), 0.0, int(target) // unit, rng, 0, best, None, 0, st)
+    if np.all(w[nh:] == unit):   # every soft clause the same weight: the count of falsified ones
+        cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, None, int(num_steps), 0.0, int(target) // unit, rng, 0, best, None, 0, st)
         return int(cost) * unit if cost >= 0 else -1, best
-    cost = _lib.pfa_maxsat_run(n, len(w), nh, off, lits, w, None, 10_000_000, 2**62, int(num_steps), 0.0, int(target), rng, best, None, 0, st)
+    sw = np.ascontiguousarray(w[nh:], dtype=np.int64)
+    cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, int(target), rng, 0, best, None, 0, st)
     return int(cost), best
 
 
