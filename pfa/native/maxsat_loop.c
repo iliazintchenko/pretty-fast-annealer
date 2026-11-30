@@ -4,7 +4,8 @@
 // a nanosecond on a mid-sized instance, and LP_SEC = 1e9 of them are a nominal second; every slice, share and rate
 // below is in nominal seconds, so the search is a function of the seed and the budget is the work in all. The wall
 // clock is read for the optional deadline alone (it ends the run) and for the times reported.
-// The first assignment is the conflict-driven side's first model. Then cycles of 4 s: a slice of the flip kernel, and
+// The first assignment is the conflict-driven side's first model; without a hard clause, where every assignment is
+// one, it is the flip kernel's own start, before the conflict-driven side is loaded. Then cycles of 4 s: a slice of the flip kernel, and
 // a slice of conflict-driven moves in the order of TT-Open-WBO-Inc's SAT stage: Polosat (each soft clause the best
 // falsifies tried satisfied) while it yields 2.5 improving models a second, judged once it has run a second in all;
 // Mrs. Beaver passes (the soft clauses in an order, each held satisfied if it can be under those held before) while
@@ -352,12 +353,15 @@ static void lp_flip(LP *P, double secs) {
     uint64_t w0 = lp_work(P), w = (uint64_t)(fmax(0.05, secs) * LP_SEC);
     if (P->wend - w0 < w) w = P->wend - w0;
     MS *S = P->ms;
-    if (!S) {   // without a hard clause the kernel's own non-partial rules
+    if (!S) {
         P->kw = malloc((size_t)(m + 1) * sizeof *P->kw);
         for (int c = 0; c < m; c++) P->kw[c] = c >= nh;
         P->lwork += LP_W_VAR * (uint64_t)P->off[m];
-        S = P->ms = ms_open(P->n, m, nh, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->bx, nh ? LP_KFLAGS : MS_F_STAY, lp_show, P);
-        S->max_tries_wo = UINT64_MAX; S->from_best = 1; S->geo = LP_GEO;
+        if (nh) {
+            S = P->ms = ms_open(P->n, m, nh, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->bx, LP_KFLAGS, lp_show, P);
+            S->max_tries_wo = UINT64_MAX; S->from_best = 1; S->geo = LP_GEO;
+        } else   // without a hard clause: the kernel as its reference runs it, from its own start (the decimation), which is the run's first assignment
+            S = P->ms = ms_open(P->n, m, 0, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, 0, lp_show, P);
     } else if (S->status != 3 && (uint64_t)P->best < S->best_cost) { ms_jump(S, P->bx); P->jumps++; }
     uint64_t f0 = S->total_flips, used = lp_work(P) - w0;   // the opening and the move are of the slice
     ms_go(S, 1ULL << 62, S->work + (used < w ? w - used : 0), P->deadline, P->target);
@@ -394,6 +398,8 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     for (int s = 0; s < ns; s++) P->order[s] = s;
     P->relaxed = calloc(sz, 1); P->cas = malloc(sz * sizeof *P->cas);
 
+    // without a hard clause the first assignment is the flip kernel's, from its own start, at once
+    if (!nh && !(flags & LP_F_CD) && !lp_over(P)) lp_flip(P, LP_CYCLE * 0.5);
     // the preprocessing of the hard clauses (cd_elim.c), every variable of a soft clause frozen
     EL *E = NULL;
     P->kn = n;
@@ -433,11 +439,13 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     P->lwork += 4 * CD_W_WORD * S->na; P->cd = S;   // the loading
     if (E) el_trim(E);
     // the first model: no forced values, every variable first tried false
-    int done = 0, r = lp_over(P) ? -1 : pfa_cd_solve(S, NULL, 0, -1, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline);
-    P->t_cd = lp_wall(P);
+    int done = 0, r = 1;
+    if (P->best < 0) {
+        r = lp_over(P) ? -1 : pfa_cd_solve(S, NULL, 0, -1, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline);
+        P->t_cd = lp_wall(P);
+        if (r == 1) { pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0); }
+    }
     if (r == 1) {
-        pfa_cd_model(S, P->x); lp_orig(P);
-        lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0);
         double share = 0.5, gf = 1, gc = 1;
         if (flags & LP_F_CD) done = !lp_moves(P, INFINITY);
         else while (!lp_over(P) && !lp_hit(P) && !done) {   // the gains are per nominal second of work

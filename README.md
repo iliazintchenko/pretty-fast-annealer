@@ -873,7 +873,8 @@ linked, under one loop.
   hybrids' result and the core-guided solvers'.
 - **The loop.** The clock is counted work, not time: both kernels count the memory they touch in one unit, and every
   slice, share and rate of the loop is read off that count, so a run is a function of the seed and the budget and is
-  the same on any machine under any load. The first assignment is the conflict-driven side's first model. Then
+  the same on any machine under any load. The first assignment is the conflict-driven side's first model, or,
+  when there is no hard clause and every assignment is one, the flip kernel's own greedy start at once. Then
   cycles of a slice of flips and a slice of conflict-driven moves, the cycle shared in proportion to each side's
   recent gain per unit of work. Each side starts from the other's best: the flips are one trajectory kept across
   slices with its weights, counts and bandit, moved to the conflict-driven side's assignment when that is better
