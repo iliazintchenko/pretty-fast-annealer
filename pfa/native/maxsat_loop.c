@@ -52,7 +52,7 @@
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
 #define LP_POLO_FROM 1.0           // nominal seconds Polosat runs in all before the rate is judged (see lp_polosat)
 #define LP_SW(P, s) ((P)->sw ? (P)->sw[s] : 1)   // soft clause s's weight
-#define LP_UNITS(P) ((P)->best / (P)->gcd)   // the cost in the totalizer's units
+#define LP_UNITS(P) ((P)->coarse ? (P)->cub : (P)->best / (P)->gcd)   // the cost in the totalizer's units (at a coarse resolution: the bound's own count)
 #define LP_FITS(P) ((double)(P)->nleaf * (double)LP_UNITS(P) <= LP_TOT)   // the bound's totalizer can be built
 #define LP_BIG(P) ((P)->weighted || 2.0 * (double)(P)->nleaf * (double)(LP_UNITS(P) - 1) >= LP_PASSES)   // the passes, the cores before them: the bound's encoding too large, or weights (the passes then hold the heaviest clauses first and come before the bound whatever its size)
 #define LP_W_VAR 2                 // the loop's own work: a variable of a pass over an assignment or a list of soft clauses,
@@ -73,6 +73,7 @@ typedef struct {
     uint64_t lwork, wend, w_best; int64_t softlits, target;   // the loop's own work, the limit on all work (UINT64_MAX: none), the work at the best
     double polo_ran;                                    // nominal seconds Polosat has run
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
+    int64_t gcd0, nleaf0, cub, res_max, lv_no; int coarse;   // the bound's resolution (lp_level): gcd and nleaf as first computed; the coarse cost the bound stands at; the resolution refuted (0: none); the best at which no level fitted (-1: none); gcd is a resolution coarser than gcd0
     int nopass; int64_t pstreak;                        // the passes are over for good (the bound took over); pass calls in a row without a better best
     const int64_t *sw; int weighted; int64_t lb;        // the soft clauses' weights (NULL: all one), whether they differ; the cores' lower bound
     int64_t gcd, nleaf;                                 // the weights' greatest common divisor (1 without weights); the totalizer's leaves, a soft clause weight/gcd of them
@@ -202,10 +203,44 @@ static int lp_tot(LP *P, int cap) {
     return root;
 }
 
+// The bound's resolution (Demirovic and Stuckey's varying resolution, CP 2019; the linear search of Loandra): with
+// weights the counting encoding has weight/gcd leaves per soft clause, which is too many when the weights are large
+// (every objective that is a binary register: weights 1, 2, 4, ...). At the resolution r a soft clause counts as
+// floor(weight / r) leaves, the clauses lighter than r as none, and the bound is on the coarse cost, the leaves of the
+// clauses given up: below the coarse cost of the last model. The level taken is the finest r = 2 gcd, 4 gcd, ...
+// whose leaves times the best's coarse cost fit LP_TOT, and only where the exact bound (r = gcd) does not fit: where
+// it does the run is as without this. A model under a coarse bound need not cost less than the best: it is recorded
+// only if it does, and the bound moves below its coarse cost either way. A refutation at a coarse level proves
+// nothing about the best: the level is over, a finer one is taken if one fits now (the coarse cost has fallen
+// since), and otherwise the passes run again. Returns whether the bound can be built; sets gcd, nleaf, coarse, cub.
+static int lp_level(LP *P) {
+    if (P->root >= 0) return 1;
+    P->gcd = P->gcd0; P->nleaf = P->nleaf0; P->coarse = 0;   // a level set by an earlier call and not built is chosen again from the best as it is now
+    if (!P->weighted || LP_FITS(P)) return LP_FITS(P);       // the exact bound where it fits: nothing below is run or counted
+    if (P->lv_no == P->best) return 0;
+    lp_bsat(P);
+    for (int64_t res = 2 * P->gcd0; !P->res_max || res < P->res_max; res *= 2) {
+        double leaves = 0; int64_t units = 0;
+        P->lwork += LP_W_VAR * (uint64_t)P->ns;
+        for (int s = 0; s < P->ns; s++) { int64_t k = P->sw[s] / res; leaves += (double)k; if (!P->bsat[s]) units += k; }
+        if (units == 0) break;   // the best gives up no clause this heavy: nothing to bound from here up
+        if (leaves * (double)units <= LP_TOT) { P->gcd = res; P->nleaf = (int64_t)leaves; P->coarse = 1; P->cub = units; return 1; }
+    }
+    P->lv_no = P->best;
+    return 0;
+}
+// The coarse level is over (refuted, or its count at zero): its totalizer is used no longer (its clauses stay, they
+// only imply its outputs), a finer level is taken if one fits, and otherwise the passes run again.
+static void lp_level_end(LP *P) {
+    P->res_max = P->gcd; P->root = -1; P->coarse = 0; P->pref_ok = 0; P->gcd = P->gcd0; P->nleaf = P->nleaf0;
+    if (!lp_level(P)) { P->nopass = 0; P->pstreak = 0; }
+}
+
+
 // One improving attempt from the best: under the bound, cost < best, when the totalizer is there or fits; else one
 // soft clause the best falsifies tried satisfied. 1 if the best improved, 0 if it is proven optimal, -1 otherwise.
 static int lp_bound(LP *P) {
-    int32_t a; int r, bounded = P->root >= 0 || LP_FITS(P);
+    int32_t a; int r, bounded = lp_level(P);
     if (bounded) {
         if (P->root < 0) {
             double t = lp_wall(P); uint64_t na = P->cd->na;
@@ -223,7 +258,20 @@ static int lp_bound(LP *P) {
         a = lp_keep(P, s);
         r = lp_solve(P, &a, 1, LP_CALL);
     }
-    if (r == 1) return lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 4) ? 1 : -1;
+    if (r == 1) {
+        int64_t cost = lp_mask(P, P->xo, P->xsat); int over = 0;
+        if (bounded && P->coarse) {   // the bound moves below this model's coarse cost, whether or not the model is a better assignment
+            int64_t units = 0;
+            for (int s = 0; s < P->ns; s++) if (!P->xsat[s]) units += P->sw[s] / P->gcd;
+            assert(units < P->cub);
+            P->cub = units; P->lwork += LP_W_VAR * (uint64_t)P->ns;
+            over = units == 0;   // nothing left to bound at this level
+        }
+        int better = lp_record(P, cost, P->xo, 4);
+        if (over) lp_level_end(P);
+        return better ? 1 : -1;
+    }
+    if (r == 0 && bounded && P->coarse) { lp_level_end(P); return -1; }   // refuted at a coarse level: no proof of anything about the best
     return r == 0 && bounded ? 0 : -1;
 }
 
@@ -295,7 +343,7 @@ static int lp_beaver(LP *P, double until) {
                 memcpy(P->ord + k, P->tmp, (size_t)nt * sizeof *P->ord);
             }
         } else { P->pstreak++; if ((P->bad += LP_SW(P, i)) >= P->best) P->pos = ns; }
-        if (P->pstreak >= LP_HAND && LP_FITS(P)) { P->nopass = 1; break; }   // the passes stall and the bound can be built: the bound from here
+        if (P->pstreak >= LP_HAND && lp_level(P)) { P->nopass = 1; break; }   // the passes stall and the bound can be built: the bound from here
     }
     if (P->pos < ns) return 0;
     P->pass++; P->pos = 0;
@@ -432,13 +480,14 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     int ns = m - nh;
     P->n = n; P->nh = nh; P->ns = ns; P->flags = flags; P->off = off; P->lits = lits; P->target = target; P->sw = sw;
     for (int s = 0; sw && s < ns; s++) if (sw[s] != sw[0]) P->weighted = 1;
-    P->gcd = 1; P->nleaf = ns;
+    P->gcd = 1; P->nleaf = ns; P->lv_no = -1;
     if (P->weighted) {   // the totalizer's leaves: a soft clause counted weight/gcd times (too many where the weights are large: no bound then, the passes)
         int64_t g = 0; double leaves = 0;
         for (int s = 0; s < ns; s++) { int64_t x = sw[s], y = g; while (y) { int64_t t = x % y; x = y; y = t; } g = x; }
         for (int s = 0; s < ns; s++) leaves += (double)(sw[s] / g);
         P->gcd = g; P->nleaf = leaves < 4e18 ? (int64_t)leaves : INT64_MAX / 4;
     }
+    P->gcd0 = P->gcd; P->nleaf0 = P->nleaf;
     P->t0 = ms_now(); P->deadline = seconds > 0 ? P->t0 + seconds : 0; P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
     P->softlits = off[m] - off[nh];
     P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX;

@@ -239,16 +239,16 @@ is dominated only against the states that keep the counts.
 ### One loop
 
 A class gives the solver two things: its state, and its moves in that state. The loop around them is not a property
-of the class. It is written once: it takes a first state and a table of moves, each move a pull from the best state
-that returns the best after it and the work it took, and it pulls them while the budget holds. With one move in the
-table it is that class's loop, call for call. With several the work is shared between them by gain: a move's share
-is its smoothed gain per unit of work over the sum of all the moves', within a floor and a ceiling, and the next
-pull goes to the move furthest behind its share, so a move that cannot be cut short, a whole restart, sets the
-length of a cycle and the others get what its share leaves them. Spins, variables with several values, exchanges,
-tours, routes, shops and colourings run on it, with the results they had before it. Covers and Max-SAT still carry
-a loop of their own inside the kernel's file, and what the Max-SAT loop learned (a clock of counted work, tries
-that lengthen while they bring nothing, a stall that hands the next slice to another move) is still its alone:
-moving both into the one loop, where every class gets those rules, is the work in progress.
+of the class, and the aim is that it exists once. What exists today is its first, shallow form: a driver that takes
+a first state and a table of moves, each move a pull from the best state that returns the best after it and the
+work it took, and pulls them while the budget holds or until a target is reached. Spins, variables with several
+values, exchanges, tours, routes, shops and colourings run on it with one move each, which makes it their old loop,
+call for call, with the results they had before. It cannot yet hold the loop that has learned the most, Max-SAT's:
+that one cuts its moves into slices of counted work, shares the work between two kernels by their measured gain,
+hands the state from one to the other, lengthens tries that bring nothing, and reads all of it off one clock of
+work that both kernels count. Those rules are still written inside the Max-SAT file, and copies of some of them
+have grown in other classes. Lifting them out into the one loop, over moves that any class registers, so that a
+rule is written once and every class gets it, is the work in progress.
 
 ## Each class against its own solver
 
@@ -895,10 +895,10 @@ linked, under one loop.
   one value with propagation, the other value once on a conflict): on encodings of circuits they satisfy the
   formula outright where search needs very long. Their cost is usually poor, so one is kept as insurance and the
   search goes on. When there is no lucky assignment either, the search runs for a while with its decisions in the
-  order the variables are numbered and no activity: a compiler writes the variables a model is made of before
-  those that follow from them (sums, comparisons, the objective), so in that order the search decides what
+  order the variables are numbered and no activity: where a compiler has written the variables a model is made of
+  before those that follow from them (sums, comparisons, the objective), the search in that order decides what
   determines the rest and propagation does the rest, where the activities draw it into the arithmetic and it finds
-  nothing in the whole limit. It is the lucky pass made complete, with learning in place of giving up, and it is
+  nothing in the whole limit. It helps on few encodings and finds nothing on most, so it is a stage with a budget. It is the lucky pass made complete, with learning in place of giving up, and it is
   for the first model only: kept for the later calls it was measured worse. Before any of this the hard clauses'
   parity constraints, when there are any, are solved as a linear system by Gaussian elimination (CryptoMiniSat's
   idea, as a preprocessing): what the system fixes or ties comes back as short clauses, and a formula that is a
@@ -938,14 +938,19 @@ With soft clauses of unequal weights the same loop runs with the cost a weighted
 rules, Polosat and the passes with the heaviest soft clauses held first, a core adding its lightest clause to the
 lower bound, and the cost bound through the same totalizer with a soft clause counted as many times as its weight,
 which exists where the weights are small integers (a binary adder for the weighted sum was measured and propagates
-too weakly to help). With weights the passes always come first and the bound takes over when they stall: holding
+too weakly to help). Where the weights are too large for that, as in every objective written as a binary register,
+the bound is built at a coarser resolution (Demirović and Stuckey's varying resolution, the linear search of
+Loandra): a soft clause counts as its weight divided by the resolution, rounded down, the lighter ones as nothing,
+and the bound is on that coarse cost, at the finest resolution whose encoding fits. A model under it is kept only
+if its true cost is lower, the bound moves below its coarse cost either way, and a refutation proves nothing about
+the best: it ends the level, and a finer one is taken if it fits by then. With weights the passes always come first and the bound takes over when they stall: holding
 the heaviest clauses first makes the passes the stronger move there. The published results of the
 weighted track are decided by the first assignment: the hybrids that take it from Glucose find none on a sizeable
 share of the instances within the short limit, and Aperture's configurations that take it from a Kissat descendant find one
 on nearly all and lead by that margin. PFA's kernel finds one on most of the instances where the Glucose-based
 hybrids find none, and on a sample across every family of that track its score is above each of theirs and below
 Aperture's two Kissat-based configurations; what remains there is the instances whose first assignment needs
-inprocessing, and a bound for large weights.
+inprocessing.
 
 ## Usage
 
