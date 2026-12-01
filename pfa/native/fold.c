@@ -1,194 +1,203 @@
-// PFA fold (included by pfa.c): state a takes from state b every part that b has lower.
-// The variables on which a and b differ are put in clusters: two of them share a cluster when their choices interact,
-// that is when taking both from b does not change the energy by the sum of taking each alone. For spins i, j the
-// difference is 4 J_ij a_i a_j, nonzero whenever the coupling is; for variables r, s with values a_r, b_r and
-// a_s, b_s it is
-//     T(a_r, a_s) - T(a_r, b_s) - T(b_r, a_s) + T(b_r, b_s)
-// with T the couplings between their values. Variables of different clusters do not interact, so the energy change
-// of taking a cluster from b is the same whatever is taken elsewhere:
-//     sum over the cluster of (the change of taking that variable alone) + sum over its pairs of the difference above
-// and every cluster with a negative change is taken. The result is the lowest state that has each cluster from a or
-// from b. An interaction counts when it is not exactly 0: one that is nonzero by rounding only joins two clusters,
-// which loses a choice and nothing else. A change counts as negative when it is below 0 by more than the rounding of
-// its own sum, 2^-40 of the magnitudes summed: two arrangements of a cluster that tie would otherwise be taken back
-// and forth between the rounds, each time by a rounding error.
+// PFA fold (included by pfa.c): state a takes from state b every part that b has lower. The proposed
+// replacement of pfa/native/fold.c: the same four functions with the same arguments and results, each now a class of
+// the one fold (fold_one.c), which finds the groups and charges the terms. What is left here is each class's terms and
+// their charges, the test of whether a two-variable term links its variables (its second difference is not exactly 0:
+// fold.c's rule), and the decision at each group with fold.c's rounding guard: a group is taken when its change is
+// below 0 by more than 2^-40 of the magnitudes summed. The exchanges join their cycles between the two passes.
+// A differing variable's terms are one term of its own, its change with everything else at a's values (its field and
+// its couplings to the variables the two states share, summed in one pass over its row as fold.c sums them), and one
+// term per coupling to another differing variable: the generic fold then reads a row once, not once per coupling.
 // Each function writes the result into a and returns the energy change, 0 or less.
+#include "fold_one.c"
 
-static inline int fold_root(int *up, int p) {
-    while (up[p] != p) { up[p] = up[up[p]]; p = up[p]; }
-    return p;
-}
+typedef struct {
+    const double *J, *h; int n;                          // dense spins
+    const int64_t *ptr; const int *idx; const double *val;   // sparse spins
+    const int *first, *vptr, *adj; const int64_t *seg, *rows, *len; const double *vals, *fields;   // categorical
+    const double *A, *B, *f; int q;                      // exchanges
+    const void *a, *b;                                   // the two states (float spins, int slots or values)
+    const int32_t *dv; int32_t nd;                       // the differing variables
+    int row;                                             // the variable whose terms are being listed: a coupling's handle is a place in its row
+    double *sum, *mag;                                   // per variable, read at the roots
+} FoldCtx;
 
-static inline void fold_join(int *up, int p, int q) {
-    p = fold_root(up, p); q = fold_root(up, q);
-    if (p != q) up[q] = p;
-}
+static inline void fn_add(FoldCtx *X, int32_t root, double d, double m) { X->sum[root] += d; X->mag[root] += m; }
 
-// delta[p]: the change of taking differing variable p alone plus its interactions with the later ones, mag[p] the sum
-// of the magnitudes of its terms; up: the clusters. Sets take[p] for the members of the clusters whose total is
-// negative beyond rounding and returns the sum of those totals.
-static double fold_clusters(int nd, int *up, const double *delta, const double *mag, double *sum, double *msum,
-                            char *take) {
+// The decision at each root, the moves written into a by `set`, the gain returned.
+static double fn_decide(PfaFold *F, FoldCtx *X, void (*set)(FoldCtx *, int32_t)) {
     double gain = 0.0;
-    for (int p = 0; p < nd; p++) sum[p] = msum[p] = 0.0;
-    for (int p = 0; p < nd; p++) { const int r = fold_root(up, p); sum[r] += delta[p]; msum[r] += mag[p]; }
-    for (int p = 0; p < nd; p++) {
-        const int r = fold_root(up, p);
-        take[p] = sum[r] < -0x1p-40 * msum[r];
-        if (up[p] == p && take[p]) gain += sum[p];
+    for (int32_t i = 0; i < X->nd; i++) {
+        uint32_t r = pfa_fold_root(F, (uint32_t)X->dv[i]);
+        if (!(X->sum[r] < -0x1p-40 * X->mag[r])) continue;
+        if ((uint32_t)X->dv[i] == r) gain += X->sum[r];
+        set(X, X->dv[i]);
     }
     return gain;
 }
 
-#define FOLD_NEW(N) \
-    int *d = malloc(sizeof(int) * (N)), *up = malloc(sizeof(int) * (N)), nd = 0; \
-    double *delta = malloc(sizeof(double) * (N)), *mag = malloc(sizeof(double) * (N)); \
-    double *sum = malloc(sizeof(double) * (N)), *msum = malloc(sizeof(double) * (N)); \
-    char *take = malloc(N);
-#define FOLD_FREE free(d); free(up); free(delta); free(mag); free(sum); free(msum); free(take);
+// Spins: E = s J s / 2 + h s, J symmetric, J_ii = 0. Handles: -1 - i the spin's own term; i * n + j (dense) or the
+// place e in i's row (sparse) a coupling to a differing spin.
+#define FS_A(X, i) ((double)((const float *)(X)->a)[i])
+#define FS_B(X, i) ((double)((const float *)(X)->b)[i])
+#define FS_DIFF(X, j) (((const float *)(X)->a)[j] != ((const float *)(X)->b)[j])
+static void fs_set(FoldCtx *X, int32_t i) { ((float *)X->a)[i] = ((const float *)X->b)[i]; }
+static void fs_charge(void *ctx, int64_t t, int32_t root, int32_t u) {
+    FoldCtx *X = ctx; int i = X->row;   // charge is called from within terms(row)
+    if (t < 0) {   // the spin alone: its field and its couplings to the spins the two states share
+        double f = X->h[i], m = fabs(X->h[i]);
+        if (X->J) { const double *Ji = X->J + (long)i * X->n; for (int j = 0; j < X->n; j++) if (!FS_DIFF(X, j)) { f += Ji[j] * FS_A(X, j); m += fabs(Ji[j]); } }
+        else for (int64_t e = X->ptr[i]; e < X->ptr[i + 1]; e++) if (!FS_DIFF(X, X->idx[e])) { f += X->val[e] * FS_A(X, X->idx[e]); m += fabs(X->val[e]); }
+        fn_add(X, root, (FS_B(X, i) - FS_A(X, i)) * f, 2.0 * m);
+        return;
+    }
+    int j = X->J ? (int)(t % X->n) : X->idx[t];
+    double c = X->J ? X->J[t] : X->val[t], ai = FS_A(X, i), aj = FS_A(X, j);
+    double bi = u < 0 || u == i ? FS_B(X, i) : ai, bj = u < 0 || u == j ? FS_B(X, j) : aj;
+    fn_add(X, root, c * (bi * bj - ai * aj), 4.0 * fabs(c));
+}
+static int fs_joins(void *ctx, int64_t t, int32_t u, int32_t v) { FoldCtx *X = ctx; (void)u; (void)v; return (X->J ? X->J[t] : X->val[t]) != 0.0; }
+static void fsd_terms(void *ctx, int32_t i, PfaFold *F) {
+    FoldCtx *X = ctx; int32_t one = i; const double *Ji = X->J + (long)i * X->n;
+    X->row = i;
+    pfa_fold_term(F, &one, 1, 0, -1 - (int64_t)i);
+    for (int32_t k = 0; k < X->nd; k++) { int j = X->dv[k]; if (j != i && Ji[j] != 0.0) { int32_t pr[2] = {i, j}; pfa_fold_term(F, pr, 2, 0, (int64_t)i * X->n + j); } }
+}
+static void fss_terms(void *ctx, int32_t i, PfaFold *F) {
+    FoldCtx *X = ctx; int32_t one = i;
+    X->row = i;
+    pfa_fold_term(F, &one, 1, 0, -1 - (int64_t)i);
+    for (int64_t e = X->ptr[i]; e < X->ptr[i + 1]; e++) if (FS_DIFF(X, X->idx[e])) { int32_t pr[2] = {i, X->idx[e]}; pfa_fold_term(F, pr, 2, 0, e); }
+}
+static const PfaFoldClass fsd_class = {fsd_terms, fs_charge, fs_joins}, fss_class = {fss_terms, fs_charge, fs_joins};
 
-// Spins, couplings as an n x n array: E = s J s / 2 + h s.
+static double fn_run(FoldCtx *X, const PfaFoldClass *K, int n, void (*set)(FoldCtx *, int32_t), int (*differs)(const FoldCtx *, int)) {
+    PfaFold *F = pfa_fold_new(n); int32_t *dv = malloc(sizeof(int32_t) * n), nd = 0;
+    for (int i = 0; i < n; i++) if (differs(X, i)) { dv[nd++] = i; X->sum[i] = X->mag[i] = 0.0; }
+    X->dv = dv; X->nd = nd;
+    pfa_fold(F, K, X, dv, nd);
+    double gain = fn_decide(F, X, set);
+    pfa_fold_end(F, dv, nd); pfa_fold_free(F); free(dv);
+    return gain;
+}
+static int fs_differs(const FoldCtx *X, int i) { return FS_DIFF(X, i); }
+static int fi_differs(const FoldCtx *X, int i) { return ((const int *)X->a)[i] != ((const int *)X->b)[i]; }
+
 double pfa_fold_spin(const double *J, const double *h, int n, float *a, const float *b) {
-    FOLD_NEW(n)
-    for (int i = 0; i < n; i++) if (a[i] != b[i]) { up[nd] = nd; d[nd++] = i; }
-    for (int p = 0; p < nd; p++) {
-        const int i = d[p];
-        const double *Ji = J + (long)i * n, ai = (double)a[i];
-        double f = h[i], m = fabs(h[i]);
-        for (int j = 0; j < n; j++) { f += Ji[j] * (double)a[j]; m += fabs(Ji[j]); }
-        delta[p] = -2.0 * ai * f; mag[p] = 2.0 * m;   // flipping i alone
-        for (int q = p + 1; q < nd; q++) {
-            const int j = d[q];
-            if (Ji[j] != 0.0) {
-                delta[p] += 4.0 * Ji[j] * ai * (double)a[j]; mag[p] += 4.0 * fabs(Ji[j]);
-                fold_join(up, p, q);
-            }
-        }
-    }
-    const double gain = fold_clusters(nd, up, delta, mag, sum, msum, take);
-    for (int p = 0; p < nd; p++) if (take[p]) a[d[p]] = b[d[p]];
-    FOLD_FREE
-    return gain;
+    FoldCtx X = {0}; X.J = J; X.h = h; X.n = n; X.a = a; X.b = b;
+    X.sum = malloc(sizeof(double) * n); X.mag = malloc(sizeof(double) * n);
+    double g = fn_run(&X, &fsd_class, n, fs_set, fs_differs);
+    free(X.sum); free(X.mag);
+    return g;
 }
 
-// Spins, couplings by row as in pfa_anneal_sparse_spin.
-double pfa_fold_sparse_spin(const int64_t *ptr, const int *idx, const double *val, const double *h, int n, float *a,
-                            const float *b) {
-    FOLD_NEW(n)
-    int *pos = malloc(sizeof(int) * n);   // place of a differing spin in d, else -1
-    for (int i = 0; i < n; i++) {
-        pos[i] = -1;
-        if (a[i] != b[i]) { pos[i] = nd; up[nd] = nd; d[nd++] = i; }
-    }
-    for (int p = 0; p < nd; p++) {
-        const int i = d[p];
-        const double ai = (double)a[i];
-        double f = h[i], m = fabs(h[i]), pairs = 0.0, mp = 0.0;
-        for (int64_t e = ptr[i]; e < ptr[i + 1]; e++) {
-            const int j = idx[e];
-            f += val[e] * (double)a[j]; m += fabs(val[e]);
-            if (pos[j] > p && val[e] != 0.0) {
-                pairs += 4.0 * val[e] * ai * (double)a[j]; mp += 4.0 * fabs(val[e]);
-                fold_join(up, p, pos[j]);
-            }
-        }
-        delta[p] = -2.0 * ai * f + pairs; mag[p] = 2.0 * m + mp;
-    }
-    const double gain = fold_clusters(nd, up, delta, mag, sum, msum, take);
-    for (int p = 0; p < nd; p++) if (take[p]) a[d[p]] = b[d[p]];
-    free(pos);
-    FOLD_FREE
-    return gain;
+double pfa_fold_sparse_spin(const int64_t *ptr, const int *idx, const double *val, const double *h, int n, float *a, const float *b) {
+    FoldCtx X = {0}; X.ptr = ptr; X.idx = idx; X.val = val; X.h = h; X.n = n; X.a = a; X.b = b;
+    X.sum = malloc(sizeof(double) * n); X.mag = malloc(sizeof(double) * n);
+    double g = fn_run(&X, &fss_class, n, fs_set, fs_differs);
+    free(X.sum); free(X.mag);
+    return g;
 }
 
-// Categorical variables, with the slots and the couplings read as in eliminate.c (both layouts); a, b:
-// the slot of each variable's value, -1 at value 0.
-double pfa_fold_categorical(const int *first, int V, const int *vptr, const int *adj, const int64_t *seg,
-                            const int64_t *rows, const int64_t *len, const double *vals, const double *fields, int *a,
-                            const int *b) {
-    FOLD_NEW(V)
-    int *pos = malloc(sizeof(int) * V);   // place of a differing variable in d, else -1
-    for (int r = 0; r < V; r++) {
-        pos[r] = -1;
-        if (a[r] != b[r]) { pos[r] = nd; up[nd] = nd; d[nd++] = r; }
-    }
-    for (int p = 0; p < nd; p++) {
-        const int r = d[p], ar = a[r], br = b[r];
-        const double *La = ar >= 0 ? vals + rows[r] + (int64_t)(ar - first[r]) * len[r] : 0;   // couplings of a_r
-        const double *Lb = br >= 0 ? vals + rows[r] + (int64_t)(br - first[r]) * len[r] : 0;   // and of b_r
-        double fa = ar >= 0 ? fields[ar] : 0.0, fb = br >= 0 ? fields[br] : 0.0, pairs = 0.0, m = fabs(fa) + fabs(fb);
-        for (int e = vptr[r]; e < vptr[r + 1]; e++) {
-            const int s = adj[e], as = a[s], bs = b[s];
-            const int64_t at = seg[e] - first[s];
-            const double Taa = La && as >= 0 ? La[at + as] : 0.0, Tba = Lb && as >= 0 ? Lb[at + as] : 0.0;
-            fa += Taa; fb += Tba; m += fabs(Taa) + fabs(Tba);   // the fields of a_r and b_r in state a
-            if (pos[s] > p) {
-                const double Tab = La && bs >= 0 ? La[at + bs] : 0.0, Tbb = Lb && bs >= 0 ? Lb[at + bs] : 0.0;
-                const double both = ((Taa - Tab) - Tba) + Tbb;
-                if (both != 0.0) {
-                    pairs += both; m += fabs(Taa) + fabs(Tab) + fabs(Tba) + fabs(Tbb);
-                    fold_join(up, p, pos[s]);
-                }
-            }
+// Categorical (eliminate.c's layout): handles -1 - r the variable's own term (its field and its tables with the
+// variables the two states share), e the table with its e-th neighbour, a differing one; a value 0 (slot -1) has no
+// field and no couplings.
+static inline double fc_T(const FoldCtx *X, int r, int64_t e, int xr, int xs) {
+    if (xr < 0 || xs < 0) return 0.0;
+    return X->vals[X->rows[r] + (int64_t)(xr - X->first[r]) * X->len[r] + X->seg[e] - X->first[X->adj[e]] + xs];
+}
+static void fc_set(FoldCtx *X, int32_t r) { ((int *)X->a)[r] = ((const int *)X->b)[r]; }
+static void fc_charge(void *ctx, int64_t t, int32_t root, int32_t u) {
+    FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int r = X->row;
+    if (t < 0) {
+        double fa = a[r] >= 0 ? X->fields[a[r]] : 0.0, fb = b[r] >= 0 ? X->fields[b[r]] : 0.0, m = fabs(fa) + fabs(fb);
+        for (int e = X->vptr[r]; e < X->vptr[r + 1]; e++) {
+            int s = X->adj[e]; if (a[s] != b[s]) continue;
+            double Ta = fc_T(X, r, e, a[r], a[s]), Tb = fc_T(X, r, e, b[r], a[s]);
+            fa += Ta; fb += Tb; m += fabs(Ta) + fabs(Tb);
         }
-        delta[p] = (fb - fa) + pairs; mag[p] = m;
+        fn_add(X, root, fb - fa, m);
+        return;
     }
-    const double gain = fold_clusters(nd, up, delta, mag, sum, msum, take);
-    for (int p = 0; p < nd; p++) if (take[p]) a[d[p]] = b[d[p]];
-    free(pos);
-    FOLD_FREE
-    return gain;
+    int s = X->adj[t], br = u < 0 || u == r ? b[r] : a[r], bs = u < 0 || u == s ? b[s] : a[s];
+    double Tb = fc_T(X, r, t, br, bs), Ta = fc_T(X, r, t, a[r], a[s]);
+    fn_add(X, root, Tb - Ta, fabs(Tb) + fabs(Ta));
+}
+static int fc_joins(void *ctx, int64_t t, int32_t u, int32_t v) {
+    FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int r = X->row, s = X->adj[t]; (void)u; (void)v;
+    return ((fc_T(X, r, t, a[r], a[s]) - fc_T(X, r, t, a[r], b[s])) - fc_T(X, r, t, b[r], a[s])) + fc_T(X, r, t, b[r], b[s]) != 0.0;
+}
+static void fc_terms(void *ctx, int32_t r, PfaFold *F) {   // a table is listed from both of its variables; charged once
+    FoldCtx *X = ctx; int32_t one = r; const int *a = X->a, *b = X->b;
+    X->row = r;
+    pfa_fold_term(F, &one, 1, 0, -1 - (int64_t)r);
+    for (int e = X->vptr[r]; e < X->vptr[r + 1]; e++) { int s = X->adj[e]; if (a[s] != b[s]) { int32_t pr[2] = {r, s}; pfa_fold_term(F, pr, 2, 0, e); } }
+}
+static const PfaFoldClass fc_class = {fc_terms, fc_charge, fc_joins};
+
+double pfa_fold_categorical(const int *first, int V, const int *vptr, const int *adj, const int64_t *seg, const int64_t *rows, const int64_t *len,
+                            const double *vals, const double *fields, int *a, const int *b) {
+    FoldCtx X = {0}; X.first = first; X.vptr = vptr; X.adj = adj; X.seg = seg; X.rows = rows; X.len = len; X.vals = vals; X.fields = fields; X.a = a; X.b = b;
+    X.sum = malloc(sizeof(double) * V); X.mag = malloc(sizeof(double) * V);
+    double g = fn_run(&X, &fc_class, V, fc_set, fi_differs);
+    free(X.sum); free(X.mag);
+    return g;
 }
 
-// Variables that exchange values (swap.c): A n x n between the variables, B q x q between the values, f n x q; a, b
-// the value of each variable, with the same count of variables at every value. Taking a cluster must keep the
-// counts, so the clusters are joined further along the cycles of the exchanges: an arc a_r -> b_r for each differing
-// r, and every value has as many arcs in as out, so the arcs split into cycles, each of which moves one variable in
-// and one out of every value it passes. The differing variables of a cycle go into one cluster, and every cluster is
-// then balanced. For a permutation the cycles are unique and the result is the lowest state that has each cluster
-// from a or from b; otherwise which arcs form a cycle is one choice among several, which loses choices and nothing
-// else.
+// Exchanges (swap.c): E = sum over r < s of A_rs B(x_r, x_s) + sum f_r(x_r), A and B symmetric, A_rr = 0. Handles:
+// -1 - r the variable's own term, r * n + s a pair of differing variables. The cycles of the exchanges are joined
+// between the passes, so every group keeps the count of each value.
+static void fx_set(FoldCtx *X, int32_t r) { ((int *)X->a)[r] = ((const int *)X->b)[r]; }
+static void fx_charge(void *ctx, int64_t t, int32_t root, int32_t u) {
+    FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int n = X->n, q = X->q, r = X->row;
+    if (t < 0) {
+        const double *Ar = X->A + (long)r * n, *Ba = X->B + (long)a[r] * q, *Bb = X->B + (long)b[r] * q;
+        double fa = X->f[(long)r * q + a[r]], fb = X->f[(long)r * q + b[r]], d = fb - fa, m = fabs(fa) + fabs(fb);
+        for (int s = 0; s < n; s++) if (a[s] == b[s]) { d += Ar[s] * (Bb[a[s]] - Ba[a[s]]); m += fabs(Ar[s]) * (fabs(Bb[a[s]]) + fabs(Ba[a[s]])); }
+        fn_add(X, root, d, m);
+        return;
+    }
+    int s = (int)(t % n), xr = u < 0 || u == r ? b[r] : a[r], xs = u < 0 || u == s ? b[s] : a[s];
+    double c = X->A[t], Tb = c * X->B[(long)xr * q + xs], Ta = c * X->B[(long)a[r] * q + a[s]];
+    fn_add(X, root, Tb - Ta, fabs(Tb) + fabs(Ta));
+}
+static int fx_joins(void *ctx, int64_t t, int32_t u, int32_t v) {
+    FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int n = X->n, q = X->q, r = (int)(t / n), s = (int)(t % n); (void)u; (void)v;
+    const double *Ba = X->B + (long)a[r] * q, *Bb = X->B + (long)b[r] * q;
+    return X->A[t] * (((Ba[a[s]] - Ba[b[s]]) - Bb[a[s]]) + Bb[b[s]]) != 0.0;
+}
+static void fx_terms(void *ctx, int32_t r, PfaFold *F) {
+    FoldCtx *X = ctx; int32_t one = r; const double *Ar = X->A + (long)r * X->n;
+    X->row = r;
+    pfa_fold_term(F, &one, 1, 0, -1 - (int64_t)r);
+    for (int32_t k = 0; k < X->nd; k++) { int s = X->dv[k]; if (s != r && Ar[s] != 0.0) { int32_t pr[2] = {r, s}; pfa_fold_term(F, pr, 2, 0, (int64_t)r * X->n + s); } }
+}
+static const PfaFoldClass fx_class = {fx_terms, fx_charge, fx_joins};
+
 double pfa_fold_swap(const double *A, const double *B, const double *f, int n, int q, int *a, const int *b) {
-    FOLD_NEW(n)
-    for (int r = 0; r < n; r++) if (a[r] != b[r]) { up[nd] = nd; d[nd++] = r; }
-    for (int p = 0; p < nd; p++) {
-        const int r = d[p], ar = a[r], br = b[r];
-        const double *Ar = A + (long)r * n, *Ba = B + (long)ar * q, *Bb = B + (long)br * q;
-        const double fa = f[(long)r * q + ar], fb = f[(long)r * q + br];
-        double del = fb - fa, m = fabs(fa) + fabs(fb);
-        for (int s = 0; s < n; s++) {   // r alone (A_rr = 0)
-            del += Ar[s] * (Bb[a[s]] - Ba[a[s]]); m += fabs(Ar[s]) * (fabs(Bb[a[s]]) + fabs(Ba[a[s]]));
-        }
-        for (int o = p + 1; o < nd; o++) {
-            const int s = d[o], as = a[s], bs = b[s];
-            const double both = Ar[s] * (((Ba[as] - Ba[bs]) - Bb[as]) + Bb[bs]);
-            if (both != 0.0) {
-                del += both; m += fabs(Ar[s]) * (fabs(Ba[as]) + fabs(Ba[bs]) + fabs(Bb[as]) + fabs(Bb[bs]));
-                fold_join(up, p, o);
-            }
-        }
-        delta[p] = del; mag[p] = m;
-    }
-    // the arcs out of each value, as places in d: out[first[v] .. first[v + 1]); next[v]: the first unused one
-    int *first = calloc(q + 1, sizeof(int)), *next = malloc(sizeof(int) * q), *out = malloc(sizeof(int) * (nd + 1));
+    FoldCtx X = {0}; X.A = A; X.B = B; X.f = f; X.n = n; X.q = q; X.a = a; X.b = b;
+    X.sum = malloc(sizeof(double) * n); X.mag = malloc(sizeof(double) * n);
+    PfaFold *F = pfa_fold_new(n); int32_t *dv = malloc(sizeof(int32_t) * n), nd = 0;
+    for (int r = 0; r < n; r++) if (a[r] != b[r]) { dv[nd++] = r; X.sum[r] = X.mag[r] = 0.0; }
+    X.dv = dv; X.nd = nd;
+    pfa_fold_groups(F, &fx_class, &X, dv, nd);
+    // the cycles of the exchanges, as in fold.c: an arc a_r -> b_r per differing r; a walk along unused arcs closes a
+    // cycle whenever it returns to a value it has visited; the variables of a cycle are joined
+    int *firstv = calloc(q + 1, sizeof(int)), *next = malloc(sizeof(int) * q), *out = malloc(sizeof(int) * (nd + 1));
     int *trail = malloc(sizeof(int) * (nd + 1)), *lastpos = malloc(sizeof(int) * q);
-    for (int p = 0; p < nd; p++) first[a[d[p]] + 1]++;
-    for (int v = 0; v < q; v++) { first[v + 1] += first[v]; next[v] = first[v]; lastpos[v] = -1; }
-    for (int p = 0; p < nd; p++) out[next[a[d[p]]]++] = p;
-    for (int v = 0; v < q; v++) next[v] = first[v];
+    for (int p = 0; p < nd; p++) firstv[a[dv[p]] + 1]++;
+    for (int v = 0; v < q; v++) { firstv[v + 1] += firstv[v]; next[v] = firstv[v]; lastpos[v] = -1; }
+    for (int p = 0; p < nd; p++) out[next[a[dv[p]]]++] = p;
+    for (int v = 0; v < q; v++) next[v] = firstv[v];
     for (int v0 = 0; v0 < q; v0++) {
-        while (next[v0] < first[v0 + 1]) {   // a walk from v0 along unused arcs: it can only end at v0
+        while (next[v0] < firstv[v0 + 1]) {
             int len = 0, v = v0;
             lastpos[v0] = 0;
-            while (next[v] < first[v + 1]) {
-                const int p = out[next[v]++], w = b[d[p]];
+            while (next[v] < firstv[v + 1]) {
+                const int p = out[next[v]++], w = b[dv[p]];
                 trail[len++] = p;
-                if (lastpos[w] >= 0) {   // the arcs since the walk was last at w form a cycle: one cluster
+                if (lastpos[w] >= 0) {
                     const int from = lastpos[w];
-                    for (int i = from; i < len; i++) {
-                        fold_join(up, trail[from], trail[i]);
-                        lastpos[b[d[trail[i]]]] = -1;
-                    }
+                    for (int i = from; i < len; i++) { pfa_fold_join(F, (uint32_t)dv[trail[from]], (uint32_t)dv[trail[i]]); lastpos[b[dv[trail[i]]]] = -1; }
                     len = from; lastpos[w] = from;
                 } else lastpos[w] = len;
                 v = w;
@@ -197,11 +206,9 @@ double pfa_fold_swap(const double *A, const double *B, const double *f, int n, i
             lastpos[v0] = -1;
         }
     }
-    const double gain = fold_clusters(nd, up, delta, mag, sum, msum, take);
-    for (int p = 0; p < nd; p++) if (take[p]) a[d[p]] = b[d[p]];
-    free(first); free(next); free(out); free(trail); free(lastpos);
-    FOLD_FREE
+    free(firstv); free(next); free(out); free(trail); free(lastpos);
+    pfa_fold_charge(F, dv, nd);
+    double gain = fn_decide(F, &X, fx_set);
+    pfa_fold_end(F, dv, nd); pfa_fold_free(F); free(dv); free(X.sum); free(X.mag);
     return gain;
 }
-#undef FOLD_NEW
-#undef FOLD_FREE

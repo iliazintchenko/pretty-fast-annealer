@@ -505,8 +505,10 @@ in either, the couplings of a value to the values of one neighbour are one stret
 
 ### Recombination
 
-`fold.c` has one function for spins on the array kernel, one for spins on the sparse kernel, and one for variables
-with more values, which reads both layouts as the elimination does.
+The fold is written once (`fold_one.c`): given the variables two states differ on and, from the class, the terms
+each variable is in and each term's change of cost, it returns the groups and takes every group that lowers the
+cost. `fold.c` is its spins on the array kernel, spins on the sparse kernel, variables with more values (reading
+both layouts as the elimination does) and exchanges; Max-SAT's fold is its clauses.
 
 - **Clusters.** Each differing variable starts as its own set, and two sets are merged whenever a variable of one
   interacts with a variable of the other (union-find). Each set then has one sum, Δ(G). The work is the couplings of
@@ -946,10 +948,16 @@ linked, under one loop.
 - **The restart and the fold.** A try of flips that did not improve is followed by one from the best assignment with
   the weights reset, never from a random one. The tries' lengths grow geometrically while tries bring no improvement
   of their own and return to the shortest when one does: some instances are solved only by many short tries from
-  the best and others only by one long climb, and no fixed length serves both. The fold was measured before being
-  built, as on covers: two trajectories' best assignments merged, the variables they agree on kept and the rest
-  drawn at random, against one trajectory continued at equal flips; the child reached the target no earlier, so the
-  fold is not built. Two more exchanges between the sides were measured and not kept: the conflict-driven side's
+  the best and others only by one long climb, and no fixed length serves both. The fold is a third move of the
+  loop beside the flips and the conflict-driven moves, with its own gain: the variables on which the best and
+  another good assignment differ (the state a try of flips ends in, a model the conflict-driven side found and did
+  not keep, the trajectory as it stands) are split into groups that no clause joins, each group's change of cost is
+  its own, and the best takes every group that lowers the cost and breaks no hard clause. It is exact and costs a
+  pass over the differing variables' clauses; the folded best reaches the flips only through the loop's hand-over,
+  never as the trajectory's own progress. A fold inside the trajectory, which reset the try lengths as if the
+  trajectory had improved, and a merge that keeps the agreeing variables and draws the rest, were measured first
+  and lost. The fold gains most on the largest instances, where two good assignments differ in many independent
+  places. Two more exchanges between the sides were measured and not kept: the conflict-driven side's
   short learned clauses given to the flip side as hard clauses, which changed nothing, and a native counter in place
   of the totalizer's clauses for the cost bound, under which the bound stalls.
 

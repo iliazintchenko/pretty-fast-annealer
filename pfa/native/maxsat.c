@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "fold_one.c"
 #include <time.h>
 #include "fw.c"
 
@@ -80,6 +81,9 @@ typedef struct {
     uint64_t rd, rw;               // the noise, in 1e-8
     double *cscore; uint32_t *ctimes; uint32_t sel[54]; uint64_t ltimes, pre_cost;   // the bandit
     void (*on_best)(void *, int64_t); void *on_ctx;   // called with the cost the moment a better feasible assignment is recorded
+    // the fold (ms_fold, for the loop's fold move): its arrays, opened when the loop has a fold move (ms_fold_open); the
+    // state each try ends in, kept for that move (keep), and the copies made since the move last read it
+    PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int keep, kept_set; uint64_t kept_copies, f_scan, f_work;
 } MS;
 // The rules beyond the reference's, unweighted partial only:
 //   MS_F_STAY    no decimation at any start: a restart continues from the assignment it has, the weights reset
@@ -581,6 +585,57 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     return S;
 }
 
+// The fold of two assignments (fold_one.c) in the Max-SAT class's terms: the variables are the Boolean variables, the
+// terms the clauses; a clause's change of cost is its weight when it turns false and minus its weight when it turns
+// true; a hard clause false in the giving assignment marks its group as not to be taken. a, which satisfies the hard
+// clauses, takes from b every group of differing variables b has lower; b_state: b is the trajectory's state, its
+// clauses' truth read from the counts (not inside a try of the hard clauses alone, where the soft counts are not kept).
+// Returns the cost a fell by; S->f_work is the work it took, for the caller to charge.
+typedef struct { MS *S; const uint8_t *a, *b; int b_state; } MSF;
+static inline int msf_true(const MS *S, const uint8_t *x, uint32_t c) {
+    for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (x[S->lits[p] >> 1] != (S->lits[p] & 1)) return 1;
+    return 0;
+}
+static void msf_terms(void *ctx, int32_t v, PfaFold *F) {
+    MS *S = ((MSF *)ctx)->S;
+    for (int32_t k = S->voff[v]; k < S->voff[v + 1]; k++) {
+        uint32_t c = ms_clause_of(S, S->vlit[k]);
+        if (c < S->m) pfa_fold_term(F, S->lits + S->off[c], S->off[c + 1] - S->off[c], 1, (int64_t)c);
+    }
+}
+static void msf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // u is always -1: a clause links its differing variables
+    MSF *X = ctx; MS *S = X->S; uint32_t c = (uint32_t)term; (void)u;
+    int tb = X->b_state ? S->nsat[c] > 0 : msf_true(S, X->b, c);
+    if (ms_hard(S, c)) { if (!tb) S->fbad[root] = 1; return; }
+    S->fgain[root] += (int64_t)S->w[c] * (!tb - !msf_true(S, X->a, c));
+    S->f_scan += (uint64_t)(S->off[c + 1] - S->off[c]) * (X->b_state ? 1 : 2);
+}
+static const PfaFoldClass msf_class = {msf_terms, msf_charge, NULL};
+static uint64_t ms_fold(MS *S, uint8_t *a, const uint8_t *b, int b_state) {
+    MSF X = {S, a, b, b_state};
+    int32_t nd = 0; uint64_t occ = 0, read0 = S->F->read, won = 0;
+    for (uint32_t v = 0; v < S->n; v++) if (a[v] != b[v]) { S->fdv[nd++] = (int32_t)v; S->fgain[v] = 0; S->fbad[v] = 0; occ += (uint64_t)(S->voff[v + 1] - S->voff[v]); }
+    S->f_scan = 0;
+    if (nd) {
+        pfa_fold(S->F, &msf_class, &X, S->fdv, nd);
+        for (int32_t i = 0; i < nd; i++) {
+            uint32_t v = (uint32_t)S->fdv[i], r = pfa_fold_root(S->F, v);
+            if (S->fbad[r] || S->fgain[r] >= 0) continue;
+            if (v == r) won += (uint64_t)-S->fgain[r];
+            a[v] = b[v];
+        }
+        pfa_fold_end(S->F, S->fdv, nd);
+    }
+    S->f_work = MS_W_SCAN * ((uint64_t)S->n + 2 * (uint64_t)nd + (S->F->read - read0) + S->f_scan) + MS_W_OCC * 2 * occ;
+    return won;
+}
+static void ms_fold_open(MS *S) {   // the loop has a fold move: the arrays, and every try's end state kept for it
+    if (S->F) return;
+    S->F = pfa_fold_new((int32_t)S->n);
+    S->fdv = malloc(S->n * sizeof *S->fdv); S->fgain = malloc(S->n * sizeof *S->fgain); S->fbad = malloc(S->n); S->kept = malloc(S->n);
+    S->keep = 1;
+}
+
 static int ms_hit(const MS *S, int64_t target) { return S->status != 3 && (int64_t)S->best_cost <= target; }
 
 // The trajectory continued until `budget` flips in all since ms_open, S->work reaches work_end, the deadline `until`
@@ -615,6 +670,7 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
         { int u = ms_update_result(S, S->nfh > 0); S->skip |= u; S->own |= u; }
         if (ms_hit(S, target)) return;
         if (S->f < S->max_flips && !ms_done(S)) return;   // stopped inside the try
+        if (S->keep) { memcpy(S->kept, S->val, S->n); S->kept_set = 1; S->kept_copies++; }   // the state the try ends in, for the loop's fold move (the copy is that move's work)
         S->wo = S->own ? 0 : S->wo + 1; S->tries++; S->in_try = 0;   // only the try's own improvement brings the length back to the shortest
     }
 }
@@ -643,6 +699,7 @@ static void ms_jump(MS *S, const uint8_t *x) {
 }
 
 static void ms_close(MS *S) {
+    if (S->F) { pfa_fold_free(S->F); free(S->fdv); free(S->fgain); free(S->fbad); free(S->kept); }
     free(S->stamp); free(S->cscore); free(S->ctimes);
     free(S->pcl); free(S->voff); free(S->vlit); free(S->val); free(S->tuned);
     free(S->score); free(S->decpos);

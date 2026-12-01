@@ -92,6 +92,9 @@ typedef struct {
     int64_t shown;                                      // the last cost given to pfa_maxsat_on_best (-1: none)
     int64_t flips, slices, calls, models; double t_flip, t_cd, t_best;
     int done;                                           // a conflict-driven slice proved the best optimal
+    // the fold move: registered (both kernels run); the lowest model the conflict-driven side dropped since the move's
+    // last slice, its cost, the copies that kept it; the child
+    int fold, dset; int64_t dcost; uint64_t dcopies; uint8_t *dx, *cx;
 } LP;
 
 // The loop's clock is the work counted: the two kernels' and its own, in nominal seconds. Every slice, share and
@@ -125,11 +128,17 @@ static void lp_show(void *ctx, int64_t cost) {
 
 // who: 0 first model, 1 flip, 2 Polosat, 3 pass, 4 bound, 5 cores, 6 a lucky assignment; at, work: the time (reported only) and the work it was found at
 static int lp_record_at(LP *P, int64_t cost, const uint8_t *x, int who, double at, uint64_t work) {
-    if (P->best >= 0 && cost >= P->best) return 0;
+    if (P->best >= 0 && cost >= P->best) {
+        if (P->fold && who != 1 && who != 7 && (!P->dset || cost < P->dcost)) {   // a model dropped: kept for the fold move, the copy its work
+            memcpy(P->dx, x, (size_t)P->n); if (P->el) el_replay(P->el, P->dx);
+            P->dcost = cost; P->dset = 1; P->dcopies++;
+        }
+        return 0;
+    }
     lp_show(P, cost);
     P->best = cost; memcpy(P->bx, x, (size_t)P->n); P->bsat_ok = P->pref_ok = 0; P->t_best = at; P->w_best = work;
     P->lwork += LP_W_VAR * (uint64_t)P->n;
-    if (P->el && who != 1) el_replay(P->el, P->bx);   // a model of the kernel's: the eliminated variables set (no soft clause holds one)
+    if (P->el && who != 1 && who != 7) el_replay(P->el, P->bx);   // a model of the kernel's: the eliminated variables set (no soft clause holds one)
     if (P->ktrace < P->ntrace) { double *t = P->trace + 3 * P->ktrace; t[0] = P->t_best; t[1] = (double)cost; t[2] = who; }
     P->ktrace++;
     return 1;
@@ -442,6 +451,7 @@ static int lp_flip_take(void *ctx) {
             S->max_tries_wo = UINT64_MAX; S->from_best = 1; S->geo = LP_GEO;
         } else   // without a hard clause: the kernel as its reference runs it, from its own start (the decimation), which is the run's first assignment
             S = P->ms = ms_open(P->n, m, 0, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, 0, lp_show, P);
+        if (P->fold) ms_fold_open(S);
     } else if (S->status == 3) taken = 0;
     else if ((uint64_t)P->best < S->best_cost) { ms_jump(S, P->bx); P->jumps++; }
     P->t_flip += lp_wall(P) - t;
@@ -466,6 +476,28 @@ static double lp_cd_slice(void *ctx, uint64_t until) {
     return (double)(b0 - P->best);
 }
 static uint64_t lp_clock(void *ctx) { return lp_work(ctx); }
+// The fold as the loop's third move. A slice folds into the loop's best, one fold each, while the clock is under
+// `until` and the budget holds: the state the trajectory's last try ended in, the lowest model the conflict-driven side
+// dropped since the move's last slice, and the trajectory's state as it stands. Each fold is exact (the groups of the
+// variables on which the two differ, joined by the clauses; the best takes every group the other has lower and
+// breaks no hard clause in it); the child is recorded as the fold's (who 7); the copies and the folds are the loop's
+// own work, charged here. The folded best reaches the trajectory only through the loop's hand-over (lp_flip_take).
+static double lp_fold_slice(void *ctx, uint64_t until) {
+    LP *P = ctx; MS *S = P->ms; int64_t b0 = P->best;
+    if (!S || S->status == 3 || P->best < 0) return 0;
+    for (int k = 0; k < 3 && lp_work(P) < until && !lp_over(P) && !lp_hit(P); k++) {
+        const uint8_t *b = NULL; int bs = 0;
+        if (k == 0 && S->kept_set) { b = S->kept; S->kept_set = 0; P->lwork += MS_W_SCAN * (uint64_t)S->n * S->kept_copies; S->kept_copies = 0; }
+        else if (k == 1 && P->dset) { b = P->dx; P->dset = 0; P->lwork += LP_W_VAR * (uint64_t)P->n * P->dcopies; P->dcopies = 0; }
+        else if (k == 2 && !S->hard) { b = S->val; bs = 1; }
+        if (!b) continue;
+        memcpy(P->cx, P->bx, (size_t)P->n); P->lwork += LP_W_VAR * (uint64_t)P->n;
+        uint64_t won = ms_fold(S, P->cx, b, bs);
+        P->lwork += S->f_work;
+        if (won) lp_record(P, P->best - (int64_t)won, P->cx, 7);
+    }
+    return (double)(b0 - P->best);
+}
 static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && ms_now() >= P->deadline) || lp_hit(P) || P->done; }
 
 // n variables, m clauses, the nh hard ones first, as literal ranges off[m + 1] into lits (a literal is 2 v + negated);
@@ -566,6 +598,8 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     P->softlits = off[m] - off[nh];
     P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX;
     size_t sz = (size_t)ns + 1;
+    P->fold = !(flags & (LP_F_CD | LP_F_FLIP));   // the fold is a move where both kernels run
+    if (P->fold) { P->dx = malloc((size_t)n + 1); P->cx = malloc((size_t)n + 1); }
     P->bx = malloc((size_t)n + 1); P->fx = malloc((size_t)n + 1); P->xo = malloc((size_t)n + 1); P->x = malloc((size_t)n + sz); P->pref = malloc((size_t)n + sz);
     P->bsat = malloc(sz); P->xsat = malloc(sz); P->csat = malloc(sz); P->osat = malloc(sz);
     P->as = malloc(((size_t)n + sz) * sizeof *P->as); P->rem = malloc(sz * sizeof *P->rem);
@@ -576,7 +610,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     P->relaxed = calloc(sz, 1); P->cas = malloc(sz * sizeof *P->cas);
 
     // without a hard clause the first assignment is the flip kernel's, from its own start, at once
-    LoopMove flip_move = {"flips", P, lp_flip_slice, lp_flip_take, NULL, 0.05}, cd_move = {"conflict-driven", P, lp_cd_slice, NULL, NULL, 0};
+    LoopMove flip_move = {"flips", P, lp_flip_slice, lp_flip_take, NULL, 0.05}, cd_move = {"conflict-driven", P, lp_cd_slice, NULL, NULL, 0}, fold_move = {"fold", P, lp_fold_slice, NULL, NULL, 0};
     Loop Lo;
     if (!nh && !(flags & LP_F_CD) && !lp_over(P)) {   // one slice of the flip move before the cycle (its books start with the cycle, below)
         loop_init(&Lo, lp_clock, lp_stop, P, LP_SEC, P->wend, &flip_move, 1);
@@ -649,9 +683,10 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     if (P->best >= 0) {
         // the loop (loop.c) over the two moves: the cycle, the shares by gain and the hand-over's rule are its own.
         // LP_F_FLIP: the flip move alone, a cycle a slice. LP_F_CD: the conflict-driven move alone in one uncut slice.
-        LoopMove mv[2]; int nm = 0;
+        LoopMove mv[3]; int nm = 0;
         if (!(flags & LP_F_CD)) mv[nm++] = flip_move;
         if ((flags & LP_F_CD) || !(flags & LP_F_FLIP)) mv[nm++] = cd_move;
+        if (P->fold) mv[nm++] = fold_move;
         loop_init(&Lo, lp_clock, lp_stop, P, LP_SEC, P->wend, mv, nm);
         Lo.cycle = LP_CYCLE;
         if (flags & LP_F_CD) loop_slice(&Lo, &mv[0], INFINITY);
@@ -671,7 +706,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     if (P->ms) ms_close(P->ms);
     pfa_cd_free(S);
     if (E) el_free(E);
-    free(P->fx); free(P->xo); free(P->kw);
+    free(P->fx); free(P->xo); free(P->kw); free(P->dx); free(P->cx);
     free(P->bx); free(P->x); free(P->pref); free(P->bsat); free(P->xsat); free(P->csat); free(P->osat); free(P->as); free(P->rem);
     free(P->order); free(P->ord); free(P->held); free(P->tmp); free(P->relaxed); free(P->cas);
     return best;
