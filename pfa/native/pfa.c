@@ -34,6 +34,8 @@
 //                          a refutation (a core), pfa_cd_solve()
 //   cd_xor.c               its preprocessing: parity constraints among the clauses solved by Gaussian elimination
 //   cd_elim.c              its preprocessing: bounded variable elimination and subsumption, with reconstruction
+//   loop.c                 the loop, once for every class: moves on one best state under one clock of counted work,
+//                          the cycle, the shares by gain, the hand-over, the stall (included by maxsat_loop.c, its first user)
 //   maxsat_loop.c          unweighted Max-SAT: the loop over the two kernels on one clock of counted work,
 //                          pfa_maxsat_solve()
 //   eliminate.c           categorical variables: pfa_eliminate(), before the anneal

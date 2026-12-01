@@ -239,16 +239,24 @@ is dominated only against the states that keep the counts.
 ### One loop
 
 A class gives the solver two things: its state, and its moves in that state. The loop around them is not a property
-of the class, and the aim is that it exists once. What exists today is its first, shallow form: a driver that takes
-a first state and a table of moves, each move a pull from the best state that returns the best after it and the
-work it took, and pulls them while the budget holds or until a target is reached. Spins, variables with several
-values, exchanges, tours, routes, shops and colourings run on it with one move each, which makes it their old loop,
-call for call, with the results they had before. It cannot yet hold the loop that has learned the most, Max-SAT's:
-that one cuts its moves into slices of counted work, shares the work between two kernels by their measured gain,
-hands the state from one to the other, lengthens tries that bring nothing, and reads all of it off one clock of
-work that both kernels count. Those rules are still written inside the Max-SAT file, and copies of some of them
-have grown in other classes. Lifting them out into the one loop, over moves that any class registers, so that a
-rule is written once and every class gets it, is the work in progress.
+of the class, and it is written once (`loop.c`). A move is three functions: a slice of work from where it stands,
+returning how far the common best fell; a hand-over that brings it to the common best, which it may decline; and a
+sign that it has stalled. Everything else is the loop's. The clock is counted work, so a run is a function of the
+seed and the budget. Each cycle every move is given its share; a move's share is its gain per unit of work,
+smoothed, over all the moves' gains, with a floor under each. A best is offered to a move at its first slice and
+whenever another move has lowered it since; the hand-over takes at most half of a slice, so that a long one cannot
+leave a move with no time to show a gain. A move whose step cannot be cut, a whole restart, runs late and the loop
+can keep a balance of what each move took beyond its share, so that over the run every move has its share and the
+longest step sets the cycle's real length. A stalled move sits out, and returns when another move lowers the best
+or after a wait that doubles each time it brings nothing.
+
+Max-SAT's two kernels, the flips and the conflict-driven moves, run as two moves of this loop, with the results
+they had when the loop was written inside the Max-SAT file. The colourings' two states (the complete colouring
+with conflicts and the partial legal one), the job shop's two moves (the trajectory in time windows and the pool's
+restart) and the spins' two moves (the melted restart and a cold trajectory) have been registered with it in
+development; they and the classes whose loop is still a driver of whole restarts in `anneal.py` (spins, several
+values, exchanges, tours, routes, shops, colourings) are being moved onto it one at a time, each with its results
+unchanged before anything new is switched on.
 
 ## Each class against its own solver
 
