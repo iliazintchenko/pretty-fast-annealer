@@ -170,6 +170,9 @@ _lib.pfa_colour_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes
 _lib.pfa_colour_start.restype = ctypes.c_long
 _lib.pfa_colour_gen.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i64, _u64, ctypes.c_long, _i32, _f64]
 _lib.pfa_colour_gen.restype = ctypes.c_long
+_lib.pfa_colour_fresh.argtypes = _lib.pfa_colour_gen.argtypes   # the duet's fresh start after a stall: the elite swap, then the kick
+_lib.pfa_colour_fresh.restype = ctypes.c_long
+_lib.pfa_colour_patience.restype = ctypes.c_int
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 # V, E, the edges' ends, the set in/out, the weights in/out (64-bit), target, steps, seconds, seed, the best cover out, the lowest state out, stats
 _lib.pfa_cover_search.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _u64, ctypes.c_int, ctypes.c_long, ctypes.c_double,
@@ -519,7 +522,7 @@ _L_CLOCK = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p)
 _L_VALUE = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p)
 _lib.pfa_loop.restype = ctypes.c_int
 _lib.pfa_loop.argtypes = [_L_CLOCK, _L_FLAG, _L_VALUE, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int,
-                          ctypes.c_uint64, ctypes.c_int, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG), ctypes.POINTER(_L_FLAG),
+                          ctypes.c_int, ctypes.c_uint64, ctypes.c_int, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG), ctypes.POINTER(_L_FLAG),
                           ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 
 
@@ -538,7 +541,7 @@ class _Move:
 
 
 def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.0, floor=1e-3, carry=0, patience=0, gain_unit=1.0,
-           books=None):
+           books=None, giveup=0):
     """The class's first state, (energy, state, work), and its table of moves, run under the solver's one loop
     (pfa_loop in loop.c): the clock is the work the moves report, the budget its end. The cycle, the shares by gain,
     the hand-over (each move's take, its decision passed on) and the stall (each move's stalled, and `patience` slices
@@ -550,7 +553,10 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.
     With one move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as
     its pulls in a row. books, a dict when given, gets the first state's work and energy ("first"), the work spent
     ("spent"), the best after every slice that lowered it ("log": (work, energy)) and the loop's books per move
-    ("moves": work, slices, turns passed over, hand-overs taken, last share, last gain). Returns (energy, state)."""
+    ("moves": work, slices, turns passed over, hand-overs taken, last share, last gain) and why the loop ended ("why":
+    loop.c's LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3). giveup: every move stalled ends the loop (LOOP_STALLED) and
+    the class's fresh start is the caller's; 0, the default, asks the move whose wait is shortest again at once.
+    Returns (energy, state)."""
     box = {"e": first[0], "x": first[1], "spent": first[2], "error": None}
     log = []
 
@@ -608,13 +614,14 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.
     stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
     out = (ctypes.c_double * (6 * n))()
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
-    _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), unit, cycle, gain0, floor, carry, patience, int(budget), n, slices, takes, stalls, None, None,
-                  ctypes.cast(out, ctypes.c_void_p))
+    why = _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), unit, cycle, gain0, floor, carry, patience, giveup, int(budget), n, slices, takes, stalls,
+                        None, None, ctypes.cast(out, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
     if books is not None:
         keys = ("work", "slices", "passed_over", "takes", "share", "gain")
-        books.update(first=(first[2], first[0]), spent=box["spent"], log=log, moves=[dict(zip(keys, out[6 * i:6 * i + 6])) for i in range(n)])
+        books.update(first=(first[2], first[0]), spent=box["spent"], log=log, moves=[dict(zip(keys, out[6 * i:6 * i + 6])) for i in range(n)],
+                     why=why)
     return box["e"], box["x"]
 
 
@@ -1551,8 +1558,9 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     one more than the largest index); the number of edges whose ends share a colour minimised, zero being a legal
     colouring. The kernel is TabuCol at zero temperature, one conflicting vertex recoloured per iteration; the loop is
     the duet of Moalic and Gondran around it, two parents crossed by Galinier and Hao's partition crossover, two elites,
-    with the restart's length read from the children's descents (see the README). num_steps is the budget in kernel
-    iterations; a legal colouring returns early. Returns (conflicts, colours), colours one per vertex in 0 .. k - 1.
+    with the restart's length read from the children's descents (see the README); the duet's elite swap and kick are
+    its fresh start when the loop's stall ends it (its parents 99 % the same, or ten generations without a lower best).
+    num_steps is the budget in kernel iterations; a legal colouring returns early. Returns (conflicts, colours), colours one per vertex in 0 .. k - 1.
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -1569,15 +1577,25 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     nbr = np.concatenate((e[:, 1], e[:, 0]))[order]
     off, nbr, k = off.astype(np.int32), nbr.astype(np.int32), int(k)
     best, pool, fit = np.empty(V, dtype=np.int32), np.empty(4 * V, dtype=np.int32), np.empty(4, dtype=np.int64)
-    state, count = np.zeros(5, dtype=np.uint64), np.zeros(3)
+    state, count = np.zeros(6, dtype=np.uint64), np.zeros(3)
     c = _lib.pfa_colour_start(V, k, off, nbr, int(np.random.default_rng(seed).integers(1, 2**63)), pool, fit, state, best)
 
     def generation(conflicts, _, rng):   # the loop's move: two children of the two parents, searched; the work is the kernel's iterations
         before = count[0]
         return _lib.pfa_colour_gen(V, k, off, nbr, pool, fit, state, int(conflicts), best, count), None, count[0] - before
 
-    c, _ = _drive((c, None, 0), [_Move(generation)], num_steps, None, target=0)
-    return int(c), best
+    # the duet stalls (its parents 99 % the same, or the loop's patience without a lower best); the loop then ends and
+    # the fresh start is the class's: the elite swap and, while the pool still agrees, the kick
+    move, spent, patience = _Move(generation, stalled=lambda: bool(state[5])), 0, _lib.pfa_colour_patience()
+    while True:
+        books = {}
+        c, _ = _drive((c, None, spent), [move], num_steps, None, target=0, patience=patience, giveup=1, books=books)
+        spent = books["spent"]
+        if books["why"] != 3 or c <= 0 or spent >= num_steps:
+            return int(c), best
+        before = count[0]
+        c = _lib.pfa_colour_fresh(V, k, off, nbr, pool, fit, state, int(c), best, count)
+        spent += count[0] - before
 
 
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,

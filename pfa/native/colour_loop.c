@@ -1,13 +1,9 @@
-// The loop around the colouring kernel, HEAD's form (Moalic and Gondran): two parents, each generation two children by
-// GPX in the two parent orders, each searched by TabuCol for iter_tc iterations, the children replacing the parents;
-// two elite slots, the current one taking any child at least as good, and every swap_every generations, or when the
-// two parents are 99% identical under a greedy matching of their colour classes, the other elite replaces a parent at
-// random and the current slot resets. Stops at a legal colouring, at the iteration budget, or at the wall.
+// The loop around the colouring kernel: the duet of Moalic and Gondran (two parents, each generation two children by GPX
+// in the two parent orders, each searched by TabuCol, two elites), as the solver's one loop's first state and move,
+// and a loop over them for a harness with a wall limit. HEAD's own form with a tuned length per instance
+// (pfa_colour_head) is in the notes, real-world-problems/colouring/head_loop.c, for the harnesses that compare with it.
 #include <time.h>
-
-static int *col_dump = NULL;              // the pair test's record of parent pairs: 2 * max colourings of V
-static int col_dump_every = 0, col_dump_max = 0, col_dump_from = 0;
-void pfa_colour_dump(int *buf, int from, int every, int max) { col_dump = buf; col_dump_from = from; col_dump_every = every; col_dump_max = max; }
+#include "loop.c"
 
 static double col_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
 
@@ -28,72 +24,6 @@ static int col_proxi(int V, int k, const int *a, const int *b, int *work) {
     return prox;
 }
 
-static long col_tabu_run(int V, int k, const int *off, const int *nbr, int *col, long iters, uint64_t seed, int *best,
-                         double *csum) {
-    double st[8];
-    long b = pfa_colour_tabu(V, k, off, nbr, col, iters, seed, best, st);
-    *csum += st[0];
-    return b;
-}
-
-// Returns the best conflicts; best_out the best colouring. stats: TabuCol iterations, generations, best conflicts,
-// seconds, elite swaps, generation of the best, kicks. With kick, two parents still 99% identical after the elite
-// swap do not end the run: one of them is replaced by a fresh random colouring searched for iter_tc iterations.
-long pfa_colour_head(int V, int k, const int *off, const int *nbr, long iter_tc, int swap_every, long max_iters,
-                     double seconds, uint64_t seed, int kick, int *best_out, double *stats) {
-    double t0 = col_now();
-    uint64_t rng = (seed << 1) | 1;
-    int *pop[4], *child[2], *tmp = malloc(V * sizeof(int)), *work = malloc((size_t)k * k * sizeof(int));
-    long fit[4], cfit[2], best = 1L << 60, best_gen = 0;
-    for (int i = 0; i < 4; i++) { pop[i] = malloc(V * sizeof(int)); pfa_colour_random(V, k, col_rng(&rng), pop[i]); fit[i] = pfa_colour_conflicts(V, off, nbr, pop[i]); }
-    for (int i = 0; i < 2; i++) child[i] = malloc(V * sizeof(int));
-    memcpy(best_out, pop[0], V * sizeof(int)); best = fit[0];
-    double iters = 0;
-    long gen = 0, swaps = 0, kicks = 0, ndump = 0;
-    int elite = 0, seuil = (int)(0.99 * V), prox = 0;
-    while (best > 0 && (kick || prox < seuil) && iters < (double)max_iters && (seconds <= 0 || col_now() - t0 < seconds)) {
-        gen++;
-        if (col_dump && gen > col_dump_from && gen % col_dump_every == 0 && ndump < col_dump_max) {   // the parents of this generation, for the pair test
-            memcpy(col_dump + 2 * ndump * V, pop[0], V * sizeof(int));
-            memcpy(col_dump + (2 * ndump + 1) * V, pop[1], V * sizeof(int));
-            ndump++;
-        }
-        col_target = fit[0] < fit[1] ? fit[0] : fit[1];   // the parents' level, for the call log
-        for (int i = 0; i < 2; i++) {
-            pfa_colour_gpx(V, k, pop[0], pop[1], i, col_rng(&rng), tmp);
-            cfit[i] = col_tabu_run(V, k, off, nbr, tmp, iter_tc, col_rng(&rng), child[i], &iters);
-        }
-        for (int i = 0; i < 2; i++) {
-            if (cfit[i] < best) { best = cfit[i]; best_gen = gen; memcpy(best_out, child[i], V * sizeof(int)); }
-            memcpy(pop[i], child[i], V * sizeof(int)); fit[i] = cfit[i];
-            if (cfit[i] <= fit[2 + elite]) { memcpy(pop[2 + elite], child[i], V * sizeof(int)); fit[2 + elite] = cfit[i]; }
-        }
-        prox = col_proxi(V, k, pop[0], pop[1], work);
-        if (swap_every > 0 && (gen % swap_every == 0 || prox >= seuil)) {
-            elite ^= 1;
-            int r = col_rnd(&rng, 2);
-            if (col_proxi(V, k, pop[r ^ 1], pop[2 + elite], work) >= seuil) r ^= 1;
-            memcpy(pop[r], pop[2 + elite], V * sizeof(int)); fit[r] = fit[2 + elite];
-            fit[2 + elite] = 1L << 60;
-            prox = col_proxi(V, k, pop[0], pop[1], work);
-            swaps++;
-        }
-        if (kick && prox >= seuil) {
-            int r = col_rnd(&rng, 2);
-            pfa_colour_random(V, k, col_rng(&rng), tmp);
-            fit[r] = col_tabu_run(V, k, off, nbr, tmp, iter_tc, col_rng(&rng), pop[r], &iters);
-            if (fit[r] < best) { best = fit[r]; best_gen = gen; memcpy(best_out, pop[r], V * sizeof(int)); }
-            prox = col_proxi(V, k, pop[0], pop[1], work);
-            kicks++;
-        }
-    }
-    if (stats) { stats[0] = iters; stats[1] = (double)gen; stats[2] = (double)best; stats[3] = col_now() - t0; stats[4] = (double)swaps; stats[5] = (double)best_gen; stats[6] = (double)kicks; stats[7] = (double)ndump; }
-    col_dump = NULL;
-    for (int i = 0; i < 4; i++) free(pop[i]);
-    free(child[0]); free(child[1]); free(tmp); free(work);
-    return best;
-}
-
 // PFA's loop: HEAD's duet under one budget of kernel iterations, with the restart's length a quantity of the graph
 // instead of a number tuned per instance. HEAD's tuned lengths on the random graphs, 3 to 70 iterations per vertex,
 // are an eighth of the edges per vertex up to half density and flat past it, so the length is the smaller of E/8 and
@@ -103,13 +33,18 @@ long pfa_colour_head(int V, int k, const int *off, const int *nbr, long iter_tc,
 // built and measured against the tuned values and none separated a call too short from a call whose descent fills it
 // whatever its length, which is what the sparse random graphs do at the right length; the one that lengthened when
 // the first best fell late in the call doubled the length on those graphs until they failed, and reached no success
-// on the structured ones that the tuned length did not also reach. The loop never stops before the budget or a legal
-// colouring: at convergence the elite swap comes first; parents and both elites all within 1%, one parent is replaced
-// by a random colouring and searched.
+// on the structured ones that the tuned length did not also reach.
+// The duet's restarts are the one loop's stall (loop.c): the duet is stalled when its two parents are 99 % the same
+// under a greedy matching of their colour classes (its own sign: nothing left to cross; stalled()), or when ten
+// generations in a row have not lowered the best (the loop's patience, COL_PATIENCE). The loop then ends (giveup) and
+// the duet's fresh start is the class's: the elite of the other slot replaces a parent (the elite swap), and if the
+// parents and both elites are still all within 1 %, one parent is replaced by a random colouring and searched (the
+// kick); then the loop again. Until round 7 of the society this was an elite swap every tenth generation whatever
+// the generations did, and at 99 %, both inside the generation.
 // The loop itself is the solver's one loop (the caller's: anneal.py's _drive, or pfa_colour_run below for a harness
 // with a wall limit); here are its first state and its move. The state is the caller's: pop, four colourings of V (the
-// two parents, then the two elites), fit, their conflicts, and st, five words: the generator, the generation, the
-// current elite, the length, the generation of the best.
+// two parents, then the two elites), fit, their conflicts, and st, six words: the generator, the generation, the
+// current elite, the length, the generation of the best, the stall (parents 99 % the same after the last generation).
 // pfa_colour_start fills them from the seed and returns the best conflicts, the best colouring in best_out.
 long pfa_colour_start(int V, int k, const int *off, const int *nbr, uint64_t seed, int *pop, long *fit, uint64_t *st, int *best_out) {
     uint64_t rng = (seed << 1) | 1;
@@ -120,12 +55,12 @@ long pfa_colour_start(int V, int k, const int *off, const int *nbr, uint64_t see
     if (L > (long)V * V / 32) L = (long)V * V / 32;      // ... saturating at half density: a thirty-second of the vertex pairs
     if (L < floor_L) L = floor_L;
     if (L > cap_L) L = cap_L;
-    st[0] = rng; st[1] = 0; st[2] = 0; st[3] = (uint64_t)L; st[4] = 0;
+    st[0] = rng; st[1] = 0; st[2] = 0; st[3] = (uint64_t)L; st[4] = 0; st[5] = 0;
     return fit[0];
 }
 
 // The move: one generation from the pool, the best so far given and the best after it returned (best_out replaced when
-// it fell). count: kernel iterations, elite swaps and kicks, each added to.
+// it fell); st[5] the duet's stall after it. count: kernel iterations, elite swaps and kicks, each added to.
 long pfa_colour_gen(int V, int k, const int *off, const int *nbr, int *pop_, long *fit, uint64_t *st, long best, int *best_out, double *count) {
     uint64_t rng = st[0];
     long gen = (long)st[1] + 1, L = (long)st[3];
@@ -146,50 +81,78 @@ long pfa_colour_gen(int V, int k, const int *off, const int *nbr, int *pop_, lon
         memcpy(pop[i], child[i], V * sizeof(int)); fit[i] = cfit[i];
         if (cfit[i] <= fit[2 + elite]) { memcpy(pop[2 + elite], child[i], V * sizeof(int)); fit[2 + elite] = cfit[i]; }
     }
-    int prox = col_proxi(V, k, pop[0], pop[1], work);
-    if (gen % 10 == 0 || prox >= seuil) {
-        elite ^= 1;
-        int r = col_rnd(&rng, 2);
-        if (col_proxi(V, k, pop[r ^ 1], pop[2 + elite], work) >= seuil) r ^= 1;
-        memcpy(pop[r], pop[2 + elite], V * sizeof(int)); fit[r] = fit[2 + elite];
-        fit[2 + elite] = 1L << 60;
-        prox = col_proxi(V, k, pop[0], pop[1], work);
-        count[1]++;
-    }
-    if (prox >= seuil) {                             // still converged after the swap
-        int all = 1;
-        for (int e = 2; e < 4 && all; e++) all = col_proxi(V, k, pop[0], pop[e], work) >= seuil;
-        if (all) {
-            int r = col_rnd(&rng, 2);
-            double s[8];
-            pfa_colour_random(V, k, col_rng(&rng), tmp);
-            col_target = -1;
-            fit[r] = pfa_colour_tabu(V, k, off, nbr, tmp, L, col_rng(&rng), pop[r], s);
-            count[0] += s[0];
-            if (fit[r] < best) { best = fit[r]; st[4] = (uint64_t)gen; memcpy(best_out, pop[r], V * sizeof(int)); }
-            count[2]++;
-        }
-    }
-    st[0] = rng; st[1] = (uint64_t)gen; st[2] = (uint64_t)elite;
+    st[5] = col_proxi(V, k, pop[0], pop[1], work) >= seuil;
+    st[0] = rng; st[1] = (uint64_t)gen;
     free(child[0]); free(child[1]); free(tmp); free(work);
     return best;
 }
 
-// The loop for a harness with a wall limit: generations until a legal colouring, the budget of kernel iterations or
-// the seconds. stats: kernel iterations, generations, best conflicts, seconds, elite swaps, generation of the best,
+// The duet's fresh start after a stall: the elite swap, then the kick if the parents and both elites are still all
+// within 1 %. The best so far given and the best after it returned; count as for a generation.
+long pfa_colour_fresh(int V, int k, const int *off, const int *nbr, int *pop_, long *fit, uint64_t *st, long best, int *best_out, double *count) {
+    uint64_t rng = st[0];
+    long L = (long)st[3];
+    int elite = (int)st[2] ^ 1, seuil = (int)(0.99 * V);
+    int *pop[4], *tmp = malloc(V * sizeof(int)), *work = malloc((size_t)k * k * sizeof(int));
+    for (int i = 0; i < 4; i++) pop[i] = pop_ + (size_t)i * V;
+    int r = col_rnd(&rng, 2);
+    if (col_proxi(V, k, pop[r ^ 1], pop[2 + elite], work) >= seuil) r ^= 1;
+    memcpy(pop[r], pop[2 + elite], V * sizeof(int)); fit[r] = fit[2 + elite];
+    fit[2 + elite] = 1L << 60;
+    count[1]++;
+    if (col_proxi(V, k, pop[0], pop[1], work) >= seuil) {
+        int all = 1;
+        for (int e = 2; e < 4 && all; e++) all = col_proxi(V, k, pop[0], pop[e], work) >= seuil;
+        if (all) {
+            int q = col_rnd(&rng, 2);
+            double s[8];
+            pfa_colour_random(V, k, col_rng(&rng), tmp);
+            col_target = -1;
+            fit[q] = pfa_colour_tabu(V, k, off, nbr, tmp, L, col_rng(&rng), pop[q], s);
+            count[0] += s[0];
+            if (fit[q] < best) { best = fit[q]; st[4] = st[1]; memcpy(best_out, pop[q], V * sizeof(int)); }
+            count[2]++;
+        }
+    }
+    st[0] = rng; st[2] = (uint64_t)elite; st[5] = 0;
+    free(tmp); free(work);
+    return best;
+}
+
+// The generations without a lower best that make the duet's stall (the loop's patience).
+#define COL_PATIENCE 10
+int pfa_colour_patience(void) { return COL_PATIENCE; }
+
+// The loop for a harness with a wall limit, the solver's one loop as colour() runs it: the duet's generations under
+// loop.c until it stalls, the fresh start, again, until a legal colouring, the budget of kernel iterations or the
+// seconds. stats: kernel iterations, generations, best conflicts, seconds, elite swaps, generation of the best,
 // kicks, the length, 0, the length again (the two fields the run-read rules reported).
+typedef struct { int V, k; const int *off, *nbr; int *pop; long fit[4]; uint64_t st[6]; long best; int *best_out; double count[3], t0, seconds; } ColRun;
+static uint64_t colrun_clock(void *c) { return (uint64_t)((ColRun *)c)->count[0]; }
+static int colrun_stop(void *c) { ColRun *R = c; return R->best <= 0 || (R->seconds > 0 && col_now() - R->t0 >= R->seconds); }
+static int colrun_stalled(void *c) { return (int)((ColRun *)c)->st[5]; }
+static double colrun_slice(void *c, uint64_t until) {
+    ColRun *R = c; long b0 = R->best; (void)until;
+    R->best = pfa_colour_gen(R->V, R->k, R->off, R->nbr, R->pop, R->fit, R->st, R->best, R->best_out, R->count);
+    return (double)(b0 - R->best);
+}
 long pfa_colour_run(int V, int k, const int *off, const int *nbr, long budget, double seconds, uint64_t seed,
                     int *best_out, double *stats) {
-    double t0 = col_now(), count[3] = {0, 0, 0};
-    int *pop = malloc((size_t)4 * V * sizeof(int));
-    long fit[4]; uint64_t st[5];
-    long best = pfa_colour_start(V, k, off, nbr, seed, pop, fit, st, best_out);
-    while (best > 0 && count[0] < (double)budget && (seconds <= 0 || col_now() - t0 < seconds))
-        best = pfa_colour_gen(V, k, off, nbr, pop, fit, st, best, best_out, count);
-    if (stats) {
-        stats[0] = count[0]; stats[1] = (double)st[1]; stats[2] = (double)best; stats[3] = col_now() - t0; stats[4] = count[1];
-        stats[5] = (double)st[4]; stats[6] = count[2]; stats[7] = (double)st[3]; stats[8] = 0; stats[9] = st[1] ? (double)st[3] : 0;
+    ColRun R = {V, k, off, nbr, malloc((size_t)4 * V * sizeof(int)), {0}, {0}, 0, best_out, {0, 0, 0}, col_now(), seconds};
+    R.best = pfa_colour_start(V, k, off, nbr, seed, R.pop, R.fit, R.st, best_out);
+    while (R.best > 0 && R.count[0] < (double)budget && !(seconds > 0 && col_now() - R.t0 >= seconds)) {
+        LoopMove m; Loop Lp;
+        memset(&m, 0, sizeof m);
+        m.name = "duet"; m.ctx = &R; m.slice = colrun_slice; m.stalled = colrun_stalled;
+        loop_init(&Lp, colrun_clock, colrun_stop, &R, 1.0, (uint64_t)budget, &m, 1);
+        Lp.patience = COL_PATIENCE; Lp.giveup = 1; Lp.midstop = 1;
+        if (loop_run(&Lp) != LOOP_STALLED || R.best <= 0 || R.count[0] >= (double)budget) break;
+        R.best = pfa_colour_fresh(V, k, off, nbr, R.pop, R.fit, R.st, R.best, best_out, R.count);
     }
-    free(pop);
-    return best;
+    if (stats) {
+        stats[0] = R.count[0]; stats[1] = (double)R.st[1]; stats[2] = (double)R.best; stats[3] = col_now() - R.t0; stats[4] = R.count[1];
+        stats[5] = (double)R.st[4]; stats[6] = R.count[2]; stats[7] = (double)R.st[3]; stats[8] = 0; stats[9] = R.st[1] ? (double)R.st[3] : 0;
+    }
+    free(R.pop);
+    return R.best;
 }

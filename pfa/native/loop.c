@@ -236,17 +236,18 @@ static int loop_run(Loop *L) {
 // The same loop for a caller that is not C (pfa/anneal.py through ctypes, its moves Python functions): the table as
 // arrays of the three functions, the contexts NULL (a Python function carries its own). least and first may be NULL.
 // floor: the floor under a gain in the shares, as a part of gain0 (the Max-SAT cycle's is 1e-3); a floor far above
-// every gain makes the shares equal and fixed.
+// every gain makes the shares equal and fixed. giveup: every move stalled ends the loop (LOOP_STALLED), the class's
+// fresh start then being the caller's (0: the move whose wait is shortest is asked again at once).
 // out, when given, receives per move its work, slices, turns passed over, hand-overs taken, last share and gain
 // (6 doubles a move). Returns why the loop ended.
 int pfa_loop(uint64_t (*clock)(void *), int (*stop)(void *), double (*value)(void *), double unit, double cycle, double gain0, double floor, int carry, int patience,
-             uint64_t end, int n, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *), const double *least, const double *first, double *out) {   // midstop on
+             int giveup, uint64_t end, int n, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *), const double *least, const double *first, double *out) {   // midstop on
     LoopMove mv[16]; Loop L;
     if (n < 1 || n > 16) abort();   // the table holds 1 to 16 moves
     memset(mv, 0, sizeof mv);
     for (int i = 0; i < n; i++) { mv[i].name = "move"; mv[i].slice = slice[i]; mv[i].take = take ? take[i] : NULL; mv[i].stalled = stalled ? stalled[i] : NULL; mv[i].least = least ? least[i] : 0; mv[i].first = first ? first[i] : 0; }
     loop_init(&L, clock, stop, NULL, unit, end, mv, n);
-    L.value = value; L.cycle = cycle; L.gain0 = gain0; L.floor = floor; L.carry = carry; L.patience = patience; L.midstop = 1;
+    L.value = value; L.cycle = cycle; L.gain0 = gain0; L.floor = floor; L.carry = carry; L.patience = patience; L.giveup = giveup; L.midstop = 1;
     for (int i = 0; i < n; i++) mv[i].gain = gain0;
     int why = loop_run(&L);
     for (int i = 0; out && i < n; i++) {
