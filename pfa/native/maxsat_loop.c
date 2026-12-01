@@ -439,6 +439,16 @@ static int lp_cores(LP *P, uint64_t until) {
     return 1;
 }
 
+// A clause of the formula as given (hard or soft) whose literals n give n (n - 1) / 2 above its F literals: the
+// watches' search for a replacement, from the third literal at every visit, could read such a clause along one
+// branch more than one pass over the formula. Read once, when the probe is first made (not counted: the clause
+// lengths only, as every caller has them).
+static int lp_long(const LP *P) {
+    int m = P->nh + P->ns; uint64_t F = (uint64_t)P->off[m];
+    for (int c = 0; c < m; c++) { uint64_t k = (uint64_t)(P->off[c + 1] - P->off[c]); if (k * (k - 1) / 2 > F) return 1; }
+    return 0;
+}
+
 // The conflict-driven moves until `until`, their place kept. Returns 0 once the best is proven optimal.
 static int lp_moves(LP *P, uint64_t until) {
     if (!P->cores_off && !P->ncores && !LP_BIG(P)) P->cores_off = 1;   // the bound's encoding fits: no cores
@@ -447,7 +457,9 @@ static int lp_moves(LP *P, uint64_t until) {
         P->lwork += LP_W_VAR * (uint64_t)P->ns;
         // cut at the run's end, no conflict found by then reads as none and the cores' stage is not entered: the run is over
         // then, and a run that keeps its budget has its probe end before the run's end, every assumption placed
-        if (cd_propagate_until(P->cd, P->cas, P->ns, P->x, lp_end_at(P, P->cd->work))) P->cores_off = 1;
+        // with a clause that long, by counts (cd.c, cd_probe_counts): the same answer, linear, the watches left as they were
+        if (lp_long(P) ? cd_probe_counts(P->cd, P->cas, P->ns, lp_end_at(P, P->cd->work))
+                       : cd_propagate_until(P->cd, P->cas, P->ns, P->x, lp_end_at(P, P->cd->work))) P->cores_off = 1;
     }
     if (!P->cores_off) {
         if (!lp_cores(P, until)) return 0;

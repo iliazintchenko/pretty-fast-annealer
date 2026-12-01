@@ -772,4 +772,71 @@ static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t
     cd_cancel(S, 0, 0);
     return ok;
 }
+// The same propagation's answer by counts, the watches, the trail and the values untouched: 1 if the assumptions in
+// their order (after the literals of level 0) meet no conflict by unit propagation, 0 if they do. Every clause of the
+// arena is read, as the watches hold them (the reduction's dead ones too, until a rebuild); a clause satisfied at
+// level 0 is left out. For each other one, the count of its literals not false; a literal made true lowers the count
+// of the clauses holding its negation, and a clause whose count falls to 1 is read once for the literal left (none
+// unassigned: a true one satisfies it; read again if its count falls to 0), so the whole propagation reads each
+// occurrence once and each clause at most twice more: linear in the formula, where the watches' search for a replacement reads a long clause from its third
+// literal at every visit. Whether unit propagation meets a conflict does not depend on its order, so the answer is
+// the watches' wherever both run to the end. Counted with the kernel's weights: the arena read (WORD a word), each
+// occurrence listed and each visited (WATCH), each literal set (PROP), each literal read for a unit (LIT). Given up,
+// reading as no conflict, once the count has passed work_end (UINT64_MAX: none); not begun when its reading would.
+static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t work_end) {
+    assert(S->nlim == 0);
+    if (!S->ok) return 0;
+    if (S->work > work_end || work_end - S->work < CD_W_WORD * S->na) return 1;
+    CD_WORK(S, WORD, S->na);
+    uint32_t nc = 0; uint64_t nocc = 0; uint32_t *ostart = calloc(2 * (size_t)S->n + 1, sizeof *ostart);
+    for (uint64_t at = 0; at < S->na; ) {   // the clauses not satisfied at level 0, and their literals not false
+        uint32_t *h = S->arena + at, n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1); int sat = 0;
+        at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
+        for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
+        if (sat) continue;
+        nc++;
+        for (uint32_t i = 0; i < n; i++) if (S->val[l[i]] == 2) { ostart[l[i] + 1]++; nocc++; }
+    }
+    if (S->work > work_end || work_end - S->work < CD_W_WATCH * nocc) { free(ostart); return 1; }
+    CD_WORK(S, WATCH, nocc);
+    for (int p = 0; p < 2 * S->n; p++) ostart[p + 1] += ostart[p];
+    uint32_t *occ = malloc((nocc + 1) * sizeof *occ), *cref = malloc(((size_t)nc + 1) * sizeof *cref), *cnt = malloc(((size_t)nc + 1) * sizeof *cnt);
+    uint32_t *fill = malloc(2 * (size_t)S->n * sizeof *fill); memcpy(fill, ostart, 2 * (size_t)S->n * sizeof *fill);
+    uint8_t *val = malloc(2 * (size_t)S->n); memcpy(val, S->val, 2 * (size_t)S->n);
+    int32_t *q = malloc(((size_t)S->n + 1) * sizeof *q); int qh = 0, qt = 0, ok = 1, cut = 0;
+    nc = 0;
+    for (uint64_t at = 0; at < S->na; ) {
+        uint32_t c = (uint32_t)at, *h = S->arena + at, n = h[0] >> CD_SHIFT, k = 0; int32_t *l = (int32_t *)(h + 1), last = -1; int sat = 0;
+        at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
+        for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
+        if (sat) continue;
+        for (uint32_t i = 0; i < n; i++) if (S->val[l[i]] == 2) { occ[fill[l[i]]++] = nc; k++; last = l[i]; }
+        cref[nc] = c; cnt[nc++] = k;
+        if (k == 0) ok = 0;   // false at level 0: not after the kernel's propagation, read as the watches would
+        else if (k == 1 && val[last] == 2) { val[last] = 1; val[last ^ 1] = 0; q[qt++] = last; }
+    }
+    for (int i = 0; i < nassume && ok && !cut; i++) {
+        int32_t p = assume[i];
+        if (val[p] == 0) { ok = 0; break; }
+        if (val[p] == 1) continue;
+        val[p] = 1; val[p ^ 1] = 0; q[qt++] = p;
+        while (qh < qt && ok) {
+            if (S->work > work_end) { cut = 1; break; }
+            int32_t f = q[qh++] ^ 1;   // false now
+            CD_WORK(S, PROP, 1); CD_WORK(S, WATCH, ostart[f + 1] - ostart[f]);
+            for (uint32_t j = ostart[f]; j < ostart[f + 1] && ok; j++) {
+                uint32_t c = occ[j];
+                if (--cnt[c] > 1) continue;
+                uint32_t *h = S->arena + cref[c], n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), u = -1; int sat = 0;
+                for (uint32_t i = 0; i < n && !sat; i++) { if (val[l[i]] == 1) sat = 1; else if (val[l[i]] == 2) u = l[i]; }
+                CD_WORK(S, LIT, n);
+                if (sat) continue;
+                if (u < 0) ok = 0;   // every literal false: the conflict
+                else { val[u] = 1; val[u ^ 1] = 0; q[qt++] = u; }
+            }
+        }
+    }
+    free(ostart); free(occ); free(cref); free(cnt); free(fill); free(val); free(q);
+    return cut ? 1 : ok;
+}
 int pfa_cd_propagate(CD *S, const int32_t *assume, int nassume, uint8_t *val_out) { return cd_propagate_until(S, assume, nassume, val_out, UINT64_MAX); }
