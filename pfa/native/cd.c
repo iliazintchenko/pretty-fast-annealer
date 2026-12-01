@@ -504,6 +504,59 @@ static void cd_final(CD *S, int32_t p) {
 // The failed assumptions of the last call that returned 0, a core: their count (0: refuted without any) and the literals.
 int pfa_cd_core(CD *S, const int32_t **out) { *out = S->core; return S->ncore; }
 
+// The lucky assignments (Biere's lucky phases in CaDiCaL, as its lucky.cpp runs them): decisions without search. One
+// pass decides every unassigned variable in index order, forward or backward, at one value, propagating after each;
+// when that conflicts the variable takes the other value, once, and the pass is given up if that conflicts too. A
+// Horn pass first decides, for every original clause not yet satisfied, its first unassigned literal of one sign, and
+// then the rest at the other value. Structured encodings (circuits whose inputs come first, formulas that are nearly
+// Horn) are satisfied by one of these outright where the search needs very many conflicts.
+static int cd_lucky_pass(CD *S, int backward, int value) {
+    CD_WORK(S, VAR, S->n);
+    for (int k = 0; k < S->n; k++) {
+        int v = backward ? S->n - 1 - k : k;
+        if (S->val[2 * v] != 2) continue;
+        cd_newlevel(S); cd_enqueue(S, 2 * v + !value, CD_NONE, S->nlim); CD_WORK(S, DEC, 1);
+        if (cd_propagate(S) == CD_NONE) continue;
+        cd_cancel(S, S->nlim - 1, 0);   // a conflict: the other value for this variable, once
+        cd_newlevel(S); cd_enqueue(S, 2 * v + value, CD_NONE, S->nlim); CD_WORK(S, DEC, 1);
+        if (cd_propagate(S) != CD_NONE) { cd_cancel(S, 0, 0); return 0; }
+    }
+    return 1;
+}
+static int cd_lucky_horn(CD *S, int negative) {
+    CD_WORK(S, WORD, S->na);
+    for (uint64_t at = 0; at < S->na; ) {
+        uint32_t *h = S->arena + at, n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), pick = -1; int sat = 0;
+        at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
+        if (h[0] & (CD_DEAD | CD_LEARNT)) continue;
+        for (uint32_t i = 0; i < n && !sat; i++) {
+            if (S->val[l[i]] == 1) sat = 1;
+            else if (S->val[l[i]] == 2 && (l[i] & 1) == negative && pick < 0) pick = l[i];
+        }
+        if (sat) continue;
+        if (pick < 0) { cd_cancel(S, 0, 0); return 0; }
+        cd_newlevel(S); cd_enqueue(S, pick, CD_NONE, S->nlim); CD_WORK(S, DEC, 1);
+        if (cd_propagate(S) != CD_NONE) { cd_cancel(S, 0, 0); return 0; }
+    }
+    return cd_lucky_pass(S, 0, !negative);
+}
+// 1 with a model (pfa_cd_model) if one of the lucky assignments satisfies the formula, 0 otherwise; which: 1 forward
+// false, 2 forward true, 3 backward false, 4 backward true, 5 negative Horn, 6 positive Horn. At level 0, nothing kept.
+int pfa_cd_lucky(CD *S, int *which) {
+    assert(S->nlim == 0);
+    if (!S->ok || cd_propagate(S) != CD_NONE) return 0;
+    for (int k = 1; k <= 6; k++) {
+        int ok = k <= 4 ? cd_lucky_pass(S, k > 2, !(k & 1)) : cd_lucky_horn(S, k == 5);
+        if (!ok) continue;
+        for (int u = 0; u < S->n; u++) S->model[u] = S->val[2 * u];
+        CD_WORK(S, VAR, S->n);
+        cd_cancel(S, 0, 0);
+        if (which) *which = k;
+        return 1;
+    }
+    return 0;
+}
+
 // 1 with a model (pfa_cd_model), 0 if refuted under the assumptions (for good when there are none), -1 at a limit:
 // max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a time of cd_now (0: none;
 // the one place the search reads the clock: it ends the run, it decides nothing before). The assumptions are the first decisions, one level each; one found

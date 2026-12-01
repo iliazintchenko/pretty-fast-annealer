@@ -876,7 +876,11 @@ linked, under one loop.
 - **The loop.** The clock is counted work, not time: both kernels count the memory they touch in one unit, and every
   slice, share and rate of the loop is read off that count, so a run is a function of the seed and the budget and is
   the same on any machine under any load. The first assignment is the conflict-driven side's first model, or,
-  when there is no hard clause and every assignment is one, the flip kernel's own greedy start at once. Then
+  when there is no hard clause and every assignment is one, the flip kernel's own greedy start at once. When the
+  search has no model after a short while, the lucky assignments of CaDiCaL are tried (every variable in order at
+  one value with propagation, the other value once on a conflict): on encodings of circuits they satisfy the
+  formula outright where search needs very long. Their cost is usually poor, so one is kept as insurance and the
+  search goes on. Then
   cycles of a slice of flips and a slice of conflict-driven moves, the cycle shared in proportion to each side's
   recent gain per unit of work. Each side starts from the other's best: the flips are one trajectory kept across
   slices with its weights, counts and bandit, moved to the conflict-driven side's assignment when that is better

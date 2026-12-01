@@ -4,7 +4,8 @@
 // a nanosecond on a mid-sized instance, and LP_SEC = 1e9 of them are a nominal second; every slice, share and rate
 // below is in nominal seconds, so the search is a function of the seed and the budget is the work in all. The wall
 // clock is read for the optional deadline alone (it ends the run) and for the times reported.
-// The first assignment is the conflict-driven side's first model; without a hard clause, where every assignment is
+// The first assignment is the conflict-driven side's first model; when the search has none after a nominal second a
+// lucky assignment (cd.c) is recorded and the search goes on for half of what is left; without a hard clause, where every assignment is
 // one, it is the flip kernel's own start, before the conflict-driven side is loaded. Then cycles of 4 s: a slice of the flip kernel, and
 // a slice of conflict-driven moves in the order of TT-Open-WBO-Inc's SAT stage: Polosat (each soft clause the best
 // falsifies tried satisfied) while it yields 2.5 improving models a second, judged once it has run a second in all;
@@ -40,6 +41,9 @@
 #define LP_CALL 1000               // conflicts of one Polosat or pass call
 #define LP_BOUND 20000             // of one call under the bound
 #define LP_CORE 5000               // of one call of the cores' stage after the first, which has LP_CALL
+#ifndef LP_LUCKY
+#define LP_LUCKY 1000000000         // work of the first search after which, without a model, the lucky assignments are tried (0: never)
+#endif
 #define LP_HAND 200                // pass calls in a row without a better best after which the bound takes over, where its totalizer fits
 #define LP_SEC 1e9                 // work units of one nominal second (a unit of MS_W_*, CD_W_*, LP_W_* is about a nanosecond on a mid-sized instance)
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
@@ -113,7 +117,7 @@ static void lp_show(void *ctx, int64_t cost) {
     if (pfa_maxsat_on_best && (P->shown < 0 || cost < P->shown)) { P->shown = cost; pfa_maxsat_on_best(cost); }
 }
 
-// who: 0 first model, 1 flip, 2 Polosat, 3 pass, 4 bound, 5 cores; at, work: the time (reported only) and the work it was found at
+// who: 0 first model, 1 flip, 2 Polosat, 3 pass, 4 bound, 5 cores, 6 a lucky assignment; at, work: the time (reported only) and the work it was found at
 static int lp_record_at(LP *P, int64_t cost, const uint8_t *x, int who, double at, uint64_t work) {
     if (P->best >= 0 && cost >= P->best) return 0;
     lp_show(P, cost);
@@ -409,7 +413,7 @@ static void lp_flip(LP *P, double secs) {
 // and the work), a feasible assignment of cost at most target, or the proof that the best is optimal; writes the best
 // assignment to best_out (0/1 per variable) and returns its cost, -1 if no assignment satisfying the hard clauses was
 // found. trace: the first ntrace improvements as (seconds, cost, who: 0 first model, 1 flip, 2 Polosat, 3 pass,
-// 4 bound, 5 cores). flags: LP_F_*. stats[20]: 0 flips, 1 conflicts, 2 propagations, 3 proven optimal, 4 seconds at the best,
+// 4 bound, 5 cores, 6 a lucky assignment as the first). flags: LP_F_*. stats[20]: 0 flips, 1 conflicts, 2 propagations, 3 proven optimal, 4 seconds at the best,
 // the work 5 in all, 6 of the flip side, 7 of the conflict-driven side, 8 of the loop itself, 9 at the best, 10 flip
 // slices, 11 conflict-driven calls, 12 their models, the flip trajectory's 13 moves to the other side's assignment,
 // 14 tries, 15 starts from a random assignment, 16 own best cost (-1: none), 17 seconds in flip slices, 18 in
@@ -489,11 +493,26 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     // the first model: no forced values, every variable first tried false
     int done = 0, r = 1;
     if (P->best < 0) {
-        r = lp_over(P) ? -1 : pfa_cd_solve(S, NULL, 0, -1, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline);
+        // the search for LP_LUCKY of work. Without a model by then the lucky assignments are tried: on a structured
+        // encoding they give an assignment at once where the search needs very long. Their cost is usually far above
+        // the search's own first model, so a lucky assignment is recorded as insurance and the search goes on, to half
+        // of what is left of the budget; its model is taken when it comes (measured: ending the search at the lucky
+        // assignment lost a factor of two on an instance whose search needs five seconds).
+        uint64_t end = P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), early = LP_LUCKY ? S->work + (uint64_t)LP_LUCKY : 0;
+        r = lp_over(P) ? -1 : pfa_cd_solve(S, NULL, 0, -1, early && (!end || early < end) ? early : end, P->deadline);
+        if (r == -1 && !lp_over(P)) {
+            double until = P->deadline;
+            if (pfa_cd_lucky(S, NULL)) {
+                pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 6);
+                if (end) end = S->work + (end - S->work) / 2;
+                if (until != 0) until = ms_now() + (until - ms_now()) / 2;
+            }
+            r = pfa_cd_solve(S, NULL, 0, -1, end, until);
+        }
         P->t_cd = lp_wall(P);
         if (r == 1) { pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0); }
     }
-    if (r == 1) {
+    if (P->best >= 0) {
         double share = 0.5, gf = 1, gc = 1;
         if (flags & LP_F_CD) done = !lp_moves(P, INFINITY);
         else while (!lp_over(P) && !lp_hit(P) && !done) {   // the gains are per nominal second of work
