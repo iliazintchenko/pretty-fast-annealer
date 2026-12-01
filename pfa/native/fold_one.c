@@ -23,7 +23,7 @@
 // pfa_fold() is the two passes in a row; a class that must join more than its terms say (the exchanges: a group must
 // keep the counts of each value, so the cycles of the exchanges are joined) calls pfa_fold_groups, then pfa_fold_join
 // as it needs, then pfa_fold_charge.
-#ifndef PFA_FOLD_ONE_C   // included by every class that folds (route_fold.c, maxsat.c, fold.c); once
+#ifndef PFA_FOLD_ONE_C   // included by every class that folds (tour_ipt.c, route_fold.c, maxsat.c, fold.c); once
 #define PFA_FOLD_ONE_C
 #include <stdint.h>
 #include <stdlib.h>
@@ -120,4 +120,24 @@ static void pfa_fold(PfaFold *F, const PfaFoldClass *K, void *ctx, const int32_t
     pfa_fold_charge(F, dv, nd);
 }
 static void pfa_fold_end(PfaFold *F, const int32_t *dv, int32_t nd) { for (int32_t i = 0; i < nd; i++) F->par[dv[i]] = PFA_FOLD_NONE; }
+
+// The nested fold, for a class whose exchangeable parts are not the groups of a term graph but regions found level by
+// level (the tours' transcription, tour_ipt.c: a block is a stretch both tours run between the same two cities, and an
+// outer block exists only once the blocks inside it are resolved). The class gives:
+//   regions(ctx, out, cap)  the regions of one level, at most cap, pairwise disjoint, each exchangeable alone, as handles
+//                           of its own; 0 when none is left. The class decides each by its own sums (its two readings)
+//   resolve(ctx, region)    the region decided and made the same in both states (the better reading copied into the
+//                           other), so that its parts no longer differ: the class contracts it for the next level
+// and the driver asks for levels until none is left. Returns the levels. A class that gives one region a level (cap 1)
+// resolves them in the order it finds them; with more, disjoint regions of one level are resolved in their order.
+typedef struct {
+    int32_t (*regions)(void *ctx, int64_t *out, int32_t cap);
+    void (*resolve)(void *ctx, int64_t region);
+} PfaFoldNested;
+static int32_t pfa_fold_nested(const PfaFoldNested *K, void *ctx, int64_t *buf, int32_t cap) {
+    int32_t levels = 0;
+    for (int32_t k; (k = K->regions(ctx, buf, cap)) > 0; levels++)
+        for (int32_t i = 0; i < k; i++) K->resolve(ctx, buf[i]);
+    return levels;
+}
 #endif
