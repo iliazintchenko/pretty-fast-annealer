@@ -486,6 +486,7 @@ static uint64_t lp_clock(void *ctx) { return lp_work(ctx); }
 static double lp_fold_slice(void *ctx, uint64_t until) {
     LP *P = ctx; MS *S = P->ms; int64_t b0 = P->best;
     if (!S || S->status == 3 || P->best < 0) return 0;
+    int folds = 0;   // folds made in this slice: the first is made whatever its cost, a later one only if it fits before until
     for (int k = 0; k < 3 && lp_work(P) < until && !lp_over(P) && !lp_hit(P); k++) {
         const uint8_t *b = NULL; int bs = 0;
         if (k == 0 && S->kept_set) { b = S->kept; S->kept_set = 0; P->lwork += MS_W_SCAN * (uint64_t)S->n * S->kept_copies; S->kept_copies = 0; }
@@ -493,8 +494,10 @@ static double lp_fold_slice(void *ctx, uint64_t until) {
         else if (k == 2 && !S->hard) { b = S->val; bs = 1; }
         if (!b) continue;
         memcpy(P->cx, P->bx, (size_t)P->n); P->lwork += LP_W_VAR * (uint64_t)P->n;
-        uint64_t won = ms_fold(S, P->cx, b, bs);
+        uint64_t now = lp_work(P), won = ms_fold(S, P->cx, b, bs, folds == 0 ? UINT64_MAX : (now < until ? until - now : 0));
         P->lwork += S->f_work;
+        if (S->f_skipped) { if (k == 0) S->kept_set = 1; else if (k == 1) P->dset = 1; break; }   // does not fit: pending for the next slice
+        folds++;
         if (won) lp_record(P, P->best - (int64_t)won, P->cx, 7);
     }
     return (double)(b0 - P->best);

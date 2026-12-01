@@ -17,10 +17,13 @@
 // and the differing variables. The class keeps its own sums in its own number type and decides at each root (the
 // float classes with the rounding guard of fold.c: a group is taken when its sum is below 0 by more than 2^-40 of the
 // magnitudes summed).
+// A class whose terms are long and listed from many of their variables (a clause of a million literals) stamps them:
+// pfa_fold_term_once with a uint32_t the class keeps per term reads a term once per pass, a later listing costing one
+// count; the class's stamps start at 0, and the epoch is never 0.
 // pfa_fold() is the two passes in a row; a class that must join more than its terms say (the exchanges: a group must
 // keep the counts of each value, so the cycles of the exchanges are joined) calls pfa_fold_groups, then pfa_fold_join
 // as it needs, then pfa_fold_charge.
-#ifndef PFA_FOLD_ONE_C   // included by every class that folds (fold.c, maxsat.c); once
+#ifndef PFA_FOLD_ONE_C   // included by every class that folds (route_fold.c, maxsat.c, fold.c); once
 #define PFA_FOLD_ONE_C
 #include <stdint.h>
 #include <stdlib.h>
@@ -38,6 +41,7 @@ struct PfaFold {
     int32_t nv;
     const PfaFoldClass *K; void *ctx;
     int32_t cur; int charging;     // the variable whose terms are being read; the second pass
+    uint32_t epoch;                // the pass, for the terms' stamps (pfa_fold_term_once); never 0
     uint64_t read;                 // work: the variables of the terms read, over both passes
 };
 
@@ -86,13 +90,27 @@ static inline void pfa_fold_term(PfaFold *F, const int32_t *vars, int nvars, int
     } else F->K->charge(F->ctx, term, (int32_t)r0, -1);
 }
 
+// The term read once per pass (see above): at its first listing in the pass its differing variables are joined (pass 1)
+// or it is charged (pass 2), at any later listing nothing is read. Charged at its first listing, which the ascending
+// order of the differing variables makes its lowest differing variable's, as pfa_fold_term charges it.
+static inline void pfa_fold_term_once(PfaFold *F, const int32_t *vars, int nvars, int shift, int64_t term, uint32_t *stamp) {
+    if (*stamp == F->epoch) { F->read++; return; }
+    *stamp = F->epoch;
+    int charging = F->charging; uint32_t cur = (uint32_t)F->cur;
+    if (charging) F->cur = 0;   // no differing variable is below 0: pfa_fold_term charges the term here
+    pfa_fold_term(F, vars, nvars, shift, term);
+    F->cur = (int32_t)cur; (void)charging;
+}
+static void pfa_fold_epoch(PfaFold *F) { if (++F->epoch == 0) abort(); }   // 2^32 passes: the stamps would be read wrong
 static void pfa_fold_groups(PfaFold *F, const PfaFoldClass *K, void *ctx, const int32_t *dv, int32_t nd) {
     F->K = K; F->ctx = ctx; F->charging = 0;
+    pfa_fold_epoch(F);
     for (int32_t i = 0; i < nd; i++) F->par[dv[i]] = (uint32_t)dv[i];
     for (int32_t i = 0; i < nd; i++) { F->cur = dv[i]; K->terms(ctx, dv[i], F); }
 }
 static void pfa_fold_charge(PfaFold *F, const int32_t *dv, int32_t nd) {
     F->charging = 1;
+    pfa_fold_epoch(F);
     for (int32_t i = 0; i < nd; i++) { F->cur = dv[i]; F->K->terms(F->ctx, dv[i], F); }
 }
 // The groups of the differing variables dv[0 .. nd), each term charged to its group's root. The class has cleared its

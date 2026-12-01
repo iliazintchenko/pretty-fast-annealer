@@ -83,7 +83,8 @@ typedef struct {
     void (*on_best)(void *, int64_t); void *on_ctx;   // called with the cost the moment a better feasible assignment is recorded
     // the fold (ms_fold, for the loop's fold move): its arrays, opened when the loop has a fold move (ms_fold_open); the
     // state each try ends in, kept for that move (keep), and the copies made since the move last read it
-    PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int keep, kept_set; uint64_t kept_copies, f_scan, f_work;
+    PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int keep, kept_set, f_skipped; uint64_t kept_copies, f_scan, f_work;
+    uint32_t *fstamp;              // per clause, the fold's pass that read it last (pfa_fold_term_once)
 } MS;
 // The rules beyond the reference's, unweighted partial only:
 //   MS_F_STAY    no decimation at any start: a restart continues from the assignment it has, the weights reset
@@ -601,7 +602,7 @@ static void msf_terms(void *ctx, int32_t v, PfaFold *F) {
     MS *S = ((MSF *)ctx)->S;
     for (int32_t k = S->voff[v]; k < S->voff[v + 1]; k++) {
         uint32_t c = ms_clause_of(S, S->vlit[k]);
-        if (c < S->m) pfa_fold_term(F, S->lits + S->off[c], S->off[c + 1] - S->off[c], 1, (int64_t)c);
+        if (c < S->m) pfa_fold_term_once(F, S->lits + S->off[c], S->off[c + 1] - S->off[c], 1, (int64_t)c, S->fstamp + c);   // a clause read once a pass
     }
 }
 static void msf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // u is always -1: a clause links its differing variables
@@ -612,11 +613,14 @@ static void msf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // 
     S->f_scan += (uint64_t)(S->off[c + 1] - S->off[c]) * (X->b_state ? 1 : 2);
 }
 static const PfaFoldClass msf_class = {msf_terms, msf_charge, NULL};
-static uint64_t ms_fold(MS *S, uint8_t *a, const uint8_t *b, int b_state) {
+// room: the work the fold may use (UINT64_MAX: any); when the passes' least cost after the scan does not fit, no fold
+// is made, S->f_skipped is set and S->f_work is the scan's.
+static uint64_t ms_fold(MS *S, uint8_t *a, const uint8_t *b, int b_state, uint64_t room) {
     MSF X = {S, a, b, b_state};
     int32_t nd = 0; uint64_t occ = 0, read0 = S->F->read, won = 0;
     for (uint32_t v = 0; v < S->n; v++) if (a[v] != b[v]) { S->fdv[nd++] = (int32_t)v; S->fgain[v] = 0; S->fbad[v] = 0; occ += (uint64_t)(S->voff[v + 1] - S->voff[v]); }
-    S->f_scan = 0;
+    S->f_scan = 0; S->f_skipped = 0;
+    if (MS_W_SCAN * ((uint64_t)S->n + 2 * (uint64_t)nd) + MS_W_OCC * 2 * occ > room) { S->f_skipped = 1; S->f_work = MS_W_SCAN * (uint64_t)S->n; return 0; }
     if (nd) {
         pfa_fold(S->F, &msf_class, &X, S->fdv, nd);
         for (int32_t i = 0; i < nd; i++) {
@@ -634,6 +638,7 @@ static void ms_fold_open(MS *S) {   // the loop has a fold move: the arrays, and
     if (S->F) return;
     S->F = pfa_fold_new((int32_t)S->n);
     S->fdv = malloc(S->n * sizeof *S->fdv); S->fgain = malloc(S->n * sizeof *S->fgain); S->fbad = malloc(S->n); S->kept = malloc(S->n);
+    S->fstamp = calloc(S->mall, sizeof *S->fstamp);
     S->keep = 1;
 }
 
@@ -700,7 +705,7 @@ static void ms_jump(MS *S, const uint8_t *x) {
 }
 
 static void ms_close(MS *S) {
-    if (S->F) { pfa_fold_free(S->F); free(S->fdv); free(S->fgain); free(S->fbad); free(S->kept); }
+    if (S->F) { pfa_fold_free(S->F); free(S->fdv); free(S->fgain); free(S->fbad); free(S->kept); free(S->fstamp); }
     free(S->stamp); free(S->cscore); free(S->ctimes);
     free(S->pcl); free(S->voff); free(S->vlit); free(S->val); free(S->tuned);
     free(S->score); free(S->decpos);
