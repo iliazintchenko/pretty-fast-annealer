@@ -244,7 +244,7 @@ returning how far the common best fell; a hand-over that brings it to the common
 sign that it has stalled. Everything else is the loop's. The clock is counted work, so a run is a function of the
 seed and the budget. Each cycle every move is given its share; a move's share is its gain per unit of work,
 smoothed, over all the moves' gains, with a floor under each. Of these rules only the cycle, the share and the
-hand-over are exercised in the library today by Max-SAT's two moves; the stall and a move's first slice by the
+hand-over are exercised in the library today by Max-SAT's three moves; the stall and a move's first slice by the
 stages that look for Max-SAT's first assignment (the search, the lucky passes, the ordered search: three moves of a
 loop of their own, in place of a chain of branches); the balance for moves that cannot be cut waits for a class
 that registers more than one such move. A best is offered to a move at its first slice and
@@ -254,8 +254,9 @@ can keep a balance of what each move took beyond its share, so that over the run
 longest step sets the cycle's real length. A stalled move sits out, and returns when another move lowers the best
 or after a wait that doubles each time it brings nothing.
 
-Every class runs under it. Max-SAT's two kernels, the flips and the conflict-driven moves, are its two
-moves, with the results they had when the loop was written inside the Max-SAT file. Spins, variables with several
+Every class runs under it. Max-SAT gives it three moves: its two kernels, the flips and the conflict-driven moves,
+which make the runs they made when the loop was written inside the Max-SAT file, and the fold of the good
+assignments the other two leave behind. Spins, variables with several
 values, exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the
 best, a step of the pool, a generation of the colouring duet), and return what they returned before. Covers give
 it their search as one move that takes the whole budget, because the kernel cannot yet be stopped and resumed
@@ -1000,10 +1001,12 @@ inprocessing.
 
 `make` (GCC or Clang) compiles `pfa/native/pfa.c` for the current machine. It includes the six kernels: `spin.c`,
 `categorical.c` and `swap.c` for couplings as an array, and `sparse_spin.c`, `sparse_categorical.c` and
-`sparse_swap.c`, which draw from the tree of sums of `sums.c`; `eliminate.c` and `fold.c`; and for tours `tour.c`,
+`sparse_swap.c`, which draw from the tree of sums of `sums.c`; `eliminate.c`, `fold.c` and the one fold
+`fold_one.c`; the one loop `loop.c`, the failure weights `fw.c` and the large allocations' huge pages `huge.c`; and
+for tours `tour.c`,
 `tour_chain.c`, `alpha.c`, `tour_fold.c` and `tour_ipt.c`; for routes `route.c` and `route_fold.c`; for shops
 `shop.c` and `shop_loop.c`; for colourings `colour.c` and `colour_loop.c`; for covers `cover.c`; and for Max-SAT
-`maxsat.c`, `cd.c`, `cd_elim.c` and `maxsat_loop.c`. The three
+`maxsat.c`, `cd.c`, `cd_xor.c`, `cd_elim.c` and `maxsat_loop.c`. The three
 array kernels use the one SIMD path that matches the machine; the rest is the same code on every path:
 
 | path | files | used on |

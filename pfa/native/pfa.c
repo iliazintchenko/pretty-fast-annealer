@@ -38,7 +38,7 @@
 //   cd_elim.c              its preprocessing: bounded variable elimination and subsumption, with reconstruction
 //   loop.c                 the loop, once for every class: moves on one best state under one clock of counted work,
 //                          the cycle, the shares by gain, the hand-over, the stall: pfa_loop() for the classes driven from anneal.py
-//   maxsat_loop.c          unweighted Max-SAT: the loop over the two kernels on one clock of counted work,
+//   maxsat_loop.c          (weighted partial) Max-SAT: three moves of loop.c (the flips, the conflict-driven moves, the fold),
 //                          pfa_maxsat_solve()
 //   eliminate.c           categorical variables: pfa_eliminate(), before the anneal
 //   fold.c                 pfa_fold_spin(), pfa_fold_sparse_spin(), pfa_fold_categorical(), pfa_fold_swap(): one

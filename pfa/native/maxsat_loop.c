@@ -1,4 +1,4 @@
-// Partial Max-SAT, with or without weights, the loop over the two kernels: the flip search (maxsat.c) and the conflict-driven search
+// Partial Max-SAT, with or without weights: three moves of the loop (loop.c), the flip search (maxsat.c), the conflict-driven search
 // (cd.c), which holds the hard clauses and every soft clause with a relaxation variable (true: the clause is given up).
 // The loop's clock is counted work, not time: each kernel counts what it touches (MS_W_*, CD_W_*) in one unit, about
 // a nanosecond on a mid-sized instance, and LP_SEC = 1e9 of them are a nominal second; every slice, share and rate
@@ -681,7 +681,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
         P->t_cd = lp_wall(P);
     }
     if (P->best >= 0) {
-        // the loop (loop.c) over the two moves: the cycle, the shares by gain and the hand-over's rule are its own.
+        // the loop (loop.c) over the three moves: the cycle, the shares by gain and the hand-over's rule are its own.
         // LP_F_FLIP: the flip move alone, a cycle a slice. LP_F_CD: the conflict-driven move alone in one uncut slice.
         LoopMove mv[3]; int nm = 0;
         if (!(flags & LP_F_CD)) mv[nm++] = flip_move;
