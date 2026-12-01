@@ -1,0 +1,138 @@
+// Parity constraints among the hard clauses, solved as a linear system before the search (CryptoMiniSat's Gauss-Jordan,
+// Soos, Nohl and Castelluccia, SAT 2009, as a preprocessing; written from the idea, no solver's code).
+// A parity constraint x1 + ... + xk = b (mod 2) arrives in clause form as the 2^(k-1) clauses over those k variables
+// that forbid the assignments of the wrong parity. A conflict-driven search needs exponentially many learned clauses
+// to refute a chain of them and a flip search breaks one with every flip; Gaussian elimination solves the system in
+// polynomial time. Here: every such group of 3 to XR_K variables among the hard clauses is found (the short clauses
+// sorted by their variable sets), and with them the hard units and two-variable parities over the same variables;
+// Gauss-Jordan elimination on dense rows of bits; every row the reduced system leaves with one variable is a value
+// fixed, with two variables an equality or an inequality: these come back as unit and two-literal clauses, implied by
+// the hard clauses, for the preprocessing and the kernel to use. An instance that is a chain of parities with full
+// rank is solved by them outright. A system whose elimination would pass XR_WORK word operations is left alone, and
+// so is every formula without a parity constraint of three or more variables: its run is unchanged.
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define XR_K 5                     // the longest parity constraint looked for
+#define XR_WORK 2000000000ULL      // word operations the elimination may take
+
+typedef struct { int32_t v[XR_K]; uint8_t k, mask; } XRec;   // a short hard clause: its variables ascending, their count, bit i: variable i negated
+
+static int xr_cmp(const void *a, const void *b) {
+    const XRec *x = a, *y = b;
+    if (x->k != y->k) return x->k < y->k ? -1 : 1;
+    for (int i = 0; i < x->k; i++) if (x->v[i] != y->v[i]) return x->v[i] < y->v[i] ? -1 : 1;
+    return 0;
+}
+
+// The hard clauses 0..nh-1 of off/lits (a literal 2 v + negated; no clause with a variable twice). Returns the number of
+// derived clauses, written as literal ranges to *doff (count + 1 entries) and *dlits (both allocated here; NULL when
+// the count is 0); *work has the word operations added.
+static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits, uint64_t *work) {
+    *doff = *dlits = NULL;
+    long nrec = 0;
+    for (int c = 0; c < nh; c++) { int k = off[c + 1] - off[c]; nrec += k >= 2 && k <= XR_K; }
+    *work += (uint64_t)nh;
+    if (!nrec) return 0;
+    XRec *rec = malloc((size_t)nrec * sizeof *rec); long r = 0;
+    for (int c = 0; c < nh; c++) {
+        int k = off[c + 1] - off[c];
+        if (k < 2 || k > XR_K) continue;
+        XRec *x = &rec[r++]; int32_t l[XR_K];
+        for (int i = 0; i < k; i++) {   // the literals by variable, ascending
+            int32_t p = lits[off[c] + i]; int j = i;
+            while (j > 0 && (l[j - 1] >> 1) > (p >> 1)) { l[j] = l[j - 1]; j--; }
+            l[j] = p;
+        }
+        x->k = (uint8_t)k; x->mask = 0;
+        for (int i = 0; i < k; i++) { x->v[i] = l[i] >> 1; x->mask |= (uint8_t)((l[i] & 1) << i); }
+        for (int i = k; i < XR_K; i++) x->v[i] = 0;
+    }
+    qsort(rec, (size_t)nrec, sizeof *rec, xr_cmp);
+    *work += (uint64_t)nrec * 16;
+
+    // the equations: groups of equal variable sets holding every clause of one parity. A clause forbids the assignment
+    // that makes all its literals false, whose parity is that of its negations: all 2^(k-1) clauses of negation parity q
+    // forbid every assignment of parity q, so the sum is 1 - q.
+    typedef struct { int32_t v[XR_K]; uint8_t k, b; } XEq;
+    XEq *eq = malloc((size_t)(nrec + nh + 1) * sizeof *eq); long neq = 0, nlong = 0;
+    for (long a = 0; a < nrec; ) {
+        long e = a; uint32_t seen = 0;
+        while (e < nrec && xr_cmp(&rec[a], &rec[e]) == 0) seen |= 1u << rec[e++].mask;
+        int k = rec[a].k;
+        for (int q = 0; q < 2; q++) {
+            int have = 0;
+            for (uint32_t m = 0; m < (1u << k); m++) have += (__builtin_popcount(m) & 1) == q && (seen >> m & 1);
+            if (have == 1 << (k - 1)) { XEq *x = &eq[neq++]; memcpy(x->v, rec[a].v, sizeof x->v); x->k = (uint8_t)k; x->b = (uint8_t)!q; nlong += k >= 3; }
+        }
+        a = e;
+    }
+    free(rec);
+    if (!nlong) { free(eq); return 0; }
+
+    // the columns: the variables of the parities of three or more; units and two-variable parities join when they are
+    // over those variables alone
+    int32_t *col = malloc(((size_t)n + 1) * sizeof *col), *var = malloc(((size_t)n + 1) * sizeof *var); int C = 0;
+    for (int v = 0; v < n; v++) col[v] = -1;
+    for (long i = 0; i < neq; i++) if (eq[i].k >= 3) for (int j = 0; j < eq[i].k; j++) if (col[eq[i].v[j]] < 0) { col[eq[i].v[j]] = C; var[C++] = eq[i].v[j]; }
+    for (int c = 0; c < nh; c++) if (off[c + 1] - off[c] == 1 && col[lits[off[c]] >> 1] >= 0) {
+        XEq *x = &eq[neq++]; x->v[0] = lits[off[c]] >> 1; x->k = 1; x->b = (uint8_t)!(lits[off[c]] & 1);
+    }
+    long R = 0;
+    for (long i = 0; i < neq; i++) { int in = 1; for (int j = 0; j < eq[i].k; j++) in &= col[eq[i].v[j]] >= 0; if (in) eq[R++] = eq[i]; }
+    size_t W = ((size_t)C + 1 + 63) / 64;   // a row: the columns, then the right-hand side at bit C
+    if ((double)R * (double)W * (double)(R < C ? R : C) > (double)XR_WORK) { free(eq); free(col); free(var); return 0; }
+    uint64_t *M = calloc((size_t)R * W, sizeof *M);
+    for (long i = 0; i < R; i++) {
+        uint64_t *row = M + (size_t)i * W;
+        for (int j = 0; j < eq[i].k; j++) { int c = col[eq[i].v[j]]; row[c >> 6] ^= 1ULL << (c & 63); }
+        if (eq[i].b) row[C >> 6] ^= 1ULL << (C & 63);
+    }
+    free(eq);
+
+    // Gauss-Jordan: each column's pivot row cleared from every other row
+    long rank = 0; uint64_t ops = 0;
+    uint64_t *tmp = malloc(W * sizeof *tmp);
+    for (int c = 0; c < C && rank < R; c++) {
+        long p = -1;
+        for (long i = rank; i < R && p < 0; i++) if (M[(size_t)i * W + (c >> 6)] >> (c & 63) & 1) p = i;
+        ops += (uint64_t)(R - rank);
+        if (p < 0) continue;
+        uint64_t *pr = M + (size_t)p * W, *rr = M + (size_t)rank * W;
+        if (p != rank) { memcpy(tmp, pr, W * sizeof *tmp); memcpy(pr, rr, W * sizeof *tmp); memcpy(rr, tmp, W * sizeof *tmp); }
+        for (long i = 0; i < R; i++) {
+            if (i == rank) continue;
+            uint64_t *row = M + (size_t)i * W;
+            if (!(row[c >> 6] >> (c & 63) & 1)) continue;
+            for (size_t w = (size_t)c >> 6; w < W; w++) row[w] ^= rr[w];
+            ops += W - ((size_t)c >> 6);
+        }
+        rank++;
+    }
+    free(tmp);
+    *work += ops + (uint64_t)R * W;
+
+    // what the reduced system gives: a row of one variable fixes it, a row of two ties them; a row of none with the
+    // right-hand side set is a contradiction (both units of a variable: the formula has no assignment)
+    int32_t *o = malloc(((size_t)2 * R + 3) * sizeof *o), *d = malloc(((size_t)4 * R + 4) * sizeof *d); int nd = 0; long nl = 0;
+    o[0] = 0;
+    for (long i = 0; i < R; i++) {
+        uint64_t *row = M + (size_t)i * W; int cnt = 0, a = -1, b = -1, rhs = (int)(row[C >> 6] >> (C & 63) & 1);
+        for (size_t w = 0; w < W && cnt <= 2; w++) {
+            uint64_t x = row[w];
+            if (w == (size_t)C >> 6) x &= ~(1ULL << (C & 63));
+            while (x && cnt <= 2) { int c = (int)(w * 64) + __builtin_ctzll(x); x &= x - 1; if (cnt == 0) a = var[c]; else b = var[c]; cnt++; }
+        }
+        if (cnt == 0 && rhs) { d[nl++] = 2 * var[0]; o[++nd] = (int32_t)nl; d[nl++] = 2 * var[0] + 1; o[++nd] = (int32_t)nl; break; }
+        if (cnt == 1) { d[nl++] = 2 * a + !rhs; o[++nd] = (int32_t)nl; }
+        if (cnt == 2) {   // a + b = rhs: equal when 0, opposite when 1
+            d[nl++] = 2 * a; d[nl++] = 2 * b + !rhs; o[++nd] = (int32_t)nl;
+            d[nl++] = 2 * a + 1; d[nl++] = 2 * b + rhs; o[++nd] = (int32_t)nl;
+        }
+    }
+    free(M); free(col); free(var);
+    if (!nd) { free(o); free(d); return 0; }
+    *doff = o; *dlits = d;
+    return nd;
+}

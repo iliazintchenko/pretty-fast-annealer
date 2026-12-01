@@ -32,6 +32,7 @@
 //   cd.c                   conflict-driven search over clauses: learning, restarts, target values, chronological
 //                          backtracking, under assumptions and forced first values, with the failed assumptions of
 //                          a refutation (a core), pfa_cd_solve()
+//   cd_xor.c               its preprocessing: parity constraints among the clauses solved by Gaussian elimination
 //   cd_elim.c              its preprocessing: bounded variable elimination and subsumption, with reconstruction
 //   maxsat_loop.c          unweighted Max-SAT: the loop over the two kernels on one clock of counted work,
 //                          pfa_maxsat_solve()
@@ -176,6 +177,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "cover.c"
 #include "maxsat.c"
 #include "cd.c"
+#include "cd_xor.c"
 #include "cd_elim.c"
 #include "maxsat_loop.c"
 #include "eliminate.c"

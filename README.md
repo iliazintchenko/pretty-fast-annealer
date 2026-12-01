@@ -880,7 +880,15 @@ linked, under one loop.
   search has no model after a short while, the lucky assignments of CaDiCaL are tried (every variable in order at
   one value with propagation, the other value once on a conflict): on encodings of circuits they satisfy the
   formula outright where search needs very long. Their cost is usually poor, so one is kept as insurance and the
-  search goes on. Then
+  search goes on. When there is no lucky assignment either, the search runs for a while with its decisions in the
+  order the variables are numbered and no activity: a compiler writes the variables a model is made of before
+  those that follow from them (sums, comparisons, the objective), so in that order the search decides what
+  determines the rest and propagation does the rest, where the activities draw it into the arithmetic and it finds
+  nothing in the whole limit. It is the lucky pass made complete, with learning in place of giving up, and it is
+  for the first model only: kept for the later calls it was measured worse. Before any of this the hard clauses'
+  parity constraints, when there are any, are solved as a linear system by Gaussian elimination (CryptoMiniSat's
+  idea, as a preprocessing): what the system fixes or ties comes back as short clauses, and a formula that is a
+  chain of parities, which neither search can do, is solved by them. Then
   cycles of a slice of flips and a slice of conflict-driven moves, the cycle shared in proportion to each side's
   recent gain per unit of work. Each side starts from the other's best: the flips are one trajectory kept across
   slices with its weights, counts and bandit, moved to the conflict-driven side's assignment when that is better

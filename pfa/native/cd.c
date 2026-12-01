@@ -77,6 +77,7 @@ typedef struct CD {
     uint64_t *lstamp, stamp;       // per level: the last LBD count that saw it
     double *act, inc, decay;       // variable activities, the increment, its decay (0.8 rising to 0.95)
     int32_t *heap, *hpos; int nheap;                // unassigned variables (and some assigned) by activity
+    int order;                     // the decisions are the unassigned variable of least index, no activity kept (pfa_cd_order)
     uint8_t *target; int target_len; int64_t rephase_at, rephase_k;   // the longest conflict-free trail's values (2: none), its length; when it is next forgotten
     uint8_t *phase, *pref, *seen, *model;           // last value, preferred value (2: none), marks, the last model
     int32_t *core; int ncore, corecap, keep;        // the failed assumptions of the last refuted call; set: a restart keeps the assumptions' levels
@@ -124,6 +125,7 @@ static inline int cd_hpop(CD *S) {
     return v;
 }
 static inline void cd_bumpvar(CD *S, int v, double by) {
+    if (S->order) return;   // the fixed order: no activity
     if ((S->act[v] += by) > 1e100) {   // rescale: the order is unchanged
         for (int i = 0; i < S->n; i++) S->act[i] *= 1e-100;
         S->inc *= 1e-100;
@@ -420,7 +422,7 @@ int pfa_cd_new_var(CD *S) {
     if (S->n == S->cap) cd_reserve(S, 2 * S->cap + 16);
     int v = S->n++;
     S->val[2 * v] = S->val[2 * v + 1] = 2;
-    S->level[v] = 0; S->reason[v] = CD_NONE; S->act[v] = 0; S->hpos[v] = -1;
+    S->level[v] = 0; S->reason[v] = CD_NONE; S->act[v] = S->order ? -(double)v : 0; S->hpos[v] = -1;
     S->phase[v] = 0; S->target[v] = 2; S->pref[v] = 2; S->seen[v] = 0; S->model[v] = 0;
     cd_hpush(S, v);
     return v;
@@ -503,6 +505,21 @@ static void cd_final(CD *S, int32_t p) {
 }
 // The failed assumptions of the last call that returned 0, a core: their count (0: refuted without any) and the literals.
 int pfa_cd_core(CD *S, const int32_t **out) { *out = S->core; return S->ncore; }
+
+// The ordered search: with on = 1 every decision is the unassigned variable of least index and no activity is kept;
+// with 0 the decisions are by activity again, every activity zero. An encoding written out by a compiler numbers the
+// variables a model is made of before the variables that follow from them (sums, comparisons, the objective's
+// register), and the loop numbers the relaxation variables last: in index order the search decides what determines
+// the rest and propagation does the rest, where the activities draw it into the arithmetic. It is the lucky pass
+// made complete: the same order, with learning and going back in place of giving up. Called at level 0; the learned
+// clauses, the phases and the target stay.
+void pfa_cd_order(CD *S, int on) {
+    assert(S->nlim == 0);
+    S->order = on; S->inc = 1; S->nheap = 0;
+    for (int v = 0; v < S->n; v++) { S->act[v] = on ? -(double)v : 0; S->hpos[v] = -1; }
+    for (int v = 0; v < S->n; v++) if (S->val[2 * v] == 2) cd_hpush(S, v);
+    CD_WORK(S, VAR, 2 * S->n);
+}
 
 // The lucky assignments (Biere's lucky phases in CaDiCaL, as its lucky.cpp runs them): decisions without search. One
 // pass decides every unassigned variable in index order, forward or backward, at one value, propagating after each;

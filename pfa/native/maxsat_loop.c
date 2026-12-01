@@ -5,7 +5,8 @@
 // below is in nominal seconds, so the search is a function of the seed and the budget is the work in all. The wall
 // clock is read for the optional deadline alone (it ends the run) and for the times reported.
 // The first assignment is the conflict-driven side's first model; when the search has none after a nominal second a
-// lucky assignment (cd.c) is recorded and the search goes on for half of what is left; without a hard clause, where every assignment is
+// lucky assignment (cd.c) is recorded and the search goes on for half of what is left, and without a lucky one either the
+// search runs a nominal second with its decisions in index order (pfa_cd_order); without a hard clause, where every assignment is
 // one, it is the flip kernel's own start, before the conflict-driven side is loaded. Then cycles of 4 s: a slice of the flip kernel, and
 // a slice of conflict-driven moves in the order of TT-Open-WBO-Inc's SAT stage: Polosat (each soft clause the best
 // falsifies tried satisfied) while it yields 2.5 improving models a second, judged once it has run a second in all;
@@ -27,8 +28,8 @@
 // the conflict-driven side works from it.
 // pfa_maxsat_on_best, when set, is called with every new best cost the moment it is found: on the conflict-driven
 // side where the model is recorded, on the flip side from inside the kernel's slice (not at the slice's end).
-// The hard clauses are preprocessed once before the conflict-driven side is loaded (cd_elim.c: units, variable
-// elimination, subsumption; no variable of a soft clause is eliminated), and that side holds what is left over the
+// The hard clauses are preprocessed once before the conflict-driven side is loaded (cd_xor.c: parity constraints by
+// Gaussian elimination; cd_elim.c: units, variable elimination, subsumption; no variable of a soft clause is eliminated), and that side holds what is left over the
 // variables left, numbered 0..kn-1, then the relaxation variables, then the totalizer's. The flip side keeps the
 // original formula. A model of the conflict-driven side is read over the original variables (lp_orig), its cost
 // counted on the soft clauses, and when it becomes the best its eliminated variables are set from the stack
@@ -41,6 +42,7 @@
 #define LP_CALL 1000               // conflicts of one Polosat or pass call
 #define LP_BOUND 20000             // of one call under the bound
 #define LP_CORE 5000               // of one call of the cores' stage after the first, which has LP_CALL
+#define LP_ORDERED 1000000000       // work of the ordered search tried when the first search and the lucky assignments have no model
 #ifndef LP_LUCKY
 #define LP_LUCKY 1000000000         // work of the first search after which, without a model, the lucky assignments are tried (0: never)
 #endif
@@ -458,7 +460,20 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     if (nh) {
         uint8_t *frozen = calloc((size_t)n + 1, 1);
         for (int32_t q = off[nh]; q < off[m]; q++) frozen[lits[q] >> 1] = 1;
-        E = P->el = el_run(n, nh, off, lits, frozen, LP_ELIM);
+        // the parity constraints among the hard clauses solved as a linear system first (cd_xor.c): the units and
+        // equalities it gives are clauses implied by the hard ones, handed to the preprocessing with them
+        int32_t *xoff, *xlits, *hoff = NULL, *hlits = NULL; uint64_t xw = 0;
+        int nx = xr_run(n, nh, off, lits, &xoff, &xlits, &xw);
+        P->lwork += LP_W_VAR * xw;
+        if (nx) {
+            hoff = malloc(((size_t)nh + nx + 1) * sizeof *hoff); hlits = malloc(((size_t)off[nh] + xoff[nx]) * sizeof *hlits);
+            memcpy(hoff, off, ((size_t)nh + 1) * sizeof *hoff); memcpy(hlits, lits, (size_t)off[nh] * sizeof *hlits);
+            for (int c = 1; c <= nx; c++) hoff[nh + c] = off[nh] + xoff[c];
+            memcpy(hlits + off[nh], xlits, (size_t)xoff[nx] * sizeof *hlits);
+            free(xoff); free(xlits);
+        }
+        E = P->el = el_run(n, nh + nx, nx ? hoff : off, nx ? hlits : lits, frozen, LP_ELIM);
+        free(hoff); free(hlits);
         P->kn = E->kn; P->lwork += LP_W_ELIM * E->ticks;
     }
     int kn = P->kn;
@@ -506,8 +521,19 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
                 pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 6);
                 if (end) end = S->work + (end - S->work) / 2;
                 if (until != 0) until = ms_now() + (until - ms_now()) / 2;
+            } else {
+                // no lucky assignment either: the ordered search (cd.c) for LP_ORDERED of work, then the search by
+                // activity again with what the ordered one learned. On encodings whose objective is an adder's sum
+                // the search by activity can have no model in the whole budget where the ordered one has it within
+                // a few hundred conflicts; on others of the same compiler it finds nothing, so it is a stage with
+                // a budget, and the later calls are by activity (keeping the order for them was measured worse).
+                uint64_t o_end = S->work + (uint64_t)LP_ORDERED;
+                if (end && end < o_end) o_end = end;
+                pfa_cd_order(S, 1);
+                r = pfa_cd_solve(S, NULL, 0, -1, o_end, P->deadline);
+                pfa_cd_order(S, 0);
             }
-            r = pfa_cd_solve(S, NULL, 0, -1, end, until);
+            if (r == -1 && !lp_over(P)) r = pfa_cd_solve(S, NULL, 0, -1, end, until);
         }
         P->t_cd = lp_wall(P);
         if (r == 1) { pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0); }
