@@ -485,6 +485,63 @@ static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && ms_now(
 // slices, 11 conflict-driven calls, 12 their models, the flip trajectory's 13 moves to the other side's assignment,
 // 14 tries, 15 starts from a random assignment, 16 own best cost (-1: none), 17 seconds in flip slices, 18 in
 // conflict-driven calls, 19 improvements.
+// The first assignment as moves of the loop. Three moves, each with its own stall, in place of the nested stages:
+//   search   the conflict-driven search by activity, no forced value. Its first slice is LP_LUCKY of work; it is
+//            stalled when a slice ends at its limit without a model; it is asked again when its wait is over (the
+//            loop's rule: as much work as its slice took) or when another move has given an assignment (the best
+//            fell), and then it runs to the end of its budget: the whole budget, or half of what was left when a
+//            lucky assignment came first (the class's rule, as before). A model ends the stage of the first assignment.
+//   lucky    the lucky passes (cd.c), once: an assignment is the run's insurance, not the end of the stage.
+//   ordered  the search in index order for LP_ORDERED of work, once, and only when the lucky passes found nothing; a
+//            model ends the stage.
+// The loop runs them with an uncut cycle and its stop read before every slice; a model of the search or of the ordered
+// search, the budget, or the formula refuted ends it. The work is the work of the nested stages to the count.
+typedef struct { LP *P; uint64_t end; double until; int r, lucky_ok, lucky_ran, ord_ran, found, refuted, slices; } LPFirst;
+static double lpf_search(void *ctx, uint64_t until) {
+    LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd;
+    if (lp_over(P)) { F->r = -1; return 0; }
+    uint64_t lim = until == UINT64_MAX ? UINT64_MAX : S->work + (until - lp_work(P));   // the loop's count in the kernel's own
+    if (!F->slices++ && (uint64_t)LP_LUCKY != 0 && S->work + (uint64_t)LP_LUCKY < lim) lim = S->work + (uint64_t)LP_LUCKY;   // the loop's count of a nominal second can be one above it
+    if (F->end && F->end < lim) lim = F->end;
+    if (lim == UINT64_MAX) lim = 0;
+    F->r = pfa_cd_solve(S, NULL, 0, -1, lim, F->until);
+    if (F->r == 0) { F->refuted = 1; return 0; }
+    if (F->r != 1) return 0;
+    pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0);
+    F->found = 1;
+    return 1;
+}
+static int lpf_search_stalled(void *ctx) { return ((LPFirst *)ctx)->r == -1; }
+static double lpf_lucky(void *ctx, uint64_t until) {
+    LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd; (void)until;
+    if (F->lucky_ran) return 0;
+    F->lucky_ran = 1;
+    if (!pfa_cd_lucky(S, NULL)) return 0;
+    pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 6);
+    F->lucky_ok = 1;
+    if (F->end) F->end = S->work + (F->end - S->work) / 2;   // the search keeps half of what is left
+    if (F->until != 0) F->until = ms_now() + (F->until - ms_now()) / 2;
+    return 1;
+}
+static double lpf_ordered(void *ctx, uint64_t until) {
+    LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd; (void)until;
+    if (F->ord_ran || F->lucky_ok || lp_over(P)) { F->ord_ran = 1; return 0; }
+    F->ord_ran = 1;
+    uint64_t o_end = S->work + (uint64_t)LP_ORDERED;
+    if (F->end && F->end < o_end) o_end = F->end;
+    pfa_cd_order(S, 1);
+    int r = pfa_cd_solve(S, NULL, 0, -1, o_end, P->deadline);
+    pfa_cd_order(S, 0);
+    if (r == 0) { F->refuted = 1; return 0; }
+    if (r != 1) return 0;
+    pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0);
+    F->found = 1;
+    return 1;
+}
+static int lpf_once(void *ctx) { (void)ctx; return 1; }   // a move made once is stalled after it
+static int lpf_stop(void *ctx) { LPFirst *F = ctx; return F->found || F->refuted || lp_over(F->P); }
+static uint64_t lpf_clock(void *ctx) { return lp_work(((LPFirst *)ctx)->P); }
+
 static const int64_t *lp_sort_w;
 static int lp_by_weight(const void *a, const void *b) {   // heavier first, then by index
     int32_t i = *(const int32_t *)a, j = *(const int32_t *)b; int64_t x = lp_sort_w[i], y = lp_sort_w[j];
@@ -576,38 +633,18 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     free(buf);
     P->lwork += 4 * CD_W_WORD * S->na; P->cd = S;   // the loading
     if (E) el_trim(E);
-    // the first model: no forced values, every variable first tried false
-    int done = 0, r = 1;
+    // the first model: the stages of the first assignment as moves of the loop (above)
+    int done = 0;
     if (P->best < 0) {
-        // the search for LP_LUCKY of work. Without a model by then the lucky assignments are tried: on a structured
-        // encoding they give an assignment at once where the search needs very long. Their cost is usually far above
-        // the search's own first model, so a lucky assignment is recorded as insurance and the search goes on, to half
-        // of what is left of the budget; its model is taken when it comes (measured: ending the search at the lucky
-        // assignment lost a factor of two on an instance whose search needs five seconds).
-        uint64_t end = P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), early = LP_LUCKY ? S->work + (uint64_t)LP_LUCKY : 0;
-        r = lp_over(P) ? -1 : pfa_cd_solve(S, NULL, 0, -1, early && (!end || early < end) ? early : end, P->deadline);
-        if (r == -1 && !lp_over(P)) {
-            double until = P->deadline;
-            if (pfa_cd_lucky(S, NULL)) {
-                pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 6);
-                if (end) end = S->work + (end - S->work) / 2;
-                if (until != 0) until = ms_now() + (until - ms_now()) / 2;
-            } else {
-                // no lucky assignment either: the ordered search (cd.c) for LP_ORDERED of work, then the search by
-                // activity again with what the ordered one learned. On encodings whose objective is an adder's sum
-                // the search by activity can have no model in the whole budget where the ordered one has it within
-                // a few hundred conflicts; on others of the same compiler it finds nothing, so it is a stage with
-                // a budget, and the later calls are by activity (keeping the order for them was measured worse).
-                uint64_t o_end = S->work + (uint64_t)LP_ORDERED;
-                if (end && end < o_end) o_end = end;
-                pfa_cd_order(S, 1);
-                r = pfa_cd_solve(S, NULL, 0, -1, o_end, P->deadline);
-                pfa_cd_order(S, 0);
-            }
-            if (r == -1 && !lp_over(P)) r = pfa_cd_solve(S, NULL, 0, -1, end, until);
-        }
+        LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0, 0, 0, 0};
+        LoopMove st[3] = {{"search", &F, lpf_search, NULL, lpf_search_stalled, 0, (double)LP_LUCKY / LP_SEC},
+                          {"lucky", &F, lpf_lucky, NULL, lpf_once, 0, 0},
+                          {"ordered", &F, lpf_ordered, NULL, lpf_once, 0, 0}};
+        Loop Lf;
+        loop_init(&Lf, lpf_clock, lpf_stop, &F, LP_SEC, P->wend, st, LP_LUCKY ? 3 : 1);
+        Lf.cycle = INFINITY; Lf.midstop = 1;
+        if (!lp_over(P)) loop_run(&Lf);
         P->t_cd = lp_wall(P);
-        if (r == 1) { pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0); }
     }
     if (P->best >= 0) {
         // the loop (loop.c) over the two moves: the cycle, the shares by gain and the hand-over's rule are its own.

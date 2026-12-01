@@ -10,7 +10,6 @@
 //                          by the kernel's own sign of it (NULL: the kernel has none)
 // Everything that is not a class's state or move is here and nowhere else:
 //   The clock. Every length, share and rate is read off the count, so a run is a function of the seed and the budget.
-//       What a count of each kind of touch is worth is the clock's too (loop_weight, below).
 //   The cycle. Each cycle every move is asked, in the table's order, for its share of `cycle` nominal seconds. A
 //       move's first slice may have a length of its own (`first`: the class knows what a first state costs).
 //   The share. A move's gain is its slices' gain per nominal second of the work they took, smoothed by halves; its
@@ -50,35 +49,8 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
-#ifdef LOOP_TRACE
-#include <stdio.h>
-#endif
 
 enum { LOOP_BUDGET = 1, LOOP_STOP = 2, LOOP_STALLED = 3 };   // why loop_run() returned
-
-// The clock's unit. A kernel counts its touches by kind (a flip, an occurrence, a watch visited, a literal scanned);
-// what one count of a kind is worth on the clock is the loop's rule, the same for every kernel of every class, so that
-// a unit is about a nanosecond wherever it is counted and the shares are shares of time. A kind has a weight in the
-// cache, `base` (what the kernels' fixed weights are today), and `mu`, how much dearer a count is when the reads it
-// makes at random lie in a structure that does not fit the cache; `bytes` is that structure's size, known when the
-// class has loaded its instance:
-//     weight = base * (1 + mu * miss(bytes)),     miss = 0 up to LOOP_MISS_FROM, 1 from LOOP_MISS_TO, linear in log2 between
-// The curve is a fixed model of a machine, the same numbers on every machine, so a run stays a function of the seed
-// and the budget. The class calls loop_weight() once per kind after loading and adds weight * count as it works: the
-// clock stays an integer count. First reading of mu from five files (clock_fit.py): about 11 for a conflict-driven
-// kernel's propagation events on the bytes of its value array, about 14 for a flip kernel's scanned literal on the
-// bytes of its per-variable scores, about 1 for an occurrence; to be fitted on the calibration's fourteen files
-// before any kernel is given these weights. No kernel uses them yet.
-#define LOOP_MISS_FROM ((double)(2 << 20))
-#define LOOP_MISS_TO ((double)(1 << 30))
-static inline double loop_miss(uint64_t bytes) {
-    double b = (double)bytes;
-    return b <= LOOP_MISS_FROM ? 0 : b >= LOOP_MISS_TO ? 1 : log2(b / LOOP_MISS_FROM) / log2(LOOP_MISS_TO / LOOP_MISS_FROM);
-}
-static inline uint32_t loop_weight(double base, double mu, uint64_t bytes) {
-    double w = base * (1 + mu * loop_miss(bytes));
-    return w < 1 ? 1 : (uint32_t)(w + 0.5);
-}
 
 typedef struct LoopMove {
     const char *name;
@@ -109,6 +81,7 @@ typedef struct Loop {
     uint64_t end;                 // the count the run ends at (UINT64_MAX: none)
     LoopMove *moves; int n;
     long cycles; uint64_t falls;  // cycles made; slices in which the best fell
+    long paid;                    // turns sat out to pay a balance (carry): progress, though the clock does not move
 } Loop;
 
 static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), void *ctx, double unit, uint64_t end, LoopMove *moves, int n) {
@@ -148,24 +121,17 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
         if (L->end - w0 < w) w = L->end - w0;
         given = w;
-        if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; return 0; } w -= m->debt; }
+        if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid++; return 0; } w -= m->debt; }
         if (m->offer && m->take(m->ctx)) { m->offer = 0; m->takes++; }
         uint64_t now = L->clock(L->ctx), used = now - w0, left = used < w / 2 ? w - used : w / 2;
         if (L->end - now < left) left = L->end - now;
         until = now + left;
-#ifdef LOOP_ONE_ROUNDING
-    } else if (1) {   // the test of one conversion for both: a move without a hand-over given a count the same way
-        uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
-        given = w;
-        if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; return 0; } w -= m->debt; }
-        until = w > UINT64_MAX - w0 ? UINT64_MAX : w0 + w;
-#endif
     } else {
         // the time the cycle allots, as a count
         until = loop_until(L, w0, want);
         given = until - w0;
         if (L->carry && until != UINT64_MAX) {
-            if (m->debt >= given) { m->debt -= given; m->sat_out++; return 0; }
+            if (m->debt >= given) { m->debt -= given; m->sat_out++; L->paid++; return 0; }
             until -= m->debt;
         }
     }
@@ -200,9 +166,9 @@ static void loop_shares(Loop *L) {
 
 // The loop. Returns why it ended (LOOP_*).
 static int loop_run(Loop *L) {
-    int n = L->n, idle = 0;
+    int n = L->n, idle = 0; long paid0;
     for (;;) {
-        uint64_t at_top = L->clock(L->ctx);
+        uint64_t at_top = L->clock(L->ctx); paid0 = L->paid;
         if (L->clock(L->ctx) >= L->end) return LOOP_BUDGET;
         if (L->stop && L->stop(L->ctx)) return LOOP_STOP;
         // the stalled moves that are asked again; the share of the cycle held by the moves that are asked
@@ -238,29 +204,28 @@ static int loop_run(Loop *L) {
             w->out = 0; w->wake = 0;
             continue;
         }
-        if (L->clock(L->ctx) == at_top && ++idle >= 2) return LOOP_STALLED;   // two cycles in a row in which no move counted any work: nothing more can happen
-        if (L->clock(L->ctx) != at_top) idle = 0;
+        // two cycles in a row in which no move counted any work and no balance was paid: nothing more can happen (a
+        // cycle in which every move sits out its balance is not idle: the balances fall, and a move works again)
+        if (L->clock(L->ctx) == at_top && L->paid == paid0 && ++idle >= 2) return LOOP_STALLED;
+        if (L->clock(L->ctx) != at_top || L->paid != paid0) idle = 0;
         if (n > 1) loop_shares(L);
-#ifdef LOOP_TRACE   // a line a cycle on stderr: the count, then each move's smoothed gain, next share and work so far
-        fprintf(stderr, "loop cycle %ld at %llu:", L->cycles, (unsigned long long)L->clock(L->ctx));
-        for (int i = 0; i < n; i++) fprintf(stderr, " %s gain %.6g share %.4f used %llu%s", L->moves[i].name, L->moves[i].gain, L->moves[i].share, (unsigned long long)L->moves[i].used, L->moves[i].out ? " stalled" : "");
-        fprintf(stderr, "\n");
-#endif
     }
 }
 
 // The same loop for a caller that is not C (pfa/anneal.py through ctypes, its moves Python functions): the table as
 // arrays of the three functions, the contexts NULL (a Python function carries its own). least and first may be NULL.
+// floor: the floor under a gain in the shares, as a part of gain0 (the Max-SAT cycle's is 1e-3); a floor far above
+// every gain makes the shares equal and fixed.
 // out, when given, receives per move its work, slices, turns passed over, hand-overs taken, last share and gain
 // (6 doubles a move). Returns why the loop ended.
-int pfa_loop(uint64_t (*clock)(void *), int (*stop)(void *), double (*value)(void *), double unit, double cycle, double gain0, int carry, int patience,
+int pfa_loop(uint64_t (*clock)(void *), int (*stop)(void *), double (*value)(void *), double unit, double cycle, double gain0, double floor, int carry, int patience,
              uint64_t end, int n, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *), const double *least, const double *first, double *out) {   // midstop on
     LoopMove mv[16]; Loop L;
     if (n < 1 || n > 16) abort();   // the table holds 1 to 16 moves
     memset(mv, 0, sizeof mv);
     for (int i = 0; i < n; i++) { mv[i].name = "move"; mv[i].slice = slice[i]; mv[i].take = take ? take[i] : NULL; mv[i].stalled = stalled ? stalled[i] : NULL; mv[i].least = least ? least[i] : 0; mv[i].first = first ? first[i] : 0; }
     loop_init(&L, clock, stop, NULL, unit, end, mv, n);
-    L.value = value; L.cycle = cycle; L.gain0 = gain0; L.carry = carry; L.patience = patience; L.midstop = 1;
+    L.value = value; L.cycle = cycle; L.gain0 = gain0; L.floor = floor; L.carry = carry; L.patience = patience; L.midstop = 1;
     for (int i = 0; i < n; i++) mv[i].gain = gain0;
     int why = loop_run(&L);
     for (int i = 0; out && i < n; i++) {

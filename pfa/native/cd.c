@@ -258,11 +258,7 @@ static uint32_t cd_alloc(CD *S, const int32_t *lits, uint32_t n, int learnt, uin
 // Unit propagation of the trail from qhead. Returns the clause found false, CD_NONE if none. An implied literal's
 // level is the highest among the false literals of its clause: the current one when the literal propagated is of the
 // current level, else found by reading them.
-static uint32_t cd_propagate_(CD *S);
 static uint32_t cd_propagate(CD *S) {
-    return cd_propagate_(S);
-}
-static uint32_t cd_propagate_(CD *S) {
     uint8_t *val = S->val; uint32_t confl = CD_NONE; uint64_t nprop = 0, nwatch = 0, nclause = 0, nlit = 0;
     while (S->qhead < S->ntrail) {
         int32_t p = S->trail[S->qhead++], np = p ^ 1; int pl = S->level[p >> 1];
@@ -357,11 +353,7 @@ static int cd_redundant(CD *S, int32_t p, uint32_t abs, int *nclear) {
 // first unique implication point), which goes first; then minimised; the literal of the highest remaining level
 // second, that level returned as the one the clause is unit at. The variables met are bumped, the learned clauses met
 // are bumped and their LBD renewed.
-static uint32_t cd_analyze_(CD *S, uint32_t confl, int *back, uint32_t *lbd);
 static uint32_t cd_analyze(CD *S, uint32_t confl, int *back, uint32_t *lbd) {
-    return cd_analyze_(S, confl, back, lbd);
-}
-static uint32_t cd_analyze_(CD *S, uint32_t confl, int *back, uint32_t *lbd) {
     uint8_t *seen = S->seen; int32_t *out = S->out, p = -1; uint32_t n = 1, i, k; int open = 0, idx = S->ntrail - 1, nclear = 0;
     do {
         uint32_t *h = p < 0 ? S->arena + confl : cd_reason(S, confl), size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
