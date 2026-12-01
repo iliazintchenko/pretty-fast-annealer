@@ -935,10 +935,11 @@ linked, under one loop.
   formula outright where search needs very long. Their cost is usually poor, so one is kept as insurance and the
   search goes on. When there is no lucky assignment either, the search runs for a while with its decisions in the
   order the variables are numbered, the least first, and no activity. On the few encodings where this finds a model
-  that the search by activity does not find in the whole limit, the controls say what does it: the order (with the
-  greatest index first, in a random order or by activities from a reset it finds nothing) and values mostly false
-  (with the values the first search leaves, or all false, it finds a model; with values all true, or drawn at random,
-  it does not, or only sometimes when as many are false). Why that order works on those encodings is not settled. It
+  that the search by activity does not find in the whole limit, the controls show that the order is needed (with the
+  greatest index first, in a random order or by activities from a reset it finds nothing) and that the values
+  matter too: with the values the first search leaves, or all false, it finds a model; with all true it does not;
+  with values drawn at random it finds one only sometimes, even when as many are false as in the first search's.
+  What in the values decides it, and why that order works on those encodings, is not settled. It
   finds nothing on most encodings, so it is a stage with a budget, and it is for the first model only: kept for the
   later calls it was measured worse. Before any of this the hard clauses'
   parity constraints, when there are any, are solved as a linear system by Gaussian elimination (CryptoMiniSat's

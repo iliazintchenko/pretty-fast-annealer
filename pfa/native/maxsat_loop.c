@@ -17,8 +17,9 @@
 // these, when the bound's encoding is too large (the passes' condition), the disjoint cores: every soft clause
 // assumed satisfied, the refutation's failed assumptions a core, soft clauses that cannot all hold, which is trimmed
 // and assumed no longer, until a model, which satisfies every soft clause outside the cores (the first phase of the
-// core-guided solvers: Fu and Malik; Marques-Silva and Planes' MSU3; the disjoint-core phase of RC2). The two slices
-// share the cycle in proportion to each side's gain per second, smoothed, within 1/8 and 7/8. Every conflict-driven
+// core-guided solvers: Fu and Malik; Marques-Silva and Planes' MSU3; the disjoint-core phase of RC2). The moves (the
+// flips, the conflict-driven moves and the fold) share the cycle by loop.c's rule: each move's gain per second,
+// smoothed, over the sum, with a floor of 1/(4n) under each. Every conflict-driven
 // call has every variable's first value forced to the best assignment (TORC's rule).
 // The flip side is one trajectory, opened after the first model and continued by every flip slice with its weights,
 // counts, bandit and generator as the last slice left them; when the conflict-driven side has found a better

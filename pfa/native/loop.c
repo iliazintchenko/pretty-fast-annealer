@@ -45,7 +45,8 @@
 //       slice, for moves that do not know the class's target.
 // The constants of the Max-SAT cycle are the defaults of loop_init(): a cycle of 4 nominal seconds, gains started
 // at 1 unit of cost a second with a floor of a thousandth under them, halves for the smoothing, no ledger, no
-// patience. With them, and two moves that never report a stall, this is that cycle to the last count of work.
+// patience. With them, and moves that never report a stall, this is that cycle to the last count of work (Max-SAT's
+// three moves: the flips, the conflict-driven moves and the fold).
 #ifndef PFA_LOOP_C
 #define PFA_LOOP_C
 #include <math.h>
