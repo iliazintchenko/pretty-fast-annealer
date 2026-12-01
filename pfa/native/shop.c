@@ -6,8 +6,10 @@
 // the block's front or back and the block's ends are moved inside, each move generated only when Balas and
 // Vazacopoulos's O(1) condition guarantees it leaves the graph acyclic, evaluated by the head/tail recurrence over
 // the re-sequenced stretch (exact for the adjacent swap when the estimate is at least the makespan, an estimate
-// otherwise), the best non-tabu move taken uphill included, the tabu on the arcs a move reverses, aspiration when the
-// estimate beats the best makespan, heads and tails recomputed exactly after every applied move.
+// otherwise), the best non-tabu move taken uphill included, aspiration when the estimate beats the best makespan,
+// heads and tails recomputed exactly after every applied move. The tabu is Zhang et al.'s as their search keeps it:
+// a move made is held as the stretch of jobs it rearranged, and a move that would put that stretch back where it
+// stood is tabu (the stretch tabu, below); the time windows keep the tabu on the arcs a move reverses.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +31,7 @@ typedef struct {
 
 static int shop_incr_threshold = 0x7fffffff;   // operations from which a move's recompute is incremental: off by default, since a critical move's
                                                 // reach measured 94-97% of the operations at 10,000-100,000 of them and the full pass is twice as fast
-static int shop_tabu_mode = 0;             // 0: the arc tabu (reversed arcs, tenure L..1.5L); 1: the hash tabu (visited solutions)
+static int shop_tabu_mode = 3;             // of pfa_shop_tabu: 3 the stretch tabu (whole moves); 0 the arc tabu (reversed arcs); 1 the hash tabu (visited solutions); 2 the arc tabu on one arc. The time windows keep the arcs whatever it is
 static int shop_all_ends = 0;              // 1: no front/back exclusion of N7 moves (the path is a truncated window segment)
 #define SHOP_STARTS 8                       // non-delay draws the first schedule is the best of
 static long shop_kick = 1000;              // a random move after this many iterations without a new best (Xie et al.'s rule has 200; 1000 measured better; 0: never)
@@ -286,6 +288,42 @@ static void tabu_add(ShopTabu *T, int k, int a, int b, long until, long it) {
     T->arcs[T->head] = (ShopArc){k, a, b, until, it};
     T->head = (T->head + 1) % SHOP_TABU_CAP;
     if (T->count < SHOP_TABU_CAP) T->count++;
+}
+
+// The stretch tabu (mode 3, the default): Zhang et al.'s rule, as the published searches' reference code (Constantino
+// and Segura's) holds it. An entry is a whole move: its machine, the first position of the stretch it touched and that
+// stretch's jobs as they stood before it; a candidate is tabu when, after it, those positions would hold exactly those
+// jobs again. The arc tabu forbids more: a move that recreates any one reversed arc, wherever the rest of the stretch
+// stands (on ta03 the arcs forbid 28 % of the moves evaluated, the stretches 16 %). Measured against it on Taillard's
+// 15 x 15 instances in the shop loop at 2 M iterations, seeds 4-13: the optimum in 30 runs of 50 against 13, cheaper
+// per iteration (the scan reads only the live entries: from the newest, stopping at the first older than the longest
+// tenure). The tenure and the aspiration are the arc tabu's.
+typedef struct { int k, lo, len; long until, added; } ShopStretch;
+#define SHOP_ZCAP 256
+typedef struct { ShopStretch e[SHOP_ZCAP]; int *seq; int head, count, n; long max_tenure; } ShopZ;
+static inline int shop_after(const Shop *S, const ShopMove *M, int pos) {   // the job at position pos of the move's machine after the move
+    const int *s = S->seq + M->k * S->n, lo = M->pb + (M->from < M->to ? M->from : M->to), hi = M->pb + (M->from < M->to ? M->to : M->from);
+    if (pos < lo || pos > hi) return s[pos];
+    if (M->to > M->from) return pos < hi ? s[pos + 1] : s[lo];
+    return pos > lo ? s[pos - 1] : s[hi];
+}
+static int shop_z_tabu(const Shop *S, const ShopZ *Z, const ShopMove *M, long it) {
+    for (int i = 0; i < Z->count; i++) {
+        const int idx = (Z->head - 1 - i + SHOP_ZCAP) % SHOP_ZCAP; const ShopStretch *E = &Z->e[idx];
+        if (it - E->added > Z->max_tenure) break;   // everything older has expired
+        if (E->until <= it || E->k != M->k) continue;
+        const int *q = Z->seq + (long)idx * Z->n; int same = 1;
+        for (int j = 0; j < E->len && same; j++) same = shop_after(S, M, E->lo + j) == q[j];
+        if (same) return 1;
+    }
+    return 0;
+}
+static void shop_z_add(const Shop *S, ShopZ *Z, const ShopMove *M, long until, long it) {   // before the move is applied
+    const int lo = M->pb + (M->from < M->to ? M->from : M->to), hi = M->pb + (M->from < M->to ? M->to : M->from);
+    Z->e[Z->head] = (ShopStretch){M->k, lo, hi - lo + 1, until, it};
+    memcpy(Z->seq + (long)Z->head * Z->n, S->seq + M->k * S->n + lo, sizeof(int) * (hi - lo + 1));
+    Z->head = (Z->head + 1) % SHOP_ZCAP;
+    if (Z->count < SHOP_ZCAP) Z->count++;
 }
 
 // The hash tabu (Li, Hao and Wu): a solution's hash is the sum over machine adjacencies (k, a before b) of a random
@@ -760,6 +798,11 @@ int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, lo
     int *path = malloc(sizeof(int) * S->N), *work = malloc(sizeof(int) * S->N), *work2 = malloc(sizeof(int) * S->N);
     if (shop_tabu_mode == 1) { shop_hash_all(S, &H, hcur); shop_hash_mark(&H, hcur); }
     ShopMove *moves = malloc(sizeof(ShopMove) * 4 * S->N);
+    ShopZ *Z = NULL;
+    if (shop_tabu_mode == 3) {
+        if (T->max_tenure >= SHOP_ZCAP) abort();   // the ring holds every live entry
+        Z = calloc(1, sizeof(ShopZ)); Z->n = n; Z->max_tenure = T->max_tenure; Z->seq = malloc(sizeof(int) * (size_t)SHOP_ZCAP * n);
+    }
     int best = S->cmax;
     memcpy(best_seq, S->seq, sizeof(int) * S->N);
     long since = 0, st[8] = {0};
@@ -774,8 +817,9 @@ int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, lo
         for (int i = 0; i < nm; i++) {
             int tabu;
             if (shop_tabu_mode == 1) { shop_hash_move(S, &H, &moves[i], hcur, hnew, work2); tabu = shop_hash_seen(&H, hnew); }
+            else if (shop_tabu_mode == 3) tabu = shop_z_tabu(S, Z, &moves[i], it);
             else tabu = shop_move_tabu(S, T, &moves[i], it);
-            if (tabu && !(shop_tabu_mode == 0 && moves[i].est < best)) continue;   // aspiration (arc tabu): a tabu move that beats the best is allowed
+            if (tabu && !((shop_tabu_mode == 0 || shop_tabu_mode == 3) && moves[i].est < best)) continue;   // aspiration (arc and stretch tabu): a tabu move that beats the best is allowed
             admissible++;
             if (pick < 0 || moves[i].est < bestest) { pick = i; bestest = moves[i].est; ties = 1; }
             else if (moves[i].est == bestest && (int)((shop_rng(&S->rng) >> 33) % (uint64_t)++ties) == 0) pick = i;
@@ -789,6 +833,7 @@ int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, lo
         int nx = 0;
         if (S->incr) { for (int p = M->pb; p < M->pb + M->len; p++) work[nx++] = S->opof[M->k * n + S->seq[M->k * n + p]]; }
         if (shop_tabu_mode == 1) { shop_hash_move(S, &H, M, hcur, hnew, work2); memcpy(hcur, hnew, sizeof(hcur)); shop_hash_mark(&H, hcur); }
+        if (Z) shop_z_add(S, Z, M, it + tenure, it);
         shop_apply(S, T, M, it + tenure, it);
                 if (!(S->incr ? shop_eval_incr(S, work, nx) : shop_eval(S))) { shop_free(S); free(T); free(path); free(work); free(work2); free(moves); return -2; }   // the condition failed: a bug
         if (S->cmax != bestest) st[4]++;
@@ -800,6 +845,7 @@ int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, lo
     memcpy(seq_io, S->seq, sizeof(int) * S->N);
     if (stats) memcpy(stats, st, sizeof(st));
     shop_free(S); free(T); free(path); free(work); free(work2); free(moves);
+    if (Z) { free(Z->seq); free(Z); }
     for (int t = 0; t < 3; t++) free(H.bits[t]);
     return best;
 }

@@ -715,8 +715,11 @@ lessons stop: a longest path, not a sum.
   when Balas and Vazacopoulos's one-comparison condition on the heads and tails guarantees the orders stay acyclic,
   nothing is repaired, and it is scored by the head and tail recurrence over the re-sequenced block from the stored
   values around it: exact for the adjacent swap, an estimate otherwise, and measured exact in practice on every step
-  checked. The best move is taken whether or not it improves; the arcs it reversed may not be recreated for a tenure
-  drawn around ten plus the jobs per machine; a move that beats the best makespan is taken regardless; after a run
+  checked. The best move is taken whether or not it improves; for a tenure drawn around ten plus the jobs per machine
+  the stretch it changed may not be put back as it was (the operations of the moved stretch at the same positions on
+  the machine, the entry kept by the public tabu-search code of this line, in place of a ban on each reversed arc,
+  which forbids about twice as many moves and was measured to reach the optimum later); a move that beats the best
+  makespan is taken regardless; after a run
   of iterations without a new best, a random move. The tabu is part of the kernel here, because the objective is a
   maximum: most moves change nothing, a descent halts within a few hundred moves on a plateau of equal makespans,
   and a Boltzmann draw over the moves is a uniform draw over that plateau. Zero temperature holds for the third class,
