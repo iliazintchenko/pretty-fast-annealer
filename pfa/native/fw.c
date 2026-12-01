@@ -3,7 +3,8 @@
 // chooses its move by the weight left unsatisfied, not by the count: the items a walk keeps failing grow heavy until
 // satisfying them pays. The rule, one function:
 //   rise      every item still unsatisfied gains its increment: one number for all (a cover's one, the clause kernel's
-//             fixed-point h_inc) or one per item;
+//             fixed-point h_inc) or one per item; or every item of a class at once (the clause kernel's soft clauses,
+//             each by its own weight's share, when every hard clause holds: soft against hard);
 //   forget    with a limit, when the mean weight reaches it every weight is scaled by `keep`, rounded down and not
 //             under `least`. The mean is NuMVC's counter (Cai, Su, Luo and Sattar 2013): it steps by one each time
 //             the rises since its last step amount to one per item, and is the weights' sum over the items after a
@@ -35,13 +36,14 @@ static inline void fw_open(FW *F, uint32_t n, uint64_t *w, uint64_t limit, float
     F->limit = limit; F->keep = keep; F->least = least; F->forgets = 0;
 }
 
-// The items listed gain inc each, or incs[item] when incs is given; risen, if given, is told of each rise after it is
+// The items listed gain inc each, or incs[item] when incs is given; with items NULL the items are 0 to count - 1, all
+// of them (the clause kernel's soft clauses, which rise together). risen, if given, is told of each rise after it is
 // made. Returns 1 when the weights were scaled: the class then rebuilds what it sums of them.
 static inline int fw_rise(FW *F, const uint32_t *items, uint32_t count, uint64_t inc, const uint64_t *incs,
                           void (*risen)(void *ctx, uint32_t item, uint64_t inc), void *ctx) {
     uint64_t sum = 0;
     for (uint32_t i = 0; i < count; i++) {
-        uint32_t it = items[i];
+        uint32_t it = items ? items[i] : i;
         uint64_t d = incs ? incs[it] : inc;
         F->w[it] += d; sum += d;
         if (risen) risen(ctx, it, d);

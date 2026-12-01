@@ -264,18 +264,18 @@ static void ms_hard_risen(void *ctx, uint32_t c, uint64_t inc) {
     for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); S->score[v] += (int64_t)inc; ms_dec_add(S, v); }
 }
 
+// A soft clause's rise, numbered from the first soft clause: the scores that read its weight follow.
+static void ms_soft_risen(void *ctx, uint32_t s, uint64_t inc) { MS *S = ctx; ms_update_scores(S, S->nh + s, (int64_t)inc); }
+
 static void ms_update_weights(MS *S) {
     if (S->partial) {
         uint64_t inc = S->hinc << S->shift;
         if (S->nfh == 0) MS_WORK(S, SOFT, (uint64_t)(S->m - S->nh));
         FW hard; fw_open(&hard, S->m, S->cw, 0, 0, 0);   // no limit: the hard clauses' weights only grow
         fw_rise(&hard, S->fh, S->nfh, inc, NULL, ms_hard_risen, S);
-        if (S->nfh == 0) {
-            uint64_t sinc = S->sinc << S->shift;
-            for (uint32_t c = S->nh; c < S->m; c++) {
-                uint64_t d = S->weighted ? S->tuned[c] : sinc;
-                S->cw[c] += d; ms_update_scores(S, c, (int64_t)d);
-            }
+        if (S->nfh == 0) {   // every soft clause rises by its own increment (fw.c: the items all of them, in order)
+            FW soft; fw_open(&soft, S->m - S->nh, S->cw + S->nh, 0, 0, 0);
+            fw_rise(&soft, NULL, S->m - S->nh, S->sinc << S->shift, S->weighted ? S->tuned + S->nh : NULL, ms_soft_risen, S);
         }
     } else if (ms_coin(S, S->sprob)) {               // smooth
         uint64_t dec = S->sinc << S->shift;
