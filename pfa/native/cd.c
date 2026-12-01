@@ -651,6 +651,12 @@ int pfa_cd_lucky(CD *S, int *which) { return cd_lucky_until(S, which, UINT64_MAX
 // the one place the search reads the clock: it ends the run, it decides nothing before). The assumptions are the first decisions, one level each; one found
 // false there refutes, and the assumptions that made it false are the call's core (pfa_cd_core). Ends at level 0; the
 // learned clauses, activities and phases stay for the next call.
+// The run's end in a call (S->run_end, set by the class): the call ends, as at its limit, once its count with the
+// undoing of the trail it will end with (cd_home's count, CD_UNDO0) would pass the run's end; read where the limit is
+// and after each conflict, since a run of conflicts does not reach the limit's check. A call of a run that keeps its
+// budget never meets it: every literal above level 0 is undone, and counted, before the call returns. The call's own
+// limit (work_end) is read as before, the undo not added: calls that stop there inside the budget are as they were.
+#define CD_PAST(S) ((S)->run_end != UINT64_MAX && (S)->work + CD_UNDO0(S) > (S)->run_end)
 int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflicts, uint64_t work_end, double deadline) {
     assert(S->nlim == 0);
     if (!S->ok) return 0;
@@ -702,9 +708,10 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             S->inc /= S->decay; S->cinc /= 0.999f;
             if (S->lqn == CD_LQ) S->lqsum -= S->lq[S->lqi]; else S->lqn++;
             S->lq[S->lqi] = lbd; S->lqsum += lbd; S->lqi = (S->lqi + 1) % CD_LQ; S->lbdsum += lbd;
+            if (CD_PAST(S)) return cd_home(S) ? -1 : 0;
             continue;
         }
-        if (S->conflicts >= stop || S->work >= work_end || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, wall_now() > t_end)))
+        if (S->conflicts >= stop || S->work >= work_end || CD_PAST(S) || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, wall_now() > t_end)))
             return cd_home(S) ? -1 : 0;
         int due = (uint64_t)S->conflicts >= S->next_reduce;
         if (due || (S->lqn == CD_LQ && (double)S->lqsum / CD_LQ * S->restart_k > (double)S->lbdsum / (double)S->conflicts)) {

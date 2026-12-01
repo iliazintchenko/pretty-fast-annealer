@@ -115,8 +115,9 @@ static inline double lp_wall(const LP *P) { return wall_now() - P->t0; }
 // usable ends the run (ended, the kernel's spent), and nothing is begun with nothing left. Most of these steps come
 // before the loop exists; loop.c's clamp keeps its slices inside the end. A run that keeps its budget declines and cuts
 // nothing: every step in it ends at or before the run's end, so every count read before or inside a step is at most
-// lp_left. The one step not covered: the move to the best by flips (its count is not known before, it cannot be cut
-// midway, and it is under half a pass).
+// lp_left. The move to the best by flips is cut between two flips (each leaves the trajectory whole), and a
+// conflict-driven call ends once its count with the trail it must undo would pass the run's end (cd.c, CD_PAST). Not
+// bounded: a found model's copies (the kernel's and the class's, a pass over the variables each), made once found.
 static inline uint64_t lp_left(const LP *P) { uint64_t w = lp_work(P); return P->wend == UINT64_MAX ? UINT64_MAX : w < P->wend ? P->wend - w : 0; }
 static inline uint64_t lp_left_in(const LP *P, uint64_t unit) { uint64_t l = lp_left(P); return l == UINT64_MAX ? UINT64_MAX : l / unit; }   // in counts of `unit`
 // lp_left as a count of a kernel whose own clock reads `at` (UINT64_MAX: none)
@@ -490,7 +491,8 @@ static int lp_flip_take(void *ctx) {
     else if ((uint64_t)P->best < S->best_cost) {
         uint64_t pass = ms_jump_pass(S, P->bx);   // by a pass: not begun when it cannot end before the run's end (declined, the offer stands)
         if (pass && pass > lp_left(P)) taken = 0;
-        else { ms_jump(S, P->bx); P->jumps++; }
+        else if (ms_jump(S, P->bx, lp_end_at(P, S->work))) P->jumps++;
+        else P->ended = 1;   // its flips cut at the run's end: the trajectory is not at the best, and the run is over
     }
     P->t_flip += lp_wall(P) - t;
     return taken;
@@ -498,7 +500,7 @@ static int lp_flip_take(void *ctx) {
 // The slice: the trajectory continued until the clock reads `until`. Returns how far the best fell.
 static double lp_flip_slice(void *ctx, uint64_t until) {
     LP *P = ctx; MS *S = P->ms; double t = lp_wall(P); int64_t b0 = P->best;
-    if (!S) return 0;   // not opened: the opening did not fit before the run's end
+    if (!S || P->ended) return 0;   // not opened: the opening did not fit before the run's end; or the run is over
     if (until > P->wend) until = P->wend;   // no slice past the run's end
     uint64_t f0 = S->total_flips;
     S->run_end = P->wend == UINT64_MAX ? UINT64_MAX : S->work + (P->wend > lp_work(P) ? P->wend - lp_work(P) : 0);

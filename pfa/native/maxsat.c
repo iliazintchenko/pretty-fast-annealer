@@ -697,7 +697,10 @@ static uint64_t ms_jump_pass(const MS *S, const uint8_t *x) {
     if (!S->hard && 2 * (MS_W_FLIP * nd + 2 * MS_W_OCC * occ) < MS_W_PASS * (uint64_t)S->off[S->m]) return 0;
     return MS_W_SCAN * (uint64_t)S->n + MS_W_PASS * (uint64_t)S->off[S->m];
 }
-static void ms_jump(MS *S, const uint8_t *x) {
+// work_end: the flips of the first branch stop once the count has passed it (UINT64_MAX: none): each flip leaves the
+// state whole, but not at x, and the move returns 0 with the best as it was; 1 once at x. A run that keeps its budget
+// never stops one: its move ends before the run's end, and the count only grows.
+static int ms_jump(MS *S, const uint8_t *x, uint64_t work_end) {
     // the variables that differ are flipped one by one when their occurrences are few against a pass over the formula
     // (the counts of true literals, the scores and the lists follow as in any flip; the flip counts, the stamps and
     // the flips made stay as they were): on a large formula a pass at every move costs more than a short slice
@@ -706,6 +709,7 @@ static void ms_jump(MS *S, const uint8_t *x) {
     MS_WORK(S, SCAN, (uint64_t)S->n);
     if (!S->hard && 2 * (MS_W_FLIP * nd + 2 * MS_W_OCC * occ) < MS_W_PASS * (uint64_t)S->off[S->m]) {
         for (uint32_t v = 0; v < S->n; v++) if (S->val[v] != x[v]) {
+            if (S->work > work_end) return 0;
             uint64_t st = S->stamp ? S->stamp[v] : 0;
             ms_flip(S, v);
             S->flips[v]--; S->total_flips--; if (S->stamp) S->stamp[v] = st;
@@ -714,6 +718,7 @@ static void ms_jump(MS *S, const uint8_t *x) {
     if (S->nfh || S->cost >= S->best_cost) abort();
     memcpy(S->best, x, S->n); S->best_cost = S->cost; S->status = S->cost == 0 ? 0 : 1;
     S->pre_cost = S->cost; S->skip = 1; S->hard = 0;
+    return 1;
 }
 
 static void ms_close(MS *S) {
