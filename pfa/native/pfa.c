@@ -35,7 +35,7 @@
 //   cd_xor.c               its preprocessing: parity constraints among the clauses solved by Gaussian elimination
 //   cd_elim.c              its preprocessing: bounded variable elimination and subsumption, with reconstruction
 //   loop.c                 the loop, once for every class: moves on one best state under one clock of counted work,
-//                          the cycle, the shares by gain, the hand-over, the stall (included by maxsat_loop.c, its first user)
+//                          the cycle, the shares by gain, the hand-over, the stall: pfa_loop() for the classes driven from anneal.py
 //   maxsat_loop.c          unweighted Max-SAT: the loop over the two kernels on one clock of counted work,
 //                          pfa_maxsat_solve()
 //   eliminate.c           categorical variables: pfa_eliminate(), before the anneal
@@ -182,6 +182,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "cd.c"
 #include "cd_xor.c"
 #include "cd_elim.c"
+#include "loop.c"
 #include "maxsat_loop.c"
 #include "eliminate.c"
 #include "fold.c"

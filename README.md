@@ -250,13 +250,14 @@ can keep a balance of what each move took beyond its share, so that over the run
 longest step sets the cycle's real length. A stalled move sits out, and returns when another move lowers the best
 or after a wait that doubles each time it brings nothing.
 
-Max-SAT's two kernels, the flips and the conflict-driven moves, run as two moves of this loop, with the results
-they had when the loop was written inside the Max-SAT file. The colourings' two states (the complete colouring
-with conflicts and the partial legal one), the job shop's two moves (the trajectory in time windows and the pool's
-restart) and the spins' two moves (the melted restart and a cold trajectory) have been registered with it in
-development; they and the classes whose loop is still a driver of whole restarts in `anneal.py` (spins, several
-values, exchanges, tours, routes, shops, colourings) are being moved onto it one at a time, each with its results
-unchanged before anything new is switched on.
+Every class but one runs under it. Max-SAT's two kernels, the flips and the conflict-driven moves, are its two
+moves, with the results they had when the loop was written inside the Max-SAT file. Spins, variables with several
+values, exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the
+best, a step of the pool, a generation of the colouring duet), and return what they returned before. Covers still
+run their own search to the end of the budget in one kernel call. The second moves found for some classes (the
+partial legal colouring beside the complete one, the job shop's trajectory beside its pool, a cold trajectory beside
+the spins' melted restart) are registered with the loop in development and change results, so each goes in with a
+measurement of its own.
 
 ## Each class against its own solver
 

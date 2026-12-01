@@ -511,43 +511,60 @@ def _restart(walk_from, x, grid):
     return [(e, st.copy()) for e, st in states], k * walk.w
 
 
-LOW = 0.125   # the least share of the work a move of the loop is given
+# The loop is loop.c's (pfa_loop), the one every class runs under; here are its ctypes signature and the adapters that
+# give it Python moves. A move's slice is a Python function, called from C.
+_L_SLICE = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p, ctypes.c_uint64)
+_L_FLAG = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+_L_CLOCK = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p)
+_L_VALUE = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p)
+_lib.pfa_loop.restype = ctypes.c_int
+_lib.pfa_loop.argtypes = [_L_CLOCK, _L_FLAG, _L_VALUE, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int,
+                          ctypes.c_uint64, ctypes.c_int, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG), ctypes.POINTER(_L_FLAG),
+                          ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 
 
 class _Move:
     """A move of the loop: go(energy, state, rng) -> (energy, state, work) is one pull from the best state, returning
     the best after it and the work it took; cost is the work of a pull when that is known before it is made (0: not
-    known). used and gain are the loop's: the work the move has had, its smoothed gain per unit of work."""
+    known): a pull is then made only if it fits in what is left."""
 
     def __init__(self, go, cost=0):
-        self.go, self.cost, self.used, self.gain = go, cost, 0, None
+        self.go, self.cost = go, cost
 
 
 def _drive(first, moves, budget, rng, target=None):
-    """The loop, written once: a class gives it a first state, (energy, state, work), and a table of moves, and it
-    pulls them while the budget holds. A pull whose cost is known is made only if it fits in what is left; one whose
-    cost is not known is made while anything is left. With one move this is that class's loop, call for call. With
-    several the work is shared by gain, the Max-SAT loop's rule in work: a move's share is its smoothed gain per unit
-    of work over the sum of all the moves', within LOW and 1 - LOW, and the next pull goes to the move furthest
-    behind its share, so a move that cannot be cut, a whole restart, sets the length of a cycle and the others get
-    what its share leaves them. With a target the loop ends at an energy that reaches it. Returns (energy, state)."""
-    energy, state, spent = first
-    while True:
-        ready = [m for m in moves if spent < budget and spent + m.cost <= budget]
-        if not ready or (target is not None and energy <= target):
-            return energy, state
-        if len(ready) == 1:
-            m = ready[0]
-        else:
-            total = sum(x.gain or 0.0 for x in ready)
-            share = lambda x: min(1 - LOW, max(LOW, (x.gain or 0.0) / total)) if total > 0 else 1 / len(ready)
-            m = min(ready, key=lambda x: x.used / share(x))
-        e0 = energy
-        energy, state, work = m.go(energy, state, rng)
-        spent += work
-        m.used += work
-        gain = (e0 - energy) / max(work, 1)
-        m.gain = gain if m.gain is None else 0.5 * m.gain + 0.5 * gain
+    """The class's first state, (energy, state, work), and its table of moves, run under the solver's one loop
+    (pfa_loop in loop.c): the clock is the work the moves report, the budget its end, and every rule of the loop (the
+    cycle, the shares by gain, the hand-over, the stall) is loop.c's. A pull is a whole restart and cannot be cut.
+    The run also ends when a move whose pull has a known cost would not fit in what is left, and at an energy that
+    reaches the target. Returns (energy, state)."""
+    box = {"e": first[0], "x": first[1], "spent": first[2], "error": None}
+
+    def slicer(m):
+        def f(ctx, until):
+            if box["error"] is not None:
+                return 0.0
+            try:
+                e0 = box["e"]
+                box["e"], box["x"], work = m.go(box["e"], box["x"], rng)
+                box["spent"] += work
+                return float(e0 - box["e"]) if box["e"] < e0 and np.isfinite(e0) else 0.0   # the first state of a pool class has no cost yet
+            except BaseException as err:   # raised again below, once the C loop has returned
+                box["error"] = err
+                return 0.0
+        return _L_SLICE(f)
+
+    def stop(ctx):
+        return int(box["error"] is not None or (target is not None and box["e"] <= target)
+                   or any(m.cost and box["spent"] + m.cost > budget for m in moves))
+
+    n = len(moves)
+    slices = (_L_SLICE * n)(*[slicer(m) for m in moves])
+    c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
+    _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), 1.0, 4.0, 1.0, 0, 0, int(budget), n, slices, None, None, None, None, None)
+    if box["error"] is not None:
+        raise box["error"]
+    return box["e"], box["x"]
 
 
 def _pool_step(problem, restarts):
