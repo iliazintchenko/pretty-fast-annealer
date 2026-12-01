@@ -70,6 +70,26 @@ void pfa_shop_kick(long kick) { shop_kick = kick; }
 //                 links, lr and lp of the two neighbours, the two boundary values); SHOP_C_CHG more when the value
 //                 changes: 28 lines (set and the global r or q written, the change marks, the two successor links,
 //                 and for each successor its head or tail read again (8) and its push (3))
+//   SHOP_C_TREE   the window's maximum kept in a tree, per changed value: lr, lp, lq read (3 lines), and per level of
+//                 the tree (log2 of its size) the two children's values (1 line, adjacent), the parent's value and
+//                 operation written and the winning child's operation read (3 lines)
+//   SHOP_C_SEG    the critical segment inside a window, per operation: the neighbour link, its mark, its r and dur or q
+//                 and dur, the operation's r or q (5 lines), and the path written (1 sequential)
+//   SHOP_C_ARCRD  the arc tabu, per ring entry read: half a line (32 bytes, read in ring order) = 8
+//   SHOP_C_ZRD    the stretch tabu, per entry read: 8 (as an arc entry); per job compared, 2 sequential (the machine's
+//                 order and the entry's stored stretch)
+//   SHOP_C_APPLY  a move applied, per position re-indexed: pos, mpred, msucc written and the job's operation read
+//                 (4 lines); per job of the moved stretch 2 sequential (the shift); per tabu entry written 8 (an arc)
+//                 or 8 + the stretch's length (a stretch)
+//   SHOP_C_OK     an acyclicity test of a candidate move (Balas and Vazacopoulos): r or q and dur of the two
+//                 operations it compares (4 lines)
+#define SHOP_C_OK 64
+#define SHOP_C_TREE(size) (16 * (3 + 4 * (uint64_t)shop_log2(size)))
+#define SHOP_C_SEG 81
+#define SHOP_C_ARCRD 8
+#define SHOP_C_ZRD 8
+#define SHOP_C_ZJOB 2
+#define SHOP_C_REIDX 64
 #define SHOP_C_PASS 230
 #define SHOP_C_SET 294
 #define SHOP_C_EST(len) (96 + 52 * (uint64_t)(len))
@@ -319,8 +339,8 @@ static int shop_estimate(const Shop *S, const int *blk, int len, int from, int t
 
 // Balas and Vazacopoulos: u moved right after v (u before v on the machine) leaves the graph acyclic when
 // p_v + q_v >= p_JS(u) + q_JS(u); v moved right before u when r_u + p_u >= r_JP(v) + p_JP(v).
-static inline int shop_ok_after(const Shop *S, int u, int v) { return shop_tail(S, v) >= shop_tail(S, shop_js(S, u)); }
-static inline int shop_ok_before(const Shop *S, int u, int v) { return shop_end(S, u) >= shop_end(S, shop_jp(S, v)); }
+static inline int shop_ok_after(const Shop *S, int u, int v) { *S->work += SHOP_C_OK; return shop_tail(S, v) >= shop_tail(S, shop_js(S, u)); }
+static inline int shop_ok_before(const Shop *S, int u, int v) { *S->work += SHOP_C_OK; return shop_end(S, u) >= shop_end(S, shop_jp(S, v)); }
 
 // The tabu of a search is one of two rules, a field of the search's tabu state (`stretch`) fixed when the search
 // starts: the stretch tabu (the tabu search, pfa_shop_tabu, and so the shop loop) or the arc tabu (the time windows,
@@ -331,8 +351,9 @@ typedef struct { int k, a, b; long until, added; } ShopArc;
 typedef struct ShopZ ShopZ;
 typedef struct { ShopArc arcs[SHOP_TABU_CAP]; int head, count; long max_tenure; int stretch; ShopZ *Z; } ShopTabu;
 
-static int tabu_has(const ShopTabu *T, int k, int a, int b, long it) {
+static int tabu_has(const ShopTabu *T, int k, int a, int b, long it, uint64_t *work) {
     for (int i = 0; i < T->count; i++) {
+        *work += SHOP_C_ARCRD;
         const ShopArc *A = &T->arcs[(T->head - 1 - i + SHOP_TABU_CAP) % SHOP_TABU_CAP];
         if (it - A->added > T->max_tenure) break;   // everything older has expired
         if (A->until > it && A->k == k && A->a == a && A->b == b) return 1;
@@ -365,10 +386,11 @@ static inline int shop_after(const Shop *S, const ShopMove *M, int pos) {   // t
 static int shop_z_tabu(const Shop *S, const ShopZ *Z, const ShopMove *M, long it) {
     for (int i = 0; i < Z->count; i++) {
         const int idx = (Z->head - 1 - i + Z->cap) % Z->cap; const ShopStretch *E = &Z->e[idx];
+        *S->work += SHOP_C_ZRD;
         if (it - E->added > Z->max_tenure) break;   // everything older has expired
         if (E->until <= it || E->k != M->k) continue;
         const int *q = Z->seq + (long)idx * Z->n; int same = 1;
-        for (int j = 0; j < E->len && same; j++) same = shop_after(S, M, E->lo + j) == q[j];
+        for (int j = 0; j < E->len && same; j++) { *S->work += SHOP_C_ZJOB; same = shop_after(S, M, E->lo + j) == q[j]; }
         if (same) return 1;
     }
     return 0;
@@ -400,8 +422,8 @@ static void shop_tabu_free(ShopTabu *T) { if (T->Z) { free(T->Z->e); free(T->Z->
 static int shop_move_tabu(const Shop *S, const ShopTabu *T, const ShopMove *M, long it) {
     if (T->stretch) return shop_z_tabu(S, T->Z, M, it);
     const int k = M->k, *s = S->seq + k * S->n + M->pb, x = s[M->from];
-    if (M->to > M->from) { for (int i = M->from + 1; i <= M->to; i++) if (tabu_has(T, k, s[i], x, it)) return 1; }
-    else { for (int i = M->to; i < M->from; i++) if (tabu_has(T, k, x, s[i], it)) return 1; }
+    if (M->to > M->from) { for (int i = M->from + 1; i <= M->to; i++) if (tabu_has(T, k, s[i], x, it, S->work)) return 1; }
+    else { for (int i = M->to; i < M->from; i++) if (tabu_has(T, k, x, s[i], it, S->work)) return 1; }
     return 0;
 }
 
@@ -409,6 +431,8 @@ static int shop_move_tabu(const Shop *S, const ShopTabu *T, const ShopMove *M, l
 static void shop_apply(Shop *S, ShopTabu *T, const ShopMove *M, long until, long it) {
     const int k = M->k, n = S->n;
     int *s = S->seq + k * n + M->pb, x = s[M->from];
+    const uint64_t span = (uint64_t)(M->to > M->from ? M->to - M->from : M->from - M->to);
+    *S->work += 2 * (span + 1) + SHOP_C_REIDX * (span + 3) + (T->stretch ? SHOP_C_ARCRD + span + 1 : SHOP_C_ARCRD * span);   // the shift, the re-index, the tabu entries
     if (T->stretch) shop_z_add(S, T->Z, M, until, it);
     if (M->to > M->from) {
         if (!T->stretch) for (int i = M->from + 1; i <= M->to; i++) tabu_add(T, k, x, s[i], until, it);   // x was before s[i]: that arc is forbidden to return
@@ -482,6 +506,7 @@ static int shop_eval_set(Shop *S, const int *set, int ns, int stamp) {
 // The critical segment inside W through the operation x (the one with the largest r + p + q in W): back along
 // head-attaining predecessors and forward along tail-attaining successors while they stay in W. path_out in order.
 static int shop_segment_in(const Shop *S, int x, int stamp, int *path_out) {
+    // (counted by the caller, SHOP_C_SEG per operation of the segment)
     int len = 0, y = x;
     while (y >= 0) {   // backwards
         path_out[len++] = y;
@@ -627,6 +652,7 @@ static void win_recompute(Shop *S, Win *W, int k, int pb, int len, long *nheads,
         if (a >= 0 && win_tail(W, a) != W->lq[a]) wq_push(&W->q, W->lq[a], a);
         if (b >= 0 && win_tail(W, b) != W->lq[b]) wq_push(&W->q, W->lq[b], b);
     }
+    *S->work += SHOP_C_TREE(W->tree.size) * (uint64_t)W->nchg;
     for (int c = 0; c < W->nchg; c++) { int i = W->chg[c], x = W->tree.size + i; W->tree.val[x] = W->lr[i] + W->lp[i] + W->lq[i]; wt_up(&W->tree, x); }
 }
 
@@ -723,6 +749,7 @@ static int shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq
                 if (it >= iters || ((it & 255) == 0 && t_end && clock() >= t_end)) break;
                 long t_seg = shop_ns();
                 int plen = shop_segment_in(S, W.tree.op[1], stamp, path);
+                *S->work += SHOP_C_SEG * (uint64_t)plen;
                 int nm = shop_moves(S, path, plen, moves, work);
                 st[1] += nm;
                 if (nm == 0) break;
