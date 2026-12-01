@@ -1,34 +1,50 @@
 // PFA engine, native single-core version, compiled as one unit: this file picks the SIMD path at compile time from
-// the target flags (see the Makefile) and includes the kernels,
+// the target flags (see the Makefile) and includes the rest in this order (common.c, fold_one.c, loop.c and fw.c
+// through the first file that uses each),
+//   huge.c                 large arrays on huge pages (Linux): first, so that the kernels' malloc, calloc and realloc
+//                          go through it
 //   spin.c                 spins: pfa_anneal_spin()
-//   categorical.c          categorical variables: pfa_anneal_categorical()
+//   categorical.c          categorical variables: pfa_anneal_categorical(); the one-hot input, pfa_from_one_hot()
 //   swap.c                 variables that exchange values, a fixed count per value: pfa_anneal_swap()
+//   sums.c                 the tree of sums the sparse kernels draw from
 //   sparse_spin.c          spins, sparse couplings: pfa_anneal_sparse_spin()
 //   sparse_categorical.c   categorical variables, sparse couplings: pfa_anneal_sparse_categorical()
 //   sparse_swap.c          exchanges, sparse couplings: pfa_anneal_sparse_swap()
-//   tour.c                 tours through cities by coordinates: the tour structure and its edge lengths
+//   common.c               the generator and the clock every class shares
+//   tour.c                 tours through cities by coordinates: the tour structure and its edge lengths, the
+//                          distance routes share
 //   tour_chain.c           the tour kernel, Lin and Kernighan's chain of sequential exchanges over the candidates at
 //                          zero temperature, with don't-look bits: pfa_tour_descent(); the walk along the candidate
 //                          edges that starts a restart: pfa_tour_walk()
 //   alpha.c                the candidate edges of a tour problem by alpha-nearness: pfa_tour_alpha()
 //   tour_fold.c            edge assembly between two tours, one fold for tours: pfa_tour_fold()
-//   tour_ipt.c             partial transcription between two tours, the other: pfa_tour_ipt()
+//   fold_one.c             the fold, once: the groups of differing variables, decided one by one, and the driver of
+//                          regions found level by level (included by every class that folds)
+//   tour_ipt.c             iterative partial transcription between two tours, the other, a class of fold_one.c's
+//                          nested driver: pfa_tour_ipt()
 //   route.c                vehicle routes: the kernel of route moves at zero temperature, pfa_route_ls(); Split,
 //                          pfa_route_split(); the walk over the customers, pfa_route_walk()
 //   route_fold.c           edge assembly on the graph with the depot as one node, pfa_route_fold(); the loop with
 //                          the pool, pfa_route_loop()
 //   shop.c                 the job shop: heads and tails of the disjunctive graph, Giffler and Thompson's start,
 //                          pfa_shop_gt(); the tabu search on the N7 neighbourhood at zero temperature, pfa_shop_tabu()
-//   shop_loop.c            path relinking over a pool of schedules, the loop: pfa_shop_loop()
+//   shop_loop.c            path relinking over a pool of schedules, the loop: pfa_shop_loop(); one restart that stops
+//                          and goes on, pfa_shop_relink_*()
 //   colour.c               graph colouring: TabuCol over the conflicting vertices at zero temperature with the lazy
 //                          cache of best colours, pfa_colour_tabu(); the partition crossover, pfa_colour_gpx()
-//   colour_loop.c          the duet of two parents and two elites under one budget of kernel iterations, the
-//                          restart's length read from the children's returns: pfa_colour_run()
-//   fw.c                   the failure weights, once: every item still unsatisfied after a move gains the increment, the
-//                          mean's counter and the scaling NuMVC forgets with (the cover kernel and the clause kernel's hard clauses)
-//   cover.c                minimum vertex cover: the two-stage exchange with edge weights at zero temperature under
-//                          one budget of steps, the level dropping at every cover found, pfa_cover_search(); the
-//                          greedy start, pfa_cover_greedy()
+//   loop.c                 the loop, once for every class: moves on one best state under one clock of counted work,
+//                          the cycle, the shares by gain, the hand-over, the stall: pfa_loop() for the classes driven
+//                          from anneal.py
+//   colour_loop.c          the duet of two parents and two elites as the loop's first state and move, the restart's
+//                          length a quantity of the graph: pfa_colour_start(), pfa_colour_gen(), pfa_colour_fresh();
+//                          the loop for a harness with a wall limit, pfa_colour_run()
+//   fw.c                   the failure weights, once: every item still unsatisfied after a move gains the increment,
+//                          the mean's counter and the scaling NuMVC forgets with (the cover kernel and the clause
+//                          kernel's hard clauses)
+//   cover.c                minimum vertex cover: the two-stage exchange with edge weights at zero temperature, the
+//                          level dropping at every cover found, a run that stops and goes on, pfa_cover_open(),
+//                          pfa_cover_slice(), pfa_cover_close(), or in one call, pfa_cover_search(); the greedy start,
+//                          pfa_cover_greedy()
 //   maxsat.c               (weighted partial) Max-SAT: noSAT-MaxSATv3's local search at zero temperature with the
 //                          clause weights as the memory, one trajectory that stops and continues, pfa_maxsat_run()
 //   cd.c                   conflict-driven search over clauses: learning, restarts, target values, chronological
@@ -36,11 +52,9 @@
 //                          a refutation (a core), pfa_cd_solve()
 //   cd_xor.c               its preprocessing: parity constraints among the clauses solved by Gaussian elimination
 //   cd_elim.c              its preprocessing: bounded variable elimination and subsumption, with reconstruction
-//   loop.c                 the loop, once for every class: moves on one best state under one clock of counted work,
-//                          the cycle, the shares by gain, the hand-over, the stall: pfa_loop() for the classes driven from anneal.py
-//   maxsat_loop.c          (weighted partial) Max-SAT: three moves of loop.c (the flips, the conflict-driven moves, the fold),
-//                          pfa_maxsat_solve()
-//   eliminate.c           categorical variables: pfa_eliminate(), before the anneal
+//   maxsat_loop.c          (weighted partial) Max-SAT: three moves of loop.c (the flips, the conflict-driven moves,
+//                          the fold), pfa_maxsat_solve()
+//   eliminate.c            categorical variables: pfa_eliminate(), before the anneal
 //   fold.c                 pfa_fold_spin(), pfa_fold_sparse_spin(), pfa_fold_categorical(), pfa_fold_swap(): one
 //                          state takes from another every part that it has lower, between the repetitions
 // Each kernel holds its anneal loop. The first three include their pass over memory for the chosen path,
@@ -184,7 +198,6 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "cd.c"
 #include "cd_xor.c"
 #include "cd_elim.c"
-#include "loop.c"
 #include "maxsat_loop.c"
 #include "eliminate.c"
 #include "fold.c"

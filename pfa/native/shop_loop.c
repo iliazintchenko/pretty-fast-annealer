@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The arc distance of two machine orders: job pairs ordered differently, summed over machines. posB: work of n*m.
 static long shop_inversions(int *v, int *tmp, int lo, int hi) {   // of v[lo..hi), v sorted in place
     if (hi - lo < 2) return 0;
     int mid = (lo + hi) / 2;
@@ -19,6 +18,7 @@ static long shop_inversions(int *v, int *tmp, int lo, int hi) {   // of v[lo..hi
     memcpy(v + lo, tmp + lo, sizeof(int) * (hi - lo));
     return d;
 }
+// The arc distance of two machine orders: job pairs ordered differently, summed over machines.
 static long shop_arc_dist(int n, int m, const int *A, const int *B, int *work, uint64_t *count) {   // work: 3n ints
     int *posB = work, *v = work + n, *tmp = work + 2 * n;
     long d = 0;
@@ -46,7 +46,7 @@ static int shop_relink_step(Shop *S, const int *B, int *posB, uint64_t *rng) {
             if (posB[a[p]] <= posB[a[p + 1]]) continue;
             int u = S->opof[k * n + a[p]], v = S->opof[k * n + a[p + 1]], js = shop_js(S, u), jp = shop_jp(S, v);
             if (!(js < 0 || jp < 0 || S->r[jp] < S->r[js] + S->dur[js])) continue;
-            if ((int)((shop_rng(rng) >> 33) % (uint64_t)++seen) == 0) { cand_k = k; cand_p = p; }
+            if ((int)((rng_next(rng) >> 33) % (uint64_t)++seen) == 0) { cand_k = k; cand_p = p; }
         }
     }
     if (seen == 0) return 0;
@@ -107,7 +107,6 @@ ShopRelink *pfa_shop_relink_new(int n, int m, const int *mach, const int *dur, l
 void pfa_shop_relink_seed(ShopRelink *R, uint64_t seed) { R->rng = shop_seed(seed); }   // the generator, as pfa_shop_loop's seed sets it
 uint64_t pfa_shop_relink_work(const ShopRelink *R) { return R->clock; }
 int pfa_shop_relink_busy(const ShopRelink *R) { return R->phase != RL_START; }   // a restart is in progress
-void pfa_shop_relink_stats(const ShopRelink *R, long *out) { memcpy(out, R->st, sizeof(R->st)); }
 void pfa_shop_relink_free(ShopRelink *R) {
     if (R->X) shop_search_end(R->X, -1, NULL);
     if (R->S) shop_free(R->S);
@@ -115,7 +114,7 @@ void pfa_shop_relink_free(ShopRelink *R) {
 }
 
 static ShopSearch *rl_search(ShopRelink *R, long cutoff) {
-    ShopSearch *X = shop_search_new(R->n, R->m, R->mach, R->dur, R->t, 0x7fffffffffffL, cutoff, 0.0, shop_rng(&R->rng), R->best, &R->clock);
+    ShopSearch *X = shop_search_new(R->n, R->m, R->mach, R->dur, R->t, 0x7fffffffffffL, cutoff, 0.0, rng_next(&R->rng), R->best, &R->clock);
     if (!X) abort();   // a restart's schedule is acyclic by construction
     return X;
 }
@@ -132,13 +131,13 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
             int filled = 0;
             for (int i = 0; i < P; i++) filled += R->pcost[i] < 0x7fffffff;
             if (filled < P) {   // the pool fills first
-                if (filled == 0) { pfa_shop_start(n, m, R->mach, R->dur, shop_rng(&R->rng), SHOP_STARTS, R->t); R->clock += (uint64_t)SHOP_STARTS * 3 * N; }   // the first member the best of the non-delay draws, the rest random for the pool's spread
-                else { pfa_shop_gt(n, m, R->mach, R->dur, shop_rng(&R->rng), 0, R->t); R->clock += (uint64_t)N; }
+                if (filled == 0) { pfa_shop_start(n, m, R->mach, R->dur, rng_next(&R->rng), SHOP_STARTS, R->t); R->clock += (uint64_t)SHOP_STARTS * 3 * N; }   // the first member the best of the non-delay draws, the rest random for the pool's spread
+                else { pfa_shop_gt(n, m, R->mach, R->dur, rng_next(&R->rng), 0, R->t); R->clock += (uint64_t)N; }
                 R->X = rl_search(R, R->cutoff); R->phase = RL_LONG;
                 break;
             }
-            int ia = (int)((shop_rng(&R->rng) >> 33) % (uint64_t)filled), ib;
-            do { ib = (int)((shop_rng(&R->rng) >> 33) % (uint64_t)filled); } while (ib == ia);
+            int ia = (int)((rng_next(&R->rng) >> 33) % (uint64_t)filled), ib;
+            do { ib = (int)((rng_next(&R->rng) >> 33) % (uint64_t)filled); } while (ib == ia);
             R->si = R->cutoff / 25 > 50 ? R->cutoff / 25 : 50;
             memcpy(R->A, R->pool + (long)ia * N, sizeof(int) * N); memcpy(R->B, R->pool + (long)ib * N, sizeof(int) * N);
             R->d = shop_arc_dist(n, m, R->A, R->B, R->work, &R->clock);

@@ -29,10 +29,7 @@ typedef struct {
 
 static inline double ls_d(const LS *S, int i, int j) {
     if (S->Dm) return S->Dm[(long)i * (S->nc + 1) + j];
-    double dx = S->x[i] - S->x[j], dy = S->y[i] - S->y[j], r = sqrt(dx * dx + dy * dy);
-    if (S->round_mode == 1) return floor(r + 0.5);
-    if (S->round_mode == 2) return ceil(r);
-    return r;
+    return tour_dist(S->x, S->y, S->round_mode, i, j);
 }
 static inline double ls_pen(const LS *S, int load) { return load > S->Q ? S->lambda * (load - S->Q) : 0.0; }
 static inline int ls_city(const Route *R, int i) { return i < 0 || i >= R->len ? 0 : R->seq[i]; }
@@ -52,8 +49,8 @@ static void ls_update(LS *S, int r) {
     R->load = load; R->dist = dist; R->stamp = ++S->clock;
 }
 
-// Removes the block seq[i .. i + cnt) from route r, inserts block (cnt cities) into route r2 before index j2 (indices
-// of the state after the removal when r2 == r is handled by the caller).
+// Removes the block seq[i .. i + cnt) from R; inserts block (cnt cities) into R before index j (the indices after a
+// removal from the same route are the caller's to shift).
 static void ls_remove(Route *R, int i, int cnt) { memmove(R->seq + i, R->seq + i + cnt, sizeof(int) * (R->len - i - cnt)); R->len -= cnt; }
 static void ls_insert(Route *R, int j, const int *block, int cnt) { memmove(R->seq + j + cnt, R->seq + j, sizeof(int) * (R->len - j)); memcpy(R->seq + j, block, sizeof(int) * cnt); R->len += cnt; }
 
@@ -193,7 +190,8 @@ static int ls_try(LS *S, int u, int rv, int j) {
 
 // SWAP* (Vidal): for two routes, a customer of each exchanged, each inserted at its best place in the other route
 // (its three best insertion points, or the place the other leaves), or one customer moved to its best place in the
-// other route; the best such move of the pair applied when it improves. ins: per customer of r1 its three best insertion points in r2 (position after which, and cost).
+// other route; the best such move of the pair applied when it improves. I1, I2: per customer of r1 its three best
+// insertion points in r2 (the position after which, and the cost), and per customer of r2 in r1.
 typedef struct { int p[3]; double c[3]; } Ins3;
 static void ls_ins3(const LS *S, int u, const Route *R, Ins3 *I) {
     for (int q = 0; q < 3; q++) { I->p[q] = -2; I->c[q] = INFINITY; }
@@ -448,7 +446,7 @@ void pfa_route_walk(int nc, const double *x, const double *y, int K, const int *
     for (int c = 0; c < nc; c++) { left[c] = c; at[c] = c; }
     int nleft = nc;
     uint64_t rng = seed | 1;
-    int cur = (int)((tour_rng(&rng) >> 32) % (uint64_t)nc);
+    int cur = (int)((rng_next(&rng) >> 32) % (uint64_t)nc);
     for (int p = 0; p < nc; p++) {
         order[p] = cur; seen[cur] = 1;
         int l = at[cur]; nleft--; left[l] = left[nleft]; at[left[l]] = l;
@@ -460,8 +458,8 @@ void pfa_route_walk(int nc, const double *x, const double *y, int K, const int *
             free_[nf++] = c;
             if (bn && (bn[2 * cur] == c || bn[2 * cur + 1] == c)) kept[nk++] = c;
         }
-        if (nk && (double)(tour_rng(&rng) >> 11) * 0x1p-53 < share) cur = kept[(tour_rng(&rng) >> 32) % (uint64_t)nk];
-        else if (nf) cur = free_[(tour_rng(&rng) >> 32) % (uint64_t)nf];
+        if (nk && (double)(rng_next(&rng) >> 11) * 0x1p-53 < share) cur = kept[(rng_next(&rng) >> 32) % (uint64_t)nk];
+        else if (nf) cur = free_[(rng_next(&rng) >> 32) % (uint64_t)nf];
         else {
             int bestc = left[0];
             double bd = INFINITY;

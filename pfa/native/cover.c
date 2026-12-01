@@ -13,7 +13,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
+#include "common.c"
 #include "fw.c"
 
 typedef struct {
@@ -35,9 +35,6 @@ typedef struct {
     uint64_t rng;
 } Cov;
 
-static inline uint64_t cov_rng(uint64_t *s) { *s ^= *s >> 12; *s ^= *s << 25; *s ^= *s >> 27; return *s * 2685821657736338717ULL; }
-static inline int cov_rnd(uint64_t *s, int n) { return (int)(((cov_rng(s) >> 32) * (uint64_t)n) >> 32); }
-static double cov_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
 
 static inline void cov_uncover(Cov *S, int e) { S->upos[e] = S->nu; S->ulist[S->nu++] = e; }
 static inline void cov_cover(Cov *S, int e) { int p = S->upos[e], f = S->ulist[--S->nu]; S->ulist[p] = f; S->upos[f] = p; S->upos[e] = -1; }
@@ -188,14 +185,14 @@ typedef struct {
     Cov S;
     int target, done; long best, best_step, min_nu;
     int *best_out, *low_out;
-    uint64_t work, told, seed; long slices;
+    uint64_t work, told;
 } CovRun;
 
 CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, int target, uint64_t seed,
                        int *best_out, int *low_out) {
     CovRun *R = calloc(1, sizeof *R);
     cov_init(&R->S, V, E, eu, ev, inc, w, seed);
-    R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out; R->seed = seed;
+    R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out;
     R->work = 2 * (uint64_t)E + (uint64_t)V + 2 * (uint64_t)E;        // the adjacency built, the scores from the weights
     memcpy(best_out, inc, V * sizeof(int));
     return R;
@@ -209,10 +206,6 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
     Cov *S = &R->S;
     const uint64_t w0 = R->work;
     const int V = S->V;
-#ifdef COV_BREAK_CUT   // a deliberately broken cut, for the test that must see it: the generator restarted at every slice
-    S->rng = ((R->seed ^ (uint64_t)R->slices) << 1) | 1;
-#endif
-    R->slices++;
     while (!R->done) {
         if (S->nu < R->min_nu) { R->min_nu = S->nu; if (R->low_out) memcpy(R->low_out, S->inc, V * sizeof(int)); }
         if (S->nu == 0) {
@@ -229,7 +222,7 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
         int rv = cov_best_remove(S);
         R->work += 2 * (uint64_t)S->nc + (uint64_t)(S->off[rv + 1] - S->off[rv]);
         cov_remove(S, rv);
-        int e = S->ulist[cov_rnd(&S->rng, S->nu)], a = S->eu[e], b = S->ev[e], av;
+        int e = S->ulist[rng_below(&S->rng, S->nu)], a = S->eu[e], b = S->ev[e], av;
         if (!S->conf[a]) av = b;
         else if (!S->conf[b]) av = a;
         else av = (S->ds[a] > S->ds[b] || (S->ds[a] == S->ds[b] && S->ts[a] < S->ts[b])) ? a : b;
@@ -254,15 +247,15 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
 void pfa_cover_close(CovRun *R) { cov_free(&R->S); free(R); }
 
 // The search in one call, for a harness with a wall limit: a run opened, sliced 128 steps at a time with the clock
-// read between slices (where the search read it before, every 128th step), closed. The arguments and stats as before:
-// steps, best size, step of the best, seconds, uncovered edges at the end, |C| at the end, scalings, the fewest
-// uncovered edges at the end level. With seconds 0 it is one slice.
+// read between slices, closed. The arguments as pfa_cover_open's and pfa_cover_slice's; stats (8): steps, best size,
+// step of the best, seconds, uncovered edges at the end, |C| at the end, scalings, the fewest uncovered edges at the
+// end level. With seconds 0 it is one slice.
 long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, int target, long max_steps,
                       double seconds, uint64_t seed, int *best_out, int *low_out, double *stats) {
-    double t0 = cov_now(), st[10];
+    double t0 = wall_now(), st[10];
     CovRun *R = pfa_cover_open(V, E, eu, ev, inc, w, target, seed, best_out, low_out);
     if (seconds > 0)
-        while (!R->done && cov_now() - t0 < seconds) {
+        while (!R->done && wall_now() - t0 < seconds) {
             long until = (R->S.step / 128 + 1) * 128;
             pfa_cover_slice(R, until < max_steps ? until : max_steps, UINT64_MAX, st);
             if (until < max_steps) R->done = 0;                  // the 128-step stop is the harness's, not the run's end
@@ -271,7 +264,7 @@ long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, uint
     else pfa_cover_slice(R, max_steps, UINT64_MAX, st);
     long best = R->best;
     if (stats) {
-        stats[0] = (double)R->S.step; stats[1] = (double)best; stats[2] = (double)R->best_step; stats[3] = cov_now() - t0;
+        stats[0] = (double)R->S.step; stats[1] = (double)best; stats[2] = (double)R->best_step; stats[3] = wall_now() - t0;
         stats[4] = (double)R->S.nu; stats[5] = (double)R->S.nc; stats[6] = (double)R->S.fw.forgets; stats[7] = (double)R->min_nu;
     }
     pfa_cover_close(R);

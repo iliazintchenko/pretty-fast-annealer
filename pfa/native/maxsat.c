@@ -15,22 +15,22 @@
 // The search is one trajectory that can be stopped and continued: ms_open builds the state, ms_go runs it to a limit
 // and returns with everything kept (the assignment, the weights, the scores, the flip counts and stamps, the bandit,
 // the try's counters, the generator), ms_close frees it. The one-call entry points are these three in a row.
-// Three rules beyond the reference's, each a flag, for the unweighted partial case, where the loop (maxsat_loop.c)
-// sets them: MS_F_STAY, MS_F_NOISE, MS_F_BANDIT (below). Two more are fields the loop sets after ms_open: from_best
-// (a try that did not improve is followed by one from the best assignment) and geo (the tries' lengths grow).
+// Three rules beyond the reference's, each a flag the loop (maxsat_loop.c) sets: MS_F_STAY, MS_F_NOISE, MS_F_BANDIT
+// (below). Two more are fields the loop sets after ms_open: from_best (a try that did not improve is followed by one
+// from the best assignment) and geo (the tries' lengths grow).
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "common.c"
 #include "fold_one.c"
-#include <time.h>
 #include "fw.c"
 
 #define MS_NONE UINT32_MAX
 
-// The flip's memory (the society's Loop seat): an occurrence of a variable carries its clause and its sign (vcl), so
-// the flip's pass reads neither the clause of the literal position (pcl) nor the literal itself (lits), two lines at
-// random per occurrence, and the branch on "the literal is now true" no longer waits for one of them. Measured at
+// The flip's memory: an occurrence of a variable carries its clause and its sign (vcl), so the flip's pass reads
+// neither the clause of the literal position (pcl) nor the literal itself (lits), two lines at random per
+// occurrence, and the branch on "the literal is now true" waits for neither. Measured at
 // fixed work, same run: a third of the flip seconds where they are occurrence passes. A clause record and a variable
 // record of 16 bytes and a prefetch along the occurrences were measured too and gained nothing.
 
@@ -68,7 +68,7 @@ typedef struct {
     uint64_t run_end;              // the run's end in this count (UINT64_MAX: none): a try's start, a pass over the formula, is not begun past it
     int32_t *trace; long ntrace, ktrace;
     uint64_t rng;
-    double t0, t_built, until; int seconds;         // opened at, built at; ms_go's limit as a time of ms_now, when seconds is set
+    double t0, until; int seconds;                  // opened at; ms_go's limit as a time of wall_now, when seconds is set
     // the trajectory's place between calls of ms_go
     int from_best;                 // a try that did not improve is followed by one from the best assignment (0: from where it is)
     int own;                       // the try under way improved the best by its own flips (a move to the other side's assignment does not count)
@@ -87,7 +87,7 @@ typedef struct {
     PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int keep, kept_set, f_skipped; uint64_t kept_copies, f_scan, f_work;
     uint32_t *fstamp;              // per clause, the fold's pass that read it last (pfa_fold_term_once)
 } MS;
-// The rules beyond the reference's, unweighted partial only:
+// The rules beyond the reference's, NOISE and BANDIT unweighted partial only (ms_open aborts otherwise):
 //   MS_F_STAY    no decimation at any start: a restart continues from the assignment it has, the weights reset
 //   MS_F_NOISE   SPB-MaxSAT-c's pick (Alg_nuweighting.h): with probability rd a random positive-score variable, and at
 //                a local optimum with probability rw a random variable of the drawn clause, otherwise the clause's
@@ -113,15 +113,10 @@ typedef struct {
 #define MS_W_PASS 16
 #define MS_WORK(S, K, cnt) ((S)->work += MS_W_##K * (uint64_t)(cnt))
 
-static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
-
 #ifdef PFA_MAXSAT_LIBC_RAND   // the certificate build: the C library's generator in the reference's call order
 static inline uint32_t ms_rnd(MS *S, uint32_t n) { (void)S; return (uint32_t)(rand() % n); }
 #else
-static inline uint32_t ms_rnd(MS *S, uint32_t n) {
-    S->rng ^= S->rng >> 12; S->rng ^= S->rng << 25; S->rng ^= S->rng >> 27;
-    return (uint32_t)((((S->rng * 2685821657736338717ULL) >> 32) * (uint64_t)n) >> 32);
-}
+static inline uint32_t ms_rnd(MS *S, uint32_t n) { return (uint32_t)(((rng_next(&S->rng) >> 32) * (uint64_t)n) >> 32); }
 #endif
 static inline int ms_coin(MS *S, uint64_t bias) { return ms_rnd(S, 100000000u) < bias; }   // bias in 1e-8
 
@@ -154,7 +149,7 @@ static int ms_done(const MS *S) { return S->status == 0 || (S->nfh == 0 && S->nf
 static int ms_update_result(MS *S, int infeasible) {
     if (!infeasible && S->cost < S->best_cost) {
         memcpy(S->best, S->val, S->n);
-        S->best_cost = S->cost; S->best_flip = S->total_flips; S->best_time = ms_now() - S->t0; S->best_work = S->work;   // the time: reported only
+        S->best_cost = S->cost; S->best_flip = S->total_flips; S->best_time = wall_now() - S->t0; S->best_work = S->work;   // the time: reported only
         S->status = S->cost == 0 ? 0 : 1;
         if (S->on_best) S->on_best(S->on_ctx, (int64_t)S->cost);
         return 1;
@@ -469,7 +464,7 @@ static void ms_flip(MS *S, uint32_t v) {
 // The limits: flips, work, and the deadline (the one place the search reads the clock: it ends the run, it decides
 // nothing before).
 static inline int ms_stop(const MS *S) {
-    return S->total_flips >= S->budget || S->work >= S->work_end || (S->seconds && (S->total_flips & 1023) == 0 && ms_now() >= S->until);
+    return S->total_flips >= S->budget || S->work >= S->work_end || (S->seconds && (S->total_flips & 1023) == 0 && wall_now() >= S->until);
 }
 
 static void ms_reset_x(MS *S) {                       // the stamps and the bandit, cleared with the weights
@@ -532,7 +527,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
                    void (*on_best)(void *, int64_t), void *on_ctx) {
     MS *S = calloc(1, sizeof *S); S->flags = flags; S->on_best = on_best; S->on_ctx = on_ctx;
     S->n = (uint32_t)n; S->m = S->mall = (uint32_t)m; S->nh = (uint32_t)nh; S->off = off; S->lits = lits; S->w = w;
-    S->t0 = ms_now(); S->trace = trace; S->ntrace = ntrace; S->max_flips = (uint64_t)max_flips;
+    S->t0 = wall_now(); S->trace = trace; S->ntrace = ntrace; S->max_flips = (uint64_t)max_flips;
     S->cap_flips = S->max_flips;
     S->rng = (seed << 1) | 1;
 #ifdef PFA_MAXSAT_LIBC_RAND
@@ -584,7 +579,6 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     S->status = 3; S->best_cost = UINT64_MAX;
     S->nfh = MS_NONE;                                    // ms_done false before the first start
     MS_WORK(S, PASS, 2 * (uint64_t)L); S->work_end = UINT64_MAX; S->run_end = UINT64_MAX;   // the occurrence lists built
-    S->t_built = ms_now();
     return S;
 }
 
@@ -646,7 +640,7 @@ static void ms_fold_open(MS *S) {   // the loop has a fold move: the arrays, and
 static int ms_hit(const MS *S, int64_t target) { return S->status != 3 && (int64_t)S->best_cost <= target; }
 
 // The trajectory continued until `budget` flips in all since ms_open, S->work reaches work_end, the deadline `until`
-// (of ms_now; 0: none), or a feasible assignment of cost at most target. Stopped inside a try, the try stays open and
+// (of wall_now; 0: none), or a feasible assignment of cost at most target. Stopped inside a try, the try stays open and
 // the next call makes the flip this one would have made next: any cut of a run into calls is the same flips.
 static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64_t target) {
     S->budget = budget; S->work_end = work_end; S->seconds = until > 0; S->until = until;
@@ -746,7 +740,7 @@ static int64_t ms_run(int n, int m, int nh, const int32_t *off, const int32_t *l
     ms_go(S, (uint64_t)budget, work > 0 ? S->work + work : UINT64_MAX, seconds > 0 ? S->t0 + seconds : 0, target);
     if (stats) {   // a try the limit cut counts as a try
         stats[0] = (double)S->total_flips; stats[1] = (double)(S->tries + ((S->in_try || S->hard) && !ms_hit(S, target))); stats[2] = (double)S->best_flip;
-        stats[3] = ms_now() - S->t0; stats[4] = S->status; stats[5] = S->best_time; stats[6] = (double)S->work; stats[7] = (double)S->best_work;
+        stats[3] = wall_now() - S->t0; stats[4] = S->status; stats[5] = S->best_time; stats[6] = (double)S->work; stats[7] = (double)S->best_work;
     }
     int64_t best = S->status == 3 ? -1 : (int64_t)S->best_cost;
     ms_close(S);

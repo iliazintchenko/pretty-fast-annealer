@@ -38,7 +38,6 @@ typedef struct {
 } PfaFoldClass;
 struct PfaFold {
     uint32_t *par;                 // per variable: PFA_FOLD_NONE where the states agree, the union-find's parent where they differ
-    int32_t nv;
     const PfaFoldClass *K; void *ctx;
     int32_t cur; int charging;     // the variable whose terms are being read; the second pass
     uint32_t epoch;                // the pass, for the terms' stamps (pfa_fold_term_once); never 0
@@ -47,7 +46,7 @@ struct PfaFold {
 
 static PfaFold *pfa_fold_new(int32_t nv) {
     PfaFold *F = calloc(1, sizeof *F);
-    F->nv = nv; F->par = malloc((size_t)nv * sizeof *F->par);
+    F->par = malloc((size_t)nv * sizeof *F->par);
     for (int32_t v = 0; v < nv; v++) F->par[v] = PFA_FOLD_NONE;
     return F;
 }
@@ -99,7 +98,7 @@ static inline void pfa_fold_term_once(PfaFold *F, const int32_t *vars, int nvars
     int charging = F->charging; uint32_t cur = (uint32_t)F->cur;
     if (charging) F->cur = 0;   // no differing variable is below 0: pfa_fold_term charges the term here
     pfa_fold_term(F, vars, nvars, shift, term);
-    F->cur = (int32_t)cur; (void)charging;
+    F->cur = (int32_t)cur;
 }
 static void pfa_fold_epoch(PfaFold *F) { if (++F->epoch == 0) abort(); }   // 2^32 passes: the stamps would be read wrong
 static void pfa_fold_groups(PfaFold *F, const PfaFoldClass *K, void *ctx, const int32_t *dv, int32_t nd) {

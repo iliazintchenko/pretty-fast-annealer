@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "common.c"
 
 typedef struct {
     int V, k;
@@ -24,8 +25,6 @@ typedef struct {
     const int *fixed;                  // vertices never moved (the pair test's fold arm), or NULL
 } Col;
 
-static inline uint64_t col_rng(uint64_t *s) { *s ^= *s >> 12; *s ^= *s << 25; *s ^= *s >> 27; return *s * 2685821657736338717ULL; }
-static inline int col_rnd(uint64_t *s, int n) { return (int)(((col_rng(s) >> 32) * (uint64_t)n) >> 32); }
 #define CG(S, v, c) (S)->gamma[(size_t)(v) * (S)->k + (c)]
 
 static inline void col_cadd(Col *S, int v) { S->cpos[v] = S->nc; S->clist[S->nc++] = v; }
@@ -82,7 +81,7 @@ static void col_free(Col *S) {
 // colouring nearly every neighbour is outside C, and maintaining their true minima was half the iteration.
 static void col_apply(Col *S, int v, int c) {
     const int k = S->k, cv = S->col[v];
-    S->tabu[(size_t)v * k + cv] = (int)(S->it + col_rnd(&S->rng, 10) + 0.6 * S->nc);
+    S->tabu[(size_t)v * k + cv] = (int)(S->it + rng_below(&S->rng, 10) + 0.6 * S->nc);
     S->total += CG(S, v, c) - CG(S, v, cv);
     S->col[v] = c;
     for (int i = S->off[v]; i < S->off[v + 1]; i++) {
@@ -127,14 +126,14 @@ static int col_step(Col *S) {
             if (!col_allowed(S, v, c, d)) continue;
             any = 1;
             if (d < best) { best = d; nb = 1; bv = v; bc = c; }
-            else if (col_rnd(&S->rng, ++nb) == 0) { bv = v; bc = c; }
+            else if (rng_below(&S->rng, ++nb) == 0) { bv = v; bc = c; }
         }
         if (!any && d < best) {                           // every best colour tabu: the whole row
             for (int c = 0; c < k; c++) {
                 int dd = CG(S, v, c) - gc;
                 if (dd > best || c == cv || !col_allowed(S, v, c, dd)) continue;
                 if (dd < best) { best = dd; nb = 1; bv = v; bc = c; }
-                else if (col_rnd(&S->rng, ++nb) == 0) { bv = v; bc = c; }
+                else if (rng_below(&S->rng, ++nb) == 0) { bv = v; bc = c; }
             }
         }
     }
@@ -171,10 +170,6 @@ long pfa_colour_conflicts(int V, const int *off, const int *nbr, const int *col)
     return t / 2;
 }
 
-// TabuCol from col_io for at most iters iterations or until no edge conflicts; col_io ends as the last state, best_out
-// as the best state (the most recent of the best when the search ends on one). stats: iterations run, best
-// conflicts, iteration of the best, mean |C|, end conflicts, the first iteration at or under the target (-1 if never),
-// the start conflicts, the first iteration at the final best. Returns the best conflicts.
 // The call log (the restart-length study): per call a row of 8: the target (the parents' level, set by the loop),
 // the first iteration at or under it (-1 if never), the first and the last iteration at the call's best, the best,
 // the iterations run, the start conflicts, the end conflicts.
@@ -183,6 +178,10 @@ static long col_log_n = 0, col_log_cap = 0, col_target = -1;
 void pfa_colour_log(double *buf, long cap) { col_log = buf; col_log_cap = cap; col_log_n = 0; }
 long pfa_colour_log_count(void) { return col_log_n; }
 
+// TabuCol from col_io for at most iters iterations or until no edge conflicts; col_io ends as the last state, best_out
+// as the best state (the most recent of the best when the search ends on one). stats: iterations run, best
+// conflicts, iteration of the best, mean |C|, end conflicts, the first iteration at or under the target (-1 if never),
+// the start conflicts, the first iteration at the final best. Returns the best conflicts.
 long pfa_colour_tabu(int V, int k, const int *off, const int *nbr, int *col_io, long iters, uint64_t seed,
                      int *best_out, double *stats) {
     Col S;
@@ -219,17 +218,17 @@ void pfa_colour_gpx(int V, int k, const int *p0, const int *p1, int start, uint6
     for (int i = 0; i < k; i++) {
         int idx = (start + i) % 2;
         const int *cp = par[idx];
-        int *sz = sizes + idx * k, vmax = -1, cmax = -1, s0 = col_rnd(&rng, k);
+        int *sz = sizes + idx * k, vmax = -1, cmax = -1, s0 = rng_below(&rng, k);
         for (int j = 0; j < k; j++) { int c = (s0 + j) % k; if (sz[c] > vmax) { vmax = sz[c]; cmax = c; } }
         for (int j = 0; j < V; j++)
             if (cp[j] == cmax && child[j] < 0) { child[j] = i; sizes[p0[j]]--; sizes[k + p1[j]]--; }
     }
-    for (int j = 0; j < V; j++) if (child[j] < 0) child[j] = col_rnd(&rng, k);
+    for (int j = 0; j < V; j++) if (child[j] < 0) child[j] = rng_below(&rng, k);
     free(sizes);
 }
 
 // A random colouring.
 void pfa_colour_random(int V, int k, uint64_t seed, int *col) {
     uint64_t rng = (seed << 1) | 1;
-    for (int v = 0; v < V; v++) col[v] = col_rnd(&rng, k);
+    for (int v = 0; v < V; v++) col[v] = rng_below(&rng, k);
 }

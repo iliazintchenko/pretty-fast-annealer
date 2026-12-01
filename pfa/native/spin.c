@@ -12,8 +12,8 @@
 // The noise is one Gumbel vector stored twice; each step reads it from a random offset (a cyclic shift), so every
 // spin sees a new noise value at every step. A fixed shift of one per step would make the large noise values travel
 // through the spin indices, which ties results to how the spins happen to be ordered.
-// Selection keeps only a running maximum per chunk of 64 spins; afterwards the winning chunk is rescored
-// with the same operations to find the first spin that reaches the maximum.
+// Selection keeps only a running maximum per chunk of 64 spins (8 vectors of fields on SVE); afterwards the winning
+// chunk is rescored with the same operations to find the first spin that reaches the maximum.
 // Tabu: for the tenure flips after a spin flips (default n/4), its dE is raised by lambda temperatures at the time
 // of its flip (lambda / beta_i, default lambda = 3): its rate is divided by e^lambda right after the flip and by
 // more as the anneal cools. This spreads the flips over more distinct spins, mostly while the anneal is still hot;
@@ -21,9 +21,9 @@
 // is applied by shifting the spin's stored field, phi~_i = phi_i - s_i * c_i with c_i = lambda / (4 beta) at the
 // time of its flip, so the pass reads nothing extra; the anneal loop adds and removes the shift, O(1) per flip.
 //
-// The pass is flip_pass(), one version per SIMD path in spin_<path>.c. The SIMD passes handle spins in
-// groups of 16 and the last n mod 16 spins with tail_pass() below. Every path breaks argmax ties toward the smallest
-// index (like numpy.argmax).
+// The pass is flip_pass(), one version per SIMD path in spin_<path>.c. The NEON and x86 passes handle spins in
+// groups of 16 and the last n mod 16 spins with tail_pass() below; the SVE pass covers the end with predicates, and
+// the scalar pass is tail_pass() alone. Every path breaks argmax ties toward the smallest index (like numpy.argmax).
 
 // Spins [j0, n) one at a time, same update and score as the SIMD groups; updates *bv, *bl on a strictly
 // larger score.

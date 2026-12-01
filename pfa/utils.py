@@ -105,24 +105,13 @@ def from_binary(
 
     validate(couplings, fields)
 
-    n = len(couplings)
     couplings = couplings.copy()
-
-    # init fields to zero if not provided
     if fields is None:
-        fields = np.zeros(n)
-    else:
-        fields = fields.copy()
-
-    # shift the offset term
+        fields = np.zeros(len(couplings))
     if offset is None:
         offset = 0.0
     offset += np.sum(fields) / 2 + np.sum(couplings) / 8
-
-    # map the fields
     fields = fields / 2 + np.sum(couplings, axis=1) / 4
-
-    # map the couplings
     couplings /= 4
 
     return couplings, fields, offset

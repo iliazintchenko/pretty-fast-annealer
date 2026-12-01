@@ -6,18 +6,11 @@
 // exchange's first edge at a candidate pair), repeatedly. Each AB-cycle gives one child, both ways round (B's edges
 // into A, A's into B); the shortest child is returned.
 
-static inline double fold_d(const double *x, const double *y, int round_mode, int i, int j) {
-    double dx = x[i] - x[j], dy = y[i] - y[j], r = sqrt(dx * dx + dy * dy);
-    if (round_mode == 1) return floor(r + 0.5);
-    if (round_mode == 2) return ceil(r);
-    return r;
-}
-
 typedef struct {
     int n, K, round_mode;
     const double *x, *y;
     const int *nn;
-    int *label, *size, *member, *stack;   // subtours: per city its subtour, per subtour its size and one member
+    int *label, *size, *member;           // subtours: per city its subtour, per subtour its size and one member
     int *adj;                             // 2n, the child under construction
     double best;
     int *best_adj;
@@ -64,9 +57,9 @@ static void fold_merge(Fold *F) {
                 if (F->label[p] == s) continue;
                 for (int j = 0; j < 2; j++) {
                     int qq = F->adj[2 * p + j];
-                    double base = -fold_d(x, y, rm, u, v) - fold_d(x, y, rm, p, qq);
-                    double d1 = fold_d(x, y, rm, u, p) + fold_d(x, y, rm, v, qq) + base;
-                    double d2 = fold_d(x, y, rm, u, qq) + fold_d(x, y, rm, v, p) + base;
+                    double base = -tour_dist(x, y, rm, u, v) - tour_dist(x, y, rm, p, qq);
+                    double d1 = tour_dist(x, y, rm, u, p) + tour_dist(x, y, rm, v, qq) + base;
+                    double d2 = tour_dist(x, y, rm, u, qq) + tour_dist(x, y, rm, v, p) + base;
                     if (d1 < best) { best = d1; bu = u; bv = v; bp = p; bq = qq; }
                     if (d2 < best) { best = d2; bu = u; bv = v; bp = qq; bq = p; }
                 }
@@ -96,7 +89,7 @@ static void fold_children(Fold *F, const int *adjA, const int *adjB, uint64_t *r
         }
     int *order = malloc(sizeof(int) * n), no = 0;
     for (int v = 0; v < n; v++) if (cA[v]) order[no++] = v;
-    for (int i = no - 1; i > 0; i--) { int j = (int)((tour_rng(rng) >> 32) % (uint64_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
+    for (int i = no - 1; i > 0; i--) { int j = (int)((rng_next(rng) >> 32) % (uint64_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
     int *path = malloc(sizeof(int) * (2 * n + 2)), *at = malloc(sizeof(int) * n);
     int (*cyc)[3] = malloc(sizeof(int[3]) * (2 * n + 2));
     for (int v = 0; v < n; v++) at[v] = -1;
@@ -108,7 +101,7 @@ static void fold_children(Fold *F, const int *adjA, const int *adjB, uint64_t *r
             for (;;) {
                 int *lst = which == 0 ? dA : dB, *cnt = which == 0 ? cA : cB;
                 if (cnt[v] == 0) break;
-                int r = (int)((tour_rng(rng) >> 32) % (uint64_t)cnt[v]), u = lst[2 * v + r];
+                int r = (int)((rng_next(rng) >> 32) % (uint64_t)cnt[v]), u = lst[2 * v + r];
                 lst[2 * v + r] = lst[2 * v + cnt[v] - 1]; cnt[v]--;
                 int *lu = lst + 2 * u;
                 if (lu[0] == v) { lu[0] = lu[cnt[u] - 1]; } else { lu[1] = lu[cnt[u] - 1]; }
@@ -123,7 +116,7 @@ static void fold_children(Fold *F, const int *adjA, const int *adjB, uint64_t *r
                     for (int i = 0; i < nc; i++) if (cyc[i][2] == 1) { fold_replace(F->adj, cyc[i][0], -1, cyc[i][1]); fold_replace(F->adj, cyc[i][1], -1, cyc[i][0]); }
                     fold_merge(F);
                     double L = 0.0;
-                    for (int z = 0; z < n; z++) L += fold_d(F->x, F->y, F->round_mode, z, F->adj[2 * z]) + fold_d(F->x, F->y, F->round_mode, z, F->adj[2 * z + 1]);
+                    for (int z = 0; z < n; z++) L += tour_dist(F->x, F->y, F->round_mode, z, F->adj[2 * z]) + tour_dist(F->x, F->y, F->round_mode, z, F->adj[2 * z + 1]);
                     L *= 0.5;
                     if (L < F->best) { F->best = L; memcpy(F->best_adj, F->adj, sizeof(int) * 2 * n); }
                     for (int i = 0; i < k; i++) {   // the edges before the cycle on the path go back to the lists
@@ -154,7 +147,7 @@ double pfa_tour_fold(int n, const double *x, const double *y, int round_mode, in
         adjB[2 * b[p]] = pb; adjB[2 * b[p] + 1] = nb_;
     }
     Fold F = {n, K, round_mode, x, y, nn, malloc(sizeof(int) * n), malloc(sizeof(int) * n), malloc(sizeof(int) * n),
-              malloc(sizeof(int) * n), malloc(sizeof(int) * 2 * n), INFINITY, malloc(sizeof(int) * 2 * n)};
+              malloc(sizeof(int) * 2 * n), INFINITY, malloc(sizeof(int) * 2 * n)};
     uint64_t rng = seed | 1;
     fold_children(&F, adjA, adjB, &rng);
     fold_children(&F, adjB, adjA, &rng);
@@ -167,6 +160,6 @@ double pfa_tour_fold(int n, const double *x, const double *y, int round_mode, in
         }
     }
     double best = F.best;
-    free(adjA); free(adjB); free(F.label); free(F.size); free(F.member); free(F.stack); free(F.adj); free(F.best_adj);
+    free(adjA); free(adjB); free(F.label); free(F.size); free(F.member); free(F.adj); free(F.best_adj);
     return best;
 }

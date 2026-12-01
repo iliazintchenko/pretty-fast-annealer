@@ -34,7 +34,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
+#include "common.c"
 
 #define CD_NONE UINT32_MAX
 #define CD_BIN 0x80000000u         // in a watch's clause reference: a binary clause, the blocker is its other literal
@@ -64,12 +64,12 @@
 #define CD_WORK(S, K, cnt) ((S)->work += CD_W_##K * (uint64_t)(cnt))
 
 typedef struct { uint32_t c; int32_t blk; } CDWatch;
-// The watch lists (the society's Loop seat): a literal's first CD_INL watches live in its list's own 64
-// bytes, one cache line with the count, so a propagated literal with few watches costs one line where it cost two
-// (the header, then the list it points to); a longer list moves whole to a block of a power of two, taken from chunks
-// that are large allocations (so they and the headers get huge pages, which a heap of millions of small lists does
-// not) and given back to a free list by size when the list outgrows it. The watches of a list keep their order, so
-// the search is the same to the last unit of work.
+// The watch lists: a literal's first CD_INL watches live in its list's own 64 bytes, one cache line with the count,
+// so a propagated literal with few watches costs one line, not two (a header, then the list it points to); a longer
+// list moves whole to a block of a power of two, taken from chunks that are large allocations (so they and the
+// headers get huge pages, which a heap of millions of small lists does not) and given back to a free list by size
+// when the list outgrows it. The watches of a list keep their order: where a list lives changes nothing the search
+// reads or counts.
 #define CD_INL 7
 #define CD_WCHUNK ((size_t)1 << 22)   // watches of the largest chunk (32 MB)
 typedef struct { uint32_t n, cap; union { CDWatch *a; CDWatch in[CD_INL]; } u; } CDList;   // cap 0: the watches in place
@@ -103,13 +103,11 @@ typedef struct CD {
     uint64_t lbdsum;               // over all conflicts
     uint64_t next_reduce, reduce_gap, reduce_inc, simp_at; int fixed;   // schedules; level-0 literals at the last collect
     double restart_k, block_r;
-    int64_t conflicts, decisions, props, restarts;
+    int64_t conflicts, props;
     uint64_t work;                 // CD_W_*
     uint64_t run_end;              // the count at the run's end as its class reads it (UINT64_MAX: none): a rebuild of the
     int spent;                     // database that cannot end before it is not begun, the call ends and spent is set
 } CD;
-
-static double cd_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
 
 #define CD_FIT(p, cap, need) do { if ((uint64_t)(need) > (uint64_t)(cap)) { (cap) = 2 * (need) + 2; \
     (p) = realloc((p), (size_t)(cap) * sizeof *(p)); assert(p); } } while (0)
@@ -161,11 +159,11 @@ static void cd_bumpclause(CD *S, uint32_t *h) {
 }
 
 // ---- assignment -------------------------------------------------------------------------------------------------
-// The prefetch along the trail (the society's Loop seat): on a formula of tens of millions of clauses the first
-// search is memory traffic, a propagated literal's watch list, the blockers' values and the clauses each a miss. The
-// trail is the queue of what will be read: a literal's list header is asked for when it is enqueued, its list when the
-// literal before it on the trail is taken, a blocker's value CD_AHEAD watches before its watch is read. Nothing read or counted changes: the work, and so the run, is the same to the last unit,
-// and the test is the wall time of one run at fixed work.
+// The prefetch along the trail: on a formula of tens of millions of clauses the first search is memory traffic, a
+// propagated literal's watch list, the blockers' values and the clauses each a miss. The trail is the queue of what
+// will be read: a literal's list header is asked for when it is enqueued, its list when the literal before it on the
+// trail is taken, a blocker's value CD_AHEAD watches before its watch is read. Nothing read or counted changes: the
+// gain is wall time at the same work.
 #define CD_AHEAD 4
 #define CD_FETCH(a) __builtin_prefetch((a), 0, 1)
 static inline void cd_enqueue(CD *S, int32_t p, uint32_t from, int lv) {
@@ -649,7 +647,7 @@ static int cd_lucky_until(CD *S, int *which, uint64_t work_end) {
 int pfa_cd_lucky(CD *S, int *which) { return cd_lucky_until(S, which, UINT64_MAX); }
 
 // 1 with a model (pfa_cd_model), 0 if refuted under the assumptions (for good when there are none), -1 at a limit:
-// max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a time of cd_now (0: none;
+// max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a time of wall_now (0: none;
 // the one place the search reads the clock: it ends the run, it decides nothing before). The assumptions are the first decisions, one level each; one found
 // false there refutes, and the assumptions that made it false are the call's core (pfa_cd_core). Ends at level 0; the
 // learned clauses, activities and phases stay for the next call.
@@ -706,14 +704,13 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             S->lq[S->lqi] = lbd; S->lqsum += lbd; S->lqi = (S->lqi + 1) % CD_LQ; S->lbdsum += lbd;
             continue;
         }
-        if (S->conflicts >= stop || S->work >= work_end || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, cd_now() > t_end)))
+        if (S->conflicts >= stop || S->work >= work_end || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, wall_now() > t_end)))
             return cd_home(S) ? -1 : 0;
         int due = (uint64_t)S->conflicts >= S->next_reduce;
         if (due || (S->lqn == CD_LQ && (double)S->lqsum / CD_LQ * S->restart_k > (double)S->lbdsum / (double)S->conflicts)) {
             S->lqn = S->lqi = 0; S->lqsum = 0;
             int full = due || (S->nzero > S->fixed && (uint64_t)S->props >= S->simp_at);
             cd_cancel(S, full || !S->keep ? 0 : S->nassume, 1);   // with keep the assumptions are not placed again after a restart
-            S->restarts++;
             if (full) {
                 if (cd_propagate(S) != CD_NONE) return S->ok = 0;
                 // the reduction and the rebuild, their counts known here (cd_reduce, cd_collect): not begun when they
@@ -741,7 +738,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
                 cd_home(S);
                 return 1;
             }
-            S->decisions++; CD_WORK(S, DEC, 1);
+            CD_WORK(S, DEC, 1);
             next = 2 * v + !(S->pref[v] != 2 ? S->pref[v] : S->target[v] != 2 ? S->target[v] : S->phase[v]);
         }
         cd_newlevel(S);

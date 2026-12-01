@@ -14,6 +14,8 @@ _f32 = np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS")
 _f64_2d = np.ctypeslib.ndpointer(dtype=np.float64, ndim=2, flags="C_CONTIGUOUS")
 _i32 = np.ctypeslib.ndpointer(dtype=np.int32, ndim=1, flags="C_CONTIGUOUS")
 _i64 = np.ctypeslib.ndpointer(dtype=np.int64, ndim=1, flags="C_CONTIGUOUS")
+_u64 = np.ctypeslib.ndpointer(dtype=np.uint64, flags="C_CONTIGUOUS")
+_u8 = np.ctypeslib.ndpointer(dtype=np.uint8, ndim=1, flags="C_CONTIGUOUS")
 _lib.pfa_anneal_spin.argtypes = [
     _f64_2d,  # couplings, read in place
     _f64,  # local fields / 2: (fields + couplings @ spins) / 2 (updated in place)
@@ -136,9 +138,9 @@ _lib.pfa_anneal_sparse_swap.argtypes = [
     _i32,  # value of each position
     _i32,  # variable at each position (updated in place)
     _f64_2d,  # F (updated in place)
-] + _swap_args[11:12] + _swap_args[12:]
+] + _swap_args[11:]
 _lib.pfa_anneal_sparse_swap.restype = None
-# A, B, fields, n, q, two states as the value of each variable
+# couplings, table, fields, n, q, two states as the value of each variable
 _lib.pfa_fold_swap.argtypes = [_f64_2d, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.pfa_fold_swap.restype = ctypes.c_double
 # n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K); returns the Held-Karp bound
@@ -160,8 +162,7 @@ _lib.pfa_tour_ipt.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32
 _lib.pfa_tour_ipt.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p]
-_lib.pfa_shop_loop.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_long, ctypes.c_uint64, ctypes.c_int, _i32, _i32, _i64, _i64]
-_lib.pfa_shop_loop.restype = ctypes.c_int
+_lib.pfa_route_loop.restype = ctypes.c_int
 # the relink restart as an object that stops at a count of its clock and goes on (shop_loop.c): n, m, the operations'
 # machines and durations, the long search's cutoff, the pool's size, the pool, its makespans, its distances
 _lib.pfa_shop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, _i64]
@@ -179,7 +180,6 @@ _lib.pfa_shop_relink_busy.restype = ctypes.c_int
 # the colouring loop's first state and its move, one generation: vertices, colours, neighbour ranges and neighbours, then (start) the seed,
 # (both) the pool of four colourings, their conflicts, the loop's five words of state, (move) the best conflicts so far, (both) the best
 # colouring, (move) the counts added to: kernel iterations, elite swaps, kicks. Each returns the best conflicts.
-_u64 = np.ctypeslib.ndpointer(dtype=np.uint64, flags="C_CONTIGUOUS")
 _lib.pfa_colour_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, _i32, _i64, _u64, _i32]
 _lib.pfa_colour_start.restype = ctypes.c_long
 _lib.pfa_colour_gen.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i64, _u64, ctypes.c_long, _i32, _f64]
@@ -188,37 +188,22 @@ _lib.pfa_colour_fresh.argtypes = _lib.pfa_colour_gen.argtypes   # the duet's fre
 _lib.pfa_colour_fresh.restype = ctypes.c_long
 _lib.pfa_colour_patience.restype = ctypes.c_int
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
-# V, E, the edges' ends, the set in/out, the weights in/out (64-bit), target, steps, seconds, seed, the best cover out, the lowest state out, stats
-_lib.pfa_cover_search.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _u64, ctypes.c_int, ctypes.c_long, ctypes.c_double,
-                                  ctypes.c_uint64, _i32, _i32, _f64]
-_lib.pfa_cover_search.restype = ctypes.c_long
-# the search resumable: open (V, E, the edges' ends, the set in/out, the weights in/out, target, seed, the best cover out,
+# the cover search, resumable: open (V, E, the edges' ends, the set in/out, the weights in/out, target, seed, the best cover out,
 # the lowest state out) -> a run; a slice (the run, steps in all, work) -> the best size, stats (10); close
 _lib.pfa_cover_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _u64, ctypes.c_int, ctypes.c_uint64, _i32, _i32]
 _lib.pfa_cover_open.restype = ctypes.c_void_p
 _lib.pfa_cover_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64, _f64]
 _lib.pfa_cover_slice.restype = ctypes.c_long
 _lib.pfa_cover_close.argtypes = [ctypes.c_void_p]
-_u8 = np.ctypeslib.ndpointer(dtype=np.uint8, ndim=1, flags="C_CONTIGUOUS")
-# n, m, hard clauses, the clauses as literal ranges (off, lits), weights (0 hard), the occurrence order or None,
-# flips per try, flips in all, work in all (0: no limit), seconds, target, seed, the best assignment out, the trace
-# out and its length, stats
-_lib.pfa_maxsat_run.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, ctypes.c_void_p, ctypes.c_long, ctypes.c_long,
-                                ctypes.c_uint64, ctypes.c_double, ctypes.c_int64, ctypes.c_uint64, _u8, ctypes.c_void_p, ctypes.c_long, _f64]
-_lib.pfa_maxsat_run.restype = ctypes.c_int64
-_lib.pfa_maxsat_run_from.argtypes = _lib.pfa_maxsat_run.argtypes + [_u8]   # ... and the assignment the first try starts from
-_lib.pfa_maxsat_run_from.restype = ctypes.c_int64
 # the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all, seconds,
 # target, seed, flags, the best assignment out, the trace out and its length, stats
 _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
                                   ctypes.c_uint64, ctypes.c_int, _u8, ctypes.c_void_p, ctypes.c_long, _f64]
 _lib.pfa_maxsat_solve.restype = ctypes.c_int64
-_lib.pfa_shop_gt.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, _i32]
 _lib.pfa_shop_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, _i32]
 _lib.pfa_shop_start.restype = ctypes.c_int
 _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_long, _f64, _i64]
 _lib.pfa_shop_tabu_win.restype = ctypes.c_int
-_lib.pfa_route_loop.restype = ctypes.c_int
 _lib.pfa_from_one_hot.argtypes = [
     _f64_2d,  # one-hot couplings over all slots
     _f64,  # one-hot fields
@@ -324,7 +309,7 @@ def run(
         table (np.ndarray, optional): With counts, the q x q symmetric table between the values. Defaults to None.
         num_steps (int): The budget: steps in all, each flipping a spin or changing one variable's value, at least
             sixteen per variable (one doubling of the scan). The scan takes what it needs and the rest buys restarts of
-            the scan's length; the re-anneals of the differing variables come on top, in proportion to their share.
+            the scan's length, each with its re-anneals of the differing variables, in proportion to their share.
             Defaults to 1000.
         seed (int): Seed for the random number generator
         tabu_lambda (float): Tabu penalty on a just-flipped spin, in temperatures. Defaults to 3.0;
@@ -561,17 +546,14 @@ class _Move:
         self.go, self.cost, self.take, self.cut, self.stalled = go, cost, take, cut, stalled
 
 
-def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.0, floor=1e-3, carry=0, patience=0, gain_unit=1.0,
-           books=None, giveup=0, end=None):
+def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None):
     """The class's first state, (energy, state, work), and its table of moves, run under the solver's one loop
     (pfa_loop in loop.c): the clock is the work the moves report, the budget its end. The cycle, the shares by gain,
     the hand-over (each move's take, its decision passed on) and the stall (each move's stalled, and `patience` slices
     in a row without a gain) are loop.c's. A pull that is not cut is a whole restart. The run also ends when a move
-    whose pull has a known cost would not fit in what is left, and at an energy that reaches the target. The loop's
-    settings: unit, the work of a nominal second; cycle, nominal seconds of a cycle; gain0, the gain every move starts
-    with, and floor, the floor under the gains as a part of it, both in the units of the cost times gain_unit; carry,
-    the balance of moves that end late (see loop.c). The defaults are the one-move loop's (and the Max-SAT cycle's).
-    With one move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as
+    whose pull has a known cost would not fit in what is left, and at an energy that reaches the target. unit is the
+    work of a nominal second; the other settings of the loop are fixed (see loop.c): a cycle of four nominal seconds,
+    a gain of 1 to start every move with, the floor under the gains a thousandth of it, no carry. With one move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as
     its pulls in a row. books, a dict when given, gets the first state's work and energy ("first"), the work spent
     ("spent"), the best after every slice that lowered it ("log": (work, energy)) and the loop's books per move
     ("moves": work, slices, turns passed over, hand-overs taken, last share, last gain) and why the loop ended ("why":
@@ -595,7 +577,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.
                 box["spent"] += work
                 if box["e"] < e0 and np.isfinite(e0):
                     log.append((box["spent"], box["e"]))
-                    return float((e0 - box["e"]) * gain_unit)
+                    return float(e0 - box["e"])
                 return 0.0   # the first state of a pool class has no cost yet
             except BaseException as err:   # raised again below, once the C loop has returned
                 box["error"] = err
@@ -636,7 +618,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.
     stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
     out = (ctypes.c_double * (6 * n))()
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
-    why = _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), unit, cycle, gain0, floor, carry, patience, giveup, int(budget), n, slices, takes, stalls,
+    why = _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), unit, 4.0, 1.0, 1e-3, 0, patience, giveup, int(budget), n, slices, takes, stalls,
                         None, None, ctypes.cast(out, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
@@ -1042,55 +1024,47 @@ class _Cats:
         return _Slicer(step, lambda: energy_c.value, w)
 
     def reanneal(self, S, x, energy, schedule, cold, steps, rng):
-        """The variables S annealed again from random values, linear from beta = 0 to the schedule's cold end."""
-        return _anneal_cat(self.form, self.fields, S, x, energy, 0.0, cold, steps, rng, self.lam, self.tenure / self.n)
+        """The variables S annealed again from their values in x, linear from beta = 0 to the schedule's cold end."""
+        return _anneal_cat(self.form, self.fields, S, x, energy, cold, steps, rng, self.lam, self.tenure / self.n)
 
     def steps_for(self, L):
         return lambda S, x: max(1, L * len(S) // self.n)
 
 
-def _anneal_cat(form, fields, S, cur0, energy0, beta_start, beta_max, num_steps, rng, tabu_lambda, tabu_tenure):
-    """One anneal of the variables S of a categorical problem in the form of _Form, the others fixed at their rows in
-    cur0 and their couplings folded into the fields, from cur0 on S (random values when cur0 is None) with energy0
-    the energy of cur0: the lowest state of the first half of the steps and the lowest of the second half, as
-    (energy, state) pairs over all the variables, a state being the current row of each variable (-1: value 0)."""
-    starts = whole_starts = form.starts
-    V, m = len(starts) - 1, int(starts[-1])
-    sizes = np.diff(starts) + 1
-    part = len(S) < V
-    if part:
-        on = cur0[np.setdiff1d(np.arange(V), S, assume_unique=True)]
-        on = on[on >= 0]                                                      # rows of the fixed variables
-        keep = np.flatnonzero(np.repeat(np.isin(np.arange(V), S), sizes - 1))   # rows of S
-        if isinstance(form.couplings, tuple):
-            row, col, data = form.couplings
-            at = np.full(m, -1)
-            at[keep] = np.arange(len(keep))
-            taken = np.zeros(m, dtype=bool)
-            taken[on] = True
-            both, out = (at[row] >= 0) & (at[col] >= 0), (at[row] >= 0) & taken[col]
-            sub = (at[row[both]], at[col[both]], data[both])
-            fixed = np.bincount(at[row[out]], weights=data[out], minlength=len(keep))
-        else:
-            sub = np.ascontiguousarray(form.couplings[np.ix_(keep, keep)])
-            fixed = form.couplings[np.ix_(keep, on)].sum(axis=1)
-        form, fields = _Form(sub, sizes[S]), np.ascontiguousarray(fields[keep] + fixed)
-        starts = form.starts
-        V, m = len(S), int(starts[-1])
-        sizes = sizes[S]
+def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_lambda, tabu_tenure):
+    """One anneal from beta = 0 of the variables S, not all, of a categorical problem in the form of _Form, the others
+    fixed at their rows in cur0 and their couplings folded into the fields, from cur0 on S with energy0 the energy of
+    cur0: the lowest state of the first half of the steps and the lowest of the second half, as (energy, state) pairs
+    over all the variables, a state being the current row of each variable (-1: value 0)."""
+    whole_starts = form.starts
+    V, m = len(whole_starts) - 1, int(whole_starts[-1])
+    sizes = np.diff(whole_starts) + 1
+    on = cur0[np.setdiff1d(np.arange(V), S, assume_unique=True)]
+    on = on[on >= 0]                                                      # rows of the fixed variables
+    keep = np.flatnonzero(np.repeat(np.isin(np.arange(V), S), sizes - 1))   # rows of S
+    if isinstance(form.couplings, tuple):
+        row, col, data = form.couplings
+        at = np.full(m, -1)
+        at[keep] = np.arange(len(keep))
+        taken = np.zeros(m, dtype=bool)
+        taken[on] = True
+        both, out = (at[row] >= 0) & (at[col] >= 0), (at[row] >= 0) & taken[col]
+        sub = (at[row[both]], at[col[both]], data[both])
+        fixed = np.bincount(at[row[out]], weights=data[out], minlength=len(keep))
+    else:
+        sub = np.ascontiguousarray(form.couplings[np.ix_(keep, keep)])
+        fixed = form.couplings[np.ix_(keep, on)].sum(axis=1)
+    form, fields = _Form(sub, sizes[S]), np.ascontiguousarray(fields[keep] + fixed)
+    starts = form.starts
+    V, m = len(S), int(starts[-1])
     grp, sparse, couplings = form.grp, form.sparse, form.couplings
     if sparse:
         row, col, data = couplings
         first, _, vptr, adj, _, rows, _, vals = form.lines
         stored = first, vptr, adj, rows, vals
     tenure = int(tabu_tenure * V)
-    if cur0 is None:
-        v = (rng.random(V) * sizes).astype(np.int64)                  # a uniformly random value per variable
-        cur = np.where(v == 0, -1, starts[:-1] + v - 1).astype(np.int32)
-    else:
-        cur = cur0[S]
-        if part:                                                      # the rows renumbered to the sub-problem
-            cur = np.where(cur >= 0, cur - whole_starts[S] + starts[:-1], -1).astype(np.int32)
+    cur = cur0[S]
+    cur = np.where(cur >= 0, cur - whole_starts[S] + starts[:-1], -1).astype(np.int32)   # the rows renumbered to the sub-problem
     on = cur[cur >= 0]
     if sparse:   # from the entries, so that the input format plays no part
         taken = np.zeros(m, dtype=bool)
@@ -1101,7 +1075,7 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_start, beta_max, num_steps,
     else:
         F = fields + couplings[:, on].sum(axis=1)
         energy = fields[on].sum() + 0.5 * couplings[np.ix_(on, on)].sum()
-    offset = 0.0 if energy0 is None else energy0 - energy       # the energy of the fixed variables
+    offset = energy0 - energy                                   # the energy of the fixed variables
     cur_first, cur_late = cur.copy(), np.empty(V, dtype=np.int32)
     energy_c = ctypes.c_double(energy)
     first_c, late_c = ctypes.c_double(energy), ctypes.c_double()
@@ -1109,23 +1083,20 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_start, beta_max, num_steps,
     marks = np.empty(2)   # the energy at the half and the second half's lowest at three quarters
     if sparse:
         _lib.pfa_anneal_sparse_categorical(
-            *stored, F, m, V, cur, num_steps, beta_start, beta_max, ctypes.byref(energy_c), *lowest,
+            *stored, F, m, V, cur, num_steps, 0.0, beta_max, ctypes.byref(energy_c), *lowest,
             marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
         )
     else:
         noise_vec = -np.log(-np.log(rng.random(m)))
         noise_buffer = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
         _lib.pfa_anneal_categorical(
-            couplings, F, m, V, grp, cur, noise_buffer, num_steps, beta_start, beta_max, ctypes.byref(energy_c),
+            couplings, F, m, V, grp, cur, noise_buffer, num_steps, 0.0, beta_max, ctypes.byref(energy_c),
             *lowest, marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
         )
     states = []
     for value, found in ((first_c.value, cur_first), (late_c.value, cur_late)):
-        if part:
-            whole = cur0.copy()
-            whole[S] = np.where(found >= 0, found - starts[:-1] + whole_starts[S], -1)
-        else:
-            whole = found
+        whole = cur0.copy()
+        whole[S] = np.where(found >= 0, found - starts[:-1] + whole_starts[S], -1)
         states.append((value + offset, whole))
     return states
 
@@ -1241,10 +1212,9 @@ class _Swap:
         return _Slicer(step, lambda: energy_c.value, w)
 
     def reanneal(self, S, x, energy, schedule, cold, steps, rng):
-        """The variables S annealed again from random values with their counts, linear from beta = 0 to the
-        schedule's cold end."""
-        return _anneal_swap(self.A, self.table, self.fields, self.counts, S, x, energy, 0.0, cold, steps, rng,
-                            self.lam, self.tabu_tenure)
+        """The variables S annealed again from their values in x, linear from beta = 0 to the schedule's cold end."""
+        return _anneal_swap(self.A, self.table, self.fields, self.counts, S, x, energy, cold, steps, rng, self.lam,
+                            self.tabu_tenure)
 
     def steps_for(self, L):
         # the steps of a re-anneal: in proportion to the pairs of S at different values, read from the state annealed
@@ -1252,7 +1222,7 @@ class _Swap:
 
 
 def _reannealed(anneal, fold, steps_for, energy, x, states):
-    """x after the variables on which it differs from each of the states have been annealed again from random values,
+    """x after the variables on which it differs from each of the states have been annealed again from beta = 0,
     the agreeing variables fixed, for steps_for(S, x) steps: in proportion to the moves of the differing variables S.
     What the anneal finds folds into x (by the fold's rule, so that a state the anneal reports a rounding lower is
     not a gain), and when that lowers x the two states of the anneal join the states to go round again, until no
@@ -1283,22 +1253,17 @@ def _sub(M, I, J):
     return M[np.ix_(I, J)] if isinstance(M, np.ndarray) else M[I][:, J]
 
 
-def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_start, beta_max, num_steps, rng, tabu_lambda,
-                 tabu_tenure):
-    """One anneal of the variables S, the others fixed at their values in x0 and their couplings folded into the
-    fields, from x0 on S (random values with the counts when x0 is None) with energy0 the energy of x0: the lowest
-    state of the first half of the steps and the lowest of the second half, as (energy, state) pairs over all the
-    variables."""
+def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, rng, tabu_lambda, tabu_tenure):
+    """One anneal from beta = 0 of the variables S, not all, the others fixed at their values in x0 and their couplings
+    folded into the fields, from x0 on S with energy0 the energy of x0: the lowest state of the first half of the
+    steps and the lowest of the second half, as (energy, state) pairs over all the variables."""
     n, q = len(fields), len(counts)
-    if len(S) < n:
-        T = np.setdiff1d(np.arange(n), S, assume_unique=True)
-        A_S = _sub(A, S, S)
-        if not isinstance(A_S, np.ndarray):
-            A_S.sort_indices()
-        f = np.ascontiguousarray(fields[S] + _sub(A, S, T) @ table[x0[T]])
-        counts = np.bincount(x0[S], minlength=q)
-    else:
-        A_S, f = A, fields
+    T = np.setdiff1d(np.arange(n), S, assume_unique=True)
+    A_S = _sub(A, S, S)
+    if not isinstance(A_S, np.ndarray):
+        A_S.sort_indices()
+    f = np.ascontiguousarray(fields[S] + _sub(A, S, T) @ table[x0[T]])
+    counts = np.bincount(x0[S], minlength=q)
     m = len(S)
     order = np.argsort(counts, kind="stable")                    # the values by count, the largest last
     order = order[counts[order] > 0]
@@ -1324,16 +1289,13 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_start, beta_max,
     # over the positions of the other values
     tenure = np.zeros(q, dtype=np.int64)
     tenure[order] = (tabu_tenure * pairs / (m - sizes)).astype(np.int64)
-    if x0 is None:
-        pos = rng.permutation(m).astype(np.int32)
-    else:
-        pos = np.argsort(block[x0[S]], kind="stable").astype(np.int32)   # the variables by block of their value
+    pos = np.argsort(block[x0[S]], kind="stable").astype(np.int32)   # the variables by block of their value
     x = np.empty(m, dtype=np.int32)
     x[pos] = val
     rows = np.arange(m)
-    F = np.ascontiguousarray(f + A_S @ table[x])                 # F[r, k] = f_r(k) + sum_s A_rs B(k, x_s)
+    F = np.ascontiguousarray(f + A_S @ table[x])                 # F[r, k] = f_r(k) + sum_s A_rs table(k, x_s)
     energy = float(f[rows, x].sum() + 0.5 * (F[rows, x] - f[rows, x]).sum())
-    offset = 0.0 if energy0 is None else energy0 - energy       # the energy of the fixed variables
+    offset = energy0 - energy                                   # the energy of the fixed variables
     pos_first, pos_late = pos.copy(), np.empty(m, dtype=np.int32)
     energy_c = ctypes.c_double(energy)
     first_c, late_c = ctypes.c_double(energy), ctypes.c_double()
@@ -1341,7 +1303,7 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_start, beta_max,
     marks = np.empty(2)   # the energy at the half and the second half's lowest at three quarters
     if sparse:
         _lib.pfa_anneal_sparse_swap(
-            *stored, table, m, q, val, pos, F, num_steps, beta_start, beta_max, ctypes.byref(energy_c), *lowest,
+            *stored, table, m, q, val, pos, F, num_steps, 0.0, beta_max, ctypes.byref(energy_c), *lowest,
             marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
         )
     else:
@@ -1349,12 +1311,12 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_start, beta_max,
         noise_vec = -np.log(-np.log(rng.random(P)))
         noise_buffer = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
         _lib.pfa_anneal_swap(
-            A_S, table, m, q, val, e, rs, pos, F, D, noise_buffer, num_steps, beta_start, beta_max,
+            A_S, table, m, q, val, e, rs, pos, F, D, noise_buffer, num_steps, 0.0, beta_max,
             ctypes.byref(energy_c), *lowest, marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
         )
     states = []
     for value, p in ((first_c.value, pos_first), (late_c.value, pos_late)):
-        x = x0.copy() if x0 is not None else np.empty(n, dtype=np.int32)
+        x = x0.copy()
         x[S[p]] = val
         states.append((value + offset, x))
     return states
@@ -1402,7 +1364,7 @@ class _Tour:
         self.round_mode = round_mode
         self.x, self.y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
         self.nn, self.pi = np.empty(n * CANDIDATES, dtype=np.int32), np.empty(n)
-        self.bound = _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, CANDIDATES, self.nn, self.pi)   # the Held-Karp bound reached
+        _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, CANDIDATES, self.nn, self.pi)   # returns the Held-Karp bound, not used
 
     def walk(self, rng, best=None):
         """A tour by a random walk along the candidate edges: from a random city, an unvisited candidate on the best
@@ -1508,7 +1470,6 @@ class _Routes:
         return routes
 
 
-
 SHOP_POOL = 30          # the loop's pool of schedules
 SHOP_CUTOFF = 12500     # the long tabu search's cutoff, iterations without a new best; the short one a 25th of it
 SHOP_WINDOWS = 5000     # operations from which the search runs in time windows (when machines are at least half the jobs), one trajectory, a restart being SHOP_CUTOFF iterations
@@ -1535,7 +1496,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
         raise ValueError("every job must visit every machine once, with positive durations")
     problem = _Shop(machines, durations)
     rng = np.random.default_rng(seed)
-    if problem.windows():   # the large regime: one trajectory in time windows, pulls of restarts as before
+    if problem.windows():   # the large regime: one trajectory in time windows, in pulls of restarts
         _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
     else:   # the relink, cut by the loop at its counted work; the run ends with the num_steps-th restart
         problem.budget, problem.pull = num_steps, min(10, num_steps)
@@ -1573,9 +1534,8 @@ class _Shop:
     def relink_go(self, energy, state, rng, left):
         """a slice of the relink: restarts until the clock has counted `left` more (stopped inside a restart, it goes on
         at the next slice) or until the budget's last restart has ended; the pool's best, its schedule, the work. The
-        restarts come in pulls of `pull` (ten), each pull seeded with the next draw of the run's stream as the pulls of
-        pfa_shop_loop were, so the run's restarts are the ones shop() made before the relink was a move of the loop
-        (the first num_steps of them: num_steps is the number of restarts, where a pull used to finish its ten)"""
+        restarts come in pulls of `pull` (ten), each pull seeded with the next draw of the run's stream; a run makes
+        exactly `budget` restarts, the last pull cut short"""
         w0 = _lib.pfa_shop_relink_work(self.R)
         until = w0 + max(1, int(left))
         while self.restarts < self.budget and _lib.pfa_shop_relink_work(self.R) < until:
@@ -1584,7 +1544,7 @@ class _Shop:
                 self.seeded = self.restarts
             k = min(self.budget - self.restarts, self.pull - self.restarts % self.pull)   # to the pull's end at most
             self.restarts += _lib.pfa_shop_relink_run(self.R, k, until)
-        c, _ = self.best_seq()
+        c = int(self.cost.min())
         return (float(c) if c < 0x7fffffff else np.inf), state, int(_lib.pfa_shop_relink_work(self.R) - w0)
 
     def relink_take(self, energy, state, rng):
@@ -1600,32 +1560,27 @@ class _Shop:
         _lib.pfa_shop_relink_free(self.R)
         self.R = None
 
-    def best_seq(self):
-        i = int(np.argmin(self.cost))
-        N = self.n * self.m
-        return int(self.cost[i]), self.pool[i * N:(i + 1) * N]
-
     def loop(self, restarts, rng):
-        if self.windows():   # one trajectory in time windows, continued across calls
-            N = self.n * self.m
-            if self.cost[0] == 0x7fffffff:
-                _lib.pfa_shop_start(self.n, self.m, self.mach, self.dur, int(rng.integers(1, 2**63)), SHOP_STARTS, self.pool[:N])   # the best of the non-delay starts
-                self.state, self.t0 = self.pool[:N].copy(), np.zeros(1)
-            best = np.empty(N, dtype=np.int32)
-            st = np.zeros(16, dtype=np.int64)
-            c = _lib.pfa_shop_tabu_win(self.n, self.m, self.mach, self.dur, self.state, 0.0, restarts * SHOP_CUTOFF, int(rng.integers(1, 2**63)),
-                                       best, SHOP_WIDTH * max(1.0, self.m / self.n) * float(self.dur.mean()), 300, 50, self.t0, st)
-            if c < self.cost[0]:
-                self.pool[:N] = best
-                self.cost[0] = c
-            return int(self.cost[0])
-        raise AssertionError("the relink is the loop's move relink_go, not a pull")
+        """the large regime's pull: one trajectory in time windows, continued across calls; the best makespan"""
+        N = self.n * self.m
+        if self.cost[0] == 0x7fffffff:
+            _lib.pfa_shop_start(self.n, self.m, self.mach, self.dur, int(rng.integers(1, 2**63)), SHOP_STARTS, self.pool[:N])   # the best of the non-delay starts
+            self.state, self.t0 = self.pool[:N].copy(), np.zeros(1)
+        best = np.empty(N, dtype=np.int32)
+        st = np.zeros(16, dtype=np.int64)
+        c = _lib.pfa_shop_tabu_win(self.n, self.m, self.mach, self.dur, self.state, 0.0, restarts * SHOP_CUTOFF, int(rng.integers(1, 2**63)),
+                                   best, SHOP_WIDTH * max(1.0, self.m / self.n) * float(self.dur.mean()), 300, 50, self.t0, st)
+        if c < self.cost[0]:
+            self.pool[:N] = best
+            self.cost[0] = c
+        return int(self.cost[0])
 
     def best(self):
         i = int(np.argmin(self.cost))
         N = self.n * self.m
         seq = self.pool[i * N:(i + 1) * N]
         return int(self.cost[i]), [list(map(int, seq[k * self.n:(k + 1) * self.n])) for k in range(self.m)]
+
 
 def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 42,
            vertices: int | None = None) -> tuple[int, np.ndarray]:

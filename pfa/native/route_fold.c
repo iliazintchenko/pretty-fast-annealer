@@ -93,7 +93,7 @@ double pfa_route_fold(int nc, int m, const double *x, const double *y, int round
         int *posA = malloc(sizeof(int) * N), *posB = malloc(sizeof(int) * N), *perm = malloc(sizeof(int) * N);
         uint64_t rng = seed | 1;
         for (int v = 0; v < N; v++) perm[v] = v;
-        for (int v = N - 1; v > 0; v--) { int r = (int)((tour_rng(&rng) >> 33) % (uint64_t)(v + 1)); int t = perm[v]; perm[v] = perm[r]; perm[r] = t; }
+        for (int v = N - 1; v > 0; v--) { int r = (int)((rng_next(&rng) >> 33) % (uint64_t)(v + 1)); int t = perm[v]; perm[v] = perm[r]; perm[r] = t; }
         for (int si = 0; si < N; si++) {
             const int s = perm[si];
             for (;;) {
@@ -130,10 +130,9 @@ double pfa_route_fold(int nc, int m, const double *x, const double *y, int round
                         else { if (nb2[2 * u] < 0) nb2[2 * u] = v; else nb2[2 * u + 1] = v; }
                         if (v && v != u) { if (nb2[2 * v] < 0) nb2[2 * v] = u; else nb2[2 * v + 1] = u; }
                     }
-                    int nroutes = 0, k = 0;
+                    int nroutes = 0;
                     double cost = rfold_routes(&S, nb2, dep2, nc, m, rt, &nroutes);
                     if (cost < result) { result = cost; best_k = nc + nroutes; memcpy(best_rt, rt, sizeof(int) * best_k); }
-                    (void)k;
                     // back to the cut: replay the path up to from
                     plen = from;
                     for (int v = 0; v < N; v++) posA[v] = posB[v] = -1;
@@ -162,11 +161,6 @@ double pfa_route_fold(int nc, int m, const double *x, const double *y, int round
     return result;
 }
 
-// PFA's loop on routes, `restarts` of them: a walk over the customers biased to the best's route edges (share), Split,
-// the descent repairing the departures, a repair descent at 10 lambda when infeasible, the edge-assembly fold of the
-// result into the best and the child descended; the best feasible kept. best_io holds the best cycle in and out
-// (*best_len INFINITY on the first call: the first restart's result is taken). nn: nc x K candidates (0-based).
-// Returns the restarts whose own result or fold improved the best.
 // PFA's loop on routes. A pool of P solutions, kept the best distinct ones by cost and by distance to the others: the
 // pool takes a generation of G newcomers (or none) and is culled to P by Vidal's biased fitness, the rank by cost plus
 // the rank by closeness (the mean distance to the five nearest), clones first. A restart is a child of two members,
@@ -271,7 +265,7 @@ static void pool_ox(int nc, int m, const int *a, const int *b, int *order, uint6
     const int n = nc + m;
     int k = 0;
     for (int p = 0; p < n; p++) if (a[p] < nc) order[k++] = a[p];
-    int i = (int)((tour_rng(rng) >> 33) % (uint64_t)nc), j = (int)((tour_rng(rng) >> 33) % (uint64_t)nc);
+    int i = (int)((rng_next(rng) >> 33) % (uint64_t)nc), j = (int)((rng_next(rng) >> 33) % (uint64_t)nc);
     if (i > j) { int t = i; i = j; j = t; }
     memset(taken, 0, nc);
     for (int q = i; q <= j; q++) taken[order[q]] = 1;
@@ -308,9 +302,7 @@ typedef struct { const GSet *A, *B; double *gain; } GCtx;
 
 static inline double gf_d(int nc, const double *x, const double *y, int round_mode, const double *dist, int i, int j) {   // i, j customers, or -1 the depot
     if (dist) return dist[(long)(i + 1) * (nc + 1) + (j + 1)];
-    int p = i < 0 ? nc : i, q = j < 0 ? nc : j;
-    double dx = x[p] - x[q], dy = y[p] - y[q], r = sqrt(dx * dx + dy * dy);
-    return round_mode == 1 ? floor(r + 0.5) : round_mode == 2 ? ceil(r) : r;
+    return tour_dist(x, y, round_mode, i < 0 ? nc : i, j < 0 ? nc : j);
 }
 
 static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *t) {
@@ -393,7 +385,6 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     const int n = nc + m, PT = P + G;
     int *order = malloc(sizeof(int) * nc), *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n), *bn = malloc(sizeof(int) * 2 * nc);
     unsigned char *taken = malloc(nc);
-    double *fit = malloc(sizeof(double) * PT);
     uint64_t rng = seed | 1;
     int improved = 0;
     double len, ex, lc, exc;
@@ -404,7 +395,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         const int b = pool_best(PT, plen);
         const double best0 = plen[b];
         int j = -1, j2 = -1;
-#define PICK(out) { int pick = (int)((tour_rng(&rng) >> 33) % (uint64_t)filled); for (int i = 0; i < PT; i++) if (plen[i] < INFINITY && pick-- == 0) { out = i; break; } }
+#define PICK(out) { int pick = (int)((rng_next(&rng) >> 33) % (uint64_t)filled); for (int i = 0; i < PT; i++) if (plen[i] < INFINITY && pick-- == 0) { out = i; break; } }
         if (filled) {   // two parents, each the better by cost of two drawn
             PICK(j); { int alt = j; PICK(alt); if (plen[alt] < plen[j]) j = alt; }
             if (filled >= 2) { do { PICK(j2); int alt = j2; PICK(alt); if (plen[alt] < plen[j2]) j2 = alt; } while (j2 == j); }
@@ -413,7 +404,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 #undef PICK
         const int crossed = j2 >= 0 && r % 4 != 3;
         if (crossed) pool_ox(nc, m, pool + (long)j * n, pool + (long)j2 * n, order, &rng, taken);
-        else pfa_route_walk(nc, x, y, K, nn, j >= 0 ? bn : NULL, share, tour_rng(&rng), order);
+        else pfa_route_walk(nc, x, y, K, nn, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
         pfa_route_split(nc, m, x, y, round_mode, demand, Q, lambda, order, t);
         pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lambda, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed ? bn : NULL, dist);
         if (ex > 0) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, 10 * lambda, K, nn, t, &len, &ex, &mv, NULL, dist);
@@ -422,7 +413,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
                 int partners[2] = {b, j}, np = j == b ? 1 : 2;
                 for (int q = 0; q < np; q++) {
                     const int *par = pool + (long)partners[q] * n;
-                    double c = pfa_route_fold(nc, m, x, y, round_mode, demand, Q, lambda, par, t, child, tour_rng(&rng), dist);
+                    double c = pfa_route_fold(nc, m, x, y, round_mode, demand, Q, lambda, par, t, child, rng_next(&rng), dist);
                     if (c == INFINITY) continue;
                     pool_edges(nc, m, par, bn);
                     pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lambda, K, nn, child, &lc, &exc, &mv, bn, dist);

@@ -35,7 +35,7 @@
 // neighbours; those of a reversed one flip o; the ends get new neighbours and their table entries recomputed.
 #define KOPT_MAXK 7
 #define CHAIN_MAX 64
-#define STEP_BUDGET 500   // options enumerated per step at most: on clustered instances, where every candidate edge is as long as the next, the criterion prunes nothing
+#define STEP_BUDGET 500   // options enumerated per step at most
 
 typedef struct { int k; int rem[KOPT_MAXK][2], add[KOPT_MAXK][2]; } Move;   // k removed and k added edges
 typedef struct { int na, nr; int add[CHAIN_MAX * KOPT_MAXK][2], rem[CHAIN_MAX * KOPT_MAXK][2]; } Chain;
@@ -116,7 +116,6 @@ static void kopt_apply(Tour *T, const Move *M, const int *e, const int *order, c
         for (int q = 0; q < len[j]; q++) {
             int city = buf[off[j] + (rv[c] ? len[j] - 1 - q : q)];
             T->tour[p] = city; T->pos[city] = p; p = p + 1 == n ? 0 : p + 1;
-            if (rv[c]) T->o[city] ^= 1;
         }
     }
     for (int i = 0; i < k; i++) { tour_set_nb(T, M->rem[i][0]); tour_set_nb(T, M->rem[i][1]); }
@@ -318,7 +317,6 @@ double pfa_tour_descent(int n, const double *x, const double *y, int round_mode,
     return L;
 }
 
-static inline uint64_t tour_rng(uint64_t *s) { *s ^= *s >> 12; *s ^= *s << 25; *s ^= *s >> 27; return *s * 2685821657736338717ULL; }
 
 // A tour by a random walk along the candidate edges: from a random city, an unvisited candidate on the given tour's
 // edge (best: the city at each position, or NULL) with probability share when there is one, else a random unvisited
@@ -331,7 +329,7 @@ void pfa_tour_walk(int n, const double *x, const double *y, int round_mode, int 
     for (int c = 0; c < n; c++) { left[c] = c; at[c] = c; }   // the unvisited cities, swap-removed
     int nleft = n;
     uint64_t rng = seed | 1;
-    int cur = (int)((tour_rng(&rng) >> 32) % (uint64_t)n);
+    int cur = (int)((rng_next(&rng) >> 32) % (uint64_t)n);
     for (int p = 0; p < n; p++) {
         tour_out[p] = cur; seen[cur] = 1;
         int l = at[cur]; nleft--; left[l] = left[nleft]; at[left[l]] = l;
@@ -343,8 +341,8 @@ void pfa_tour_walk(int n, const double *x, const double *y, int round_mode, int 
             free_[nf++] = c;
             if (best && (bn[2 * cur] == c || bn[2 * cur + 1] == c)) kept[nk++] = c;
         }
-        if (nk && (double)(tour_rng(&rng) >> 11) * 0x1p-53 < share) cur = kept[(tour_rng(&rng) >> 32) % (uint64_t)nk];
-        else if (nf) cur = free_[(tour_rng(&rng) >> 32) % (uint64_t)nf];
+        if (nk && (double)(rng_next(&rng) >> 11) * 0x1p-53 < share) cur = kept[(rng_next(&rng) >> 32) % (uint64_t)nk];
+        else if (nf) cur = free_[(rng_next(&rng) >> 32) % (uint64_t)nf];
         else {
             int bestc = left[0];
             double bd = INFINITY;

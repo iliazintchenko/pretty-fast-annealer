@@ -1,12 +1,11 @@
-// PFA fold (included by pfa.c): state a takes from state b every part that b has lower. The proposed
-// replacement of pfa/native/fold.c: the same four functions with the same arguments and results, each now a class of
-// the one fold (fold_one.c), which finds the groups and charges the terms. What is left here is each class's terms and
-// their charges, the test of whether a two-variable term links its variables (its second difference is not exactly 0:
-// fold.c's rule), and the decision at each group with fold.c's rounding guard: a group is taken when its change is
-// below 0 by more than 2^-40 of the magnitudes summed. The exchanges join their cycles between the two passes.
+// PFA fold (included by pfa.c): state a takes from state b every part that b has lower. Each of the four functions is
+// a class of the one fold (fold_one.c), which finds the groups and charges the terms. What is here is each class's
+// terms and their charges, the test of whether a two-variable term links its variables (its second difference is not
+// exactly 0), and the decision at each group with the rounding guard: a group is taken when its change is below 0 by
+// more than 2^-40 of the magnitudes summed. The exchanges join their cycles between the two passes.
 // A differing variable's terms are one term of its own, its change with everything else at a's values (its field and
-// its couplings to the variables the two states share, summed in one pass over its row as fold.c sums them), and one
-// term per coupling to another differing variable: the generic fold then reads a row once, not once per coupling.
+// its couplings to the variables the two states share, summed in one pass over its row), and one term per coupling to
+// another differing variable: the generic fold then reads a row once, not once per coupling.
 // Each function writes the result into a and returns the energy change, 0 or less.
 #include "fold_one.c"
 
@@ -81,6 +80,7 @@ static double fn_run(FoldCtx *X, const PfaFoldClass *K, int n, void (*set)(FoldC
 }
 static int fs_differs(const FoldCtx *X, int i) { return FS_DIFF(X, i); }
 static int fi_differs(const FoldCtx *X, int i) { return ((const int *)X->a)[i] != ((const int *)X->b)[i]; }
+static void fi_set(FoldCtx *X, int32_t r) { ((int *)X->a)[r] = ((const int *)X->b)[r]; }
 
 double pfa_fold_spin(const double *J, const double *h, int n, float *a, const float *b) {
     FoldCtx X = {0}; X.J = J; X.h = h; X.n = n; X.a = a; X.b = b;
@@ -105,7 +105,6 @@ static inline double fc_T(const FoldCtx *X, int r, int64_t e, int xr, int xs) {
     if (xr < 0 || xs < 0) return 0.0;
     return X->vals[X->rows[r] + (int64_t)(xr - X->first[r]) * X->len[r] + X->seg[e] - X->first[X->adj[e]] + xs];
 }
-static void fc_set(FoldCtx *X, int32_t r) { ((int *)X->a)[r] = ((const int *)X->b)[r]; }
 static void fc_charge(void *ctx, int64_t t, int32_t root, int32_t u) {
     FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int r = X->row;
     if (t < 0) {
@@ -138,7 +137,7 @@ double pfa_fold_categorical(const int *first, int V, const int *vptr, const int 
                             const double *vals, const double *fields, int *a, const int *b) {
     FoldCtx X = {0}; X.first = first; X.vptr = vptr; X.adj = adj; X.seg = seg; X.rows = rows; X.len = len; X.vals = vals; X.fields = fields; X.a = a; X.b = b;
     X.sum = malloc(sizeof(double) * V); X.mag = malloc(sizeof(double) * V);
-    double g = fn_run(&X, &fc_class, V, fc_set, fi_differs);
+    double g = fn_run(&X, &fc_class, V, fi_set, fi_differs);
     free(X.sum); free(X.mag);
     return g;
 }
@@ -146,7 +145,6 @@ double pfa_fold_categorical(const int *first, int V, const int *vptr, const int 
 // Exchanges (swap.c): E = sum over r < s of A_rs B(x_r, x_s) + sum f_r(x_r), A and B symmetric, A_rr = 0. Handles:
 // -1 - r the variable's own term, r * n + s a pair of differing variables. The cycles of the exchanges are joined
 // between the passes, so every group keeps the count of each value.
-static void fx_set(FoldCtx *X, int32_t r) { ((int *)X->a)[r] = ((const int *)X->b)[r]; }
 static void fx_charge(void *ctx, int64_t t, int32_t root, int32_t u) {
     FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int n = X->n, q = X->q, r = X->row;
     if (t < 0) {
@@ -180,7 +178,7 @@ double pfa_fold_swap(const double *A, const double *B, const double *f, int n, i
     for (int r = 0; r < n; r++) if (a[r] != b[r]) { dv[nd++] = r; X.sum[r] = X.mag[r] = 0.0; }
     X.dv = dv; X.nd = nd;
     pfa_fold_groups(F, &fx_class, &X, dv, nd);
-    // the cycles of the exchanges, as in fold.c: an arc a_r -> b_r per differing r; a walk along unused arcs closes a
+    // the cycles of the exchanges: an arc a_r -> b_r per differing r; a walk along unused arcs closes a
     // cycle whenever it returns to a value it has visited; the variables of a cycle are joined
     int *firstv = calloc(q + 1, sizeof(int)), *next = malloc(sizeof(int) * q), *out = malloc(sizeof(int) * (nd + 1));
     int *trail = malloc(sizeof(int) * (nd + 1)), *lastpos = malloc(sizeof(int) * q);
@@ -208,7 +206,7 @@ double pfa_fold_swap(const double *A, const double *B, const double *f, int n, i
     }
     free(firstv); free(next); free(out); free(trail); free(lastpos);
     pfa_fold_charge(F, dv, nd);
-    double gain = fn_decide(F, &X, fx_set);
+    double gain = fn_decide(F, &X, fi_set);
     pfa_fold_end(F, dv, nd); pfa_fold_free(F); free(dv); free(X.sum); free(X.mag);
     return gain;
 }

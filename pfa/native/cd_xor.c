@@ -67,9 +67,8 @@ static long xr_groups(const XRec *rec, long nrec, XEq *eq) {
 // What it reads, in the order that lets it stop early: the clause lengths alone (fewer than four clauses of three to
 // XR_K literals: no parity of three variables can exist, nothing is copied); then those clauses alone, copied and
 // sorted, and the parities among them (none: it ends there, the two-literal clauses never read); only then the units
-// and the two-literal clauses over the variables of those parities. The equations are the same as when every clause
-// of two to XR_K literals is sorted at once, in the same order (the two-variable parities first, as that sort put
-// them, then the longer ones, then the units), so the elimination and what it returns are the same to the bit.
+// and the two-literal clauses over the variables of those parities. The equations are the two-variable parities
+// first, then the longer ones, then the units.
 static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits, uint64_t *work, uint64_t cap) {
     *doff = *dlits = NULL; uint64_t work0 = *work;
     long nlongc = 0;   // the clauses of three to XR_K literals

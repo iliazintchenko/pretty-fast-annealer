@@ -5,7 +5,7 @@
 // two paths replaces the longer, smallest blocks first, until no block is left; the shorter of the two tours so
 // improved is expanded back and returned. Where edge assembly exchanges one alternating cycle, this exchanges every
 // block whose two readings differ, independently. The class's regions are the blocks, one a level: the smallest the
-// search finds (blocks of one size resolved in the order of the search), so the exchanges are the ones IPT always made.
+// search finds (blocks of one size resolved in the order of the search), so the exchanges are IPT's.
 #include "fold_one.c"
 static double ipt_sum(const double *c, int m, int from, int count) {
     double s = 0.0;
@@ -97,7 +97,7 @@ double pfa_tour_ipt(int n, const double *x, const double *y, int round_mode, con
     double L = 0.0;
     if (m < 3) {
         memcpy(out, a, sizeof(int) * n);
-        for (int p = 0; p < n; p++) L += fold_d(x, y, round_mode, a[p], a[p + 1 == n ? 0 : p + 1]);
+        for (int p = 0; p < n; p++) L += tour_dist(x, y, round_mode, a[p], a[p + 1 == n ? 0 : p + 1]);
         free(an); free(bn); free(V);
         return L;
     }
@@ -111,9 +111,9 @@ double pfa_tour_ipt(int n, const double *x, const double *y, int round_mode, con
     for (int q = 0, p = pos[first], k = 0; q < n; q++, p = p + 1 == n ? 0 : p + 1) if (V[b[p]]) { s2[k] = b[p]; r2[b[p]] = k; k++; }
     for (int p = 0; p < m; p++) {
         int u = s1[p], v = s1[(p + 1) % m];
-        c1[p] = (an[2 * u] == v || an[2 * u + 1] == v) ? fold_d(x, y, round_mode, u, v) : 0.0;
+        c1[p] = (an[2 * u] == v || an[2 * u + 1] == v) ? tour_dist(x, y, round_mode, u, v) : 0.0;
         u = s2[p]; v = s2[(p + 1) % m];
-        c2[p] = (bn[2 * u] == v || bn[2 * u + 1] == v) ? fold_d(x, y, round_mode, u, v) : 0.0;
+        c2[p] = (bn[2 * u] == v || bn[2 * u + 1] == v) ? tour_dist(x, y, round_mode, u, v) : 0.0;
     }
     X.cost1 = ipt_sum(c1, m, 0, m); X.cost2 = ipt_sum(c2, m, 0, m);
     int64_t region;
@@ -135,7 +135,7 @@ double pfa_tour_ipt(int n, const double *x, const double *y, int round_mode, con
             if (cur == v) { memcpy(out + k, path, sizeof(int) * len); k += len; done = 1; }
         }
     }
-    for (int p = 0; p < n; p++) L += fold_d(x, y, round_mode, out[p], out[p + 1 == n ? 0 : p + 1]);
+    for (int p = 0; p < n; p++) L += tour_dist(x, y, round_mode, out[p], out[p + 1 == n ? 0 : p + 1]);
     free(an); free(bn); free(V); free(s1); free(s2); free(r1); free(r2); free(c1); free(c2); free(pos); free(path);
     return L;
 }

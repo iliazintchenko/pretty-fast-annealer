@@ -258,10 +258,9 @@ Every class runs under it. Max-SAT gives it three moves: its two kernels, the fl
 which make the runs they made when the loop was written inside the Max-SAT file, and the fold of the good
 assignments the other two leave behind. Spins, variables with several
 values, exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the
-best, a step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall: the duet stalls when its parents are
-nearly the same or when generations stop lowering the best, the loop gives up, and the class's fresh start follows. Covers give
-it their search as one move that takes the whole budget, because the kernel cannot yet be stopped and resumed
-without changing its run; making it resumable is what lets a second move share the covers' budget. The second moves found for some classes (the
+best, a step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall (see
+Colourings). Covers give it their search as one move, which the loop cuts into slices: the kernel stops and resumes
+without changing its run, so a second move can share the covers' budget. The second moves found for some classes (the
 partial legal colouring beside the complete one, the job shop's trajectory beside its pool, a cold trajectory beside
 the spins' melted restart) are registered with the loop in development and change results, so each goes in with a
 measurement of its own.
@@ -526,8 +525,8 @@ it covers the same customers within the capacity.
   of its steps, and the slice's lowest is the lower of the two. An anneal's two states are the lowest of the first
   half of its slices and the lowest of the second half. Without the split most of the gain is lost, because the
   lowest state of a whole anneal is one state.
-- **Rounds.** The lowest of three states, the anneal's two and the state it started from, becomes the best state and
-  takes clusters from the other two, round after round until its energy, a float64, no longer falls. The scan has
+- **Rounds.** The best state takes clusters from the other two states (see Recombination) round after round, until
+  its energy, a float64, no longer falls. The scan has
   only its two. An anneal brought nothing when that energy is not below the energy of the state it started from.
 - **Re-anneals.** The problem of the differing variables is built from the kernel's own inputs: their couplings among
   themselves, their fields plus their couplings to the fixed variables at their values, and with `counts` the counts
@@ -591,7 +590,7 @@ of those variables, (2d + 2) d. `run()` takes the sparse kernel where that is ch
 ```
 
 with the constants fitted to timings of both kernels on one machine (Apple M4). For few values on a sparse graph
-the sparse kernel is far faster: at degree 30 about twice, at degree 3 a hundred times. For a permutation every
+the sparse kernel is far faster, the more so the lower the degree. For a permutation every
 changed variable touches all q = n classes, so the array kernel keeps problems below about a thousand variables, and
 the sparse one takes the large sparse ones.
 
@@ -663,7 +662,7 @@ tour's lessons stop carrying over.
   exchange carry over as they are. What does not carry over is the move. Under a tight capacity nearly every
   sequential exchange across routes is infeasible, and a chain learns it only after the exchange is checked; the moves
   that carry the problem, two customers exchanged between routes, are non-sequential, two alternating cycles at once.
-  Measured against the reference's local search on identical starts, the chain on this cycle was an order of magnitude
+  Measured against the reference's local search on identical starts, the chain on this cycle was far
   behind on both quality and time, and no rule of its enumeration closed the gap.
 - **The move.** The kernel (`route.c`) is the local search of the moves native to routes, each evaluated in constant
   time with the loads first: a customer or a pair relocated after another, as is or reversed; two customers or pairs
@@ -680,8 +679,8 @@ tour's lessons stop carrying over.
 - **The fold.** Edge assembly on the graph with the depot as one node: two route sets differ in alternating cycles,
   the smallest of which, six edges, is a customer moved from one route to another, and the next a tail exchange; one
   cycle applied to the better set gives a child when every resulting cycle passes through the depot, and the child is
-  descended from where it differs. On pairs where ordered crossover improved the best set once in forty, this fold did
-  in forty of forty.
+  descended from where it differs. On pairs where ordered crossover rarely improved the best set, this fold did on
+  every pair.
 - **The loop.** PFA's loop with one change: a pool of solutions instead of the one best. On tours the restart's walk
   from the best tour gave the fold a partner it could use; on routes a restart from the one best, walked or descended,
   is too far from it, and the fold's gains ran out at a plateau the reference passes. The pool holds the best distinct
@@ -692,8 +691,8 @@ tour's lessons stop carrying over.
   member's routes, which keeps the pool apart; the result is descended, folded into the best and into the member it
   came from, and the result and both children are offered to the pool; the result is also group-folded with every member
 (`fold_one.c`, no descent) and a child below both is offered. The budget is the number of restarts, and the group
-fold makes a restart slower; its gain was measured at equal time on two instances and, more thinly, at equal restarts
-on one. Two of
+fold makes a restart slower; its gain was measured at equal time on few instances and, more thinly, at equal
+restarts. Two of
   the reference's pieces measured as no gain here and are not run: a second pool of infeasible solutions with the
   penalty adapted to keep a share of the results feasible, and a generation of newcomers taken in before the pool is
   culled, which helped the smallest instances and cost the largest.
@@ -727,7 +726,7 @@ lessons stop: a longest path, not a sum.
   checked. The best move is taken whether or not it improves; for a tenure drawn around ten plus the jobs per machine
   the stretch it changed may not be put back as it was (the operations of the moved stretch at the same positions on
   the machine, the entry kept by the public tabu-search code of this line, in place of a ban on each reversed arc,
-  which forbids about twice as many moves and was measured to reach the optimum later); a move that beats the best
+  which forbids more moves and was measured to reach the optimum later); a move that beats the best
   makespan is taken regardless; after a run
   of iterations without a new best, a random move. The tabu is part of the kernel here, because the objective is a
   maximum: most moves change nothing, a descent halts within a few hundred moves on a plateau of equal makespans,
@@ -746,21 +745,22 @@ lessons stop: a longest path, not a sum.
   structure is a set of permutations with no degree constraint, and the alternating cycles of tours and routes have
   no analogue.
 - **The windows.** Past a few thousand operations a critical move reaches nearly the whole schedule, so the recompute
-  after every move is a pass over everything and a minute buys a few thousand moves on a million operations. The
+  after every move is a pass over everything. The
   search then runs in time windows: for an interval on the current heads, the operations ending before it and those
   starting after it are frozen, and a move among the rest changes no head before and no tail after, so the makespan
   after the move is exact from a recompute over the window alone and the longest path that jumps it, a constant of
   the window. Inside the window only what a move changes is recomputed: a worklist from the moved block outward,
   ordered by the stored heads (and, backward, the tails) in a bucket queue, each operation recomputed from its two
   neighbours and a successor queued only when its own value will change, the window's values and links held in dense
-  local arrays, the window's maximum kept in a tree; a move changes a few percent of a window on a million operations,
-  so this is the difference between a thousand moves a second and twenty-five thousand. The
+  local arrays, the window's maximum kept in a tree; a move changes a small part of a window, so
+  this multiplies the moves made in a second many times over. The
   windows are swept backward in time, from the makespan toward zero: sweeping that way the frozen sets stay closed
   under predecessors and successors without recomputing anything outside the window, which a forward sweep cannot
   guarantee once a move has pushed a head past the next window's edge, and the window's constant comes from the few
   arcs that jump it, found by binary search. One full pass per sweep asserts the tracked makespan. Each window is
   searched briefly with the tabu list, the best and the kick carried across them: one trajectory with a moving
-  neighbourhood, a restart being a fixed number of its iterations, and the same kernel inside. The pool and the relink
+  neighbourhood, a restart being a fixed number of its iterations, and the same kernel inside, with the ban on each
+  reversed arc as its tabu. The pool and the relink
   are not run at that size.
 
 The kernel is Zhang et al.'s, the loop is Peng, Lü and Cheng's, the acyclicity condition Balas and Vazacopoulos's,
@@ -827,7 +827,7 @@ all.
   rule lengthened them until they failed while reaching no colouring on the structured graphs that the tuned length
   did not also reach. The structured graphs, which the reference tunes a hundred times longer per edge, are where the
   graph quantity is short, and the notes state them as the class's loss; neither solver colours them at the record
-  within an hour on one core here.
+  within the limits run here.
 
 The kernel is Hertz and de Werra's in Galinier and Hao's form, the fold is Galinier and Hao's, the loop is Moalic and
 Gondran's. What is PFA's on colourings is the cache kept only where the scan reads, the restart's length read from the
@@ -860,7 +860,7 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   scaled down when their mean reaches it. The Max-SAT flip kernel's hard clauses rise by the same rule, without a
   limit and with its own increment. The generic exchange
   kernel of the first part of this document, a Boltzmann draw over all pairs, was measured on the same instances and
-  is out by two orders in rate and does not approach the planted optimum.
+  is far slower and does not approach the planted optimum.
 - **What the scan reads.** The step is a scan of the set for the vertex to leave and two neighbour passes. The
   reference scans through three arrays by indirection; the kernel keeps the set's scores and stamps in two
   contiguous arrays by position, mirrored on every change (the weight increments touch only vertices outside the set
@@ -934,9 +934,8 @@ linked, under one loop.
   passes would otherwise hold the soft clauses one call at a time; where no core comes at the first short call it
   is dropped. On instances with very many soft clauses and a small optimum it is the difference between the
   hybrids' result and the core-guided solvers'.
-- **The loop.** The clock is counted work, not time: both kernels count the memory they touch in one unit, and every
-  slice, share and rate of the loop is read off that count, so a run is a function of the seed and the budget and is
-  the same on any machine under any load. The first assignment is the conflict-driven side's first model, or,
+- **The loop.** The clock is the one loop's counted work (see One loop): both kernels count the memory they touch in
+  one unit, so a run is the same on any machine under any load. The first assignment is the conflict-driven side's first model, or,
   when there is no hard clause and every assignment is one, the flip kernel's own greedy start at once. When the
   search has no model after a short while, the lucky assignments of CaDiCaL are tried (every variable in order at
   one value with propagation, the other value once on a conflict): on encodings of circuits they satisfy the
@@ -987,7 +986,7 @@ Against the evaluation's published results of every solver, which come from anot
 over the whole set PFA's score is above each solver's, it is at the best known cost on about half of the instances,
 and on a number of them its cost is below every published one. On some instances a solver is still lower, by a wide
 margin on a few with a rugged landscape where every solver's result swings from run to run, and on a few where a
-core-guided solver ends and PFA's cores do not; on one instance PFA finds no assignment within the limit where a
+core-guided solver ends and PFA's cores do not; on an instance PFA finds no assignment within the limit where a
 single solver does. The class is open.
 
 With soft clauses of unequal weights the same loop runs with the cost a weighted sum: the flip kernel on its weighted
@@ -1005,21 +1004,20 @@ weighted track are decided by the first assignment: the hybrids that take it fro
 share of the instances within the short limit, and Aperture's configurations that take it from a Kissat descendant find one
 on nearly all and lead by that margin. PFA's kernel finds one on most of the instances where the Glucose-based
 hybrids find none, and on a sample across every family of that track its score is above each of theirs and below
-Aperture's two Kissat-based configurations. Since the first-assignment stages, PFA finds a first assignment on every
-instance of that sample that carried the gap; what remains is in a few families' costs, and the decision trees'
-was a handover counted in calls, now counted in work as well.
+Aperture's two Kissat-based configurations. PFA finds a first assignment on every instance of that sample that
+carried the gap; what remains is in a few families' costs.
 
 ## Usage
 
 `make` (GCC or Clang) compiles `pfa/native/pfa.c` for the current machine. It includes the six kernels: `spin.c`,
 `categorical.c` and `swap.c` for couplings as an array, and `sparse_spin.c`, `sparse_categorical.c` and
 `sparse_swap.c`, which draw from the tree of sums of `sums.c`; `eliminate.c`, `fold.c` and the one fold
-`fold_one.c`; the one loop `loop.c`, the failure weights `fw.c` and the large allocations' huge pages `huge.c`; and
-for tours `tour.c`,
-`tour_chain.c`, `alpha.c`, `tour_fold.c` and `tour_ipt.c`; for routes `route.c` and `route_fold.c`; for shops
-`shop.c` and `shop_loop.c`; for colourings `colour.c` and `colour_loop.c`; for covers `cover.c`; and for Max-SAT
-`maxsat.c`, `cd.c`, `cd_xor.c`, `cd_elim.c` and `maxsat_loop.c`. The three
-array kernels use the one SIMD path that matches the machine; the rest is the same code on every path:
+`fold_one.c`; the one loop `loop.c`, the failure weights `fw.c`, the generator and the clock `common.c` and the large
+allocations' huge pages `huge.c`; and for tours `tour.c`, `tour_chain.c`, `alpha.c`, `tour_fold.c` and `tour_ipt.c`;
+for routes `route.c` and `route_fold.c`; for shops `shop.c` and `shop_loop.c`; for colourings `colour.c` and
+`colour_loop.c`; for covers `cover.c`; and for Max-SAT `maxsat.c`, `cd.c`, `cd_xor.c`, `cd_elim.c` and
+`maxsat_loop.c`. The three array kernels use the one SIMD path that matches the machine; the rest is the same code on
+every path:
 
 | path | files | used on |
 |---|---|---|

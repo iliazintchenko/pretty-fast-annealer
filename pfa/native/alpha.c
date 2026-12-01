@@ -16,13 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static inline float alpha_d(const double *x, const double *y, int round_mode, int i, int j) {
-    double dx = x[i] - x[j], dy = y[i] - y[j], r = sqrt(dx * dx + dy * dy);
-    if (round_mode == 1) return (float)floor(r + 0.5);
-    if (round_mode == 2) return (float)ceil(r);
-    return (float)r;
-}
-
 // Prim over the cities but s from (s + 1) % n, then s's two cheapest edges. order: the insertion order of the n - 1
 // cities; parent[u] and key[u], its tree edge and that edge's penalised length; deg: the 1-tree degrees. Returns the
 // 1-tree's penalised length.
@@ -57,7 +50,7 @@ static double alpha_tree(int n, const float *D, const double *pi, int s, int *pa
 
 double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out) {
     float *D = malloc(sizeof(float) * (long)n * n);
-    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) D[(long)i * n + j] = alpha_d(x, y, round_mode, i, j);
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) D[(long)i * n + j] = (float)tour_dist(x, y, round_mode, i, j);
     double *pi = calloc(n, sizeof(double)), *pi_best = calloc(n, sizeof(double)), *vprev = calloc(n, sizeof(double));
     double *key = malloc(sizeof(double) * n);
     int *parent = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);

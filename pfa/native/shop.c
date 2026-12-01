@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "common.c"
 
 typedef struct {
     int n, m, N;                 // jobs, machines, operations
@@ -40,7 +41,6 @@ void pfa_shop_knob(int incr_threshold) { shop_incr_threshold = incr_threshold; }
 void pfa_shop_kick(long kick) { shop_kick = kick; }
 
 static inline uint64_t shop_seed(uint64_t seed) { return (seed << 1) | 1; }   // an odd state per seed, distinct seeds distinct (or-ing in the low bit made seeds 2k and 2k+1 the same)
-static inline uint64_t shop_rng(uint64_t *s) { *s ^= *s >> 12; *s ^= *s << 25; *s ^= *s >> 27; return *s * 2685821657736338717ULL; }
 
 static inline int shop_jp(const Shop *S, int o) { return o % S->m ? o - 1 : -1; }
 static inline int shop_js(const Shop *S, int o) { return (o + 1) % S->m ? o + 1 : -1; }
@@ -190,7 +190,7 @@ void pfa_shop_gt(int n, int m, const int *mach, const int *dur, uint64_t seed, i
             for (int c = 0; c < nc; c++) { int a = cand[c], sa = jfree[a] > mfree[k] ? jfree[a] : mfree[k]; if (sa == smin) cand[w++] = a; }
             nc = w;
         }
-        int j = cand[(int)((shop_rng(&rng) >> 33) % (uint64_t)nc)];
+        int j = cand[(int)((rng_next(&rng) >> 33) % (uint64_t)nc)];
         int o = j * m + next[j];
         int s0 = jfree[j] > mfree[k] ? jfree[j] : mfree[k];
         jfree[j] = mfree[k] = s0 + dur[o];
@@ -213,7 +213,7 @@ int pfa_shop_start(int n, int m, const int *mach, const int *dur, uint64_t seed,
     uint64_t rng = shop_seed(seed);
     int *t = malloc(sizeof(int) * n * m), best = 0x7fffffff;
     for (int d = 0; d < draws; d++) {
-        pfa_shop_gt(n, m, mach, dur, shop_rng(&rng), 1, t);
+        pfa_shop_gt(n, m, mach, dur, rng_next(&rng), 1, t);
         int c = pfa_shop_makespan(n, m, mach, dur, t, NULL, NULL);
         if (c < best) { best = c; memcpy(seq_out, t, sizeof(int) * n * m); }
     }
@@ -347,7 +347,6 @@ static ShopTabu *shop_tabu_new(int n, long max_tenure, int stretch) {
 }
 static void shop_tabu_free(ShopTabu *T) { if (T->Z) { free(T->Z->e); free(T->Z->seq); free(T->Z); } free(T); }
 
-
 // Is the move tabu? Under the stretch tabu: would it put a held stretch back. Under the arc tabu: does it create an arc
 // that is forbidden (moving the job at `from` to `to` creates, for every position strictly between, the arc (that job,
 // moved job) when to > from and (moved job, that job) when to < from).
@@ -460,11 +459,11 @@ static int shop_segment_in(const Shop *S, int x, int stamp, int *path_out) {
 // segment tree over W's local indices holding r + p + q with the maximum and its operation at the root.
 // The worklist as a bucket queue over the key (a head or a tail, at most the makespan): O(1) push and pop, the next
 // non-empty bucket found in a bitmap word scan; an operation is queued at most once (re-queued after it is popped),
-// a key below the sweep pointer is clamped to it (order only keeps repeats rare, the empty queue is exactness).
-typedef struct { int *bucket, *next; char *in; uint64_t *bits; int cap, ptr, hi, n; } WQueue;
+// a key below the sweep pointer is clamped to it.
+typedef struct { int *bucket, *next; char *in; uint64_t *bits; int cap, ptr, n; } WQueue;
 static void wq_init(WQueue *Q, int cap, int nloc) {
     Q->cap = cap; Q->bucket = malloc(sizeof(int) * cap); for (int k = 0; k < cap; k++) Q->bucket[k] = -1;
-    Q->bits = calloc((cap + 63) / 64, sizeof(uint64_t)); Q->next = malloc(sizeof(int) * nloc); Q->in = calloc(nloc, 1); Q->ptr = 0; Q->hi = -1; Q->n = 0;
+    Q->bits = calloc((cap + 63) / 64, sizeof(uint64_t)); Q->next = malloc(sizeof(int) * nloc); Q->in = calloc(nloc, 1); Q->ptr = 0; Q->n = 0;
 }
 static void wq_free(WQueue *Q) { free(Q->bucket); free(Q->bits); free(Q->next); free(Q->in); }
 static inline void wq_push(WQueue *Q, int key, int i) {
@@ -472,7 +471,6 @@ static inline void wq_push(WQueue *Q, int key, int i) {
     if (key >= Q->cap) key = Q->cap - 1;   // the search can go above the start's makespan; the order only keeps repeats rare
     if (Q->n == 0) Q->ptr = key; else if (key < Q->ptr) key = Q->ptr;
     Q->in[i] = 1; Q->next[i] = Q->bucket[key]; Q->bucket[key] = i; Q->bits[key >> 6] |= 1ull << (key & 63);
-    if (key > Q->hi) Q->hi = key;
     Q->n++;
 }
 static inline int wq_pop(WQueue *Q) {
@@ -494,8 +492,8 @@ typedef struct {
     int *set, ns, stamp;   // W, in machine order
     int *loc;              // a W operation's index in set
     int *chg, nchg, *cst, cver;   // the local indices changed by the last move
-    // the compact window: W's values and links by local index, so the recompute streams from cache (seat 4's design;
-    // the global arrays at a million operations put every neighbour lookup in another cache line, 90 ns a value)
+    // the compact window: W's values and links by local index, so the recompute streams from cache (the global
+    // arrays at a million operations put every neighbour lookup in another cache line, 90 ns a value)
     int *lr, *lq, *lp;             // heads, tails, durations
     int *ljp, *ljs, *lmp, *lms;    // neighbours as local indices, -1 when outside W or absent
     int *bjp, *bjs, *bmp, *bms;    // the fixed value of a neighbour outside W: a predecessor's end, a successor's tail + p (0 when absent)
@@ -681,11 +679,11 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
                     if (tabu && !(est_true < best)) continue;
                     admissible++;
                     if (pick < 0 || moves[i].est < bestest) { pick = i; bestest = moves[i].est; ties = 1; }
-                    else if (moves[i].est == bestest && (int)((shop_rng(&S->rng) >> 33) % (uint64_t)++ties) == 0) pick = i;
+                    else if (moves[i].est == bestest && (int)((rng_next(&S->rng) >> 33) % (uint64_t)++ties) == 0) pick = i;
                 }
-                if (!admissible || (shop_kick && since > 0 && since % shop_kick == 0)) { pick = (int)((shop_rng(&S->rng) >> 33) % (uint64_t)nm); }
+                if (!admissible || (shop_kick && since > 0 && since % shop_kick == 0)) { pick = (int)((rng_next(&S->rng) >> 33) % (uint64_t)nm); }
                 const ShopMove *M = &moves[pick];
-                long tenure = L + (long)((shop_rng(&S->rng) >> 33) % (uint64_t)(L / 2 + 1));
+                long tenure = L + (long)((rng_next(&S->rng) >> 33) % (uint64_t)(L / 2 + 1));
                 shop_apply(S, T, M, it + tenure, it);
                 if (ulen == ucap) { ucap *= 2; ulog = realloc(ulog, sizeof(Undo) * ucap); }
                 ulog[ulen++] = (Undo){M->k, M->pb + M->from, M->pb + M->to};
@@ -734,12 +732,12 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     return best;
 }
 
-// Measurement B: `steps` tabu iterations from seq; out[0] steps, out[1] steps whose best-estimated move is not among the
-// exactly best, out[2] applied moves estimated to improve on the current makespan that did not, out[3] moves evaluated.
+// The estimate checked against the exact makespan: `steps` tabu iterations from seq; out[0] steps, out[1] steps whose
+// best-estimated move is not among the exactly best, out[2] applied moves estimated to improve on the current makespan
+// that did not, out[3] moves evaluated.
 void pfa_shop_estimate_check(int n, int m, const int *mach, const int *dur, const int *seq, long steps, uint64_t seed, long *out) {
     Shop *S = shop_new(n, m, mach, dur, seq), *C = shop_new(n, m, mach, dur, seq);
     shop_eval(S);
-    ShopTabu *T = calloc(1, sizeof(ShopTabu)); T->max_tenure = 1;
     int *path = malloc(sizeof(int) * S->N), *work = malloc(sizeof(int) * S->N);
     ShopMove *moves = malloc(sizeof(ShopMove) * 4 * S->N);
     long o[4] = {0};
@@ -762,7 +760,7 @@ void pfa_shop_estimate_check(int n, int m, const int *mach, const int *dur, cons
         o[0]++;
     }
     memcpy(out, o, sizeof(o));
-    shop_free(S); shop_free(C); free(T); free(path); free(work); free(moves);
+    shop_free(S); shop_free(C); free(path); free(work); free(moves);
 }
 
 // The tabu search from the given orders: at most `iters` iterations or `seconds` of CPU time (0: no limit), stopping
@@ -817,14 +815,14 @@ static int shop_search_run(ShopSearch *X, uint64_t until) {
             if (shop_move_tabu(S, T, &moves[i], it) && !(moves[i].est < best)) continue;   // aspiration: a tabu move that beats the best is allowed
             admissible++;
             if (pick < 0 || moves[i].est < bestest) { pick = i; bestest = moves[i].est; ties = 1; }
-            else if (moves[i].est == bestest && (int)((shop_rng(&S->rng) >> 33) % (uint64_t)++ties) == 0) pick = i;
+            else if (moves[i].est == bestest && (int)((rng_next(&S->rng) >> 33) % (uint64_t)++ties) == 0) pick = i;
         }
         if (!admissible || (shop_kick && since > 0 && since % shop_kick == 0)) {   // every move tabu, or the kick: a random move
-            st[2] += !admissible; pick = (int)((shop_rng(&S->rng) >> 33) % (uint64_t)nm); bestest = moves[pick].est;
+            st[2] += !admissible; pick = (int)((rng_next(&S->rng) >> 33) % (uint64_t)nm); bestest = moves[pick].est;
         }
         const ShopMove *M = &moves[pick];
         if (M->from + 1 == M->to || M->to + 1 == M->from) st[5]++;
-        long tenure = L + (long)((shop_rng(&S->rng) >> 33) % (uint64_t)(L / 2 + 1));
+        long tenure = L + (long)((rng_next(&S->rng) >> 33) % (uint64_t)(L / 2 + 1));
         int nx = 0;
         if (S->incr) { for (int p = M->pb; p < M->pb + M->len; p++) work[nx++] = S->opof[M->k * n + S->seq[M->k * n + p]]; }
         shop_apply(S, T, M, it + tenure, it);

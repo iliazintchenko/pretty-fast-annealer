@@ -6,7 +6,7 @@
 // The many small allocations of a search (its watch lists) come from the allocator's heap and are not covered: asking
 // for the heap as it grows was measured and gives nothing, since it grows in steps far smaller than a huge page.
 // Nothing that is computed changes: the gain is wall time at the same work. Included before the kernels, whose
-// malloc, calloc and realloc then go through here; a kernel file compiled without it allocates as before.
+// malloc, calloc and realloc then go through here; a kernel file compiled without it allocates as usual.
 #include <stdint.h>
 #include <stdlib.h>
 

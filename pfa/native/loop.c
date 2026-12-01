@@ -30,7 +30,7 @@
 //       turns: a slice is shortened by the balance, and a move whose balance covers the whole of its next slice sits
 //       that turn out. Over the run every move has its share of the work, and the longest uncuttable step sets the
 //       real length of a cycle (the rule "the next pull to the move furthest behind its share", in cycles). With
-//       carry 0 a late end is forgiven at once: the Max-SAT cycle as it was written.
+//       carry 0 a late end is forgiven at once (the Max-SAT cycle's way).
 //   The stall. A move is stalled when it says so after a slice, or, with `patience` set, when that many of its
 //       slices in a row brought nothing. It is then not asked, and its share of the cycle goes to the moves that are,
 //       until the best has fallen by another move's slice (the hand-over gives it the new state) or until the work
@@ -44,10 +44,9 @@
 //       whose `until` is never past `end` (a slice asked for after the end is given none); with `midstop`, stop() is
 //       read before every slice, for moves that do not know the class's target. A move that can run only at times
 //       says so through `ready`: one not ready is passed over that cycle.
-// The constants of the Max-SAT cycle are the defaults of loop_init(): a cycle of 4 nominal seconds, gains started
-// at 1 unit of cost a second with a floor of a thousandth under them, halves for the smoothing, no ledger, no
-// patience. With them, and moves that never report a stall, this is that cycle to the last count of work (Max-SAT's
-// three moves: the flips, the conflict-driven moves and the fold).
+// The defaults of loop_init() are the Max-SAT cycle's (maxsat_loop.c: the flips, the conflict-driven moves and the
+// fold): a cycle of 4 nominal seconds, gains started at 1 unit of cost a second with a floor of a thousandth under
+// them, halves for the smoothing, no ledger, no patience.
 #ifndef PFA_LOOP_C
 #define PFA_LOOP_C
 #include <math.h>
@@ -91,7 +90,7 @@ typedef struct Loop {
     int giveup;                   // every move stalled ends the loop (LOOP_STALLED); 0: the move whose wait is shortest is asked again at once
     uint64_t end;                 // the count the run ends at (UINT64_MAX: none)
     LoopMove *moves; int n;
-    long cycles; uint64_t falls;  // cycles made; slices in which the best fell
+    uint64_t falls;               // slices in which the best fell
     long paid;                    // turns sat out that paid some of a balance (carry): progress, though the clock does not move
 } Loop;
 
@@ -225,7 +224,6 @@ static int loop_run(Loop *L) {
             loop_slice(L, m, ask);
             asked++;
         }
-        L->cycles++;
         if (!asked) {   // every move is stalled
             if (L->giveup) return LOOP_STALLED;
             LoopMove *w = NULL;

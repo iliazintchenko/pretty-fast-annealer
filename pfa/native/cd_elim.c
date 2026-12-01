@@ -29,8 +29,6 @@
 #define EL_FILL UINT32_MAX         // the word a removed literal leaves; no header has this value
 #define EL_BVE 1                   // mode: elimination
 #define EL_SUB 2                   // backward subsumption and self-subsuming resolution
-#define EL_UNITS 4                 // nothing but the unit propagation (with neither of the above)
-#define EL_ALL 8                   // with EL_SUB: every clause of the formula checked once at the start, not only the new and the shortened
 
 static const int el_grow = 0;         // clauses an elimination may add
 static const int el_len = 100;         // the longest resolvent
@@ -45,7 +43,7 @@ static const int el_sublen = 100;      // a clause longer than this is not read 
 typedef struct { uint64_t at; uint32_t n, cap; } ELOcc;
 
 typedef struct EL {
-    int n, ok, mode, kn, sub;      // variables, 0 once refuted, EL_*, variables left for the kernel, clauses are queued for the backward check
+    int n, ok, kn, sub;            // variables, 0 once refuted, variables left for the kernel, clauses are queued for the backward check
     uint32_t *arena; uint64_t na, acap;
     ELOcc *occ; uint32_t *pool; uint64_t npool, pcap;   // per literal: the clauses holding it
     uint32_t *cnt;                 // per literal: the live ones
@@ -307,7 +305,7 @@ static void el_backward(EL *E, uint32_t c) {
 // never eliminated (the array is kept and freed by el_free).
 static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_t *frozen, int mode, uint64_t end_ticks) {
     EL *E = calloc(1, sizeof *E);
-    E->n = n; E->ok = 1; E->mode = mode; E->frozen = frozen;
+    E->n = n; E->ok = 1; E->frozen = frozen;
     size_t n1 = (size_t)n + 1;
     E->occ = calloc(2 * n1, sizeof *E->occ); E->cnt = calloc(2 * n1, sizeof *E->cnt); E->mark = calloc(2 * n1, sizeof *E->mark);
     E->val = malloc(2 * n1); memset(E->val, 2, 2 * n1);
@@ -339,19 +337,12 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     if (E->budget < el_floor) E->budget = el_floor;
     if (E->budget > el_cap) E->budget = el_cap;
     E->sub_budget = (uint64_t)(el_subshare * (double)E->budget);
-    E->end_ticks = end_ticks;   // in none of the budget's sums: the budget and the backward checks' share are as they were
+    E->end_ticks = end_ticks;   // in none of the budget's sums: the budget and the backward checks' share do not depend on it
     uint64_t unit = (uint64_t)(E->lits + E->live), check_at = 0; int64_t check_removed = 0;
 
-    E->sub = (mode & EL_SUB) && (mode & EL_ALL);   // without EL_ALL the clauses the first propagation shortens are not queued either
+    E->sub = 0;   // the clauses the first propagation shortens are not queued for the backward check
     el_propagate(E);
     E->sub = (mode & EL_SUB) != 0;
-    if (E->ok && (mode & EL_SUB) && (mode & EL_ALL)) {
-        for (uint64_t a = 0; a < E->na; ) {
-            if (E->arena[a] == EL_FILL) { a++; continue; }
-            if (!(E->arena[a] & EL_DEAD)) el_queue(E, (uint32_t)a);
-            a += 2 + (E->arena[a] >> EL_SHIFT);
-        }
-    }
     if (E->ok && (mode & EL_BVE)) {
         for (int v = 0; v < n; v++) if (el_can(E, v)) el_touch(E, v);
     }
