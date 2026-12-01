@@ -295,6 +295,96 @@ static void pool_edges(int nc, int m, const int *t, int *bn) {
     }
 }
 
+#include "fold_one.c"
+// The group fold of two sets of routes, a call of the one fold (fold_one.c): the variables are the customers, the
+// terms the routes (a route of a, a route of b), a term's variables the customers on it, its change of cost minus its
+// length for a route of a and plus its length for a route of b. A customer differs when its route differs (some
+// customer on it has other neighbours in the other set); the groups are then the routes of the two sets that share
+// customers, joined, and each group covers the same customers in both, so either reading of it is a set of routes
+// within the capacity when both sets are. The child is a with every group b has shorter: no descent, exact, O(n).
+// Both sets as the pool holds them: a cycle of the customers 0 .. nc - 1 and m depot copies nc .. nc + m - 1.
+typedef struct { int nr; int *start, *len, *seq, *rof, *nb; double *cost; unsigned char *diff; } GSet;   // routes in order; nb: 2 per customer, -1 the depot
+typedef struct { const GSet *A, *B; double *gain; } GCtx;
+
+static inline double gf_d(int nc, const double *x, const double *y, int round_mode, const double *dist, int i, int j) {   // i, j customers, or -1 the depot
+    if (dist) return dist[(long)(i + 1) * (nc + 1) + (j + 1)];
+    int p = i < 0 ? nc : i, q = j < 0 ? nc : j;
+    double dx = x[p] - x[q], dy = y[p] - y[q], r = sqrt(dx * dx + dy * dy);
+    return round_mode == 1 ? floor(r + 0.5) : round_mode == 2 ? ceil(r) : r;
+}
+
+static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *t) {
+    const int n = nc + m;
+    G->start = malloc(sizeof(int) * (m + 1)); G->len = malloc(sizeof(int) * (m + 1)); G->cost = malloc(sizeof(double) * (m + 1));
+    G->seq = malloc(sizeof(int) * nc); G->rof = malloc(sizeof(int) * nc); G->nb = malloc(sizeof(int) * 2 * nc);
+    G->diff = calloc(m + 1, 1); G->nr = 0;
+    int first = 0, k = 0;
+    while (t[first] < nc) first++;
+    for (int q = 1, open = 0, prev = -1; q <= n; q++) {
+        int c = t[(first + q) % n];
+        if (c >= nc) {   // a depot copy: the route under way ends
+            if (open) { G->nb[2 * prev + 1] = -1; G->cost[G->nr] += gf_d(nc, x, y, round_mode, dist, prev, -1); G->len[G->nr] = k - G->start[G->nr]; G->nr++; open = 0; }
+            prev = -1;
+            continue;
+        }
+        if (!open) { G->start[G->nr] = k; G->cost[G->nr] = 0.0; open = 1; }
+        G->cost[G->nr] += gf_d(nc, x, y, round_mode, dist, prev, c);
+        G->nb[2 * c] = prev; if (prev >= 0) G->nb[2 * prev + 1] = c;
+        G->seq[k++] = c; G->rof[c] = G->nr; prev = c;
+    }
+}
+static void gf_free(GSet *G) { free(G->start); free(G->len); free(G->cost); free(G->seq); free(G->rof); free(G->nb); free(G->diff); }
+
+static void gf_terms(void *ctx, int32_t v, PfaFold *F) {
+    const GCtx *X = ctx; const GSet *A = X->A, *B = X->B;
+    pfa_fold_term(F, A->seq + A->start[A->rof[v]], A->len[A->rof[v]], 0, A->rof[v]);
+    pfa_fold_term(F, B->seq + B->start[B->rof[v]], B->len[B->rof[v]], 0, A->nr + B->rof[v]);
+}
+static void gf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // u: always -1 (a route links its customers)
+    (void)u;
+    const GCtx *X = ctx;
+    X->gain[root] += term < X->A->nr ? -X->A->cost[term] : X->B->cost[term - X->A->nr];
+}
+static const PfaFoldClass gf_class = {gf_terms, gf_charge, NULL};
+
+// a, b: two sets of routes within the capacity. Writes to child a with every group of routes b has shorter and
+// returns its length; *taken the groups taken, *groups the groups (taken 0, and a's length, when the two do not
+// differ, nothing is shorter, or the child would need more than m routes).
+static double route_gfold(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b, int *child,
+                       int *taken, int *groups) {
+    GSet A, B;
+    gf_read(&A, nc, m, x, y, round_mode, dist, a); gf_read(&B, nc, m, x, y, round_mode, dist, b);
+    double total = 0.0, *gain = calloc(nc, sizeof(double));
+    int32_t *dv = malloc(sizeof(int32_t) * nc), nd = 0;
+    for (int r = 0; r < A.nr; r++) total += A.cost[r];
+    for (int c = 0; c < nc; c++) {
+        const int *p = A.nb + 2 * c, *q = B.nb + 2 * c;
+        if (!((p[0] == q[0] && p[1] == q[1]) || (p[0] == q[1] && p[1] == q[0]))) A.diff[A.rof[c]] = B.diff[B.rof[c]] = 1;
+    }
+    for (int c = 0; c < nc; c++) if (A.diff[A.rof[c]] || B.diff[B.rof[c]]) dv[nd++] = c;
+    *taken = *groups = 0;
+    if (nd) {
+        GCtx X = {&A, &B, gain};
+        PfaFold *F = pfa_fold_new(nc);
+        pfa_fold(F, &gf_class, &X, dv, nd);
+        int routes = 0, k = 0, dep = nc; double won = 0.0;
+        for (int32_t i = 0; i < nd; i++) if (pfa_fold_root(F, (uint32_t)dv[i]) == (uint32_t)dv[i]) { (*groups)++; if (gain[dv[i]] < -1e-9) { (*taken)++; won -= gain[dv[i]]; } }
+#define GF_TAKEN(G, r) ((G).diff[r] && gain[pfa_fold_root(F, (uint32_t)(G).seq[(G).start[r]])] < -1e-9)
+        for (int r = 0; r < A.nr; r++) routes += !GF_TAKEN(A, r);
+        for (int r = 0; r < B.nr; r++) routes += GF_TAKEN(B, r);
+        if (*taken && routes <= m) {
+            for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) { memcpy(child + k, A.seq + A.start[r], sizeof(int) * A.len[r]); k += A.len[r]; child[k++] = dep++; }
+            for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) { memcpy(child + k, B.seq + B.start[r], sizeof(int) * B.len[r]); k += B.len[r]; child[k++] = dep++; }
+            while (dep < nc + m) child[k++] = dep++;
+            total -= won;
+        } else *taken = 0;
+#undef GF_TAKEN
+        pfa_fold_end(F, dv, nd); pfa_fold_free(F);
+    }
+    gf_free(&A); gf_free(&B); free(gain); free(dv);
+    return total;
+}
+
 // `restarts` restarts of the loop. nn: nc x K candidate customers (0-based); dist: the (nc + 1)^2 distance matrix with
 // the depot first, or NULL. The pool has P members and room for a generation of G more: pool ((P + G) x n), plen
 // (INFINITY where empty) and dm ((P + G)^2) persist across calls. Returns the restarts after which the best changed.
@@ -341,6 +431,12 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
                 }
             }
             pool_offer(P, G, nc, m, pool, plen, t, len, bn, dm);
+            if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
+                for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
+                    int tk, gr; const double pl = plen[i];
+                    double c = route_gfold(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr);
+                    if (tk && c < fmin(pl, len) - 1e-9) pool_offer(P, G, nc, m, pool, plen, child, c, bn, dm);
+                }
         }
         if (plen[pool_best(PT, plen)] < best0 - 1e-9) improved++;
     }
