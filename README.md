@@ -350,7 +350,8 @@ whose tenure is drawn at every flip, instead of the scan and restarts. The rule 
 kernel's own choice of the array layout, and the mean field against the mean coupling. On the problems of this kind
 measured, the trajectory reaches the best states in fewer flips; with a short budget of flips it ends lower, and with
 a long one the two end level. Given the scan the same time or more, the cold move still ended lower on one of the two
-families measured and level on the other. Without fields, or on sparse problems, it has not been shown to do better.
+families measured and was not shown to differ on the other. Without fields, or on sparse problems, it has not been
+shown to do better.
 
 ## Implementation
 
@@ -479,9 +480,8 @@ more values:  v < n / 9 − 20        v: rows a move changes, the values other t
                                     neighbours, averaged over the n rows
 ```
 
-The constants are fitted to timings of both kernels on one machine (Apple M4). For spins that is fewer than about 3%
-of the couplings nonzero from a few hundred spins up; for variables with more values, about a tenth of the value
-pairs coupled.
+The constants are fitted to timings of both kernels on one machine: the sparse layout wins once only a small share of
+the couplings is nonzero, and that share is smaller for spins than for variables with more values.
 
 Memory comes before speed. The array kernels need the couplings as an n × n float64 array, 8 n² bytes. If that is
 more than half of the machine's memory, the kernel whose couplings take less memory runs: the sparse one when its
@@ -981,15 +981,7 @@ the clock decided whether it ran at all; the cores as one more move of the hybri
 encoded; and the clause-of-position array and flat occurrence ranges of the flip. The flip kernel built with the C
 library's generator reproduces its reference's flip sequence exactly.
 
-The standing, at equal wall on one core with the reference built and run on the same machine: on the part of the
-2026 anytime unweighted set measured so far, PFA's cost is below PASMaxSAT-c's on more instances than it is above
-and equal on the rest, and its evaluation score is higher; against Aperture-KBG only a few instances are measured.
-Against the evaluation's published results of every solver, which come from another machine and so only indicate:
-over the whole set PFA's score is above each solver's, it is at the best known cost on about half of the instances,
-and on a number of them its cost is below every published one. On some instances a solver is still lower, by a wide
-margin on a few with a rugged landscape where every solver's result swings from run to run, and on a few where a
-core-guided solver ends and PFA's cores do not; on an instance PFA finds no assignment within the limit where a
-single solver does. The class is open.
+The class is open.
 
 With soft clauses of unequal weights the same loop runs with the cost a weighted sum: the flip kernel on its weighted
 rules, Polosat and the passes with the heaviest soft clauses held first, a core adding its lightest clause to the
