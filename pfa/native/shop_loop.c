@@ -22,7 +22,7 @@ static long shop_inversions(int *v, int *tmp, int lo, int hi) {   // of v[lo..hi
 static long shop_arc_dist(int n, int m, const int *A, const int *B, int *work, uint64_t *count) {   // work: 3n ints
     int *posB = work, *v = work + n, *tmp = work + 2 * n;
     long d = 0;
-    *count += (uint64_t)n * m;
+    *count += SHOP_C_ARC(n) * (uint64_t)n * m;
     for (int k = 0; k < m; k++) {
         const int *a = A + k * n, *b = B + k * n;
         for (int p = 0; p < n; p++) posB[b[p]] = p;
@@ -37,7 +37,7 @@ static long shop_arc_dist(int n, int m, const int *A, const int *B, int *work, u
 // forces r_JP(v) >= r_JS(u) + p_JS(u)); heads are recomputed after. Returns 0 when no admissible inverted pair is left.
 static int shop_relink_step(Shop *S, const int *B, int *posB, uint64_t *rng) {
     const int n = S->n, m = S->m;
-    *S->work += (uint64_t)n * m;   // the scan for the inverted pairs
+    *S->work += SHOP_C_STEP * (uint64_t)n * m;   // the scan for the inverted pairs
     int cand_k = -1, cand_p = -1, seen = 0;
     for (int k = 0; k < m; k++) {
         const int *b = B + k * n, *a = S->seq + k * n;
@@ -131,8 +131,8 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
             int filled = 0;
             for (int i = 0; i < P; i++) filled += R->pcost[i] < 0x7fffffff;
             if (filled < P) {   // the pool fills first
-                if (filled == 0) { pfa_shop_start(n, m, R->mach, R->dur, rng_next(&R->rng), SHOP_STARTS, R->t); R->clock += (uint64_t)SHOP_STARTS * 3 * N; }   // the first member the best of the non-delay draws, the rest random for the pool's spread
-                else { pfa_shop_gt(n, m, R->mach, R->dur, rng_next(&R->rng), 0, R->t); R->clock += (uint64_t)N; }
+                if (filled == 0) { pfa_shop_start(n, m, R->mach, R->dur, rng_next(&R->rng), SHOP_STARTS, R->t); R->clock += pfa_shop_start_work(n, m, SHOP_STARTS); }   // the first member the best of the non-delay draws, the rest random for the pool's spread
+                else { pfa_shop_gt(n, m, R->mach, R->dur, rng_next(&R->rng), 0, R->t); R->clock += SHOP_C_GT(n) * (uint64_t)N; }
                 R->X = rl_search(R, R->cutoff); R->phase = RL_LONG;
                 break;
             }

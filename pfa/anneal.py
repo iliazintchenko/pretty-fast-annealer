@@ -205,6 +205,8 @@ _lib.pfa_shop_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c
 _lib.pfa_shop_start.restype = ctypes.c_int
 _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_long, _f64, _i64]
 _lib.pfa_shop_tabu_win.restype = ctypes.c_int
+_lib.pfa_shop_tabu_win_counted.argtypes = _lib.pfa_shop_tabu_win.argtypes + [ctypes.POINTER(ctypes.c_uint64)]   # the same, its work added to the last
+_lib.pfa_shop_tabu_win_counted.restype = ctypes.c_int
 _lib.pfa_from_one_hot.argtypes = [
     _f64_2d,  # one-hot couplings over all slots
     _f64,  # one-hot fields
@@ -1525,7 +1527,7 @@ SHOP_CUTOFF = 12500     # the long tabu search's cutoff, iterations without a ne
 SHOP_WINDOWS = 5000     # operations from which the search runs in time windows (when machines are at least half the jobs), one trajectory, a restart being SHOP_CUTOFF iterations
 SHOP_STARTS = 8         # non-delay Giffler-Thompson draws the first schedule is the best of (their spread is about two percent; 0.15 s each at a million operations)
 SHOP_WIDTH = 25.0       # the window's width in mean durations, times max(1, machines / jobs) (measured: 25 on 100x100, 30 on 1000x1000, 200 on 100x1000)
-SHOP_UNIT = 1e8         # counts of the relink's clock (heads and tails computed, operations scanned) in the loop's nominal second: a few tenths of a second on a laptop core, so a slice of the loop's cycle is a second or two
+SHOP_UNIT = 1e10        # counts of the shop's clock (memory traffic read off the code, sixteenths of a 64-byte line: shop.c's SHOP_C_*) in the loop's nominal second: 0.5 to 1 s of a laptop core (the relink 1.9e10 counts a second, the walk 1.0e10), so a slice of the loop's cycle is a few seconds
 
 
 def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed: int = 42) -> tuple[int, list[list[int]]]:

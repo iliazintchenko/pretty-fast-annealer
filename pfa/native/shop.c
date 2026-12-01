@@ -28,8 +28,8 @@ typedef struct {
     long affected;               // operations whose head or tail was recomputed, summed
     int cmax;
     uint64_t rng;
-    uint64_t own_work, *work;    // the clock: heads and tails computed, operations scanned (below); `work` points at the
-                                 // count it adds to, the Shop's own unless an owner (a restart) gives it one
+    uint64_t own_work, *work;    // the clock (SHOP_C_* below): `work` points at the count it adds to, the Shop's own
+                                 // unless an owner (a restart, a move of the loop) gives it one
 } Shop;
 
 static int shop_incr_threshold = 0x7fffffff;   // operations from which a move's recompute is incremental: off by default, since a critical move's
@@ -39,6 +39,52 @@ static int shop_all_ends = 0;              // 1: no front/back exclusion of N7 m
 static long shop_kick = 1000;              // a random move after this many iterations without a new best (Xie et al.'s rule has 200; 1000 measured better; 0: never)
 void pfa_shop_knob(int incr_threshold) { shop_incr_threshold = incr_threshold; }
 void pfa_shop_kick(long kick) { shop_kick = kick; }
+
+// The clock counts memory traffic, read off the code of each step, in sixteenths of a 64-byte line: a value of a
+// sequential sweep over an int array is 1, a value read or written at an index the code computes (a neighbour, a queue
+// or heap entry, a machine position) is a whole line, 16. No count is fitted to a time. Per step:
+//   SHOP_C_PASS   a full pass, per operation: 6 sequential (pos, indeg and topo in the first sweep, topo forward and
+//                 backward) and 14 lines: forward mpred, r, dur, r and dur of the machine predecessor, indeg, msucc,
+//                 indeg of the machine successor (the job neighbours share the operation's lines); backward q, msucc,
+//                 q and dur of the machine successor, dur, r
+//   SHOP_C_SET    a pass over a set (the incremental recompute, a window's sets), per operation: the pass's 14 lines,
+//                 the marks of the two neighbours in the degree step and in Kahn's (4 lines), 6 sequential
+//   SHOP_C_EST    an estimate: 6 lines for the block's outer neighbours (mpred, r, dur; msucc, q, dur), and per
+//                 operation of the block 3 lines (r and dur of the job predecessor, q of the job successor) and 4
+//                 sequential (the order, R, Q, the final scan)
+//   SHOP_C_CRIT   the critical path: per operation 4 lines (mpred, r and dur of the machine predecessor, r); per job
+//                 scanned for the path's end 2 lines (r and dur of its last operation)
+//   SHOP_C_STEP   a relink step's scan, per operation: 3 sequential (posB, the two orders) and 2 lines (posB at the
+//                 two jobs of the pair)
+//   SHOP_C_ARC    an arc distance, per operation: 2 sequential (posB, v), 1 line (posB at the job), and the merge
+//                 sort's 4 sequential (v and tmp read and written) per level, ceil(log2 n) levels
+//   SHOP_C_GT     a Giffler-Thompson draw, per operation: the heap's pop and push, ceil(log2 n) lines each, and 6
+//                 lines (the waiting list's unlink and link, the job's next, jfree, mfree, the machine's list head)
+//   SHOP_C_WIN    a window's entry (win_build), per operation of W: 12 sequential (set, the eleven local arrays) and
+//                 15 lines (r, q, dur; mark and loc of the job neighbours; mpred, msucc; mark and loc of the machine
+//                 neighbours; the ends of neighbours outside W)
+//   SHOP_C_WEVAL  a window's two passes (win_eval), per local operation: 8 sequential and 13 lines a pass (lr and lp of
+//                 the two neighbours, the two boundary values, the two predecessor links, lr written, the two
+//                 successor links, their two in-degrees)
+//   SHOP_C_POP    a pop of the window's worklist: 11 lines (the bucket, its next and the bitmap; the two neighbour
+//                 links, lr and lp of the two neighbours, the two boundary values); SHOP_C_CHG more when the value
+//                 changes: 28 lines (set and the global r or q written, the change marks, the two successor links,
+//                 and for each successor its head or tail read again (8) and its push (3))
+#define SHOP_C_PASS 230
+#define SHOP_C_SET 294
+#define SHOP_C_EST(len) (96 + 52 * (uint64_t)(len))
+#define SHOP_C_CRIT 64
+#define SHOP_C_CRITJOB 32
+#define SHOP_C_STEP 35
+#define SHOP_C_ARC(n) (18 + 4 * (uint64_t)shop_log2(n))
+#define SHOP_C_GT(n) (16 * (6 + 2 * (uint64_t)shop_log2(n)))
+#define SHOP_C_WIN 252
+#define SHOP_C_WEVAL 424
+#define SHOP_C_POP 176
+#define SHOP_C_CHG 448
+static inline int shop_log2(int n) { int k = 0; while ((1 << k) < n) k++; return k; }
+// The clock's count of pfa_shop_start's `draws` Giffler-Thompson draws, each with the full pass that scores it.
+uint64_t pfa_shop_start_work(int n, int m, int draws) { return (uint64_t)draws * (SHOP_C_GT(n) + SHOP_C_PASS) * (uint64_t)n * m; }
 
 static inline uint64_t shop_seed(uint64_t seed) { return (seed << 1) | 1; }   // an odd state per seed, distinct seeds distinct (or-ing in the low bit made seeds 2k and 2k+1 the same)
 
@@ -52,7 +98,7 @@ static inline int shop_tail(const Shop *S, int o) { return o < 0 ? 0 : S->q[o] +
 // Heads, tails and the makespan by one topological pass; returns 0 when the orders are cyclic.
 static int shop_eval(Shop *S) {
     const int N = S->N, m = S->m;
-    *S->work += 2 * (uint64_t)N;   // a head and a tail per operation
+    *S->work += SHOP_C_PASS * (uint64_t)N;
     int *indeg = S->indeg, *topo = S->topo, head = 0, tail = 0;
     for (int o = 0; o < N; o++) { indeg[o] = (o % m ? 1 : 0) + (S->pos[o] ? 1 : 0); if (!indeg[o]) topo[tail++] = o; }
     while (head < tail) {
@@ -90,7 +136,7 @@ static int shop_eval_incr(Shop *S, const int *X, int nx) {
             if (a >= 0 && mark[a] != stamp) { mark[a] = stamp; set[ns++] = a; }
             if (b >= 0 && mark[b] != stamp) { mark[b] = stamp; set[ns++] = b; }
         }
-        S->affected += ns; *S->work += (uint64_t)ns;
+        S->affected += ns; *S->work += SHOP_C_SET / 2 * (uint64_t)ns;   // one of the set pass's two directions
         for (int i = 0; i < ns; i++) {   // in-set degrees
             int o = set[i], a = pass ? shop_js(S, o) : shop_jp(S, o), b = pass ? shop_ms(S, o) : shop_mp(S, o);
             indeg[o] = (a >= 0 && mark[a] == stamp) + (b >= 0 && mark[b] == stamp);
@@ -224,8 +270,9 @@ int pfa_shop_start(int n, int m, const int *mach, const int *dur, uint64_t seed,
 // The critical path from the sink back along the predecessors attaining each head (the machine predecessor preferred,
 // for longer blocks); path_out in order from the source, returns its length.
 static int shop_critical(const Shop *S, int *path_out) {
-    int x = -1;
-    for (int j = 0; j < S->n && x < 0; j++) { int o = j * S->m + S->m - 1; if (S->r[o] + S->dur[o] == S->cmax) x = o; }
+    int x = -1, j = 0;
+    for (; j < S->n && x < 0; j++) { int o = j * S->m + S->m - 1; if (S->r[o] + S->dur[o] == S->cmax) x = o; }
+    *S->work += SHOP_C_CRITJOB * (uint64_t)j;
     int len = 0;
     while (x >= 0) {
         path_out[len++] = x;
@@ -235,7 +282,7 @@ static int shop_critical(const Shop *S, int *path_out) {
         else x = -1;
     }
     for (int i = 0; i < len / 2; i++) { int t = path_out[i]; path_out[i] = path_out[len - 1 - i]; path_out[len - 1 - i] = t; }
-    *S->work += (uint64_t)len;
+    *S->work += SHOP_C_CRIT * (uint64_t)len;
     return len;
 }
 
@@ -264,7 +311,7 @@ static int shop_estimate(const Shop *S, const int *blk, int len, int from, int t
         next = Q[i] + S->dur[o];
     }
     int est = 0;
-    *S->work += 2 * (uint64_t)len;   // a head and a tail per operation of the block
+    *S->work += SHOP_C_EST(len);
     for (int i = 0; i < len; i++) { int c = R[i] + S->dur[order[i]] + Q[i]; if (c > est) est = c; }
     if (len > 64) { free(R); free(Q); }
     return est;
@@ -409,6 +456,7 @@ static int shop_moves(const Shop *S, const int *path, int plen, ShopMove *moves,
 // its values: Kahn's pass within W counting in-W predecessors only. Returns max over W of r + p + q, or -1 on a cycle.
 static int shop_eval_set(Shop *S, const int *set, int ns, int stamp) {
     int *mark = S->mark, *indeg = S->indeg, *topo = S->topo;
+    *S->work += SHOP_C_SET * (uint64_t)ns;
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < ns; i++) {
             int o = set[i], a = pass ? shop_js(S, o) : shop_jp(S, o), b = pass ? shop_ms(S, o) : shop_mp(S, o);
@@ -510,6 +558,7 @@ static inline void win_link_mach(const Shop *S, Win *W, int i, int o) {   // the
 // The window's local arrays from the global state (the job links, the machine links, the values).
 static void win_build(const Shop *S, Win *W) {
     const int stamp = W->stamp;
+    *S->work += SHOP_C_WIN * (uint64_t)W->ns;
     for (int i = 0; i < W->ns; i++) {
         int o = W->set[i], jp = shop_jp(S, o), js = shop_js(S, o);
         W->lr[i] = S->r[o]; W->lq[i] = S->q[o]; W->lp[i] = S->dur[o];
@@ -526,6 +575,7 @@ static inline int win_tail(const Win *W, int i) { int a = W->ljs[i] >= 0 ? W->lq
 // tree built from the result. Returns max of r + p + q, or -1 on a cycle.
 static int win_eval(Shop *S, Win *W, int *indeg, int *topo) {
     const int ns = W->ns;
+    *S->work += SHOP_C_WEVAL * (uint64_t)ns;
     for (int pass = 0; pass < 2; pass++) {
         int head = 0, tail = 0;
         for (int i = 0; i < ns; i++) { indeg[i] = pass ? (W->ljs[i] >= 0) + (W->lms[i] >= 0) : (W->ljp[i] >= 0) + (W->lmp[i] >= 0); if (!indeg[i]) topo[tail++] = i; }
@@ -556,8 +606,9 @@ static void win_recompute(Shop *S, Win *W, int k, int pb, int len, long *nheads,
     for (int p = pb; p <= hi; p++) { int o = op[sq[p]]; if (S->mark[o] == stamp) { int i = W->loc[o]; wq_push(&W->q, W->lr[i], i); } }
     while (W->q.n) {   // a successor is queued only when its head will change (its new value read at once, two loads)
         int i = wq_pop(&W->q), h = win_head(W, i);
-        W->pops++;
+        W->pops++; *S->work += SHOP_C_POP;
         if (h == W->lr[i]) continue;
+        *S->work += SHOP_C_CHG;
         W->lr[i] = h; S->r[W->set[i]] = h; (*nheads)++;
         if (W->cst[i] != W->cver) { W->cst[i] = W->cver; W->chg[W->nchg++] = i; }
         int a = W->ljs[i], b = W->lms[i];
@@ -567,8 +618,9 @@ static void win_recompute(Shop *S, Win *W, int k, int pb, int len, long *nheads,
     for (int p = lo; p < pb + len; p++) { int o = op[sq[p]]; if (S->mark[o] == stamp) { int i = W->loc[o]; wq_push(&W->q, W->lq[i], i); } }
     while (W->q.n) {
         int i = wq_pop(&W->q), h = win_tail(W, i);
-        W->pops++;
+        W->pops++; *S->work += SHOP_C_POP;
         if (h == W->lq[i]) continue;
+        *S->work += SHOP_C_CHG;
         W->lq[i] = h; S->q[W->set[i]] = h; (*ntails)++;
         if (W->cst[i] != W->cver) { W->cst[i] = W->cver; W->chg[W->nchg++] = i; }
         int a = W->ljp[i], b = W->lmp[i];
@@ -603,9 +655,11 @@ static inline long shop_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTO
 // position carried across calls. stats (16): iterations, moves evaluated, windows searched, mismatches at the sweep
 // assertion, sweeps, new bests, |W| summed, the start's makespan, heads changed, tails changed, entry ns, recompute ns,
 // windows left by the iteration cap, segment+moves+selection ns, windows skipped (the path jumps them), worklist pops.
-int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
-                      int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats) {
+// counter: the count the search's work is added to (NULL: its own, discarded); pfa_shop_tabu_win_counted gives it.
+static int shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
+                         int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats, uint64_t *counter) {
     Shop *S = shop_new(n, m, mach, dur, seq_io);
+    if (counter) S->work = counter;
     if (!shop_eval(S)) { shop_free(S); return -1; }
     const int N = S->N, L = 10 + n / m;
     ShopTabu *T = shop_tabu_new(n, L + L / 2 + 1, 0);   // the windows keep the arc tabu
@@ -730,6 +784,15 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     if (stats) memcpy(stats, st, sizeof(st));
     shop_free(S); shop_tabu_free(T); free(path); free(work); free(moves); free(W.set); free(W.loc); free(W.cst); free(W.chg); free(lbuf); wq_free(&W.q); free(W.tree.val); free(W.tree.op); free(ulog);
     return best;
+}
+int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
+                      int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats) {
+    return shop_tabu_win(n, m, mach, dur, seq_io, seconds, iters, seed, best_seq, width, win_iters, win_idle, t0_io, stats, NULL);
+}
+// The same search with its work added to *work_io (the walk as a move of the one loop, on the relink's clock).
+int pfa_shop_tabu_win_counted(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
+                              int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats, uint64_t *work_io) {
+    return shop_tabu_win(n, m, mach, dur, seq_io, seconds, iters, seed, best_seq, width, win_iters, win_idle, t0_io, stats, work_io);
 }
 
 // The estimate checked against the exact makespan: `steps` tabu iterations from seq; out[0] steps, out[1] steps whose
