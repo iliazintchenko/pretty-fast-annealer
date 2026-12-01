@@ -192,6 +192,13 @@ _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 _lib.pfa_cover_search.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _u64, ctypes.c_int, ctypes.c_long, ctypes.c_double,
                                   ctypes.c_uint64, _i32, _i32, _f64]
 _lib.pfa_cover_search.restype = ctypes.c_long
+# the search resumable: open (V, E, the edges' ends, the set in/out, the weights in/out, target, seed, the best cover out,
+# the lowest state out) -> a run; a slice (the run, steps in all, work) -> the best size, stats (10); close
+_lib.pfa_cover_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _u64, ctypes.c_int, ctypes.c_uint64, _i32, _i32]
+_lib.pfa_cover_open.restype = ctypes.c_void_p
+_lib.pfa_cover_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64, _f64]
+_lib.pfa_cover_slice.restype = ctypes.c_long
+_lib.pfa_cover_close.argtypes = [ctypes.c_void_p]
 _u8 = np.ctypeslib.ndpointer(dtype=np.uint8, ndim=1, flags="C_CONTIGUOUS")
 # n, m, hard clauses, the clauses as literal ranges (off, lits), weights (0 hard), the occurrence order or None,
 # flips per try, flips in all, work in all (0: no limit), seconds, target, seed, the best assignment out, the trace
@@ -1667,6 +1674,9 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
         spent += count[0] - before
 
 
+COVER_UNIT = 1e9        # counts of the cover kernel's clock (entries read) in the loop's nominal second: about a third of a second of a laptop core on frb59, so a slice of the loop's cycle is a second or two
+
+
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
           target: int = 0) -> tuple[int, np.ndarray]:
     """
@@ -1688,13 +1698,17 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     inc = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, len(e), eu, ev, inc)
     w = np.ones(len(e), dtype=np.uint64)
-    best, low, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(8)
+    best, low, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
     kseed = int(np.random.default_rng(seed).integers(1, 2**63))
+    run = _lib.pfa_cover_open(V, len(e), eu, ev, inc, w, int(target), kseed, best, low)
 
-    def search(size, _, rng):   # the loop's one move: the kernel's search, which cannot yet be resumed, for the whole budget
-        return _lib.pfa_cover_search(V, len(e), eu, ev, inc, w, int(target), int(num_steps), 0.0, kseed, best, low, st), None, int(st[0]) or 1
+    def search(size, _, rng, left):   # the loop's one move: the kernel's search, resumed for the slice the loop gives it
+        return _lib.pfa_cover_slice(run, int(num_steps), int(left), st), None, int(st[9])
 
-    size, _ = _drive((V + 1, None, 0), [_Move(search, cost=int(num_steps))], int(num_steps), None)
+    try:   # the budget is num_steps kernel steps, the kernel's own end; the loop's clock is the entries the kernel reads
+        size, _ = _drive((V + 1, None, 0), [_Move(search, cut=True)], 2**63, None, unit=COVER_UNIT, end=lambda: st[8] > 0)
+    finally:
+        _lib.pfa_cover_close(run)
     return int(size), best
 
 

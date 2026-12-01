@@ -169,45 +169,111 @@ void pfa_cover_greedy(int V, int E, const int *eu, const int *ev, int *inc) {
     cov_free(&S); free(w);
 }
 
-// The search from the set inc (any set; its size is the level), with edge weights w (E 64-bit ints, carried between calls;
-// all ones for a fresh memory) and the vertex time stamps and configuration flags fresh. Runs until a cover of size
-// target, max_steps steps, or seconds; writes the smallest cover found to best_out (inc itself if none is complete),
-// returns its size (V + 1 if no cover was seen). inc is left at the search's end state, w at the end weights; low_out,
-// if given, the state with the fewest uncovered edges seen at the end level. stats: steps, best size, step of the
-// best, seconds, uncovered edges at the end, |C| at the end, forgettings, the fewest uncovered edges at the end level.
-long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, int target, long max_steps,
-                      double seconds, uint64_t seed, int *best_out, int *low_out, double *stats) {
-    double t0 = cov_now();
-    Cov S; cov_init(&S, V, E, eu, ev, inc, w, seed);
-    long best = V + 1, best_step = 0, min_nu = 1L << 60;      // min_nu: the fewest uncovered edges seen at the final level
+// The search, resumable. A run is opened on the set inc (any set; its size is the level) and the edge weights w (E
+// 64-bit ints, carried between runs; all ones for a fresh memory), with the vertex time stamps and configuration flags
+// fresh, and is then made in slices: each slice goes on from exactly where the last one stopped, so a run cut into
+// slices of any lengths is the run made in one (the same steps, the same draws, the same weights). Everything the
+// search reads between steps lives in the run: the graph's arrays, the set and both lists in their order (an
+// uncovered edge is drawn by its index in its list; the drop to the next level takes the first vertex of greatest
+// score in C's list), the scores, the stamps and the step count, the configuration flags, the vertex just added, the
+// generator, the weights' rule with its counter, the best cover and the fewest uncovered edges at the last level. A
+// slice reads no clock. It is cut only before a step, never between finding a cover and dropping to the next level.
+// The work a slice counts is the entries it reads: the removal scan (twice the size of C), the two neighbour passes,
+// the weights' rise (the uncovered edges), and a scaling of the weights and the level drops when they happen; the
+// opening counts its build, told with the first slice.
+// The run ends at a cover of size target or at max_steps steps in all (both read before every step); then every slice
+// returns at once. best_out gets the smallest cover found (inc itself if none is complete), low_out, if given, the state
+// with the fewest uncovered edges seen at the last level; inc is the search's state, w its weights.
+typedef struct {
+    Cov S;
+    int target, done; long best, best_step, min_nu;
+    int *best_out, *low_out;
+    uint64_t work, told, seed; long slices;
+} CovRun;
+
+CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, int target, uint64_t seed,
+                       int *best_out, int *low_out) {
+    CovRun *R = calloc(1, sizeof *R);
+    cov_init(&R->S, V, E, eu, ev, inc, w, seed);
+    R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out; R->seed = seed;
+    R->work = 2 * (uint64_t)E + (uint64_t)V + 2 * (uint64_t)E;        // the adjacency built, the scores from the weights
     memcpy(best_out, inc, V * sizeof(int));
-    for (;;) {
-        if (S.nu < min_nu) { min_nu = S.nu; if (low_out) memcpy(low_out, inc, V * sizeof(int)); }
-        if (S.nu == 0) {
-            if (S.nc < best) { best = S.nc; best_step = S.step; memcpy(best_out, inc, V * sizeof(int)); }
-            if (S.nc <= target) break;
-            cov_remove(&S, cov_argmax_c(&S));                     // one level down: drop the vertex of least loss
-            min_nu = S.nu; if (low_out) memcpy(low_out, inc, V * sizeof(int));
+    return R;
+}
+
+// One slice: steps until the run ends or `work` more units are counted (at least one step while the run goes on).
+// Returns the best cover's size (V + 1 while none). stats (10): steps, best size, step of the best, work so far,
+// uncovered edges now, |C| now, scalings of the weights, the fewest uncovered edges at the last level, 1 if the run has
+// ended, the work since the last slice told it (the first slice's includes the opening).
+long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
+    Cov *S = &R->S;
+    const uint64_t w0 = R->work;
+    const int V = S->V;
+#ifdef COV_BREAK_CUT   // a deliberately broken cut, for the test that must see it: the generator restarted at every slice
+    S->rng = ((R->seed ^ (uint64_t)R->slices) << 1) | 1;
+#endif
+    R->slices++;
+    while (!R->done) {
+        if (S->nu < R->min_nu) { R->min_nu = S->nu; if (R->low_out) memcpy(R->low_out, S->inc, V * sizeof(int)); }
+        if (S->nu == 0) {
+            if (S->nc < R->best) { R->best = S->nc; R->best_step = S->step; memcpy(R->best_out, S->inc, V * sizeof(int)); }
+            if (S->nc <= R->target) { R->done = 1; break; }
+            int v = cov_argmax_c(S);                              // one level down: drop the vertex of least loss
+            R->work += (uint64_t)S->nc + (uint64_t)(S->off[v + 1] - S->off[v]);
+            cov_remove(S, v);
+            R->min_nu = S->nu; if (R->low_out) memcpy(R->low_out, S->inc, V * sizeof(int));
             continue;
         }
-        if (S.step >= max_steps) break;
-        if (seconds > 0 && (S.step & 127) == 0 && cov_now() - t0 >= seconds) break;
-        int rv = cov_best_remove(&S);
-        cov_remove(&S, rv);
-        int e = S.ulist[cov_rnd(&S.rng, S.nu)], a = S.eu[e], b = S.ev[e], av;
-        if (!S.conf[a]) av = b;
-        else if (!S.conf[b]) av = a;
-        else av = (S.ds[a] > S.ds[b] || (S.ds[a] == S.ds[b] && S.ts[a] < S.ts[b])) ? a : b;
-        cov_add(&S, av);
-        S.ts[av] = S.ts[rv] = S.step; S.tsc[S.cpos[av]] = S.step;
-        S.tabu = av;
-        cov_weights(&S);
-        S.step++;
+        if (S->step >= max_steps) { R->done = 1; break; }
+        if (R->work - w0 >= work && R->work > w0) break;          // the cut: before a step, and after one at least
+        int rv = cov_best_remove(S);
+        R->work += 2 * (uint64_t)S->nc + (uint64_t)(S->off[rv + 1] - S->off[rv]);
+        cov_remove(S, rv);
+        int e = S->ulist[cov_rnd(&S->rng, S->nu)], a = S->eu[e], b = S->ev[e], av;
+        if (!S->conf[a]) av = b;
+        else if (!S->conf[b]) av = a;
+        else av = (S->ds[a] > S->ds[b] || (S->ds[a] == S->ds[b] && S->ts[a] < S->ts[b])) ? a : b;
+        R->work += (uint64_t)(S->off[av + 1] - S->off[av]) + (uint64_t)S->nu;
+        cov_add(S, av);
+        S->ts[av] = S->ts[rv] = S->step; S->tsc[S->cpos[av]] = S->step;
+        S->tabu = av;
+        long forgets = S->fw.forgets;
+        cov_weights(S);
+        if (S->fw.forgets != forgets) R->work += 3 * (uint64_t)S->E + (uint64_t)V + (uint64_t)S->nc;   // the scaling and the scores again
+        S->step++;
     }
     if (stats) {
-        stats[0] = (double)S.step; stats[1] = (double)best; stats[2] = (double)best_step; stats[3] = cov_now() - t0;
-        stats[4] = (double)S.nu; stats[5] = (double)S.nc; stats[6] = (double)S.fw.forgets; stats[7] = (double)min_nu;
+        stats[0] = (double)S->step; stats[1] = (double)R->best; stats[2] = (double)R->best_step; stats[3] = (double)R->work;
+        stats[4] = (double)S->nu; stats[5] = (double)S->nc; stats[6] = (double)S->fw.forgets; stats[7] = (double)R->min_nu;
+        stats[8] = R->done; stats[9] = (double)(R->work - R->told);
     }
-    cov_free(&S);
+    R->told = R->work;
+    return R->best;
+}
+
+void pfa_cover_close(CovRun *R) { cov_free(&R->S); free(R); }
+
+// The search in one call, for a harness with a wall limit: a run opened, sliced 128 steps at a time with the clock
+// read between slices (where the search read it before, every 128th step), closed. The arguments and stats as before:
+// steps, best size, step of the best, seconds, uncovered edges at the end, |C| at the end, scalings, the fewest
+// uncovered edges at the end level. With seconds 0 it is one slice.
+long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, int target, long max_steps,
+                      double seconds, uint64_t seed, int *best_out, int *low_out, double *stats) {
+    double t0 = cov_now(), st[10];
+    CovRun *R = pfa_cover_open(V, E, eu, ev, inc, w, target, seed, best_out, low_out);
+    if (seconds > 0)
+        while (!R->done && cov_now() - t0 < seconds) {
+            long until = (R->S.step / 128 + 1) * 128;
+            pfa_cover_slice(R, until < max_steps ? until : max_steps, UINT64_MAX, st);
+            if (until < max_steps) R->done = 0;                  // the 128-step stop is the harness's, not the run's end
+            if (R->S.step >= max_steps || R->best <= target) break;
+        }
+    else pfa_cover_slice(R, max_steps, UINT64_MAX, st);
+    long best = R->best;
+    if (stats) {
+        stats[0] = (double)R->S.step; stats[1] = (double)best; stats[2] = (double)R->best_step; stats[3] = cov_now() - t0;
+        stats[4] = (double)R->S.nu; stats[5] = (double)R->S.nc; stats[6] = (double)R->S.fw.forgets; stats[7] = (double)R->min_nu;
+    }
+    pfa_cover_close(R);
     return best;
 }
