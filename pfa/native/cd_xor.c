@@ -70,8 +70,8 @@ static long xr_groups(const XRec *rec, long nrec, XEq *eq) {
 // them, then the longer ones, then the units), so the elimination and what it returns are the same to the bit.
 static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits, uint64_t *work) {
     *doff = *dlits = NULL;
-    long nrec = 0, nlongc = 0;   // the clauses of two to XR_K literals; of them, three or more
-    for (int c = 0; c < nh; c++) { int k = off[c + 1] - off[c]; nrec += k >= 2 && k <= XR_K; nlongc += k >= 3 && k <= XR_K; }
+    long nlongc = 0;   // the clauses of three to XR_K literals
+    for (int c = 0; c < nh; c++) { int k = off[c + 1] - off[c]; nlongc += k >= 3 && k <= XR_K; }
     *work += (uint64_t)nh;
     if (nlongc < 4) return 0;
 

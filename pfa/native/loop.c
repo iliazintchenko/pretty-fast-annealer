@@ -11,7 +11,10 @@
 // Everything that is not a class's state or move is here and nowhere else:
 //   The clock. Every length, share and rate is read off the count, so a run is a function of the seed and the budget.
 //   The cycle. Each cycle every move is asked, in the table's order, for its share of `cycle` nominal seconds. A
-//       move's first slice may have a length of its own (`first`: the class knows what a first state costs).
+//       move's first slice may have a length of its own (`first`: the class knows what a first state costs), given
+//       as that many nominal seconds of counted work to the count. A move may be one the class makes at most once
+//       (`once`: after its first slice it is never asked again, and its share goes to the others), and a move may
+//       be one for the class's first state only (`until_fall`: it is not asked once a slice has lowered the best).
 //   The share. A move's gain is its slices' gain per nominal second of the work they took, smoothed by halves; its
 //       share is its gain over the sum of all the moves', with a floor under every move (1 / 4n: an eighth for two
 //       moves, so the other has at most seven eighths); the last move of the table has what the others leave. With
@@ -60,6 +63,8 @@ typedef struct LoopMove {
     int (*stalled)(void *ctx);
     double least;                 // the shortest slice the move is ever asked for, in nominal seconds (0: none)
     double first;                 // the length of its first slice, in nominal seconds (0: its share of the cycle)
+    int once;                     // asked at most once (a step that has nothing to give a second time)
+    int until_fall;               // asked only while no slice has lowered the best (a way to a first state)
     // the loop's own
     double gain, share;           // the smoothed gain per nominal second; the share of the cycle now
     uint64_t used, debt;          // the work of its slices in all; what it took beyond what it was given (carry)
@@ -119,13 +124,22 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     if (m->take) {
         // a count of work, the hand-over's cost taken from it, but half of it left to the move whatever that cost
         uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
-        if (L->end - w0 < w) w = L->end - w0;
         given = w;
+        // a balance is paid with the whole turn the cycle offers: near the end of the budget, a turn first cut to what
+        // is left would pay a little at a time, for as many empty cycles as the balance is long
         if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid += w > 0; return 0; } w -= m->debt; }   // a turn that pays nothing (a slice of no work) is not progress
+        if (L->end - w0 < w) w = L->end - w0;
         if (m->offer && m->take(m->ctx)) { m->offer = 0; m->takes++; }
         uint64_t now = L->clock(L->ctx), used = now - w0, left = used < w / 2 ? w - used : w / 2;
         if (L->end - now < left) left = L->end - now;
         until = now + left;
+    } else if (m->first > 0 && m->slices == 0) {
+        // the first slice: `first` nominal seconds as a count, to the count (the time the cycle allots is read off
+        // the clock in nominal seconds, and can end a count past it)
+        uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
+        given = w;
+        if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid += w > 0; return 0; } w -= m->debt; }
+        until = w > UINT64_MAX - w0 ? UINT64_MAX : w0 + w;
     } else {
         // the time the cycle allots, as a count
         until = loop_until(L, w0, want);
@@ -164,6 +178,9 @@ static void loop_shares(Loop *L) {
     L->moves[n - 1].share = 1.0 - head;
 }
 
+// A move that is never asked again: made once already, or for a first state when the best has fallen.
+static inline int loop_gone(const Loop *L, const LoopMove *m) { return (m->once && m->slices > 0) || (m->until_fall && L->falls > 0); }
+
 // The loop. Returns why it ended (LOOP_*).
 static int loop_run(Loop *L) {
     int n = L->n, idle = 0; long paid0;
@@ -175,8 +192,9 @@ static int loop_run(Loop *L) {
         int asked = 0, nout = 0; double live = 0, head = 0;
         for (int i = 0; i < n; i++) {
             LoopMove *m = &L->moves[i];
-            if (m->out && (L->falls != m->out_at || L->clock(L->ctx) >= m->wake)) { m->out = 0; m->wake = 0; }
-            if (m->out) nout++; else live += i < n - 1 ? m->share : 1.0 - head;
+            int gone = loop_gone(L, m);
+            if (!gone && m->out && (L->falls != m->out_at || L->clock(L->ctx) >= m->wake)) { m->out = 0; m->wake = 0; }
+            if (gone || m->out) nout++; else live += i < n - 1 ? m->share : 1.0 - head;
             head += m->share;
         }
         head = 0;   // the shares of the moves before this one, as the cycle hands them out: the last has 1 - head
@@ -184,6 +202,7 @@ static int loop_run(Loop *L) {
             LoopMove *m = &L->moves[i];
             double share = i < n - 1 ? m->share : 1.0 - head;
             head += m->share;
+            if (loop_gone(L, m)) { m->sat_out++; continue; }   // made once already, or for a first state that is there
             if (m->out) {   // stalled: back within the cycle when an earlier move has just lowered the best
                 if (L->falls == m->out_at) { m->sat_out++; continue; }
                 m->out = 0; m->wake = 0;
@@ -199,8 +218,9 @@ static int loop_run(Loop *L) {
         L->cycles++;
         if (!asked) {   // every move is stalled
             if (L->giveup) return LOOP_STALLED;
-            LoopMove *w = &L->moves[0];
-            for (int i = 1; i < n; i++) if (L->moves[i].wake < w->wake) w = &L->moves[i];
+            LoopMove *w = NULL;
+            for (int i = 0; i < n; i++) if (!loop_gone(L, &L->moves[i]) && (!w || L->moves[i].wake < w->wake)) w = &L->moves[i];
+            if (!w) return LOOP_STALLED;   // no move is left to ask
             w->out = 0; w->wake = 0;
             continue;
         }

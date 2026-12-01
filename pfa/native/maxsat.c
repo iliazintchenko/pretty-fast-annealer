@@ -268,7 +268,8 @@ static void ms_update_weights(MS *S) {
     if (S->partial) {
         uint64_t inc = S->hinc << S->shift;
         if (S->nfh == 0) MS_WORK(S, SOFT, (uint64_t)(S->m - S->nh));
-        fw_rise_by(S->cw, inc, S->fh, S->nfh, ms_hard_risen, S);
+        FW hard; fw_open(&hard, S->m, S->cw, 0, 0, 0);   // no limit: the hard clauses' weights only grow
+        fw_rise(&hard, S->fh, S->nfh, inc, NULL, ms_hard_risen, S);
         if (S->nfh == 0) {
             uint64_t sinc = S->sinc << S->shift;
             for (uint32_t c = S->nh; c < S->m; c++) {

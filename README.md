@@ -934,11 +934,13 @@ linked, under one loop.
   one value with propagation, the other value once on a conflict): on encodings of circuits they satisfy the
   formula outright where search needs very long. Their cost is usually poor, so one is kept as insurance and the
   search goes on. When there is no lucky assignment either, the search runs for a while with its decisions in the
-  order the variables are numbered and no activity: where a compiler has written the variables a model is made of
-  before those that follow from them (sums, comparisons, the objective), the search in that order decides what
-  determines the rest and propagation does the rest, where the activities draw it into the arithmetic and it finds
-  nothing in the whole limit. It helps on few encodings and finds nothing on most, so it is a stage with a budget. It is the lucky pass made complete, with learning in place of giving up, and it is
-  for the first model only: kept for the later calls it was measured worse. Before any of this the hard clauses'
+  order the variables are numbered, the least first, and no activity. On the few encodings where this finds a model
+  that the search by activity does not find in the whole limit, the controls say what does it: the order (with the
+  greatest index first, in a random order or by activities from a reset it finds nothing) and values mostly false
+  (with the values the first search leaves, or all false, it finds a model; with values all true, or drawn at random,
+  it does not, or only sometimes when as many are false). Why that order works on those encodings is not settled. It
+  finds nothing on most encodings, so it is a stage with a budget, and it is for the first model only: kept for the
+  later calls it was measured worse. Before any of this the hard clauses'
   parity constraints, when there are any, are solved as a linear system by Gaussian elimination (CryptoMiniSat's
   idea, as a preprocessing): what the system fixes or ties comes back as short clauses, and a formula that is a
   chain of parities, which neither search can do, is solved by them. Then

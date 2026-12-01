@@ -523,17 +523,18 @@ static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && ms_now(
 //            loop's rule: as much work as its slice took) or when another move has given an assignment (the best
 //            fell), and then it runs to the end of its budget: the whole budget, or half of what was left when a
 //            lucky assignment came first (the class's rule, as before). A model ends the stage of the first assignment.
-//   lucky    the lucky passes (cd.c), once: an assignment is the run's insurance, not the end of the stage.
-//   ordered  the search in index order for LP_ORDERED of work, once, and only when the lucky passes found nothing; a
-//            model ends the stage.
+//   lucky    the lucky passes (cd.c), a move the loop makes once: an assignment is the run's insurance, not the end
+//            of the stage.
+//   ordered  the search in index order for LP_ORDERED of work, made once, and only while no move has given an
+//            assignment (the loop's until_fall: after a lucky assignment it is not made); a model ends the stage.
 // The loop runs them with an uncut cycle and its stop read before every slice; a model of the search or of the ordered
-// search, the budget, or the formula refuted ends it. The work is the work of the nested stages to the count.
-typedef struct { LP *P; uint64_t end; double until; int r, lucky_ok, lucky_ran, ord_ran, found, refuted, slices; } LPFirst;
+// search, the budget, or the formula refuted ends it. "Once", "only before an assignment" and the first slice's
+// length to the count are the loop's rules (loop.c); what stays here is the search's half after a lucky assignment.
+typedef struct { LP *P; uint64_t end; double until; int r, found, refuted; } LPFirst;
 static double lpf_search(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd;
     if (lp_over(P)) { F->r = -1; return 0; }
     uint64_t lim = until == UINT64_MAX ? UINT64_MAX : S->work + (until - lp_work(P));   // the loop's count in the kernel's own
-    if (!F->slices++ && (uint64_t)LP_LUCKY != 0 && S->work + (uint64_t)LP_LUCKY < lim) lim = S->work + (uint64_t)LP_LUCKY;   // the loop's count of a nominal second can be one above it
     if (F->end && F->end < lim) lim = F->end;
     if (lim == UINT64_MAX) lim = 0;
     F->r = pfa_cd_solve(S, NULL, 0, -1, lim, F->until);
@@ -546,19 +547,14 @@ static double lpf_search(void *ctx, uint64_t until) {
 static int lpf_search_stalled(void *ctx) { return ((LPFirst *)ctx)->r == -1; }
 static double lpf_lucky(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd; (void)until;
-    if (F->lucky_ran) return 0;
-    F->lucky_ran = 1;
     if (!pfa_cd_lucky(S, NULL)) return 0;
     pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 6);
-    F->lucky_ok = 1;
     if (F->end) F->end = S->work + (F->end - S->work) / 2;   // the search keeps half of what is left
     if (F->until != 0) F->until = ms_now() + (F->until - ms_now()) / 2;
     return 1;
 }
 static double lpf_ordered(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd; (void)until;
-    if (F->ord_ran || F->lucky_ok || lp_over(P)) { F->ord_ran = 1; return 0; }
-    F->ord_ran = 1;
     uint64_t o_end = S->work + (uint64_t)LP_ORDERED;
     if (F->end && F->end < o_end) o_end = F->end;
     pfa_cd_order(S, 1);
@@ -570,7 +566,6 @@ static double lpf_ordered(void *ctx, uint64_t until) {
     F->found = 1;
     return 1;
 }
-static int lpf_once(void *ctx) { (void)ctx; return 1; }   // a move made once is stalled after it
 static int lpf_stop(void *ctx) { LPFirst *F = ctx; return F->found || F->refuted || lp_over(F->P); }
 static uint64_t lpf_clock(void *ctx) { return lp_work(((LPFirst *)ctx)->P); }
 
@@ -670,10 +665,10 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     // the first model: the stages of the first assignment as moves of the loop (above)
     int done = 0;
     if (P->best < 0) {
-        LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0, 0, 0, 0};
+        LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0};
         LoopMove st[3] = {{"search", &F, lpf_search, NULL, lpf_search_stalled, 0, (double)LP_LUCKY / LP_SEC},
-                          {"lucky", &F, lpf_lucky, NULL, lpf_once, 0, 0},
-                          {"ordered", &F, lpf_ordered, NULL, lpf_once, 0, 0}};
+                          {"lucky", &F, lpf_lucky, NULL, NULL, 0, 0, 1, 0},
+                          {"ordered", &F, lpf_ordered, NULL, NULL, 0, 0, 1, 1}};
         Loop Lf;
         loop_init(&Lf, lpf_clock, lpf_stop, &F, LP_SEC, P->wend, st, LP_LUCKY ? 3 : 1);
         Lf.cycle = INFINITY; Lf.midstop = 1;

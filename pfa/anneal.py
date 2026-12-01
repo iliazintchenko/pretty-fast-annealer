@@ -171,8 +171,8 @@ _lib.pfa_colour_start.restype = ctypes.c_long
 _lib.pfa_colour_gen.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i64, _u64, ctypes.c_long, _i32, _f64]
 _lib.pfa_colour_gen.restype = ctypes.c_long
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
-# V, E, the edges' ends, the set in/out, the weights in/out, target, steps, seconds, seed, the best cover out, the lowest state out, stats
-_lib.pfa_cover_search.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.c_int, ctypes.c_long, ctypes.c_double,
+# V, E, the edges' ends, the set in/out, the weights in/out (64-bit), target, steps, seconds, seed, the best cover out, the lowest state out, stats
+_lib.pfa_cover_search.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _u64, ctypes.c_int, ctypes.c_long, ctypes.c_double,
                                   ctypes.c_uint64, _i32, _i32, _f64]
 _lib.pfa_cover_search.restype = ctypes.c_long
 _u8 = np.ctypeslib.ndpointer(dtype=np.uint8, ndim=1, flags="C_CONTIGUOUS")
@@ -528,24 +528,29 @@ class _Move:
     the best after it and the work it took; cost is the work of a pull when that is known before it is made (0: not
     known): a pull is then made only if it fits in what is left. A move with cut set can be stopped: go is then called
     as go(energy, state, rng, left) and works about `left` more (the slice the loop gives it). take, when given, is the
-    hand-over, take(energy, state, rng) -> work: the move brings its own state to the best (the loop calls it when
-    another move has lowered the best since)."""
+    hand-over, take(energy, state, rng) -> (taken, work): the move brings its own state to the best, or declines
+    (taken False: the offer stands, and is made again at its next slice); the loop offers it at the move's first slice
+    and when another move has lowered the best since. stalled, when given, stalled() -> bool after a slice: the move
+    brings nothing more from where it stands (the loop gives its time to the others until the best falls)."""
 
-    def __init__(self, go, cost=0, take=None, cut=False):
-        self.go, self.cost, self.take, self.cut = go, cost, take, cut
+    def __init__(self, go, cost=0, take=None, cut=False, stalled=None):
+        self.go, self.cost, self.take, self.cut, self.stalled = go, cost, take, cut, stalled
 
 
-def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.0, floor=1e-3, carry=0, gain_unit=1.0, books=None):
+def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.0, floor=1e-3, carry=0, patience=0, gain_unit=1.0,
+           books=None):
     """The class's first state, (energy, state, work), and its table of moves, run under the solver's one loop
-    (pfa_loop in loop.c): the clock is the work the moves report, the budget its end, and every rule of the loop (the
-    cycle, the shares by gain, the hand-over, the stall) is loop.c's. A pull that is not cut is a whole restart.
-    The run also ends when a move whose pull has a known cost would not fit in what is left, and at an energy that
-    reaches the target. The loop's settings: unit, the work of a nominal second; cycle, nominal seconds of a cycle;
-    gain0, the gain every move starts with, and floor, the floor under the gains as a part of it, both in the units
-    of the cost times gain_unit; carry, the balance of moves that end late (see loop.c). The defaults are the
-    one-move loop's (and the Max-SAT cycle's). books, a dict when given, gets the first state's work and energy
-    ("first"), the work spent ("spent"), the best after every slice that lowered it ("log": (work, energy)) and the
-    loop's books per move ("moves"). Returns (energy, state)."""
+    (pfa_loop in loop.c): the clock is the work the moves report, the budget its end. The cycle, the shares by gain,
+    the hand-over (each move's take, its decision passed on) and the stall (each move's stalled, and `patience` slices
+    in a row without a gain) are loop.c's. A pull that is not cut is a whole restart. The run also ends when a move
+    whose pull has a known cost would not fit in what is left, and at an energy that reaches the target. The loop's
+    settings: unit, the work of a nominal second; cycle, nominal seconds of a cycle; gain0, the gain every move starts
+    with, and floor, the floor under the gains as a part of it, both in the units of the cost times gain_unit; carry,
+    the balance of moves that end late (see loop.c). The defaults are the one-move loop's (and the Max-SAT cycle's).
+    With one move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as
+    its pulls in a row. books, a dict when given, gets the first state's work and energy ("first"), the work spent
+    ("spent"), the best after every slice that lowered it ("log": (work, energy)) and the loop's books per move
+    ("moves": work, slices, turns passed over, hand-overs taken, last share, last gain). Returns (energy, state)."""
     box = {"e": first[0], "x": first[1], "spent": first[2], "error": None}
     log = []
 
@@ -572,12 +577,25 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.
     def taker(m):
         def f(ctx):
             if box["error"] is not None:
-                return 1
+                return 0
             try:
-                box["spent"] += m.take(box["e"], box["x"], rng)
+                taken, work = m.take(box["e"], box["x"], rng)
+                box["spent"] += work
+                return int(bool(taken))   # declined: the offer stands (loop.c)
             except BaseException as err:
                 box["error"] = err
-            return 1
+                return 0
+        return _L_FLAG(f)
+
+    def flag(fn):
+        def f(ctx):
+            if box["error"] is not None:
+                return 0
+            try:
+                return int(bool(fn()))
+            except BaseException as err:
+                box["error"] = err
+                return 0
         return _L_FLAG(f)
 
     def stop(ctx):
@@ -587,9 +605,10 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.
     n = len(moves)
     slices = (_L_SLICE * n)(*[slicer(m) for m in moves])
     takes = (_L_FLAG * n)(*[taker(m) if m.take else _L_FLAG() for m in moves]) if any(m.take for m in moves) else None
+    stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
     out = (ctypes.c_double * (6 * n))()
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
-    _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), unit, cycle, gain0, floor, carry, 0, int(budget), n, slices, takes, None, None, None,
+    _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), unit, cycle, gain0, floor, carry, patience, int(budget), n, slices, takes, stalls, None, None,
                   ctypes.cast(out, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
@@ -1581,7 +1600,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     inc = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, len(e), eu, ev, inc)
-    w = np.ones(len(e), dtype=np.int32)
+    w = np.ones(len(e), dtype=np.uint64)
     best, low, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(8)
     kseed = int(np.random.default_rng(seed).integers(1, 2**63))
 

@@ -21,7 +21,7 @@ typedef struct {
     const int *eu, *ev;          // the edges' ends
     int *off, *nbr, *ned;        // CSR adjacency: neighbours and the index of the edge to each
     int *inc;                    // 1 if in C
-    int *w;                      // edge weights (bounded: the mean is kept under V/2 by the forgetting)
+    uint64_t *w;                 // edge weights (bounded: the mean is kept under V/2 by the forgetting, so a score is an int)
     int *ds;                     // scores (bounded by a vertex's weighted degree)
     int *conf;                   // configuration changed since the vertex left C
     long *ts;                    // step of the vertex's last move
@@ -51,8 +51,8 @@ static void cov_add(Cov *S, int v) {
     S->inc[v] = 1; S->ds[v] = -S->ds[v];
     for (int i = S->off[v]; i < S->off[v + 1]; i++) {
         int n = S->nbr[i], e = S->ned[i];
-        if (!S->inc[n]) { S->ds[n] -= S->w[e]; S->conf[n] = 1; cov_cover(S, e); }
-        else { S->ds[n] += S->w[e]; S->dsc[S->cpos[n]] += S->w[e]; }
+        if (!S->inc[n]) { S->ds[n] -= (int)S->w[e]; S->conf[n] = 1; cov_cover(S, e); }
+        else { S->ds[n] += (int)S->w[e]; S->dsc[S->cpos[n]] += (int)S->w[e]; }
     }
     cov_cadd(S, v);
 }
@@ -61,8 +61,8 @@ static void cov_remove(Cov *S, int v) {
     S->inc[v] = 0; S->ds[v] = -S->ds[v]; S->conf[v] = 0;
     for (int i = S->off[v]; i < S->off[v + 1]; i++) {
         int n = S->nbr[i], e = S->ned[i];
-        if (!S->inc[n]) { S->ds[n] += S->w[e]; S->conf[n] = 1; cov_uncover(S, e); }
-        else { S->ds[n] -= S->w[e]; S->dsc[S->cpos[n]] -= S->w[e]; }
+        if (!S->inc[n]) { S->ds[n] += (int)S->w[e]; S->conf[n] = 1; cov_uncover(S, e); }
+        else { S->ds[n] -= (int)S->w[e]; S->dsc[S->cpos[n]] -= (int)S->w[e]; }
     }
     cov_cdel(S, v);
 }
@@ -74,8 +74,8 @@ static void cov_rescore(Cov *S) {
     for (int e = 0; e < S->E; e++) {
         int a = S->eu[e], b = S->ev[e], c = S->inc[a] + S->inc[b];
         S->upos[e] = -1;
-        if (c == 0) { S->ds[a] += S->w[e]; S->ds[b] += S->w[e]; cov_uncover(S, e); }
-        else if (c == 1) S->ds[S->inc[a] ? a : b] -= S->w[e];
+        if (c == 0) { S->ds[a] += (int)S->w[e]; S->ds[b] += (int)S->w[e]; cov_uncover(S, e); }
+        else if (c == 1) S->ds[S->inc[a] ? a : b] -= (int)S->w[e];
     }
     for (int v = 0; v < S->V; v++) { S->cpos[v] = -1; if (S->inc[v]) cov_cadd(S, v); }
 }
@@ -85,19 +85,19 @@ static void cov_resum(Cov *S) {
     for (int v = 0; v < S->V; v++) S->ds[v] = 0;
     for (int e = 0; e < S->E; e++) {
         int a = S->eu[e], b = S->ev[e], c = S->inc[a] + S->inc[b];
-        if (c == 0) { S->ds[a] += S->w[e]; S->ds[b] += S->w[e]; }
-        else if (c == 1) S->ds[S->inc[a] ? a : b] -= S->w[e];
+        if (c == 0) { S->ds[a] += (int)S->w[e]; S->ds[b] += (int)S->w[e]; }
+        else if (c == 1) S->ds[S->inc[a] ? a : b] -= (int)S->w[e];
     }
     for (int i = 0; i < S->nc; i++) S->dsc[i] = S->ds[S->clist[i]];
 }
 
-static void cov_risen(void *ctx, int e) { Cov *S = ctx; S->ds[S->eu[e]]++; S->ds[S->ev[e]]++; }   // both ends outside C: no mirror
+static void cov_risen(void *ctx, uint32_t e, uint64_t d) { Cov *S = ctx; S->ds[S->eu[e]] += (int)d; S->ds[S->ev[e]] += (int)d; }   // both ends outside C: no mirror
 
 static void cov_weights(Cov *S) {
-    if (fw_rise(&S->fw, S->ulist, S->nu, cov_risen, S)) cov_resum(S);
+    if (fw_rise(&S->fw, (const uint32_t *)S->ulist, (uint32_t)S->nu, 1, NULL, cov_risen, S)) cov_resum(S);
 }
 
-static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *inc, int *w, uint64_t seed) {
+static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, uint64_t seed) {
     S->V = V; S->E = E; S->eu = eu; S->ev = ev; S->inc = inc; S->w = w;
     S->off = calloc(V + 1, sizeof(int)); S->nbr = malloc(2L * E * sizeof(int)); S->ned = malloc(2L * E * sizeof(int));
     for (int e = 0; e < E; e++) { S->off[eu[e] + 1]++; S->off[ev[e] + 1]++; }
@@ -157,7 +157,7 @@ long pfa_cover_uncovered(int E, const int *eu, const int *ev, const int *inc) {
 // NuMVC's greedy start: the vertex covering the most uncovered edges added until every edge is covered (ties to the
 // lowest index). inc is written.
 void pfa_cover_greedy(int V, int E, const int *eu, const int *ev, int *inc) {
-    int *w = malloc(E * sizeof(int));
+    uint64_t *w = malloc(E * sizeof(uint64_t));
     for (int e = 0; e < E; e++) w[e] = 1;
     for (int v = 0; v < V; v++) inc[v] = 0;
     Cov S; cov_init(&S, V, E, eu, ev, inc, w, 1);
@@ -169,13 +169,13 @@ void pfa_cover_greedy(int V, int E, const int *eu, const int *ev, int *inc) {
     cov_free(&S); free(w);
 }
 
-// The search from the set inc (any set; its size is the level), with edge weights w (E ints, carried between calls;
+// The search from the set inc (any set; its size is the level), with edge weights w (E 64-bit ints, carried between calls;
 // all ones for a fresh memory) and the vertex time stamps and configuration flags fresh. Runs until a cover of size
 // target, max_steps steps, or seconds; writes the smallest cover found to best_out (inc itself if none is complete),
 // returns its size (V + 1 if no cover was seen). inc is left at the search's end state, w at the end weights; low_out,
 // if given, the state with the fewest uncovered edges seen at the end level. stats: steps, best size, step of the
 // best, seconds, uncovered edges at the end, |C| at the end, forgettings, the fewest uncovered edges at the end level.
-long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, int *w, int target, long max_steps,
+long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, int target, long max_steps,
                       double seconds, uint64_t seed, int *best_out, int *low_out, double *stats) {
     double t0 = cov_now();
     Cov S; cov_init(&S, V, E, eu, ev, inc, w, seed);
