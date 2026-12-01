@@ -3,20 +3,20 @@
 // route a loop at it); the edges of one and not the other form alternating cycles; each cycle applied to A alone
 // (A's edges of it out, B's in) gives a child when every resulting cycle passes through the depot, and the child of
 // the least penalised cost is written out as a cycle with depot copies. Returns that cost, INFINITY when no cycle gives
-// a child.
-typedef struct { int a, b; } REdge;
+// a child. The cycles are walked by alternating.c, as tours' are.
+#include "alternating.c"
 static int redge_cmp(const void *p, const void *q) {
-    const REdge *x = p, *y = q;
+    const PfaEdge *x = p, *y = q;
     return x->a != y->a ? x->a - y->a : x->b - y->b;
 }
 
-static void rfold_edges(int n, int nc, const int *t, REdge *E) {   // the cycle's edges on the depot graph, sorted
+static void rfold_edges(int n, int nc, const int *t, PfaEdge *E) {   // the cycle's edges on the depot graph, sorted
     for (int p = 0; p < n; p++) {
         int u = t[p], v = t[p + 1 == n ? 0 : p + 1];
         u = u < nc ? u + 1 : 0; v = v < nc ? v + 1 : 0;
         E[p].a = u < v ? u : v; E[p].b = u < v ? v : u;
     }
-    qsort(E, n, sizeof(REdge), redge_cmp);
+    qsort(E, n, sizeof(PfaEdge), redge_cmp);
 }
 
 // The routes of a child given by the customers' neighbours nb (2 per customer) and the depot's edge counts dep (per
@@ -51,6 +51,38 @@ static double rfold_routes(const LS *S, const int *nb, int *dep, int nc, int m, 
     return cost;
 }
 
+// a cycle applied to A (its A-edges out, its B-edges in), the routes evaluated and kept when the least
+typedef struct {
+    const LS *S;
+    const PfaEdge *GA, *GB;
+    const int *nb, *dep;
+    int *nb2, *dep2, nc, m, *rt, *best_rt;
+    double *result;
+    int *best_k;
+} RChild;
+
+static void rfold_child(void *ctx, const int *es, int from, int len) {
+    RChild *C = ctx;
+    const int N = C->nc + 1;
+    int *nb2 = C->nb2, *dep2 = C->dep2;
+    memcpy(nb2, C->nb, sizeof(int) * 2 * N); memcpy(dep2, C->dep, sizeof(int) * N);
+    for (int q = from; q < len; q++) if (q % 2 == 0) {   // A's edges out
+        int u = C->GA[es[q]].a, v = C->GA[es[q]].b;
+        if (u == 0) dep2[v]--;
+        else { if (nb2[2 * u] == v) nb2[2 * u] = -1; else nb2[2 * u + 1] = -1; }
+        if (v && v != u) { if (nb2[2 * v] == u) nb2[2 * v] = -1; else nb2[2 * v + 1] = -1; }
+    }
+    for (int q = from; q < len; q++) if (q % 2 == 1) {   // B's edges in
+        int u = C->GB[es[q]].a, v = C->GB[es[q]].b;
+        if (u == 0) dep2[v]++;
+        else { if (nb2[2 * u] < 0) nb2[2 * u] = v; else nb2[2 * u + 1] = v; }
+        if (v && v != u) { if (nb2[2 * v] < 0) nb2[2 * v] = u; else nb2[2 * v + 1] = u; }
+    }
+    int nroutes = 0;
+    double cost = rfold_routes(C->S, nb2, dep2, C->nc, C->m, C->rt, &nroutes);
+    if (cost < *C->result) { *C->result = cost; *C->best_k = C->nc + nroutes; memcpy(C->best_rt, C->rt, sizeof(int) * *C->best_k); }
+}
+
 double pfa_route_fold(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                       const int *a, const int *b, int *out, uint64_t seed, const double *dist) {
     const int n = nc + m, N = nc + 1;
@@ -61,7 +93,7 @@ double pfa_route_fold(int nc, int m, const double *x, const double *y, int round
     xs[0] = x[nc]; ys[0] = y[nc]; dem[0] = 0;
     for (int c = 0; c < nc; c++) { xs[c + 1] = x[c]; ys[c + 1] = y[c]; dem[c + 1] = demand[c]; }
     S.x = xs; S.y = ys; S.dem = dem;
-    REdge *EA = malloc(sizeof(REdge) * n), *EB = malloc(sizeof(REdge) * n), *GA = malloc(sizeof(REdge) * n), *GB = malloc(sizeof(REdge) * n);
+    PfaEdge *EA = malloc(sizeof(PfaEdge) * n), *EB = malloc(sizeof(PfaEdge) * n), *GA = malloc(sizeof(PfaEdge) * n), *GB = malloc(sizeof(PfaEdge) * n);
     rfold_edges(n, nc, a, EA); rfold_edges(n, nc, b, EB);
     int na = 0, nb_ = 0;
     for (int i = 0, j = 0; i < n || j < n;) {   // the symmetric difference by a merge
@@ -79,74 +111,14 @@ double pfa_route_fold(int nc, int m, const double *x, const double *y, int round
     }
     int *nb2 = malloc(sizeof(int) * 2 * N), *dep2 = malloc(sizeof(int) * N), *rt = malloc(sizeof(int) * (n + m + 1)), *best_rt = malloc(sizeof(int) * (n + m + 1));
     int best_k = 0;
-    if (na > 0) {
-        // incidence of the difference edges, per side
-        int *stA = calloc(N + 1, sizeof(int)), *stB = calloc(N + 1, sizeof(int));
-        for (int e = 0; e < na; e++) { stA[GA[e].a + 1]++; if (GA[e].b != GA[e].a) stA[GA[e].b + 1]++; }
-        for (int e = 0; e < nb_; e++) { stB[GB[e].a + 1]++; if (GB[e].b != GB[e].a) stB[GB[e].b + 1]++; }
-        for (int v = 0; v < N; v++) { stA[v + 1] += stA[v]; stB[v + 1] += stB[v]; }
-        int *incA = malloc(sizeof(int) * stA[N]), *incB = malloc(sizeof(int) * stB[N]), *fa = calloc(N, sizeof(int)), *fb = calloc(N, sizeof(int));
-        for (int e = 0; e < na; e++) { incA[stA[GA[e].a] + fa[GA[e].a]++] = e; if (GA[e].b != GA[e].a) incA[stA[GA[e].b] + fa[GA[e].b]++] = e; }
-        for (int e = 0; e < nb_; e++) { incB[stB[GB[e].a] + fb[GB[e].a]++] = e; if (GB[e].b != GB[e].a) incB[stB[GB[e].b] + fb[GB[e].b]++] = e; }
-        unsigned char *usedA = calloc(na, 1), *usedB = calloc(nb_ > 0 ? nb_ : 1, 1);
-        int *path = malloc(sizeof(int) * (na + nb_ + 1)), *ptype = malloc(sizeof(int) * (na + nb_ + 1));
-        int *posA = malloc(sizeof(int) * N), *posB = malloc(sizeof(int) * N), *perm = malloc(sizeof(int) * N);
+    if (na > 0) {   // the walk from every node in a random order
+        int *perm = malloc(sizeof(int) * N);
         uint64_t rng = seed | 1;
         for (int v = 0; v < N; v++) perm[v] = v;
         for (int v = N - 1; v > 0; v--) { int r = (int)((rng_next(&rng) >> 33) % (uint64_t)(v + 1)); int t = perm[v]; perm[v] = perm[r]; perm[r] = t; }
-        for (int si = 0; si < N; si++) {
-            const int s = perm[si];
-            for (;;) {
-                int have = 0;
-                for (int q = stA[s]; q < stA[s + 1]; q++) if (!usedA[incA[q]]) { have = 1; break; }
-                if (!have) break;
-                for (int v = 0; v < N; v++) posA[v] = posB[v] = -1;
-                int plen = 0, cur = s, typ = 0;
-                posA[s] = 0;
-                for (;;) {
-                    int e = -1;
-                    if (typ == 0) { for (int q = stA[cur]; q < stA[cur + 1]; q++) if (!usedA[incA[q]]) { e = incA[q]; break; } }
-                    else { for (int q = stB[cur]; q < stB[cur + 1]; q++) if (!usedB[incB[q]]) { e = incB[q]; break; } }
-                    if (e < 0) break;   // stuck on unbalanced degrees: the path is dropped
-                    const REdge *E = typ == 0 ? &GA[e] : &GB[e];
-                    if (typ == 0) usedA[e] = 1; else usedB[e] = 1;
-                    int nxt = E->a == cur ? E->b : E->a;
-                    path[plen] = e; ptype[plen] = typ; plen++;
-                    typ ^= 1; cur = nxt;
-                    int *pos = typ == 0 ? posA : posB;
-                    if (pos[cur] < 0) { pos[cur] = plen; continue; }
-                    // a cycle: path[from .. plen). Evaluate it on A.
-                    const int from = pos[cur];
-                    memcpy(nb2, nb, sizeof(int) * 2 * N); memcpy(dep2, dep, sizeof(int) * N);
-                    for (int q = from; q < plen; q++) if (ptype[q] == 0) {   // A's edges out
-                        int u = GA[path[q]].a, v = GA[path[q]].b;
-                        if (u == 0) dep2[v]--;
-                        else { if (nb2[2 * u] == v) nb2[2 * u] = -1; else nb2[2 * u + 1] = -1; }
-                        if (v && v != u) { if (nb2[2 * v] == u) nb2[2 * v] = -1; else nb2[2 * v + 1] = -1; }
-                    }
-                    for (int q = from; q < plen; q++) if (ptype[q] == 1) {   // B's edges in
-                        int u = GB[path[q]].a, v = GB[path[q]].b;
-                        if (u == 0) dep2[v]++;
-                        else { if (nb2[2 * u] < 0) nb2[2 * u] = v; else nb2[2 * u + 1] = v; }
-                        if (v && v != u) { if (nb2[2 * v] < 0) nb2[2 * v] = u; else nb2[2 * v + 1] = u; }
-                    }
-                    int nroutes = 0;
-                    double cost = rfold_routes(&S, nb2, dep2, nc, m, rt, &nroutes);
-                    if (cost < result) { result = cost; best_k = nc + nroutes; memcpy(best_rt, rt, sizeof(int) * best_k); }
-                    // back to the cut: replay the path up to from
-                    plen = from;
-                    for (int v = 0; v < N; v++) posA[v] = posB[v] = -1;
-                    cur = s; typ = 0; posA[s] = 0;
-                    for (int q = 0; q < plen; q++) {
-                        const REdge *E2 = ptype[q] == 0 ? &GA[path[q]] : &GB[path[q]];
-                        cur = E2->a == cur ? E2->b : E2->a; typ ^= 1;
-                        (typ == 0 ? posA : posB)[cur] = q + 1;
-                    }
-                    if (plen == 0) break;
-                }
-            }
-        }
-        free(stA); free(stB); free(incA); free(incB); free(fa); free(fb); free(usedA); free(usedB); free(path); free(ptype); free(posA); free(posB); free(perm);
+        RChild C = {&S, GA, GB, nb, dep, nb2, dep2, nc, m, rt, best_rt, &result, &best_k};
+        pfa_alternating(N, (const PfaEdge *const[2]){GA, GB}, (const int[2]){na, nb_}, perm, N, rfold_child, &C);
+        free(perm);
     }
     if (result < INFINITY) {   // the child as a cycle with copies: a copy before each route, the unused copies at the end
         int k = 0, r = 0;

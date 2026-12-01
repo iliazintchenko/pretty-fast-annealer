@@ -1,6 +1,6 @@
 // PFA engine, native single-core version, compiled as one unit: this file picks the SIMD path at compile time from
-// the target flags (see the Makefile) and includes the rest in this order (common.c, fold_one.c, loop.c and fw.c
-// through the first file that uses each),
+// the target flags (see the Makefile) and includes the rest in this order (common.c, alternating.c,
+// fold_one.c, loop.c and fw.c through the first file that uses each),
 //   huge.c                 large arrays on huge pages (Linux): first, so that the kernels' malloc, calloc and realloc
 //                          go through it
 //   spin.c                 spins: pfa_anneal_spin()
@@ -17,6 +17,7 @@
 //                          zero temperature, with don't-look bits: pfa_tour_descent(); the walk along the candidate
 //                          edges that starts a restart: pfa_tour_walk()
 //   alpha.c                the candidate edges of a tour problem by alpha-nearness: pfa_tour_alpha()
+//   alternating.c          the alternating cycles of two edge sets, once, for edge assembly on tours and on routes
 //   tour_fold.c            edge assembly between two tours, one fold for tours: pfa_tour_fold()
 //   fold_one.c             the fold, once: the groups of differing variables, decided one by one, and the driver of
 //                          regions found level by level (included by every class that folds)
