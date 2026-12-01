@@ -349,9 +349,8 @@ trajectory at a temperature low enough that every flip is the best one, held off
 whose tenure is drawn at every flip, instead of the scan and restarts. The rule reads two scales of the problem: the
 kernel's own choice of the array layout, and the mean field against the mean coupling. On the problems of this kind
 measured, the trajectory reaches the best states in fewer flips; with a short budget of flips it ends lower, and with
-a long one the two end level. Given the scan the same time or more, the cold move still ended lower on one of the two
-families measured and was not shown to differ on the other. Without fields, or on sparse problems, it has not been
-shown to do better.
+a long one the two end level. At equal time it still ended lower, on both families measured, at a short budget.
+Without fields, or on sparse problems, it has not been shown to do better.
 
 ## Implementation
 
