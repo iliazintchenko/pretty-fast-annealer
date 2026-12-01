@@ -258,7 +258,8 @@ Every class runs under it. Max-SAT gives it three moves: its two kernels, the fl
 which make the runs they made when the loop was written inside the Max-SAT file, and the fold of the good
 assignments the other two leave behind. Spins, variables with several
 values, exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the
-best, a step of the pool, a generation of the colouring duet), and return what they returned before. Covers give
+best, a step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall: the duet stalls when its parents are
+nearly the same or when generations stop lowering the best, the loop gives up, and the class's fresh start follows. Covers give
 it their search as one move that takes the whole budget, because the kernel cannot yet be stopped and resumed
 without changing its run; making it resumable is what lets a second move share the covers' budget. The second moves found for some classes (the
 partial legal colouring beside the complete one, the job shop's trajectory beside its pool, a cold trajectory beside
@@ -509,7 +510,9 @@ in either, the couplings of a value to the values of one neighbour are one stret
 The fold is written once (`fold_one.c`): given the variables two states differ on and, from the class, the terms
 each variable is in and each term's change of cost, it returns the groups and takes every group that lowers the
 cost. `fold.c` is its spins on the array kernel, spins on the sparse kernel, variables with more values (reading
-both layouts as the elimination does) and exchanges; Max-SAT's fold is its clauses.
+both layouts as the elimination does) and exchanges; Max-SAT's fold is its clauses; on routes the customers are its
+variables and the routes its terms, so a group is the routes of two sets that share customers, and either reading of
+it covers the same customers within the capacity.
 
 - **Clusters.** Each differing variable starts as its own set, and two sets are merged whenever a variable of one
   interacts with a variable of the other (union-find). Each set then has one sum, Δ(G). The work is the couplings of
@@ -687,7 +690,9 @@ tour's lessons stop carrying over.
   two members, each the better by cost of two drawn, by ordered crossover of their customer orders through Split,
   Prins's optimal cut of an order into routes, or every fourth time a walk along the candidate edges biased to a
   member's routes, which keeps the pool apart; the result is descended, folded into the best and into the member it
-  came from, and the result and both children are offered to the pool. The budget is the number of restarts. Two of
+  came from, and the result and both children are offered to the pool; the result is also group-folded with every member
+(`fold_one.c`, no descent) and a child below both is offered. The budget is the number of restarts, and the group
+fold makes a restart slower, so its gain was measured at equal time, not at equal restarts. Two of
   the reference's pieces measured as no gain here and are not run: a second pool of infeasible solutions with the
   penalty adapted to keep a share of the results feasible, and a generation of newcomers taken in before the pool is
   culled, which helped the smallest instances and cost the largest.
@@ -799,8 +804,9 @@ all.
   colouring's own vocabulary: a partial melt of the best state, with the structure two good states share kept.
 - **The loop.** HEAD's duet: two parents, each generation two children by GPX in the two parent orders, each child
   searched by the kernel for the restart's length and replacing its parent; two elite colourings alternating by
-  cycle, the elite of the previous cycle re-injected every ten generations or when the parents are nearly identical
-  under a greedy matching of their classes. The budget is kernel iterations, the one hardware-free count the
+  cycle, the elite of the previous cycle re-injected when the duet stalls: when the parents are nearly identical
+  under a greedy matching of their classes (the move's own sign) or after ten generations in a row without a lower best
+  (the loop's patience). The loop then gives up and the swap is the class's fresh start, after which the loop runs again. The budget is kernel iterations, the one hardware-free count the
   literature reports, and the loop never stops before it or a legal colouring: at convergence the elite swap comes
   first, and when the parents and both elites agree one parent is replaced by a random colouring and searched. A
   larger pool was not built: the two parents already sit most of the graph apart, and the reference's own evidence
