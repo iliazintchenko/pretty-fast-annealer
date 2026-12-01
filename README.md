@@ -791,7 +791,7 @@ all.
   conflict are kept as a list with positions, since the move is drawn among them alone. Each vertex's best colours
   are cached, and the cache is kept exact only for the vertices in conflict, the ones the scan reads, and marked
   stale for the rest, with one rescan when a vertex enters the conflicting set: near a legal colouring almost every
-  neighbour of a moved vertex is outside the set, and maintaining their true minima was half the iteration. The
+  neighbour of a moved vertex is outside the set, and maintaining their true minima was a large part of the iteration. The
   reference pins such vertices at zero; the counting of rescans and list edits against its update found the
   difference.
 - **The move.** The kernel (`colour.c`) is TabuCol, Hertz and de Werra's tabu search in Galinier and Hao's form: the
@@ -799,8 +799,7 @@ all.
   count plus a small random draw of iterations, a move that beats the call's best taken regardless, and the
   state returned the most recent one at the call's best, not the first, which sits too close to the colouring it came
   from. Zero temperature holds for the fourth class, measured on identical starts: a Boltzmann draw over the
-  conflicting vertices' moves lost on successes per iteration at every temperature and cost several times more per
-  iteration. The reason is the one the shops gave: the deltas are small integers, most moves tie at zero, and a draw
+  conflicting vertices' moves did worse on successes per iteration at every temperature tried, and each of its iterations cost more. The reason is the one the shops gave: the deltas are small integers, most moves tie at zero, and a draw
   at any finite temperature is a uniform draw over the plateau plus uphill moves that cost more than they return. The
   directed element on such a landscape is the memory, and the kernel keeps one.
 - **The fold.** Galinier and Hao's partition crossover, GPX: the largest remaining colour class is taken from the two
@@ -818,24 +817,21 @@ all.
   (the loop's patience). The loop then gives up and the swap is the class's fresh start, after which the loop runs again. The budget is kernel iterations, the one hardware-free count the
   literature reports, and the loop never stops before it or a legal colouring: at convergence the elite swap comes
   first, and when the parents and both elites agree one parent is replaced by a random colouring and searched. A
-  larger pool was not built: the two parents already sit most of the graph apart, and the reference's own evidence
+  larger pool was not built: the two parents already differ on much of the graph, and the reference's own evidence
   argues intensification.
-- **The restart's length.** The one number the reference tunes per instance, over two orders of magnitude between
-  the random and the structured graphs, with an optimum a few times wide a side. PFA reads it from the graph: the
-  reference's tuned lengths on the random graphs, from three to seventy iterations per vertex, are an eighth of the
-  edges per vertex up to half density and flat past it, so the length is the smaller of an eighth of the edges and a
-  thirty-second of the vertex pairs, within a factor of two of the tuned value on every random graph of the
-  reference's table. Six rules that read the length from the run instead were built and measured against the tuned
-  values, and none held: the child's time to return to its parents' level is censored by the length that bounds it,
-  in both directions; the share of children that return, and a two-sided controller on where the call's first best
-  falls, move with the stage of the run and find a different length on each graph; lengthening when the parents
-  converge never fires on the structured graphs, whose parents never become nearly identical; and lengthening when the
-  first best falls late in the call, which is what a call too short looks like, is also what the sparse random graphs
-  look like at the right length, where the descent is a slow creep that fills the call whatever its length, so the
-  rule lengthened them until they failed while reaching no colouring on the structured graphs that the tuned length
-  did not also reach. The structured graphs, which the reference tunes a hundred times longer per edge, are where the
-  graph quantity is short, and the notes state them as the class's loss; neither solver colours them at the record
-  within the limits run here.
+- **The restart's length.** The one number the reference tunes per instance, and it varies widely between the random
+  and the structured graphs. PFA reads it from the graph: on the random graphs the reference's tuned lengths follow
+  the edges per vertex up to half density and are flat past it, so the length is the smaller of an eighth of the edges
+  and a thirty-second of the vertex pairs, close to the tuned value on the random graphs of the reference's table.
+  Rules that read the length from the run instead were built and measured against the tuned values, and none held: the
+  child's time to return to its parents' level is censored by the length that bounds it, in both directions; the share
+  of children that return, and a two-sided controller on where the call's first best falls, move with the stage of the
+  run and find a different length on each graph; lengthening when the parents converge never fires on the structured
+  graphs, whose parents never become nearly identical; and lengthening when the first best falls late in the call,
+  which is what a call too short looks like, is also what the sparse random graphs look like at the right length,
+  where the descent is a slow creep that fills the call whatever its length, so the rule lengthened them until they
+  failed. On the structured graphs, which the reference tunes far longer per edge, the length read from the graph is
+  short; the notes record what that costs there.
 
 The kernel is Hertz and de Werra's in Galinier and Hao's form, the fold is Galinier and Hao's, the loop is Moalic and
 Gondran's. What is PFA's on colourings is the cache kept only where the scan reads, the restart's length read from the
@@ -867,8 +863,7 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   (`fw.c`): every item a state leaves unsatisfied gains weight after a move, and with a limit set the weights are
   scaled down when their mean reaches it. The Max-SAT flip kernel's hard clauses rise by the same rule, without a
   limit and with its own increment. The generic exchange
-  kernel of the first part of this document, a Boltzmann draw over all pairs, was measured on the same instances and
-  is far slower and does not approach the planted optimum.
+  kernel of the first part of this document, a Boltzmann draw over all pairs, was measured on the same instances and does much worse than the two-stage exchange.
 - **What the scan reads.** The step is a scan of the set for the vertex to leave and two neighbour passes. The
   reference scans through three arrays by indirection; the kernel keeps the set's scores and stamps in two
   contiguous arrays by position, mirrored on every change (the weight increments touch only vertices outside the set
@@ -878,8 +873,7 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   the walk set back to the lowest state it saw, with and without its weights, and the fold of two lowest states, the
   vertices they share kept and the rest filled greedily, each run on against the trajectory simply continued. None
   separated from the continued trajectory on the probability of reaching a cover within a call, nor on the time to a
-  cover over many seeds. The reason is in the shape of the problem: at the optimum size the walk sits with one or two
-  edges uncovered and the weights keep moving it, and two good states a few million steps apart already share nearly
+  cover over many seeds. The reason is in the shape of the problem: near the optimum size the walk sits with very few edges uncovered and the weights keep moving it, and two good states far apart along the walk already share nearly
   everything, so a fold has almost nothing to merge and a restart from the lowest state is a place the walk revisits
   by itself. The loop on covers is therefore the kernel under the budget, with the size dropping at every cover found.
 
