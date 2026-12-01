@@ -49,7 +49,8 @@
 #ifndef LP_LUCKY
 #define LP_LUCKY 1000000000         // work of the first search after which, without a model, the lucky assignments are tried (0: never)
 #endif
-#define LP_HAND 200                // pass calls in a row without a better best after which the bound takes over, where its totalizer fits
+#define LP_HAND 200                // pass calls in a row without a better best after which the bound takes over, where its totalizer fits,
+#define LP_HAND_WORK 2000000000ULL // or that much work of the passes' calls in a row without a better best, whichever comes first
 #define LP_SEC 1e9                 // work units of one nominal second (a unit of MS_W_*, CD_W_*, LP_W_* is about a nanosecond on a mid-sized instance)
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
@@ -77,7 +78,7 @@ typedef struct {
     double polo_ran;                                    // nominal seconds Polosat has run
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
     int64_t gcd0, nleaf0, cub, res_max, lv_no; int coarse;   // the bound's resolution (lp_level): gcd and nleaf as first computed; the coarse cost the bound stands at; the resolution refuted (0: none); the best at which no level fitted (-1: none); gcd is a resolution coarser than gcd0
-    int nopass; int64_t pstreak;                        // the passes are over for good (the bound took over); pass calls in a row without a better best
+    int nopass; int64_t pstreak; uint64_t pswork;      // the passes are over for good (the bound took over); pass calls in a row without a better best, and their work
     const int64_t *sw; int weighted; int64_t lb;        // the soft clauses' weights (NULL: all one), whether they differ; the cores' lower bound
     int64_t gcd, nleaf;                                 // the weights' greatest common divisor (1 without weights); the totalizer's leaves, a soft clause weight/gcd of them
     uint64_t core_end, call_end;                        // the work the stage ends at (0: not begun); the work a conflict-driven call ends at (UINT64_MAX: the run's)
@@ -246,7 +247,7 @@ static int lp_level(LP *P) {
 // only imply its outputs), a finer level is taken if one fits, and otherwise the passes run again.
 static void lp_level_end(LP *P) {
     P->res_max = P->gcd; P->root = -1; P->coarse = 0; P->pref_ok = 0; P->gcd = P->gcd0; P->nleaf = P->nleaf0;
-    if (!lp_level(P)) { P->nopass = 0; P->pstreak = 0; }
+    if (!lp_level(P)) { P->nopass = 0; P->pstreak = 0; P->pswork = 0; }
 }
 
 
@@ -347,16 +348,22 @@ static int lp_beaver(LP *P, uint64_t until) {
         int i = P->ord[P->pos++];
         P->held[P->nheld] = lp_keep(P, i);
         if (P->csat[i]) { P->nheld++; continue; }
+        uint64_t w1 = lp_work(P);
         if (lp_solve(P, P->held, P->nheld + 1, LP_CALL) == 1) {
             P->nheld++; if (front) P->lwork += LP_W_VAR * (uint64_t)(ns - P->pos);
-            if (lp_record(P, lp_mask(P, P->xo, P->csat), P->xo, 3)) P->pstreak = 0; else P->pstreak++;
+            if (lp_record(P, lp_mask(P, P->xo, P->csat), P->xo, 3)) { P->pstreak = 0; P->pswork = 0; } else P->pstreak++;
             if (front) {
                 int k = P->pos, nt = 0;
                 for (int j = P->pos; j < ns; j++) { int s = P->ord[j]; if (P->csat[s]) P->ord[k++] = s; else P->tmp[nt++] = s; }
                 memcpy(P->ord + k, P->tmp, (size_t)nt * sizeof *P->ord);
             }
         } else { P->pstreak++; if ((P->bad += LP_SW(P, i)) >= P->best) P->pos = ns; }
-        if (P->pstreak >= LP_HAND && lp_level(P)) { P->nopass = 1; break; }   // the passes stall and the bound can be built: the bound from here
+        if (P->pstreak) P->pswork += lp_work(P) - w1;
+        // the passes stall and the bound can be built: the bound from here. A stall is LP_HAND calls or LP_HAND_WORK of
+        // their work in a row without a better best, whichever first: a call's cost varies by orders of magnitude from
+        // file to file (a pass call on nine million hard clauses against one on a few thousand), and Aperture's forced
+        // hand-over counts iterations of its own; the work is what the run pays.
+        if ((P->pstreak >= LP_HAND || (P->pstreak && P->pswork >= LP_HAND_WORK)) && lp_level(P)) { P->nopass = 1; break; }
     }
     if (P->pos < ns) return 0;
     P->pass++; P->pos = 0;
