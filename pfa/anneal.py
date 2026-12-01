@@ -162,8 +162,14 @@ _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p]
 _lib.pfa_shop_loop.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_long, ctypes.c_uint64, ctypes.c_int, _i32, _i32, _i64, _i64]
 _lib.pfa_shop_loop.restype = ctypes.c_int
-_lib.pfa_colour_run.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_double, ctypes.c_uint64, _i32, _f64]
-_lib.pfa_colour_run.restype = ctypes.c_long
+# the colouring loop's first state and its move, one generation: vertices, colours, neighbour ranges and neighbours, then (start) the seed,
+# (both) the pool of four colourings, their conflicts, the loop's five words of state, (move) the best conflicts so far, (both) the best
+# colouring, (move) the counts added to: kernel iterations, elite swaps, kicks. Each returns the best conflicts.
+_u64 = np.ctypeslib.ndpointer(dtype=np.uint64, flags="C_CONTIGUOUS")
+_lib.pfa_colour_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, _i32, _i64, _u64, _i32]
+_lib.pfa_colour_start.restype = ctypes.c_long
+_lib.pfa_colour_gen.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i64, _u64, ctypes.c_long, _i32, _f64]
+_lib.pfa_colour_gen.restype = ctypes.c_long
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 # V, E, the edges' ends, the set in/out, the weights in/out, target, steps, seconds, seed, the best cover out, the lowest state out, stats
 _lib.pfa_cover_search.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.c_int, ctypes.c_long, ctypes.c_double,
@@ -517,18 +523,18 @@ class _Move:
         self.go, self.cost, self.used, self.gain = go, cost, 0, None
 
 
-def _drive(first, moves, budget, rng):
+def _drive(first, moves, budget, rng, target=None):
     """The loop, written once: a class gives it a first state, (energy, state, work), and a table of moves, and it
     pulls them while the budget holds. A pull whose cost is known is made only if it fits in what is left; one whose
     cost is not known is made while anything is left. With one move this is that class's loop, call for call. With
     several the work is shared by gain, the Max-SAT loop's rule in work: a move's share is its smoothed gain per unit
     of work over the sum of all the moves', within LOW and 1 - LOW, and the next pull goes to the move furthest
     behind its share, so a move that cannot be cut, a whole restart, sets the length of a cycle and the others get
-    what its share leaves them. Returns (energy, state)."""
+    what its share leaves them. With a target the loop ends at an energy that reaches it. Returns (energy, state)."""
     energy, state, spent = first
     while True:
         ready = [m for m in moves if spent < budget and spent + m.cost <= budget]
-        if not ready:
+        if not ready or (target is not None and energy <= target):
             return energy, state
         if len(ready) == 1:
             m = ready[0]
@@ -1493,10 +1499,16 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     off[1:] = np.cumsum(deg)
     order = np.argsort(np.concatenate((e[:, 0], e[:, 1])), kind="stable")
     nbr = np.concatenate((e[:, 1], e[:, 0]))[order]
-    best = np.empty(V, dtype=np.int32)
-    st = np.zeros(16)
-    c = _lib.pfa_colour_run(V, int(k), off.astype(np.int32), nbr.astype(np.int32), int(num_steps), 0.0,
-                            int(np.random.default_rng(seed).integers(1, 2**63)), best, st)
+    off, nbr, k = off.astype(np.int32), nbr.astype(np.int32), int(k)
+    best, pool, fit = np.empty(V, dtype=np.int32), np.empty(4 * V, dtype=np.int32), np.empty(4, dtype=np.int64)
+    state, count = np.zeros(5, dtype=np.uint64), np.zeros(3)
+    c = _lib.pfa_colour_start(V, k, off, nbr, int(np.random.default_rng(seed).integers(1, 2**63)), pool, fit, state, best)
+
+    def generation(conflicts, _, rng):   # the loop's move: two children of the two parents, searched; the work is the kernel's iterations
+        before = count[0]
+        return _lib.pfa_colour_gen(V, k, off, nbr, pool, fit, state, int(conflicts), best, count), None, count[0] - before
+
+    c, _ = _drive((c, None, 0), [_Move(generation)], num_steps, None, target=0)
     return int(c), best
 
 

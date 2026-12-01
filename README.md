@@ -245,10 +245,10 @@ table it is that class's loop, call for call. With several the work is shared be
 is its smoothed gain per unit of work over the sum of all the moves', within a floor and a ceiling, and the next
 pull goes to the move furthest behind its share, so a move that cannot be cut short, a whole restart, sets the
 length of a cycle and the others get what its share leaves them. Spins, variables with several values, exchanges,
-tours, routes and shops run on it, with the results they had before it. Colourings, covers and Max-SAT still carry
-a loop of their own inside the kernel's file, and what those loops learned (a clock of counted work, tries that
-lengthen while they bring nothing, a stall that hands the next slice to another move) is still theirs alone: moving
-each of them into the one loop, where every class gets it, is the work in progress.
+tours, routes, shops and colourings run on it, with the results they had before it. Covers and Max-SAT still carry
+a loop of their own inside the kernel's file, and what the Max-SAT loop learned (a clock of counted work, tries
+that lengthen while they bring nothing, a stall that hands the next slice to another move) is still its alone:
+moving both into the one loop, where every class gets those rules, is the work in progress.
 
 ## Each class against its own solver
 
