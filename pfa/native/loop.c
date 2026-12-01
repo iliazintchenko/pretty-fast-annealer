@@ -81,7 +81,7 @@ typedef struct Loop {
     uint64_t end;                 // the count the run ends at (UINT64_MAX: none)
     LoopMove *moves; int n;
     long cycles; uint64_t falls;  // cycles made; slices in which the best fell
-    long paid;                    // turns sat out to pay a balance (carry): progress, though the clock does not move
+    long paid;                    // turns sat out that paid some of a balance (carry): progress, though the clock does not move
 } Loop;
 
 static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), void *ctx, double unit, uint64_t end, LoopMove *moves, int n) {
@@ -121,7 +121,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
         if (L->end - w0 < w) w = L->end - w0;
         given = w;
-        if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid++; return 0; } w -= m->debt; }
+        if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid += w > 0; return 0; } w -= m->debt; }   // a turn that pays nothing (a slice of no work) is not progress
         if (m->offer && m->take(m->ctx)) { m->offer = 0; m->takes++; }
         uint64_t now = L->clock(L->ctx), used = now - w0, left = used < w / 2 ? w - used : w / 2;
         if (L->end - now < left) left = L->end - now;
@@ -131,7 +131,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         until = loop_until(L, w0, want);
         given = until - w0;
         if (L->carry && until != UINT64_MAX) {
-            if (m->debt >= given) { m->debt -= given; m->sat_out++; L->paid++; return 0; }
+            if (m->debt >= given) { m->debt -= given; m->sat_out++; L->paid += given > 0; return 0; }
             until -= m->debt;
         }
     }

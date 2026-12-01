@@ -244,10 +244,10 @@ returning how far the common best fell; a hand-over that brings it to the common
 sign that it has stalled. Everything else is the loop's. The clock is counted work, so a run is a function of the
 seed and the budget. Each cycle every move is given its share; a move's share is its gain per unit of work,
 smoothed, over all the moves' gains, with a floor under each. Of these rules only the cycle, the share and the
-hand-over are exercised in the library today, by Max-SAT's two moves and by the stages that look for Max-SAT's
-first assignment (the search, the lucky passes, the ordered search: three moves of a loop of their own, each with
-its stall, in place of a chain of branches); the balance for moves that cannot be cut waits for a class that
-registers more than one such move. A best is offered to a move at its first slice and
+hand-over are exercised in the library today by Max-SAT's two moves; the stall and a move's first slice by the
+stages that look for Max-SAT's first assignment (the search, the lucky passes, the ordered search: three moves of a
+loop of their own, in place of a chain of branches); the balance for moves that cannot be cut waits for a class
+that registers more than one such move. A best is offered to a move at its first slice and
 whenever another move has lowered it since; the hand-over takes at most half of a slice, so that a long one cannot
 leave a move with no time to show a gain. A move whose step cannot be cut, a whole restart, runs late and the loop
 can keep a balance of what each move took beyond its share, so that over the run every move has its share and the
@@ -843,8 +843,9 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   the plateau is wide, as on shops and colourings, and the directed element is the memory. Here the memory is not a
   tabu but the weights, which reshape the landscape as the search sits on it: the edges a walk keeps failing to cover
   grow heavy until covering them pays, and the forgetting keeps the reshaping from freezing. The rule is written once
-  (`fw.c`) and is the same rule the Max-SAT flip kernel applies to its hard clauses: every item a state leaves
-  unsatisfied gains weight after a move, and the weights are scaled down when their mean reaches a limit. The generic exchange
+  (`fw.c`): every item a state leaves unsatisfied gains weight after a move, and with a limit set the weights are
+  scaled down when their mean reaches it. The Max-SAT flip kernel's hard clauses rise by the same rule, without a
+  limit and with its own increment. The generic exchange
   kernel of the first part of this document, a Boltzmann draw over all pairs, was measured on the same instances and
   is out by two orders in rate and does not approach the planted optimum.
 - **What the scan reads.** The step is a scan of the set for the vertex to leave and two neighbour passes. The
