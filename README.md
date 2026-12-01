@@ -392,6 +392,15 @@ given size. The tricks of the array kernels:
 - **Energy tracked, not computed.** E += ΔE at each move, O(1). The lowest state of each half of a slice is
   copied only when the anneal steps up from a new low, so a descent through many new lows costs one copy.
 
+### Memory
+
+A search over a formula or a matrix larger than the cache reads its arrays at random, and with pages of 4 KiB most
+of those reads miss the address translation as well as the data: the page walk is a second miss per read. On Linux
+every large allocation of the kernels asks for pages of 2 MiB, which cover 512 times the memory per entry; nothing
+that is computed changes, only the wall time. The many small allocations of a conflict-driven search (its watch
+lists) come from the allocator's heap and are not covered; the allocator's own setting for huge pages
+(`GLIBC_TUNABLES=glibc.malloc.hugetlb=1`) covers them too and gains about as much again on the largest formulas.
+
 ### Sparse couplings
 
 When each variable has few neighbours, `run()` uses kernels that keep only the nonzero couplings, and no step passes

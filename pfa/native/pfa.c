@@ -156,6 +156,7 @@ static inline float hmax8(__m256 x) {
 
 const char *pfa_simd_path(void) { return SIMD_PATH; }
 
+#include "huge.c"
 #include "spin.c"
 #include "categorical.c"
 #include "swap.c"
