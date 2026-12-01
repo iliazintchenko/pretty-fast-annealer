@@ -27,6 +27,8 @@ typedef struct {
     long affected;               // operations whose head or tail was recomputed, summed
     int cmax;
     uint64_t rng;
+    uint64_t own_work, *work;    // the clock: heads and tails computed, operations scanned (below); `work` points at the
+                                 // count it adds to, the Shop's own unless an owner (a restart) gives it one
 } Shop;
 
 static int shop_incr_threshold = 0x7fffffff;   // operations from which a move's recompute is incremental: off by default, since a critical move's
@@ -50,6 +52,7 @@ static inline int shop_tail(const Shop *S, int o) { return o < 0 ? 0 : S->q[o] +
 // Heads, tails and the makespan by one topological pass; returns 0 when the orders are cyclic.
 static int shop_eval(Shop *S) {
     const int N = S->N, m = S->m;
+    *S->work += 2 * (uint64_t)N;   // a head and a tail per operation
     int *indeg = S->indeg, *topo = S->topo, head = 0, tail = 0;
     for (int o = 0; o < N; o++) { indeg[o] = (o % m ? 1 : 0) + (S->pos[o] ? 1 : 0); if (!indeg[o]) topo[tail++] = o; }
     while (head < tail) {
@@ -87,7 +90,7 @@ static int shop_eval_incr(Shop *S, const int *X, int nx) {
             if (a >= 0 && mark[a] != stamp) { mark[a] = stamp; set[ns++] = a; }
             if (b >= 0 && mark[b] != stamp) { mark[b] = stamp; set[ns++] = b; }
         }
-        S->affected += ns;
+        S->affected += ns; *S->work += (uint64_t)ns;
         for (int i = 0; i < ns; i++) {   // in-set degrees
             int o = set[i], a = pass ? shop_js(S, o) : shop_jp(S, o), b = pass ? shop_ms(S, o) : shop_mp(S, o);
             indeg[o] = (a >= 0 && mark[a] == stamp) + (b >= 0 && mark[b] == stamp);
@@ -124,6 +127,7 @@ static void shop_index(Shop *S) { for (int k = 0; k < S->m; k++) shop_reindex(S,
 
 static Shop *shop_new(int n, int m, const int *mach, const int *dur, const int *seq) {
     Shop *S = calloc(1, sizeof(Shop));
+    S->work = &S->own_work;
     S->n = n; S->m = m; S->N = n * m; S->mach = mach; S->dur = dur;
     S->opof = malloc(sizeof(int) * n * m); S->seq = malloc(sizeof(int) * n * m); S->pos = malloc(sizeof(int) * n * m);
     S->mpred = malloc(sizeof(int) * n * m); S->msucc = malloc(sizeof(int) * n * m);
@@ -231,6 +235,7 @@ static int shop_critical(const Shop *S, int *path_out) {
         else x = -1;
     }
     for (int i = 0; i < len / 2; i++) { int t = path_out[i]; path_out[i] = path_out[len - 1 - i]; path_out[len - 1 - i] = t; }
+    *S->work += (uint64_t)len;
     return len;
 }
 
@@ -259,6 +264,7 @@ static int shop_estimate(const Shop *S, const int *blk, int len, int from, int t
         next = Q[i] + S->dur[o];
     }
     int est = 0;
+    *S->work += 2 * (uint64_t)len;   // a head and a tail per operation of the block
     for (int i = 0; i < len; i++) { int c = R[i] + S->dur[order[i]] + Q[i]; if (c > est) est = c; }
     if (len > 64) { free(R); free(Q); }
     return est;
@@ -764,20 +770,43 @@ void pfa_shop_estimate_check(int n, int m, const int *mach, const int *dur, cons
 // state; best_seq the best found, its makespan returned. stats (8 longs): iterations, moves evaluated, iterations
 // with every move tabu, improvements of the best, applied moves whose estimate missed the exact makespan, moves that
 // were adjacent swaps, the sum of path lengths, the operations recomputed incrementally.
-int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, long iters, long cutoff, double seconds, uint64_t seed,
-                  int *best_seq, long *stats) {
+// The search is an object that can stop between two iterations and go on from there (shop_search_run until a count of
+// the clock): its schedule, tabu ring, counts and generator are kept, so where it is stopped changes nothing it does.
+// pfa_shop_tabu() runs one to its end.
+typedef struct {
+    Shop *S; ShopTabu *T; int L;
+    int *path, *work, *seq_io, *best_seq; ShopMove *moves;
+    int best; long since, it, iters, cutoff, st[8]; clock_t t_end;
+} ShopSearch;
+
+// NULL when the orders are cyclic. counter: the count the search's work is added to (NULL: its own).
+static ShopSearch *shop_search_new(int n, int m, const int *mach, const int *dur, int *seq_io, long iters, long cutoff, double seconds,
+                                   uint64_t seed, int *best_seq, uint64_t *counter) {
     clock_t t_end = seconds > 0 ? clock() + (clock_t)(seconds * CLOCKS_PER_SEC) : 0;
     Shop *S = shop_new(n, m, mach, dur, seq_io);
-    if (!shop_eval(S)) { shop_free(S); return -1; }
-    const int L = 10 + n / m;
-    ShopTabu *T = shop_tabu_new(n, L + L / 2 + 1, 1);   // the stretch tabu
-    int *path = malloc(sizeof(int) * S->N), *work = malloc(sizeof(int) * S->N);
-    ShopMove *moves = malloc(sizeof(ShopMove) * 4 * S->N);
-    int best = S->cmax;
+    if (counter) S->work = counter;
+    if (!shop_eval(S)) { shop_free(S); return NULL; }
+    ShopSearch *X = calloc(1, sizeof(ShopSearch));
+    X->S = S; X->L = 10 + n / m;
+    X->T = shop_tabu_new(n, X->L + X->L / 2 + 1, 1);   // the stretch tabu
+    X->path = malloc(sizeof(int) * S->N); X->work = malloc(sizeof(int) * S->N);
+    X->moves = malloc(sizeof(ShopMove) * 4 * S->N);
+    X->best = S->cmax; X->best_seq = best_seq; X->seq_io = seq_io;
     memcpy(best_seq, S->seq, sizeof(int) * S->N);
-    long since = 0, st[8] = {0};
+    X->iters = iters; X->cutoff = cutoff; X->t_end = t_end;
     S->rng = shop_seed(seed);
-    for (long it = 0; it < iters && since < cutoff; it++) {
+    return X;
+}
+
+// Iterations until the search ends (1) or its clock reaches `until` (0: stopped between two iterations); -2 when a
+// move left the orders cyclic (the acyclicity condition failed: a bug).
+static int shop_search_run(ShopSearch *X, uint64_t until) {
+    Shop *S = X->S; ShopTabu *T = X->T;
+    int *path = X->path, *work = X->work, *best_seq = X->best_seq; ShopMove *moves = X->moves;
+    const int n = S->n, L = X->L; const long iters = X->iters, cutoff = X->cutoff; const clock_t t_end = X->t_end;
+    int best = X->best, ended = 1; long since = X->since, it = X->it, *st = X->st;
+    for (; it < iters && since < cutoff; it++) {
+        if (*S->work >= until) { ended = 0; break; }   // the slice is over: stopped between two iterations
         if (t_end && (it & 1023) == 0 && clock() >= t_end) break;   // the wall-clock limit, checked every 1024 iterations
         int plen = shop_critical(S, path);
         int nm = shop_moves(S, path, plen, moves, work);
@@ -799,15 +828,32 @@ int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, lo
         int nx = 0;
         if (S->incr) { for (int p = M->pb; p < M->pb + M->len; p++) work[nx++] = S->opof[M->k * n + S->seq[M->k * n + p]]; }
         shop_apply(S, T, M, it + tenure, it);
-                if (!(S->incr ? shop_eval_incr(S, work, nx) : shop_eval(S))) { shop_free(S); shop_tabu_free(T); free(path); free(work); free(moves); return -2; }   // the condition failed: a bug
+        if (!(S->incr ? shop_eval_incr(S, work, nx) : shop_eval(S))) return -2;   // the condition failed: a bug
         if (S->cmax != bestest) st[4]++;
         if (S->cmax < best) { best = S->cmax; memcpy(best_seq, S->seq, sizeof(int) * S->N); since = 0; st[3]++; }
         else since++;
         st[0]++;
     }
-    st[7] = S->affected;
-    memcpy(seq_io, S->seq, sizeof(int) * S->N);
-    if (stats) memcpy(stats, st, sizeof(st));
-    shop_free(S); shop_tabu_free(T); free(path); free(work); free(moves);
-    return best;
+    X->best = best; X->since = since; X->it = it;
+    return ended;
+}
+
+// The end of a search: on a status of its run (1, or -2 for the bug) the last state to seq_io and the counts to stats,
+// the object freed; returns the best makespan (-2 for the bug, nothing written).
+static int shop_search_end(ShopSearch *X, int status, long *stats) {
+    Shop *S = X->S; int best = X->best;
+    if (status >= 0) {
+        X->st[7] = S->affected;
+        memcpy(X->seq_io, S->seq, sizeof(int) * S->N);
+        if (stats) memcpy(stats, X->st, sizeof(X->st));
+    }
+    shop_free(S); shop_tabu_free(X->T); free(X->path); free(X->work); free(X->moves); free(X);
+    return status < 0 ? -2 : best;
+}
+
+int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, long iters, long cutoff, double seconds, uint64_t seed,
+                  int *best_seq, long *stats) {
+    ShopSearch *X = shop_search_new(n, m, mach, dur, seq_io, iters, cutoff, seconds, seed, best_seq, NULL);
+    if (!X) return -1;
+    return shop_search_end(X, shop_search_run(X, UINT64_MAX), stats);
 }

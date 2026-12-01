@@ -1,8 +1,8 @@
-// The loop on the job shop: a pool of schedules, restarts from points on the path from one member toward another
-// (adjacent inverted pairs bubbled toward the other's order, each swap passed through an O(1) acyclicity test), the
-// tabu search of shop.c from the point with a cutoff in non-improving iterations, the result offered to the pool,
-// which keeps the best distinct members by makespan and by arc distance to the others (the route class's rule). The
-// budget is the number of restarts.
+// The loop on the job shop: Peng, Lu and Cheng's path relinking (TS/PR) over a pool of schedules. A restart walks the
+// path from one member toward another (adjacent inverted pairs bubbled toward the other's order, each swap passed
+// through an O(1) acyclicity test), searches points on it briefly and the last of them long with the tabu search of
+// shop.c, and offers the result to the pool, which drops its worst member by makespan for it unless it repeats a
+// member. The budget is the number of restarts.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,9 +19,10 @@ static long shop_inversions(int *v, int *tmp, int lo, int hi) {   // of v[lo..hi
     memcpy(v + lo, tmp + lo, sizeof(int) * (hi - lo));
     return d;
 }
-static long shop_arc_dist(int n, int m, const int *A, const int *B, int *work) {   // work: 3n ints
+static long shop_arc_dist(int n, int m, const int *A, const int *B, int *work, uint64_t *count) {   // work: 3n ints
     int *posB = work, *v = work + n, *tmp = work + 2 * n;
     long d = 0;
+    *count += (uint64_t)n * m;
     for (int k = 0; k < m; k++) {
         const int *a = A + k * n, *b = B + k * n;
         for (int p = 0; p < n; p++) posB[b[p]] = p;
@@ -36,6 +37,7 @@ static long shop_arc_dist(int n, int m, const int *A, const int *B, int *work) {
 // forces r_JP(v) >= r_JS(u) + p_JS(u)); heads are recomputed after. Returns 0 when no admissible inverted pair is left.
 static int shop_relink_step(Shop *S, const int *B, int *posB, uint64_t *rng) {
     const int n = S->n, m = S->m;
+    *S->work += (uint64_t)n * m;   // the scan for the inverted pairs
     int cand_k = -1, cand_p = -1, seen = 0;
     for (int k = 0; k < m; k++) {
         const int *b = B + k * n, *a = S->seq + k * n;
@@ -55,148 +57,148 @@ static int shop_relink_step(Shop *S, const int *B, int *posB, uint64_t *rng) {
 }
 
 // The pool: P members of n*m ints, their makespans (INT_MAX where empty), the distance matrix dm (P*P longs). A
-// newcomer replaces the member whose rank by makespan plus rank by closeness (mean distance to the 5 nearest) is
-// worst, clones first, unless that is the newcomer (the route class's pool_offer with G = 0).
-static void shop_pool_fitness(int P, const int *cost, const long *dm, double *fit) {
-    double *close = malloc(sizeof(double) * P);
-    for (int i = 0; i < P; i++) {
-        long best[5] = {0}; int nb = 0;
-        for (int j = 0; j < P; j++) {
-            if (j == i) continue;
-            long d = dm[i * P + j];
-            int q = nb < 5 ? nb++ : 4;
-            if (nb == 5 && q == 4 && d >= best[4]) continue;
-            best[q] = d;
-            while (q > 0 && best[q] < best[q - 1]) { long t = best[q]; best[q] = best[q - 1]; best[q - 1] = t; q--; }
-        }
-        double s = 0; for (int q = 0; q < nb; q++) s += best[q];
-        close[i] = nb ? s / nb : 0;
-    }
-    for (int i = 0; i < P; i++) {
-        int rc = 0, rd = 0;
-        for (int j = 0; j < P; j++) { rc += cost[j] < cost[i]; rd += close[j] > close[i]; }
-        fit[i] = rc + rd;
-    }
-    free(close);
-}
-
-static int shop_pool_offer(int P, int N, int n, int m, int *pool, int *pcost, long *dm, const int *t, int c, int *work) {
-    int filled = 0;
-    for (int i = 0; i < P; i++) filled += pcost[i] < 0x7fffffff;
-    long *dt = malloc(sizeof(long) * P);
-    for (int i = 0; i < P; i++) dt[i] = pcost[i] < 0x7fffffff ? shop_arc_dist(n, m, t, pool + (long)i * N, work) : 0;
-    for (int i = 0; i < filled; i++) if (dt[i] == 0) { free(dt); return 0; }   // a clone of a member
-    int slot = -1;
-    if (filled < P) slot = filled;
-    else {
-        // the P + 1 candidates' fitness; the worst leaves (a clone among members first)
-        int P1 = P + 1;
-        int *cost = malloc(sizeof(int) * P1); long *dmx = malloc(sizeof(long) * P1 * P1); double *fit = malloc(sizeof(double) * P1);
-        for (int i = 0; i < P; i++) { cost[i] = pcost[i]; for (int j = 0; j < P; j++) dmx[i * P1 + j] = dm[i * P + j]; dmx[i * P1 + P] = dmx[P * P1 + i] = dt[i]; }
-        cost[P] = c; dmx[P * P1 + P] = 0;
-        shop_pool_fitness(P1, cost, dmx, fit);
-        int w = 0;
-        for (int i = 1; i < P1; i++) if (fit[i] > fit[w]) w = i;
-        free(cost); free(dmx); free(fit);
-        if (w == P) { free(dt); return 0; }
-        slot = w;
-    }
-    pcost[slot] = c; memcpy(pool + (long)slot * N, t, sizeof(int) * N);
-    for (int i = 0; i < P; i++) dm[slot * P + i] = dm[i * P + slot] = i == slot ? 0 : dt[i];
-    free(dt);
-    return 1;
-}
-
-// `restarts` restarts of the loop. pool (P x n*m), pcost (P, 0x7fffffff where empty) and dm (P*P) persist across calls.
-// A restart: two members by tournament of two (the better by makespan of two drawn), the path from A toward B walked
-// to a random arc distance in [alpha, d - alpha] with alpha = max(1, d/5) (both directions over the restarts), the
-// tabu search with `cutoff` non-improving iterations from there, the result offered; until the pool holds P members
-// a restart is a Giffler-Thompson start. Returns the best makespan in the pool. stats: restarts, tabu iterations,
-// relink steps, offers taken.
-// mode 0: PFA's loop above (one path point per restart). mode 3: TS/PR's relink with PFA's pool (parents by tournament,
-// biased replacement, the short search a 25th of the cutoff). mode 1: TS/PR's (Peng, Lu and Cheng): parents uniform, the path from A toward B walked
-// with a point taken every beta = max(d/10, 2) steps from distance alpha = d/5 until within alpha of B, a tabu search
-// of `si` non-improving iterations on each point, one of `cutoff` on the best point, the result replacing the worst
-// member by makespan unless it is a clone.
-static int shop_mode = 1; static long shop_si = 0;   // mode 1 ships; si 0: a 25th of the cutoff
-void pfa_shop_loop_mode(int mode, long si) { shop_mode = mode; shop_si = si; }
-
-static int shop_pool_offer_worst(int P, int N, int n, int m, int *pool, int *pcost, long *dm, const int *t, int c, int *work) {
+// newcomer that repeats a member is refused; while the pool fills it takes the next slot, then the place of the member
+// of the largest makespan when it is lower.
+static int shop_pool_offer_worst(int P, int N, int n, int m, int *pool, int *pcost, long *dm, const int *t, int c, int *work, uint64_t *count) {
     int filled = 0, worst = -1;
     for (int i = 0; i < P; i++) filled += pcost[i] < 0x7fffffff;
-    for (int i = 0; i < filled; i++) if (shop_arc_dist(n, m, t, pool + (long)i * N, work) == 0) return 0;
+    for (int i = 0; i < filled; i++) if (shop_arc_dist(n, m, t, pool + (long)i * N, work, count) == 0) return 0;
     if (filled < P) worst = filled;
     else { worst = 0; for (int i = 1; i < P; i++) if (pcost[i] > pcost[worst]) worst = i; if (c >= pcost[worst]) return 0; }
     pcost[worst] = c; memcpy(pool + (long)worst * N, t, sizeof(int) * N);
-    for (int i = 0; i < P; i++) dm[worst * P + i] = dm[i * P + worst] = i == worst ? 0 : shop_arc_dist(n, m, t, pool + (long)i * N, work);
+    for (int i = 0; i < P; i++) dm[worst * P + i] = dm[i * P + worst] = i == worst ? 0 : shop_arc_dist(n, m, t, pool + (long)i * N, work, count);
     return 1;
 }
 
+// The restart as a machine (ShopRelink) that stops when its clock reaches a count and goes on from there: between two
+// iterations of a search, between two steps of the path, or before a restart. Everything a restart holds is kept (the
+// path's schedule and members, its counters, the search in progress, the generator), so where it is stopped changes
+// nothing it does: the cut relink. Its clock counts the heads and tails its searches compute and the operations it
+// scans (a Giffler-Thompson draw, a relink step, an arc distance).
+//
+// A restart: until the pool holds P members, a search from a Giffler-Thompson start (the first member the best of the
+// non-delay draws, the others a random choice, for the pool's spread). Then TS/PR's (Peng, Lu and Cheng): two members
+// drawn uniformly, the path from A toward B walked with a point taken every beta = max(d/10, 2) steps from distance
+// alpha = max(d/5, 1) until within alpha of B, a tabu search of a 25th of `cutoff` (at least 50) non-improving
+// iterations from each point, then one of `cutoff` (from the last point's best when that search lowered the
+// restart's best, else from where it ended; from A when the path held no point), the result offered to the pool.
+struct ShopRelink {
+    int n, m, N, P; const int *mach, *dur; long cutoff;
+    int *pool, *pcost; long *dm;                 // the pool: the caller's, persistent
+    int *t, *best, *work, *A, *B;                // the restart's schedule, a search's best, scratch, the path's two members
+    uint64_t rng, clock;                         // the generator; the work counted
+    long st[4], tst[8];                          // restarts, tabu iterations, relink steps, offers taken; a search's counts
+    int phase;                                   // what the restart does next (RL_*)
+    ShopSearch *X; Shop *S;                      // the search in progress; the schedule walked along the path
+    long d, alpha, beta, walked, s2, si; int bestc;
+};
+enum { RL_START, RL_LONG, RL_ALPHA, RL_POINT, RL_SHORT, RL_BETA, RL_FINAL };
+typedef struct ShopRelink ShopRelink;
+
+ShopRelink *pfa_shop_relink_new(int n, int m, const int *mach, const int *dur, long cutoff, int P, int *pool, int *pcost, long *dm) {
+    ShopRelink *R = calloc(1, sizeof(ShopRelink));
+    const int N = n * m;
+    R->n = n; R->m = m; R->N = N; R->P = P; R->mach = mach; R->dur = dur; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost; R->dm = dm;
+    R->t = malloc(sizeof(int) * N); R->best = malloc(sizeof(int) * N); R->work = malloc(sizeof(int) * (N > 3 * n ? N : 3 * n));
+    R->A = malloc(sizeof(int) * N); R->B = malloc(sizeof(int) * N);
+    R->phase = RL_START;
+    return R;
+}
+void pfa_shop_relink_seed(ShopRelink *R, uint64_t seed) { R->rng = shop_seed(seed); }   // the generator, as pfa_shop_loop's seed sets it
+uint64_t pfa_shop_relink_work(const ShopRelink *R) { return R->clock; }
+int pfa_shop_relink_busy(const ShopRelink *R) { return R->phase != RL_START; }   // a restart is in progress
+void pfa_shop_relink_stats(const ShopRelink *R, long *out) { memcpy(out, R->st, sizeof(R->st)); }
+void pfa_shop_relink_free(ShopRelink *R) {
+    if (R->X) shop_search_end(R->X, -1, NULL);
+    if (R->S) shop_free(R->S);
+    free(R->t); free(R->best); free(R->work); free(R->A); free(R->B); free(R);
+}
+
+static ShopSearch *rl_search(ShopRelink *R, long cutoff) {
+    ShopSearch *X = shop_search_new(R->n, R->m, R->mach, R->dur, R->t, 0x7fffffffffffL, cutoff, 0.0, shop_rng(&R->rng), R->best, &R->clock);
+    if (!X) abort();   // a restart's schedule is acyclic by construction
+    return X;
+}
+
+// Restarts until `restarts` of them have ended in this call or the clock reaches `until` (then stopped where it is, to
+// go on at the next call). Returns the restarts that ended.
+long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
+    const int n = R->n, m = R->m, N = R->N, P = R->P;
+    long ended = 0;
+    while (ended < restarts) {
+        if (R->clock >= until) return ended;
+        switch (R->phase) {
+        case RL_START: {
+            int filled = 0;
+            for (int i = 0; i < P; i++) filled += R->pcost[i] < 0x7fffffff;
+            if (filled < P) {   // the pool fills first
+                if (filled == 0) { pfa_shop_start(n, m, R->mach, R->dur, shop_rng(&R->rng), SHOP_STARTS, R->t); R->clock += (uint64_t)SHOP_STARTS * 3 * N; }   // the first member the best of the non-delay draws, the rest random for the pool's spread
+                else { pfa_shop_gt(n, m, R->mach, R->dur, shop_rng(&R->rng), 0, R->t); R->clock += (uint64_t)N; }
+                R->X = rl_search(R, R->cutoff); R->phase = RL_LONG;
+                break;
+            }
+            int ia = (int)((shop_rng(&R->rng) >> 33) % (uint64_t)filled), ib;
+            do { ib = (int)((shop_rng(&R->rng) >> 33) % (uint64_t)filled); } while (ib == ia);
+            R->si = R->cutoff / 25 > 50 ? R->cutoff / 25 : 50;
+            memcpy(R->A, R->pool + (long)ia * N, sizeof(int) * N); memcpy(R->B, R->pool + (long)ib * N, sizeof(int) * N);
+            R->d = shop_arc_dist(n, m, R->A, R->B, R->work, &R->clock);
+            R->alpha = R->d / 5 > 1 ? R->d / 5 : 1; R->beta = R->d / 10 > 2 ? R->d / 10 : 2;
+            R->S = shop_new(n, m, R->mach, R->dur, R->A); R->S->work = &R->clock;
+            shop_eval(R->S);
+            R->bestc = 0x7fffffff; R->walked = 0; R->s2 = 0; R->phase = RL_ALPHA;
+            break;
+        }
+        case RL_ALPHA:   // to distance alpha from A
+            if (R->s2 < R->alpha) { if (shop_relink_step(R->S, R->B, R->work, &R->rng) <= 0) R->phase = RL_POINT; else { R->walked++; R->s2++; } }
+            else R->phase = RL_POINT;
+            break;
+        case RL_POINT:   // a path point, while not within alpha of B: the short search from it
+            if (R->walked <= R->d - R->alpha) { memcpy(R->t, R->S->seq, sizeof(int) * N); R->X = rl_search(R, R->si); R->phase = RL_SHORT; }
+            else R->phase = RL_FINAL;
+            break;
+        case RL_SHORT: {
+            int status = shop_search_run(R->X, until);
+            if (status == 0) return ended;
+            int c = shop_search_end(R->X, status, R->tst); R->X = NULL;
+            R->st[1] += R->tst[0];
+            if (c < R->bestc) { R->bestc = c; memcpy(R->t, R->best, sizeof(int) * N); }
+            R->s2 = 0; R->phase = RL_BETA;
+            break;
+        }
+        case RL_BETA:    // beta steps to the next point; a path that ends ends the walk
+            if (R->s2 < R->beta) { if (shop_relink_step(R->S, R->B, R->work, &R->rng) <= 0) R->phase = RL_FINAL; else { R->walked++; R->s2++; } }
+            else R->phase = RL_POINT;
+            break;
+        case RL_FINAL:
+            R->st[2] += R->walked;
+            shop_free(R->S); R->S = NULL;
+            if (R->bestc == 0x7fffffff) memcpy(R->t, R->A, sizeof(int) * N);
+            R->X = rl_search(R, R->cutoff); R->phase = RL_LONG;
+            break;
+        case RL_LONG: {   // the long search, then the offer to the pool: the restart's end
+            int status = shop_search_run(R->X, until);
+            if (status == 0) return ended;
+            int c = shop_search_end(R->X, status, R->tst); R->X = NULL;
+            R->st[1] += R->tst[0];
+            R->st[3] += shop_pool_offer_worst(P, N, n, m, R->pool, R->pcost, R->dm, R->best, c, R->work, &R->clock);
+            R->st[0]++; ended++; R->phase = RL_START;
+            break;
+        }
+        }
+    }
+    return ended;
+}
+
+// `restarts` restarts of the loop, each to its end. pool (P x n*m), pcost (P, 0x7fffffff where empty) and dm (P*P)
+// persist across calls. Returns the best makespan in the pool. stats: restarts, tabu iterations, relink steps, offers taken.
 int pfa_shop_loop(int n, int m, const int *mach, const int *dur, long restarts, long cutoff, uint64_t seed,
                   int P, int *pool, int *pcost, long *dm, long *stats) {
-    const int N = n * m;
-    int *t = malloc(sizeof(int) * N), *best = malloc(sizeof(int) * N), *work = malloc(sizeof(int) * (N > 3 * n ? N : 3 * n));
-    long st[4] = {0}, tst[8];
-    uint64_t rng = shop_seed(seed);
-    for (long r = 0; r < restarts; r++) {
-        int filled = 0;
-        for (int i = 0; i < P; i++) filled += pcost[i] < 0x7fffffff;
-        if (filled < (shop_mode == 1 ? P : 2)) {   // TS/PR fills its population first
-            if (filled == 0) pfa_shop_start(n, m, mach, dur, shop_rng(&rng), SHOP_STARTS, t);   // the first member the best of the non-delay draws, the rest random for the pool's spread
-            else pfa_shop_gt(n, m, mach, dur, shop_rng(&rng), 0, t);
-        } else if (shop_mode == 1 || shop_mode == 3) {
-            int ia, ib;
-            if (shop_mode == 1) { ia = (int)((shop_rng(&rng) >> 33) % (uint64_t)filled); do { ib = (int)((shop_rng(&rng) >> 33) % (uint64_t)filled); } while (ib == ia); }
-            else {
-#define PICK2(out) { int a = (int)((shop_rng(&rng) >> 33) % (uint64_t)filled), b = (int)((shop_rng(&rng) >> 33) % (uint64_t)filled); out = pcost[a] <= pcost[b] ? a : b; }
-                PICK2(ia); do { PICK2(ib); } while (ib == ia);
-#undef PICK2
-            }
-            const long si = shop_si > 0 ? shop_si : (cutoff / 25 > 50 ? cutoff / 25 : 50);
-            const int *A = pool + (long)ia * N, *B = pool + (long)ib * N;
-            long d = shop_arc_dist(n, m, A, B, work), alpha = d / 5 > 1 ? d / 5 : 1, beta = d / 10 > 2 ? d / 10 : 2;
-            Shop *S = shop_new(n, m, mach, dur, A);
-            shop_eval(S);
-            int bestc = 0x7fffffff; long walked = 0, tst2[8];
-            for (long s2 = 0; s2 < alpha; s2++) { if (shop_relink_step(S, B, work, &rng) <= 0) break; walked++; }
-            while (walked <= d - alpha) {   // a path point every beta steps, the short tabu search on each
-                memcpy(t, S->seq, sizeof(int) * N);
-                int c = pfa_shop_tabu(n, m, mach, dur, t, 0x7fffffffffffL, si, 0.0, shop_rng(&rng), best, tst2);
-                st[1] += tst2[0];
-                if (c < bestc) { bestc = c; memcpy(t, best, sizeof(int) * N); }
-                int stop = 0;
-                for (long s2 = 0; s2 < beta; s2++) { if (shop_relink_step(S, B, work, &rng) <= 0) { stop = 1; break; } walked++; }
-                if (stop) break;
-            }
-            st[2] += walked;
-            shop_free(S);
-            if (bestc == 0x7fffffff) { memcpy(t, A, sizeof(int) * N); }
-            int c = pfa_shop_tabu(n, m, mach, dur, t, 0x7fffffffffffL, cutoff, 0.0, shop_rng(&rng), best, tst);
-            st[1] += tst[0];
-            st[3] += shop_mode == 1 ? shop_pool_offer_worst(P, N, n, m, pool, pcost, dm, best, c, work) : shop_pool_offer(P, N, n, m, pool, pcost, dm, best, c, work);
-            st[0]++;
-            continue;
-        } else {
-#define PICK(out) { int a = (int)((shop_rng(&rng) >> 33) % (uint64_t)filled), b = (int)((shop_rng(&rng) >> 33) % (uint64_t)filled); out = pcost[a] <= pcost[b] ? a : b; }
-            int ia, ib; PICK(ia); do { PICK(ib); } while (ib == ia && filled > 1);
-#undef PICK
-            const int *A = pool + (long)ia * N, *B = pool + (long)ib * N;
-            long d = shop_arc_dist(n, m, A, B, work), alpha = d / 5 > 1 ? d / 5 : 1;
-            long target = d > 2 * alpha ? alpha + (long)((shop_rng(&rng) >> 33) % (uint64_t)(d - 2 * alpha + 1)) : d / 2;
-            Shop *S = shop_new(n, m, mach, dur, A);
-            shop_eval(S);
-            for (long s = 0; s < target; s++) { int ok = shop_relink_step(S, B, work, &rng); if (ok <= 0) break; st[2]++; }
-            memcpy(t, S->seq, sizeof(int) * N);
-            shop_free(S);
-        }
-        int c = pfa_shop_tabu(n, m, mach, dur, t, 0x7fffffffffffL, cutoff, 0.0, shop_rng(&rng), best, tst);
-        st[1] += tst[0];
-        st[3] += shop_mode ? shop_pool_offer_worst(P, N, n, m, pool, pcost, dm, best, c, work) : shop_pool_offer(P, N, n, m, pool, pcost, dm, best, c, work);
-        st[0]++;
-    }
+    ShopRelink *R = pfa_shop_relink_new(n, m, mach, dur, cutoff, P, pool, pcost, dm);
+    pfa_shop_relink_seed(R, seed);
+    pfa_shop_relink_run(R, restarts, UINT64_MAX);
+    if (stats) memcpy(stats, R->st, sizeof(R->st));
+    pfa_shop_relink_free(R);
     int bc = 0x7fffffff;
     for (int i = 0; i < P; i++) if (pcost[i] < bc) bc = pcost[i];
-    if (stats) memcpy(stats, st, sizeof(st));
-    free(t); free(best); free(work);
     return bc;
 }
