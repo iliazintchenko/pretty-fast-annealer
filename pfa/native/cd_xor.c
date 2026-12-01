@@ -3,7 +3,7 @@
 // A parity constraint x1 + ... + xk = b (mod 2) arrives in clause form as the 2^(k-1) clauses over those k variables
 // that forbid the assignments of the wrong parity. A conflict-driven search needs exponentially many learned clauses
 // to refute a chain of them and a flip search breaks one with every flip; Gaussian elimination solves the system in
-// polynomial time. Here: every such group of 3 to XR_K variables among the hard clauses is found (the short clauses
+// polynomial time. Here: every such group of 3 to XR_K variables among the hard clauses is found (those clauses
 // sorted by their variable sets), and with them the hard units and two-variable parities over the same variables;
 // Gauss-Jordan elimination on dense rows of bits; every row the reduced system leaves with one variable is a value
 // fixed, with two variables an equality or an inequality: these come back as unit and two-literal clauses, implied by
@@ -26,37 +26,25 @@ static int xr_cmp(const void *a, const void *b) {
     return 0;
 }
 
-// The hard clauses 0..nh-1 of off/lits (a literal 2 v + negated; no clause with a variable twice). Returns the number of
-// derived clauses, written as literal ranges to *doff (count + 1 entries) and *dlits (both allocated here; NULL when
-// the count is 0); *work has the word operations added.
-static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits, uint64_t *work) {
-    *doff = *dlits = NULL;
-    long nrec = 0;
-    for (int c = 0; c < nh; c++) { int k = off[c + 1] - off[c]; nrec += k >= 2 && k <= XR_K; }
-    *work += (uint64_t)nh;
-    if (!nrec) return 0;
-    XRec *rec = malloc((size_t)nrec * sizeof *rec); long r = 0;
-    for (int c = 0; c < nh; c++) {
-        int k = off[c + 1] - off[c];
-        if (k < 2 || k > XR_K) continue;
-        XRec *x = &rec[r++]; int32_t l[XR_K];
-        for (int i = 0; i < k; i++) {   // the literals by variable, ascending
-            int32_t p = lits[off[c] + i]; int j = i;
-            while (j > 0 && (l[j - 1] >> 1) > (p >> 1)) { l[j] = l[j - 1]; j--; }
-            l[j] = p;
-        }
-        x->k = (uint8_t)k; x->mask = 0;
-        for (int i = 0; i < k; i++) { x->v[i] = l[i] >> 1; x->mask |= (uint8_t)((l[i] & 1) << i); }
-        for (int i = k; i < XR_K; i++) x->v[i] = 0;
-    }
-    qsort(rec, (size_t)nrec, sizeof *rec, xr_cmp);
-    *work += (uint64_t)nrec * 16;
+typedef struct { int32_t v[XR_K]; uint8_t k, b; } XEq;   // an equation: the sum of the variables is b
 
-    // the equations: groups of equal variable sets holding every clause of one parity. A clause forbids the assignment
-    // that makes all its literals false, whose parity is that of its negations: all 2^(k-1) clauses of negation parity q
-    // forbid every assignment of parity q, so the sum is 1 - q.
-    typedef struct { int32_t v[XR_K]; uint8_t k, b; } XEq;
-    XEq *eq = malloc((size_t)(nrec + nh + 1) * sizeof *eq); long neq = 0, nlong = 0;
+// The clause lit[0..k) as an XRec: its literals by variable, ascending.
+static void xr_rec(XRec *x, const int32_t *lit, int k) {
+    int32_t l[XR_K];
+    for (int i = 0; i < k; i++) {
+        int32_t p = lit[i]; int j = i;
+        while (j > 0 && (l[j - 1] >> 1) > (p >> 1)) { l[j] = l[j - 1]; j--; }
+        l[j] = p;
+    }
+    x->k = (uint8_t)k; x->mask = 0;
+    for (int i = 0; i < k; i++) { x->v[i] = l[i] >> 1; x->mask |= (uint8_t)((l[i] & 1) << i); }
+    for (int i = k; i < XR_K; i++) x->v[i] = 0;
+}
+// The parities among rec[0..nrec), sorted by xr_cmp: groups of equal variable sets holding every clause of one parity,
+// appended to eq in that order. A clause forbids the assignment that makes all its literals false, whose parity is that
+// of its negations: all 2^(k-1) clauses of negation parity q forbid every assignment of parity q, so the sum is 1 - q.
+static long xr_groups(const XRec *rec, long nrec, XEq *eq) {
+    long neq = 0;
     for (long a = 0; a < nrec; ) {
         long e = a; uint32_t seen = 0;
         while (e < nrec && xr_cmp(&rec[a], &rec[e]) == 0) seen |= 1u << rec[e++].mask;
@@ -64,23 +52,61 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
         for (int q = 0; q < 2; q++) {
             int have = 0;
             for (uint32_t m = 0; m < (1u << k); m++) have += (__builtin_popcount(m) & 1) == q && (seen >> m & 1);
-            if (have == 1 << (k - 1)) { XEq *x = &eq[neq++]; memcpy(x->v, rec[a].v, sizeof x->v); x->k = (uint8_t)k; x->b = (uint8_t)!q; nlong += k >= 3; }
+            if (have == 1 << (k - 1)) { XEq *x = &eq[neq++]; memcpy(x->v, rec[a].v, sizeof x->v); x->k = (uint8_t)k; x->b = (uint8_t)!q; }
         }
         a = e;
     }
-    free(rec);
-    if (!nlong) { free(eq); return 0; }
+    return neq;
+}
 
-    // the columns: the variables of the parities of three or more; units and two-variable parities join when they are
-    // over those variables alone
+// The hard clauses 0..nh-1 of off/lits (a literal 2 v + negated; no clause with a variable twice). Returns the number of
+// derived clauses, written as literal ranges to *doff (count + 1 entries) and *dlits (both allocated here; NULL when
+// the count is 0); *work has the word operations added.
+// What it reads, in the order that lets it stop early: the clause lengths alone (fewer than four clauses of three to
+// XR_K literals: no parity of three variables can exist, nothing is copied); then those clauses alone, copied and
+// sorted, and the parities among them (none: it ends there, the two-literal clauses never read); only then the units
+// and the two-literal clauses over the variables of those parities. The equations are the same as when every clause
+// of two to XR_K literals is sorted at once, in the same order (the two-variable parities first, as that sort put
+// them, then the longer ones, then the units), so the elimination and what it returns are the same to the bit.
+static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits, uint64_t *work) {
+    *doff = *dlits = NULL;
+    long nrec = 0, nlongc = 0;   // the clauses of two to XR_K literals; of them, three or more
+    for (int c = 0; c < nh; c++) { int k = off[c + 1] - off[c]; nrec += k >= 2 && k <= XR_K; nlongc += k >= 3 && k <= XR_K; }
+    *work += (uint64_t)nh;
+    if (nlongc < 4) return 0;
+
+    // the parities of three variables or more
+    XRec *rec = malloc((size_t)nlongc * sizeof *rec); long r = 0;
+    for (int c = 0; c < nh; c++) { int k = off[c + 1] - off[c]; if (k >= 3 && k <= XR_K) xr_rec(&rec[r++], lits + off[c], k); }
+    qsort(rec, (size_t)nlongc, sizeof *rec, xr_cmp);
+    *work += (uint64_t)nlongc * 16;
+    XEq *lng = malloc(((size_t)nlongc / 4 + 1) * sizeof *lng); long nlong = xr_groups(rec, nlongc, lng);   // a parity is four clauses at least
+    free(rec);
+    if (!nlong) { free(lng); return 0; }
+
+    // the columns: the variables of those parities, numbered in the order the parities come; the two-variable parities
+    // and the units over those variables alone
     int32_t *col = malloc(((size_t)n + 1) * sizeof *col), *var = malloc(((size_t)n + 1) * sizeof *var); int C = 0;
     for (int v = 0; v < n; v++) col[v] = -1;
-    for (long i = 0; i < neq; i++) if (eq[i].k >= 3) for (int j = 0; j < eq[i].k; j++) if (col[eq[i].v[j]] < 0) { col[eq[i].v[j]] = C; var[C++] = eq[i].v[j]; }
-    for (int c = 0; c < nh; c++) if (off[c + 1] - off[c] == 1 && col[lits[off[c]] >> 1] >= 0) {
-        XEq *x = &eq[neq++]; x->v[0] = lits[off[c]] >> 1; x->k = 1; x->b = (uint8_t)!(lits[off[c]] & 1);
+    for (long i = 0; i < nlong; i++) for (int j = 0; j < lng[i].k; j++) if (col[lng[i].v[j]] < 0) { col[lng[i].v[j]] = C; var[C++] = lng[i].v[j]; }
+    long nb = 0, nu = 0;
+    for (int c = 0; c < nh; c++) {
+        int k = off[c + 1] - off[c]; const int32_t *l = lits + off[c];
+        if (k == 1) nu += col[l[0] >> 1] >= 0;
+        else if (k == 2) nb += col[l[0] >> 1] >= 0 && col[l[1] >> 1] >= 0;
     }
-    long R = 0;
-    for (long i = 0; i < neq; i++) { int in = 1; for (int j = 0; j < eq[i].k; j++) in &= col[eq[i].v[j]] >= 0; if (in) eq[R++] = eq[i]; }
+    XRec *bin = malloc(((size_t)nb + 1) * sizeof *bin); long b = 0;
+    for (int c = 0; c < nh; c++) { const int32_t *l = lits + off[c]; if (off[c + 1] - off[c] == 2 && col[l[0] >> 1] >= 0 && col[l[1] >> 1] >= 0) xr_rec(&bin[b++], l, 2); }
+    qsort(bin, (size_t)nb, sizeof *bin, xr_cmp);
+    *work += (uint64_t)nh + (uint64_t)nb * 16;
+    XEq *eq = malloc(((size_t)nb + nlong + nu + 1) * sizeof *eq);
+    long R = xr_groups(bin, nb, eq);
+    free(bin);
+    memcpy(eq + R, lng, (size_t)nlong * sizeof *eq); R += nlong;
+    free(lng);
+    for (int c = 0; c < nh; c++) if (off[c + 1] - off[c] == 1 && col[lits[off[c]] >> 1] >= 0) {
+        XEq *x = &eq[R++]; x->v[0] = lits[off[c]] >> 1; x->k = 1; x->b = (uint8_t)!(lits[off[c]] & 1);
+    }
     size_t W = ((size_t)C + 1 + 63) / 64;   // a row: the columns, then the right-hand side at bit C
     if ((double)R * (double)W * (double)(R < C ? R : C) > (double)XR_WORK) { free(eq); free(col); free(var); return 0; }
     uint64_t *M = calloc((size_t)R * W, sizeof *M);
