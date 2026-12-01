@@ -344,12 +344,13 @@ has this advantage.
 **Long anneals.** Late in the anneal, what counts is how far the state still moves without climbing. Held at the same
 low temperature (PFA at β, SA at 2β, see Equilibrium), PFA sits lower in energy than SA and still drifts further from where it started.
 
-**The cold move.** On a dense problem whose fields weigh at least a coupling, as a QUBO's do, run() makes one trajectory
-at a temperature low enough that every flip is the best one, held off its own recent flips by a hard tabu whose tenure
-is drawn at every flip, instead of the scan and restarts. The rule reads two scales of the problem: the kernel's own
-choice of the array layout, and the mean field against the mean coupling. On such problems the trajectory reaches the
-best states sooner; with a short budget it ends lower, and with a long one the two end level. Without fields, or on
-sparse problems, the scan and restarts do as well or better.
+**The cold move.** On a dense problem whose fields weigh at least a coupling, as a QUBO's do, run() makes one
+trajectory at a temperature low enough that every flip is the best one, held off its own recent flips by a hard tabu
+whose tenure is drawn at every flip, instead of the scan and restarts. The rule reads two scales of the problem: the
+kernel's own choice of the array layout, and the mean field against the mean coupling. On the problems of this kind
+measured, the trajectory reaches the best states in fewer flips; with a short budget of flips it ends lower, and with
+a long one the two end level. A flip of the trajectory costs more time than one of the scan, and the comparison at
+equal time is still to be made. Without fields, or on sparse problems, it has not been shown to do better.
 
 ## Implementation
 

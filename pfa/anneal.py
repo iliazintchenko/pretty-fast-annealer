@@ -274,9 +274,9 @@ def run(
     from a random start at beta a million times the start's scale, every
     flip the best one but for a hard tabu (a penalty of 4e10 temperatures)
     whose tenure is drawn at every flip, n/100 + 1 to n/100 + 10 flips; it
-    ignores tabu_lambda and tabu_tenure. On dense QUBO instances it reaches
-    the best known values in fewer flips; without fields it has not been
-    shown to do better (see the README).
+    ignores tabu_lambda and tabu_tenure. On the dense QUBO instances
+    measured it reaches the best known values in fewer flips; without
+    fields it has not been shown to do better (see the README).
 
     The couplings are an array or a scipy.sparse matrix; the format does not
     change the run. run() picks the kernel from the number of nonzero
@@ -794,9 +794,9 @@ def _cold_rule(problem):
     """Whether run() makes the cold move on a spin problem, read from the problem alone: the array kernel runs it (the
     kernel's own cost model, _use_sparse; the array kernel is also the only one on which the cold move is cheap), and the
     fields weigh at least a coupling (the mean |h| over the spins at least the mean |J| over the nonzero couplings, one
-    coupling being the smallest energy a spin's couplings can carry). On dense problems with fields the cold move reaches
-    the best states sooner than the scan and restarts; without fields, or on sparse problems, it does not (see the
-    README)."""
+    coupling being the smallest energy a spin's couplings can carry). On the dense problems with fields measured, the cold
+    move reaches the best states in fewer flips than the scan and restarts; without fields, or on sparse problems, it
+    has not been shown to (see the README)."""
     if problem.sparse:
         return False
     nonzero = np.count_nonzero(problem.couplings)
