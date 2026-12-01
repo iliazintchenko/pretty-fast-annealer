@@ -1,3 +1,4 @@
+import copy
 import ctypes
 import os
 
@@ -262,6 +263,18 @@ def run(
     the state where it costs less; the spins that still differ are annealed
     again as a problem of their own (see the README). Compiled to native
     code on one core.
+
+    One kind of spin problem runs differently, read from the problem on
+    entry: where the array kernel runs it (its own cost model finds it dense
+    enough) and the mean |h| of a spin is at least the mean |J| of a
+    coupling (fields that weigh a coupling or more, as a QUBO's do), run()
+    makes the cold move instead of the scan and restarts: one trajectory
+    from a random start at beta a million times the start's scale, every
+    flip the best one but for a hard tabu (a penalty of 4e10 temperatures)
+    whose tenure is drawn at every flip, n/100 + 1 to n/100 + 10 flips; it
+    ignores tabu_lambda and tabu_tenure. On dense QUBO instances it reaches
+    the best known values in fewer flips; without fields it has not been
+    shown to do better (see the README).
 
     The couplings are an array or a scipy.sparse matrix; the format does not
     change the run. run() picks the kernel from the number of nonzero
@@ -775,10 +788,47 @@ class _Spins:
         return x.astype(np.int8)
 
 
+def _cold_rule(problem):
+    """Whether run() makes the cold move on a spin problem, read from the problem alone: the array kernel runs it (the
+    kernel's own cost model, _use_sparse; the array kernel is also the only one on which the cold move is cheap), and the
+    fields weigh at least a coupling (the mean |h| over the spins at least the mean |J| over the nonzero couplings, one
+    coupling being the smallest energy a spin's couplings can carry). On dense problems with fields the cold move reaches
+    the best states sooner than the scan and restarts; without fields, or on sparse problems, it does not (see the
+    README)."""
+    if problem.sparse:
+        return False
+    nonzero = np.count_nonzero(problem.couplings)
+    return nonzero > 0 and np.abs(problem.fields).sum() * nonzero >= np.abs(problem.couplings).sum() * problem.n
+
+
+def _cold(problem, budget, rng):
+    """run()'s cold move, the one move of the loop (_drive): one trajectory from a random start, at beta a million
+    times the start's scale and with a hard tabu whose tenure is drawn at every flip (the kernel's negative tenure),
+    continued slice after slice; the best state it passes through. Returns it as the kernels hold it."""
+    cold = copy.copy(problem)
+    cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; the drawn tenure
+    x0 = problem.start(rng)
+    beta = 1e6 * problem.scale(x0)
+    walk = cold.walk(x0, rng)
+
+    def go(energy, state, rng, left):
+        done = 0
+        while done < max(left, 1):
+            e, s = walk.step(beta, beta)
+            done += walk.w
+            if e < energy:
+                energy, state = e, s.copy()
+        return energy, state, done
+
+    return _drive((problem.half_fields(x0)[1], x0, 0), [_Move(go, cut=True)], budget, rng)[1]
+
+
 def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure):
-    """run() for spins, on validated input, with the couplings as _spin_form() returns them."""
+    """run() for spins, on validated input, with the couplings as _spin_form() returns them: the cold move where
+    _cold_rule() says so, the scan and restarts everywhere else."""
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
-    return problem.values(_solve(problem, num_steps, np.random.default_rng(seed)))
+    move = _cold if _cold_rule(problem) else _solve
+    return problem.values(move(problem, num_steps, np.random.default_rng(seed)))
 
 
 def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure):

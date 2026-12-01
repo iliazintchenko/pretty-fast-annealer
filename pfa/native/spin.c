@@ -41,14 +41,20 @@ static inline void tail_pass(const double *Ji, double *phi, const float *s, cons
 
 // pen[j]: the shift c_j currently applied to phi[j] (0 when j is not tabu); last[j]: step of j's last flip;
 // recent[t % tenure]: the spin flipped at step t.
+// A negative tenure -c: each flip's tenure is drawn, c + 1 + rand(10) flips (the rule of the reference one-flip tabu
+// search on these problems, Glover, Lu and Hao 2010, where the draw is what breaks the cycles a fixed tenure makes on
+// a plateau). The spins to release are kept by the step they are released at, modulo c + 11, at most 10 to a step:
+// rel[slot * 10 + k] the spin, rat[...] the step it flipped at (it is released only if it has not flipped since).
 // The lowest state is kept for each half of the flips: sbest for the first, slate for the second.
 ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
                                     double beta_start, double beta_max, int bi, double *E_io, double *best_io,
                                     float *sbest, double *late_io, float *slate, double *marks,
                                     uint64_t seed,
-                                    double lambda, int tenure, double *pen, long *last, int *recent) {
+                                    double lambda, int tenure, double *pen, long *last, int *recent, long *rat, int *rcnt) {
     double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
     uint64_t x = seed | 1;   // xorshift64* generator for the offsets
+    uint64_t y = (seed ^ 0x9E3779B97F4A7C15ULL) | 1;   // and for the drawn tenures
+    const int c = tenure < 0 ? -tenure : 0, R = c + 11;
     int at_best = 0;         // the current state is the best one of this half and sbest does not hold it yet
     for (long t = 0; t < nflips; t++) {
         if (t == 3 * nflips / 4) marks[1] = best;   // the half's lowest at three quarters
@@ -71,6 +77,17 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
             }
             pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
             recent[t % tenure] = i; last[i] = t;
+        } else if (tenure < 0) {
+            const int at = (int)(t % R);
+            for (int k = 0; k < rcnt[at]; k++) {   // the spins whose tenure ends at this step, unless they flipped again since
+                const int j = recent[at * 10 + k];
+                if (last[j] == rat[at * 10 + k]) { phi[j] += (double)s[j] * pen[j]; pen[j] = 0.0; }
+            }
+            rcnt[at] = 0;
+            y ^= y >> 12; y ^= y << 25; y ^= y >> 27;
+            const int to = (int)((t + c + 1 + (long)((((y * 2685821657736338717ULL) >> 32) * 10ULL) >> 32)) % R);
+            pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
+            recent[to * 10 + rcnt[to]] = i; rat[to * 10 + rcnt[to]++] = t; last[i] = t;
         }
         if (E < best) { best = E; at_best = 1; }
         x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
@@ -88,15 +105,17 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
 // state it starts from included: slate and *late_io (out). marks (out): the energy at the half of the flips and the
 // second half's lowest at three quarters of them.
 // beta rises linearly from beta_start to beta_max; seed: for the random noise offsets; tabu: penalty lambda in
-// temperatures for the last tenure flips (tenure 0: no tabu).
+// temperatures for the last tenure flips (tenure 0: no tabu; negative: drawn at each flip, see above).
 void pfa_anneal_spin(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
                      double beta_start, double beta_max, int bi, double *E_io, double *best_io, float *sbest,
                      double *late_io, float *slate, double *marks, uint64_t seed, double lambda, int tenure) {
     double *pen = calloc(n, sizeof(double));
     long *last = malloc(sizeof(long) * n);
-    int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 1));
+    const int R = tenure < 0 ? -tenure + 11 : 1;
+    int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 10 * R)), *rcnt = tenure < 0 ? calloc(R, sizeof(int)) : NULL;
+    long *rat = tenure < 0 ? malloc(sizeof(long) * 10 * R) : NULL;
     for (int j = 0; j < n; j++) last[j] = -1;
     anneal_loop(J, phi, s, noise, n, nflips, beta_start, beta_max, bi, E_io, best_io, sbest, late_io, slate, marks,
-                seed, lambda, tenure, pen, last, recent);
-    free(pen); free(last); free(recent);
+                seed, lambda, tenure, pen, last, recent, rat, rcnt);
+    free(pen); free(last); free(recent); free(rat); free(rcnt);
 }
