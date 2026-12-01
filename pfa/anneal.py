@@ -1551,8 +1551,12 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     _lib.pfa_cover_greedy(V, len(e), eu, ev, inc)
     w = np.ones(len(e), dtype=np.int32)
     best, low, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(8)
-    size = _lib.pfa_cover_search(V, len(e), eu, ev, inc, w, int(target), int(num_steps), 0.0,
-                                 int(np.random.default_rng(seed).integers(1, 2**63)), best, low, st)
+    kseed = int(np.random.default_rng(seed).integers(1, 2**63))
+
+    def search(size, _, rng):   # the loop's one move: the kernel's search, which cannot yet be resumed, for the whole budget
+        return _lib.pfa_cover_search(V, len(e), eu, ev, inc, w, int(target), int(num_steps), 0.0, kseed, best, low, st), None, int(st[0]) or 1
+
+    size, _ = _drive((V + 1, None, 0), [_Move(search, cost=int(num_steps))], int(num_steps), None)
     return int(size), best
 
 
