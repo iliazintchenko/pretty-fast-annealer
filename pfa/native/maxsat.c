@@ -694,6 +694,15 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
 // from here. The weights, the flip counts and stamps, the bandit's values and the generator stay; the try under way
 // counts as one that improved (a try of ms_solve_hard under way is dropped); the bandit's last cost is the new
 // state's, so the move is no reward. Not before the first start (the weights are set there).
+// The move to x's count when it is made by a pass over the formula (ms_jump's second branch), else 0 (the first
+// branch: the differing variables flipped one by one, a count not known before they are, under half a pass). The
+// differing variables are counted as ms_jump counts them, uncharged: ms_jump charges them when it is made.
+static uint64_t ms_jump_pass(const MS *S, const uint8_t *x) {
+    uint64_t occ = 0, nd = 0;
+    for (uint32_t v = 0; v < S->n; v++) if (S->val[v] != x[v]) { nd++; occ += (uint64_t)(S->voff[v + 1] - S->voff[v]); }
+    if (!S->hard && 2 * (MS_W_FLIP * nd + 2 * MS_W_OCC * occ) < MS_W_PASS * (uint64_t)S->off[S->m]) return 0;
+    return MS_W_SCAN * (uint64_t)S->n + MS_W_PASS * (uint64_t)S->off[S->m];
+}
 static void ms_jump(MS *S, const uint8_t *x) {
     // the variables that differ are flipped one by one when their occurrences are few against a pass over the formula
     // (the counts of true literals, the scores and the lists follow as in any flip; the flip counts, the stamps and

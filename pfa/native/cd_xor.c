@@ -61,19 +61,23 @@ static long xr_groups(const XRec *rec, long nrec, XEq *eq) {
 
 // The hard clauses 0..nh-1 of off/lits (a literal 2 v + negated; no clause with a variable twice). Returns the number of
 // derived clauses, written as literal ranges to *doff (count + 1 entries) and *dlits (both allocated here; NULL when
-// the count is 0); *work has the word operations added.
+// the count is 0); *work has the word operations added. cap: the most the call's own work may come to (the run's end as
+// the class reads it; UINT64_MAX: none): a reading stage is not begun when its count would take the call past it, and
+// the elimination is given up at the first column where the call's count is past it; -1 then.
 // What it reads, in the order that lets it stop early: the clause lengths alone (fewer than four clauses of three to
 // XR_K literals: no parity of three variables can exist, nothing is copied); then those clauses alone, copied and
 // sorted, and the parities among them (none: it ends there, the two-literal clauses never read); only then the units
 // and the two-literal clauses over the variables of those parities. The equations are the same as when every clause
 // of two to XR_K literals is sorted at once, in the same order (the two-variable parities first, as that sort put
 // them, then the longer ones, then the units), so the elimination and what it returns are the same to the bit.
-static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits, uint64_t *work) {
-    *doff = *dlits = NULL;
+static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits, uint64_t *work, uint64_t cap) {
+    *doff = *dlits = NULL; uint64_t work0 = *work;
     long nlongc = 0;   // the clauses of three to XR_K literals
+    if ((uint64_t)nh > cap) return -1;
     for (int c = 0; c < nh; c++) { int k = off[c + 1] - off[c]; nlongc += k >= 3 && k <= XR_K; }
     *work += (uint64_t)nh;
     if (nlongc < 4) return 0;
+    if (*work - work0 + (uint64_t)nlongc * 16 > cap) return -1;
 
     // the parities of three variables or more
     XRec *rec = malloc((size_t)nlongc * sizeof *rec); long r = 0;
@@ -86,6 +90,7 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
 
     // the columns: the variables of those parities, numbered in the order the parities come; the two-variable parities
     // and the units over those variables alone
+    if (*work - work0 + (uint64_t)nh > cap) { free(lng); return -1; }
     int32_t *col = malloc(((size_t)n + 1) * sizeof *col), *var = malloc(((size_t)n + 1) * sizeof *var); int C = 0;
     for (int v = 0; v < n; v++) col[v] = -1;
     for (long i = 0; i < nlong; i++) for (int j = 0; j < lng[i].k; j++) if (col[lng[i].v[j]] < 0) { col[lng[i].v[j]] = C; var[C++] = lng[i].v[j]; }
@@ -95,6 +100,7 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
         if (k == 1) nu += col[l[0] >> 1] >= 0;
         else if (k == 2) nb += col[l[0] >> 1] >= 0 && col[l[1] >> 1] >= 0;
     }
+    if (*work - work0 + (uint64_t)nh + (uint64_t)nb * 16 > cap) { *work += (uint64_t)nh; free(lng); free(col); free(var); return -1; }   // the count above made, its sort not
     XRec *bin = malloc(((size_t)nb + 1) * sizeof *bin); long b = 0;
     for (int c = 0; c < nh; c++) { const int32_t *l = lits + off[c]; if (off[c + 1] - off[c] == 2 && col[l[0] >> 1] >= 0 && col[l[1] >> 1] >= 0) xr_rec(&bin[b++], l, 2); }
     qsort(bin, (size_t)nb, sizeof *bin, xr_cmp);
@@ -121,6 +127,9 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     long rank = 0; uint64_t ops = 0;
     uint64_t *tmp = malloc(W * sizeof *tmp);
     for (int c = 0; c < C && rank < R; c++) {
+        if (*work - work0 + ops + (uint64_t)R * W > cap) {   // the elimination's count, with the matrix's, past cap: given up
+            free(tmp); free(M); free(col); free(var); *work += ops + (uint64_t)R * W; return -1;
+        }
         long p = -1;
         for (long i = rank; i < R && p < 0; i++) if (M[(size_t)i * W + (c >> 6)] >> (c & 63) & 1) p = i;
         ops += (uint64_t)(R - rank);

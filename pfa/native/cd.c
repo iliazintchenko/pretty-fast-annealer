@@ -105,6 +105,8 @@ typedef struct CD {
     double restart_k, block_r;
     int64_t conflicts, decisions, props, restarts;
     uint64_t work;                 // CD_W_*
+    uint64_t run_end;              // the count at the run's end as its class reads it (UINT64_MAX: none): a rebuild of the
+    int spent;                     // database that cannot end before it is not begun, the call ends and spent is set
 } CD;
 
 static double cd_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
@@ -489,6 +491,7 @@ CD *pfa_cd_new(int nvars) {
     S->wcur = -1;
     S->rephase_at = 1000; S->rephase_k = 1;
     S->reduce_gap = S->next_reduce = 2000; S->reduce_inc = 300; S->restart_k = 0.8; S->block_r = 1.4;
+    S->run_end = UINT64_MAX;
     cd_reserve(S, nvars + 16);
     cd_newlevel(S); S->nlim = 0;   // lim and lstamp allocated
     while (S->n < nvars) pfa_cd_new_var(S);
@@ -585,11 +588,18 @@ void pfa_cd_order(CD *S, int on) {
 // Horn pass first decides, for every original clause not yet satisfied, its first unassigned literal of one sign, and
 // then the rest at the other value. Structured encodings (circuits whose inputs come first, formulas that are nearly
 // Horn) are satisfied by one of these outright where the search needs very many conflicts.
-static int cd_lucky_pass(CD *S, int backward, int value) {
+// work_end: the count past which the pass is given up (UINT64_MAX: none), and its opening (the count of
+// the variables' pass) not begun when it would end past it; -1 then. The count read is the pass's with the undoing of
+// its trail, which every pass ends with whatever it finds.
+#define CD_FITS(S, cost, end) ((S)->work <= (end) && (end) - (S)->work >= (cost))
+#define CD_UNDO0(S) ((S)->nlim ? CD_W_UNDO * (uint64_t)((S)->ntrail - (S)->lim[0]) : 0)   // cd_cancel(S, 0, .)'s count
+static int cd_lucky_pass(CD *S, int backward, int value, uint64_t work_end) {
+    if (!CD_FITS(S, CD_W_VAR * (uint64_t)S->n, work_end)) return -1;
     CD_WORK(S, VAR, S->n);
     for (int k = 0; k < S->n; k++) {
         int v = backward ? S->n - 1 - k : k;
         if (S->val[2 * v] != 2) continue;
+        if (S->work + CD_UNDO0(S) > work_end) { cd_cancel(S, 0, 0); return -1; }
         cd_newlevel(S); cd_enqueue(S, 2 * v + !value, CD_NONE, S->nlim); CD_WORK(S, DEC, 1);
         if (cd_propagate(S) == CD_NONE) continue;
         cd_cancel(S, S->nlim - 1, 0);   // a conflict: the other value for this variable, once
@@ -598,9 +608,11 @@ static int cd_lucky_pass(CD *S, int backward, int value) {
     }
     return 1;
 }
-static int cd_lucky_horn(CD *S, int negative) {
+static int cd_lucky_horn(CD *S, int negative, uint64_t work_end) {
+    if (!CD_FITS(S, CD_W_WORD * S->na, work_end)) return -1;
     CD_WORK(S, WORD, S->na);
     for (uint64_t at = 0; at < S->na; ) {
+        if (S->work + CD_UNDO0(S) > work_end) { cd_cancel(S, 0, 0); return -1; }
         uint32_t *h = S->arena + at, n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), pick = -1; int sat = 0;
         at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
         if (h[0] & (CD_DEAD | CD_LEARNT)) continue;
@@ -613,16 +625,19 @@ static int cd_lucky_horn(CD *S, int negative) {
         cd_newlevel(S); cd_enqueue(S, pick, CD_NONE, S->nlim); CD_WORK(S, DEC, 1);
         if (cd_propagate(S) != CD_NONE) { cd_cancel(S, 0, 0); return 0; }
     }
-    return cd_lucky_pass(S, 0, !negative);
+    return cd_lucky_pass(S, 0, !negative, work_end);
 }
 // 1 with a model (pfa_cd_model) if one of the lucky assignments satisfies the formula, 0 otherwise; which: 1 forward
 // false, 2 forward true, 3 backward false, 4 backward true, 5 negative Horn, 6 positive Horn. At level 0, nothing kept.
-int pfa_cd_lucky(CD *S, int *which) {
+// cd_lucky_until: given up once the count passes work_end (a pass given up is no assignment, and no later one is made).
+static int cd_lucky_until(CD *S, int *which, uint64_t work_end) {
     assert(S->nlim == 0);
     if (!S->ok || cd_propagate(S) != CD_NONE) return 0;
     for (int k = 1; k <= 6; k++) {
-        int ok = k <= 4 ? cd_lucky_pass(S, k > 2, !(k & 1)) : cd_lucky_horn(S, k == 5);
+        int ok = k <= 4 ? cd_lucky_pass(S, k > 2, !(k & 1), work_end) : cd_lucky_horn(S, k == 5, work_end);
+        if (ok < 0) return 0;
         if (!ok) continue;
+        if (!CD_FITS(S, CD_W_VAR * (uint64_t)S->n + CD_UNDO0(S), work_end)) { cd_cancel(S, 0, 0); return 0; }   // the model's copy
         for (int u = 0; u < S->n; u++) S->model[u] = S->val[2 * u];
         CD_WORK(S, VAR, S->n);
         cd_cancel(S, 0, 0);
@@ -631,6 +646,7 @@ int pfa_cd_lucky(CD *S, int *which) {
     }
     return 0;
 }
+int pfa_cd_lucky(CD *S, int *which) { return cd_lucky_until(S, which, UINT64_MAX); }
 
 // 1 with a model (pfa_cd_model), 0 if refuted under the assumptions (for good when there are none), -1 at a limit:
 // max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a time of cd_now (0: none;
@@ -700,6 +716,10 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             S->restarts++;
             if (full) {
                 if (cd_propagate(S) != CD_NONE) return S->ok = 0;
+                // the reduction and the rebuild, their counts known here (cd_reduce, cd_collect): not begun when they
+                // cannot end before the run's end; the call ends at its limit and the kernel is spent
+                uint64_t cost = (due ? CD_W_CLAUSE * 16 * (uint64_t)S->nlearnts : 0) + CD_W_WORD * S->na + CD_W_VAR * (2 * (uint64_t)S->n + (uint64_t)S->ntrail);
+                if (S->run_end != UINT64_MAX && (S->work >= S->run_end || S->run_end - S->work < cost)) { S->spent = 1; return cd_home(S) ? -1 : 0; }
                 if (due) cd_reduce(S);
                 cd_collect(S);
             }
@@ -732,10 +752,13 @@ void pfa_cd_model(CD *S, uint8_t *val) { memcpy(val, S->model, (size_t)S->n); }
 
 // Unit propagation of the assumptions from level 0, nothing kept: the values as 0/1, 2 unassigned (the literals fixed
 // at level 0 included). Returns 0 on a conflict, the values then being those at the conflict.
-int pfa_cd_propagate(CD *S, const int32_t *assume, int nassume, uint8_t *val_out) {
+// cd_propagate_until: no assumption is placed once the count, with what the call ends with (the values read out
+// and the trail undone), has passed work_end; what is propagated by then is returned, and no conflict found by then
+// reads as none.
+static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t *val_out, uint64_t work_end) {
     assert(S->nlim == 0);
     int ok = S->ok;
-    for (int i = 0; i < nassume && ok; i++) {
+    for (int i = 0; i < nassume && ok && S->work + CD_UNDO0(S) + CD_W_VAR * (uint64_t)(S->n + nassume) <= work_end; i++) {
         int32_t p = assume[i];
         if (S->val[p] == 0) ok = 0;
         else if (S->val[p] == 2) { cd_newlevel(S); cd_enqueue(S, p, CD_NONE, S->nlim); ok = cd_propagate(S) == CD_NONE; }
@@ -745,3 +768,4 @@ int pfa_cd_propagate(CD *S, const int32_t *assume, int nassume, uint8_t *val_out
     cd_cancel(S, 0, 0);
     return ok;
 }
+int pfa_cd_propagate(CD *S, const int32_t *assume, int nassume, uint8_t *val_out) { return cd_propagate_until(S, assume, nassume, val_out, UINT64_MAX); }

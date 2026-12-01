@@ -75,6 +75,7 @@ typedef struct {
     int n, nh, ns, flags; const int32_t *off, *lits;   // clause c is lits[off[c]..off[c+1]), soft clause s is clause nh + s
     double t0, deadline; uint64_t seed, rng;            // the start and the deadline as times of ms_now (0: none)
     uint64_t lwork, wend, w_best; int64_t softlits, target;   // the loop's own work, the limit on all work (UINT64_MAX: none), the work at the best
+    int ended;                     // a step was cut at the run's end (lp_left): the run is over
     double polo_ran;                                    // nominal seconds Polosat has run
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
     int64_t gcd0, nleaf0, cub, res_max, lv_no; int coarse;   // the bound's resolution (lp_level): gcd and nleaf as first computed; the coarse cost the bound stands at; the resolution refuted (0: none); the best at which no level fitted (-1: none); gcd is a resolution coarser than gcd0
@@ -105,7 +106,22 @@ typedef struct {
 static inline uint64_t lp_work(const LP *P) { return P->lwork + (P->cd ? P->cd->work : 0) + (P->ms ? P->ms->work : 0); }
 static inline double lp_now(const LP *P) { return (double)lp_work(P) / LP_SEC; }
 static inline double lp_wall(const LP *P) { return ms_now() - P->t0; }
-static inline int lp_over(const LP *P) { return lp_work(P) >= P->wend || (P->deadline != 0 && ms_now() >= P->deadline); }
+// The run's end, one rule for every step of the class (Max-SAT keeps its budget). lp_left: the work left before the
+// run's end (0 once there; UINT64_MAX without a limit). A step whose count is known before it is made is not begun when
+// that count is more than lp_left: the flip side's opening, a try's start (maxsat.c, run_end), the move to the best by
+// a pass, the fold by its least count, the kernel's reduction and rebuild (cd.c, run_end). A step whose count is not
+// known before is given lp_left and cut once its count passes it: the parity system's elimination, the variable
+// elimination, the loading, the lucky passes, the cores' probe, the preferred values' propagation, the bound's
+// totalizer; a cut that leaves nothing usable ends the run (ended, the kernel's spent), and nothing is begun with
+// nothing left. Most of these steps come before the loop exists; loop.c's clamp keeps its slices inside the end.
+// No run that keeps its budget changes: in such a run every step ended at or before the run's end, so every count
+// read before or inside a step was at most lp_left, and nothing is declined or cut. The one step not covered: the move
+// to the best by flips (its count is not known before, it cannot be cut midway, and it is under half a pass).
+static inline uint64_t lp_left(const LP *P) { uint64_t w = lp_work(P); return P->wend == UINT64_MAX ? UINT64_MAX : w < P->wend ? P->wend - w : 0; }
+// lp_left as a count of a kernel whose own clock reads `at` (UINT64_MAX: none)
+static inline uint64_t lp_end_at(const LP *P, uint64_t at) { uint64_t l = lp_left(P); return l == UINT64_MAX ? UINT64_MAX : at + l; }
+static inline int lp_spent(const LP *P) { return lp_left(P) == 0 || P->ended || (P->cd && P->cd->spent); }
+static inline int lp_over(const LP *P) { return lp_spent(P) || (P->deadline != 0 && ms_now() >= P->deadline); }
 static inline int32_t lp_keep(const LP *P, int s) { return 2 * (P->kn + s) + 1; }   // the literal: soft clause s is not given up
 static inline int lp_hit(const LP *P) { return P->best >= 0 && P->best <= P->target; }   // the target reached: the run is over
 
@@ -161,7 +177,7 @@ static void lp_prefer(LP *P) {
         lp_bsat(P);
         for (int v = 0; v < kn; v++) P->as[k++] = 2 * v + !P->pref[v];
         for (int s = 0; s < P->ns; s++) if (P->bsat[s]) P->as[k++] = lp_keep(P, s);
-        pfa_cd_propagate(P->cd, P->as, k, P->x);
+        cd_propagate_until(P->cd, P->as, k, P->x, lp_end_at(P, P->cd->work));
         for (int v = kn + P->ns; v < nv; v++) P->pref[v] = P->x[v] == 1;
     }
     pfa_cd_prefer(P->cd, P->pref, nv);
@@ -183,6 +199,7 @@ static int lp_solve(LP *P, const int32_t *as, int nas, int64_t conflicts) {
     lp_prefer(P);
     uint64_t w = lp_work(P);
     uint64_t lim = P->call_end < P->wend ? P->call_end : P->wend;
+    P->cd->run_end = lp_end_at(P, P->cd->work);
     int r = w >= lim ? -1 : pfa_cd_solve(P->cd, as, nas, conflicts, lim == UINT64_MAX ? 0 : P->cd->work + (lim - w), P->deadline);
     P->calls++;
     if (r == 1) { pfa_cd_model(P->cd, P->x); lp_orig(P); P->models++; P->lwork += LP_W_VAR * (uint64_t)(P->cd->n + P->n); }
@@ -195,7 +212,10 @@ static int lp_solve(LP *P, const int32_t *as, int nas, int64_t conflicts) {
 // L leaves has outputs k = 1..min(L, cap), consecutive variables, output k implied true when at least k of its leaves
 // are (that direction only): from the merged nodes' outputs a_i and b_j, b_j -> o_j, a_i -> o_i, a_i and b_j ->
 // o_(i+j). Returns the last node's first output.
-static int lp_tot(LP *P, int cap) {
+// words: the most arena words the build may add (the run's end; UINT64_MAX: none): cut between two merges once past
+// it, -1 then.
+static int lp_tot(LP *P, int cap, uint64_t words) {
+    uint64_t na0 = P->cd->na;
     int ns = (int)P->nleaf, head = 0, tail = ns;   // with weights a soft clause is weight/gcd leaves: the outputs count the cost in units of the gcd
     int32_t *first = malloc(2 * (size_t)ns * sizeof *first), *size = malloc(2 * (size_t)ns * sizeof *size), c[3];
     for (int s = 0, at = 0; s < P->ns; s++) for (int64_t k = 0; k < LP_SW(P, s) / P->gcd; k++) { first[at] = P->kn + s; size[at++] = 1; }
@@ -211,6 +231,7 @@ static int lp_tot(LP *P, int cap) {
                 pfa_cd_add(P->cd, c, 3);
             }
         first[tail] = o; size[tail++] = k;
+        if (P->cd->na - na0 > words) { free(first); free(size); return -1; }
     }
     int root = first[head];
     free(first); free(size);
@@ -258,9 +279,11 @@ static int lp_bound(LP *P) {
     if (bounded) {
         if (P->root < 0) {
             double t = lp_wall(P); uint64_t na = P->cd->na;
-            P->root = lp_tot(P, (int)LP_UNITS(P) + 1);
+            uint64_t left = lp_left(P);
+            P->root = lp_tot(P, (int)LP_UNITS(P) + 1, left == UINT64_MAX ? UINT64_MAX : left / (4 * CD_W_WORD));
             P->x = realloc(P->x, (size_t)P->cd->n); P->pref = realloc(P->pref, (size_t)P->cd->n);
             P->pref_ok = 0; P->t_cd += lp_wall(P) - t; P->lwork += 4 * CD_W_WORD * (P->cd->na - na);
+            if (P->root < 0) { P->ended = 1; return -1; }   // cut at the run's end: no bound (its clauses only imply its outputs)
         }
         a = 2 * (P->root + (int)LP_UNITS(P) - 1) + 1;
         r = lp_solve(P, &a, 1, LP_BOUND);
@@ -421,10 +444,12 @@ static int lp_cores(LP *P, uint64_t until) {
 // The conflict-driven moves until `until`, their place kept. Returns 0 once the best is proven optimal.
 static int lp_moves(LP *P, uint64_t until) {
     if (!P->cores_off && !P->ncores && !LP_BIG(P)) P->cores_off = 1;   // the bound's encoding fits: no cores
-    if (!P->cores_off && !P->core_end) {   // the probe: every soft clause assumed satisfied must conflict by unit propagation alone
+    if (!P->cores_off && !P->core_end && !lp_spent(P)) {   // the probe: every soft clause assumed satisfied must conflict by unit propagation alone
         for (int s = 0; s < P->ns; s++) P->cas[s] = lp_keep(P, s);
         P->lwork += LP_W_VAR * (uint64_t)P->ns;
-        if (pfa_cd_propagate(P->cd, P->cas, P->ns, P->x)) P->cores_off = 1;
+        // cut at the run's end, no conflict found by then reads as none and the cores' stage is not entered: the run is over
+        // then, and a run that keeps its budget has its probe end before the run's end, every assumption placed
+        if (cd_propagate_until(P->cd, P->cas, P->ns, P->x, lp_end_at(P, P->cd->work))) P->cores_off = 1;
     }
     if (!P->cores_off) {
         if (!lp_cores(P, until)) return 0;
@@ -465,7 +490,11 @@ static int lp_flip_take(void *ctx) {
             S = P->ms = ms_open(P->n, m, 0, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, 0, lp_show, P);
         if (P->fold) ms_fold_open(S);
     } else if (S->status == 3) taken = 0;
-    else if ((uint64_t)P->best < S->best_cost) { ms_jump(S, P->bx); P->jumps++; }
+    else if ((uint64_t)P->best < S->best_cost) {
+        uint64_t pass = ms_jump_pass(S, P->bx);   // by a pass: not begun when it cannot end before the run's end (declined, the offer stands)
+        if (pass && pass > lp_left(P)) taken = 0;
+        else { ms_jump(S, P->bx); P->jumps++; }
+    }
     P->t_flip += lp_wall(P) - t;
     return taken;
 }
@@ -508,7 +537,7 @@ static double lp_fold_slice(void *ctx, uint64_t until) {
         else if (k == 2 && !S->hard) { b = S->val; bs = 1; }
         if (!b) continue;
         memcpy(P->cx, P->bx, (size_t)P->n); P->lwork += LP_W_VAR * (uint64_t)P->n;
-        uint64_t now = lp_work(P), won = ms_fold(S, P->cx, b, bs, folds == 0 ? UINT64_MAX : (now < until ? until - now : 0));
+        uint64_t now = lp_work(P), won = ms_fold(S, P->cx, b, bs, folds == 0 ? lp_left(P) : (now < until ? until - now : 0));
         P->lwork += S->f_work;
         if (S->f_skipped) { if (k == 0) S->kept_set = 1; else if (k == 1) P->dset = 1; break; }   // does not fit: pending for the next slice
         folds++;
@@ -516,7 +545,7 @@ static double lp_fold_slice(void *ctx, uint64_t until) {
     }
     return (double)(b0 - P->best);
 }
-static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && ms_now() >= P->deadline) || lp_hit(P) || P->done; }
+static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && ms_now() >= P->deadline) || lp_hit(P) || P->done || P->ended || (P->cd && P->cd->spent); }
 
 // n variables, m clauses, the nh hard ones first, as literal ranges off[m + 1] into lits (a literal is 2 v + negated);
 // sw the soft clauses' positive weights in their order, NULL when every one is 1; no clause empty or with a repeated
@@ -555,6 +584,7 @@ static double lpf_search(void *ctx, uint64_t until) {
     uint64_t lim = until == UINT64_MAX ? UINT64_MAX : S->work + (until - lp_work(P));   // the loop's count in the kernel's own
     if (F->end && F->end < lim) lim = F->end;
     if (lim == UINT64_MAX) lim = 0;
+    S->run_end = lp_end_at(P, S->work);
     F->r = pfa_cd_solve(S, NULL, 0, -1, lim, F->until);
     if (F->r == 0) { F->refuted = 1; return 0; }
     if (F->r != 1) return 0;
@@ -565,7 +595,7 @@ static double lpf_search(void *ctx, uint64_t until) {
 static int lpf_search_stalled(void *ctx) { return ((LPFirst *)ctx)->r == -1; }
 static double lpf_lucky(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd; (void)until;
-    if (!pfa_cd_lucky(S, NULL)) return 0;
+    if (!cd_lucky_until(S, NULL, lp_end_at(P, S->work))) return 0;   // cut at the run's end: no assignment
     pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 6);
     if (F->end) F->end = S->work + (F->end - S->work) / 2;   // the search keeps half of what is left
     if (F->until != 0) F->until = ms_now() + (F->until - ms_now()) / 2;
@@ -576,6 +606,7 @@ static double lpf_ordered(void *ctx, uint64_t until) {
     uint64_t o_end = S->work + (uint64_t)LP_ORDERED;
     if (F->end && F->end < o_end) o_end = F->end;
     pfa_cd_order(S, 1);
+    S->run_end = lp_end_at(P, S->work);
     int r = pfa_cd_solve(S, NULL, 0, -1, o_end, P->deadline);
     pfa_cd_order(S, 0);
     if (r == 0) { F->refuted = 1; return 0; }
@@ -638,8 +669,10 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
         // the parity constraints among the hard clauses solved as a linear system first (cd_xor.c): the units and
         // equalities it gives are clauses implied by the hard ones, handed to the preprocessing with them
         int32_t *xoff, *xlits, *hoff = NULL, *hlits = NULL; uint64_t xw = 0;
-        int nx = xr_run(n, nh, off, lits, &xoff, &xlits, &xw);
+        uint64_t left = lp_left(P);
+        int nx = xr_run(n, nh, off, lits, &xoff, &xlits, &xw, left == UINT64_MAX ? UINT64_MAX : left / LP_W_VAR);
         P->lwork += LP_W_VAR * xw;
+        if (nx < 0) { nx = 0; P->ended = 1; }   // cut at the run's end: nothing after it is begun
         if (nx) {
             hoff = malloc(((size_t)nh + nx + 1) * sizeof *hoff); hlits = malloc(((size_t)off[nh] + xoff[nx]) * sizeof *hlits);
             memcpy(hoff, off, ((size_t)nh + 1) * sizeof *hoff); memcpy(hlits, lits, (size_t)off[nh] * sizeof *hlits);
@@ -647,15 +680,25 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
             memcpy(hlits + off[nh], xlits, (size_t)xoff[nx] * sizeof *hlits);
             free(xoff); free(xlits);
         }
-        E = P->el = el_run(n, nh + nx, nx ? hoff : off, nx ? hlits : lits, frozen, LP_ELIM);
+        if (!lp_spent(P)) {
+            left = lp_left(P);
+            E = P->el = el_run(n, nh + nx, nx ? hoff : off, nx ? hlits : lits, frozen, LP_ELIM, left == UINT64_MAX ? UINT64_MAX : left / LP_W_ELIM);
+            P->kn = E->kn; P->lwork += LP_W_ELIM * E->ticks;
+        }
         free(hoff); free(hlits);
-        P->kn = E->kn; P->lwork += LP_W_ELIM * E->ticks;
+        if (!E) free(frozen);
     }
     int kn = P->kn;
     CD *S = pfa_cd_new(kn + ns);
     int32_t *buf = NULL; int cap = 0;
-    if (E && !E->ok) pfa_cd_add(S, NULL, 0);
-    else if (E) for (uint64_t at = 0; at < E->na; ) {   // the clauses left, over the kernel's variables
+    // the loading: cut once its count (4 words a word of the arena, and the propagation of the units) passes the run's
+    // end; the kernel then holds part of the formula and is used no more (the run is over)
+    uint64_t l0 = lp_left(P);
+    #define LP_LOAD_CUT() (4 * CD_W_WORD * S->na + S->work > l0)
+    int cut = lp_spent(P);
+    if (cut) ;
+    else if (E && !E->ok) pfa_cd_add(S, NULL, 0);
+    else if (E) for (uint64_t at = 0; at < E->na && !(cut = LP_LOAD_CUT()); ) {   // the clauses left, over the kernel's variables
         if (E->arena[at] == EL_FILL) { at++; continue; }
         uint32_t *h = E->arena + at, k = h[0] >> EL_SHIFT;
         at += 2 + k;
@@ -664,7 +707,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
         for (uint32_t i = 0; i < k; i++) buf[i] = 2 * E->o2k[h[2 + i] >> 1] + (int32_t)(h[2 + i] & 1);
         pfa_cd_add(S, buf, (int)k);
     }
-    for (int s = 0; s < ns; s++) {   // a soft clause with a literal fixed true is left out, its literals fixed false dropped
+    for (int s = 0; s < ns && !cut && !(cut = LP_LOAD_CUT()); s++) {   // a soft clause with a literal fixed true is left out, its literals fixed false dropped
         int k = 0, sat = 0;
         CD_FIT(buf, cap, off[nh + s + 1] - off[nh + s] + 1);
         for (int32_t q = off[nh + s]; q < off[nh + s + 1] && !sat; q++) {
@@ -678,7 +721,10 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
         pfa_cd_add(S, buf, k + 1);
     }
     free(buf);
+    if (!cut) cut = LP_LOAD_CUT();
+    #undef LP_LOAD_CUT
     P->lwork += 4 * CD_W_WORD * S->na; P->cd = S;   // the loading
+    if (cut) P->ended = 1;
     if (E) el_trim(E);
     // the first model: the stages of the first assignment as moves of the loop (above)
     int done = 0;

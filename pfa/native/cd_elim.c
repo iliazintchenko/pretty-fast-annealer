@@ -60,6 +60,7 @@ typedef struct EL {
     uint32_t *mark, stamp;         // per literal
     int32_t *res; uint64_t nres, rescap;                // the resolvents of the variable being eliminated
     uint64_t ticks, budget, sub_ticks, sub_budget;      // literals read and their limit; of them by the backward checks, and theirs
+    uint64_t end_ticks;            // the ticks past which the run has ended (UINT64_MAX: none): the elimination stops there, whatever its budget
     int64_t live, lits, fixed, eliminated;
 } EL;
 
@@ -304,7 +305,7 @@ static void el_backward(EL *E, uint32_t c) {
 // ---- the interface ----------------------------------------------------------------------------------------------
 // The hard clauses 0..nh-1 of off/lits (no clause empty or with a variable twice) preprocessed; frozen[v] set: v is
 // never eliminated (the array is kept and freed by el_free).
-static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_t *frozen, int mode) {
+static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_t *frozen, int mode, uint64_t end_ticks) {
     EL *E = calloc(1, sizeof *E);
     E->n = n; E->ok = 1; E->mode = mode; E->frozen = frozen;
     size_t n1 = (size_t)n + 1;
@@ -338,6 +339,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     if (E->budget < el_floor) E->budget = el_floor;
     if (E->budget > el_cap) E->budget = el_cap;
     E->sub_budget = (uint64_t)(el_subshare * (double)E->budget);
+    E->end_ticks = end_ticks;   // in none of the budget's sums: the budget and the backward checks' share are as they were
     uint64_t unit = (uint64_t)(E->lits + E->live), check_at = 0; int64_t check_removed = 0;
 
     E->sub = (mode & EL_SUB) && (mode & EL_ALL);   // without EL_ALL the clauses the first propagation shortens are not queued either
@@ -353,7 +355,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     if (E->ok && (mode & EL_BVE)) {
         for (int v = 0; v < n; v++) if (el_can(E, v)) el_touch(E, v);
     }
-    while (E->ok && E->ticks < E->budget) {
+    while (E->ok && E->ticks < E->budget && E->ticks <= E->end_ticks) {
         if (E->qhead < E->ntrail) { el_propagate(E); continue; }
         if (E->qat < E->nq && E->sub_ticks < E->sub_budget) {
             uint64_t t = E->ticks;
