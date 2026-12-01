@@ -47,6 +47,7 @@
 #ifndef PFA_LOOP_C
 #define PFA_LOOP_C
 #include <math.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #ifdef LOOP_TRACE
@@ -255,7 +256,7 @@ static int loop_run(Loop *L) {
 int pfa_loop(uint64_t (*clock)(void *), int (*stop)(void *), double (*value)(void *), double unit, double cycle, double gain0, int carry, int patience,
              uint64_t end, int n, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *), const double *least, const double *first, double *out) {   // midstop on
     LoopMove mv[16]; Loop L;
-    if (n < 1 || n > 16) return 0;
+    if (n < 1 || n > 16) abort();   // the table holds 1 to 16 moves
     memset(mv, 0, sizeof mv);
     for (int i = 0; i < n; i++) { mv[i].name = "move"; mv[i].slice = slice[i]; mv[i].take = take ? take[i] : NULL; mv[i].stalled = stalled ? stalled[i] : NULL; mv[i].least = least ? least[i] : 0; mv[i].first = first ? first[i] : 0; }
     loop_init(&L, clock, stop, NULL, unit, end, mv, n);

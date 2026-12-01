@@ -243,7 +243,9 @@ of the class, and it is written once (`loop.c`). A move is three functions: a sl
 returning how far the common best fell; a hand-over that brings it to the common best, which it may decline; and a
 sign that it has stalled. Everything else is the loop's. The clock is counted work, so a run is a function of the
 seed and the budget. Each cycle every move is given its share; a move's share is its gain per unit of work,
-smoothed, over all the moves' gains, with a floor under each. A best is offered to a move at its first slice and
+smoothed, over all the moves' gains, with a floor under each. Of these rules only the cycle, the share and the
+hand-over are exercised in the library today, by Max-SAT's two moves; the balance for moves that cannot be cut, the
+stall and its wait are written and wait for a class that registers more than one move. A best is offered to a move at its first slice and
 whenever another move has lowered it since; the hand-over takes at most half of a slice, so that a long one cannot
 leave a move with no time to show a gain. A move whose step cannot be cut, a whole restart, runs late and the loop
 can keep a balance of what each move took beyond its share, so that over the run every move has its share and the
@@ -407,9 +409,9 @@ given size. The tricks of the array kernels:
 A search over a formula or a matrix larger than the cache reads its arrays at random, and with pages of 4 KiB most
 of those reads miss the address translation as well as the data: the page walk is a second miss per read. On Linux
 every large allocation of the kernels asks for pages of 2 MiB, which cover 512 times the memory per entry; nothing
-that is computed changes, only the wall time. The many small allocations of a conflict-driven search (its watch
-lists) come from the allocator's heap and are not covered; the allocator's own setting for huge pages
-(`GLIBC_TUNABLES=glibc.malloc.hugetlb=1`) covers them too and gains about as much again on the largest formulas.
+that is computed changes, only the wall time. What remains on small pages is the allocator's heap of small
+allocations; the allocator's own setting for huge pages (`GLIBC_TUNABLES=glibc.malloc.hugetlb=1`) covers that
+too and gains a little more on the largest formulas.
 Two layouts serve the same end. An occurrence of a variable in the flip kernel carries its clause and its sign, so a
 flip's pass over a variable's occurrences reads one array where it read three, and the branch on whether a literal
 has just become true no longer waits on a miss. In the conflict-driven kernel a literal's first few watches live in
