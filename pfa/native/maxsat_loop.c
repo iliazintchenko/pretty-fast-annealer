@@ -450,6 +450,10 @@ static int lp_moves(LP *P, uint64_t until) {
 static int lp_flip_take(void *ctx) {
     LP *P = ctx; int nh = P->nh, m = nh + P->ns, taken = 1; double t = lp_wall(P);
     MS *S = P->ms;
+    // the opening (two passes over the formula for the occurrence lists, and their weights' pass here) is not begun when it
+    // cannot end before the run's end: declined, the offer stands, and the flip side does nothing in this run
+    uint64_t open_cost = LP_W_VAR * (uint64_t)P->off[m] + 2 * MS_W_PASS * (uint64_t)P->off[m], now = lp_work(P);
+    if (!S && P->wend != UINT64_MAX && (now >= P->wend || P->wend - now < open_cost)) return 0;
     if (!S) {
         P->kw = malloc((size_t)(m + 1) * sizeof *P->kw);
         for (int c = 0; c < m; c++) P->kw[c] = c >= nh ? LP_SW(P, c - nh) : 0;
@@ -468,7 +472,10 @@ static int lp_flip_take(void *ctx) {
 // The slice: the trajectory continued until the clock reads `until`. Returns how far the best fell.
 static double lp_flip_slice(void *ctx, uint64_t until) {
     LP *P = ctx; MS *S = P->ms; double t = lp_wall(P); int64_t b0 = P->best;
+    if (!S) return 0;   // not opened: the opening did not fit before the run's end
+    if (until > P->wend) until = P->wend;   // no slice past the run's end (the loop's take path can hand one when a take passed it)
     uint64_t f0 = S->total_flips;
+    S->run_end = P->wend == UINT64_MAX ? UINT64_MAX : S->work + (P->wend > lp_work(P) ? P->wend - lp_work(P) : 0);
     ms_go(S, 1ULL << 62, S->work + (until - lp_work(P)), P->deadline, P->target);
     P->slices++; P->flips += (int64_t)(S->total_flips - f0);
     if (S->status != 3) lp_record_at(P, (int64_t)S->best_cost, P->fx, 1, S->t0 - P->t0 + S->best_time, lp_work(P) - S->work + S->best_work);   // status 3: the slice ended before the first flip

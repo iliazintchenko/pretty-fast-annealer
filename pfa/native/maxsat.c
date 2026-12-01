@@ -65,6 +65,7 @@ typedef struct {
     uint8_t *best; uint64_t best_cost; int status;  // 0 optimum, 1 feasible, 3 infeasible
     uint64_t total_flips, best_flip, budget, tries; double best_time;
     uint64_t work, work_end, best_work;             // the work counted (MS_W_*), ms_go's limit on it, the work at the best
+    uint64_t run_end;              // the run's end in this count (UINT64_MAX: none): a try's start, a pass over the formula, is not begun past it
     int32_t *trace; long ntrace, ktrace;
     uint64_t rng;
     double t0, t_built, until; int seconds;         // opened at, built at; ms_go's limit as a time of ms_now, when seconds is set
@@ -582,7 +583,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
 
     S->status = 3; S->best_cost = UINT64_MAX;
     S->nfh = MS_NONE;                                    // ms_done false before the first start
-    MS_WORK(S, PASS, 2 * (uint64_t)L); S->work_end = UINT64_MAX;   // the occurrence lists built
+    MS_WORK(S, PASS, 2 * (uint64_t)L); S->work_end = UINT64_MAX; S->run_end = UINT64_MAX;   // the occurrence lists built
     S->t_built = ms_now();
     return S;
 }
@@ -653,6 +654,14 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
         if (!S->in_try) {
             if (ms_done(S) || ms_stop(S)) return;
             if (!S->skip) {
+                // a try's start reads the formula whole: not begun when it cannot end before the run's end. Its cost, as
+                // the start below charges it: the hard clauses checked (a given start: once more), the weights set, the
+                // state built; the decimation when a start is not a given feasible one and MS_F_STAY is off (left out
+                // where the start is given: whether it is feasible is not known before, so the cost is the least it can be)
+                uint64_t start = MS_W_SOFT * (uint64_t)S->m + MS_W_PASS * (uint64_t)S->off[S->m]
+                               + MS_W_PASS * (uint64_t)S->off[S->nh] * ((S->init_set ? 1u : 0u) + (S->partial && !S->hard ? 1u : 0u))
+                               + (!(S->flags & MS_F_STAY) && !S->init_set ? 2 * MS_W_PASS * (uint64_t)S->off[S->m] : 0);
+                if (S->run_end != UINT64_MAX && (S->work >= S->run_end || S->run_end - S->work < start)) return;
                 int force = S->wo >= S->max_tries_wo;
                 int given = S->init_set && ms_feasible_w(S);   // a given start that satisfies the hard clauses is the state: recorded as it is, not decimated first
                 if (S->from_best && S->partial && !S->hard && S->status != 3) memcpy(S->val, S->best, S->n);   // a try that did not improve is followed by one from the best
