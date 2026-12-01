@@ -174,6 +174,8 @@ _lib.pfa_shop_relink_work.restype = ctypes.c_uint64
 _lib.pfa_shop_relink_offer.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
 _lib.pfa_shop_relink_offer.restype = ctypes.c_int
 _lib.pfa_shop_relink_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_shop_relink_busy.argtypes = [ctypes.c_void_p]
+_lib.pfa_shop_relink_busy.restype = ctypes.c_int
 # the colouring loop's first state and its move, one generation: vertices, colours, neighbour ranges and neighbours, then (start) the seed,
 # (both) the pool of four colourings, their conflicts, the loop's five words of state, (move) the best conflicts so far, (both) the best
 # colouring, (move) the counts added to: kernel iterations, elite swaps, kicks. Each returns the best conflicts.
@@ -1514,7 +1516,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     (0 .. m - 1, each once per job) and durations[j, i] its processing time; one operation at a time per machine;
     the makespan minimised. The kernel is Zhang et al.'s tabu search on the N7 neighbourhood of the critical path at
     zero temperature; the loop is Peng, Lu and Cheng's path relinking over a pool of schedules (see the README), a
-    move of the one loop that the loop can stop and resume at any count of its clock, one seed stream for the run.
+    move of the one loop that the loop can stop and resume at any count of its clock.
     num_steps is the budget, the number of restarts. Returns (makespan, orders): orders[k] the jobs on machine k in
     sequence.
     """
@@ -1529,8 +1531,8 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     if problem.windows():   # the large regime: one trajectory in time windows, pulls of restarts as before
         _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
     else:   # the relink, cut by the loop at its counted work; the run ends with the num_steps-th restart
-        problem.budget = num_steps
-        problem.relink_open(rng)
+        problem.budget, problem.pull = num_steps, min(10, num_steps)
+        problem.relink_open()
         try:
             _drive((np.inf, None, 0), [_Move(problem.relink_go, take=problem.relink_take, cut=True)], 2**63, rng, unit=SHOP_UNIT,
                    end=lambda: problem.restarts >= num_steps)
@@ -1550,23 +1552,31 @@ class _Shop:
         self.pool = np.zeros(self.P * self.n * self.m, dtype=np.int32)
         self.cost = np.full(self.P, 0x7fffffff, dtype=np.int32)
         self.dm = np.zeros(self.P * self.P, dtype=np.int64)
-        self.R, self.restarts, self.budget = None, 0, 0
+        self.R, self.restarts, self.budget, self.pull, self.seeded = None, 0, 0, 10, -1
 
     def windows(self):
         """the large regime: one trajectory in time windows (with jobs far outnumbering machines the relink closes the
         instance faster)"""
         return self.n * self.m >= SHOP_WINDOWS and 2 * self.m >= self.n
 
-    def relink_open(self, rng):
-        """the relink's restart object over the pool, seeded once from the run's stream"""
+    def relink_open(self):
+        """the relink's restart object over the pool (seeded by relink_go, a seed for each pull)"""
         self.R = _lib.pfa_shop_relink_new(self.n, self.m, self.mach, self.dur, SHOP_CUTOFF, self.P, self.pool, self.cost, self.dm)
-        _lib.pfa_shop_relink_seed(self.R, int(rng.integers(1, 2**63)))
 
     def relink_go(self, energy, state, rng, left):
         """a slice of the relink: restarts until the clock has counted `left` more (stopped inside a restart, it goes on
-        at the next slice) or until the budget's last restart has ended; the pool's best, its schedule, the work"""
+        at the next slice) or until the budget's last restart has ended; the pool's best, its schedule, the work. The
+        restarts come in pulls of `pull` (ten), each pull seeded with the next draw of the run's stream as the pulls of
+        pfa_shop_loop were, so the run's restarts are the ones shop() made before the relink was a move of the loop
+        (the first num_steps of them: num_steps is the number of restarts, where a pull used to finish its ten)"""
         w0 = _lib.pfa_shop_relink_work(self.R)
-        self.restarts += _lib.pfa_shop_relink_run(self.R, self.budget - self.restarts if self.budget else 2**62, w0 + max(1, int(left)))
+        until = w0 + max(1, int(left))
+        while self.restarts < self.budget and _lib.pfa_shop_relink_work(self.R) < until:
+            if self.restarts % self.pull == 0 and self.seeded != self.restarts and not _lib.pfa_shop_relink_busy(self.R):
+                _lib.pfa_shop_relink_seed(self.R, int(rng.integers(1, 2**63)))   # a pull begins
+                self.seeded = self.restarts
+            k = min(self.budget - self.restarts, self.pull - self.restarts % self.pull)   # to the pull's end at most
+            self.restarts += _lib.pfa_shop_relink_run(self.R, k, until)
         c, _ = self.best_seq()
         return (float(c) if c < 0x7fffffff else np.inf), state, int(_lib.pfa_shop_relink_work(self.R) - w0)
 
