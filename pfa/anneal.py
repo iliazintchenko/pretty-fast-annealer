@@ -1652,6 +1652,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     inc = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, len(e), eu, ev, inc)
+    first = int(inc.sum())   # the loop's first state: the greedy cover the kernel starts from
     w = np.ones(len(e), dtype=np.uint64)
     best, low, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
     kseed = int(np.random.default_rng(seed).integers(1, 2**63))
@@ -1661,7 +1662,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
         return _lib.pfa_cover_slice(run, int(num_steps), int(left), st), None, int(st[9])
 
     try:   # the budget is num_steps kernel steps, the kernel's own end; the loop's clock is the entries the kernel reads
-        size, _ = _drive((V + 1, None, 0), [_Move(search, cut=True)], 2**63, None, unit=COVER_UNIT, end=lambda: st[8] > 0)
+        size, _ = _drive((first, None, 0), [_Move(search, cut=True)], 2**63, None, unit=COVER_UNIT, end=lambda: st[8] > 0)
     finally:
         _lib.pfa_cover_close(run)
     return int(size), best
