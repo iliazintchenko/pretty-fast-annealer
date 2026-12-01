@@ -78,7 +78,7 @@ void pfa_shop_kick(long kick) { shop_kick = kick; }
 //   SHOP_C_ARCRD  the arc tabu, per ring entry read: half a line (32 bytes, read in ring order) = 8
 //   SHOP_C_ZRD    the stretch tabu, per entry read: 8 (as an arc entry); per job compared, 2 sequential (the machine's
 //                 order and the entry's stored stretch)
-//   SHOP_C_APPLY  a move applied, per position re-indexed: pos, mpred, msucc written and the job's operation read
+//   SHOP_C_REIDX  a move applied, per position re-indexed: pos, mpred, msucc written and the job's operation read
 //                 (4 lines); per job of the moved stretch 2 sequential (the shift); per tabu entry written 8 (an arc)
 //                 or 8 + the stretch's length (a stretch)
 //   SHOP_C_OK     an acyclicity test of a candidate move (Balas and Vazacopoulos): r or q and dur of the two
