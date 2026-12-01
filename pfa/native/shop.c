@@ -299,8 +299,8 @@ static void tabu_add(ShopTabu *T, int k, int a, int b, long until, long it) {
 // per iteration (the scan reads only the live entries: from the newest, stopping at the first older than the longest
 // tenure). The tenure and the aspiration are the arc tabu's.
 typedef struct { int k, lo, len; long until, added; } ShopStretch;
-#define SHOP_ZCAP 256
-typedef struct { ShopStretch e[SHOP_ZCAP]; int *seq; int head, count, n; long max_tenure; } ShopZ;
+#define SHOP_ZCAP 256   // the ring's least size; it holds every live entry: more when the longest tenure is longer
+typedef struct { ShopStretch *e; int *seq; int head, count, n, cap; long max_tenure; } ShopZ;
 static inline int shop_after(const Shop *S, const ShopMove *M, int pos) {   // the job at position pos of the move's machine after the move
     const int *s = S->seq + M->k * S->n, lo = M->pb + (M->from < M->to ? M->from : M->to), hi = M->pb + (M->from < M->to ? M->to : M->from);
     if (pos < lo || pos > hi) return s[pos];
@@ -309,7 +309,7 @@ static inline int shop_after(const Shop *S, const ShopMove *M, int pos) {   // t
 }
 static int shop_z_tabu(const Shop *S, const ShopZ *Z, const ShopMove *M, long it) {
     for (int i = 0; i < Z->count; i++) {
-        const int idx = (Z->head - 1 - i + SHOP_ZCAP) % SHOP_ZCAP; const ShopStretch *E = &Z->e[idx];
+        const int idx = (Z->head - 1 - i + Z->cap) % Z->cap; const ShopStretch *E = &Z->e[idx];
         if (it - E->added > Z->max_tenure) break;   // everything older has expired
         if (E->until <= it || E->k != M->k) continue;
         const int *q = Z->seq + (long)idx * Z->n; int same = 1;
@@ -322,8 +322,8 @@ static void shop_z_add(const Shop *S, ShopZ *Z, const ShopMove *M, long until, l
     const int lo = M->pb + (M->from < M->to ? M->from : M->to), hi = M->pb + (M->from < M->to ? M->to : M->from);
     Z->e[Z->head] = (ShopStretch){M->k, lo, hi - lo + 1, until, it};
     memcpy(Z->seq + (long)Z->head * Z->n, S->seq + M->k * S->n + lo, sizeof(int) * (hi - lo + 1));
-    Z->head = (Z->head + 1) % SHOP_ZCAP;
-    if (Z->count < SHOP_ZCAP) Z->count++;
+    Z->head = (Z->head + 1) % Z->cap;
+    if (Z->count < Z->cap) Z->count++;
 }
 
 // The hash tabu (Li, Hao and Wu): a solution's hash is the sum over machine adjacencies (k, a before b) of a random
@@ -800,8 +800,9 @@ int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, lo
     ShopMove *moves = malloc(sizeof(ShopMove) * 4 * S->N);
     ShopZ *Z = NULL;
     if (shop_tabu_mode == 3) {
-        if (T->max_tenure >= SHOP_ZCAP) abort();   // the ring holds every live entry
-        Z = calloc(1, sizeof(ShopZ)); Z->n = n; Z->max_tenure = T->max_tenure; Z->seq = malloc(sizeof(int) * (size_t)SHOP_ZCAP * n);
+        Z = calloc(1, sizeof(ShopZ)); Z->n = n; Z->max_tenure = T->max_tenure;
+        Z->cap = T->max_tenure + 2 > SHOP_ZCAP ? (int)T->max_tenure + 2 : SHOP_ZCAP;   // an entry is live for at most max_tenure iterations, one entry an iteration
+        Z->e = malloc(sizeof(ShopStretch) * (size_t)Z->cap); Z->seq = malloc(sizeof(int) * (size_t)Z->cap * n);
     }
     int best = S->cmax;
     memcpy(best_seq, S->seq, sizeof(int) * S->N);
@@ -835,7 +836,7 @@ int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, lo
         if (shop_tabu_mode == 1) { shop_hash_move(S, &H, M, hcur, hnew, work2); memcpy(hcur, hnew, sizeof(hcur)); shop_hash_mark(&H, hcur); }
         if (Z) shop_z_add(S, Z, M, it + tenure, it);
         shop_apply(S, T, M, it + tenure, it);
-                if (!(S->incr ? shop_eval_incr(S, work, nx) : shop_eval(S))) { shop_free(S); free(T); free(path); free(work); free(work2); free(moves); return -2; }   // the condition failed: a bug
+                if (!(S->incr ? shop_eval_incr(S, work, nx) : shop_eval(S))) { shop_free(S); free(T); free(path); free(work); free(work2); free(moves); if (Z) { free(Z->e); free(Z->seq); free(Z); } return -2; }   // the condition failed: a bug
         if (S->cmax != bestest) st[4]++;
         if (S->cmax < best) { best = S->cmax; memcpy(best_seq, S->seq, sizeof(int) * S->N); since = 0; st[3]++; }
         else since++;
@@ -845,7 +846,7 @@ int pfa_shop_tabu(int n, int m, const int *mach, const int *dur, int *seq_io, lo
     memcpy(seq_io, S->seq, sizeof(int) * S->N);
     if (stats) memcpy(stats, st, sizeof(st));
     shop_free(S); free(T); free(path); free(work); free(work2); free(moves);
-    if (Z) { free(Z->seq); free(Z); }
+    if (Z) { free(Z->e); free(Z->seq); free(Z); }
     for (int t = 0; t < 3; t++) free(H.bits[t]);
     return best;
 }
