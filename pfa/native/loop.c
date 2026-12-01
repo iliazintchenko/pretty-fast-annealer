@@ -40,9 +40,10 @@
 //       nothing, and never stops before the budget); with `giveup` the loop ends instead (LOOP_STALLED) and what a
 //       fresh start is, is the class's.
 //   The end. The count reaching `end`, or stop() (the class's target reached, its optimum proven, a wall deadline),
-//       both read at the top of a cycle: a cycle that began is finished, every move seeing the end in its own slice
-//       (the Max-SAT cycle's way, whose moves read the end themselves); with `midstop`, stop() is read before every
-//       slice, for moves that do not know the class's target.
+//       both read at the top of a cycle: a cycle that began is finished, every move seeing the end in its own slice,
+//       whose `until` is never past `end` (a slice asked for after the end is given none); with `midstop`, stop() is
+//       read before every slice, for moves that do not know the class's target. A move that can run only at times
+//       says so through `ready`: one not ready is passed over that cycle.
 // The constants of the Max-SAT cycle are the defaults of loop_init(): a cycle of 4 nominal seconds, gains started
 // at 1 unit of cost a second with a floor of a thousandth under them, halves for the smoothing, no ledger, no
 // patience. With them, and moves that never report a stall, this is that cycle to the last count of work (Max-SAT's
@@ -66,11 +67,15 @@ typedef struct LoopMove {
     double first;                 // the length of its first slice, in nominal seconds (0: its share of the cycle)
     int once;                     // asked at most once (a step that has nothing to give a second time)
     int until_fall;               // asked only while no slice has lowered the best (a way to a first state)
+    int (*ready)(void *ctx);      // NULL: always; else the class's word, read once a cycle, that the move can run now: a
+                                  // move not ready is passed over that cycle (its share to the others, its stall's books
+                                  // as they are), and when no move can run, the loop ends (LOOP_STALLED)
     // the loop's own
     double gain, share;           // the smoothed gain per nominal second; the share of the cycle now
     uint64_t used, debt;          // the work of its slices in all; what it took beyond what it was given (carry)
     long slices, sat_out, takes;  // slices made, turns passed over, hand-overs taken
     int offer, dry;               // the best is on offer to it; its slices in a row without a gain
+    int notready;                 // ready() said no at the top of this cycle
     int out; uint64_t out_at, wake; double back;   // stalled: the count of falls of the best then, the count at which it is asked again, the factor of that wait
 } LoopMove;
 
@@ -132,7 +137,8 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         if (L->end - w0 < w) w = L->end - w0;
         if (m->offer && m->take(m->ctx)) { m->offer = 0; m->takes++; }
         uint64_t now = L->clock(L->ctx), used = now - w0, left = used < w / 2 ? w - used : w / 2;
-        if (L->end - now < left) left = L->end - now;
+        if (now >= L->end) left = 0;   // a hand-over that ended at or past the end leaves the slice no room (L->end - now would wrap)
+        else if (L->end - now < left) left = L->end - now;
         until = now + left;
     } else if (m->first > 0 && m->slices == 0) {
         // the first slice: `first` nominal seconds as a count, to the count (the time the cycle allots is read off
@@ -150,6 +156,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
             until -= m->debt;
         }
     }
+    if (until > L->end) until = L->end > w0 ? L->end : w0;   // no slice is given time past the loop's end
     double gain = m->slice(m->ctx, until);
     uint64_t took = L->clock(L->ctx) - w0;
     m->gain = 0.5 * m->gain + 0.5 * (L->value ? gain / fmax(fabs(v0), 1e-300) : gain) / fmax(loop_now(L) - t1, 1e-3);
@@ -194,8 +201,9 @@ static int loop_run(Loop *L) {
         for (int i = 0; i < n; i++) {
             LoopMove *m = &L->moves[i];
             int gone = loop_gone(L, m);
-            if (!gone && m->out && (L->falls != m->out_at || L->clock(L->ctx) >= m->wake)) { m->out = 0; m->wake = 0; }
-            if (gone || m->out) nout++; else live += i < n - 1 ? m->share : 1.0 - head;
+            m->notready = !gone && m->ready && !m->ready(m->ctx);
+            if (!gone && !m->notready && m->out && (L->falls != m->out_at || L->clock(L->ctx) >= m->wake)) { m->out = 0; m->wake = 0; }
+            if (gone || m->notready || m->out) nout++; else live += i < n - 1 ? m->share : 1.0 - head;
             head += m->share;
         }
         head = 0;   // the shares of the moves before this one, as the cycle hands them out: the last has 1 - head
@@ -204,6 +212,7 @@ static int loop_run(Loop *L) {
             double share = i < n - 1 ? m->share : 1.0 - head;
             head += m->share;
             if (loop_gone(L, m)) { m->sat_out++; continue; }   // made once already, or for a first state that is there
+            if (m->notready) { m->sat_out++; continue; }        // the class says it cannot run now
             if (m->out) {   // stalled: back within the cycle when an earlier move has just lowered the best
                 if (L->falls == m->out_at) { m->sat_out++; continue; }
                 m->out = 0; m->wake = 0;
@@ -220,8 +229,8 @@ static int loop_run(Loop *L) {
         if (!asked) {   // every move is stalled
             if (L->giveup) return LOOP_STALLED;
             LoopMove *w = NULL;
-            for (int i = 0; i < n; i++) if (!loop_gone(L, &L->moves[i]) && (!w || L->moves[i].wake < w->wake)) w = &L->moves[i];
-            if (!w) return LOOP_STALLED;   // no move is left to ask
+            for (int i = 0; i < n; i++) if (!loop_gone(L, &L->moves[i]) && !L->moves[i].notready && (!w || L->moves[i].wake < w->wake)) w = &L->moves[i];
+            if (!w) return LOOP_STALLED;   // no move is left to ask, or none can run
             w->out = 0; w->wake = 0;
             continue;
         }
