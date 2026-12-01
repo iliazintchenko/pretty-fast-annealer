@@ -408,6 +408,13 @@ every large allocation of the kernels asks for pages of 2 MiB, which cover 512 t
 that is computed changes, only the wall time. The many small allocations of a conflict-driven search (its watch
 lists) come from the allocator's heap and are not covered; the allocator's own setting for huge pages
 (`GLIBC_TUNABLES=glibc.malloc.hugetlb=1`) covers them too and gains about as much again on the largest formulas.
+Two layouts serve the same end. An occurrence of a variable in the flip kernel carries its clause and its sign, so a
+flip's pass over a variable's occurrences reads one array where it read three, and the branch on whether a literal
+has just become true no longer waits on a miss. In the conflict-driven kernel a literal's first few watches live in
+the cache line that holds the list's count, so a propagated literal with few watches costs one line where it cost
+two; longer lists move to blocks cut from large allocations, which get huge pages; and the trail, which is the
+queue of what propagation will read next, is used to ask for each list and each blocker's value a few steps ahead.
+The search is the same to the last unit of work.
 
 ### Sparse couplings
 

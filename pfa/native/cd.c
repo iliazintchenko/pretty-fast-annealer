@@ -64,12 +64,26 @@
 #define CD_WORK(S, K, cnt) ((S)->work += CD_W_##K * (uint64_t)(cnt))
 
 typedef struct { uint32_t c; int32_t blk; } CDWatch;
-typedef struct { CDWatch *a; uint32_t n, cap; } CDList;
+// The watch lists (the society's Loop seat): a literal's first CD_INL watches live in its list's own 64
+// bytes, one cache line with the count, so a propagated literal with few watches costs one line where it cost two
+// (the header, then the list it points to); a longer list moves whole to a block of a power of two, taken from chunks
+// that are large allocations (so they and the headers get huge pages, which a heap of millions of small lists does
+// not) and given back to a free list by size when the list outgrows it. The watches of a list keep their order, so
+// the search is the same to the last unit of work.
+#define CD_INL 7
+#define CD_WCHUNK ((size_t)1 << 22)   // watches of the largest chunk (32 MB)
+typedef struct { uint32_t n, cap; union { CDWatch *a; CDWatch in[CD_INL]; } u; } CDList;   // cap 0: the watches in place
+static inline CDWatch *cd_ws(CDList *w) { return w->cap ? w->u.a : w->u.in; }
+_Static_assert(sizeof(CDList) == 64, "a watch list is one cache line");
 
 typedef struct CD {
     int n, cap, ok;                // variables, variables allocated, 0 once the formula is refuted
     uint32_t *arena; uint64_t na, acap;
     CDList *W;                     // per literal p: the clauses that watch ¬p, visited when p becomes true
+    void *Wraw;                    // the allocation W is aligned in
+    CDWatch *wnext; size_t wleft, wgot;   // where the next block is cut, the watches left in that chunk, the watches of all chunks
+    CDWatch **wchunks; size_t *wsize; int nwchunks, wchunkcap, wsizecap, wcur;   // the chunks, their sizes, the one being cut
+    CDWatch *wfree[32];            // blocks given back, by the power of two of their size
     uint8_t *val;                  // per literal: 0 false, 1 true, 2 unassigned
     int32_t *level; uint32_t *reason;               // per variable: its decision level, the clause that implied it
     int32_t *trail, *lim; int ntrail, nlim, limcap, qhead;   // assigned literals in order, where each level starts
@@ -145,10 +159,18 @@ static void cd_bumpclause(CD *S, uint32_t *h) {
 }
 
 // ---- assignment -------------------------------------------------------------------------------------------------
+// The prefetch along the trail (the society's Loop seat): on a formula of tens of millions of clauses the first
+// search is memory traffic, a propagated literal's watch list, the blockers' values and the clauses each a miss. The
+// trail is the queue of what will be read: a literal's list header is asked for when it is enqueued, its list when the
+// literal before it on the trail is taken, a blocker's value CD_AHEAD watches before its watch is read. Nothing read or counted changes: the work, and so the run, is the same to the last unit,
+// and the test is the wall time of one run at fixed work.
+#define CD_AHEAD 4
+#define CD_FETCH(a) __builtin_prefetch((a), 0, 1)
 static inline void cd_enqueue(CD *S, int32_t p, uint32_t from, int lv) {
     S->val[p] = 1; S->val[p ^ 1] = 0;
     S->level[p >> 1] = lv; S->reason[p >> 1] = from; S->nzero += !lv;
     S->trail[S->ntrail++] = p;
+    CD_FETCH(&S->W[p]);
 }
 static void cd_newlevel(CD *S) {
     if (S->nlim + 2 > S->limcap) {
@@ -183,10 +205,34 @@ static void cd_cancel(CD *S, int lev, int save) {
 }
 
 // ---- clauses ----------------------------------------------------------------------------------------------------
+static CDWatch *cd_wblock(CD *S, int k) {   // a block of 1 << k watches
+    CDWatch *b = S->wfree[k];
+    if (b) { memcpy(&S->wfree[k], (void *)b, sizeof(void *)); return b; }   // the next free block is written in its first bytes
+    size_t need = (size_t)1 << k;
+    while (S->wleft < need) {   // the next chunk (what is left of this one is dropped), a new one after the last: twice the watches so far, at most CD_WCHUNK
+        if (S->wcur + 1 >= S->nwchunks) {
+            size_t sz = 2 * S->wgot + 4096;
+            if (sz > CD_WCHUNK) sz = CD_WCHUNK;
+            if (sz < need) sz = need;
+            CD_FIT(S->wchunks, S->wchunkcap, S->nwchunks + 1); CD_FIT(S->wsize, S->wsizecap, S->nwchunks + 1);
+            S->wchunks[S->nwchunks] = malloc(sz * sizeof *b); assert(S->wchunks[S->nwchunks]);
+            S->wsize[S->nwchunks++] = sz; S->wgot += sz;
+        }
+        S->wcur++; S->wnext = S->wchunks[S->wcur]; S->wleft = S->wsize[S->wcur];
+    }
+    b = S->wnext; S->wnext += need; S->wleft -= need;
+    return b;
+}
 static inline void cd_watch(CD *S, int32_t p, uint32_t c, int32_t blk) {
     CDList *w = &S->W[p];
-    CD_FIT(w->a, w->cap, w->n + 1);
-    w->a[w->n++] = (CDWatch){c, blk};
+    if (w->n == (w->cap ? w->cap : CD_INL)) {   // full: to a block of 16, then of twice the size
+        int k = w->cap ? __builtin_ctz(w->cap) + 1 : 4;
+        CDWatch *b = cd_wblock(S, k);
+        memcpy(b, cd_ws(w), w->n * sizeof *b);
+        if (w->cap) { memcpy((void *)w->u.a, &S->wfree[k - 1], sizeof(void *)); S->wfree[k - 1] = w->u.a; }
+        w->u.a = b; w->cap = 1u << k;
+    }
+    cd_ws(w)[w->n++] = (CDWatch){c, blk};
 }
 static void cd_attach(CD *S, uint32_t c) {
     uint32_t *h = S->arena + c, bin = (h[0] >> CD_SHIFT) == 2 ? CD_BIN : 0; int32_t *l = (int32_t *)(h + 1);
@@ -212,13 +258,21 @@ static uint32_t cd_alloc(CD *S, const int32_t *lits, uint32_t n, int learnt, uin
 // Unit propagation of the trail from qhead. Returns the clause found false, CD_NONE if none. An implied literal's
 // level is the highest among the false literals of its clause: the current one when the literal propagated is of the
 // current level, else found by reading them.
+static uint32_t cd_propagate_(CD *S);
 static uint32_t cd_propagate(CD *S) {
+    return cd_propagate_(S);
+}
+static uint32_t cd_propagate_(CD *S) {
     uint8_t *val = S->val; uint32_t confl = CD_NONE; uint64_t nprop = 0, nwatch = 0, nclause = 0, nlit = 0;
     while (S->qhead < S->ntrail) {
         int32_t p = S->trail[S->qhead++], np = p ^ 1; int pl = S->level[p >> 1];
-        CDWatch *ws = S->W[p].a, *i = ws, *j = ws, *end = ws + S->W[p].n;
+        CDWatch *ws = cd_ws(&S->W[p]), *i = ws, *j = ws, *end = ws + S->W[p].n;
         S->props++;
+        if (S->qhead < S->ntrail) CD_FETCH(cd_ws(&S->W[S->trail[S->qhead]]));
         while (i < end) {
+            if (i + CD_AHEAD < end) {
+                CD_FETCH(&val[i[CD_AHEAD].blk]);
+            }
             CDWatch w = *i++;
             uint8_t bv = val[w.blk];
             if (bv == 1) { *j++ = w; continue; }
@@ -303,7 +357,11 @@ static int cd_redundant(CD *S, int32_t p, uint32_t abs, int *nclear) {
 // first unique implication point), which goes first; then minimised; the literal of the highest remaining level
 // second, that level returned as the one the clause is unit at. The variables met are bumped, the learned clauses met
 // are bumped and their LBD renewed.
+static uint32_t cd_analyze_(CD *S, uint32_t confl, int *back, uint32_t *lbd);
 static uint32_t cd_analyze(CD *S, uint32_t confl, int *back, uint32_t *lbd) {
+    return cd_analyze_(S, confl, back, lbd);
+}
+static uint32_t cd_analyze_(CD *S, uint32_t confl, int *back, uint32_t *lbd) {
     uint8_t *seen = S->seen; int32_t *out = S->out, p = -1; uint32_t n = 1, i, k; int open = 0, idx = S->ntrail - 1, nclear = 0;
     do {
         uint32_t *h = p < 0 ? S->arena + confl : cd_reason(S, confl), size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
@@ -384,7 +442,8 @@ static void cd_collect(CD *S) {
     uint32_t *old = S->arena; uint64_t end = S->na;
     CD_WORK(S, WORD, end); CD_WORK(S, VAR, 2 * S->n + S->ntrail);
     S->arena = malloc((size_t)(end + 1) * sizeof *old); S->acap = end + 1; S->na = 0; S->nlearnts = 0;
-    for (int p = 0; p < 2 * S->n; p++) S->W[p].n = 0;
+    for (int p = 0; p < 2 * S->n; p++) S->W[p].n = S->W[p].cap = 0;   // every list in place again, the chunks cut from their start
+    memset(S->wfree, 0, sizeof S->wfree); S->wcur = -1; S->wnext = NULL; S->wleft = 0;
     for (uint64_t at = 0; at < end; ) {
         uint32_t *h = old + at, n = h[0] >> CD_SHIFT, learnt = h[0] & CD_LEARNT, k = 0, sat = 0; int32_t *l = (int32_t *)(h + 1);
         at += 1 + n + (learnt ? 2 : 0);
@@ -409,7 +468,12 @@ static void cd_collect(CD *S) {
 
 // ---- the interface ----------------------------------------------------------------------------------------------
 static void cd_reserve(CD *S, int cap) {
-    S->W = realloc(S->W, 2 * (size_t)cap * sizeof *S->W);
+    {   // the lists on cache-line boundaries: a list is one line
+        void *raw = malloc(2 * (size_t)cap * sizeof *S->W + 64);
+        CDList *W = (CDList *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
+        if (S->cap) memcpy(W, S->W, 2 * (size_t)S->cap * sizeof *W);
+        free(S->Wraw); S->Wraw = raw; S->W = W;
+    }
     memset(S->W + 2 * S->cap, 0, 2 * (size_t)(cap - S->cap) * sizeof *S->W);
     S->val = realloc(S->val, 2 * (size_t)cap);
 #define CD_VAR(a, extra) S->a = realloc(S->a, ((size_t)cap + extra) * sizeof *S->a)
@@ -430,6 +494,7 @@ int pfa_cd_new_var(CD *S) {
 CD *pfa_cd_new(int nvars) {
     CD *S = calloc(1, sizeof *S);
     S->ok = 1; S->inc = 1; S->decay = 0.8; S->cinc = 1;
+    S->wcur = -1;
     S->rephase_at = 1000; S->rephase_k = 1;
     S->reduce_gap = S->next_reduce = 2000; S->reduce_inc = 300; S->restart_k = 0.8; S->block_r = 1.4;
     cd_reserve(S, nvars + 16);
@@ -438,8 +503,9 @@ CD *pfa_cd_new(int nvars) {
     return S;
 }
 void pfa_cd_free(CD *S) {
-    for (int p = 0; p < 2 * S->cap; p++) free(S->W[p].a);
-    free(S->W); free(S->val); free(S->level); free(S->reason); free(S->trail); free(S->lim); free(S->lstamp);
+    for (int i = 0; i < S->nwchunks; i++) free(S->wchunks[i]);
+    free(S->wchunks); free(S->wsize); free(S->Wraw);
+    free(S->val); free(S->level); free(S->reason); free(S->trail); free(S->lim); free(S->lstamp);
     free(S->act); free(S->heap); free(S->hpos); free(S->phase); free(S->target); free(S->pref); free(S->seen); free(S->model);
     free(S->out); free(S->stack); free(S->toclear); free(S->learnts); free(S->arena); free(S->addbuf); free(S->core); free(S);
 }

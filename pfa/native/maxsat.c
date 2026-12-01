@@ -26,6 +26,17 @@
 
 #define MS_NONE UINT32_MAX
 
+// The flip's memory (the society's Loop seat): an occurrence of a variable carries its clause and its sign (vcl), so
+// the flip's pass reads neither the clause of the literal position (pcl) nor the literal itself (lits), two lines at
+// random per occurrence, and the branch on "the literal is now true" no longer waits for one of them. Measured at
+// fixed work, same run: a third of the flip seconds where they are occurrence passes. A clause record and a variable
+// record of 16 bytes and a prefetch along the occurrences were measured too and gained nothing.
+#define MS_CW(S, c) ((S)->cw[c])
+#define MS_NSAT(S, c) ((S)->nsat[c])
+#define MS_SATVAR(S, c) ((S)->satvar[c])
+#define MS_SCORE(S, v) ((S)->score[v])
+#define MS_DECPOS(S, v) ((S)->decpos[v])
+
 typedef struct {
     uint32_t n, m, mall, nh;       // variables, clauses in use (hard first), clauses in all, hard clauses
     const int32_t *off, *lits;     // clauses as literal ranges: lits[off[c]..off[c+1]), a literal 2v + negated
@@ -35,6 +46,7 @@ typedef struct {
     uint8_t *val;                  // the assignment
     uint64_t *cw, *tuned;          // clause weights (fixed point), the soft increments
     uint32_t *nsat, *satvar;       // true literals per clause, the one satisfying variable when nsat == 1
+    uint32_t *vcl;                 // per occurrence, in vlit's order: 2 * its clause + (1 if the literal is negated)
     int64_t *score;
     uint32_t *dec, *decpos, ndec;                   // positive-score variables
     uint32_t *fh, *fhpos, nfh;                      // falsified hard clauses
@@ -121,8 +133,16 @@ static inline void ms_ldel(uint32_t x, uint32_t *list, uint32_t *pos, uint32_t *
     uint32_t p = pos[x]; pos[x] = MS_NONE; (*n)--;
     if (p < *n) { uint32_t y = list[*n]; list[p] = y; pos[y] = p; }
 }
-static inline void ms_dec_add(MS *S, uint32_t v) { if (S->decpos[v] == MS_NONE && S->score[v] > 0) ms_ladd(v, S->dec, S->decpos, &S->ndec); }
-static inline void ms_dec_del(MS *S, uint32_t v) { if (S->decpos[v] != MS_NONE && S->score[v] <= 0) ms_ldel(v, S->dec, S->decpos, &S->ndec); }
+// the list of positive-score variables: ms_ladd and ms_ldel on dec, the positions through MS_DECPOS
+static inline void ms_dec_add(MS *S, uint32_t v) {
+    if (MS_DECPOS(S, v) == MS_NONE && MS_SCORE(S, v) > 0) { S->dec[S->ndec] = v; MS_DECPOS(S, v) = S->ndec++; }
+}
+static inline void ms_dec_del(MS *S, uint32_t v) {
+    if (MS_DECPOS(S, v) != MS_NONE && MS_SCORE(S, v) <= 0) {
+        uint32_t p = MS_DECPOS(S, v); MS_DECPOS(S, v) = MS_NONE; S->ndec--;
+        if (p < S->ndec) { uint32_t y = S->dec[S->ndec]; S->dec[p] = y; MS_DECPOS(S, y) = p; }
+    }
+}
 
 static int ms_feasible(const MS *S) {
     for (uint32_t c = 0; c < S->nh; c++) {
@@ -223,41 +243,45 @@ static void ms_init_weights(MS *S, uint64_t avg) {
     MS_WORK(S, SOFT, (uint64_t)S->m);
     uint64_t one = 1ULL << S->shift, sinc = S->sinc << S->shift, coef = S->scoef << S->shift;
     if (S->partial) {
-        for (uint32_t c = 0; c < S->nh; c++) S->cw[c] = one;
+        for (uint32_t c = 0; c < S->nh; c++) MS_CW(S, c) = one;
         for (uint32_t c = S->nh; c < S->m; c++) {
-            if (S->weighted) { S->tuned[c] = ms_udiv((uint64_t)S->w[c] << S->shift, avg, S->shift); S->cw[c] = 0; }
-            else S->cw[c] = one;
+            if (S->weighted) { S->tuned[c] = ms_udiv((uint64_t)S->w[c] << S->shift, avg, S->shift); MS_CW(S, c) = 0; }
+            else MS_CW(S, c) = one;
         }
     } else {
         ms_hw_reset(S);
         for (uint32_t c = 0; c < S->m; c++) {
             S->tuned[c] = S->weighted ? ms_umul(coef, ms_udiv((uint64_t)S->w[c] << S->shift, avg, S->shift), S->shift) : coef;
-            S->cw[c] = S->tuned[c];
-            if (S->cw[c] > sinc) ms_ladd(c, S->hw, S->hwpos, &S->nhw);
+            MS_CW(S, c) = S->tuned[c];
+            if (MS_CW(S, c) > sinc) ms_ladd(c, S->hw, S->hwpos, &S->nhw);
         }
     }
 }
 
 static void ms_update_scores(MS *S, uint32_t c, int64_t inc) {
     if (S->fspos[c] != MS_NONE) {
-        for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); S->score[v] += inc; ms_dec_add(S, v); }
-    } else if (S->nsat[c] == 1) { uint32_t v = S->satvar[c]; S->score[v] -= inc; ms_dec_del(S, v); }
+        for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); MS_SCORE(S, v) += inc; ms_dec_add(S, v); }
+    } else if (MS_NSAT(S, c) == 1) { uint32_t v = MS_SATVAR(S, c); MS_SCORE(S, v) -= inc; ms_dec_del(S, v); }
 }
 
+static void ms_update_weights_(MS *S);
 static void ms_update_weights(MS *S) {
+    ms_update_weights_(S);
+}
+static void ms_update_weights_(MS *S) {
     if (S->partial) {
         uint64_t inc = S->hinc << S->shift;
         if (S->nfh == 0) MS_WORK(S, SOFT, (uint64_t)(S->m - S->nh));
         for (uint32_t i = 0; i < S->nfh; i++) {
-            uint32_t c = S->fh[i]; S->cw[c] += inc;
+            uint32_t c = S->fh[i]; MS_CW(S, c) += inc;
             MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
-            for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); S->score[v] += (int64_t)inc; ms_dec_add(S, v); }
+            for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); MS_SCORE(S, v) += (int64_t)inc; ms_dec_add(S, v); }
         }
         if (S->nfh == 0) {
             uint64_t sinc = S->sinc << S->shift;
             for (uint32_t c = S->nh; c < S->m; c++) {
                 uint64_t d = S->weighted ? S->tuned[c] : sinc;
-                S->cw[c] += d; ms_update_scores(S, c, (int64_t)d);
+                MS_CW(S, c) += d; ms_update_scores(S, c, (int64_t)d);
             }
         }
     } else if (ms_coin(S, S->sprob)) {               // smooth
@@ -266,9 +290,9 @@ static void ms_update_weights(MS *S) {
         for (long i = 0; i < (long)S->nhw; i++) {
             uint32_t c = S->hw[i];
             if (S->fspos[c] == MS_NONE) {
-                S->cw[c] -= dec;
-                if (S->cw[c] < dec) { ms_ldel(c, S->hw, S->hwpos, &S->nhw); i--; }
-                if (S->nsat[c] == 1) { uint32_t v = S->satvar[c]; S->score[v] += (int64_t)dec; ms_dec_add(S, v); }
+                MS_CW(S, c) -= dec;
+                if (MS_CW(S, c) < dec) { ms_ldel(c, S->hw, S->hwpos, &S->nhw); i--; }
+                if (MS_NSAT(S, c) == 1) { uint32_t v = MS_SATVAR(S, c); MS_SCORE(S, v) += (int64_t)dec; ms_dec_add(S, v); }
             }
         }
     } else {                                           // increase the falsified soft clauses under their bounds
@@ -276,8 +300,8 @@ static void ms_update_weights(MS *S) {
         MS_WORK(S, SCAN, (uint64_t)S->nfs);
         for (uint32_t i = 0; i < S->nfs; i++) {
             uint32_t c = S->fs[i];
-            if (S->cw[c] >= S->tuned[c] + offb) continue;
-            S->cw[c] += inc;
+            if (MS_CW(S, c) >= S->tuned[c] + offb) continue;
+            MS_CW(S, c) += inc;
             if (S->hwpos[c] == MS_NONE) ms_ladd(c, S->hw, S->hwpos, &S->nhw);
             ms_update_scores(S, c, (int64_t)inc);
         }
@@ -288,16 +312,16 @@ static void ms_update_weights(MS *S) {
 static void ms_init_algo(MS *S) {
     MS_WORK(S, PASS, (uint64_t)S->off[S->m]);
     S->cost = 0; S->ndec = 0; S->nfh = 0; S->nfs = 0;
-    for (uint32_t v = 0; v < S->n; v++) { S->score[v] = 0; S->decpos[v] = MS_NONE; }
+    for (uint32_t v = 0; v < S->n; v++) { MS_SCORE(S, v) = 0; MS_DECPOS(S, v) = MS_NONE; }
     for (uint32_t c = 0; c < S->m; c++) {
         S->fhpos[c] = S->fspos[c] = MS_NONE;
         uint32_t k = 0;
-        for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) { if (++k == 1) S->satvar[c] = ms_var(S->lits[p]); }
-        S->nsat[c] = k;
-        int64_t cs = (int64_t)S->cw[c];
-        if (k == 1) S->score[S->satvar[c]] -= cs;
+        for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) { if (++k == 1) MS_SATVAR(S, c) = ms_var(S->lits[p]); }
+        MS_NSAT(S, c) = k;
+        int64_t cs = (int64_t)MS_CW(S, c);
+        if (k == 1) MS_SCORE(S, MS_SATVAR(S, c)) -= cs;
         else if (k == 0) {
-            for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) S->score[ms_var(S->lits[p])] += cs;
+            for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) MS_SCORE(S, ms_var(S->lits[p])) += cs;
             if (ms_hard(S, c)) ms_ladd(c, S->fh, S->fhpos, &S->nfh);
             else { ms_ladd(c, S->fs, S->fspos, &S->nfs); S->cost += (uint64_t)S->w[c]; }
         }
@@ -317,7 +341,7 @@ static uint32_t ms_bandit(MS *S) {
     if (mx == mn) {
         for (int i = 1; i < ARMS; i++) {
             if (S->ctimes[smp[i]] < S->ctimes[c]) c = smp[i];
-            else if (S->ctimes[smp[i]] == S->ctimes[c] && S->cw[smp[i]] > S->cw[c]) c = smp[i];
+            else if (S->ctimes[smp[i]] == S->ctimes[c] && MS_CW(S, smp[i]) > MS_CW(S, c)) c = smp[i];
         }
     } else {
         double lg = log((double)(S->ltimes + 1)), best = S->cscore[c] + lambda * sqrt(lg / (double)(S->ctimes[c] + 1));
@@ -351,23 +375,24 @@ static uint32_t ms_bandit(MS *S) {
     return c;
 }
 
+
 static uint32_t ms_select_x(MS *S) {                  // the pick under MS_F_NOISE, MS_F_BANDIT (SPB pick_var)
     int tie = (S->flags & MS_F_NOISE) != 0;
     if (S->ndec > 0) {
         MS_WORK(S, PICK, (S->ndec > S->bms ? S->bms : S->ndec));
         if ((S->flags & MS_F_NOISE) && ms_coin(S, S->rd)) return S->dec[ms_rnd(S, S->ndec)];
         if (S->ndec > S->bms) {
-            uint32_t b = S->dec[ms_rnd(S, S->ndec)]; int64_t bs = S->score[b];
+            uint32_t b = S->dec[ms_rnd(S, S->ndec)]; int64_t bs = MS_SCORE(S, b);
             for (uint64_t i = 1; i < S->bms; i++) {
                 uint32_t v = S->dec[ms_rnd(S, S->ndec)];
-                if (S->score[v] > bs || (tie && S->score[v] == bs && S->stamp[v] < S->stamp[b])) { b = v; bs = S->score[v]; }
+                if (MS_SCORE(S, v) > bs || (tie && MS_SCORE(S, v) == bs && S->stamp[v] < S->stamp[b])) { b = v; bs = MS_SCORE(S, v); }
             }
             return b;
         }
-        uint32_t b = S->dec[0]; int64_t bs = S->score[b];
+        uint32_t b = S->dec[0]; int64_t bs = MS_SCORE(S, b);
         for (uint32_t i = 1; i < S->ndec; i++) {
             uint32_t v = S->dec[i];
-            if (S->score[v] > bs || (tie && S->score[v] == bs && S->stamp[v] < S->stamp[b])) { b = v; bs = S->score[v]; }
+            if (MS_SCORE(S, v) > bs || (tie && MS_SCORE(S, v) == bs && S->stamp[v] < S->stamp[b])) { b = v; bs = MS_SCORE(S, v); }
         }
         return b;
     }
@@ -383,7 +408,7 @@ static uint32_t ms_select_x(MS *S) {                  // the pick under MS_F_NOI
     if (S->flags & MS_F_NOISE) {
         for (int32_t p = p0 + 1; p < p1; p++) {
             uint32_t v = ms_var(S->lits[p]);
-            if (S->score[v] > S->score[b] || (tie && S->score[v] == S->score[b] && S->stamp[v] < S->stamp[b])) b = v;
+            if (MS_SCORE(S, v) > MS_SCORE(S, b) || (tie && MS_SCORE(S, v) == MS_SCORE(S, b) && S->stamp[v] < S->stamp[b])) b = v;
         }
     } else for (int32_t p = p0 + 1; p < p1; p++) { uint32_t v = ms_var(S->lits[p]); if (S->flips[v] < S->flips[b]) b = v; }
     return b;
@@ -393,13 +418,13 @@ static uint32_t ms_select(MS *S) {
     if (S->flags & ~MS_F_STAY) return ms_select_x(S);
     MS_WORK(S, PICK, (S->ndec > S->bms ? S->bms : S->ndec));
     if (S->ndec > S->bms) {
-        uint32_t b = S->dec[ms_rnd(S, S->ndec)]; int64_t bs = S->score[b];
-        for (uint64_t i = 1; i < S->bms; i++) { uint32_t v = S->dec[ms_rnd(S, S->ndec)]; if (S->score[v] > bs) { b = v; bs = S->score[v]; } }
+        uint32_t b = S->dec[ms_rnd(S, S->ndec)]; int64_t bs = MS_SCORE(S, b);
+        for (uint64_t i = 1; i < S->bms; i++) { uint32_t v = S->dec[ms_rnd(S, S->ndec)]; if (MS_SCORE(S, v) > bs) { b = v; bs = MS_SCORE(S, v); } }
         return b;
     }
     if (S->ndec > 0) {
-        uint32_t b = S->dec[0]; int64_t bs = S->score[b];
-        for (uint32_t i = 1; i < S->ndec; i++) { uint32_t v = S->dec[i]; if (S->score[v] > bs) { b = v; bs = S->score[v]; } }
+        uint32_t b = S->dec[0]; int64_t bs = MS_SCORE(S, b);
+        for (uint32_t i = 1; i < S->ndec; i++) { uint32_t v = S->dec[i]; if (MS_SCORE(S, v) > bs) { b = v; bs = MS_SCORE(S, v); } }
         return b;
     }
     ms_update_weights(S);
@@ -415,34 +440,40 @@ static void ms_flip(MS *S, uint32_t v) {
     if (S->stamp) S->stamp[v] = S->total_flips;
     if (S->trace && S->ktrace < S->ntrace) S->trace[S->ktrace++] = (int32_t)v;
     uint64_t scan = 0;
+    const uint32_t *vcl = S->vcl; const int32_t end = S->voff[v + 1]; const uint32_t now = S->val[v];
     for (int32_t i = S->voff[v]; i < S->voff[v + 1]; i++) {
-        int32_t pos = S->vlit[i]; uint32_t c = ms_clause_of(S, pos);
+        uint32_t c = vcl[i] >> 1; int tr = now != (vcl[i] & 1);
+        (void)end;
         if (c >= S->m) continue;
-        int64_t cs = (int64_t)S->cw[c];
-        if (ms_true(S, S->lits[pos])) {
-            if (++S->nsat[c] == 1) {
-                S->score[v] -= cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
-                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); S->score[u] -= cs; ms_dec_del(S, u); }
-                S->satvar[c] = v;
+        int64_t cs = (int64_t)MS_CW(S, c);
+        if (tr) {
+            if (++MS_NSAT(S, c) == 1) {
+                MS_SCORE(S, v) -= cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
+                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); MS_SCORE(S, u) -= cs; ms_dec_del(S, u); }
+                MS_SATVAR(S, c) = v;
                 if (ms_hard(S, c)) ms_ldel(c, S->fh, S->fhpos, &S->nfh);
                 else { S->cost -= (uint64_t)S->w[c]; ms_ldel(c, S->fs, S->fspos, &S->nfs); }
-            } else if (S->nsat[c] == 2) { uint32_t u = S->satvar[c]; S->score[u] += cs; ms_dec_add(S, u); }
+            } else if (MS_NSAT(S, c) == 2) { uint32_t u = MS_SATVAR(S, c); MS_SCORE(S, u) += cs; ms_dec_add(S, u); }
         } else {
-            if (--S->nsat[c] == 1) {
+            if (--MS_NSAT(S, c) == 1) {
                 scan += (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1;   // to the true literal: half on average, counted not measured
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) {
-                    uint32_t u = ms_var(S->lits[p]); S->score[u] -= cs; ms_dec_del(S, u); S->satvar[c] = u; break;
+                    uint32_t u = ms_var(S->lits[p]); MS_SCORE(S, u) -= cs; ms_dec_del(S, u); MS_SATVAR(S, c) = u; break;
                 }
-            } else if (S->nsat[c] == 0) {
-                S->score[S->satvar[c]] += cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
-                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); S->score[u] += cs; ms_dec_add(S, u); }
-                S->satvar[c] = MS_NONE;
+            } else if (MS_NSAT(S, c) == 0) {
+                MS_SCORE(S, MS_SATVAR(S, c)) += cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
+                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); MS_SCORE(S, u) += cs; ms_dec_add(S, u); }
+                MS_SATVAR(S, c) = MS_NONE;
                 if (ms_hard(S, c)) ms_ladd(c, S->fh, S->fhpos, &S->nfh);
                 else { S->cost += (uint64_t)S->w[c]; ms_ladd(c, S->fs, S->fspos, &S->nfs); }
             }
         }
     }
     MS_WORK(S, FLIP, 1); MS_WORK(S, OCC, S->voff[v + 1] - S->voff[v]); MS_WORK(S, SCAN, scan);
+}
+
+static inline void ms_step(MS *S) {   // one flip of the search: the pick, then the flip
+    ms_flip(S, ms_select(S));
 }
 
 // The limits: flips, work, and the deadline (the one place the search reads the clock: it ends the run, it decides
@@ -483,11 +514,11 @@ static int ms_solve_hard(MS *S, int force_random) {
             ms_init_vars(S, force_random);
             if (!(S->flags & MS_F_STAY)) { ms_decimation(S, S->reuse); S->reuse = 1; }
             MS_WORK(S, SOFT, (uint64_t)S->m);
-            for (uint32_t c = 0; c < S->m; c++) S->cw[c] = 1ULL << S->shift;
+            for (uint32_t c = 0; c < S->m; c++) MS_CW(S, c) = 1ULL << S->shift;
             ms_init_algo(S);
             S->hf = 0; S->hard = 1;
         }
-        for (; S->hf < S->max_flips && !ms_done(S) && !ms_stop(S); S->hf++) ms_flip(S, ms_select(S));
+        for (; S->hf < S->max_flips && !ms_done(S) && !ms_stop(S); S->hf++) ms_step(S);
         if (S->hf < S->max_flips && !ms_done(S)) break;   // stopped inside the try
         S->tries++; S->hard = 0;
     }
@@ -533,6 +564,8 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     if (init) { memcpy(S->val, init, n); S->init_set = 1; }
     S->cw = malloc(m * sizeof(uint64_t)); S->tuned = malloc(m * sizeof(uint64_t));
     S->nsat = malloc(m * sizeof(uint32_t)); S->satvar = malloc(m * sizeof(uint32_t));
+    S->vcl = malloc(L * sizeof(uint32_t));
+    for (int32_t i = 0; i < L; i++) { int32_t p = S->vlit[i]; S->vcl[i] = (uint32_t)S->pcl[p] << 1 | (uint32_t)(lits[p] & 1); }
     S->score = malloc(n * sizeof(int64_t));
     S->dec = malloc(n * sizeof(uint32_t)); S->decpos = malloc(n * sizeof(uint32_t));
     S->fh = malloc(m * sizeof(uint32_t)); S->fhpos = malloc(m * sizeof(uint32_t));
@@ -594,7 +627,7 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
         for (; S->f < S->max_flips && !ms_done(S) && !ms_stop(S); S->f++) {
             { int u = ms_update_result(S, S->nfh > 0); S->skip |= u; S->own |= u; }
             if (ms_hit(S, target)) return;
-            ms_flip(S, ms_select(S));
+            ms_step(S);
         }
         { int u = ms_update_result(S, S->nfh > 0); S->skip |= u; S->own |= u; }
         if (ms_hit(S, target)) return;
@@ -628,8 +661,11 @@ static void ms_jump(MS *S, const uint8_t *x) {
 
 static void ms_close(MS *S) {
     free(S->stamp); free(S->cscore); free(S->ctimes);
-    free(S->pcl); free(S->voff); free(S->vlit); free(S->val); free(S->cw); free(S->tuned); free(S->nsat); free(S->satvar); free(S->score);
-    free(S->dec); free(S->decpos); free(S->fh); free(S->fhpos); free(S->fs); free(S->fspos); free(S->hw); free(S->hwpos); free(S->flips);
+    free(S->pcl); free(S->voff); free(S->vlit); free(S->val); free(S->tuned);
+    free(S->score); free(S->decpos);
+    free(S->cw); free(S->nsat); free(S->satvar);
+    free(S->vcl);
+    free(S->dec); free(S->fh); free(S->fhpos); free(S->fs); free(S->fspos); free(S->hw); free(S->hwpos); free(S->flips);
     free(S->un); free(S->unpos); free(S->hu); free(S->huposc); free(S->su); free(S->suposc); free(S->prevdec); free(S->crem); free(S->cnl);
     free(S);
 }
