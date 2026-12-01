@@ -155,7 +155,10 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
             until -= m->debt;
         }
     }
-    if (until > L->end) until = L->end > w0 ? L->end : w0;   // no slice is given time past the loop's end
+    if (until > L->end) {   // no slice is given time past the loop's end, nor an until below the clock as it now reads
+        uint64_t now = L->clock(L->ctx);   // past w0 when a hand-over ran: one that ended past the end leaves no room
+        until = L->end > now ? L->end : now;
+    }
     double gain = m->slice(m->ctx, until);
     uint64_t took = L->clock(L->ctx) - w0;
     m->gain = 0.5 * m->gain + 0.5 * (L->value ? gain / fmax(fabs(v0), 1e-300) : gain) / fmax(loop_now(L) - t1, 1e-3);
