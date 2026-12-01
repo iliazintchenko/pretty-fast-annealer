@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "fw.c"
 
 #define MS_NONE UINT32_MAX
 
@@ -264,6 +265,14 @@ static void ms_update_scores(MS *S, uint32_t c, int64_t inc) {
     } else if (MS_NSAT(S, c) == 1) { uint32_t v = MS_SATVAR(S, c); MS_SCORE(S, v) -= inc; ms_dec_del(S, v); }
 }
 
+// The hard clauses' weights are fw.c's failure weights by the increment h_inc, never forgotten: a falsified hard
+// clause's rise is on the clock and reaches the score of every variable in it.
+static void ms_hard_risen(void *ctx, uint32_t c, uint64_t inc) {
+    MS *S = ctx;
+    MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
+    for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); MS_SCORE(S, v) += (int64_t)inc; ms_dec_add(S, v); }
+}
+
 static void ms_update_weights_(MS *S);
 static void ms_update_weights(MS *S) {
     ms_update_weights_(S);
@@ -272,11 +281,7 @@ static void ms_update_weights_(MS *S) {
     if (S->partial) {
         uint64_t inc = S->hinc << S->shift;
         if (S->nfh == 0) MS_WORK(S, SOFT, (uint64_t)(S->m - S->nh));
-        for (uint32_t i = 0; i < S->nfh; i++) {
-            uint32_t c = S->fh[i]; MS_CW(S, c) += inc;
-            MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
-            for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); MS_SCORE(S, v) += (int64_t)inc; ms_dec_add(S, v); }
-        }
+        fw_rise_by(S->cw, inc, S->fh, S->nfh, ms_hard_risen, S);
         if (S->nfh == 0) {
             uint64_t sinc = S->sinc << S->shift;
             for (uint32_t c = S->nh; c < S->m; c++) {

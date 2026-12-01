@@ -8,11 +8,13 @@
 // vertex just added excepted, ties to the oldest; pick an uncovered edge at random and add the endpoint of greater
 // score, an endpoint whose configuration has not changed since it left C never (configuration checking), ties to the
 // oldest; then every uncovered edge's weight rises by one, and when the mean weight reaches half the vertex count every
-// weight is scaled by 0.3 (forgetting). Zero temperature; the weights are the search's memory in place of a tabu.
+// weight is scaled by 0.3 (forgetting): the failure weights of fw.c, the cover's edges their items. Zero temperature;
+// the weights are the search's memory in place of a tabu.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "fw.c"
 
 typedef struct {
     int V, E;
@@ -28,7 +30,7 @@ typedef struct {
     int *dsc; long *tsc;         // the scores (32-bit: a score is bounded by a vertex's weighted degree, far under 2^31) and time
                                  // stamps of C by position: the removal scan reads these two arrays and nothing else
     int tabu;                    // the vertex just added, or -1
-    long ave, dtot, thr, forgets;
+    FW fw;                       // the weights' rule (fw.c): +1 on every uncovered edge after a step, all scaled by 0.3 at a mean of V/2
     long step;
     uint64_t rng;
 } Cov;
@@ -78,27 +80,21 @@ static void cov_rescore(Cov *S) {
     for (int v = 0; v < S->V; v++) { S->cpos[v] = -1; if (S->inc[v]) cov_cadd(S, v); }
 }
 
-static void cov_forget(Cov *S) {
-    long total = 0;
-    for (int e = 0; e < S->E; e++) { S->w[e] = (int)(S->w[e] * 0.3f); total += S->w[e]; }
-    int nu = S->nu;                      // the uncovered list is unchanged by a rescale; rebuild only the scores
+// After a scaling of the weights: the scores again (the uncovered list is unchanged by it).
+static void cov_resum(Cov *S) {
     for (int v = 0; v < S->V; v++) S->ds[v] = 0;
     for (int e = 0; e < S->E; e++) {
         int a = S->eu[e], b = S->ev[e], c = S->inc[a] + S->inc[b];
         if (c == 0) { S->ds[a] += S->w[e]; S->ds[b] += S->w[e]; }
         else if (c == 1) S->ds[S->inc[a] ? a : b] -= S->w[e];
     }
-    (void)nu;
     for (int i = 0; i < S->nc; i++) S->dsc[i] = S->ds[S->clist[i]];
-    S->ave = total / S->E;
-    S->forgets++;
 }
 
+static void cov_risen(void *ctx, int e) { Cov *S = ctx; S->ds[S->eu[e]]++; S->ds[S->ev[e]]++; }   // both ends outside C: no mirror
+
 static void cov_weights(Cov *S) {
-    for (int i = 0; i < S->nu; i++) { int e = S->ulist[i]; S->w[e]++; S->ds[S->eu[e]]++; S->ds[S->ev[e]]++; }   // both ends outside C: no mirror
-    S->dtot += S->nu;
-    if (S->dtot >= S->E) { S->ave++; S->dtot -= S->E; }
-    if (S->ave >= S->thr) cov_forget(S);
+    if (fw_rise(&S->fw, S->ulist, S->nu, cov_risen, S)) cov_resum(S);
 }
 
 static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *inc, int *w, uint64_t seed) {
@@ -119,9 +115,8 @@ static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *in
     S->clist = malloc(V * sizeof(int)); S->cpos = malloc(V * sizeof(int));
     S->dsc = malloc(V * sizeof(int)); S->tsc = malloc(V * sizeof(long));
     for (int v = 0; v < V; v++) S->conf[v] = 1;
-    long total = 0;
-    for (int e = 0; e < E; e++) total += w[e];
-    S->tabu = -1; S->ave = total / E; S->dtot = 0; S->thr = V / 2; S->forgets = 0; S->step = 0;   // the mean weight carried with the weights
+    S->tabu = -1; S->step = 0;
+    fw_open(&S->fw, E, w, V / 2, 0.3f, 0);   // the mean weight carried with the weights
     S->rng = (seed << 1) | 1;
     cov_rescore(S);
 }
@@ -211,7 +206,7 @@ long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, int 
     }
     if (stats) {
         stats[0] = (double)S.step; stats[1] = (double)best; stats[2] = (double)best_step; stats[3] = cov_now() - t0;
-        stats[4] = (double)S.nu; stats[5] = (double)S.nc; stats[6] = (double)S.forgets; stats[7] = (double)min_nu;
+        stats[4] = (double)S.nu; stats[5] = (double)S.nc; stats[6] = (double)S.fw.forgets; stats[7] = (double)min_nu;
     }
     cov_free(&S);
     return best;

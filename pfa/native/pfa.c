@@ -24,6 +24,8 @@
 //                          cache of best colours, pfa_colour_tabu(); the partition crossover, pfa_colour_gpx()
 //   colour_loop.c          the duet of two parents and two elites under one budget of kernel iterations, the
 //                          restart's length read from the children's returns: pfa_colour_run()
+//   fw.c                   the failure weights, once: every item still unsatisfied after a move gains the increment, the
+//                          mean's counter and the scaling NuMVC forgets with (the cover kernel and the clause kernel's hard clauses)
 //   cover.c                minimum vertex cover: the two-stage exchange with edge weights at zero temperature under
 //                          one budget of steps, the level dropping at every cover found, pfa_cover_search(); the
 //                          greedy start, pfa_cover_greedy()

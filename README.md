@@ -840,7 +840,9 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   vertex count all weights are scaled down. Zero temperature for the fifth class: the deltas are small integers and
   the plateau is wide, as on shops and colourings, and the directed element is the memory. Here the memory is not a
   tabu but the weights, which reshape the landscape as the search sits on it: the edges a walk keeps failing to cover
-  grow heavy until covering them pays, and the forgetting keeps the reshaping from freezing. The generic exchange
+  grow heavy until covering them pays, and the forgetting keeps the reshaping from freezing. The rule is written once
+  (`fw.c`) and is the same rule the Max-SAT flip kernel applies to its hard clauses: every item a state leaves
+  unsatisfied gains weight after a move, and the weights are scaled down when their mean reaches a limit. The generic exchange
   kernel of the first part of this document, a Boltzmann draw over all pairs, was measured on the same instances and
   is out by two orders in rate and does not approach the planted optimum.
 - **What the scan reads.** The step is a scan of the set for the vertex to leave and two neighbour passes. The
