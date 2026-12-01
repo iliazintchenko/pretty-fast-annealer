@@ -700,9 +700,10 @@ tour's lessons stop carrying over.
   came from, and the result and both children are offered to the pool; the result is also group-folded with every member
   (`fold_one.c`, no descent) and a child below both is offered. The budget is the number of restarts, and the group
   fold makes a restart slower; at equal time it gained on most of the instances measured, from a few hundred to a few
-  thousand customers, and not on all, and at equal restarts it gained more thinly. Two of the reference's pieces measured as no gain here and are not run: a second pool of infeasible solutions with the
-  penalty adapted to keep a share of the results feasible, and a generation of newcomers taken in before the pool is
-  culled, which helped the smallest instances and cost the largest.
+  thousand customers, and not on all, and at equal restarts it gained more thinly. Two of the reference's pieces
+  measured as no gain here and are not run: a second pool of infeasible solutions with the penalty adapted to keep a
+  share of the results feasible, and a generation of newcomers taken in before the pool is culled, which helped the
+  smallest instances and cost the largest.
 
 The kernel is Vidal's, the fold is Nagata's in Nagata and Bräysy's setting, the cut is Prins's and the crossover
 Vidal's; the pool is the hybrid genetic search's population in PFA's clothes. What is PFA's on routes is the fold and
