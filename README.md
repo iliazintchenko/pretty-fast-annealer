@@ -692,7 +692,8 @@ tour's lessons stop carrying over.
   member's routes, which keeps the pool apart; the result is descended, folded into the best and into the member it
   came from, and the result and both children are offered to the pool; the result is also group-folded with every member
 (`fold_one.c`, no descent) and a child below both is offered. The budget is the number of restarts, and the group
-fold makes a restart slower, so its gain was measured at equal time, not at equal restarts. Two of
+fold makes a restart slower; its gain was measured at equal time on two instances and, more thinly, at equal restarts
+on one. Two of
   the reference's pieces measured as no gain here and are not run: a second pool of infeasible solutions with the
   penalty adapted to keep a share of the results feasible, and a generation of newcomers taken in before the pool is
   culled, which helped the smallest instances and cost the largest.
@@ -920,8 +921,9 @@ linked, under one loop.
   clause the best falsifies held satisfied (Polosat); the soft clauses in an order, each held satisfied if it can be
   under those held before (Mrs. Beaver); and the cost held below the best through a totalizer over the given-up
   variables, where a model is a better assignment and a refutation proves the best optimal. When the passes go a
-  long stretch without a better assignment and the bound can be encoded, the bound takes over for good, the
-  handover Aperture forces: the passes stall near the end where the bound from the same assignment still improves.
+  long stretch without a better assignment, counted in calls and in their own work, and the bound can be encoded, the
+  bound takes over, the handover Aperture forces: the passes stall near the end where the bound from the same
+  assignment still improves. The passes run again only when the bound's coarse level ends and no finer one fits.
 - **The core move.** The move of the core-guided solvers (Fu and Malik; Marques-Silva and Planes; the disjoint-core
   phase of Ignatiev, Morgado and Marques-Silva's RC2), which the hybrids above do not make: every soft clause is
   assumed satisfied at once, and when that is refuted the kernel names the assumptions the refutation used, a core,
@@ -1003,8 +1005,9 @@ weighted track are decided by the first assignment: the hybrids that take it fro
 share of the instances within the short limit, and Aperture's configurations that take it from a Kissat descendant find one
 on nearly all and lead by that margin. PFA's kernel finds one on most of the instances where the Glucose-based
 hybrids find none, and on a sample across every family of that track its score is above each of theirs and below
-Aperture's two Kissat-based configurations; what remains there is the instances whose first assignment needs
-inprocessing.
+Aperture's two Kissat-based configurations. Since the first-assignment stages, PFA finds a first assignment on every
+instance of that sample that carried the gap; what remains is in a few families' costs, and the decision trees'
+was a handover counted in calls, now counted in work as well.
 
 ## Usage
 
