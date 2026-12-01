@@ -236,6 +236,20 @@ permutation the cycles are those of a⁻¹b, and the result is again the lowest 
 form a cycle is one choice among several, which loses choices and nothing else. Elimination does not apply: a value
 is dominated only against the states that keep the counts.
 
+### One loop
+
+A class gives the solver two things: its state, and its moves in that state. The loop around them is not a property
+of the class. It is written once: it takes a first state and a table of moves, each move a pull from the best state
+that returns the best after it and the work it took, and it pulls them while the budget holds. With one move in the
+table it is that class's loop, call for call. With several the work is shared between them by gain: a move's share
+is its smoothed gain per unit of work over the sum of all the moves', within a floor and a ceiling, and the next
+pull goes to the move furthest behind its share, so a move that cannot be cut short, a whole restart, sets the
+length of a cycle and the others get what its share leaves them. Spins, variables with several values, exchanges,
+tours, routes and shops run on it, with the results they had before it. Colourings, covers and Max-SAT still carry
+a loop of their own inside the kernel's file, and what those loops learned (a clock of counted work, tries that
+lengthen while they bring nothing, a stall that hands the next slice to another move) is still theirs alone: moving
+each of them into the one loop, where every class gets it, is the work in progress.
+
 ## Each class against its own solver
 
 The claim PFA is built to test: one solver, with the problem mapped to its native state and moves, matches or beats

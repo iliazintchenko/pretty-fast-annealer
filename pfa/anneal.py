@@ -505,11 +505,58 @@ def _restart(walk_from, x, grid):
     return [(e, st.copy()) for e, st in states], k * walk.w
 
 
+LOW = 0.125   # the least share of the work a move of the loop is given
+
+
+class _Move:
+    """A move of the loop: go(energy, state, rng) -> (energy, state, work) is one pull from the best state, returning
+    the best after it and the work it took; cost is the work of a pull when that is known before it is made (0: not
+    known). used and gain are the loop's: the work the move has had, its smoothed gain per unit of work."""
+
+    def __init__(self, go, cost=0):
+        self.go, self.cost, self.used, self.gain = go, cost, 0, None
+
+
+def _drive(first, moves, budget, rng):
+    """The loop, written once: a class gives it a first state, (energy, state, work), and a table of moves, and it
+    pulls them while the budget holds. A pull whose cost is known is made only if it fits in what is left; one whose
+    cost is not known is made while anything is left. With one move this is that class's loop, call for call. With
+    several the work is shared by gain, the Max-SAT loop's rule in work: a move's share is its smoothed gain per unit
+    of work over the sum of all the moves', within LOW and 1 - LOW, and the next pull goes to the move furthest
+    behind its share, so a move that cannot be cut, a whole restart, sets the length of a cycle and the others get
+    what its share leaves them. Returns (energy, state)."""
+    energy, state, spent = first
+    while True:
+        ready = [m for m in moves if spent < budget and spent + m.cost <= budget]
+        if not ready:
+            return energy, state
+        if len(ready) == 1:
+            m = ready[0]
+        else:
+            total = sum(x.gain or 0.0 for x in ready)
+            share = lambda x: min(1 - LOW, max(LOW, (x.gain or 0.0) / total)) if total > 0 else 1 / len(ready)
+            m = min(ready, key=lambda x: x.used / share(x))
+        e0 = energy
+        energy, state, work = m.go(energy, state, rng)
+        spent += work
+        m.used += work
+        gain = (e0 - energy) / max(work, 1)
+        m.gain = gain if m.gain is None else 0.5 * m.gain + 0.5 * gain
+
+
+def _pool_step(problem, restarts):
+    """The move of a class whose state is a pool the problem object holds (routes, shops): a pull is that many
+    restarts of the class's pool step, the energy the pool's best cost, the work the restarts."""
+    def go(energy, state, rng):
+        return problem.loop(restarts, rng), state, restarts
+    return go
+
+
 def _solve(problem, budget, rng):
-    """The loop on a problem object (_Spins, _Cats, _Swap): the scan from a random start, then restarts of the scan's
-    length as long as the budget holds, each melted from the best state so far and annealed on the scan's schedule,
-    its lowest states folded into the best state and the variables that still differ annealed again. Returns the
-    best state as the kernels hold it."""
+    """run()'s first state and its move, for the loop (_drive), on a problem object (_Spins, _Cats, _Swap): the scan
+    from a random start is the first state; the move is a restart of the scan's length, melted from the best state
+    and annealed on the scan's schedule, its lowest states folded into the best state and the variables that still
+    differ annealed again. Returns the best state as the kernels hold it."""
     walk_from = lambda x: problem.walk(x, rng)
     x0 = problem.start(rng)
     betas, mob, (energy, x_best), L = _profile(walk_from, x0, problem.scale(x0), problem.weight, budget)
@@ -517,14 +564,15 @@ def _solve(problem, budget, rng):
     grid = schedule(max(1, L // (W * problem.n) - 1))
     anneal = lambda S, x, e, steps: problem.reanneal(S, x, e, schedule, grid[-1][1], steps, rng)
     steps_for = problem.steps_for(L)
-    spent = L
-    while spent + L <= budget:
+
+    def restart(energy, x_best, rng):
         states, steps = _restart(walk_from, x_best, grid)
         states.append((energy, x_best))
         energy, x_best = _folded(problem.fold, states)
         energy, x_best, re_steps = _reannealed(anneal, problem.fold, steps_for, energy, x_best, states)
-        spent += steps + re_steps   # the re-anneals are paid for in the same currency
-    return x_best
+        return energy, x_best, steps + re_steps   # the re-anneals are paid for in the same currency
+
+    return _drive((energy, x_best, L), [_Move(restart, cost=L)], budget, rng)[1]
 
 
 class _Slicer:
@@ -1233,12 +1281,14 @@ def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: st
     rng = np.random.default_rng(seed)
     best = problem.walk(rng)
     energy, spent = problem.descend(best)
-    while spent < num_steps:
+
+    def restart(energy, best, rng):   # the loop's move: a walk biased to the best tour, descended and folded into it
         t = problem.walk(rng, best)
         e, used = problem.descend(t, best)
-        spent += used
         energy, best = problem.fold(energy, best, e, t, rng)
-    return best.astype(np.int64)
+        return energy, best, used
+
+    return _drive((energy, best, spent), [_Move(restart)], num_steps, rng)[1].astype(np.int64)
 
 
 class _Tour:
@@ -1305,9 +1355,7 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         raise ValueError("the depot's demand must be zero and every customer's between one and the capacity")
     problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2}[rounding])
     rng = np.random.default_rng(seed)
-    chunk = 10
-    for _ in range(0, num_steps, chunk):
-        problem.loop(min(chunk, num_steps), rng)
+    _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
     return problem.best_routes()
 
 
@@ -1382,9 +1430,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
         raise ValueError("every job must visit every machine once, with positive durations")
     problem = _Shop(machines, durations)
     rng = np.random.default_rng(seed)
-    chunk = 10
-    for _ in range(0, num_steps, chunk):
-        problem.loop(min(chunk, num_steps), rng)
+    _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
     return problem.best()
 
 
