@@ -162,6 +162,18 @@ _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p]
 _lib.pfa_shop_loop.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_long, ctypes.c_uint64, ctypes.c_int, _i32, _i32, _i64, _i64]
 _lib.pfa_shop_loop.restype = ctypes.c_int
+# the relink restart as an object that stops at a count of its clock and goes on (shop_loop.c): n, m, the operations'
+# machines and durations, the long search's cutoff, the pool's size, the pool, its makespans, its distances
+_lib.pfa_shop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, _i64]
+_lib.pfa_shop_relink_new.restype = ctypes.c_void_p
+_lib.pfa_shop_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_shop_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]   # restarts at most, the count to stop at; returns the restarts ended
+_lib.pfa_shop_relink_run.restype = ctypes.c_long
+_lib.pfa_shop_relink_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_shop_relink_work.restype = ctypes.c_uint64
+_lib.pfa_shop_relink_offer.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
+_lib.pfa_shop_relink_offer.restype = ctypes.c_int
+_lib.pfa_shop_relink_free.argtypes = [ctypes.c_void_p]
 # the colouring loop's first state and its move, one generation: vertices, colours, neighbour ranges and neighbours, then (start) the seed,
 # (both) the pool of four colourings, their conflicts, the loop's five words of state, (move) the best conflicts so far, (both) the best
 # colouring, (move) the counts added to: kernel iterations, elite swaps, kicks. Each returns the best conflicts.
@@ -541,7 +553,7 @@ class _Move:
 
 
 def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.0, floor=1e-3, carry=0, patience=0, gain_unit=1.0,
-           books=None, giveup=0):
+           books=None, giveup=0, end=None):
     """The class's first state, (energy, state, work), and its table of moves, run under the solver's one loop
     (pfa_loop in loop.c): the clock is the work the moves report, the budget its end. The cycle, the shares by gain,
     the hand-over (each move's take, its decision passed on) and the stall (each move's stalled, and `patience` slices
@@ -556,7 +568,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.
     ("moves": work, slices, turns passed over, hand-overs taken, last share, last gain) and why the loop ended ("why":
     loop.c's LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3). giveup: every move stalled ends the loop (LOOP_STALLED) and
     the class's fresh start is the caller's; 0, the default, asks the move whose wait is shortest again at once.
-    Returns (energy, state)."""
+    end, when given, end() -> bool: the class's own end of the run, read where the target is (a budget the class
+    counts in its own steps while the loop's clock is its counted work). Returns (energy, state)."""
     box = {"e": first[0], "x": first[1], "spent": first[2], "error": None}
     log = []
 
@@ -605,7 +618,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, cycle=4.0, gain0=1.
         return _L_FLAG(f)
 
     def stop(ctx):
-        return int(box["error"] is not None or (target is not None and box["e"] <= target)
+        return int(box["error"] is not None or (target is not None and box["e"] <= target) or (end is not None and end())
                    or any(m.cost and box["spent"] + m.cost > budget for m in moves))
 
     n = len(moves)
@@ -1492,6 +1505,7 @@ SHOP_CUTOFF = 12500     # the long tabu search's cutoff, iterations without a ne
 SHOP_WINDOWS = 5000     # operations from which the search runs in time windows (when machines are at least half the jobs), one trajectory, a restart being SHOP_CUTOFF iterations
 SHOP_STARTS = 8         # non-delay Giffler-Thompson draws the first schedule is the best of (their spread is about two percent; 0.15 s each at a million operations)
 SHOP_WIDTH = 25.0       # the window's width in mean durations, times max(1, machines / jobs) (measured: 25 on 100x100, 30 on 1000x1000, 200 on 100x1000)
+SHOP_UNIT = 1e8         # counts of the relink's clock (heads and tails computed, operations scanned) in the loop's nominal second: a few tenths of a second on a laptop core, so a slice of the loop's cycle is a second or two
 
 
 def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed: int = 42) -> tuple[int, list[list[int]]]:
@@ -1499,7 +1513,8 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     The job shop: machines and durations are n x m, row j the operations of job j in order, machines[j, i] the machine
     (0 .. m - 1, each once per job) and durations[j, i] its processing time; one operation at a time per machine;
     the makespan minimised. The kernel is Zhang et al.'s tabu search on the N7 neighbourhood of the critical path at
-    zero temperature; the loop is Peng, Lu and Cheng's path relinking over a pool of schedules (see the README).
+    zero temperature; the loop is Peng, Lu and Cheng's path relinking over a pool of schedules (see the README), a
+    move of the one loop that the loop can stop and resume at any count of its clock, one seed stream for the run.
     num_steps is the budget, the number of restarts. Returns (makespan, orders): orders[k] the jobs on machine k in
     sequence.
     """
@@ -1511,7 +1526,16 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
         raise ValueError("every job must visit every machine once, with positive durations")
     problem = _Shop(machines, durations)
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
+    if problem.windows():   # the large regime: one trajectory in time windows, pulls of restarts as before
+        _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
+    else:   # the relink, cut by the loop at its counted work; the run ends with the num_steps-th restart
+        problem.budget = num_steps
+        problem.relink_open(rng)
+        try:
+            _drive((np.inf, None, 0), [_Move(problem.relink_go, take=problem.relink_take, cut=True)], 2**63, rng, unit=SHOP_UNIT,
+                   end=lambda: problem.restarts >= num_steps)
+        finally:
+            problem.relink_close()
     return problem.best()
 
 
@@ -1526,9 +1550,46 @@ class _Shop:
         self.pool = np.zeros(self.P * self.n * self.m, dtype=np.int32)
         self.cost = np.full(self.P, 0x7fffffff, dtype=np.int32)
         self.dm = np.zeros(self.P * self.P, dtype=np.int64)
+        self.R, self.restarts, self.budget = None, 0, 0
+
+    def windows(self):
+        """the large regime: one trajectory in time windows (with jobs far outnumbering machines the relink closes the
+        instance faster)"""
+        return self.n * self.m >= SHOP_WINDOWS and 2 * self.m >= self.n
+
+    def relink_open(self, rng):
+        """the relink's restart object over the pool, seeded once from the run's stream"""
+        self.R = _lib.pfa_shop_relink_new(self.n, self.m, self.mach, self.dur, SHOP_CUTOFF, self.P, self.pool, self.cost, self.dm)
+        _lib.pfa_shop_relink_seed(self.R, int(rng.integers(1, 2**63)))
+
+    def relink_go(self, energy, state, rng, left):
+        """a slice of the relink: restarts until the clock has counted `left` more (stopped inside a restart, it goes on
+        at the next slice) or until the budget's last restart has ended; the pool's best, its schedule, the work"""
+        w0 = _lib.pfa_shop_relink_work(self.R)
+        self.restarts += _lib.pfa_shop_relink_run(self.R, self.budget - self.restarts if self.budget else 2**62, w0 + max(1, int(left)))
+        c, _ = self.best_seq()
+        return (float(c) if c < 0x7fffffff else np.inf), state, int(_lib.pfa_shop_relink_work(self.R) - w0)
+
+    def relink_take(self, energy, state, rng):
+        """the hand-over: the loop's best, when it is another move's schedule (state) lower than the pool's best, offered
+        to the pool by its rule for a newcomer; declined otherwise"""
+        if state is None or not energy < float(self.cost.min()):
+            return False, 0
+        w0 = _lib.pfa_shop_relink_work(self.R)
+        taken = _lib.pfa_shop_relink_offer(self.R, np.ascontiguousarray(state, dtype=np.int32), int(energy))
+        return bool(taken), int(_lib.pfa_shop_relink_work(self.R) - w0)
+
+    def relink_close(self):
+        _lib.pfa_shop_relink_free(self.R)
+        self.R = None
+
+    def best_seq(self):
+        i = int(np.argmin(self.cost))
+        N = self.n * self.m
+        return int(self.cost[i]), self.pool[i * N:(i + 1) * N]
 
     def loop(self, restarts, rng):
-        if self.n * self.m >= SHOP_WINDOWS and 2 * self.m >= self.n:   # the large regime: one trajectory in time windows, continued across calls (with jobs far outnumbering machines the plain loop closes the instance faster)
+        if self.windows():   # one trajectory in time windows, continued across calls
             N = self.n * self.m
             if self.cost[0] == 0x7fffffff:
                 _lib.pfa_shop_start(self.n, self.m, self.mach, self.dur, int(rng.integers(1, 2**63)), SHOP_STARTS, self.pool[:N])   # the best of the non-delay starts
@@ -1541,9 +1602,7 @@ class _Shop:
                 self.pool[:N] = best
                 self.cost[0] = c
             return int(self.cost[0])
-        st = np.zeros(4, dtype=np.int64)
-        return _lib.pfa_shop_loop(self.n, self.m, self.mach, self.dur, restarts, SHOP_CUTOFF, int(rng.integers(1, 2**63)),
-                                  self.P, self.pool, self.cost, self.dm, st)
+        raise AssertionError("the relink is the loop's move relink_go, not a pull")
 
     def best(self):
         i = int(np.argmin(self.cost))

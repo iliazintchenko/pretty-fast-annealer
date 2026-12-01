@@ -189,6 +189,13 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
     return ended;
 }
 
+// The hand-over: a schedule (the loop's best, from another move) offered to the pool by the pool's own rule for a
+// newcomer. A restart in progress is not disturbed: it holds copies of its path's two members. Returns 1 when the pool
+// took it.
+int pfa_shop_relink_offer(ShopRelink *R, const int *seq, int cost) {
+    return shop_pool_offer_worst(R->P, R->N, R->n, R->m, R->pool, R->pcost, R->dm, seq, cost, R->work, &R->clock);
+}
+
 // `restarts` restarts of the loop, each to its end. pool (P x n*m), pcost (P, 0x7fffffff where empty) and dm (P*P)
 // persist across calls. Returns the best makespan in the pool. stats: restarts, tabu iterations, relink steps, offers taken.
 int pfa_shop_loop(int n, int m, const int *mach, const int *dur, long restarts, long cutoff, uint64_t seed,
