@@ -830,8 +830,7 @@ all.
   graphs, whose parents never become nearly identical; and lengthening when the first best falls late in the call,
   which is what a call too short looks like, is also what the sparse random graphs look like at the right length,
   where the descent is a slow creep that fills the call whatever its length, so the rule lengthened them until they
-  failed. On the structured graphs, which the reference tunes far longer per edge, the length read from the graph is
-  short; the notes record what that costs there.
+  failed. On the structured graphs, which the reference tunes far longer per edge, the length read from the graph is short.
 
 The kernel is Hertz and de Werra's in Galinier and Hao's form, the fold is Galinier and Hao's, the loop is Moalic and
 Gondran's. What is PFA's on colourings is the cache kept only where the scan reads, the restart's length read from the
