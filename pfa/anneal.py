@@ -935,9 +935,75 @@ def _cold_move(problem, rng):
 
 def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure):
     """run() for spins, on validated input, with the couplings as _spin_form() returns them: the scan and restarts and
-    the cold move, two moves of the one loop, the time between them the loop's shares by gain."""
+    the cold move, two moves of the one loop, the time between them the loop's shares by gain. Spins with two
+    neighbours or fewer are first eliminated exactly (_presolve): the rest run, with the whole budget, and the
+    eliminated spins are then set from them."""
+    pre = _presolve(couplings, fields)
+    if pre is not None:
+        keep, sub, subfields, order = pre
+        s = np.ones(len(fields), dtype=np.int8)
+        if len(keep):
+            s[keep] = _run_spins(_spin_form(sub, len(keep)), subfields, num_steps, seed, tabu_lambda, tabu_tenure)
+        for v, h, nb in reversed(order):   # each at its best side given its neighbours, in reverse order
+            s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
+        return s
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
     return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=_cold_move))
+
+
+def _presolve(couplings, fields):
+    """Exact elimination of the spins with at most two neighbours, None if there are none. A spin v's part of the
+    energy, s_v (h_v + sum over its neighbours u of J_vu s_u), is at its lowest -|h_v + sum J_vu s_u| whatever its
+    neighbours do; that is written exactly as a constant, a field on each neighbour and one coupling between the two
+    (a coupling that becomes 0 is dropped). Its neighbours then have one neighbour fewer, so the elimination goes on
+    until every spin left has three neighbours or more. Returns the spins left, their couplings as _entries(), their
+    fields, and the eliminations in order: (spin, its field then, its neighbours and couplings then)."""
+    n = len(fields)
+    if isinstance(couplings, tuple):
+        row, col, val = couplings
+        if np.bincount(row, minlength=n).min() > 2:
+            return None
+    else:
+        if np.count_nonzero(couplings, axis=1).min() > 2:
+            return None
+        row, col = np.nonzero(couplings)
+        val = couplings[row, col]
+    adj = [{} for _ in range(n)]
+    for i, j, w in zip(row.tolist(), col.tolist(), val.tolist()):
+        adj[i][j] = w
+    h, alive, order = [float(x) for x in fields], [True] * n, []
+    queue = [v for v in range(n) if len(adj[v]) <= 2]
+    while queue:
+        v = queue.pop()
+        if not alive[v] or len(adj[v]) > 2:
+            continue
+        nb = list(adj[v].items())
+        alive[v] = False
+        order.append((v, h[v], nb))
+        for u, _ in nb:
+            del adj[u][v]
+        adj[v] = {}
+        if len(nb) == 1:
+            (u, a), = nb
+            h[u] += (abs(h[v] - a) - abs(h[v] + a)) / 2
+        elif len(nb) == 2:
+            (u, a), (w, b) = nb
+            g = {(x, y): -abs(h[v] + a * x + b * y) for x in (1, -1) for y in (1, -1)}
+            h[u] += sum(g[k] * k[0] for k in g) / 4
+            h[w] += sum(g[k] * k[1] for k in g) / 4
+            c = adj[u].get(w, 0.0) + sum(g[k] * k[0] * k[1] for k in g) / 4
+            if c == 0.0:
+                adj[u].pop(w, None)
+                adj[w].pop(u, None)
+            else:
+                adj[u][w] = adj[w][u] = c
+        queue += [u for u, _ in nb]
+    keep = np.flatnonzero(alive)
+    at = np.full(n, -1)
+    at[keep] = np.arange(len(keep))
+    sub = sorted((at[u], at[v], w) for u in keep.tolist() for v, w in adj[u].items())
+    entries = tuple(np.array([e[k] for e in sub], dtype=t) for k, t in ((0, np.int64), (1, np.int64), (2, np.float64)))
+    return keep, entries, np.array([h[v] for v in keep.tolist()]), order
 
 
 def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure):
