@@ -20,11 +20,16 @@
 //       (`once`: after its first slice it is never asked again, and its share goes to the others), and a move may
 //       be one for the class's first state only (`until_fall`: it is not asked once a slice has lowered the best).
 //   The share. A move's gain is the rate at which its slices lower the best: one for a slice that lowered it, none
-//       for one that did not, per nominal second of the work the slice took, smoothed by halves; it starts at none.
+//       for one that did not, per nominal second of the work the slice took, smoothed by halves. It starts as if the
+//       move's first slice had lowered the best once (Laplace's add-one, in the credit's own units: one fall over that
+//       slice's own time), and the slice's own fall or none is then smoothed in as every later one is: a move whose
+//       first slice falls holds twice the credit of one whose first slice does not, not all of it.
 //       The falls are counted, not sized: the size of a fall shrinks by orders of magnitude over a run, so a credit
 //       in the cost's unit lets one early fall (a descent from a start any move would make) outweigh every later one
 //       for the whole run, and no unit of the cost sets the scale at which moves should be compared. A count has no
-//       unit, and needs no start-up gain: before any fall every move's gain is none, and the shares are equal. Its
+//       unit, and needs no start-up gain in the cost's unit. Its start is a count too: a credit that started at none
+//       would let one fall take a move from the floor to the whole share, a weight no single observation carries;
+//       one prior fall, the least a count can be, gives the first real fall the weight of one more, no more. Its
 //       share is its gain over the sum of all the moves', with a floor under every move (1 / 4n: an eighth for two
 //       moves, so the other has at most seven eighths); the last move of the table has what the others leave.
 //       (`value` and gain0 are kept for their callers: gain0 sets only the floor's unit under the gains.)
@@ -206,7 +211,9 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     if (until > L->end) until = L->end > now ? L->end : now;   // no slice past the loop's end, nor an until below the clock
     double gain = m->slice(m->ctx, until);
     uint64_t took = L->clock(L->ctx) - w0;
-    m->gain = 0.5 * m->gain + 0.5 * (gain > 0 ? 1.0 : 0.0) / fmax(loop_now(L) - t1, 1e-3);   // a fall counted, not sized
+    {   double dt = fmax(loop_now(L) - t1, 1e-3), before = m->slices == 0 ? 1.0 / dt : m->gain;   // the start: one fall over the first slice's own time
+        m->gain = 0.5 * before + 0.5 * (gain > 0 ? 1.0 : 0.0) / dt;   // a fall counted, not sized
+    }
     m->used += took; m->cyc += took; m->slices++;
     if (L->carry) m->debt = m->debt + took > given ? m->debt + took - given : 0;   // the balance over all its turns (an early end is not credited)
     if (gain > 0) {   // the best fell: it is this move's, so no offer stands for it, it is on offer to every other move, and this move's waits start again

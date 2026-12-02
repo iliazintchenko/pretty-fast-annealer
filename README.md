@@ -243,8 +243,9 @@ of the class, and it is written once (`loop.c`). A move is three functions: a sl
 returning how far the common best fell; a hand-over that brings it to the common best, which it may decline; and a
 sign that it has stalled. Everything else is the loop's. The clock is counted work, so a run is a function of the
 seed and the budget. Each cycle every move is given its share; a move's gain is how often its slices lowered the
-best per unit of its work, not by how much, smoothed and starting from none, and its share is its gain over all the
-moves' gains, with a floor under each. Moves a class declares as working on one state form a group, and the cycle and
+best per unit of its work, not by how much, smoothed, and its share is its gain over all the
+moves' gains, with a floor under each. Each credit starts as if the move's first slice had lowered the best once, so no
+single fall takes a move from parity to the whole share. Moves a class declares as working on one state form a group, and the cycle and
 the floor are shared between groups before they are shared within one, so a class that cuts one side into several moves
 does not get several first slices or floors for it (a side cut into shorter slices that fall often can still read a
 higher rate). With two moves or more, a cycle is at most an eighth
