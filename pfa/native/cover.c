@@ -33,6 +33,7 @@ typedef struct {
     FW fw;                       // the weights' rule (fw.c): +1 on every uncovered edge after a step, all scaled by 0.3 at a mean of V/2
     long step;
     uint64_t rng;
+    uint64_t touch;              // the memory traffic of the last cov_add or cov_remove (the clock's units, common.c)
 } Cov;
 
 
@@ -46,20 +47,24 @@ static inline void cov_cdel(Cov *S, int v) {
 
 static void cov_add(Cov *S, int v) {
     S->inc[v] = 1; S->ds[v] = -S->ds[v];
+    S->touch += 4 * MEM_LINE + 4 * MEM_LINE;                                  // inc, ds, off twice; cpos, dsc, tsc, clist
     for (int i = S->off[v]; i < S->off[v + 1]; i++) {
         int n = S->nbr[i], e = S->ned[i];
-        if (!S->inc[n]) { S->ds[n] -= (int)S->w[e]; S->conf[n] = 1; cov_cover(S, e); }
-        else { S->ds[n] += (int)S->w[e]; S->dsc[S->cpos[n]] += (int)S->w[e]; }
+        S->touch += 2 * MEM_SEQ + 2 * MEM_LINE;                             // nbr, ned; inc, w
+        if (!S->inc[n]) { S->ds[n] -= (int)S->w[e]; S->conf[n] = 1; cov_cover(S, e); S->touch += 2 * MEM_LINE + 5 * MEM_LINE; }   // ds, conf; upos, ulist twice, upos twice
+        else { S->ds[n] += (int)S->w[e]; S->dsc[S->cpos[n]] += (int)S->w[e]; S->touch += 3 * MEM_LINE; }
     }
     cov_cadd(S, v);
 }
 
 static void cov_remove(Cov *S, int v) {
     S->inc[v] = 0; S->ds[v] = -S->ds[v]; S->conf[v] = 0;
+    S->touch += 5 * MEM_LINE + 8 * MEM_LINE;                                  // inc, ds, conf, off twice; cpos twice, clist twice, dsc twice, tsc twice
     for (int i = S->off[v]; i < S->off[v + 1]; i++) {
         int n = S->nbr[i], e = S->ned[i];
-        if (!S->inc[n]) { S->ds[n] += (int)S->w[e]; S->conf[n] = 1; cov_uncover(S, e); }
-        else { S->ds[n] -= (int)S->w[e]; S->dsc[S->cpos[n]] -= (int)S->w[e]; }
+        S->touch += 2 * MEM_SEQ + 2 * MEM_LINE;
+        if (!S->inc[n]) { S->ds[n] += (int)S->w[e]; S->conf[n] = 1; cov_uncover(S, e); S->touch += 2 * MEM_LINE + 2 * MEM_LINE; }   // ds, conf; upos, ulist
+        else { S->ds[n] -= (int)S->w[e]; S->dsc[S->cpos[n]] -= (int)S->w[e]; S->touch += 3 * MEM_LINE; }
     }
     cov_cdel(S, v);
 }
@@ -175,9 +180,11 @@ void pfa_cover_greedy(int V, int E, const int *eu, const int *ev, int *inc) {
 // score in C's list), the scores, the stamps and the step count, the configuration flags, the vertex just added, the
 // generator, the weights' rule with its counter, the best cover and the fewest uncovered edges at the last level. A
 // slice reads no clock. It is cut only before a step, never between finding a cover and dropping to the next level.
-// The work a slice counts is the entries it reads: the removal scan (twice the size of C), the two neighbour passes,
-// the weights' rise (the uncovered edges), and a scaling of the weights and the level drops when they happen; the
-// opening counts its build, told with the first slice.
+// The work a slice counts is the memory traffic of what it reads and writes, read off the code (common.c's units: a
+// value of an array walked in order is its part of a line, a value at an index the code computes a whole line): the
+// removal scan (the scores and stamps of C in order), the two neighbour passes and the scores, lists and flags they
+// reach, the edge drawn, the weights' rise over the uncovered edges, and a scaling of the weights and the level drops
+// when they happen; the opening counts its build, told with the first slice.
 // The run ends at a cover of size target or at max_steps steps in all (both read before every step); then every slice
 // returns at once. best_out gets the smallest cover found (inc itself if none is complete), low_out, if given, the state
 // with the fewest uncovered edges seen at the last level; inc is the search's state, w its weights.
@@ -193,7 +200,7 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
     CovRun *R = calloc(1, sizeof *R);
     cov_init(&R->S, V, E, eu, ev, inc, w, seed);
     R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out;
-    R->work = 2 * (uint64_t)E + (uint64_t)V + 2 * (uint64_t)E;        // the adjacency built, the scores from the weights
+    R->work = 6 * MEM_SEQ * (uint64_t)E + 8 * MEM_SEQ * (uint64_t)V + (uint64_t)E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);   // the adjacency built; the scores from the weights
     memcpy(best_out, inc, V * sizeof(int));
     return R;
 }
@@ -212,27 +219,27 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
             if (S->nc < R->best) { R->best = S->nc; R->best_step = S->step; memcpy(R->best_out, S->inc, V * sizeof(int)); }
             if (S->nc <= R->target) { R->done = 1; break; }
             int v = cov_argmax_c(S);                              // one level down: drop the vertex of least loss
-            R->work += (uint64_t)S->nc + (uint64_t)(S->off[v + 1] - S->off[v]);
-            cov_remove(S, v);
+            R->work += (uint64_t)S->nc * MEM_SEQ;
+            S->touch = 0; cov_remove(S, v); R->work += S->touch;
             R->min_nu = S->nu; if (R->low_out) memcpy(R->low_out, S->inc, V * sizeof(int));
             continue;
         }
         if (S->step >= max_steps) { R->done = 1; break; }
         if (R->work - w0 >= work && R->work > w0) break;          // the cut: before a step, and after one at least
         int rv = cov_best_remove(S);
-        R->work += 2 * (uint64_t)S->nc + (uint64_t)(S->off[rv + 1] - S->off[rv]);
-        cov_remove(S, rv);
+        R->work += (uint64_t)S->nc * (2 * MEM_SEQ + MEM_SEQ8) + 2 * MEM_LINE;   // the scan: dsc, then dsc and tsc; the tabu's place
+        S->touch = 0; cov_remove(S, rv); R->work += S->touch;
         int e = S->ulist[rng_below(&S->rng, S->nu)], a = S->eu[e], b = S->ev[e], av;
         if (!S->conf[a]) av = b;
         else if (!S->conf[b]) av = a;
         else av = (S->ds[a] > S->ds[b] || (S->ds[a] == S->ds[b] && S->ts[a] < S->ts[b])) ? a : b;
-        R->work += (uint64_t)(S->off[av + 1] - S->off[av]) + (uint64_t)S->nu;
-        cov_add(S, av);
+        R->work += 9 * MEM_LINE + 4 * MEM_LINE + (uint64_t)S->nu * (MEM_SEQ + 5 * MEM_LINE);   // the edge drawn: ulist, ends, conf, ds, ts; the stamps; the rise: w, the ends, their ds
+        S->touch = 0; cov_add(S, av); R->work += S->touch;
         S->ts[av] = S->ts[rv] = S->step; S->tsc[S->cpos[av]] = S->step;
         S->tabu = av;
         long forgets = S->fw.forgets;
         cov_weights(S);
-        if (S->fw.forgets != forgets) R->work += 3 * (uint64_t)S->E + (uint64_t)V + (uint64_t)S->nc;   // the scaling and the scores again
+        if (S->fw.forgets != forgets) R->work += (uint64_t)S->E * (2 * MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)V * MEM_SEQ + (uint64_t)S->nc * (MEM_SEQ + MEM_LINE);   // the scaling and the scores again
         S->step++;
     }
     if (stats) {

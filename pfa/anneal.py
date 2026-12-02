@@ -1681,7 +1681,7 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
         spent += count[0] - before
 
 
-COVER_UNIT = 1e9        # counts of the cover kernel's clock (entries read) in the loop's nominal second: about a third of a second of a laptop core on frb59, so a slice of the loop's cycle is a second or two
+COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
 
 
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
@@ -1713,7 +1713,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     def search(size, _, rng, left):   # the loop's one move: the kernel's search, resumed for the slice the loop gives it
         return _lib.pfa_cover_slice(run, int(num_steps), int(left), st), None, int(st[9])
 
-    try:   # the budget is num_steps kernel steps, the kernel's own end; the loop's clock is the entries the kernel reads
+    try:   # the budget is num_steps kernel steps, the kernel's own end; the loop's clock is the kernel's counted memory traffic
         size, _ = _drive((first, None, 0), [_Move(search, cut=True)], 2**63, None, unit=COVER_UNIT, end=lambda: st[8] > 0)
     finally:
         _lib.pfa_cover_close(run)
