@@ -125,7 +125,7 @@ static uint64_t loop_until(const Loop *L, uint64_t w1, double ask) {
 // class's way to make a slice outside the cycle (a first state that is one move's own).
 static double loop_slice(Loop *L, LoopMove *m, double ask) {
     double t1 = loop_now(L), want = fmax(m->least, ask), v0 = L->value ? L->value(L->ctx) : 0;
-    uint64_t w0 = L->clock(L->ctx), until, given;
+    uint64_t w0 = L->clock(L->ctx), now = w0, until, given;   // now: the clock after the hand-over, when there is one
     if (m->take) {
         // a count of work, the hand-over's cost taken from it, but half of it left to the move whatever that cost
         uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
@@ -135,7 +135,8 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid += w > 0; return 0; } w -= m->debt; }   // a turn that pays nothing (a slice of no work) is not progress
         if (L->end - w0 < w) w = L->end - w0;
         if (m->offer && m->take(m->ctx)) { m->offer = 0; m->takes++; }
-        uint64_t now = L->clock(L->ctx), used = now - w0, left = used < w / 2 ? w - used : w / 2;
+        now = L->clock(L->ctx);
+        uint64_t used = now - w0, left = used < w / 2 ? w - used : w / 2;
         if (now >= L->end) left = 0;   // a hand-over that ended at or past the end leaves the slice no room (L->end - now would wrap)
         else if (L->end - now < left) left = L->end - now;
         until = now + left;
@@ -155,10 +156,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
             until -= m->debt;
         }
     }
-    if (until > L->end) {   // no slice is given time past the loop's end, nor an until below the clock as it now reads
-        uint64_t now = L->clock(L->ctx);   // past w0 when a hand-over ran: one that ended past the end leaves no room
-        until = L->end > now ? L->end : now;
-    }
+    if (until > L->end) until = L->end > now ? L->end : now;   // no slice past the loop's end, nor an until below the clock
     double gain = m->slice(m->ctx, until);
     uint64_t took = L->clock(L->ctx) - w0;
     m->gain = 0.5 * m->gain + 0.5 * (L->value ? gain / fmax(fabs(v0), 1e-300) : gain) / fmax(loop_now(L) - t1, 1e-3);
