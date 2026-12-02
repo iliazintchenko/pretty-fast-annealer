@@ -713,9 +713,12 @@ tour's lessons stop carrying over.
   every pair.
 - **The loop.** PFA's loop with one change: a pool of solutions instead of the one best. On tours the restart's walk
   from the best tour gave the fold a partner it could use; on routes a restart from the one best, walked or descended,
-  is too far from it, and the fold's gains ran out at a plateau the reference passes. The pool holds the best distinct
-  solutions by cost and by distance to the others: a newcomer takes the place of the member whose rank by cost plus
-  rank by closeness to the five nearest is worst (Vidal's rule), unless that is the newcomer. A restart is a child of
+  is too far from it, and the fold's gains ran out at a plateau the reference passes. The pool holds distinct
+  solutions, each with the loop's evidence on it: the restarts it served in as a parent or fold partner, and how many
+  of them lowered the best. A newcomer enters only if it is lower than some member, and of the members costlier than
+  it the one with the fewest falls per use leaves (unused members and the best stay). It replaced Vidal's rule, a rank
+  by cost plus a rank by closeness to the nearest members, with less code; on the instances measured it was not worse
+  over all, worse on one and better on another. A restart is a child of
   two members, each the better by cost of two drawn, by ordered crossover of their customer orders through Split,
   Prins's optimal cut of an order into routes, or every fourth time a walk along the candidate edges biased to a
   member's routes, which keeps the pool apart; the result is descended, folded into the best and into the member it
@@ -728,8 +731,9 @@ tour's lessons stop carrying over.
   smallest instances and cost the largest.
 
 The kernel is Vidal's, the fold is Nagata's in Nagata and Bräysy's setting, the cut is Prins's and the crossover
-Vidal's; the pool is the hybrid genetic search's population in PFA's clothes. What is PFA's on routes is the fold and
-the loop under one number, and the finding that the one-best loop that carries tours does not carry routes.
+Vidal's; the pool is the hybrid genetic search's population, kept by the loop's evidence rather than by distance.
+What is PFA's on routes is the fold, the pool's rule and the loop under one number, and the finding that the one-best
+loop that carries tours does not carry routes.
 
 ### Shops
 

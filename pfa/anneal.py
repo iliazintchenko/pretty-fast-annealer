@@ -162,7 +162,7 @@ _lib.pfa_tour_fold.restype = ctypes.c_double
 _lib.pfa_tour_ipt.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32]
 _lib.pfa_tour_ipt.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
-                                ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p]
+                                ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p]
 _lib.pfa_route_loop.restype = ctypes.c_int
 # the relink restart as an object that stops at a count of its clock and goes on (shop_loop.c): n, m, the operations'
 # machines and durations, the long search's cutoff, the pool's size, the pool, its makespans, its distances
@@ -1554,7 +1554,6 @@ class _Tour:
 
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
 ROUTE_POOL = 24         # the loop's pool of solutions
-ROUTE_GEN = 0           # a generation taken in before the pool is culled to ROUTE_POOL; 0 replaces at once
 ROUTE_FLEET = 1.3       # depot copies: ceil(ROUTE_FLEET * total demand / capacity) + 3, the fleet the routes may use
 
 
@@ -1567,7 +1566,7 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     moves (relocate, swap, 2-opt, 2-opt*, SWAP*) over each customer's nearest customers, at zero temperature, with the
     excess load penalised; the loop is PFA's with a pool: restarts as children of two pool members (ordered crossover
     then Split) or as walks biased to a member, each descended and folded by edge assembly into the best and the member,
-    the pool kept apart by cost and distance (see the README). num_steps is the budget, the number of restarts.
+    the pool kept by each member's falls per use (see the README). num_steps is the budget, the number of restarts.
     rounding: None for Euclidean distances, "nint" for the rounded distances of CVRPLIB, "ceil" for CEIL_2D. Returns the
     routes as lists of customer indices into points (1 .. n - 1).
     """
@@ -1606,14 +1605,13 @@ class _Routes:
         q = cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
         self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / demands[1:].max(), 0.1), 1000.0))   # the penalty per unit of excess load
-        self.P, self.G = ROUTE_POOL, ROUTE_GEN
-        PT = self.P + self.G
-        self.pool, self.plen = np.zeros(PT * (nc + m), dtype=np.int32), np.full(PT, np.inf)
-        self.dm = np.zeros(PT * PT, dtype=np.int32)
+        self.P = ROUTE_POOL
+        self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
+        self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
 
     def loop(self, restarts, rng):
         return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.lam, self.K, self.nn,
-                                   restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.G, self.pool, self.plen, self.dm, None if self.D is None else self.D.ctypes.data)
+                                   restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None if self.D is None else self.D.ctypes.data)
 
     def best_routes(self):
         n = self.nc + self.m
