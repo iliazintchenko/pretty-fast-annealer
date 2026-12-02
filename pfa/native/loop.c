@@ -60,7 +60,11 @@
 //       is added to the move's share of the cycle; the move's least slice bounds the sum from below, not the share
 //       alone, so a step longer than the least is not paid twice. It is the cycle's: a slice the class makes outside
 //       the cycle (loop_slice called before loop_run, its length the class's) is as asked, and the cap on the cycle,
-//       which does not bound such a slice, is not undone by an opening added to it.
+//       which does not bound such a slice, is not undone by an opening added to it. Nor is it added to a move's first
+//       slice: there the step is the move's first start, and a move that comes first in the cycle would, with it, run
+//       ahead of the moves after it by the whole step before any of them has had its slice (the first falls, and the
+//       hand-over they make, would be set by the table's order and the step's length); the move makes what its share
+//       holds, and its next slice names the rest.
 //   The move that cannot be cut. A slice may end late: a move whose step is a whole restart ignores `until`. With
 //       `carry` set the loop keeps a balance for each move, what it took beyond what it was given over all its
 //       turns: a slice is shortened by the balance, and a move whose balance covers the whole of its next slice sits
@@ -176,7 +180,7 @@ static inline int loop_past(uint64_t at, uint64_t end, uint64_t cost) { return e
 // smoothed, the work, the balance, the offer to the others, the stall). Returns the gain of the slice. Also the
 // class's way to make a slice outside the cycle (a first state that is one move's own).
 static double loop_slice(Loop *L, LoopMove *m, double ask) {
-    double t1 = loop_now(L), want = fmax(m->least, ask + (m->opening && L->cycling ? (double)m->opening(m->ctx) / L->unit : 0));   // (the best's cost before the slice is no longer read: a fall is counted, not sized)
+    double t1 = loop_now(L), want = fmax(m->least, ask + (m->opening && L->cycling && m->slices ? (double)m->opening(m->ctx) / L->unit : 0));   // (the best's cost before the slice is no longer read: a fall is counted, not sized)
     uint64_t w0 = L->clock(L->ctx), now = w0, until, given;   // now: the clock after the hand-over, when there is one
     if (m->take) {
         // a count of work, the hand-over's cost taken from it, but half of it left to the move whatever that cost

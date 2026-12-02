@@ -539,8 +539,10 @@ static int lp_moves(LP *P, uint64_t until) {
 // The flip side as a move of the loop (loop.c). The hand-over: the trajectory opened on the original formula the
 // first time, and afterwards moved to the best when the conflict-driven side has improved it since. Its cost is on the
 // slice's clock and at most half of the slice, and it is offered only when the other side has lowered the best since
-// it was last taken: both are the loop's rules, not this move's. Declined (0, the offer stands) while the trajectory
-// has no assignment of its own that satisfies the hard clauses to compare with.
+// it was last taken: both are the loop's rules, not this move's. Before its first start (opened, no try begun: the
+// weights and counts a move to the best keeps are set there) the trajectory has no state to move: the take points
+// that first start at the best, a copy of the assignment, and the trajectory starts from the best, not from the
+// assignment it was opened at.
 // The flip side's opening before the trajectory exists: the occurrence lists (two passes over the formula) and their
 // weights' pass, then the first try's start as ms_start_count reads it, the trajectory opened as lp_flip_take opens it
 // (from the best, with MS_F_STAY, when there are hard clauses; without, from the best when there is one, else from the
@@ -582,7 +584,7 @@ static int lp_flip_take(void *ctx) {
         } else   // without a hard clause: the kernel as its reference runs it, from its own start (the decimation), which is the run's first assignment
             S = P->ms = ms_open(P->n, m, 0, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, 0, lp_show, P);
         if (P->fold) ms_fold_open(S);
-    } else if (S->status == 3) taken = 0;
+    } else if (S->status == 3) { memcpy(S->val, P->bx, (size_t)P->n); S->init_set = 1; P->lwork += LP_W_VAR * (uint64_t)P->n; }   // not started: its first start from the best
     else if ((uint64_t)P->best < S->best_cost) {
         uint64_t pass = ms_jump_pass(S, P->bx);   // by a pass: not begun when it cannot end before the run's end (declined, the offer stands)
         if (pass && pass > lp_left(P)) taken = 0;
