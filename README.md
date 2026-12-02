@@ -242,8 +242,10 @@ A class gives the solver two things: its state, and its moves in that state. The
 of the class, and it is written once (`loop.c`). A move is three functions: a slice of work from where it stands,
 returning how far the common best fell; a hand-over that brings it to the common best, which it may decline; and a
 sign that it has stalled. Everything else is the loop's. The clock is counted work, so a run is a function of the
-seed and the budget. Each cycle every move is given its share; a move's share is its gain per unit of work,
-smoothed, over all the moves' gains, with a floor under each. With two moves or more, a cycle is at most an eighth
+seed and the budget. Each cycle every move is given its share; a move's gain is how often its slices lowered the
+best per unit of its work, not by how much, smoothed and starting from none, and its share is its gain over all the
+moves' gains, with a floor under each. Moves a class declares as working on one state form a group, and the cycle is
+shared between groups before it is shared within one, so how a class cuts its work into moves does not set its share. With two moves or more, a cycle is at most an eighth
 of the budget, so that in a short run every move has a first slice and the measured gains set the rest. The cycle,
 the share and the hand-over are exercised in the library today by Max-SAT's three moves and the covers' two; the stall and a move's first slice by the
 stages that look for Max-SAT's first assignment (the search, the lucky passes, the ordered search: three moves of a
