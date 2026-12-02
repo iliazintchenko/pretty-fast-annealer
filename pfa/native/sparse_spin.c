@@ -11,9 +11,11 @@ static void sparse_loop(const int64_t *ptr, const int *idx, const double *val, d
                         long nflips, double beta_start, double beta_max, double *E_io, double *best_io, float *sbest,
                         double *late_io, float *slate, double *marks, uint64_t seed, double lambda,
                         int tenure,
-                        double *pen, long *last, int *recent, int *moved, Sums *sums) {
+                        double *pen, long *last, int *recent, long *rat, int *rcnt, int *moved, Sums *sums) {
     double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
     uint64_t rng = seed | 1;
+    uint64_t y = (seed ^ 0x9E3779B97F4A7C15ULL) | 1;   // the drawn tenures' generator, as spin.c's
+    const int c = tenure < 0 ? -tenure : 0, R = c + 11;
     int at_best = 0;     // the current state is the best one of this half and sbest does not hold it yet
     long nmoved = 0;     // more than n: too many to list, copy the state
 #define KEEP_BEST { \
@@ -50,6 +52,17 @@ static void sparse_loop(const int64_t *ptr, const int *idx, const double *val, d
             }
             pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
             recent[t % tenure] = i; last[i] = t;
+        } else if (tenure < 0) {   // drawn at each flip, c + 1 + rand(10), as spin.c (see there)
+            const int at = (int)(t % R);
+            for (int k = 0; k < rcnt[at]; k++) {   // the spins whose tenure ends at this step, unless they flipped again since
+                const int j = recent[at * 10 + k];
+                if (last[j] == rat[at * 10 + k]) { phi[j] += (double)s[j] * pen[j]; pen[j] = 0.0; NEW_X(j) }
+            }
+            rcnt[at] = 0;
+            y ^= y >> 12; y ^= y << 25; y ^= y >> 27;
+            const int to = (int)((t + c + 1 + (long)((((y * 2685821657736338717ULL) >> 32) * 10ULL) >> 32)) % R);
+            pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
+            recent[to * 10 + rcnt[to]] = i; rat[to * 10 + rcnt[to]++] = t; last[i] = t;
         }
         if (E < best) { best = E; at_best = 1; }
         for (int64_t e = ptr[i]; e < ptr[i + 1]; e++) {
@@ -76,13 +89,15 @@ void pfa_anneal_sparse_spin(const int64_t *ptr, const int *idx, const double *va
                             int tenure) {
     double *pen = calloc(n, sizeof(double));
     long *last = malloc(sizeof(long) * n);
-    int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 1)), *moved = malloc(sizeof(int) * n);
+    const int R = tenure < 0 ? -tenure + 11 : 1;
+    int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 10 * R)), *moved = malloc(sizeof(int) * n);
+    int *rcnt = tenure < 0 ? calloc(R, sizeof(int)) : NULL; long *rat = tenure < 0 ? malloc(sizeof(long) * 10 * R) : NULL;
     Sums sums;
     sums_new(&sums, n);
     for (int j = 0; j < n; j++) last[j] = -1;
     sparse_loop(ptr, idx, val, phi, s, n, nflips, beta_start, beta_max, E_io, best_io, sbest, late_io, slate, marks,
-                seed, lambda, tenure, pen, last, recent, moved, &sums);
+                seed, lambda, tenure, pen, last, recent, rat, rcnt, moved, &sums);
     marks[2] = (double)sums.builds; marks[3] = (double)sums.rejections;   // for the caller's clock
     sums_free(&sums);
-    free(pen); free(last); free(recent); free(moved);
+    free(pen); free(last); free(recent); free(moved); free(rat); free(rcnt);
 }
