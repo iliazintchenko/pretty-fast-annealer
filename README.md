@@ -252,7 +252,7 @@ and the cycle and the floor are shared between groups before they are shared wit
 side into several moves does not get several first slices or floors for it (a slice counts one fall at most, so a
 side cut into shorter slices that fall often can still read a higher rate). With two moves or more, a cycle is at
 most an eighth of the budget, so that in a short run every move has a first slice and the measured gains set the rest. The cycle,
-the share and the hand-over are exercised in the library today by Max-SAT's three moves and the covers' two; the stall and a move's first slice by the
+the share and the hand-over are exercised in the library today by Max-SAT's four moves in three groups and the covers' two; the stall and a move's first slice by the
 stages that look for Max-SAT's first assignment (the search, the lucky passes, the ordered search: three moves of a
 loop of their own, in place of a chain of branches); the balance for moves that cannot be cut waits for a class
 that registers more than one such move. A best is offered to a move at its first slice and
@@ -265,9 +265,9 @@ comes first in the cycle does not run ahead of the others by the whole step befo
 move made itself is never offered back to it. A stalled move sits out, and returns when another move lowers the best,
 after a wait that doubles each time it brings nothing, or when the moves still asked do no work.
 
-Every class runs under it. Max-SAT gives it three moves: its two kernels, the flips and the conflict-driven moves,
-which make the runs they made when the loop was written inside the Max-SAT file, and the fold of the good
-assignments the other two leave behind. Spins give it two moves, the scan and the restarts from the best (one
+Every class runs under it. Max-SAT gives it four moves in three groups: the flips; the conflict-driven moves with,
+once Polosat is over, the cost bound beside them; and the fold of the good assignments the others leave behind.
+Max-SAT is the one class that names groups. Spins give it two moves, the scan and the restarts from the best (one
 move, the scan its first slices) and a cold trajectory (see The cold move). Variables with several values,
 exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the best, a
 step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall (see Colourings).
@@ -953,15 +953,15 @@ linked, under one loop.
   passes continue the conflict-driven move and the bound is a move of the loop beside it wherever the totalizer fits,
   so the time between them is the loop's share by falls, not a handover after a counted stretch without a better
   assignment (the rule Aperture forces, which the loop's shares replace: the passes stall near the end where the
-  bound from the same assignment still improves, and the bound then holds the time).
+  bound from the same assignment still improves, and the bound's share grows as the passes go dry).
 - **The core move.** The move of the core-guided solvers (Fu and Malik; Marques-Silva and Planes; the disjoint-core
   phase of Ignatiev, Morgado and Marques-Silva's RC2), which the hybrids above do not make: every soft clause is
   assumed satisfied at once, and when that is refuted the kernel names the assumptions the refutation used, a core,
   a set of soft clauses that cannot all hold. The core is trimmed by refuting it again under its own assumptions
   alone, its clauses are assumed no longer, and the call repeats until a model comes back, which satisfies every
   soft clause outside the cores; the number of disjoint cores is a lower bound on the cost. It runs once, before the
-  other conflict-driven moves, and only when the cost bound is too large to encode, which is where the ordered
-  passes would otherwise hold the soft clauses one call at a time; where no core comes at the first short call it
+  other conflict-driven moves, and only when the cost bound's encoding would be large or the soft clauses are
+  weighted, where the ordered passes would otherwise hold the soft clauses one call at a time; where no core comes at the first short call it
   is dropped. On instances with very many soft clauses and a small optimum it is the difference between the
   hybrids' result and the core-guided solvers'.
 - **The loop.** The clock is the one loop's counted work (see One loop): both kernels count the memory they touch in
