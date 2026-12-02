@@ -196,6 +196,24 @@ _lib.pfa_cover_open.restype = ctypes.c_void_p
 _lib.pfa_cover_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64, _f64]
 _lib.pfa_cover_slice.restype = ctypes.c_long
 _lib.pfa_cover_close.argtypes = [ctypes.c_void_p]
+_lib.pfa_cover_take.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_cover_take.restype = ctypes.c_int
+_lib.pfa_cover_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_cover_counted.restype = ctypes.c_uint64
+_lib.pfa_cover_step_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_cover_step_work.restype = ctypes.c_uint64
+# covers' second move (arw.c): open (V, E, the edges' ends, the start cover, seed) -> a run; take (the run, a cover);
+# slice (the run, work) -> the best cover's size; best (the run, the cover out); counted; close
+_lib.pfa_arw_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64]
+_lib.pfa_arw_open.restype = ctypes.c_void_p
+_lib.pfa_arw_take.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_arw_take.restype = ctypes.c_int
+_lib.pfa_arw_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_arw_slice.restype = ctypes.c_long
+_lib.pfa_arw_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_arw_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_arw_counted.restype = ctypes.c_uint64
+_lib.pfa_arw_close.argtypes = [ctypes.c_void_p]
 # the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all, seconds,
 # target, seed, flags, the best assignment out, the trace out and its length, stats
 _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
@@ -1688,10 +1706,13 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
           target: int = 0) -> tuple[int, np.ndarray]:
     """
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
-    than the largest index); the smallest set of vertices touching every edge is sought. The search runs at a fixed
-    set size with the uncovered edges minimised, drops one vertex whenever every edge is covered, and continues; the
-    kernel is the two-stage exchange with edge weights at zero temperature (see the README). num_steps is the budget
-    in kernel steps; a cover of size target or smaller returns early. Returns (size, cover), cover one 0/1 per vertex.
+    than the largest index); the smallest set of vertices touching every edge is sought. Two moves share the budget
+    under the one loop, from the greedy cover: the two-stage exchange with edge weights at zero temperature, which runs
+    at a fixed set size, drops one vertex whenever every edge is covered and continues, and Andrade, Resende and
+    Werneck's iterated local search on the complement (see the README); each takes the other's better cover. num_steps
+    scales the budget: the run ends when its counted work reaches num_steps times that of one exchange step at the
+    greedy cover, so the exchange alone would make about num_steps steps, fewer where its steps grow dearer. A cover
+    of size target or smaller returns early. Returns (size, cover), cover one 0/1 per vertex.
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -1702,22 +1723,49 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     e = edges[edges[:, 0] != edges[:, 1]]
     e = np.unique(np.sort(e, axis=1), axis=0)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
-    inc = np.empty(V, dtype=np.int32)
-    _lib.pfa_cover_greedy(V, len(e), eu, ev, inc)
-    first = int(inc.sum())   # the loop's first state: the greedy cover the kernel starts from
-    w = np.ones(len(e), dtype=np.uint64)
-    best, low, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
-    kseed = int(np.random.default_rng(seed).integers(1, 2**63))
+    greedy = np.empty(V, dtype=np.int32)
+    _lib.pfa_cover_greedy(V, len(e), eu, ev, greedy)
+    inc, w = greedy.copy(), np.ones(len(e), dtype=np.uint64)
+    best, low, arw_best, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
+    g = np.random.default_rng(seed)
+    kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
     run = _lib.pfa_cover_open(V, len(e), eu, ev, inc, w, int(target), kseed, best, low)
+    arw = _lib.pfa_arw_open(V, len(e), eu, ev, greedy, aseed)
+    budget = int(num_steps) * _lib.pfa_cover_step_work(run)
 
-    def search(size, _, rng, left):   # the loop's one move: the kernel's search, resumed for the slice the loop gives it
-        return _lib.pfa_cover_slice(run, int(num_steps), int(left), st), None, int(st[9])
+    def exchange(size, x, rng, left):   # the two-stage exchange, resumed for the slice the loop gives it
+        w0 = _lib.pfa_cover_counted(run)
+        b = _lib.pfa_cover_slice(run, 1 << 62, int(left), st)
+        work = _lib.pfa_cover_counted(run) - w0
+        return (b, best.copy(), work) if b < size else (size, x, work)
 
-    try:   # the budget is num_steps kernel steps, the kernel's own end; the loop's clock is the kernel's counted memory traffic
-        size, _ = _drive((first, None, 0), [_Move(search, cut=True)], 2**63, None, unit=COVER_UNIT, end=lambda: st[8] > 0)
+    def exchange_take(size, x, rng):
+        w0 = _lib.pfa_cover_counted(run)
+        taken = _lib.pfa_cover_take(run, x)
+        return taken, _lib.pfa_cover_counted(run) - w0
+
+    def ils(size, x, rng, left):        # the iterated local search on the complement, likewise
+        w0 = _lib.pfa_arw_counted(arw)
+        b = _lib.pfa_arw_slice(arw, int(left))
+        work = _lib.pfa_arw_counted(arw) - w0
+        if b < size:
+            _lib.pfa_arw_best(arw, arw_best)
+            return b, arw_best.copy(), work
+        return size, x, work
+
+    def ils_take(size, x, rng):
+        w0 = _lib.pfa_arw_counted(arw)
+        taken = _lib.pfa_arw_take(arw, x)
+        return taken, _lib.pfa_arw_counted(arw) - w0
+
+    try:   # the loop's clock: both moves' counted memory traffic, the openings included
+        size, x = _drive((int(greedy.sum()), greedy, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw)),
+                         [_Move(exchange, take=exchange_take, cut=True), _Move(ils, take=ils_take, cut=True)], budget, None,
+                         target=int(target) if target > 0 else None, unit=COVER_UNIT)
     finally:
         _lib.pfa_cover_close(run)
-    return int(size), best
+        _lib.pfa_arw_close(arw)
+    return int(size), np.asarray(x, dtype=np.int32)
 
 
 def _clauses(clauses, weights):

@@ -873,12 +873,20 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   separated from the continued trajectory on the probability of reaching a cover within a call, nor on the time to a
   cover over many seeds. The reason is in the shape of the problem: near the optimum size the walk sits with very few edges uncovered and the weights keep moving it, and two good states far apart along the walk already share nearly
   everything, so a fold has almost nothing to merge and a restart from the lowest state is a place the walk revisits
-  by itself. The loop on covers is therefore the kernel under the budget, with the size dropping at every cover found.
+  by itself.
+- **The second move.** On sparse graphs the exchange stops improving early in its budget, and restarting it from its
+  best does not find what a different search finds. The loop therefore runs a second move beside it: Andrade, Resende
+  and Werneck's iterated local search on the complement (`arw.c`), which forces a vertex into the independent set and
+  repairs the set by (1,2)-swaps. Each move takes the other's better cover when that one has lowered the common best,
+  the loop's shares by gain divide the time, and neither move has a stall sign of its own. The clock is each move's
+  memory traffic counted from its code, in the units the shops use. The pair was judged against each move alone at
+  equal time on dense planted graphs, on sparse geometric ones and on random ones between them: no worse than the
+  better single move on each family, and better than the exchange alone on the sparse ones. `num_steps` scales the
+  budget: the run ends when its counted work reaches `num_steps` times that of one exchange step at the greedy cover.
 
-The kernel is Cai, Su, Luo and Sattar's, and so is the start. What is PFA's on covers is the layout the scan reads,
-the budget as one number, and the measurement that the restart and the fold add nothing on this class, which is a
-statement about the conjecture: where the state of the art is a single weighted trajectory, the framework's loop is
-that trajectory.
+The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's.
+What is PFA's on covers is the layout the scan reads, the budget as one number shared by the two moves under the one
+loop, and the measurement that a restart and a fold of the exchange's own states add nothing on this class.
 
 ### Max-SAT
 
@@ -1062,8 +1070,9 @@ when the last vertices are isolated). `num_steps` is the budget, the number of k
 returns as soon as the count is zero (see Colourings).
 
 `pfa.cover(edges, num_steps, seed)` returns the size of the smallest vertex cover found and the cover, one 0/1 per
-vertex, for a graph given as above. `num_steps` is the budget, the number of kernel steps; `target` returns as soon as
-a cover of that size is found (see Covers).
+vertex, for a graph given as above. `num_steps` scales the budget: the run ends when its counted work reaches `num_steps`
+times that of one exchange step at the greedy cover; `target` returns as soon as a cover of that size is found (see
+Covers).
 
 `pfa.maxsat(hard, soft, weights, num_steps, seed)` returns the least weight of falsified soft clauses found and the
 assignment, one 0/1 per variable, for clauses given in the DIMACS convention (nonzero ints, the sign the polarity,

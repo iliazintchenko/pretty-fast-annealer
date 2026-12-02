@@ -253,6 +253,38 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
 
 void pfa_cover_close(CovRun *R) { cov_free(&R->S); free(R); }
 
+// The hand-over (the loop's offer of the common best, when covers run with a second move): the set replaced by a
+// smaller cover and the run going on from it, a level lower at its next step; the weights, stamps, step and generator
+// kept, the configuration flags fresh. Declined (0) when the cover is not smaller than the run's best.
+int pfa_cover_take(CovRun *R, const int *cover) {
+    Cov *S = &R->S; int size = 0;
+    for (int v = 0; v < S->V; v++) size += cover[v] != 0;
+    R->work += (uint64_t)S->V * MEM_SEQ;
+    if (size >= R->best) return 0;
+    for (int v = 0; v < S->V; v++) { S->inc[v] = cover[v] != 0; S->conf[v] = 1; }
+    S->tabu = -1;
+    cov_rescore(S);
+    R->work += 8 * MEM_SEQ * (uint64_t)S->V + (uint64_t)S->E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);
+    R->best = size; R->best_step = S->step; memcpy(R->best_out, S->inc, S->V * sizeof(int));
+    R->min_nu = 1L << 60; R->done = 0;
+    return 1;
+}
+
+// The work counted so far, the opening's included (the loop's clock is the sum of the moves' counts).
+uint64_t pfa_cover_counted(const CovRun *R) { return R->work; }
+
+// The work of one exchange step as the slice counts it, at the run's set as it stands (cover() reads it at the greedy
+// start to scale num_steps): the removal scan of C, the edge drawn and the stamps, and the two neighbour passes at the
+// mean degree, each neighbour charged its fixed reads and the larger of its two branches; no uncovered edge to raise.
+uint64_t pfa_cover_step_work(const CovRun *R) {
+    const Cov *S = &R->S;
+    uint64_t deg = S->V ? (2 * (uint64_t)S->E + S->V - 1) / S->V : 0;   // the mean degree, rounded up
+    return (uint64_t)S->nc * (2 * MEM_SEQ + MEM_SEQ8) + 2 * MEM_LINE          // the scan and the tabu's place
+           + 13 * MEM_LINE + deg * (2 * MEM_SEQ + 2 * MEM_LINE + 4 * MEM_LINE)   // the removal: its own reads, its neighbours
+           + 13 * MEM_LINE                                                  // the edge drawn and the stamps
+           + 8 * MEM_LINE + deg * (2 * MEM_SEQ + 2 * MEM_LINE + 7 * MEM_LINE);   // the addition: its own reads, its neighbours
+}
+
 // The search in one call, for a harness with a wall limit: a run opened, sliced 128 steps at a time with the clock
 // read between slices, closed. The arguments as pfa_cover_open's and pfa_cover_slice's; stats (8): steps, best size,
 // step of the best, seconds, uncovered edges at the end, |C| at the end, scalings, the fewest uncovered edges at the

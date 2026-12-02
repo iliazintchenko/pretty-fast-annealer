@@ -45,7 +45,9 @@
 //   cover.c                minimum vertex cover: the two-stage exchange with edge weights at zero temperature, the
 //                          level dropping at every cover found, a run that stops and goes on, pfa_cover_open(),
 //                          pfa_cover_slice(), pfa_cover_close(), or in one call, pfa_cover_search(); the greedy start,
-//                          pfa_cover_greedy()
+//                          pfa_cover_greedy(); the hand-over pfa_cover_take()
+//   arw.c                  covers' second move: Andrade, Resende and Werneck's iterated local search on the complement,
+//                          pfa_arw_open(), pfa_arw_take(), pfa_arw_slice(), pfa_arw_close()
 //   maxsat.c               (weighted partial) Max-SAT: noSAT-MaxSATv3's local search at zero temperature with the
 //                          clause weights as the memory, one trajectory that stops and continues, pfa_maxsat_run()
 //   cd.c                   conflict-driven search over clauses: learning, restarts, target values, chronological
@@ -195,6 +197,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "colour.c"
 #include "colour_loop.c"
 #include "cover.c"
+#include "arw.c"
 #include "maxsat.c"
 #include "cd.c"
 #include "cd_xor.c"
