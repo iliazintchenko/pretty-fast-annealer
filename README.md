@@ -1049,8 +1049,9 @@ allocations' huge pages `huge.c`; and for tours `tour.c`, `tour_chain.c`, `alpha
 for routes `route.c` and `route_fold.c`; for shops `shop.c` and `shop_loop.c`; for colourings `colour.c` and
 `colour_loop.c`; for covers `cover.c`; and for Max-SAT `maxsat.c`, `cd.c`, `cd_xor.c`, `cd_elim.c` and
 `maxsat_loop.c`. Because they are one unit, where a function's code lands follows everything else in it, and a change
-in code that never runs on a problem can move the speed of the kernel that does by a few percent; the spin kernels are
-therefore placed on pages of their own, so their speed does not follow unrelated code. The three array kernels use
+in code that never runs on a problem can move the speed of the kernel that does by a few percent; the spin kernels'
+code is therefore placed on pages of its own, so where it lands does not follow unrelated code. The constants and
+addresses it loads are data, and their place still does. The three array kernels use
 the one SIMD path that matches the machine; the rest is the same code on every path:
 
 | path | files | used on |
