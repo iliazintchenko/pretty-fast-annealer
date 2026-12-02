@@ -19,11 +19,18 @@
 //       as that many nominal seconds of counted work to the count. A move may be one the class makes at most once
 //       (`once`: after its first slice it is never asked again, and its share goes to the others), and a move may
 //       be one for the class's first state only (`until_fall`: it is not asked once a slice has lowered the best).
-//   The share. A move's gain is the rate at which its slices lower the best: one for a slice that lowered it, none
-//       for one that did not, per nominal second of the work the slice took, smoothed by halves. It starts as if the
-//       move's first slice had lowered the best once (Laplace's add-one, in the credit's own units: one fall over that
-//       slice's own time), and the slice's own fall or none is then smoothed in as every later one is: a move whose
-//       first slice falls holds twice the credit of one whose first slice does not, not all of it.
+//   The share. A move's gain is the rate at which its slices lower the best: its falls (one for a slice that lowered
+//       it, none for one that did not) over the time it held the run (the nominal seconds of the slices the cycle sized
+//       for it, a balance paid taken off, or what a slice took when it ran past that), each smoothed by halves, and
+//       the one over the other: a ratio of the two sums, so a fall weighs one fall whatever its slice's length (a mean
+//       of per-slice rates would make a fall in a short slice count as a high rate, and a move held at a small share
+//       has short slices). The time is the time held, not only the time taken: a share is a claim on the cycle, and a
+//       slice that ends early does not hand the rest to the others in that cycle (their slices were sized before it
+//       ran), so what is rated is the return on the time reserved, and a slice that runs past it held the run longer.
+//       A slice that does no work is then a slice without a fall over its whole claim, not a rate over no time. It
+//       starts as if the move's first slice had lowered the best once (Laplace's add-one, in the credit's own units:
+//       one fall over that slice's held time), and the slice's own fall or none is then smoothed in as every later one
+//       is: a move whose first slice falls holds twice the credit of one whose first slice does not, not all of it.
 //       The falls are counted, not sized: the size of a fall shrinks by orders of magnitude over a run, so a credit
 //       in the cost's unit lets one early fall (a descent from a start any move would make) outweigh every later one
 //       for the whole run, and no unit of the cost sets the scale at which moves should be compared. A count has no
@@ -123,6 +130,7 @@ typedef struct LoopMove {
                                   // class (one kernel), and share one part of the cycle (the share, above)
     // the loop's own
     double gain, share;           // the smoothed gain per nominal second; the share of the cycle now
+    double fsum, gsum;            // the falls and the nominal seconds held, each smoothed by halves: gain = fsum / gsum (gsum 0: no slice of some time yet)
     uint64_t used, debt;          // the work of its slices in all; what it took beyond what it was given (carry)
     uint64_t cyc;                 // the work of its slices in the cycle under way (and, at its end, in the cycle just made)
     long slices, sat_out, takes;  // slices made, turns passed over, hand-overs taken
@@ -173,7 +181,7 @@ static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), v
     L->cycle = 4.0; L->gain0 = 1.0; L->floor = 1e-3;
     for (int i = 0; i < n; i++) {
         LoopMove *m = &moves[i];
-        m->gain = 0; m->share = 1.0 / n; m->used = m->debt = 0; m->slices = m->sat_out = m->takes = 0;
+        m->gain = m->fsum = m->gsum = 0; m->share = 1.0 / n; m->used = m->debt = 0; m->slices = m->sat_out = m->takes = 0;
         m->offer = 1; m->dry = 0; m->out = 0; m->out_at = m->wake = 0; m->back = 1;
     }
 }
@@ -202,8 +210,8 @@ static inline int loop_past(uint64_t at, uint64_t end, uint64_t cost) { return e
 // smoothed, the work, the balance, the offer to the others, the stall). Returns the gain of the slice. Also the
 // class's way to make a slice outside the cycle (a first state that is one move's own).
 static double loop_slice(Loop *L, LoopMove *m, double ask) {
-    double t1 = loop_now(L), want = fmax(m->least, ask + (m->opening && L->cycling && m->slices ? (double)m->opening(m->ctx) / L->unit : 0));   // (the best's cost before the slice is no longer read: a fall is counted, not sized)
-    uint64_t w0 = L->clock(L->ctx), now = w0, until, given;   // now: the clock after the hand-over, when there is one
+    double want = fmax(m->least, ask + (m->opening && L->cycling && m->slices ? (double)m->opening(m->ctx) / L->unit : 0));   // (the best's cost before the slice is no longer read: a fall is counted, not sized)
+    uint64_t w0 = L->clock(L->ctx), now = w0, until, given, held;   // now: the clock after the hand-over, when there is one; held: the slice's count after a balance (the credit's time)
     if (m->take) {
         // a count of work, the hand-over's cost taken from it, but half of it left to the move whatever that cost
         uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
@@ -211,6 +219,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         // a balance is paid with the whole turn the cycle offers: near the end of the budget, a turn first cut to what
         // is left would pay a little at a time, for as many empty cycles as the balance is long
         if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid += w > 0; return 0; } w -= m->debt; }   // a turn that pays nothing (a slice of no work) is not progress
+        held = w;
         if (L->end - w0 < w) w = L->end - w0;
         if (m->offer && m->take(m->ctx)) { m->offer = 0; m->takes++; }
         now = L->clock(L->ctx);
@@ -224,6 +233,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
         given = w;
         if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid += w > 0; return 0; } w -= m->debt; }
+        held = w;
         until = w > UINT64_MAX - w0 ? UINT64_MAX : w0 + w;
     } else {
         // the time the cycle allots, as a count
@@ -233,12 +243,18 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
             if (m->debt >= given) { m->debt -= given; m->sat_out++; L->paid += given > 0; return 0; }
             until -= m->debt;
         }
+        held = until - w0;
     }
     if (until > L->end) until = L->end > now ? L->end : now;   // no slice past the loop's end, nor an until below the clock
     double gain = m->slice(m->ctx, until);
     uint64_t took = L->clock(L->ctx) - w0;
-    {   double dt = fmax(loop_now(L) - t1, 1e-3), before = m->slices == 0 ? 1.0 / dt : m->gain;   // the start: one fall over the first slice's own time
-        m->gain = 0.5 * before + 0.5 * (gain > 0 ? 1.0 : 0.0) / dt;   // a fall counted, not sized
+    {   double g = (double)(took > held ? took : held) / L->unit;   // the time the move held the run: its slice as the cycle sized it (its opening and hand-over included, a balance paid taken off), or what it took when it ran past that
+        if (g > 0) {   // a slice of no time (a near-empty budget's last) is no evidence: nothing is updated
+            if (m->gsum == 0) { m->fsum = 1.0; m->gsum = g; }   // the start, at the move's first slice of some time: one fall over that slice's time held
+            m->fsum = 0.5 * m->fsum + 0.5 * (gain > 0 ? 1.0 : 0.0);   // a fall counted, not sized
+            m->gsum = 0.5 * m->gsum + 0.5 * g;
+            m->gain = m->fsum / m->gsum;
+        }
     }
     m->used += took; m->cyc += took; m->slices++;
     if (loop_log)
