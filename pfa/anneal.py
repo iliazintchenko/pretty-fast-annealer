@@ -587,9 +587,11 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     in a row without a gain) are loop.c's. A pull that is not cut is a whole restart. The run also ends when a move
     whose pull has a known cost would not fit in what is left, and at an energy that reaches the target. unit is the
     work of a nominal second; carry is loop.c's balance for moves whose slices end late (0: forgiven at once); the other
-    settings of the loop are fixed (see loop.c): a cycle of four nominal seconds, a gain of 1 to start every move with,
-    the floor under the gains a thousandth of it. With one move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as
-    its pulls in a row. books, a dict when given, gets the first state's work and energy ("first"), the work spent
+    settings of the loop are fixed (see loop.c): a cycle of four nominal seconds, every credit started as one fall
+    over the move's first slice, a floor in the shares a thousandth of a fall a second. A slice that lowers a best of no
+    cost yet (the first state's infinite energy) returns an infinite gain, which the loop reads only as a fall. With one
+    move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as its pulls in
+    a row. books, a dict when given, gets the first state's work and energy ("first"), the work spent
     ("spent"), the best after every slice that lowered it ("log": (work, energy)) and the loop's books per move
     ("moves": work, slices, turns passed over, hand-overs taken, last share, last gain) and why the loop ended ("why":
     loop.c's LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3). giveup: every move stalled ends the loop (LOOP_STALLED) and

@@ -2,7 +2,8 @@
 // A class gives the loop its clock (the count of the memory its kernels touch, in one unit for all of them, `unit` of
 // them a nominal second) and a table of moves. A move is three functions on the class's own context:
 //   slice(until) -> gain   work from the state the move is in until the clock reads `until`, or until its own end;
-//                          returns how far the common best fell in the slice, in the class's unit of cost. A
+//                          returns how far the common best fell in the slice, in the class's unit of cost (infinite
+//                          for a fall from a best of no cost yet; the loop reads only whether it is above 0). A
 //                          move reports, at each slice's end, the best it holds: a state lower than the common
 //                          best becomes the common best at that slice's end, not at the end of a longer step of
 //                          its own. A gain that shows only when a long step ends looks to the shares like no gain
