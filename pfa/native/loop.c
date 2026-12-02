@@ -194,9 +194,26 @@ static void loop_shares(Loop *L) {
 // A move that is never asked again: made once already, or for a first state when the best has fallen.
 static inline int loop_gone(const Loop *L, const LoopMove *m) { return (m->once && m->slices > 0) || (m->until_fall && L->falls > 0); }
 
+// The fewest cycles a run of two moves or more is cut into. A move's gain starts at gain0 and is halved at each of its
+// slices, so after the k-th cycle the start-up gain carries 2^-k of the weight. The first cycle runs at equal shares in
+// the table's order, and the next one or two still lean on the start-up gain (1/2, 1/4). With 8 cycles those three are
+// 3/8 of the run, and from the fourth on (start-up weight 1/16 and below) the measured gains set the remaining 5/8.
+// With 4, the start-up part would be 3/4 of the run, close to the table order this cap removes. With 16 it would be
+// 3/16, but a cycle a sixteenth of a short run gives each move a slice of 1/(16 n) of it, too short to show a gain on a
+// formula whose single step is a sizeable part of the run.
+#define LOOP_CYCLES 8
 // The loop. Returns why it ended (LOOP_*).
 static int loop_run(Loop *L) {
     int n = L->n, idle = 0; long paid0;
+    // With two moves or more, a cycle is at most an eighth of what is left of the budget when the loop starts: the
+    // first cycle, at equal shares in the table's order, is then an eighth of the run, and the measured gains set the
+    // rest, however short the budget (with a cycle longer than the run, the table's order was the schedule). A cycle of
+    // INFINITY (one uncut slice each) and a loop with no end are as they are.
+    if (n > 1 && isfinite(L->cycle) && L->end != UINT64_MAX) {
+        uint64_t now = L->clock(L->ctx);
+        double span = now < L->end ? (double)(L->end - now) / L->unit : 0;
+        if (L->cycle > span / LOOP_CYCLES) L->cycle = span / LOOP_CYCLES;
+    }
     for (;;) {
         uint64_t at_top = L->clock(L->ctx); paid0 = L->paid;
         if (L->clock(L->ctx) >= L->end) return LOOP_BUDGET;
