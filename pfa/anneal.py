@@ -889,7 +889,7 @@ def _cold_move(problem, rng):
     tenure), continued slice after slice (cut), the best state it passes through. Its take moves the trajectory to the
     common best when that is lower than anything the trajectory has found itself (a best it found is behind it: taking
     it back would undo the trajectory), at the kernel's set-up (n steps). Before its first slice it has found nothing
-    and takes nothing: the trajectory starts from its own random state, as the cold move alone does. It is stalled when
+    and takes nothing: the trajectory starts from its own random state. It is stalled when
     its own work since its own last new lowest is at least its own work from its start, or its last take, to that
     lowest (the record law: a trajectory whose states were exchangeable would find no new lowest by that age with
     chance 1/2); the loop then gives its time to the scan until the best falls (the offer brings it the lower state) or
