@@ -366,8 +366,8 @@ weigh at least a coupling, as a QUBO's do, the trajectory reaches the best state
 restarts. The pair replaced a rule that ran the trajectory alone on those problems and the scan and restarts alone on
 every other. Against that rule it was not shown worse, beyond about one seed's spread, on any family measured: dense
 and sparse, with strong fields, weak ones and none, at short and long budgets. On sparse problems, with the cold move
-as described, the pair was not shown different from the scan and restarts alone at equal time; at an equal count of
-flips, which gives the pair less time there, it was worse. On the sparse kernel the clock also counts the work of the kernel's tree of weights that a flip's
+as described, the pair was not shown different from the scan and restarts alone at equal time, though it ended higher
+on more problems than lower; at an equal count of flips, which gives the pair less time there, it was worse. On the sparse kernel the clock also counts the work of the kernel's tree of weights that a flip's
 count does not hold, so each move's slices are charged closer to their cost; the counted clock still differs from time
 on some families, so the comparisons were read at matched time where it did.
 

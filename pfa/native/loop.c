@@ -249,7 +249,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     double gain = m->slice(m->ctx, until);
     uint64_t took = L->clock(L->ctx) - w0;
     {   double g = (double)(took > held ? took : held) / L->unit;   // the time the move held the run: its slice as the cycle sized it (its opening and hand-over included, a balance paid taken off), or what it took when it ran past that
-        if (g > 0) {   // a slice of no time (a near-empty budget's last) is no evidence: nothing is updated
+        if (g > 0) {   // a slice of no time (a hand-over's slice whose count rounds to none) is no evidence: nothing is updated
             if (m->gsum == 0) { m->fsum = 1.0; m->gsum = g; }   // the start, at the move's first slice of some time: one fall over that slice's time held
             m->fsum = 0.5 * m->fsum + 0.5 * (gain > 0 ? 1.0 : 0.0);   // a fall counted, not sized
             m->gsum = 0.5 * m->gsum + 0.5 * g;
