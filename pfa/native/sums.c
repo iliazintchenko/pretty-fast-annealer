@@ -29,12 +29,18 @@ static inline double sums_8(const double *w) {
     return ((w[0] + w[1]) + (w[2] + w[3])) + ((w[4] + w[5]) + (w[6] + w[7]));
 }
 
+// A weight, exp(a). Below -746 the double exp(a) is +0 (the smallest subnormal is exp(-744.44), and every libm rounds
+// what lies under half of it to 0), so the weight is written as 0 without the call: the same bits, and a weight that
+// underflows costs a store, not an exp. At the cold move's beta nearly every weight underflows, and a full computation
+// of the tree is then a pass over memory, which is what the clock counts.
+static inline double sums_weight(double a) { return a < -746.0 ? 0.0 : exp(a); }
+
 // After new x[lo .. hi): their weights and the sums above them.
 static inline void sums_refresh(Sums *t, long lo, long hi) {
     const double *x = t->x; double *w = t->w[0];
     for (long k = lo; k < hi; k++) {
         if (x[k] > t->xmax) t->xmax = x[k];
-        w[k] = exp(t->beta0 * (x[k] - t->x0));
+        w[k] = sums_weight(t->beta0 * (x[k] - t->x0));
     }
     for (int l = 1; l <= t->top; l++) {
         lo >>= 3; hi = ((hi - 1) >> 3) + 1;
@@ -47,7 +53,7 @@ static inline void sums_refresh_at(Sums *t, const int *idx, int cnt) {
     for (int e = 0; e < cnt; e++) {
         const int k = idx[e];
         if (t->x[k] > t->xmax) t->xmax = t->x[k];
-        t->w[0][k] = exp(t->beta0 * (t->x[k] - t->x0));
+        t->w[0][k] = sums_weight(t->beta0 * (t->x[k] - t->x0));
     }
     for (int l = 1; l <= t->top; l++) {
         long last = -1;
