@@ -610,10 +610,10 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                 else:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng)
                 box["spent"] += work
-                if box["e"] < e0 and np.isfinite(e0):
+                if box["e"] < e0:   # a fall, the first from a best of no cost (inf) included: its gain is then inf
                     log.append((box["spent"], box["e"]))
                     return float(e0 - box["e"])
-                return 0.0   # the first state of a pool class has no cost yet
+                return 0.0
             except BaseException as err:   # raised again below, once the C loop has returned
                 box["error"] = err
                 return 0.0
