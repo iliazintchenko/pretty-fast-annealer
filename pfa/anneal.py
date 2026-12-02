@@ -959,14 +959,18 @@ def _presolve(couplings, fields):
     until every spin left has three neighbours or more. Returns the spins left, their couplings as _entries(), their
     fields, and the eliminations in order: (spin, its field then, its neighbours and couplings then)."""
     n = len(fields)
-    if isinstance(couplings, tuple):
+    if isinstance(couplings, tuple):   # a diagonal entry (validate() lets one of rounding size through) is no neighbour
         row, col, val = couplings
+        off = row != col
+        row, col, val = row[off], col[off], val[off]
         if np.bincount(row, minlength=n).min() > 2:
             return None
     else:
-        if np.count_nonzero(couplings, axis=1).min() > 2:
+        if (np.count_nonzero(couplings, axis=1) - (np.diag(couplings) != 0)).min() > 2:
             return None
         row, col = np.nonzero(couplings)
+        off = row != col
+        row, col = row[off], col[off]
         val = couplings[row, col]
     adj = [{} for _ in range(n)]
     for i, j, w in zip(row.tolist(), col.tolist(), val.tolist()):
