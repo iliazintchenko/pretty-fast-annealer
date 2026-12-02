@@ -66,6 +66,7 @@ typedef struct {
     uint64_t total_flips, best_flip, budget, tries; double best_time;
     uint64_t work, work_end, best_work;             // the work counted (MS_W_*), ms_go's limit on it, the work at the best
     uint64_t run_end;              // the run's end in this count (UINT64_MAX: none): a try's start, a pass over the formula, is not begun past it
+    int over;                      // a weight update was declined or cut at the run's end (ms_update_weights): the run is over
     int32_t *trace; long ntrace, ktrace;
     uint64_t rng;
     double t0, until; int seconds;                  // opened at; ms_go's limit as a time of wall_now, when seconds is set
@@ -255,19 +256,33 @@ static void ms_update_scores(MS *S, uint32_t c, int64_t inc) {
 
 // The hard clauses' weights are fw.c's failure weights by the increment h_inc, never forgotten: a falsified hard
 // clause's rise is on the clock and reaches the score of every variable in it.
+// A weight update at the run's end (S->run_end): one whose count is known once it is chosen is not begun when that
+// count would pass the end; the rises, whose count is not, stop between two clauses once it has passed. Either way the
+// step makes no flip and the run is over (S->over; the class ends it). A clause cut from a rise of fw.c keeps fw.c's
+// new weight without its scores: the state is not read again. A run that keeps its budget never meets this: each of
+// its updates ended at or before the run's end, the coin that chose it drawn as before.
+#define MS_PAST(S, cost) ((S)->run_end != UINT64_MAX && ((S)->work > (S)->run_end || (S)->run_end - (S)->work < (cost)))
 static void ms_hard_risen(void *ctx, uint32_t c, uint64_t inc) {
     MS *S = ctx;
+    if (S->over || MS_PAST(S, 0)) { S->over = 1; return; }
     MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
     for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); S->score[v] += (int64_t)inc; ms_dec_add(S, v); }
 }
 
 // A soft clause's rise, numbered from the first soft clause: the scores that read its weight follow.
-static void ms_soft_risen(void *ctx, uint32_t s, uint64_t inc) { MS *S = ctx; ms_update_scores(S, S->nh + s, (int64_t)inc); }
+static void ms_soft_risen(void *ctx, uint32_t s, uint64_t inc) {
+    MS *S = ctx;
+    if (S->over || MS_PAST(S, 0)) { S->over = 1; return; }
+    ms_update_scores(S, S->nh + s, (int64_t)inc);
+}
 
 static void ms_update_weights(MS *S) {
     if (S->partial) {
         uint64_t inc = S->hinc << S->shift;
-        if (S->nfh == 0) MS_WORK(S, SOFT, (uint64_t)(S->m - S->nh));
+        if (S->nfh == 0) {
+            if (MS_PAST(S, MS_W_SOFT * (uint64_t)(S->m - S->nh))) { S->over = 1; return; }
+            MS_WORK(S, SOFT, (uint64_t)(S->m - S->nh));
+        }
         FW hard; fw_open(&hard, S->m, S->cw, 0, 0, 0);   // no limit: the hard clauses' weights only grow
         fw_rise(&hard, S->fh, S->nfh, inc, NULL, ms_hard_risen, S);
         if (S->nfh == 0) {   // every soft clause rises by its own increment (fw.c: the items all of them, in order)
@@ -276,6 +291,7 @@ static void ms_update_weights(MS *S) {
         }
     } else if (ms_coin(S, S->sprob)) {               // smooth
         uint64_t dec = S->sinc << S->shift;
+        if (MS_PAST(S, MS_W_SOFT * (uint64_t)S->nhw)) { S->over = 1; return; }   // the pass's count, known once the coin chose it
         MS_WORK(S, SOFT, (uint64_t)S->nhw);
         for (long i = 0; i < (long)S->nhw; i++) {
             uint32_t c = S->hw[i];
@@ -287,8 +303,10 @@ static void ms_update_weights(MS *S) {
         }
     } else {                                           // increase the falsified soft clauses under their bounds
         uint64_t inc = S->sinc << S->shift, offb = S->soff << S->shift;
+        if (MS_PAST(S, MS_W_SCAN * (uint64_t)S->nfs)) { S->over = 1; return; }
         MS_WORK(S, SCAN, (uint64_t)S->nfs);
         for (uint32_t i = 0; i < S->nfs; i++) {
+            if (MS_PAST(S, 0)) { S->over = 1; return; }
             uint32_t c = S->fs[i];
             if (S->cw[c] >= S->tuned[c] + offb) continue;
             S->cw[c] += inc;
@@ -387,6 +405,7 @@ static uint32_t ms_select_x(MS *S) {                  // the pick under MS_F_NOI
         return b;
     }
     ms_update_weights(S);
+    if (S->over) return MS_NONE;
     uint32_t c;
     if (S->nfh > 0) c = S->fh[ms_rnd(S, S->nfh)];
     else if ((S->flags & MS_F_BANDIT) && S->m >= 12) c = ms_bandit(S);
@@ -418,6 +437,7 @@ static uint32_t ms_select(MS *S) {
         return b;
     }
     ms_update_weights(S);
+    if (S->over) return MS_NONE;
     uint32_t c = S->nfh > 0 ? S->fh[ms_rnd(S, S->nfh)] : S->fs[ms_rnd(S, S->nfs)];
     uint32_t b = ms_var(S->lits[S->off[c]]);
     MS_WORK(S, PICK, (uint64_t)(S->off[c + 1] - S->off[c]));
@@ -464,7 +484,7 @@ static void ms_flip(MS *S, uint32_t v) {
 // The limits: flips, work, and the deadline (the one place the search reads the clock: it ends the run, it decides
 // nothing before).
 static inline int ms_stop(const MS *S) {
-    return S->total_flips >= S->budget || S->work >= S->work_end || (S->seconds && (S->total_flips & 1023) == 0 && wall_now() >= S->until);
+    return S->over || S->total_flips >= S->budget || S->work >= S->work_end || (S->seconds && (S->total_flips & 1023) == 0 && wall_now() >= S->until);
 }
 
 static void ms_reset_x(MS *S) {                       // the stamps and the bandit, cleared with the weights
@@ -503,7 +523,7 @@ static int ms_solve_hard(MS *S, int force_random) {
             ms_init_algo(S);
             S->hf = 0; S->hard = 1;
         }
-        for (; S->hf < S->max_flips && !ms_done(S) && !ms_stop(S); S->hf++) ms_flip(S, ms_select(S));
+        for (; S->hf < S->max_flips && !ms_done(S) && !ms_stop(S); S->hf++) { uint32_t v = ms_select(S); if (v == MS_NONE) break; ms_flip(S, v); }
         if (S->hf < S->max_flips && !ms_done(S)) break;   // stopped inside the try
         S->tries++; S->hard = 0;
     }
@@ -674,7 +694,9 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
         for (; S->f < S->max_flips && !ms_done(S) && !ms_stop(S); S->f++) {
             { int u = ms_update_result(S, S->nfh > 0); S->skip |= u; S->own |= u; }
             if (ms_hit(S, target)) return;
-            ms_flip(S, ms_select(S));
+            uint32_t v = ms_select(S);
+            if (v == MS_NONE) return;   // the weight update at the run's end: no flip
+            ms_flip(S, v);
         }
         { int u = ms_update_result(S, S->nfh > 0); S->skip |= u; S->own |= u; }
         if (ms_hit(S, target)) return;

@@ -115,9 +115,15 @@ static inline double lp_wall(const LP *P) { return wall_now() - P->t0; }
 // usable ends the run (ended, the kernel's spent), and nothing is begun with nothing left. Most of these steps come
 // before the loop exists; loop.c's clamp keeps its slices inside the end. A run that keeps its budget declines and cuts
 // nothing: every step in it ends at or before the run's end, so every count read before or inside a step is at most
-// lp_left. The move to the best by flips is cut between two flips (each leaves the trajectory whole), and a
-// conflict-driven call ends once its count with the trail it must undo would pass the run's end (cd.c, CD_PAST). Not
-// bounded: a found model's copies (the kernel's and the class's, a pass over the variables each), made once found.
+// lp_left. The move to the best by flips is cut between two flips (each leaves the trajectory whole); a conflict-driven
+// call ends once its count with the trail it must undo would pass the run's end (cd.c, CD_PAST); a weight update of
+// the flip side is not begun when its known count (the smoothing's pass over the raised clauses, the soft clauses'
+// pass) would pass the end, and its rises stop between two clauses once past it (maxsat.c, MS_PAST). What can still
+// pass the end, each by at most one of it: a flip (its own scan, the smoothing aside), a conflict-driven step (a
+// propagation and a conflict's analysis), a step the class cuts between (a clause loaded, a column of the parity
+// elimination, a step of the variable elimination, a merge of the totalizer, a lucky decision, a probe's assumption),
+// and a found model's copies (the kernel's and the class's, a pass over the variables each). Slices pass their own
+// until by one such step; only the last can pass the run's end.
 static inline uint64_t lp_left(const LP *P) { uint64_t w = lp_work(P); return P->wend == UINT64_MAX ? UINT64_MAX : w < P->wend ? P->wend - w : 0; }
 static inline uint64_t lp_left_in(const LP *P, uint64_t unit) { uint64_t l = lp_left(P); return l == UINT64_MAX ? UINT64_MAX : l / unit; }   // in counts of `unit`
 // lp_left as a count of a kernel whose own clock reads `at` (UINT64_MAX: none)
@@ -439,7 +445,8 @@ static int lp_cores(LP *P, uint64_t until) {
     return 1;
 }
 
-// A clause of the formula as given (hard or soft) whose literals n give n (n - 1) / 2 above its F literals: the
+// A clause of the formula as given (hard or soft) whose literals n give n (n - 1) / 2 above the formula's literal
+// count F (the whole formula's, not the clause's): the
 // watches' search for a replacement, from the third literal at every visit, could read such a clause along one
 // branch more than one pass over the formula. Read once, when the probe is first made (not counted: the clause
 // lengths only, as every caller has them).
@@ -517,6 +524,7 @@ static double lp_flip_slice(void *ctx, uint64_t until) {
     uint64_t f0 = S->total_flips;
     S->run_end = P->wend == UINT64_MAX ? UINT64_MAX : S->work + (P->wend > lp_work(P) ? P->wend - lp_work(P) : 0);
     ms_go(S, 1ULL << 62, S->work + (until - lp_work(P)), P->deadline, P->target);
+    if (S->over) P->ended = 1;   // a weight update declined or cut at the run's end (maxsat.c): the run is over
     P->slices++; P->flips += (int64_t)(S->total_flips - f0);
     if (S->status != 3) lp_record_at(P, (int64_t)S->best_cost, P->fx, 1, S->t0 - P->t0 + S->best_time, lp_work(P) - S->work + S->best_work);   // status 3: the slice ended before the first flip
     P->t_flip += lp_wall(P) - t;

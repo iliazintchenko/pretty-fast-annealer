@@ -780,9 +780,11 @@ static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t
 // unassigned: a true one satisfies it; read again if its count falls to 0), so the whole propagation reads each
 // occurrence once and each clause at most twice more: linear in the formula, where the watches' search for a replacement reads a long clause from its third
 // literal at every visit. Whether unit propagation meets a conflict does not depend on its order, so the answer is
-// the watches' wherever both run to the end. Counted with the kernel's weights: the arena read (WORD a word), each
-// occurrence listed and each visited (WATCH), each literal set (PROP), each literal read for a unit (LIT). Given up,
-// reading as no conflict, once the count has passed work_end (UINT64_MAX: none); not begun when its reading would.
+// the watches' wherever both run to the end. Counted with the kernel's weights: the arena read twice, to count and to
+// fill (WORD a word each time), the per-literal arrays passed over three times, their sums, the fill positions' copy
+// and the values' copy (VAR an entry), each occurrence listed and each visited (WATCH), each literal set (PROP), each
+// literal read for a unit (LIT). Given up, reading as no conflict, once the count has passed work_end (UINT64_MAX:
+// none); its reading and its lists are not begun when their counts would pass it.
 static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t work_end) {
     assert(S->nlim == 0);
     if (!S->ok) return 0;
@@ -797,8 +799,9 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
         nc++;
         for (uint32_t i = 0; i < n; i++) if (S->val[l[i]] == 2) { ostart[l[i] + 1]++; nocc++; }
     }
-    if (S->work > work_end || work_end - S->work < CD_W_WATCH * nocc) { free(ostart); return 1; }
-    CD_WORK(S, WATCH, nocc);
+    uint64_t build = CD_W_WORD * S->na + CD_W_VAR * 6 * (uint64_t)S->n + CD_W_WATCH * nocc;   // the second read, the arrays, the lists
+    if (S->work > work_end || work_end - S->work < build) { free(ostart); return 1; }
+    CD_WORK(S, WORD, S->na); CD_WORK(S, VAR, 6 * (uint64_t)S->n); CD_WORK(S, WATCH, nocc);
     for (int p = 0; p < 2 * S->n; p++) ostart[p + 1] += ostart[p];
     uint32_t *occ = malloc((nocc + 1) * sizeof *occ), *cref = malloc(((size_t)nc + 1) * sizeof *cref), *cnt = malloc(((size_t)nc + 1) * sizeof *cnt);
     uint32_t *fill = malloc(2 * (size_t)S->n * sizeof *fill); memcpy(fill, ostart, 2 * (size_t)S->n * sizeof *fill);
