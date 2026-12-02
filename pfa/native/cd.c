@@ -108,6 +108,10 @@ typedef struct CD {
     uint64_t work;                 // CD_W_*
     uint64_t run_end;              // the count at the run's end as its class reads it (UINT64_MAX: none): a rebuild of the
     int spent;                     // database that cannot end before it is not begun, the call ends and spent is set
+    int probe_cut;                 // the last probe (cd_propagate_until, cd_probe_counts) stopped at its work_end before its end
+    uint64_t probe_need;           // then, the count its next part must be able to make (cd_probe_counts' read or lists; the read-out)
+    int rp_on, rp_ok, rp_i;        // cd_propagate_keep: a probe cut with its assumptions on the trail, its ok, its next assumption
+    void *pc;                      // cd_probe_counts' state between calls (CDProbe; NULL: none)
 } CD;
 
 #define CD_FIT(p, cap, need) do { if ((uint64_t)(need) > (uint64_t)(cap)) { (cap) = 2 * (need) + 2; \
@@ -496,11 +500,13 @@ CD *pfa_cd_new(int nvars) {
     while (S->n < nvars) pfa_cd_new_var(S);
     return S;
 }
+static void cd_probe_free(CD *S);
 void pfa_cd_free(CD *S) {
     for (int i = 0; i < S->nwchunks; i++) free(S->wchunks[i]);
     free(S->wchunks); free(S->wsize); free(S->Wraw);
     free(S->val); free(S->level); free(S->reason); free(S->trail); free(S->lim); free(S->lstamp);
     free(S->act); free(S->heap); free(S->hpos); free(S->phase); free(S->target); free(S->pref); free(S->seen); free(S->model);
+    cd_probe_free(S);
     free(S->out); free(S->stack); free(S->toclear); free(S->learnts); free(S->arena); free(S->addbuf); free(S->core); free(S);
 }
 
@@ -759,20 +765,29 @@ void pfa_cd_model(CD *S, uint8_t *val) { memcpy(val, S->model, (size_t)S->n); }
 // at level 0 included). Returns 0 on a conflict, the values then being those at the conflict.
 // cd_propagate_until: no assumption is placed once the count, with what the call ends with (the values read out
 // and the trail undone), has passed work_end; what is propagated by then is returned, and no conflict found by then
-// reads as none.
-static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t *val_out, uint64_t work_end) {
-    assert(S->nlim == 0);
-    int ok = S->ok;
-    for (int i = 0; i < nassume && ok && S->work + CD_UNDO0(S) + CD_W_VAR * (uint64_t)(S->n + nassume) <= work_end; i++) {
+// reads as none (probe_cut says it was cut).
+// cd_propagate_keep, the probe's: the same, but a cut with keep set leaves the assumptions placed so far on the trail
+// (nothing read out, nothing undone, the place kept in S->rp_*), and the next call with the same assumptions goes on
+// from there: the same steps, in the same order, as one uncut call, the read-out and the undo once, at its end. The
+// kernel is not used in between (its owner's other moves do not touch it).
+static int cd_propagate_keep(CD *S, const int32_t *assume, int nassume, uint8_t *val_out, uint64_t work_end, int keep) {
+    int ok, i;
+    if (S->rp_on) { ok = S->rp_ok; i = S->rp_i; S->rp_on = 0; }
+    else { assert(S->nlim == 0); ok = S->ok; i = 0; }
+    for (; i < nassume && ok && S->work + CD_UNDO0(S) + CD_W_VAR * (uint64_t)(S->n + nassume) <= work_end; i++) {
         int32_t p = assume[i];
         if (S->val[p] == 0) ok = 0;
         else if (S->val[p] == 2) { cd_newlevel(S); cd_enqueue(S, p, CD_NONE, S->nlim); ok = cd_propagate(S) == CD_NONE; }
     }
+    S->probe_cut = ok && i < nassume;
+    S->probe_need = CD_UNDO0(S) + CD_W_VAR * (uint64_t)(S->n + nassume);   // what the call must be able to end with
+    if (S->probe_cut && keep) { S->rp_on = 1; S->rp_ok = ok; S->rp_i = i; return 1; }
     for (int v = 0; v < S->n; v++) val_out[v] = S->val[2 * v];
     CD_WORK(S, VAR, S->n + nassume);
     cd_cancel(S, 0, 0);
     return ok;
 }
+static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t *val_out, uint64_t work_end) { return cd_propagate_keep(S, assume, nassume, val_out, work_end, 0); }
 // The same propagation's answer by counts, the watches, the trail and the values untouched: 1 if the assumptions in
 // their order (after the literals of level 0) meet no conflict by unit propagation, 0 if they do. Every clause of the
 // arena is read, as the watches hold them (the reduction's dead ones too, until a rebuild); a clause satisfied at
@@ -783,64 +798,100 @@ static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t
 // literal at every visit. Whether unit propagation meets a conflict does not depend on its order, so the answer is
 // the watches' wherever both run to the end. Counted with the kernel's weights: the arena read twice, to count and to
 // fill (WORD a word each time), the per-literal arrays passed over four times, their zeroing (the calloc), their sums,
-// the fill positions' copy and the values' copy (VAR an entry), each occurrence listed and each visited (WATCH), each literal set (PROP), each
-// literal read for a unit (LIT). Given up, reading as no conflict, once the count has passed work_end (UINT64_MAX:
-// none); its reading and its lists are not begun when their counts would pass it.
+// the fill positions' copy and the values' copy (VAR an entry), each occurrence listed and each visited (WATCH), each
+// literal set (PROP), each literal read for a unit (LIT). Given up, reading as no conflict, once the count has passed
+// work_end (UINT64_MAX: none); its reading and its lists are not begun when their counts would pass it (probe_cut says
+// it was cut, probe_need what its next uncut part counts). Its state is kept in S->pc between calls: a call that is
+// cut, or whose reading or lists did not fit, is taken up by the next one where it stopped (the first read made, the
+// lists built, the assumptions placed and their propagation under way), so a probe cut into calls makes the same steps
+// as one uncut call; the state is freed when the probe ends, and with the kernel.
+typedef struct { int phase, ok, i, draining, qh, qt; uint32_t nc; uint64_t nocc; uint32_t *ostart, *occ, *cref, *cnt, *fill; uint8_t *val; int32_t *q; } CDProbe;
+static void cd_probe_free(CD *S) {
+    CDProbe *P = S->pc; if (!P) return;
+    free(P->ostart); free(P->occ); free(P->cref); free(P->cnt); free(P->fill); free(P->val); free(P->q); free(P); S->pc = NULL;
+}
+// A probe cut and kept (either form) that its owner will not take up again: its assumptions taken off the trail
+// (cd_cancel's own count), its state freed. Nothing when none is kept.
+static void cd_probe_drop(CD *S) {
+    if (S->rp_on) { S->rp_on = 0; cd_cancel(S, 0, 0); }
+    cd_probe_free(S);
+}
 static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t work_end) {
     assert(S->nlim == 0);
+    S->probe_cut = 0; S->probe_need = 0;
     if (!S->ok) return 0;
-    if (S->work > work_end || work_end - S->work < CD_W_WORD * S->na + CD_W_VAR * 2 * (uint64_t)S->n) return 1;
-    CD_WORK(S, WORD, S->na); CD_WORK(S, VAR, 2 * (uint64_t)S->n);   // the first read, and the counts zeroed
-    uint32_t nc = 0; uint64_t nocc = 0; uint32_t *ostart = calloc(2 * (size_t)S->n + 1, sizeof *ostart);
-    for (uint64_t at = 0; at < S->na; ) {   // the clauses not satisfied at level 0, and their literals not false
-        uint32_t *h = S->arena + at, n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1); int sat = 0;
-        at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
-        for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
-        if (sat) continue;
-        nc++;
-        for (uint32_t i = 0; i < n; i++) if (S->val[l[i]] == 2) { ostart[l[i] + 1]++; nocc++; }
+    CDProbe *P = S->pc;
+    if (!P) {   // the clauses not satisfied at level 0, and their literals not false
+        uint64_t first = CD_W_WORD * S->na + CD_W_VAR * 2 * (uint64_t)S->n;
+        if (S->work > work_end || work_end - S->work < first) { S->probe_need = first; return S->probe_cut = 1; }
+        CD_WORK(S, WORD, S->na); CD_WORK(S, VAR, 2 * (uint64_t)S->n);   // the first read, and the counts zeroed
+        P = S->pc = calloc(1, sizeof *P);
+        P->ostart = calloc(2 * (size_t)S->n + 1, sizeof *P->ostart);
+        for (uint64_t at = 0; at < S->na; ) {
+            uint32_t *h = S->arena + at, n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1); int sat = 0;
+            at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
+            for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
+            if (sat) continue;
+            P->nc++;
+            for (uint32_t i = 0; i < n; i++) if (S->val[l[i]] == 2) { P->ostart[l[i] + 1]++; P->nocc++; }
+        }
+        P->phase = 1;
     }
-    uint64_t build = CD_W_WORD * S->na + CD_W_VAR * 6 * (uint64_t)S->n + CD_W_WATCH * nocc;   // the second read, the arrays, the lists
-    if (S->work > work_end || work_end - S->work < build) { free(ostart); return 1; }
-    CD_WORK(S, WORD, S->na); CD_WORK(S, VAR, 6 * (uint64_t)S->n); CD_WORK(S, WATCH, nocc);
-    for (int p = 0; p < 2 * S->n; p++) ostart[p + 1] += ostart[p];
-    uint32_t *occ = malloc((nocc + 1) * sizeof *occ), *cref = malloc(((size_t)nc + 1) * sizeof *cref), *cnt = malloc(((size_t)nc + 1) * sizeof *cnt);
-    uint32_t *fill = malloc(2 * (size_t)S->n * sizeof *fill); memcpy(fill, ostart, 2 * (size_t)S->n * sizeof *fill);
-    uint8_t *val = malloc(2 * (size_t)S->n); memcpy(val, S->val, 2 * (size_t)S->n);
-    int32_t *q = malloc(((size_t)S->n + 1) * sizeof *q); int qh = 0, qt = 0, ok = 1, cut = 0;
-    nc = 0;
-    for (uint64_t at = 0; at < S->na; ) {
-        uint32_t c = (uint32_t)at, *h = S->arena + at, n = h[0] >> CD_SHIFT, k = 0; int32_t *l = (int32_t *)(h + 1), last = -1; int sat = 0;
-        at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
-        for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
-        if (sat) continue;
-        for (uint32_t i = 0; i < n; i++) if (S->val[l[i]] == 2) { occ[fill[l[i]]++] = nc; k++; last = l[i]; }
-        cref[nc] = c; cnt[nc++] = k;
-        if (k == 0) ok = 0;   // false at level 0: not after the kernel's propagation, read as the watches would
-        else if (k == 1 && val[last] == 2) { val[last] = 1; val[last ^ 1] = 0; q[qt++] = last; }
+    if (P->phase == 1) {   // the second read, the arrays, the lists
+        uint64_t build = CD_W_WORD * S->na + CD_W_VAR * 6 * (uint64_t)S->n + CD_W_WATCH * P->nocc;
+        if (S->work > work_end || work_end - S->work < build) { S->probe_need = build; return S->probe_cut = 1; }
+        CD_WORK(S, WORD, S->na); CD_WORK(S, VAR, 6 * (uint64_t)S->n); CD_WORK(S, WATCH, P->nocc);
+        uint32_t *ostart = P->ostart;
+        for (int p = 0; p < 2 * S->n; p++) ostart[p + 1] += ostart[p];
+        P->occ = malloc((P->nocc + 1) * sizeof *P->occ); P->cref = malloc(((size_t)P->nc + 1) * sizeof *P->cref); P->cnt = malloc(((size_t)P->nc + 1) * sizeof *P->cnt);
+        P->fill = malloc(2 * (size_t)S->n * sizeof *P->fill); memcpy(P->fill, ostart, 2 * (size_t)S->n * sizeof *P->fill);
+        P->val = malloc(2 * (size_t)S->n); memcpy(P->val, S->val, 2 * (size_t)S->n);
+        P->q = malloc(((size_t)S->n + 1) * sizeof *P->q); P->ok = 1;
+        uint32_t nc = 0;
+        for (uint64_t at = 0; at < S->na; ) {
+            uint32_t c = (uint32_t)at, *h = S->arena + at, n = h[0] >> CD_SHIFT, k = 0; int32_t *l = (int32_t *)(h + 1), last = -1; int sat = 0;
+            at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
+            for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
+            if (sat) continue;
+            for (uint32_t i = 0; i < n; i++) if (S->val[l[i]] == 2) { P->occ[P->fill[l[i]]++] = nc; k++; last = l[i]; }
+            P->cref[nc] = c; P->cnt[nc++] = k;
+            if (k == 0) P->ok = 0;   // false at level 0: not after the kernel's propagation, read as the watches would
+            else if (k == 1 && P->val[last] == 2) { P->val[last] = 1; P->val[last ^ 1] = 0; P->q[P->qt++] = last; }
+        }
+        P->phase = 2;
     }
-    for (int i = 0; i < nassume && ok && !cut; i++) {
-        int32_t p = assume[i];
+    uint32_t *ostart = P->ostart, *occ = P->occ, *cref = P->cref, *cnt = P->cnt; uint8_t *val = P->val; int32_t *q = P->q;
+    int ok = P->ok, cut = 0;
+    for (;;) {   // each assumption placed, then its propagation: the order of one uncut call
+        if (P->draining) {
+            while (P->qh < P->qt && ok) {
+                if (S->work > work_end) { cut = 1; break; }
+                int32_t f = q[P->qh++] ^ 1;   // false now
+                CD_WORK(S, PROP, 1); CD_WORK(S, WATCH, ostart[f + 1] - ostart[f]);
+                for (uint32_t j = ostart[f]; j < ostart[f + 1] && ok; j++) {
+                    uint32_t c = occ[j];
+                    if (--cnt[c] > 1) continue;
+                    uint32_t *h = S->arena + cref[c], n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), u = -1; int sat = 0;
+                    for (uint32_t i = 0; i < n && !sat; i++) { if (val[l[i]] == 1) sat = 1; else if (val[l[i]] == 2) u = l[i]; }
+                    CD_WORK(S, LIT, n);
+                    if (sat) continue;
+                    if (u < 0) ok = 0;   // every literal false: the conflict
+                    else { val[u] = 1; val[u ^ 1] = 0; q[P->qt++] = u; }
+                }
+            }
+            if (cut) break;
+            P->draining = 0;
+        }
+        if (!ok || P->i >= nassume) break;
+        int32_t p = assume[P->i++];
         if (val[p] == 0) { ok = 0; break; }
         if (val[p] == 1) continue;
-        val[p] = 1; val[p ^ 1] = 0; q[qt++] = p;
-        while (qh < qt && ok) {
-            if (S->work > work_end) { cut = 1; break; }
-            int32_t f = q[qh++] ^ 1;   // false now
-            CD_WORK(S, PROP, 1); CD_WORK(S, WATCH, ostart[f + 1] - ostart[f]);
-            for (uint32_t j = ostart[f]; j < ostart[f + 1] && ok; j++) {
-                uint32_t c = occ[j];
-                if (--cnt[c] > 1) continue;
-                uint32_t *h = S->arena + cref[c], n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), u = -1; int sat = 0;
-                for (uint32_t i = 0; i < n && !sat; i++) { if (val[l[i]] == 1) sat = 1; else if (val[l[i]] == 2) u = l[i]; }
-                CD_WORK(S, LIT, n);
-                if (sat) continue;
-                if (u < 0) ok = 0;   // every literal false: the conflict
-                else { val[u] = 1; val[u ^ 1] = 0; q[qt++] = u; }
-            }
-        }
+        val[p] = 1; val[p ^ 1] = 0; q[P->qt++] = p;
+        P->draining = 1;
     }
-    free(ostart); free(occ); free(cref); free(cnt); free(fill); free(val); free(q);
-    return cut ? 1 : ok;
+    P->ok = ok;
+    if (cut) { S->probe_cut = 1; return 1; }
+    cd_probe_free(S);
+    return ok;
 }
 int pfa_cd_propagate(CD *S, const int32_t *assume, int nassume, uint8_t *val_out) { return cd_propagate_until(S, assume, nassume, val_out, UINT64_MAX); }

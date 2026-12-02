@@ -31,6 +31,17 @@
 //       would hold no move at all whenever another move had improved, the move would show no gain and keep the floor
 //       for the whole run. A move with a hand-over is given a count of work (the hand-over's cost is taken from it);
 //       a move without one is given the time the cycle allots.
+//   The opening. A move may name the step it must make before it can go on, one it cannot cut and that a slice too
+//       short for it leaves undone (`opening`: its count, read before each of its slices; NULL or 0: none). Such a
+//       step is not begun when it cannot end before the slice's `until` (the class's rule), so a move whose step is
+//       longer than its share would never make it. The loop adds the step to the slice: the step does not take the
+//       move's share, and the move goes on past it in the same slice. The step's count is the class's to know (a
+//       restart's start, a pass over the formula) or to bound (a step a slice cut once is named again at twice what it
+//       took, so a step of unknown count is made after a few slices, in at most twice its count wasted). The opening
+//       is added to the move's share of the cycle; the move's least slice bounds the sum from below, not the share
+//       alone, so a step longer than the least is not paid twice. It is the cycle's: a slice the class makes outside
+//       the cycle (loop_slice called before loop_run, its length the class's) is as asked, and the cap on the cycle,
+//       which does not bound such a slice, is not undone by an opening added to it.
 //   The move that cannot be cut. A slice may end late: a move whose step is a whole restart ignores `until`. With
 //       `carry` set the loop keeps a balance for each move, what it took beyond what it was given over all its
 //       turns: a slice is shortened by the balance, and a move whose balance covers the whole of its next slice sits
@@ -79,6 +90,8 @@ typedef struct LoopMove {
     int (*ready)(void *ctx);      // NULL: always; else the class's word, read once a cycle, that the move can run now: a
                                   // move not ready is passed over that cycle (its share to the others, its stall's books
                                   // as they are), and when no move can run, the loop ends (LOOP_STALLED)
+    uint64_t (*opening)(void *ctx);   // NULL: none; else the count of the step the move must make before it can go on,
+                                  // which it cannot cut (the opening, above): added to its slice
     // the loop's own
     double gain, share;           // the smoothed gain per nominal second; the share of the cycle now
     uint64_t used, debt;          // the work of its slices in all; what it took beyond what it was given (carry)
@@ -102,6 +115,7 @@ typedef struct Loop {
     LoopMove *moves; int n;
     uint64_t falls;               // slices in which the best fell
     long paid;                    // turns sat out that paid some of a balance (carry): progress, though the clock does not move
+    int cycling;                  // loop_run is under way: a move's opening is added to its slices there, not to a slice the class makes outside the cycle
 } Loop;
 
 static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), void *ctx, double unit, uint64_t end, LoopMove *moves, int n) {
@@ -139,7 +153,7 @@ static inline int loop_past(uint64_t at, uint64_t end, uint64_t cost) { return e
 // smoothed, the work, the balance, the offer to the others, the stall). Returns the gain of the slice. Also the
 // class's way to make a slice outside the cycle (a first state that is one move's own).
 static double loop_slice(Loop *L, LoopMove *m, double ask) {
-    double t1 = loop_now(L), want = fmax(m->least, ask), v0 = L->value ? L->value(L->ctx) : 0;
+    double t1 = loop_now(L), want = fmax(m->least, ask + (m->opening && L->cycling ? (double)m->opening(m->ctx) / L->unit : 0)), v0 = L->value ? L->value(L->ctx) : 0;
     uint64_t w0 = L->clock(L->ctx), now = w0, until, given;   // now: the clock after the hand-over, when there is one
     if (m->take) {
         // a count of work, the hand-over's cost taken from it, but half of it left to the move whatever that cost
@@ -214,6 +228,7 @@ static inline int loop_gone(const Loop *L, const LoopMove *m) { return (m->once 
 #define LOOP_CYCLES 8
 // The loop. Returns why it ended (LOOP_*).
 static int loop_run(Loop *L) {
+    L->cycling = 1;
     int n = L->n, idle = 0, woken = 0; long paid0;
     // With two moves or more, a cycle is at most an eighth of what is left of the budget when the loop starts: the
     // first cycle, at equal shares in the table's order, is then an eighth of the run, and the measured gains set the

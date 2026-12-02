@@ -52,6 +52,7 @@
 #define LP_HAND 200                // pass calls in a row without a better best after which the bound takes over, where its totalizer fits,
 #define LP_HAND_WORK 2000000000ULL // or that much work of the passes' calls in a row without a better best, whichever comes first
 #define LP_SEC 1e9                 // work units of one nominal second (a unit of MS_W_*, CD_W_*, LP_W_* is about a nanosecond on a mid-sized instance)
+#define LP_FLIP_LEAST 0.05         // nominal seconds: the flip move's shortest slice (loop.c's least)
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
 #define LP_POLO_FROM 1.0           // nominal seconds Polosat runs in all before the rate is judged (see lp_polosat)
@@ -83,6 +84,9 @@ typedef struct {
     const int64_t *sw; int weighted; int64_t lb;        // the soft clauses' weights (NULL: all one), whether they differ; the cores' lower bound
     int64_t gcd, nleaf;                                 // the weights' greatest common divisor (1 without weights); the totalizer's leaves, a soft clause weight/gcd of them
     uint64_t core_end, call_end;                        // the work the stage ends at (0: not begun); the work a conflict-driven call ends at (UINT64_MAX: the run's)
+    uint64_t until, cd_open, probe_w; int cut;          // the conflict-driven slice's until (UINT64_MAX outside one); the opening that move names
+                                                        // (loop.c: twice the work its step a slice's end cut has taken, 0 after a step that ended); the
+                                                        // probe's work so far; the last call was cut at the slice's until (made again, first, next slice)
     CD *cd; int root;                                   // the conflict-driven side; the totalizer's first output, -1 before it is built
     EL *el; int kn; uint8_t *xo;                        // the preprocessing (NULL: none), the kernel's count of original variables, the kernel's model over the original ones
     int64_t best; uint8_t *bx, *bsat; int bsat_ok, pref_ok;   // the best cost (-1: none) and assignment, the soft clauses it satisfies
@@ -98,6 +102,8 @@ typedef struct {
     // the fold move: registered (both kernels run); the lowest model the conflict-driven side dropped since the move's
     // last slice, its cost, the copies that kept it; the child
     int fold, dset; int64_t dcost; uint64_t dcopies; uint8_t *dx, *cx;
+    int cycling;                                        // the main loop's cycle is under way (loop_run): the flip slice holds a try's start to its slice's end
+    int alone;                                          // the flip move is the loop's only move after the first model (LP_F_FLIP, mode 1)
 } LP;
 
 // The loop's clock is the work counted: the two kernels' and its own, in nominal seconds. Every slice, share and
@@ -126,6 +132,17 @@ static inline double lp_wall(const LP *P) { return wall_now() - P->t0; }
 // until by one step; a slice's until is read between steps, so a smoothing pass, one step, can take a slice past its
 // until by a whole pass over the raised clauses (only the run's end declines it). Only the last slice can pass the
 // run's end, and then by one of the steps listed here.
+// The slice's end, the same rule inside the loop (loop.c): a conflict-driven call ends at its slice's until as at the
+// run's end, and so does the probe; a call or a probe stopped there is cut, not failed. A cut call is made again,
+// first, in the move's next slice, which the move asks to be longer by twice what the cut one took (its opening,
+// loop.c), so a call longer than the move's share is made after a few slices; a cut probe is taken up where it stopped
+// (cd.c keeps its place) and named at twice the work it has taken so far, or its next uncut part (the counting probe's
+// read or lists) when that is more, so a probe longer than the move's share ends after a few slices, none of it made twice.
+// A cut probe named at more than is left of the run is given up there, as a probe cut at the run's end is, and the
+// move goes on to its calls: by its own estimate it could not end before the run does. A flip try's start is not begun when it cannot end
+// before its slice's end (maxsat.c, slice_end); the flip move names it as its opening, with the move to the best by a
+// pass when one is to come, and before the trajectory exists its opening and first start. Left as they were: the
+// bound's totalizer (built once, cut only at the run's end) and the fold (its first fold whatever its count).
 static inline uint64_t lp_left(const LP *P) { uint64_t w = lp_work(P); return P->wend == UINT64_MAX ? UINT64_MAX : w < P->wend ? P->wend - w : 0; }
 static inline uint64_t lp_left_in(const LP *P, uint64_t unit) { uint64_t l = lp_left(P); return l == UINT64_MAX ? UINT64_MAX : l / unit; }   // in counts of `unit`
 // lp_left as a count of a kernel whose own clock reads `at` (UINT64_MAX: none)
@@ -204,13 +221,23 @@ static void lp_orig(LP *P) {
 // run's work limit and the deadline: 1 with a model (the kernel's in P->x, over the original variables in P->xo),
 // 0 refuted, -1 at a limit.
 static int lp_solve(LP *P, const int32_t *as, int nas, int64_t conflicts) {
+    P->cut = 0;
     if (lp_over(P)) return -1;
     double t = lp_wall(P);
+    uint64_t w0 = lp_work(P);
     lp_prefer(P);
     uint64_t w = lp_work(P);
     uint64_t lim = P->call_end < P->wend ? P->call_end : P->wend;
+    int at_until = P->until < lim;   // the slice ends before the call's own limit and the run: a call stopped there is cut
+    if (at_until) lim = P->until;
     P->cd->run_end = lp_end_at(P, P->cd->work);
     int r = w >= lim ? -1 : pfa_cd_solve(P->cd, as, nas, conflicts, lim == UINT64_MAX ? 0 : P->cd->work + (lim - w), P->deadline);
+    if (r == -1 && at_until && lp_work(P) >= P->until && !lp_over(P)) {   // cut: made again as the next call, at twice its work
+        P->cut = 1; P->cd_open = 2 * (lp_work(P) - w0);
+        P->t_cd += lp_wall(P) - t;
+        return -1;
+    }
+    P->cd_open = 0;
     P->calls++;
     if (r == 1) { pfa_cd_model(P->cd, P->x); lp_orig(P); P->models++; P->lwork += LP_W_VAR * (uint64_t)(P->cd->n + P->n); }
     P->t_cd += lp_wall(P) - t;
@@ -296,6 +323,7 @@ static int lp_bound(LP *P) {
         }
         a = 2 * (P->root + (int)LP_UNITS(P) - 1) + 1;
         r = lp_solve(P, &a, 1, LP_BOUND);
+        if (P->cut) return -1;   // cut at the slice's end: the same call at the next slice
     } else {
         lp_bsat(P);
         int64_t nf = 0; for (int t = 0; t < P->ns; t++) nf += !P->bsat[t];
@@ -303,6 +331,7 @@ static int lp_bound(LP *P) {
         for (;; s++) if (!P->bsat[s] && k-- == 0) break;
         a = lp_keep(P, s);
         r = lp_solve(P, &a, 1, LP_CALL);
+        if (P->cut) return -1;   // cut at the slice's end, not counted as a call: the same clause at the next slice
     }
     if (r == 1) {
         int64_t cost = lp_mask(P, P->xo, P->xsat); int over = 0;
@@ -342,7 +371,10 @@ static int lp_polosat(LP *P, uint64_t until) {
             lp_bsat(P); P->lwork += LP_W_VAR * (uint64_t)(ns - i);
             for (int s = i + 1; s < ns; s++) if (P->bsat[s]) P->as[k++] = lp_keep(P, s);
             P->as[k++] = lp_keep(P, i);
-            if (lp_solve(P, P->as, k, LP_CALL) != 1 && lp_solve(P, P->as + k - 1, 1, LP_CALL) != 1) continue;
+            if (lp_solve(P, P->as, k, LP_CALL) != 1 && (P->cut || lp_solve(P, P->as + k - 1, 1, LP_CALL) != 1)) {
+                if (P->cut) break;   // cut at the slice's end: the next slice's epoch starts again from the best's falsified clauses, the last first (this clause, unless the best has changed meanwhile)
+                continue;
+            }
             if (lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 2)) { good = 1; models++; }
             for (int j = k = 0; j < nrem; j++) if (!P->xsat[P->rem[j]]) P->rem[k++] = P->rem[j];
             nrem = k;
@@ -378,7 +410,9 @@ static int lp_beaver(LP *P, uint64_t until) {
         P->held[P->nheld] = lp_keep(P, i);
         if (P->csat[i]) { P->nheld++; continue; }
         uint64_t w1 = lp_work(P);
-        if (lp_solve(P, P->held, P->nheld + 1, LP_CALL) == 1) {
+        int r = lp_solve(P, P->held, P->nheld + 1, LP_CALL);
+        if (P->cut) { P->pos--; return 0; }   // cut at the slice's end: this clause again, first, at the next slice
+        if (r == 1) {
             P->nheld++; if (front) P->lwork += LP_W_VAR * (uint64_t)(ns - P->pos);
             if (lp_record(P, lp_mask(P, P->xo, P->csat), P->xo, 3)) { P->pstreak = 0; P->pswork = 0; } else P->pstreak++;
             if (front) {
@@ -430,7 +464,7 @@ static int lp_cores(LP *P, uint64_t until) {
             const int32_t *c; int n = pfa_cd_core(P->cd, &c);
             int32_t *cur = malloc((size_t)n * sizeof *cur); memcpy(cur, c, (size_t)n * sizeof *cur);
             for (int round = 0; round < 3 && n > 1; round++) {
-                if (lp_solve(P, cur, n, LP_CALL) != 0) break;   // not refuted within the limit: the core as it is
+                if (lp_solve(P, cur, n, LP_CALL) != 0) { if (P->cut) P->cd_open = 0; break; }   // not refuted within the limit, or cut at the slice's end: the core as it is (a cut trim is not made again, so it names no opening)
                 int m = pfa_cd_core(P->cd, &c), small = m * 10 <= n * 9;
                 memcpy(cur, c, (size_t)m * sizeof *cur); n = m;
                 if (!small) break;
@@ -440,7 +474,7 @@ static int lp_cores(LP *P, uint64_t until) {
             free(cur);
             P->ncores++; if (least != INT64_MAX) P->lb += least;
             if (P->best >= 0 && P->lb >= P->best) { P->cd->keep = 0; P->call_end = UINT64_MAX; return 0; }
-        } else if (!lp_over(P)) P->cores_off = 1;
+        } else if (!P->cut && !lp_over(P)) P->cores_off = 1;   // a call at its own limit ends the stage; one cut at the slice's end is made again
         P->cd->keep = 0;
     }
     P->call_end = UINT64_MAX;
@@ -461,14 +495,30 @@ static int lp_long(const LP *P) {
 // The conflict-driven moves until `until`, their place kept. Returns 0 once the best is proven optimal.
 static int lp_moves(LP *P, uint64_t until) {
     if (!P->cores_off && !P->ncores && !LP_BIG(P)) P->cores_off = 1;   // the bound's encoding fits: no cores
+    if (P->cores_off && !P->core_end) cd_probe_drop(P->cd);   // a probe cut at a slice's end and not taken up (the best fell under LP_BIG's line since): its assumptions off the trail
     if (!P->cores_off && !P->core_end && !lp_spent(P)) {   // the probe: every soft clause assumed satisfied must conflict by unit propagation alone
+        CD *S = P->cd; uint64_t w0 = lp_work(P);
         for (int s = 0; s < P->ns; s++) P->cas[s] = lp_keep(P, s);
         P->lwork += LP_W_VAR * (uint64_t)P->ns;
         // cut at the run's end, no conflict found by then reads as none and the cores' stage is not entered: the run is over
         // then, and a run that keeps its budget has its probe end before the run's end, every assumption placed
-        // with a clause that long, by counts (cd.c, cd_probe_counts): the same answer, linear, the watches left as they were
-        if (lp_long(P) ? cd_probe_counts(P->cd, P->cas, P->ns, lp_end_at(P, P->cd->work))
-                       : cd_propagate_until(P->cd, P->cas, P->ns, P->x, lp_end_at(P, P->cd->work))) P->cores_off = 1;
+        // with a clause that long, by counts (cd.c, cd_probe_counts): the same answer, linear, the watches left as they were.
+        // Cut at the slice's end (before the run's): taken up where it stopped as the move's next slice's first step (cd.c)
+        uint64_t end = lp_end_at(P, S->work), w = lp_work(P);
+        uint64_t at = P->until == UINT64_MAX ? UINT64_MAX : S->work + (P->until > w ? P->until - w : 0);
+        int at_until = at < end, longc = lp_long(P);
+        int r = longc ? cd_probe_counts(S, P->cas, P->ns, at_until ? at : end) : cd_propagate_keep(S, P->cas, P->ns, P->x, at_until ? at : end, at_until);
+        P->probe_w += lp_work(P) - w0;
+        if (at_until && S->probe_cut) {   // the probe goes on where it stopped at the move's next slice, named at twice its work so far (and its next part)
+            P->cd_open = 2 * P->probe_w > S->probe_need ? 2 * P->probe_w : S->probe_need;
+            // named at more than is left of the run, it cannot end before the run's end by its own estimate: given up as
+            // a probe cut at the run's end is (no conflict found reads as none, the cores' stage not entered), its
+            // assumptions off the trail, and the move goes on to its calls at its next slice
+            if (P->wend != UINT64_MAX && P->cd_open > lp_left(P)) { cd_probe_drop(S); P->cores_off = 1; P->cd_open = 0; }
+            return 1;
+        }
+        P->cd_open = 0;
+        if (r) P->cores_off = 1;
     }
     if (!P->cores_off) {
         if (!lp_cores(P, until)) return 0;
@@ -491,13 +541,37 @@ static int lp_moves(LP *P, uint64_t until) {
 // slice's clock and at most half of the slice, and it is offered only when the other side has lowered the best since
 // it was last taken: both are the loop's rules, not this move's. Declined (0, the offer stands) while the trajectory
 // has no assignment of its own that satisfies the hard clauses to compare with.
+// The flip side's opening before the trajectory exists: the occurrence lists (two passes over the formula) and their
+// weights' pass, then the first try's start as ms_start_count reads it, the trajectory opened as lp_flip_take opens it
+// (from the best, with MS_F_STAY, when there are hard clauses; without, from the best when there is one, else from the
+// kernel's own start and its decimation).
+static uint64_t lp_flip_open_count(const LP *P) {
+    int nh = P->nh, m = nh + P->ns, init = nh ? 1 : P->best >= 0, stay = nh != 0;
+    uint64_t L = (uint64_t)P->off[m], H = (uint64_t)P->off[nh];
+    return LP_W_VAR * L + 2 * MS_W_PASS * L
+         + MS_W_SOFT * (uint64_t)m + MS_W_PASS * L + MS_W_PASS * H * (uint64_t)(init + (nh ? 1 : 0)) + (!stay && !init ? 2 * MS_W_PASS * L : 0);
+}
+// The flip move's opening (loop.c): what it makes before its next flip and does not cut. Before the trajectory exists,
+// lp_flip_open_count; after, the move to the best by a pass when the best is below the trajectory's (the hand-over to
+// come), and a try's start when one comes next.
+static uint64_t lp_flip_opening(void *ctx) {
+    LP *P = ctx; MS *S = P->ms;
+    if (!S) return lp_flip_open_count(P);
+    uint64_t o = ms_start_count(S);
+    if (S->status != 3 && P->best >= 0 && (uint64_t)P->best < S->best_cost) o += ms_jump_pass(S, P->bx);
+    return o;
+}
 static int lp_flip_take(void *ctx) {
     LP *P = ctx; int nh = P->nh, m = nh + P->ns, taken = 1; double t = lp_wall(P);
     MS *S = P->ms;
     // the opening (two passes over the formula for the occurrence lists, and their weights' pass here) is not begun when it
-    // cannot end before the run's end: declined, the offer stands, and the flip side does nothing in this run
+    // cannot end before the run's end: declined, the offer stands, and the flip side does nothing in this run. Beside
+    // another move (mode 0), not either when the opening and the first try's start (lp_flip_open_count) cannot: a flip
+    // side that could only open would charge work the conflict-driven moves could use. Alone (mode 1), as before: no
+    // other move can use the time, and the flips are then the same as they were.
     uint64_t open_cost = LP_W_VAR * (uint64_t)P->off[m] + 2 * MS_W_PASS * (uint64_t)P->off[m], now = lp_work(P);
-    if (!S && P->wend != UINT64_MAX && (now >= P->wend || P->wend - now < open_cost)) return 0;
+    uint64_t need = P->alone ? open_cost : lp_flip_open_count(P);
+    if (!S && P->wend != UINT64_MAX && (now >= P->wend || P->wend - now < need)) return 0;
     if (!S) {
         P->kw = malloc((size_t)(m + 1) * sizeof *P->kw);
         for (int c = 0; c < m; c++) P->kw[c] = c >= nh ? LP_SW(P, c - nh) : 0;
@@ -525,7 +599,10 @@ static double lp_flip_slice(void *ctx, uint64_t until) {
     if (until > P->wend) until = P->wend;   // no slice past the run's end
     uint64_t f0 = S->total_flips;
     S->run_end = P->wend == UINT64_MAX ? UINT64_MAX : S->work + (P->wend > lp_work(P) ? P->wend - lp_work(P) : 0);
-    ms_go(S, 1ULL << 62, S->work + (until - lp_work(P)), P->deadline, P->target);
+    uint64_t at = S->work + (until - lp_work(P));
+    S->slice_end = P->cycling ? at : UINT64_MAX;   // inside the cycle a try's start is not begun past the slice's end (the next slice names it, lp_flip_opening); a slice the class makes outside the cycle is as asked (loop.c)
+    ms_go(S, 1ULL << 62, at, P->deadline, P->target);
+    S->slice_end = UINT64_MAX;
     if (S->over) P->ended = 1;   // a weight update declined or cut at the run's end (maxsat.c): the run is over
     P->slices++; P->flips += (int64_t)(S->total_flips - f0);
     if (S->status != 3) lp_record_at(P, (int64_t)S->best_cost, P->fx, 1, S->t0 - P->t0 + S->best_time, lp_work(P) - S->work + S->best_work);   // status 3: the slice ended before the first flip
@@ -537,9 +614,12 @@ static double lp_flip_slice(void *ctx, uint64_t until) {
 // optimal ends the run (lp_stop).
 static double lp_cd_slice(void *ctx, uint64_t until) {
     LP *P = ctx; int64_t b0 = P->best;
+    P->until = until;
     P->done = !lp_moves(P, until);
+    P->until = UINT64_MAX;
     return (double)(b0 - P->best);
 }
+static uint64_t lp_cd_opening(void *ctx) { return ((LP *)ctx)->cd_open; }   // the step a slice's end cut, at twice its work
 static uint64_t lp_clock(void *ctx) { return lp_work(ctx); }
 // The fold as the loop's third move. A slice folds into the loop's best, one fold each, while the clock is under
 // `until` and the budget holds: the state the trajectory's last try ended in, the lowest model the conflict-driven side
@@ -660,9 +740,10 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     P->gcd0 = P->gcd; P->nleaf0 = P->nleaf;
     P->t0 = wall_now(); P->deadline = seconds > 0 ? P->t0 + seconds : 0; P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
     P->softlits = off[m] - off[nh];
-    P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX;
+    P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX; P->until = UINT64_MAX;
     size_t sz = (size_t)ns + 1;
     P->fold = !(flags & (LP_F_CD | LP_F_FLIP));   // the fold is a move where both kernels run
+    P->alone = (flags & LP_F_FLIP) != 0;
     if (P->fold) { P->dx = malloc((size_t)n + 1); P->cx = malloc((size_t)n + 1); }
     P->bx = malloc((size_t)n + 1); P->fx = malloc((size_t)n + 1); P->xo = malloc((size_t)n + 1); P->x = malloc((size_t)n + sz); P->pref = malloc((size_t)n + sz);
     P->bsat = malloc(sz); P->xsat = malloc(sz); P->csat = malloc(sz); P->osat = malloc(sz);
@@ -674,7 +755,8 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     P->relaxed = calloc(sz, 1); P->cas = malloc(sz * sizeof *P->cas);
 
     // without a hard clause the first assignment is the flip kernel's, from its own start, at once
-    LoopMove flip_move = {"flips", P, lp_flip_slice, lp_flip_take, NULL, 0.05}, cd_move = {"conflict-driven", P, lp_cd_slice, NULL, NULL, 0}, fold_move = {"fold", P, lp_fold_slice, NULL, NULL, 0};
+    LoopMove flip_move = {"flips", P, lp_flip_slice, lp_flip_take, NULL, LP_FLIP_LEAST}, cd_move = {"conflict-driven", P, lp_cd_slice, NULL, NULL, 0}, fold_move = {"fold", P, lp_fold_slice, NULL, NULL, 0};
+    flip_move.opening = lp_flip_opening; cd_move.opening = lp_cd_opening;   // the steps each cannot cut, added to its slice (loop.c)
     Loop Lo;
     if (!nh && !(flags & LP_F_CD) && !lp_over(P)) {   // one slice of the flip move before the cycle (its books start with the cycle, below)
         loop_init(&Lo, lp_clock, lp_stop, P, LP_SEC, P->wend, &flip_move, 1);
@@ -766,7 +848,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
         loop_init(&Lo, lp_clock, lp_stop, P, LP_SEC, P->wend, mv, nm);
         Lo.cycle = LP_CYCLE;
         if (flags & LP_F_CD) loop_slice(&Lo, &mv[0], INFINITY);
-        else loop_run(&Lo);
+        else { P->cycling = 1; loop_run(&Lo); }
         done = P->done;
         memcpy(best_out, P->bx, (size_t)n);
     }

@@ -67,6 +67,8 @@ typedef struct {
     uint64_t total_flips, best_flip, budget, tries; double best_time;
     uint64_t work, work_end, best_work;             // the work counted (MS_W_*), ms_go's limit on it, the work at the best
     uint64_t run_end;              // the run's end in this count (UINT64_MAX: none): a try's start, a pass over the formula, is not begun past it
+    uint64_t slice_end;            // the end of the caller's slice in this count (UINT64_MAX: none): a try's start is not begun past it
+                                   // either (the loop's move, maxsat_loop.c, which names the start as its opening, loop.c)
     int over;                      // a weight update was declined or cut at the run's end (ms_update_weights): the run is over
     int32_t *trace; long ntrace, ktrace;
     uint64_t rng;
@@ -599,7 +601,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
 
     S->status = 3; S->best_cost = UINT64_MAX;
     S->nfh = MS_NONE;                                    // ms_done false before the first start
-    MS_WORK(S, PASS, 2 * (uint64_t)L); S->work_end = UINT64_MAX; S->run_end = UINT64_MAX;   // the occurrence lists built
+    MS_WORK(S, PASS, 2 * (uint64_t)L); S->work_end = UINT64_MAX; S->run_end = UINT64_MAX; S->slice_end = UINT64_MAX;   // the occurrence lists built
     return S;
 }
 
@@ -663,20 +665,28 @@ static int ms_hit(const MS *S, int64_t target) { return S->status != 3 && (int64
 // The trajectory continued until `budget` flips in all since ms_open, S->work reaches work_end, the deadline `until`
 // (of wall_now; 0: none), or a feasible assignment of cost at most target. Stopped inside a try, the try stays open and
 // the next call makes the flip this one would have made next: any cut of a run into calls is the same flips.
+// A try's start reads the formula whole. Its count, as the start in ms_go charges it: the hard clauses checked (a
+// given start: once more), the weights set, the state built; the decimation when a start is not a given feasible one
+// and MS_F_STAY is off (left out where the start is given: whether it is feasible is not known before, so the count is
+// the least it can be). 0 when no start comes next: a try under way, or one that improved (no restart after it).
+static uint64_t ms_start_count(const MS *S) {
+    if (S->in_try || S->skip) return 0;
+    return MS_W_SOFT * (uint64_t)S->m + MS_W_PASS * (uint64_t)S->off[S->m]
+         + MS_W_PASS * (uint64_t)S->off[S->nh] * ((S->init_set ? 1u : 0u) + (S->partial && !S->hard ? 1u : 0u))
+         + (!(S->flags & MS_F_STAY) && !S->init_set ? 2 * MS_W_PASS * (uint64_t)S->off[S->m] : 0);
+}
+
 static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64_t target) {
     S->budget = budget; S->work_end = work_end; S->seconds = until > 0; S->until = until;
     for (;;) {
         if (!S->in_try) {
             if (ms_done(S) || ms_stop(S)) return;
             if (!S->skip) {
-                // a try's start reads the formula whole: not begun when it cannot end before the run's end. Its cost, as
-                // the start below charges it: the hard clauses checked (a given start: once more), the weights set, the
-                // state built; the decimation when a start is not a given feasible one and MS_F_STAY is off (left out
-                // where the start is given: whether it is feasible is not known before, so the cost is the least it can be)
-                uint64_t start = MS_W_SOFT * (uint64_t)S->m + MS_W_PASS * (uint64_t)S->off[S->m]
-                               + MS_W_PASS * (uint64_t)S->off[S->nh] * ((S->init_set ? 1u : 0u) + (S->partial && !S->hard ? 1u : 0u))
-                               + (!(S->flags & MS_F_STAY) && !S->init_set ? 2 * MS_W_PASS * (uint64_t)S->off[S->m] : 0);
-                if (loop_past(S->work, S->run_end, start)) return;   // start >= 1 (a soft clause read): as at work >= run_end before
+                // a try's start: not begun when it cannot end before the run's end, nor before the caller's slice's
+                // end (slice_end); it is then the first thing the next call makes, so the flips are the same however
+                // the run is cut into calls
+                uint64_t start = ms_start_count(S);
+                if (loop_past(S->work, S->run_end, start) || loop_past(S->work, S->slice_end, start)) return;   // start >= 1 (a soft clause read): as at work >= run_end before
                 int force = S->wo >= S->max_tries_wo;
                 int given = S->init_set && ms_feasible_w(S);   // a given start that satisfies the hard clauses is the state: recorded as it is, not decimated first
                 if (S->from_best && S->partial && !S->hard && S->status != 3) memcpy(S->val, S->best, S->n);   // a try that did not improve is followed by one from the best
