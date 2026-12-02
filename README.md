@@ -243,8 +243,9 @@ of the class, and it is written once (`loop.c`). A move is three functions: a sl
 returning how far the common best fell; a hand-over that brings it to the common best, which it may decline; and a
 sign that it has stalled. Everything else is the loop's. The clock is counted work, so a run is a function of the
 seed and the budget. Each cycle every move is given its share; a move's share is its gain per unit of work,
-smoothed, over all the moves' gains, with a floor under each. Of these rules only the cycle, the share and the
-hand-over are exercised in the library today by Max-SAT's three moves; the stall and a move's first slice by the
+smoothed, over all the moves' gains, with a floor under each. With two moves or more, a cycle is at most an eighth
+of the budget, so that in a short run every move has a first slice and the measured gains set the rest. The cycle,
+the share and the hand-over are exercised in the library today by Max-SAT's three moves and the covers' two; the stall and a move's first slice by the
 stages that look for Max-SAT's first assignment (the search, the lucky passes, the ordered search: three moves of a
 loop of their own, in place of a chain of branches); the balance for moves that cannot be cut waits for a class
 that registers more than one such move. A best is offered to a move at its first slice and
@@ -259,8 +260,8 @@ which make the runs they made when the loop was written inside the Max-SAT file,
 assignments the other two leave behind. Spins, variables with several
 values, exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the
 best, a step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall (see
-Colourings). Covers give it their search as one move, which the loop cuts into slices: the kernel stops and resumes
-without changing its run, so a second move can share the covers' budget. The second moves found for some classes (the
+Colourings). Covers give it two moves, the exchange and a search on the complement (see Covers), each a kernel the
+loop cuts into slices that stop and resume without changing the run. Other second moves found for some classes (the
 partial legal colouring beside the complete one, the job shop's trajectory beside its pool, a cold trajectory beside
 the spins' melted restart) are registered with the loop in development and change results, so each goes in with a
 measurement of its own.
