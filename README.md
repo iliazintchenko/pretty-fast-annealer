@@ -881,8 +881,10 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   the loop's shares by gain divide the time, and neither move has a stall sign of its own. The clock is each move's
   memory traffic counted from its code, in the units the shops use. The pair was judged against each move alone at
   equal time on dense planted graphs, on sparse geometric ones and on random ones between them: no worse than the
-  better single move on each family, and better than the exchange alone on the sparse ones. `num_steps` scales the
-  budget: the run ends when its counted work reaches `num_steps` times that of one exchange step at the greedy cover.
+  better single move on each family, and better than the exchange alone on the sparse ones. At short budgets (a few of
+  the loop's cycles) it was no worse than the exchange alone on random graphs, but slightly worse on dense planted ones
+  at equal time. `num_steps` scales the budget: the run ends when its counted work reaches `num_steps` times that of
+  one exchange step at the greedy cover, so the same `num_steps` can take longer than the exchange alone did.
 
 The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's.
 What is PFA's on covers is the layout the scan reads, the budget as one number shared by the two moves under the one
