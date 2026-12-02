@@ -245,7 +245,7 @@ sign that it has stalled. Everything else is the loop's. The clock is counted wo
 seed and the budget. Each cycle every move is given its share; a move's share is its gain per unit of work,
 smoothed, over all the moves' gains, with a floor under each. With two moves or more, a cycle is at most an eighth
 of the budget, so that in a short run every move has a first slice and the measured gains set the rest. The cycle,
-the share and the hand-over are exercised in the library today by Max-SAT's three moves and the covers' two; the stall and a move's first slice by the
+the share and the hand-over are exercised in the library today by Max-SAT's three moves, the covers' two and the spins' two; the stall and a move's first slice by the
 stages that look for Max-SAT's first assignment (the search, the lucky passes, the ordered search: three moves of a
 loop of their own, in place of a chain of branches); the balance for moves that cannot be cut waits for a class
 that registers more than one such move. A best is offered to a move at its first slice and
@@ -257,13 +257,12 @@ or after a wait that doubles each time it brings nothing.
 
 Every class runs under it. Max-SAT gives it three moves: its two kernels, the flips and the conflict-driven moves,
 which make the runs they made when the loop was written inside the Max-SAT file, and the fold of the good
-assignments the other two leave behind. Spins, variables with several
-values, exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the
-best, a step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall (see
+assignments the other two leave behind. Spins give it two moves, the scan and restarts and the cold move (see the
+cold move below). Variables with several values, exchanges, tours, routes, shops and colourings give it one move each
+from `anneal.py` (a restart from the best, a step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall (see
 Colourings). Covers give it two moves, the exchange and a search on the complement (see Covers), each a kernel the
 loop cuts into slices that stop and resume without changing the run. Other second moves found for some classes (the
-partial legal colouring beside the complete one, the job shop's trajectory beside its pool, a cold trajectory beside
-the spins' melted restart) are registered with the loop in development and change results, so each goes in with a
+partial legal colouring beside the complete one, the job shop's trajectory beside its pool) are registered with the loop in development and change results, so each goes in with a
 measurement of its own.
 
 ## Each class against its own solver
@@ -345,13 +344,14 @@ has this advantage.
 **Long anneals.** Late in the anneal, what counts is how far the state still moves without climbing. Held at the same
 low temperature (PFA at β, SA at 2β, see Equilibrium), PFA sits lower in energy than SA and still drifts further from where it started.
 
-**The cold move.** On a dense problem whose fields weigh at least a coupling, as a QUBO's do, run() makes one
-trajectory at a temperature low enough that every flip is the best one, held off its own recent flips by a hard tabu
-whose tenure is drawn at every flip, instead of the scan and restarts. The rule reads two scales of the problem: the
-kernel's own choice of the array layout, and the mean field against the mean coupling. On the problems of this kind
-measured, the trajectory reaches the best states in fewer flips; with a short budget of flips it ends lower, and with
-a long one the two end level. At equal time it still ended lower, on both families measured, at a short budget.
-Without fields, or on sparse problems, it has not been shown to do better.
+**The cold move.** On spin problems the loop runs two moves: the scan and restarts, and the cold move, one trajectory
+at a temperature low enough that every flip is the best one, held off its own recent flips by a hard tabu whose tenure
+is drawn at every flip. The cold move moves to the best state when the restarts have lowered it, and each restart
+starts from the best state as always. The loop's shares by gain divide the budget between them, so no rule read from
+the problem chooses one before the run. On dense problems with fields, as a QUBO's, the trajectory tends to reach the
+best states in fewer flips; elsewhere the restarts do, and the shares follow whichever brings more. Judged against
+the rule it replaced, at equal time on dense planted problems, dense problems with fields and Wishart problems, it was
+no worse on each; on sparse problems it has not been measured.
 
 ## Implementation
 
