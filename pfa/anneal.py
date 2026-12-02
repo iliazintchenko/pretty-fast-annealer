@@ -284,17 +284,13 @@ def run(
     again as a problem of their own (see the README). Compiled to native
     code on one core.
 
-    One kind of spin problem runs differently, read from the problem on
-    entry: where the array kernel runs it (its own cost model finds it dense
-    enough) and the mean |h| of a spin is at least the mean |J| of a
-    coupling (fields that weigh a coupling or more, as a QUBO's do), run()
-    makes the cold move instead of the scan and restarts: one trajectory
-    from a random start at beta a million times the start's scale, every
-    flip the best one but for a hard tabu (a penalty of 4e10 temperatures)
-    whose tenure is drawn at every flip, n/100 + 1 to n/100 + 10 flips; it
-    ignores tabu_lambda and tabu_tenure. On the dense QUBO instances
-    measured it reaches the best known values in fewer flips; without
-    fields it has not been shown to do better (see the README).
+    On spin problems the loop runs a second move beside the scan and
+    restarts, the cold move: one trajectory at beta a million times a random
+    start's scale, every flip the best one but for a hard tabu (a penalty of
+    4e10 temperatures) whose tenure is drawn at every flip, n/100 + 1 to
+    n/100 + 10 flips; it ignores tabu_lambda and tabu_tenure, and it moves to
+    the best state when the scan or the restarts have lowered it. The loop's
+    shares by gain divide the budget between the two (see the README).
 
     The couplings are an array or a scipy.sparse matrix; the format does not
     change the run. run() picks the kernel from the number of nonzero
@@ -491,11 +487,13 @@ W = 8       # sweeps per slice: a slice is W moves per variable, one kernel call
 STILL = 2   # doublings with under a tenth of the weight moving that end the scan
 
 
-def _profile(walk_from, x0, scale, weight, budget):
+def _profile(walk_from, x0, scale, weight, budget, spent):
     """The scan: from a tenth of the scale, K slices per doubling of beta, recording at each doubling the weight
     mobility, the share of the weight carried by the variables on which consecutive slices' lowest states differ, to
-    STILL doublings with under a tenth moving or the budget. Returns the cold edge of each doubling, the mobility, the
-    lowest state as (energy, state) and the steps used."""
+    STILL doublings with under a tenth moving or the budget (spent[0], the run's work so far, the scan's included). A
+    generator, so that the scan can be cut: it yields the work of each doubling and the lowest state so far, as
+    (work, energy, state), and returns the cold edge of each doubling, the mobility, the lowest state as (energy,
+    state) and the steps the scan used."""
     walk = walk_from(x0)
     w = walk.w
     g = 2.0 ** (1.0 / K)
@@ -503,8 +501,8 @@ def _profile(walk_from, x0, scale, weight, budget):
     total = weight.sum()
     lowest, x_low = walk.energy(), x0
     betas, mob, used, still, last = [], [], 0, 0, None
-    while used + K * w <= budget and still < STILL:
-        low, moved = None, []
+    while spent[0] + K * w <= budget and still < STILL:
+        low, moved, w0 = None, [], walk.spent()
         for _ in range(K):
             e, st = walk.step(b, b * g)
             b *= g
@@ -513,9 +511,12 @@ def _profile(walk_from, x0, scale, weight, budget):
             last = st.copy()
             if low is None or e < low[0]:
                 low = (e, st)
-        used += K * w
+        dw = walk.spent() - w0
+        used += dw
+        spent[0] += dw
         if low[0] < lowest:
             lowest, x_low = low
+        yield dw, lowest, x_low
         betas.append(b)
         mob.append(float(np.mean(moved)) if moved else 0.5)
         still = still + 1 if mob[-1] * 10 <= 1 else 0
@@ -550,7 +551,7 @@ def _restart(walk_from, x, grid):
     lows = [walk.step(0.0, grid[0][0])] + [walk.step(b0, b1) for b0, b1 in grid]
     k = len(lows)
     states = [min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0])]
-    return [(e, st.copy()) for e, st in states], k * walk.w
+    return [(e, st.copy()) for e, st in states], walk.spent()
 
 
 # The loop is loop.c's (pfa_loop), the one every class runs under; here are its ctypes signature and the adapters that
@@ -579,14 +580,15 @@ class _Move:
         self.go, self.cost, self.take, self.cut, self.stalled = go, cost, take, cut, stalled
 
 
-def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None):
+def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0):
     """The class's first state, (energy, state, work), and its table of moves, run under the solver's one loop
     (pfa_loop in loop.c): the clock is the work the moves report, the budget its end. The cycle, the shares by gain,
     the hand-over (each move's take, its decision passed on) and the stall (each move's stalled, and `patience` slices
     in a row without a gain) are loop.c's. A pull that is not cut is a whole restart. The run also ends when a move
     whose pull has a known cost would not fit in what is left, and at an energy that reaches the target. unit is the
-    work of a nominal second; the other settings of the loop are fixed (see loop.c): a cycle of four nominal seconds,
-    a gain of 1 to start every move with, the floor under the gains a thousandth of it, no carry. With one move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as
+    work of a nominal second; carry is loop.c's balance for moves whose slices end late (0: forgiven at once); the other
+    settings of the loop are fixed (see loop.c): a cycle of four nominal seconds, a gain of 1 to start every move with,
+    the floor under the gains a thousandth of it. With one move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as
     its pulls in a row. books, a dict when given, gets the first state's work and energy ("first"), the work spent
     ("spent"), the best after every slice that lowered it ("log": (work, energy)) and the loop's books per move
     ("moves": work, slices, turns passed over, hand-overs taken, last share, last gain) and why the loop ended ("why":
@@ -651,7 +653,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
     out = (ctypes.c_double * (6 * n))()
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
-    why = _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), unit, 4.0, 1.0, 1e-3, 0, patience, giveup, int(budget), n, slices, takes, stalls,
+    why = _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), unit, 4.0, 1.0, 1e-3, carry, patience, giveup, int(budget), n, slices, takes, stalls,
                         None, None, ctypes.cast(out, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
@@ -670,35 +672,105 @@ def _pool_step(problem, restarts):
     return go
 
 
-def _solve(problem, budget, rng):
-    """run()'s first state and its move, for the loop (_drive), on a problem object (_Spins, _Cats, _Swap): the scan
-    from a random start is the first state; the move is a restart of the scan's length, melted from the best state
-    and annealed on the scan's schedule, its lowest states folded into the best state and the variables that still
-    differ annealed again. Returns the best state as the kernels hold it."""
+def _solve(problem, budget, rng, more=None):
+    """run()'s move, for the loop (_drive), on a problem object (_Spins, _Cats, _Swap): the scan from a random start,
+    a doubling of beta at a time (the move is cut, so the loop can stop it between doublings), then restarts of the
+    scan's length, each melted from the best state and annealed on the scan's schedule, its lowest states folded into
+    the best state and the variables that still differ annealed again. A restart is made only if it fits in what is
+    left of the budget. more, when given, more(problem, rng) -> a further move of the class, run beside the scan under
+    the one loop; the loop's carry then pays back the restarts' late ends, so the shares by gain hold over the run.
+    Returns the best state as the kernels hold it."""
     walk_from = lambda x: problem.walk(x, rng)
     x0 = problem.start(rng)
-    betas, mob, (energy, x_best), L = _profile(walk_from, x0, problem.scale(x0), problem.weight, budget)
-    schedule = lambda slices: _schedule(betas, mob, slices)
-    grid = schedule(max(1, L // (W * problem.n) - 1))
-    anneal = lambda S, x, e, steps: problem.reanneal(S, x, e, schedule, grid[-1][1], steps, rng)
-    steps_for = problem.steps_for(L)
+    spent = [0]   # the run's work so far: the scan's doublings and the restarts (what a restart's fit is read on)
+    scan = _profile(walk_from, x0, problem.scale(x0), problem.weight, budget, spent)
+    after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
 
     def restart(energy, x_best, rng):
-        states, steps = _restart(walk_from, x_best, grid)
+        states, steps = _restart(walk_from, x_best, after["grid"])
         states.append((energy, x_best))
         energy, x_best = _folded(problem.fold, states)
-        energy, x_best, re_steps = _reannealed(anneal, problem.fold, steps_for, energy, x_best, states)
+        energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, after["steps_for"], energy, x_best, states)
         return energy, x_best, steps + re_steps   # the re-anneals are paid for in the same currency
 
-    return _drive((energy, x_best, L), [_Move(restart, cost=L)], budget, rng)[1]
+    def go(energy, x, rng, left):
+        done = 0
+        while done == 0 or done < left:
+            if not after:   # the scan: one doubling more, or its end
+                try:   # the scan's lowest so far is its best, as any move's is, so the loop sees its gain as it goes
+                    w, e, xb = next(scan)
+                    done += w
+                    if e < energy:
+                        energy, x = e, xb.copy()
+                    continue
+                except StopIteration as end:
+                    betas, mob, (e, xb), L = end.value
+                schedule = lambda slices: _schedule(betas, mob, slices)
+                grid = schedule(max(1, L // (W * problem.n) - 1))
+                after.update(L=L, grid=grid, steps_for=problem.steps_for(L),
+                             anneal=lambda S, x, e, steps: problem.reanneal(S, x, e, schedule, grid[-1][1], steps, rng))
+                if e < energy:
+                    energy, x = e, xb
+                continue
+            if spent[0] + after["L"] > budget:   # a restart that would not fit is not made
+                break
+            energy, x, w = restart(energy, x, rng)
+            spent[0] += w
+            done += w
+        return energy, x, done
+
+    moves = [_Move(go, cut=True)]
+    if more is not None:   # its work counts in the run's work too (a restart's fit)
+        m = more(problem, rng)
+
+        def more_go(energy, x, rng, left):
+            energy, x, w = m.go(energy, x, rng, left)
+            spent[0] += w
+            return energy, x, w
+
+        def more_take(energy, x, rng):
+            taken, w = m.take(energy, x, rng)
+            spent[0] += w
+            return taken, w
+
+        moves.append(_Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
+    return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if more is not None else 0)[1]
 
 
 class _Slicer:
     """A walk advanced a slice at a time: step(b0, b1) anneals one slice of W sweeps from beta b0 to b1 and returns
-    its lowest (energy, state) over all the variables; energy() the walk's current energy; w the steps of a slice."""
+    its lowest (energy, state) over all the variables; step(b0, b1, flips), on a walk that takes it, a step of that
+    many flips instead; energy() the walk's current energy; w the steps of a slice; spent() the steps counted so far,
+    the flips made and extra(), the work the kernel reports beyond its flips in steps."""
 
-    def __init__(self, step, energy, w):
-        self.step, self.energy, self.w = step, energy, w
+    def __init__(self, step, energy, w, extra=None):
+        self._step, self.energy, self.w, self._extra, self.flips = step, energy, w, extra or (lambda: 0), 0
+
+    def step(self, b0, b1, flips=None):
+        if flips is None:
+            self.flips += self.w
+            return self._step(b0, b1)
+        self.flips += flips
+        return self._step(b0, b1, flips)
+
+    def spent(self):
+        return self.flips + self._extra()
+
+
+def _sums_flips(n, stored):
+    """The work of the sparse kernels' tree of weights (sums.c) that a flip's count does not hold, in flips, counted
+    from the code as the entries each reads against those a flip reads: a full computation of the tree (sums_build: the
+    n values scanned for their maximum, the n weights, the sums above them, 8 entries a sum, n 8/7 in all) and a
+    rejected draw (a walk down the levels, 8 entries a level, and the weight read). A flip recomputes the weights of the
+    flipped spin, its neighbours and a spin leaving the tabu list (the mean degree plus two), each with its sums up the
+    levels, updates its neighbours' fields (3 entries each: the index, the coupling, the field) and draws the next spin
+    down the levels. Returns (flips a rebuild, flips a rejected draw)."""
+    cnt, top = (n + 7) & ~7, 0
+    while cnt > 8:   # the tree's levels above the weights, as sums_new builds them
+        cnt, top = ((cnt >> 3) + 7) & ~7, top + 1
+    deg = stored / n
+    flip = (deg + 2) * (1 + 8 * top) + 3 * deg + 8 * (top + 1)
+    return (2 * n + 8 * n / 7) / flip, (8 * (top + 1) + 1) / flip
 
 
 def _spin_weight(couplings, fields):
@@ -749,23 +821,26 @@ class _Spins:
         phi, energy = self.half_fields(spins)
         energy_c = ctypes.c_double(energy)
         s = spins.astype(np.float32)
+        rebuild, reject = _sums_flips(n, len(self.stored[1])) if self.sparse else (0, 0)
+        charged = [0]
 
-        def step(b0, b1):
+        def step(b0, b1, flips=w):
             # the kernels' contract: the first half's lowest starts as the state and energy the slice starts from
-            first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.empty(2)
+            first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.zeros(4)
             s_first, s_late = s.copy(), np.empty(n, dtype=np.float32)
             args = (ctypes.byref(energy_c), ctypes.byref(first_c), s_first, ctypes.byref(late_c), s_late, marks,
                     int(rng.integers(1, 2**63)), self.lam, self.tenure)
             if self.sparse:
-                _lib.pfa_anneal_sparse_spin(*self.stored, phi, s, n, w, b0, b1, *args)
+                _lib.pfa_anneal_sparse_spin(*self.stored, phi, s, n, flips, b0, b1, *args)
+                charged[0] += marks[2] * rebuild + marks[3] * reject
             else:
                 noise_vec = -np.log(-np.log(rng.random(n)))
                 noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
                 first = int(np.argmax(4.0 * b0 * s.astype(np.float64) * phi + noise_vec))
-                _lib.pfa_anneal_spin(self.couplings, phi, s, noise, n, w, b0, b1, first, *args)
+                _lib.pfa_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args)
             return (first_c.value, s_first) if first_c.value <= late_c.value else (late_c.value, s_late)
 
-        return _Slicer(step, lambda: energy_c.value, w)
+        return _Slicer(step, lambda: energy_c.value, w, lambda: int(charged[0]))
 
     def sub(self, S, x):
         """The spins S as a problem of their own, the others fixed as in x and their couplings folded into the fields;
@@ -808,47 +883,60 @@ class _Spins:
         return x.astype(np.int8)
 
 
-def _cold_rule(problem):
-    """Whether run() makes the cold move on a spin problem, read from the problem alone: the array kernel runs it (the
-    kernel's own cost model, _use_sparse; the array kernel is also the only one on which the cold move is cheap), and the
-    fields weigh at least a coupling (the mean |h| over the spins at least the mean |J| over the nonzero couplings, one
-    coupling being the smallest energy a spin's couplings can carry). On the dense problems with fields measured, the cold
-    move reaches the best states in fewer flips than the scan and restarts; without fields, or on sparse problems, it
-    has not been shown to (see the README)."""
-    if problem.sparse:
-        return False
-    nonzero = np.count_nonzero(problem.couplings)
-    return nonzero > 0 and np.abs(problem.fields).sum() * nonzero >= np.abs(problem.couplings).sum() * problem.n
-
-
-def _cold(problem, budget, rng):
-    """run()'s cold move, the one move of the loop (_drive): one trajectory from a random start, at beta a million
-    times the start's scale and with a hard tabu whose tenure is drawn at every flip (the kernel's negative tenure),
-    continued slice after slice; the best state it passes through. Returns it as the kernels hold it."""
+def _cold_move(problem, rng):
+    """The cold move for spins, a move of the loop beside the scan and restarts: one trajectory at beta a million
+    times a random start's scale and with a hard tabu whose tenure is drawn at every flip (the kernel's negative
+    tenure), continued slice after slice (cut), the best state it passes through. Its take moves the trajectory to the
+    common best when that is lower than anything the trajectory has found itself (a best it found is behind it: taking
+    it back would undo the trajectory), at the kernel's set-up (n steps). Before its first slice it has found nothing
+    and takes nothing: the trajectory starts from its own random state, as the cold move alone does. It is stalled when
+    its own work since its own last new lowest is at least its own work from its start, or its last take, to that
+    lowest (the record law: a trajectory whose states were exchangeable would find no new lowest by that age with
+    chance 1/2); the loop then gives its time to the scan until the best falls (the offer brings it the lower state) or
+    its wait ends."""
     cold = copy.copy(problem)
     cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; the drawn tenure
     x0 = problem.start(rng)
     beta = 1e6 * problem.scale(x0)
-    walk = cold.walk(x0, rng)
+    walk = [cold.walk(x0, rng)]
+    own = [np.inf]   # the lowest energy the trajectory has found itself
+    age, low_at = [0], [0]   # its own work since its start or its last take, and that work at its last new lowest
+    # the flips of its next step, sized from the count of its last so that a step is charged one slice's work: a slice's
+    # flips where the walk charges nothing but its flips (the dense kernel); on the sparse kernel, whose tree's
+    # rebuilds are charged too and are not known before a step, the first step is two flips (the fewest a kernel's
+    # step takes: its schedule spreads beta over the flips less one)
+    flips = [2 if problem.sparse else walk[0].w]
 
     def go(energy, state, rng, left):
         done = 0
         while done < max(left, 1):
-            e, s = walk.step(beta, beta)
-            done += walk.w
+            w0 = walk[0].spent()
+            e, s = walk[0].step(beta, beta, flips[0])
+            c = walk[0].spent() - w0
+            done += c
+            age[0] += c
+            flips[0] = max(2, min(walk[0].w, flips[0] * walk[0].w // max(1, c)))   # the next step's charged work, one slice's
+            if e < own[0]:
+                own[0], low_at[0] = e, age[0]
             if e < energy:
                 energy, state = e, s.copy()
         return energy, state, done
 
-    return _drive((problem.half_fields(x0)[1], x0, 0), [_Move(go, cut=True)], budget, rng)[1]
+    def take(energy, state, rng):
+        if own[0] == np.inf or not energy < own[0]:   # before its first slice it keeps its own start
+            return False, 0
+        walk[0] = cold.walk(state, rng)
+        age[0] = low_at[0] = 0
+        return True, problem.n
+
+    return _Move(go, take=take, cut=True, stalled=lambda: age[0] - low_at[0] >= low_at[0])
 
 
 def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure):
-    """run() for spins, on validated input, with the couplings as _spin_form() returns them: the cold move where
-    _cold_rule() says so, the scan and restarts everywhere else."""
+    """run() for spins, on validated input, with the couplings as _spin_form() returns them: the scan and restarts and
+    the cold move, two moves of the one loop, the time between them the loop's shares by gain."""
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
-    move = _cold if _cold_rule(problem) else _solve
-    return problem.values(move(problem, num_steps, np.random.default_rng(seed)))
+    return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=_cold_move))
 
 
 def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure):

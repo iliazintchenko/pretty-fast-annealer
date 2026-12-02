@@ -264,14 +264,14 @@ each time it brings nothing, or when the moves still asked do no work.
 
 Every class runs under it. Max-SAT gives it three moves: its two kernels, the flips and the conflict-driven moves,
 which make the runs they made when the loop was written inside the Max-SAT file, and the fold of the good
-assignments the other two leave behind. Spins, variables with several
-values, exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the
-best, a step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall (see
-Colourings). Covers give it two moves, the exchange and a search on the complement (see Covers), each a kernel the
-loop cuts into slices that stop and resume without changing the run. Other second moves found for some classes (the
-partial legal colouring beside the complete one, the job shop's trajectory beside its pool, a cold trajectory beside
-the spins' melted restart) are registered with the loop in development and change results, so each goes in with a
-measurement of its own.
+assignments the other two leave behind. Spins give it two moves, the scan and the restarts from the best (one
+move, the scan its first slices) and a cold trajectory (see The cold move). Variables with several values,
+exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the best, a
+step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall (see Colourings).
+Covers give it two moves, the exchange and a search on the complement (see Covers), each a kernel the loop cuts into
+slices that stop and resume without changing the run. Other second moves found for some classes (the partial legal
+colouring beside the complete one, the job shop's trajectory beside its pool) are registered with the loop in
+development and change results, so each goes in with a measurement of its own.
 
 ## Each class against its own solver
 
@@ -352,13 +352,18 @@ has this advantage.
 **Long anneals.** Late in the anneal, what counts is how far the state still moves without climbing. Held at the same
 low temperature (PFA at β, SA at 2β, see Equilibrium), PFA sits lower in energy than SA and still drifts further from where it started.
 
-**The cold move.** On a dense problem whose fields weigh at least a coupling, as a QUBO's do, run() makes one
-trajectory at a temperature low enough that every flip is the best one, held off its own recent flips by a hard tabu
-whose tenure is drawn at every flip, instead of the scan and restarts. The rule reads two scales of the problem: the
-kernel's own choice of the array layout, and the mean field against the mean coupling. On the problems of this kind
-measured, the trajectory reaches the best states in fewer flips; with a short budget of flips it ends lower, and with
-a long one the two end level. At equal time it still ended lower, on both families measured, at a short budget.
-Without fields, or on sparse problems, it has not been shown to do better.
+**The cold move.** On spins the loop runs a second move beside the scan and restarts: one trajectory at a
+temperature low enough that every flip is the best one, held off its own recent flips by a hard tabu whose tenure is
+drawn at every flip. It starts from its own random state. It moves to the best state only when the other move has
+lowered it below anything the trajectory found itself, since a best it found is behind it. It sits out (the loop's
+stall) when its own work since its last new lowest is at least its work up to that lowest: by that age, a trajectory
+whose states were exchangeable would have found a new lowest with even chance. The loop's shares by gain divide the
+time between the two moves, so no rule read from the problem chooses between them. On dense problems whose fields
+weigh at least a coupling, as a QUBO's do, the trajectory reaches the best states in fewer flips than the scan and
+restarts. The pair replaced a rule that ran the trajectory alone on those problems and the scan and restarts alone on
+every other. Against that rule it was not worse on any family measured: dense and sparse, with strong fields, weak
+ones and none, at short and long budgets, at equal time. On the sparse kernel the clock also counts the work of the
+kernel's tree of weights that a flip's count does not hold, so each move's slices are charged at their cost.
 
 ## Implementation
 
