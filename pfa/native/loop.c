@@ -44,7 +44,11 @@
 //       going back to one at a gain of its own. When every move is stalled, the one whose wait is shortest is
 //       asked again at once (the waits go on doubling, so the loop spends less and less on moves that bring
 //       nothing, and never stops before the budget); with `giveup` the loop ends instead (LOOP_STALLED) and what a
-//       fresh start is, is the class's.
+//       fresh start is, is the class's. A wait is a count of work: when a move is out at the end of the second
+//       cycle in a row in which the moves asked did no work, the clock would never reach its wait, so the moves out
+//       are asked again rather than the loop ending (once in an idle stretch). A stalled move whose only partners do
+//       no work is then asked again at every idle stretch: there the loop no longer spends less and less on it, since
+//       nothing else can use the time.
 //   The end. The count reaching `end`, or stop() (the class's target reached, its optimum proven, a wall deadline),
 //       both read at the top of a cycle: a cycle that began is finished, every move seeing the end in its own slice,
 //       whose `until` is never past `end` (a slice asked for after the end is given none); with `midstop`, stop() is
@@ -210,7 +214,7 @@ static inline int loop_gone(const Loop *L, const LoopMove *m) { return (m->once 
 #define LOOP_CYCLES 8
 // The loop. Returns why it ended (LOOP_*).
 static int loop_run(Loop *L) {
-    int n = L->n, idle = 0; long paid0;
+    int n = L->n, idle = 0, woken = 0; long paid0;
     // With two moves or more, a cycle is at most an eighth of what is left of the budget when the loop starts: the
     // first cycle, at equal shares in the table's order, is then an eighth of the run, and the measured gains set the
     // rest, however short the budget (with a cycle longer than the run, the table's order was the schedule). A cycle of
@@ -262,9 +266,17 @@ static int loop_run(Loop *L) {
             continue;
         }
         // two cycles in a row in which no move counted any work and no balance was paid: nothing more can happen (a
-        // cycle in which every move sits out its balance is not idle: the balances fall, and a move works again)
-        if (L->clock(L->ctx) == at_top && L->paid == paid0 && ++idle >= 2) return LOOP_STALLED;
-        if (L->clock(L->ctx) != at_top || L->paid != paid0) idle = 0;
+        // cycle in which every move sits out its balance is not idle: the balances fall, and a move works again).
+        // Unless a move is out: its wait is a count of work, which an idle clock never reaches, so the moves out are
+        // asked again, once in an idle stretch (until the clock moves); idle again after that, the loop ends.
+        if (L->clock(L->ctx) == at_top && L->paid == paid0 && ++idle >= 2) {
+            int woke = 0;
+            if (!woken) for (int i = 0; i < n; i++) { LoopMove *m = &L->moves[i]; if (m->out && !loop_gone(L, m)) { m->out = 0; m->wake = 0; woke = 1; } }
+            if (!woke) return LOOP_STALLED;
+            woken = 1; idle = 0;
+            continue;
+        }
+        if (L->clock(L->ctx) != at_top || L->paid != paid0) idle = woken = 0;
         if (n > 1) loop_shares(L);
     }
 }
