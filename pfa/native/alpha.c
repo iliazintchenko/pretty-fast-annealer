@@ -31,10 +31,7 @@ static double alpha_tree(int n, const double *x, const double *y, int round_mode
         in[u] = 1; order[it] = u;
         if (parent[u] >= 0) { deg[u]++; deg[parent[u]]++; L += key[u]; }
         int next = -1;
-        for (int j = 0; j < n; j++) {   // u's distances, as one loop the compiler can vectorize
-            double dx = x[u] - x[j], dy = y[u] - y[j], r = sqrt(dx * dx + dy * dy);
-            row[j] = (float)(round_mode == 1 ? floor(r + 0.5) : round_mode == 2 ? ceil(r) : r);
-        }
+        for (int j = 0; j < n; j++) row[j] = (float)tour_dist(x, y, round_mode, u, j);   // u's distances, one loop to vectorize
         for (int j = 0; j < n; j++) {   // keys lowered from u; the next city, the first of least key
             if (j == s || in[j]) continue;
             double w = row[j] + pi[u] + pi[j];
