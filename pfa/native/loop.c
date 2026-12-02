@@ -186,11 +186,9 @@ static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), v
     }
 }
 
-static inline double loop_now(const Loop *L) { return (double)L->clock(L->ctx) / L->unit; }   // the clock in nominal seconds
-
 // The count at which a slice of `ask` nominal seconds that starts at the count w1 ends: the first count whose
-// nominal time is `ask` past w1's (so "the clock reads less than t1 + ask" and "the count is under this" are one
-// test). UINT64_MAX when ask is infinite.
+// nominal time is `ask` past w1's (so "the clock reads less than w1's time + ask" and "the count is under this" are
+// one test). UINT64_MAX when ask is infinite.
 static uint64_t loop_until(const Loop *L, uint64_t w1, double ask) {
     double until = (double)w1 / L->unit + ask;
     if (!(until * L->unit < 1.8e19)) return UINT64_MAX;
