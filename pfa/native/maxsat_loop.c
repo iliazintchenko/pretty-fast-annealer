@@ -10,11 +10,11 @@
 // one, it is the flip kernel's own start, before the conflict-driven side is loaded. Then cycles of 4 s: a slice of the flip kernel, and
 // a slice of conflict-driven moves in the order of TT-Open-WBO-Inc's SAT stage: Polosat (each soft clause the best
 // falsifies tried satisfied) while it yields 2.5 improving models a second, judged once it has run a second in all;
-// Mrs. Beaver passes (the soft clauses in an order, each held satisfied if it can be under those held before) while
-// twice the soft clauses times the cost is a million or more, or until they stall where the bound can be built; then
-// the cost bound, an output of a totalizer over the
+// then Mrs. Beaver passes (the soft clauses in an order, each held satisfied if it can be under those held before);
+// beside them, a second move of the loop where a totalizer fits, sharing the kernel's part of the cycle by falls: the
+// cost bound, an output of a totalizer over the
 // relaxation variables assumed false, until a model or the refutation that proves the best optimal. Before any of
-// these, when the bound's encoding is too large (the passes' condition), the disjoint cores: every soft clause
+// these, when the bound's encoding is large (LP_CORES_FROM) or there are weights, the disjoint cores: every soft clause
 // assumed satisfied, the refutation's failed assumptions a core, soft clauses that cannot all hold, which is trimmed
 // and assumed no longer, until a model, which satisfies every soft clause outside the cores (the first phase of the
 // core-guided solvers: Fu and Malik; Marques-Silva and Planes' MSU3; the disjoint-core phase of RC2). The moves (the
@@ -39,9 +39,7 @@
 #include "loop.c"
 
 #define LP_TOT 3000000             // soft clauses times cost above which no totalizer is built
-#ifndef LP_PASSES
-#define LP_PASSES 1000000          // twice the soft clauses times (cost - 1) from which the passes run in place of the bound, the cores first
-#endif
+#define LP_CORES_FROM 1000000      // twice the soft clauses times (cost - 1) from which the cores' stage is entered
 #define LP_CALL 1000               // conflicts of one Polosat or pass call
 #define LP_BOUND 20000             // of one call under the bound
 #define LP_CORE 5000               // of one call of the cores' stage after the first, which has LP_CALL
@@ -49,8 +47,6 @@
 #ifndef LP_LUCKY
 #define LP_LUCKY 1000000000         // work of the first search after which, without a model, the lucky assignments are tried (0: never)
 #endif
-#define LP_HAND 200                // pass calls in a row without a better best after which the bound takes over, where its totalizer fits,
-#define LP_HAND_WORK 2000000000ULL // or that much work of the passes' calls in a row without a better best, whichever comes first
 #define LP_SEC 1e9                 // work units of one nominal second (a unit of MS_W_*, CD_W_*, LP_W_* is about a nanosecond on a mid-sized instance)
 #define LP_FLIP_LEAST 0.05         // nominal seconds: the flip move's shortest slice (loop.c's least)
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
@@ -59,7 +55,7 @@
 #define LP_SW(P, s) ((P)->sw ? (P)->sw[s] : 1)   // soft clause s's weight
 #define LP_UNITS(P) ((P)->coarse ? (P)->cub : (P)->best / (P)->gcd)   // the cost in the totalizer's units (at a coarse resolution: the bound's own count)
 #define LP_FITS(P) ((double)(P)->nleaf * (double)LP_UNITS(P) <= LP_TOT)   // the bound's totalizer can be built
-#define LP_BIG(P) ((P)->weighted || 2.0 * (double)(P)->nleaf * (double)(LP_UNITS(P) - 1) >= LP_PASSES)   // the passes, the cores before them: the bound's encoding too large, or weights (the passes then hold the heaviest clauses first and come before the bound whatever its size)
+#define LP_BIG(P) ((P)->weighted || 2.0 * (double)(P)->nleaf * (double)(LP_UNITS(P) - 1) >= LP_CORES_FROM)   // the cores' stage is entered: the bound's encoding large, or weights
 #define LP_W_VAR 2                 // the loop's own work: a variable of a pass over an assignment or a list of soft clauses,
 #define LP_W_LIT 3                 // a literal of a pass over the soft clauses,
 #define LP_W_ELIM 4                // a literal read by the preprocessing (its ticks)
@@ -80,11 +76,10 @@ typedef struct {
     double polo_ran;                                    // nominal seconds Polosat has run
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
     int64_t gcd0, nleaf0, cub, res_max, lv_no; int coarse;   // the bound's resolution (lp_level): gcd and nleaf as first computed; the coarse cost the bound stands at; the resolution refuted (0: none); the best at which no level fitted (-1: none); gcd is a resolution coarser than gcd0
-    int nopass; int64_t pstreak; uint64_t pswork;      // the passes are over for good (the bound took over); pass calls in a row without a better best, and their work
     const int64_t *sw; int weighted; int64_t lb;        // the soft clauses' weights (NULL: all one), whether they differ; the cores' lower bound
     int64_t gcd, nleaf;                                 // the weights' greatest common divisor (1 without weights); the totalizer's leaves, a soft clause weight/gcd of them
     uint64_t core_end, call_end;                        // the work the stage ends at (0: not begun); the work a conflict-driven call ends at (UINT64_MAX: the run's)
-    uint64_t until, cd_open, probe_w; int cut;          // the conflict-driven slice's until (UINT64_MAX outside one); the opening that move names
+    uint64_t until, cd_open, probe_w, open[2]; int cut; // the conflict-driven slice's until (UINT64_MAX outside one); the opening the move under way names
                                                         // (loop.c: twice the work its step a slice's end cut has taken, 0 after a step that ended); the
                                                         // probe's work so far; the last call was cut at the slice's until (made again, first, next slice)
     CD *cd; int root;                                   // the conflict-driven side; the totalizer's first output, -1 before it is built
@@ -92,7 +87,7 @@ typedef struct {
     int64_t best; uint8_t *bx, *bsat; int bsat_ok, pref_ok;   // the best cost (-1: none) and assignment, the soft clauses it satisfies
     uint8_t *x, *xsat, *pref;                           // a model over the conflict-driven side's variables, the soft clauses it satisfies, the forced values
     int32_t *as, *rem;                                  // assumptions, Polosat's list
-    int polo_off, mid, pos, pass, nheld; int64_t bad;   // the stage's place: Polosat over, a pass under way, its position, passes done
+    int polo_off, pos, pass, nheld; int64_t bad;        // Polosat over; the pass under way: its position, passes done
     int32_t *order, *ord, *held, *tmp; uint8_t *csat, *osat;   // the passes' order, this pass's, the clauses held; satisfied by the pass's model, by the best when Polosat ended
     MS *ms; int64_t *kw; uint8_t *fx; int64_t jumps;    // the flip trajectory, its weights (0 hard, 1 soft), its best assignment, its moves
     double *trace; long ntrace, ktrace;
@@ -284,7 +279,7 @@ static int lp_tot(LP *P, int cap, uint64_t words) {
 // it does the run is as without this. A model under a coarse bound need not cost less than the best: it is recorded
 // only if it does, and the bound moves below its coarse cost either way. A refutation at a coarse level proves
 // nothing about the best: the level is over, a finer one is taken if one fits now (the coarse cost has fallen
-// since), and otherwise the passes run again. Returns whether the bound can be built; sets gcd, nleaf, coarse, cub.
+// since), and otherwise the bound is not ready (its move, below) until one does. Returns whether the bound can be built; sets gcd, nleaf, coarse, cub.
 static int lp_level(LP *P) {
     if (P->root >= 0) return 1;
     P->gcd = P->gcd0; P->nleaf = P->nleaf0; P->coarse = 0;   // a level set by an earlier call and not built is chosen again from the best as it is now
@@ -302,40 +297,30 @@ static int lp_level(LP *P) {
     return 0;
 }
 // The coarse level is over (refuted, or its count at zero): its totalizer is used no longer (its clauses stay, they
-// only imply its outputs), a finer level is taken if one fits, and otherwise the passes run again.
+// only imply its outputs), and a finer level is taken if one fits.
 static void lp_level_end(LP *P) {
     P->res_max = P->gcd; P->root = -1; P->coarse = 0; P->pref_ok = 0; P->gcd = P->gcd0; P->nleaf = P->nleaf0;
-    if (!lp_level(P)) { P->nopass = 0; P->pstreak = 0; P->pswork = 0; }
+    lp_level(P);
 }
 
 
-// One improving attempt from the best: under the bound, cost < best, when the totalizer is there or fits; else one
-// soft clause the best falsifies tried satisfied. 1 if the best improved, 0 if it is proven optimal, -1 otherwise.
+// One improving attempt from the best under the bound, cost < best, its totalizer built first if not yet (lp_level
+// has found one that fits). 1 if the best improved, 0 if it is proven optimal, -1 otherwise.
 static int lp_bound(LP *P) {
-    int32_t a; int r, bounded = lp_level(P);
-    if (bounded) {
-        if (P->root < 0) {
-            double t = lp_wall(P); uint64_t na = P->cd->na;
-            P->root = lp_tot(P, (int)LP_UNITS(P) + 1, lp_left_in(P, 4 * CD_W_WORD));
-            P->x = realloc(P->x, (size_t)P->cd->n); P->pref = realloc(P->pref, (size_t)P->cd->n);
-            P->pref_ok = 0; P->t_cd += lp_wall(P) - t; P->lwork += 4 * CD_W_WORD * (P->cd->na - na);
-            if (P->root < 0) { P->ended = 1; return -1; }   // cut at the run's end: no bound (its clauses only imply its outputs)
-        }
-        a = 2 * (P->root + (int)LP_UNITS(P) - 1) + 1;
-        r = lp_solve(P, &a, 1, LP_BOUND);
-        if (P->cut) return -1;   // cut at the slice's end: the same call at the next slice
-    } else {
-        lp_bsat(P);
-        int64_t nf = 0; for (int t = 0; t < P->ns; t++) nf += !P->bsat[t];
-        int64_t k = P->calls % nf; int s = 0;
-        for (;; s++) if (!P->bsat[s] && k-- == 0) break;
-        a = lp_keep(P, s);
-        r = lp_solve(P, &a, 1, LP_CALL);
-        if (P->cut) return -1;   // cut at the slice's end, not counted as a call: the same clause at the next slice
+    int32_t a; int r;
+    if (P->root < 0) {
+        double t = lp_wall(P); uint64_t na = P->cd->na;
+        P->root = lp_tot(P, (int)LP_UNITS(P) + 1, lp_left_in(P, 4 * CD_W_WORD));
+        P->x = realloc(P->x, (size_t)P->cd->n); P->pref = realloc(P->pref, (size_t)P->cd->n);
+        P->pref_ok = 0; P->t_cd += lp_wall(P) - t; P->lwork += 4 * CD_W_WORD * (P->cd->na - na);
+        if (P->root < 0) { P->ended = 1; return -1; }   // cut at the run's end: no bound (its clauses only imply its outputs)
     }
+    a = 2 * (P->root + (int)LP_UNITS(P) - 1) + 1;
+    r = lp_solve(P, &a, 1, LP_BOUND);
+    if (P->cut) return -1;   // cut at the slice's end: the same call at the next slice
     if (r == 1) {
         int64_t cost = lp_mask(P, P->xo, P->xsat); int over = 0;
-        if (bounded && P->coarse) {   // the bound moves below this model's coarse cost, whether or not the model is a better assignment
+        if (P->coarse) {   // the bound moves below this model's coarse cost, whether or not the model is a better assignment
             int64_t units = 0;
             for (int s = 0; s < P->ns; s++) if (!P->xsat[s]) units += P->sw[s] / P->gcd;
             assert(units < P->cub);
@@ -346,8 +331,8 @@ static int lp_bound(LP *P) {
         if (over) lp_level_end(P);
         return better ? 1 : -1;
     }
-    if (r == 0 && bounded && P->coarse) { lp_level_end(P); return -1; }   // refuted at a coarse level: no proof of anything about the best
-    return r == 0 && bounded ? 0 : -1;
+    if (r == 0 && P->coarse) { lp_level_end(P); return -1; }   // refuted at a coarse level: no proof of anything about the best
+    return r == 0 ? 0 : -1;
 }
 
 // Polosat until `until` (a count of the clock, lp_work, as every `until` below: the loop's, loop.c): epochs over the soft clauses the best falsifies, the last
@@ -393,10 +378,8 @@ static inline uint32_t lp_rnd(LP *P, uint32_t n) { return (uint32_t)(((rng_next(
 // the best, and held if a model comes back, which becomes the pass's model, given up otherwise; the pass ends when as
 // many are given up as the best costs. Passes 0 and 1 of every four start from the best and after each model move the
 // clauses it satisfies to the front; the others start from the best Polosat ended with. The order is reversed between
-// passes, shuffled before every fourth. Returns 1 when the pass is over. After LP_HAND calls in a row without a better
-// best, when the bound's totalizer fits (soft clauses times cost at most LP_TOT), the passes end for good and the
-// bound takes over (Aperture's forced handover): on the instances that end in the passes with a few units left, the
-// passes stall for hundreds of calls while the bound from the same assignment still finds better.
+// passes, shuffled before every fourth. Returns 1 when the pass is over. How long the passes run against the bound is
+// the loop's (two moves: the passes after Polosat, and the bound), not a hand-over of the class's.
 static int lp_beaver(LP *P, uint64_t until) {
     int ns = P->ns, front = P->pass % 4 < 2;
     if (P->pos == 0) {
@@ -409,24 +392,17 @@ static int lp_beaver(LP *P, uint64_t until) {
         int i = P->ord[P->pos++];
         P->held[P->nheld] = lp_keep(P, i);
         if (P->csat[i]) { P->nheld++; continue; }
-        uint64_t w1 = lp_work(P);
         int r = lp_solve(P, P->held, P->nheld + 1, LP_CALL);
         if (P->cut) { P->pos--; return 0; }   // cut at the slice's end: this clause again, first, at the next slice
         if (r == 1) {
             P->nheld++; if (front) P->lwork += LP_W_VAR * (uint64_t)(ns - P->pos);
-            if (lp_record(P, lp_mask(P, P->xo, P->csat), P->xo, 3)) { P->pstreak = 0; P->pswork = 0; } else P->pstreak++;
+            lp_record(P, lp_mask(P, P->xo, P->csat), P->xo, 3);
             if (front) {
                 int k = P->pos, nt = 0;
                 for (int j = P->pos; j < ns; j++) { int s = P->ord[j]; if (P->csat[s]) P->ord[k++] = s; else P->tmp[nt++] = s; }
                 memcpy(P->ord + k, P->tmp, (size_t)nt * sizeof *P->ord);
             }
-        } else { P->pstreak++; if ((P->bad += LP_SW(P, i)) >= P->best) P->pos = ns; }
-        if (P->pstreak) P->pswork += lp_work(P) - w1;
-        // the passes stall and the bound can be built: the bound from here. A stall is LP_HAND calls or LP_HAND_WORK of
-        // their work in a row without a better best, whichever first: a call's cost varies by orders of magnitude from
-        // file to file (a pass call on nine million hard clauses against one on a few thousand), and Aperture's forced
-        // hand-over counts iterations of its own; the work is what the run pays.
-        if ((P->pstreak >= LP_HAND || (P->pstreak && P->pswork >= LP_HAND_WORK)) && lp_level(P)) { P->nopass = 1; break; }
+        } else if ((P->bad += LP_SW(P, i)) >= P->best) P->pos = ns;
     }
     if (P->pos < ns) return 0;
     P->pass++; P->pos = 0;
@@ -492,7 +468,7 @@ static int lp_long(const LP *P) {
     return 0;
 }
 
-// The conflict-driven moves until `until`, their place kept. Returns 0 once the best is proven optimal.
+// The cores' stage, Polosat and then the passes until `until`, their place kept. Returns 0 once the best is proven optimal.
 static int lp_moves(LP *P, uint64_t until) {
     if (!P->cores_off && !P->ncores && !LP_BIG(P)) P->cores_off = 1;   // the bound's encoding fits: no cores
     if (P->cores_off && !P->core_end) cd_probe_drop(P->cd);   // a probe cut at a slice's end and not taken up (the best fell under LP_BIG's line since): its assumptions off the trail
@@ -529,10 +505,7 @@ static int lp_moves(LP *P, uint64_t until) {
         P->polo_off = slow || (lp_work(P) < until && !lp_over(P));   // too slow, or an epoch without gain: over for good
         if (P->polo_off) { lp_bsat(P); memcpy(P->osat, P->bsat, (size_t)P->ns); }
     }
-    while (lp_work(P) < until && !lp_over(P) && !lp_hit(P)) {
-        if (!P->nopass && (P->mid || LP_BIG(P))) P->mid = !lp_beaver(P, until);
-        else if (lp_bound(P) == 0) return 0;
-    }
+    while (P->polo_off && lp_work(P) < until && !lp_over(P) && !lp_hit(P)) lp_beaver(P, until);
     return 1;
 }
 
@@ -611,17 +584,25 @@ static double lp_flip_slice(void *ctx, uint64_t until) {
     P->t_flip += lp_wall(P) - t;
     return (double)(b0 - P->best);
 }
-// The conflict-driven side as a move: its moves in their order until `until`, their place kept; it reads the best by
-// itself (the forced values, lp_prefer, when the best changed), so it has no hand-over. A slice that proves the best
-// optimal ends the run (lp_stop).
-static double lp_cd_slice(void *ctx, uint64_t until) {
-    LP *P = ctx; int64_t b0 = P->best;
-    P->until = until;
-    P->done = !lp_moves(P, until);
-    P->until = UINT64_MAX;
+// The kernel's two moves, one group of the loop (one kernel), each with the opening its own last cut names: 0 the
+// conflict-driven moves in their order (lp_moves); 1 the bound, ready once Polosat is over where a totalizer fits
+// (lp_level). Both read the best by themselves (the forced values, lp_prefer), so neither has a hand-over. How the
+// kernel's part of the cycle goes between the passes and the bound is the loop's share by their falls. The bound's
+// totalizer is built in its first slice, uncut, as before. A slice that proves the best optimal ends the run (lp_stop).
+static double lp_kslice(LP *P, int k, uint64_t until) {
+    int64_t b0 = P->best;
+    P->cd_open = P->open[k]; P->until = until;
+    if (k == 0) P->done = !lp_moves(P, until);
+    else while (lp_work(P) < until && !lp_over(P) && !lp_hit(P) && lp_level(P))
+        if (lp_bound(P) == 0) { P->done = 1; break; }
+    P->until = UINT64_MAX; P->open[k] = P->cd_open;
     return (double)(b0 - P->best);
 }
-static uint64_t lp_cd_opening(void *ctx) { return ((LP *)ctx)->cd_open; }   // the step a slice's end cut, at twice its work
+static double lp_cd_slice(void *ctx, uint64_t until) { return lp_kslice(ctx, 0, until); }
+static double lp_bound_slice(void *ctx, uint64_t until) { return lp_kslice(ctx, 1, until); }
+static uint64_t lp_cd_opening(void *ctx) { return ((LP *)ctx)->open[0]; }   // the step a slice's end cut, at twice its work
+static uint64_t lp_bound_opening(void *ctx) { return ((LP *)ctx)->open[1]; }
+static int lp_bound_ready(void *ctx) { LP *P = ctx; return P->polo_off && lp_level(P); }
 static uint64_t lp_clock(void *ctx) { return lp_work(ctx); }
 // The fold as the loop's third move. A slice folds into the loop's best, one fold each, while the clock is under
 // `until` and the budget holds: the state the trajectory's last try ended in, the lowest model the conflict-driven side
@@ -757,8 +738,10 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     P->relaxed = calloc(sz, 1); P->cas = malloc(sz * sizeof *P->cas);
 
     // without a hard clause the first assignment is the flip kernel's, from its own start, at once
-    LoopMove flip_move = {"flips", P, lp_flip_slice, lp_flip_take, NULL, LP_FLIP_LEAST}, cd_move = {"conflict-driven", P, lp_cd_slice, NULL, NULL, 0}, fold_move = {"fold", P, lp_fold_slice, NULL, NULL, 0};
-    flip_move.opening = lp_flip_opening; cd_move.opening = lp_cd_opening;   // the steps each cannot cut, added to its slice (loop.c)
+    LoopMove flip_move = {"flips", P, lp_flip_slice, lp_flip_take, NULL, LP_FLIP_LEAST}, fold_move = {"fold", P, lp_fold_slice, NULL, NULL, 0},
+             cd_move = {"conflict-driven", P, lp_cd_slice, .opening = lp_cd_opening, .group = 1},
+             bound_move = {"bound", P, lp_bound_slice, .ready = lp_bound_ready, .opening = lp_bound_opening, .group = 1};
+    flip_move.opening = lp_flip_opening;   // the steps each cannot cut, added to its slice (loop.c)
     Loop Lo;
     if (!nh && !(flags & LP_F_CD) && !lp_over(P)) {   // one slice of the flip move before the cycle (its books start with the cycle, below)
         loop_init(&Lo, lp_clock, lp_stop, P, LP_SEC, P->wend, &flip_move, 1);
@@ -841,16 +824,14 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
         P->t_cd = lp_wall(P);
     }
     if (P->best >= 0) {
-        // the loop (loop.c) over the three moves: the cycle, the shares by gain and the hand-over's rule are its own.
-        // LP_F_FLIP: the flip move alone, a cycle a slice. LP_F_CD: the conflict-driven move alone in one uncut slice.
-        LoopMove mv[3]; int nm = 0;
+        // the loop (loop.c) over the moves: the cycle, the shares by gain and the hand-over's rule are its own.
+        // LP_F_FLIP: the flip move alone, a cycle a slice. LP_F_CD: the kernel's two moves alone.
+        LoopMove mv[4]; int nm = 0;
         if (!(flags & LP_F_CD)) mv[nm++] = flip_move;
-        if ((flags & LP_F_CD) || !(flags & LP_F_FLIP)) mv[nm++] = cd_move;
+        if ((flags & LP_F_CD) || !(flags & LP_F_FLIP)) { mv[nm++] = cd_move; mv[nm++] = bound_move; }
         if (P->fold) mv[nm++] = fold_move;
         loop_init(&Lo, lp_clock, lp_stop, P, LP_SEC, P->wend, mv, nm);
-        Lo.cycle = LP_CYCLE;
-        if (flags & LP_F_CD) loop_slice(&Lo, &mv[0], INFINITY);
-        else { P->cycling = 1; loop_run(&Lo); }
+        Lo.cycle = LP_CYCLE; P->cycling = 1; loop_run(&Lo);
         done = P->done;
         memcpy(best_out, P->bx, (size_t)n);
     }
