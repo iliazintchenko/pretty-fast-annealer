@@ -108,7 +108,6 @@ typedef struct CD {
     uint64_t work;                 // CD_W_*
     uint64_t run_end;              // the count at the run's end as its class reads it (UINT64_MAX: none): a rebuild of the
     int spent;                     // database that cannot end before it is not begun, the call ends and spent is set
-    int cut;                       // the last cd_propagate_until stopped at its work_end before its last assumption
 } CD;
 
 #define CD_FIT(p, cap, need) do { if ((uint64_t)(need) > (uint64_t)(cap)) { (cap) = 2 * (need) + 2; \
@@ -763,13 +762,12 @@ void pfa_cd_model(CD *S, uint8_t *val) { memcpy(val, S->model, (size_t)S->n); }
 // reads as none.
 static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t *val_out, uint64_t work_end) {
     assert(S->nlim == 0);
-    int ok = S->ok, i = 0;
-    for (; i < nassume && ok && S->work + CD_UNDO0(S) + CD_W_VAR * (uint64_t)(S->n + nassume) <= work_end; i++) {
+    int ok = S->ok;
+    for (int i = 0; i < nassume && ok && S->work + CD_UNDO0(S) + CD_W_VAR * (uint64_t)(S->n + nassume) <= work_end; i++) {
         int32_t p = assume[i];
         if (S->val[p] == 0) ok = 0;
         else if (S->val[p] == 2) { cd_newlevel(S); cd_enqueue(S, p, CD_NONE, S->nlim); ok = cd_propagate(S) == CD_NONE; }
     }
-    S->cut = ok && i < nassume;
     for (int v = 0; v < S->n; v++) val_out[v] = S->val[2 * v];
     CD_WORK(S, VAR, S->n + nassume);
     cd_cancel(S, 0, 0);
@@ -784,20 +782,15 @@ static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t
 // occurrence once and each clause at most twice more: linear in the formula, where the watches' search for a replacement reads a long clause from its third
 // literal at every visit. Whether unit propagation meets a conflict does not depend on its order, so the answer is
 // the watches' wherever both run to the end. Counted with the kernel's weights: the arena read twice, to count and to
-// fill (WORD a word each time), the per-literal arrays passed over four times, their zeroing (the calloc), their sums,
-// the fill positions' copy and the values' copy (VAR an entry), each occurrence listed and each visited (WATCH), each literal set (PROP), each
+// fill (WORD a word each time), the per-literal arrays passed over three times, their sums, the fill positions' copy
+// and the values' copy (VAR an entry), each occurrence listed and each visited (WATCH), each literal set (PROP), each
 // literal read for a unit (LIT). Given up, reading as no conflict, once the count has passed work_end (UINT64_MAX:
 // none); its reading and its lists are not begun when their counts would pass it.
-// The counts' reading and lists, known before they are made (the occurrences at most the arena's words): what the
-// watches are given first when both could serve (maxsat_loop.c, the probe).
-static uint64_t cd_counts_bound(const CD *S) {
-    return 2 * CD_W_WORD * S->na + 8 * CD_W_VAR * (uint64_t)S->n + CD_W_WATCH * S->na;
-}
 static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t work_end) {
     assert(S->nlim == 0);
     if (!S->ok) return 0;
-    if (S->work > work_end || work_end - S->work < CD_W_WORD * S->na + CD_W_VAR * 2 * (uint64_t)S->n) return 1;
-    CD_WORK(S, WORD, S->na); CD_WORK(S, VAR, 2 * (uint64_t)S->n);   // the first read, and the counts zeroed
+    if (S->work > work_end || work_end - S->work < CD_W_WORD * S->na) return 1;
+    CD_WORK(S, WORD, S->na);
     uint32_t nc = 0; uint64_t nocc = 0; uint32_t *ostart = calloc(2 * (size_t)S->n + 1, sizeof *ostart);
     for (uint64_t at = 0; at < S->na; ) {   // the clauses not satisfied at level 0, and their literals not false
         uint32_t *h = S->arena + at, n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1); int sat = 0;
