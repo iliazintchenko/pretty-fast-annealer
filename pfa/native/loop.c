@@ -88,12 +88,16 @@
 //       whose `until` is never past `end` (a slice asked for after the end is given none); with `midstop`, stop() is
 //       read before every slice, for moves that do not know the class's target. A move that can run only at times
 //       says so through `ready`: one not ready is passed over that cycle.
+//   The fall log. Off unless a caller opens it (pfa_loop_log): every slice of every loop then writes one line, for
+//       readers of a run (which move fell when, what it was given and took, the share it held). The loop's choices
+//       never read it.
 // The defaults of loop_init() are the Max-SAT cycle's (maxsat_loop.c: the flips, the conflict-driven moves and the
 // fold): a cycle of 4 nominal seconds, gains started at 1 unit of cost a second with a floor of a thousandth under
 // them, halves for the smoothing, no ledger, no patience.
 #ifndef PFA_LOOP_C
 #define PFA_LOOP_C
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -143,10 +147,28 @@ typedef struct Loop {
     long paid;                    // turns sat out that paid some of a balance (carry): progress, though the clock does not move
     int cycling;                  // loop_run is under way: a move's opening is added to its slices there, not to a slice the class makes outside the cycle
     int grouped;                  // the class names groups (loop_groups): the cycle's parts are handed out by group
+    long log_id, log_cycle;       // the fall log's number for this loop (its order in the process) and the cycle under way (0: before loop_run)
 } Loop;
+
+// The fall log (above): NULL, off. pfa_loop_log(path) opens `path` for appending (one path per process: several
+// processes appending to one file can interleave), pfa_loop_log(NULL) closes it. One line a slice, after the slice's
+// books: the loop, the cycle (0: a slice the class made before the cycle), the move's index in the table and its name,
+// the clock at the slice's start, the nominal seconds asked, the cycle's nominal seconds, the count given (before a
+// balance and the hand-over), the count taken, 1 if the best fell in the slice and 0 if not, how far it fell (the
+// class's unit), the move's share as the shares last set it, and its credit after the slice.
+static FILE *loop_log; static long loop_log_loops;
+void pfa_loop_log(const char *path) {
+    if (loop_log) { fclose(loop_log); loop_log = NULL; }
+    if (!path) return;
+    loop_log = fopen(path, "a");
+    if (!loop_log) abort();
+    setvbuf(loop_log, NULL, _IOLBF, 0);
+    fprintf(loop_log, "# loop cycle move name w0 ask cycle given took fell gain share credit\n");
+}
 
 static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), void *ctx, double unit, uint64_t end, LoopMove *moves, int n) {
     memset(L, 0, sizeof *L);
+    L->log_id = ++loop_log_loops;
     L->clock = clock; L->stop = stop; L->ctx = ctx; L->unit = unit; L->end = end; L->moves = moves; L->n = n;
     L->cycle = 4.0; L->gain0 = 1.0; L->floor = 1e-3;
     for (int i = 0; i < n; i++) {
@@ -219,6 +241,9 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         m->gain = 0.5 * before + 0.5 * (gain > 0 ? 1.0 : 0.0) / dt;   // a fall counted, not sized
     }
     m->used += took; m->cyc += took; m->slices++;
+    if (loop_log)
+        fprintf(loop_log, "%ld %ld %d %s %llu %.17g %.17g %llu %llu %d %.17g %.17g %.17g\n", L->log_id, L->log_cycle, (int)(m - L->moves), m->name ? m->name : "-",
+                (unsigned long long)w0, ask, L->cycle, (unsigned long long)given, (unsigned long long)took, gain > 0, gain, m->share, m->gain);
     if (L->carry) m->debt = m->debt + took > given ? m->debt + took - given : 0;   // the balance over all its turns (an early end is not credited)
     if (gain > 0) {   // the best fell: it is this move's, so no offer stands for it, it is on offer to every other move, and this move's waits start again
         L->falls++; m->dry = 0; m->back = 1; m->offer = 0;
@@ -308,6 +333,7 @@ static int loop_run(Loop *L) {
     }
     for (;;) {
         uint64_t at_top = L->clock(L->ctx); paid0 = L->paid;
+        L->log_cycle++;
         if (L->clock(L->ctx) >= L->end) return LOOP_BUDGET;
         if (L->stop && L->stop(L->ctx)) return LOOP_STOP;
         // the stalled moves that are asked again; the share of the cycle held by the moves that are asked
