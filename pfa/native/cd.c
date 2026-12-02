@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
+#include "loop.c"                 // loop_past: the one test of a step past the run's end
 
 #define CD_NONE UINT32_MAX
 #define CD_BIN 0x80000000u         // in a watch's clause reference: a binary clause, the blocker is its other literal
@@ -656,7 +657,7 @@ int pfa_cd_lucky(CD *S, int *which) { return cd_lucky_until(S, which, UINT64_MAX
 // and after each conflict, since a run of conflicts does not reach the limit's check. A call of a run that keeps its
 // budget never meets it: every literal above level 0 is undone, and counted, before the call returns. The call's own
 // limit (work_end) is read as before, the undo not added: calls that stop there inside the budget are as they were.
-#define CD_PAST(S) ((S)->run_end != UINT64_MAX && (S)->work + CD_UNDO0(S) > (S)->run_end)
+#define CD_PAST(S) loop_past((S)->work, (S)->run_end, CD_UNDO0(S))
 int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflicts, uint64_t work_end, double deadline) {
     assert(S->nlim == 0);
     if (!S->ok) return 0;
@@ -723,7 +724,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
                 // the reduction and the rebuild, their counts known here (cd_reduce, cd_collect): not begun when they
                 // cannot end before the run's end; the call ends at its limit and the kernel is spent
                 uint64_t cost = (due ? CD_W_CLAUSE * 16 * (uint64_t)S->nlearnts : 0) + CD_W_WORD * S->na + CD_W_VAR * (2 * (uint64_t)S->n + (uint64_t)S->ntrail);
-                if (S->run_end != UINT64_MAX && (S->work >= S->run_end || S->run_end - S->work < cost)) { S->spent = 1; return cd_home(S) ? -1 : 0; }
+                if (loop_past(S->work, S->run_end, cost)) { S->spent = 1; return cd_home(S) ? -1 : 0; }   // cost >= 1: as at work >= run_end before
                 if (due) cd_reduce(S);
                 cd_collect(S);
             }

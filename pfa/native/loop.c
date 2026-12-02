@@ -120,6 +120,11 @@ static uint64_t loop_until(const Loop *L, uint64_t w1, double ask) {
     return c;
 }
 
+// Whether a step that cannot be cut, of `cost` counts, begun when a clock reads `at`, would end past `end` (UINT64_MAX:
+// no end): the one test of "not begun past the run's end", for the loop's slices and for the steps inside a class's
+// kernels, each in the kernel's own count. A step of no count is past only once the clock is past the end.
+static inline int loop_past(uint64_t at, uint64_t end, uint64_t cost) { return end != UINT64_MAX && (at > end || end - at < cost); }
+
 // One slice of move m, asked for `ask` nominal seconds: the hand-over, then the move, then the books (the gain
 // smoothed, the work, the balance, the offer to the others, the stall). Returns the gain of the slice. Also the
 // class's way to make a slice outside the cycle (a first state that is one move's own).

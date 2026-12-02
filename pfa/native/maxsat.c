@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
+#include "loop.c"                 // loop_past: the one test of a step past the run's end
 #include "fold_one.c"
 #include "fw.c"
 
@@ -261,7 +262,7 @@ static void ms_update_scores(MS *S, uint32_t c, int64_t inc) {
 // step makes no flip and the run is over (S->over; the class ends it). A clause cut from a rise of fw.c keeps fw.c's
 // new weight without its scores: the state is not read again. A run that keeps its budget never meets this: each of
 // its updates ended at or before the run's end, the coin that chose it drawn as before.
-#define MS_PAST(S, cost) ((S)->run_end != UINT64_MAX && ((S)->work > (S)->run_end || (S)->run_end - (S)->work < (cost)))
+#define MS_PAST(S, cost) loop_past((S)->work, (S)->run_end, (cost))
 static void ms_hard_risen(void *ctx, uint32_t c, uint64_t inc) {
     MS *S = ctx;
     if (S->over || MS_PAST(S, 0)) { S->over = 1; return; }
@@ -675,7 +676,7 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
                 uint64_t start = MS_W_SOFT * (uint64_t)S->m + MS_W_PASS * (uint64_t)S->off[S->m]
                                + MS_W_PASS * (uint64_t)S->off[S->nh] * ((S->init_set ? 1u : 0u) + (S->partial && !S->hard ? 1u : 0u))
                                + (!(S->flags & MS_F_STAY) && !S->init_set ? 2 * MS_W_PASS * (uint64_t)S->off[S->m] : 0);
-                if (S->run_end != UINT64_MAX && (S->work >= S->run_end || S->run_end - S->work < start)) return;
+                if (loop_past(S->work, S->run_end, start)) return;   // start >= 1 (a soft clause read): as at work >= run_end before
                 int force = S->wo >= S->max_tries_wo;
                 int given = S->init_set && ms_feasible_w(S);   // a given start that satisfies the hard clauses is the state: recorded as it is, not decimated first
                 if (S->from_best && S->partial && !S->hard && S->status != 3) memcpy(S->val, S->best, S->n);   // a try that did not improve is followed by one from the best
