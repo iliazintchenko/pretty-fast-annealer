@@ -2,7 +2,11 @@
 // A class gives the loop its clock (the count of the memory its kernels touch, in one unit for all of them, `unit` of
 // them a nominal second) and a table of moves. A move is three functions on the class's own context:
 //   slice(until) -> gain   work from the state the move is in until the clock reads `until`, or until its own end;
-//                          returns how far the common best fell in the slice, in the class's unit of cost
+//                          returns how far the common best fell in the slice, in the class's unit of cost. A
+//                          move reports, at each slice's end, the best it holds: a state lower than the common
+//                          best becomes the common best at that slice's end, not at the end of a longer step of
+//                          its own. A gain that shows only when a long step ends looks to the shares like no gain
+//                          and to the hand-over like nothing to give, and the loop cannot tell the two apart
 //   take() -> taken        the hand-over: bring the move's state to the common best. Returns 0 when the move
 //                          declines (it cannot use the best yet, or its own state is better in its own terms), and
 //                          the offer then stands (NULL: the move reads the best by itself at no cost worth a rule)
@@ -20,7 +24,9 @@
 //       moves, so the other has at most seven eighths); the last move of the table has what the others leave. With
 //       `value` given the gain is the fall as a part of the best's cost, so the cost's unit drops out.
 //   The hand-over. A best is offered to a move at its first slice and whenever the best has fallen by another move's
-//       slice since the move last took it; an offer declined is made again at the move's next slice. take() is on
+//       slice since the move last took it or itself lowered it; an offer declined is made again at the move's next
+//       slice, until the move takes it or lowers the best itself. A best the move made is never offered back to it: it
+//       is behind the move, and taking it would undo the move's own way from it. take() is on
 //       the slice's clock, but at most half of the slice: where the hand-over is longer than a short slice, the slice
 //       would hold no move at all whenever another move had improved, the move would show no gain and keep the floor
 //       for the whole run. A move with a hand-over is given a count of work (the hand-over's cost is taken from it);
@@ -167,8 +173,8 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     m->gain = 0.5 * m->gain + 0.5 * (L->value ? gain / fmax(fabs(v0), 1e-300) : gain) / fmax(loop_now(L) - t1, 1e-3);
     m->used += took; m->slices++;
     if (L->carry) m->debt = m->debt + took > given ? m->debt + took - given : 0;   // the balance over all its turns (an early end is not credited)
-    if (gain > 0) {   // the best fell: it is on offer to every other move, and this move's waits start again
-        L->falls++; m->dry = 0; m->back = 1;
+    if (gain > 0) {   // the best fell: it is this move's, so no offer stands for it, it is on offer to every other move, and this move's waits start again
+        L->falls++; m->dry = 0; m->back = 1; m->offer = 0;
         for (int i = 0; i < L->n; i++) if (&L->moves[i] != m) L->moves[i].offer = 1;
     } else m->dry++;
     if ((m->stalled && m->stalled(m->ctx)) || (L->patience && m->dry >= L->patience)) {
