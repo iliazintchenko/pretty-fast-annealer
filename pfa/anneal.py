@@ -513,7 +513,7 @@ def _profile(walk_from, x0, scale, weight, budget):
             last = st.copy()
             if low is None or e < low[0]:
                 low = (e, st)
-        used += K * w
+        used = walk.spent()
         if low[0] < lowest:
             lowest, x_low = low
         betas.append(b)
@@ -550,7 +550,7 @@ def _restart(walk_from, x, grid):
     lows = [walk.step(0.0, grid[0][0])] + [walk.step(b0, b1) for b0, b1 in grid]
     k = len(lows)
     states = [min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0])]
-    return [(e, st.copy()) for e, st in states], k * walk.w
+    return [(e, st.copy()) for e, st in states], walk.spent()
 
 
 # The loop is loop.c's (pfa_loop), the one every class runs under; here are its ctypes signature and the adapters that
@@ -695,10 +695,34 @@ def _solve(problem, budget, rng):
 
 class _Slicer:
     """A walk advanced a slice at a time: step(b0, b1) anneals one slice of W sweeps from beta b0 to b1 and returns
-    its lowest (energy, state) over all the variables; energy() the walk's current energy; w the steps of a slice."""
+    its lowest (energy, state) over all the variables; energy() the walk's current energy; w the steps of a slice;
+    spent() the steps counted so far, w a slice and extra(), the work the kernel reports beyond its flips in steps."""
 
-    def __init__(self, step, energy, w):
-        self.step, self.energy, self.w = step, energy, w
+    def __init__(self, step, energy, w, extra=None):
+        self._step, self.energy, self.w, self._extra, self.slices = step, energy, w, extra or (lambda: 0), 0
+
+    def step(self, b0, b1):
+        self.slices += 1
+        return self._step(b0, b1)
+
+    def spent(self):
+        return self.slices * self.w + self._extra()
+
+
+def _sums_flips(n, stored):
+    """The work of the sparse kernels' tree of weights (sums.c) that a flip's count does not hold, in flips, counted
+    from the code as the entries each reads against those a flip reads: a full computation of the tree (sums_build: the
+    n values scanned for their maximum, the n weights, the sums above them, 8 entries a sum, n 8/7 in all) and a
+    rejected draw (a walk down the levels, 8 entries a level, and the weight read). A flip recomputes the weights of the
+    flipped spin, its neighbours and a spin leaving the tabu list (the mean degree plus two), each with its sums up the
+    levels, updates its neighbours' fields (3 entries each: the index, the coupling, the field) and draws the next spin
+    down the levels. Returns (flips a rebuild, flips a rejected draw)."""
+    cnt, top = (n + 7) & ~7, 0
+    while cnt > 8:   # the tree's levels above the weights, as sums_new builds them
+        cnt, top = ((cnt >> 3) + 7) & ~7, top + 1
+    deg = stored / n
+    flip = (deg + 2) * (1 + 8 * top) + 3 * deg + 8 * (top + 1)
+    return (2 * n + 8 * n / 7) / flip, (8 * (top + 1) + 1) / flip
 
 
 def _spin_weight(couplings, fields):
@@ -749,15 +773,18 @@ class _Spins:
         phi, energy = self.half_fields(spins)
         energy_c = ctypes.c_double(energy)
         s = spins.astype(np.float32)
+        rebuild, reject = _sums_flips(n, len(self.stored[1])) if self.sparse else (0, 0)
+        charged = [0]
 
         def step(b0, b1):
             # the kernels' contract: the first half's lowest starts as the state and energy the slice starts from
-            first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.empty(2)
+            first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.zeros(4)
             s_first, s_late = s.copy(), np.empty(n, dtype=np.float32)
             args = (ctypes.byref(energy_c), ctypes.byref(first_c), s_first, ctypes.byref(late_c), s_late, marks,
                     int(rng.integers(1, 2**63)), self.lam, self.tenure)
             if self.sparse:
                 _lib.pfa_anneal_sparse_spin(*self.stored, phi, s, n, w, b0, b1, *args)
+                charged[0] += marks[2] * rebuild + marks[3] * reject
             else:
                 noise_vec = -np.log(-np.log(rng.random(n)))
                 noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
@@ -765,7 +792,7 @@ class _Spins:
                 _lib.pfa_anneal_spin(self.couplings, phi, s, noise, n, w, b0, b1, first, *args)
             return (first_c.value, s_first) if first_c.value <= late_c.value else (late_c.value, s_late)
 
-        return _Slicer(step, lambda: energy_c.value, w)
+        return _Slicer(step, lambda: energy_c.value, w, lambda: int(charged[0]))
 
     def sub(self, S, x):
         """The spins S as a problem of their own, the others fixed as in x and their couplings folded into the fields;
@@ -834,8 +861,9 @@ def _cold(problem, budget, rng):
     def go(energy, state, rng, left):
         done = 0
         while done < max(left, 1):
+            w0 = walk.spent()
             e, s = walk.step(beta, beta)
-            done += walk.w
+            done += walk.spent() - w0
             if e < energy:
                 energy, state = e, s.copy()
         return energy, state, done

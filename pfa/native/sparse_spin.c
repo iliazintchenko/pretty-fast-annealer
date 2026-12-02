@@ -68,7 +68,8 @@ static void sparse_loop(const int64_t *ptr, const int *idx, const double *val, d
 }
 
 // ptr, idx, val: the couplings by row, row i in idx/val[ptr[i] .. ptr[i + 1]); seed: for the draws. No noise buffer
-// and no first spin; everything else as pfa_anneal_spin.
+// and no first spin; everything else as pfa_anneal_spin. marks[2] gets the times the tree of weights was computed in
+// full and marks[3] the draws rejected, for the caller's clock (the work a flip's count does not hold).
 void pfa_anneal_sparse_spin(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                             long nflips, double beta_start, double beta_max, double *E_io, double *best_io,
                             float *sbest, double *late_io, float *slate, double *marks, uint64_t seed, double lambda,
@@ -81,6 +82,7 @@ void pfa_anneal_sparse_spin(const int64_t *ptr, const int *idx, const double *va
     for (int j = 0; j < n; j++) last[j] = -1;
     sparse_loop(ptr, idx, val, phi, s, n, nflips, beta_start, beta_max, E_io, best_io, sbest, late_io, slate, marks,
                 seed, lambda, tenure, pen, last, recent, moved, &sums);
+    marks[2] = (double)sums.builds; marks[3] = (double)sums.rejections;   // for the caller's clock
     sums_free(&sums);
     free(pen); free(last); free(recent); free(moved);
 }

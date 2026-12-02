@@ -23,6 +23,8 @@ typedef struct {
     double *w[SUMS_LEVELS];   // w[0]: the weights, padded with 0 to whole groups of 8; w[l]: sums of 8 of w[l - 1]
     double beta0, x0, xmax;   // see above
     long rejected;            // draws rejected since all weights were computed
+    long builds;              // the times all weights were computed (each n weights), and the draws rejected in all:
+    long rejections;          // the work of a draw that a flip's count does not hold (the kernels' clock charges it)
 } Sums;
 
 static inline double sums_8(const double *w) {
@@ -68,7 +70,7 @@ static inline void sums_refresh_at(Sums *t, const int *idx, int cnt) {
 static void sums_build(Sums *t, double beta) {
     double m = t->x[0];
     for (int k = 1; k < t->n; k++) if (t->x[k] > m) m = t->x[k];
-    t->beta0 = beta; t->x0 = t->xmax = m; t->rejected = 0;
+    t->beta0 = beta; t->x0 = t->xmax = m; t->rejected = 0; t->builds++;
     sums_refresh(t, 0, t->n);
 }
 
@@ -101,14 +103,14 @@ static inline int sums_draw(Sums *t, double beta, uint64_t *rng) {
             c = 8 * c + k;
         }
         if (beta == t->beta0 || sums_uniform(rng) < exp((beta - t->beta0) * (t->x[c] - t->xmax))) return (int)c;
-        t->rejected++;
+        t->rejected++; t->rejections++;
     }
 }
 
 // n candidates; the caller fills x before the first draw.
 static void sums_new(Sums *t, int n) {
     long cnt = ((long)n + 7) & ~7L;
-    t->n = n; t->top = 0; t->rejected = n;   // the first draw computes the weights
+    t->n = n; t->top = 0; t->rejected = n; t->builds = 0; t->rejections = 0;   // the first draw computes the weights
     t->x = malloc(sizeof(double) * n);
     t->w[0] = calloc(cnt, sizeof(double));
     while (cnt > 8) {
