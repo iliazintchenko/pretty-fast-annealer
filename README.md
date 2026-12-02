@@ -246,7 +246,7 @@ seed and the budget. Each cycle every move is given its share; a move's gain is 
 best, not by how much, over the time it held the run: the slices the cycle sized for it, whether it used them or ran
 past them. Both are smoothed, and the gain is the one over the other, so a fall counts once whatever its slice's
 length and a slice that does no work counts as a slice without a fall. Its share is its gain over all the moves'
-gains, with a floor under each and nothing else added: the shares are equal only while no move has any credit. A move
+gains, with a floor under each and nothing else added: the shares are equal only while the credits are. A move
 starts level with the moves it joins, at their mean credit (one fall over its group's part of the cycle at the run's
 start), so a move that becomes ready late is neither starved by a short first slice nor held at the top by a prior,
 and no single fall takes a move from parity to the whole share. A move that returns from a stall comes back no higher
@@ -256,10 +256,11 @@ shared within one, and within a group among the members asked that cycle, so a c
 moves does not get several first slices or floors for it (a slice counts one fall at most, so a side cut into shorter
 slices that fall often can still read a higher rate). With two moves or more, a cycle is at
 most an eighth of the budget, so that in a short run every move has a first slice and the measured gains set the rest. The cycle,
-the share and the hand-over are exercised in the library today by Max-SAT's four moves in three groups and the covers' two; the stall and a move's first slice by the
-stages that look for Max-SAT's first assignment (the search, the lucky passes, the ordered search: three moves of a
-loop of their own, in place of a chain of branches); the balance for moves that cannot be cut waits for a class
-that registers more than one such move. A best is offered to a move at its first slice and
+the share and the hand-over are exercised in the library today by Max-SAT's four moves in three groups and the
+covers' two; the stall, its return cap and the balance for moves that cannot be cut by the spins duet (the cold
+move's stall, the restarts' late ends); a move's first slice by the stages that look for Max-SAT's first assignment
+(the search, the lucky passes, the ordered search: three moves of a loop of their own, in place of a chain of
+branches). A best is offered to a move at its first slice and
 whenever another move has lowered it since; the hand-over takes at most half of a slice, so that a long one cannot
 leave a move with no time to show a gain. A move whose step cannot be cut, a whole restart, runs late and the loop
 can keep a balance of what each move took beyond its share, so that over the run every move has its share and the
@@ -714,11 +715,12 @@ tour's lessons stop carrying over.
 - **The loop.** PFA's loop with one change: a pool of solutions instead of the one best. On tours the restart's walk
   from the best tour gave the fold a partner it could use; on routes a restart from the one best, walked or descended,
   is too far from it, and the fold's gains ran out at a plateau the reference passes. The pool holds distinct
-  solutions, each with the loop's evidence on it: the restarts it served in as a parent or fold partner, and how many
-  of them lowered the best. A newcomer enters only if it is lower than some member, and of the members costlier than
+  solutions, each with falls per use on it, the loop's kind of evidence kept in the class's code: the restarts it
+  served in as a parent or fold partner, and how many of them lowered the best. A newcomer enters only if it is lower than some member, and of the members costlier than
   it the one with the fewest falls per use leaves (unused members and the best stay). It replaced Vidal's rule, a rank
   by cost plus a rank by closeness to the nearest members, with less code; on the instances measured it was not worse
-  over all, worse on one and better on another. A restart is a child of
+  over all, worse on the smallest (the longest run for its size, where the members' falls are fewest and the pool
+  keeps no spread) and better on the largest. A restart is a child of
   two members, each the better by cost of two drawn, by ordered crossover of their customer orders through Split,
   Prins's optimal cut of an order into routes, or every fourth time a walk along the candidate edges biased to a
   member's routes, which keeps the pool apart; the result is descended, folded into the best and into the member it
@@ -731,7 +733,7 @@ tour's lessons stop carrying over.
   smallest instances and cost the largest.
 
 The kernel is Vidal's, the fold is Nagata's in Nagata and Bräysy's setting, the cut is Prins's and the crossover
-Vidal's; the pool is the hybrid genetic search's population, kept by the loop's evidence rather than by distance.
+Vidal's; the pool is the hybrid genetic search's population, kept by falls per use rather than by distance.
 What is PFA's on routes is the fold, the pool's rule and the loop under one number, and the finding that the one-best
 loop that carries tours does not carry routes.
 
