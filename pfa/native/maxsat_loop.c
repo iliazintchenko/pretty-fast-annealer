@@ -123,7 +123,9 @@ static inline double lp_wall(const LP *P) { return wall_now() - P->t0; }
 // propagation and a conflict's analysis), a step the class cuts between (a clause loaded, a column of the parity
 // elimination, a step of the variable elimination, a merge of the totalizer, a lucky decision, a probe's assumption),
 // and a found model's copies (the kernel's and the class's, a pass over the variables each). Slices pass their own
-// until by one such step; only the last can pass the run's end.
+// until by one step; a slice's until is read between steps, so a smoothing pass, one step, can take a slice past its
+// until by a whole pass over the raised clauses (only the run's end declines it). Only the last slice can pass the
+// run's end, and then by one of the steps listed here.
 static inline uint64_t lp_left(const LP *P) { uint64_t w = lp_work(P); return P->wend == UINT64_MAX ? UINT64_MAX : w < P->wend ? P->wend - w : 0; }
 static inline uint64_t lp_left_in(const LP *P, uint64_t unit) { uint64_t l = lp_left(P); return l == UINT64_MAX ? UINT64_MAX : l / unit; }   // in counts of `unit`
 // lp_left as a count of a kernel whose own clock reads `at` (UINT64_MAX: none)
@@ -448,7 +450,7 @@ static int lp_cores(LP *P, uint64_t until) {
 // A clause of the formula as given (hard or soft) whose literals n give n (n - 1) / 2 above the formula's literal
 // count F (the whole formula's, not the clause's): the
 // watches' search for a replacement, from the third literal at every visit, could read such a clause along one
-// branch more than one pass over the formula. Read once, when the probe is first made (not counted: the clause
+// branch more than one pass over the formula. Such a formula's probe may then be made by counts (the probe, below). Read once, when the probe is first made (not counted: the clause
 // lengths only, as every caller has them).
 static int lp_long(const LP *P) {
     int m = P->nh + P->ns; uint64_t F = (uint64_t)P->off[m];
@@ -464,9 +466,19 @@ static int lp_moves(LP *P, uint64_t until) {
         P->lwork += LP_W_VAR * (uint64_t)P->ns;
         // cut at the run's end, no conflict found by then reads as none and the cores' stage is not entered: the run is over
         // then, and a run that keeps its budget has its probe end before the run's end, every assumption placed
-        // with a clause that long, by counts (cd.c, cd_probe_counts): the same answer, linear, the watches left as they were
-        if (lp_long(P) ? cd_probe_counts(P->cd, P->cas, P->ns, lp_end_at(P, P->cd->work))
-                       : cd_propagate_until(P->cd, P->cas, P->ns, P->x, lp_end_at(P, P->cd->work))) P->cores_off = 1;
+        // with a clause that long (lp_long), the watches first, given at most what the counts' reading and lists cost
+        // (cd_counts_bound); not ended by then, the counts (cd.c, cd_probe_counts), the same answer, linear. Neither
+        // cost is known before the other is tried, so this pays at most about twice the cheaper: where the watches
+        // meet a conflict early they are the probe, as before 0fc97d2; where they would read long clauses
+        // quadratically the counts end it.
+        uint64_t end = lp_end_at(P, P->cd->work); int ok;
+        if (!lp_long(P)) ok = cd_propagate_until(P->cd, P->cas, P->ns, P->x, end);
+        else {
+            uint64_t b = cd_counts_bound(P->cd), w = end - P->cd->work > b ? P->cd->work + b : end;
+            ok = cd_propagate_until(P->cd, P->cas, P->ns, P->x, w);
+            if (P->cd->cut && w < end) ok = cd_probe_counts(P->cd, P->cas, P->ns, lp_end_at(P, P->cd->work));
+        }
+        if (ok) P->cores_off = 1;
     }
     if (!P->cores_off) {
         if (!lp_cores(P, until)) return 0;
