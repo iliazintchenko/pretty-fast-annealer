@@ -46,6 +46,7 @@ static inline void tail_pass(const double *Ji, double *phi, const float *s, cons
 // a plateau). The spins to release are kept by the step they are released at, modulo c + 11, at most 10 to a step:
 // rel[slot * 10 + k] the spin, rat[...] the step it flipped at (it is released only if it has not flipped since).
 // The lowest state is kept for each half of the flips: sbest for the first, slate for the second.
+PINNED
 ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
                                     double beta_start, double beta_max, int bi, double *E_io, double *best_io,
                                     float *sbest, double *late_io, float *slate, double *marks,
@@ -106,7 +107,7 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
 // second half's lowest at three quarters of them.
 // beta rises linearly from beta_start to beta_max; seed: for the random noise offsets; tabu: penalty lambda in
 // temperatures for the last tenure flips (tenure 0: no tabu; negative: drawn at each flip, see above).
-void pfa_anneal_spin(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
+PINNED void pfa_anneal_spin(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
                      double beta_start, double beta_max, int bi, double *E_io, double *best_io, float *sbest,
                      double *late_io, float *slate, double *marks, uint64_t seed, double lambda, int tenure) {
     double *pen = calloc(n, sizeof(double));

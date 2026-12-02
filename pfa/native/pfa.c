@@ -156,6 +156,16 @@
 #ifndef ANNEAL_ATTR
 #define ANNEAL_ATTR
 #endif
+// Where the hot spin kernels' code sits. pfa.c is one unit, and its functions are placed by everything in it: code
+// that never runs moved the sparse kernel, and the same instructions on the same work cost 4 % more on one build than
+// another, a quarter more on the cold move's calls. PINNED starts each marked function on a
+// page of its own, and on ELF puts it in .text.hot, which the linker places ahead of the rest of .text, so its offset
+// in the page and its distance from the other marked functions do not follow unrelated code. Nothing computed changes.
+#if defined(__ELF__)
+#define PINNED __attribute__((aligned(4096), section(".text.hot.pfa")))
+#else
+#define PINNED __attribute__((aligned(4096)))
+#endif
 #ifndef SVE_STREAMING
 #define SVE_STREAMING
 #endif

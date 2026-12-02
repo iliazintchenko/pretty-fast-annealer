@@ -67,7 +67,7 @@ static inline void sums_refresh_at(Sums *t, const int *idx, int cnt) {
 }
 
 // All weights, at beta.
-static void sums_build(Sums *t, double beta) {
+PINNED static void sums_build(Sums *t, double beta) {
     double m = t->x[0];
     for (int k = 1; k < t->n; k++) if (t->x[k] > m) m = t->x[k];
     t->beta0 = beta; t->x0 = t->xmax = m; t->rejected = 0; t->builds++;
@@ -82,7 +82,7 @@ static inline double sums_uniform(uint64_t *rng) {   // in [0, 1), from a xorshi
 }
 
 // A candidate drawn with probability proportional to exp(beta x[k]); beta >= the beta of every earlier draw.
-static inline int sums_draw(Sums *t, double beta, uint64_t *rng) {
+PINNED static inline int sums_draw(Sums *t, double beta, uint64_t *rng) {
     for (;;) {
         double total = sums_8(t->w[t->top]);
         if (t->rejected * (t->top + 2) >= t->n || !(total > 0.0 && total < __builtin_inf())) {
