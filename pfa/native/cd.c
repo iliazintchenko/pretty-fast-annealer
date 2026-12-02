@@ -782,15 +782,15 @@ static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t
 // occurrence once and each clause at most twice more: linear in the formula, where the watches' search for a replacement reads a long clause from its third
 // literal at every visit. Whether unit propagation meets a conflict does not depend on its order, so the answer is
 // the watches' wherever both run to the end. Counted with the kernel's weights: the arena read twice, to count and to
-// fill (WORD a word each time), the per-literal arrays passed over three times, their sums, the fill positions' copy
-// and the values' copy (VAR an entry), each occurrence listed and each visited (WATCH), each literal set (PROP), each
+// fill (WORD a word each time), the per-literal arrays passed over four times, their zeroing (the calloc), their sums,
+// the fill positions' copy and the values' copy (VAR an entry), each occurrence listed and each visited (WATCH), each literal set (PROP), each
 // literal read for a unit (LIT). Given up, reading as no conflict, once the count has passed work_end (UINT64_MAX:
 // none); its reading and its lists are not begun when their counts would pass it.
 static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t work_end) {
     assert(S->nlim == 0);
     if (!S->ok) return 0;
-    if (S->work > work_end || work_end - S->work < CD_W_WORD * S->na) return 1;
-    CD_WORK(S, WORD, S->na);
+    if (S->work > work_end || work_end - S->work < CD_W_WORD * S->na + CD_W_VAR * 2 * (uint64_t)S->n) return 1;
+    CD_WORK(S, WORD, S->na); CD_WORK(S, VAR, 2 * (uint64_t)S->n);   // the first read, and the counts zeroed
     uint32_t nc = 0; uint64_t nocc = 0; uint32_t *ostart = calloc(2 * (size_t)S->n + 1, sizeof *ostart);
     for (uint64_t at = 0; at < S->na; ) {   // the clauses not satisfied at level 0, and their literals not false
         uint32_t *h = S->arena + at, n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1); int sat = 0;

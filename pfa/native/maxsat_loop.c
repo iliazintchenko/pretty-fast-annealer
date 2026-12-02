@@ -123,7 +123,9 @@ static inline double lp_wall(const LP *P) { return wall_now() - P->t0; }
 // propagation and a conflict's analysis), a step the class cuts between (a clause loaded, a column of the parity
 // elimination, a step of the variable elimination, a merge of the totalizer, a lucky decision, a probe's assumption),
 // and a found model's copies (the kernel's and the class's, a pass over the variables each). Slices pass their own
-// until by one such step; only the last can pass the run's end.
+// until by one step; a slice's until is read between steps, so a smoothing pass, one step, can take a slice past its
+// until by a whole pass over the raised clauses (only the run's end declines it). Only the last slice can pass the
+// run's end, and then by one of the steps listed here.
 static inline uint64_t lp_left(const LP *P) { uint64_t w = lp_work(P); return P->wend == UINT64_MAX ? UINT64_MAX : w < P->wend ? P->wend - w : 0; }
 static inline uint64_t lp_left_in(const LP *P, uint64_t unit) { uint64_t l = lp_left(P); return l == UINT64_MAX ? UINT64_MAX : l / unit; }   // in counts of `unit`
 // lp_left as a count of a kernel whose own clock reads `at` (UINT64_MAX: none)
