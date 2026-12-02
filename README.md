@@ -252,8 +252,10 @@ that registers more than one such move. A best is offered to a move at its first
 whenever another move has lowered it since; the hand-over takes at most half of a slice, so that a long one cannot
 leave a move with no time to show a gain. A move whose step cannot be cut, a whole restart, runs late and the loop
 can keep a balance of what each move took beyond its share, so that over the run every move has its share and the
-longest step sets the cycle's real length. A stalled move sits out, and returns when another move lowers the best
-or after a wait that doubles each time it brings nothing.
+longest step sets the cycle's real length. A move may declare an opening, a step it cannot cut that must come first;
+the loop adds it to the move's slice rather than letting it eat the move's share. A best the move made itself is never
+offered back to it. A stalled move sits out, and returns when another move lowers the best, after a wait that doubles
+each time it brings nothing, or when the moves still asked do no work.
 
 Every class runs under it. Max-SAT gives it three moves: its two kernels, the flips and the conflict-driven moves,
 which make the runs they made when the loop was written inside the Max-SAT file, and the fold of the good
