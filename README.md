@@ -246,11 +246,15 @@ seed and the budget. Each cycle every move is given its share; a move's gain is 
 best, not by how much, over the time it held the run: the slices the cycle sized for it, whether it used them or ran
 past them. Both are smoothed, and the gain is the one over the other, so a fall counts once whatever its slice's
 length and a slice that does no work counts as a slice without a fall. Its share is its gain over all the moves'
-gains, with a floor under each. Each credit starts as if the move's first slice had lowered the best once, so no
-single fall takes a move from parity to the whole share. Moves a class declares as working on one state form a group,
-and the cycle and the floor are shared between groups before they are shared within one, so a class that cuts one
-side into several moves does not get several first slices or floors for it (a slice counts one fall at most, so a
-side cut into shorter slices that fall often can still read a higher rate). With two moves or more, a cycle is at
+gains, with a floor under each and nothing else added: the shares are equal only while no move has any credit. A move
+starts level with the moves it joins, at their mean credit (one fall over its group's part of the cycle at the run's
+start), so a move that becomes ready late is neither starved by a short first slice nor held at the top by a prior,
+and no single fall takes a move from parity to the whole share. A move that returns from a stall comes back no higher
+than the level of the moves it returns to. Moves a class declares as working on one state form a group, rated by
+their summed falls over their summed time held; the cycle and the floor are shared between groups before they are
+shared within one, and within a group among the members asked that cycle, so a class that cuts one side into several
+moves does not get several first slices or floors for it (a slice counts one fall at most, so a side cut into shorter
+slices that fall often can still read a higher rate). With two moves or more, a cycle is at
 most an eighth of the budget, so that in a short run every move has a first slice and the measured gains set the rest. The cycle,
 the share and the hand-over are exercised in the library today by Max-SAT's four moves in three groups and the covers' two; the stall and a move's first slice by the
 stages that look for Max-SAT's first assignment (the search, the lucky passes, the ordered search: three moves of a

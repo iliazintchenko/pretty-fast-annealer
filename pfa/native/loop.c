@@ -29,9 +29,8 @@
 //       slice that ends early does not hand the rest to the others in that cycle (their slices were sized before it
 //       ran), so what is rated is the return on the time reserved, and a slice that runs past it held the run longer.
 //       A slice that does no work is then a slice without a fall over its whole claim, not a rate over no time. It
-//       starts as if the move's first slice had lowered the best once (Laplace's add-one, in the credit's own units:
-//       one fall over that slice's held time), and the slice's own fall or none is then smoothed in as every later one
-//       is: a move whose first slice falls holds twice the credit of one whose first slice does not, not all of it.
+//       starts as one fall at the level it joins (the moves of its group's mean gain, else all moves', else one fall a
+//       parity time, the cycle over the groups): Laplace's add-one, its credit until its first slice, whenever it starts.
 //       The falls are counted, not sized: the size of a fall shrinks by orders of magnitude over a run, so a credit
 //       in the cost's unit lets one early fall (a descent from a start any move would make) outweigh every later one
 //       for the whole run, and no unit of the cost sets the scale at which moves should be compared. A count has no
@@ -40,16 +39,14 @@
 //       one prior fall, the least a count can be, gives the first real fall the weight of one more, no more. Its
 //       share is its gain over the sum of all the moves', with a floor under every move (1 / 4n: an eighth for two
 //       moves, so the other has at most seven eighths); the last move of the table has what the others leave.
-//       (`value` and gain0 are kept for their callers: gain0 sets only the floor's unit under the gains.)
 //       The shares do not depend on how a class cuts its work into moves. Moves that work one state of the class (one
 //       kernel, the steps of one side) name one `group`, and the cycle is shared between the groups first, each group's
-//       gain the mean of its moves' gains weighted by their work (the rate of the group as a whole, whatever number of
-//       moves it is cut into), then within a group between its moves by their gains, with the same floor among them
-//       (1 / 4k for k moves). The first cycle is equal between the groups, then between a group's moves. A group's gain
-//       weighs its moves by their work in the cycle just made, so a move that has finished (once) or is passed over
-//       does not weigh on it. In a cycle, the part of a group's moves that are not asked (stalled, not ready, gone) goes
-//       to the group's moves that are, and only a group with none asked leaves its part to all the others. A move with
-//       no group is a group of its own, and with every move its own group this is the share above, unchanged.
+//       gain the summed falls over the summed time held of its moves sliced in the cycle just made (the group rated as a
+//       move is, however it is cut), then within a group between its moves by their gains (floor 1 / 4k for k moves).
+//       The first cycle is equal between the groups, then between a group's moves. In a cycle a group's part goes to its
+//       moves that are asked (not stalled, ready, not gone), split between them by their own gains: a move not asked
+//       makes no claim, and its gain, which no slice updates, says nothing of the cycle; only a group with none asked
+//       leaves its part to the others. A move with no group is a group of its own: then this is the share above.
 //   The hand-over. A best is offered to a move at its first slice and whenever the best has fallen by another move's
 //       slice since the move last took it or itself lowered it; an offer declined is made again at the move's next
 //       slice, until the move takes it or lowers the best itself. A best the move made is never offered back to it: it
@@ -100,8 +97,7 @@
 //       readers of a run (which move fell when, what it was given and took, the share it held). The loop's choices
 //       never read it.
 // The defaults of loop_init() are the Max-SAT cycle's (maxsat_loop.c: the flips, the conflict-driven moves and the
-// fold): a cycle of 4 nominal seconds, gains started at 1 unit of cost a second with a floor of a thousandth under
-// them, halves for the smoothing, no ledger, no patience.
+// fold): a cycle of 4 nominal seconds, halves for the smoothing, no ledger, no patience.
 #ifndef PFA_LOOP_C
 #define PFA_LOOP_C
 #include <math.h>
@@ -131,11 +127,11 @@ typedef struct LoopMove {
                                   // class (one kernel), and share one part of the cycle (the share, above)
     // the loop's own
     double gain, share;           // the smoothed gain per nominal second; the share of the cycle now
-    double fsum, gsum;            // the falls and the nominal seconds held, each smoothed by halves: gain = fsum / gsum (gsum 0: no slice of some time yet)
+    double fsum, gsum, join;      // the falls and the seconds held, smoothed by halves: gain = fsum / gsum (gsum 0: no slice yet); the prior's rate set at the cycle's top
     uint64_t used, debt;          // the work of its slices in all; what it took beyond what it was given (carry)
     uint64_t cyc;                 // the work of its slices in the cycle under way (and, at its end, in the cycle just made)
     long slices, sat_out, takes;  // slices made, turns passed over, hand-overs taken
-    int offer, dry;               // the best is on offer to it; its slices in a row without a gain
+    int offer, dry, cs;           // the best is on offer to it; its slices in a row without a gain; its slices in the cycle under way (at its end, the cycle just made)
     int notready;                 // ready() said no at the top of this cycle
     int out; uint64_t out_at, wake; double back;   // stalled: the count of falls of the best then, the count at which it is asked again, the factor of that wait
 } LoopMove;
@@ -143,10 +139,8 @@ typedef struct LoopMove {
 typedef struct Loop {
     uint64_t (*clock)(void *ctx); // the work counted so far, by every kernel of the class and by the class's own passes
     int (*stop)(void *ctx);       // nonzero: the run is over for a reason of the class's (NULL: never)
-    double (*value)(void *ctx);   // the best's cost (NULL: the gains are in the cost's own unit)
     void *ctx;
     double unit, cycle;           // counts of work in a nominal second; nominal seconds of a cycle (INFINITY: one slice each, uncut)
-    double gain0, floor;          // the gain every move starts with; the floor under a gain in the shares, as a part of gain0
     int carry, patience;          // late ends are taken off the next slices; slices in a row without a gain that make a stall (0: the kernel's sign alone)
     int midstop;                  // stop() is read before every slice, not only at the top of a cycle (0: the Max-SAT cycle's way)
     int giveup;                   // every move stalled ends the loop (LOOP_STALLED); 0: the move whose wait is shortest is asked again at once
@@ -179,10 +173,10 @@ static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), v
     memset(L, 0, sizeof *L);
     L->log_id = ++loop_log_loops;
     L->clock = clock; L->stop = stop; L->ctx = ctx; L->unit = unit; L->end = end; L->moves = moves; L->n = n;
-    L->cycle = 4.0; L->gain0 = 1.0; L->floor = 1e-3;
+    L->cycle = 4.0;
     for (int i = 0; i < n; i++) {
         LoopMove *m = &moves[i];
-        m->gain = m->fsum = m->gsum = 0; m->share = 1.0 / n; m->used = m->debt = 0; m->slices = m->sat_out = m->takes = 0;
+        m->gain = m->fsum = m->gsum = m->join = 0; m->share = 1.0 / n; m->used = m->debt = 0; m->slices = m->sat_out = m->takes = 0;
         m->offer = 1; m->dry = 0; m->out = 0; m->out_at = m->wake = 0; m->back = 1;
     }
 }
@@ -208,6 +202,19 @@ static inline int loop_past(uint64_t at, uint64_t end, uint64_t cost) { return e
 // One slice of move m, asked for `ask` nominal seconds: the hand-over, then the move, then the books (the gain
 // smoothed, the work, the balance, the offer to the others, the stall). Returns the gain of the slice. Also the
 // class's way to make a slice outside the cycle (a first state that is one move's own).
+// A move that is never asked again: made once already, or for a first state when the best has fallen.
+static inline int loop_gone(const Loop *L, const LoopMove *m) { return (m->once && m->slices > 0) || (m->until_fall && L->falls > 0); }
+static inline int loop_same(const LoopMove *a, const LoopMove *b) { return a == b || (a->group > 0 && a->group == b->group); }
+// The level a move joins at (the share, above: the others'); its credit, that level before its first slice, its gain after,
+// and a stalled move's no higher than the level it returns to (loop_back makes that its record: it joins as a new move).
+static double loop_level(const Loop *L, const LoopMove *m) {
+    double sg = 0, sa = 0; int kg = 0, ka = 0, ng = 0;
+    for (int i = 0; i < L->n; i++) { const LoopMove *q = &L->moves[i]; int j = 0; while (j < i && !loop_same(&L->moves[j], q)) j++; ng += j == i;
+        if (q != m && q->gsum > 0 && !loop_gone(L, q)) { sa += q->gain; ka++; if (loop_same(m, q)) { sg += q->gain; kg++; } } }
+    return kg && sg > 0 ? sg / kg : ka && sa > 0 ? sa / ka : ng / L->cycle;
+}
+static inline double loop_credit(const Loop *L, const LoopMove *m) { return m->gsum <= 0 ? loop_level(L, m) : m->out ? fmin(m->gain, loop_level(L, m)) : m->gain; }
+static void loop_back(const Loop *L, LoopMove *m) { double l = loop_credit(L, m); m->out = 0; m->wake = 0; if (m->gsum > 0 && l < m->gain) { m->gain = l; m->fsum = l * m->gsum; } }
 static double loop_slice(Loop *L, LoopMove *m, double ask) {
     double want = fmax(m->least, ask + (m->opening && L->cycling && m->slices ? (double)m->opening(m->ctx) / L->unit : 0));   // (the best's cost before the slice is no longer read: a fall is counted, not sized)
     uint64_t w0 = L->clock(L->ctx), now = w0, until, given, held;   // now: the clock after the hand-over, when there is one; held: the slice's count after a balance (the credit's time)
@@ -249,13 +256,13 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     uint64_t took = L->clock(L->ctx) - w0;
     {   double g = (double)(took > held ? took : held) / L->unit;   // the time the move held the run: its slice as the cycle sized it (its opening and hand-over included, a balance paid taken off), or what it took when it ran past that
         if (g > 0) {   // a slice of no time (a hand-over's slice whose count rounds to none) is no evidence: nothing is updated
-            if (m->gsum == 0) { m->fsum = 1.0; m->gsum = g; }   // the start, at the move's first slice of some time: one fall over that slice's time held
+            if (m->gsum == 0) { double j = m->join > 0 ? m->join : loop_level(L, m); m->fsum = 1.0; m->gsum = 1.0 / j; }   // the start: one fall at the level it joins
             m->fsum = 0.5 * m->fsum + 0.5 * (gain > 0 ? 1.0 : 0.0);   // a fall counted, not sized
             m->gsum = 0.5 * m->gsum + 0.5 * g;
             m->gain = m->fsum / m->gsum;
         }
     }
-    m->used += took; m->cyc += took; m->slices++;
+    m->used += took; m->cyc += took; m->cs++; m->slices++;
     if (loop_log)
         fprintf(loop_log, "%ld %ld %d %s %llu %.17g %.17g %llu %llu %d %.17g %.17g %.17g\n", L->log_id, L->log_cycle, (int)(m - L->moves), m->name ? m->name : "-",
                 (unsigned long long)w0, ask, L->cycle, (unsigned long long)given, (unsigned long long)took, gain > 0, gain, m->share, m->gain);
@@ -272,46 +279,41 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     return gain;
 }
 
-// The shares from the gains: each move's gain over the sum, every one but the last within the floor 1 / 4n and what
-// the floors of the others leave, the last with the rest. With more than two moves the clipped shares of the first
-// n - 1 can leave the last under its floor; they are then scaled down to leave it exactly the floor.
+// The shares from the gains: each move's gain over the sum (equal while all are zero; nothing under them), every one but
+// the last within the floor 1 / 4n and what the others' floors leave, the last with the rest. With more than two moves the
+// clipped shares of the first n - 1 can leave the last under its floor; they are then scaled down to leave it the floor.
 // The shares of n parts from their gains g, into s (the rule above for one level).
-static void loop_split(int n, const double *g, double eps, double *s) {
+static void loop_split(int n, const double *g, double *s) {
     double sum = 0, lo = 1.0 / (4 * n), hi = 1.0 - (n - 1) * lo, head = 0;
     for (int i = 0; i < n; i++) sum += g[i];
-    sum += n * eps;
-    for (int i = 0; i < n - 1; i++) { s[i] = fmin(hi, fmax(lo, (g[i] + eps) / sum)); head += s[i]; }
+    for (int i = 0; i < n - 1; i++) { s[i] = sum > 0 ? fmin(hi, fmax(lo, g[i] / sum)) : 1.0 / n; head += s[i]; }
     if (n > 2 && head > 1.0 - lo) { for (int i = 0; i < n - 1; i++) s[i] *= (1.0 - lo) / head; head = 1.0 - lo; }
     s[n - 1] = 1.0 - head;
 }
-// A move that is never asked again: made once already, or for a first state when the best has fallen.
-static inline int loop_gone(const Loop *L, const LoopMove *m) { return (m->once && m->slices > 0) || (m->until_fall && L->falls > 0); }
-static inline int loop_same(const LoopMove *a, const LoopMove *b) { return a == b || (a->group > 0 && a->group == b->group); }
 // The shares from the gains, by groups (the share, above): between the groups, then within each.
 static void loop_shares(Loop *L) {
-    int n = L->n, ng = 0, lead[n], of[n]; double eps = L->floor * L->gain0, gg[n], sg[n];
+    int n = L->n, ng = 0, lead[n], of[n]; double gg[n], sg[n];
     for (int i = 0; i < n; i++) {   // the groups in the table's order, each led by its first move
         int j = 0; while (j < ng && !loop_same(&L->moves[lead[j]], &L->moves[i])) j++;
         if (j == ng) lead[ng++] = i;
         of[i] = j;
     }
-    for (int j = 0; j < ng; j++) {   // a group's gain: its moves' gains weighted by their work in the cycle just made (the moves
-        // that ran then: a member finished or passed over does not weigh on it); when none worked in it, the plain mean of
-        // the members still asked
-        double num = 0, den = 0, plain = 0, pl = 0; int k = 0, kl = 0;
+    for (int j = 0; j < ng; j++) {   // a group's gain: its moves sliced last cycle, summed falls over summed time; else the mean
+        double fs = 0, gs = 0, plain = 0, pl = 0; int k = 0, kl = 0;
         for (int i = 0; i < n; i++) if (of[i] == j) {
             LoopMove *m = &L->moves[i];
-            num += m->gain * (double)m->cyc; den += (double)m->cyc; plain += m->gain; k++;
-            if (!loop_gone(L, m)) { pl += m->gain; kl++; }
+            if (m->cs) { fs += m->fsum; gs += m->gsum; }
+            plain += loop_credit(L, m); k++;
+            if (!loop_gone(L, m)) { pl += loop_credit(L, m); kl++; }
         }
-        gg[j] = k == 1 ? plain : den > 0 ? num / den : kl > 0 ? pl / kl : plain / k;   // one move: its gain as it is
+        gg[j] = k == 1 ? plain : gs > 0 ? fs / gs : kl > 0 ? pl / kl : plain / k;   // one move: its gain as it is
     }
-    loop_split(ng, gg, eps, sg);
+    loop_split(ng, gg, sg);
     for (int j = 0; j < ng; j++) {
         int k = 0, idx[n]; double g[n], s[n];
-        for (int i = 0; i < n; i++) if (of[i] == j) { idx[k] = i; g[k] = L->moves[i].gain; k++; }
+        for (int i = 0; i < n; i++) if (of[i] == j) { idx[k] = i; g[k] = loop_credit(L, &L->moves[i]); k++; }
         if (k == 1) { L->moves[idx[0]].share = sg[j]; continue; }
-        loop_split(k, g, eps, s);
+        loop_split(k, g, s);
         for (int t = 0; t < k; t++) L->moves[idx[t]].share = sg[j] * s[t];
     }
 }
@@ -357,23 +359,23 @@ static int loop_run(Loop *L) {
             LoopMove *m = &L->moves[i];
             int gone = loop_gone(L, m);
             m->notready = !gone && m->ready && !m->ready(m->ctx);
-            if (!gone && !m->notready && m->out && (L->falls != m->out_at || L->clock(L->ctx) >= m->wake)) { m->out = 0; m->wake = 0; }
+            if (!gone && !m->notready && m->out && (L->falls != m->out_at || L->clock(L->ctx) >= m->wake)) loop_back(L, m);
             if (gone || m->notready || m->out) nout++; else live += i < n - 1 ? m->share : 1.0 - head;
             head += m->share;
-            m->cyc = 0;
+            m->cyc = 0; m->cs = 0; if (m->gsum == 0) m->join = loop_level(L, m);
         }
-        if (L->grouped && nout) {   // a group's absent moves' part goes to its moves that are asked first; a group with none
-            // asked leaves its part to every move asked, as without groups (the share, above)
+        if (L->grouped && nout) {   // a group's part to its moves asked, by their gains; none asked: to all (the share, above)
             live = 0;
             for (int i = 0; i < n; i++) {
                 LoopMove *m = &L->moves[i]; eff[i] = 0;
                 if (loop_gone(L, m) || m->notready || m->out) continue;
-                double in = 0, all = 0;
+                double in = 0, all = 0, g[n], s[n]; int k = 0, at = 0;
                 for (int j = 0; j < n; j++) if (loop_same(m, &L->moves[j])) {
                     LoopMove *q = &L->moves[j]; all += q->share;
-                    if (!loop_gone(L, q) && !q->notready && !q->out) in += q->share;
+                    if (!loop_gone(L, q) && !q->notready && !q->out) { in += q->share; if (q == m) at = k; g[k++] = loop_credit(L, q); }
                 }
-                eff[i] = m->share * all / in; live += eff[i];
+                if (in == all || k == 1) eff[i] = in == all ? m->share : all;   // none of its group absent: its share as set
+                else { loop_split(k, g, s); eff[i] = all * s[at]; } live += eff[i];
             }
         }
         head = 0;   // the shares of the moves before this one, as the cycle hands them out: the last has 1 - head
@@ -385,7 +387,7 @@ static int loop_run(Loop *L) {
             if (m->notready) { m->sat_out++; continue; }        // the class says it cannot run now
             if (m->out) {   // stalled: back within the cycle when an earlier move has just lowered the best
                 if (L->falls == m->out_at) { m->sat_out++; continue; }
-                m->out = 0; m->wake = 0;
+                loop_back(L, m);
             }
             if (m->take && L->clock(L->ctx) >= L->end) continue;   // the budget ended inside this cycle: no hand-over for nothing
             if (L->midstop && asked && L->stop && L->stop(L->ctx)) break;
@@ -401,7 +403,7 @@ static int loop_run(Loop *L) {
             LoopMove *w = NULL;
             for (int i = 0; i < n; i++) if (!loop_gone(L, &L->moves[i]) && !L->moves[i].notready && (!w || L->moves[i].wake < w->wake)) w = &L->moves[i];
             if (!w) return LOOP_STALLED;   // no move is left to ask, or none can run
-            w->out = 0; w->wake = 0;
+            loop_back(L, w);
             continue;
         }
         // two cycles in a row in which no move counted any work and no balance was paid: nothing more can happen (a
@@ -410,7 +412,7 @@ static int loop_run(Loop *L) {
         // asked again, once in an idle stretch (until the clock moves); idle again after that, the loop ends.
         if (L->clock(L->ctx) == at_top && L->paid == paid0 && ++idle >= 2) {
             int woke = 0;
-            if (!woken) for (int i = 0; i < n; i++) { LoopMove *m = &L->moves[i]; if (m->out && !loop_gone(L, m)) { m->out = 0; m->wake = 0; woke = 1; } }
+            if (!woken) for (int i = 0; i < n; i++) { LoopMove *m = &L->moves[i]; if (m->out && !loop_gone(L, m)) { loop_back(L, m); woke = 1; } }
             if (!woke) return LOOP_STALLED;
             woken = 1; idle = 0;
             continue;
@@ -421,20 +423,18 @@ static int loop_run(Loop *L) {
 }
 
 // The same loop for a caller that is not C (pfa/anneal.py through ctypes, its moves Python functions): the table as
-// arrays of the three functions, the contexts NULL (a Python function carries its own). least and first may be NULL.
-// floor: the floor under a gain in the shares, as a part of gain0 (the Max-SAT cycle's is 1e-3); a floor far above
-// every gain makes the shares equal and fixed. giveup: every move stalled ends the loop (LOOP_STALLED), the class's
-// fresh start then being the caller's (0: the move whose wait is shortest is asked again at once).
+// arrays of the three functions, the contexts NULL (a Python function carries its own). least and first may be NULL;
+// giveup: every move stalled ends the loop (LOOP_STALLED), its fresh start the caller's (0: the shortest wait is asked).
 // out, when given, receives per move its work, slices, turns passed over, hand-overs taken, last share and gain
 // (6 doubles a move). Returns why the loop ended.
-int pfa_loop(uint64_t (*clock)(void *), int (*stop)(void *), double (*value)(void *), double unit, double cycle, double gain0, double floor, int carry, int patience,
+int pfa_loop(uint64_t (*clock)(void *), int (*stop)(void *), double unit, double cycle, int carry, int patience,
              int giveup, uint64_t end, int n, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *), const double *least, const double *first, double *out) {   // midstop on
     LoopMove mv[16]; Loop L;
     if (n < 1 || n > 16) abort();   // the table holds 1 to 16 moves
     memset(mv, 0, sizeof mv);
     for (int i = 0; i < n; i++) { mv[i].name = "move"; mv[i].slice = slice[i]; mv[i].take = take ? take[i] : NULL; mv[i].stalled = stalled ? stalled[i] : NULL; mv[i].least = least ? least[i] : 0; mv[i].first = first ? first[i] : 0; }
     loop_init(&L, clock, stop, NULL, unit, end, mv, n);
-    L.value = value; L.cycle = cycle; L.gain0 = gain0; L.floor = floor; L.carry = carry; L.patience = patience; L.giveup = giveup; L.midstop = 1;
+    L.cycle = cycle; L.carry = carry; L.patience = patience; L.giveup = giveup; L.midstop = 1;
     for (int i = 0; i < n; i++) mv[i].gain = 0;   // a count needs no start-up gain (the share, above)
     int why = loop_run(&L);
     for (int i = 0; out && i < n; i++) {

@@ -559,9 +559,8 @@ def _restart(walk_from, x, grid):
 _L_SLICE = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p, ctypes.c_uint64)
 _L_FLAG = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
 _L_CLOCK = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p)
-_L_VALUE = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p)
 _lib.pfa_loop.restype = ctypes.c_int
-_lib.pfa_loop.argtypes = [_L_CLOCK, _L_FLAG, _L_VALUE, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int,
+_lib.pfa_loop.argtypes = [_L_CLOCK, _L_FLAG, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int,
                           ctypes.c_int, ctypes.c_uint64, ctypes.c_int, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG), ctypes.POINTER(_L_FLAG),
                           ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 
@@ -588,7 +587,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     whose pull has a known cost would not fit in what is left, and at an energy that reaches the target. unit is the
     work of a nominal second; carry is loop.c's balance for moves whose slices end late (0: forgiven at once); the other
     settings of the loop are fixed (see loop.c): a cycle of four nominal seconds, every credit started as one fall
-    over the move's first slice, a floor in the shares a thousandth of a fall a second. A slice that lowers a best of no
+    over the move's parity time (the cycle over the moves), nothing under the shares but their floor. A slice that lowers a best of no
     cost yet (the first state's infinite energy) returns an infinite gain, which the loop reads only as a fall. With one
     move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as its pulls in
     a row. books, a dict when given, gets the first state's work and energy ("first"), the work spent
@@ -655,7 +654,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
     out = (ctypes.c_double * (6 * n))()
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
-    why = _lib.pfa_loop(c_clock, c_stop, _L_VALUE(), unit, 4.0, 1.0, 1e-3, carry, patience, giveup, int(budget), n, slices, takes, stalls,
+    why = _lib.pfa_loop(c_clock, c_stop, unit, 4.0, carry, patience, giveup, int(budget), n, slices, takes, stalls,
                         None, None, ctypes.cast(out, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
