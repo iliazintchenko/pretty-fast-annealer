@@ -2317,9 +2317,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     (see the README). Outside that structure there is no bound.
     num_steps is the budget in counted work (row and column terms touched, the knapsacks' cells), so a run is a function
     of the seed and the budget: num_steps / 2.814e8 is box CPU seconds for Local-MIP's walk; on assignment structure the
-    same count takes about 0.6-0.85 of that. The dives run between a tenth and a half of num_steps; the first is made
-    at the first descent's end past a tenth whatever its count, which on large instances can be many times num_steps
-    (the run then ends with it, and returns its point if lower). seed: 0 to 2^32 - 1.
+    same count took about 0.38-0.48 of that (113-144 s of box CPU at 8.442e10 counts, on generalized assignment
+    instances of 400 jobs, where the dives count faster than the kernel). The dives run between a tenth and a half of
+    num_steps; the first is made at the first descent's end past a tenth whatever its count, which on large instances
+    can be many times num_steps (the run then ends with it, and returns its point if lower). seed: 0 to 2^32 - 1.
     target: None ends the run when the best reaches the bound rounded up (assignment structure only), where it is
     optimal; an integer, a lower bound the caller guarantees, ends it there (or at the bound rounded up, if higher). A
     target that is not a lower bound stops the run early, and that is the caller's error.

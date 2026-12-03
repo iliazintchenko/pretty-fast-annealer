@@ -1132,8 +1132,9 @@ agents' packings by their prices (Sadykov, Vanderbeck, Pessoa and Uchoa).
   partner and rescanned only where its rows changed; a kick back to the best with three feasible exchanges at the end
   of a descent; and, once, pool dives: Lagrangian prices on the job rows by subgradient with an exact knapsack per
   agent, then a dive that fixes, agent by agent, the packing the subgradient chose most often, re-prices the rest,
-  places the leftovers and repairs the capacities. The dives run between a tenth and a half of the budget, each at a
-  slightly higher target than the last, and the best of them becomes the kernel's state if lower. The prices' value is
+  places the leftovers and repairs the capacities. The dives run between a tenth and a half of the budget; the first
+  can run past the whole budget on large instances, and its point is then returned. Each dive is at a slightly higher
+  target than the last, and the best of them becomes the kernel's state if lower. The prices' value is
   a lower bound: the run ends when the best reaches it rounded up, where the best is optimal, or at a lower bound the
   caller gives. Outside the structure there is no bound.
 - **The loop.** All of it is one move of the loop, as it was measured: the exchange counts more work than the kernel's
@@ -1144,7 +1145,8 @@ agents' packings by their prices (Sadykov, Vanderbeck, Pessoa and Uchoa).
   dive.
 
 On the generalized assignment problem's hardest type, column generation with diving, a single-class method, remains
-ahead of the measured arm this class is taken from where it finds a point at equal time on one core. Local-MIP's search,
+ahead of this class where it finds a point at equal CPU on one core, as it was of the measured arm the class is taken
+from. Local-MIP's search,
 its draws and its defaults are its authors'; the dive is Sadykov et al.'s with a pool of the subgradient's packings for
 its columns; what is PFA's on 0-1 programs is the pair lift, the exchange, the kick, the pool dives as the kick's
 start, and the class under the one loop with the bound as its end.

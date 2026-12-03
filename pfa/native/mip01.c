@@ -32,8 +32,9 @@
 //       dive's point replaces the state if lower.
 // Arithmetic: Local-MIP computes a non-integral model's activities, and the lift's gaps, in long double, which is 64
 // bits on Apple arm64 (where the transcription was certified), 80 on x86-64 and 128 in software on aarch64 Linux. Here
-// they are double on every platform, so a run is the same on every machine: Local-MIP's own arithmetic on Apple arm64,
-// and on integral models (exact below 2^53) the same results as Local-MIP's on any machine.
+// they are double on every platform, so a run is the same on the machines tested (arm64 macOS, aarch64 Linux); x86-64
+// untested. That is Local-MIP's own arithmetic on Apple arm64, and on integral models (exact below 2^53) the same
+// results as Local-MIP's on any machine.
 // Driven from anneal.py as one move of loop.c's loop: pfa_mip01_new(), pfa_mip01_first() (the zero start),
 // pfa_mip01_slice() (steps until the clock reads `until`), pfa_mip01_best(), pfa_mip01_bound(), pfa_mip01_info(),
 // pfa_mip01_free(). The clock is counted work: row and column terms touched, the knapsacks' cells, the dives' own
