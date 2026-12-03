@@ -1300,3 +1300,8 @@ in two equal parts, both by exchanges, `examples/tour.py` finds a tour through r
 routes vehicles from a depot to random customers, `examples/shop.py` schedules a random job shop, `examples/cover.py`
 covers the edges of a random graph with few vertices, `examples/maxsat.py` satisfies random hard clauses while
 falsifying few soft ones, and `examples/throughput.py` measures steps per second.
+
+`tests/` holds a test of each class, `tests/test_<class>.py`, and of the one loop, `tests/test_drive.py`, each run from
+the repository root as `PYTHONPATH=. python tests/test_locate.py`: its first line names the `pfa` it imported and its
+last is "ok: every test passed". The tests that read instances take their folder from a variable, `PFA_LOCATE_DATA`
+(UflLib's gs250a-1) and `PFA_PROJECT_DATA` (PSPLIB's j120), and stop with its name when it is not set.

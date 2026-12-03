@@ -1,0 +1,255 @@
+"""binary_program()'s tests (clause/r36/LIBRARY.txt 2, 5 and 6 with Amendment 1 C and D; Loop's review, loop/r49):
+the bound against brute force on tiny GAP instances and the stop at it; the scope test's acceptances and refusals, each
+refusal run on the general path with no bound; the refusals of the input; determinism in one process and across two
+threads; a caller's target; models outside the assignment structure (covering, knapsack, partitioning); the MPS
+reader against the GAP layout, and its refusals. Every point returned is checked here again against every row.
+Usage: PYTHONPATH=. python tests/test_binary_program.py   (from the repository root; no data)"""
+import itertools
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+
+import numpy as np
+
+import pfa
+from pfa import anneal
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import models   # noqa: E402
+
+print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+
+
+def feasible(c, rows, x):
+    for cols, a, s, b in rows:
+        v = float(np.dot(np.asarray(a, dtype=float), x[np.asarray(cols)]))
+        assert (s == "<=" and v <= b + 1e-6) or (s == ">=" and v >= b - 1e-6) or (s == "=" and abs(v - b) <= 1e-6), (cols, s, b, v)
+    return float(np.dot(c, x))
+
+
+def brute(c, rows, n, m):   # the GAP optimum over all m^n assignments
+    a = np.array([r[1] for r in rows[n:]]); b = np.array([r[3] for r in rows[n:]]); C = c.reshape(n, m)
+    best = np.inf
+    for asg in itertools.product(range(m), repeat=n):
+        load = np.zeros(m)
+        for j, i in enumerate(asg):
+            load[i] += a[i][j]
+        if (load <= b).all():
+            best = min(best, sum(C[j, i] for j, i in enumerate(asg)))
+    return best
+
+
+# the bound against brute force, and target=None's stop at it
+rng = np.random.default_rng(5)
+proved = 0
+for t in range(12):
+    n, m = int(rng.integers(5, 9)), int(rng.integers(2, 4))
+    c, rows = models.gap(rng, n, m, "DE"[t % 2])
+    opt = brute(c, rows, n, m)
+    if opt == np.inf:
+        continue
+    assert anneal._Binary(c, rows).scope
+    cost, x, bound, info = anneal._Binary(c, rows).run(2_000_000, 1, None)
+    assert bound is not None and bound <= opt and cost >= opt and feasible(c, rows, x) == cost, (t, bound, opt, cost)
+    if cost == bound:
+        assert info["over"], (t, info)   # proven optimal: the run ended at the bound (the search's stop), not the budget
+        proved += 1
+print(f"the bound never above the optimum on 12 tiny GAP instances; the best at the bound on {proved}, each run ended there")
+
+# the scope test: a GAP accepted; each change of Amendment 1 C refused and run on the general path, with no bound
+c, rows = models.gap(np.random.default_rng(2), 12, 3, "D")
+n, m = 12, 3
+
+
+def changed(f):
+    cc, rr = c.astype(float).copy(), [(list(r[0]), list(r[1]), r[2], r[3]) for r in rows]
+    f(cc, rr)
+    return cc, rr
+
+
+def negate(cc, rr):
+    for i in range(n, n + m):
+        rr[i] = (rr[i][0], [-v for v in rr[i][1]], ">=", -rr[i][3])
+
+
+def drop_pair(cc, rr):   # job 0 on agent 0 removed from both its rows
+    for i in (0, n):
+        k = rr[i][0].index(0); del rr[i][0][k]; del rr[i][1][k]
+
+
+cases = {
+    "a cost 12.5": lambda cc, rr: cc.__setitem__(0, 12.5),
+    "an agent coefficient 2.5": lambda cc, rr: rr[n][1].__setitem__(1, 2.5),
+    "an agent coefficient -1": lambda cc, rr: rr[n][1].__setitem__(1, -1),
+    "an agent's right-hand side 7.5": lambda cc, rr: rr.__setitem__(n, (rr[n][0], rr[n][1], "<=", 7.5)),
+    "the agent rows as >= rows, negated": negate,
+    "an agent row as =": lambda cc, rr: rr.__setitem__(n, (rr[n][0], rr[n][1], "=", rr[n][3])),
+    "a (job, agent) pair deleted": drop_pair,
+}
+assert anneal._Binary(*changed(lambda cc, rr: cc.__setitem__(0, 12.0))).scope, "a cost written 12.0 is inside the scope"
+assert anneal._Binary(c, rows).scope
+for label, f in cases.items():
+    cc, rr = changed(f)
+    assert not anneal._Binary(cc, rr).scope, label
+    cost, x, bound = pfa.binary_program(cc, rr, num_steps=3_000_000, seed=1)
+    assert bound is None and (cost is None or abs(feasible(cc, rr, x) - cost) < 1e-9), label
+print(f"scope: the GAP and its cost written 12.0 accepted; refused and run with no bound: {', '.join(cases)}")
+
+# the refusals of the input
+bad = {
+    "a one-term row": [([0], [1], "<=", 1)],
+    "an empty row": [([], [], "<=", 1)],
+    "a term of 1e-10 leaves one": [([0, 1], [1, 1e-10], "<=", 1)],
+    "an unknown sense": [([0, 1], [1, 1], "<", 1)],
+    "an index outside": [([0, 3], [1, 1], "<=", 1)],
+    "a variable named twice": [([0, 0], [1, 1], "<=", 1)],
+    "lengths that differ": [([0, 1], [1], "<=", 1)],
+    "a coefficient nan": [([0, 1], [1, np.nan], "<=", 1)],
+}
+for label, r in bad.items():
+    try:
+        pfa.binary_program([1, 2, 3], r, num_steps=1000)
+    except ValueError as e:
+        print(f"refused, {label}: {e}")
+    else:
+        raise AssertionError(label)
+for label, kw in {"seed -1": dict(seed=-1), "seed 2^32": dict(seed=2**32), "num_steps 0": dict(num_steps=0)}.items():
+    try:
+        pfa.binary_program([1, 2], [([0, 1], [1, 1], ">=", 1)], **kw)
+    except ValueError:
+        print(f"refused, {label}")
+    else:
+        raise AssertionError(label)
+
+# determinism: the same seed twice in one process; two runs at once in two threads, each its sequential result
+c, rows = models.gap(np.random.default_rng(3), 60, 5, "E")
+a, b = pfa.binary_program(c, rows, num_steps=50_000_000, seed=3), pfa.binary_program(c, rows, num_steps=50_000_000, seed=3)
+assert a[0] == b[0] and a[2] == b[2] and (a[1] == b[1]).all(), "the same seed twice"
+seq = {s: pfa.binary_program(c, rows, num_steps=50_000_000, seed=s) for s in (4, 5)}
+par = {}
+th = [threading.Thread(target=lambda s=s: par.__setitem__(s, pfa.binary_program(c, rows, num_steps=50_000_000, seed=s))) for s in (4, 5)]
+[t.start() for t in th]; [t.join() for t in th]
+assert all(par[s][0] == seq[s][0] and par[s][2] == seq[s][2] and (par[s][1] == seq[s][1]).all() for s in (4, 5)), "two threads"
+assert feasible(c, rows, seq[4][1]) == seq[4][0]
+print("determinism: the same seed twice equal; two threads equal to their sequential runs (costs", [seq[s][0] for s in (4, 5)], ")")
+
+# a caller's target: a value above the best at the budget stops there; the run is then shorter
+cost, x, bound, info = anneal._Binary(c, rows).run(50_000_000, 3, None)
+c2, x2, b2, i2 = anneal._Binary(c, rows).run(50_000_000, 3, cost + 40)
+assert c2 <= cost + 40 and i2["over"] and i2["work"] < info["work"] and feasible(c, rows, x2) == c2
+print(f"target: {cost + 40} stops at {c2} after {i2['work']} counts (the budget 50000000, its best {cost})")
+
+# outside the assignment structure: covering (>=), a knapsack with a cardinality row, set partitioning (= rows)
+r = np.random.default_rng(9)
+cover = [(sorted(r.choice(40, 6, replace=False).tolist()), [1] * 6, ">=", 1) for _ in range(60)]
+cc = r.integers(1, 20, 40)
+k1, x1, b1 = pfa.binary_program(cc, cover, num_steps=20_000_000, seed=1)
+w = r.integers(5, 50, 30); v = r.integers(5, 60, 30)
+knap = [(list(range(30)), w.tolist(), "<=", int(w.sum() // 3)), (list(range(30)), [1] * 30, "<=", 12)]
+k2, x2, b2 = pfa.binary_program(-v, knap, num_steps=20_000_000, seed=1)
+cols = [sorted(r.choice(15, int(r.integers(2, 5)), replace=False).tolist()) for _ in range(80)] + [[i] for i in range(15)]
+part = [([j for j, s in enumerate(cols) if i in s], [1] * sum(i in s for s in cols), "=", 1) for i in range(15)]
+cp = np.array([len(s) * 10 + int(r.integers(0, 9)) for s in cols])
+k3, x3, b3 = pfa.binary_program(cp, part, num_steps=20_000_000, seed=1)
+for lab, (cst, xx, bb, C, R) in {"cover": (k1, x1, b1, cc, cover), "knapsack": (k2, x2, b2, -v, knap), "set partitioning": (k3, x3, b3, cp, part)}.items():
+    assert bb is None and xx is not None and feasible(C, R, xx) == cst, lab
+    assert not anneal._Binary(C, R).scope, lab
+print(f"outside the structure, no bound, every point checked: cover {k1}, knapsack {k2}, set partitioning {k3}")
+
+# the MPS reader: a GAP written as MPS reads back as read_gap's layout; a RANGES entry and a general integer refused
+G = models.gap(np.random.default_rng(4), 6, 3, "D")
+m_, n_ = 3, 6
+C = np.array(G[0]).reshape(n_, m_).T; A = np.array([G[1][n_ + i][1] for i in range(m_)]); B = [G[1][n_ + i][3] for i in range(m_)]
+with tempfile.TemporaryDirectory() as d:
+    gp, mp = os.path.join(d, "g.txt"), os.path.join(d, "g.mps")
+    open(gp, "w").write(f"{m_} {n_}\n" + " ".join(map(str, C.ravel())) + "\n" + " ".join(map(str, A.ravel())) + "\n" + " ".join(map(str, B)) + "\n")
+    lines = ["NAME g", "ROWS", " N COST"] + [f" E J{j}" for j in range(n_)] + [f" L A{i}" for i in range(m_)] + ["COLUMNS", "    MARKER 'MARKER' 'INTORG'"]
+    for j in range(n_):
+        for i in range(m_):
+            lines += [f"    x{i}_{j} COST {C[i, j]} J{j} 1", f"    x{i}_{j} A{i} {A[i, j]}"]
+    lines += ["    MARKER 'MARKER' 'INTEND'", "RHS"] + [f"    RHS J{j} 1" for j in range(n_)] + [f"    RHS A{i} {B[i]}" for i in range(m_)] + ["BOUNDS"]
+    lines += [f" BV BND x{i}_{j}" for j in range(n_) for i in range(m_)] + ["ENDATA"]
+    open(mp, "w").write("\n".join(lines) + "\n")
+    c1, r1 = models.read_mps(mp); c2, r2 = models.read_gap(gp)
+    assert np.array_equal(c1, c2) and len(r1) == len(r2) and all(list(a[0]) == list(b[0]) and list(map(float, a[1])) == list(map(float, b[1])) and a[2:] == b[2:]
+                                                                 for a, b in zip(r1, r2))
+    assert pfa.binary_program(c1, r1, num_steps=5_000_000, seed=2)[0] == pfa.binary_program(c2, r2, num_steps=5_000_000, seed=2)[0]
+    for label, text in {"a RANGES entry": "\n".join(lines[:-1] + ["RANGES", "    RNG A0 5", "ENDATA"]),
+                        "a general integer": "\n".join(lines[:-1] + [" UP BND x0_0 3", "ENDATA"]).replace(" BV BND x0_0\n", "")}.items():
+        open(mp, "w").write(text + "\n")
+        try:
+            models.read_mps(mp)
+        except ValueError as e:
+            print(f"read_mps refuses {label}: {e}")
+        else:
+            raise AssertionError(label)
+print("read_mps: a GAP's MPS reads as read_gap's layout, and solves alike")
+
+# slices (loop/r50 C5): the native slice driven 1e6 counts at a time to 2e8, against one call to the same end and
+# against binary_program()'s own path (the loop's slices of 4 nominal seconds): the same best, point, bound and books
+c, rows = models.gap(np.random.default_rng(6), 60, 5, "E")
+P = anneal._Binary(c, rows)
+
+
+def native(step, end):
+    h = anneal._lib.pfa_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, 7, 1, end, -np.inf)
+    w, k, out, x = anneal._lib.pfa_mip01_first(h), 0, np.zeros(7 + 3 * 32), np.zeros(P.n, dtype=np.uint8)
+    while w < end and not anneal._lib.pfa_mip01_info(h, None):
+        w = anneal._lib.pfa_mip01_slice(h, min(end, w + step)); k += 1
+    best = anneal._lib.pfa_mip01_best(h, x.ctypes.data); raw = anneal._lib.pfa_mip01_bound(h); anneal._lib.pfa_mip01_info(h, out.ctypes.data)
+    anneal._lib.pfa_mip01_free(h)
+    return (best, raw, x.tobytes(), out.tobytes()), k, out
+
+
+a, ka, oa = native(1_000_000, 200_000_000)
+b, kb, ob = native(200_000_000, 200_000_000)
+cost, x, bound, info = P.run(200_000_000, 7, None)
+assert a == b and ka >= 100 and kb == 1 and oa[3] >= 2, (ka, kb, oa[3])
+assert cost == a[0] and info["bound_raw"] == a[1] and x.astype(np.uint8).tobytes() == a[2] and info["dives"] == [(int(oa[7 + 3 * k]), int(oa[8 + 3 * k]), int(oa[9 + 3 * k])) for k in range(int(oa[3]))]
+print(f"slices: {ka} native slices of 1e6 counts, one of 2e8 and binary_program()'s own loop give the same best {cost}, point, bound and {int(oa[3])} dives' books")
+
+# state (loop/r50 C2): a run after every run above in this process equal to the same run in a fresh process; the
+# threads above ran dives
+c, rows = models.gap(np.random.default_rng(8), 30, 4, "D")
+bk = {}
+here = pfa.binary_program(c, rows, num_steps=30_000_000, seed=2, books=bk)
+code = ("import sys, json; sys.path.insert(0, %r); import models, numpy as np, pfa; c, r = models.gap(np.random.default_rng(8), 30, 4, 'D'); "
+        "k, x, b = pfa.binary_program(c, r, num_steps=30_000_000, seed=2); print(json.dumps([k, x.tolist(), b]))") % os.path.dirname(os.path.abspath(__file__))
+fresh = json.loads(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout)
+assert fresh == [here[0], here[1].tolist(), here[2]] and bk["dives"], "a run after others in one process against a fresh process"
+d1 = len(bk["dives"])
+c, rows = models.gap(np.random.default_rng(3), 60, 5, "E")
+bk = {}
+pfa.binary_program(c, rows, num_steps=50_000_000, seed=4, books=bk)
+assert len(bk["dives"]) >= 1 and bk["path"] == "assignment"
+print(f"state: a run after the others equal to a fresh process's (cost {here[0]}, {d1} dives); the threads' runs dived ({len(bk['dives'])})")
+
+# nothing feasible (loop/r50 C6 (c), (d)): (None, None, None), and the work spent in books
+bk = {}
+r = pfa.binary_program([1, 1, 1], [([0, 1], [1, 1], "=", 1), ([0, 1], [1, 1], ">=", 2)], num_steps=2_000_000, seed=1, books=bk)
+assert r == (None, None, None) and bk["work"] >= 2_000_000 and bk["path"] == "general"
+pool = [[0, 1], [1, 2], [0, 2, 3], [1, 3]]   # elements 0-3: no exact cover
+part = [([j for j, s_ in enumerate(pool) if i in s_], [1] * sum(i in s_ for s_ in pool), "=", 1) for i in range(4)]
+bk2 = {}
+r2 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=bk2)
+assert r2 == (None, None, None) and bk2["work"] >= 2_000_000
+print(f"nothing feasible: (None, None, None) and the work spent, {bk['work']} and {bk2['work']} counts (a pool with no exact cover)")
+
+# a run that ends inside the dives' overrun (loop/r50 LAUNCH C): the dives' point is held in the state when the budget
+# ends; the run returns it, never a worse point than a feasible dive's
+ended_in = 0
+for t, (n, m, kind, budget) in enumerate([(40, 4, "D", 2_000_000), (40, 4, "D", 5_000_000), (60, 5, "E", 3_000_000), (60, 5, "D", 10_000_000)]):
+    c, rows = models.gap(np.random.default_rng(30 + t), n, m, kind)
+    P = anneal._Binary(c, rows)
+    cost, x, bound, info = P.run(budget, 1, None)
+    pts = [p for _, _, p in info["dives"] if p >= 0]
+    assert pts and cost <= min(pts) and feasible(c, rows, x) == cost, (t, cost, pts)
+    at, cnt, _ = info["dives"][-1]
+    if info["work"] <= at + cnt + 2 * (P.rb[-1] + P.n + 1):   # the run's end is the dives' end and the refresh after them
+        ended_in += 1
+assert ended_in >= 1, "no case ended inside the dives' overrun"
+print(f"the dives' overrun: on 4 small budgets the cost is at or below every feasible dive's point; {ended_in} ended inside the overrun")
+print("ok: every test passed")

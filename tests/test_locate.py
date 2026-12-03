@@ -1,0 +1,154 @@
+"""locate()'s tests: the kernel's exactness (after every random flip, its cost and every facility's gain or loss against a
+recomputation from scratch, on an asymmetric instance with tied costs and n != m); the optimum on small instances by
+enumeration; a short run at the proven optimum of a UflLib instance; the ends of a run (num_steps alone, cpu_limit
+0; cpu_limit; a caller's target, None and a target never reached ending nothing); determinism in one process and across
+two threads; the smallest problems; validation. Its first line names the pfa package it imported (keep it in the log).
+Usage: PFA_LOCATE_DATA=<folder> PYTHONPATH=. python tests/test_locate.py   (from the repository root; the folder holds
+gs250a-1 and gs250a-1.opt from UflLib's Koerkel-Ghosh symmetric package)"""
+import itertools
+import os
+import threading
+import time
+
+import numpy as np
+
+import pfa
+from pfa import anneal
+
+print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+D = os.environ.get("PFA_LOCATE_DATA")
+if not D:
+    raise SystemExit("PFA_LOCATE_DATA is not set: it names the folder holding UflLib's gs250a-1 and gs250a-1.opt")
+L = anneal._lib
+
+
+def scratch(f, c, op):
+    """cost and gains/losses from scratch, ties as the kernel takes them (a city's facilities in a stable sort by cost)"""
+    n, m = c.shape
+    o = np.argsort(c, axis=0, kind="stable")
+    S = np.zeros(n, dtype=np.int64); cost = int(f[op == 1].sum())
+    for j in range(m):
+        on = [i for i in o[:, j] if op[i]]
+        d1 = int(c[on[0], j]); d2 = int(c[on[1], j]) if len(on) > 1 else 1 << 40
+        cost += d1; S[on[0]] += d2 - d1
+        S += np.where(op == 0, np.maximum(0, d1 - c[:, j]), 0)
+    return cost, S
+
+
+def checked(f, c, cost, x):
+    assert x.dtype == np.int64 and set(np.unique(x)) <= {0, 1} and x.sum() >= 1
+    idx = np.flatnonzero(x)
+    assert cost == int(f[idx].sum() + c[idx].min(axis=0).sum()), "the open set's cost"
+    return cost
+
+
+# the kernel's exactness: random flips on an asymmetric instance, n != m, costs from a narrow range (many ties)
+rng = np.random.default_rng(5)
+for n, m, flips in ((23, 31, 3000), (40, 17, 2000)):
+    f, c = rng.integers(0, 6, n), rng.integers(0, 9, (n, m))
+    P = anneal._Locate(f, c)
+    h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, 3, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
+    op, S = np.zeros(n, dtype=np.uint8), np.zeros(n, dtype=np.int64)
+    refused = 0
+    for t in range(flips):
+        refused += L.pfa_uflp_flip(h, int(rng.integers(n))) == 0
+        L.pfa_uflp_state(h, op, S)
+        cb, Sb = scratch(f, c, op)
+        assert L.pfa_uflp_cost(h) == cb and (S == Sb).all(), f"flip {t}: the kernel's cost or gains differ from scratch"
+    L.pfa_uflp_free(h)
+    print(f"exactness, {n} x {m}: {flips} random flips, the cost and all {n} gains or losses equal to scratch after each ({refused} refused: the last open one)")
+
+# the optimum on small instances, by enumeration
+for t in range(6):
+    n, m = 12, 20
+    f, c = rng.integers(0, 3000, n), rng.integers(0, 1000, (n, m))
+    opt = min(int(f[list(s)].sum() + c[list(s)].min(axis=0).sum()) for k in range(1, n + 1) for s in itertools.combinations(range(n), k))
+    cost, x = pfa.locate(f, c, num_steps=2_000_000, seed=t)
+    assert checked(f, c, cost, x) == opt, f"instance {t}: {cost} against the optimum {opt}"
+print("the optimum by enumeration (4,095 open sets), 6 instances of 12 x 20: reached by every run at 2,000,000 counted work")
+
+# a short run at the proven optimum of a UflLib instance (its .opt file: an assignment, then the cost)
+T = open(os.path.join(D, "gs250a-1")).read().split("\n")
+n, m = (int(v) for v in T[1].split()[:2])
+M = np.array([T[2 + i].split() for i in range(n)], dtype=np.int64)
+f, c = M[:, 1].copy(), M[:, 2:].copy()
+opt = int(open(os.path.join(D, "gs250a-1.opt")).read().split()[-1])
+books = {}
+cost, x = pfa.locate(f, c, num_steps=200_000_000, seed=1, books=books)
+assert checked(f, c, cost, x) == opt, f"gs250a-1: {cost} against the optimum {opt}"
+print(f"gs250a-1 (UflLib, proven optimum {opt}): reached at 200,000,000 counted work, seed 1; {len(books['walks'])} lanes, "
+      f"{len(books['log'])} falls")
+
+# the two ends: num_steps alone (cpu_limit 0, the default) ends at the budget, past it by less than one step's work
+for budget in (1, 50_000, 30_000_000):
+    b = books = {}
+    cost, x = pfa.locate(f, c, num_steps=budget, seed=2, books=b)
+    checked(f, c, cost, x)
+    assert budget <= b["spent"] < budget + n + 4 * n * m, (budget, b["spent"])
+    print(f"num_steps {budget:,} alone: spent {b['spent']:,} (past the budget by {b['spent'] - budget:,}, under one step's bound "
+          f"{n + 4 * n * m:,}), cost {cost}")
+# a caller's target: the run is the run without one until the end of the slice in which the best reaches the target,
+# and ends there; None, and a target never reached, end nothing (the run without a target, bit for bit)
+full = cost, x, books["spent"], books["log"]
+first = int(full[3][0][1])
+assert len(full[3]) >= 2 and full[3][-1][0] < 30_000_000, full[3]
+for label, t in (("None", None), ("-1, never reached", -1), ("the first fall's cost", first), ("one below the first fall's cost", first - 1)):
+    b = {}
+    cost, x = pfa.locate(f, c, num_steps=30_000_000, seed=2, target=t, books=b)
+    checked(f, c, cost, x)
+    k = None if t is None or t < full[0] else min(i for i, (_, e) in enumerate(full[3]) if e <= t)
+    if k is None:
+        assert (cost, x.tobytes(), b["spent"], b["log"]) == (full[0], full[1].tobytes(), full[2], full[3]), label
+        print(f"target {label}: the run without a target, bit for bit (cost {cost}, spent {b['spent']:,})")
+    else:
+        assert b["log"] == full[3][:k + 1] and b["spent"] == full[3][k][0] and cost == int(full[3][k][1]) <= t, label
+        print(f"target {label} ({t}): the run without a target to its fall {k + 1} of {len(full[3])}, ended there at "
+              f"{b['spent']:,} of 30,000,000, cost {cost}")
+# ... and cpu_limit ends a run whose num_steps would not
+t0 = time.process_time()
+cost, x = pfa.locate(f, c, num_steps=10**15, seed=2, cpu_limit=0.3)
+dt = time.process_time() - t0
+checked(f, c, cost, x)
+assert 0.3 <= dt < 2.0, dt
+print(f"cpu_limit 0.3 s with num_steps 10^15: returned after {dt:.3f} s of process CPU, cost {cost}")
+
+# determinism: the same seed and budget twice; two threads, each equal to its sequential run
+a, b = pfa.locate(f, c, num_steps=5_000_000, seed=9), pfa.locate(f, c, num_steps=5_000_000, seed=9)
+assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
+seq = {s: pfa.locate(f, c, num_steps=20_000_000, seed=s) for s in (4, 5)}
+par = {}
+th = [threading.Thread(target=lambda s=s: par.__setitem__(s, pfa.locate(f, c, num_steps=20_000_000, seed=s))) for s in (4, 5)]
+[t.start() for t in th]; [t.join() for t in th]
+assert all(par[s][0] == seq[s][0] and (par[s][1] == seq[s][1]).all() for s in (4, 5)), "two threads"
+print("determinism: the same seed twice equal; two threads equal to their sequential runs (costs", [seq[s][0] for s in (4, 5)], ")")
+
+# the smallest problems
+for label, f_, c_, want in (("one facility, one city", [5], [[7]], 12),
+                            ("one facility, three cities", [5], [[1, 2, 3]], 11),
+                            ("three facilities, one city", [9, 1, 4], [[0], [5], [2]], 6),
+                            ("all zero", [0, 0], [[0, 0, 0], [0, 0, 0]], 0)):
+    cost, x = pfa.locate(np.array(f_), np.array(c_), num_steps=1000, seed=1)
+    assert checked(np.array(f_), np.array(c_), cost, x) == want, (label, cost)
+    print(f"{label}: cost {cost}")
+
+# validation
+bad = (("no facilities", ([], np.zeros((0, 3), dtype=int)), {}),
+       ("no cities", ([1, 2], np.zeros((2, 0), dtype=int)), {}),
+       ("costs of the wrong shape", ([1, 2], [[1, 2, 3]]), {}),
+       ("fractional costs", ([1.5], [[1]]), {}),
+       ("a negative opening cost", ([-1], [[1]]), {}),
+       ("a negative serving cost", ([1], [[-1]]), {}),
+       ("a cost of 2^31", ([1], [[2**31]]), {}),
+       ("num_steps 0", ([1], [[1]]), dict(num_steps=0)),
+       ("seed -1", ([1], [[1]]), dict(seed=-1)),
+       ("seed 2^32", ([1], [[1]]), dict(seed=2**32)),
+       ("cpu_limit -1", ([1], [[1]]), dict(cpu_limit=-1)),
+       ("cpu_limit inf", ([1], [[1]]), dict(cpu_limit=float("inf"))))
+for label, args, kw in bad:
+    try:
+        pfa.locate(*args, **kw)
+    except ValueError as e:
+        print(f"ValueError on {label}: {e}")
+    else:
+        raise AssertionError(f"no ValueError on {label}")
+print("ok: every test passed")
