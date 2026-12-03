@@ -743,8 +743,10 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
             return 0
         try:
             new = list(lanes(k))
-            if len(new) != n or not all(m.own and not m.cost and (m.take is not None) == bool(cross) for m in new):
-                raise ValueError("a lane's moves: one per move of the table, each with own(), a take exactly when cross")
+            if len(new) != n or not all(m.own and not m.cost and (m.take is not None) == (bool(cross) and b.take is not None)
+                                        and (m.stalled is not None) == (b.stalled is not None) for m, b in zip(new, moves)):
+                raise ValueError("a lane's moves: one per move of the table, in its order, each with own(), a take where the table's "
+                                 "move has one and cross is set, a stalled where the table's move has one")
             table[k * n:(k + 1) * n] = new
             return 1
         except BaseException as err:
@@ -752,8 +754,9 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
             return 0
 
     slices = (_L_SLICE * cap)(*[slot_slice(i) for i in range(cap)])
-    takes = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 1)(ctx)) for i in range(cap)]) if any(m.take for m in moves) else None
-    stalls = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 2)(ctx)) for i in range(cap)]) if any(m.stalled for m in moves) else None
+    # a slot's take and stalled as its table move's (lane k's moves mirror the table's), NULL where that move has none
+    takes = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 1)(ctx)) if moves[i % n].take else _L_FLAG() for i in range(cap)]) if any(m.take for m in moves) else None
+    stalls = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 2)(ctx)) if moves[i % n].stalled else _L_FLAG() for i in range(cap)]) if any(m.stalled for m in moves) else None
     out, lo = (ctypes.c_double * (6 * cap))(), (ctypes.c_double * (1 + 4 * 16))()
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
     c_open, c_fell = _L_LANE(opened), _L_LANE(lambda ctx, i: fell[i])
