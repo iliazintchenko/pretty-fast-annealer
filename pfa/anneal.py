@@ -243,6 +243,22 @@ _lib.pfa_project_first.argtypes = _PJ + [_i32, _i32, ctypes.POINTER(ctypes.c_lon
 _lib.pfa_project_first.restype = ctypes.c_int
 _lib.pfa_project_decode.argtypes = _PJ[:7] + [_i32, _i32]
 _lib.pfa_project_decode.restype = ctypes.c_int
+# 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
+# pool dives, as one move of the loop
+_lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, ctypes.c_uint64, ctypes.c_int,
+                               ctypes.c_uint64, ctypes.c_double]   # variables, rows, the rows' CSR, senses, right-hand sides, costs, seed, scope, end, stop
+_lib.pfa_mip01_new.restype = ctypes.c_void_p
+_lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
+_lib.pfa_mip01_first.restype = ctypes.c_uint64
+_lib.pfa_mip01_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_mip01_slice.restype = ctypes.c_uint64
+_lib.pfa_mip01_best.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+_lib.pfa_mip01_best.restype = ctypes.c_double
+_lib.pfa_mip01_bound.argtypes = [ctypes.c_void_p]
+_lib.pfa_mip01_bound.restype = ctypes.c_double
+_lib.pfa_mip01_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+_lib.pfa_mip01_info.restype = ctypes.c_int
+_lib.pfa_mip01_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_from_one_hot.argtypes = [
     _f64_2d,  # one-hot couplings over all slots
     _f64,  # one-hot fields
@@ -2187,6 +2203,152 @@ class _Project:
     def starts(self, start):
         """the starts of the caller's activities, from the inner labels"""
         return start[self.lab[self.o:len(self.lab) - int(self.sink)]].astype(np.int64)
+
+
+BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second: the reference kernel's box CPU second
+BINARY_SENSES = {"<=": 0, ">=": 1, "=": 2}
+
+
+def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
+                   books: dict | None = None) -> tuple[int | float | None, np.ndarray | None, int | None]:
+    """
+    A 0-1 linear program: minimise c x over x in {0, 1}^n, c one number per variable, subject to rows, each
+    (columns, coefficients, sense, rhs): the variables' indices, their coefficients, sense "<=", ">=" or "=", and the
+    right-hand side. Coefficients and costs below 1e-9 in magnitude are dropped (a cost so small is 0), as Local-MIP's
+    reader drops them, and a row
+    left with fewer than two terms is refused (ValueError), as Local-MIP's presolve would delete it: such a row fixes
+    its variable, and fixing it (and what it forces) is the caller's. A variable named twice in one row is refused;
+    two variables with the same column are two variables. The search starts from all zeros; there is no start given.
+    The search is Local-MIP's, transcribed, with the pair lift; on assignment structure (every variable in one "="
+    row with coefficient and right-hand side 1, its job, and in exactly one other row, a "<=" row of nonnegative
+    integer coefficients and right-hand side, its agent; every pair of a job and an agent exactly one variable; integer
+    costs) also the exchange of two jobs' agents, the kick from the best, and the pool dives with their Lagrangian bound
+    (see the README). Outside that structure there is no bound.
+    num_steps is the budget in counted work (row and column terms touched, the knapsacks' cells), so a run is a function
+    of the seed and the budget: num_steps / 2.814e8 is box CPU seconds for Local-MIP's walk; on assignment structure the
+    same count takes about 0.6-0.85 of that. The dives run between a tenth and a half of num_steps; the first is made
+    at the first descent's end past a tenth whatever its count, which on large instances can be many times num_steps
+    (the run then ends with it, and returns its point if lower). seed: 0 to 2^32 - 1.
+    target: None ends the run when the best reaches the bound rounded up (assignment structure only), where it is
+    optimal; an integer, a lower bound the caller guarantees, ends it there (or at the bound rounded up, if higher). A
+    target that is not a lower bound stops the run early, and that is the caller's error.
+    Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
+    integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
+    books, a dict when given, gets the run's books: the counted work spent ("work", which may pass num_steps by the
+    last step, a dive not being cut), "steps", "over" (the run ended at the target or the bound), "path"
+    ("assignment" or "general"), "dives" ((clock at its start, its count, its point or -1) each), "bound_raw".
+    """
+    problem = _Binary(c, rows)
+    cost, x, bound, info = problem.run(int(num_steps), seed, target)
+    if books is not None:
+        books.update(info, path="assignment" if problem.scope else "general")
+    return cost, x, bound
+
+
+class _Binary:
+    """A 0-1 linear program as the kernel takes it: the rows in the caller's order, each row's terms by variable, the
+    terms below 1e-9 dropped; scope, whether the assignment moves apply (the scope test, on the rows as given)."""
+
+    def __init__(self, c, rows):
+        cost = np.asarray(c, dtype=np.float64)
+        if cost.ndim != 1 or len(cost) == 0 or not np.isfinite(cost).all():
+            raise ValueError("c must be one finite number per variable, at least one")
+        n = len(cost)
+        cost = np.where(np.abs(cost) < 1e-9, 0.0, cost)
+        rb, rc, rv, sense, rhs = [0], [], [], [], []
+        for r, row in enumerate(rows):
+            cols, coef, sn, b = row
+            cols, coef = np.asarray(cols), np.asarray(coef, dtype=np.float64)
+            if cols.ndim != 1 or coef.shape != cols.shape or (len(cols) and cols.dtype.kind not in "iu"):
+                raise ValueError(f"row {r}: columns must be variable indices and coefficients one number each")
+            if len(cols) and (cols.min() < 0 or cols.max() >= n):
+                raise ValueError(f"row {r}: a variable index outside 0..{n - 1}")
+            if len(np.unique(cols)) != len(cols):
+                raise ValueError(f"row {r}: a variable named twice")
+            if sn not in BINARY_SENSES or not np.isfinite(coef).all() or not np.isfinite(float(b)):
+                raise ValueError(f"row {r}: sense must be '<=', '>=' or '=', and the coefficients and right-hand side finite")
+            keep = np.abs(coef) >= 1e-9
+            o = np.argsort(cols[keep], kind="stable")
+            if keep.sum() < 2:
+                raise ValueError(f"row {r} has {int(keep.sum())} terms: Local-MIP's presolve would delete it")
+            rc.extend(cols[keep][o].tolist()); rv.extend(coef[keep][o].tolist()); rb.append(len(rc))
+            sense.append(BINARY_SENSES[sn]); rhs.append(float(b))
+        if len(rc) + n >= 2**31:
+            raise ValueError("more than 2^31 terms")
+        self.n, self.m, self.cost = n, len(sense), cost
+        self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
+        self.rv, self.sense, self.rhs = np.array(rv, dtype=np.float64), np.array(sense, dtype=np.int32), np.array(rhs, dtype=np.float64)
+        self.scope = self._assignment()
+
+    def _assignment(self):
+        """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1
+        (its job) and in exactly one other row, a "<=" row of nonnegative integer coefficients and right-hand side under
+        2^31, its coefficients' sum under 2^31 (its agent); every (job, agent) pair exactly one variable; integer costs
+        under 2^31"""
+        if not (np.all(self.cost == np.floor(self.cost)) and np.all(np.abs(self.cost) < 2**31)):
+            return False
+        row = np.repeat(np.arange(self.m), np.diff(self.rb))
+        eq = self.sense[row] == 2
+        job, agent = np.full(self.n, -1), np.full(self.n, -1)
+        if np.bincount(self.rc[eq], minlength=self.n).max(initial=0) != 1 or np.bincount(self.rc[~eq], minlength=self.n).max(initial=0) != 1 \
+                or len(self.rc[eq]) != self.n or len(self.rc[~eq]) != self.n:
+            return False
+        if not (np.all(self.rv[eq] == 1) and np.all(self.rhs[row[eq]] == 1)):
+            return False
+        v, r, a = self.rc[~eq], row[~eq], self.rv[~eq]
+        if not (np.all(self.sense[r] == 0) and np.all(a == np.floor(a)) and np.all(a >= 0)):
+            return False
+        ag = np.unique(r)
+        b = self.rhs[ag]
+        if not (np.all(b == np.floor(b)) and np.all(b >= 0) and np.all(b < 2**31) and np.all(np.bincount(r, weights=a)[ag] < 2**31)):
+            return False
+        job[self.rc[eq]] = row[eq]; agent[v] = r
+        pairs = {(int(j), int(g)) for j, g in zip(job, agent)}
+        return len(pairs) == self.n == len(np.unique(job)) * len(ag)
+
+    def run(self, num_steps, seed, target):
+        """the search under the one loop until num_steps of counted work, or the stop: (cost, x, bound, books)"""
+        if num_steps < 1:
+            raise ValueError("num_steps must be at least 1")
+        if not 0 <= int(seed) < 2**32:
+            raise ValueError("seed must be in 0 .. 2^32 - 1")
+        h = _lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, self.rv, self.sense, self.rhs, self.cost, int(seed), int(self.scope),
+                               num_steps, -np.inf if target is None else float(int(target)))
+        x, out = np.zeros(self.n, dtype=np.uint8), np.zeros(7 + 3 * 32)
+        try:
+            clock = [int(_lib.pfa_mip01_first(h))]
+
+            def go(e, state, rng, left):   # a slice: steps until the clock has run `left` more
+                w = int(_lib.pfa_mip01_slice(h, clock[0] + left)); work, clock[0] = w - clock[0], w
+                return _lib.pfa_mip01_best(h, None), state, work
+
+            books = {}
+            _drive((np.inf, None, clock[0]), [_Move(go, cut=True)], num_steps, None, unit=BINARY_UNIT, books=books,
+                   end=lambda: _lib.pfa_mip01_info(h, None) != 0)
+            best = _lib.pfa_mip01_best(h, x.ctypes.data)
+            raw = _lib.pfa_mip01_bound(h)
+            _lib.pfa_mip01_info(h, out.ctypes.data)
+        finally:
+            _lib.pfa_mip01_free(h)
+        dives = int(out[3])
+        info = dict(over=bool(out[0]), steps=int(out[1]), work=int(out[2]), falls=len(books["log"]), bound_raw=raw, dive_used=bool(out[4]),
+                    dives=[(int(out[7 + 3 * k]), int(out[8 + 3 * k]), int(out[9 + 3 * k])) for k in range(dives)])
+        bound = None if raw == -np.inf else int(np.ceil(raw - 1e-6))
+        if best == np.inf:
+            return None, None, bound, info
+        self.check(x)
+        cost = float(self.cost @ x)
+        if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
+            raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
+        return (int(best) if np.all(self.cost == np.floor(self.cost)) else best), x.astype(np.int64), bound, info
+
+    def check(self, x):
+        """every row of the model at x, within Local-MIP's feasibility tolerance 1e-6"""
+        for r in range(self.m):
+            s = slice(self.rb[r], self.rb[r + 1])
+            a = float(self.rv[s] @ x[self.rc[s]]) - self.rhs[r]
+            if (a > 1e-6 and self.sense[r] != 1) or (a < -1e-6 and self.sense[r] != 0):
+                raise RuntimeError(f"row {r} is violated by {a:g} at the best point")
 
 
 def _one_hot_layout(groups):

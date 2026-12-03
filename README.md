@@ -279,7 +279,8 @@ step of the pool, a generation of the colouring duet). Colourings' restarts are 
 Covers give it two moves, the exchange and a search on the complement (see Covers), each a kernel the loop cuts into
 slices that stop and resume without changing the run. Other second moves found for some classes (the partial legal
 colouring beside the complete one, the job shop's trajectory beside its pool) are registered with the loop in
-development and change results, so each goes in with a measurement of its own.
+development and change results, so each goes in with a measurement of its own. 0-1 programs give it one move, all of
+their moves inside it (see 0-1 programs).
 
 ## Each class against its own solver
 
@@ -290,13 +291,15 @@ one budget number. The kernel is whatever move the class demands, and is usually
 solver already uses: the Boltzmann step over spins, Taillard's exchange update on quadratic assignment, Lin and
 Kernighan's chain on tours, the route moves of the hybrid genetic search on routes, the critical-block tabu search on
 shops, TabuCol on colourings, the weighted two-stage exchange on covers, the clause-weighting flip and the
-conflict-driven move on Max-SAT, the genetic algorithm with forward-backward improvement on projects. The
+conflict-driven move on Max-SAT, the genetic algorithm with forward-backward improvement on projects, Local-MIP's
+local search on 0-1 programs. The
 reference is therefore different for
 every class, and it is the state of the art of that class: optimised simulated annealing on spin glasses, robust tabu
 search and the memetic algorithms on quadratic assignment, LKH on tours, HGS-CVRP on routes, the tabu searches and the
 constraint-programming solvers on shops, the memetic algorithm HEAD on colourings, NuMVC on covers, the winners of
 the MaxSAT Evaluation's anytime track on Max-SAT, the published genetic algorithms and scatter searches at the
-field's count of schedules on projects. The sections below say
+field's count of schedules on projects, and on the generalized assignment problem among 0-1 programs, column
+generation with diving. The sections below say
 what is mapped how and what is whose; the measurements live with the problem sets.
 
 ### Spin glasses: the step against Metropolis
@@ -1089,6 +1092,43 @@ The GA, its operators and the improvement are Hartmann's, Li and Willis's and Va
 two-phase GA's; what is PFA's on projects is the class under the one loop at the field's count, with the bound as its
 end.
 
+### 0-1 programs
+
+`pfa.binary_program()` minimises a linear cost over binary variables subject to linear rows (at most, at least or
+equal to a right-hand side): the pure-binary programs of MIPLIB, and among them the generalized assignment problem,
+whose jobs each go to one agent within the agents' capacities. Local-MIP (Shaowei Cai's group) is a local search for
+such programs; on the generalized assignment problem the best results are column generation's, with a dive that fixes
+agents' packings by their prices (Sadykov, Vanderbeck, Pessoa and Uchoa).
+
+- **The state and the kernel.** Local-MIP's search, transcribed into C (`mip01.c`) and checked against it move for
+  move on MIPLIB instances: the zero start, tight moves on sampled violated and satisfied rows, breakthrough moves on
+  the objective once a point is feasible, the lift move on a feasible point, row weights, tabu, and a restart from the
+  best. Its random draws are its own (the Mersenne twister through libc++'s sampling), so the same draws are made.
+- **The general move.** Where the lift finds nothing on a feasible point, the pair lift: under an equality row, one
+  variable at 1 traded for one at 0 with the same coefficient, kept when every other row stays satisfied.
+- **On assignment structure** (every variable in one equality row with coefficient and right-hand side 1, its job,
+  and in exactly one other row of nonnegative integer weights, its agent; every job and agent paired by exactly one
+  variable; integer costs), three moves of PFA's own: the exchange of two jobs' agents, each job keeping its best
+  partner and rescanned only where its rows changed; a kick back to the best with three feasible exchanges at the end
+  of a descent; and, once, pool dives: Lagrangian prices on the job rows by subgradient with an exact knapsack per
+  agent, then a dive that fixes, agent by agent, the packing the subgradient chose most often, re-prices the rest,
+  places the leftovers and repairs the capacities. The dives run between a tenth and a half of the budget, each at a
+  slightly higher target than the last, and the best of them becomes the kernel's state if lower. The prices' value is
+  a lower bound: the run ends when the best reaches it rounded up, where the best is optimal, or at a lower bound the
+  caller gives. Outside the structure there is no bound.
+- **The loop.** All of it is one move of the loop, as it was measured: the exchange counts more work than the kernel's
+  moves per second of time, and the dives count their own array passes and knapsack cells, so the moves are not split
+  until the clock prices them alike. The budget is counted work.
+- **Measured and not kept**: a paired repair of violated rows, a kick that inserts a priced packing, a dive re-priced
+  from the incumbent alone, a dive restricted to coverable packings, and limited discrepancy search around the best
+  dive.
+
+On the generalized assignment problem's hardest type, column generation with diving, a single-class method, remains
+ahead of the measured arm this class is taken from where it finds a point at equal time on one core. Local-MIP's search,
+its draws and its defaults are its authors'; the dive is Sadykov et al.'s with a pool of the subgradient's packings for
+its columns; what is PFA's on 0-1 programs is the pair lift, the exchange, the kick, the pool dives as the kick's
+start, and the class under the one loop with the bound as its end.
+
 ## Usage
 
 `make` (GCC or Clang) compiles `pfa/native/pfa.c` for the current machine. It includes the six kernels: `spin.c`,
@@ -1098,7 +1138,7 @@ end.
 allocations' huge pages `huge.c`; and for tours `tour.c`, `tour_chain.c`, `alpha.c`, `tour_fold.c` and `tour_ipt.c`;
 for routes `route.c` and `route_fold.c`; for shops `shop.c` and `shop_loop.c`; for colourings `colour.c` and
 `colour_loop.c`; for covers `cover.c`; for Max-SAT `maxsat.c`, `cd.c`, `cd_xor.c`, `cd_elim.c` and
-`maxsat_loop.c`; and for projects `project.c`. Because they are one unit, where a function's code lands follows
+`maxsat_loop.c`; for projects `project.c`; and for 0-1 programs `mip01.c`. Because they are one unit, where a function's code lands follows
 everything else in it, and a change in code that never runs on a problem can move the speed of the kernel that does by
 a few percent; the spin kernels'
 code is therefore placed on pages of its own, so where it lands does not follow unrelated code. The constants and
@@ -1172,6 +1212,14 @@ activity's start for a project given as `durations` (n), `requests` (n × K), `c
 `successors` (a list of n lists of indices), all integers, the activities in any order. `num_steps` is the budget, the
 number of schedules generated, the field's count; the run returns at `target`, a lower bound the caller guarantees,
 and at the critical-path bound when it is omitted (see Projects).
+
+`pfa.binary_program(c, rows, num_steps, seed, target, books)` returns the least cost found, the point (one 0/1 per
+variable, checked against every row) and the bound, for the costs `c` (one per variable, minimised) and `rows`, a list
+of (variable indices, coefficients, `"<="`, `">="` or `"="`, right-hand side), each with two terms or more (a row of one
+term fixes its variable, and that is the caller's to do); the arguments after `rows` are keywords. `num_steps` is the
+budget in units of counted work; the run returns at `target`, a lower bound the caller guarantees, and on assignment
+structure at the bound rounded up, which is returned (None elsewhere); cost and point are None when no feasible point
+was found; `books`, a dict, gets the work spent and the run's path (see 0-1 programs). Third-party notices are in `THIRD_PARTY.md`.
 
 `examples/spins.py` solves a small problem given over 0/1 variables, `examples/colouring.py` finds the fewest colours
 for a random graph, `examples/qap.py` solves a quadratic assignment and `examples/partition.py` cuts a graph

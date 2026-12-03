@@ -1,0 +1,798 @@
+// 0-1 linear programs: minimise c x over binary x subject to rows a x <= b, a x >= b, a x = b. The search is
+// Local-MIP's (Shaowei Cai's group, version 2.0.10, github.com/shaowei-cai-group/Local-MIP at commit
+// 3bd2d611bf9f2e1a8c759a1b26c0385cd8aaf94e), its binary path transcribed into C, with moves of PFA's own on top, all
+// as one move of the loop:
+//   - the model as Local-MIP prepares it: the rows in the caller's order, every equality split into two rows (the
+//     negated copy appended), >= rows negated, the objective as row 0;
+//   - the zero start; the objective's bound (row 0) at +inf until the first feasible point, then best - 1e-4;
+//   - each step: if no row is violated, a new best when the objective broke through, then the lift move (the best
+//     objective gain inside every variable's local feasible domain, ties to the oldest); otherwise the neighbourhoods
+//     in order, the first with a positive score taken: tight moves over 10 sampled violated rows (with the
+//     breakthrough moves once feasible; 2250 operations sampled), tight moves over 1 sampled satisfied row (80),
+//     easy moves on 5 sampled variables, and last, after the weights rise on every violated row (and on row 0 when
+//     feasible), tight moves over one random violated row (250);
+//   - the score: per row of the variable, +2w for a row it satisfies, -2w for one it breaks, +-w for a violated row's
+//     gap, +-2w on the objective once feasible; ties by a bonus (w where the move beats the best) and then by age;
+//   - tabu: a variable moved up may not move down for 4 + rng() % 7 steps, and the reverse;
+//   - restart from the best (weights back to 1) after 1e6 steps without a new best.
+//   PFA's, where the lift move finds nothing on a feasible point:
+//   - the pair lift: under an equality row, one variable at 1 down and one at 0 with the same coefficient up, kept
+//     if every other row stays satisfied; the largest objective gain;
+//   - on assignment structure only (anneal.py's scope test: every variable in one equality row with coefficient and
+//     right-hand side 1, its job, and in one other row, a <= row of nonnegative integer weights, its agent; every
+//     pair of a job and an agent one variable; integer costs):
+//     - SK, the exchange of two jobs' agents, each job's best partner kept and rescanned only where its rows changed;
+//     - KICK: at a descent's end, back to the best and three random exchanges that keep both agents within capacity;
+//     - the pool dives, once, at the first descent's end past a tenth of the run: Lagrangian prices on the job rows
+//       by subgradient with an exact knapsack per agent (its value is the bound), then a dive that fixes, agent by
+//       agent, the packing seen most often in the last 50 iterations, re-pricing the rest after each, the leftover
+//       jobs placed and the capacities repaired (the dive of Sadykov, Vanderbeck, Pessoa and Uchoa, SBPO 2015, with
+//       a pool of the subgradient's packings for its columns); dives at U_0 (1 + k 2e-4), U_0 the best then, k = 0,
+//       1, ..., at most 32, each begun only if it ends, at the last one's count, before half of the run; the best
+//       dive's point replaces the state if lower.
+// Arithmetic: Local-MIP computes a non-integral model's activities, and the lift's gaps, in long double, which is 64
+// bits on Apple arm64 (where the transcription was certified), 80 on x86-64 and 128 in software on aarch64 Linux. Here
+// they are double on every platform, so a run is the same on every machine: Local-MIP's own arithmetic on Apple arm64,
+// and on integral models (exact below 2^53) the same results as Local-MIP's on any machine.
+// Driven from anneal.py as one move of loop.c's loop: pfa_mip01_new(), pfa_mip01_first() (the zero start),
+// pfa_mip01_slice() (steps until the clock reads `until`), pfa_mip01_best(), pfa_mip01_bound(), pfa_mip01_info(),
+// pfa_mip01_free(). The clock is counted work: row and column terms touched, the knapsacks' cells, the dives' own
+// array passes. The generator is the handle's own, so two runs in one process share nothing. The run stops when its
+// best reaches `stop_at` (a caller's lower bound, or the bound rounded up on assignment structure).
+//
+// The search above is a transcription of Local-MIP's code, and this file carries its notice:
+//   MIT License. Copyright (c) 2025 Local-MIP
+//   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+//   documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+//   the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+//   to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+//   The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+//   the Software.
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+//   THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+//   CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+//   IN THE SOFTWARE.
+// Its random draws are std::mt19937 (Matsumoto and Nishimura, ACM TOMACS 8(1), 1998) through libc++'s
+// std::uniform_int_distribution<size_t>: mp_below() transcribes into C, restricted to ranges of 2^32 or less, the
+// rejection sampling over w bits of libc++'s operator() and __independent_bits_engine
+// (libcxx/include/__random/uniform_int_distribution.h, the LLVM Project, github.com/llvm/llvm-project), checked
+// against Local-MIP built with Apple clang 21's libc++. libc++ is under the Apache License v2.0 with LLVM Exceptions;
+// THIRD_PARTY.md at the repository's root holds both notices and that licence's text.
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { uint32_t mt[624]; int i; } MpMT;
+static void mp_seed(MpMT *r, uint32_t s) {
+    r->mt[0] = s;
+    for (int i = 1; i < 624; i++) r->mt[i] = 1812433253u * (r->mt[i - 1] ^ (r->mt[i - 1] >> 30)) + (uint32_t)i;
+    r->i = 624;
+}
+static uint32_t mp_next(MpMT *r) {
+    if (r->i >= 624) {
+        for (int k = 0; k < 624; k++) {
+            uint32_t y = (r->mt[k] & 0x80000000u) | (r->mt[(k + 1) % 624] & 0x7fffffffu);
+            r->mt[k] = r->mt[(k + 397) % 624] ^ (y >> 1) ^ ((y & 1u) ? 0x9908b0dfu : 0u);
+        }
+        r->i = 0;
+    }
+    uint32_t y = r->mt[r->i++];
+    y ^= y >> 11; y ^= (y << 7) & 0x9d2c5680u; y ^= (y << 15) & 0xefc60000u; y ^= y >> 18;
+    return y;
+}
+// uniform_int_distribution<size_t>(0, hi): w = the bits of hi + 1 (rounded up), each draw the low w bits of one
+// engine output, redrawn while >= hi + 1 (anneal.py keeps every range under 2^32)
+static size_t mp_below(MpMT *r, size_t hi) {
+    uint64_t rp = (uint64_t)hi + 1;
+    if (rp == 1) return 0;
+    int w = 63 - __builtin_clzll(rp);
+    if (rp & (UINT64_MAX >> (64 - w))) w++;
+    uint32_t mask = w == 32 ? 0xffffffffu : ((1u << w) - 1u);
+    uint64_t u;
+    do u = mp_next(r) & mask; while (u >= rp);
+    return (size_t)u;
+}
+
+#define MP_INF 1e20
+#define MP_FEAS 1e-6
+#define MP_OPT 1e-4
+#define MP_ZERO 1e-9
+static int mp_zero(double v, double t) { return v == 0.0 || fabs(v) < t; }
+
+typedef struct {
+    size_t nv, nc, nobj;
+    size_t *cb, *cv, *vpc; double *cc;      // row c's terms: cb[c]..cb[c+1): variable, its position in the variable's list, coefficient
+    size_t *vb, *vc;                        // variable v's terms: vb[v]..vb[v+1): row (in the row's order of first term)
+    double *cost; size_t *obj_term;         // the objective coefficient; its term in row 0 (SIZE_MAX: none)
+    double *x, *bx, *act, *cst; size_t *w;
+    size_t *unsat, *upos, nu, *sat, *spos, ns;
+    size_t *ainc, *adec, *linc, *ldec;
+    uint32_t *stamp, token;
+    double *lbd, *ubd, *ld;                 // per objective term: the feasible delta's bounds, the lift delta
+    size_t *opv, nop; double *opd;          // the operations of the neighbourhood under way
+    size_t *bms, *rmv, *rms, rtok;          // the sample and its remap (by stamp)
+    size_t *nf_list, nnf;
+    unsigned char *touch; size_t *touched, ntouch;
+    MpMT rng; size_t step, last_improve;
+    int found, breakthrough, keep_feas, has_obj, done;
+    double best_obj, best_lift; long best_score, best_sub; size_t best_age, best_var; double best_delta;
+    uint64_t work, end; double stop_at;
+    size_t *eqcopy, *eqrow_of; unsigned char *eqrel; double *rd; unsigned char *rmark; size_t *rlist, nrl;   // the pair lift
+    int scope; size_t nj, na, *rowjob, *rowagt, *job_of, *agt_of, *jrow, *arow, *jag, *one, *bk, *bage, *rdl, nrdl, *dl;   // SK, KICK
+    double *acoef, *bgain; unsigned char *rdirty, *jd, *ad; int sk_all;
+    int *lcap, dk_done, dk_n, ndive; double lbest; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
+    int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // Local-MIP's activity arithmetic: exact
+                                            // doubles, or (a non-integral model) the rows touched recomputed every `period`
+                                            // moves; Local-MIP's long double is double here on every platform (see below)
+} MpS;
+
+static void mp_ins(size_t *list, size_t *pos, size_t *n, size_t c) { pos[c] = *n; list[(*n)++] = c; }
+static void mp_del(size_t *list, size_t *pos, size_t *n, size_t c) { size_t p = pos[c], last = list[*n - 1]; list[p] = last; pos[last] = p; (*n)--; pos[c] = SIZE_MAX; }
+static int mp_sat(const MpS *s, size_t c, double a) { return a - s->cst[c] <= MP_FEAS; }   // every row is an inequality after the split
+static double mp_act(MpS *s, size_t c) {
+    s->work += s->cb[c + 1] - s->cb[c];
+    double a = 0; for (size_t k = s->cb[c]; k < s->cb[c + 1]; k++) a += s->cc[k] * s->x[s->cv[k]];
+    return a;
+}
+static void mp_refresh(MpS *s) {
+    s->nu = s->ns = 0;
+    for (size_t c = 0; c < s->nc; c++) s->upos[c] = s->spos[c] = SIZE_MAX;
+    for (size_t c = 0; c < s->nc; c++) {
+        double a = mp_act(s, c);
+        s->act[c] = a;
+        if (c == 0) { s->breakthrough = a <= s->cst[0]; continue; }
+        if (mp_sat(s, c, a)) mp_ins(s->sat, s->spos, &s->ns, c); else mp_ins(s->unsat, s->upos, &s->nu, c);
+    }
+    memset(s->dflag, 0, s->nc); s->nd = 0; s->hits = 0; s->adirty = 0;
+    if (s->scope) s->sk_all = 1;
+}
+static void mp_refresh_dirty(MpS *s) {   // Local-MIP's refresh_dirty_activities, the rows in the order they were first touched
+    for (size_t i = 0; i < s->nd; i++) {
+        size_t c = s->dlist[i]; double a = mp_act(s, c);
+        if (c == 0) { s->breakthrough = a <= s->cst[0]; s->act[0] = a; s->dflag[0] = 0; continue; }
+        int was = s->spos[c] != SIZE_MAX, now = mp_sat(s, c, a);
+        s->act[c] = a;
+        if (was && !now) { mp_del(s->sat, s->spos, &s->ns, c); mp_ins(s->unsat, s->upos, &s->nu, c); }
+        else if (!was && now) { mp_del(s->unsat, s->upos, &s->nu, c); mp_ins(s->sat, s->spos, &s->ns, c); }
+        s->dflag[c] = 0;
+    }
+    s->nd = 0; s->hits = 0; s->adirty = 0;
+}
+static void mp_apply(MpS *s, size_t v, double d) {
+    if (v == SIZE_MAX || d == 0) return;
+    if (!(0 - MP_FEAS <= s->x[v] + d && s->x[v] + d <= 1 + MP_FEAS)) { double lo = 0 - s->x[v], hi = 1 - s->x[v]; d = d < lo ? lo : d > hi ? hi : d; }
+    s->x[v] += d;
+    for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
+        size_t c = s->vc[k]; double co = s->cc[s->cb[c] + s->vpc[k]];
+        if (s->scope && !s->rdirty[c]) { s->rdirty[c] = 1; s->rdl[s->nrdl++] = c; }   // SK: the rows touched since its last call
+        if (!s->exact && !s->dflag[c]) { s->dflag[c] = 1; s->dlist[s->nd++] = c; s->adirty = 1; }
+        double na = s->act[c] + co * d;
+        if (c == 0) { s->breakthrough = na <= s->cst[0]; s->act[0] = na; continue; }
+        int was = s->spos[c] != SIZE_MAX, now = mp_sat(s, c, na);
+        s->act[c] = na;
+        if (was && !now) { mp_del(s->sat, s->spos, &s->ns, c); mp_ins(s->unsat, s->upos, &s->nu, c); }
+        else if (!was && now) { mp_ins(s->sat, s->spos, &s->ns, c); mp_del(s->unsat, s->upos, &s->nu, c); }
+    }
+    s->work += s->vb[v + 1] - s->vb[v];
+    if (!s->exact && ++s->hits >= s->period) mp_refresh_dirty(s);
+    size_t off = mp_next(&s->rng) % 7;
+    if (d > 0) { s->linc[v] = s->step; s->adec[v] = s->step + 4 + off; }
+    else { s->ldec[v] = s->step; s->ainc[v] = s->step + 4 + off; }
+#ifdef MIP01_TRACE   // the certificate's build only (real-world-problems/binary/trace.py): every applied move, as Local-MIP's patched trace prints it
+    printf("t %zu %zu %.17g\n", s->step, v, d);
+#endif
+}
+static void mp_reset_op(MpS *s, int positive) {
+    if (++s->token == 0) { memset(s->stamp, 0, s->nv * sizeof *s->stamp); s->token = 1; }
+    s->best_lift = positive ? 0 : -1.7976931348623157e308;
+    s->best_score = positive ? 0 : LONG_MIN; s->best_sub = LONG_MIN;
+    s->best_var = SIZE_MAX; s->best_delta = 0; s->best_age = SIZE_MAX;
+}
+static void mp_update_best(MpS *s) {
+    s->last_improve = s->step; memcpy(s->bx, s->x, s->nv * sizeof *s->x);
+    s->best_obj = s->act[0]; s->cst[0] = s->best_obj - MP_OPT; s->breakthrough = 0;
+}
+static size_t mp_age(const MpS *s, size_t v) { return s->ldec[v] > s->linc[v] ? s->ldec[v] : s->linc[v]; }
+static int mp_tabu(const MpS *s, size_t v, double d) { return (d < 0 && s->step < s->adec[v]) || (d > 0 && s->step < s->ainc[v]); }
+static int mp_tabu_latest(const MpS *s, size_t v, double d) { return (d < 0 && s->step == s->linc[v] + 1) || (d > 0 && s->step == s->ldec[v] + 1); }
+static void mp_push(MpS *s, size_t v, double d) { if (mp_zero(d, MP_ZERO)) return; s->opv[s->nop] = v; s->opd[s->nop++] = d; }
+// the tight move on row c's term k (an inequality; Local-MIP's inequality_mixed_tight_operation, binary variables)
+static double mp_tight(const MpS *s, size_t c, size_t k) {
+    size_t v = s->cv[k]; double co = s->cc[k];
+    if (mp_zero(co, MP_ZERO)) return 0;
+    double gap = s->act[c] - s->cst[c], d = -(gap / co);
+    d = co > 0 ? floor(d) : ceil(d);
+    if (!(0 - MP_FEAS <= s->x[v] + d && s->x[v] + d <= 1 + MP_FEAS)) {
+        if (s->upos[c] != SIZE_MAX) d = co > 0 ? 0 - s->x[v] : 1 - s->x[v];
+        else d = co > 0 ? 1 - s->x[v] : 0 - s->x[v];
+    }
+    return d;
+}
+static double mp_breakthrough_op(const MpS *s, size_t k) {   // k: the term in row 0
+    size_t v = s->cv[k]; double co = s->cc[k];
+    if (mp_zero(co, MP_ZERO)) return 0;
+    double gap = s->act[0] - s->cst[0], d = -(gap / co);
+    d = co > 0 ? floor(d) : ceil(d);
+    if (!(0 - MP_FEAS <= s->x[v] + d && s->x[v] + d <= 1 + MP_FEAS)) d = co > 0 ? 0 - s->x[v] : 1 - s->x[v];
+    return d;
+}
+// sample_idxs: max of the list, without replacement (Local-MIP's remap over the list's tail)
+static const size_t *mp_sample(MpS *s, const size_t *src, size_t n, size_t max, size_t *out) {
+    *out = n;
+    if (n <= max) return src;
+    *out = max; s->rtok++;
+    size_t avail = n;
+    for (size_t i = 0; i < max; i++) {
+        size_t r = mp_below(&s->rng, avail - 1), actual = s->rms[r] == s->rtok ? s->rmv[r] : r;
+        size_t last = avail - 1, ml = s->rms[last] == s->rtok ? s->rmv[last] : last;
+        s->rmv[r] = ml; s->rms[r] = s->rtok;
+        s->bms[i] = src[actual]; avail--;
+    }
+    return s->bms;
+}
+static size_t mp_sample_op(MpS *s, size_t max) {
+    size_t avail = s->nop;
+    if (!avail || !max) return 0;
+    if (avail <= max) return avail;
+    for (size_t b = 0; b < max; b++) {
+        size_t r = mp_below(&s->rng, avail - b - 1) + b;
+        size_t tv = s->opv[r]; s->opv[r] = s->opv[b]; s->opv[b] = tv;
+        double td = s->opd[r]; s->opd[r] = s->opd[b]; s->opd[b] = td;
+    }
+    return max;
+}
+// progress_bonus scoring (Local-MIP's Scoring::progress)
+static void mp_score(MpS *s, size_t v, double d) {
+    if (s->stamp[v] == s->token) return;
+    s->stamp[v] = s->token;
+    long sc = 0, bonus = 0;
+    if (s->vb[v + 1] == s->vb[v]) return;
+    for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
+        size_t c = s->vc[k]; double co = s->cc[s->cb[c] + s->vpc[k]];
+        long w = (long)s->w[c], w2 = 2 * w;
+        if (c == 0 && s->found) {
+            double no = s->act[0] + co * d;
+            sc += no < s->act[0] ? w2 : -w2;
+            if (no < s->best_obj) bonus += w;
+        } else {
+            double na = s->act[c] + co * d, pg = s->act[c] - s->cst[c], ng = na - s->cst[c];
+            int ps = pg <= MP_FEAS, ns = ng <= MP_FEAS;
+            if (!ps && ns) sc += w2; else if (ps && !ns) sc -= w2;
+            else if (!ps && !ns) sc += ng < pg ? w : -w;
+        }
+    }
+    s->work += s->vb[v + 1] - s->vb[v];
+    size_t age = mp_age(s, v);
+    int better = s->best_score < sc;
+    if (s->best_score == sc) better = s->best_sub < bonus || (s->best_sub == bonus && age < s->best_age);
+    if (!better) return;
+    s->best_var = v; s->best_delta = d; s->best_score = sc; s->best_sub = bonus; s->best_age = age;
+}
+static void mp_ops_row(MpS *s, size_t c, int latest) {
+    for (size_t k = s->cb[c]; k < s->cb[c + 1]; k++) {
+        size_t v = s->cv[k]; double d = mp_tight(s, c, k);
+        if (latest ? mp_tabu_latest(s, v, d) : mp_tabu(s, v, d)) continue;
+        mp_push(s, v, d);
+    }
+    s->work += s->cb[c + 1] - s->cb[c];
+}
+static void mp_ops_breakthrough(MpS *s, int latest) {
+    if (!(s->found && !s->breakthrough)) return;
+    for (size_t k = s->cb[0]; k < s->cb[1]; k++) {
+        size_t v = s->cv[k]; double d = mp_breakthrough_op(s, k);
+        if (latest ? mp_tabu_latest(s, v, d) : mp_tabu(s, v, d)) continue;
+        mp_push(s, v, d);
+    }
+    s->work += s->cb[1] - s->cb[0];
+}
+static void mp_explore(MpS *s) {
+    size_t n;
+    mp_reset_op(s, 1);
+    for (int nb = 0; nb < 5; nb++) {
+        s->nop = 0;
+        if (nb == 4) { mp_reset_op(s, 0); for (size_t i = 0; i < s->nu; i++) s->w[s->unsat[i]]++; if (s->found && !s->nu) s->w[0]++; }
+        size_t m = 0;
+        if (nb == 0) {   // unsat_mtm_bm (10, 2250)
+            if (s->nu) { const size_t *cs = mp_sample(s, s->unsat, s->nu, 10, &n); for (size_t i = 0; i < n; i++) mp_ops_row(s, cs[i], 0); }
+            mp_ops_breakthrough(s, 0); m = mp_sample_op(s, 2250);
+        } else if (nb == 1) {   // sat_mtm (1, 80)
+            if (s->nc <= 1 || !s->found) continue;
+            if (s->ns) { const size_t *cs = mp_sample(s, s->sat, s->ns, 1, &n); for (size_t i = 0; i < n; i++) {
+                size_t c = cs[i];
+                for (size_t k = s->cb[c]; k < s->cb[c + 1]; k++) { size_t v = s->cv[k]; double d = mp_tight(s, c, k); if (mp_tabu(s, v, d)) continue; mp_push(s, v, d); }
+                s->work += s->cb[c + 1] - s->cb[c]; } }
+            m = mp_sample_op(s, 80);
+        } else if (nb == 2) {   // flip (0 operations by default)
+            continue;
+        } else if (nb == 3) {   // easy (5)
+            const size_t *vs = mp_sample(s, s->nf_list, s->nnf, 5, &n);
+            for (size_t i = 0; i < n; i++) {
+                size_t v = vs[i]; double d = 0 - s->x[v];
+                if (fabs(d) > MP_FEAS && !mp_tabu(s, v, d)) { s->opv[s->nop] = v; s->opd[s->nop++] = d; }
+                d = 1 - s->x[v]; if (fabs(d) > MP_FEAS && !mp_tabu(s, v, d)) { s->opv[s->nop] = v; s->opd[s->nop++] = d; }
+            }
+            m = s->nop;
+        } else {   // unsat_mtm_bm_random (250)
+            if (s->nu) { size_t c = s->unsat[mp_below(&s->rng, s->nu - 1)]; mp_ops_row(s, c, 1); }
+            mp_ops_breakthrough(s, 1); m = mp_sample_op(s, 250);
+        }
+        for (size_t i = 0; i < m; i++) mp_score(s, s->opv[i], s->opd[i]);
+        if (s->best_score > 0) break;
+    }
+}
+// the lift move (Local-MIP's lift_move, lift_age scoring, strict feasibility)
+static double mp_lift_op(MpS *s, size_t t, size_t v) {
+    s->lbd[t] = 0 - s->x[v]; s->ubd[t] = 1 - s->x[v];
+    for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
+        size_t c = s->vc[k]; double co = s->cc[s->cb[c] + s->vpc[k]];
+        if (mp_zero(co, MP_ZERO) || c == 0) continue;
+        double gap = s->act[c] - s->cst[c], d = -(gap / co);
+        if (gap >= 0) { if (co > 0) s->ubd[t] = 0; else s->lbd[t] = 0; }
+        else if (co > 0) { d = floor(d); if (d < s->ubd[t]) s->ubd[t] = d; }
+        else if (co < 0) { d = ceil(d); if (d > s->lbd[t]) s->lbd[t] = d; }
+        if (s->lbd[t] >= s->ubd[t]) break;
+    }
+    s->work += s->vb[v + 1] - s->vb[v];
+    return s->cost[v] > 0 ? s->lbd[t] : s->ubd[t];
+}
+static int mp_lift(MpS *s) {
+    mp_reset_op(s, 1);
+    size_t t0 = s->cb[0];
+    if (!s->keep_feas) for (size_t t = 0; t < s->nobj; t++) s->ld[t] = mp_lift_op(s, t, s->cv[t0 + t]);
+    for (size_t t = 0; t < s->nobj; t++) {
+        size_t v = s->cv[t0 + t]; double d = s->ld[t];
+        double sc = -s->cost[v] * d; size_t age = mp_age(s, v);
+        if (s->best_lift + MP_OPT < sc || (s->best_lift <= sc && age < s->best_age)) { s->best_var = v; s->best_delta = d; s->best_lift = sc; s->best_age = age; }
+    }
+    if (s->best_var == SIZE_MAX || s->best_delta == 0.0) { s->keep_feas = 0; return 0; }
+    size_t bv = s->best_var;
+    mp_apply(s, bv, s->best_delta);
+    if (s->obj_term[bv] != SIZE_MAX) s->ld[s->obj_term[bv]] = mp_lift_op(s, s->obj_term[bv], bv);
+    s->keep_feas = 1;
+    s->ntouch = 0;
+    for (size_t k = s->vb[bv]; k < s->vb[bv + 1]; k++) {
+        size_t c = s->vc[k]; if (c == 0) continue;
+        for (size_t q = s->cb[c]; q < s->cb[c + 1]; q++) { size_t u = s->cv[q]; if (!s->touch[u]) { s->touch[u] = 1; s->touched[s->ntouch++] = u; } }
+        s->work += s->cb[c + 1] - s->cb[c];
+    }
+    for (size_t i = 0; i < s->ntouch; i++) {
+        size_t u = s->touched[i]; s->touch[u] = 0;
+        if (s->obj_term[u] != SIZE_MAX) s->ld[s->obj_term[u]] = mp_lift_op(s, s->obj_term[u], u);
+    }
+    return 1;
+}
+// the pair lift: for every equality row e, u in e at 1 and v in e at 0 with the same coefficient; kept if every other
+// row of u and v stays satisfied; the largest objective gain cost_u - cost_v above the optimality tolerance, ties to
+// the older pair; applied as two of the reference's moves
+static void mp_rd_add(MpS *s, size_t v, double sign) {
+    for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
+        size_t c = s->vc[k]; if (c == 0) continue;
+        if (!s->rmark[c]) { s->rmark[c] = 1; s->rd[c] = 0; s->rlist[s->nrl++] = c; }
+        s->rd[c] += sign * s->cc[s->cb[c] + s->vpc[k]];
+    }
+    s->work += s->vb[v + 1] - s->vb[v];
+}
+static int mp_pair_lift(MpS *s) {
+    double bg = MP_OPT; size_t bu = SIZE_MAX, bv = SIZE_MAX, bage = SIZE_MAX;
+    for (size_t e = 1; e < s->nc; e++) {
+        if (!s->eqcopy[e]) continue;
+        s->work += s->cb[e + 1] - s->cb[e];
+        for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) {
+            size_t u = s->cv[k]; if (s->x[u] < 0.5) continue;
+            for (size_t q = s->cb[e]; q < s->cb[e + 1]; q++) {
+                size_t v = s->cv[q]; if (s->x[v] > 0.5 || s->cc[q] != s->cc[k]) continue;
+                double gain = s->cost[u] - s->cost[v];
+                size_t au = mp_age(s, u), av = mp_age(s, v), age = au > av ? au : av;
+                if (!(gain > bg + 1e-12 || (bu != SIZE_MAX && fabs(gain - bg) <= 1e-12 && age < bage))) continue;
+                s->nrl = 0; mp_rd_add(s, u, -1.0); mp_rd_add(s, v, +1.0);
+                int ok = 1;
+                for (size_t i = 0; i < s->nrl; i++) { size_t c = s->rlist[i]; if (ok && s->act[c] + s->rd[c] - s->cst[c] > MP_FEAS) ok = 0; s->rmark[c] = 0; }
+                if (ok) { bg = gain; bu = u; bv = v; bage = age; }
+            }
+        }
+        s->work += s->cb[e + 1] - s->cb[e];
+    }
+    if (bu == SIZE_MAX) return 0;
+    mp_apply(s, bu, -1.0); mp_apply(s, bv, +1.0);
+    return 1;
+}
+// SK: on assignment structure, the exchange of jobs j and k: their variables at 1 ua = (j, A) and ub = (k, B), A != B,
+// and va = (j, B), vb = (k, A). Each job keeps its best partner; a call rescans only the pairs whose rows were touched
+// since the last call. The gain, the feasibility of both agents and ties to the oldest of the four variables.
+static void mp_sk_build(MpS *s) {
+    s->rowjob = malloc(s->nc * sizeof(size_t)); s->rowagt = malloc(s->nc * sizeof(size_t));
+    for (size_t c = 0; c < s->nc; c++) s->rowjob[c] = s->rowagt[c] = SIZE_MAX;
+    s->jrow = malloc(s->nc * sizeof(size_t)); s->arow = malloc(s->nc * sizeof(size_t));
+    for (size_t c = 1; c < s->nc; c++) {
+        if (s->eqcopy[c]) { s->rowjob[c] = s->rowjob[s->eqcopy[c]] = s->nj; s->jrow[s->nj++] = c; }
+        else if (!s->eqrel[c]) { s->rowagt[c] = s->na; s->arow[s->na++] = c; }
+    }
+    s->job_of = malloc(s->nv * sizeof(size_t)); s->agt_of = malloc(s->nv * sizeof(size_t)); s->acoef = malloc(s->nv * sizeof(double));
+    s->jag = malloc(s->nj * s->na * sizeof(size_t));
+    for (size_t v = 0; v < s->nv; v++) {
+        size_t j = 0, a = 0; double co = 0;
+        for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) { size_t c = s->vc[k]; if (!c) continue;
+            if (s->eqcopy[c]) j = s->rowjob[c]; else if (s->rowagt[c] != SIZE_MAX) { a = s->rowagt[c]; co = s->cc[s->cb[c] + s->vpc[k]]; } }
+        s->job_of[v] = j; s->agt_of[v] = a; s->acoef[v] = co; s->jag[j * s->na + a] = v;
+    }
+    s->one = malloc(s->nj * sizeof(size_t)); s->bk = malloc(s->nj * sizeof(size_t)); s->bage = malloc(s->nj * sizeof(size_t)); s->bgain = malloc(s->nj * sizeof(double));
+    s->dl = malloc(s->nj * sizeof(size_t)); s->jd = calloc(s->nj, 1); s->ad = calloc(s->na, 1);
+    s->rdirty = calloc(s->nc, 1); s->rdl = malloc(s->nc * sizeof(size_t)); s->nrdl = 0; s->sk_all = 1;
+    s->lcap = malloc(s->na * sizeof(int));
+    for (size_t a = 0; a < s->na; a++) s->lcap[a] = (int)floor(s->cst[s->arow[a]] + 1e-9);
+}
+static void mp_sk_try(MpS *s, size_t j, size_t k, double *bg, size_t *bage, size_t *bk) {   // pair (j, k) against j's running best
+    s->work++;
+    size_t ua = s->one[j], ub = s->one[k], A = s->agt_of[ua], B = s->agt_of[ub];
+    if (k == j || A == B) return;
+    size_t va = s->jag[j * s->na + B], vb = s->jag[k * s->na + A];
+    s->work += 4;
+    double gain = s->cost[ua] + s->cost[ub] - s->cost[va] - s->cost[vb];
+    size_t age = mp_age(s, ua); if (mp_age(s, va) > age) age = mp_age(s, va); if (mp_age(s, ub) > age) age = mp_age(s, ub); if (mp_age(s, vb) > age) age = mp_age(s, vb);
+    if (!(gain > *bg + 1e-12 || (*bk != SIZE_MAX && fabs(gain - *bg) <= 1e-12 && age < *bage))) return;
+    s->work += 4;
+    size_t ra = s->arow[A], rb = s->arow[B];
+    double da = 0, db = 0; da += -1.0 * s->acoef[ua]; db += 1.0 * s->acoef[va]; db += -1.0 * s->acoef[ub]; da += 1.0 * s->acoef[vb];
+    if (s->act[ra] + da - s->cst[ra] > MP_FEAS || s->act[rb] + db - s->cst[rb] > MP_FEAS) return;
+    *bg = gain; *bage = age; *bk = k;
+}
+static int mp_swap_lift(MpS *s) {
+    size_t nd = 0;
+    if (s->sk_all) { for (size_t j = 0; j < s->nj; j++) s->jd[j] = 1; }
+    else for (size_t i = 0; i < s->nrdl; i++) { size_t c = s->rdl[i]; if (s->rowjob[c] != SIZE_MAX) s->jd[s->rowjob[c]] = 1; else if (s->rowagt[c] != SIZE_MAX) s->ad[s->rowagt[c]] = 1; }
+    for (size_t j = 0; j < s->nj; j++) if (s->jd[j]) {   // a touched job row: find its variable at 1 again
+        size_t e = s->jrow[j]; s->work += s->cb[e + 1] - s->cb[e];
+        for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) if (s->x[s->cv[k]] > 0.5) { s->one[j] = s->cv[k]; break; }
+    }
+    s->work += s->nj;
+    for (size_t j = 0; j < s->nj; j++) { if (s->ad[s->agt_of[s->one[j]]]) s->jd[j] = 1; if (s->jd[j]) s->dl[nd++] = j; }
+    for (size_t j = 0; j < s->nj; j++) {
+        if (s->sk_all || s->jd[j] || (s->bk[j] != SIZE_MAX && s->jd[s->bk[j]])) {
+            s->bgain[j] = MP_OPT; s->bk[j] = SIZE_MAX; s->bage[j] = SIZE_MAX;
+            for (size_t k = 0; k < s->nj; k++) mp_sk_try(s, j, k, &s->bgain[j], &s->bage[j], &s->bk[j]);
+        } else for (size_t i = 0; i < nd; i++) mp_sk_try(s, j, s->dl[i], &s->bgain[j], &s->bage[j], &s->bk[j]);
+    }
+    double g = MP_OPT; size_t ga = SIZE_MAX, gj = SIZE_MAX;
+    s->work += s->nj;
+    for (size_t j = 0; j < s->nj; j++) { if (s->bk[j] == SIZE_MAX) continue;
+        if (s->bgain[j] > g + 1e-12 || (gj != SIZE_MAX && fabs(s->bgain[j] - g) <= 1e-12 && s->bage[j] < ga)) { g = s->bgain[j]; ga = s->bage[j]; gj = j; } }
+    for (size_t i = 0; i < s->nrdl; i++) s->rdirty[s->rdl[i]] = 0;
+    s->nrdl = 0; s->sk_all = 0; memset(s->jd, 0, s->nj); memset(s->ad, 0, s->na);
+    if (gj == SIZE_MAX) return 0;
+    size_t k = s->bk[gj], ua = s->one[gj], ub = s->one[k];
+    size_t va = s->jag[gj * s->na + s->agt_of[ub]], vb = s->jag[k * s->na + s->agt_of[ua]];
+    mp_apply(s, ua, -1.0); mp_apply(s, va, 1.0); mp_apply(s, ub, -1.0); mp_apply(s, vb, 1.0);
+    return 1;
+}
+// KICK: x to the best, activities recomputed, then three random exchanges of two jobs on different agents that keep
+// both agents within capacity (up to 100 tries each)
+static int mp_kick(MpS *s) {
+    memcpy(s->x, s->bx, s->nv * sizeof *s->x); mp_refresh(s); s->work += s->cb[s->nc] + s->nv;
+    for (size_t j = 0; j < s->nj; j++) { size_t e = s->jrow[j];
+        for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) if (s->x[s->cv[k]] > 0.5) { s->one[j] = s->cv[k]; break; } }
+    s->work += s->nj;
+    int made = 0;
+    for (int t = 0; t < 3; t++) for (int tries = 0; tries < 100; tries++) {
+        size_t j = mp_below(&s->rng, s->nj - 1), k = mp_below(&s->rng, s->nj - 1); s->work += 4;
+        size_t ua = s->one[j], ub = s->one[k], A = s->agt_of[ua], B = s->agt_of[ub];
+        if (j == k || A == B) continue;
+        size_t va = s->jag[j * s->na + B], vb = s->jag[k * s->na + A];
+        size_t ra = s->arow[A], rb = s->arow[B];
+        if (s->act[ra] - s->acoef[ua] + s->acoef[vb] - s->cst[ra] > MP_FEAS || s->act[rb] - s->acoef[ub] + s->acoef[va] - s->cst[rb] > MP_FEAS) continue;
+        mp_apply(s, ua, -1.0); mp_apply(s, va, 1.0); mp_apply(s, ub, -1.0); mp_apply(s, vb, 1.0);
+        s->one[j] = va; s->one[k] = vb; made++; break;
+    }
+    return made;
+}
+
+// ---- the pool dive: m agents, n jobs, costs c[i n + j], weights a[i n + j], capacities b[i]; its own count in work ----
+typedef struct {
+    int m, n, *c, *a, *b, cmax;
+    double *dp, *r; int *w, *idx, *x; unsigned char *take;
+    int ring_n; unsigned char *ring; long rcount;   // ring[(t % ring_n) m n + i n + j]: agent i's packing at iteration t
+    uint64_t work;
+} MpDv;
+static double dv_knap(MpDv *D, int k, int cap) {   // the knapsack's DP over k items, capacity cap; the chosen items in x
+    double *dp = D->dp; const double *r = D->r; const int *w = D->w;   // held here: a store through tk may alias D's fields
+    for (int q = 0; q <= cap; q++) dp[q] = 0;
+    for (int q = 0; q < k; q++) {
+        unsigned char *tk = D->take + (size_t)q * (cap + 1); memset(tk, 0, cap + 1);
+        const int wq = w[q]; const double rq = r[q];
+        for (int cc = cap; cc >= wq; cc--) { double v = dp[cc - wq] + rq; if (v < dp[cc]) { dp[cc] = v; tk[cc] = 1; } }
+    }
+    double best = dp[cap]; int cc = cap;
+    for (int q = k - 1; q >= 0; q--) { D->x[q] = D->take[(size_t)q * (cap + 1) + cc]; if (D->x[q]) cc -= w[q]; }
+    D->work += (uint64_t)(k + 1) * (cap + 1) + k;
+    return best;
+}
+// agent i's knapsack over the open jobs with prices pi: its value; the jobs it may take in idx[0..*kk), chosen where x = 1
+static double dv_price(MpDv *D, int i, const double *pi, const unsigned char *open, int *kk) {
+    int k = 0, n = D->n;
+    for (int j = 0; j < n; j++) { if (!open[j]) continue; double rr = D->c[i * n + j] - pi[j];
+        if (rr < 0 && D->a[i * n + j] <= D->b[i]) { D->r[k] = rr; D->w[k] = D->a[i * n + j]; D->idx[k++] = j; } }
+    D->work += n;
+    *kk = k; return dv_knap(D, k, D->b[i]);
+}
+// subgradient iterations over the open jobs and agents, at most maxit (0: none), Polyak's step toward U with lambda
+// halved after 20 without a better bound; the best bound seen, pi left at its prices
+static double dv_subgrad(MpDv *D, double *pi, const unsigned char *open, const unsigned char *aopen, double U, double lambda, long maxit) {
+    int m = D->m, n = D->n;
+    double *g = malloc(sizeof(double) * n), *bestpi = malloc(sizeof(double) * n), best = -INFINITY; int since = 0; long it = 0;
+    memcpy(bestpi, pi, sizeof(double) * n);
+    while (maxit == 0 || it < maxit) {
+        double L = 0; for (int j = 0; j < n; j++) { g[j] = 0; if (open[j]) { L += pi[j]; g[j] = 1; } }
+        unsigned char *rr = D->ring_n ? D->ring + (size_t)(D->rcount % D->ring_n) * m * n : NULL; if (rr) memset(rr, 0, (size_t)m * n);
+        D->work += 3 * (uint64_t)n + (rr ? (uint64_t)m * n : 0);
+        for (int i = 0; i < m; i++) { if (!aopen[i]) continue; int k; L += dv_price(D, i, pi, open, &k); for (int q = 0; q < k; q++) if (D->x[q]) { g[D->idx[q]] -= 1; if (rr) rr[(size_t)i * n + D->idx[q]] = 1; } }
+        if (rr) D->rcount++;
+        it++;
+        if (L > best + 1e-9) { best = L; since = 0; memcpy(bestpi, pi, sizeof(double) * n); } else if (++since >= 20) { lambda /= 2; since = 0; }
+        double gg = 0; for (int j = 0; j < n; j++) gg += g[j] * g[j];
+        if (gg == 0 || lambda < 1e-12) break;
+        double t = lambda * (U - L) / gg; for (int j = 0; j < n; j++) if (open[j]) pi[j] += t * g[j];
+    }
+    memcpy(pi, bestpi, sizeof(double) * n); free(g); free(bestpi); return best;
+}
+// the pool: over the ring's last min(rcount, ring_n) iterations, each open agent's distinct packings with their counts;
+// the packing (all of whose jobs are open) seen most often, ties to the lower reduced cost; bi = -1 if none
+static void dv_pool(MpDv *D, const double *pi, const unsigned char *open, const unsigned char *aopen, int *bi, const unsigned char **pk) {
+    int m = D->m, n = D->n;
+    long R = D->rcount < D->ring_n ? D->rcount : D->ring_n; int bestc = 0; double bestrc = INFINITY; *bi = -1; *pk = NULL;
+    unsigned long long *h = malloc(sizeof(unsigned long long) * (R + 1));
+    for (int i = 0; i < m; i++) {
+        if (!aopen[i]) continue;
+        for (long t = 0; t < R; t++) { const unsigned char *p = D->ring + (size_t)t * m * n + (size_t)i * n; unsigned long long hh = 1469598103934665603ull;
+            for (int j = 0; j < n; j++) { hh ^= p[j]; hh *= 1099511628211ull; } h[t] = hh; }
+        D->work += (uint64_t)R * n;
+        for (long t = 0; t < R; t++) {
+            const unsigned char *p = D->ring + (size_t)t * m * n + (size_t)i * n;
+            int first = 1, cnt = 0;
+            for (long u = 0; u < R; u++) if (h[u] == h[t] && !memcmp(p, D->ring + (size_t)u * m * n + (size_t)i * n, n)) { if (u < t) { first = 0; break; } cnt++; }
+            D->work += R;
+            if (!first) continue;
+            int ok = 1, any = 0; double rc = 0;
+            for (int j = 0; j < n && ok; j++) if (p[j]) { any = 1; if (!open[j]) ok = 0; else rc += D->c[i * n + j] - pi[j]; }
+            D->work += n;
+            if (!ok || !any) continue;
+            if (cnt > bestc || (cnt == bestc && rc < bestrc)) { bestc = cnt; bestrc = rc; *bi = i; *pk = p; }
+        }
+    }
+    free(h);
+}
+// the dive; asg[j] = agent; returns the cost, *feas set
+static long dv_dive(MpDv *D, const double *pi0, double U, int *asg, int *feas) {
+    int m = D->m, n = D->n; const int *c = D->c, *a = D->a, *b = D->b;
+    double *pi = malloc(sizeof(double) * n); memcpy(pi, pi0, sizeof(double) * n);
+    unsigned char *open = malloc(n), *aopen = malloc(m); memset(open, 1, n); memset(aopen, 1, m);
+    int *load = calloc(m, sizeof(int)); long fixedcost = 0;
+    for (int j = 0; j < n; j++) asg[j] = -1;
+    for (int step = 0; step < m; step++) {
+        int bi = -1; double bv = INFINITY; const unsigned char *pk = NULL;
+        dv_pool(D, pi, open, aopen, &bi, &pk);
+        if (bi >= 0) {   // the pool's packing
+            for (int j = 0; j < n; j++) if (pk[j]) { asg[j] = bi; open[j] = 0; load[bi] += a[bi * n + j]; fixedcost += c[bi * n + j]; }
+            D->work += n;
+        } else {   // none: the agent whose priced knapsack is lowest
+            for (int i = 0; i < m; i++) { if (!aopen[i]) continue; int k; double v = dv_price(D, i, pi, open, &k); if (v < bv) { bv = v; bi = i; } }
+            int k; dv_price(D, bi, pi, open, &k);
+            for (int q = 0; q < k; q++) if (D->x[q]) { int j = D->idx[q]; asg[j] = bi; open[j] = 0; load[bi] += a[bi * n + j]; fixedcost += c[bi * n + j]; }
+        }
+        aopen[bi] = 0;
+        if (step + 1 < m) { D->ring_n = 50; D->rcount = 0; dv_subgrad(D, pi, open, aopen, U - fixedcost, 0.5, 50); }
+    }
+    // the leftover jobs: the cheapest agent that fits, else the one it overflows least
+    for (int j = 0; j < n; j++) if (asg[j] < 0) {
+        int bi = -1; for (int i = 0; i < m; i++) if (load[i] + a[i * n + j] <= b[i] && (bi < 0 || c[i * n + j] < c[bi * n + j])) bi = i;
+        if (bi < 0) for (int i = 0; i < m; i++) if (bi < 0 || load[i] + a[i * n + j] - b[i] < load[bi] + a[bi * n + j] - b[bi]) bi = i;
+        asg[j] = bi; load[bi] += a[bi * n + j]; D->work += 2 * (uint64_t)m;
+    }
+    // the repair: while an agent is over capacity, the shift or exchange that most reduces the total overflow per unit
+    // of added cost
+    for (long pass = 0; pass < 10L * n; pass++) {
+        int over = 0; for (int i = 0; i < m; i++) if (load[i] > b[i]) over = 1;
+        D->work += m;
+        if (!over) break;
+        double best = -INFINITY; int bj = -1, bt = -1, bl = -1;
+        for (int j = 0; j < n; j++) { int i = asg[j]; D->work++; if (load[i] <= b[i]) continue;
+            int ex_i = load[i] - b[i];
+            for (int t = 0; t < m; t++) { if (t == i) continue;
+                if (load[t] + a[t * n + j] <= b[t]) {   // a shift
+                    int red = ex_i - (load[i] - a[i * n + j] > b[i] ? load[i] - a[i * n + j] - b[i] : 0);
+                    double sc = red / (1.0 + fmax(0, c[t * n + j] - c[i * n + j]));
+                    if (red > 0 && sc > best) { best = sc; bj = j; bt = t; bl = -1; }
+                }
+                for (int l = 0; l < n; l++) { if (asg[l] != t) continue;   // an exchange of j (on i) with l (on t)
+                    int nt = load[t] - a[t * n + l] + a[t * n + j], ni = load[i] - a[i * n + j] + a[i * n + l];
+                    if (nt > b[t]) continue;
+                    int red = ex_i - (ni > b[i] ? ni - b[i] : 0); if (red <= 0) continue;
+                    double dc = c[t * n + j] + c[i * n + l] - c[i * n + j] - c[t * n + l];
+                    double sc = red / (1.0 + fmax(0, dc));
+                    if (sc > best) { best = sc; bj = j; bt = t; bl = l; }
+                }
+                D->work += 1 + (uint64_t)n;
+            }
+        }
+        if (bj < 0) break;
+        int i = asg[bj];
+        if (bl < 0) { load[i] -= a[i * n + bj]; load[bt] += a[bt * n + bj]; asg[bj] = bt; }
+        else { load[i] += a[i * n + bl] - a[i * n + bj]; load[bt] += a[bt * n + bj] - a[bt * n + bl]; asg[bj] = bt; asg[bl] = i; }
+    }
+    *feas = 1; for (int i = 0; i < m; i++) if (load[i] > b[i]) *feas = 0;
+    long cost = 0; for (int j = 0; j < n; j++) cost += c[asg[j] * n + j];
+    D->work += m + (uint64_t)n;
+    free(pi); free(open); free(aopen); free(load); return cost;
+}
+// one dive at U: prices from each job's second-lowest cost to the subgradient's end, then the dive; *bound the prices' best
+static long dv_run(MpDv *D, double U, int *asg, int *feas, double *bound) {
+    int m = D->m, n = D->n;
+    double *pi = malloc(sizeof(double) * n);
+    for (int j = 0; j < n; j++) { int lo = 1 << 30, lo2 = 1 << 30; for (int i = 0; i < m; i++) { int v = D->c[i * n + j]; if (v < lo) { lo2 = lo; lo = v; } else if (v < lo2) lo2 = v; } pi[j] = m > 1 ? lo2 : lo; }
+    D->work += (uint64_t)m * n;
+    unsigned char *open = malloc(n), *aopen = malloc(m); memset(open, 1, n); memset(aopen, 1, m);
+    D->ring_n = 200; D->rcount = 0;
+    *bound = dv_subgrad(D, pi, open, aopen, U, 2, 0);
+    long cost = dv_dive(D, pi, U, asg, feas);
+    free(pi); free(open); free(aopen);
+    return cost;
+}
+// the dives at U_0 (1 + k 2e-4) from the best, each begun only if it ends, at the last one's count, before half of the
+// run; the best replaces the state if lower
+static void mp_dives(MpS *s) {
+    size_t nj = s->nj, na = s->na;
+    MpDv D; memset(&D, 0, sizeof D);
+    D.m = (int)na; D.n = (int)nj; D.b = s->lcap;
+    D.c = malloc(sizeof(int) * na * nj); D.a = malloc(sizeof(int) * na * nj);
+    int *asg = malloc(sizeof(int) * nj), *bestasg = malloc(sizeof(int) * nj);
+    for (size_t i = 0; i < na; i++) for (size_t j = 0; j < nj; j++) { size_t v = s->jag[j * na + i]; D.c[i * nj + j] = (int)s->cost[v]; D.a[i * nj + j] = (int)s->acoef[v]; }
+    s->work += na * nj;
+    for (size_t i = 0; i < na; i++) if (D.b[i] > D.cmax) D.cmax = D.b[i];
+    D.dp = malloc(sizeof(double) * (D.cmax + 1)); D.r = malloc(sizeof(double) * nj); D.w = malloc(sizeof(int) * nj); D.idx = malloc(sizeof(int) * nj);
+    D.x = malloc(sizeof(int) * nj); D.take = malloc(nj * (size_t)(D.cmax + 1)); D.ring = malloc((size_t)200 * na * nj);
+    double U0 = s->best_obj; uint64_t last = 0, half = s->end / 2; long best = -1; int k;
+    for (k = 0; k < 32; k++) {
+        if (k > 0 && s->work + last > half) break;
+        int feas = 0; double bound = 0; double U = U0 * (1 + k * 2e-4);
+        s->dk_at[k] = s->work; D.work = 0;
+        long cost = dv_run(&D, U, asg, &feas, &bound);
+        last = D.work; s->work += D.work; s->dk_cnt[k] = D.work; s->dk_pt[k] = feas ? cost : -1;
+        if (bound > s->lbest) s->lbest = bound;
+        if (feas && (best < 0 || cost < best)) { best = cost; memcpy(bestasg, asg, nj * sizeof(int)); }
+    }
+    s->dk_n = k;
+    double proof = ceil(s->lbest - 1e-6);   // the bound rounded up: the costs are integers on this structure
+    if (proof > s->stop_at) s->stop_at = proof;
+    if (best >= 0 && best < s->best_obj - MP_OPT) {
+        for (size_t v = 0; v < s->nv; v++) s->x[v] = 0;
+        for (size_t j = 0; j < nj; j++) s->x[s->jag[j * na + bestasg[j]]] = 1;
+        mp_refresh(s); s->ndive = 1;
+    }
+    free(D.c); free(D.a); free(asg); free(bestasg); free(D.dp); free(D.r); free(D.w); free(D.idx); free(D.x); free(D.take); free(D.ring);
+}
+// one turn of Local-MIP's run_search loop; returns 0 when the search is over
+static int mp_iterate(MpS *s) {
+    s->work++;   // a turn is counted, so a slice always ends
+    if (s->step > s->last_improve + 1000000) {   // best restart (random before a feasible point)
+        for (size_t v = 0; v < s->nv; v++) s->x[v] = s->found ? s->bx[v] : (double)(mp_next(&s->rng) & 1u);
+        for (size_t c = 0; c < s->nc; c++) s->w[c] = 1;
+        memset(s->ainc, 0, s->nv * sizeof *s->ainc); memset(s->adec, 0, s->nv * sizeof *s->adec);
+        memset(s->linc, 0, s->nv * sizeof *s->linc); memset(s->ldec, 0, s->nv * sizeof *s->ldec);
+        s->last_improve = s->step; mp_refresh(s);
+    }
+    if (!s->nu) {
+        if (s->adirty) { mp_refresh_dirty(s); if (s->nu) { s->keep_feas = 0; return 1; } }
+        if (!s->found || s->breakthrough) { mp_update_best(s); s->found = 1; if (!s->has_obj || s->best_obj <= s->stop_at) return 0; }
+        int ok = mp_lift(s); s->step++;
+        if (ok) return 1;
+        if (mp_pair_lift(s)) { s->step++; return 1; }
+        if (s->scope) {
+            if (mp_swap_lift(s)) { s->step++; return 1; }
+            if (!s->dk_done && s->work >= s->end / 10) {   // the dives, at the first descent's end past a tenth of the run
+                s->dk_done = 1; mp_dives(s);
+                if (s->best_obj <= s->stop_at) return 0;
+                if (s->ndive) { s->step++; return 1; }
+            }
+            if (mp_kick(s)) { s->step++; return 1; }
+        }
+    }
+    mp_explore(s);
+    mp_apply(s, s->best_var, s->best_delta);
+    s->keep_feas = 0; s->step++;
+    return 1;
+}
+
+// The model: n binary variables, m rows (row r's terms rb[r]..rb[r+1) of rc (variables, increasing) and rv
+// (coefficients, none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a
+// row (anneal.py checks it all). scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
+// whose tenth and half bound the dives. stop_at: the run stops when its best is at or below it (-inf: never, until a
+// bound is proven).
+void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv, const int *sense, const double *rhs,
+                    const double *cost, uint64_t seed, int scope, uint64_t end, double stop_at) {
+    MpS *s = calloc(1, sizeof(MpS));
+    size_t nobj = 0, neq = 0; for (int v = 0; v < n; v++) nobj += cost[v] != 0;
+    for (int r = 0; r < m; r++) neq += sense[r] == 2;
+    size_t nc = 1 + m + neq, nz = nobj + rb[m];
+    for (int r = 0; r < m; r++) if (sense[r] == 2) nz += rb[r + 1] - rb[r];
+    s->nv = n; s->nc = nc; s->nobj = nobj; s->has_obj = nobj > 0;
+    s->cb = malloc((nc + 1) * sizeof(size_t)); s->cv = malloc(nz * sizeof(size_t)); s->vpc = malloc(nz * sizeof(size_t)); s->cc = malloc(nz * sizeof(double));
+    s->cst = calloc(nc, sizeof(double)); s->eqcopy = calloc(nc, sizeof(size_t));
+    size_t k = 0, c = 0;   // the rows as Local-MIP prepares them: the objective, the rows (>= negated), the equalities' copies
+    s->cb[0] = 0; for (int v = 0; v < n; v++) if (cost[v] != 0) { s->cv[k] = v; s->cc[k++] = cost[v]; }
+    for (int r = 0; r < m; r++) { double g = sense[r] == 1 ? -1.0 : 1.0; s->cb[++c] = k; s->cst[c] = g * rhs[r];
+        for (int q = rb[r]; q < rb[r + 1]; q++) { s->cv[k] = rc[q]; s->cc[k++] = g * rv[q]; } }
+    for (int r = 0, e = 1; r < m; r++, e++) if (sense[r] == 2) { s->cb[++c] = k; s->cst[c] = -rhs[r]; s->eqcopy[e] = c;
+        for (int q = rb[r]; q < rb[r + 1]; q++) { s->cv[k] = rc[q]; s->cc[k++] = -rv[q]; } }
+    s->cb[nc] = k;
+    s->vb = calloc(n + 1, sizeof(size_t)); s->vc = malloc(nz * sizeof(size_t));   // each variable's terms, in the rows' order
+    for (size_t q = 0; q < nz; q++) s->vb[s->cv[q] + 1]++;
+    for (int v = 0; v < n; v++) s->vb[v + 1] += s->vb[v];
+    size_t *fill = malloc(n * sizeof(size_t)); memcpy(fill, s->vb, n * sizeof(size_t));
+    for (c = 0; c < nc; c++) for (size_t q = s->cb[c]; q < s->cb[c + 1]; q++) { size_t v = s->cv[q]; s->vpc[fill[v]] = q - s->cb[c]; s->vc[fill[v]++] = c; }
+    free(fill);
+    s->cost = calloc(n, sizeof(double)); s->obj_term = malloc(n * sizeof(size_t));
+    for (int v = 0; v < n; v++) s->obj_term[v] = SIZE_MAX;
+    for (size_t t = 0; t < nobj; t++) { s->cost[s->cv[t]] = s->cc[t]; s->obj_term[s->cv[t]] = t; }
+    s->exact = 1;   // can_use_exact_double_activity: integral coefficients, every row's bound under 2^53
+    for (c = 0; c < nc && s->exact; c++) { double sb = 0; for (size_t q = s->cb[c]; q < s->cb[c + 1]; q++) { double co = s->cc[q]; if (co != floor(co) || fabs(co) >= 9007199254740992.0) { s->exact = 0; break; } sb += fabs(co); } if (sb > 9007199254740991.0) s->exact = 0; }
+    s->eqrel = calloc(nc, 1); s->eqrow_of = calloc(n, sizeof(size_t));
+    for (c = 1; c < nc; c++) if (s->eqcopy[c]) { s->eqrel[c] = 1; s->eqrel[s->eqcopy[c]] = 1; }
+    s->rd = calloc(nc, sizeof(double)); s->rmark = calloc(nc, 1); s->rlist = malloc(nc * sizeof(size_t));
+    s->dflag = calloc(nc, 1); s->dlist = malloc(nc * sizeof(size_t)); s->period = 100000;
+    s->x = calloc(n, sizeof(double)); s->bx = calloc(n, sizeof(double)); s->act = calloc(nc, sizeof(double)); s->w = malloc(nc * sizeof(size_t));
+    for (c = 0; c < nc; c++) s->w[c] = 1;
+    s->scope = scope; s->end = end; s->stop_at = stop_at; s->lbest = -INFINITY;
+    if (scope) mp_sk_build(s);
+    s->unsat = malloc(nc * sizeof(size_t)); s->upos = malloc(nc * sizeof(size_t)); s->sat = malloc(nc * sizeof(size_t)); s->spos = malloc(nc * sizeof(size_t));
+    s->ainc = calloc(n, sizeof(size_t)); s->adec = calloc(n, sizeof(size_t)); s->linc = calloc(n, sizeof(size_t)); s->ldec = calloc(n, sizeof(size_t));
+    s->stamp = calloc(n, sizeof(uint32_t));
+    s->lbd = calloc(nobj + 1, sizeof(double)); s->ubd = calloc(nobj + 1, sizeof(double)); s->ld = calloc(nobj + 1, sizeof(double));
+    s->opv = malloc((nz + nobj + 16) * sizeof(size_t)); s->opd = malloc((nz + nobj + 16) * sizeof(double));
+    size_t big = (nc > (size_t)n ? nc : (size_t)n) + 1;
+    s->bms = malloc(big * sizeof(size_t)); s->rmv = malloc(big * sizeof(size_t)); s->rms = calloc(big, sizeof(size_t));
+    s->nf_list = malloc(n * sizeof(size_t)); for (int v = 0; v < n; v++) s->nf_list[s->nnf++] = v;
+    s->touch = calloc(n, 1); s->touched = malloc(n * sizeof(size_t));
+    mp_seed(&s->rng, (uint32_t)seed); s->best_obj = MP_INF;
+    return s;
+}
+// the zero start (Local-MIP's init_state): every variable 0, the objective's bound +inf; the clock after it
+uint64_t pfa_mip01_first(void *h) { MpS *s = h; s->cst[0] = MP_INF; mp_refresh(s); return s->work; }
+// steps until the clock reads `until` or the run is over; the clock after
+uint64_t pfa_mip01_slice(void *h, uint64_t until) {
+    MpS *s = h;
+    while (!s->done && s->work < until) if (!mp_iterate(s)) s->done = 1;
+    return s->work;
+}
+// the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible state the search holds below its
+// registered best is the best: the dives put their point in the state, and the search registers it at its next turn,
+// which a run that ends inside the dives' overrun never makes. Read only: no step of the search changes.
+double pfa_mip01_best(void *h, unsigned char *x) {
+    MpS *s = h;
+    int cur = !s->nu && !s->adirty && (!s->found || s->act[0] <= s->best_obj - MP_OPT);
+    const double *p = cur ? s->x : s->bx;
+    if (x) for (size_t v = 0; v < s->nv; v++) x[v] = p[v] > 0.5;
+    return cur ? s->act[0] : s->found ? s->best_obj : HUGE_VAL;
+}
+// the Lagrangian bound (-HUGE_VAL: none, off assignment structure or before the dives)
+double pfa_mip01_bound(void *h) { return ((MpS *)h)->lbest; }
+// the run's books, out[0..7): over, steps, the clock, dives, a dive's point used, the stop's value; then per dive its
+// clock at the start, its count and its point (-1: infeasible); returns `over` (the run ended before its budget)
+int pfa_mip01_info(void *h, double *out) {
+    MpS *s = h;
+    if (out) {
+        out[0] = s->done; out[1] = (double)s->step; out[2] = (double)s->work; out[3] = s->dk_n; out[4] = s->ndive; out[5] = s->stop_at; out[6] = s->found;
+        for (int k = 0; k < s->dk_n; k++) { out[7 + 3 * k] = (double)s->dk_at[k]; out[8 + 3 * k] = (double)s->dk_cnt[k]; out[9 + 3 * k] = (double)s->dk_pt[k]; }
+    }
+    return s->done;
+}
+void pfa_mip01_free(void *h) {
+    MpS *s = h;
+    void *p[] = {s->cb, s->cv, s->vpc, s->cc, s->vb, s->vc, s->cost, s->obj_term, s->x, s->bx, s->act, s->cst, s->w, s->unsat, s->upos, s->sat,
+                 s->spos, s->ainc, s->adec, s->linc, s->ldec, s->stamp, s->lbd, s->ubd, s->ld, s->opv, s->opd, s->bms, s->rmv, s->rms, s->nf_list,
+                 s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
+                 s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist};
+    for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
+    free(s);
+}

@@ -64,6 +64,10 @@
 //                          genetic algorithm whose generations alternate direction, a slice that stops and goes on,
 //                          pfa_project_new(), pfa_project_slice(), pfa_project_take(), pfa_project_free(); the first
 //                          state, pfa_project_first(); a list's schedule, pfa_project_decode()
+//   mip01.c                0-1 linear programs: Local-MIP's search transcribed, the pair lift, and on assignment
+//                          structure the exchange of two jobs' agents, the kick and the pool dives with their bound,
+//                          one move: pfa_mip01_new(), pfa_mip01_first(), pfa_mip01_slice(), pfa_mip01_best(),
+//                          pfa_mip01_bound(), pfa_mip01_info(), pfa_mip01_free()
 // Each kernel holds its anneal loop. The first three include their pass over memory for the chosen path,
 // spin_<path>.c, categorical_<path>.c or swap_<path>.c:
 //   sve      vector-length agnostic, predicated   ARM with SVE (Graviton3 and 4, NVIDIA Grace, A64FX, ...)
@@ -220,3 +224,4 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "eliminate.c"
 #include "fold.c"
 #include "project.c"
+#include "mip01.c"
