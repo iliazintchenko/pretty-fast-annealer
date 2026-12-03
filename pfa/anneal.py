@@ -600,6 +600,11 @@ _lib.pfa_loop.restype = ctypes.c_int
 _lib.pfa_loop.argtypes = [_L_CLOCK, _L_FLAG, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int,
                           ctypes.c_int, ctypes.c_uint64, ctypes.c_int, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG), ctypes.POINTER(_L_FLAG),
                           ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+_L_LANE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+_lib.pfa_loop_lanes.restype = ctypes.c_int
+_lib.pfa_loop_lanes.argtypes = _lib.pfa_loop.argtypes[:9] + [ctypes.c_int] + _lib.pfa_loop.argtypes[9:14] + [_L_LANE, _L_LANE, ctypes.c_int,
+                                                                                                            ctypes.c_void_p, ctypes.c_void_p]
+LOOP_TABLE = 16         # loop.c's table of moves (pfa_loop_lanes): lanes open while the table has room
 
 
 class _Move:
@@ -610,13 +615,14 @@ class _Move:
     hand-over, take(energy, state, rng) -> (taken, work): the move brings its own state to the best, or declines
     (taken False: the offer stands, and is made again at its next slice); the loop offers it at the move's first slice
     and when another move has lowered the best since. stalled, when given, stalled() -> bool after a slice: the move
-    brings nothing more from where it stands (the loop gives its time to the others until the best falls)."""
+    brings nothing more from where it stands (the loop gives its time to the others until the best falls). own, in a
+    run with lanes (_drive's lanes), own() -> the best of the move's lane after its last slice (inf before it has one)."""
 
-    def __init__(self, go, cost=0, take=None, cut=False, stalled=None):
-        self.go, self.cost, self.take, self.cut, self.stalled = go, cost, take, cut, stalled
+    def __init__(self, go, cost=0, take=None, cut=False, stalled=None, own=None):
+        self.go, self.cost, self.take, self.cut, self.stalled, self.own = go, cost, take, cut, stalled, own
 
 
-def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0):
+def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None, cross=0):
     """The class's first state, (energy, state, work), and its table of moves, run under the solver's one loop
     (pfa_loop in loop.c): the clock is the work the moves report, the budget its end. The cycle, the shares by gain,
     the hand-over (each move's take, its decision passed on) and the stall (each move's stalled, and `patience` slices
@@ -633,7 +639,12 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     loop.c's LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3). giveup: every move stalled ends the loop (LOOP_STALLED) and
     the class's fresh start is the caller's; 0, the default, asks the move whose wait is shortest again at once.
     end, when given, end() -> bool: the class's own end of the run, read where the target is (a budget the class
-    counts in its own steps while the loop's clock is its counted work). Returns (energy, state)."""
+    counts in its own steps while the loop's clock is its counted work). lanes, when given, lanes(k) -> the moves of
+    lane k (a list like `moves`, each with own()), for k = 1, 2, ... while LOOP_TABLE has room: loop.c opens the next
+    lane when the newest has gone without a fall of its own best for as much work as it took to reach its last one, and
+    a lane's credit counts its own falls; cross 1 offers a best across lanes (new lanes then carry take), cross 0 only
+    within a lane (new lanes carry none). books then also gets "lanes": per lane the clock at its opening, its work W,
+    F (W at its last own fall) and its own falls. Returns (energy, state)."""
     box = {"e": first[0], "x": first[1], "spent": first[2], "error": None}
     log = []
 
@@ -686,6 +697,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                    or any(m.cost and box["spent"] + m.cost > budget for m in moves))
 
     n = len(moves)
+    if lanes is not None:
+        return _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, cross, first)
     slices = (_L_SLICE * n)(*[slicer(m) for m in moves])
     takes = (_L_FLAG * n)(*[taker(m) if m.take else _L_FLAG() for m in moves]) if any(m.take for m in moves) else None
     stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
@@ -699,6 +712,61 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
         keys = ("work", "slices", "passed_over", "takes", "share", "gain")
         books.update(first=(first[2], first[0]), spent=box["spent"], log=log, moves=[dict(zip(keys, out[6 * i:6 * i + 6])) for i in range(n)],
                      why=why)
+    return box["e"], box["x"]
+
+
+def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, cross, first):
+    """_drive with lanes (its docstring): the table's slots, lane k's at [k n, (k + 1) n), filled when loop.c opens the
+    lane; a slot calls its move through the table, and records whether the slice lowered the lane's own best."""
+    n = len(moves)
+    cap = LOOP_TABLE - LOOP_TABLE % n
+    table, fell = list(moves) + [None] * (cap - n), [0] * cap
+    assert all(m.own and not m.cost for m in moves)
+    calls = {}
+
+    def call(i, kind):   # the slot's function for the move now in it (made once per move)
+        m = table[i]
+        if (i, kind) not in calls or calls[i, kind][0] is not m:
+            calls[i, kind] = (m, slicer(m) if kind == 0 else taker(m) if kind == 1 else flag(m.stalled))
+        return calls[i, kind][1]
+
+    def slot_slice(i):
+        def f(ctx, until):
+            o0 = table[i].own()
+            g = call(i, 0)(ctx, until)
+            fell[i] = int(box["error"] is None and table[i].own() < o0)
+            return g
+        return _L_SLICE(f)
+
+    def opened(ctx, k):
+        if box["error"] is not None:
+            return 0
+        try:
+            new = list(lanes(k))
+            if len(new) != n or not all(m.own and not m.cost and (m.take is not None) == bool(cross) for m in new):
+                raise ValueError("a lane's moves: one per move of the table, each with own(), a take exactly when cross")
+            table[k * n:(k + 1) * n] = new
+            return 1
+        except BaseException as err:
+            box["error"] = err
+            return 0
+
+    slices = (_L_SLICE * cap)(*[slot_slice(i) for i in range(cap)])
+    takes = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 1)(ctx)) for i in range(cap)]) if any(m.take for m in moves) else None
+    stalls = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 2)(ctx)) for i in range(cap)]) if any(m.stalled for m in moves) else None
+    out, lo = (ctypes.c_double * (6 * cap))(), (ctypes.c_double * (1 + 4 * 16))()
+    c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
+    c_open, c_fell = _L_LANE(opened), _L_LANE(lambda ctx, i: fell[i])
+    why = _lib.pfa_loop_lanes(c_clock, c_stop, unit, 4.0, carry, patience, giveup, int(budget), n, cap, slices, takes, stalls,
+                              None, None, c_open, c_fell, int(cross), ctypes.cast(out, ctypes.c_void_p), ctypes.cast(lo, ctypes.c_void_p))
+    if box["error"] is not None:
+        raise box["error"]
+    if books is not None:
+        keys, nl = ("work", "slices", "passed_over", "takes", "share", "gain"), int(lo[0])
+        mv = [dict(zip(keys, out[6 * i:6 * i + 6])) for i in range(nl * n)]
+        books.update(first=(first[2], first[0]), spent=box["spent"], log=log, moves=mv, why=why,
+                     lanes=[dict(opened=lo[1 + 4 * k], work=lo[2 + 4 * k], fall_at=lo[3 + 4 * k], falls=lo[4 + 4 * k],
+                                 share=sum(mv[i]["share"] for i in range(k * n, (k + 1) * n))) for k in range(nl)])
     return box["e"], box["x"]
 
 
@@ -2046,6 +2114,7 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
 PROJECT_POP = 100       # the GA's population
 PROJECT_PMUT = 0.05     # the adjacent swap's probability at each position of a child
 PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second: part of the class (see project())
+PROJECT_LANE_TAKE = 0   # lanes (loop.c): 1, a new lane's fresh population takes the best and falls are offered across lanes; 0, neither
 
 
 def project(durations, requests, capacities, successors, num_steps: int = 50_000, seed: int = 42,
@@ -2059,7 +2128,10 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     the starts returned are the caller's activities'. The makespan is minimised.
     The move is a genetic algorithm on precedence-feasible activity lists decoded by the serial schedule-generation
     scheme, its generations alternating between the project and the reversed project, with forward-backward
-    improvement on every child (see the README); it runs alone under the one loop from the latest-finish-time list.
+    improvement on every child (see the README); it runs under the one loop from the latest-finish-time list, in lanes:
+    the loop opens a fresh GA (its own handle and seed) when the newest has gone without a fall of its own for as much
+    counted work as it took to reach that fall, while the loop's table has room (PROJECT_LANE_TAKE: the new lane's
+    population takes the best, or not). num_steps counts the schedules of all lanes.
     num_steps is the field's count: the schedules generated, every pass of the decoder one (the first state's decode,
     each child's, each FBI pass, the backward decode of a backward child), the protocol of the published tables.
     The loop's nominal second is PROJECT_UNIT decodes of the instance, and the GA ranks its population at every
@@ -2148,36 +2220,55 @@ class _Project:
         self.cp = max(ef)
 
     def run(self, num_steps, seed, target):
-        """the GA alone under the one loop from the latest-finish-time list, until num_steps schedules or the best at
-        target (None: no target); (makespan, starts in the inner labels, {schedules, falls})"""
+        """the GA under the one loop from the latest-finish-time list, in lanes (the loop opens a fresh GA, a new handle of
+        its own seed, when the newest has gone without a fall of its own for as much counted work as it took to reach
+        that fall), until num_steps schedules summed over the lanes or the best at target (None: no target); (makespan,
+        starts in the inner labels, {schedules, falls, lanes})"""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1, the first state's decode")
         n, a = self.n, (self.n, self.K, self.dur, self.req, self.cap, self.ps, self.pl, self.ss, self.sl)
         first, st, w = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int32), ctypes.c_long(0)
         mk0 = _lib.pfa_project_first(*a, first, st, ctypes.byref(w))
-        h = _lib.pfa_project_new(*a, int(seed), PROJECT_POP, PROJECT_PMUT)
+        hs, owns = [], []   # the lanes' GA handles, and each lane's own best
 
-        def go(e, x, rng, left):   # a slice of the GA, cut at `left` counted work or at the last schedule
-            bl = np.zeros(n, dtype=np.int32); w0 = _lib.pfa_project_work(h)
-            m = _lib.pfa_project_slice(h, max(1, int(left)), num_steps - 1, bl)
-            work = int(_lib.pfa_project_work(h) - w0)
-            return (float(m), bl, work) if m < e else (e, x, work)
+        def total():   # the schedules of all lanes, the field's count less the first state's decode
+            return sum(int(_lib.pfa_project_count(g)) for g in hs)
 
-        def take(e, x, rng):   # the loop's best into the population in place of its worst, if lower
-            if x is None:
-                return False, 0
-            w0 = _lib.pfa_project_work(h)
-            t = _lib.pfa_project_take(h, np.ascontiguousarray(x, dtype=np.int32))
-            return bool(t), int(_lib.pfa_project_work(h) - w0)
+        def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32 (lane 0: seed, so until a lane opens the run is the GA's alone)
+            h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), PROJECT_POP, PROJECT_PMUT)
+            hs.append(h); owns.append(np.inf)
+            i = len(hs) - 1
+
+            def go(e, x, rng, left):   # a slice of this lane's GA, cut at `left` counted work or at the last schedule of the total
+                bl = np.zeros(n, dtype=np.int32); w0 = _lib.pfa_project_work(h)
+                cap = int(_lib.pfa_project_count(h)) + max(0, num_steps - 1 - total())
+                m = _lib.pfa_project_slice(h, max(1, int(left)), cap, bl)
+                work = int(_lib.pfa_project_work(h) - w0)
+                if m < (1 << 30) and m < owns[i]:   # 2^30: the GA's best before its population exists
+                    owns[i] = float(m)
+                return (float(m), bl, work) if m < e else (e, x, work)
+
+            def take(e, x, rng):   # the loop's best into this lane's population in place of its worst, if lower
+                if x is None:
+                    return False, 0
+                w0 = _lib.pfa_project_work(h)
+                t = _lib.pfa_project_take(h, np.ascontiguousarray(x, dtype=np.int32))
+                if t and e < owns[i]:   # a best taken is the lane's own from now, not a fall of its next slice
+                    owns[i] = float(e)
+                return bool(t), int(_lib.pfa_project_work(h) - w0)
+
+            return _Move(go, take=take if k == 0 or PROJECT_LANE_TAKE else None, cut=True, own=lambda: owns[i])
 
         books = {}
         try:
-            e, x = _drive((float(mk0), first, w.value), [_Move(go, take=take, cut=True)], 10**18, np.random.default_rng(seed),
+            e, x = _drive((float(mk0), first, w.value), [lane(0)], 10**18, np.random.default_rng(seed),
                           target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
-                          end=lambda: _lib.pfa_project_count(h) >= num_steps - 1)
-            info = dict(schedules=int(_lib.pfa_project_count(h)) + 1, falls=len(books["log"]))
+                          end=lambda: total() >= num_steps - 1, lanes=lambda k: [lane(k)], cross=PROJECT_LANE_TAKE)
+            info = dict(schedules=total() + 1, falls=len(books["log"]),
+                        lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o)) for g, o in zip(hs, owns)])
         finally:
-            _lib.pfa_project_free(h)
+            for g in hs:
+                _lib.pfa_project_free(g)
         start = np.zeros(n, dtype=np.int32)
         mk = _lib.pfa_project_decode(*a[:7], np.ascontiguousarray(x, dtype=np.int32), start)
         if mk != int(e) or self.check(start) != mk:

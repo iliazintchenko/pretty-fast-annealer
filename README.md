@@ -270,6 +270,17 @@ comes first in the cycle does not run ahead of the others by the whole step befo
 move made itself is never offered back to it. A stalled move sits out, and returns when another move lowers the best,
 after a wait that doubles each time it brings nothing, or when the moves still asked do no work.
 
+A class may also open its table again as a lane: a fresh copy of its moves, with handles and a generator of their own,
+in the same table, under the same clock and the same shares. A lane's credit counts the falls of its own best, not the
+common best's, since a fresh copy climbs from a start every older lane is below and would show no fall; the hand-over,
+the stall and the record of the run go on counting the common best's. The newest lane is read at every cycle's top:
+when it has gone without a fall of its own for as much work as it took to reach its last one, the next lane opens,
+joining at the others' level as any move does, while the loop's table has room. No constant of a class enters that
+rule. Lanes pass no best to one another, and the run's result is the best of them. A lane that no longer falls keeps
+the floor of its share, and between lanes that have all stopped falling the shares stay where they were, so an older
+lane can hold more of the cycle than the newest. Lanes are a class's choice: projects take them (see Projects), and no
+other class does, so no other class's runs change.
+
 Every class runs under it. Max-SAT gives it four moves in three groups: the flips; the conflict-driven moves with,
 once Polosat is over, the cost bound beside them; and the fold of the good assignments the others leave behind.
 Max-SAT is the one class that names groups. Spins give it two moves, the scan and the restarts from the best (one
@@ -280,7 +291,7 @@ Covers give it two moves, the exchange and a search on the complement (see Cover
 slices that stop and resume without changing the run. Other second moves found for some classes (the partial legal
 colouring beside the complete one, the job shop's trajectory beside its pool) are registered with the loop in
 development and change results, so each goes in with a measurement of its own. 0-1 programs give it one move, all of
-their moves inside it (see 0-1 programs).
+their moves inside it (see 0-1 programs). Projects give it one move, in lanes (see Projects).
 
 ## Each class against its own solver
 
@@ -1076,21 +1087,30 @@ genetic algorithms and scatter searches with forward-backward improvement, tabul
   generation recombines the reversed lists on the reversed project, decodes each child backward and justifies it
   forward.
 - **The loop.** The GA is the loop's one move, from the latest-finish-time priority list, and takes the loop's best
-  once its population exists. The run ends at `num_steps` schedules, or when the best reaches the critical-path bound
-  or a lower bound the caller gives, where it is optimal. The loop's nominal second is 1,000 decodes of the instance.
+  once its population exists. The class runs in lanes (see One loop): when the newest GA has gone without a fall of
+  its own for as much counted work as it took to reach its last one, a fresh GA opens, with a handle and a seed of its
+  own, and the loop shares the cycle between the GAs by their own falls. No best passes between them. The run ends at
+  `num_steps` schedules summed over the lanes, or when the best reaches the critical-path bound or a lower bound the
+  caller gives, where it is optimal. A run whose first GA reaches the bound, or is still falling at the end, opens no
+  lane and is the single GA's run. Lanes cost some CPU at an equal count of schedules (more slices a schedule, and
+  each fresh population), which the field's count does not see. The loop's nominal second is 1,000 decodes of the
+  instance.
   The GA ranks its population at every slice's end, on a partial generation, so the result depends on where the loop
   cuts the slices and the unit is part of the class. Survival at generation ends only, resumed mid-generation, would
   make the result independent of the cuts and free the unit; it is not made, so that the class stays the one measured.
 - **Measured and not kept**, each at the field's count on the largest set: a scatter search with path relinking, a move that
   re-solves windows of the list, the parallel schedule-generation scheme as a decoder gene, a kernel of list moves
-  without the GA, and the fold of two schedules at a common time cut (exact, but it almost never applied).
+  without the GA, the fold of two schedules at a common time cut (exact, but it almost never applied), and lanes whose
+  fresh population takes the loop's best (measured beside lanes that take none, and behind them).
 
 At the field's count on its largest set the class stands about level with the median of the published genetic
-algorithms, and several published methods remain ahead of it. Those figures are their authors' runs at the same count
-of schedules, not timed alike, and the class has not been timed against a specialist's code.
+algorithms, and several published methods remain ahead of it. At the largest count the field's leaders publish, lanes
+lowered the class's mean deviation below the single GA's, and the leaders published at about that count remain ahead
+of it. Those figures are their authors' runs at the same count of schedules, not timed alike, and the class has not
+been timed against a specialist's code.
 The GA, its operators and the improvement are Hartmann's, Li and Willis's and Valls et al.'s, the alternation the
-two-phase GA's; what is PFA's on projects is the class under the one loop at the field's count, with the bound as its
-end.
+two-phase GA's; what is PFA's on projects is the class under the one loop at the field's count, in lanes, with the
+bound as its end.
 
 ### 0-1 programs
 

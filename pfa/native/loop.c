@@ -96,6 +96,16 @@
 //   The fall log. Off unless a caller opens it (pfa_loop_log): every slice of every loop then writes one line, for
 //       readers of a run (which move fell when, what it was given and took, the share it held). The loop's choices
 //       never read it.
+//   The lanes. A class may open its table again as a lane: fresh copies of its moves (new handles, a generator of
+//       their own) in the same table, under the same clock and the same shares (pfa_loop_lanes; off unless the class
+//       gives `open`). A lane's credit counts the falls of its own best, not the common best's (a fresh lane climbs
+//       from a start every older lane is below, and would show no fall), read through the class's `fell`; the
+//       hand-over, the stall and the fall log go on counting the common best's. The newest lane is read at every
+//       cycle's top: when it has gone without a fall of its own for as much work as it took to reach its last one (its
+//       slices' work W since it opened, at least twice F, W at the end of that fall's slice), the next lane opens, its
+//       moves joining at the others' level as any move does. The table's size bounds the lanes. With `cross` 0 a fall
+//       is offered to the moves of its own lane only, and new lanes have no hand-over: lanes never pass a best; with
+//       `cross` 1 the hand-over is as above, across lanes.
 // The defaults of loop_init() are the Max-SAT cycle's (maxsat_loop.c: the flips, the conflict-driven moves and the
 // fold): a cycle of 4 nominal seconds, halves for the smoothing, no ledger, no patience.
 #ifndef PFA_LOOP_C
@@ -126,6 +136,7 @@ typedef struct LoopMove {
                                   // which it cannot cut (the opening, above): added to its slice
     int group;                    // 0: a group of its own; else the moves naming the same group work one state of the
                                   // class (one kernel), and share one part of the cycle (the share, above)
+    int lane;                     // the lane it belongs to (0: the class's own table; the lanes, above)
     // the loop's own
     double gain, share;           // the smoothed gain per nominal second; the share of the cycle now
     double fsum, gsum, join;      // the falls and the seconds held, smoothed by halves: gain = fsum / gsum (gsum 0: no slice yet); the prior's rate set at the cycle's top
@@ -152,6 +163,10 @@ typedef struct Loop {
     int cycling;                  // loop_run is under way: a move's opening is added to its slices there, not to a slice the class makes outside the cycle
     int grouped;                  // the class names groups (loop_groups): the cycle's parts are handed out by group
     long log_id, log_cycle;       // the fall log's number for this loop (its order in the process) and the cycle under way (0: before loop_run)
+    int (*lane_open)(void *ctx, int lane);   // NULL: no lanes; else the class opens lane `lane` (0: declined, no more lanes)
+    int (*lane_fell)(void *ctx, int move);   // the class's word that the move's last slice lowered its lane's own best
+    int nb, lanes, cap, cross;    // moves a lane, lanes open, the table's room, the hand-over across lanes (the lanes, above)
+    uint64_t lane_w[16], lane_f[16], lane_at[16]; long lane_falls[16];   // per lane: W, F, the clock at its opening, its own falls
 } Loop;
 
 // The fall log (above): NULL, off. pfa_loop_log(path) opens `path` for appending (one path per process: several
@@ -257,10 +272,12 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     if (until > L->end) until = L->end > now ? L->end : now;   // no slice past the loop's end, nor an until below the clock
     double gain = m->slice(m->ctx, until);
     uint64_t took = L->clock(L->ctx) - w0;
+    int own = L->lane_open ? L->lane_fell(L->ctx, (int)(m - L->moves)) : gain > 0;
+    if (L->lane_open) { L->lane_w[m->lane] += took; if (own) { L->lane_f[m->lane] = L->lane_w[m->lane]; L->lane_falls[m->lane]++; } }
     {   double g = (double)(took > held ? took : held) / L->unit;   // the time the move held the run: its slice as the cycle sized it (its opening and hand-over included, a balance paid taken off), or what it took when it ran past that
         if (g > 0) {   // a slice of no time (a hand-over's slice whose count rounds to none) is no evidence: nothing is updated
             if (m->gsum == 0) { double j = m->join > 0 ? m->join : loop_level(L, m); m->fsum = 1.0; m->gsum = 1.0 / j; }   // the start: one fall at the level it joins
-            m->fsum = 0.5 * m->fsum + 0.5 * (gain > 0 ? 1.0 : 0.0);   // a fall counted, not sized
+            m->fsum = 0.5 * m->fsum + 0.5 * (own ? 1.0 : 0.0);   // a fall counted, not sized (its lane's own with lanes)
             m->gsum = 0.5 * m->gsum + 0.5 * g;
             m->gain = m->fsum / m->gsum;
         }
@@ -273,7 +290,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     if (L->carry) m->debt = m->debt + took > given ? m->debt + took - given : 0;   // the balance over all its turns (an early end is not credited)
     if (gain > 0) {   // the best fell: it is this move's, so no offer stands for it, it is on offer to every other move, and this move's waits start again
         L->falls++; m->dry = 0; m->back = 1; m->offer = 0;
-        for (int i = 0; i < L->n; i++) if (&L->moves[i] != m) L->moves[i].offer = 1;
+        for (int i = 0; i < L->n; i++) if (&L->moves[i] != m && (L->cross || L->moves[i].lane == m->lane)) L->moves[i].offer = 1;
     } else m->dry++;
     if ((m->stalled && m->stalled(m->ctx)) || (L->patience && m->dry >= L->patience)) {
         m->out = 1; m->out_at = L->falls;
@@ -331,6 +348,15 @@ static void loop_groups(Loop *L) {
 }
 
 
+// The next lane: the class opens it (its moves' slots in the table are filled), and its moves join as any move does.
+static void loop_lane(Loop *L) {
+    int l = L->lanes;
+    if (!L->lane_open(L->ctx, l)) { L->cap = L->n; return; }   // declined: no lane opens again
+    for (int i = L->n; i < L->n + L->nb; i++) { LoopMove *m = &L->moves[i]; m->lane = l; m->offer = 1; m->back = 1; if (!L->cross) m->take = NULL; }
+    L->lane_at[l] = L->clock(L->ctx); L->n += L->nb; L->lanes++;
+    loop_shares(L);
+}
+
 // The fewest cycles a run of two moves or more is cut into. The first cycle runs at equal shares in the table's order
 // (no move has a credit yet), and from the second the counted falls set the shares. With 8 cycles the first is an
 // eighth of the run; with 4 it would be a quarter, and the table's order this cap removes would weigh again. With 16 a
@@ -342,7 +368,7 @@ static void loop_groups(Loop *L) {
 static int loop_run(Loop *L) {
     L->cycling = 1;
     loop_groups(L);
-    int n = L->n, idle = 0, woken = 0; long paid0;
+    int n = L->n, idle = 0, woken = 0; long paid0;   // n: the moves now (lanes open add to it)
     // With two moves or more, a cycle is at most an eighth of what is left of the budget when the loop starts: the
     // first cycle, at equal shares in the table's order, is then an eighth of the run, and the measured gains set the
     // rest, however short the budget (with a cycle longer than the run, the table's order was the schedule). A cycle of
@@ -357,6 +383,8 @@ static int loop_run(Loop *L) {
         L->log_cycle++;
         if (L->clock(L->ctx) >= L->end) return LOOP_BUDGET;
         if (L->stop && L->stop(L->ctx)) return LOOP_STOP;
+        if (L->lane_open && L->n + L->nb <= L->cap) { int l = L->lanes - 1; if (L->lane_f[l] > 0 && L->lane_w[l] >= 2 * L->lane_f[l]) loop_lane(L); }
+        n = L->n;
         // the stalled moves that are asked again; the share of the cycle held by the moves that are asked
         int asked = 0, nout = 0; double live = 0, head = 0, eff[n];
         for (int i = 0; i < n; i++) {
@@ -431,20 +459,32 @@ static int loop_run(Loop *L) {
 // giveup: every move stalled ends the loop (LOOP_STALLED), its fresh start the caller's (0: the shortest wait is asked).
 // out, when given, receives per move its work, slices, turns passed over, hand-overs taken, last share and gain
 // (6 doubles a move). Returns why the loop ended.
-int pfa_loop(uint64_t (*clock)(void *), int (*stop)(void *), double unit, double cycle, int carry, int patience,
-             int giveup, uint64_t end, int n, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *), const double *least, const double *first, double *out) {   // midstop on
+// pfa_loop_lanes: the same with lanes (above). The table has room for `cap` moves, the first n the class's own (lane
+// 0); the slots of lane k, [k n, (k + 1) n), are filled by open(NULL, k) before the loop asks them. fell(NULL, i): move
+// i's last slice lowered its lane's own best. lanes_out, when given, receives the lanes opened, then per lane its
+// clock at opening, W, F and its own falls (1 + 4 x 16 doubles); out has room for cap moves. open NULL: no lanes.
+int pfa_loop_lanes(uint64_t (*clock)(void *), int (*stop)(void *), double unit, double cycle, int carry, int patience, int giveup,
+                   uint64_t end, int n, int cap, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *),
+                   const double *least, const double *first, int (*open)(void *, int), int (*fell)(void *, int), int cross,
+                   double *out, double *lanes_out) {   // midstop on
     LoopMove mv[16]; Loop L;
-    if (n < 1 || n > 16) abort();   // the table holds 1 to 16 moves
+    if (n < 1 || cap < n || cap > 16) abort();   // the table holds 1 to 16 moves
     memset(mv, 0, sizeof mv);
-    for (int i = 0; i < n; i++) { mv[i].name = "move"; mv[i].slice = slice[i]; mv[i].take = take ? take[i] : NULL; mv[i].stalled = stalled ? stalled[i] : NULL; mv[i].least = least ? least[i] : 0; mv[i].first = first ? first[i] : 0; }
+    for (int i = 0; i < cap; i++) { mv[i].name = "move"; mv[i].slice = slice[i]; mv[i].take = take ? take[i] : NULL; mv[i].stalled = stalled ? stalled[i] : NULL; mv[i].least = least ? least[i] : 0; mv[i].first = first ? first[i] : 0; }
     loop_init(&L, clock, stop, NULL, unit, end, mv, n);
     L.cycle = cycle; L.carry = carry; L.patience = patience; L.giveup = giveup; L.midstop = 1;
+    if (open) { L.lane_open = open; L.lane_fell = fell; L.nb = n; L.lanes = 1; L.cap = cap; L.cross = cross; }
     for (int i = 0; i < n; i++) mv[i].gain = 0;   // a count needs no start-up gain (the share, above)
     int why = loop_run(&L);
-    for (int i = 0; out && i < n; i++) {
+    for (int i = 0; out && i < L.n; i++) {
         double *o = out + 6 * i;
         o[0] = (double)mv[i].used; o[1] = (double)mv[i].slices; o[2] = (double)mv[i].sat_out; o[3] = (double)mv[i].takes; o[4] = mv[i].share; o[5] = mv[i].gain;
     }
+    if (lanes_out) { lanes_out[0] = L.lanes; for (int l = 0; l < L.lanes; l++) { double *o = lanes_out + 1 + 4 * l; o[0] = (double)L.lane_at[l]; o[1] = (double)L.lane_w[l]; o[2] = (double)L.lane_f[l]; o[3] = (double)L.lane_falls[l]; } }
     return why;
+}
+int pfa_loop(uint64_t (*clock)(void *), int (*stop)(void *), double unit, double cycle, int carry, int patience,
+             int giveup, uint64_t end, int n, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *), const double *least, const double *first, double *out) {
+    return pfa_loop_lanes(clock, stop, unit, cycle, carry, patience, giveup, end, n, n, slice, take, stalled, least, first, NULL, NULL, 0, out, NULL);
 }
 #endif
