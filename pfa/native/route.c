@@ -7,7 +7,8 @@
 // relocate the pair (u, next u) after v, as is or reversed; swap u and v; swap (u, next u) with v; swap (u, next u)
 // with (v, next v); within a route, reverse the path after u up to v (2-opt); across routes, exchange the tails after
 // u and v, as they are or reversed (2-opt*). A customer is tested against its candidates until no move improves; a
-// route's change re-activates the tests of the customers whose candidates it holds (time stamps, as HGS).
+// route's change re-activates the tests of the customers whose candidates it holds (time stamps, as HGS), and a test
+// already made since both its routes last changed is not made again (it can only fail again).
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,8 @@ typedef struct {
     Route *R;
     int *rof, *pof;        // each customer's route and index
     int *tested, clock, pass;
+    int *seen, *back;      // per candidate slot (u, k): the clock when u was last tried at nn[u][k]; the slot of u in that
+                           // candidate's list, -1 if none
     long moves;
     int *buf;              // scratch, 2 * (nc + 1)
 } LS;
@@ -303,10 +306,12 @@ static long ls_run(LS *S) {
                 int moved = 0, last = S->tested[u];
                 for (int k = 0; k < K && !moved; k++) {
                     int v = S->nn[(u - 1) * K + k], rv = S->rof[v];
-                    if (S->R[S->rof[u]].stamp <= last && S->R[rv].stamp <= last) continue;
-                    if (ls_try(S, u, rv, S->pof[v])) moved = 1;
-                    else if (ls_try(S, v, S->rof[u], S->pof[u])) moved = 1;
-                    else if (rv != S->rof[u] && ls_try(S, u, rv, -1)) moved = 1;
+                    const int ru = S->rof[u], since = S->R[ru].stamp > S->R[rv].stamp ? S->R[ru].stamp : S->R[rv].stamp;
+                    if (since <= last) continue;
+                    const int a = (u - 1) * K + k, b = S->back[a];   // u at v; v at u, the same test as v's own at slot b
+                    if (S->seen[a] < since) { S->seen[a] = S->clock; if (ls_try(S, u, rv, S->pof[v])) moved = 1; }
+                    if (!moved && (b < 0 || S->seen[b] < since)) { if (b >= 0) S->seen[b] = S->clock; if (ls_try(S, v, ru, S->pof[u])) moved = 1; }
+                    if (!moved && rv != ru && ls_try(S, u, rv, -1)) moved = 1;
                 }
                 if (!moved) moved = ls_try(S, u, S->rof[u], -1);   // u, or u and x, to the start of its own route
                 if (!moved && S->pass) {   // one empty route, as the depot candidate
@@ -341,6 +346,22 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
     for (int r = 0; r < m; r++) { S.R[r].seq = pool + (long)r * 2 * (nc + 1); S.R[r].cum = S.R[r].seq + nc + 1; S.R[r].len = 0; }
     S.rof = malloc(sizeof(int) * (nc + 1)); S.pof = malloc(sizeof(int) * (nc + 1));
     S.tested = calloc(nc + 1, sizeof(int)); S.clock = 0; S.moves = 0;
+    S.seen = calloc((size_t)nc * K, sizeof(int)); S.back = malloc(sizeof(int) * nc * K);
+    {   // back[(u, k)]: the slot of u in the list of v = nn[u][k], by v's list marked once
+        int *at = malloc(sizeof(int) * (nc + 1)), *mark = malloc(sizeof(int) * (nc + 1)), *first = malloc(sizeof(int) * (nc + 2)), *by = malloc(sizeof(int) * nc * K);
+        for (int c = 0; c <= nc + 1; c++) first[c] = 0;
+        for (int i = 0; i < nc * K; i++) first[cnn[i] + 1]++;   // the slots that name each customer, grouped by it
+        for (int c = 1; c <= nc + 1; c++) first[c] += first[c - 1];
+        for (int i = 0; i < nc * K; i++) by[first[cnn[i]]++] = i;
+        for (int c = nc + 1; c > 0; c--) first[c] = first[c - 1];
+        first[0] = 0;
+        for (int c = 0; c <= nc; c++) mark[c] = 0;
+        for (int v = 1; v <= nc; v++) {
+            for (int k = 0; k < K; k++) { mark[cnn[(v - 1) * K + k]] = v; at[cnn[(v - 1) * K + k]] = (v - 1) * K + k; }
+            for (int q = first[v]; q < first[v + 1]; q++) { int i = by[q], u = i / K + 1; S.back[i] = mark[u] == v ? at[u] : -1; }
+        }
+        free(at); free(mark); free(first); free(by);
+    }
     S.buf = malloc(sizeof(int) * 2 * (nc + 1));
     int p0 = 0;
     while (tour_io[p0] < nc) p0++;
@@ -369,7 +390,7 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
         L += S.R[r].dist; X += S.R[r].load > Q ? S.R[r].load - Q : 0;
     }
     *length = L; *excess = X; *moves = S.moves;
-    free(xs); free(ys); free(dem); free(cnn); free(S.R); free(pool); free(S.rof); free(S.pof); free(S.tested); free(S.buf);
+    free(xs); free(ys); free(dem); free(cnn); free(S.R); free(pool); free(S.rof); free(S.pof); free(S.tested); free(S.buf); free(S.seen); free(S.back);
     return L + lambda * X;
 }
 
