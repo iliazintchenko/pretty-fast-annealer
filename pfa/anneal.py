@@ -476,7 +476,10 @@ def _fold_into(fold, energy, state, others):
     """The energy of state after it has taken from the others, in place, every cluster one of them has lower (by more
     than the rounding of the cluster's sum: the fold's rule), going round until its energy no longer falls."""
     while True:
-        lower = energy + sum(fold(state, other) for other in others)
+        change = 0   # summed left to right: the built-in sum() of floats is compensated from Python 3.12 on
+        for other in others:
+            change += fold(state, other)
+        lower = energy + change
         if not lower < energy:
             return energy
         energy = lower
@@ -992,10 +995,13 @@ def _presolve(couplings, fields):
             h[u] += (abs(h[v] - a) - abs(h[v] + a)) / 2
         elif len(nb) == 2:
             (u, a), (w, b) = nb
-            g = {(x, y): -abs(h[v] + a * x + b * y) for x in (1, -1) for y in (1, -1)}
-            h[u] += sum(g[k] * k[0] for k in g) / 4
-            h[w] += sum(g[k] * k[1] for k in g) / 4
-            c = adj[u].get(w, 0.0) + sum(g[k] * k[0] * k[1] for k in g) / 4
+            # the four values of g (x, y = +-1), and its coefficients on x, y and xy, summed left to right in a fixed
+            # order: the built-in sum() of floats is compensated from Python 3.12 on, and the result must not depend
+            # on the version (a coefficient of exactly 0 is dropped below)
+            pp, pm, mp, mm = (-abs(h[v] + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
+            h[u] += (((pp + pm) - mp) - mm) / 4
+            h[w] += (((pp - pm) + mp) - mm) / 4
+            c = adj[u].get(w, 0.0) + (((pp - pm) - mp) + mm) / 4
             if c == 0.0:
                 adj[u].pop(w, None)
                 adj[w].pop(u, None)
