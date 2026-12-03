@@ -304,8 +304,8 @@ solver already uses: the Boltzmann step over spins, Taillard's exchange update o
 Kernighan's chain on tours, the route moves of the hybrid genetic search on routes, the critical-block tabu search on
 shops, TabuCol on colourings, the weighted two-stage exchange on covers, the clause-weighting flip and the
 conflict-driven move on Max-SAT, the genetic algorithm with forward-backward improvement on projects, Local-MIP's
-local search on 0-1 programs, Whitaker's gains and Resende and Werneck's losses under a flip tabu search on facility
-location, and the same state with Resende and Werneck's swap term under a swap tabu search on the p-median. The
+local search on 0-1 programs, Whitaker's gains and Resende and Werneck's losses and swap term under a flip and swap tabu
+search on facility location, and the same state with Resende and Werneck's swap term under a swap tabu search on the p-median. The
 reference is therefore different for
 every class, and it is the state of the art of that class: optimised simulated annealing on spin glasses, robust tabu
 search and the memetic algorithms on quadratic assignment, LKH on tours, HGS-CVRP on routes, the tabu searches and the
@@ -1170,10 +1170,16 @@ metaheuristic generated automatically for this class.
   Whitaker's, from his decomposition for the p-median's interchange; the losses as computed here are Resende and
   Werneck's, and the affected cities and the sorted lists are as they keep them in their p-median and facility
   location heuristics.
-- **The move.** A flip tabu search: each step makes the best flip whose facility is not tabu, or a tabu flip that beats
-  the walk's best, ties drawn uniformly; the flipped facility stays tabu for a tenure drawn uniformly from
-  `UFLP_TMIN` to `UFLP_TMAX` steps; the last open facility is never closed. A walk starts from a random open set, each
-  facility open with even odds. The walk is in the family of Michel and Van Hentenryck's tabu search for this problem.
+- **The move.** A flip and swap tabu search: each step makes the best flip, or the best swap (one facility opened and
+  one closed, its change of cost read at once from Resende and Werneck's extra, as on the p-median), whose facilities
+  are not tabu, or a tabu move that beats the walk's best, ties drawn uniformly over both kinds; the moved facilities
+  stay tabu for a tenure drawn uniformly from `UFLP_TMIN` to `UFLP_TMAX` steps; the last open facility is never
+  closed. A walk starts from a random open set, each facility open with even odds. The extra takes 8 n² bytes a walk,
+  and the loop keeps up to 16 walks (lanes never close): up to 128 n² bytes, about 275 MiB at n = 1,500;
+  `UFLP_SWAP = 0` keeps the flip walk's memory.
+  The flip walk is in the family of Michel and Van Hentenryck's tabu search for this problem; the swap with insertions
+  and deletions is the neighbourhood of Resende and Werneck's facility location heuristic. `UFLP_SWAP = 0` gives the
+  flip walk alone, as before the swap.
 - **The loop.** The walk is the loop's one move, in lanes (see One loop): when the newest walk has gone without a fall
   of its own for as much counted work as it took to reach its last one, a fresh walk opens, with a handle, a seed and a
   random open set of its own. No best passes between them. Lanes never close: up to the loop's table of walks share
@@ -1186,14 +1192,23 @@ metaheuristic generated automatically for this class.
   passes over every city's list. On the open symmetric instances of the field's benchmark the first walk made nearly
   every fall of the best.
 
-On the open symmetric instances of the field's benchmark the class reaches every published best-known, each within less
+On the open symmetric instances of the field's benchmark the class reaches every published best-known each within less
 process CPU than the shortest budget at which the conditional Markov chain search publishes its counts, on one seed and
-not timed alike. Those best-knowns are that search's own results, so the set can show the class level with it, and
-ahead of it only by a cost below one of them. That search's code is not public; Resende and Werneck's location code,
-which is, has not been run against this class. The gains are Whitaker's, from his decomposition for the p-median's
-interchange; the losses as computed here are Resende and Werneck's, and the affected cities and the lists are kept as
-they keep them; the flip tabu walk is in the family of Michel and Van Hentenryck's tabu search for this problem; what
-is PFA's on facility location is the class under the one loop, in lanes.
+not timed alike (measured with the flip walk alone). Those best-knowns are that search's own results, so the set can
+show the class level with it, and ahead of it only by a cost below one of them. That search's code is not public.
+Against Resende and Werneck's public code (PopStar), on one machine, 10 s of process CPU, seeds 1-2: on the hard
+families of UflLib (GapC and PCodes, 20 instances) the class with the swap is at the proven optimum on 40 of 40 runs
+(the flip walk alone on 7 of 40; PopStar on 39 of 40), and on K-median (6 instances) it is behind PopStar on all 6
+(0.07 % above the optimum at the median; PopStar at it on 10 of 12 runs); on the 50 open Koerkel-Ghosh instances it is
+at the best-known on 100 of 100 runs and reaches the common cost first on 39 of the 43 untied instances against
+PopStar's rows of an earlier run on the same machine (the box ran 2.8 % slower at the median than for those rows, by a
+HEAD anchor at equal counted work, which favours PopStar), though it gets to the best-knowns about 3.6 times later than
+the flip walk alone (median 0.25 s against 0.06 s, against the flip walk's rows of that earlier run). The gains are
+Whitaker's, from his decomposition for the p-median's interchange; the losses as computed here are Resende and
+Werneck's, and the affected cities and the lists are kept as they keep them; the swap term (the extra) is Resende and
+Werneck's, and the swap with insertions and deletions is the neighbourhood of their facility location heuristic; the
+flip tabu walk is in the family of Michel and Van Hentenryck's tabu search for this problem; what is PFA's on facility
+location is the flip and swap walk under the one loop, in lanes.
 
 ### p-median
 

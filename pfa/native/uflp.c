@@ -11,13 +11,18 @@
 // The move: a flip tabu search, in the family of Michel and Van Hentenryck's tabu search for this problem, the walk's
 // state kept between slices. Each step takes the best flip whose facility is not tabu, or a tabu one that would beat
 // the walk's best (aspiration), ties uniform; the last open facility is never closed; the flipped facility is tabu
-// for a tenure uniform in [tmin, tmax] steps. The first state: each facility open
+// for a tenure uniform in [tmin, tmax] steps. With the swap on (pfa_uflp_swapon: locate's default), each step also
+// scans every closed fi x open fr swap, its change of cost f[fi] - f[fr] + S[fr] - S[fi] - X[fi * n + fr] read at once
+// from Resende and Werneck's extra X (below), and takes the best admissible move of both kinds (ties uniform over
+// both); a swap opens fi, then closes fr, and makes both tabu for one tenure: Resende and Werneck's swap with
+// insertions and deletions, the neighbourhood of their facility location heuristic, under the flip walk's tabu. The first state: each facility open
 // with probability 1/2 (at least one). Counted work: facilities evaluated, cities visited, sorted-list entries walked.
-// pfa_uflp_new(), pfa_uflp_slice(), pfa_uflp_best(), pfa_uflp_work(), pfa_uflp_books(), pfa_uflp_free(); for the
-// exactness tests, a single flip and the state: pfa_uflp_flip(), pfa_uflp_cost(), pfa_uflp_state().
+// pfa_uflp_new(), pfa_uflp_swapon(), pfa_uflp_slice(), pfa_uflp_best(), pfa_uflp_work(), pfa_uflp_books(),
+// pfa_uflp_free(); for the exactness tests, a single flip, a swap's change of cost, a load and the state:
+// pfa_uflp_flip(), pfa_uflp_sdelta(), pfa_uflp_load(), pfa_uflp_cost(), pfa_uflp_state().
 // The p-median (open costs 0, p open): the same state plus X[fi * n + fr], Resende and Werneck's extra: the sum over
 // the cities j with i1[j] = fr and c(fi, j) < d2[j] of d2[j] - max(c(fi, j), d1[j]); kept by uf_contribx when X is
-// allocated (locate leaves it NULL, and its walk is unchanged). A swap's change of cost, fi in and fr out, is then
+// allocated (locate's walk allocates it when the swap is on; without it the walk is the flip walk alone). A swap's change of cost, fi in and fr out, is then
 // -S[fi] + S[fr] - X[fi * n + fr], read in O(1): the gains are Whitaker's, the losses and the extra Resende and
 // Werneck's; the state and the swap term are their p-median machinery. The move: a swap tabu search, in the family of
 // Mladenovic, Moreno and Moreno-Vega's tabu search for the p-median (the entered facility kept in, the left one kept
@@ -29,7 +34,7 @@
 #define UF_BIG (1L << 40)
 typedef struct {
     int n, m, tmin, tmax, nopen; const int *f, *c, *ord;
-    unsigned char *open, *bopen, *start; int *i1, *i2, *aff; long *d1, *d2, *S, *tabu, *X;
+    unsigned char *open, *bopen, *start; int *i1, *i2, *aff, *sl; long *d1, *d2, *S, *tabu, *X;
     long cost, best, step, work, evals; uint64_t rs;
 } Uf;
 static uint64_t uf_rnd(Uf *u) { uint64_t r = u->rs; r ^= r >> 12; r ^= r << 25; r ^= r >> 27; u->rs = r; return r * 2685821657736338717ULL; }
@@ -86,19 +91,31 @@ void *pfa_uflp_new(int n, int m, const int *f, const int *c, const int *ord, uin
     uf_random(u); u->best = u->cost; memcpy(u->bopen, u->open, n);
     return u;
 }
-void pfa_uflp_free(void *h) { Uf *u = h; free(u->open); free(u->bopen); free(u->start); free(u->i1); free(u->i2); free(u->aff); free(u->d1); free(u->d2); free(u->S); free(u->tabu); free(u->X); free(u); }
+void pfa_uflp_free(void *h) { Uf *u = h; free(u->open); free(u->bopen); free(u->start); free(u->i1); free(u->i2); free(u->aff); free(u->d1); free(u->d2); free(u->S); free(u->tabu); free(u->X); free(u->sl); free(u); }
 long pfa_uflp_work(void *h) { return ((Uf *)h)->work; }
 long pfa_uflp_cost(void *h) { return ((Uf *)h)->cost; }
 long pfa_uflp_best(void *h, unsigned char *out) { Uf *u = h; if (out) memcpy(out, u->bopen, u->n); return u->best; }
 void pfa_uflp_state(void *h, unsigned char *open, long *S) { Uf *u = h; memcpy(open, u->open, u->n); memcpy(S, u->S, sizeof(long) * u->n); }
 void pfa_uflp_books(void *h, long *out) { Uf *u = h; out[0] = u->step; out[1] = u->evals; out[2] = u->work; out[3] = u->nopen; }
 int pfa_uflp_flip(void *h, int a) { Uf *u = h; if (u->open[a] && u->nopen == 1) return 0; uf_flip(u, a); return 1; }   // refused (0): the last open one
+// The swap on a locate walk: with the extra X, a swap, fi in and fr out, changes the cost by
+// f[fi] - f[fr] + S[fr] - S[fi] - X[fi * n + fr] (the p-median's swap term plus the opening-cost difference).
+static long uf_sdelta(Uf *u, int fi, int fr) { return (long)u->f[fi] - u->f[fr] + u->S[fr] - u->S[fi] - u->X[(long)fi * u->n + fr]; }
+void pfa_uflp_swapon(void *h) {   // X allocated and the state reloaded from the current open set (no random draw)
+    Uf *u = h; if (u->X) return;
+    u->X = calloc((size_t)u->n * u->n, sizeof(long)); u->sl = malloc(sizeof(int) * 2 * (size_t)u->n);
+    if (!u->X || !u->sl) abort();   // never a silent flip walk: X NULL is how the walk means the swap off
+    memcpy(u->start, u->open, u->n); uf_load(u, u->start);
+}
+long pfa_uflp_sdelta(void *h, int fi, int fr) { return uf_sdelta((Uf *)h, fi, fr); }
+void pfa_uflp_load(void *h, const unsigned char *open) { Uf *u = h; uf_load(u, open); u->best = u->cost; memcpy(u->bopen, u->open, u->n); }
 // The move: tabu steps until the counted work has grown by `left` (one step at least; a step is never cut), the walk's
-// best cost returned
+// best cost returned. With X (the swap on), each step also scans every closed fi x open fr swap after the flips, the
+// best admissible move of both kinds taken (ties uniform over both); a swap makes both facilities tabu for one tenure.
 long pfa_uflp_slice(void *h, long left) {
     Uf *u = h; int n = u->n; long until = u->work + left;
     while (u->work < until) {
-        int pick = -1, ties = 0; long bd = 0;
+        int pick = -1, pr = -1, ties = 0; long bd = 0;
         for (int i = 0; i < n; i++) {
             u->evals++; u->work++;
             if (u->open[i] && u->nopen == 1) continue;
@@ -107,9 +124,27 @@ long pfa_uflp_slice(void *h, long left) {
             if (pick < 0 || d < bd) { pick = i; bd = d; ties = 1; }
             else if (d == bd && uf_below(u, ++ties) == 0) pick = i;   // ties: uniform
         }
+        if (u->X) {
+            int no = 0, nc = 0, *op = u->sl, *cl = u->sl + n;
+            for (int i = 0; i < n; i++) { if (u->open[i]) op[no++] = i; else cl[nc++] = i; } u->work += n;
+            for (int a = 0; a < nc; a++) {
+                int fi = cl[a], ti = u->tabu[fi] > u->step;
+                for (int b = 0; b < no; b++) {
+                    int fr = op[b]; long d = uf_sdelta(u, fi, fr); u->evals++; u->work++;
+                    if ((ti || u->tabu[fr] > u->step) && u->cost + d >= u->best) continue;
+                    if (pick < 0 || d < bd) { pick = fi; pr = fr; bd = d; ties = 1; }
+                    else if (d == bd && uf_below(u, ++ties) == 0) { pick = fi; pr = fr; }
+                }
+            }
+        }
         if (pick < 0) { u->step++; continue; }
-        uf_flip(u, pick);
-        u->tabu[pick] = u->step + u->tmin + uf_below(u, u->tmax - u->tmin + 1); u->step++;
+        if (pr < 0) {
+            uf_flip(u, pick);
+            u->tabu[pick] = u->step + u->tmin + uf_below(u, u->tmax - u->tmin + 1); u->step++;
+        } else {
+            uf_flip(u, pick); uf_flip(u, pr);
+            u->tabu[pick] = u->tabu[pr] = u->step + u->tmin + uf_below(u, u->tmax - u->tmin + 1); u->step++;
+        }
         if (u->cost < u->best) { u->best = u->cost; memcpy(u->bopen, u->open, n); }
     }
     return u->best;

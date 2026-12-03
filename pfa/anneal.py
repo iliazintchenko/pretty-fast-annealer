@@ -260,6 +260,10 @@ _lib.pfa_uflp_flip.argtypes = [ctypes.c_void_p, ctypes.c_int]
 _lib.pfa_uflp_flip.restype = ctypes.c_int
 _lib.pfa_uflp_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
 _lib.pfa_uflp_slice.restype = ctypes.c_long
+_lib.pfa_uflp_swapon.argtypes = [ctypes.c_void_p]   # the swap on a locate walk; for the tests, a swap's delta and a load
+_lib.pfa_uflp_sdelta.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+_lib.pfa_uflp_sdelta.restype = ctypes.c_long
+_lib.pfa_uflp_load.argtypes = [ctypes.c_void_p, _u8]
 # the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
 _lib.pfa_pmed_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int]   # ..., seed, p, tenure
 _lib.pfa_pmed_new.restype = ctypes.c_void_p
@@ -2475,6 +2479,7 @@ class _Binary:
 UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, UFLP_TMAX] steps
 UFLP_UNIT = 10                 # the loop's nominal second: UFLP_UNIT x n x m counted work, about ten passes over every city's list
 PMED_TMIN, PMED_TMAX = 5, 15   # the swap tabu's tenure, uniform in [PMED_TMIN, PMED_TMAX] steps
+UFLP_SWAP = 1                  # 1: locate's walks also take swaps (fi in, fr out); 0: the flip walk alone, as before the swap
 
 
 def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -2487,10 +2492,15 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     The state is the open set with each city's nearest and second-nearest open facility and each facility's gain if
     opened (Whitaker's, from his decomposition for the p-median's interchange) or loss if closed (Resende and Werneck's),
     kept incrementally as Resende and Werneck keep them, so a flip's change of cost is read in O(1) and a flip scans the
-    cities once and updates only those whose nearest or second-nearest it changes. The move is a flip tabu search, in
-    the family of Michel and Van Hentenryck's tabu search for this problem: each step the best flip whose facility is
-    not tabu, or a tabu one that beats the walk's best, the flipped facility tabu for a tenure uniform in
-    [UFLP_TMIN, UFLP_TMAX] steps, from an open set drawn with each facility open with probability 1/2.
+    cities once and updates only those whose nearest or second-nearest it changes. The move is a flip and swap tabu
+    search: each step the best flip, or the best swap (one facility opened and one closed, its change of cost read at
+    once from Resende and Werneck's extra, as the p-median's), whose facilities are not tabu, or a tabu one that beats
+    the walk's best, the moved facilities tabu for a tenure uniform in [UFLP_TMIN, UFLP_TMAX] steps, from an open set
+    drawn with each facility open with probability 1/2. The flip walk is in the family of Michel and Van Hentenryck's
+    tabu search for this problem; the swap with insertions and deletions is the neighbourhood of Resende and
+    Werneck's facility location heuristic. The extra takes 8 n^2 bytes a walk, and the loop keeps up to LOOP_TABLE walks
+    (lanes never close): up to 128 n^2 bytes, about 275 MiB at n = 1,500. UFLP_SWAP = 0 gives the flip walk alone, with
+    its memory.
     It runs under the one loop in lanes: the loop opens a fresh walk (its own handle and seed, a new random open set)
     when the newest has gone without a fall of its own for as much counted work as it took to reach that fall, while
     the loop's table has room. No best passes between the lanes. Lanes never close: up to LOOP_TABLE walks share each
@@ -2599,6 +2609,8 @@ class _Locate:
         def lane(k):   # lane k's move: a walk of seed + k * 2^32 (lane 0: seed, so until a lane opens the run is one walk)
             h = (_lib.pfa_pmed_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), p, PMED_TMIN, PMED_TMAX) if p else
                  _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), UFLP_TMIN, UFLP_TMAX))
+            if not p and UFLP_SWAP:
+                _lib.pfa_uflp_swapon(h)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 
