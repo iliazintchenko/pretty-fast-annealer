@@ -955,8 +955,8 @@ def _presolve(couplings, fields):
     """Exact elimination of the spins with at most two neighbours, None if there are none. A spin v's part of the
     energy, s_v (h_v + sum over its neighbours u of J_vu s_u), is at its lowest -|h_v + sum J_vu s_u| whatever its
     neighbours do; that is written exactly as a constant, a field on each neighbour and one coupling between the two
-    (a coupling that becomes 0 is dropped). Its neighbours then have one neighbour fewer, so the elimination goes on
-    until every spin left has three neighbours or more. Returns the spins left, their couplings as _entries(), their
+    (a coupling that becomes 0 is dropped). A leaf's neighbour loses a neighbour and a spin with two joins them, so a
+    chain shortens; the elimination goes on until every spin left has three neighbours or more. Returns the spins left, their couplings as _entries(), their
     fields, and the eliminations in order: (spin, its field then, its neighbours and couplings then)."""
     n = len(fields)
     if isinstance(couplings, tuple):   # a diagonal entry (validate() lets one of rounding size through) is no neighbour

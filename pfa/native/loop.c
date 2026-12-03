@@ -105,6 +105,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 enum { LOOP_BUDGET = 1, LOOP_STOP = 2, LOOP_STALLED = 3 };   // why loop_run() returned
 
@@ -158,7 +159,8 @@ typedef struct Loop {
 // books: the loop, the cycle (0: a slice the class made before the cycle), the move's index in the table and its name,
 // the clock at the slice's start, the nominal seconds asked, the cycle's nominal seconds, the count given (before a
 // balance and the hand-over), the count taken, 1 if the best fell in the slice and 0 if not, how far it fell (the
-// class's unit), the move's share as the shares last set it, and its credit after the slice.
+// class's unit), the move's share as the shares last set it, its credit after the slice, and the process CPU seconds the
+// slice took (clock(), read only while the log is open: a move's price is its CPU over its counts taken, read from the log).
 static FILE *loop_log; static long loop_log_loops;
 void pfa_loop_log(const char *path) {
     if (loop_log) { fclose(loop_log); loop_log = NULL; }
@@ -166,7 +168,7 @@ void pfa_loop_log(const char *path) {
     loop_log = fopen(path, "a");
     if (!loop_log) abort();
     setvbuf(loop_log, NULL, _IOLBF, 0);
-    fprintf(loop_log, "# loop cycle move name w0 ask cycle given took fell gain share credit\n");
+    fprintf(loop_log, "# loop cycle move name w0 ask cycle given took fell gain share credit cpu\n");
 }
 
 static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), void *ctx, double unit, uint64_t end, LoopMove *moves, int n) {
@@ -217,6 +219,7 @@ static inline double loop_credit(const Loop *L, const LoopMove *m) { return m->g
 static void loop_back(const Loop *L, LoopMove *m) { double l = loop_credit(L, m); m->out = 0; m->wake = 0; if (m->gsum > 0 && l < m->gain) { m->gain = l; m->fsum = l * m->gsum; } }
 static double loop_slice(Loop *L, LoopMove *m, double ask) {
     double want = fmax(m->least, ask + (m->opening && L->cycling && m->slices ? (double)m->opening(m->ctx) / L->unit : 0));   // (the best's cost before the slice is no longer read: a fall is counted, not sized)
+    clock_t c0 = loop_log ? clock() : 0;   // the slice's CPU, for the log only
     uint64_t w0 = L->clock(L->ctx), now = w0, until, given, held;   // now: the clock after the hand-over, when there is one; held: the slice's count after a balance (the credit's time)
     if (m->take) {
         // a count of work, the hand-over's cost taken from it, but half of it left to the move whatever that cost
@@ -264,8 +267,9 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     }
     m->used += took; m->cyc += took; m->cs++; m->slices++;
     if (loop_log)
-        fprintf(loop_log, "%ld %ld %d %s %llu %.17g %.17g %llu %llu %d %.17g %.17g %.17g\n", L->log_id, L->log_cycle, (int)(m - L->moves), m->name ? m->name : "-",
-                (unsigned long long)w0, ask, L->cycle, (unsigned long long)given, (unsigned long long)took, gain > 0, gain, m->share, m->gain);
+        fprintf(loop_log, "%ld %ld %d %s %llu %.17g %.17g %llu %llu %d %.17g %.17g %.17g %.6f\n", L->log_id, L->log_cycle, (int)(m - L->moves), m->name ? m->name : "-",
+                (unsigned long long)w0, ask, L->cycle, (unsigned long long)given, (unsigned long long)took, gain > 0, gain, m->share, m->gain,
+                (double)(clock() - c0) / CLOCKS_PER_SEC);
     if (L->carry) m->debt = m->debt + took > given ? m->debt + took - given : 0;   // the balance over all its turns (an early end is not credited)
     if (gain > 0) {   // the best fell: it is this move's, so no offer stands for it, it is on offer to every other move, and this move's waits start again
         L->falls++; m->dry = 0; m->back = 1; m->offer = 0;
