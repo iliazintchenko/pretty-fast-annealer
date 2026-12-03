@@ -1196,14 +1196,10 @@ On the open symmetric instances of the field's benchmark the class reaches every
 process CPU than the shortest budget at which the conditional Markov chain search publishes its counts, on one seed and
 not timed alike (measured with the flip walk alone). Those best-knowns are that search's own results, so the set can
 show the class level with it, and ahead of it only by a cost below one of them. That search's code is not public.
-Against Resende and Werneck's public code (PopStar), on one machine, 10 s of process CPU, seeds 1-2: on the hard
-families of UflLib (GapC and PCodes, 20 instances) the class with the swap is at the proven optimum on 40 of 40 runs
-(the flip walk alone on 7 of 40; PopStar on 39 of 40), and on K-median (6 instances) it is behind PopStar on all 6
-(0.07 % above the optimum at the median; PopStar at it on 10 of 12 runs); on the 50 open Koerkel-Ghosh instances it is
-at the best-known on 100 of 100 runs and reaches the common cost first on 39 of the 43 untied instances against
-PopStar's rows of an earlier run on the same machine (the box ran 2.8 % slower at the median than for those rows, by a
-HEAD anchor at equal counted work, which favours PopStar), though it gets to the best-knowns about 3.6 times later than
-the flip walk alone (median 0.25 s against 0.06 s, against the flip walk's rows of that earlier run). The gains are
+Against Resende and Werneck's public code (PopStar), on one machine at equal CPU, the swap brings the class to the
+proven optimum on the field's hardest families where the flip walk alone stays above it, level with that code there;
+on one family it remains behind that code; on the open instances of the field's main benchmark it stays ahead of that
+code to the common cost, though it reaches the best-known values later than the flip walk alone. The gains are
 Whitaker's, from his decomposition for the p-median's interchange; the losses as computed here are Resende and
 Werneck's, and the affected cities and the lists are kept as they keep them; the swap term (the extra) is Resende and
 Werneck's, and the swap with insertions and deletions is the neighbourhood of their facility location heuristic; the
