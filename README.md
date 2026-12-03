@@ -305,13 +305,15 @@ Kernighan's chain on tours, the route moves of the hybrid genetic search on rout
 shops, TabuCol on colourings, the weighted two-stage exchange on covers, the clause-weighting flip and the
 conflict-driven move on Max-SAT, the genetic algorithm with forward-backward improvement on projects, Local-MIP's
 local search on 0-1 programs, Whitaker's gains and Resende and Werneck's losses under a flip tabu search on facility
-location. The reference is therefore different for
+location, and the same state with Resende and Werneck's swap term under a swap tabu search on the p-median. The
+reference is therefore different for
 every class, and it is the state of the art of that class: optimised simulated annealing on spin glasses, robust tabu
 search and the memetic algorithms on quadratic assignment, LKH on tours, HGS-CVRP on routes, the tabu searches and the
 constraint-programming solvers on shops, the memetic algorithm HEAD on colourings, NuMVC on covers, the winners of
 the MaxSAT Evaluation's anytime track on Max-SAT, the published genetic algorithms and scatter searches at the
 field's count of schedules on projects, on the generalized assignment problem among 0-1 programs column generation
-with diving, and on facility location the conditional Markov chain search. The sections below say
+with diving, on facility location the conditional Markov chain search, and on the p-median Resende and Werneck's
+hybrid heuristic, the strongest public code found for it. The sections below say
 what is mapped how and what is whose; the measurements live with the problem sets.
 
 ### Spin glasses: the step against Metropolis
@@ -1193,6 +1195,42 @@ interchange; the losses as computed here are Resende and Werneck's, and the affe
 they keep them; the flip tabu walk is in the family of Michel and Van Hentenryck's tabu search for this problem; what
 is PFA's on facility location is the class under the one loop, in lanes.
 
+### p-median
+
+`pfa.pmedian()` opens exactly p facilities to serve users: each user is served by its cheapest open facility, and the
+serving costs are minimised; there are no opening costs. The field's benchmarks include OR-Library's and TSPLIB's
+p-median instances and Resende and Werneck's random matrices. Resende and Werneck's hybrid heuristic (a multistart of
+swap descents, path relinking between elite solutions, and a post-optimisation of the pool), whose code is public, is
+the reference the class is measured against.
+
+- **The state.** Facility location's (each user's nearest and second-nearest open facility, each facility's gain if
+  opened or loss if closed), with Resende and Werneck's extra beside it: for each closed facility and each open one,
+  what the open one's users would save at the closed one beyond its gain and the open one's loss. A swap's change of
+  cost, one facility in and one out, is then read at once, and a swap updates only the users whose nearest or
+  second-nearest it changes. The extra is a table of facilities by facilities in every walk, so the memory grows with
+  the square of the number of facilities.
+- **The move.** A swap tabu search: each step makes the best swap of every closed facility against every open one
+  whose facilities are not tabu, or a tabu swap that beats the walk's best, ties drawn uniformly, and the best swap
+  when none is admissible; both facilities stay tabu for a tenure drawn uniformly from `PMED_TMIN` to `PMED_TMAX`
+  steps. A walk starts from p facilities drawn uniformly.
+- **The loop.** As facility location's: the walk is the loop's one move, in lanes, fresh walks with a handle, a seed
+  and a random start of their own, and no best passes between them. The run ends at `num_steps` of counted work summed
+  over the lanes (pairs evaluated, users visited, sorted entries walked), or, when `cpu_limit` is given, after that
+  many seconds of the process's CPU, read at the slices' ends, with facility location's caveats. There is no bound, so
+  no run ends before its budget. A caller's `target`, a cost the caller would stop at, ends the run at the end of the
+  slice in which the best reaches it.
+
+On the larger of Resende and Werneck's matrices, on the same machine and one core each, the class is ahead of their
+hybrid heuristic at its authors' scaling, both at an equal budget and cut at the CPU their code used; a multistart swap
+descent on the same state, with no tabu and no loop, stands behind the class, so the walk under the loop adds beyond the
+state. The best published values on those matrices are a later population-based hybrid's (Pullan's), whose code is not
+public; the class's best runs reach them on most of the open cases and go below none. The state, Whitaker's gains and
+Resende and Werneck's losses, and the swap term are Resende and Werneck's p-median machinery, which the field carried to
+facility location; the swap tabu walk is in the family of Mladenović, Moreno and Moreno-Vega's tabu search for the
+p-median (every swap scanned, the facility that entered kept in and the one that left kept out), the two tabu lists
+Resende and Werneck describe for their swap state; what is PFA's on the p-median is the class under the one loop, in
+lanes.
+
 ## Usage
 
 `make` (GCC or Clang) compiles `pfa/native/pfa.c` for the current machine. It includes the six kernels: `spin.c`,
@@ -1202,8 +1240,8 @@ is PFA's on facility location is the class under the one loop, in lanes.
 allocations' huge pages `huge.c`; and for tours `tour.c`, `tour_chain.c`, `alpha.c`, `tour_fold.c` and `tour_ipt.c`;
 for routes `route.c` and `route_fold.c`; for shops `shop.c` and `shop_loop.c`; for colourings `colour.c` and
 `colour_loop.c`; for covers `cover.c`; for Max-SAT `maxsat.c`, `cd.c`, `cd_xor.c`, `cd_elim.c` and
-`maxsat_loop.c`; for projects `project.c`; for 0-1 programs `mip01.c`; and for facility location `uflp.c`. Because
-they are one unit, where a function's code lands follows
+`maxsat_loop.c`; for projects `project.c`; for 0-1 programs `mip01.c`; and for facility location and the p-median
+`uflp.c`. Because they are one unit, where a function's code lands follows
 everything else in it, and a change in code that never runs on a problem can move the speed of the kernel that does by
 a few percent; the spin kernels'
 code is therefore placed on pages of its own, so where it lands does not follow unrelated code. The constants and
@@ -1293,6 +1331,11 @@ units of counted work, summed over the lanes; `cpu_limit`, when above zero, also
 of the process's CPU; the run returns at `target`, a cost the caller would stop at, once the best reaches it, and
 without one there is no bound, so no run ends before its budget; `books`, a dict, gets the work spent, the falls and
 the lanes' books (see Facility location).
+
+`pfa.pmedian(costs, p, num_steps, seed, cpu_limit, target, books)` returns the least cost found and the open set (one
+0/1 per facility, exactly `p` of them 1, its cost recomputed) for `costs` (n × m, row i facility i's cost of serving
+each user), non-negative integers, and `p`, an integer from 1 to n − 1; the arguments after `p` are keywords, and they
+are locate's (see p-median).
 
 `examples/spins.py` solves a small problem given over 0/1 variables, `examples/colouring.py` finds the fewest colours
 for a random graph, `examples/qap.py` solves a quadratic assignment and `examples/partition.py` cuts a graph

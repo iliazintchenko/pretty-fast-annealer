@@ -68,6 +68,8 @@
 //                          facility's gain or loss, the flip tabu search, a slice that stops and goes on,
 //                          pfa_uflp_new(), pfa_uflp_slice(), pfa_uflp_best(), pfa_uflp_free(); a flip and the
 //                          state for the tests, pfa_uflp_flip(), pfa_uflp_state()
+//                          and the p-median on the same state with Resende and Werneck's extra, the swap tabu
+//                          search: pfa_pmed_new(), pfa_pmed_slice(); for the tests pfa_pmed_swap(), pfa_pmed_state()
 //   mip01.c                0-1 linear programs: Local-MIP's search transcribed, the pair lift, and on assignment
 //                          structure the exchange of two jobs' agents, the kick and the pool dives with their bound,
 //                          one move: pfa_mip01_new(), pfa_mip01_first(), pfa_mip01_slice(), pfa_mip01_best(),

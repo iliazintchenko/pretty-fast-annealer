@@ -260,6 +260,14 @@ _lib.pfa_uflp_flip.argtypes = [ctypes.c_void_p, ctypes.c_int]
 _lib.pfa_uflp_flip.restype = ctypes.c_int
 _lib.pfa_uflp_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
 _lib.pfa_uflp_slice.restype = ctypes.c_long
+# the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
+_lib.pfa_pmed_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int]   # ..., seed, p, tenure
+_lib.pfa_pmed_new.restype = ctypes.c_void_p
+_lib.pfa_pmed_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_pmed_slice.restype = ctypes.c_long
+_lib.pfa_pmed_swap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_pmed_swap.restype = ctypes.c_int
+_lib.pfa_pmed_state.argtypes = [ctypes.c_void_p, _u8, _i64, _i64]
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, ctypes.c_uint64, ctypes.c_int,
@@ -2466,6 +2474,7 @@ class _Binary:
 
 UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, UFLP_TMAX] steps
 UFLP_UNIT = 10                 # the loop's nominal second: UFLP_UNIT x n x m counted work, about ten passes over every city's list
+PMED_TMIN, PMED_TMAX = 5, 15   # the swap tabu's tenure, uniform in [PMED_TMIN, PMED_TMAX] steps
 
 
 def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -2499,7 +2508,50 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     it ("log": (work, cost)), the loop's books per lane ("lanes") and each lane's walk ("walks": steps, evals, work).
     """
     problem = _Locate(open_costs, costs)
-    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)))
+    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)),
+                                p=0)
+    if books is not None:
+        books.update(info)
+    return cost, x
+
+
+def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+            target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    The p-median: n facilities, m users; costs an n x m array, costs[i, j] >= 0 the cost of serving user j from facility
+    i (row i is facility i), every value an integer below 2^31. Exactly p facilities are open (p an integer,
+    1 <= p < n), each user is served by its cheapest open facility, and the serving costs are minimised.
+    The state is locate's (each user's nearest and second-nearest open facility, each facility's gain if opened or loss
+    if closed: Whitaker's gains, Resende and Werneck's losses) with Resende and Werneck's extra(fi, fr) beside it, an
+    n x n array, so a swap's change of cost (fi in, fr out) is read in O(1) and a swap updates only the users whose
+    nearest or second-nearest it changes; the state and the swap term are Resende and Werneck's p-median machinery. The
+    extra takes 8 n^2 bytes a walk, and up to LOOP_TABLE walks are open at once. The move is a swap tabu search, in the
+    family of Mladenovic, Moreno and Moreno-Vega's tabu search for the p-median (the entered facility kept in, the left
+    one kept out), on the two tabu lists Resende and Werneck describe for their swap state: each step the best of every
+    closed x open pair whose facilities are not tabu, or a tabu one that beats the walk's best (with none admissible,
+    the best pair), both facilities tabu for a tenure uniform in [PMED_TMIN, PMED_TMAX] steps, from a uniformly random
+    p-subset. It runs under the one loop in lanes, as locate does: fresh walks of their own seeds, no best passed
+    between them. num_steps is the budget in counted work (pairs evaluated, users visited, sorted-list entries walked)
+    summed over the lanes; the loop's nominal second is UFLP_UNIT x n x m of it. cpu_limit, when above 0, also ends the
+    run after that many seconds of the process's CPU time, as in locate. seed: 0 to 2^32 - 1. There is no bound, so no
+    run ends before its budget. target: None, the default, ends nothing; an integer, a cost the caller would stop at,
+    ends the run at the end of the slice in which the best reaches it (at most target), read where cpu_limit is. A
+    target never reached ends nothing.
+    Returns (cost, open): open one 0/1 per facility, p of them 1, its cost recomputed from the array and checked
+    against the search's. books, a dict when given, gets the same books as locate's.
+    """
+    c = np.asarray(costs)
+    if c.ndim != 2 or c.shape[0] < 2 or c.shape[1] == 0:
+        raise ValueError("costs must be an n x m array, n > 1 and m > 0")
+    if c.dtype.kind not in "iu" or (c < 0).any() or c.max() >= 2**31:
+        raise ValueError("costs must be non-negative integers below 2^31")
+    if not isinstance(p, (int, np.integer)) or isinstance(p, bool) or not 1 <= p < c.shape[0]:
+        raise ValueError(f"p must be an integer in 1 .. n - 1 = {c.shape[0] - 1}")
+    problem = _Locate(np.zeros(c.shape[0], dtype=np.int64), c)
+    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)),
+                                p=int(p))
+    if int(x.sum()) != int(p):
+        raise RuntimeError(f"the best set has {int(x.sum())} open, not p = {p}")
     if books is not None:
         books.update(info)
     return cost, x
@@ -2530,9 +2582,10 @@ class _Locate:
             raise RuntimeError("no facility open")
         return int(self.f[idx].astype(np.int64).sum() + self.C[idx].min(axis=0).sum())
 
-    def run(self, num_steps, seed, cpu_limit, target):
+    def run(self, num_steps, seed, cpu_limit, target, *, p):
         """the flip tabu search under the one loop, in lanes, until num_steps counted work summed over the lanes,
-        cpu_limit seconds of process CPU (0: none) or the best at target (None: no target): (cost, open, books)"""
+        cpu_limit seconds of process CPU (0: none) or the best at target (None: no target): (cost, open, books); p > 0,
+        the p-median's swap tabu search at p open instead"""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1")
         if not 0 <= int(seed) < 2**32:
@@ -2544,13 +2597,14 @@ class _Locate:
         hs, owns = [], []   # the lanes' walks, and each lane's own best
 
         def lane(k):   # lane k's move: a walk of seed + k * 2^32 (lane 0: seed, so until a lane opens the run is one walk)
-            h = _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), UFLP_TMIN, UFLP_TMAX)
+            h = (_lib.pfa_pmed_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), p, PMED_TMIN, PMED_TMAX) if p else
+                 _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), UFLP_TMIN, UFLP_TMAX))
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 
             def go(e, x, rng, left):   # tabu steps for `left` counted work (a step is never cut)
                 w0 = _lib.pfa_uflp_work(h)
-                b = _lib.pfa_uflp_slice(h, max(1, int(left)))
+                b = (_lib.pfa_pmed_slice if p else _lib.pfa_uflp_slice)(h, max(1, int(left)))
                 work = int(_lib.pfa_uflp_work(h) - w0)
                 owns[i] = min(owns[i], float(b))
                 if b < e:
