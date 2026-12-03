@@ -2,6 +2,7 @@ import copy
 import ctypes
 import heapq
 import os
+import time
 
 import numpy as np
 
@@ -243,6 +244,22 @@ _lib.pfa_project_first.argtypes = _PJ + [_i32, _i32, ctypes.POINTER(ctypes.c_lon
 _lib.pfa_project_first.restype = ctypes.c_int
 _lib.pfa_project_decode.argtypes = _PJ[:7] + [_i32, _i32]
 _lib.pfa_project_decode.restype = ctypes.c_int
+# facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
+_lib.pfa_uflp_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int]   # n, m, f, c, ord, seed, tenure
+_lib.pfa_uflp_new.restype = ctypes.c_void_p
+_lib.pfa_uflp_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_uflp_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_uflp_work.restype = ctypes.c_long
+_lib.pfa_uflp_cost.argtypes = [ctypes.c_void_p]
+_lib.pfa_uflp_cost.restype = ctypes.c_long
+_lib.pfa_uflp_best.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+_lib.pfa_uflp_best.restype = ctypes.c_long
+_lib.pfa_uflp_state.argtypes = [ctypes.c_void_p, _u8, _i64]
+_lib.pfa_uflp_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_uflp_flip.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_lib.pfa_uflp_flip.restype = ctypes.c_int
+_lib.pfa_uflp_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_uflp_slice.restype = ctypes.c_long
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, ctypes.c_uint64, ctypes.c_int,
@@ -629,8 +646,9 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     in a row without a gain) are loop.c's. A pull that is not cut is a whole restart. The run also ends when a move
     whose pull has a known cost would not fit in what is left, and at an energy that reaches the target. unit is the
     work of a nominal second; carry is loop.c's balance for moves whose slices end late (0: forgiven at once); the other
-    settings of the loop are fixed (see loop.c): a cycle of four nominal seconds, every credit started as one fall
-    over the move's parity time (the cycle over the moves), nothing under the shares but their floor. A slice that lowers a best of no
+    settings of the loop are fixed (see loop.c): a cycle of four nominal seconds (capped at an eighth of what is left of
+    the budget when two moves or more run, loop.c's LOOP_CYCLES), every credit started as one fall over the move's
+    parity time (the cycle over the moves), nothing under the shares but their floor. A slice that lowers a best of no
     cost yet (the first state's infinite energy) returns an infinite gain, which the loop reads only as a fall. With one
     move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as its pulls in
     a row. books, a dict when given, gets the first state's work and energy ("first"), the work spent
@@ -2444,6 +2462,116 @@ class _Binary:
             a = float(self.rv[s] @ x[self.rc[s]]) - self.rhs[r]
             if (a > 1e-6 and self.sense[r] != 1) or (a < -1e-6 and self.sense[r] != 0):
                 raise RuntimeError(f"row {r} is violated by {a:g} at the best point")
+
+
+UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, UFLP_TMAX] steps
+UFLP_UNIT = 10                 # the loop's nominal second: UFLP_UNIT x n x m counted work, about ten passes over every city's list
+
+
+def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+           books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Uncapacitated facility location: n facilities, open_costs[i] >= 0 the cost of opening facility i; m cities; costs
+    an n x m array, costs[i, j] >= 0 the cost of serving city j from facility i (row i is facility i). Every value an
+    integer below 2^31. Each city is served by its cheapest open facility, and the opening costs plus the serving costs
+    are minimised; at least one facility is open.
+    The state is the open set with each city's nearest and second-nearest open facility and each facility's gain if
+    opened or loss if closed (Whitaker's decomposition), kept incrementally as Resende and Werneck keep it, so a flip's
+    change of cost is read in O(1) and a flip scans the cities once and updates only those whose nearest or
+    second-nearest it changes. The move is a flip tabu search: each step
+    the best flip whose facility is not tabu, or a tabu one that beats the walk's best, the flipped facility tabu for a
+    tenure uniform in [UFLP_TMIN, UFLP_TMAX] steps, from an open set drawn with each facility open with probability 1/2.
+    It runs under the one loop in lanes: the loop opens a fresh walk (its own handle and seed, a new random open set)
+    when the newest has gone without a fall of its own for as much counted work as it took to reach that fall, while
+    the loop's table has room. No best passes between the lanes. Lanes never close: up to LOOP_TABLE walks share each
+    cycle by their own recent falls, so the first walk's share falls as fresh walks climb.
+    num_steps is the budget in counted work (facilities evaluated, cities visited, sorted-list entries walked) summed
+    over the lanes, so a run is a function of the seed and the budget; the loop's nominal second is UFLP_UNIT x n x m of
+    it. cpu_limit, when above 0, also ends the run after that many seconds of the process's CPU time, counted from the
+    end of the model's construction and read at the loop's slice ends (the field's protocol is time): such a run
+    depends on the machine, and since the process's CPU (time.process_time) counts every thread, in a threaded caller
+    it ends early. seed: 0 to 2^32 - 1. There is no bound and no target: the run ends at its budget.
+    Returns (cost, open): open one 0/1 per facility, its cost recomputed from the arrays and checked against the
+    search's. books, a dict when given, gets the counted work spent ("spent"), the best after every slice that lowered
+    it ("log": (work, cost)), the loop's books per lane ("lanes") and each lane's walk ("walks": steps, evals, work).
+    """
+    problem = _Locate(open_costs, costs)
+    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit))
+    if books is not None:
+        books.update(info)
+    return cost, x
+
+
+class _Locate:
+    """A facility location problem as the kernel takes it: the opening costs f and the costs c (row i facility i,
+    flattened) as int32, and ord, each city's facilities sorted by cost (stable: ties by index), city by city."""
+
+    def __init__(self, open_costs, costs):
+        f, c = np.asarray(open_costs), np.asarray(costs)
+        if f.ndim != 1 or c.ndim != 2 or len(f) == 0 or c.shape[0] != len(f) or c.shape[1] == 0:
+            raise ValueError("open_costs must be n > 0 values and costs an n x m array, m > 0")
+        if f.dtype.kind not in "iu" or c.dtype.kind not in "iu":
+            raise ValueError("open_costs and costs must be integers")
+        if (f < 0).any() or (c < 0).any() or f.max() >= 2**31 or c.max() >= 2**31:
+            raise ValueError("open_costs and costs must be non-negative and below 2^31")
+        self.n, self.m = c.shape
+        self.f = np.ascontiguousarray(f, dtype=np.int32)
+        self.c = np.ascontiguousarray(c.ravel(), dtype=np.int32)
+        self.ord = np.ascontiguousarray(np.argsort(c, axis=0, kind="stable").T.ravel(), dtype=np.int32)
+        self.C = c.astype(np.int64)
+
+    def cost(self, x):
+        """the cost of the open set x (one 0/1 per facility), recomputed"""
+        idx = np.flatnonzero(x)
+        if len(idx) == 0:
+            raise RuntimeError("no facility open")
+        return int(self.f[idx].astype(np.int64).sum() + self.C[idx].min(axis=0).sum())
+
+    def run(self, num_steps, seed, cpu_limit):
+        """the flip tabu search under the one loop, in lanes, until num_steps counted work summed over the lanes or
+        cpu_limit seconds of process CPU (0: none): (cost, open, books)"""
+        if num_steps < 1:
+            raise ValueError("num_steps must be at least 1")
+        if not 0 <= int(seed) < 2**32:
+            raise ValueError("seed must be in 0 .. 2^32 - 1")
+        if not 0 <= cpu_limit < np.inf:
+            raise ValueError("cpu_limit must be a finite number of seconds >= 0")
+        n, m = self.n, self.m
+        t0 = time.process_time()
+        hs, owns = [], []   # the lanes' walks, and each lane's own best
+
+        def lane(k):   # lane k's move: a walk of seed + k * 2^32 (lane 0: seed, so until a lane opens the run is one walk)
+            h = _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), UFLP_TMIN, UFLP_TMAX)
+            hs.append(h); owns.append(np.inf)
+            i = len(hs) - 1
+
+            def go(e, x, rng, left):   # tabu steps for `left` counted work (a step is never cut)
+                w0 = _lib.pfa_uflp_work(h)
+                b = _lib.pfa_uflp_slice(h, max(1, int(left)))
+                work = int(_lib.pfa_uflp_work(h) - w0)
+                owns[i] = min(owns[i], float(b))
+                if b < e:
+                    x = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_best(h, x.ctypes.data)
+                    return float(b), x, work
+                return e, x, work
+
+            return [_Move(go, cut=True, own=lambda: owns[i])]
+
+        books = {}
+        try:
+            e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, unit=float(UFLP_UNIT * n * m), books=books,
+                          end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane, cross=0)
+            walks = []
+            for g in hs:
+                b4 = np.zeros(4, dtype=np.int64); _lib.pfa_uflp_books(g, b4)
+                walks.append(dict(steps=int(b4[0]), evals=int(b4[1]), work=int(b4[2])))
+        finally:
+            for g in hs:
+                _lib.pfa_uflp_free(g)
+        cost = self.cost(x)
+        if cost != int(e):
+            raise RuntimeError(f"the best open set costs {cost}, the search's best {e}")
+        return cost, x.astype(np.int64), dict(spent=books["spent"], log=books["log"], lanes=books.get("lanes"), walks=walks)
 
 
 def _one_hot_layout(groups):

@@ -64,6 +64,10 @@
 //                          genetic algorithm whose generations alternate direction, a slice that stops and goes on,
 //                          pfa_project_new(), pfa_project_slice(), pfa_project_take(), pfa_project_free(); the first
 //                          state, pfa_project_first(); a list's schedule, pfa_project_decode()
+//   uflp.c                 facility location: the open set with each city's two nearest open facilities and each
+//                          facility's gain or loss, the flip tabu search, a slice that stops and goes on,
+//                          pfa_uflp_new(), pfa_uflp_slice(), pfa_uflp_best(), pfa_uflp_free(); a flip and the
+//                          state for the tests, pfa_uflp_flip(), pfa_uflp_state()
 //   mip01.c                0-1 linear programs: Local-MIP's search transcribed, the pair lift, and on assignment
 //                          structure the exchange of two jobs' agents, the kick and the pool dives with their bound,
 //                          one move: pfa_mip01_new(), pfa_mip01_first(), pfa_mip01_slice(), pfa_mip01_best(),
@@ -224,4 +228,5 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "eliminate.c"
 #include "fold.c"
 #include "project.c"
+#include "uflp.c"
 #include "mip01.c"

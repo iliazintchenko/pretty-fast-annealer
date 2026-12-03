@@ -278,8 +278,8 @@ when it has gone without a fall of its own for as much work as it took to reach 
 joining at the others' level as any move does, while the loop's table has room. No constant of a class enters that
 rule. Lanes pass no best to one another, and the run's result is the best of them. A lane that no longer falls keeps
 the floor of its share, and between lanes that have all stopped falling the shares stay where they were, so an older
-lane can hold more of the cycle than the newest. Lanes are a class's choice: projects take them (see Projects), and no
-other class does, so no other class's runs change.
+lane can hold more of the cycle than the newest. Lanes are a class's choice: projects and facility locations take them
+(see Projects and Facility location), and no other class does, so no other class's runs change.
 
 Every class runs under it. Max-SAT gives it four moves in three groups: the flips; the conflict-driven moves with,
 once Polosat is over, the cost bound beside them; and the fold of the good assignments the others leave behind.
@@ -291,7 +291,8 @@ Covers give it two moves, the exchange and a search on the complement (see Cover
 slices that stop and resume without changing the run. Other second moves found for some classes (the partial legal
 colouring beside the complete one, the job shop's trajectory beside its pool) are registered with the loop in
 development and change results, so each goes in with a measurement of its own. 0-1 programs give it one move, all of
-their moves inside it (see 0-1 programs). Projects give it one move, in lanes (see Projects).
+their moves inside it (see 0-1 programs). Projects give it one move, in lanes (see Projects), and so do facility
+locations (see Facility location).
 
 ## Each class against its own solver
 
@@ -303,14 +304,14 @@ solver already uses: the Boltzmann step over spins, Taillard's exchange update o
 Kernighan's chain on tours, the route moves of the hybrid genetic search on routes, the critical-block tabu search on
 shops, TabuCol on colourings, the weighted two-stage exchange on covers, the clause-weighting flip and the
 conflict-driven move on Max-SAT, the genetic algorithm with forward-backward improvement on projects, Local-MIP's
-local search on 0-1 programs. The
+local search on 0-1 programs, Resende and Werneck's gains and losses under a flip tabu search on facility location. The
 reference is therefore different for
 every class, and it is the state of the art of that class: optimised simulated annealing on spin glasses, robust tabu
 search and the memetic algorithms on quadratic assignment, LKH on tours, HGS-CVRP on routes, the tabu searches and the
 constraint-programming solvers on shops, the memetic algorithm HEAD on colourings, NuMVC on covers, the winners of
 the MaxSAT Evaluation's anytime track on Max-SAT, the published genetic algorithms and scatter searches at the
-field's count of schedules on projects, and on the generalized assignment problem among 0-1 programs, column
-generation with diving. The sections below say
+field's count of schedules on projects, on the generalized assignment problem among 0-1 programs column generation
+with diving, and on facility location the conditional Markov chain search. The sections below say
 what is mapped how and what is whose; the measurements live with the problem sets.
 
 ### Spin glasses: the step against Metropolis
@@ -1101,7 +1102,7 @@ genetic algorithms and scatter searches with forward-backward improvement, tabul
 - **Measured and not kept**, each at the field's count on the largest set: a scatter search with path relinking, a move that
   re-solves windows of the list, the parallel schedule-generation scheme as a decoder gene, a kernel of list moves
   without the GA, the fold of two schedules at a common time cut (exact, but it almost never applied), and lanes whose
-  fresh population takes the loop's best (measured beside lanes that take none, and behind them).
+  fresh population takes the loop's best (measured on a sample of the largest set beside lanes that take none, and behind them there).
 
 At the field's count on its largest set the class stands about level with the median of the published genetic
 algorithms, and several published methods remain ahead of it. At the largest count the field's leaders publish, lanes
@@ -1151,6 +1152,44 @@ its draws and its defaults are its authors'; the dive is Sadykov et al.'s with a
 its columns; what is PFA's on 0-1 programs is the pair lift, the exchange, the kick, the pool dives as the kick's
 start, and the class under the one loop with the bound as its end.
 
+### Facility location
+
+`pfa.locate()` opens facilities to serve cities: each facility has a cost of opening, each city a cost of being served
+from each facility, and each city is served by its cheapest open facility; the opening costs plus the serving costs
+are minimised (the uncapacitated facility location problem, or simple plant location). The field's open benchmark is
+Koerkel and Ghosh's instances in UflLib, many of whose larger instances remain beyond the exact methods; the best
+published results on them are those of the conditional Markov chain search (Karapetyan and Goldengorin), a
+metaheuristic generated automatically for this class.
+
+- **The state.** The open set, with each city's nearest and second-nearest open facility, and each facility's gain if
+  opened (what its cities would save) or loss if closed (what its cities would pay at their second-nearest), kept
+  incrementally: a flip's change of cost is read at once, and a flip scans the cities once and updates only those
+  whose nearest or second-nearest it changes, walking each city's facilities sorted by cost. The gains and losses are
+  Whitaker's decomposition for the p-median's interchange; they, the affected cities and the sorted lists are as
+  Resende and Werneck keep them in their p-median and facility location heuristics.
+- **The move.** A flip tabu search: each step makes the best flip whose facility is not tabu, or a tabu flip that beats
+  the walk's best, ties drawn uniformly; the flipped facility stays tabu for a tenure drawn uniformly from
+  `UFLP_TMIN` to `UFLP_TMAX` steps; the last open facility is never closed. A walk starts from a random open set, each
+  facility open with even odds.
+- **The loop.** The walk is the loop's one move, in lanes (see One loop): when the newest walk has gone without a fall
+  of its own for as much counted work as it took to reach its last one, a fresh walk opens, with a handle, a seed and a
+  random open set of its own. No best passes between them. Lanes never close: up to the loop's table of walks share
+  each cycle by their own recent falls, so the first walk's share falls as fresh walks climb. The run ends at
+  `num_steps` of counted work summed over the lanes (facilities evaluated, cities visited, sorted entries walked), or,
+  when `cpu_limit` is given, after that many seconds of the process's CPU, the field's protocol, read at the slices'
+  ends; a run so ended depends on the machine, and since the process's CPU counts every thread, in a threaded caller it
+  ends early. There is no bound, so no run ends early. The loop's nominal second is `UFLP_UNIT` passes over every
+  city's list. On the open symmetric instances of the field's benchmark the first walk made nearly every fall of the
+  best.
+
+On the open symmetric instances of the field's benchmark the class reaches every published best-known, each within less
+process CPU than the shortest budget at which the conditional Markov chain search publishes its counts, on one seed and
+not timed alike. Those best-knowns are that search's own results, so the set can show the class level with it, and
+ahead of it only by a cost below one of them. That search's code is not public; Resende and Werneck's location code,
+which is, has not been run against this class. The gains and losses are Whitaker's, and they and the lists are kept as
+Resende and Werneck keep them; what is PFA's on facility location is the flip tabu walk and the class under the one
+loop, in lanes.
+
 ## Usage
 
 `make` (GCC or Clang) compiles `pfa/native/pfa.c` for the current machine. It includes the six kernels: `spin.c`,
@@ -1160,7 +1199,8 @@ start, and the class under the one loop with the bound as its end.
 allocations' huge pages `huge.c`; and for tours `tour.c`, `tour_chain.c`, `alpha.c`, `tour_fold.c` and `tour_ipt.c`;
 for routes `route.c` and `route_fold.c`; for shops `shop.c` and `shop_loop.c`; for colourings `colour.c` and
 `colour_loop.c`; for covers `cover.c`; for Max-SAT `maxsat.c`, `cd.c`, `cd_xor.c`, `cd_elim.c` and
-`maxsat_loop.c`; for projects `project.c`; and for 0-1 programs `mip01.c`. Because they are one unit, where a function's code lands follows
+`maxsat_loop.c`; for projects `project.c`; for 0-1 programs `mip01.c`; and for facility location `uflp.c`. Because
+they are one unit, where a function's code lands follows
 everything else in it, and a change in code that never runs on a problem can move the speed of the kernel that does by
 a few percent; the spin kernels'
 code is therefore placed on pages of its own, so where it lands does not follow unrelated code. The constants and
@@ -1242,6 +1282,12 @@ term fixes its variable, and that is the caller's to do); the arguments after `r
 budget in units of counted work; the run returns at `target`, a lower bound the caller guarantees, and on assignment
 structure at the bound rounded up, which is returned (None elsewhere); cost and point are None when no feasible point
 was found; `books`, a dict, gets the work spent and the run's path (see 0-1 programs). Third-party notices are in `THIRD_PARTY.md`.
+
+`pfa.locate(open_costs, costs, num_steps, seed, cpu_limit, books)` returns the least cost found and the open set (one
+0/1 per facility, its cost recomputed) for `open_costs` (n) and `costs` (n × m, row i facility i's cost of serving
+each city), all non-negative integers; the arguments after `costs` are keywords. `num_steps` is the budget in units
+of counted work, summed over the lanes; `cpu_limit`, when above zero, also ends the run after that many seconds of
+the process's CPU; `books`, a dict, gets the work spent, the falls and the lanes' books (see Facility location).
 
 `examples/spins.py` solves a small problem given over 0/1 variables, `examples/colouring.py` finds the fewest colours
 for a random graph, `examples/qap.py` solves a quadratic assignment and `examples/partition.py` cuts a graph
