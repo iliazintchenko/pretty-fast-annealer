@@ -290,12 +290,13 @@ one budget number. The kernel is whatever move the class demands, and is usually
 solver already uses: the Boltzmann step over spins, Taillard's exchange update on quadratic assignment, Lin and
 Kernighan's chain on tours, the route moves of the hybrid genetic search on routes, the critical-block tabu search on
 shops, TabuCol on colourings, the weighted two-stage exchange on covers, the clause-weighting flip and the
-conflict-driven move on Max-SAT. The
+conflict-driven move on Max-SAT, the genetic algorithm with forward-backward improvement on projects. The
 reference is therefore different for
 every class, and it is the state of the art of that class: optimised simulated annealing on spin glasses, robust tabu
 search and the memetic algorithms on quadratic assignment, LKH on tours, HGS-CVRP on routes, the tabu searches and the
 constraint-programming solvers on shops, the memetic algorithm HEAD on colourings, NuMVC on covers, the winners of
-the MaxSAT Evaluation's anytime track on Max-SAT. The sections below say
+the MaxSAT Evaluation's anytime track on Max-SAT, the published genetic algorithms and scatter searches at the
+field's count of schedules on projects. The sections below say
 what is mapped how and what is whose; the measurements live with the problem sets.
 
 ### Spin glasses: the step against Metropolis
@@ -1050,6 +1051,44 @@ hybrids find none, and on a sample across every family of that track its score i
 Aperture's two Kissat-based configurations. PFA finds a first assignment on every instance of that sample that
 carried the gap; what remains is in a few families' costs.
 
+### Projects
+
+`pfa.project()` schedules a resource-constrained project: activities with durations, precedence arcs between them,
+renewable resources of given capacities and each activity's requests of them while it runs; the makespan minimised.
+The benchmark is PSPLIB (j30, j60, j120), and the field compares methods at an equal count of generated schedules
+(1,000, 5,000 and 50,000, Kolisch and Hartmann's protocol), not at equal time. At that count the published leaders are
+genetic algorithms and scatter searches with forward-backward improvement, tabulated by Berthaut et al.
+(CIRRELT-2014-50).
+
+- **The state.** A precedence-feasible activity list, decoded by the serial schedule-generation scheme: each activity
+  in list order at the earliest start its predecessors and the resources' profiles allow. Every pass of the decoder is
+  one schedule of the count. The activities are relabelled in a topological order, and a source and a sink of no
+  duration are added where the project has more than one activity without predecessors or without successors (the
+  mutation never moves a list's first and last places).
+- **The move.** Hartmann's genetic algorithm, population 100: two-point crossover of two parents drawn uniformly, one
+  shift of an activity inside its precedence window, an adjacent swap of an unrelated pair at each position with
+  probability 0.05, and on every child forward-backward improvement (Li and Willis; Valls, Ballestín and Quintanilla's
+  justification), a backward and a forward pass; survival keeps the best 100 distinct lists, children winning ties.
+  Its generations alternate direction, the bidirectional evolution of the two-phase GA (arXiv 2506.21915): an odd
+  generation recombines the reversed lists on the reversed project, decodes each child backward and justifies it
+  forward.
+- **The loop.** The GA is the loop's one move, from the latest-finish-time priority list, and takes the loop's best
+  once its population exists. The run ends at `num_steps` schedules, or when the best reaches the critical-path bound
+  or a lower bound the caller gives, where it is optimal. The loop's nominal second is 1,000 decodes of the instance.
+  The GA ranks its population at every slice's end, on a partial generation, so the result depends on where the loop
+  cuts the slices and the unit is part of the class. Survival at generation ends only, resumed mid-generation, would
+  make the result independent of the cuts and free the unit; it is not made, so that the class stays the one measured.
+- **Measured and not kept**, each at the field's count on the largest set: a scatter search with path relinking, a move that
+  re-solves windows of the list, the parallel schedule-generation scheme as a decoder gene, a kernel of list moves
+  without the GA, and the fold of two schedules at a common time cut (exact, but it almost never applied).
+
+At the field's count on its largest set the class stands about level with the median of the published genetic
+algorithms, and several published methods remain ahead of it. Those figures are their authors' runs at the same count
+of schedules, not timed alike, and the class has not been timed against a specialist's code.
+The GA, its operators and the improvement are Hartmann's, Li and Willis's and Valls et al.'s, the alternation the
+two-phase GA's; what is PFA's on projects is the class under the one loop at the field's count, with the bound as its
+end.
+
 ## Usage
 
 `make` (GCC or Clang) compiles `pfa/native/pfa.c` for the current machine. It includes the six kernels: `spin.c`,
@@ -1058,9 +1097,10 @@ carried the gap; what remains is in a few families' costs.
 `fold_one.c`; the one loop `loop.c`, the failure weights `fw.c`, the generator and the clock `common.c` and the large
 allocations' huge pages `huge.c`; and for tours `tour.c`, `tour_chain.c`, `alpha.c`, `tour_fold.c` and `tour_ipt.c`;
 for routes `route.c` and `route_fold.c`; for shops `shop.c` and `shop_loop.c`; for colourings `colour.c` and
-`colour_loop.c`; for covers `cover.c`; and for Max-SAT `maxsat.c`, `cd.c`, `cd_xor.c`, `cd_elim.c` and
-`maxsat_loop.c`. Because they are one unit, where a function's code lands follows everything else in it, and a change
-in code that never runs on a problem can move the speed of the kernel that does by a few percent; the spin kernels'
+`colour_loop.c`; for covers `cover.c`; for Max-SAT `maxsat.c`, `cd.c`, `cd_xor.c`, `cd_elim.c` and
+`maxsat_loop.c`; and for projects `project.c`. Because they are one unit, where a function's code lands follows
+everything else in it, and a change in code that never runs on a problem can move the speed of the kernel that does by
+a few percent; the spin kernels'
 code is therefore placed on pages of its own, so where it lands does not follow unrelated code. The constants and
 addresses it loads are data, and their place still does. The three array kernels use
 the one SIMD path that matches the machine; the rest is the same code on every path:
@@ -1126,6 +1166,12 @@ variables numbered from 1; `variables` sets their number when the last are unnam
 soft clause, all ones when omitted. `num_steps` is the budget in units of counted work, the memory the kernels
 touch; `target` returns as soon as a feasible assignment of at most that cost is found, and the run also ends when
 the best is proven optimal; the cost is −1 when no assignment satisfied every hard clause (see Max-SAT).
+
+`pfa.project(durations, requests, capacities, successors, num_steps, seed, target)` returns the makespan and each
+activity's start for a project given as `durations` (n), `requests` (n × K), `capacities` (K) and each activity's
+`successors` (a list of n lists of indices), all integers, the activities in any order. `num_steps` is the budget, the
+number of schedules generated, the field's count; the run returns at `target`, a lower bound the caller guarantees,
+and at the critical-path bound when it is omitted (see Projects).
 
 `examples/spins.py` solves a small problem given over 0/1 variables, `examples/colouring.py` finds the fewest colours
 for a random graph, `examples/qap.py` solves a quadratic assignment and `examples/partition.py` cuts a graph

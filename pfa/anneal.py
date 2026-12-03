@@ -1,5 +1,6 @@
 import copy
 import ctypes
+import heapq
 import os
 
 import numpy as np
@@ -225,6 +226,23 @@ _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
 _lib.pfa_shop_tabu_win.restype = ctypes.c_int
 _lib.pfa_shop_tabu_win_counted.argtypes = _lib.pfa_shop_tabu_win.argtypes + [ctypes.POINTER(ctypes.c_uint64)]   # the same, its work added to the last
 _lib.pfa_shop_tabu_win_counted.restype = ctypes.c_int
+# the resource-constrained project (project.c): the bidirectional GA as one move of the loop
+_PJ = [ctypes.c_int, ctypes.c_int] + [_i32] * 7   # activities, resources, durations, requests, capacities, the CSR arcs
+_lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_double]
+_lib.pfa_project_new.restype = ctypes.c_void_p
+_lib.pfa_project_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_project_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_project_work.restype = ctypes.c_long
+_lib.pfa_project_count.argtypes = [ctypes.c_void_p]
+_lib.pfa_project_count.restype = ctypes.c_long
+_lib.pfa_project_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_long, _i32]   # work, the schedules to stop at, the best list out
+_lib.pfa_project_slice.restype = ctypes.c_int
+_lib.pfa_project_take.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_project_take.restype = ctypes.c_int
+_lib.pfa_project_first.argtypes = _PJ + [_i32, _i32, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_project_first.restype = ctypes.c_int
+_lib.pfa_project_decode.argtypes = _PJ[:7] + [_i32, _i32]
+_lib.pfa_project_decode.restype = ctypes.c_int
 _lib.pfa_from_one_hot.argtypes = [
     _f64_2d,  # one-hot couplings over all slots
     _f64,  # one-hot fields
@@ -2007,6 +2025,168 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     sw = np.ascontiguousarray(w[nh:], dtype=np.int64)
     cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, int(target), rng, 0, best, None, 0, st)
     return int(cost), best
+
+
+PROJECT_POP = 100       # the GA's population
+PROJECT_PMUT = 0.05     # the adjacent swap's probability at each position of a child
+PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second: part of the class (see project())
+
+
+def project(durations, requests, capacities, successors, num_steps: int = 50_000, seed: int = 42,
+            target: int | None = None) -> tuple[int, np.ndarray]:
+    """
+    The resource-constrained project: n activities, durations[a] >= 0 each; K renewable resources, capacities[k] > 0;
+    requests n x K, requests[a, k] >= 0 the units of resource k that activity a holds while it runs; successors a list
+    of n lists, successors[a] the activities that may start only once a has finished. Every value an integer. The
+    activities may come in any order (they are relabelled in a topological order inside), and a source and a sink of
+    no duration are added where the project has more than one activity without predecessors or without successors;
+    the starts returned are the caller's activities'. The makespan is minimised.
+    The move is a genetic algorithm on precedence-feasible activity lists decoded by the serial schedule-generation
+    scheme, its generations alternating between the project and the reversed project, with forward-backward
+    improvement on every child (see the README); it runs alone under the one loop from the latest-finish-time list.
+    num_steps is the field's count: the schedules generated, every pass of the decoder one (the first state's decode,
+    each child's, each FBI pass, the backward decode of a backward child), the protocol of the published tables.
+    The loop's nominal second is PROJECT_UNIT decodes of the instance, and the GA ranks its population at every
+    slice's end, on a partial generation: the result depends on where the loop cuts the slices, so the unit is part of
+    the class's definition, and another unit gives other results.
+    target: None ends the run when the best reaches the critical-path bound (the longest path with durations), where
+    it is optimal; an integer, a lower bound the caller guarantees (PSPLIB's lower-bound files, or a bound of their
+    own), ends it at max(that, the critical-path bound). A target that is not a lower bound stops the run early, and
+    that is the caller's error: the library proves only its own bound.
+    Returns (makespan, starts), starts one int per activity, of a schedule checked against every arc and every
+    resource at every time.
+    """
+    problem = _Project(durations, requests, capacities, successors)
+    t = problem.cp if target is None else max(problem.cp, int(target))
+    mk, starts, _ = problem.run(int(num_steps), seed, t)
+    return mk, problem.starts(starts)
+
+
+class _Project:
+    """A project as the kernel sees it: the activities relabelled in a topological order, a source and a sink added
+    where needed, the arcs in CSR (predecessors ps into pl, successors ss into sl), the critical-path bound cp."""
+
+    def __init__(self, durations, requests, capacities, successors):
+        dur, req, cap = np.asarray(durations), np.asarray(requests), np.asarray(capacities)
+        n = len(dur)
+        if dur.ndim != 1 or n == 0 or cap.ndim != 1 or len(cap) == 0 or req.shape != (n, len(cap)):
+            raise ValueError("durations must be n values, capacities K > 0 values and requests n x K")
+        if any(x.dtype.kind not in "iu" for x in (dur, req, cap)):
+            raise ValueError("durations, requests and capacities must be integers")
+        if (dur < 0).any() or (req < 0).any() or (cap <= 0).any():
+            raise ValueError("durations and requests must be non-negative and capacities positive")
+        if (req > cap).any():
+            raise ValueError("a request above its resource's capacity: no schedule exists")
+        succ = [[int(b) for b in s] for s in successors]
+        if len(succ) != n or any(b < 0 or b >= n or b == a for a, s in enumerate(succ) for b in s):
+            raise ValueError("successors must be n lists of activity indices other than their own")
+        npred = [0] * n
+        for s in succ:
+            for b in s:
+                npred[b] += 1
+        srcs, sinks = [a for a in range(n) if npred[a] == 0], [a for a in range(n) if not succ[a]]
+        # a list's first and last places are never moved by the GA's mutation: they must hold a unique source and sink
+        self.src, self.sink = len(srcs) != 1 or n < 3, len(sinks) != 1 or n < 3
+        o = int(self.src)
+        ext = ([[a + o for a in srcs]] if self.src else []) + [[b + o for b in s] + ([n + o] if self.sink and not s else []) for s in succ] \
+            + ([[]] if self.sink else [])
+        N = len(ext)
+        d = np.zeros(N, dtype=np.int64); d[o:o + n] = dur
+        r = np.zeros((N, len(cap)), dtype=np.int64); r[o:o + n] = req
+        indeg = [0] * N
+        for s in ext:
+            for b in s:
+                indeg[b] += 1
+        heap = [a for a in range(N) if indeg[a] == 0]   # Kahn's order, the least label first: the identity where the labels are topological
+        order = []
+        while heap:
+            a = heapq.heappop(heap); order.append(a)
+            for b in ext[a]:
+                indeg[b] -= 1
+                if indeg[b] == 0:
+                    heapq.heappush(heap, b)
+        if len(order) != N:
+            raise ValueError("the precedence arcs hold a cycle")
+        lab = np.empty(N, dtype=np.int64); lab[order] = np.arange(N)
+        sl = [[int(lab[b]) for b in ext[a]] for a in order]
+        pl = [[] for _ in range(N)]
+        for a in range(N):
+            for b in sl[a]:
+                pl[b].append(a)
+
+        def csr(adj):
+            s = np.zeros(N + 1, dtype=np.int32)
+            for a in range(N):
+                s[a + 1] = s[a] + len(adj[a])
+            return s, np.array([x for a in range(N) for x in adj[a]] or [0], dtype=np.int32)
+
+        self.n, self.K, self.lab, self.o = N, len(cap), lab, o
+        self.dur = np.ascontiguousarray(d[order], dtype=np.int32)
+        self.req = np.ascontiguousarray(r[order].ravel(), dtype=np.int32)
+        self.cap = np.ascontiguousarray(cap, dtype=np.int32)
+        (self.ps, self.pl), (self.ss, self.sl) = csr(pl), csr(sl)
+        self.succ = sl
+        ef = [0] * N
+        for a in range(N):
+            ef[a] = max([ef[p] for p in pl[a]] or [0]) + int(self.dur[a])
+        self.cp = max(ef)
+
+    def run(self, num_steps, seed, target):
+        """the GA alone under the one loop from the latest-finish-time list, until num_steps schedules or the best at
+        target (None: no target); (makespan, starts in the inner labels, {schedules, falls})"""
+        if num_steps < 1:
+            raise ValueError("num_steps must be at least 1, the first state's decode")
+        n, a = self.n, (self.n, self.K, self.dur, self.req, self.cap, self.ps, self.pl, self.ss, self.sl)
+        first, st, w = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int32), ctypes.c_long(0)
+        mk0 = _lib.pfa_project_first(*a, first, st, ctypes.byref(w))
+        h = _lib.pfa_project_new(*a, int(seed), PROJECT_POP, PROJECT_PMUT)
+
+        def go(e, x, rng, left):   # a slice of the GA, cut at `left` counted work or at the last schedule
+            bl = np.zeros(n, dtype=np.int32); w0 = _lib.pfa_project_work(h)
+            m = _lib.pfa_project_slice(h, max(1, int(left)), num_steps - 1, bl)
+            work = int(_lib.pfa_project_work(h) - w0)
+            return (float(m), bl, work) if m < e else (e, x, work)
+
+        def take(e, x, rng):   # the loop's best into the population in place of its worst, if lower
+            if x is None:
+                return False, 0
+            w0 = _lib.pfa_project_work(h)
+            t = _lib.pfa_project_take(h, np.ascontiguousarray(x, dtype=np.int32))
+            return bool(t), int(_lib.pfa_project_work(h) - w0)
+
+        books = {}
+        try:
+            e, x = _drive((float(mk0), first, w.value), [_Move(go, take=take, cut=True)], 10**18, np.random.default_rng(seed),
+                          target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
+                          end=lambda: _lib.pfa_project_count(h) >= num_steps - 1)
+            info = dict(schedules=int(_lib.pfa_project_count(h)) + 1, falls=len(books["log"]))
+        finally:
+            _lib.pfa_project_free(h)
+        start = np.zeros(n, dtype=np.int32)
+        mk = _lib.pfa_project_decode(*a[:7], np.ascontiguousarray(x, dtype=np.int32), start)
+        if mk != int(e) or self.check(start) != mk:
+            raise RuntimeError(f"the best list decodes to {mk}, its check to {self.check(start)}, the loop's best {e}")
+        return mk, start, info
+
+    def check(self, start):
+        """the makespan of `start` (inner labels) after checking every arc and every resource at every time"""
+        fin = start.astype(np.int64) + self.dur
+        for a in range(self.n):
+            for b in self.succ[a]:
+                if start[b] < fin[a]:
+                    raise RuntimeError(f"activity {b} starts before its predecessor {a} ends")
+        T = int(fin.max())
+        use = np.zeros((T + 1, self.K), dtype=np.int64)
+        r = self.req.reshape(self.n, self.K)
+        for a in range(self.n):
+            use[start[a]:fin[a]] += r[a]
+        if (use > self.cap).any():
+            raise RuntimeError("a resource above its capacity")
+        return T
+
+    def starts(self, start):
+        """the starts of the caller's activities, from the inner labels"""
+        return start[self.lab[self.o:len(self.lab) - int(self.sink)]].astype(np.int64)
 
 
 def _one_hot_layout(groups):

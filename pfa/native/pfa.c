@@ -60,6 +60,10 @@
 //   eliminate.c            categorical variables: pfa_eliminate(), before the anneal
 //   fold.c                 pfa_fold_spin(), pfa_fold_sparse_spin(), pfa_fold_categorical(), pfa_fold_swap(): one
 //                          state takes from another every part that it has lower, between the repetitions
+//   project.c              the resource-constrained project: the serial schedule-generation scheme, FBI, and the
+//                          genetic algorithm whose generations alternate direction, a slice that stops and goes on,
+//                          pfa_project_new(), pfa_project_slice(), pfa_project_take(), pfa_project_free(); the first
+//                          state, pfa_project_first(); a list's schedule, pfa_project_decode()
 // Each kernel holds its anneal loop. The first three include their pass over memory for the chosen path,
 // spin_<path>.c, categorical_<path>.c or swap_<path>.c:
 //   sve      vector-length agnostic, predicated   ARM with SVE (Graviton3 and 4, NVIDIA Grace, A64FX, ...)
@@ -215,3 +219,4 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "maxsat_loop.c"
 #include "eliminate.c"
 #include "fold.c"
+#include "project.c"
