@@ -5,12 +5,13 @@
 // cities (i1[j] = i) of d2[j] - d1[j] (the loss if it closed). A flip's change of cost is f_i - S[i] (open i) or
 // S[i] - f_i (close i), read in O(1). A flip updates only the cities whose d1 or d2 change: opening a, those with
 // c_aj < d2[j]; closing a, those with i1 or i2 = a; each such city's part of S is taken out and put back. ord[j * n + k]:
-// city j's facilities by cost (the caller's stable sort, so ties go by index). The gains and losses are Whitaker's
-// decomposition (the p-median's fast interchange, 1983); they, the affected cities and the sorted lists are kept as
-// Resende and Werneck keep them (p-median, 2003; facility location, 2004).
-// The move: a flip tabu search, the walk's state kept between slices. Each step takes the best flip whose facility is
-// not tabu, or a tabu one that would beat the walk's best (aspiration), ties uniform; the last open facility is never
-// closed; the flipped facility is tabu for a tenure uniform in [tmin, tmax] steps. The first state: each facility open
+// city j's facilities by cost (the caller's stable sort, so ties go by index). The gains are Whitaker's, from his
+// decomposition for the p-median's interchange; the losses as computed here are Resende and Werneck's, and the affected
+// cities and the sorted lists are kept as they keep them in their p-median and facility location heuristics.
+// The move: a flip tabu search, in the family of Michel and Van Hentenryck's tabu search for this problem, the walk's
+// state kept between slices. Each step takes the best flip whose facility is not tabu, or a tabu one that would beat
+// the walk's best (aspiration), ties uniform; the last open facility is never closed; the flipped facility is tabu
+// for a tenure uniform in [tmin, tmax] steps. The first state: each facility open
 // with probability 1/2 (at least one). Counted work: facilities evaluated, cities visited, sorted-list entries walked.
 // pfa_uflp_new(), pfa_uflp_slice(), pfa_uflp_best(), pfa_uflp_work(), pfa_uflp_books(), pfa_uflp_free(); for the
 // exactness tests, a single flip and the state: pfa_uflp_flip(), pfa_uflp_cost(), pfa_uflp_state().

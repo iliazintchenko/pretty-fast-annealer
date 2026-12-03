@@ -304,8 +304,8 @@ solver already uses: the Boltzmann step over spins, Taillard's exchange update o
 Kernighan's chain on tours, the route moves of the hybrid genetic search on routes, the critical-block tabu search on
 shops, TabuCol on colourings, the weighted two-stage exchange on covers, the clause-weighting flip and the
 conflict-driven move on Max-SAT, the genetic algorithm with forward-backward improvement on projects, Local-MIP's
-local search on 0-1 programs, Resende and Werneck's gains and losses under a flip tabu search on facility location. The
-reference is therefore different for
+local search on 0-1 programs, Whitaker's gains and Resende and Werneck's losses under a flip tabu search on facility
+location. The reference is therefore different for
 every class, and it is the state of the art of that class: optimised simulated annealing on spin glasses, robust tabu
 search and the memetic algorithms on quadratic assignment, LKH on tours, HGS-CVRP on routes, the tabu searches and the
 constraint-programming solvers on shops, the memetic algorithm HEAD on colourings, NuMVC on covers, the winners of
@@ -1164,13 +1164,14 @@ metaheuristic generated automatically for this class.
 - **The state.** The open set, with each city's nearest and second-nearest open facility, and each facility's gain if
   opened (what its cities would save) or loss if closed (what its cities would pay at their second-nearest), kept
   incrementally: a flip's change of cost is read at once, and a flip scans the cities once and updates only those
-  whose nearest or second-nearest it changes, walking each city's facilities sorted by cost. The gains and losses are
-  Whitaker's decomposition for the p-median's interchange; they, the affected cities and the sorted lists are as
-  Resende and Werneck keep them in their p-median and facility location heuristics.
+  whose nearest or second-nearest it changes, walking each city's facilities sorted by cost. The gains are
+  Whitaker's, from his decomposition for the p-median's interchange; the losses as computed here are Resende and
+  Werneck's, and the affected cities and the sorted lists are as they keep them in their p-median and facility
+  location heuristics.
 - **The move.** A flip tabu search: each step makes the best flip whose facility is not tabu, or a tabu flip that beats
   the walk's best, ties drawn uniformly; the flipped facility stays tabu for a tenure drawn uniformly from
   `UFLP_TMIN` to `UFLP_TMAX` steps; the last open facility is never closed. A walk starts from a random open set, each
-  facility open with even odds.
+  facility open with even odds. The walk is in the family of Michel and Van Hentenryck's tabu search for this problem.
 - **The loop.** The walk is the loop's one move, in lanes (see One loop): when the newest walk has gone without a fall
   of its own for as much counted work as it took to reach its last one, a fresh walk opens, with a handle, a seed and a
   random open set of its own. No best passes between them. Lanes never close: up to the loop's table of walks share
@@ -1178,17 +1179,19 @@ metaheuristic generated automatically for this class.
   `num_steps` of counted work summed over the lanes (facilities evaluated, cities visited, sorted entries walked), or,
   when `cpu_limit` is given, after that many seconds of the process's CPU, the field's protocol, read at the slices'
   ends; a run so ended depends on the machine, and since the process's CPU counts every thread, in a threaded caller it
-  ends early. There is no bound, so no run ends early. The loop's nominal second is `UFLP_UNIT` passes over every
-  city's list. On the open symmetric instances of the field's benchmark the first walk made nearly every fall of the
-  best.
+  ends early. There is no bound, so no run ends before its budget. A caller's `target`, a cost the caller would stop
+  at, ends the run at the end of the slice in which the best reaches it. The loop's nominal second is `UFLP_UNIT`
+  passes over every city's list. On the open symmetric instances of the field's benchmark the first walk made nearly
+  every fall of the best.
 
 On the open symmetric instances of the field's benchmark the class reaches every published best-known, each within less
 process CPU than the shortest budget at which the conditional Markov chain search publishes its counts, on one seed and
 not timed alike. Those best-knowns are that search's own results, so the set can show the class level with it, and
 ahead of it only by a cost below one of them. That search's code is not public; Resende and Werneck's location code,
-which is, has not been run against this class. The gains and losses are Whitaker's, and they and the lists are kept as
-Resende and Werneck keep them; what is PFA's on facility location is the flip tabu walk and the class under the one
-loop, in lanes.
+which is, has not been run against this class. The gains are Whitaker's, from his decomposition for the p-median's
+interchange; the losses as computed here are Resende and Werneck's, and the affected cities and the lists are kept as
+they keep them; the flip tabu walk is in the family of Michel and Van Hentenryck's tabu search for this problem; what
+is PFA's on facility location is the class under the one loop, in lanes.
 
 ## Usage
 
@@ -1283,11 +1286,13 @@ budget in units of counted work; the run returns at `target`, a lower bound the 
 structure at the bound rounded up, which is returned (None elsewhere); cost and point are None when no feasible point
 was found; `books`, a dict, gets the work spent and the run's path (see 0-1 programs). Third-party notices are in `THIRD_PARTY.md`.
 
-`pfa.locate(open_costs, costs, num_steps, seed, cpu_limit, books)` returns the least cost found and the open set (one
-0/1 per facility, its cost recomputed) for `open_costs` (n) and `costs` (n × m, row i facility i's cost of serving
-each city), all non-negative integers; the arguments after `costs` are keywords. `num_steps` is the budget in units
-of counted work, summed over the lanes; `cpu_limit`, when above zero, also ends the run after that many seconds of
-the process's CPU; `books`, a dict, gets the work spent, the falls and the lanes' books (see Facility location).
+`pfa.locate(open_costs, costs, num_steps, seed, cpu_limit, target, books)` returns the least cost found and the open
+set (one 0/1 per facility, its cost recomputed) for `open_costs` (n) and `costs` (n × m, row i facility i's cost of
+serving each city), all non-negative integers; the arguments after `costs` are keywords. `num_steps` is the budget in
+units of counted work, summed over the lanes; `cpu_limit`, when above zero, also ends the run after that many seconds
+of the process's CPU; the run returns at `target`, a cost the caller would stop at, once the best reaches it, and
+without one there is no bound, so no run ends before its budget; `books`, a dict, gets the work spent, the falls and
+the lanes' books (see Facility location).
 
 `examples/spins.py` solves a small problem given over 0/1 variables, `examples/colouring.py` finds the fewest colours
 for a random graph, `examples/qap.py` solves a quadratic assignment and `examples/partition.py` cuts a graph

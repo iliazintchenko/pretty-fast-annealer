@@ -2469,18 +2469,19 @@ UFLP_UNIT = 10                 # the loop's nominal second: UFLP_UNIT x n x m co
 
 
 def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
-           books: dict | None = None) -> tuple[int, np.ndarray]:
+           target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Uncapacitated facility location: n facilities, open_costs[i] >= 0 the cost of opening facility i; m cities; costs
     an n x m array, costs[i, j] >= 0 the cost of serving city j from facility i (row i is facility i). Every value an
     integer below 2^31. Each city is served by its cheapest open facility, and the opening costs plus the serving costs
     are minimised; at least one facility is open.
     The state is the open set with each city's nearest and second-nearest open facility and each facility's gain if
-    opened or loss if closed (Whitaker's decomposition), kept incrementally as Resende and Werneck keep it, so a flip's
-    change of cost is read in O(1) and a flip scans the cities once and updates only those whose nearest or
-    second-nearest it changes. The move is a flip tabu search: each step
-    the best flip whose facility is not tabu, or a tabu one that beats the walk's best, the flipped facility tabu for a
-    tenure uniform in [UFLP_TMIN, UFLP_TMAX] steps, from an open set drawn with each facility open with probability 1/2.
+    opened (Whitaker's, from his decomposition for the p-median's interchange) or loss if closed (Resende and Werneck's),
+    kept incrementally as Resende and Werneck keep them, so a flip's change of cost is read in O(1) and a flip scans the
+    cities once and updates only those whose nearest or second-nearest it changes. The move is a flip tabu search, in
+    the family of Michel and Van Hentenryck's tabu search for this problem: each step the best flip whose facility is
+    not tabu, or a tabu one that beats the walk's best, the flipped facility tabu for a tenure uniform in
+    [UFLP_TMIN, UFLP_TMAX] steps, from an open set drawn with each facility open with probability 1/2.
     It runs under the one loop in lanes: the loop opens a fresh walk (its own handle and seed, a new random open set)
     when the newest has gone without a fall of its own for as much counted work as it took to reach that fall, while
     the loop's table has room. No best passes between the lanes. Lanes never close: up to LOOP_TABLE walks share each
@@ -2490,13 +2491,15 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     it. cpu_limit, when above 0, also ends the run after that many seconds of the process's CPU time, counted from the
     end of the model's construction and read at the loop's slice ends (the field's protocol is time): such a run
     depends on the machine, and since the process's CPU (time.process_time) counts every thread, in a threaded caller
-    it ends early. seed: 0 to 2^32 - 1. There is no bound and no target: the run ends at its budget.
+    it ends early. seed: 0 to 2^32 - 1. There is no bound, so no run ends before its budget.
+    target: None, the default, ends nothing; an integer, a cost the caller would stop at, ends the run at the end of the
+    slice in which the best reaches it (at most target), read where cpu_limit is. A target never reached ends nothing.
     Returns (cost, open): open one 0/1 per facility, its cost recomputed from the arrays and checked against the
     search's. books, a dict when given, gets the counted work spent ("spent"), the best after every slice that lowered
     it ("log": (work, cost)), the loop's books per lane ("lanes") and each lane's walk ("walks": steps, evals, work).
     """
     problem = _Locate(open_costs, costs)
-    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit))
+    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)))
     if books is not None:
         books.update(info)
     return cost, x
@@ -2527,9 +2530,9 @@ class _Locate:
             raise RuntimeError("no facility open")
         return int(self.f[idx].astype(np.int64).sum() + self.C[idx].min(axis=0).sum())
 
-    def run(self, num_steps, seed, cpu_limit):
-        """the flip tabu search under the one loop, in lanes, until num_steps counted work summed over the lanes or
-        cpu_limit seconds of process CPU (0: none): (cost, open, books)"""
+    def run(self, num_steps, seed, cpu_limit, target):
+        """the flip tabu search under the one loop, in lanes, until num_steps counted work summed over the lanes,
+        cpu_limit seconds of process CPU (0: none) or the best at target (None: no target): (cost, open, books)"""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1")
         if not 0 <= int(seed) < 2**32:
@@ -2559,7 +2562,7 @@ class _Locate:
 
         books = {}
         try:
-            e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, unit=float(UFLP_UNIT * n * m), books=books,
+            e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, unit=float(UFLP_UNIT * n * m), books=books,
                           end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane, cross=0)
             walks = []
             for g in hs:
