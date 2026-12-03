@@ -379,11 +379,13 @@ on some families, so the comparisons were read at matched time where it did.
 **Spins with few neighbours.** Before either move runs, every spin with two neighbours or fewer is eliminated
 exactly. Its part of the energy is lowest at a value fixed by its neighbours, and that lowest value is written exactly
 as a constant, a field on each neighbour and one coupling between the two. A leaf's neighbour loses a neighbour, and
-a spin with two joins them, so a chain shortens; the elimination continues until every spin left has three or more.
-Problems of variables with two values each take the same path. The moves run on what is left, with the
-whole budget, and the eliminated spins are then set, in reverse order, to their best side given their neighbours. On
-graphs made largely of trees and chains hung on a smaller core, this leaves the anneal only the spins whose sides are
-real decisions; where no spin has two neighbours or fewer, nothing changes.
+a spin with two joins them, so a chain shortens. A spin with three neighbours and no field is eliminated too: its part
+is unchanged when every spin flips, so it is exactly a constant and a coupling between each two of its neighbours (a
+star becomes a triangle). The elimination continues until every spin left has four neighbours or more, or three and a
+field. Problems of variables with two values each take the same path. The moves run on what is left, with the whole
+budget, and the eliminated spins are then set, in reverse order, to their best side given their neighbours. On graphs
+made largely of trees and chains hung on a smaller core, this leaves the anneal only the spins whose sides are real
+decisions; where no spin qualifies, nothing changes.
 
 ## Implementation
 

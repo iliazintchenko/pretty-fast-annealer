@@ -939,8 +939,8 @@ def _cold_move(problem, rng):
 def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure):
     """run() for spins, on validated input, with the couplings as _spin_form() returns them: the scan and restarts and
     the cold move, two moves of the one loop, the time between them the loop's shares by gain. Spins with two
-    neighbours or fewer are first eliminated exactly (_presolve): the rest run, with the whole budget, and the
-    eliminated spins are then set from them."""
+    neighbours or fewer, and spins with three and no field, are first eliminated exactly (_presolve): the rest run,
+    with the whole budget, and the eliminated spins are then set from them."""
     pre = _presolve(couplings, fields)
     if pre is not None:
         keep, sub, subfields, order = pre
@@ -959,18 +959,22 @@ def _presolve(couplings, fields):
     energy, s_v (h_v + sum over its neighbours u of J_vu s_u), is at its lowest -|h_v + sum J_vu s_u| whatever its
     neighbours do; that is written exactly as a constant, a field on each neighbour and one coupling between the two
     (a coupling that becomes 0 is dropped). A leaf's neighbour loses a neighbour and a spin with two joins them, so a
-    chain shortens; the elimination goes on until every spin left has three neighbours or more. Returns the spins left, their couplings as _entries(), their
-    fields, and the eliminations in order: (spin, its field then, its neighbours and couplings then)."""
+    chain shortens. A spin with three neighbours and no field is eliminated too: -|J_va s_a + J_vb s_b + J_vc s_c| is
+    even in the spins, so it is exactly a constant and a coupling between each two of its neighbours (a star becomes a
+    triangle), and no field. The elimination goes on until every spin left has four neighbours or more, or three and a
+    field. Returns the spins left, their couplings as _entries(), their fields, and the eliminations in order: (spin,
+    its field then, its neighbours and couplings then)."""
     n = len(fields)
     if isinstance(couplings, tuple):   # a diagonal entry (validate() lets one of rounding size through) is no neighbour
         row, col, val = couplings
         off = row != col
         row, col, val = row[off], col[off], val[off]
-        if np.bincount(row, minlength=n).min() > 2:
-            return None
+        degree = np.bincount(row, minlength=n)
     else:
-        if (np.count_nonzero(couplings, axis=1) - (np.diag(couplings) != 0)).min() > 2:
-            return None
+        degree = np.count_nonzero(couplings, axis=1) - (np.diag(couplings) != 0)
+    if not np.any((degree <= 2) | ((degree == 3) & (fields == 0.0))):
+        return None
+    if not isinstance(couplings, tuple):
         row, col = np.nonzero(couplings)
         off = row != col
         row, col = row[off], col[off]
@@ -979,10 +983,11 @@ def _presolve(couplings, fields):
     for i, j, w in zip(row.tolist(), col.tolist(), val.tolist()):
         adj[i][j] = w
     h, alive, order = [float(x) for x in fields], [True] * n, []
-    queue = [v for v in range(n) if len(adj[v]) <= 2]
+    free = lambda v: len(adj[v]) <= 2 or (len(adj[v]) == 3 and h[v] == 0.0)
+    queue = [v for v in range(n) if free(v)]
     while queue:
         v = queue.pop()
-        if not alive[v] or len(adj[v]) > 2:
+        if not alive[v] or not free(v):
             continue
         nb = list(adj[v].items())
         alive[v] = False
@@ -1007,6 +1012,20 @@ def _presolve(couplings, fields):
                 adj[w].pop(u, None)
             else:
                 adj[u][w] = adj[w][u] = c
+        elif len(nb) == 3:
+            (u, a), (w, b), (t, c) = nb
+            # g's four values (it is even: the other four are the same), for (x, y, z) = (+,+,+), (+,+,-), (+,-,+),
+            # (-,+,+), and its coefficients on xy, xz and yz, summed in a fixed order
+            p1, p2, p3, p4 = -abs(a + b + c), -abs(a + b - c), -abs(a - b + c), -abs(-a + b + c)
+            pairs = ((u, w, ((p1 + p2) - (p3 + p4)) / 4), (u, t, ((p1 + p3) - (p2 + p4)) / 4),
+                     (w, t, ((p1 + p4) - (p2 + p3)) / 4))
+            for x, y, k in pairs:
+                k = adj[x].get(y, 0.0) + k
+                if k == 0.0:
+                    adj[x].pop(y, None)
+                    adj[y].pop(x, None)
+                else:
+                    adj[x][y] = adj[y][x] = k
         queue += [u for u, _ in nb]
     keep = np.flatnonzero(alive)
     at = np.full(n, -1)
