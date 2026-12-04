@@ -1211,10 +1211,10 @@ metaheuristic generated automatically for this class.
   walk, and the walks go on opening beside it. A run that reaches its target before the second lane opens is the run
   without the kick; with a single facility there is no move to kick with. `UFLP_KICK = 0` gives locate as before the
   kick. On two of the field's K-median instances, at a short budget, the kick ends below the walks alone at equal time
-  and reaches the optimum the field's library lists on most runs where the walks alone stayed above it. On the field's main benchmark and
-  its other hard families it reaches the same best-known values and optima as the walks alone, in about the same total
-  time over each benchmark, though slower in sum on the runs where the kick's lane opens, and many times slower on a
-  few single easy runs.
+  and reaches the optimum the field's library lists on most runs where the walks alone stayed above it. On the field's
+  main benchmark and its other hard families it reaches the same best-known values and optima as the walks alone, in
+  about the same total time over each benchmark, though slower in sum on the runs where the kick's lane opens, and many
+  times slower on a few single easy runs.
 
 On the open symmetric instances of the field's benchmark the class reaches every published best-known each within less
 process CPU than the shortest budget at which the conditional Markov chain search publishes its counts, on one seed and
