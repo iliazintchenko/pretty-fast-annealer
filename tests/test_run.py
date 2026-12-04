@@ -1,7 +1,10 @@
 """run()'s tests: the partial restarts and their gate. The table of moves _solve hands the loop (its length and carry),
 read by wrapping _drive, on each path of run(): spins on the sparse kernel (the scan and restarts, the cold move and the
 two partial restarts, carry 1), spins on the array kernel (the first two, carry 1), several values and exchanges (one
-move, carry 0); with PARTIAL = () every path has the table without the partial restarts. The partial restarts' edges,
+move, carry 0); and two doors into the sparse spin kernel: variables with two values (sizes all 2, a sparse torus), and
+spins the presolve reduces to a sparse kernel (a torus with leaves; the kept count read by wrapping _presolve), each with
+the four moves and carry 1, each leaf at its best side; with PARTIAL = () every path has the table without the partial
+restarts. The partial restarts' edges,
 read by wrapping _restart. On the array kernel, several values and exchanges the run with the partial restarts
 available equals the run with PARTIAL = (), bit for bit (within this tree; equality with the library before them is
 equal.py's). Each result valid; a seed and budget give the same state twice. Seconds, no data. Its first line names
@@ -36,6 +39,43 @@ CASES = {
     "exchanges": (dict(couplings=F.astype(float), counts=np.ones(8, dtype=np.int64), table=D.astype(float), num_steps=100_000), (1, 0)),
 }
 HEAD_TABLE = {"spins, sparse kernel": (2, 1), "spins, array kernel": (2, 1), "several values": (1, 0), "exchanges": (1, 0)}
+# Two cases the gate reaches through other doors (drawn after the four above, so their draws are unchanged):
+# two values on a sparse torus: a 24 x 24 torus of 0/1 variables (sizes all 2), +-1 couplings between the value-1 rows and
+# small fields; run() takes it as categorical and hands it on as spins, which run on the sparse kernel;
+# a presolve case: the 20 x 20 torus with 100 leaves, each a spin coupled to one torus spin only; the presolve eliminates
+# the leaves and the kept spins, the torus, run on the sparse kernel.
+M = 24
+i2 = np.array([(r % M) * M + c % M for r in range(M) for c in range(M)] * 2)
+j2 = np.array([(r % M) * M + (c + 1) % M for r in range(M) for c in range(M)] + [((r + 1) % M) * M + c % M for r in range(M) for c in range(M)])
+w2 = rng.choice([-1.0, 1.0], len(i2))
+tor2 = sp.coo_matrix((np.concatenate((w2, w2)), (np.concatenate((i2, j2)), np.concatenate((j2, i2)))), shape=(M * M, M * M)).tocsr()
+LEAVES = 100
+at = rng.choice(L * L, LEAVES, replace=False)                              # the torus spin each leaf hangs from
+wl = rng.choice([-1.0, 1.0], LEAVES)
+leaf = np.arange(L * L, L * L + LEAVES)
+tl = torus.tocoo()
+leafy = sp.coo_matrix((np.concatenate((tl.data, wl, wl)), (np.concatenate((tl.row, leaf, at)), np.concatenate((tl.col, at, leaf)))),
+                      shape=(L * L + LEAVES, L * L + LEAVES)).tocsr()
+CASES["two values, sparse kernel"] = (dict(couplings=tor2, fields=0.1 * rng.normal(size=M * M), sizes=np.full(M * M, 2), num_steps=600_000), (4, 1))
+CASES["spins, presolved to the sparse kernel"] = (dict(couplings=leafy, fields=np.zeros(L * L + LEAVES), num_steps=600_000), (4, 1))
+HEAD_TABLE["two values, sparse kernel"] = (2, 1)
+HEAD_TABLE["spins, presolved to the sparse kernel"] = (2, 1)
+
+
+def kept():
+    """run() on the presolve case with _presolve wrapped: the number of spins the outer presolve kept"""
+    got, p0 = [], anneal._presolve
+
+    def p(couplings, fields):
+        out = p0(couplings, fields)
+        got.append(None if out is None else len(out[0]))
+        return out
+    anneal._presolve = p
+    try:
+        pfa.run(seed=1, **CASES["spins, presolved to the sparse kernel"][0])
+    finally:
+        anneal._presolve = p0
+    return got
 
 
 def traced(kw, seed, partial):
@@ -78,8 +118,15 @@ for name, (kw, table) in CASES.items():
         assert set(np.unique(x)) <= {-1, 1}, name
     elif name == "several values":
         assert x.min() >= 0 and x.max() <= 2, name
+    elif name == "two values, sparse kernel":
+        assert len(x) == M * M and set(np.unique(x)) <= {0, 1}, name
     else:
         assert sorted(x.tolist()) == list(range(8)), name
     assert np.array_equal(x, traced(kw, 1, anneal.PARTIAL)[0]), name   # a seed and budget give the same state
+    if name == "spins, presolved to the sparse kernel":   # each leaf at its best side given its torus spin
+        assert np.all(wl * x[leaf] * x[at] < 0), name
     print(f"{name}: table {tables} (PARTIAL = (): {tables0}); partial edges {sorted(edges) or 'none'}: ok")
+got = kept()   # the presolve ran once, outside, and kept the torus: the sparse kernel's 400 spins (the table above)
+assert got == [L * L, None], got
+print(f"presolve: kept {got[0]} of {L * L + LEAVES} spins, then none to eliminate in the kept spins: ok")
 print("ok: every test passed")
