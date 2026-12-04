@@ -5,7 +5,8 @@ at targets 0 and 1 and three seeds, every cover of the minimum size and valid: r
 after a cover of one vertex, dropped to the empty set and its next step wrote ulist[E] and clist[-1]); a run of the
 exchange opened on the empty set (the greedy cover first, then the search); 600 small random graphs, every cover valid and none below
 the exact minimum; validation; the greedy start (pfa_cover_greedy's heap) equal to the scan it replaced, set for set, on
-412 graphs (ties, repeated edges, unsorted ends). Where the library has a presolve (COVER_PRESOLVE), these sections run with it off, so
+412 graphs (ties, repeated edges, unsorted ends); the exchange opened on the empty set, its greedy cover from the same heap by the
+run's own weights (unit, small with zeros and ties, wide), equal to a scan's set for set on the same 412 graphs. Where the library has a presolve (COVER_PRESOLVE), these sections run with it off, so
 the search itself is tested. THE PRESOLVE (cover.c's pfa_mis_reduce): on 600 small graphs the kernel's maximum set by
 brute force, lifted, is a minimum cover; paths, cycles, stars and forests settled whole; cover() with it on, and with
 the guard open, valid and never below the minimum; the guard's whole search equal to the search without it. No data. Its first line names the pfa package it imported (keep it in the log).
@@ -227,6 +228,53 @@ for label, V, e in GREEDY:
     assert got.tolist() == want, f"the greedy start, {label}: {int(got.sum())} vertices, the scan's {sum(want)}"
     assert is_cover(np.array(e, dtype=np.int64).reshape(-1, 2), got)
 print(f"the greedy start: equal to the scan's set on {len(GREEDY)} graphs (ties to the lowest index)")
+
+
+# 5b. the exchange opened on the empty set (pfa_cover_open, a heap since round 59) makes its greedy cover by the run's
+# own weights: the set it opens on is the scan's (the vertex of greatest weighted score, ties to the lowest index, until
+# every edge is covered), and pfa_cover_greedy's when the weights are all ones
+def greedy_scan_w(V, e, w):
+    ends = [[] for _ in range(V)]
+    for i, (a, b) in enumerate(e):
+        ends[a].append(i)
+        ends[b].append(i)
+    score = [sum(w[i] for i in ends[v]) for v in range(V)]
+    covered, inc, left = [False] * len(e), [0] * V, len(e)
+    while left:
+        b = -1
+        for v in range(V):
+            if not inc[v] and (b < 0 or score[v] > score[b]):
+                b = v
+        inc[b] = 1
+        for i in ends[b]:
+            if not covered[i]:
+                covered[i], left = True, left - 1
+                score[e[i][0] + e[i][1] - b] -= w[i]
+    return inc
+
+
+def opened(V, e, w):
+    e = np.array(e, dtype=np.int32).reshape(-1, 2)
+    eu, ev = np.ascontiguousarray(e[:, 0]), np.ascontiguousarray(e[:, 1])
+    inc, best, low = np.zeros(V, dtype=np.int32), np.full(V, 7, dtype=np.int32), np.empty(V, dtype=np.int32)
+    run = L.pfa_cover_open(V, len(e), eu, ev, inc, np.array(w, dtype=np.uint64), 0, 7, best, low)
+    L.pfa_cover_close(run)
+    assert np.array_equal(best, inc), "the set opened on is the run's state"
+    return best
+
+
+n_open = 0
+for j, (label, V, e) in enumerate(GREEDY):
+    r = random.Random(20_000 + j)
+    for kind, w in (("unit", [1] * len(e)), ("small (0-3)", [r.randint(0, 3) for _ in e]), ("wide (1-1000)", [r.randint(1, 1000) for _ in e])):
+        got, want = opened(V, e, w), greedy_scan_w(V, e, w)
+        assert got.tolist() == want, f"opened on the empty set, {label}, weights {kind}: {int(got.sum())} vertices, the scan's {sum(want)}"
+        assert is_cover(np.array(e, dtype=np.int64).reshape(-1, 2), got)
+        if kind == "unit":
+            assert got.tolist() == greedy_lib(V, e).tolist(), f"opened on the empty set, {label}: not pfa_cover_greedy's set"
+        n_open += 1
+print(f"the exchange opened on the empty set: its greedy cover equal to the scan's set on {n_open} graphs and weights "
+      f"(unit, small with zeros and ties, wide), pfa_cover_greedy's at unit weights")
 
 
 # 6. the presolve (cover.c's pfa_mis_reduce, round 58): the kernel's maximum independent set, by brute force, lifted

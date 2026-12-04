@@ -177,28 +177,40 @@ static uint64_t cov_hpop(uint64_t *h, long *n) {
     return top;
 }
 
-// NuMVC's greedy start: the vertex covering the most uncovered edges added until every edge is covered (ties to the
-// lowest index). inc is written. The pick comes off a max-heap of (score, lowest index) with stale entries left in
-// place: while the greedy runs a vertex's score only falls (an added vertex covers its edges), so every vertex outside
-// the cover holds an entry whose key is at least its score; an entry on top whose key is its vertex's score is the
-// greatest score, the lowest index among equals, the vertex a scan of all scores picks; an entry above its score goes
-// back at the score. The heap never holds more than V entries (a pop before each push). O((V + E) log V), in place of
-// a scan of all V scores at each pick (V times the cover's size: about 10^10 on a mesh of 143,437 vertices).
+// The greedy on S from the empty set: the vertex of greatest score (the weighted uncovered edges it covers) added until
+// every edge is covered, ties to the lowest index, by S's own weights. The pick comes off a max-heap of (score, lowest
+// index) with stale entries left in place: while the greedy runs a vertex's score only falls (an added vertex covers
+// its edges; no weight is negative), so every vertex outside the cover holds an entry whose key is at least its score;
+// an entry on top whose key is its vertex's score is the greatest score, the lowest index among equals, the vertex a
+// scan of all scores picks; an entry above its score goes back at the score. The heap never holds more than V entries
+// (a pop before each push). O((V + E) log V), in place of a scan of all V scores at each pick (V times the cover's
+// size: about 10^10 on a mesh of 143,437 vertices). The vertices are added in the order a scan picks them, so S's lists
+// are the scan's. Returns the heap's pushes and pops.
+static long cov_heap_greedy(Cov *S) {
+    uint64_t *h = malloc(((size_t)S->V + 1) * sizeof(uint64_t));
+    long n = 0, ops = S->V;
+    for (int v = 0; v < S->V; v++) cov_hpush(h, &n, cov_hkey(S->ds[v], v));
+    while (S->nu > 0) {
+        uint64_t k = cov_hpop(h, &n);
+        int v = (int)(0xFFFFFFFFu - (uint32_t)k), s = (int)(k >> 32);
+        ops++;
+        if (S->inc[v]) continue;
+        if (s != S->ds[v]) { cov_hpush(h, &n, cov_hkey(S->ds[v], v)); ops++; continue; }
+        cov_add(S, v);
+    }
+    free(h);
+    return ops;
+}
+
+// NuMVC's greedy start: cov_heap_greedy at unit weights (the vertex covering the most uncovered edges, ties to the
+// lowest index). inc is written.
 void pfa_cover_greedy(int V, int E, const int *eu, const int *ev, int *inc) {
-    uint64_t *w = malloc(E * sizeof(uint64_t)), *h = malloc(((size_t)V + 1) * sizeof(uint64_t));
+    uint64_t *w = malloc(E * sizeof(uint64_t));
     for (int e = 0; e < E; e++) w[e] = 1;
     for (int v = 0; v < V; v++) inc[v] = 0;
     Cov S; cov_init(&S, V, E, eu, ev, inc, w, 1);
-    long n = 0;
-    for (int v = 0; v < V; v++) cov_hpush(h, &n, cov_hkey(S.ds[v], v));
-    while (S.nu > 0) {
-        uint64_t k = cov_hpop(h, &n);
-        int v = (int)(0xFFFFFFFFu - (uint32_t)k), s = (int)(k >> 32);
-        if (inc[v]) continue;
-        if (s != S.ds[v]) { cov_hpush(h, &n, cov_hkey(S.ds[v], v)); continue; }
-        cov_add(&S, v);
-    }
-    cov_free(&S); free(w); free(h);
+    cov_heap_greedy(&S);
+    cov_free(&S); free(w);
 }
 
 // The search, resumable. A run is opened on the set inc (any set; its size is the level) and the edge weights w (E
@@ -232,14 +244,16 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
     R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out;
     R->work = 6 * MEM_SEQ * (uint64_t)E + 8 * MEM_SEQ * (uint64_t)V + (uint64_t)E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);   // the adjacency built; the scores from the weights
     // the empty set with edges uncovered has no vertex for a step to remove, and a level of zero holds no cover: the
-    // run first makes pfa_cover_greedy's cover from it (the vertex covering the most uncovered edges, ties to the
-    // lowest index, until every edge is covered), the start cover() gives every run, and searches from there
-    if (R->S.nc == 0)
-        while (R->S.nu > 0) {
-            int b = -1;
-            for (int v = 0; v < V; v++) if (!inc[v] && (b < 0 || R->S.ds[v] > R->S.ds[b])) b = v;
-            R->S.touch = 0; cov_add(&R->S, b); R->work += R->S.touch + (uint64_t)V * MEM_SEQ;   // the add; the scan of the scores
-        }
+    // run first makes the greedy cover from it by its own weights (cov_heap_greedy; pfa_cover_greedy's cover, the
+    // start cover() gives every run, when the weights are all ones), and searches from there. Counted: the adds, and
+    // each push and pop of the heap a line per level of the heap and two for the vertex it reads (inc, ds)
+    if (R->S.nc == 0 && R->S.nu > 0) {
+        uint64_t lv = 1;
+        while ((1ULL << lv) <= (uint64_t)V) lv++;
+        R->S.touch = 0;
+        long ops = cov_heap_greedy(&R->S);
+        R->work += R->S.touch + (uint64_t)ops * (lv + 2) * MEM_LINE;
+    }
     memcpy(best_out, inc, V * sizeof(int));
     return R;
 }
