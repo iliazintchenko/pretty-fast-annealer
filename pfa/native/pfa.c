@@ -48,6 +48,9 @@
 //                          pfa_cover_greedy(); the hand-over pfa_cover_take()
 //   arw.c                  covers' second move: Andrade, Resende and Werneck's iterated local search on the complement,
 //                          pfa_arw_open(), pfa_arw_take(), pfa_arw_slice(), pfa_arw_close()
+//   cover_region.c         covers' third move: the Konig region move, a bipartite region solved exactly by a maximum
+//                          matching with the rest held, on arw.c's state, pfa_region_open(), pfa_region_take(),
+//                          pfa_region_slice(), pfa_region_close()
 //   maxsat.c               (weighted partial) Max-SAT: noSAT-MaxSATv3's local search at zero temperature with the
 //                          clause weights as the memory, one trajectory that stops and continues, pfa_maxsat_run()
 //   cd.c                   conflict-driven search over clauses: learning, restarts, target values, chronological
@@ -222,6 +225,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "colour_loop.c"
 #include "cover.c"
 #include "arw.c"
+#include "cover_region.c"
 #include "maxsat.c"
 #include "cd.c"
 #include "cd_xor.c"

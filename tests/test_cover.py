@@ -9,7 +9,11 @@ the exact minimum; validation; the greedy start (pfa_cover_greedy's heap) equal 
 run's own weights (unit, small with zeros and ties, wide), equal to a scan's set for set on the same 412 graphs. Where the library has a presolve (COVER_PRESOLVE), these sections run with it off, so
 the search itself is tested. THE PRESOLVE (cover.c's pfa_mis_reduce): on 600 small graphs the kernel's maximum set by
 brute force, lifted, is a minimum cover; paths, cycles, stars and forests settled whole; cover() with it on, and with
-the guard open, valid and never below the minimum; the guard's whole search equal to the search without it. No data. Its first line names the pfa package it imported (keep it in the log).
+the guard open, valid and never below the minimum; the guard's whole search equal to the search without it. THE REGION
+MOVE (cover_region.c, where the library has COVER_REGION; sections 1, 3 and 6 run with it on, its default): with it off,
+the search equal bit for bit to the two-move search it was added to; the move alone exact on connected bipartite graphs
+at the whole scale, never losing and valid on small graphs with odd cycles, through a grid's wall to its maximum;
+cover() with it on the reduced path, at the minimum, its books. No data. Its first line names the pfa package it imported (keep it in the log).
 Usage: test_cover.py   (the library on PYTHONPATH)"""
 import os
 import random
@@ -398,4 +402,222 @@ for label, n, e in (("the Petersen graph", 10, [(i, (i + 1) % 5) for i in range(
     b = pfa.cover(e, num_steps=3000, seed=3, vertices=n)
     assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"{label}: the guard's whole search differs from the search without the presolve"
     print(f"{label}: nothing reduced, the guard sends it whole: cover() equals the search without the presolve bit for bit ({a[0]})")
+
+
+# 7. the region move (cover_region.c, round 59), where the library has it (COVER_REGION): with it off, the search is the
+# two-move search bit for bit (as 5d0273d had it, copied here as its definition); the move alone exact on connected
+# bipartite graphs at the whole scale, never losing and valid on the others, through the 40 x 40 grid's wall; cover()
+# with it on the reduced path (its books); _cover positional on graphs of a kernel's size. Sections 1, 3 and 6 above
+# run with the move on (its default).
+REGION = getattr(anneal, "COVER_REGION", None)
+
+
+def two_moves(V, eu, ev, num_steps, seed, target, books=None):
+    """the search before the region move (5d0273d's _cover): what COVER_REGION = 0 must equal; books as _drive's"""
+    E = len(eu)
+    greedy = np.empty(V, dtype=np.int32)
+    L.pfa_cover_greedy(V, E, eu, ev, greedy)
+    inc, w = greedy.copy(), np.ones(E, dtype=np.uint64)
+    best, low, arw_best, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
+    g = np.random.default_rng(seed)
+    kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
+    run = L.pfa_cover_open(V, E, eu, ev, inc, w, int(target), kseed, best, low)
+    arw = L.pfa_arw_open(V, E, eu, ev, greedy, aseed)
+    budget = int(num_steps) * L.pfa_cover_step_work(run)
+
+    def exchange(size, x, rng, left):
+        w0 = L.pfa_cover_counted(run)
+        b = L.pfa_cover_slice(run, 1 << 62, int(left), st)
+        work = L.pfa_cover_counted(run) - w0
+        return (b, best.copy(), work) if b < size else (size, x, work)
+
+    def exchange_take(size, x, rng):
+        w0 = L.pfa_cover_counted(run)
+        taken = L.pfa_cover_take(run, x)
+        return taken, L.pfa_cover_counted(run) - w0
+
+    def ils(size, x, rng, left):
+        w0 = L.pfa_arw_counted(arw)
+        b = L.pfa_arw_slice(arw, int(left))
+        work = L.pfa_arw_counted(arw) - w0
+        if b < size:
+            L.pfa_arw_best(arw, arw_best)
+            return b, arw_best.copy(), work
+        return size, x, work
+
+    def ils_take(size, x, rng):
+        w0 = L.pfa_arw_counted(arw)
+        taken = L.pfa_arw_take(arw, x)
+        return taken, L.pfa_arw_counted(arw) - w0
+
+    try:
+        size, x = anneal._drive((int(greedy.sum()), greedy, L.pfa_cover_counted(run) + L.pfa_arw_counted(arw)),
+                                [anneal._Move(exchange, take=exchange_take, cut=True), anneal._Move(ils, take=ils_take, cut=True)],
+                                budget, None, target=int(target) if target > 0 else None, unit=anneal.COVER_UNIT, books=books)
+    finally:
+        L.pfa_cover_close(run)
+        L.pfa_arw_close(arw)
+    return int(size), np.asarray(x, dtype=np.int32)
+
+
+LOOP_BOOKS = ("first", "spent", "log", "moves", "why")
+
+
+def same_search(a, b, ba, bb):
+    """two searches the same bit for bit: the size, the cover, and the loop's whole books (the work spent, every fall
+    by work and size, each move's work, slices, turns passed, takes, share and gain, why it ended). The books are the
+    trajectory: on small graphs both searches often end at the same minimum cover by different paths, so the cover alone
+    cannot show a change in the moves (round 59's DRY: a control whose ILS drew another seed passed on size and cover)"""
+    return a[0] == b[0] and np.array_equal(a[1], b[1]) and all(ba[k] == bb[k] for k in LOOP_BOOKS)
+
+
+def as_searched(e):
+    """the edges as cover() makes them (self-loops dropped, u < v, once, in order) and their int32 ends"""
+    e = np.asarray(e, dtype=np.int64).reshape(-1, 2)
+    e = np.unique(np.sort(e[e[:, 0] != e[:, 1]], axis=1), axis=0)
+    return e, np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+
+
+def region_alone(V, eu, ev, start, seed, kmin, kmax, steps, stop=None):
+    """the region move by itself from the cover `start`, one step per slice (a slice of work 1 makes one step), until
+    `steps` or a cover of size `stop`: (its best cover, the steps made)"""
+    R = L.pfa_region_open(V, len(eu), eu, ev, np.ascontiguousarray(start, dtype=np.int32), seed, kmin, kmax)
+    out = np.empty(V, dtype=np.int32)
+    try:
+        for made in range(1, steps + 1):
+            b = L.pfa_region_slice(R, 1)
+            if stop is not None and b <= stop:
+                break
+        L.pfa_region_best(R, out)
+        assert int(out.sum()) == b, "the region move's best: its size"
+    finally:
+        L.pfa_region_close(R)
+    return out, made
+
+
+def greedy_of(V, eu, ev):
+    out = np.empty(V, dtype=np.int32)
+    L.pfa_cover_greedy(V, len(eu), eu, ev, out)
+    return out
+
+
+PETERSEN = [(i, (i + 1) % 5) for i in range(5)] + [(i, i + 5) for i in range(5)] + [(5 + i, 5 + (i + 2) % 5) for i in range(5)]
+if REGION is not None:
+    # 7a. the move off: the search equal to the two-move search bit for bit, its loop's books included, on up to 120
+    # small-graph runs at targets 0 and the minimum, and through cover() (the presolve off, and on: the guard's whole
+    # path and the reduced path), G(500, 0.05) among them (a graph where both moves fall)
+    anneal.COVER_REGION, same = 0, 0
+    for seed in range(60):
+        G = small(seed)
+        n = len(G)
+        e, eu, ev = as_searched(edges_of(G))
+        if len(e) == 0:
+            continue
+        for target in (0, n - mis_size(G)):
+            ba, bb = {}, {}
+            a, b = anneal._cover(n, eu, ev, 2000, seed, target, ba), two_moves(n, eu, ev, 2000, seed, target, bb)
+            assert same_search(a, b, ba, bb), f"COVER_REGION 0, small graph {seed}, target {target}: not the two-move search"
+            same += 1
+    r = random.Random(9)
+    for label, n, e, flags in (("the Petersen graph", 10, PETERSEN, (0, None)), ("a torus 8 x 8", 64, torus_edges(8), (0, None)),
+                               ("a torus 12 x 12", 144, torus_edges(12), (0, None)),   # nothing reduces: the guard's whole path
+                               ("G(300, 0.02)", 300, [(a, b) for a in range(300) for b in range(a + 1, 300) if r.random() < 0.02], (0,)),
+                               ("G(500, 0.05)", 500, [(a, b) for a in range(500) for b in range(a + 1, 500) if r.random() < 0.05], (0,))):
+        e, eu, ev = as_searched(e)
+        for flag in flags:
+            whole(flag)
+            ba, bb = {}, {}
+            a, b = pfa.cover(e, num_steps=3000, seed=5, vertices=n, books=ba), two_moves(n, eu, ev, 3000, 5, 0, bb)
+            assert same_search(a, b, ba, bb), f"COVER_REGION 0, cover() on {label} (presolve {flag}): not the two-move search"
+            same += 1
+        whole(None)
+    tree = [(r.randrange(v), v) for v in range(1, 40)]
+    e = np.array(tree + [(40 + a, 40 + b) for a, b in PETERSEN], dtype=np.int64)   # a tree of 40 beside a Petersen graph: a kernel of 10
+    books, bb = {}, {}
+    a = pfa.cover(e, num_steps=3000, seed=6, vertices=50, books=books)
+    k, ke, settled = books["presolve"]
+    _, ku, kv = as_searched(e)
+    counts = np.zeros(10, dtype=np.int64)
+    run = L.pfa_mis_reduce(50, len(ku), ku, kv, counts)
+    try:
+        kx, kku, kkv = np.zeros(k, dtype=np.int32), np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32)
+        L.pfa_mis_kernel(run, kku, kkv)
+        _, kx = two_moves(k, kku, kkv, 3000, 6, 0, bb)
+        x = np.empty(50, dtype=np.int32)
+        L.pfa_mis_lift(run, kx, x)
+    finally:
+        L.pfa_mis_close(run)
+    assert (k, ke) == (10, 15) and "region" not in books and same_search(a, (int(x.sum()), x), books, bb), \
+        f"COVER_REGION 0, the reduced path: kernel {(k, ke)}, region books {'region' in books}, cover {a[0]} against the two-move search's {int(x.sum())}"
+    same += 1
+    anneal.COVER_REGION = REGION
+    print(f"COVER_REGION = 0: the search equal to the two-move search bit for bit on {same} runs (the whole graph, cover() with the presolve off and on, the reduced path)")
+
+    # 7b. the move alone on 200 connected bipartite graphs of 2-24 vertices at the scale 2^6 (the whole graph): its first
+    # step with a centre solves the graph exactly (Konig), so it reaches the maximum set within 20 steps
+    worst = 0
+    for seed in range(200):
+        r = random.Random(30_000 + seed)
+        n = r.randint(2, 24)
+        col, e = [0] * n, []
+        for v in range(1, n):
+            u = r.randrange(v)
+            col[v] = 1 - col[u]
+            e.append((u, v))
+        for _ in range(r.randint(0, 2 * n)):
+            a, b = r.randrange(n), r.randrange(n)
+            if col[a] != col[b]:
+                e.append((a, b))
+        e, eu, ev = as_searched(e)
+        adj = {v: set() for v in range(n)}
+        for a, b in e.tolist():
+            adj[a].add(b)
+            adj[b].add(a)
+        want = n - mis_size(adj)
+        x, made = region_alone(n, eu, ev, greedy_of(n, eu, ev), seed + 1, 6, 6, 20, stop=want)
+        assert checked(e, n, int(x.sum()), x) == want, f"the region move alone, bipartite graph {seed}: {int(x.sum())}, the minimum {want}"
+        worst = max(worst, made)
+    print(f"the region move alone, 200 connected bipartite graphs at the whole scale: the minimum cover reached on every one, within {worst} steps")
+
+    # 7c. the move alone on 300 small graphs (odd cycles): never above its start, never below the minimum, valid
+    for seed in range(300):
+        G = small(seed)
+        n = len(G)
+        e, eu, ev = as_searched(edges_of(G))
+        if len(e) == 0:
+            continue
+        g0 = greedy_of(n, eu, ev)
+        x, _ = region_alone(n, eu, ev, g0, seed + 1, 6, 6, 30)
+        size = checked(e, n, int(x.sum()), x)
+        assert n - mis_size(G) <= size <= int(g0.sum()), f"the region move alone, small graph {seed}: {size}, greedy {int(g0.sum())}"
+    print("the region move alone, 300 small graphs: every cover valid, none above its start or below the minimum")
+
+    # 7d. the 40 x 40 grid's two phases (780 in the set, a wall down the middle): the move alone reaches 800 (the maximum)
+    V = 1600
+    e, eu, ev = as_searched([(i * 40 + j, i * 40 + j + 1) for i in range(40) for j in range(39)] + [(i * 40 + j, (i + 1) * 40 + j) for i in range(39) for j in range(40)])
+    s0 = np.array([1 if (j < 20 and (i + j) % 2 == 0) or (j >= 21 and (i + j) % 2 == 1) else 0 for i in range(40) for j in range(40)], dtype=np.int32)
+    assert int(s0.sum()) == 780 and not bool((s0[eu] & s0[ev]).any())
+    x, made = region_alone(V, eu, ev, 1 - s0, 11, 6, 11, 400, stop=800)
+    assert checked(e, V, int(x.sum()), x) == 800, f"the grid's wall: the region move alone ends at a cover of {int(x.sum())}, not 800"
+    print(f"the 40 x 40 grid's two phases (780): the region move alone reaches 800 in {made} steps")
+
+    # 7e. cover() with the move on: the reduced path (a tree of 40 beside a Petersen graph: the kernel is the Petersen
+    # graph), its books, the minimum (the tree's cover and 6); _cover positional on graphs of a kernel's size, valid
+    r = random.Random(9)
+    tree = [(r.randrange(v), v) for v in range(1, 40)]
+    e = np.array(tree + [(40 + a, 40 + b) for a, b in PETERSEN], dtype=np.int64)
+    want = forest_cover(40, tree) + 6
+    for seed in (1, 2, 3):
+        books = {}
+        size, x = pfa.cover(e, num_steps=3000, seed=seed, vertices=50, books=books)
+        assert checked(e, 50, size, x) == want and books["presolve"][:2] == (10, 15) and books["region"][0] > 0, \
+            f"cover() with the region move, the reduced path, seed {seed}: {size} (the minimum {want}), books {books.get('presolve')}"
+    print(f"cover() with the region move on the reduced path (a kernel of 10): the minimum {want} at seeds 1-3, region steps made")
+    for label, n, p, gs in (("G(300, 0.02)", 300, 0.02, 21), ("G(500, 0.05)", 500, 0.05, 22)):
+        r = random.Random(gs)
+        e, eu, ev = as_searched([(a, b) for a in range(n) for b in range(a + 1, n) if r.random() < p])
+        for seed in (1, 2, 3):
+            size, x = anneal._cover(n, eu, ev, 3000, seed, 0)
+            checked(e, n, size, x)
+        print(f"_cover, positional, the region move on, {label}: valid at seeds 1-3")
 print("ok: every test passed")

@@ -223,6 +223,19 @@ _lib.pfa_arw_best.argtypes = [ctypes.c_void_p, _i32]
 _lib.pfa_arw_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_arw_counted.restype = ctypes.c_uint64
 _lib.pfa_arw_close.argtypes = [ctypes.c_void_p]
+# covers' third move (cover_region.c): open (V, E, the edges' ends, the start cover, seed, kmin, kmax) -> a run; take,
+# slice, best, counted and close as arw.c's; stats (128 doubles) for readers of a run
+_lib.pfa_region_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int]
+_lib.pfa_region_open.restype = ctypes.c_void_p
+_lib.pfa_region_take.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_region_take.restype = ctypes.c_int
+_lib.pfa_region_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_region_slice.restype = ctypes.c_long
+_lib.pfa_region_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_region_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_region_counted.restype = ctypes.c_uint64
+_lib.pfa_region_stats.argtypes = [ctypes.c_void_p, _f64]
+_lib.pfa_region_close.argtypes = [ctypes.c_void_p]
 # the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all, seconds,
 # target, seed, flags, the best assignment out, the trace out and its length, stats
 _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
@@ -2038,23 +2051,32 @@ COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's u
 COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce, cover.c) and searches only what is left
 COVER_KEEP = 0.5        # the guard: the reduced graph is searched only when it keeps at most this share of the vertices;
                         # otherwise the whole graph is searched, exactly as with COVER_PRESOLVE = 0
+COVER_REGION = 1        # 1: the Konig region move is the search's third move; 0: the search as before it (two moves)
+COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
 
 
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
-          target: int = 0) -> tuple[int, np.ndarray]:
+          target: int = 0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
     than the largest index); the smallest set of vertices touching every edge is sought. First the graph is reduced
     exactly (cover.c's pfa_mis_reduce: degrees 0, 1 and 2 with folding, and domination, to a fixed point); when the
     reduced graph keeps at most COVER_KEEP of the vertices only it is searched, and its cover is lifted back; otherwise
     the whole graph is, as without the presolve. A reduced graph with no edge left is solved exactly by the reductions.
-    Two moves share the budget under the one loop, from the greedy cover: the two-stage exchange with edge weights at
-    zero temperature, which runs at a fixed set size, drops one vertex whenever every edge is covered and continues,
-    and Andrade, Resende and Werneck's iterated local search on the complement (see the README); each takes the
-    other's better cover. num_steps scales the budget: the run ends when its counted work reaches num_steps times that
-    of one exchange step at the greedy cover of the graph searched, so the exchange alone would make about num_steps
-    steps, fewer where its steps grow dearer. A cover of size target or smaller returns early. Returns (size, cover),
-    cover one 0/1 per vertex.
+    Three moves share the budget under the one loop, from the greedy cover of the graph searched: the two-stage
+    exchange with edge weights at zero temperature, which runs at a fixed set size, drops one vertex whenever every edge
+    is covered and continues; Andrade, Resende and Werneck's iterated local search on the complement (see the README);
+    and, with COVER_REGION (the default), the Konig region move on an independent set of its own: a region grown by
+    breadth-first search around a vertex of least slack, at a scale of 2^k vertices up to the whole graph searched,
+    admitting only vertices that keep it bipartite, re-solved exactly by a maximum matching (Konig's theorem) with the
+    set outside it held fixed, never to fewer vertices; on a graph that is bipartite over large regions it flips whole
+    domains of a locally built set at once. Each move takes the others' better cover. COVER_REGION = 0 gives cover()
+    as before the region move. num_steps scales the budget: the run ends when its counted work reaches num_steps times
+    that of one exchange step at the greedy cover of the graph searched, so the exchange alone would make about
+    num_steps steps, fewer where its steps grow dearer. A cover of size target or smaller returns early. books, a dict
+    when given, gets the search's loop books (as _drive's), with the region move its counts ("region": cover_region.c's
+    128 statistics), and on the reduced path "presolve": (the kernel's vertices, its edges, the cover settled outside
+    it); it changes no run. Returns (size, cover), cover one 0/1 per vertex.
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -2073,18 +2095,20 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
             if k <= COVER_KEEP * V:
                 ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
                 _lib.pfa_mis_kernel(run, ku, kv)
+                settled = V - int(counts[2]) - int(counts[3]) - k   # the cover: these and the kernel's cover
+                if books is not None:
+                    books["presolve"] = (k, ke, settled)
                 if ke > 0:
-                    settled = V - int(counts[2]) - int(counts[3]) - k   # the cover: these and the kernel's cover
-                    _, kx = _cover(k, ku, kv, num_steps, seed, max(int(target) - settled, 0) if target > 0 else 0)
+                    _, kx = _cover(k, ku, kv, num_steps, seed, max(int(target) - settled, 0) if target > 0 else 0, books)
                 x = np.empty(V, dtype=np.int32)
                 _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
                 return int(x.sum()), x
         finally:
             _lib.pfa_mis_close(run)
-    return _cover(V, eu, ev, num_steps, seed, target)
+    return _cover(V, eu, ev, num_steps, seed, target, books)
 
 
-def _cover(V, eu, ev, num_steps, seed, target):
+def _cover(V, eu, ev, num_steps, seed, target, books=None):
     """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order"""
     E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
@@ -2122,13 +2146,40 @@ def _cover(V, eu, ev, num_steps, seed, target):
         taken = _lib.pfa_arw_take(arw, x)
         return taken, _lib.pfa_arw_counted(arw) - w0
 
-    try:   # the loop's clock: both moves' counted memory traffic, the openings included
-        size, x = _drive((int(greedy.sum()), greedy, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw)),
-                         [_Move(exchange, take=exchange_take, cut=True), _Move(ils, take=ils_take, cut=True)], budget, None,
-                         target=int(target) if target > 0 else None, unit=COVER_UNIT)
+    moves, region = [_Move(exchange, take=exchange_take, cut=True), _Move(ils, take=ils_take, cut=True)], None
+    if COVER_REGION:   # its seed drawn after the other two's, so their runs open as without it
+        region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
+                                      COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
+        region_best = np.empty(V, dtype=np.int32)
+
+        def solve(size, x, rng, left):   # region steps, resumed for the slice the loop gives it
+            w0 = _lib.pfa_region_counted(region)
+            b = _lib.pfa_region_slice(region, int(left))
+            work = _lib.pfa_region_counted(region) - w0
+            if b < size:
+                _lib.pfa_region_best(region, region_best)
+                return b, region_best.copy(), work
+            return size, x, work
+
+        def solve_take(size, x, rng):
+            w0 = _lib.pfa_region_counted(region)
+            taken = _lib.pfa_region_take(region, x)
+            return taken, _lib.pfa_region_counted(region) - w0
+
+        moves.append(_Move(solve, take=solve_take, cut=True))
+    try:   # the loop's clock: the moves' counted memory traffic, the openings included
+        size, x = _drive((int(greedy.sum()), greedy, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw)
+                          + (_lib.pfa_region_counted(region) if region is not None else 0)),
+                         moves, budget, None, target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
+        if books is not None and region is not None:
+            stats = np.zeros(128)
+            _lib.pfa_region_stats(region, stats)
+            books["region"] = stats
     finally:
         _lib.pfa_cover_close(run)
         _lib.pfa_arw_close(arw)
+        if region is not None:
+            _lib.pfa_region_close(region)
     return int(size), np.asarray(x, dtype=np.int32)
 
 
