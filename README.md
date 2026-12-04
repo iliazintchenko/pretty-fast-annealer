@@ -298,12 +298,12 @@ move, the scan its first slices) and a cold trajectory (see The cold move), and 
 restarts besides (see Partial restarts). Variables with several values,
 exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the best, a
 step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall (see Colourings).
-Covers give it two moves, the exchange and a search on the complement (see Covers), each a kernel the loop cuts into
-slices that stop and resume without changing the run. Other second moves found for some classes (the partial legal
-colouring beside the complete one, the job shop's trajectory beside its pool) are registered with the loop in
-development and change results, so each goes in with a measurement of its own. 0-1 programs give it one move, all of
-their moves inside it (see 0-1 programs). Projects give it one move, in lanes (see Projects), and so do facility
-locations (see Facility location).
+Covers give it three moves, the exchange, a search on the complement and an exact region (see Covers), each a kernel
+the loop cuts into slices that stop and resume without changing the run. Other second moves found for some classes
+(the partial legal colouring beside the complete one, the job shop's trajectory beside its pool) are registered with
+the loop in development and change results, so each goes in with a measurement of its own. 0-1 programs give it one
+move, all of their moves inside it (see 0-1 programs). Projects give it one move, in lanes (see Projects), and so do
+facility locations (see Facility location).
 
 ## Each class against its own solver
 
@@ -974,9 +974,10 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   Short censuses found little for it elsewhere: almost no walls in a colouring search's states, and none in the late
   states of max-cut runs on ±1 tori, where the anneal removes the early ones; the move itself was not run in either.
 
-The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's.
-What is PFA's on covers is the layout the scan reads, the budget as one number shared by the two moves under the one
-loop, and the measurement that a restart and a fold of the exchange's own states add nothing on this class.
+The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's;
+the third rests on Kőnig's theorem. What is PFA's on covers is the layout the scan reads, the budget as one number
+shared by the three moves under the one loop, and the measurement that a restart and a fold of the exchange's own
+states add nothing on this class.
 
 ### Max-SAT
 
