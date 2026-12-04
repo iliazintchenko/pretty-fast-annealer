@@ -963,6 +963,14 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   within a second, level with KaMIS in quality and not separated from it in time; where they barely reduce, the
   attempt costs a negligible share of the budget. The greedy start is drawn from a heap: the same cover as a scan of
   all scores at each pick, in near-linear time.
+- **The third move: an exact region.** On large graphs that are bipartite over wide regions, single-vertex moves stall
+  at walls between two phases of a locally built set. The third move (`cover_region.c`) grows a region by
+  breadth-first search around a vertex of least slack, at a scale of 2^k vertices up to the whole graph searched,
+  admitting only vertices that keep it bipartite, and re-solves the independent set inside it exactly by a maximum
+  matching (König's theorem) with the set outside held fixed, never to fewer vertices: whole domains flip at once. It
+  shares the loop with the other two, each taking the others' better cover; `COVER_REGION = 0` turns it off. On the
+  field's large mesh where nothing reduces, it took the search from behind KaMIS to level with it at a short budget.
+  Measured where it does not help: the search states of colourings and of max-cut on tori hold no such walls.
 
 The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's.
 What is PFA's on covers is the layout the scan reads, the budget as one number shared by the two moves under the one
