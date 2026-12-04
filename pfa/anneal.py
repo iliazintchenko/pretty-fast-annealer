@@ -239,6 +239,18 @@ _lib.pfa_region_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_region_counted.restype = ctypes.c_uint64
 _lib.pfa_region_stats.argtypes = [ctypes.c_void_p, _f64]
 _lib.pfa_region_close.argtypes = [ctypes.c_void_p]
+# the region move's phase step: drawn among the scales (1) or not (0, the default); one phase step by itself, the best
+# cover's size after it; the structure gate (X built once, the draw on only when |X| <= share x V; returns |X|); |X| (-1:
+# not built); dead (1) or live
+_lib.pfa_region_set_phase.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_lib.pfa_region_phase_step.argtypes = [ctypes.c_void_p]
+_lib.pfa_region_phase_step.restype = ctypes.c_long
+_lib.pfa_region_phase_init.argtypes = [ctypes.c_void_p, ctypes.c_double]
+_lib.pfa_region_phase_init.restype = ctypes.c_long
+_lib.pfa_region_phase_x.argtypes = [ctypes.c_void_p]
+_lib.pfa_region_phase_x.restype = ctypes.c_long
+_lib.pfa_region_phase_dead.argtypes = [ctypes.c_void_p]
+_lib.pfa_region_phase_dead.restype = ctypes.c_int
 # the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all, seconds,
 # target, seed, flags, the best assignment out, the trace out and its length, stats
 _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
@@ -2110,6 +2122,14 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     return _cover(V, eu, ev, num_steps, seed, target, books)
 
 
+COVER_PHASE = 1         # 1: the region move also draws the phase step (cover_region.c: X \ S taken, the bipartite rest solved
+                        # exactly, kept when larger: one exact step between a near-bipartite graph's two phases), behind the
+                        # structure gate; 0: as before, bit for bit
+COVER_PHASE_XMAX = 0.031     # the structure gate: the step is drawn only when its odd cycle transversal X holds at most this
+                        # share of the searched graph (graph/r64 READ_xcensus64: fe_ocean 0.0046, the roads, the meshes and
+                        # frb 0.21-0.98: c = sqrt(0.0046 x 0.21))
+
+
 def _cover(V, eu, ev, num_steps, seed, target, books=None):
     """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order"""
     E = len(eu)
@@ -2152,6 +2172,8 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None):
     if COVER_REGION:   # its seed drawn after the other two's, so their runs open as without it
         region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
                                       COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
+        if COVER_PHASE:   # the structure gate, at the opening (its work in the region's clock); off: the region move as before
+            phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))
         region_best = np.empty(V, dtype=np.int32)
 
         def solve(size, x, rng, left):   # region steps, resumed for the slice the loop gives it
@@ -2177,6 +2199,8 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None):
             stats = np.zeros(128)
             _lib.pfa_region_stats(region, stats)
             books["region"] = stats
+            if COVER_PHASE:   # |X|, its share of the searched graph, and whether the step was live
+                books["phase"] = dict(x=phase_x, share=phase_x / V, live=not _lib.pfa_region_phase_dead(region))
     finally:
         _lib.pfa_cover_close(run)
         _lib.pfa_arw_close(arw)

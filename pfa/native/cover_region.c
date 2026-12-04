@@ -28,6 +28,22 @@
 
 #define REGION_NCLS 24
 #define REGION_INF (1 << 30)
+#define REGION_PHASE_CLS (REGION_NCLS - 1)   // the scale class that counts the phase steps (and scales >= 23, above 4M vertices)
+
+// THE PHASE STEP (round 63; the society's Graph seat: graph/r62/READ_oct61_r3.txt, READ_phase63.txt). On a graph that is
+// bipartite but for a few odd cycles, a set near the maximum is one of the two colour classes' phases, and the region
+// step, which holds the vertices it leaves out at their states, keeps the phase it is in. With an odd cycle transversal X
+// fixed once (a BFS 2-colouring, each component from its lowest vertex; its same-colour edges covered greedily, in vertex
+// order, by the end with more of them), the phase step takes F = X \ S, pruned to an independent set in vertex order,
+// excludes X \ F and N(F), solves the rest (bipartite by construction) exactly by a maximum matching (warm-started
+// greedily, then Hopcroft and Karp's phases) and Konig's theorem, and takes F | I as S when it is larger: it crosses from
+// one phase to the other in one exact step, and declines otherwise. With pfa_region_set_phase(G, 1) a region step draws
+// it in place of a scale (one more value in the scale's draw); off (the default), the region move is as before, bit for bit.
+// THE STRUCTURE GATE (round 64: drawn on any graph it ran where it could not gain, graph/r63/READ_phase63line.txt):
+// pfa_region_phase_init builds the colouring and X once (its work counted) and turns the draw on only when X holds at most
+// a share of the vertices; a graph with more has no two phases to cross, and the step is dead for the run (graph/r64
+// READ_xcensus64: fe_ocean's X 0.46 %, the roads, the meshes and frb 21-98 %).
+// Every step checks itself: R's edges join the two colours, the matching maximum, |I| = |R| - |M|, F | I independent.
 
 typedef struct {
     Arw *A;
@@ -39,7 +55,157 @@ typedef struct {
     int *mate, *dist, *itp, *qu, *sk;          // Hopcroft-Karp and Konig
     double regions, gains, gain_sum, plateau, same, size_sum, p_sum, rej_sum, fill_sum, local_sum, empty, abandoned, phases;
     double cls_n[REGION_NCLS], cls_gain[REGION_NCLS], cls_work[REGION_NCLS], cls_size[REGION_NCLS], cls_ab[REGION_NCLS];
+    int phase;                                 // 1: the phase step is drawn beside the scales (pfa_region_set_phase)
+    signed char *gcol; char *inX, *pF, *pR, *pZ;   // the phase step's colouring and transversal (built at its first step) and work arrays
+    int *pmate, *pdist, *pit, *pq, *psk, *pcov;
+    double xmax; int dead; long nx;            // the structure gate: dead for the run when |X| = nx > xmax V (built once)
 } Region;
+
+static void phase_judge(Region *G) {   // the structure gate: far from bipartite (X above the share), no phase to cross
+    G->dead = (double)G->nx > G->xmax * G->V;
+}
+
+static void phase_setup(Region *G) {
+    Arw *A = G->A;
+    const int V = G->V, *off = A->off, *nbr = A->nbr;
+    G->gcol = malloc(V); G->inX = calloc(V, 1); G->pF = malloc(V); G->pR = malloc(V); G->pZ = malloc(V);
+    G->pmate = malloc(V * sizeof(int)); G->pdist = malloc(V * sizeof(int)); G->pit = malloc(V * sizeof(int));
+    G->pq = malloc(V * sizeof(int)); G->psk = malloc(V * sizeof(int)); G->pcov = malloc(V * sizeof(int));
+    signed char *gc = G->gcol;
+    int *qu = G->pq, *cnt = G->pit;   // pit as the same-colour counts here, before any matching uses it
+    for (int v = 0; v < V; v++) { gc[v] = -1; cnt[v] = 0; }
+    for (int r = 0; r < V; r++) {
+        if (gc[r] >= 0) continue;
+        int qh = 0, qt = 0;
+        gc[r] = 0; qu[qt++] = r;
+        while (qh < qt) {
+            int x = qu[qh++];
+            for (int i = off[x]; i < off[x + 1]; i++) { int y = nbr[i]; if (gc[y] < 0) { gc[y] = (signed char)(1 - gc[x]); qu[qt++] = y; } }
+        }
+    }
+    for (int x = 0; x < V; x++)
+        for (int i = off[x]; i < off[x + 1]; i++) { int y = nbr[i]; if (x < y && gc[x] == gc[y]) { cnt[x]++; cnt[y]++; } }
+    for (int x = 0; x < V; x++)
+        for (int i = off[x]; i < off[x + 1]; i++) {
+            int y = nbr[i];
+            if (x < y && gc[x] == gc[y] && !G->inX[x] && !G->inX[y]) G->inX[cnt[x] >= cnt[y] ? x : y] = 1;
+        }
+    long nx = 0;
+    for (int v = 0; v < V; v++) nx += G->inX[v];
+    G->nx = nx;
+    phase_judge(G);
+    A->work += (uint64_t)V * 9 * MEM_LINE + (uint64_t)off[V] * 3 * (MEM_SEQ + MEM_LINE);
+}
+
+static void phase_step(Region *G) {
+    Arw *A = G->A;
+    const int V = G->V, *off = A->off, *nbr = A->nbr;
+    const uint64_t w0 = A->work;
+    if (!G->gcol) phase_setup(G);
+    if (G->dead) { G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0); return; }   // the structure gate closed: no step
+    const signed char *gc = G->gcol;
+    const char *inX = G->inX;
+    char *F = G->pF, *R = G->pR, *z = G->pZ;
+    int *mate = G->pmate, *dist = G->pdist, *itp = G->pit, *qu = G->pq, *sk = G->psk;
+    uint64_t trav = 0;
+    int nF = 0, s0 = 0, s1 = 0;
+    for (int v = 0; v < V; v++) { F[v] = 0; R[v] = (char)!inX[v]; if (A->in[v]) { if (gc[v]) s1++; else s0++; } }
+    for (int v = 0; v < V; v++) {   // F: X \ S, pruned to an independent set in vertex order
+        if (!inX[v] || A->in[v]) continue;
+        int ok = 1;
+        for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (F[nbr[i]]) { ok = 0; break; } }
+        if (ok) { F[v] = 1; nF++; }
+    }
+    for (int v = 0; v < V; v++) if (F[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; R[nbr[i]] = 0; }
+    const int cto = s0 < s1 ? 0 : 1;   // the colour S holds least: the phase the step moves to
+    for (int v = 0; v < V; v++) mate[v] = -1;
+    for (int pass = 0; pass < 2; pass++)   // the warm start, greedy: left (colour 0) outside W to W, then left in W to outside W
+        for (int a = 0; a < V; a++) {
+            if (!R[a] || gc[a] != 0 || mate[a] >= 0) continue;
+            const int aw = (cto == 0);
+            if ((pass == 0) == aw) continue;
+            for (int i = off[a]; i < off[a + 1]; i++) {
+                int j = nbr[i]; trav++;
+                if (!R[j]) continue;
+                if (gc[j] == 0) abort();   // an edge inside R joins the two colours (X covers every same-colour edge)
+                const int jw = (gc[j] == cto);
+                if (mate[j] < 0 && (pass == 0 ? jw : !jw)) { mate[a] = j; mate[j] = a; break; }
+            }
+        }
+    for (;;) {   // Hopcroft and Karp's phases, the left side colour 0
+        G->phases++;
+        int qh = 0, qt = 0, found = 0;
+        for (int a = 0; a < V; a++) {
+            if (!R[a] || gc[a] != 0) continue;
+            if (mate[a] < 0) { dist[a] = 0; qu[qt++] = a; } else dist[a] = REGION_INF;
+        }
+        while (qh < qt) {
+            int a = qu[qh++];
+            for (int i = off[a]; i < off[a + 1]; i++) {
+                int j = nbr[i]; trav++;
+                if (!R[j]) continue;
+                int b = mate[j];
+                if (b < 0) found = 1;
+                else if (dist[b] == REGION_INF) { dist[b] = dist[a] + 1; qu[qt++] = b; }
+            }
+        }
+        if (!found) break;
+        for (int a = 0; a < V; a++) if (R[a] && gc[a] == 0) itp[a] = off[a];
+        for (int a0 = 0; a0 < V; a0++) {
+            if (!R[a0] || gc[a0] != 0 || mate[a0] >= 0) continue;
+            int sp = 0; sk[sp++] = a0;
+            while (sp > 0) {
+                int x = sk[sp - 1];
+                if (itp[x] == off[x + 1]) { dist[x] = REGION_INF; sp--; continue; }
+                int j = nbr[itp[x]++]; trav++;
+                if (!R[j]) continue;
+                int b = mate[j];
+                if (b < 0) {   // an augmenting path: each stack vertex takes the edge it took last
+                    for (int t = sp - 1; t >= 0; t--) { int y = sk[t], jj = nbr[itp[y] - 1]; mate[y] = jj; mate[jj] = y; }
+                    break;
+                }
+                if (dist[b] == dist[x] + 1) sk[sp++] = b;
+            }
+        }
+    }
+    // Konig: Z from the free left vertices by alternating paths; I = (left & Z) | (right \ Z)
+    int qh = 0, qt = 0, msize = 0, nR = 0;
+    for (int v = 0; v < V; v++) z[v] = 0;
+    for (int a = 0; a < V; a++) {
+        if (!R[a]) continue;
+        nR++;
+        if (gc[a] != 0) continue;
+        if (mate[a] >= 0) msize++; else { z[a] = 1; qu[qt++] = a; }
+    }
+    while (qh < qt) {
+        int a = qu[qh++];
+        for (int i = off[a]; i < off[a + 1]; i++) {
+            int j = nbr[i]; trav++;
+            if (!R[j] || z[j]) continue;
+            z[j] = 1;
+            int b = mate[j];
+            if (b < 0) abort();   // an augmenting path left: the matching is not maximum
+            if (!z[b]) { z[b] = 1; qu[qt++] = b; }
+        }
+    }
+    int newk = 0;
+    for (int v = 0; v < V; v++) {   // the new set, as a cover (0: in the set) in pcov
+        int x = F[v] || (R[v] && (gc[v] == 0 ? z[v] : !z[v]));
+        G->pcov[v] = !x; newk += x;
+    }
+    if (newk != nF + nR - msize) abort();
+    for (int v = 0; v < V; v++)
+        if (!G->pcov[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!G->pcov[nbr[i]]) abort(); }   // independent
+    A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
+    G->cls_n[REGION_PHASE_CLS]++; G->cls_size[REGION_PHASE_CLS] += nR;
+    if (newk > A->ns) {   // larger: S becomes the new set (arw.c's rebuild, its fill and (1,2)-swaps, its best kept)
+        G->gains++; G->gain_sum += newk - A->ns; G->cls_gain[REGION_PHASE_CLS] += newk - A->ns;
+        A->logging = 0;
+        arw_set(A, G->pcov);
+        A->work += (uint64_t)V * 8 * MEM_LINE + (uint64_t)off[V] * (MEM_SEQ + MEM_LINE);
+    } else G->same++;
+    G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0);
+}
 
 static void region_step(Region *G) {
     Arw *A = G->A;
@@ -51,8 +217,9 @@ static void region_step(Region *G) {
     for (int d = 0; d < 64; d++) { int x = rng_below(&A->rng, V); if (!A->in[x] && (c < 0 || A->tau[x] < A->tau[c])) c = x; }
     A->work += 64 * 2 * MEM_LINE;
     if (c < 0) { G->empty++; return; }
-    // the scale
-    int k = G->kmin + rng_below(&A->rng, G->kmax - G->kmin + 1);
+    // the scale (with the phase step on, one more value: the phase step in place of a region)
+    int k = G->kmin + rng_below(&A->rng, G->kmax - G->kmin + 1 + (G->phase != 0));
+    if (G->phase && k > G->kmax) { phase_step(G); return; }
     long cap = 1L << k;
     int Rt = cap < V ? (int)cap : V, cls = k < REGION_NCLS ? k : REGION_NCLS - 1;
     // the region: BFS, bipartite by construction
@@ -223,7 +390,7 @@ static void region_step(Region *G) {
 Region *pfa_region_open(int V, int E, const int *eu, const int *ev, const int *cover, uint64_t seed, int kmin, int kmax) {
     Region *G = calloc(1, sizeof *G);
     G->A = pfa_arw_open(V, E, eu, ev, cover, seed);
-    G->V = V; G->kmin = kmin; G->kmax = kmax < kmin ? kmin : kmax;
+    G->V = V; G->kmin = kmin; G->kmax = kmax < kmin ? kmin : kmax; G->xmax = 1.0;   // no structure gate unless set
     G->rstamp = calloc(V, sizeof(int)); G->xstamp = calloc(V, sizeof(int)); G->ridx = malloc(V * sizeof(int));
     G->rl = malloc(V * sizeof(int)); G->col = malloc(V); G->inP = malloc(V); G->inI = malloc(V); G->z = malloc(V);
     G->poff = malloc((V + 1) * sizeof(int)); G->padj = malloc((2L * E + 1) * sizeof(int));
@@ -264,7 +431,31 @@ void pfa_region_stats(const Region *G, double *out) {
     }
 }
 
+// The phase step on (1) or off (0, the default: the region move bit for bit as before it).
+void pfa_region_set_phase(Region *G, int on) { G->phase = on != 0; }
+
+// One phase step, by itself (for tests and readers): returns the best cover's size after it.
+long pfa_region_phase_step(Region *G) { phase_step(G); return G->V - G->A->nbest; }
+
+// The structure gate (round 64): builds the colouring and X (once; the work counted in the region's clock), judges the step
+// dead when X holds more than share x V vertices, and draws it among the scales only when it is live. Returns |X|.
+long pfa_region_phase_init(Region *G, double share) {
+    G->xmax = share;
+    if (!G->gcol) phase_setup(G);
+    phase_judge(G);
+    G->phase = !G->dead;
+    return G->nx;
+}
+
+// |X| once built, else -1; 1 when the step is dead for the run.
+long pfa_region_phase_x(const Region *G) { return G->gcol ? G->nx : -1; }
+int pfa_region_phase_dead(const Region *G) { return G->dead; }
+
 void pfa_region_close(Region *G) {
+    if (G->gcol) {
+        free(G->gcol); free(G->inX); free(G->pF); free(G->pR); free(G->pZ);
+        free(G->pmate); free(G->pdist); free(G->pit); free(G->pq); free(G->psk); free(G->pcov);
+    }
     pfa_arw_close(G->A);
     free(G->rstamp); free(G->xstamp); free(G->ridx); free(G->rl); free(G->col); free(G->inP); free(G->inI); free(G->z);
     free(G->poff); free(G->padj); free(G->mate); free(G->dist); free(G->itp); free(G->qu); free(G->sk); free(G);

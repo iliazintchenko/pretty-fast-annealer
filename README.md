@@ -971,13 +971,23 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   matching (König's theorem) with the set outside held fixed, never to fewer vertices: whole domains flip at once. It
   shares the loop with the other two, each taking the others' better cover; `COVER_REGION = 0` turns it off. On the
   field's large mesh where nothing reduces, it took the search from behind KaMIS to level with it at a short budget.
+  A region grown from one vertex cannot cross a wall that spans the graph, and on that mesh some runs stalled in the
+  other of two global phases, short of the published best. So the move also draws a phase step: an odd cycle
+  transversal X is built once (a breadth-first two-colouring, its same-colour edges covered greedily), and the step
+  takes X's vertices outside the set, re-solves the bipartite rest exactly by a maximum matching and keeps the result
+  only when it is larger, crossing from one phase to the other in one exact step. It is drawn only where X is a small
+  share of the graph searched (`COVER_PHASE_XMAX`, set by a census of X on the graphs read): where the graph is far
+  from bipartite there are no two phases to cross, and the step is never drawn, the transversal's one build counted.
+  `COVER_PHASE = 0` turns it off. On the mesh it rescued every run that had stalled, at equal counted work; on the
+  road networks, the Delaunay mesh, the geometric graph and the hard random graphs read, the step was never drawn and
+  no loss was found.
   Short censuses found little for it elsewhere: almost no walls in a colouring search's states, and none in the late
   states of max-cut runs on ±1 tori, where the anneal removes the early ones; the move itself was not run in either.
 
 The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's;
-the third rests on Kőnig's theorem. What is PFA's on covers is the layout the scan reads, the budget as one number
-shared by the three moves under the one loop, and the measurement that a restart and a fold of the exchange's own
-states add nothing on this class.
+the third, with its phase step, rests on Kőnig's theorem. What is PFA's on covers is the layout the scan reads, the
+budget as one number shared by the three moves under the one loop, and the measurement that a restart and a fold of
+the exchange's own states add nothing on this class.
 
 ### Max-SAT
 
