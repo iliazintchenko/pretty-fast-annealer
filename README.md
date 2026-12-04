@@ -970,7 +970,8 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   matching (König's theorem) with the set outside held fixed, never to fewer vertices: whole domains flip at once. It
   shares the loop with the other two, each taking the others' better cover; `COVER_REGION = 0` turns it off. On the
   field's large mesh where nothing reduces, it took the search from behind KaMIS to level with it at a short budget.
-  Measured where it does not help: the search states of colourings and of max-cut on tori hold no such walls.
+  Short censuses found little for it elsewhere: almost no walls in a colouring search's states, and none in the late
+  states of max-cut runs on ±1 tori, where the anneal removes the early ones; the move itself was not run in either.
 
 The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's.
 What is PFA's on covers is the layout the scan reads, the budget as one number shared by the two moves under the one
