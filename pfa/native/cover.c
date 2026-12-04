@@ -156,19 +156,49 @@ long pfa_cover_uncovered(int E, const int *eu, const int *ev, const int *inc) {
     return n;
 }
 
+// The greedy's heap: a max-heap of keys (score, then the lower index first), one 64-bit word each.
+static inline uint64_t cov_hkey(int s, int v) { return (uint64_t)(uint32_t)s << 32 | (uint32_t)(0xFFFFFFFFu - (uint32_t)v); }
+static void cov_hpush(uint64_t *h, long *n, uint64_t k) {
+    long i = (*n)++;
+    while (i > 0 && h[(i - 1) / 2] < k) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
+    h[i] = k;
+}
+static uint64_t cov_hpop(uint64_t *h, long *n) {
+    uint64_t top = h[0], k = h[--*n];
+    long i = 0, m = *n;
+    for (;;) {
+        long c = 2 * i + 1;
+        if (c >= m) break;
+        if (c + 1 < m && h[c + 1] > h[c]) c++;
+        if (h[c] <= k) break;
+        h[i] = h[c]; i = c;
+    }
+    if (m > 0) h[i] = k;
+    return top;
+}
+
 // NuMVC's greedy start: the vertex covering the most uncovered edges added until every edge is covered (ties to the
-// lowest index). inc is written.
+// lowest index). inc is written. The pick comes off a max-heap of (score, lowest index) with stale entries left in
+// place: while the greedy runs a vertex's score only falls (an added vertex covers its edges), so every vertex outside
+// the cover holds an entry whose key is at least its score; an entry on top whose key is its vertex's score is the
+// greatest score, the lowest index among equals, the vertex a scan of all scores picks; an entry above its score goes
+// back at the score. The heap never holds more than V entries (a pop before each push). O((V + E) log V), in place of
+// a scan of all V scores at each pick (V times the cover's size: about 10^10 on a mesh of 143,437 vertices).
 void pfa_cover_greedy(int V, int E, const int *eu, const int *ev, int *inc) {
-    uint64_t *w = malloc(E * sizeof(uint64_t));
+    uint64_t *w = malloc(E * sizeof(uint64_t)), *h = malloc(((size_t)V + 1) * sizeof(uint64_t));
     for (int e = 0; e < E; e++) w[e] = 1;
     for (int v = 0; v < V; v++) inc[v] = 0;
     Cov S; cov_init(&S, V, E, eu, ev, inc, w, 1);
+    long n = 0;
+    for (int v = 0; v < V; v++) cov_hpush(h, &n, cov_hkey(S.ds[v], v));
     while (S.nu > 0) {
-        int b = -1;
-        for (int v = 0; v < V; v++) if (!inc[v] && (b < 0 || S.ds[v] > S.ds[b])) b = v;
-        cov_add(&S, b);
+        uint64_t k = cov_hpop(h, &n);
+        int v = (int)(0xFFFFFFFFu - (uint32_t)k), s = (int)(k >> 32);
+        if (inc[v]) continue;
+        if (s != S.ds[v]) { cov_hpush(h, &n, cov_hkey(S.ds[v], v)); continue; }
+        cov_add(&S, v);
     }
-    cov_free(&S); free(w);
+    cov_free(&S); free(w); free(h);
 }
 
 // The search, resumable. A run is opened on the set inc (any set; its size is the level) and the edge weights w (E

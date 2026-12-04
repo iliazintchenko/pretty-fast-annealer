@@ -4,7 +4,8 @@ K2 beside isolated vertices; self-loops only, an empty edge set after they are d
 at targets 0 and 1 and three seeds, every cover of the minimum size and valid: round 57's fault (fab49dd's exchange,
 after a cover of one vertex, dropped to the empty set and its next step wrote ulist[E] and clist[-1]); a run of the
 exchange opened on the empty set (the greedy cover first, then the search); 600 small random graphs, every cover valid and none below
-the exact minimum; validation. Where the library has a presolve (COVER_PRESOLVE), these sections run with it off, so
+the exact minimum; validation; the greedy start (pfa_cover_greedy's heap) equal to the scan it replaced, set for set, on
+412 graphs (ties, repeated edges, unsorted ends). Where the library has a presolve (COVER_PRESOLVE), these sections run with it off, so
 the search itself is tested. No data. Its first line names the pfa package it imported (keep it in the log).
 Usage: test_cover.py   (the library on PYTHONPATH)"""
 import os
@@ -157,4 +158,71 @@ for label, args, kw in (("edges 1-D", (np.array([0, 1]),), {}), ("a negative ind
         print(f"ValueError on {label}: {err}")
     else:
         raise AssertionError(f"no ValueError on {label}")
+
+
+# 5. the greedy start (pfa_cover_greedy, a heap since round 58) against its definition, the scan it replaced: the vertex
+# covering the most uncovered edges, ties to the lowest index, added until every edge is covered; the same set exactly
+def greedy_scan(V, e):
+    ends = [[] for _ in range(V)]
+    for i, (a, b) in enumerate(e):
+        ends[a].append(i)
+        ends[b].append(i)
+    score, covered, inc, left = [len(x) for x in ends], [False] * len(e), [0] * V, len(e)
+    while left:
+        b = -1
+        for v in range(V):
+            if not inc[v] and (b < 0 or score[v] > score[b]):
+                b = v
+        inc[b] = 1
+        for i in ends[b]:
+            if not covered[i]:
+                covered[i], left = True, left - 1
+                score[e[i][0] + e[i][1] - b] -= 1
+    return inc
+
+
+def greedy_lib(V, e):
+    e = np.array(e, dtype=np.int32).reshape(-1, 2)
+    out = np.full(V, 7, dtype=np.int32)
+    L.pfa_cover_greedy(V, len(e), np.ascontiguousarray(e[:, 0]), np.ascontiguousarray(e[:, 1]), out)
+    return out
+
+
+def torus_edges(k):
+    return [(i * k + j, ((i + 1) % k) * k + j) for i in range(k) for j in range(k)] + \
+           [(i * k + j, i * k + (j + 1) % k) for i in range(k) for j in range(k)]
+
+
+GREEDY = [("a torus 12 x 12", 144, torus_edges(12)), ("a torus 5 x 5", 25, torus_edges(5)),
+          ("K7", 7, [(a, b) for a in range(7) for b in range(a + 1, 7)]),
+          ("K(4, 6)", 10, [(a, b) for a in range(4) for b in range(4, 10)]),
+          ("a perfect matching of 20, reversed ends", 40, [(2 * i + 1, 2 * i) for i in range(20)]),
+          ("the 5-cube", 32, [(a, a ^ (1 << t)) for a in range(32) for t in range(5) if a < a ^ (1 << t)]),
+          ("the Petersen graph", 10, [(i, (i + 1) % 5) for i in range(5)] + [(i, i + 5) for i in range(5)]
+           + [(5 + i, 5 + (i + 2) % 5) for i in range(5)]),
+          ("a star of 30 leaves, the centre last", 31, [(i, 30) for i in range(30)]),
+          ("repeated edges", 6, [(0, 1), (1, 0), (1, 2), (2, 3), (2, 3), (2, 3), (4, 5), (0, 5)]),
+          ("one edge beside isolated vertices", 9, [(8, 3)]), ("no edges", 4, [])]
+for seed in range(400):
+    r = random.Random(10_000 + seed)
+    n, kind = r.randint(2, 60), seed % 4
+    if kind == 0:     # G(n, p), sparse to dense
+        p = r.uniform(0.02, 0.7)
+        e = [(a, b) for a in range(n) for b in range(a + 1, n) if r.random() < p]
+    elif kind == 1:   # a random tree, ends in either order
+        e = [(v, r.randrange(v)) if r.random() < 0.5 else (r.randrange(v), v) for v in range(1, n)]
+    elif kind == 2:   # few degrees: a ring with chords, many ties
+        e = [(v, (v + 1) % n) for v in range(n) if n > 2] + [(r.randrange(n), r.randrange(n)) for _ in range(r.randint(0, 5))]
+        e = [(a, b) for a, b in e if a != b]
+    else:             # unsorted edges with repeats
+        e = [(r.randrange(n), r.randrange(n)) for _ in range(r.randint(1, 3 * n))]
+        e = [(a, b) for a, b in e if a != b]
+    GREEDY.append((f"random graph {seed} (kind {kind})", n, e))
+r = random.Random(77)
+GREEDY.append(("a sparse random graph of 1500", 1500, [(a, b) for a, b in ((r.randrange(1500), r.randrange(1500)) for _ in range(3000)) if a != b]))
+for label, V, e in GREEDY:
+    got, want = greedy_lib(V, e), greedy_scan(V, e)
+    assert got.tolist() == want, f"the greedy start, {label}: {int(got.sum())} vertices, the scan's {sum(want)}"
+    assert is_cover(np.array(e, dtype=np.int64).reshape(-1, 2), got)
+print(f"the greedy start: equal to the scan's set on {len(GREEDY)} graphs (ties to the lowest index)")
 print("ok: every test passed")
