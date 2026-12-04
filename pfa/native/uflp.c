@@ -186,3 +186,31 @@ long pfa_pmed_slice(void *h, long left) {
     }
     free(op); free(cl); return u->best;
 }
+// The kick (locate's UFLP_KICK; iterated local search's kick): from the loaded state, L moves (L uniform in [kmin, kmax],
+// returned), each drawn uniformly from the whole move set of the swap walk (the flip of any facility, the last open one
+// never closed, or the swap of any closed fi with any open fr), with no target; then the walk's best is set to the kicked
+// state, as a load sets it, so the descent starts there. The swap must be on (sl is its scratch).
+int pfa_uflp_kick(void *h, int kmin, int kmax) {
+    Uf *u = h; int n = u->n, *op = u->sl, *cl = u->sl + n, made = 0;
+    if (!u->X) abort();
+    int len = kmin + uf_below(u, kmax - kmin + 1);
+    if (n < 2) len = 0;   // n = 1: no move exists (the last open facility is never closed, and there is no swap)
+    while (made < len) {
+        int no = 0, nc = 0;
+        for (int i = 0; i < n; i++) { if (u->open[i]) op[no++] = i; else cl[nc++] = i; }
+        u->work += n;
+        int r = uf_below(u, n + nc * no);
+        if (r < n) { if (u->open[r] && u->nopen == 1) continue; uf_flip(u, r); }
+        else { r -= n; uf_flip(u, cl[r / no]); uf_flip(u, op[r % no]); }
+        made++;
+    }
+    u->best = u->cost; memcpy(u->bopen, u->open, n); return len;
+}
+// The descent: the tabu walk's steps from the loaded state, its tabu cleared, until `stall` steps in a row have not
+// lowered the walk's best or `cap` steps; the best returned.
+long pfa_uflp_descend(void *h, int stall, int cap) {
+    Uf *u = h; memset(u->tabu, 0, sizeof(long) * u->n);
+    long s0 = u->step, last = u->step, b = u->best;
+    while (u->step - last < stall && u->step - s0 < cap) { long nb = pfa_uflp_slice(h, 1); if (nb < b) { b = nb; last = u->step; } }
+    return b;
+}

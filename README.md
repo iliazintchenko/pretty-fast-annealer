@@ -1202,6 +1202,18 @@ metaheuristic generated automatically for this class.
   at, ends the run at the end of the slice in which the best reaches it. The loop's nominal second is `UFLP_UNIT`
   passes over every city's list. On the open symmetric instances of the field's benchmark the first walk made nearly
   every fall of the best.
+- **The kick.** The loop's second lane, which would otherwise open a fresh walk, is a kick move instead: from the run's
+  best, a few random moves drawn uniformly from the whole flip and swap move set with no target (`UFLP_KMIN` to
+  `UFLP_KMAX` of them), then the tabu walk as a descent (until `UFLP_STALL` steps without a new best, or `UFLP_CAP`
+  steps), its best the run's if lower, again until its slice is spent. It opens on the loop's own signal, when the
+  first walk has gone without a fall of its own for as much work as it took to reach its last one, and it shares each
+  cycle with the walks by its own falls, as lanes do: it is never given a fixed part of the budget and never ends a
+  walk, and the walks go on opening beside it. A run that reaches its target before the second lane opens is the run
+  without the kick; with a single facility there is no move to kick with. `UFLP_KICK = 0` gives locate as before the
+  kick. On the field's K-median family the kick ends below the walks alone at equal time and reaches the proven optimum
+  on most runs where the walks alone stayed above it; on the field's main benchmark and its other hard families it
+  reaches the same best-known values and optima as the walks alone, in about the same total time, though later on a
+  few hard instances.
 
 On the open symmetric instances of the field's benchmark the class reaches every published best-known each within less
 process CPU than the shortest budget at which the conditional Markov chain search publishes its counts, on one seed and
@@ -1215,7 +1227,8 @@ Whitaker's, from his decomposition for the p-median's interchange; the losses as
 Werneck's, and the affected cities and the lists are kept as they keep them; the swap term (the extra) is Resende and
 Werneck's, and the swap with insertions and deletions is the neighbourhood of their facility location heuristic; the
 flip tabu walk is in the family of Michel and Van Hentenryck's tabu search for this problem; what is PFA's on facility
-location is the flip and swap walk under the one loop, in lanes.
+location is the flip and swap walk under the one loop, in lanes. The kick from the best is iterated local search's;
+what is PFA's is running it as one more move of the one loop, earning its time by its falls beside the restarts.
 
 ### p-median
 

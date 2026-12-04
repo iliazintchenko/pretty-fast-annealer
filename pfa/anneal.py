@@ -264,6 +264,10 @@ _lib.pfa_uflp_swapon.argtypes = [ctypes.c_void_p]   # the swap on a locate walk;
 _lib.pfa_uflp_sdelta.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
 _lib.pfa_uflp_sdelta.restype = ctypes.c_long
 _lib.pfa_uflp_load.argtypes = [ctypes.c_void_p, _u8]
+_lib.pfa_uflp_kick.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]   # locate's kick move (UFLP_KICK): kmin, kmax; L returned
+_lib.pfa_uflp_kick.restype = ctypes.c_int
+_lib.pfa_uflp_descend.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]   # the descent after a kick: stall, cap
+_lib.pfa_uflp_descend.restype = ctypes.c_long
 # the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
 _lib.pfa_pmed_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int]   # ..., seed, p, tenure
 _lib.pfa_pmed_new.restype = ctypes.c_void_p
@@ -2487,6 +2491,9 @@ UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, 
 UFLP_UNIT = 10                 # the loop's nominal second: UFLP_UNIT x n x m counted work, about ten passes over every city's list
 PMED_TMIN, PMED_TMAX = 5, 15   # the swap tabu's tenure, uniform in [PMED_TMIN, PMED_TMAX] steps
 UFLP_SWAP = 1                  # 1: locate's walks also take swaps (fi in, fr out); 0: the flip walk alone, as before the swap
+UFLP_KICK = 1                  # 1: locate's lane 1 is the kick move (kicks and descents from the run's best); 0: as before the kick
+UFLP_KMIN, UFLP_KMAX = 7, 13   # the kick's length, uniform in [UFLP_KMIN, UFLP_KMAX] random moves
+UFLP_STALL, UFLP_CAP = 100, 5000   # a descent ends after UFLP_STALL steps without a new best, or at UFLP_CAP steps
 
 
 def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -2505,7 +2512,12 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     the walk's best, the moved facilities tabu for a tenure uniform in [UFLP_TMIN, UFLP_TMAX] steps, from an open set
     drawn with each facility open with probability 1/2. The flip walk is in the family of Michel and Van Hentenryck's
     tabu search for this problem; the swap with insertions and deletions is the neighbourhood of Resende and
-    Werneck's facility location heuristic. The extra takes 8 n^2 bytes a walk, and the loop keeps up to LOOP_TABLE walks
+    Werneck's facility location heuristic. With UFLP_KICK (the default; it needs the swap), the loop's lane 1 is a kick
+    move instead of a fresh walk: from the run's best, the best loaded into its own walk, a kick of UFLP_KMIN to UFLP_KMAX
+    moves drawn uniformly from the whole flip and swap move set with no target, then the tabu walk as a descent (tabu
+    cleared, until UFLP_STALL steps without a new best or UFLP_CAP steps), its best the run's if lower, again until its
+    slice is spent; it shares the cycle with the walks by its own falls, as the lanes do, and the walks go on beside it
+    (the walk of lane k is the walk HEAD opens as lane k - 1). UFLP_KICK = 0 gives locate as before the kick. The extra takes 8 n^2 bytes a walk, and the loop keeps up to LOOP_TABLE walks
     (lanes never close): up to 128 n^2 bytes, about 275 MiB at n = 1,500. UFLP_SWAP = 0 gives the flip walk alone, with
     its memory.
     It runs under the one loop in lanes: the loop opens a fresh walk (its own handle and seed, a new random open set)
@@ -2612,8 +2624,36 @@ class _Locate:
         n, m = self.n, self.m
         t0 = time.process_time()
         hs, owns = [], []   # the lanes' walks, and each lane's own best
+        kick, kb = not p and UFLP_SWAP and UFLP_KICK, [0, 0]   # the kick move at lane 1 (locate); kicks made and kept
 
-        def lane(k):   # lane k's move: a walk of seed + k * 2^32 (lane 0: seed, so until a lane opens the run is one walk)
+        def lane(k):   # lane k's move: with the kick, lane 1 is the kick move and lane k > 1 the walk k - 1; else the walk k
+            if kick and k == 1:
+                return kicker()
+            return walk(k - 1 if kick and k > 1 else k)
+
+        def kicker():   # the kick move: from the run's best, a kick and a descent, again until the slice's work is spent
+            h = _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (3 << 32), UFLP_TMIN, UFLP_TMAX)
+            _lib.pfa_uflp_swapon(h)
+            hs.append(h); owns.append(np.inf)
+            i = len(hs) - 1
+
+            def go(e, x, rng, left):
+                w0, bx, be = _lib.pfa_uflp_work(h), x, e
+                while True:
+                    _lib.pfa_uflp_load(h, bx)
+                    _lib.pfa_uflp_kick(h, UFLP_KMIN, UFLP_KMAX)
+                    v = _lib.pfa_uflp_descend(h, UFLP_STALL, UFLP_CAP)
+                    kb[0] += 1
+                    if v < be:
+                        bx = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_best(h, bx.ctypes.data); be = float(v); kb[1] += 1
+                    if _lib.pfa_uflp_work(h) - w0 >= left:
+                        break
+                owns[i] = min(owns[i], be)
+                return be, bx, int(_lib.pfa_uflp_work(h) - w0)
+
+            return [_Move(go, cut=True, own=lambda: owns[i])]
+
+        def walk(k):   # a walk of seed + k * 2^32 (walk 0 at lane 0: seed, so until a lane opens the run is one walk)
             h = (_lib.pfa_pmed_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), p, PMED_TMIN, PMED_TMAX) if p else
                  _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), UFLP_TMIN, UFLP_TMAX))
             if not p and UFLP_SWAP:
@@ -2647,7 +2687,10 @@ class _Locate:
         cost = self.cost(x)
         if cost != int(e):
             raise RuntimeError(f"the best open set costs {cost}, the search's best {e}")
-        return cost, x.astype(np.int64), dict(spent=books["spent"], log=books["log"], lanes=books.get("lanes"), walks=walks)
+        out = dict(spent=books["spent"], log=books["log"], lanes=books.get("lanes"), walks=walks)
+        if kick:
+            out.update(kicks=kb[0], kept=kb[1])
+        return cost, x.astype(np.int64), out
 
 
 def _one_hot_layout(groups):
