@@ -135,11 +135,11 @@ differ are annealed again (see Recombination).
 state, skips the melt and the hottest part of the schedule, and anneals it from a point part of the way down, one from
 higher than the other. A partial restart keeps more of the best state than a full melt and costs less, so it searches
 near the best where a full restart scatters; the loop's shares by gain divide the time among the full restart, the
-partial ones and the cold move. They were found to help on planar max-cut graphs and not to lose on toroidal and
-random ones. They run only where `run()` has chosen the sparse kernel for the couplings, a condition chosen after
-reading them on dense spin glasses and on quadratic assignment, where they showed no gain. Dense spins, exchanges and
-variables with three or more values run as before; variables with two values run as spins and take them where their
-couplings are sparse.
+partial ones and the cold move. They were found to help on planar max-cut graphs and were not shown to lose on
+toroidal and random ones. They run only where `run()` has chosen the sparse kernel for the couplings, a condition
+chosen after reading them on dense spin glasses and on quadratic assignment, where they showed no gain; sparse problems
+other than max-cut graphs have not been read. Dense spins, exchanges and variables with three or more values run as
+before; variables with two values run as spins and take them where their couplings are sparse.
 
 **The restarts' length** is the one lever the problem does not read. It is a property of the landscape, not of the
 budget. Where the fold compounds, where most restarts improve the best state through the fold and the re-anneal, a

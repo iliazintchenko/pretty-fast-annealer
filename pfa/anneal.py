@@ -338,8 +338,8 @@ def run(
     (one slice from beta = 0; on the sparse kernel two more restarts melt
     it only part way, from a point down the schedule) and anneals again
     over the same range, its slices shared among the doublings in
-    proportion to the weight that froze in each, so the time goes where the energy is decided and none to the
-    tail of light spins; the restart costs what the scan cost, and the budget
+    proportion to the weight that froze in each, so the time goes where
+    the energy is decided and none to the tail of light spins; the restart costs what the scan cost, and the budget
     buys their number. After each anneal the best state takes from the
     anneal's lowest states (one per half of its slices) every cluster of
     spins that they have lower: the spins on which two states differ fall
