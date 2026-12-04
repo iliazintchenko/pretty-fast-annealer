@@ -191,6 +191,13 @@ _lib.pfa_colour_fresh.argtypes = _lib.pfa_colour_gen.argtypes   # the duet's fre
 _lib.pfa_colour_fresh.restype = ctypes.c_long
 _lib.pfa_colour_patience.restype = ctypes.c_int
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
+# cover()'s presolve: reduce (V, E, the edges' ends, the counts out (10)) -> a run; the kernel's edges out (its ends);
+# the lift (the run, the kernel's cover, the cover out); close
+_lib.pfa_mis_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64]
+_lib.pfa_mis_reduce.restype = ctypes.c_void_p
+_lib.pfa_mis_kernel.argtypes = [ctypes.c_void_p, _i32, _i32]
+_lib.pfa_mis_lift.argtypes = [ctypes.c_void_p, _i32, _i32]
+_lib.pfa_mis_close.argtypes = [ctypes.c_void_p]
 # the cover search, resumable: open (V, E, the edges' ends, the set in/out, the weights in/out, target, seed, the best cover out,
 # the lowest state out) -> a run; a slice (the run, steps in all, work) -> the best size, stats (10); close
 _lib.pfa_cover_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _u64, ctypes.c_int, ctypes.c_uint64, _i32, _i32]
@@ -2028,19 +2035,26 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
 
 
 COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
+COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce, cover.c) and searches only what is left
+COVER_KEEP = 0.5        # the guard: the reduced graph is searched only when it keeps at most this share of the vertices;
+                        # otherwise the whole graph is searched, exactly as with COVER_PRESOLVE = 0
 
 
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
           target: int = 0) -> tuple[int, np.ndarray]:
     """
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
-    than the largest index); the smallest set of vertices touching every edge is sought. Two moves share the budget
-    under the one loop, from the greedy cover: the two-stage exchange with edge weights at zero temperature, which runs
-    at a fixed set size, drops one vertex whenever every edge is covered and continues, and Andrade, Resende and
-    Werneck's iterated local search on the complement (see the README); each takes the other's better cover. num_steps
-    scales the budget: the run ends when its counted work reaches num_steps times that of one exchange step at the
-    greedy cover, so the exchange alone would make about num_steps steps, fewer where its steps grow dearer. A cover
-    of size target or smaller returns early. Returns (size, cover), cover one 0/1 per vertex.
+    than the largest index); the smallest set of vertices touching every edge is sought. First the graph is reduced
+    exactly (cover.c's pfa_mis_reduce: degrees 0, 1 and 2 with folding, and domination, to a fixed point); when the
+    reduced graph keeps at most COVER_KEEP of the vertices only it is searched, and its cover is lifted back; otherwise
+    the whole graph is, as without the presolve. A reduced graph with no edge left is solved exactly by the reductions.
+    Two moves share the budget under the one loop, from the greedy cover: the two-stage exchange with edge weights at
+    zero temperature, which runs at a fixed set size, drops one vertex whenever every edge is covered and continues,
+    and Andrade, Resende and Werneck's iterated local search on the complement (see the README); each takes the
+    other's better cover. num_steps scales the budget: the run ends when its counted work reaches num_steps times that
+    of one exchange step at the greedy cover of the graph searched, so the exchange alone would make about num_steps
+    steps, fewer where its steps grow dearer. A cover of size target or smaller returns early. Returns (size, cover),
+    cover one 0/1 per vertex.
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -2051,14 +2065,36 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     e = edges[edges[:, 0] != edges[:, 1]]
     e = np.unique(np.sort(e, axis=1), axis=0)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+    if COVER_PRESOLVE:
+        counts = np.zeros(10, dtype=np.int64)
+        run = _lib.pfa_mis_reduce(V, len(e), eu, ev, counts)
+        try:
+            k, ke = int(counts[0]), int(counts[1])
+            if k <= COVER_KEEP * V:
+                ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
+                _lib.pfa_mis_kernel(run, ku, kv)
+                if ke > 0:
+                    settled = V - int(counts[2]) - int(counts[3]) - k   # the cover: these and the kernel's cover
+                    _, kx = _cover(k, ku, kv, num_steps, seed, max(int(target) - settled, 0) if target > 0 else 0)
+                x = np.empty(V, dtype=np.int32)
+                _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
+                return int(x.sum()), x
+        finally:
+            _lib.pfa_mis_close(run)
+    return _cover(V, eu, ev, num_steps, seed, target)
+
+
+def _cover(V, eu, ev, num_steps, seed, target):
+    """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order"""
+    E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
-    _lib.pfa_cover_greedy(V, len(e), eu, ev, greedy)
-    inc, w = greedy.copy(), np.ones(len(e), dtype=np.uint64)
+    _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
+    inc, w = greedy.copy(), np.ones(E, dtype=np.uint64)
     best, low, arw_best, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
     g = np.random.default_rng(seed)
     kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
-    run = _lib.pfa_cover_open(V, len(e), eu, ev, inc, w, int(target), kseed, best, low)
-    arw = _lib.pfa_arw_open(V, len(e), eu, ev, greedy, aseed)
+    run = _lib.pfa_cover_open(V, E, eu, ev, inc, w, int(target), kseed, best, low)
+    arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
     budget = int(num_steps) * _lib.pfa_cover_step_work(run)
 
     def exchange(size, x, rng, left):   # the two-stage exchange, resumed for the slice the loop gives it

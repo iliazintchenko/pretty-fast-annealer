@@ -6,7 +6,9 @@ after a cover of one vertex, dropped to the empty set and its next step wrote ul
 exchange opened on the empty set (the greedy cover first, then the search); 600 small random graphs, every cover valid and none below
 the exact minimum; validation; the greedy start (pfa_cover_greedy's heap) equal to the scan it replaced, set for set, on
 412 graphs (ties, repeated edges, unsorted ends). Where the library has a presolve (COVER_PRESOLVE), these sections run with it off, so
-the search itself is tested. No data. Its first line names the pfa package it imported (keep it in the log).
+the search itself is tested. THE PRESOLVE (cover.c's pfa_mis_reduce): on 600 small graphs the kernel's maximum set by
+brute force, lifted, is a minimum cover; paths, cycles, stars and forests settled whole; cover() with it on, and with
+the guard open, valid and never below the minimum; the guard's whole search equal to the search without it. No data. Its first line names the pfa package it imported (keep it in the log).
 Usage: test_cover.py   (the library on PYTHONPATH)"""
 import os
 import random
@@ -225,4 +227,127 @@ for label, V, e in GREEDY:
     assert got.tolist() == want, f"the greedy start, {label}: {int(got.sum())} vertices, the scan's {sum(want)}"
     assert is_cover(np.array(e, dtype=np.int64).reshape(-1, 2), got)
 print(f"the greedy start: equal to the scan's set on {len(GREEDY)} graphs (ties to the lowest index)")
+
+
+# 6. the presolve (cover.c's pfa_mis_reduce, round 58): the kernel's maximum independent set, by brute force, lifted
+# back is a minimum cover of the graph (the reductions exact, the lift right); forests and cycles are settled whole;
+# cover() with the presolve on, and with the guard open (COVER_KEEP = 1), gives valid covers, none below the minimum;
+# where the guard sends the graph whole, cover() is the search without the presolve, bit for bit
+def mis_set(adj):
+    best = [set()]
+
+    def go(g, s):
+        if len(s) + len(g) <= len(best[0]):
+            return
+        if not g:
+            best[0] = set(s)
+            return
+        v = max(g, key=lambda x: (len(g[x]), str(x)))
+        if not g[v]:
+            best[0] = s | set(g)
+            return
+        rm = g[v] | {v}
+        go({u: nb - rm for u, nb in g.items() if u not in rm}, s | {v})
+        go({u: nb - {v} for u, nb in g.items() if u != v}, s)
+    go({v: set(nb) for v, nb in adj.items()}, set())
+    return best[0]
+
+
+def reduced(n, e):
+    """the reductions, the kernel's maximum set by brute force, the lift: (the edges as cover() makes them, counts, cover)"""
+    e = np.unique(np.sort(np.asarray(e, dtype=np.int64).reshape(-1, 2), axis=1), axis=0)
+    eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+    counts = np.zeros(10, dtype=np.int64)
+    run = L.pfa_mis_reduce(n, len(e), eu, ev, counts)
+    try:
+        k, ke = int(counts[0]), int(counts[1])
+        ku, kv = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32)
+        L.pfa_mis_kernel(run, ku, kv)
+        pairs = list(zip(ku.tolist(), kv.tolist()))
+        assert all(0 <= a < b < k for a, b in pairs) and pairs == sorted(set(pairs)), "the kernel's edges: u < v, once, in order"
+        kadj = {i: set() for i in range(k)}
+        for a, b in pairs:
+            kadj[a].add(b)
+            kadj[b].add(a)
+        assert all(len(nb) >= 3 for nb in kadj.values()), "a kernel vertex of degree 2 or less: not a fixed point"
+        S = mis_set(kadj)
+        kx = np.array([0 if i in S else 1 for i in range(k)], dtype=np.int32)
+        x = np.full(n, 7, dtype=np.int32)
+        L.pfa_mis_lift(run, kx, x)
+    finally:
+        L.pfa_mis_close(run)
+    assert set(np.unique(x).tolist()) <= {0, 1} and is_cover(e, x), "the lifted set is no cover"
+    assert n - int(x.sum()) == len(S) + int(counts[2]) + int(counts[3]), "MIS(G) = MIS(kernel) + taken + folds"
+    return e, counts, x
+
+
+def forest_cover(n, e):
+    """the minimum vertex cover of a forest: a leaf's neighbour into the cover, both out, again"""
+    adj = {v: set() for v in range(n)}
+    for a, b in e:
+        adj[a].add(b)
+        adj[b].add(a)
+    size = 0
+    while True:
+        leaf = next((v for v, nb in adj.items() if len(nb) == 1), None)
+        if leaf is None:
+            return size
+        u = next(iter(adj[leaf]))
+        size += 1
+        for z in (u, leaf):
+            for y in adj.pop(z):
+                if y in adj:
+                    adj[y].discard(z)
+
+
+kinds, settled_whole = {}, 0
+for seed in range(600):
+    G = small(seed)
+    n = len(G)
+    e = edges_of(G)
+    if len(e) == 0:
+        continue
+    want = n - mis_size(G)
+    e, counts, x = reduced(n, e)
+    assert int(x.sum()) == want, f"presolve, seed {seed}: the lifted cover {int(x.sum())}, the minimum {want}"
+    settled_whole += int(counts[0]) == 0
+    for name, i in (("deg0", 4), ("deg1", 5), ("triangle", 6), ("fold", 3), ("dominated", 7)):
+        kinds[name] = kinds.get(name, 0) + int(counts[i])
+assert all(kinds[name] > 0 for name in ("deg1", "triangle", "fold", "dominated")), f"a rule never fired: {kinds}"
+print(f"the presolve on 600 small graphs: the lifted cover at the minimum on every graph; settled whole on {settled_whole}; rules fired {kinds}")
+r = random.Random(5)
+for label, n, e in (("a path of 50", 50, [(i, i + 1) for i in range(49)]), ("a cycle of 31", 31, [(i, (i + 1) % 31) for i in range(31)]),
+                    ("a star of 40 leaves", 41, [(0, i) for i in range(1, 41)]),
+                    ("a random tree of 300", 300, [(r.randrange(v), v) for v in range(1, 300)]),
+                    ("a forest of two trees and isolated vertices", 60, [(r.randrange(v), v) for v in range(1, 25)] + [(25 + r.randrange(v), 25 + v) for v in range(1, 30)])):
+    want = (n + 1) // 2 if label.startswith("a cycle") else forest_cover(n, e)
+    e, counts, x = reduced(n, e)
+    assert int(counts[0]) == 0 and int(x.sum()) == want, f"presolve, {label}: kernel {int(counts[0])}, cover {int(x.sum())}, the minimum {want}"
+    size, x = pfa.cover(e, num_steps=2000, seed=1, vertices=n)
+    assert checked(e, n, size, x) == want, f"cover(), {label}: {size}, the minimum {want}"
+    print(f"the presolve, {label}: settled whole at the minimum {want}; cover() the same")
+for keep in (anneal.COVER_KEEP, 1.0):
+    anneal.COVER_KEEP, at_min = keep, 0
+    for seed in range(300):
+        G = small(seed)
+        n = len(G)
+        e = edges_of(G)
+        if len(e) == 0:
+            continue
+        want = n - mis_size(G)
+        for target in (0, want):
+            size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
+            assert checked(e, n, size, x) >= want, f"cover() with the presolve, COVER_KEEP {keep}, seed {seed}: {size} below {want}"
+            at_min += size == want
+    print(f"cover() with the presolve on, COVER_KEEP {keep}: 300 small graphs at targets 0 and the minimum, every cover valid, none below the minimum; at the minimum on {at_min} of the runs")
+anneal.COVER_KEEP = 0.5
+for label, n, e in (("the Petersen graph", 10, [(i, (i + 1) % 5) for i in range(5)] + [(i, i + 5) for i in range(5)] + [(5 + i, 5 + (i + 2) % 5) for i in range(5)]),
+                    ("a torus 8 x 8", 64, torus_edges(8))):
+    e = np.array(e, dtype=np.int64)
+    whole(0)
+    a = pfa.cover(e, num_steps=3000, seed=3, vertices=n)
+    whole(None)
+    b = pfa.cover(e, num_steps=3000, seed=3, vertices=n)
+    assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"{label}: the guard's whole search differs from the search without the presolve"
+    print(f"{label}: nothing reduced, the guard sends it whole: cover() equals the search without the presolve bit for bit ({a[0]})")
 print("ok: every test passed")
