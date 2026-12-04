@@ -960,7 +960,8 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   When what is left keeps at most half the vertices only it is searched and its cover lifted back; otherwise the whole
   graph is searched as before (`COVER_PRESOLVE = 0` turns the presolve off). On a large mesh of the field's benchmark
   the reductions leave a remnant small enough that the search reaches the proven optimum within a second, level with
-  KaMIS in quality though slower; where they barely reduce, the guard costs a negligible share of the budget. The
+  KaMIS in quality and not separated from it in time; where they barely reduce, the guard costs a negligible share of
+  the budget. The
   greedy start is drawn from a heap: the same cover as a scan of all scores at each pick, in near-linear time.
 
 The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's.
