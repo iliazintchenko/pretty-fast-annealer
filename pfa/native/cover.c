@@ -201,6 +201,15 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
     cov_init(&R->S, V, E, eu, ev, inc, w, seed);
     R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out;
     R->work = 6 * MEM_SEQ * (uint64_t)E + 8 * MEM_SEQ * (uint64_t)V + (uint64_t)E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);   // the adjacency built; the scores from the weights
+    // the empty set with edges uncovered has no vertex for a step to remove, and a level of zero holds no cover: the
+    // run first makes pfa_cover_greedy's cover from it (the vertex covering the most uncovered edges, ties to the
+    // lowest index, until every edge is covered), the start cover() gives every run, and searches from there
+    if (R->S.nc == 0)
+        while (R->S.nu > 0) {
+            int b = -1;
+            for (int v = 0; v < V; v++) if (!inc[v] && (b < 0 || R->S.ds[v] > R->S.ds[b])) b = v;
+            R->S.touch = 0; cov_add(&R->S, b); R->work += R->S.touch + (uint64_t)V * MEM_SEQ;   // the add; the scan of the scores
+        }
     memcpy(best_out, inc, V * sizeof(int));
     return R;
 }
@@ -217,7 +226,9 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
         if (S->nu < R->min_nu) { R->min_nu = S->nu; if (R->low_out) memcpy(R->low_out, S->inc, V * sizeof(int)); }
         if (S->nu == 0) {
             if (S->nc < R->best) { R->best = S->nc; R->best_step = S->step; memcpy(R->best_out, S->inc, V * sizeof(int)); }
-            if (S->nc <= R->target) { R->done = 1; break; }
+            // a cover of one vertex is a minimum (every edge needs one): no level below it to search. Dropping to the empty
+            // set left the next step nothing to remove, and its cov_remove of a stale clist[0] wrote ulist[E] and clist[-1]
+            if (S->nc <= R->target || S->nc == 1) { R->done = 1; break; }
             int v = cov_argmax_c(S);                              // one level down: drop the vertex of least loss
             R->work += (uint64_t)S->nc * MEM_SEQ;
             S->touch = 0; cov_remove(S, v); R->work += S->touch;

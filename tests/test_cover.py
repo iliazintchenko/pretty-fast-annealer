@@ -1,0 +1,160 @@
+"""cover()'s tests. THE SEARCH ON THE WHOLE GRAPH (cover.c's two-stage exchange and arw.c's local search under the one
+loop): the degenerate graphs (one edge; one edge among isolated vertices; a path of three; stars of 2, 6 and 50 leaves;
+K2 beside isolated vertices; self-loops only, an empty edge set after they are dropped; no rows at all, refused), each
+at targets 0 and 1 and three seeds, every cover of the minimum size and valid: round 57's fault (fab49dd's exchange,
+after a cover of one vertex, dropped to the empty set and its next step wrote ulist[E] and clist[-1]); a run of the
+exchange opened on the empty set (the greedy cover first, then the search); 600 small random graphs, every cover valid and none below
+the exact minimum; validation. Where the library has a presolve (COVER_PRESOLVE), these sections run with it off, so
+the search itself is tested. No data. Its first line names the pfa package it imported (keep it in the log).
+Usage: test_cover.py   (the library on PYTHONPATH)"""
+import os
+import random
+
+import numpy as np
+
+import pfa
+from pfa import anneal
+
+print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+L = anneal._lib
+PRESOLVE = getattr(anneal, "COVER_PRESOLVE", None)
+
+
+def whole(flag=0):
+    """the search on the whole graph (the presolve, where the library has one, off); whole(None) restores it"""
+    if PRESOLVE is not None:
+        anneal.COVER_PRESOLVE = PRESOLVE if flag is None else flag
+
+
+def is_cover(e, x):
+    return len(e) == 0 or bool((x[e[:, 0]] | x[e[:, 1]]).all())
+
+
+def checked(e, V, size, x):
+    x = np.asarray(x)
+    assert x.dtype == np.int32 and x.shape == (V,) and set(np.unique(x).tolist()) <= {0, 1}, "one 0/1 per vertex"
+    assert int(x.sum()) == size and is_cover(e, x), "a cover of its size"
+    return size
+
+
+def mis_size(adj):
+    best = [0]
+
+    def go(g, k):
+        if not g:
+            best[0] = max(best[0], k)
+            return
+        if k + len(g) <= best[0]:
+            return
+        v = max(g, key=lambda x: (len(g[x]), str(x)))
+        if not g[v]:
+            best[0] = max(best[0], k + len(g))
+            return
+        rm = g[v] | {v}
+        go({u: nb - rm for u, nb in g.items() if u not in rm}, k + 1)
+        go({u: nb - {v} for u, nb in g.items() if u != v}, k)
+    go({v: set(nb) for v, nb in adj.items()}, 0)
+    return best[0]
+
+
+def small(seed):
+    """seed % 3: 0 G(n, p), p in 0.1-0.6; 1 a random tree plus 0-3 chords; 2 a cycle plus 0-4 chords; n 6-18"""
+    r = random.Random(seed)
+    n = r.randint(6, 18)
+    adj = {v: set() for v in range(n)}
+
+    def add(a, b):
+        if a != b:
+            adj[a].add(b)
+            adj[b].add(a)
+    kind = seed % 3
+    if kind == 0:
+        p = r.uniform(0.1, 0.6)
+        for a in range(n):
+            for b in range(a + 1, n):
+                if r.random() < p:
+                    add(a, b)
+    elif kind == 1:
+        for v in range(1, n):
+            add(v, r.randrange(v))
+        for _ in range(r.randint(0, 3)):
+            add(r.randrange(n), r.randrange(n))
+    else:
+        for v in range(n):
+            add(v, (v + 1) % n)
+        for _ in range(r.randint(0, 4)):
+            add(r.randrange(n), r.randrange(n))
+    return adj
+
+
+def edges_of(adj):
+    return np.array(sorted((a, b) for a in adj for b in adj[a] if a < b), dtype=np.int64).reshape(-1, 2)
+
+
+# 1. the degenerate graphs, the search on the whole graph
+whole(0)
+DEGENERATE = (("one edge", 2, [[0, 1]], 1), ("one edge among isolated vertices", 5, [[3, 1]], 1),
+              ("a path of three", 3, [[0, 1], [1, 2]], 1), ("a star of 2 leaves, reversed ends", 3, [[2, 0], [1, 0]], 1),
+              ("a star of 6 leaves", 7, [[4, i] for i in range(7) if i != 4], 1),
+              ("a star of 50 leaves", 51, [[0, i] for i in range(1, 51)], 1),
+              ("K2 beside 10 isolated vertices", 12, [[7, 8]], 1),
+              ("a repeated edge", 4, [[1, 2], [2, 1], [1, 2]], 1),
+              ("self-loops only (no edge left)", 3, [[0, 0], [2, 2]], 0),
+              ("a path of four (minimum 2)", 4, [[0, 1], [1, 2], [2, 3]], 2),
+              ("a triangle (minimum 2)", 3, [[0, 1], [1, 2], [0, 2]], 2))
+for label, V, e, want in DEGENERATE:
+    e = np.array(e, dtype=np.int64)
+    ee = e[e[:, 0] != e[:, 1]]
+    for target in (0, 1):
+        for seed in (1, 2, 3):
+            size, x = pfa.cover(e, num_steps=5000, seed=seed, vertices=V, target=target)
+            assert checked(ee, V, size, x) == want, f"{label}, target {target}, seed {seed}: {size}, the minimum {want}"
+    print(f"{label}: cover {want} at targets 0 and 1, seeds 1-3")
+try:
+    pfa.cover(np.zeros((0, 2), dtype=np.int64), num_steps=10, seed=1, vertices=3)
+except ValueError as err:
+    print(f"no rows at all: ValueError: {err}")
+else:
+    raise AssertionError("no rows at all: no ValueError")
+
+# 2. the exchange opened on the empty set (pfa_cover_open accepts any set): it first makes the greedy cover
+for label, V, e, want in (("a star of 6 leaves", 7, [[4, i] for i in range(7) if i != 4], 1),
+                          ("a path of four", 4, [[0, 1], [1, 2], [2, 3]], 2), ("a 5-cycle", 5, [[i, (i + 1) % 5] for i in range(5)], 3),
+                          ("K4", 4, [[a, b] for a in range(4) for b in range(a + 1, 4)], 3)):
+    e = np.array(e, dtype=np.int32)
+    eu, ev = np.ascontiguousarray(e[:, 0]), np.ascontiguousarray(e[:, 1])
+    inc, w = np.zeros(V, dtype=np.int32), np.ones(len(e), dtype=np.uint64)
+    best, low, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
+    run = L.pfa_cover_open(V, len(e), eu, ev, inc, w, 0, 7, best, low)
+    try:
+        b = L.pfa_cover_slice(run, 2000, 1 << 62, st)
+    finally:
+        L.pfa_cover_close(run)
+    assert b == want and checked(e, V, int(best.sum()), best) == want, f"opened on the empty set, {label}: {b}, the minimum {want}"
+    print(f"the exchange opened on the empty set, {label}: best {b} = the minimum, {int(st[0])} steps")
+
+# 3. 600 small graphs: every cover valid, none below the minimum
+at_min = 0
+for seed in range(600):
+    G = small(seed)
+    n = len(G)
+    e = edges_of(G)
+    if len(e) == 0:
+        continue
+    want = n - mis_size(G)
+    size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n)
+    assert checked(e, n, size, x) >= want, f"seed {seed}: {size} below the minimum {want}"
+    at_min += size == want
+whole(None)
+print(f"600 small graphs, the search on the whole graph: every cover valid; at the minimum on {at_min}")
+
+# 4. validation
+for label, args, kw in (("edges 1-D", (np.array([0, 1]),), {}), ("a negative index", (np.array([[0, -1]]),), {}),
+                        ("vertices too few", (np.array([[0, 3]]),), dict(vertices=3))):
+    try:
+        pfa.cover(*args, **kw)
+    except ValueError as err:
+        print(f"ValueError on {label}: {err}")
+    else:
+        raise AssertionError(f"no ValueError on {label}")
+print("ok: every test passed")
