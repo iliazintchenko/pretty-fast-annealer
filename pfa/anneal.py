@@ -335,9 +335,10 @@ def run(
     the coupling weight (sum of |J| and |h| per spin) carried by the spins
     that still move between slices; it ends two doublings after that share
     has fallen under a tenth. Each restart then melts the best state so far
-    (one slice from beta = 0) and anneals again over the same range, its
-    slices shared among the doublings in proportion to the weight that froze
-    in each, so the time goes where the energy is decided and none to the
+    (one slice from beta = 0; on the sparse kernel two more restarts melt
+    it only part way, from a point down the schedule) and anneals again
+    over the same range, its slices shared among the doublings in
+    proportion to the weight that froze in each, so the time goes where the energy is decided and none to the
     tail of light spins; the restart costs what the scan cost, and the budget
     buys their number. After each anneal the best state takes from the
     anneal's lowest states (one per half of its slices) every cluster of
@@ -551,6 +552,7 @@ def _fold_into(fold, energy, state, others):
 K = 2       # slices per doubling of beta in the scan
 W = 8       # sweeps per slice: a slice is W moves per variable, one kernel call
 STILL = 2   # doublings with under a tenth of the weight moving that end the scan
+PARTIAL = ((1, 3), (2, 3))   # added restart moves, on the sparse spin kernel only: (k, d) melts the best to edge k * len(grid) // d of the grid
 
 
 def _profile(walk_from, x0, scale, weight, budget, spent):
@@ -610,11 +612,15 @@ def _schedule(betas, mob, slices):
     return grid
 
 
-def _restart(walk_from, x, grid):
-    """One anneal from x: a melt slice from beta = 0 to the grid's first edge, then the grid. The lowest states of
-    the two halves of its slices, as (energy, state), and the steps used."""
+def _restart(walk_from, x, grid, edge=None):
+    """One anneal from x: a melt slice from beta = 0 to the grid's first edge, then the grid; with edge, a partial
+    melt: the slices grid[edge:] from x. The lowest states of the two halves of its slices, as (energy, state), and
+    the steps used."""
     walk = walk_from(x)
-    lows = [walk.step(0.0, grid[0][0])] + [walk.step(b0, b1) for b0, b1 in grid]
+    if edge is None:
+        lows = [walk.step(0.0, grid[0][0])] + [walk.step(b0, b1) for b0, b1 in grid]
+    else:
+        lows = [walk.step(b0, b1) for b0, b1 in grid[edge:]]
     k = len(lows)
     states = [min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0])]
     return [(e, st.copy()) for e, st in states], walk.spent()
@@ -811,7 +817,7 @@ def _pool_step(problem, restarts):
     return go
 
 
-def _solve(problem, budget, rng, more=None):
+def _solve(problem, budget, rng, more=None, partial=()):
     """run()'s move, for the loop (_drive), on a problem object (_Spins, _Cats, _Swap): the scan from a random start,
     a doubling of beta at a time (the move is cut, so the loop can stop it between doublings), then restarts of the
     scan's length, each melted from the best state and annealed on the scan's schedule, its lowest states folded into
@@ -825,14 +831,14 @@ def _solve(problem, budget, rng, more=None):
     scan = _profile(walk_from, x0, problem.scale(x0), problem.weight, budget, spent)
     after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
 
-    def restart(energy, x_best, rng):
-        states, steps = _restart(walk_from, x_best, after["grid"])
+    def restart(energy, x_best, rng, depth=None):
+        states, steps = _restart(walk_from, x_best, after["grid"], None if depth is None else depth[0] * len(after["grid"]) // depth[1])
         states.append((energy, x_best))
         energy, x_best = _folded(problem.fold, states)
         energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, after["steps_for"], energy, x_best, states)
         return energy, x_best, steps + re_steps   # the re-anneals are paid for in the same currency
 
-    def go(energy, x, rng, left):
+    def go(energy, x, rng, left, depth=None):
         done = 0
         while done == 0 or done < left:
             if not after:   # the scan: one doubling more, or its end
@@ -853,7 +859,7 @@ def _solve(problem, budget, rng, more=None):
                 continue
             if spent[0] + after["L"] > budget:   # a restart that would not fit is not made
                 break
-            energy, x, w = restart(energy, x, rng)
+            energy, x, w = restart(energy, x, rng, depth)
             spent[0] += w
             done += w
         return energy, x, done
@@ -873,7 +879,8 @@ def _solve(problem, budget, rng, more=None):
             return taken, w
 
         moves.append(_Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
-    return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if more is not None else 0)[1]
+    moves += [_Move(lambda e, x, r, left, d=d: go(e, x, r, left, d), cut=True) for d in partial]   # partial restarts, if given
+    return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if len(moves) > 1 else 0)[1]
 
 
 class _Slicer:
@@ -1086,7 +1093,7 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure):
             s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
         return s
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
-    return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=_cold_move))
+    return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=_cold_move, partial=PARTIAL if problem.sparse else ()))
 
 
 def _presolve(couplings, fields):

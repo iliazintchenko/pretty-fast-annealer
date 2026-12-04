@@ -123,13 +123,23 @@ does not read the end, since the walk's energy settles within one slice at every
 restarts on what froze, which tells structured landscapes from unstructured ones but not where the decisions stop.
 
 **Restarts.** The first anneal is the scan itself. Each later one, a restart, starts from the best state so far,
-melts it in one slice from β = 0 to the hot edge of the range, and anneals on the schedule. Melting fully beats every
-partial reheat: a restart's descent is not gain on the best state until its last slices, and a reheat to the typical
+melts it in one slice from β = 0 to the hot edge of the range, and anneals on the schedule. As the one restart,
+melting fully beats every partial reheat: a restart's descent is not gain on the best state until its last slices, and a reheat to the typical
 field already half-melts the best state, whose fields are two to three times the random start's. A restart costs what
 the scan cost, one pass over the freezing range at the scan's resolution, and the budget buys their number and pays
 for the re-anneals after them in the same steps: a budget of ten passes buys a few restarts, a budget of a hundred
 buys fifty or more. After every anneal its two lowest states fold into the best state and the variables that still
 differ are annealed again (see Recombination).
+
+**Partial restarts.** On spins stored sparsely, two partial restarts run beside the full one. Each takes the best
+state, skips the melt and the hottest part of the schedule, and anneals it from a point part of the way down, one from
+higher than the other. A partial restart keeps more of the best state than a full melt and costs less, so it searches
+near the best where a full restart scatters; the loop's shares by gain divide the time among the full restart, the
+partial ones and the cold move. They were found to help on planar max-cut graphs and not to lose on toroidal and
+random ones. They run only where `run()` has chosen the sparse kernel for the couplings, a condition chosen after
+reading them on dense spin glasses and on quadratic assignment, where they showed no gain. Dense spins, exchanges and
+variables with three or more values run as before; variables with two values run as spins and take them where their
+couplings are sparse.
 
 **The restarts' length** is the one lever the problem does not read. It is a property of the landscape, not of the
 budget. Where the fold compounds, where most restarts improve the best state through the fold and the re-anneal, a
@@ -284,7 +294,8 @@ lane can hold more of the cycle than the newest. Lanes are a class's choice: pro
 Every class runs under it. Max-SAT gives it four moves in three groups: the flips; the conflict-driven moves with,
 once Polosat is over, the cost bound beside them; and the fold of the good assignments the others leave behind.
 Max-SAT is the one class that names groups. Spins give it two moves, the scan and the restarts from the best (one
-move, the scan its first slices) and a cold trajectory (see The cold move). Variables with several values,
+move, the scan its first slices) and a cold trajectory (see The cold move), and on the sparse kernel two partial
+restarts besides (see Partial restarts). Variables with several values,
 exchanges, tours, routes, shops and colourings give it one move each from `anneal.py` (a restart from the best, a
 step of the pool, a generation of the colouring duet). Colourings' restarts are the loop's stall (see Colourings).
 Covers give it two moves, the exchange and a search on the complement (see Covers), each a kernel the loop cuts into
@@ -1355,7 +1366,8 @@ routes vehicles from a depot to random customers, `examples/shop.py` schedules a
 covers the edges of a random graph with few vertices, `examples/maxsat.py` satisfies random hard clauses while
 falsifying few soft ones, and `examples/throughput.py` measures steps per second.
 
-`tests/` holds a test of each class, `tests/test_<class>.py`, and of the one loop, `tests/test_drive.py`, each run from
+`tests/` holds a test of each class, `tests/test_<class>.py`, of `run()`'s moves, `tests/test_run.py`, and of the one
+loop, `tests/test_drive.py`, each run from
 the repository root as `PYTHONPATH=. python tests/test_locate.py`: its first line names the `pfa` it imported and its
 last is "ok: every test passed". The tests that read instances take their folder from a variable, `PFA_LOCATE_DATA`
 (UflLib's gs250a-1) and `PFA_PROJECT_DATA` (PSPLIB's j120), and stop with its name when it is not set.
