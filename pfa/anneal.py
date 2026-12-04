@@ -195,6 +195,9 @@ _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 # the lift (the run, the kernel's cover, the cover out); close
 _lib.pfa_mis_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64]
 _lib.pfa_mis_reduce.restype = ctypes.c_void_p
+# the same with flags (1: the unconfined rule too) and counts (11: the eleventh, the vertices that rule removed)
+_lib.pfa_mis_reduce2.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, ctypes.c_int]
+_lib.pfa_mis_reduce2.restype = ctypes.c_void_p
 _lib.pfa_mis_kernel.argtypes = [ctypes.c_void_p, _i32, _i32]
 _lib.pfa_mis_lift.argtypes = [ctypes.c_void_p, _i32, _i32]
 _lib.pfa_mis_close.argtypes = [ctypes.c_void_p]
@@ -2048,9 +2051,8 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
 
 
 COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
-COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce, cover.c) and searches only what is left
-COVER_KEEP = 0.5        # the guard: the reduced graph is searched only when it keeps at most this share of the vertices;
-                        # otherwise the whole graph is searched, exactly as with COVER_PRESOLVE = 0
+COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce2, cover.c) and searches only what is left
+COVER_UNCONFINED = 1    # 1: the presolve also removes unconfined vertices (pfa_mis_reduce2); 0: the presolve as before
 COVER_REGION = 1        # 1: the Konig region move is the search's third move; 0: the search as before it (two moves)
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
 
@@ -2060,9 +2062,10 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     """
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
     than the largest index); the smallest set of vertices touching every edge is sought. First the graph is reduced
-    exactly (cover.c's pfa_mis_reduce: degrees 0, 1 and 2 with folding, and domination, to a fixed point); when the
-    reduced graph keeps at most COVER_KEEP of the vertices only it is searched, and its cover is lifted back; otherwise
-    the whole graph is, as without the presolve. A reduced graph with no edge left is solved exactly by the reductions.
+    exactly (cover.c's pfa_mis_reduce2: degrees 0, 1 and 2 with folding, domination and, with COVER_UNCONFINED (the
+    default), the unconfined rule, to a fixed point; COVER_UNCONFINED = 0 gives the presolve without it); the reduced
+    graph is searched and its cover lifted back, however much of the graph it keeps. A reduced graph with no edge left
+    is solved exactly by the reductions.
     Three moves share the budget under the one loop, from the greedy cover of the graph searched: the two-stage
     exchange with edge weights at zero temperature, which runs at a fixed set size, drops one vertex whenever every edge
     is covered and continues; Andrade, Resende and Werneck's iterated local search on the complement (see the README);
@@ -2088,21 +2091,20 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     e = np.unique(np.sort(e, axis=1), axis=0)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     if COVER_PRESOLVE:
-        counts = np.zeros(10, dtype=np.int64)
-        run = _lib.pfa_mis_reduce(V, len(e), eu, ev, counts)
+        counts = np.zeros(11, dtype=np.int64)
+        run = _lib.pfa_mis_reduce2(V, len(e), eu, ev, counts, 1 if COVER_UNCONFINED else 0)
         try:
             k, ke = int(counts[0]), int(counts[1])
-            if k <= COVER_KEEP * V:
-                ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
-                _lib.pfa_mis_kernel(run, ku, kv)
-                settled = V - int(counts[2]) - int(counts[3]) - k   # the cover: these and the kernel's cover
-                if books is not None:
-                    books["presolve"] = (k, ke, settled)
-                if ke > 0:
-                    _, kx = _cover(k, ku, kv, num_steps, seed, max(int(target) - settled, 0) if target > 0 else 0, books)
-                x = np.empty(V, dtype=np.int32)
-                _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
-                return int(x.sum()), x
+            ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
+            _lib.pfa_mis_kernel(run, ku, kv)
+            settled = V - int(counts[2]) - int(counts[3]) - k   # the cover: these and the kernel's cover
+            if books is not None:
+                books["presolve"] = (k, ke, settled)
+            if ke > 0:
+                _, kx = _cover(k, ku, kv, num_steps, seed, max(int(target) - settled, 0) if target > 0 else 0, books)
+            x = np.empty(V, dtype=np.int32)
+            _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
+            return int(x.sum()), x
         finally:
             _lib.pfa_mis_close(run)
     return _cover(V, eu, ev, num_steps, seed, target, books)

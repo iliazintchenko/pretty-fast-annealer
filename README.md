@@ -956,9 +956,10 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   one exchange step at the greedy cover, so the same `num_steps` can take longer than the exchange alone did.
 - **The presolve.** Before any search the graph is reduced exactly (`cover.c`), with the cheap rules among KaMIS's
   reductions: a vertex of degree 0 or 1 joins the independent set, one of degree 2 joins beside an adjacent pair or is
-  folded with its two neighbours into one vertex, and a vertex whose closed neighbourhood holds a neighbour's is
-  dropped, to a fixed point. When what is left keeps at most half the vertices only it is searched and its cover lifted
-  back; otherwise the whole graph is searched as before (`COVER_PRESOLVE = 0` turns the presolve off). On a large mesh
+  folded with its two neighbours into one vertex, a vertex whose closed neighbourhood holds a neighbour's is dropped,
+  and so is an unconfined vertex (Xiao and Nagamochi), one that some maximum independent set leaves out, rechecked
+  after the first pass only where a neighbourhood changed; all to a fixed point. What is left is always searched and
+  its cover lifted back (`COVER_PRESOLVE = 0` turns the presolve off, `COVER_UNCONFINED = 0` the last rule). On a large mesh
   of the field's benchmark the reductions leave a remnant small enough that the search reaches the proven optimum
   within a second, level with KaMIS in quality and not separated from it in time; where they barely reduce, the
   attempt costs a negligible share of the budget. The greedy start is drawn from a heap: the same cover as a scan of

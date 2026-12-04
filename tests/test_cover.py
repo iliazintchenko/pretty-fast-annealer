@@ -8,9 +8,11 @@ the exact minimum; validation; the greedy start (pfa_cover_greedy's heap) equal 
 412 graphs (ties, repeated edges, unsorted ends); the exchange opened on the empty set, its greedy cover from the same heap by the
 run's own weights (unit, small with zeros and ties, wide), equal to a scan's set for set on the same 412 graphs. Where the library has a presolve (COVER_PRESOLVE), these sections run with it off, so
 the search itself is tested. THE PRESOLVE (cover.c's pfa_mis_reduce): on 600 small graphs the kernel's maximum set by
-brute force, lifted, is a minimum cover; paths, cycles, stars and forests settled whole; cover() with it on, and with
-the guard open, valid and never below the minimum; the guard's whole search equal to the search without it. THE REGION
-MOVE (cover_region.c, where the library has COVER_REGION; sections 1, 3 and 6 run with it on, its default): with it off,
+brute force, lifted, is a minimum cover; paths, cycles, stars and forests settled whole; cover() with it on valid and
+never below the minimum; where nothing reduces, the kernel's search equal to the search without it. THE REGION
+MOVE (cover_region.c, where the library has COVER_REGION; sections 1, 3 and 6 run with it on, its default; section 8, THE
+UNCONFINED RULE (pfa_mis_reduce2, where the library has it): exact and lifted right by brute force on small graphs where it
+fires, at least 20, and with it off pfa_mis_reduce's run in every count and edge): with it off,
 the search equal bit for bit to the two-move search it was added to; the move alone exact on connected bipartite graphs
 at the whole scale, never losing and valid on small graphs with odd cycles, through a grid's wall to its maximum;
 cover() with it on the reduced path, at the minimum, its books. No data. Its first line names the pfa package it imported (keep it in the log).
@@ -283,8 +285,8 @@ print(f"the exchange opened on the empty set: its greedy cover equal to the scan
 
 # 6. the presolve (cover.c's pfa_mis_reduce, round 58): the kernel's maximum independent set, by brute force, lifted
 # back is a minimum cover of the graph (the reductions exact, the lift right); forests and cycles are settled whole;
-# cover() with the presolve on, and with the guard open (COVER_KEEP = 1), gives valid covers, none below the minimum;
-# where the guard sends the graph whole, cover() is the search without the presolve, bit for bit
+# cover() with the presolve on gives valid covers, none below the minimum; where nothing reduces, the kernel is the
+# graph numbered alike and cover() is the search without the presolve, bit for bit
 def mis_set(adj):
     best = [set()]
 
@@ -378,21 +380,19 @@ for label, n, e in (("a path of 50", 50, [(i, i + 1) for i in range(49)]), ("a c
     size, x = pfa.cover(e, num_steps=2000, seed=1, vertices=n)
     assert checked(e, n, size, x) == want, f"cover(), {label}: {size}, the minimum {want}"
     print(f"the presolve, {label}: settled whole at the minimum {want}; cover() the same")
-for keep in (anneal.COVER_KEEP, 1.0):
-    anneal.COVER_KEEP, at_min = keep, 0
-    for seed in range(300):
-        G = small(seed)
-        n = len(G)
-        e = edges_of(G)
-        if len(e) == 0:
-            continue
-        want = n - mis_size(G)
-        for target in (0, want):
-            size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
-            assert checked(e, n, size, x) >= want, f"cover() with the presolve, COVER_KEEP {keep}, seed {seed}: {size} below {want}"
-            at_min += size == want
-    print(f"cover() with the presolve on, COVER_KEEP {keep}: 300 small graphs at targets 0 and the minimum, every cover valid, none below the minimum; at the minimum on {at_min} of the runs")
-anneal.COVER_KEEP = 0.5
+at_min = 0
+for seed in range(300):
+    G = small(seed)
+    n = len(G)
+    e = edges_of(G)
+    if len(e) == 0:
+        continue
+    want = n - mis_size(G)
+    for target in (0, want):
+        size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
+        assert checked(e, n, size, x) >= want, f"cover() with the presolve, seed {seed}: {size} below {want}"
+        at_min += size == want
+print(f"cover() with the presolve on: 300 small graphs at targets 0 and the minimum, every cover valid, none below the minimum; at the minimum on {at_min} of the runs")
 for label, n, e in (("the Petersen graph", 10, [(i, (i + 1) % 5) for i in range(5)] + [(i, i + 5) for i in range(5)] + [(5 + i, 5 + (i + 2) % 5) for i in range(5)]),
                     ("a torus 8 x 8", 64, torus_edges(8))):
     e = np.array(e, dtype=np.int64)
@@ -400,8 +400,8 @@ for label, n, e in (("the Petersen graph", 10, [(i, (i + 1) % 5) for i in range(
     a = pfa.cover(e, num_steps=3000, seed=3, vertices=n)
     whole(None)
     b = pfa.cover(e, num_steps=3000, seed=3, vertices=n)
-    assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"{label}: the guard's whole search differs from the search without the presolve"
-    print(f"{label}: nothing reduced, the guard sends it whole: cover() equals the search without the presolve bit for bit ({a[0]})")
+    assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"{label}: the kernel's search differs from the search without the presolve"
+    print(f"{label}: nothing reduced, the kernel is the graph: cover() equals the search without the presolve bit for bit ({a[0]})")
 
 
 # 7. the region move (cover_region.c, round 59), where the library has it (COVER_REGION): with it off, the search is the
@@ -504,8 +504,8 @@ def greedy_of(V, eu, ev):
 PETERSEN = [(i, (i + 1) % 5) for i in range(5)] + [(i, i + 5) for i in range(5)] + [(5 + i, 5 + (i + 2) % 5) for i in range(5)]
 if REGION is not None:
     # 7a. the move off: the search equal to the two-move search bit for bit, its loop's books included, on up to 120
-    # small-graph runs at targets 0 and the minimum, and through cover() (the presolve off, and on: the guard's whole
-    # path and the reduced path), G(500, 0.05) among them (a graph where both moves fall)
+    # small-graph runs at targets 0 and the minimum, and through cover() (the presolve off, and on: a kernel that is the
+    # whole graph and a reduced one), G(500, 0.05) among them (a graph where both moves fall)
     anneal.COVER_REGION, same = 0, 0
     for seed in range(60):
         G = small(seed)
@@ -520,7 +520,7 @@ if REGION is not None:
             same += 1
     r = random.Random(9)
     for label, n, e, flags in (("the Petersen graph", 10, PETERSEN, (0, None)), ("a torus 8 x 8", 64, torus_edges(8), (0, None)),
-                               ("a torus 12 x 12", 144, torus_edges(12), (0, None)),   # nothing reduces: the guard's whole path
+                               ("a torus 12 x 12", 144, torus_edges(12), (0, None)),   # nothing reduces: the kernel is the graph
                                ("G(300, 0.02)", 300, [(a, b) for a in range(300) for b in range(a + 1, 300) if r.random() < 0.02], (0,)),
                                ("G(500, 0.05)", 500, [(a, b) for a in range(500) for b in range(a + 1, 500) if r.random() < 0.05], (0,))):
         e, eu, ev = as_searched(e)
@@ -620,4 +620,80 @@ if REGION is not None:
             size, x = anneal._cover(n, eu, ev, 3000, seed, 0)
             checked(e, n, size, x)
         print(f"_cover, positional, the region move on, {label}: valid at seeds 1-3")
+
+# 8. the unconfined rule (cover.c's pfa_mis_reduce2 with flag 1, round 62), where the library has it: on small graphs where
+# it fires, the kernel's maximum set by brute force, lifted, is a minimum cover (the reductions exact, the lift right);
+# with flag 0, every count and kernel edge equal to pfa_mis_reduce's; cover() with COVER_UNCONFINED 1 and 0 valid and never
+# below the minimum. The fires are counted and must reach 20 (the rule exercised).
+if hasattr(L, "pfa_mis_reduce2") and hasattr(anneal, "COVER_UNCONFINED"):
+    def reduced2(n, e, flag):
+        e = np.unique(np.sort(np.asarray(e, dtype=np.int64).reshape(-1, 2), axis=1), axis=0)
+        eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+        counts = np.zeros(11, dtype=np.int64)
+        run = L.pfa_mis_reduce2(n, len(e), eu, ev, counts, flag)
+        try:
+            k, ke = int(counts[0]), int(counts[1])
+            ku, kv = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32)
+            L.pfa_mis_kernel(run, ku, kv)
+            kadj = {i: set() for i in range(k)}
+            for a, b in zip(ku.tolist(), kv.tolist()):
+                kadj[a].add(b)
+                kadj[b].add(a)
+            S = mis_set(kadj)
+            kx = np.array([0 if i in S else 1 for i in range(k)], dtype=np.int32)
+            x = np.full(n, 7, dtype=np.int32)
+            L.pfa_mis_lift(run, kx, x)
+        finally:
+            L.pfa_mis_close(run)
+        return e, counts, ku, kv, x, len(S)
+
+    def three_partners(seed):
+        r = random.Random(80_000 + seed)
+        n = r.randint(10, 18)
+        adj = {v: set() for v in range(n)}
+        for v in range(n):
+            for _ in range(3):
+                u = r.randrange(n)
+                if u != v:
+                    adj[v].add(u)
+                    adj[u].add(v)
+        return adj
+
+    fires, n_graphs, fired = 0, 0, []
+    for seed in range(900):
+        G = small(seed) if seed % 3 == 0 else three_partners(seed)
+        n = len(G)
+        e = edges_of(G)
+        if len(e) == 0:
+            continue
+        n_graphs += 1
+        want = n - mis_size(G)
+        e0, c0, ku0, kv0, x0, _ = reduced2(n, e, 0)
+        counts = np.zeros(10, dtype=np.int64)
+        run = L.pfa_mis_reduce(n, len(e0), np.ascontiguousarray(e0[:, 0], dtype=np.int32), np.ascontiguousarray(e0[:, 1], dtype=np.int32), counts)
+        try:
+            kk, kv_old = np.empty(int(counts[1]), dtype=np.int32), np.empty(int(counts[1]), dtype=np.int32)
+            L.pfa_mis_kernel(run, kk, kv_old)
+        finally:
+            L.pfa_mis_close(run)
+        assert c0[:10].tolist() == counts.tolist() and c0[10] == 0 and np.array_equal(kk, ku0) and np.array_equal(kv_old, kv0), \
+            f"the unconfined rule off, graph {seed}: not pfa_mis_reduce's run"
+        e1, c1, ku1, kv1, x1, ks = reduced2(n, e, 1)
+        assert set(np.unique(x1).tolist()) <= {0, 1} and is_cover(e1, x1), f"the unconfined rule, graph {seed}: the lift is no cover"
+        assert int(x1.sum()) == want, f"the unconfined rule, graph {seed}: the lifted cover {int(x1.sum())}, the minimum {want}"
+        assert n - int(x1.sum()) == ks + int(c1[2]) + int(c1[3]), f"the unconfined rule, graph {seed}: MIS(G) != MIS(kernel) + taken + folds"
+        if c1[10] > 0:
+            fires += 1
+            fired.append((seed, n, e, want))
+    assert fires >= 20, f"the unconfined rule fired on {fires} graphs only: not exercised"
+    print(f"the unconfined rule: exact and lifted right on {n_graphs} small graphs, fired on {fires}; with it off, pfa_mis_reduce's run on every one")
+    was = anneal.COVER_UNCONFINED
+    for flag in (1, 0):
+        anneal.COVER_UNCONFINED = flag
+        for seed, n, e, want in fired[:60]:
+            for target in (0, want):
+                size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
+                assert checked(e, n, size, x) >= want, f"cover() with COVER_UNCONFINED {flag}, graph {seed}: {size} below {want}"
+    anneal.COVER_UNCONFINED = was
+    print(f"cover() with COVER_UNCONFINED 1 and 0: {min(60, len(fired))} graphs where the rule fires, targets 0 and the minimum, every cover valid, none below the minimum")
 print("ok: every test passed")
