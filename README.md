@@ -983,9 +983,15 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   no loss was found.
   Short censuses found little for it elsewhere: almost no walls in a colouring search's states, and none in the late
   states of max-cut runs on ±1 tori, where the anneal removes the early ones; the move itself was not run in either.
+- **An exact crossover and a tree of merges, off by default (`COVER_POOL`).** Two covers are merged by keeping the
+  vertices they agree on and solving the rest, which is bipartite, exactly by a maximum matching. With `COVER_POOL`
+  set to a power of two, cover() runs that many short searches from the greedy start and merges them in pairs up a
+  binary tree, searching again from each merge. On road networks it reaches better covers than one long search in the
+  same time; on large meshes it has not been shown to, so it is opt-in.
 
 The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's;
-the third, with its phase step, rests on Kőnig's theorem. What is PFA's on covers is the layout the scan reads, the
+the third, with its phase step, and the crossover rest on Kőnig's theorem; a population combined by crossover is the
+lever of the field's own evolutionary solvers. What is PFA's on covers is the layout the scan reads, the
 budget as one number shared by the three moves under the one loop, and the measurement that a restart and a fold of
 the exchange's own states add nothing on this class.
 
