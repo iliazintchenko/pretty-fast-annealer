@@ -2143,32 +2143,28 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None):
     arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
     budget = int(num_steps) * _lib.pfa_cover_step_work(run)
 
-    def exchange(size, x, rng, left):   # the two-stage exchange, resumed for the slice the loop gives it
-        w0 = _lib.pfa_cover_counted(run)
-        b = _lib.pfa_cover_slice(run, 1 << 62, int(left), st)
-        work = _lib.pfa_cover_counted(run) - w0
-        return (b, best.copy(), work) if b < size else (size, x, work)
+    def kernel(counted, slice_, take, best_of):   # a resumable kernel, cut into the slices the loop gives it
+        def step(size, x, rng, left):
+            w0 = counted()
+            b = slice_(int(left))
+            work = counted() - w0
+            return (b, best_of(), work) if b < size else (size, x, work)
 
-    def exchange_take(size, x, rng):
-        w0 = _lib.pfa_cover_counted(run)
-        taken = _lib.pfa_cover_take(run, x)
-        return taken, _lib.pfa_cover_counted(run) - w0
+        def taken(size, x, rng):
+            w0 = counted()
+            t = take(x)
+            return t, counted() - w0
+        return _Move(step, take=taken, cut=True)
 
-    def ils(size, x, rng, left):        # the iterated local search on the complement, likewise
-        w0 = _lib.pfa_arw_counted(arw)
-        b = _lib.pfa_arw_slice(arw, int(left))
-        work = _lib.pfa_arw_counted(arw) - w0
-        if b < size:
-            _lib.pfa_arw_best(arw, arw_best)
-            return b, arw_best.copy(), work
-        return size, x, work
+    def arw_best_of():
+        _lib.pfa_arw_best(arw, arw_best)
+        return arw_best.copy()
 
-    def ils_take(size, x, rng):
-        w0 = _lib.pfa_arw_counted(arw)
-        taken = _lib.pfa_arw_take(arw, x)
-        return taken, _lib.pfa_arw_counted(arw) - w0
-
-    moves, region = [_Move(exchange, take=exchange_take, cut=True), _Move(ils, take=ils_take, cut=True)], None
+    moves = [kernel(lambda: _lib.pfa_cover_counted(run), lambda left: _lib.pfa_cover_slice(run, 1 << 62, left, st),   # the two-stage exchange
+                    lambda x: _lib.pfa_cover_take(run, x), best.copy),
+             kernel(lambda: _lib.pfa_arw_counted(arw), lambda left: _lib.pfa_arw_slice(arw, left),               # the local search on the complement
+                    lambda x: _lib.pfa_arw_take(arw, x), arw_best_of)]
+    region = None
     if COVER_REGION:   # its seed drawn after the other two's, so their runs open as without it
         region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
                                       COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
@@ -2176,21 +2172,12 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None):
             phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))
         region_best = np.empty(V, dtype=np.int32)
 
-        def solve(size, x, rng, left):   # region steps, resumed for the slice the loop gives it
-            w0 = _lib.pfa_region_counted(region)
-            b = _lib.pfa_region_slice(region, int(left))
-            work = _lib.pfa_region_counted(region) - w0
-            if b < size:
-                _lib.pfa_region_best(region, region_best)
-                return b, region_best.copy(), work
-            return size, x, work
+        def region_best_of():
+            _lib.pfa_region_best(region, region_best)
+            return region_best.copy()
 
-        def solve_take(size, x, rng):
-            w0 = _lib.pfa_region_counted(region)
-            taken = _lib.pfa_region_take(region, x)
-            return taken, _lib.pfa_region_counted(region) - w0
-
-        moves.append(_Move(solve, take=solve_take, cut=True))
+        moves.append(kernel(lambda: _lib.pfa_region_counted(region), lambda left: _lib.pfa_region_slice(region, left),   # region steps
+                            lambda x: _lib.pfa_region_take(region, x), region_best_of))
     try:   # the loop's clock: the moves' counted memory traffic, the openings included
         size, x = _drive((int(greedy.sum()), greedy, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw)
                           + (_lib.pfa_region_counted(region) if region is not None else 0)),
