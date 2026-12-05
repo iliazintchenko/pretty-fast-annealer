@@ -373,6 +373,7 @@ def run(
     seed: int = 42,
     tabu_lambda: float = 3.0,
     tabu_tenure: float = 0.25,
+    start: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Minimizes 0.5 * s @ couplings @ s + fields @ s over spins s = +-1, or
@@ -462,6 +463,10 @@ def run(
             rarely worth changing.
         tabu_tenure (float): How long a spin stays tabu, as a fraction of n flips; 0 turns the tabu
             off. Defaults to 0.25; rarely worth changing.
+        start (np.ndarray, optional): A state to begin from, in the form run() returns: +-1 spins, or with counts
+            the value of each variable, counts[v] of them at value v. The scan begins from it in place of a random
+            state (its temperatures are still read from a random one), so the state returned is never above it in
+            energy. Not taken with sizes. Defaults to None: a random start, as without it.
     Returns:
         np.ndarray: The lowest-energy state found: +-1 spins, or with sizes or counts the value of each variable.
     Raises:
@@ -511,14 +516,27 @@ def run(
         raise ValueError("tabu_lambda must be non-negative")
     if tabu_tenure < 0.0:
         raise ValueError("tabu_tenure must be non-negative")
+    if start is not None:
+        if sizes is not None:
+            raise ValueError("start is not taken with sizes")
+        start = np.asarray(start)
+        if start.shape != (couplings.shape[0],):
+            raise ValueError("start must hold one value per variable")
+        if counts is not None:
+            if not np.array_equal(start, np.round(start)) or np.any(start < 0) or np.any(start >= q):
+                raise ValueError("start must hold a value in 0 .. q - 1 for each variable")
+            if not np.array_equal(np.bincount(start.astype(np.int64), minlength=q), counts):
+                raise ValueError("start must hold counts[v] variables at each value v")
+        elif not np.all((start == 1) | (start == -1)):
+            raise ValueError("start must hold +1 or -1 for each spin")
     if counts is not None:
         fields = np.zeros((n, q)) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
-        return _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure)
+        return _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start)
     fields = np.zeros(couplings.shape[0]) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
     if sizes is not None:
         return _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure)
     form = _spin_form(couplings, len(fields))
-    return _run_spins(form, fields, num_steps, seed, tabu_lambda, tabu_tenure)
+    return _run_spins(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, start)
 
 
 def _sparse_is_faster(changed, size, spins):
@@ -870,7 +888,7 @@ def _pool_step(problem, restarts):
     return go
 
 
-def _solve(problem, budget, rng, more=None, partial=()):
+def _solve(problem, budget, rng, more=None, partial=(), start=None):
     """run()'s move, for the loop (_drive), on a problem object (_Spins, _Cats, _Swap): the scan from a random start,
     a doubling of beta at a time (the move is cut, so the loop can stop it between doublings), then restarts of the
     scan's length, each melted from the best state and annealed on the scan's schedule, its lowest states folded into
@@ -880,8 +898,11 @@ def _solve(problem, budget, rng, more=None, partial=()):
     Returns the best state as the kernels hold it."""
     walk_from = lambda x: problem.walk(x, rng)
     x0 = problem.start(rng)
+    scale = problem.scale(x0)   # read from the random state, with a start too: the same temperatures
+    if start is not None:
+        x0 = start   # the start in place of the random state: the scan's and the loop's best begin at it
     spent = [0]   # the run's work so far: the scan's doublings and the restarts (what a restart's fit is read on)
-    scan = _profile(walk_from, x0, problem.scale(x0), problem.weight, budget, spent)
+    scan = _profile(walk_from, x0, scale, problem.weight, budget, spent)
     after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
 
     def restart(energy, x_best, rng, depth=None):
@@ -1131,22 +1152,25 @@ def _cold_move(problem, rng):
     return _Move(go, take=take, cut=True, stalled=lambda: age[0] - low_at[0] >= low_at[0])
 
 
-def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure):
+def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start=None):
     """run() for spins, on validated input, with the couplings as _spin_form() returns them: the scan and restarts and
     the cold move, two moves of the one loop, the time between them the loop's shares by gain. Spins with two
     neighbours or fewer, and spins with three and no field, are first eliminated exactly (_presolve): the rest run,
-    with the whole budget, and the eliminated spins are then set from them."""
+    with the whole budget, and the eliminated spins are then set from them. A start, when given, is cut to the spins
+    that run; the cold move keeps its own random start."""
     pre = _presolve(couplings, fields)
     if pre is not None:
         keep, sub, subfields, order = pre
         s = np.ones(len(fields), dtype=np.int8)
         if len(keep):
-            s[keep] = _run_spins(_spin_form(sub, len(keep)), subfields, num_steps, seed, tabu_lambda, tabu_tenure)
+            s[keep] = _run_spins(_spin_form(sub, len(keep)), subfields, num_steps, seed, tabu_lambda, tabu_tenure,
+                                 None if start is None else start[keep])
         for v, h, nb in reversed(order):   # each at its best side given its neighbours, in reverse order
             s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
         return s
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
-    return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=_cold_move, partial=PARTIAL if problem.sparse else ()))
+    return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=_cold_move, partial=PARTIAL if problem.sparse else (),
+                                 start=None if start is None else start.astype(np.float32)))
 
 
 def _presolve(couplings, fields):
@@ -1558,14 +1582,15 @@ def _sparse_swap_is_faster(d, n, q, pairs):
     return (2 * d + 2) * (120e-9 * (q - 1) + 18e-9 * d) < 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
 
 
-def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure):
+def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None):
     """run() with counts, on validated input: the value of each variable."""
     n = len(fields)
     if np.count_nonzero(counts) < 2:                            # one value: nothing moves
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
     A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
-    return _solve(problem, num_steps, np.random.default_rng(seed)).astype(np.int64)
+    return _solve(problem, num_steps, np.random.default_rng(seed),
+                  start=None if start is None else start.astype(np.int32)).astype(np.int64)
 
 
 class _Swap:
