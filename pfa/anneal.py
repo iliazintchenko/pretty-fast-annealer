@@ -265,6 +265,11 @@ _lib.pfa_combine_close.argtypes = [ctypes.c_void_p]
 _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
                                   ctypes.c_uint64, ctypes.c_int, _u8, ctypes.c_void_p, ctypes.c_long, _f64]
 _lib.pfa_maxsat_solve.restype = ctypes.c_int64
+# set covering's exact presolve (presolve.c): m, n, CSR rows, CSC columns, costs, mutant (0), passes, candidate cap, seconds
+# (0: none), the rows' fate out (1 live), the columns' fate out (1 live, 2 fixed in), stats; returns 0
+_lib.pfa_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
+                                  ctypes.c_int, ctypes.c_double, _u8, _u8, _f64]
+_lib.pfa_scp_presolve.restype = ctypes.c_int
 _lib.pfa_shop_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, _i32]
 _lib.pfa_shop_start.restype = ctypes.c_int
 _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_long, _f64, _i64]
@@ -2076,6 +2081,7 @@ COVER_UNCONFINED = 1    # 1: the presolve also removes unconfined vertices (pfa_
 COVER_REGION = 1        # 1: the Konig region move is the search's third move; 0: the search as before it (two moves)
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
 COVER_POOL = 0          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: as before
+COVER_POOL_BACK = 0     # s > 0: the tree's best merged with its members after the root, s sweeps at most (_cover_back); 0: off
 
 
 def _rising(u, v):
@@ -2240,9 +2246,15 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
     log2 L levels: the members paired in order (1-2, 3-4, ...), each pair crossed by cover_region.c's pfa_combine (the
     parents' common vertices and a maximum independent set of their symmetric difference: never larger than either
     parent's cover) and the child run by _cover from it (start) for (B / 2d) / (the level's merges); the runs' bests are
-    the next level's members, to the root. Every run's work and every crossover's (pfa_combine_counted) is counted against
-    B. A cover of size target or smaller returns at once. books, when given, gets "pool": L, B, the leaves' sizes, and per
-    merge (the parents' sizes, the child's, the run's best, the level); and "spent". Returns the best cover seen."""
+    the next level's members, to the root. With COVER_POOL_BACK = s > 0 the best is then merged with each of the 2L - 2
+    members below the root (the leaves and the inner runs' bests, in the tree's order) by _cover_back, in s sweeps at most.
+    Every run's work and every crossover's (pfa_combine_counted; the back sweep's included) is counted in "spent", but not
+    deducted from the runs' budgets; the measuring cover run's opening is in "spent" too, and the greedy covers and
+    pfa_combine_open's work are counted nowhere, so the tree spends more than B: spent / B 1.0002-1.039 on roadNet-PA,
+    roadNet-CA, web-Google, delaunay_n18 and rgg_n_2_18_s0, and 1.04-1.18 on fe_ocean (tour/r77/panel67's TREE rows). A
+    cover of size target or smaller returns at once. books, when given, gets
+    "pool": L, B, the leaves' sizes, and per merge (the parents' sizes, the child's, the run's best, the level), and with
+    COVER_POOL_BACK the size after each sweep ("back"); and "spent". Returns the best cover seen."""
     E = len(eu)
     P = int(COVER_POOL)
     assert P >= 2 and P & (P - 1) == 0, "COVER_POOL: a power of two, 2 or more"
@@ -2257,13 +2269,15 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
         spent = int(_lib.pfa_cover_counted(run))
     finally:
         _lib.pfa_cover_close(run)
-    log, best = [], [None]
+    log, best, kept = [], [None], []
 
     def one(start, b):
         bk = {}
         size, x = _cover(V, eu, ev, num_steps, int(g.integers(1, 2**63)), target, bk, start=start, budget=b)
         if best[0] is None or size < best[0][0]:
             best[0] = (size, x)
+        if COVER_POOL_BACK > 0:
+            kept.append(np.asarray(x, dtype=np.uint8))
         return size, x, int(bk["spent"])
 
     def reached():
@@ -2295,13 +2309,41 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
                 if reached():
                     break
             level = nxt
+        back = None
+        if COVER_POOL_BACK > 0 and len(kept) == 2 * P - 1 and not reached():
+            bsize, bx, back, work = _cover_back(comb, best[0], kept[:2 * P - 2], int(COVER_POOL_BACK))
+            spent += work
+            best[0] = (bsize, bx)
     finally:
         _lib.pfa_combine_close(comb)
     size, x = best[0]
     if books is not None:
         books["pool"] = dict(P=P, budget=budget, seeded=seeded, steps=log)
+        if back is not None:
+            books["pool"]["back"] = back
         books["spent"] = spent
     return int(size), np.asarray(x, dtype=np.int32)
+
+
+def _cover_back(comb, best, members, sweeps):
+    """the back sweep (COVER_POOL_BACK; the society's Graph seat, round 68, graph/r67/DESIGN_back68.txt): best = (size, cover)
+    merged by pfa_combine (comb, from pfa_combine_open on the same graph) with each member cover in turn, each child taken
+    as the new best (it is never larger: the parents' common vertices and a maximum independent set of their symmetric
+    difference, which is bipartite); a sweep is one pass over the members, and the sweeps stop after sweeps of them or
+    when one leaves the size unchanged. Returns (size, cover, the size after each sweep, the merges' counted work)."""
+    size, x = int(best[0]), np.array(best[1], dtype=np.int32)
+    child, after = np.empty_like(x), []
+    w0 = _lib.pfa_combine_counted(comb)
+    for _ in range(sweeps):
+        before = size
+        for m in members:
+            s = int(_lib.pfa_combine(comb, x, np.ascontiguousarray(m, dtype=np.int32), child))
+            assert s <= size, "the back sweep: a child larger than the best"
+            size, x, child = s, child, x
+        after.append(size)
+        if size == before:
+            break
+    return size, x, after, int(_lib.pfa_combine_counted(comb) - w0)
 
 
 def _clauses(clauses, weights):
@@ -2361,6 +2403,92 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     sw = np.ascontiguousarray(w[nh:], dtype=np.int64)
     cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, int(target), rng, 0, best, None, 0, st)
     return int(cost), best
+
+
+SETCOVER_PRESOLVE = 1   # the exact presolve before the search (presolve.c: mandatory columns, dominated rows, columns
+                        # dominated by cost); 0 hands the whole instance to the search
+
+
+def _setcover_presolve(m, n, c, ri, cj, mutant=0):
+    """presolve.c on the incidence (ri, cj: row and column of each entry, unique pairs): (kernel rows, kernel columns,
+    the kernel's entries as (kri, kcj) in its own numbering, its columns' ids, the fixed-in mask). The kernel keeps the
+    input's order of entries. mutant 1 (the tests' control only): row domination removes the dominating row."""
+    o = np.lexsort((cj, ri)); rcol = cj[o].astype(np.int32)
+    roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
+    o = np.lexsort((ri, cj)); crow = ri[o].astype(np.int32)
+    coff = np.zeros(n + 1, dtype=np.int32); coff[1:] = np.cumsum(np.bincount(cj, minlength=n))
+    rlive, cst, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(10)
+    _lib.pfa_scp_presolve(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), int(mutant), 1000, 256, 0.0, rlive, cst, st)
+    rows, cols = np.flatnonzero(rlive == 1), np.flatnonzero(cst == 1)
+    rmap = -np.ones(m, dtype=np.int64); rmap[rows] = np.arange(len(rows))
+    cmap = -np.ones(n, dtype=np.int64); cmap[cols] = np.arange(len(cols))
+    keep = (rlive[ri] == 1) & (cst[cj] == 1)
+    return len(rows), len(cols), rmap[ri[keep]], cmap[cj[keep]], cols, cst == 2
+
+
+def _setcover_clauses(km, kn, kri, kcj, kc):
+    """The kernel as weighted partial Max-SAT in _clauses's own arrays, built without a loop over clauses: a hard clause per
+    row (its columns, in ascending order), then a soft clause not-x_j of weight c_j per column. Equal to
+    _clauses(hard + soft, [0] * km + kc) array for array when each row's columns are distinct (tests/test_setcover.py)."""
+    o = np.lexsort((kcj, kri))
+    off = np.zeros(km + kn + 1, dtype=np.int64)
+    off[1:km + 1] = np.cumsum(np.bincount(kri, minlength=km))
+    off[km + 1:] = off[km] + np.arange(1, kn + 1)
+    lits = np.concatenate([2 * kcj[o], 2 * np.arange(kn) + 1])
+    w = np.concatenate([np.zeros(km, dtype=np.int64), np.asarray(kc, dtype=np.int64)])
+    return off.astype(np.int32), lits.astype(np.int32), w, kn
+
+
+def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, columns: int | None = None,
+             target: int = 0) -> tuple[int, np.ndarray]:
+    """
+    Weighted set covering: rows a sequence of rows, each a non-empty sequence of column ids from 0 (columns defaults to
+    the largest named plus one); costs one positive int per column, all ones if None. A set of columns meeting every row
+    with the least total cost is sought. An exact presolve first takes out the columns every cover needs, the rows another
+    row implies, and the columns another covers more cheaply (SETCOVER_PRESOLVE; its own pass is not counted in the
+    budget); the kernel left is solved as weighted partial Max-SAT by maxsat()'s loop (each row a hard clause of its
+    columns, each column a soft clause of its cost against taking it), and the cover lifted back with the columns the
+    presolve fixed. num_steps is the search's budget in units of counted work, as in maxsat(); a run is a function of
+    the seed and the budget. target returns as soon as a cover of at most that cost is found. Returns (cost, cover), cover
+    one 0/1 per column; cost is -1 when the search found no cover of the kernel.
+    """
+    rows = [list(r) for r in rows]
+    if not rows or any(len(r) == 0 for r in rows):
+        raise ValueError("every row needs at least one column")
+    ln = np.array([len(r) for r in rows], dtype=np.int64)
+    cj = np.fromiter((int(j) for r in rows for j in r), dtype=np.int64, count=int(ln.sum()))
+    if cj.min() < 0:
+        raise ValueError("column ids start at 0")
+    n = int(cj.max()) + 1 if columns is None else int(columns)
+    if n <= int(cj.max()):
+        raise ValueError("columns must cover every id")
+    c = np.ones(n, dtype=np.int64) if costs is None else np.asarray(costs, dtype=np.int64)
+    if c.shape != (n,) or (c <= 0).any():
+        raise ValueError("costs must give one positive int per column")
+    m = len(rows)
+    pairs = np.unique(np.repeat(np.arange(m, dtype=np.int64), ln) * n + cj)
+    ri, cj = pairs // n, pairs % n
+    if SETCOVER_PRESOLVE:
+        km, kn, kri, kcj, cols, fixed = _setcover_presolve(m, n, c, ri, cj)
+    else:
+        km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
+    x = fixed.copy()
+    if km > 0:
+        kc = c[cols]
+        off, lits, w, nv = _setcover_clauses(km, kn, kri, kcj, kc)
+        best, st = np.zeros(max(nv, 1), dtype=np.uint8), np.zeros(20)
+        rng = int(np.random.default_rng(seed).integers(1, 2**63))
+        kt = max(int(target) - int(c[fixed].sum()), 0)
+        unit = int(kc[0])
+        if np.all(kc == unit):
+            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, int(num_steps), 0.0, kt // unit, rng, 0, best, None, 0, st)
+        else:
+            sw = np.ascontiguousarray(kc, dtype=np.int64)
+            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, kt, rng, 0, best, None, 0, st)
+        if cost < 0:
+            return -1, x.astype(np.int32)
+        x[cols[best[:kn].astype(bool)]] = True
+    return int(c[x].sum()), x.astype(np.int32)
 
 
 PROJECT_POP = 100       # the GA's population

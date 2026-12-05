@@ -236,3 +236,4 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "project.c"
 #include "uflp.c"
 #include "mip01.c"
+#include "presolve.c"

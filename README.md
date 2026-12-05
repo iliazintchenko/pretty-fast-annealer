@@ -1382,6 +1382,14 @@ soft clause, all ones when omitted. `num_steps` is the budget in units of counte
 touch; `target` returns as soon as a feasible assignment of at most that cost is found, and the run also ends when
 the best is proven optimal; the cost is −1 when no assignment satisfied every hard clause (see Max-SAT).
 
+`pfa.setcover(rows, costs, num_steps, seed)` returns the least total cost of a set cover found and the cover, one 0/1
+per column, for `rows` given as lists of column ids from 0 (`columns` sets their number when the last are unnamed) and
+`costs` one positive int per column, all ones when omitted. An exact presolve first fixes the columns every cover needs
+and drops dominated rows and columns (`SETCOVER_PRESOLVE = 0` turns it off); the kernel is solved as weighted partial
+Max-SAT by the loop behind `pfa.maxsat()` and the cover lifted back. `num_steps` is the search's budget in units of
+counted work, as for `pfa.maxsat()`; `target` returns as soon as a cover of at most that cost is found; the cost is -1
+when the search found no cover of the kernel.
+
 `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)` returns the makespan and each
 activity's start for a project given as `durations` (n), `requests` (n × K), `capacities` (K) and each activity's
 `successors` (a list of n lists of indices), all integers, the activities in any order. `num_steps` is the budget, the

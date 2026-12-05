@@ -10,7 +10,11 @@ it imported (keep it in the log).
 (C) THE TREE IS MADE (round 66, tour/r76/DESIGN_tree66.txt: _cover_pool is a tree of exact merges): on a planted torus
     40 x 40 and G(2000, 6000 edges) at num_steps 200,000, with L = 4 and 8: L leaves, L - 1 merges, L / 2^j at level j,
     each child no larger than either parent and each run no larger than its child, the cover valid and the tree's best.
-(D) COVER_POOL = 0: cover() is the search as before (the same call path; equal.py proves it on the box)."""
+(D) COVER_POOL = 0: cover() is the search as before (the same call path; equal.py proves it on the box).
+(E)-(H) THE BACK SWEEP (COVER_POOL_BACK, _cover_back; round 68, the Graph seat, graph/r67/DESIGN_back68.txt): (E) on a planted
+    pair it finds the least cover one merge makes; (F) on 300 small graphs it gives a cover between the minimum and the best
+    given, its sizes never rising; (G) in the tree it leaves the tree itself unchanged, ends no larger than the tree's best and
+    counts its work; (H) it is off by default."""
 import os
 import random
 
@@ -191,4 +195,95 @@ finally:
 # (D) the switch off
 assert anneal.COVER_POOL == 0, "COVER_POOL is not 0 by default"
 print("(D) COVER_POOL = 0 by default: cover() calls _cover as before")
+
+
+# (E) the back sweep on a planted pair (round 68, graph/r67/DESIGN_back68.txt; the control X, the child not taken, must fail
+#     here): two disjoint paths a-b-c-d-e, whose least cover is {b, d} (2) and {b, c, d} a worse one (3); cover A is the least on
+#     the first path and the worse on the second, cover B the reverse (5 each); one merge gives the least on both (4)
+def two_paths():
+    adj = {v: set() for v in range(10)}
+    for base in (0, 5):
+        for i in range(4):
+            adj[base + i].add(base + i + 1)
+            adj[base + i + 1].add(base + i)
+    return adj
+
+
+G = two_paths()
+e, eu, ev = arrays(G)
+A = np.zeros(10, dtype=np.int32)
+B = np.zeros(10, dtype=np.int32)
+A[[1, 3, 6, 7, 8]] = 1
+B[[1, 2, 3, 6, 8]] = 1
+assert is_cover(e, A) and is_cover(e, B) and int(A.sum()) == 5 and int(B.sum()) == 5, "the back sweep's planted pair"
+comb = anneal._lib.pfa_combine_open(10, len(eu), eu, ev)
+try:
+    size, x, after, work = anneal._cover_back(comb, (5, A), [B.astype(np.uint8)], 3)
+finally:
+    anneal._lib.pfa_combine_close(comb)
+x = np.asarray(x)
+assert size == 4 and int(x.sum()) == 4 and is_cover(e, x), f"the back sweep: planted pair gave {size}, not 4"
+assert after == [4, 4] and work > 0, f"the back sweep: planted pair's sweeps {after} (want [4, 4]) or work {work}"
+print(f"(E) the back sweep on a planted pair: 5 and 5 -> {size} in sweeps {after}, work {work}")
+
+# (F) the back sweep on small graphs: from a maximal set's cover with four others as members, at 1 and 3 sweeps: a cover,
+#     never above the best given, never below the minimum, the size after each sweep never rising and the last the result
+done = 0
+for seed in range(300):
+    G = small(30_000 + seed)
+    n = len(G)
+    e, eu, ev = arrays(G)
+    if len(e) == 0:
+        continue
+    want = n - mis_size(G)
+    r = random.Random(60_000 + seed)
+    best_x = maximal_cover(G, r)
+    members = [maximal_cover(G, r).astype(np.uint8) for _ in range(4)]
+    comb = anneal._lib.pfa_combine_open(n, len(eu), eu, ev)
+    try:
+        for sweeps in (1, 3):
+            size, x, after, work = anneal._cover_back(comb, (int(best_x.sum()), best_x), members, sweeps)
+            x = np.asarray(x)
+            assert is_cover(e, x) and int(x.sum()) == size, f"the back sweep, graph {seed}: not a cover of its size"
+            assert want <= size <= int(best_x.sum()), f"the back sweep, graph {seed}: {size} outside [{want}, {int(best_x.sum())}]"
+            assert 1 <= len(after) <= sweeps and after[-1] == size and all(a >= b for a, b in zip(after, after[1:])), \
+                f"the back sweep, graph {seed}: sweeps {after}"
+            done += 1
+    finally:
+        anneal._lib.pfa_combine_close(comb)
+print(f"(F) the back sweep on small graphs: {done} sweeps, each a cover between the minimum and the best given, its sizes never rising")
+
+# (G) the back sweep in the tree: COVER_POOL 4 and 8 with COVER_POOL_BACK 1 and 3 on the torus and G(2000, 6000 edges): the
+#     tree itself (its leaves and merges) exactly the tree without the sweep, the result a cover no larger than the tree's
+#     best, its "back" sizes never rising, and its work counted
+try:
+    for P in (4, 8):
+        anneal.COVER_POOL = P
+        for label, G in (("the torus 40 x 40", torus(40)), ("G(2000, 6000 edges)", radj)):
+            e, eu, ev = arrays(G)
+            n = len(G)
+            anneal.COVER_POOL_BACK = 0
+            b0 = {}
+            s0, x0 = anneal._cover_pool(n, eu, ev, 200_000, 3, 0, b0)
+            assert "back" not in b0["pool"], f"the back sweep off, {label}, L {P}: books carry a sweep"
+            for sweeps in (1, 3):
+                anneal.COVER_POOL_BACK = sweeps
+                b1 = {}
+                s1, x1 = anneal._cover_pool(n, eu, ev, 200_000, 3, 0, b1)
+                x1 = np.asarray(x1)
+                p0, p1 = b0["pool"], b1["pool"]
+                assert p1["seeded"] == p0["seeded"] and p1["steps"] == p0["steps"], f"the back sweep, {label}, L {P}: the tree changed"
+                back = p1["back"]
+                assert is_cover(e, x1) and int(x1.sum()) == s1 and s1 <= s0, f"the back sweep, {label}, L {P}: {s1} against the tree's {s0}"
+                assert 1 <= len(back) <= sweeps and back[-1] == s1 and back[0] <= s0 and all(a >= b for a, b in zip(back, back[1:])), \
+                    f"the back sweep, {label}, L {P}: sweeps {back}"
+                assert b1["spent"] > b0["spent"], f"the back sweep, {label}, L {P}: its work not counted"
+                print(f"(G) {label}, L = {P}, COVER_POOL_BACK = {sweeps}: the tree's best {s0}, after the sweeps {back}; work "
+                      f"{b1['spent'] - b0['spent']} more")
+finally:
+    anneal.COVER_POOL, anneal.COVER_POOL_BACK = was, 0
+
+# (H) the switch off
+assert anneal.COVER_POOL_BACK == 0, "COVER_POOL_BACK is not 0 by default"
+print("(H) COVER_POOL_BACK = 0 by default: _cover_pool keeps no members and makes no sweep")
 print("ok: every test passed")
