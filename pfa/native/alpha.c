@@ -13,10 +13,17 @@
 // Costs O(n^2) per ascent iteration, of at most a hundred, and O(n) memory: a distance is computed where it is read,
 // and the tree path maxima are walked from one city at a time. nn_out: n x K candidate cities; pi_out: the penalties;
 // the bound reached is returned.
+// THE RESCUE: when no step after the first raises the bound (on clustered cities the first step, sized from a
+// nearest-neighbour tour 40-55 % above the bound, overshoots so far that none comes back: tour/r80/READ_aipi70), the ascent
+// is run again from pi = 0 with the penalties returned to the best whenever lambda halves. Where any later step raised the
+// bound the ascent is as before, bit for bit: there, restoring loses bound (tour/r80/READ_asc71_dry).
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #define ALPHA_D(i, j) ((float)tour_dist(x, y, round_mode, i, j))   // a distance, as a float
+#ifndef ALPHA_STEPS
+#define ALPHA_STEPS 100   // the ascent's iterations at most (a build flag only so a control can set 0)
+#endif
 
 // Prim over the cities but s from (s + 1) % n, then s's two cheapest edges. order: the insertion order of the n - 1
 // cities; parent[u] and key[u], its tree edge and that edge's penalised length; deg: the 1-tree degrees. Returns the
@@ -71,16 +78,34 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     }
     const int s = 0;
     double Wbest = -INFINITY, lambda = 2.0;
-    int noimp = 0;
-    for (int it = 0; it < 100; it++) {   // Polyak steps on the subgradient deg - 2, with Helsgaun's 0.7 / 0.3 momentum
+    int noimp = 0, later = 0;   // later: a step after the first raised the bound
+    for (int it = 0; it < ALPHA_STEPS; it++) {   // Polyak steps on the subgradient deg - 2, with Helsgaun's 0.7 / 0.3 momentum
         double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, in, row), sum = 0.0, norm = 0.0;
         for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
         double W = L - 2.0 * sum;
-        if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; }
+        if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; if (it > 0) later = 1; }
         else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; }
         if (norm == 0.0 || lambda < 1e-3 || UB <= W) break;
         double t = lambda * (UB - W) / norm;
         for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
+    }
+    if (!later) {   // THE RESCUE: no step after the first raised the bound (tour/r80/READ_aipi70, READ_asc71_dry)
+        // the ascent again from pi = 0, and whenever lambda halves the penalties go back to the best and the momentum to 0;
+        // everywhere a later step was kept above, nothing here runs and every output is the old one bit for bit
+        memset(pi, 0, sizeof(double) * n); memset(pi_best, 0, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n);
+        Wbest = -INFINITY; lambda = 2.0; noimp = 0;
+        for (int it = 0; it < ALPHA_STEPS; it++) {
+            double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, in, row), sum = 0.0, norm = 0.0;
+            for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
+            double W = L - 2.0 * sum;
+            int halved = 0;
+            if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; }
+            else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; halved = 1; }
+            if (norm == 0.0 || lambda < 1e-3 || UB <= W) break;
+            if (halved) { memcpy(pi, pi_best, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n); continue; }
+            double t = lambda * (UB - W) / norm;
+            for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
+        }
     }
     alpha_tree(n, x, y, round_mode, pi_best, s, parent, order, key, deg, in, row);
     // the tree's children (cs, ct), for the walks below; a tree edge's length is its child's key, as a float
