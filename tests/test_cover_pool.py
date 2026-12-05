@@ -10,11 +10,19 @@ it imported (keep it in the log).
 (C) THE TREE IS MADE (round 66, tour/r76/DESIGN_tree66.txt: _cover_pool is a tree of exact merges): on a planted torus
     40 x 40 and G(2000, 6000 edges) at num_steps 200,000, with L = 4 and 8: L leaves, L - 1 merges, L / 2^j at level j,
     each child no larger than either parent and each run no larger than its child, the cover valid and the tree's best.
-(D) COVER_POOL = 0: cover() is the search as before (the same call path; equal.py proves it on the box).
+(D) THE DEFAULT (round 69, tour/r79/PRE_panel69): COVER_POOL 8 and COVER_POOL_BACK 1 between the two gates, COVER_POOL_MIN
+    2,000, COVER_POOL_OPEN 1,500 and COVER_POOL_SHARE 0.25 (COVER_POOL = 0: the search as before; equal.py proves it on the box).
 (E)-(H) THE BACK SWEEP (COVER_POOL_BACK, _cover_back; round 68, the Graph seat, graph/r67/DESIGN_back68.txt): (E) on a planted
     pair it finds the least cover one merge makes; (F) on 300 small graphs it gives a cover between the minimum and the best
     given, its sizes never rising; (G) in the tree it leaves the tree itself unchanged, ends no larger than the tree's best and
-    counts its work; (H) it is off by default."""
+    counts its work; (H) it is on (one sweep) by default.
+(I) THE LOWER GATE: below COVER_POOL_MIN vertices searched the default is the single run bit for bit; its control, the tree.
+(J) THE UPPER GATE (the coordinator's rulings R5 and R5a): its step (_cover_tree_step) equal to pfa_cover_step_work at the cover
+    of all V, above it at the greedy cover; below N*, the fewest steps at which the 2L - 1 openings fit the share, the
+    default is the single run bit for bit and opens what the single run opens, no more (the gate measures nothing); at N*
+    the tree; its control, the tree below N* with the share infinite.
+(K) NO NAME SHADOWED: route()'s and shop()'s _pool_step keeps its signature, and both run (round 69's eqdef69b).
+(B) sets the gates aside (COVER_POOL_MIN 0, COVER_POOL_SHARE infinite); (C) and (G) call _cover_pool directly."""
 import os
 import random
 
@@ -120,8 +128,8 @@ print(f"(A) the warm start: {starts} runs from a maximal set's cover on 200 smal
       f"each result a cover no larger; start=None and budget=None the old call bit for bit")
 
 # (B) the pool on small graphs
-was = anneal.COVER_POOL
-anneal.COVER_POOL = 4
+was, was_back, was_min, was_share = anneal.COVER_POOL, anneal.COVER_POOL_BACK, anneal.COVER_POOL_MIN, anneal.COVER_POOL_SHARE
+anneal.COVER_POOL, anneal.COVER_POOL_MIN, anneal.COVER_POOL_SHARE = 4, 0, float("inf")   # the tree on small graphs too, here
 graphs = steps = 0
 try:
     for seed in range(300):
@@ -146,7 +154,7 @@ try:
                     assert c <= min(pa, pb) and r_ <= c, f"the pool, graph {seed}: a child {c} above a parent ({pa}, {pb}) or a run {r_} above its child"
                     steps += 1
 finally:
-    anneal.COVER_POOL = was
+    anneal.COVER_POOL, anneal.COVER_POOL_MIN, anneal.COVER_POOL_SHARE = was, was_min, was_share
 print(f"(B) the pool (COVER_POOL = 4) on {graphs} small graphs at targets 0 and the minimum: every cover valid, none below the "
       f"minimum, the target met; {steps} recombinations, each child no larger than either parent, each run no larger than its child")
 
@@ -170,6 +178,7 @@ while sum(len(s) for s in radj.values()) < 12000:
     if a != b:
         radj[a].add(b)
         radj[b].add(a)
+anneal.COVER_POOL_BACK = 0   # the tree alone, here (_cover_pool called directly: the gates are cover()'s, not its)
 try:
     for L in (4, 8):
         anneal.COVER_POOL = L
@@ -190,11 +199,13 @@ try:
             print(f"(C) {label}, L = {L}: the leaves {pool['seeded']}; {len(pool['steps'])} merges (parents, child, run, level): "
                   f"{pool['steps']}; the best {size}; work {bk['spent']} of {pool['budget']}")
 finally:
-    anneal.COVER_POOL = was
+    anneal.COVER_POOL, anneal.COVER_POOL_BACK = was, was_back
 
-# (D) the switch off
-assert anneal.COVER_POOL == 0, "COVER_POOL is not 0 by default"
-print("(D) COVER_POOL = 0 by default: cover() calls _cover as before")
+# (D) the default (tour/r79/PRE_panel69: COVER_POOL 8, COVER_POOL_BACK 1, the lower gate COVER_POOL_MIN 2,000, the upper gate
+#     COVER_POOL_OPEN 1,500 counted units a vertex and COVER_POOL_SHARE 0.25)
+assert (anneal.COVER_POOL, anneal.COVER_POOL_BACK, anneal.COVER_POOL_MIN, anneal.COVER_POOL_OPEN, anneal.COVER_POOL_SHARE) == \
+    (8, 1, 2000, 1500, 0.25), "the default and its gates"
+print("(D) COVER_POOL = 8, COVER_POOL_BACK = 1, COVER_POOL_MIN = 2,000, COVER_POOL_OPEN = 1,500, COVER_POOL_SHARE = 0.25 by default")
 
 
 # (E) the back sweep on a planted pair (round 68, graph/r67/DESIGN_back68.txt; the control X, the child not taken, must fail
@@ -281,9 +292,152 @@ try:
                 print(f"(G) {label}, L = {P}, COVER_POOL_BACK = {sweeps}: the tree's best {s0}, after the sweeps {back}; work "
                       f"{b1['spent'] - b0['spent']} more")
 finally:
-    anneal.COVER_POOL, anneal.COVER_POOL_BACK = was, 0
+    anneal.COVER_POOL, anneal.COVER_POOL_BACK = was, was_back
 
-# (H) the switch off
-assert anneal.COVER_POOL_BACK == 0, "COVER_POOL_BACK is not 0 by default"
-print("(H) COVER_POOL_BACK = 0 by default: _cover_pool keeps no members and makes no sweep")
+# (H) the sweep's default
+assert anneal.COVER_POOL_BACK == 1, "COVER_POOL_BACK is not 1 by default"
+print("(H) COVER_POOL_BACK = 1 by default: the tree's best is merged with its members in one sweep")
+
+
+def single(e, n, num_steps, seed):
+    """cover() as COVER_POOL = 0 gives it (the single run): size, cover, books"""
+    keep = anneal.COVER_POOL
+    anneal.COVER_POOL = 0
+    try:
+        bk = {}
+        size, x = pfa.cover(e, num_steps=num_steps, seed=seed, vertices=n, books=bk)
+    finally:
+        anneal.COVER_POOL = keep
+    return size, np.asarray(x), bk
+
+
+def default(e, n, num_steps, seed):
+    """cover() as the defaults give it: size, cover, books"""
+    bk = {}
+    size, x = pfa.cover(e, num_steps=num_steps, seed=seed, vertices=n, books=bk)
+    return size, np.asarray(x), bk
+
+
+def same(a, b):
+    return a[0] == b[0] and np.array_equal(a[1], b[1])
+
+
+# (I) THE LOWER GATE (tour/r79/PRE_panel69): below COVER_POOL_MIN vertices searched cover() is the single run bit for bit:
+#     40 small graphs at 4,000 steps; the torus 44 x 44 (1,936 vertices, kept whole by the presolve) at 100,000 steps, where
+#     the upper gate would admit the tree; its control: the same call with COVER_POOL_MIN = 0 makes the tree
+for seed in range(40):
+    G = small(70_000 + seed)
+    e, eu, ev = arrays(G)
+    if len(e) == 0:
+        continue
+    a, b = default(e, len(G), 4000, seed), single(e, len(G), 4000, seed)
+    assert same(a, b) and "pool" not in a[2], f"the lower gate, small graph {seed}: the default is not the single run"
+G = torus(44)
+e, eu, ev = arrays(G)
+a, b = default(e, len(G), 100_000, 5), single(e, len(G), 100_000, 5)
+assert a[2]["presolve"][0] == len(G), f"the lower gate: the presolve kept {a[2]['presolve'][0]} of the torus's {len(G)} vertices"
+assert same(a, b) and "pool" not in a[2], "the lower gate, the torus 44 x 44: the default is not the single run"
+anneal.COVER_POOL_MIN = 0
+try:
+    c = default(e, len(G), 100_000, 5)
+finally:
+    anneal.COVER_POOL_MIN = was_min
+assert "pool" in c[2], "the lower gate's control: COVER_POOL_MIN = 0 does not make the tree on the torus 44 x 44"
+print(f"(I) the lower gate: small graphs and the torus 44 x 44 ({len(G)} vertices) the single run bit for bit ({a[0]}); "
+      f"with COVER_POOL_MIN = 0 the tree ({c[0]})")
+
+# (J) THE UPPER GATE (tour/r79/PRE_panel69, the coordinator's rulings R5 and R5a): on the torus 50 x 50 (2,500 vertices,
+#     kept whole). Its step: _cover_tree_step(V, E) equal to pfa_cover_step_work on a run opened at the cover of all V vertices,
+#     and above it at the greedy cover (the step _cover reads). N* the fewest steps at which the tree's 2L - 1 openings,
+#     COVER_POOL_OPEN units a vertex each, fit COVER_POOL_SHARE of N* x the step: at 10 steps and at N* - 1 cover() is the single run bit for bit, and opens exactly
+#     what the single run opens (the library's opening calls counted: the gate measures nothing); at N* it is the tree, and
+#     the count sees its openings (the counter's own control); the control: at N* - 1 with COVER_POOL_SHARE infinite the tree
+k = 50
+G = torus(k)
+n = len(G)
+e, eu, ev = arrays(G)
+greedy = np.empty(n, dtype=np.int32)
+anneal._lib.pfa_cover_greedy(n, len(eu), eu, ev, greedy)   # (L, the library above, is rebound in (C))
+steps_at = {}
+for label, start in (("all", np.ones(n, dtype=np.int32)), ("greedy", greedy)):
+    best0, low0, w = np.empty(n, dtype=np.int32), np.empty(n, dtype=np.int32), np.ones(len(eu), dtype=np.uint64)
+    run = anneal._lib.pfa_cover_open(n, len(eu), eu, ev, start.copy(), w, 0, 1, best0, low0)
+    try:
+        steps_at[label] = int(anneal._lib.pfa_cover_step_work(run))
+    finally:
+        anneal._lib.pfa_cover_close(run)
+sw, sw_c = anneal._cover_tree_step(n, len(eu)), steps_at["all"]
+assert sw == sw_c, f"the upper gate's step: _cover_tree_step {sw}, pfa_cover_step_work at the cover of all V {sw_c}"
+assert sw > steps_at["greedy"], f"the upper gate's step {sw} not above the greedy cover's {steps_at['greedy']}"
+cost = (2 * anneal.COVER_POOL - 1) * anneal.COVER_POOL_OPEN * n
+
+
+def admits(N):
+    return not cost > anneal.COVER_POOL_SHARE * (N * sw)
+
+
+N_star = int(np.ceil(cost / (anneal.COVER_POOL_SHARE * sw)))
+while not admits(N_star):
+    N_star += 1
+while admits(N_star - 1):
+    N_star -= 1
+OPENS = ("pfa_cover_greedy", "pfa_cover_open", "pfa_arw_open", "pfa_region_open", "pfa_combine_open")
+
+
+def opened(call):
+    """call() with the library's opening calls counted: (its result, {name: calls})"""
+    count, real = {name: 0 for name in OPENS}, {name: getattr(anneal._lib, name) for name in OPENS}
+
+    def counter(name):
+        def f(*args):
+            count[name] += 1
+            return real[name](*args)
+        return f
+    for name in OPENS:
+        setattr(anneal._lib, name, counter(name))
+    try:
+        out = call()
+    finally:
+        for name in OPENS:
+            setattr(anneal._lib, name, real[name])
+    return out, count
+
+
+for N in (10, N_star - 1):
+    (a, ca), (b, cb) = opened(lambda: default(e, n, N, 9)), opened(lambda: single(e, n, N, 9))
+    assert a[2]["presolve"][0] == n, f"the upper gate: the presolve kept {a[2]['presolve'][0]} of the torus's {n} vertices"
+    assert same(a, b) and "pool" not in a[2], f"the upper gate, {N} steps: the default is not the single run"
+    assert ca == cb, f"the upper gate, {N} steps: the gated call opened {ca}, the single run {cb}"
+(a, ca) = opened(lambda: default(e, n, N_star, 9))
+assert "pool" in a[2] and a[2]["pool"]["budget"] == N_star * steps_at["greedy"], \
+    f"the upper gate, N* = {N_star} steps: the tree not made, or its budget not N* x the greedy cover's step"
+assert ca["pfa_cover_open"] > cb["pfa_cover_open"] and ca["pfa_combine_open"] == 1, \
+    f"the upper gate's counter: the tree at N* = {N_star} opened {ca}, the single run {cb}"
+anneal.COVER_POOL_SHARE = float("inf")
+try:
+    c = default(e, n, N_star - 1, 9)
+finally:
+    anneal.COVER_POOL_SHARE = was_share
+assert "pool" in c[2], "the upper gate's control: COVER_POOL_SHARE infinite does not make the tree at N* - 1"
+print(f"(J) the upper gate on the torus 50 x 50: the step {sw} units (pfa_cover_step_work at all V {sw_c}, at the greedy "
+      f"cover {steps_at['greedy']}), the openings "
+      f"{cost}; N* = {N_star}: at 10 and {N_star - 1} steps the single run bit for bit, opening {cb}; at {N_star} the tree "
+      f"({a[0]}), opening {ca}; with COVER_POOL_SHARE infinite at {N_star - 1} the tree ({c[0]})")
+
+# (K) NO NAME SHADOWED (round 69's eqdef69b: default69's first form defined a module-level _pool_step that replaced the one
+#     route() and shop() call, and only equal.py saw it): the pool step route() and shop() use keeps its signature, and both
+#     run on a small instance, route() covering every customer once and shop() a makespan no less than any job's length
+import inspect
+assert list(inspect.signature(anneal._pool_step).parameters) == ["problem", "restarts"], "anneal._pool_step is not route()'s and shop()'s"
+r = np.random.default_rng(11)
+pts, dem = r.random((26, 2)), np.r_[0, r.integers(1, 4, 25)]
+routes = pfa.route(pts, dem, 6, num_steps=20, seed=3)
+assert sorted(c for rt in routes for c in rt) == list(range(1, 26)) and all(dem[rt].sum() <= 6 for rt in routes), \
+    f"route() on 25 customers: {routes}"
+mach = np.array([r.permutation(3) for _ in range(4)])
+dur = r.integers(1, 10, (4, 3))
+span, orders = pfa.shop(mach, dur, num_steps=5, seed=3)
+assert span >= int(dur.sum(axis=1).max()) and all(sorted(o) == list(range(4)) for o in orders), f"shop() on 4 x 3: {span}, {orders}"
+print(f"(K) no name shadowed: anneal._pool_step keeps (problem, restarts); route() on 25 customers {len(routes)} routes, every "
+      f"customer once; shop() on 4 x 3 makespan {span}")
 print("ok: every test passed")

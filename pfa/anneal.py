@@ -2080,8 +2080,33 @@ COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_re
 COVER_UNCONFINED = 1    # 1: the presolve also removes unconfined vertices (pfa_mis_reduce2); 0: the presolve as before
 COVER_REGION = 1        # 1: the Konig region move is the search's third move; 0: the search as before it (two moves)
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
-COVER_POOL = 0          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: as before
-COVER_POOL_BACK = 0     # s > 0: the tree's best merged with its members after the root, s sweeps at most (_cover_back); 0: off
+COVER_POOL = 8          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: as before
+COVER_POOL_BACK = 1     # s > 0: the tree's best merged with its members after the root, s sweeps at most (_cover_back); 0: off
+COVER_POOL_MIN = 2000   # the lower gate: the tree only on a graph searched of at least this many vertices
+COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted work a vertex of the graph searched (graph/r66/
+                        # READ_time66b: 1.553 s on a reduced graph of 6.8 million vertices, 2.3e-7 s a vertex, at about 1.5e-10
+                        # s a unit of counted work, tour/r77/READ_tline67)
+COVER_POOL_SHARE = 0.25 # the upper gate: the tree only when its 2L - 1 openings fit this share of the budget
+
+
+def _cover_tree_step(V, E):
+    """one exchange step's work as cover.c's pfa_cover_step_work counts it, with the cover taken as all V vertices: the
+    upper gate's step, read from V and E alone so the gate opens nothing. Every cover has at most V vertices, so it is
+    never below the step _cover reads at its greedy cover, and the gate never refuses a call that the same rule at the
+    measured step would admit (tests/test_cover_pool.py (J) checks it against pfa_cover_step_work at the cover of all V)"""
+    deg = (2 * E + V - 1) // V   # the mean degree, rounded up, as cover.c
+    return 4 * V + 576 + 244 * deg
+
+
+def _search(V, E, num_steps):
+    """cover()'s search for a graph searched of V vertices and E edges: the tree (_cover_pool) with COVER_POOL > 0 between
+    the two gates, else the single run (_cover). The lower gate: V >= COVER_POOL_MIN. The upper gate: the tree's 2L - 1
+    openings, COVER_POOL_OPEN counted units a vertex each, at most COVER_POOL_SHARE of the budget, num_steps x _cover_tree_step.
+    Both are read before any opening, so a call outside them is the single run, its work and its result unchanged."""
+    if COVER_POOL > 0 and V >= COVER_POOL_MIN and \
+            (2 * COVER_POOL - 1) * COVER_POOL_OPEN * V <= COVER_POOL_SHARE * int(num_steps) * _cover_tree_step(V, E):
+        return _cover_pool
+    return _cover
 
 
 def _rising(u, v):
@@ -2128,8 +2153,10 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     (_cover_pool): L short runs of the three moves, merged in pairs up a binary tree by the exact crossover
     (cover_region.c's pfa_combine: the parents' common vertices and a maximum independent set of their symmetric
     difference, which is bipartite, by one maximum matching), the three moves run again from each child; the best cover
-    seen is returned. COVER_POOL = 0, the default, is cover() as before, bit for bit. Returns (size, cover), cover one 0/1
-    per vertex.
+    seen is returned. It is the default (COVER_POOL = 8, with one back sweep, COVER_POOL_BACK = 1) between two gates, both
+    read before any opening (_search): the graph searched must have at least COVER_POOL_MIN vertices, and the tree's 2L - 1
+    openings (COVER_POOL_OPEN counted units a vertex each) must fit COVER_POOL_SHARE of the budget. Outside the gates, or
+    with COVER_POOL = 0, cover() is the single run as before, bit for bit. Returns (size, cover), cover one 0/1 per vertex.
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -2150,14 +2177,14 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
             if books is not None:
                 books["presolve"] = (k, ke, settled)
             if ke > 0:
-                _, kx = (_cover_pool if COVER_POOL > 0 else _cover)(k, ku, kv, num_steps, seed,
+                _, kx = _search(k, ke, num_steps)(k, ku, kv, num_steps, seed,
                                                                     max(int(target) - settled, 0) if target > 0 else 0, books)
             x = np.empty(V, dtype=np.int32)
             _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
             return int(x.sum()), x
         finally:
             _lib.pfa_mis_close(run)
-    return (_cover_pool if COVER_POOL > 0 else _cover)(V, eu, ev, num_steps, seed, target, books)
+    return _search(V, len(eu), num_steps)(V, eu, ev, num_steps, seed, target, books)
 
 
 COVER_PHASE = 1         # 1: the region move also draws the phase step (cover_region.c: X \ S taken, the bipartite rest solved
@@ -2240,19 +2267,20 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
 
 def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
     """cover()'s search as a tree of exact merges (COVER_POOL = L, a power of two, 2 or more; the society's Tour seat, round
-    66, tour/r76/DESIGN_tree66.txt and READ_pool66t: the crossover gains most between independent parents of equal quality;
-    the crossover, the Graph seat's): the budget B is _cover's (num_steps times one exchange step's work at the greedy
-    cover). Leaves: L runs of _cover from the greedy cover, seeds drawn in turn, B / 2L of counted work each. Then d =
-    log2 L levels: the members paired in order (1-2, 3-4, ...), each pair crossed by cover_region.c's pfa_combine (the
+    66, tour/r76/DESIGN_tree66.txt; the crossover, the Graph seat's): the budget B is _cover's (num_steps times one
+    exchange step's work at the greedy cover). cover() calls it only between its two gates (_search). Leaves: L runs of
+    _cover from the greedy cover, seeds drawn in turn, B / 2L of counted work each. Then d = log2 L levels: the members paired in order (1-2, 3-4, ...), each pair crossed by cover_region.c's pfa_combine (the
     parents' common vertices and a maximum independent set of their symmetric difference: never larger than either
     parent's cover) and the child run by _cover from it (start) for (B / 2d) / (the level's merges); the runs' bests are
     the next level's members, to the root. With COVER_POOL_BACK = s > 0 the best is then merged with each of the 2L - 2
     members below the root (the leaves and the inner runs' bests, in the tree's order) by _cover_back, in s sweeps at most.
     Every run's work and every crossover's (pfa_combine_counted; the back sweep's included) is counted in "spent", but not
     deducted from the runs' budgets; the measuring cover run's opening is in "spent" too, and the greedy covers and
-    pfa_combine_open's work are counted nowhere, so the tree spends more than B: spent / B 1.0002-1.039 on roadNet-PA,
-    roadNet-CA, web-Google, delaunay_n18 and rgg_n_2_18_s0, and 1.04-1.18 on fe_ocean (tour/r77/panel67's TREE rows). A
-    cover of size target or smaller returns at once. books, when given, gets
+    pfa_combine_open's work are counted nowhere, so the tree spends more than B. With one back sweep, spent / B 1.0055-1.0061
+    on roadNet-PA, 1.0091-1.0097 on roadNet-CA and 1.0514-1.0581 on delaunay_n18 (tour/r78/line68's TREEB rows, the line
+    that admitted the sweep); without it, 1.0002-1.039 on roadNet-PA, roadNet-CA, web-Google, delaunay_n18 and
+    rgg_n_2_18_s0, and 1.04-1.18 on fe_ocean (tour/r77/panel67's TREE rows). A cover of size target or smaller returns at
+    once. books, when given, gets
     "pool": L, B, the leaves' sizes, and per merge (the parents' sizes, the child's, the run's best, the level), and with
     COVER_POOL_BACK the size after each sweep ("back"); and "spent". Returns the best cover seen."""
     E = len(eu)
