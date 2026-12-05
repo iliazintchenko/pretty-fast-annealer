@@ -1353,6 +1353,7 @@ each variable (int64). Its parameters:
 | `seed` | random seed | `42` | Sets the scan's starting state and every slice's Gumbel noise vector and offsets, or on the sparse kernels its draws, so results are reproducible. |
 | `tabu_lambda` | the tabu penalty λ, in temperatures | `3.0` | Divides the weight of a variable's moves by e^λ just after it moved (see Tabu). Rarely worth changing. |
 | `tabu_tenure` | the tabu tenure, as a fraction of the number of variables V | `0.25` | A variable stays tabu for `tabu_tenure` · V steps; with `counts`, its return to the value it left is tabu for `tabu_tenure` times the mean number of steps between two moves of a variable at that value. 0 turns the tabu off. Rarely worth changing. |
+| `start` | a state to begin from, in the form `run()` returns: ±1 spins, or with `counts` the value of each variable | `None` (a random start) | The scan begins from it in place of a random state; its temperatures are still read from a random one. The state returned is never above it in energy. Not taken with `sizes`. Without it the run is the same, bit for bit. |
 
 A problem in one-hot form, ½ xᵀ C x + fᵀ x over binary x with one 1 per group, converts with
 `pfa.from_one_hot(couplings, fields, groups)`, with `groups[i]` the variable that x_i belongs to. It returns the
