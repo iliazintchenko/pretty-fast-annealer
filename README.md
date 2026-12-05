@@ -989,8 +989,8 @@ is again a count of violated constraints, uncovered edges, with small-integer de
   searched again from each merge, then one sweep that merges the best cover with each of the others
   (`COVER_POOL`, `COVER_POOL_BACK`). Two gates keep the tree out of graphs too small to gain and out of budgets too
   short for its openings; outside them cover() is the single search as before, and `COVER_POOL = 0` turns the tree
-  off. On most of the graphs read so far, at one short budget, it reached better covers than one long search in the
-  same time, and on the rest it did no worse.
+  off. On one panel of graphs at one short budget, it reached better covers than one long search in the same time on
+  all but one, and no loss was detected on that one.
 
 The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's;
 the third, with its phase step, and the crossover rest on Kőnig's theorem; a population combined by crossover is the
