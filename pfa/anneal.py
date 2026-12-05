@@ -251,6 +251,15 @@ _lib.pfa_region_phase_x.argtypes = [ctypes.c_void_p]
 _lib.pfa_region_phase_x.restype = ctypes.c_long
 _lib.pfa_region_phase_dead.argtypes = [ctypes.c_void_p]
 _lib.pfa_region_phase_dead.restype = ctypes.c_int
+# the exact crossover of two independent sets (cover_region.c; for a pool of runs, which cover() does not yet hold): opened on a
+# graph (V, E, eu, ev); the child of two covers (1 in the cover) into a third, its size returned; its counted work; closed
+_lib.pfa_combine_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32]
+_lib.pfa_combine_open.restype = ctypes.c_void_p
+_lib.pfa_combine.argtypes = [ctypes.c_void_p, _i32, _i32, _i32]
+_lib.pfa_combine.restype = ctypes.c_long
+_lib.pfa_combine_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_combine_counted.restype = ctypes.c_uint64
+_lib.pfa_combine_close.argtypes = [ctypes.c_void_p]
 # the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all, seconds,
 # target, seed, flags, the best assignment out, the trace out and its length, stats
 _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
@@ -2032,8 +2041,7 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     V = int(edges.max()) + 1 if vertices is None else int(vertices)
     if V <= int(edges.max()) or k < 1:
         raise ValueError("vertices must exceed every index and k must be positive")
-    e = edges[edges[:, 0] != edges[:, 1]]
-    e = np.unique(np.sort(e, axis=1), axis=0)
+    e = _edges(edges)
     deg = np.bincount(e.ravel(), minlength=V)
     off = np.zeros(V + 1, dtype=np.int64)
     off[1:] = np.cumsum(deg)
@@ -2067,6 +2075,7 @@ COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_re
 COVER_UNCONFINED = 1    # 1: the presolve also removes unconfined vertices (pfa_mis_reduce2); 0: the presolve as before
 COVER_REGION = 1        # 1: the Konig region move is the search's third move; 0: the search as before it (two moves)
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
+COVER_POOL = 0          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: as before
 
 
 def _rising(u, v):
@@ -2075,18 +2084,16 @@ def _rising(u, v):
     return bool((u < v).all()) and bool(((u[1:] > u[:-1]) | ((u[1:] == u[:-1]) & (v[1:] > v[:-1]))).all())
 
 
-def _cover_edges(edges):
-    """cover()'s edges as its search reads them: self-loops dropped, each edge as (min, max) once, in lexicographic order,
-    two int32 arrays: np.unique(np.sort(e, axis=1), axis=0)'s rows. A list that is already so (as converted graphs
-    arrive) is that unique's fixed point, so it is taken as it is, after two vectorised comparisons over it: the unique's
-    row-wise sort was 1.27 s of a 1.81 s opening on a road network of 2.8 million edges (tour/r75/READ_lib1.txt). Its
-    first 1,024 rows are checked first, so any other list goes straight to the unique, as before."""
+def _edges(edges):
+    """a graph's edges as cover() and colour() read them: self-loops dropped, each edge as (min, max) once, in lexicographic
+    order, of the input's dtype: np.unique(np.sort(e, axis=1), axis=0)'s rows. A list that is already so (as converted
+    graphs arrive) is that unique's fixed point, so it is taken as it is, after two vectorised comparisons over it: the
+    unique's row-wise sort was 1.27 s of a 1.81 s opening on a road network of 2.8 million edges (tour/r75/READ_lib1.txt).
+    Its first 1,024 rows are checked first, so any other list goes straight to the unique, as before."""
     u, v = edges[:, 0], edges[:, 1]
     if np.issubdtype(edges.dtype, np.integer) and _rising(u[:1024], v[:1024]) and _rising(u, v):
-        return np.ascontiguousarray(u, dtype=np.int32), np.ascontiguousarray(v, dtype=np.int32)
-    e = edges[u != v]
-    e = np.unique(np.sort(e, axis=1), axis=0)
-    return np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+        return edges
+    return np.unique(np.sort(edges[u != v], axis=1), axis=0)
 
 
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
@@ -2111,7 +2118,12 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     num_steps steps, fewer where its steps grow dearer. A cover of size target or smaller returns early. books, a dict
     when given, gets the search's loop books (as _drive's), with the region move its counts ("region": cover_region.c's
     128 statistics), and on the reduced path "presolve": (the kernel's vertices, its edges, the cover settled outside
-    it); it changes no run. Returns (size, cover), cover one 0/1 per vertex.
+    it); it changes no run. With COVER_POOL = L (a power of two) the graph searched is searched by a tree instead
+    (_cover_pool): L short runs of the three moves, merged in pairs up a binary tree by the exact crossover
+    (cover_region.c's pfa_combine: the parents' common vertices and a maximum independent set of their symmetric
+    difference, which is bipartite, by one maximum matching), the three moves run again from each child; the best cover
+    seen is returned. COVER_POOL = 0, the default, is cover() as before, bit for bit. Returns (size, cover), cover one 0/1
+    per vertex.
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -2119,7 +2131,8 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     V = int(edges.max()) + 1 if vertices is None else int(vertices)
     if V <= int(edges.max()):
         raise ValueError("vertices must exceed every index")
-    eu, ev = _cover_edges(edges)
+    e = _edges(edges)
+    eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     if COVER_PRESOLVE:
         counts = np.zeros(11, dtype=np.int64)
         run = _lib.pfa_mis_reduce2(V, len(eu), eu, ev, counts, 1 if COVER_UNCONFINED else 0)
@@ -2131,13 +2144,14 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
             if books is not None:
                 books["presolve"] = (k, ke, settled)
             if ke > 0:
-                _, kx = _cover(k, ku, kv, num_steps, seed, max(int(target) - settled, 0) if target > 0 else 0, books)
+                _, kx = (_cover_pool if COVER_POOL > 0 else _cover)(k, ku, kv, num_steps, seed,
+                                                                    max(int(target) - settled, 0) if target > 0 else 0, books)
             x = np.empty(V, dtype=np.int32)
             _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
             return int(x.sum()), x
         finally:
             _lib.pfa_mis_close(run)
-    return _cover(V, eu, ev, num_steps, seed, target, books)
+    return (_cover_pool if COVER_POOL > 0 else _cover)(V, eu, ev, num_steps, seed, target, books)
 
 
 COVER_PHASE = 1         # 1: the region move also draws the phase step (cover_region.c: X \ S taken, the bipartite rest solved
@@ -2148,8 +2162,11 @@ COVER_PHASE_XMAX = 0.031     # the structure gate: the step is drawn only when i
                         # frb 0.21-0.98: c = sqrt(0.0046 x 0.21))
 
 
-def _cover(V, eu, ev, num_steps, seed, target, books=None):
-    """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order"""
+def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None):
+    """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order. start,
+    when given, a cover (one 0/1 per vertex): the loop's first state, which every move takes at its first slice (the
+    hand-over), in place of the greedy cover; budget, when given, the loop's budget in counted work in place of
+    num_steps times one exchange step's. Both None: the search as before, bit for bit."""
     E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
@@ -2159,7 +2176,7 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None):
     kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
     run = _lib.pfa_cover_open(V, E, eu, ev, inc, w, int(target), kseed, best, low)
     arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
-    budget = int(num_steps) * _lib.pfa_cover_step_work(run)
+    budget = int(num_steps) * _lib.pfa_cover_step_work(run) if budget is None else int(budget)
 
     def kernel(counted, slice_, take, best_of):   # a resumable kernel, cut into the slices the loop gives it
         def step(size, x, rng, left):
@@ -2196,8 +2213,9 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None):
 
         moves.append(kernel(lambda: _lib.pfa_region_counted(region), lambda left: _lib.pfa_region_slice(region, left),   # region steps
                             lambda x: _lib.pfa_region_take(region, x), region_best_of))
+    first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
     try:   # the loop's clock: the moves' counted memory traffic, the openings included
-        size, x = _drive((int(greedy.sum()), greedy, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw)
+        size, x = _drive((int(first.sum()), first, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw)
                           + (_lib.pfa_region_counted(region) if region is not None else 0)),
                          moves, budget, None, target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
         if books is not None and region is not None:
@@ -2211,6 +2229,78 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None):
         _lib.pfa_arw_close(arw)
         if region is not None:
             _lib.pfa_region_close(region)
+    return int(size), np.asarray(x, dtype=np.int32)
+
+
+def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
+    """cover()'s search as a tree of exact merges (COVER_POOL = L, a power of two, 2 or more; the society's Tour seat, round
+    66, tour/r76/DESIGN_tree66.txt and READ_pool66t: the crossover gains most between independent parents of equal quality;
+    the crossover, the Graph seat's): the budget B is _cover's (num_steps times one exchange step's work at the greedy
+    cover). Leaves: L runs of _cover from the greedy cover, seeds drawn in turn, B / 2L of counted work each. Then d =
+    log2 L levels: the members paired in order (1-2, 3-4, ...), each pair crossed by cover_region.c's pfa_combine (the
+    parents' common vertices and a maximum independent set of their symmetric difference: never larger than either
+    parent's cover) and the child run by _cover from it (start) for (B / 2d) / (the level's merges); the runs' bests are
+    the next level's members, to the root. Every run's work and every crossover's (pfa_combine_counted) is counted against
+    B. A cover of size target or smaller returns at once. books, when given, gets "pool": L, B, the leaves' sizes, and per
+    merge (the parents' sizes, the child's, the run's best, the level); and "spent". Returns the best cover seen."""
+    E = len(eu)
+    P = int(COVER_POOL)
+    assert P >= 2 and P & (P - 1) == 0, "COVER_POOL: a power of two, 2 or more"
+    d = P.bit_length() - 1
+    g = np.random.default_rng(seed)
+    greedy, w = np.empty(V, dtype=np.int32), np.ones(E, dtype=np.uint64)
+    _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
+    best0, low0 = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
+    run = _lib.pfa_cover_open(V, E, eu, ev, greedy.copy(), w, 0, 1, best0, low0)   # one exchange step's work, as _cover reads it
+    try:
+        budget = int(num_steps) * _lib.pfa_cover_step_work(run)
+        spent = int(_lib.pfa_cover_counted(run))
+    finally:
+        _lib.pfa_cover_close(run)
+    log, best = [], [None]
+
+    def one(start, b):
+        bk = {}
+        size, x = _cover(V, eu, ev, num_steps, int(g.integers(1, 2**63)), target, bk, start=start, budget=b)
+        if best[0] is None or size < best[0][0]:
+            best[0] = (size, x)
+        return size, x, int(bk["spent"])
+
+    def reached():
+        return target > 0 and best[0][0] <= target
+    level = []
+    for _ in range(P):
+        size, x, s = one(None, budget // (2 * P))
+        spent += s
+        level.append((size, x))
+        if reached():
+            break
+    seeded = [m[0] for m in level]
+    comb = _lib.pfa_combine_open(V, E, eu, ev)
+    try:
+        child, j = np.empty(V, dtype=np.int32), 0
+        while len(level) > 1 and len(level) % 2 == 0 and not reached():
+            j += 1
+            b_run = budget // (2 * d) // (len(level) // 2)
+            nxt = []
+            for i in range(0, len(level), 2):
+                a, b = level[i], level[i + 1]
+                w0 = _lib.pfa_combine_counted(comb)
+                csize = int(_lib.pfa_combine(comb, a[1], b[1], child))
+                spent += int(_lib.pfa_combine_counted(comb) - w0)
+                size, x, s = one(child.copy(), b_run)
+                spent += s
+                nxt.append((size, x))
+                log.append((a[0], b[0], csize, size, j))
+                if reached():
+                    break
+            level = nxt
+    finally:
+        _lib.pfa_combine_close(comb)
+    size, x = best[0]
+    if books is not None:
+        books["pool"] = dict(P=P, budget=budget, seeded=seeded, steps=log)
+        books["spent"] = spent
     return int(size), np.asarray(x, dtype=np.int32)
 
 

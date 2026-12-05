@@ -460,3 +460,133 @@ void pfa_region_close(Region *G) {
     free(G->rstamp); free(G->xstamp); free(G->ridx); free(G->rl); free(G->col); free(G->inP); free(G->inI); free(G->z);
     free(G->poff); free(G->padj); free(G->mate); free(G->dist); free(G->itp); free(G->qu); free(G->sk); free(G);
 }
+
+// THE EXACT CROSSOVER (round 66; the society's Graph seat, for the Tour seat's pool: tour/r75/DESIGN_pool66.txt). Of two
+// independent sets A and B, given as covers (1 in the cover, as cover() holds them), the common part C = A & B and a maximum
+// independent set of G[A ^ B]: no vertex of A ^ B touches C (each lies in an independent set with all of C), and every edge
+// inside A ^ B joins A \ B to B \ A (each side is independent), so G[A ^ B] is bipartite with those two sides and its maximum
+// set is Konig's: one maximum matching (warm-started greedily, then Hopcroft and Karp's phases, the phase step's method) and
+// the vertices reached from the free left vertices by alternating paths, left side, with the right side's unreached. The
+// child C | I is a largest independent set among those inside A | B that hold C, so it is never smaller than either parent.
+// No fill and no swaps (the moves run on the child do that). Every call checks itself: both parents independent, the
+// matching maximum (no augmenting path left), |I| = |A ^ B| - |M|, the child independent and not smaller than either parent;
+// any failure aborts. It needs no region: pfa_combine_open holds the graph (its own adjacency, built once) and the work arrays,
+// and counts its work in the region's units (common.c's memory traffic). cover() never calls it: off is cover() as before.
+typedef struct {
+    int V, *off, *nbr;
+    char *side, *z;                            // per vertex: 1 in A only, 2 in B only, 3 in both, 0 in neither; Konig's marks
+    int *mate, *dist, *itp, *qu, *sk;          // Hopcroft-Karp and Konig
+    uint64_t work;
+} Comb;
+
+// Open on the graph of V vertices and the unique edges (eu[i], ev[i]): its adjacency built once (the work counted).
+void *pfa_combine_open(int V, int E, const int *eu, const int *ev) {
+    Comb *K = calloc(1, sizeof *K);
+    K->V = V;
+    K->off = calloc(V + 1, sizeof(int)); K->nbr = malloc((2L * E + 1) * sizeof(int));
+    for (int e = 0; e < E; e++) { K->off[eu[e] + 1]++; K->off[ev[e] + 1]++; }
+    for (int v = 0; v < V; v++) K->off[v + 1] += K->off[v];
+    int *at = malloc((V + 1) * sizeof(int));
+    memcpy(at, K->off, (V + 1) * sizeof(int));
+    for (int e = 0; e < E; e++) { K->nbr[at[eu[e]]++] = ev[e]; K->nbr[at[ev[e]]++] = eu[e]; }
+    free(at);
+    K->side = malloc(V + 1); K->z = malloc(V + 1);
+    K->mate = malloc((V + 1) * sizeof(int)); K->dist = malloc((V + 1) * sizeof(int)); K->itp = malloc((V + 1) * sizeof(int));
+    K->qu = malloc((V + 1) * sizeof(int)); K->sk = malloc((V + 1) * sizeof(int));
+    K->work = (uint64_t)V * 4 * MEM_LINE + (uint64_t)E * 6 * (MEM_SEQ + MEM_LINE);
+    return K;
+}
+
+// The child of the covers ca and cb into child (1 in the cover); returns the child cover's size.
+long pfa_combine(void *h, const int *ca, const int *cb, int *child) {
+    Comb *K = h;
+    const int V = K->V, *off = K->off, *nbr = K->nbr;
+    char *side = K->side, *z = K->z;
+    int *mate = K->mate, *dist = K->dist, *itp = K->itp, *qu = K->qu, *sk = K->sk;
+    uint64_t trav = 0;
+    long na = 0, nb = 0, nl = 0, nr = 0;
+    for (int v = 0; v < V; v++) {
+        side[v] = (char)((!ca[v]) | (!cb[v]) << 1);
+        na += !ca[v]; nb += !cb[v]; nl += side[v] == 1; nr += side[v] == 2;
+    }
+    for (int v = 0; v < V; v++)   // both parents independent (an edge inside A or inside B: not a pair of independent sets)
+        if (side[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (side[v] & side[nbr[i]]) abort(); }
+    for (int v = 0; v < V; v++) mate[v] = -1;
+    for (int a = 0; a < V; a++) {   // the warm start, greedy: each left vertex (A \ B) to its first free right one (B \ A)
+        if (side[a] != 1) continue;
+        for (int i = off[a]; i < off[a + 1]; i++) { int j = nbr[i]; trav++; if (side[j] == 2 && mate[j] < 0) { mate[a] = j; mate[j] = a; break; } }
+    }
+    for (;;) {   // Hopcroft and Karp's phases, the left side A \ B
+        int qh = 0, qt = 0, found = 0;
+        for (int a = 0; a < V; a++) {
+            if (side[a] != 1) continue;
+            if (mate[a] < 0) { dist[a] = 0; qu[qt++] = a; } else dist[a] = REGION_INF;
+        }
+        while (qh < qt) {
+            int a = qu[qh++];
+            for (int i = off[a]; i < off[a + 1]; i++) {
+                int j = nbr[i]; trav++;
+                if (side[j] != 2) continue;
+                int b = mate[j];
+                if (b < 0) found = 1;
+                else if (dist[b] == REGION_INF) { dist[b] = dist[a] + 1; qu[qt++] = b; }
+            }
+        }
+        if (!found) break;   // no free right vertex reachable: the matching is maximum (Berge)
+        for (int a = 0; a < V; a++) if (side[a] == 1) itp[a] = off[a];
+        for (int a0 = 0; a0 < V; a0++) {
+            if (side[a0] != 1 || mate[a0] >= 0) continue;
+            int sp = 0; sk[sp++] = a0;
+            while (sp > 0) {
+                int x = sk[sp - 1];
+                if (itp[x] == off[x + 1]) { dist[x] = REGION_INF; sp--; continue; }
+                int j = nbr[itp[x]++]; trav++;
+                if (side[j] != 2) continue;
+                int b = mate[j];
+                if (b < 0) {   // an augmenting path: each stack vertex takes the edge it took last
+                    for (int t = sp - 1; t >= 0; t--) { int y = sk[t], jj = nbr[itp[y] - 1]; mate[y] = jj; mate[jj] = y; }
+                    break;
+                }
+                if (dist[b] == dist[x] + 1) sk[sp++] = b;
+            }
+        }
+    }
+    // Konig: Z from the free left vertices by alternating paths; I = (left & Z) | (right \ Z)
+    int qh = 0, qt = 0;
+    long msize = 0;
+    for (int v = 0; v < V; v++) z[v] = 0;
+    for (int a = 0; a < V; a++) {
+        if (side[a] != 1) continue;
+        if (mate[a] >= 0) msize++; else { z[a] = 1; qu[qt++] = a; }
+    }
+    while (qh < qt) {
+        int a = qu[qh++];
+        for (int i = off[a]; i < off[a + 1]; i++) {
+            int j = nbr[i]; trav++;
+            if (side[j] != 2 || z[j]) continue;
+            z[j] = 1;
+            int b = mate[j];
+            if (b < 0) abort();   // an augmenting path left: the matching is not maximum
+            if (!z[b]) { z[b] = 1; qu[qt++] = b; }
+        }
+    }
+    long nin = 0;
+    for (int v = 0; v < V; v++) {   // the child: C, and the maximum set of G[A ^ B]
+        int in = side[v] == 3 || (side[v] == 1 && z[v]) || (side[v] == 2 && !z[v]);
+        child[v] = !in; nin += in;
+    }
+    if (nin != (na - nl) + nl + nr - msize) abort();   // |I| = |A ^ B| - |M|
+    if (nin < na || nin < nb) abort();                 // never smaller than either parent
+    for (int v = 0; v < V; v++)                        // the child independent
+        if (!child[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!child[nbr[i]]) abort(); }
+    K->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
+    return V - nin;
+}
+
+uint64_t pfa_combine_counted(const void *h) { return ((const Comb *)h)->work; }
+
+void pfa_combine_close(void *h) {
+    Comb *K = h;
+    free(K->off); free(K->nbr); free(K->side); free(K->z); free(K->mate); free(K->dist); free(K->itp); free(K->qu); free(K->sk);
+    free(K);
+}

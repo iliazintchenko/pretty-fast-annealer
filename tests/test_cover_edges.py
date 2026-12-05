@@ -1,11 +1,13 @@
-"""cover()'s edge normalisation (anneal._cover_edges, round 66; the society's Graph seat): equal to the row-wise unique it
-replaced, np.unique(np.sort(e, axis=1), axis=0) after the self-loops are dropped, cast to two contiguous int32 arrays, on
+"""The edge normalisation cover() and colour() share (anneal._edges, rounds 66-67; the society's Graph seat): equal to the
+row-wise unique it replaced, np.unique(np.sort(e, axis=1), axis=0) after the self-loops are dropped, in values, shape and
+dtype, on
 (A) random graphs with repeated edges in both orientations and self-loops, at several sizes and densities; (B) multigraphs
 (every edge many times), lists already sorted and unique (the fast path), the same list reversed, a single edge, one edge
 and its reverse, only self-loops, and sorted lists whose first 1,024 rows pass the fast path's first check and whose later
 rows break it (a repeated row, a self-loop, a reversed edge, a row out of order); (C) every integer dtype numpy has, and float
 and bool input (the row-wise path); (D) large indices, near and above 2^31, sorted and not; (E) cover() on the same graphs
-given in three forms (as given, reversed and doubled, sorted and unique) returns the same cover. No data. Its first line names the pfa package it imported.
+given in three forms (as given, reversed and doubled, sorted and unique) returns the same cover; (F) colour() likewise, the
+same conflicts and colours. No data. Its first line names the pfa package it imported.
 Usage: test_cover_edges.py (the library on PYTHONPATH)."""
 import os
 
@@ -17,18 +19,23 @@ from pfa import anneal
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 
 
+def old_rows(edges):
+    """the two lines 89adaae's cover() (2102-2103) and colour() (2035-2036) both ran, verbatim"""
+    e = edges[edges[:, 0] != edges[:, 1]]
+    return np.unique(np.sort(e, axis=1), axis=0)
+
+
 def old(edges):
     """89adaae's cover() lines 2102-2104, verbatim"""
-    e = edges[edges[:, 0] != edges[:, 1]]
-    e = np.unique(np.sort(e, axis=1), axis=0)
+    e = old_rows(edges)
     return np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
 
 
 def same(edges, label):
-    a, b = old(edges), anneal._cover_edges(edges)
-    for x, y in zip(a, b):
-        assert x.dtype == np.int32 and y.dtype == np.int32 and y.flags["C_CONTIGUOUS"] and np.array_equal(x, y), \
-            f"{label}: the new normalisation differs from the old ({len(a[0])} against {len(b[0])} edges)"
+    """anneal._edges against the old rows: the same values, shape and dtype (colour() reads them as they are; cover() casts)"""
+    a, b = old_rows(edges), anneal._edges(edges)
+    assert a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b), \
+        f"{label}: the new normalisation differs from the old ({len(a)} against {len(b)} edges)"
 
 
 rng = np.random.default_rng(66)
@@ -79,4 +86,13 @@ for V, E, seed in ((60, 200, 1), (300, 1500, 2), (2000, 6000, 3)):
     for size, x in outs[1:]:
         assert size == outs[0][0] and np.array_equal(np.asarray(x), np.asarray(outs[0][1])), f"cover() on V {V}: the forms differ"
 print("(E) cover() on three forms of the same graph: the same cover, bit for bit")
+# (F) colour() likewise (round 67: the same helper serves it): the same graph in three forms, the same conflicts and colours
+for V, E, k, seed in ((60, 200, 4, 1), (300, 1500, 6, 2), (2000, 6000, 5, 3)):
+    e = rng.integers(0, V, size=(E, 2))
+    su = old_rows(e)
+    forms = (e, np.concatenate([e[:, ::-1], e])[::-1].copy(), su)
+    outs = [pfa.colour(f, k, num_steps=20000, seed=seed, vertices=V) for f in forms]
+    for c, x in outs[1:]:
+        assert c == outs[0][0] and np.array_equal(np.asarray(x), np.asarray(outs[0][1])), f"colour() on V {V}: the forms differ"
+print("(F) colour() on three forms of the same graph: the same conflicts and colours, bit for bit")
 print("ok: every test passed")
