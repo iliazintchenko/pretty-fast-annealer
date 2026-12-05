@@ -680,8 +680,8 @@ for a few others. The mapping has two parts, and the solver's rule enters at the
   the ascent's first raises the bound, as when cities sit in tight clusters far apart and that first step overshoots,
   the ascent runs again from no penalties and returns to its best penalties whenever its step is halved; elsewhere the
   lists are as before. On such cities this lifts the bound off the bare 1-tree at the cost of a second ascent, which
-  makes tour()'s opening markedly slower. On the largest such cities read, tours came out longer about as often as
-  shorter, and larger ones are unread, so it is not shown to shorten tours. The lists come from
+  makes tour()'s opening markedly slower. On the clustered cities read, no loss was detected and tours came out shorter
+  more often than longer, which is not shown to be a gain. The lists come from
   the problem, before any move is made, and are the whole of what the kernel knows about the geometry.
 - **The move.** The kernel (`tour_chain.c`) works on the tour with one edge open, the path from an anchor to a tip.
   From the tip every sequential exchange of up to five edges over the candidates is enumerated with its exact change
