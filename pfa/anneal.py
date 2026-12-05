@@ -2069,6 +2069,26 @@ COVER_REGION = 1        # 1: the Konig region move is the search's third move; 0
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
 
 
+def _rising(u, v):
+    """every row u < v and the rows strictly rising in (u, v) order: an edge list already without self-loops, oriented,
+    sorted and unique"""
+    return bool((u < v).all()) and bool(((u[1:] > u[:-1]) | ((u[1:] == u[:-1]) & (v[1:] > v[:-1]))).all())
+
+
+def _cover_edges(edges):
+    """cover()'s edges as its search reads them: self-loops dropped, each edge as (min, max) once, in lexicographic order,
+    two int32 arrays: np.unique(np.sort(e, axis=1), axis=0)'s rows. A list that is already so (as converted graphs
+    arrive) is that unique's fixed point, so it is taken as it is, after two vectorised comparisons over it: the unique's
+    row-wise sort was 1.27 s of a 1.81 s opening on a road network of 2.8 million edges (tour/r75/READ_lib1.txt). Its
+    first 1,024 rows are checked first, so any other list goes straight to the unique, as before."""
+    u, v = edges[:, 0], edges[:, 1]
+    if np.issubdtype(edges.dtype, np.integer) and _rising(u[:1024], v[:1024]) and _rising(u, v):
+        return np.ascontiguousarray(u, dtype=np.int32), np.ascontiguousarray(v, dtype=np.int32)
+    e = edges[u != v]
+    e = np.unique(np.sort(e, axis=1), axis=0)
+    return np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+
+
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
           target: int = 0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -2099,12 +2119,10 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     V = int(edges.max()) + 1 if vertices is None else int(vertices)
     if V <= int(edges.max()):
         raise ValueError("vertices must exceed every index")
-    e = edges[edges[:, 0] != edges[:, 1]]
-    e = np.unique(np.sort(e, axis=1), axis=0)
-    eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+    eu, ev = _cover_edges(edges)
     if COVER_PRESOLVE:
         counts = np.zeros(11, dtype=np.int64)
-        run = _lib.pfa_mis_reduce2(V, len(e), eu, ev, counts, 1 if COVER_UNCONFINED else 0)
+        run = _lib.pfa_mis_reduce2(V, len(eu), eu, ev, counts, 1 if COVER_UNCONFINED else 0)
         try:
             k, ke = int(counts[0]), int(counts[1])
             ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
