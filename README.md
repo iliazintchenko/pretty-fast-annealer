@@ -986,8 +986,10 @@ is again a count of violated constraints, uncovered edges, with small-integer de
 - **An exact crossover and a tree of merges, off by default (`COVER_POOL`).** Two covers are merged by keeping the
   vertices they agree on and solving the rest, which is bipartite, exactly by a maximum matching. With `COVER_POOL`
   set to a power of two, cover() runs that many short searches from the greedy start and merges them in pairs up a
-  binary tree, searching again from each merge. On the road networks tried, at one short budget, it reached better
-  covers than one long search in the same time; on a large mesh it did worse, so it is opt-in.
+  binary tree, searching again from each merge. `COVER_POOL_BACK` adds a final sweep that merges the best cover with
+  each of the tree's other covers. With both, at one short budget and the tree given its full share of the time, it
+  reached better covers than one long search on the road networks and the large mesh tried. It stays opt-in until a
+  wider set of graphs has been read.
 
 The exchange is Cai, Su, Luo and Sattar's, and so is the start; the second move is Andrade, Resende and Werneck's;
 the third, with its phase step, and the crossover rest on Kőnig's theorem; a population combined by crossover is the
