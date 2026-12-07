@@ -134,9 +134,9 @@ energy its lowest state gave up over the doubling, per variable and per unit of 
 lowest state has nearly stopped falling, which can happen while the scan is still hot as well as once its order has
 formed, so the bound does not tell how far a scan has ordered: on the runs read it admitted scans that had barely begun
 to cool as well as scans part-way down, and on one kind of problem the scans it refused had cooled further than those it
-admitted. The bound was fitted on a small set of runs. Nothing is claimed for `run()` in general or for any kind of problem, and a run in which the tail runs could still
-come out worse than the old run. Every run in which no tail runs is the old run, step for step, and with `RUN_TAIL`
-off every run is.
+admitted. The bound was fitted on a small set of runs. Nothing is claimed for `run()` in general or for any kind of
+problem, and a run in which the tail runs could still come out worse than the old run. Every run in which no tail runs
+is the old run, step for step, and with `RUN_TAIL` off every run is.
 
 **Restarts.** The first anneal is the scan itself. Each later one, a restart, starts from the best state so far,
 melts it in one slice from β = 0 to the hot edge of the range, and anneals on the schedule. As the one restart,
