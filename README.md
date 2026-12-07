@@ -346,6 +346,19 @@ with diving, on facility location the conditional Markov chain search, and on th
 hybrid heuristic, the strongest public code found for it. The sections below say
 what is mapped how and what is whose; the measurements live with the problem sets.
 
+Two classes run on `run()` itself, with no section of their own, and on both the library as shipped is behind its
+specialist. Balanced graph partitioning (`counts` the part sizes, `table` one minus the identity) was read against
+kaffpa, KaHIP's partitioner in its strong preconfiguration, with both held to exact balance and to about the same CPU
+on each run: with the cold tail off, as by default, the library's cut was larger on every graph and every run read,
+many times larger on the larger graphs and somewhat larger on the smallest. On the two larger graphs read, the same
+library with the cold tail on came nearer kaffpa's cut but stayed behind it; on the smallest the tail did not run.
+Maximum diversity (`counts` the items left out and chosen, `table` one between two chosen items, the distances
+negated) was read against OBMA, the opposition-based memetic algorithm, at about the same CPU on each run: with the
+cold tail off, the library's chosen set was less diverse than OBMA's on every instance and every run read, by a small
+share of OBMA's value, and OBMA reached its value in a small part of that time. With the cold tail on, the same
+library had come much nearer OBMA's value, level with it on one instance and behind it on the rest. Nothing is
+claimed for other graphs, part counts, instances or budgets.
+
 ### Spin glasses: the step against Metropolis
 
 On spin glasses the reference is simulated annealing as Isakov et al. optimised it,
