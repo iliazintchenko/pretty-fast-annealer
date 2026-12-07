@@ -629,7 +629,7 @@ K = 2       # slices per doubling of beta in the scan
 W = 8       # sweeps per slice: a slice is W moves per variable, one kernel call
 STILL = 2   # doublings with under a tenth of the weight moving that end the scan
 PARTIAL = ((1, 3), (2, 3))   # added restart moves, on the sparse spin kernel only: (k, d) melts the best to edge k * len(grid) // d of the grid
-RUN_TAIL = 1      # 1: a scan the budget cuts ends with a cold tail (_profile); 0: the scan as before, bit for bit
+RUN_TAIL = 0      # 0 (the default): the scan as before, bit for bit; 1: a scan the budget cuts may end with a cold tail (_profile)
 TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge (256 times it), over its K slices
 TAIL_FIRED = [0]  # cold tails run, for the tests and harnesses (a count; it changes no run)
 TAIL_HEAT = 0.6   # the tail also needs c = b dE / (n ln 2) at most this: b the scan's edge, dE its lowest's fall over the last doubling (a heat capacity a variable); fitted on two classes (maximum diversity 0.32-0.38, partitioning 0.88-1.03)
@@ -644,11 +644,14 @@ def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
     (work, energy, state), and returns the cold edge of each doubling, the mobility, the lowest state as (energy,
     state) and the steps the scan used. With tail, the doubling that is the last the budget fits, when the doubling
     before it moved more than a tenth of the weight (so the scan cannot end but by the budget) and the scan's heat
-    capacity a variable over that doubling, c = b dE / (n ln 2), is at most TAIL_HEAT (the order mostly formed, so a
-    quench freezes little in), is spent instead on a cold tail: a walk from the lowest state so far, its K slices
-    taking beta from the scan's edge to 2^TAIL_SPAN times it; the tail's work is counted as the doubling's would be,
-    and the returned edges and mobility are the scan's without it. Every scan that ends by STILL, or still could, or
-    whose c is above TAIL_HEAT, is the old scan."""
+    capacity a variable over that doubling, c = b dE / (n ln 2), is at most TAIL_HEAT, is spent instead on a cold
+    tail: a walk from the lowest state so far, its K slices taking beta from the scan's edge to 2^TAIL_SPAN times it;
+    the tail's work is counted as the doubling's would be (its CPU is not: a run whose tail fires can take more time
+    than the same run without it), and the returned edges and mobility are the scan's without it. c reads low
+    wherever the lowest state has nearly stopped falling: while the scan is still hot as well as once it has ordered.
+    On the runs read, a forced tail lost on most of the scans whose c was above TAIL_HEAT. A scan that had
+    cooled past its ordering can still lose to its own last doubling. Every scan that ends by STILL, or still could,
+    or whose c is above TAIL_HEAT, is the old scan. The tail runs only where RUN_TAIL is set; by default it is not."""
     walk = walk_from(x0)
     w = walk.w
     g = 2.0 ** (1.0 / K)

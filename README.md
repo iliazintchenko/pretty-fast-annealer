@@ -122,21 +122,24 @@ one that favours the hot end spends it on the heavy, easy decisions that one swe
 does not read the end, since the walk's energy settles within one slice at every β, and nor does the agreement of two
 restarts on what froze, which tells structured landscapes from unstructured ones but not where the decisions stop.
 
-**The cold tail.** When the budget is about to end the scan while its variables are still moving, so that the run ends
-inside its scan before any restart, the last doubling the budget fits can be spent instead on a cold tail: a walk from
-the lowest state the scan has found, in the same slices, that takes β from the scan's coldest edge to far colder than
-the scan reached, cooling much faster than the scan does. It runs only when all of these hold: the doubling before it
-moved more of the weight than the share at which the scan stops on its own, so the scan could end only by the budget;
-the doubling to come is the last the budget fits; no cold move runs beside the scan, so it is open to exchanges and to
-many-valued variables, never to spins or to the variables that run as spins; and the scan's heat capacity per variable
-over its last doubling is at or under a set bound, `TAIL_HEAT`. That heat capacity is the scan's coldest β times the
-energy its lowest state gave up over the doubling, per variable and per unit of log β. It reads low whenever the scan's
-lowest state has nearly stopped falling, which can happen while the scan is still hot as well as once its order has
-formed, so the bound does not tell how far a scan has ordered: on the runs read it admitted scans that had barely begun
-to cool as well as scans part-way down, and on one kind of problem the scans it refused had cooled further than those it
-admitted. The bound was fitted on a small set of runs. Nothing is claimed for `run()` in general or for any kind of
-problem, and a run in which the tail runs could still come out worse than the old run. Every run in which no tail runs
-is the old run, step for step, and with `RUN_TAIL` off every run is.
+**The cold tail, off by default.** `run()` can end a scan the budget is about to cut with a cold tail. It is off by
+default (`RUN_TAIL = 0` in `pfa/anneal.py`); setting `pfa.anneal.RUN_TAIL = 1` before calling `run()` turns it on. When
+it is on and the budget is about to end the scan while its variables are still moving, so that the run ends inside its
+scan before any restart, the last doubling the budget fits can be spent instead on a cold tail: a walk from the lowest
+state the scan has found, in the same slices, that takes β from the scan's coldest edge to far colder than the scan
+reached, cooling much faster than the scan does. It runs only when all of these hold: the doubling before it moved more
+of the weight than the share at which the scan stops on its own, so the scan could end only by the budget; the doubling
+to come is the last the budget fits; no cold move runs beside the scan, so it is open to exchanges and to many-valued
+variables, never to spins or to the variables that run as spins; and the scan's heat capacity per variable over its
+last doubling is at or under a set bound, `TAIL_HEAT`. That heat capacity is the scan's coldest β times the energy its
+lowest state gave up over the doubling, per variable and per unit of log β. It reads low whenever the scan's lowest
+state has nearly stopped falling, which can happen while the scan is still hot as well as once its order has formed, so
+the bound does not tell how far a scan has ordered. That is why the tail is off: on one kind of problem, given a larger
+budget than before, the bound admitted scans that had already cooled through their ordering, and there the tail made
+most runs a little worse. A run in which the tail fires can also take more time than the same run without it, at the
+same number of steps. The bound was fitted on a small set of runs. Nothing is claimed for `run()` in general or for any
+kind of problem with the tail on. Every run in which no tail runs is the run without the tail, step for step, and with
+`RUN_TAIL` off, as by default, every run is.
 
 **Restarts.** The first anneal is the scan itself. Each later one, a restart, starts from the best state so far,
 melts it in one slice from β = 0 to the hot edge of the range, and anneals on the schedule. As the one restart,
