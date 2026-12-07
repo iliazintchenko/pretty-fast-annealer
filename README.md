@@ -130,9 +130,11 @@ moved more of the weight than the share at which the scan stops on its own, so t
 the doubling to come is the last the budget fits; no cold move runs beside the scan, so it is open to exchanges and to
 many-valued variables, never to spins or to the variables that run as spins; and the scan's heat capacity per variable
 over its last doubling is at or under a set bound, `TAIL_HEAT`. That heat capacity is the scan's coldest β times the
-energy its lowest state gave up over the doubling, per variable and per unit of log β; the bound is meant to admit the
-tail only where order has mostly formed, so a fast quench freezes little in. The bound was fitted on a small set of
-runs. Nothing is claimed for `run()` in general or for any kind of problem, and a run in which the tail runs could still
+energy its lowest state gave up over the doubling, per variable and per unit of log β. It reads low whenever the scan's
+lowest state has nearly stopped falling, which can happen while the scan is still hot as well as once its order has
+formed, so the bound does not tell how far a scan has ordered: on the runs read it admitted scans that had barely begun
+to cool as well as scans part-way down, and on one kind of problem the scans it refused had cooled further than those it
+admitted. The bound was fitted on a small set of runs. Nothing is claimed for `run()` in general or for any kind of problem, and a run in which the tail runs could still
 come out worse than the old run. Every run in which no tail runs is the old run, step for step, and with `RUN_TAIL`
 off every run is.
 
