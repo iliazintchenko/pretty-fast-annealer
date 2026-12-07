@@ -1405,7 +1405,7 @@ raises them; a budget too small for the exchange's own set-up leaves the whole b
 counted work, as for `pfa.maxsat()`; on kernels the gate refuses it buys exactly what it did before. On the hitting-set
 instances read, at equal CPU (which needs more `num_steps`), setcover() with the exchange gave cheaper covers than the
 loop alone on nearly every run; at an unchanged `num_steps` it ran in less CPU, and its covers were not shown dearer on
-any instance read, though a run could still come out dearer. `target` returns as soon as a cover of at most that cost is
+any instance read, though a run read came out dearer. `target` returns as soon as a cover of at most that cost is
 found; the cost is -1 when the search found no cover of the kernel.
 
 `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)` returns the makespan and each
