@@ -2532,13 +2532,21 @@ def _setcover_gate(km, kn, nnz, kc, budget):
     return True
 
 
-def _setcover_presolve(m, n, c, ri, cj, mutant=0):
+def _setcover_presolve(m, n, c, ri, cj, mutant=0, ordered=False):
     """presolve.c on the incidence (ri, cj: row and column of each entry, unique pairs): (kernel rows, kernel columns,
     the kernel's entries as (kri, kcj) in its own numbering, its columns' ids, the fixed-in mask). The kernel keeps the
-    input's order of entries. mutant 1 (the tests' control only): row domination removes the dominating row."""
-    o = np.lexsort((cj, ri)); rcol = cj[o].astype(np.int32)
+    input's order of entries. mutant 1 (the tests' control only): row domination removes the dominating row. ordered
+    (setcover()'s, whose pairs come from np.unique): the entries are already ascending by (row, column), so the row-major
+    order is the input's own and a stable sort by column alone is the column-major order; the same arrays, one sort fewer
+    and the other on one key."""
+    if ordered:
+        rcol = cj.astype(np.int32)
+        o = np.argsort(cj, kind="stable")
+    else:
+        o = np.lexsort((cj, ri)); rcol = cj[o].astype(np.int32)
+        o = np.lexsort((ri, cj))
     roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
-    o = np.lexsort((ri, cj)); crow = ri[o].astype(np.int32)
+    crow = ri[o].astype(np.int32)
     coff = np.zeros(n + 1, dtype=np.int32); coff[1:] = np.cumsum(np.bincount(cj, minlength=n))
     rlive, cst, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(10)
     _lib.pfa_scp_presolve(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), int(mutant), 1000, 256, 0.0, rlive, cst, st)
@@ -2549,11 +2557,13 @@ def _setcover_presolve(m, n, c, ri, cj, mutant=0):
     return len(rows), len(cols), rmap[ri[keep]], cmap[cj[keep]], cols, cst == 2
 
 
-def _setcover_clauses(km, kn, kri, kcj, kc):
+def _setcover_clauses(km, kn, kri, kcj, kc, ordered=False):
     """The kernel as weighted partial Max-SAT in _clauses's own arrays, built without a loop over clauses: a hard clause per
     row (its columns, in ascending order), then a soft clause not-x_j of weight c_j per column. Equal to
-    _clauses(hard + soft, [0] * km + kc) array for array when each row's columns are distinct (tests/test_setcover.py)."""
-    o = np.lexsort((kcj, kri))
+    _clauses(hard + soft, [0] * km + kc) array for array when each row's columns are distinct (tests/test_setcover.py).
+    ordered (setcover()'s): the entries are already ascending by (row, column), as the presolve keeps its input's order
+    through increasing maps, so no sort is needed; the same arrays."""
+    o = slice(None) if ordered else np.lexsort((kcj, kri))
     off = np.zeros(km + kn + 1, dtype=np.int64)
     off[1:km + 1] = np.cumsum(np.bincount(kri, minlength=km))
     off[km + 1:] = off[km] + np.arange(1, kn + 1)
@@ -2584,11 +2594,12 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     num_steps * 73 // 130 buys about the old CPU. target returns as soon as a cover of at most that cost is found. Returns
     (cost, cover), cover one 0/1 per column; cost is -1 when the search found no cover of the kernel.
     """
+    from itertools import chain
     rows = [list(r) for r in rows]
-    if not rows or any(len(r) == 0 for r in rows):
+    ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
+    if not rows or (ln == 0).any():
         raise ValueError("every row needs at least one column")
-    ln = np.array([len(r) for r in rows], dtype=np.int64)
-    cj = np.fromiter((int(j) for r in rows for j in r), dtype=np.int64, count=int(ln.sum()))
+    cj = np.fromiter(chain.from_iterable(rows), dtype=np.int64, count=int(ln.sum()))   # no Python frame an entry (S/loop/r95/py82)
     if cj.min() < 0:
         raise ValueError("column ids start at 0")
     n = int(cj.max()) + 1 if columns is None else int(columns)
@@ -2601,13 +2612,13 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     pairs = np.unique(np.repeat(np.arange(m, dtype=np.int64), ln) * n + cj)
     ri, cj = pairs // n, pairs % n
     if SETCOVER_PRESOLVE:
-        km, kn, kri, kcj, cols, fixed = _setcover_presolve(m, n, c, ri, cj)
+        km, kn, kri, kcj, cols, fixed = _setcover_presolve(m, n, c, ri, cj, ordered=True)   # pairs from np.unique: ascending
     else:
         km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
     x = fixed.copy()
     if km > 0:
         kc = c[cols]
-        off, lits, w, nv = _setcover_clauses(km, kn, kri, kcj, kc)
+        off, lits, w, nv = _setcover_clauses(km, kn, kri, kcj, kc, ordered=True)   # ascending in both branches above
         best, st = np.zeros(max(nv, 1), dtype=np.uint8), np.zeros(20)
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
         kt = max(int(target) - int(c[fixed].sum()), 0)
