@@ -1402,11 +1402,11 @@ kernel's rows are short (at most `SETCOVER_SWAP_RHO` entries on average), the bu
 and an exchange from its cover, with weights on rows raised as team Root's heuristic solver for the PACE challenge
 raises them; a budget too small for the exchange's own set-up leaves the whole budget to the loop
 (`SETCOVER_SWAP_FLOOR`), and `SETCOVER_SWAP = 0` turns the exchange off. `num_steps` is the search's budget in units of
-counted work, as for `pfa.maxsat()`; where the exchange runs, a given `num_steps` spends less CPU than the loop alone,
-and on kernels the gate refuses it buys exactly what it did before. On the hitting-set instances read, at equal CPU
-(which needs more `num_steps`), setcover() with the exchange gave cheaper covers than the loop alone on nearly every
-run; at an unchanged `num_steps` it ran in less CPU and, on the runs read, its covers were not shown dearer. `target`
-returns as soon as a cover of at most that cost is found; the cost is -1 when the search found no cover of the kernel.
+counted work, as for `pfa.maxsat()`; on kernels the gate refuses it buys exactly what it did before. On the hitting-set
+instances read, at equal CPU (which needs more `num_steps`), setcover() with the exchange gave cheaper covers than the
+loop alone on nearly every run; at an unchanged `num_steps` it ran in less CPU, and its covers were not shown dearer on
+any instance read, though a run could still come out dearer. `target` returns as soon as a cover of at most that cost is
+found; the cost is -1 when the search found no cover of the kernel.
 
 `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)` returns the makespan and each
 activity's start for a project given as `durations` (n), `requests` (n × K), `capacities` (K) and each activity's
