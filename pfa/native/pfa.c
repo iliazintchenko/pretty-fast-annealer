@@ -51,6 +51,9 @@
 //   cover_region.c         covers' third move: the Konig region move, a bipartite region solved exactly by a maximum
 //                          matching with the rest held, on arw.c's state, pfa_region_open(), pfa_region_take(),
 //                          pfa_region_slice(), pfa_region_close()
+//   setcover_swap.c        set covering's second half on a unit-cost kernel: cover.c's two-stage exchange with its items
+//                          rows of any length, weighted from 16 and bumped as Root's hitting-set search bumps them, from
+//                          the first half's cover, counted in the work clocks' unit, pfa_setcover_swap()
 //   maxsat.c               (weighted partial) Max-SAT: noSAT-MaxSATv3's local search at zero temperature with the
 //                          clause weights as the memory, one trajectory that stops and continues, pfa_maxsat_run()
 //   cd.c                   conflict-driven search over clauses: learning, restarts, target values, chronological
@@ -237,3 +240,4 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "uflp.c"
 #include "mip01.c"
 #include "presolve.c"
+#include "setcover_swap.c"

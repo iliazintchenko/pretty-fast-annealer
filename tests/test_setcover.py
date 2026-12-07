@@ -5,10 +5,12 @@ random kernels, unit and weighted;
 (B) the presolve is exact: on small random instances the optimum by enumeration equals the fixed columns' cost plus the
 kernel's optimum by enumeration, and the kernel's optimal cover lifted is a cover of the instance; THE CONTROL: the presolve's
 mutant (row domination removing the dominating row) must break that on at least one instance;
-(C) setcover() returns a cover, its cost equal to its columns' costs, and on small instances the optimum;
+(C) setcover() returns a cover, its cost equal to its columns' costs, and on small instances the optimum, through the
+exchange second half where the gate admits it (round 78: the count of those runs is printed);
 (D) a run is a function of the seed and the budget;
 (E) setcover() equals the composition the line ran (the presolve, anneal._clauses on the kernel's lists, pfa_maxsat_solve)
-at the same seed and budget, cover for cover;
+at the same seed and budget, cover for cover: with SETCOVER_SWAP = 0 on every instance, and with the exchange on where the gate
+refuses (round 78; where it admits, the composition with the exchange is test_setcover_swap.py's (D));
 (F) with SETCOVER_PRESOLVE = 0, setcover() equals maxsat() on the same hard and soft clauses, cover for cover;
 (G) degenerate inputs and the errors; (H) target.
 No data. Its first line names the pfa package it imported.
@@ -95,16 +97,20 @@ for t in range(300):
 assert caught > 0, "(B) THE CONTROL: the presolve's mutant was never caught: the exactness test is blind"
 print(f"(B) the presolve exact on 300 small instances; its mutant caught on {caught} of {fired}")
 
-# (C) covers, their costs, the optimum on small instances
+# (C) covers, their costs, the optimum on small instances (round 78: through the exchange where the gate admits it)
+c_swap = 0
 for t in range(200):
     m, n = int(rng.integers(1, 13)), int(rng.integers(1, 13))
     rows, A, c = instance(m, n, 0.3, 1 if t % 2 else 7)
+    anneal.SETCOVER_SWAP_LAST[0] = None
     cost, x = pfa.setcover(rows, c, num_steps=20_000_000, seed=t, columns=n)
+    c_swap += anneal.SETCOVER_SWAP_LAST[0] is not None
     x = np.asarray(x).astype(bool)
     assert A[:, x].any(axis=1).all(), f"(C) case {t}: not a cover"
     assert cost == int(c[x].sum()), f"(C) case {t}: the cost is not the cover's"
     assert cost == optimum(A, c), f"(C) case {t}: {cost} against the optimum {optimum(A, c)}"
-print("(C) setcover() a cover at its own cost, and the optimum, on 200 small instances")
+print(f"(C) setcover() a cover at its own cost, and the optimum, on 200 small instances ({c_swap} of them through the exchange "
+      f"second half)")
 
 # (D) a function of the seed and the budget
 rows, A, c = instance(300, 600, 0.01, 9)
@@ -141,12 +147,24 @@ def composed(rows, n, c, num_steps, seed):
     return int(c[x].sum()), x
 
 
+e_on = 0
 for t, (m, n, d, wmax) in enumerate([(300, 600, 0.01, 1), (300, 600, 0.01, 9), (2000, 3000, 0.002, 1), (1000, 400, 0.01, 20)]):
     rows, A, c = instance(m, n, d, wmax)
-    got = pfa.setcover(rows, c, num_steps=30_000_000, seed=11 + t, columns=n)
     want = composed(rows, n, c, 30_000_000, 11 + t)
-    assert got[0] == want[0] and np.array_equal(np.asarray(got[1]).astype(bool), want[1]), f"(E) case {t}: not the line's composition"
-print("(E) setcover() equal to the line's composition (presolve, _clauses, pfa_maxsat_solve) on 4 instances, cover for cover")
+    _, ri, cj = incidence(rows, n)
+    km, kn, kri, kcj, cols, fixed = anneal._setcover_presolve(m, n, c, ri, cj)
+    on = km > 0 and anneal._setcover_gate(km, kn, len(kri), c[cols], 30_000_000 - 30_000_000 // 2)   # the gate setcover() will ask
+    e_on += int(bool(on))
+    for sw in (0, 1):
+        anneal.SETCOVER_SWAP = sw
+        got = pfa.setcover(rows, c, num_steps=30_000_000, seed=11 + t, columns=n)
+        if sw == 0 or not on:
+            assert got[0] == want[0] and np.array_equal(np.asarray(got[1]).astype(bool), want[1]), \
+                f"(E) case {t}, SETCOVER_SWAP = {sw}: not the line's composition"
+    anneal.SETCOVER_SWAP = 1
+print(f"(E) setcover() equal to the line's composition (presolve, _clauses, pfa_maxsat_solve) on 4 instances, cover for cover, with "
+      f"SETCOVER_SWAP = 0 on all and with the exchange on where the gate refuses ({4 - e_on} of 4; the {e_on} it admits are "
+      f"test_setcover_swap.py's (D))")
 
 # (F) the presolve off: maxsat() on the same clauses
 anneal.SETCOVER_PRESOLVE = 0

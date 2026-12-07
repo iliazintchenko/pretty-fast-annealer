@@ -1397,9 +1397,16 @@ the best is proven optimal; the cost is −1 when no assignment satisfied every 
 per column, for `rows` given as lists of column ids from 0 (`columns` sets their number when the last are unnamed) and
 `costs` one positive int per column, all ones when omitted. An exact presolve first fixes the columns every cover needs
 and drops dominated rows and columns (`SETCOVER_PRESOLVE = 0` turns it off); the kernel is solved as weighted partial
-Max-SAT by the loop behind `pfa.maxsat()` and the cover lifted back. `num_steps` is the search's budget in units of
-counted work, as for `pfa.maxsat()`; `target` returns as soon as a cover of at most that cost is found; the cost is -1
-when the search found no cover of the kernel.
+Max-SAT by the loop behind `pfa.maxsat()` and the cover lifted back. When every kernel column costs the same and the
+kernel's rows are short (at most `SETCOVER_SWAP_RHO` entries on average), the budget is split evenly between the loop
+and an exchange from its cover, with weights on rows raised as team Root's heuristic solver for the PACE challenge
+raises them; a budget too small for the exchange's own set-up leaves the whole budget to the loop
+(`SETCOVER_SWAP_FLOOR`), and `SETCOVER_SWAP = 0` turns the exchange off. `num_steps` is the search's budget in units of
+counted work, as for `pfa.maxsat()`; where the exchange runs, a given `num_steps` spends less CPU than the loop alone,
+and on kernels the gate refuses it buys exactly what it did before. On the hitting-set instances read, at equal CPU
+(which needs more `num_steps`), setcover() with the exchange gave cheaper covers than the loop alone on nearly every
+run; at an unchanged `num_steps` it ran in less CPU and, on the runs read, its covers were not shown dearer. `target`
+returns as soon as a cover of at most that cost is found; the cost is -1 when the search found no cover of the kernel.
 
 `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)` returns the makespan and each
 activity's start for a project given as `durations` (n), `requests` (n × K), `capacities` (K) and each activity's

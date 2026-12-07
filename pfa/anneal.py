@@ -270,6 +270,11 @@ _lib.pfa_maxsat_solve.restype = ctypes.c_int64
 _lib.pfa_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
                                   ctypes.c_int, ctypes.c_double, _u8, _u8, _f64]
 _lib.pfa_scp_presolve.restype = ctypes.c_int
+# set covering's second half on a unit-cost kernel (setcover_swap.c): m, n, nnz, the entries' rows and columns, seed, budget in
+# counted work, target size (0: none), the start (n ints, or NULL), the best cover out (n ints), stats (11); returns the best size
+_lib.pfa_setcover_swap.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32, ctypes.c_uint64, ctypes.c_uint64,
+                                   ctypes.c_long, ctypes.c_void_p, _i32, _f64]
+_lib.pfa_setcover_swap.restype = ctypes.c_long
 _lib.pfa_shop_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, _i32]
 _lib.pfa_shop_start.restype = ctypes.c_int
 _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_long, _f64, _i64]
@@ -2460,6 +2465,33 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
 
 SETCOVER_PRESOLVE = 1   # the exact presolve before the search (presolve.c: mandatory columns, dominated rows, columns
                         # dominated by cost); 0 hands the whole instance to the search
+SETCOVER_SWAP = 1       # the second half (setcover_swap.c) on a kernel _setcover_gate() admits; 0 gives 5e65181's setcover()
+                        # on every input
+SETCOVER_SWAP_RHO = 2.75   # the gate: every kernel column's cost equal and the kernel's entries per row at most this
+SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the second half runs only if its budget is at least this many times its set-up's
+                           # counted work (_setcover_swap_setup), so it is never a stepless half (R76.18 (b))
+SETCOVER_SWAP_SKIPPED = [0]   # gated-on runs whose second half was skipped because the first proved its cover optimal (a count
+                              # the tests and harnesses read; it changes no run)
+SETCOVER_SWAP_FLOORED = [0]   # runs the gate refused on the floor alone (the loop took the whole budget; a count, it changes no run)
+SETCOVER_SWAP_LAST = [None]   # the last second half's 13 stats (setcover_swap.c), for the tests; it changes no run
+
+
+def _setcover_swap_setup(km, kn, nnz):
+    """a lower bound, in common.c's units, of the work setcover_swap.c counts before its first step: its data-independent charges
+    (setcover_swap.c's header: 101 per entry, 11 per row, 28 per column), read off the code, not fitted to a time"""
+    return 101 * int(nnz) + 11 * int(km) + 28 * int(kn)
+
+
+def _setcover_gate(km, kn, nnz, kc, budget):
+    """the second half's gate (S/loop/r89/DESIGN_frz76.txt §1; the floor, S/loop/r92/DESIGN_commit79.txt §2): SETCOVER_SWAP on, a
+    kernel with rows, every kernel column's cost equal, the kernel's entries per row (nnz / km) at most SETCOVER_SWAP_RHO, and the
+    second half's budget at least SETCOVER_SWAP_FLOOR times its set-up's counted work"""
+    if not (bool(SETCOVER_SWAP) and km > 0 and bool(np.all(kc == kc[0])) and nnz <= SETCOVER_SWAP_RHO * km):
+        return False
+    if int(budget) < SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, nnz):
+        SETCOVER_SWAP_FLOORED[0] += 1
+        return False
+    return True
 
 
 def _setcover_presolve(m, n, c, ri, cj, mutant=0):
@@ -2501,9 +2533,15 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     row implies, and the columns another covers more cheaply (SETCOVER_PRESOLVE; its own pass is not counted in the
     budget); the kernel left is solved as weighted partial Max-SAT by maxsat()'s loop (each row a hard clause of its
     columns, each column a soft clause of its cost against taking it), and the cover lifted back with the columns the
-    presolve fixed. num_steps is the search's budget in units of counted work, as in maxsat(); a run is a function of
-    the seed and the budget. target returns as soon as a cover of at most that cost is found. Returns (cost, cover), cover
-    one 0/1 per column; cost is -1 when the search found no cover of the kernel.
+    presolve fixed. On a kernel whose columns all cost the same and whose rows hold at most SETCOVER_SWAP_RHO entries on
+    average, given a budget whose half is at least SETCOVER_SWAP_FLOOR times the exchange's set-up (_setcover_gate), the
+    loop takes half the budget and the other half goes to an exchange from its cover (setcover_swap.c: cover()'s two-stage
+    exchange on rows of any length, with weights on rows bumped as Root's hitting-set search bumps them: +1 to one
+    uncovered row after each step that does not lower the uncovered count), whose best cover is lifted; a first half that
+    proves its cover optimal, or meets target, returns it.
+    num_steps is the search's budget in units of counted work, as in maxsat(); a run is a function of the seed and the
+    budget. target returns as soon as a cover of at most that cost is found. Returns (cost, cover), cover one 0/1 per
+    column; cost is -1 when the search found no cover of the kernel.
     """
     rows = [list(r) for r in rows]
     if not rows or any(len(r) == 0 for r in rows):
@@ -2533,11 +2571,27 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
         kt = max(int(target) - int(c[fixed].sum()), 0)
         unit = int(kc[0])
+        swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - int(num_steps) // 2)
+        ns = int(num_steps) // 2 if swap else int(num_steps)
         if np.all(kc == unit):
-            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, int(num_steps), 0.0, kt // unit, rng, 0, best, None, 0, st)
+            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, ns, 0.0, kt // unit, rng, 0, best, None, 0, st)
         else:
             sw = np.ascontiguousarray(kc, dtype=np.int64)
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, kt, rng, 0, best, None, 0, st)
+        if swap and st[3]:
+            SETCOVER_SWAP_SKIPPED[0] += 1
+        if swap and not st[3] and not (kt > 0 and 0 <= cost <= kt // unit):   # the second half, unless the first proved its
+                                                                                  # cover optimal (st[3]) or met the target
+            start = np.ascontiguousarray(best[:kn], dtype=np.int32) if cost >= 0 else None
+            kb, sst = np.zeros(kn, dtype=np.int32), np.zeros(13)
+            size = _lib.pfa_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
+                                          rng, int(num_steps) - ns, kt // unit,
+                                          None if start is None else start.ctypes.data_as(ctypes.c_void_p), kb, sst)
+            SETCOVER_SWAP_LAST[0] = [float(v) for v in sst]
+            if size < 0:
+                raise RuntimeError("setcover_swap: a kernel row with no column")
+            x[cols[kb.astype(bool)]] = True
+            return int(c[x].sum()), x.astype(np.int32)
         if cost < 0:
             return -1, x.astype(np.int32)
         x[cols[best[:kn].astype(bool)]] = True
