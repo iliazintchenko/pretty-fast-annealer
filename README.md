@@ -122,6 +122,20 @@ one that favours the hot end spends it on the heavy, easy decisions that one swe
 does not read the end, since the walk's energy settles within one slice at every β, and nor does the agreement of two
 restarts on what froze, which tells structured landscapes from unstructured ones but not where the decisions stop.
 
+**The cold tail.** When the budget is about to end the scan while its variables are still moving, so that the run ends
+inside its scan before any restart, the last doubling the budget fits can be spent instead on a cold tail: a walk from
+the lowest state the scan has found, in the same slices, that takes β from the scan's coldest edge to far colder than
+the scan reached, cooling much faster than the scan does. It runs only when all of these hold: the doubling before it
+moved more of the weight than the share at which the scan stops on its own, so the scan could end only by the budget;
+the doubling to come is the last the budget fits; no cold move runs beside the scan, so it is open to exchanges and to
+many-valued variables, never to spins or to the variables that run as spins; and the scan's heat capacity per variable
+over its last doubling is at or under a set bound, `TAIL_HEAT`. That heat capacity is the scan's coldest β times the
+energy its lowest state gave up over the doubling, per variable and per unit of log β; the bound is meant to admit the
+tail only where order has mostly formed, so a fast quench freezes little in. The bound was fitted on a small set of
+runs. Nothing is claimed for `run()` in general or for any kind of problem, and a run in which the tail runs could still
+come out worse than the old run. Every run in which no tail runs is the old run, step for step, and with `RUN_TAIL`
+off every run is.
+
 **Restarts.** The first anneal is the scan itself. Each later one, a restart, starts from the best state so far,
 melts it in one slice from β = 0 to the hot edge of the range, and anneals on the schedule. As the one restart,
 melting fully beats every partial reheat: a restart's descent is not gain on the best state until its last slices, and a reheat to the typical

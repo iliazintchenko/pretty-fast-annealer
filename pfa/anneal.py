@@ -629,24 +629,51 @@ K = 2       # slices per doubling of beta in the scan
 W = 8       # sweeps per slice: a slice is W moves per variable, one kernel call
 STILL = 2   # doublings with under a tenth of the weight moving that end the scan
 PARTIAL = ((1, 3), (2, 3))   # added restart moves, on the sparse spin kernel only: (k, d) melts the best to edge k * len(grid) // d of the grid
+RUN_TAIL = 1      # 1: a scan the budget cuts ends with a cold tail (_profile); 0: the scan as before, bit for bit
+TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge (256 times it), over its K slices
+TAIL_FIRED = [0]  # cold tails run, for the tests and harnesses (a count; it changes no run)
+TAIL_HEAT = 0.6   # the tail also needs c = b dE / (n ln 2) at most this: b the scan's edge, dE its lowest's fall over the last doubling (a heat capacity a variable); fitted on two classes (maximum diversity 0.32-0.38, partitioning 0.88-1.03)
+TAIL_HEAT_SEEN = [None]   # c at the last doubling that fits, as the last scan to reach one read it (a record for the tests and harnesses; it changes no run)
 
 
-def _profile(walk_from, x0, scale, weight, budget, spent):
+def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
     """The scan: from a tenth of the scale, K slices per doubling of beta, recording at each doubling the weight
     mobility, the share of the weight carried by the variables on which consecutive slices' lowest states differ, to
     STILL doublings with under a tenth moving or the budget (spent[0], the run's work so far, the scan's included). A
     generator, so that the scan can be cut: it yields the work of each doubling and the lowest state so far, as
     (work, energy, state), and returns the cold edge of each doubling, the mobility, the lowest state as (energy,
-    state) and the steps the scan used."""
+    state) and the steps the scan used. With tail, the doubling that is the last the budget fits, when the doubling
+    before it moved more than a tenth of the weight (so the scan cannot end but by the budget) and the scan's heat
+    capacity a variable over that doubling, c = b dE / (n ln 2), is at most TAIL_HEAT (the order mostly formed, so a
+    quench freezes little in), is spent instead on a cold tail: a walk from the lowest state so far, its K slices
+    taking beta from the scan's edge to 2^TAIL_SPAN times it; the tail's work is counted as the doubling's would be,
+    and the returned edges and mobility are the scan's without it. Every scan that ends by STILL, or still could, or
+    whose c is above TAIL_HEAT, is the old scan."""
     walk = walk_from(x0)
     w = walk.w
     g = 2.0 ** (1.0 / K)
     b = scale / 10.0
     total = weight.sum()
     lowest, x_low = walk.energy(), x0
-    betas, mob, used, still, last = [], [], 0, 0, None
+    betas, mob, used, still, last, drop = [], [], 0, 0, None, 0.0
     while spent[0] + K * w <= budget and still < STILL:
-        low, moved, w0 = None, [], walk.spent()
+        if mob and spent[0] + 2 * K * w > budget:   # the last doubling that fits: c read and recorded (no draw, no step)
+            heat = b * drop / (w / W * float(np.log(2.0)))
+            TAIL_HEAT_SEEN[0] = heat
+        if tail and mob and mob[-1] * 10 > 1 and spent[0] + 2 * K * w > budget and heat <= TAIL_HEAT:   # the last that fits, still = 0, c low
+            cold = walk_from(x_low)
+            w0, grow = cold.spent(), 2.0 ** (TAIL_SPAN / K)
+            for i in range(K):
+                e, st = cold.step(b * grow ** i, b * grow ** (i + 1))
+                if e < lowest:
+                    lowest, x_low = e, st
+            dw = cold.spent() - w0
+            used += dw
+            spent[0] += dw
+            TAIL_FIRED[0] += 1
+            yield dw, lowest, x_low
+            break
+        low, moved, w0, top = None, [], walk.spent(), lowest
         for _ in range(K):
             e, st = walk.step(b, b * g)
             b *= g
@@ -660,6 +687,7 @@ def _profile(walk_from, x0, scale, weight, budget, spent):
         spent[0] += dw
         if low[0] < lowest:
             lowest, x_low = low
+        drop = float(top - lowest)   # the lowest's fall over this doubling (c's dE at the next decision)
         yield dw, lowest, x_low
         betas.append(b)
         mob.append(float(np.mean(moved)) if moved else 0.5)
@@ -907,7 +935,7 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None):
     if start is not None:
         x0 = start   # the start in place of the random state: the scan's and the loop's best begin at it
     spent = [0]   # the run's work so far: the scan's doublings and the restarts (what a restart's fit is read on)
-    scan = _profile(walk_from, x0, scale, problem.weight, budget, spent)
+    scan = _profile(walk_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None)   # no tail beside a cold move
     after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
 
     def restart(energy, x_best, rng, depth=None):
