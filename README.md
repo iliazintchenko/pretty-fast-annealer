@@ -1451,8 +1451,10 @@ that are outside the band it buys exactly what it did before, and on a kernel in
 than the loop alone spent on it. On a kernel the gate admits, a `num_steps` buys about 130 / 73 of the CPU it bought
 before, and `num_steps * 73 // 130` buys about the old CPU. On one of the hitting-set instances read, at such counts
 and at each run's own CPU, setcover()'s covers were cheaper than those of team Root's solver on every run read; on the
-others they were not shown behind it. Most of each of those runs' budget went to the exchange, team Root's move; what
-the loop's share added is not measured. On the dominating-set instances read, whose kernels fall in the band, at one
+others they were not shown behind it. The search behind those covers is team Root's move: at the same counts and each
+run's own CPU, the exchange alone, with no loop and from its own greedy start, stood where setcover() stood against
+team Root's solver on every one of those instances, and the loop's share of the budget was not shown to help on any
+of them. On the dominating-set instances read, whose kernels fall in the band, at one
 count per instance fixed before the runs (not the counts above) and at each run's own CPU, the exchange alone (team
 Root's move, from a greedy start of the kind team Root's solver builds, with no loop) left a smaller gap to team
 Root's solver than the loop alone had on all but one run read; its covers were never cheaper than Root's on any run
