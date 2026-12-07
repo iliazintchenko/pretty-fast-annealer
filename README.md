@@ -1428,8 +1428,9 @@ small for the exchange's own set-up leaves the whole budget to the loop (`SETCOV
 column costs the same and the kernel's rows are longer on average than the exchange's gate admits but no longer than
 `SETCOVER_LOOPLESS_RHO` entries, the loop is skipped: the whole budget, converted by `SETCOVER_RATE`, goes to the
 exchange, which starts from a greedy cover of its own, and the floor is asked of the whole budget; a budget under it
-leaves the run to the loop alone, as before. The floor is now asked of the exchange's share rather than of half the
-budget, so some smaller budgets that the previous setcover() gave wholly to the loop now run the exchange.
+leaves the run to the loop alone, as before. On a kernel the gate admits, the floor is now asked of the exchange's
+share rather than of half the budget, so some smaller budgets that the previous setcover() gave wholly to the loop
+now run the exchange.
 `SETCOVER_SWAP = 0` turns the exchange off, `SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO` turns the loopless band off,
 and `SETCOVER_SPLIT = (1, 2)` with `SETCOVER_RATE = (16, 10)` and the band off gives the earlier setcover() run for
 run. `num_steps` is the search's budget in units of counted work, as for `pfa.maxsat()`; on kernels the gate refuses
@@ -1437,10 +1438,13 @@ that are outside the band it buys exactly what it did before, and on a kernel in
 than the loop alone spent on it. On a kernel the gate admits, a `num_steps` buys about 130 / 73 of the CPU it bought
 before, and `num_steps * 73 // 130` buys about the old CPU. On one of the hitting-set instances read, at such counts
 and at each run's own CPU, setcover()'s covers were cheaper than those of team Root's solver on every run read; on the
-others they were not shown behind it. On the dominating-set instances read, whose kernels fall in the band, at such
-counts and at each run's own CPU, the exchange alone left a smaller gap to team Root's solver than the loop alone had
-on all but one run read; its covers stayed behind Root's on every run of one instance and were not shown behind them
-on the others. Nothing is claimed for other instances, counts or budgets. `target` returns as soon as a cover of at
+others they were not shown behind it. Most of each of those runs' budget went to the exchange, team Root's move; what
+the loop's share added is not measured. On the dominating-set instances read, whose kernels fall in the band, at one
+count per instance fixed before the runs (not the counts above) and at each run's own CPU, the exchange alone (team
+Root's move, from a greedy start of the kind team Root's solver builds, with no loop) left a smaller gap to team
+Root's solver than the loop alone had on all but one run read; its covers were never cheaper than Root's on any run
+read: dearer on every run of one instance, dearer on most runs of a second, and equal on most runs of the third.
+Nothing is claimed for other instances, counts or budgets. `target` returns as soon as a cover of at
 most that cost is found; the cost is -1 when the search found no cover of the kernel.
 
 `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)` returns the makespan and each
