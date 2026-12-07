@@ -1398,15 +1398,19 @@ per column, for `rows` given as lists of column ids from 0 (`columns` sets their
 `costs` one positive int per column, all ones when omitted. An exact presolve first fixes the columns every cover needs
 and drops dominated rows and columns (`SETCOVER_PRESOLVE = 0` turns it off); the kernel is solved as weighted partial
 Max-SAT by the loop behind `pfa.maxsat()` and the cover lifted back. When every kernel column costs the same and the
-kernel's rows are short (at most `SETCOVER_SWAP_RHO` entries on average), the budget is split evenly between the loop
-and an exchange from its cover, with weights on rows raised as team Root's heuristic solver for the PACE challenge
-raises them; a budget too small for the exchange's own set-up leaves the whole budget to the loop
-(`SETCOVER_SWAP_FLOOR`), and `SETCOVER_SWAP = 0` turns the exchange off. `num_steps` is the search's budget in units of
-counted work, as for `pfa.maxsat()`; on kernels the gate refuses it buys exactly what it did before. On the hitting-set
-instances read, at equal CPU (which needs more `num_steps`), setcover() with the exchange gave cheaper covers than the
-loop alone on nearly every run; at an unchanged `num_steps` it ran in less CPU, and its covers were not shown dearer on
-any instance read, though a run read came out dearer. `target` returns as soon as a cover of at most that cost is
-found; the cost is -1 when the search found no cover of the kernel.
+kernel's rows are short (at most `SETCOVER_SWAP_RHO` entries on average), half the budget goes to the loop and the other
+half, converted into the exchange's own units by a ratio of two of the code's constants (`SETCOVER_RATE`), to an
+exchange from the loop's cover: the joint pair move of team Root's heuristic solver for the PACE challenge (the column
+that enters, from a drawn uncovered row, and the column that leaves, chosen together by the uncovered weight they
+leave), with weights on rows raised as that solver raises them. A budget whose half is too small for the exchange's own
+set-up leaves the whole budget to the loop (`SETCOVER_SWAP_FLOOR`; the exchange is admitted on the same kernels and
+budgets as before), and `SETCOVER_SWAP = 0` turns the exchange off. `num_steps` is the search's budget in units of
+counted work, as for `pfa.maxsat()`; on kernels the gate refuses it buys exactly what it did before. On a kernel it
+admits, the exchange now spends more CPU at an unchanged `num_steps` than the previous exchange did. On the
+hitting-set instances read, at an unchanged `num_steps`, setcover()'s covers were not shown dearer than the previous
+setcover()'s, and on one of them, at one budget, they were cheaper on every run read; a run could still come out
+dearer, and nothing is claimed for other instances or budgets. `target` returns as soon as a cover of at most that
+cost is found; the cost is -1 when the search found no cover of the kernel.
 
 `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)` returns the makespan and each
 activity's start for a project given as `durations` (n), `requests` (n × K), `capacities` (K) and each activity's
