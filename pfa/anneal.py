@@ -2512,12 +2512,33 @@ SETCOVER_RATE = (130, 10)  # the second half's budget from the loop's units, A F
                            # kernels (cal82c), which this library does not use. (16, 10), 6951fa0's, was a ratio of two code constants
 SETCOVER_SPLIT = (1, 4)   # the loop's share of the counted budget when the exchange runs, num_steps * SPLIT[0] // SPLIT[1]: a quarter,
                           # a design choice (DESIGN_rate82 §2 (b)), not a fit; (1, 2) with SETCOVER_RATE (16, 10) is 6951fa0's setcover()
+SETCOVER_LOOPLESS_RHO = 4.0   # the no-loop band (S/tour/r91/PRE_lds83): on a kernel whose columns all cost the same and whose entries
+                              # per row lie above SETCOVER_SWAP_RHO and at most this, no loop runs; the exchange builds its own greedy
+                              # start (setcover_swap.c, as Root does) and is given the whole budget, num_steps * SETCOVER_RATE. The
+                              # bounds are what was read, not a fit: loop and exchange on hitting-set kernels at or under 2.75 (seat82),
+                              # no loop on dominating-set kernels at 3.27-3.56 (dsr82). Set to SETCOVER_SWAP_RHO, the band is empty
+                              # and setcover() is e08fb73's, run for run
 
 
 def _setcover_swap_setup(km, kn, nnz):
     """a lower bound, in common.c's units, of the work setcover_swap.c counts before its first step: its data-independent charges
     (setcover_swap.c's header: 101 per entry, 11 per row, 28 per column), read off the code, not fitted to a time"""
     return 101 * int(nnz) + 11 * int(km) + 28 * int(kn)
+
+
+def _setcover_loopless(km, nnz, kc):
+    """the no-loop band (SETCOVER_LOOPLESS_RHO): SETCOVER_SWAP on, a kernel with rows, every kernel column's cost equal, and the
+    kernel's entries per row above SETCOVER_SWAP_RHO and at most SETCOVER_LOOPLESS_RHO"""
+    return bool(SETCOVER_SWAP) and km > 0 and bool(np.all(kc == kc[0])) and SETCOVER_SWAP_RHO * km < nnz <= SETCOVER_LOOPLESS_RHO * km
+
+
+def _setcover_floor(km, kn, nnz, budget):
+    """the gate's floor alone, for the no-loop band: the exchange's whole budget at least SETCOVER_SWAP_FLOOR times its set-up's
+    counted work; a refusal is counted in SETCOVER_SWAP_FLOORED, as the gate counts its own"""
+    if int(budget) < SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, nnz):
+        SETCOVER_SWAP_FLOORED[0] += 1
+        return False
+    return True
 
 
 def _setcover_gate(km, kn, nnz, kc, budget):
@@ -2588,7 +2609,11 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     (setcover_swap.c: Root's joint pair move, the add from a drawn uncovered row and the removal chosen together by the
     uncovered weight they leave, with weights on rows bumped as Root's hitting-set search bumps them: +1 to one uncovered
     row after each step that does not lower the uncovered count), whose best cover is lifted; a first half that proves its
-    cover optimal, or meets target, returns it.
+    cover optimal, or meets target, returns it. On a kernel whose columns all cost the same and whose rows hold more than
+    SETCOVER_SWAP_RHO and at most SETCOVER_LOOPLESS_RHO entries on average (the no-loop band), no loop runs: the exchange
+    builds its own greedy start, as Root does, and is given the whole budget, num_steps * SETCOVER_RATE in its units, the
+    floor asked of it. The band's bounds are the cells read, not a fit; no kernel above 3.56 entries a row has been read with
+    no loop. SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO (2.75) empties the band, and SETCOVER_SWAP = 0 turns it off with the exchange.
     num_steps is the search's budget in units of counted work, as in maxsat(); a run is a function of the seed and the
     budget. On a kernel the gate admits, a num_steps buys about 130 / 73 the CPU it bought at 6951fa0's split and rate;
     num_steps * 73 // 130 buys about the old CPU. target returns as soon as a cover of at most that cost is found. Returns
@@ -2623,11 +2648,17 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
         kt = max(int(target) - int(c[fixed].sum()), 0)
         unit = int(kc[0])
-        nl = int(num_steps) * SETCOVER_SPLIT[0] // SETCOVER_SPLIT[1]   # the loop's share (6951fa0: int(num_steps) // 2)
+        loopless = _setcover_loopless(km, len(kri), kc)   # the no-loop band: no loop, the exchange from its own greedy
+        nl = 0 if loopless else int(num_steps) * SETCOVER_SPLIT[0] // SETCOVER_SPLIT[1]   # the loop's share (6951fa0: int(num_steps) // 2)
         hx = (int(num_steps) - nl) * SETCOVER_RATE[0] // SETCOVER_RATE[1]   # the second half in the exchange's units
-        swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)   # the floor asked of the exchange's own share
+        if loopless:   # the band asks the floor alone, of the whole budget
+            swap = _setcover_floor(km, kn, len(kri), int(num_steps))
+        else:
+            swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)   # the floor asked of the exchange's own share
         ns = nl if swap else int(num_steps)
-        if np.all(kc == unit):
+        if swap and loopless:   # no loop: no first-half cover, so the exchange gets no start and builds its greedy
+            cost = -1
+        elif np.all(kc == unit):
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, ns, 0.0, kt // unit, rng, 0, best, None, 0, st)
         else:
             sw = np.ascontiguousarray(kc, dtype=np.int64)

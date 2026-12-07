@@ -1414,26 +1414,33 @@ the best is proven optimal; the cost is −1 when no assignment satisfied every 
 
 `pfa.setcover(rows, costs, num_steps, seed)` returns the least total cost of a set cover found and the cover, one 0/1
 per column, for `rows` given as lists of column ids from 0 (`columns` sets their number when the last are unnamed) and
-`costs` one positive int per column, all ones when omitted. An exact presolve first fixes the columns every cover needs
-and drops dominated rows and columns (`SETCOVER_PRESOLVE = 0` turns it off); the kernel is solved as weighted partial
-Max-SAT by the loop behind `pfa.maxsat()` and the cover lifted back. When every kernel column costs the same and the
-kernel's rows are short (at most `SETCOVER_SWAP_RHO` entries on average), the loop takes the share of the budget
-set by `SETCOVER_SPLIT = (1, 4)`, a design choice, and the rest, converted into the exchange's own units by
-`SETCOVER_RATE = (130, 10)`, goes to an exchange from the loop's cover: the joint pair move of team Root's
-heuristic solver for the PACE challenge (the column that enters, from a drawn uncovered row, and the column that
-leaves, chosen together by the uncovered weight they leave), with weights on rows raised as that solver raises
-them. The rate is a fit: the median, over held-out hitting-set instances, of the exchange's counted units per CPU
-second over the loop's, so that a unit of either half costs about the same CPU; no cover entered the fit. A budget
-whose exchange share is too small for the exchange's own set-up leaves the whole budget to the loop
-(`SETCOVER_SWAP_FLOOR`). The floor is now asked of the exchange's share rather than of half the budget, so some
-smaller budgets that the previous setcover() gave wholly to the loop now run the exchange. `SETCOVER_SWAP = 0`
-turns the exchange off, and `SETCOVER_SPLIT = (1, 2)` with `SETCOVER_RATE = (16, 10)` gives the previous
-setcover() run for run. `num_steps` is the search's budget in units of counted work, as for `pfa.maxsat()`; on
-kernels the gate refuses it buys exactly what it did before. On a kernel the gate admits, a `num_steps` buys about
-130 / 73 of the CPU it bought before, and `num_steps * 73 // 130` buys about the old CPU. On one of the
-hitting-set instances read, at such counts and at each run's own CPU, setcover()'s covers were cheaper than
-those of team Root's solver on every run read; on the others they were not shown behind it. Nothing is claimed
-for other instances, counts or budgets, or for dominating-set kernels. `target` returns as soon as a cover of at
+`costs` one positive int per column, all ones when omitted. An exact presolve first fixes the columns every cover
+needs and drops dominated rows and columns (`SETCOVER_PRESOLVE = 0` turns it off); the kernel is solved as weighted
+partial Max-SAT by the loop behind `pfa.maxsat()` and the cover lifted back. When every kernel column costs the same
+and the kernel's rows are short (at most `SETCOVER_SWAP_RHO` entries on average), the loop takes the share of the
+budget set by `SETCOVER_SPLIT = (1, 4)`, a design choice, and the rest, converted into the exchange's own units by
+`SETCOVER_RATE = (130, 10)`, goes to an exchange from the loop's cover: the joint pair move of team Root's heuristic
+solver for the PACE challenge (the column that enters, from a drawn uncovered row, and the column that leaves, chosen
+together by the uncovered weight they leave), with weights on rows raised as that solver raises them. The rate is a
+fit: the median, over held-out hitting-set instances, of the exchange's counted units per CPU second over the loop's,
+so that a unit of either half costs about the same CPU; no cover entered the fit. A budget whose exchange share is too
+small for the exchange's own set-up leaves the whole budget to the loop (`SETCOVER_SWAP_FLOOR`). When every kernel
+column costs the same and the kernel's rows are longer on average than the exchange's gate admits but no longer than
+`SETCOVER_LOOPLESS_RHO` entries, the loop is skipped: the whole budget, converted by `SETCOVER_RATE`, goes to the
+exchange, which starts from a greedy cover of its own, and the floor is asked of the whole budget; a budget under it
+leaves the run to the loop alone, as before. The floor is now asked of the exchange's share rather than of half the
+budget, so some smaller budgets that the previous setcover() gave wholly to the loop now run the exchange.
+`SETCOVER_SWAP = 0` turns the exchange off, `SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO` turns the loopless band off,
+and `SETCOVER_SPLIT = (1, 2)` with `SETCOVER_RATE = (16, 10)` and the band off gives the earlier setcover() run for
+run. `num_steps` is the search's budget in units of counted work, as for `pfa.maxsat()`; on kernels the gate refuses
+that are outside the band it buys exactly what it did before, and on a kernel in the band it buys somewhat more CPU
+than the loop alone spent on it. On a kernel the gate admits, a `num_steps` buys about 130 / 73 of the CPU it bought
+before, and `num_steps * 73 // 130` buys about the old CPU. On one of the hitting-set instances read, at such counts
+and at each run's own CPU, setcover()'s covers were cheaper than those of team Root's solver on every run read; on the
+others they were not shown behind it. On the dominating-set instances read, whose kernels fall in the band, at such
+counts and at each run's own CPU, the exchange alone left a smaller gap to team Root's solver than the loop alone had
+on all but one run read; its covers stayed behind Root's on every run of one instance and were not shown behind them
+on the others. Nothing is claimed for other instances, counts or budgets. `target` returns as soon as a cover of at
 most that cost is found; the cost is -1 when the search found no cover of the kernel.
 
 `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)` returns the makespan and each

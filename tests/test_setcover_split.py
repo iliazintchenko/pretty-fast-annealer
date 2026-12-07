@@ -132,6 +132,8 @@ def same(got, cost, x):
 assert anneal.SETCOVER_SWAP == 1 and anneal.SETCOVER_SWAP_RHO == 2.75 and anneal.SETCOVER_SWAP_FLOOR == 2
 assert tuple(anneal.SETCOVER_SPLIT) == (1, 4), f"SETCOVER_SPLIT is {anneal.SETCOVER_SPLIT}, not (1, 4)"
 assert tuple(anneal.SETCOVER_RATE) == (130, 10), f"SETCOVER_RATE is {anneal.SETCOVER_RATE}, not (130, 10)"
+anneal.SETCOVER_LOOPLESS_RHO = anneal.SETCOVER_SWAP_RHO   # round 82: these tests read edf464b's split and rate with no loopless band;
+                                                          # tests/test_setcover_loopless.py reads the band
 assert nl_of(10) == 2 and hx_of(10) == 104 and nl_of(2_000_000) == 500_000 and hx_of(2_000_000) == 19_500_000, \
     f"the shares: nl_of(10) {nl_of(10)}, hx_of(10) {hx_of(10)}, nl_of(2,000,000) {nl_of(2_000_000)}, hx_of(2,000,000) {hx_of(2_000_000)}"
 print(f"the defaults: SETCOVER_SPLIT {tuple(anneal.SETCOVER_SPLIT)}, SETCOVER_RATE {tuple(anneal.SETCOVER_RATE)}; at 2,000,000 the loop "
