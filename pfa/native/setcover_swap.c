@@ -1,23 +1,37 @@
-// setcover_swap.c (THE LIBRARY FORM proposed for commit; Loop seat, round 78, S/loop/r92/DESIGN_commit79.txt §4; R78.21): SET COVERING'S
-// SECOND HALF ON A UNIT-COST KERNEL. The round-76 exchange (loop/r90/frz76/patchb/pfa/native/setcover_swap.c, de75c4a6: cover.c's
-// two-stage exchange on rows of any length) with WEIGHTS ON ROWS AND THE SPARSE BUMP Root's hitting-set search uses (its sparse branch,
-// ls_solver.cpp 587-597 and 715-719), exactly as the seat code read on the box ran it (loop/r92/bsw78c/setcover_swapw.c, dba1be52, mode 1,
-// w0 16: bsw78q, bswl78b1). Everything else is de75c4a6's, line for line (the heap, the conf rule, the tabu, the level drop, the count).
-//  - WEIGHTS: every row starts at 16; a column's score is in weight: outside C the weight of the uncovered rows it covers, inside C minus
-//    the weight of the rows only it covers.
-//  - THE BUMP: after a step whose uncovered count did not fall, +1 to ONE row drawn uniformly (from the run's own stream) from the uncovered
-//    rows; every column of it is outside C, so only their scores move. Its memory traffic is counted in common.c's unit as every other
-//    operation: a run is still a function of the seed, the start and the budget.
-//  - THE SET-UP STAT (stats[12]): the work counted before the first step (the incidence built, the rescore, the heap, the greedy). The
-//    gate's floor (anneal.py _setcover_swap_setup) is a lower bound of it read off this code: 101 nnz + 11 m + 28 n (its terms are the
-//    data-independent charges at 267, 140, 78 and 207: 68 nnz + 6 (m + n); 5 m + 33 nnz + 2 n; 2 n; 18 n); the test stage compares.
-// SETCOVER_SWAP_TEST: scs_check() (weighted) after the greedy, after every step, every bump and every drop. SETCOVER_SWAPW_MUTANT (the
-// tests' planted fault): the bump skips the score update of its row's last column.
+// setcover_swap.c (lib80c, the library form; Loop seat, rounds 79-80; S/loop/r93/PRE_p81.txt P1-P7, R79.35; S/loop/r94/T1_80.txt): SET
+// COVERING'S SECOND HALF ON A UNIT-COST KERNEL, WITH ROOT'S JOINT PAIR MOVE. The committed exchange (2786199b's setcover_swap.c,
+// 9ec016b5: the weighted rows, Root's sparse bump, the heap, the count) with its STEP and its LEVEL DROP replaced by those of
+// S/loop/r93/j79/setcover_swapj.c mode 3 (0ed8003a, the code j79, p80 and p81 ran), line for line. Root's step (team Root's PACE 2025
+// hitting-set solver, ls_solver.cpp find_pair 274-282, try_to_open_center 155-187, the removal scan 210-262; S/loop/r92/STEPA_r78.txt D1):
+//  (i)   one uncovered row r drawn uniformly;
+//  (ii)  the candidate adds a: every column of r except the column removed last, unless it is r's only column; with probability 1/20
+//        only one such column, drawn uniformly;
+//  (iii) for each a, the RELIEF: each in-C column b that is the lone coverer of a row of a would no longer lose that row if a enters;
+//        b's adjusted loss is its loss minus the weight of those rows;
+//  (iv)  b for that a: the least adjusted loss among the relieved columns and the cheapest unrelieved column (the column added last
+//        excepted), scanned best-first from the heap of in-C columns, at most JSCAN pops;
+//  (v)   the pair minimising the uncovered weight after the swap; ties to the older a (smaller stamp), then the lower index;
+//  (vi)  a enters, b leaves; then, if the uncovered count did not fall, the committed bump (+1 to one uniformly drawn uncovered row);
+//  (vii) at a cover the run records it and removes one column drawn uniformly from C (Root's D3), not the heap's top.
+//  When no pair exists, the committed two-stage step is taken (counted in stats[4], ccfall), as mode 3 does.
+// No configuration checking in the joint step (Root has none); the fallback keeps the committed conf rule. Root's move imported into the
+// library is an import; why it helps is not claimed.
+// The count is common.c's unit, as before: every new read is counted, so a run is a function of the seed, the start and the budget.
+// THE FALLBACK'S COUNT (T1): the fallback step is counted as setcover_swapj.c mode 3 counts it. scs_remove, scs_choose, scs_add and
+// scs_update count their own work, as in the committed step; the committed step's two charges of its own, 3 MEM_LINE for the reads of
+// scs_best_remove and 2 MEM_LINE for the two stamps, are not added. So a fallback step counts 5 MEM_LINE less than the committed step
+// did, and those reads are the one place where "every new read is counted" does not hold. A run is still a function of the seed, the
+// start and the budget.
+// stats keeps the committed 13 entries (stats[12] the work counted at the end of set-up, unchanged: the set-up is the committed code's).
+// SETCOVER_SWAP_TEST: scs_check() as committed, and after each joint swap the realised fall of the uncovered weight against the value
+// step (v) predicted (code 30). SETCOVER_SWAPJ_MUTANT (the tests' planted fault): step (iii)'s relief is skipped. SETCOVER_SWAPW_MUTANT
+// (the committed planted fault) is kept.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
 #define SCS_W0 16   // every row's first weight (Root's ELEMENT_INITIAL_WEIGHT, ls_solver.h 58)
+#define JSCAN 16    // the most heap nodes step (iv) pops for one a before it stops looking for an unrelieved column
 
 typedef struct {
     int m, n;
@@ -34,6 +48,12 @@ typedef struct {
     int tabu;
     long step, ccfall, drops, bumps;
     uint64_t rng, work;
+    int tabu_add;               // the column removed last: not added next step unless it is r's only column
+    long *rmark, rstamp;        // the relief's stamp per column
+    int64_t *ramt;              // the relief's weight per column
+    int *rlist;                 // the relieved columns of the current a
+    int *cand;                  // the candidate adds of the current step
+    int *fr;                    // the best-first frontier over heap positions
 } Scs;
 
 static inline int scs_better(const Scs *S, int a, int b) {   // a before b in the heap's order
@@ -141,8 +161,7 @@ static void scs_rescore(Scs *S) {
     scs_build(S);
 }
 
-// THE BUMP; called only after a step whose uncovered count did not fall (so a row is uncovered). bsw78c's mode 1, line for line (its
-// covered-row branches are unreachable from mode 1 and are left out).
+// THE BUMP; called only after a step whose uncovered count did not fall (so a row is uncovered). The committed code, unchanged.
 static void scs_bump(Scs *S) {
     int i;
     if (S->nu == 0) return;
@@ -152,7 +171,7 @@ static void scs_bump(Scs *S) {
     S->work += 3 * MEM_LINE;                                             // the draw, w, cnt
     if (S->cnt[i] == 0) {   // uncovered: every column of i is outside C and gains 1
 #ifdef SETCOVER_SWAPW_MUTANT
-        b -= 1;             // the planted fault: the row's last column is not updated
+        b -= 1;             // the committed planted fault: the row's last column is not updated
 #endif
         for (long q = a; q < b; q++) S->sc[S->rcol[q]] += 1;
         S->work += (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE);
@@ -187,14 +206,15 @@ static int scs_check(const Scs *S) {
     free(sc);
     return bad;
 }
-int scs_fail = 0;   // the first scs_check code seen in a run (0: none); the tests read it through pfa_setcover_swap_fail()
+static int64_t scs_uw(const Scs *S) { int64_t u = 0; for (int t = 0; t < S->nu; t++) u += S->w[S->ulist[t]]; return u; }
+int scs_fail = 0;   // the first check code seen in a run (0: none); the tests read it through pfa_setcover_swap_fail()
 int pfa_setcover_swap_fail(void) { int f = scs_fail; scs_fail = 0; return f; }
 #define SCS_CHECK(S) do { if (!scs_fail) scs_fail = scs_check(S); } while (0)
 #else
 #define SCS_CHECK(S) do { } while (0)
 #endif
 
-// The greedy completion: setcover_swap.c's, unchanged (a score only falls while it runs; no bump runs before it ends).
+// The greedy completion: the committed code, unchanged (a score only falls while it runs; no bump runs before it ends).
 static void scs_greedy(Scs *S) {
     uint64_t *h = malloc(((size_t)S->n + 1) * sizeof(uint64_t));
     long hn = 0;
@@ -234,7 +254,7 @@ static int scs_best_remove(const Scs *S) {
     return b;
 }
 
-static int scs_choose(Scs *S, int i) {   // the column to add for the uncovered row i
+static int scs_choose(Scs *S, int i) {   // the column to add for the uncovered row i (the fallback step)
     int b = -1;
     S->work += 2 * MEM_LINE + (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
     for (long q = S->roff[i]; q < S->roff[i + 1]; q++) { int k = S->rcol[q]; if (S->conf[k] && (b < 0 || scs_better(S, k, b))) b = k; }
@@ -245,11 +265,97 @@ static int scs_choose(Scs *S, int i) {   // the column to add for the uncovered 
     return b;
 }
 
+// ------------------------------------------------------------------------------------------------------------ the joint pair step
+// Step (iii): the relief of each in-C column by the add a. Fills rlist (S->rstamp marks this a) and returns its length.
+static int scs_relief(Scs *S, int a) {
+    int nr = 0;
+    S->rstamp++;
+    S->work += 2 * MEM_LINE;
+    for (long p = S->coff[a]; p < S->coff[a + 1]; p++) {
+        int i = S->crow[p];
+        S->work += MEM_SEQ + 2 * MEM_LINE;                               // crow; cnt, csum
+        if (S->cnt[i] != 1) continue;
+        int b = (int)S->csum[i];
+        if (S->rmark[b] != S->rstamp) { S->rmark[b] = S->rstamp; S->ramt[b] = 0; S->rlist[nr++] = b; S->work += 2 * MEM_LINE; }
+#ifndef SETCOVER_SWAPJ_MUTANT
+        S->ramt[b] += S->w[i];
+#endif
+        S->work += MEM_LINE;
+    }
+    return nr;
+}
+
+// Step (iv): for the add a whose relief is in rlist[0..nr), the removal of least adjusted loss (-sc - relief), the column added last
+// excepted. *loss gets that adjusted loss. -1 if no column may leave.
+static int scs_best_pair_remove(Scs *S, int a, int nr, int64_t *loss) {
+    int bb = -1; int64_t bl = 0;
+    for (int t = 0; t < nr; t++) {
+        int b = S->rlist[t];
+        if (b == S->tabu && S->nc > 1) continue;
+        int64_t l = -S->sc[b] - S->ramt[b];
+        S->work += 2 * MEM_LINE;
+        if (bb < 0 || l < bl || (l == bl && scs_better(S, b, bb))) { bb = b; bl = l; }
+    }
+    // the cheapest unrelieved column, best-first over the heap (its order is by unadjusted loss), at most JSCAN pops
+    int nf = 0, pops = 0;
+    if (S->nc > 0) S->fr[nf++] = 0;
+    while (nf > 0 && pops < JSCAN) {
+        int bi = 0;
+        for (int t = 1; t < nf; t++) if (scs_better(S, S->heap[S->fr[t]], S->heap[S->fr[bi]])) bi = t;
+        int p = S->fr[bi]; S->fr[bi] = S->fr[--nf]; pops++;
+        int h = S->heap[p];
+        S->work += 2 * MEM_LINE;
+        if (h != a && !(h == S->tabu && S->nc > 1) && S->rmark[h] != S->rstamp) {
+            int64_t l = -S->sc[h];
+            if (bb < 0 || l < bl || (l == bl && scs_better(S, h, bb))) { bb = h; bl = l; }
+            break;   // every later heap node has an unadjusted loss at least this one's
+        }
+        if (2 * p + 1 < S->nc) S->fr[nf++] = 2 * p + 1;
+        if (2 * p + 2 < S->nc) S->fr[nf++] = 2 * p + 2;
+    }
+    *loss = bl;
+    return bb;
+}
+
+// One joint step. Returns 0, or -1 if no pair exists (the caller then takes the committed two-stage step).
+static int scs_joint_step(Scs *S) {
+    int r = S->ulist[rng_below(&S->rng, S->nu)];
+    long ra = S->roff[r], rb = S->roff[r + 1];
+    int nca = 0;
+    S->work += 2 * MEM_LINE + (uint64_t)(rb - ra) * (MEM_SEQ + MEM_LINE);
+    for (long q = ra; q < rb; q++) { int k = S->rcol[q]; if (k != S->tabu_add || rb - ra == 1) S->cand[nca++] = k; }
+    if (nca == 0) for (long q = ra; q < rb; q++) S->cand[nca++] = S->rcol[q];
+    if (rng_below(&S->rng, 20) == 0) { S->cand[0] = S->cand[rng_below(&S->rng, nca)]; nca = 1; }
+    int ba = -1, bb = -1; int64_t bv = 0;
+    for (int t = 0; t < nca; t++) {
+        int a = S->cand[t];
+        int nr = scs_relief(S, a);
+        int64_t loss;
+        int b = scs_best_pair_remove(S, a, nr, &loss);
+        if (b < 0) continue;
+        int64_t v = S->sc[a] - loss;                                     // the fall of the uncovered weight if (a, b) is made
+        if (ba < 0 || v > bv || (v == bv && scs_better(S, a, ba))) { ba = a; bb = b; bv = v; }
+    }
+    if (ba < 0) return -1;
+#ifdef SETCOVER_SWAP_TEST
+    int64_t u0 = scs_uw(S);
+#endif
+    scs_add(S, ba);
+    scs_remove(S, bb);
+    S->ts[ba] = S->ts[bb] = S->step; S->work += 2 * MEM_LINE; scs_update(S, ba);
+    S->tabu = ba; S->tabu_add = bb;
+#ifdef SETCOVER_SWAP_TEST
+    if (!scs_fail && u0 - scs_uw(S) != bv) scs_fail = 30;
+#endif
+    return 0;
+}
+
 // The run on the kernel of m rows and n columns given by nnz distinct entries (ri[e], cj[e]), every row non-empty. Returns the
 // smallest cover's size (best_out, n ints, gets it), or -1 when a row has no column (the caller's fault). start: NULL (the greedy
 // from the empty set) or n ints, nonzero for a column in the start. stats (13): steps, the best size, the step of the best, the
-// completed start's size, ccfall, level drops, uncovered rows at the end, |C| at the end, the work counted, the start's size (-1
-// with no start), whether the start covered every row (-1 with no start), the bumps, the work counted at the end of set-up.
+// completed start's size, ccfall (fallback steps and their conf fallbacks), level drops, uncovered rows at the end, |C| at the end, the
+// work counted, the start's size (-1 with no start), whether the start covered every row (-1 with no start), the bumps, the work counted
+// at the end of set-up.
 long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, uint64_t budget, long target,
                        const int *start, int *best_out, double *stats) {
     Scs S; memset(&S, 0, sizeof S);
@@ -273,6 +379,11 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
     for (int i = 0; i < m; i++) S.w[i] = SCS_W0;
     S.ts = calloc(n, sizeof(long)); S.ulist = malloc((m ? m : 1) * sizeof(int)); S.upos = malloc((m ? m : 1) * sizeof(int));
     S.heap = malloc(n * sizeof(int)); S.hpos = malloc(n * sizeof(int));
+    int maxrow = 1;
+    for (int i = 0; i < m; i++) if (S.roff[i + 1] - S.roff[i] > maxrow) maxrow = (int)(S.roff[i + 1] - S.roff[i]);
+    S.rmark = calloc(n ? n : 1, sizeof(long)); S.ramt = calloc(n ? n : 1, sizeof(int64_t)); S.rlist = malloc((n ? n : 1) * sizeof(int));
+    S.cand = malloc((size_t)maxrow * sizeof(int)); S.fr = malloc((2 * JSCAN + 2) * sizeof(int));
+    S.tabu_add = -1;
     for (int j = 0; j < n; j++) S.conf[j] = 1;
     S.tabu = -1;
     S.rng = (seed << 1) | 1;
@@ -293,21 +404,26 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
             if (S.nu == 0) {
                 if (S.nc < best) { best = S.nc; best_step = S.step; for (int j = 0; j < n; j++) best_out[j] = S.inc[j]; S.work += (uint64_t)n * (2 * MEM_SEQ); }
                 if (S.nc <= target || S.nc <= 1) break;
-                scs_remove(&S, S.heap[0]);   // one level down: the column of least loss (the heap's top)
+                int v = S.heap[rng_below(&S.rng, S.nc)];   // one level down: a column drawn uniformly from C leaves (Root's D3)
+                S.work += 2 * MEM_LINE;
+                scs_remove(&S, v);
+                S.tabu_add = v;
                 S.drops++;
                 SCS_CHECK(&S);
                 continue;
             }
             if (S.work >= budget) break;
             int nu0 = S.nu;
-            int rv = scs_best_remove(&S);
-            S.work += 3 * MEM_LINE;
-            scs_remove(&S, rv);
-            int i = S.ulist[rng_below(&S.rng, S.nu)];
-            int av = scs_choose(&S, i);
-            scs_add(&S, av);
-            S.ts[av] = S.ts[rv] = S.step; S.work += 2 * MEM_LINE; scs_update(&S, av);
-            S.tabu = av;
+            if (scs_joint_step(&S) < 0) {   // no column may leave: the committed two-stage step instead (counted as ccfall)
+                S.ccfall++;
+                int rv = scs_best_remove(&S);
+                scs_remove(&S, rv);
+                int i = S.ulist[rng_below(&S.rng, S.nu)];
+                int av = scs_choose(&S, i);
+                scs_add(&S, av);
+                S.ts[av] = S.ts[rv] = S.step; scs_update(&S, av);
+                S.tabu = av; S.tabu_add = rv;
+            }
             S.step++;
             SCS_CHECK(&S);
             if (S.nu >= nu0) { scs_bump(&S); SCS_CHECK(&S); }
@@ -322,5 +438,6 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
     }
     free(S.roff); free(S.coff); free(S.rcol); free(S.crow); free(S.inc); free(S.cnt); free(S.csum); free(S.sc); free(S.w);
     free(S.conf); free(S.ts); free(S.ulist); free(S.upos); free(S.heap); free(S.hpos);
+    free(S.rmark); free(S.ramt); free(S.rlist); free(S.cand); free(S.fr);
     return ret;
 }

@@ -1,15 +1,17 @@
-"""setcover()'s second half (rounds 76-78; the society's Loop seat; S/loop/r89/DESIGN_frz76.txt, S/loop/r92/DESIGN_commit79.txt,
-S/loop/r92/PRE_floor79.txt): on a kernel _setcover_gate() admits (every column's cost equal, at most SETCOVER_SWAP_RHO entries per row,
-and a second half of at least SETCOVER_SWAP_FLOOR times the exchange's set-up, _setcover_swap_setup), the loop takes num_steps // 2 and
-setcover_swap.c the rest, num_steps - num_steps // 2 counted units, from the loop's cover, with weights on rows bumped as Root's
-hitting-set search bumps them.
+"""setcover()'s second half (rounds 76-80; the society's Loop seat; S/loop/r89/DESIGN_frz76.txt, S/loop/r92/DESIGN_commit79.txt,
+S/loop/r92/PRE_floor79.txt; round 80: S/loop/r93/PRE_line80c.txt, lib80c; S/loop/r94/DESIGN_cand80b.txt, R80.8): on a kernel
+_setcover_gate() admits (every column's cost equal, at most SETCOVER_SWAP_RHO entries per row, and a second half num_steps -
+num_steps // 2 of at least SETCOVER_SWAP_FLOOR times the exchange's set-up, _setcover_swap_setup: the admission of 2786199b), the loop
+takes num_steps // 2 and setcover_swap.c (Root's joint pair move) the rest, converted: hx = (num_steps - num_steps // 2) x
+SETCOVER_RATE[0] // SETCOVER_RATE[1] of its own counted units (16 / 10, a ratio of two constants of the code), from the loop's
+cover, with weights on rows bumped as Root's hitting-set search bumps them.
 (A) the gate: at and around the entries threshold, on costs, at and around the floor (FLOORED moves only when the floor refuses), and
-SETCOVER_SWAP = 0;
+SETCOVER_SWAP = 0; SETCOVER_RATE is (16, 10);
 (B) SETCOVER_SWAP = 0: setcover() equal to the composition of 5e65181's setcover() (the presolve, _setcover_clauses,
 pfa_maxsat_solve at num_steps), cover for cover, on gated-on and gated-off instances;
 (C) SETCOVER_SWAP = 1 on gated-off instances (rows too long; costs unequal): the same composition, cover for cover;
 (D) gated on: a cover at its own cost, never above the first half's cover, and equal to the composition with the swap (the first half
-at num_steps // 2, then pfa_setcover_swap from its kernel cover with the rest), cover for cover, its 13 stats setcover()'s own; where the
+at num_steps // 2, then pfa_setcover_swap from its kernel cover with hx), cover for cover, its 13 stats setcover()'s own; where the
 floor refuses, 5e65181's composition at the whole budget; the bump ran on some run;
 (E) gated on, small instances: a cover, never below the optimum by enumeration;
 (F) a run is a function of the seed and the budget;
@@ -18,9 +20,12 @@ floor refuses, 5e65181's composition at the whole budget; the bump ran on some r
 unless the run stopped at a cover of the target's size or of one column; its set-up stat (stats[12]) at least _setcover_swap_setup's
 bound, and from a covering start at most SETCOVER_SWAP_FLOOR times it;
 (I) the floor: a second half one unit under the floor is refused (FLOORED moves) and the run is 5e65181's composition at the whole
-budget, cover for cover; at one and a half times the floor it is admitted and takes a step (or the first half proved its cover);
-THE CONTROL: with SETCOVER_SWAP_FLOOR = 1 a half between one and two times the bound is admitted, and the run differs from 5e65181's
-on at least one instance.
+budget, cover for cover; at one and a half floors it is admitted and takes a step (or the first half proved its cover); THE CONTROL:
+with SETCOVER_SWAP_FLOOR = 1 a half between one and two times the bound is admitted, and the run differs from 5e65181's on at least
+one instance;
+(J) THE FLOOR-ONLY BAND REFUSED (round 80, R80.8): a loop half under the floor whose converted half hx would reach it (the band cand80
+admitted and eqlib80c read dearer on 6 of 6) is refused (FLOORED moves) and the run is 5e65181's composition at the whole budget, cover
+for cover: admission is 2786199b's, and only an admitted exchange gets hx.
 No data. Its first line names the pfa package it imported.
 Usage: test_setcover_swap.py (the library on PYTHONPATH)."""
 import ctypes
@@ -86,6 +91,12 @@ def bound_of(K):
     return anneal._setcover_swap_setup(K[0], K[1], len(K[2]))
 
 
+def hx_of(N):
+    """round 80: the second half setcover() gives an admitted swap at num_steps N, in the exchange's units (anneal.py 2578); the gate is
+    asked with N - N // 2 (R80.8)"""
+    return (int(N) - int(N) // 2) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1]
+
+
 def optimum(A, c):
     m, n = A.shape
     masks = ((np.arange(2 ** n)[:, None] >> np.arange(n)) & 1).astype(np.int64)
@@ -142,6 +153,9 @@ def same(got, cost, x):
 # (A) the gate
 assert anneal.SETCOVER_SWAP == 1 and anneal.SETCOVER_SWAP_RHO == 2.75 and anneal.SETCOVER_SWAP_FLOOR == 2
 assert not hasattr(anneal, "SETCOVER_SWAP_UNIT"), "(A) a fitted unit in the library"
+assert tuple(anneal.SETCOVER_RATE) == (16, 10), f"(A) SETCOVER_RATE is {anneal.SETCOVER_RATE}, not (16, 10)"
+assert hx_of(10) == 8 and hx_of(11) == 9 and hx_of(2_000_000) == 1_600_000, \
+    f"(A) the converted half: hx_of(10) {hx_of(10)}, hx_of(11) {hx_of(11)}, hx_of(2,000,000) {hx_of(2_000_000)}"
 u = np.ones(4, dtype=np.int64)
 assert anneal._setcover_gate(4, 4, 11, u, BIG) and not anneal._setcover_gate(4, 4, 12, u, BIG)        # 11 / 4 = 2.75 on; 12 / 4 = 3 off
 assert anneal._setcover_gate(400, 4, 1100, u, BIG) and not anneal._setcover_gate(400, 4, 1101, u, BIG)
@@ -157,7 +171,8 @@ anneal.SETCOVER_SWAP = 0
 assert not anneal._setcover_gate(4, 4, 8, u, BIG)
 anneal.SETCOVER_SWAP = 1
 print("(A) the gate: on at 2.75 entries a row, off above it, off on unequal costs, on at the floor and off one unit under it "
-      "(FLOORED counts that alone), off with SETCOVER_SWAP = 0")
+      f"(FLOORED counts that alone), off with SETCOVER_SWAP = 0; SETCOVER_RATE {tuple(anneal.SETCOVER_RATE)}, hx_of(2,000,000) "
+      f"{hx_of(2_000_000)}")
 
 # (B) SETCOVER_SWAP = 0: 5e65181's setcover() everywhere
 cases = [near_graph(600, 900, 100), near_graph(400, 500, 150), near_graph(600, 900, 100, 5), dense(300, 600, 0.01), dense(200, 300, 0.02, 9)]
@@ -191,7 +206,7 @@ d_runs, d_skips, d_floor, d_bumped = 0, 0, 0, 0
 for t, (rows, A, c) in enumerate(ond):
     n = A.shape[1]
     for N in (2_000_000, 9_000_001):
-        admitted = N - N // 2 >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))
+        admitted = N - N // 2 >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))   # R80.8: admission on the unconverted half
         s0, f0 = anneal.SETCOVER_SWAP_SKIPPED[0], anneal.SETCOVER_SWAP_FLOORED[0]
         anneal.SETCOVER_SWAP_LAST[0] = None
         got = pfa.setcover(rows, c, num_steps=N, seed=60 + t, columns=n)
@@ -211,7 +226,7 @@ for t, (rows, A, c) in enumerate(ond):
         if proof[0]:   # the first half proved its cover optimal: no second half, the first half's cover
             assert same(got, cost, x), f"(D) case {t}: proven optimal at the half and not the first half's cover"
             continue
-        size, kb, st = swap(K, kx if cost >= 0 else None, r, N - N // 2)
+        size, kb, st = swap(K, kx if cost >= 0 else None, r, hx_of(N))   # round 80: the swap's budget is hx, as setcover() gives it
         y = K[5].copy(); y[K[4][kb]] = True
         assert same(got, int(c[y].sum()), y), f"(D) case {t}: not the composition with the swap"
         assert anneal.SETCOVER_SWAP_LAST[0] == [float(v) for v in st], f"(D) case {t}: setcover()'s stats are not the swap's"
@@ -249,7 +264,8 @@ print("(F) the same seed and budget, the same cover")
 # (G) target
 rows, A, c = ond[-1]
 n = A.shape[1]
-assert 4_000_000 - 2_000_000 >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c)), "(G) the instance is floored at 4,000,000"
+assert 4_000_000 - 2_000_000 >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c)), \
+    f"(G) the instance is floored at 4,000,000 (half 2,000,000 against the floor {anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))})"
 full = pfa.setcover(rows, c, num_steps=4_000_000, seed=1, columns=n)[0]
 for tg in (full + 40, full, max(full - 3, 1)):
     cost, x = pfa.setcover(rows, c, num_steps=4_000_000, seed=1, columns=n, target=tg)
@@ -297,10 +313,10 @@ for t, (rows, A, c) in enumerate(ond):
     n = A.shape[1]
     bnd = bound_of(kernel(rows, n, c))
     F = anneal.SETCOVER_SWAP_FLOOR * bnd
-    N = 2 * (F - 1)   # a second half of F - 1: one unit under the floor
+    N = 2 * (F - 1)   # a second half of F - 1: one unit under the floor (R80.8: admission on the unconverted half, as 2786199b)
     f0 = anneal.SETCOVER_SWAP_FLOORED[0]
     got = pfa.setcover(rows, c, num_steps=N, seed=80 + t, columns=n)
-    assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, f"(I) case {t}: one unit under the floor and not refused"
+    assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, f"(I) case {t}: half {N - N // 2} under the floor {F} and not refused"
     cost, x = first_half(rows, n, c, N, 80 + t)[:2]
     assert same(got, cost, x), f"(I) case {t}: refused by the floor and not 5e65181's run at the whole budget"
     i_floor += 1
@@ -308,7 +324,7 @@ for t, (rows, A, c) in enumerate(ond):
     f0, s0 = anneal.SETCOVER_SWAP_FLOORED[0], anneal.SETCOVER_SWAP_SKIPPED[0]
     anneal.SETCOVER_SWAP_LAST[0] = None
     got = pfa.setcover(rows, c, num_steps=N, seed=80 + t, columns=n)
-    assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"(I) case {t}: refused at one and a half floors"
+    assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"(I) case {t}: refused at a half of {N - N // 2} (floor {F})"
     if anneal.SETCOVER_SWAP_SKIPPED[0] == s0:
         assert anneal.SETCOVER_SWAP_LAST[0] is not None and anneal.SETCOVER_SWAP_LAST[0][0] >= 1, f"(I) case {t}: a stepless second half"
         i_ran += 1
@@ -322,4 +338,27 @@ assert i_floor >= 3 and i_ran >= 1, f"(I) refused {i_floor}, ran {i_ran}"
 assert caught >= 1, "(I) THE CONTROL: with the floor at 1, no run differed from 5e65181's: the floor's test is blind"
 print(f"(I) the floor: refused one unit under it and 5e65181's run on {i_floor} instances; admitted at one and a half floors, a step "
       f"taken on {i_ran}; the control (floor 1) differs from 5e65181's on {caught} of {len(ond)}")
+
+# (J) THE FLOOR-ONLY BAND REFUSED (round 80, R80.8; S/loop/r94/DESIGN_cand80b.txt): the smallest loop half ha whose converted half hx
+# would reach the floor, with ha itself under it (the band cand80 admitted, read dearer on 6 of 6 in eqlib80c). Refused: FLOORED moves,
+# and the run is 5e65181's composition at the whole budget, cover for cover.
+j_ref = 0
+for t, (rows, A, c) in enumerate(ond):
+    n = A.shape[1]
+    F = anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))
+    ha = (anneal.SETCOVER_RATE[1] * F - 1) // anneal.SETCOVER_RATE[0] + 1
+    N = 2 * ha
+    assert N - N // 2 < F <= hx_of(N), f"(J) case {t}: not a band case (half {N - N // 2}, hx {hx_of(N)}, floor {F})"
+    f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+    anneal.SETCOVER_SWAP_LAST[0] = None
+    got = pfa.setcover(rows, c, num_steps=N, seed=100 + t, columns=n)
+    assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1 and anneal.SETCOVER_SWAP_LAST[0] is None, \
+        f"(J) case {t}: half {N - N // 2} under the floor {F} (hx {hx_of(N)}) and not refused"
+    cost, x = first_half(rows, n, c, N, 100 + t)[:2]
+    assert same(got, cost, x), f"(J) case {t}: refused and not 5e65181's run at the whole budget"
+    print(f"  (J) case {t}: floor {F}, half {N - N // 2}, hx {hx_of(N)}: refused; cost {got[0]} = 5e65181's composition {cost}", flush=True)
+    j_ref += 1
+assert j_ref >= 3, f"(J) refused {j_ref}"
+print(f"(J) the floor-only band refused: {j_ref} instances whose half was under the floor and whose hx would reach it, each refused "
+      f"and 5e65181's run at the whole budget")
 print("ok: every test passed")

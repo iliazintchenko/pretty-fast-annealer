@@ -271,7 +271,7 @@ _lib.pfa_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, 
                                   ctypes.c_int, ctypes.c_double, _u8, _u8, _f64]
 _lib.pfa_scp_presolve.restype = ctypes.c_int
 # set covering's second half on a unit-cost kernel (setcover_swap.c): m, n, nnz, the entries' rows and columns, seed, budget in
-# counted work, target size (0: none), the start (n ints, or NULL), the best cover out (n ints), stats (11); returns the best size
+# counted work, target size (0: none), the start (n ints, or NULL), the best cover out (n ints), stats (13); returns the best size
 _lib.pfa_setcover_swap.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32, ctypes.c_uint64, ctypes.c_uint64,
                                    ctypes.c_long, ctypes.c_void_p, _i32, _f64]
 _lib.pfa_setcover_swap.restype = ctypes.c_long
@@ -2474,6 +2474,9 @@ SETCOVER_SWAP_SKIPPED = [0]   # gated-on runs whose second half was skipped beca
                               # the tests and harnesses read; it changes no run)
 SETCOVER_SWAP_FLOORED = [0]   # runs the gate refused on the floor alone (the loop took the whole budget; a count, it changes no run)
 SETCOVER_SWAP_LAST = [None]   # the last second half's 13 stats (setcover_swap.c), for the tests; it changes no run
+SETCOVER_RATE = (16, 10)  # the second half's budget from the loop's units: a value at an index the code computes is MEM_LINE = 16 of the
+                          # exchange's units (common.c) and an occurrence MS_W_OCC = 10 of the loop's (maxsat.c): one loop unit is
+                          # 16 / 10 exchange units, a ratio of two constants of the code, not a fit
 
 
 def _setcover_swap_setup(km, kn, nnz):
@@ -2534,11 +2537,12 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     budget); the kernel left is solved as weighted partial Max-SAT by maxsat()'s loop (each row a hard clause of its
     columns, each column a soft clause of its cost against taking it), and the cover lifted back with the columns the
     presolve fixed. On a kernel whose columns all cost the same and whose rows hold at most SETCOVER_SWAP_RHO entries on
-    average, given a budget whose half is at least SETCOVER_SWAP_FLOOR times the exchange's set-up (_setcover_gate), the
-    loop takes half the budget and the other half goes to an exchange from its cover (setcover_swap.c: cover()'s two-stage
-    exchange on rows of any length, with weights on rows bumped as Root's hitting-set search bumps them: +1 to one
-    uncovered row after each step that does not lower the uncovered count), whose best cover is lifted; a first half that
-    proves its cover optimal, or meets target, returns it.
+    average, given a budget whose half is at least SETCOVER_SWAP_FLOOR times the exchange's set-up (_setcover_gate, as in
+    2786199b), the loop takes half the budget and the other half, converted by SETCOVER_RATE (16 / 10 of the loop's) into
+    the exchange's units, goes to an exchange from its cover (setcover_swap.c: Root's joint pair move, the add from a drawn
+    uncovered row and the removal chosen together by the uncovered weight they leave, with weights on rows bumped as Root's
+    hitting-set search bumps them: +1 to one uncovered row after each step that does not lower the uncovered count), whose
+    best cover is lifted; a first half that proves its cover optimal, or meets target, returns it.
     num_steps is the search's budget in units of counted work, as in maxsat(); a run is a function of the seed and the
     budget. target returns as soon as a cover of at most that cost is found. Returns (cost, cover), cover one 0/1 per
     column; cost is -1 when the search found no cover of the kernel.
@@ -2571,7 +2575,8 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
         kt = max(int(target) - int(c[fixed].sum()), 0)
         unit = int(kc[0])
-        swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - int(num_steps) // 2)
+        hx = (int(num_steps) - int(num_steps) // 2) * SETCOVER_RATE[0] // SETCOVER_RATE[1]   # the second half in the exchange's units
+        swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - int(num_steps) // 2)   # admitted where 2786199b admits
         ns = int(num_steps) // 2 if swap else int(num_steps)
         if np.all(kc == unit):
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, ns, 0.0, kt // unit, rng, 0, best, None, 0, st)
@@ -2585,7 +2590,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             start = np.ascontiguousarray(best[:kn], dtype=np.int32) if cost >= 0 else None
             kb, sst = np.zeros(kn, dtype=np.int32), np.zeros(13)
             size = _lib.pfa_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
-                                          rng, int(num_steps) - ns, kt // unit,
+                                          rng, hx, kt // unit,
                                           None if start is None else start.ctypes.data_as(ctypes.c_void_p), kb, sst)
             SETCOVER_SWAP_LAST[0] = [float(v) for v in sst]
             if size < 0:
