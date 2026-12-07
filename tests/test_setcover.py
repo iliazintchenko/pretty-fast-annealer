@@ -24,6 +24,9 @@ import numpy as np
 import pfa
 from pfa import anneal
 
+anneal.SETCOVER_SPLIT, anneal.SETCOVER_RATE = (1, 2), (16, 10)   # round 81: these tests read setcover() with 6951fa0's split and rate
+                                                                 # (the switch off); tests/test_setcover_split.py reads the defaults
+
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 rng = np.random.default_rng(6801)
 

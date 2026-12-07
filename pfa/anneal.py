@@ -2505,9 +2505,13 @@ SETCOVER_SWAP_SKIPPED = [0]   # gated-on runs whose second half was skipped beca
                               # the tests and harnesses read; it changes no run)
 SETCOVER_SWAP_FLOORED = [0]   # runs the gate refused on the floor alone (the loop took the whole budget; a count, it changes no run)
 SETCOVER_SWAP_LAST = [None]   # the last second half's 13 stats (setcover_swap.c), for the tests; it changes no run
-SETCOVER_RATE = (16, 10)  # the second half's budget from the loop's units: a value at an index the code computes is MEM_LINE = 16 of the
-                          # exchange's units (common.c) and an occurrence MS_W_OCC = 10 of the loop's (maxsat.c): one loop unit is
-                          # 16 / 10 exchange units, a ratio of two constants of the code, not a fit
+SETCOVER_RATE = (130, 10)  # the second half's budget from the loop's units, A FIT (S/loop/r95/cal82b): one loop unit is 130 / 10
+                           # exchange units, the units that cost about the same CPU. The median, over three held-out PACE 2025
+                           # hitting-set instances (hs059, hs073, hs069), of the exchange's counted units a CPU second over the loop's
+                           # (12.5258, to two figures 13); no cover in it. The same rule read 79 / 10 on three held-out dominating-set
+                           # kernels (cal82c), which this library does not use. (16, 10), 6951fa0's, was a ratio of two code constants
+SETCOVER_SPLIT = (1, 4)   # the loop's share of the counted budget when the exchange runs, num_steps * SPLIT[0] // SPLIT[1]: a quarter,
+                          # a design choice (DESIGN_rate82 §2 (b)), not a fit; (1, 2) with SETCOVER_RATE (16, 10) is 6951fa0's setcover()
 
 
 def _setcover_swap_setup(km, kn, nnz):
@@ -2568,15 +2572,17 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     budget); the kernel left is solved as weighted partial Max-SAT by maxsat()'s loop (each row a hard clause of its
     columns, each column a soft clause of its cost against taking it), and the cover lifted back with the columns the
     presolve fixed. On a kernel whose columns all cost the same and whose rows hold at most SETCOVER_SWAP_RHO entries on
-    average, given a budget whose half is at least SETCOVER_SWAP_FLOOR times the exchange's set-up (_setcover_gate, as in
-    2786199b), the loop takes half the budget and the other half, converted by SETCOVER_RATE (16 / 10 of the loop's) into
-    the exchange's units, goes to an exchange from its cover (setcover_swap.c: Root's joint pair move, the add from a drawn
-    uncovered row and the removal chosen together by the uncovered weight they leave, with weights on rows bumped as Root's
-    hitting-set search bumps them: +1 to one uncovered row after each step that does not lower the uncovered count), whose
-    best cover is lifted; a first half that proves its cover optimal, or meets target, returns it.
+    average, given an exchange's share of the budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up
+    (_setcover_gate), the loop takes SETCOVER_SPLIT (a quarter) of the budget and the rest, converted by SETCOVER_RATE
+    (130 / 10 of the loop's, a fit of the two halves' CPU) into the exchange's units, goes to an exchange from its cover
+    (setcover_swap.c: Root's joint pair move, the add from a drawn uncovered row and the removal chosen together by the
+    uncovered weight they leave, with weights on rows bumped as Root's hitting-set search bumps them: +1 to one uncovered
+    row after each step that does not lower the uncovered count), whose best cover is lifted; a first half that proves its
+    cover optimal, or meets target, returns it.
     num_steps is the search's budget in units of counted work, as in maxsat(); a run is a function of the seed and the
-    budget. target returns as soon as a cover of at most that cost is found. Returns (cost, cover), cover one 0/1 per
-    column; cost is -1 when the search found no cover of the kernel.
+    budget. On a kernel the gate admits, a num_steps buys about 130 / 73 the CPU it bought at 6951fa0's split and rate;
+    num_steps * 73 // 130 buys about the old CPU. target returns as soon as a cover of at most that cost is found. Returns
+    (cost, cover), cover one 0/1 per column; cost is -1 when the search found no cover of the kernel.
     """
     rows = [list(r) for r in rows]
     if not rows or any(len(r) == 0 for r in rows):
@@ -2606,9 +2612,10 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
         kt = max(int(target) - int(c[fixed].sum()), 0)
         unit = int(kc[0])
-        hx = (int(num_steps) - int(num_steps) // 2) * SETCOVER_RATE[0] // SETCOVER_RATE[1]   # the second half in the exchange's units
-        swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - int(num_steps) // 2)   # admitted where 2786199b admits
-        ns = int(num_steps) // 2 if swap else int(num_steps)
+        nl = int(num_steps) * SETCOVER_SPLIT[0] // SETCOVER_SPLIT[1]   # the loop's share (6951fa0: int(num_steps) // 2)
+        hx = (int(num_steps) - nl) * SETCOVER_RATE[0] // SETCOVER_RATE[1]   # the second half in the exchange's units
+        swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)   # the floor asked of the exchange's own share
+        ns = nl if swap else int(num_steps)
         if np.all(kc == unit):
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, ns, 0.0, kt // unit, rng, 0, best, None, 0, st)
         else:
