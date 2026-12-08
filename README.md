@@ -496,7 +496,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
 - `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run
   ends at `num_steps` exchange steps' worth of counted work at the greedy cover (`COVER_UNIT` a nominal second);
-  `target` returns at a cover that small; `books`, a dict, gets the loop's books.
+  `target` returns at a cover that small; `books`, a dict, gets the loop's books. With `weights=w` (one positive
+  integer per vertex) it returns the least cover weight (the complement is a maximum weight independent set): a
+  weighted exchange, a region move solved by minimum cut, KaMIS's weighted reductions (imports) and a tree of merges
+  whose crossover is a minimum cut.
 - `pfa.maxsat(hard, soft, weights, num_steps, seed, variables, target)`: the least falsified soft weight and a 0/1
   assignment, for DIMACS-style clauses (nonzero ints, variables from 1; `variables` sets their number), `weights`
   positive ints (default ones). `num_steps` is counted work; `target` returns at a feasible cost that low; a proof of

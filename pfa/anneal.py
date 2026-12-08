@@ -274,6 +274,46 @@ _lib.pfa_combine.restype = ctypes.c_long
 _lib.pfa_combine_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_combine_counted.restype = ctypes.c_uint64
 _lib.pfa_combine_close.argtypes = [ctypes.c_void_p]
+# the weighted cover (wcover.c): the greedy (V, E, eu, ev, vertex weights, the cover out); the search as pfa_cover_*'s with the
+# vertex weights after the edges' ends and an int64 target, without the lowest state; the presolve (counts out: 9) with its
+# kernel (edges, weights) and lift; the crossover by minimum cut (the vertex weights after the two parents), returns the
+# child's weight
+_lib.pfa_wcover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i32]
+_lib.pfa_wcover_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i32, _u64, ctypes.c_int64, ctypes.c_uint64, _i32]
+_lib.pfa_wcover_open.restype = ctypes.c_void_p
+_lib.pfa_wcover_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64, _f64]
+_lib.pfa_wcover_slice.restype = ctypes.c_int64
+_lib.pfa_wcover_close.argtypes = [ctypes.c_void_p]
+_lib.pfa_wcover_take.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_wcover_take.restype = ctypes.c_int
+_lib.pfa_wcover_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_wcover_counted.restype = ctypes.c_uint64
+_lib.pfa_wcover_step_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_wcover_step_work.restype = ctypes.c_uint64
+_lib.pfa_wmis_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i64]
+_lib.pfa_wmis_reduce.restype = ctypes.c_void_p
+_lib.pfa_wmis_kernel.argtypes = [ctypes.c_void_p, _i32, _i32, _i64]
+_lib.pfa_wmis_lift.argtypes = [ctypes.c_void_p, _i32, _i32]
+_lib.pfa_wmis_close.argtypes = [ctypes.c_void_p]
+_lib.pfa_wcombine_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32]
+_lib.pfa_wcombine_open.restype = ctypes.c_void_p
+_lib.pfa_wcombine.argtypes = [ctypes.c_void_p, _i32, _i32, _i64, _i32]
+_lib.pfa_wcombine.restype = ctypes.c_int64
+_lib.pfa_wcombine_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_wcombine_counted.restype = ctypes.c_uint64
+_lib.pfa_wcombine_close.argtypes = [ctypes.c_void_p]
+# the weighted region move (wcover.c): open (V, E, eu, ev, vertex weights, the start cover, seed, kmin, kmax); slice (work) ->
+# the best cover's weight; best, take, counted, close as the region move's
+_lib.pfa_wregion_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+_lib.pfa_wregion_open.restype = ctypes.c_void_p
+_lib.pfa_wregion_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_wregion_slice.restype = ctypes.c_int64
+_lib.pfa_wregion_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_wregion_take.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_wregion_take.restype = ctypes.c_int
+_lib.pfa_wregion_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_wregion_counted.restype = ctypes.c_uint64
+_lib.pfa_wregion_close.argtypes = [ctypes.c_void_p]
 # the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all, seconds,
 # target, seed, flags, the best assignment out, the trace out and its length, stats
 _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
@@ -2863,6 +2903,32 @@ def _cover_tree_step(V, E):
     return 4 * V + 576 + 244 * deg
 
 
+def _wcover(V, eu, ev, weights, num_steps, seed, target, books):
+    """cover() with vertex weights: the weighted presolve (pfa_wmis_reduce: neighbourhood removal, folds of degree 1 and 2,
+    simplicial vertices with weight transfer, and domination) when COVER_PRESOLVE, then _search on the kernel with its weights. Returns (weight, cover)."""
+    vw = np.ascontiguousarray(weights, dtype=np.int64)
+    if vw.shape != (V,) or (vw <= 0).any():
+        raise ValueError("weights must give one positive int per vertex")
+    if not COVER_PRESOLVE:
+        _, x = _search(V, len(eu), num_steps)(V, eu, ev, num_steps, seed, int(target), books, vw=vw)
+        return int(vw[x != 0].sum()), x
+    counts = np.zeros(9, dtype=np.int64)
+    run = _lib.pfa_wmis_reduce(V, len(eu), eu, ev, vw, counts)
+    try:
+        k, ke = int(counts[0]), int(counts[1])
+        ku, kv, kw, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.empty(k, dtype=np.int64), np.zeros(k, dtype=np.int32)
+        _lib.pfa_wmis_kernel(run, ku, kv, kw)
+        if books is not None:
+            books["presolve"] = (k, ke, int(counts[2]), int(counts[3]), int(counts[6]), int(counts[7]), int(counts[8]))
+        if ke > 0:
+            _, kx = _search(k, ke, num_steps)(k, ku, kv, num_steps, seed, 0, books, vw=kw)
+        x = np.empty(V, dtype=np.int32)
+        _lib.pfa_wmis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
+    finally:
+        _lib.pfa_wmis_close(run)
+    return int(vw[x != 0].sum()), x
+
+
 def _search(V, E, num_steps):
     """cover()'s search for a graph of V vertices and E edges: the tree (_cover_pool) when COVER_POOL > 0 and both gates
     pass, else the single run (_cover). Lower gate: V >= COVER_POOL_MIN. Upper gate: the tree's 2L - 1 openings, at
@@ -2891,7 +2957,7 @@ def _edges(edges):
 
 
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
-          target: int = 0, books: dict | None = None) -> tuple[int, np.ndarray]:
+          target: int = 0, books: dict | None = None, weights: np.ndarray | None = None) -> tuple[int, np.ndarray]:
     """
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
     than the largest index); the smallest set of vertices touching every edge is sought. With COVER_PRESOLVE the graph
@@ -2911,6 +2977,9 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     _drive's), "region" (cover_region.c's 128 statistics) and, on the reduced path, "presolve": (kernel vertices, kernel
     edges, cover size settled outside the kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
     vertex.
+    weights, when given (one positive int per vertex): the lightest cover is sought (its complement a maximum weight
+    independent set), by _wcover: the weighted presolve, then the same loop and tree with the weighted exchange and the
+    weighted region move (re-solved by a minimum cut) as the moves and the crossover by minimum cut; returns (weight, cover).
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -2920,6 +2989,8 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
         raise ValueError("vertices must exceed every index")
     e = _edges(edges)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+    if weights is not None:
+        return _wcover(V, eu, ev, weights, num_steps, seed, target, books)
     if COVER_PRESOLVE:
         counts = np.zeros(11, dtype=np.int64)
         run = _lib.pfa_mis_reduce(V, len(eu), eu, ev, counts)
@@ -2941,15 +3012,23 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     return _search(V, len(eu), num_steps)(V, eu, ev, num_steps, seed, target, books)
 
 
+WCOVER_REGION = 1   # with weights: the weighted region move beside the weighted exchange in the loop; 0: the exchange alone
+WCOVER_ALT = 1      # the weighted region's sides: 1, I and the rest (a vertex outside I enters with its neighbours in I);
+                    # 0, any two-colouring grown by breadth-first search
+WCOVER_RKMIN, WCOVER_RKMAX = 2, 5   # the weighted region's scales 2^k, k uniform in [RKMIN, RKMAX]
+WCOVER_KICK = 1     # 1: with the queue, when it empties, the last kick undone if it lost weight and a vertex outside I forced in
+WCOVER_QUEUE = 1    # 1: the weighted region's roots first from the neighbours of vertices a gain changed; 0: random roots
 COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S taken, the bipartite rest solved exactly, kept
                              # when larger) only when the odd cycle transversal X holds at most this share of the searched graph
 
 
-def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None):
+def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None):
     """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order. start,
     when given, is a cover (one 0/1 per vertex) used as the loop's first state in place of the greedy cover, taken by
     every move at its first slice; budget, when given, is the loop's budget in counted work in place of num_steps times
-    one exchange step's. Returns (size, cover)."""
+    one exchange step's. vw, when given, the vertex weights: _wsearch's run instead. Returns (size, cover)."""
+    if vw is not None:
+        return _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw)
     E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
@@ -3009,7 +3088,53 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     return int(size), np.asarray(x, dtype=np.int32)
 
 
-def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
+def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw):
+    """_cover with vertex weights vw: the loop over the weighted exchange and, with WCOVER_REGION, the weighted region
+    move (wcover.c), from the weighted greedy cover or start; the size is the cover's weight. Returns (weight, cover)."""
+    E = len(eu)
+    greedy = np.empty(V, dtype=np.int32)
+    _lib.pfa_wcover_greedy(V, E, eu, ev, vw, greedy)
+    first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
+    inc, w, best, st = first.copy(), np.ones(E, dtype=np.uint64), np.empty(V, dtype=np.int32), np.zeros(10)
+    g = np.random.default_rng(seed)
+    run = _lib.pfa_wcover_open(V, E, eu, ev, vw, inc, w, int(target), int(g.integers(1, 2**63)), best)
+    budget = int(num_steps) * _lib.pfa_wcover_step_work(run) if budget is None else int(budget)
+
+    def kernel(counted, slice_, take, best_of):
+        def step(size, x, rng, left):
+            w0 = counted()
+            b = slice_(int(left))
+            work = counted() - w0
+            return (int(b), best_of(), work) if b < size else (size, x, work)
+
+        def taken(size, x, rng):
+            w0 = counted()
+            t = take(x)
+            return t, counted() - w0
+        return _Move(step, take=taken, cut=True)
+    moves = [kernel(lambda: _lib.pfa_wcover_counted(run), lambda left: _lib.pfa_wcover_slice(run, 1 << 62, left, st),
+                    lambda x: _lib.pfa_wcover_take(run, x), best.copy)]
+    region, rbest = None, np.empty(V, dtype=np.int32)
+    if WCOVER_REGION:
+        region = _lib.pfa_wregion_open(V, E, eu, ev, vw, first, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
+                                       int(WCOVER_ALT), int(WCOVER_QUEUE), int(WCOVER_KICK))
+
+        def region_best():
+            _lib.pfa_wregion_best(region, rbest)
+            return rbest.copy()
+        moves.append(kernel(lambda: _lib.pfa_wregion_counted(region), lambda left: _lib.pfa_wregion_slice(region, left),
+                            lambda x: _lib.pfa_wregion_take(region, x), region_best))
+    try:
+        size, x = _drive((int(vw[first != 0].sum()), first, _lib.pfa_wcover_counted(run) + (_lib.pfa_wregion_counted(region) if region else 0)),
+                         moves, budget, None, target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
+    finally:
+        _lib.pfa_wcover_close(run)
+        if region:
+            _lib.pfa_wregion_close(region)
+    return int(size), np.asarray(x, dtype=np.int32)
+
+
+def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None):
     """cover()'s search as a tree of exact merges (COVER_POOL = L, a power of two, at least 2), called between
     _search's gates. The fit: L doubles, up to COVER_POOL_MAX, while each leaf would keep COVER_POOL_LEAF counted work
     per vertex. The budget B is _cover's (num_steps times one exchange step's work at the greedy cover). Leaves: L
@@ -3027,14 +3152,23 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
     assert P >= 2 and P & (P - 1) == 0, "COVER_POOL: a power of two, 2 or more"
     g = np.random.default_rng(seed)
     greedy, w = np.empty(V, dtype=np.int32), np.ones(E, dtype=np.uint64)
-    _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
     best0, low0 = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
-    run = _lib.pfa_cover_open(V, E, eu, ev, greedy.copy(), w, 0, 1, best0, low0)   # one exchange step's work, as _cover reads it
-    try:
-        budget = int(num_steps) * _lib.pfa_cover_step_work(run)
-        spent = int(_lib.pfa_cover_counted(run))
-    finally:
-        _lib.pfa_cover_close(run)
+    if vw is None:
+        _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
+        run = _lib.pfa_cover_open(V, E, eu, ev, greedy.copy(), w, 0, 1, best0, low0)   # one exchange step's work, as _cover reads it
+        try:
+            budget = int(num_steps) * _lib.pfa_cover_step_work(run)
+            spent = int(_lib.pfa_cover_counted(run))
+        finally:
+            _lib.pfa_cover_close(run)
+    else:
+        _lib.pfa_wcover_greedy(V, E, eu, ev, vw, greedy)
+        run = _lib.pfa_wcover_open(V, E, eu, ev, vw, greedy.copy(), w, 0, 1, best0)
+        try:
+            budget = int(num_steps) * _lib.pfa_wcover_step_work(run)
+            spent = int(_lib.pfa_wcover_counted(run))
+        finally:
+            _lib.pfa_wcover_close(run)
     while COVER_POOL_MAX and 2 * P <= COVER_POOL_MAX and budget // (4 * P) >= COVER_POOL_LEAF * V:   # the fit
         P *= 2
     d = P.bit_length() - 1
@@ -3042,7 +3176,7 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
 
     def one(start, b):
         bk = {}
-        size, x = _cover(V, eu, ev, num_steps, int(g.integers(1, 2**63)), target, bk, start=start, budget=b)
+        size, x = _cover(V, eu, ev, num_steps, int(g.integers(1, 2**63)), target, bk, start=start, budget=b, vw=vw)
         if best[0] is None or size < best[0][0]:
             best[0] = (size, x)
         kept.append(np.asarray(x, dtype=np.uint8))
@@ -3058,7 +3192,11 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
         if reached():
             break
     seeded = [m[0] for m in level]
-    comb = _lib.pfa_combine_open(V, E, eu, ev)
+    if vw is None:
+        comb, combine, counted, close = _lib.pfa_combine_open(V, E, eu, ev), _lib.pfa_combine, _lib.pfa_combine_counted, _lib.pfa_combine_close
+    else:
+        comb, combine, counted, close = _lib.pfa_wcombine_open(V, E, eu, ev), \
+            (lambda h, a, b, c: _lib.pfa_wcombine(h, a, b, vw, c)), _lib.pfa_wcombine_counted, _lib.pfa_wcombine_close
     try:
         child, j = np.empty(V, dtype=np.int32), 0
         while len(level) > 1 and len(level) % 2 == 0 and not reached():
@@ -3067,9 +3205,9 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
             nxt = []
             for i in range(0, len(level), 2):
                 a, b = level[i], level[i + 1]
-                w0 = _lib.pfa_combine_counted(comb)
-                csize = int(_lib.pfa_combine(comb, a[1], b[1], child))
-                spent += int(_lib.pfa_combine_counted(comb) - w0)
+                w0 = counted(comb)
+                csize = int(combine(comb, a[1], b[1], child))
+                spent += int(counted(comb) - w0)
                 size, x, s = one(child.copy(), b_run)
                 spent += s
                 nxt.append((size, x))
@@ -3079,11 +3217,11 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
             level = nxt
         back = None
         if len(kept) == 2 * P - 1 and not reached():
-            bsize, bx, back, work = _cover_back(comb, best[0], kept[:2 * P - 2])
+            bsize, bx, back, work = _cover_back(comb, best[0], kept[:2 * P - 2], combine, counted)
             spent += work
             best[0] = (bsize, bx)
     finally:
-        _lib.pfa_combine_close(comb)
+        close(comb)
     size, x = best[0]
     if books is not None:
         books["pool"] = dict(P=P, budget=budget, seeded=seeded, steps=log)
@@ -3093,18 +3231,18 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
     return int(size), np.asarray(x, dtype=np.int32)
 
 
-def _cover_back(comb, best, members):
+def _cover_back(comb, best, members, combine=_lib.pfa_combine, counted=_lib.pfa_combine_counted):
     """The back sweep: best = (size, cover) merged by pfa_combine (comb, opened on the same graph) with each member cover
-    in turn, each child taken as the new best (it is never larger). Returns (size, cover, [the size after the sweep], the
-    merges' counted work)."""
+    in turn, each child taken as the new best (it is never larger); combine and counted, pfa_combine's or the weighted
+    ones. Returns (size, cover, [the size after the sweep], the merges' counted work)."""
     size, x = int(best[0]), np.array(best[1], dtype=np.int32)
     child = np.empty_like(x)
-    w0 = _lib.pfa_combine_counted(comb)
+    w0 = counted(comb)
     for m in members:
-        s = int(_lib.pfa_combine(comb, x, np.ascontiguousarray(m, dtype=np.int32), child))
+        s = int(combine(comb, x, np.ascontiguousarray(m, dtype=np.int32), child))
         assert s <= size, "the back sweep: a child larger than the best"
         size, x, child = s, child, x
-    return size, x, [size], int(_lib.pfa_combine_counted(comb) - w0)
+    return size, x, [size], int(counted(comb) - w0)
 
 
 def _clauses(clauses, weights):

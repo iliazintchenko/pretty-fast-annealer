@@ -28,6 +28,7 @@
 //   cover.c                minimum vertex cover: two-stage exchange with edge weights, pfa_cover_*()
 //   arw.c                  vertex cover: Andrade-Resende-Werneck iterated local search, pfa_arw_*()
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, pfa_region_*()
+//   wcover.c               weighted vertex cover: exchange by score per weight, presolve, crossover by minimum cut
 //   setcover_swap.c        unit-cost set cover: cover.c's two-stage exchange on rows, pfa_setcover_swap()
 //   swap_cold.c            exchanges: zero-temperature best-exchange tabu trajectory, pfa_swap_cold()
 //   maxsat.c               weighted partial Max-SAT: noSAT-MaxSATv3 local search, pfa_maxsat_run()
@@ -187,6 +188,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "cover.c"
 #include "arw.c"
 #include "cover_region.c"
+#include "wcover.c"
 #include "maxsat.c"
 #include "cd.c"
 #include "cd_xor.c"
