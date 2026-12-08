@@ -515,8 +515,8 @@ _bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _
       ("kick", [_V, _I, _I], _I))
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
-_lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, _f64, _f64, ctypes.c_uint64, ctypes.c_int,
-                               ctypes.c_uint64, ctypes.c_double, _f64]   # variables, rows, the rows' CSR, senses, right-hand sides, costs, bounds, seed, scope, end, stop, switches
+_lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _u8, ctypes.c_uint64, ctypes.c_int,
+                               ctypes.c_uint64, ctypes.c_double, _f64]   # variables, rows, the rows' CSR, senses, right-hand sides, costs, bounds, continuous, seed, scope, end, stop, switches
 _lib.pfa_mip01_new.restype = ctypes.c_void_p
 _lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_first.restype = ctypes.c_uint64
@@ -5970,17 +5970,21 @@ BINARY_SIGNS = 1        # 1: off assignment structure, a "<=" or ">=" row of neg
 BINARY_LANES = 1        # 1: off assignment structure the search runs in lanes, each a fresh search of its own seed, opened by the loop; 0: one
 BINARY_SCALE = 1        # 1: off assignment structure the objective's term in Local-MIP's score is scaled by the cost change in units of the
                         # mean |cost| (rounded up); 0: its sign alone, as Local-MIP
+BINARY_STALL = -2       # with a variable outside 0-1, once feasible: steps without a new best before the walk restarts from the best,
+                        # > 0 that many, < 0 -this times the steps the last restart took to its last best (at least 1000); 0: Local-MIP's 1e6
+BINARY_KICKS = 103      # at such a restart, k random moves (a variable of a random row flipped or moved one unit); 100 + k: k ejections
+                        # (a variable of the objective one unit cheaper, its rows left to the walk)
 BINARY_JUMP = 2         # with bounds, a variable outside 0-1 also takes the jump (the value of least violated row weight): 1 in the easy and
                         # tight moves, 2 in the easy moves only, 0 never
 
 
 def _binary_switches():
     """the kernel's switches, in mip01.c's order"""
-    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP], dtype=np.float64)
+    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP, BINARY_STALL, BINARY_KICKS], dtype=np.float64)
 
 
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
-                   books: dict | None = None, bounds=None, cpu_limit: float = 0.0) -> tuple[int | float | None, np.ndarray | None, int | None]:
+                   books: dict | None = None, bounds=None, cpu_limit: float = 0.0, continuous=None) -> tuple[int | float | None, np.ndarray | None, int | None]:
     """
     A 0-1 linear program: minimise c x over x in {0, 1}^n, c one number per variable, subject to rows, each
     (columns, coefficients, sense, rhs) with sense "<=", ">=" or "=". Coefficients and costs below 1e-9 in magnitude
@@ -5990,6 +5994,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     outside 0-1 also moves one unit either way, to its bounds, and by the jump (Feasibility Jump's: the value leaving
     the least row weight violated), and starts at 0 or its nearer bound; the assignment and packing moves need every
     variable 0-1.
+    With a variable outside 0-1 (BINARY_STALL, BINARY_KICKS), once a feasible point is known the walk restarts from the best
+    after twice the steps the last restart took to its best, and three variables of the objective are first made one unit
+    cheaper (ejected), the rows they break left to the walk.
+    continuous, one flag per variable, marks variables real in their bounds: their moves are exact (a row made tight,
+    a bound, the jump's threshold, no rounding), and their values in the point are returned as they are.
     The search is Local-MIP's with the pair lift; on assignment structure (every variable in one "=" row with
     coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
     rhs, its agent; every (job, agent) pair exactly one variable; integer costs) also the exchange of two jobs'
@@ -6014,7 +6023,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
     "lanes" (searches opened); "steps", "over" and "dives" are the best lane's.
     """
-    problem = _Binary(c, rows, bounds)
+    problem = _Binary(c, rows, bounds, continuous)
     cost, x, bound, info = problem.run(int(num_steps), seed, target, cpu_limit)
     if books is not None:
         books.update(info, path="assignment" if problem.scope else "general")
@@ -6025,7 +6034,7 @@ class _Binary:
     """A 0-1 linear program as the kernel takes it: the rows in the caller's order, each row's terms by variable, the
     terms below 1e-9 dropped; scope, whether the assignment moves apply (the scope test, on the rows as given)."""
 
-    def __init__(self, c, rows, bounds=None):
+    def __init__(self, c, rows, bounds=None, continuous=None):
         cost = np.asarray(c, dtype=np.float64)
         if cost.ndim != 1 or len(cost) == 0 or not np.isfinite(cost).all():
             raise ValueError("c must be one finite number per variable, at least one")
@@ -6033,10 +6042,14 @@ class _Binary:
         lo, up = (np.zeros(n), np.ones(n)) if bounds is None else (np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64))
         if lo.shape != (n,) or up.shape != (n,) or np.isnan(lo).any() or np.isnan(up).any() or (lo == np.inf).any() or (up == -np.inf).any():
             raise ValueError("bounds must be (lower, upper), one number each per variable")
-        lo, up = np.ceil(lo - 1e-9), np.floor(up + 1e-9)
+        cont = np.zeros(n, dtype=np.uint8) if continuous is None else np.asarray(continuous, dtype=bool).astype(np.uint8)
+        if cont.shape != (n,):
+            raise ValueError("continuous must be one flag per variable")
+        lo, up = np.where(cont, lo, np.ceil(lo - 1e-9)), np.where(cont, up, np.floor(up + 1e-9))
         if (lo > up).any():
             raise ValueError("a variable's lower bound above its upper")
-        self.lo, self.up, self.binary = lo, up, bool(np.all(lo == 0) and np.all(up == 1))
+        self.lo, self.up, self.cont = lo, up, cont
+        self.binary = bool(np.all(lo == 0) and np.all(up == 1) and not cont.any())
         cost = np.where(np.abs(cost) < 1e-9, 0.0, cost)
         rb, rc, rv, sense, rhs = [0], [], [], [], []
         for r, row in enumerate(rows):
@@ -6111,7 +6124,7 @@ class _Binary:
 
         def lane(k):   # lane k: a fresh search of seed + k 0x9E3779B1 (mod 2^32), from the zero start
             sd = (int(seed) + k * 0x9E3779B1) % 2**32
-            hs.append(_lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, kv, ks, kr, kc, self.lo, self.up, sd,
+            hs.append(_lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, kv, ks, kr, kc, self.lo, self.up, self.cont, sd,
                                          int(self.scope), num_steps, stop, sw))
             clocks.append(int(_lib.pfa_mip01_first(hs[-1])))
             i, h = len(hs) - 1, hs[-1]
@@ -6147,6 +6160,8 @@ class _Binary:
         cost = float(self.cost @ x)
         if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
             raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
+        if self.cont.any():
+            return best, np.where(self.cont, x, np.rint(x)), bound, info
         return (int(best) if np.all(self.cost == np.floor(self.cost)) else best), np.rint(x).astype(np.int64), bound, info
 
     def check(self, x):

@@ -1,4 +1,4 @@
-"""binary_program() with bounds (general integers): the optimum against enumeration on small integer programs, 0-1
+"""binary_program() with bounds (general integers) and continuous variables: the optimum against enumeration on small integer programs, 0-1
 bounds identical to none, an infinite bound, refusals, cpu_limit. No data. Usage: PYTHONPATH=. python tests/test_integer_program.py"""
 import itertools
 import os
@@ -77,4 +77,24 @@ pfa.binary_program(*model(np.random.default_rng(5), 5)[:2], bounds=model(np.rand
 spent = time.process_time() - t0
 assert spent < 1.5, spent
 print(f"cpu_limit 0.5 s: {spent:.2f} s")
+# continuous variables: min c x + s0 + s1, s_k >= a_k x - b_k, s_k >= 0 real, x integer in bounds; for fixed x each s_k is
+# max(0, a_k x - b_k), so the optimum is enumerated over x alone
+rng = np.random.default_rng(8)
+hit = 0
+for t in range(20):
+    n = 4
+    lo, up = np.zeros(n + 2), np.r_[rng.integers(1, 4, n), np.full(2, np.inf)]
+    c = np.r_[rng.integers(-6, 3, n).astype(float), 1.0, 1.0]
+    A = np.round(rng.uniform(0.3, 2.5, (2, n)), 2); b = np.round(rng.uniform(1, 4, 2), 2)
+    rows = [(np.r_[np.arange(n), n + k], np.r_[A[k], -1.0], "<=", float(b[k])) for k in range(2)]
+    opt = min(float(c[:n] @ p + np.maximum(0, A @ p - b).sum()) for p in map(np.array, itertools.product(*[range(int(u) + 1) for u in up[:n]])))
+    cont = np.r_[np.zeros(n, bool), True, True]
+    cost, x, _ = pfa.binary_program(c, rows, bounds=(lo, up), continuous=cont, num_steps=2_000_000, seed=t)
+    assert cost is not None and abs(cost - float(c @ x)) < 1e-6 and np.all(x[:n] == np.rint(x[:n])), (t, cost, x)
+    for k in range(2):
+        assert x[n + k] >= -1e-6 and x[n + k] >= A[k] @ x[:n] - b[k] - 1e-6, (t, k, x)
+    assert cost >= opt - 1e-6, (t, cost, opt)
+    hit += abs(cost - opt) < 1e-6
+assert hit >= 18, hit
+print(f"continuous slacks: the optimum on {hit} of 20 mixed programs (18 required), none below it")
 print("test_integer_program: all passed")
