@@ -278,6 +278,11 @@ _lib.pfa_maxsat_solve.restype = ctypes.c_int64
 _lib.pfa_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
                                   ctypes.c_int, ctypes.c_double, ctypes.c_int, _u8, _u8, _f64]
 _lib.pfa_scp_presolve.restype = ctypes.c_int
+# the same with its rules (presolve.c): ..., incremental, rules (bit 0: R4, set folding), the rows' fate, the columns' fate (3 folded
+# away), the folds' log (3 per fold), the folded live columns' entries (rows, columns), stats (13); returns the live columns
+_lib.pfa_scp_presolve_rules.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_int, _u8, _u8, _i32, _i32, _i32, _f64]
+_lib.pfa_scp_presolve_rules.restype = ctypes.c_int
 # set covering's second half on a unit-cost kernel (setcover_swap.c): m, n, nnz, the entries' rows and columns, seed, budget in
 # counted work, target size (0: none), the start (n ints, or NULL), the best cover out (n ints), stats (13); returns the best size
 _lib.pfa_setcover_swap.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32, ctypes.c_uint64, ctypes.c_uint64,
@@ -2570,6 +2575,12 @@ SETCOVER_PRESOLVE = 1   # the exact presolve before the search (presolve.c: mand
 SETCOVER_PRESOLVE_INCREMENTAL = 1   # the presolve's incremental scan (presolve.c; S/loop/r95/ip82): after the first pass the domination
                                     # tests read only rows and columns a removal touched; the same kernel as the full scan (0), less CPU.
                                     # For the proofs and tests, not a user knob
+SETCOVER_PRESOLVE_FOLD = 0   # R4, set folding (presolve.c): THE FIELD'S EXACT REDUCTION, PORTED (setcoveringsolver's reduce_set_folding,
+                             # the vertex-cover kernels' vertex folding): a column of cost c whose rows meet exactly two others of
+                             # cost c is folded with them, and the cover unfolded after the search; 0 gives 2ebd370's setcover()
+SETCOVER_PRESOLVE_VCD = 0    # R5, vertex-cover domination (presolve.c): THE FIELD'S EXACT REDUCTION, PORTED (setcoveringsolver's
+                             # reduce_vertex_cover_domination): a column fixed in when a neighbour it shares a two-column row with
+                             # is covered by it and its other such neighbours; 0 gives 2ebd370's setcover()
 SETCOVER_PAIRS_UNIQUE = [0]   # setcover() calls whose (row, column) pairs needed np.unique's sort (a row's ids not strictly ascending);
                               # a count the tests read, it changes no run
 SETCOVER_SWAP = 1       # the second half (setcover_swap.c) on a kernel _setcover_gate() admits; 0 gives 5e65181's setcover()
@@ -2656,6 +2667,46 @@ def _setcover_presolve(m, n, c, ri, cj, mutant=0, ordered=False):
     return len(rows), len(cols), rmap[ri[keep]], cmap[cj[keep]], cols, cst == 2
 
 
+def _setcover_presolve_rules(m, n, c, ri, cj, rules):
+    """presolve.c with its rules (bit 0 R4, set folding; bit 1 R5, vertex-cover domination) on the incidence (ri, cj: unique pairs,
+    ascending by (row, column)): _setcover_presolve's six returns, the kernel's entries ascending by (row, column) with each folded column's rows as the folds left them, and the folds
+    (an array of (s, a, b), in order) for _setcover_unfold. The fixed mask may hold folded columns: their fixing is unfolded too."""
+    rcol = cj.astype(np.int32)
+    o = np.argsort(cj, kind="stable")
+    roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
+    crow = ri[o].astype(np.int32)
+    coff = np.zeros(n + 1, dtype=np.int32); coff[1:] = np.cumsum(np.bincount(cj, minlength=n))
+    rlive, cst, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(14)
+    flog = np.zeros(3 * (n // 2 + 1), dtype=np.int32)
+    fr, fc = np.zeros(max(len(ri), 1), dtype=np.int32), np.zeros(max(len(ri), 1), dtype=np.int32)
+    _lib.pfa_scp_presolve_rules(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), 0, 1000, 256, 0.0,
+                                int(SETCOVER_PRESOLVE_INCREMENTAL), int(rules), rlive, cst, flog, fr, fc, st)
+    if st[8]:
+        raise RuntimeError("presolve: a row left bare")
+    folds = flog[:3 * int(st[10])].reshape(-1, 3).astype(np.int64)
+    rows, cols = np.flatnonzero(rlive == 1), np.flatnonzero(cst == 1)
+    rmap = -np.ones(m, dtype=np.int64); rmap[rows] = np.arange(len(rows))
+    cmap = -np.ones(n, dtype=np.int64); cmap[cols] = np.arange(len(cols))
+    mod = np.zeros(n, dtype=bool); mod[fc[:int(st[11])]] = True
+    keep = (rlive[ri] == 1) & (cst[cj] == 1) & ~mod[cj]
+    kr = np.concatenate([ri[keep], fr[:int(st[11])].astype(np.int64)])
+    kc = np.concatenate([cj[keep], fc[:int(st[11])].astype(np.int64)])
+    if len(folds):
+        o = np.lexsort((kc, kr)); kr, kc = kr[o], kc[o]
+    return len(rows), len(cols), rmap[kr], cmap[kc], cols, cst == 2, folds
+
+
+def _setcover_unfold(x, folds):
+    """the cover of the instance from a cover x (one bool per column) of the folded one: the folds undone last first, s' taken
+    giving a and b, s' left giving s (presolve.c's R4)"""
+    if len(folds) == 0:
+        return x
+    v = bytearray(x.astype(np.uint8).tobytes())
+    for s, a, b in reversed(folds.tolist()):
+        t = v[s]; v[a] = t; v[b] = t; v[s] = 1 - t
+    return np.frombuffer(bytes(v), dtype=np.uint8).astype(bool)
+
+
 def _setcover_clauses(km, kn, kri, kcj, kc, ordered=False):
     """The kernel as weighted partial Max-SAT in _clauses's own arrays, built without a loop over clauses: a hard clause per
     row (its columns, in ascending order), then a soft clause not-x_j of weight c_j per column. Equal to
@@ -2717,7 +2768,11 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         pairs = np.unique(pairs)
         SETCOVER_PAIRS_UNIQUE[0] += 1
     ri, cj = pairs // n, pairs % n
-    if SETCOVER_PRESOLVE:
+    folds = np.zeros((0, 3), dtype=np.int64)
+    if SETCOVER_PRESOLVE and (SETCOVER_PRESOLVE_FOLD or SETCOVER_PRESOLVE_VCD):   # R4, R5: the kernel's entries still ascending, the
+        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve_rules(                # folds unfolded in the lift
+            m, n, c, ri, cj, int(bool(SETCOVER_PRESOLVE_FOLD)) | 2 * int(bool(SETCOVER_PRESOLVE_VCD)))
+    elif SETCOVER_PRESOLVE:
         km, kn, kri, kcj, cols, fixed = _setcover_presolve(m, n, c, ri, cj, ordered=True)   # pairs ascending, unique: either branch above
     else:
         km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
@@ -2725,7 +2780,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     if km > 0:
         kc = c[cols]
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
-        kt = max(int(target) - int(c[fixed].sum()), 0)
+        kt = max(int(target) - int(c[fixed].sum()) - int(c[folds[:, 0]].sum()), 0)   # each fold costs its c_s over the kernel's
         unit = int(kc[0])
         loopless = _setcover_loopless(km, len(kri), kc)   # the no-loop band: no loop, the exchange from its own greedy
         nl = 0 if loopless else int(num_steps) * SETCOVER_SPLIT[0] // SETCOVER_SPLIT[1]   # the loop's share (6951fa0: int(num_steps) // 2)
@@ -2760,10 +2815,12 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             if size < 0:
                 raise RuntimeError("setcover_swap: a kernel row with no column")
             x[cols[kb.astype(bool)]] = True
+            x = _setcover_unfold(x, folds)
             return int(c[x].sum()), x.astype(np.int32)
         if cost < 0:
             return -1, x.astype(np.int32)
         x[cols[best[:kn].astype(bool)]] = True
+    x = _setcover_unfold(x, folds)
     return int(c[x].sum()), x.astype(np.int32)
 
 
