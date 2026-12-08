@@ -2721,7 +2721,7 @@ class _Routes:
             PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_DIVERSE, ROUTE_SREX, 0], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_DIVERSE, ROUTE_SREX, 0, 0], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
         PI = max(PI, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
@@ -2750,6 +2750,92 @@ class _Routes:
                 cur.append(int(c) + 1)
         if cur: routes.append(cur)
         return routes
+
+
+def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, num_steps: int = 1000,
+         seed: int = 42) -> list[list[tuple[int, int]]]:
+    """
+    Capacitated arc routing: an undirected graph's edges (E x 3: end, end, cost; nodes 0 .. max), a demand per edge
+    (> 0: the edge is required), the capacity of a vehicle and the depot node; the routes of least total cost, each from
+    the depot and back with load at most the capacity, every required edge served once, in either direction, by one
+    route, the routes travelling between services by shortest paths. route()'s machinery with a required edge as a
+    customer of two orientations (route_arcs.c): the distance from one to the next is the shortest path from the
+    first's end to the second's start; the moves (relocate, the pair relocate, swap, flip, 2-opt, 2-opt*, SWAP*) place
+    a moved edge in its better orientation and flip what they reverse; Split and the group fold read a route at its best
+    orientations; the loop, pool and folds are route()'s. The candidates are each edge's nearest by the shortest path
+    between their ends. num_steps is the budget in restarts. Returns the routes, each the required edges in service
+    order as (from, to) node pairs.
+    """
+    problem = _Arcs(edges, demands, capacity, depot)
+    rng = np.random.default_rng(seed)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
+    return problem.best_routes()
+
+
+class _Arcs(_Routes):
+    """carp()'s problem as route()'s kernel sees it: customers 0 .. nc - 1 the required edges, the distances between
+    oriented customers (2c + o, the depot c = 0, the customers from 1; o = 1 the edge's second end first) in D."""
+
+    def __init__(self, edges, demands, capacity, depot=0):
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import shortest_path
+        edges = np.asarray(edges, dtype=np.float64)
+        demands = np.asarray(demands, dtype=np.int64)
+        if edges.ndim != 2 or edges.shape[1] != 3 or len(demands) != len(edges) or (edges[:, 2] < 0).any():
+            raise ValueError("edges must be E x 3 (end, end, cost >= 0) with a demand each")
+        req = np.flatnonzero(demands > 0)
+        if len(req) < 3 or (demands[req] > capacity).any():
+            raise ValueError("at least three required edges, each demand at most the capacity")
+        u, v = edges[:, 0].astype(np.int64), edges[:, 1].astype(np.int64)
+        nv = int(max(u.max(), v.max(), depot)) + 1
+        w = np.full((nv, nv), np.inf)
+        np.minimum.at(w, (u, v), edges[:, 2]); np.minimum.at(w, (v, u), edges[:, 2])
+        w[np.isinf(w)] = 0
+        self.SP = SP = shortest_path(coo_matrix(w).tocsr(), method="D", directed=False)
+        nc = len(req)
+        self.req, self.ends = req, np.stack([u[req], v[req]], 1)
+        tail = np.concatenate([[depot, depot], np.stack([u[req], v[req]], 1).reshape(-1)])   # by oriented customer 2c + o
+        head = np.concatenate([[depot, depot], np.stack([v[req], u[req]], 1).reshape(-1)])
+        self.service = float(edges[req, 2].sum())
+        self.nc, self.Q, self.round_mode = nc, int(capacity), 0
+        self.m = m = int(np.ceil(ROUTE_FLEET * demands[req].sum() / capacity)) + 3
+        self.tw = self.itw = None
+        self.x = np.zeros(nc + m); self.y = np.zeros(nc + m)
+        self.demand = np.ascontiguousarray(np.concatenate([demands[req], np.zeros(m, dtype=np.int64)]).astype(np.int32))
+        self.D = np.ascontiguousarray(SP[head[:, None], tail[None, :]])
+        self.D16 = None
+        self.K = K = min(ROUTE_CANDIDATES, nc - 1)
+        prox = self.D[2:, 2:].reshape(nc, 2, nc, 2).min(axis=(1, 3))   # the shortest path between any ends
+        prox = np.minimum(prox, prox.T)
+        np.fill_diagonal(prox, np.inf)
+        near = np.argsort(prox, axis=1, kind="stable")[:, :K]
+        self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
+        self.lam = float(min(max(self.D.max() / demands[req].max(), 0.1), 1000.0))
+        self.P = ROUTE_POOL
+        self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
+        self.cnt = np.zeros(2 * self.P, dtype=np.int32)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_DIVERSE, ROUTE_SREX, 0, 1], dtype=np.float64)
+        self.st = np.array([self.lam, 0.0, 0.0])
+        PI = max(ROUTE_INFEASIBLE, 1)
+        self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
+
+    def best_cost(self):
+        return float(np.min(self.plen)) + self.service
+
+    def best_routes(self):
+        out = []
+        for r in super().best_routes():   # customers 1 .. nc: each route's best orientations, as the kernel's
+            f = [self.D[0, 2 * r[0] + o] for o in (0, 1)]
+            back = []
+            for a, b in zip(r, r[1:]):
+                g = [min((f[o] + self.D[2 * a + o, 2 * b + p], o) for o in (0, 1)) for p in (0, 1)]
+                back.append([g[0][1], g[1][1]]); f = [g[0][0], g[1][0]]
+            o = int(f[1] + self.D[2 * r[-1] + 1, 0] < f[0] + self.D[2 * r[-1], 0])
+            ori = [o]
+            for bk in reversed(back): o = bk[o]; ori.append(o)
+            ori.reverse()
+            out.append([tuple(int(z) for z in (self.ends[c - 1] if o == 0 else self.ends[c - 1][::-1])) for c, o in zip(r, ori)])
+        return out
 
 
 SHOP_POOL = 30          # the loop's pool of schedules

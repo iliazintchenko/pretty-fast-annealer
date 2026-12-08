@@ -18,6 +18,7 @@
 //   fold_one.c             the fold: groups of differing variables decided one by one, and the nested region driver
 //   tour_ipt.c             iterative partial transcription between two tours: pfa_tour_ipt()
 //   route.c                vehicle routes: local search pfa_route_ls(), Split pfa_route_split(), pfa_route_walk()
+//   route_arcs.c           (included by route.c) customers with two orientations, arc routing's required edges
 //   route_fold.c           the pool loop for routes and its group fold, pfa_route_loop()
 //   shop.c                 job shop: Giffler-Thompson start pfa_shop_gt(); N7 tabu search pfa_shop_tabu()
 //   shop_loop.c            path relinking over a pool of schedules: pfa_shop_loop(), pfa_shop_relink_*()

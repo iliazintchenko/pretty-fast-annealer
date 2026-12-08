@@ -47,7 +47,10 @@ typedef struct {
     const double *tw;      // nc + 1 rows of (ready, due, service), the depot at 0; NULL: no time windows
     double mu;             // the penalty per unit of time warp
     double gchk;           // the change the last applied move was priced at (read by ROUTE_CHECK builds)
+    int *ori;              // customers with two orientations (route_arcs.c): each customer's own, or NULL
+    const double *DA;      // then the distances between oriented customers, 2 (nc + 1) square
 } LS;
+static inline double arc_e(const LS *S, int a, int b);
 
 static inline double ls_d(const LS *S, int i, int j) {
     if (S->D16) return S->D16[(long)i * (S->nc + 1) + j];
@@ -93,10 +96,10 @@ static void ls_update(LS *S, int r) {
         int c = R->seq[i];
         S->rof[c] = r; S->pof[c] = i;
         load += S->dem[c]; R->cum[i + 1] = load;
-        R->e[i] = ls_d(S, i == 0 ? 0 : R->seq[i - 1], c);
+        R->e[i] = S->ori ? arc_e(S, i == 0 ? 0 : R->seq[i - 1], c) : ls_d(S, i == 0 ? 0 : R->seq[i - 1], c);
         dist += R->e[i];
     }
-    R->e[R->len] = ls_d(S, R->len ? R->seq[R->len - 1] : 0, 0);
+    R->e[R->len] = S->ori ? arc_e(S, R->len ? R->seq[R->len - 1] : 0, 0) : ls_d(S, R->len ? R->seq[R->len - 1] : 0, 0);
     dist += R->len ? R->e[R->len] : 0.0;
     R->load = load; R->dist = dist; R->stamp = ++S->clock;
     if (S->tw) {
@@ -340,10 +343,11 @@ static inline double ls_best_ins(const LS *S, int u, const Route *R, const Ins3 
 }
 
 // ls_ins3 through the cache, when there is one: the points stand while the route has not changed
+static void arc_ins3(const LS *S, int u, const Route *R, Ins3 *I);
 static inline void ls_ins3c(LS *S, int u, int r, Ins3 *I) {
-    if (!S->ick) { ls_ins3(S, u, &S->R[r], I); return; }
+    if (!S->ick) { if (S->ori) arc_ins3(S, u, &S->R[r], I); else ls_ins3(S, u, &S->R[r], I); return; }
     const long q = (long)u * S->m + r;
-    if (S->ick[q] < S->R[r].stamp) { ls_ins3(S, u, &S->R[r], &S->ins[q]); S->ick[q] = S->clock; }
+    if (S->ick[q] < S->R[r].stamp) { if (S->ori) arc_ins3(S, u, &S->R[r], &S->ins[q]); else ls_ins3(S, u, &S->R[r], &S->ins[q]); S->ick[q] = S->clock; }
     *I = S->ins[q];
 }
 
@@ -409,6 +413,8 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     return 1;
 }
 
+#include "route_arcs.c"
+
 // ROUTE_CHECK builds: every applied move's priced change against the routes' penalised cost recounted from scratch
 #ifdef ROUTE_CHECK
 #include <stdio.h>
@@ -418,8 +424,8 @@ static double ls_total(LS *S) {
         const Route *R = &S->R[r];
         double d = 0.0; int load = 0, prev = 0;
         Seg A = S->tw ? sg_c(S, 0) : (Seg){0};
-        for (int i = 0; i < R->len; i++) { d += ls_d(S, prev, R->seq[i]); load += S->dem[R->seq[i]]; prev = R->seq[i]; if (S->tw) A = sg_add(S, A, prev); }
-        d += ls_d(S, prev, 0);
+        for (int i = 0; i < R->len; i++) { d += S->ori ? arc_e(S, prev, R->seq[i]) : ls_d(S, prev, R->seq[i]); load += S->dem[R->seq[i]]; prev = R->seq[i]; if (S->tw) A = sg_add(S, A, prev); }
+        d += S->ori ? arc_e(S, prev, 0) : ls_d(S, prev, 0);
         t += d + ls_pen(S, load) + (S->tw ? S->mu * sg_add(S, A, 0).warp : 0.0);
     }
     return t;
@@ -467,8 +473,8 @@ static void ls_oracle_check(LS *S) {
 #else
 #define LS_CHECKED(call) return call;
 #endif
-static int ls_try(LS *S, int u, int rv, int j) { LS_CHECKED(ls_try_(S, u, rv, j)) }
-static int ls_swapstar_pair(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) { LS_CHECKED(ls_swapstar_pair_(S, r1, r2, I1, I2)) }
+static int ls_try(LS *S, int u, int rv, int j) { LS_CHECKED(S->ori ? arc_try_(S, u, rv, j) : ls_try_(S, u, rv, j)) }
+static int ls_swapstar_pair(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) { LS_CHECKED(S->ori ? arc_swapstar_pair_(S, r1, r2, I1, I2) : ls_swapstar_pair_(S, r1, r2, I1, I2)) }
 
 static int ls_swapstar(LS *S, int *pair_tested, Ins3 *I1, Ins3 *I2, int *mark) {
     int any = 0, tag = 0;
@@ -550,14 +556,17 @@ static long ls_run(LS *S) {
 // From the cycle with depot copies (customers 0 .. nc - 1, copies nc .. nc + m - 1) to routes, the descent, and back.
 // x, y and demand are per city of the cycle (the copies at the depot). nn: nc x K candidate customers (0-based).
 // tw: (nc + 1) x 3 time windows and service times, the depot first, or NULL; mu the penalty per unit of time warp, the
-// routes' time warp out in *warp (0 without tw).
+// routes' time warp out in *warp (0 without tw). arcs: customers with two orientations, the distances between them
+// (route_arcs.c's DA; dist and d16 then unread), or NULL; each route's length is then its best orientations'.
 double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                     int K, const int *nn, int *tour_io, double *length, double *excess, long *moves, const int *bn, const double *dist,
-                    const short *d16, int second, const double *tw, double mu, double *warp) {
+                    const short *d16, int second, const double *tw, double mu, double *warp, const double *arcs) {
     const int n = nc + m;
     LS S = {nc, m, K, Q, round_mode, lambda};
     S.second = second;
     S.Dm = dist; S.D16 = d16; S.tw = tw; S.mu = mu;
+    S.DA = arcs; S.ori = arcs ? calloc(nc + 1, sizeof(int)) : NULL;
+    int *aback = arcs ? malloc(sizeof(int) * 2 * (nc + 1)) : NULL;
     double *xs = malloc(sizeof(double) * (nc + 1)), *ys = malloc(sizeof(double) * (nc + 1));
     int *dem = malloc(sizeof(int) * (nc + 1)), *cnn = malloc(sizeof(int) * nc * K);
     xs[0] = x[nc]; ys[0] = y[nc]; dem[0] = 0;
@@ -602,6 +611,7 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
         if (c >= nc) r++;
         else S.R[r].seq[S.R[r].len++] = c + 1;
     }
+    if (arcs) for (int r = 0; r < m; r++) arc_orient(arcs, nc, S.R[r].seq, S.R[r].len, S.ori, aback);
     for (int r = 0; r < m; r++) ls_update(&S, r);
     S.clock = 1;
     for (int r = 0; r < m; r++) S.R[r].stamp = 1;
@@ -615,8 +625,9 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
     }
     ls_run(&S);
 #ifdef ROUTE_CHECK
-    ls_oracle_check(&S);
+    if (!arcs) ls_oracle_check(&S);
 #endif
+    if (arcs) for (int r = 0; r < m; r++) S.R[r].dist = arc_orient(arcs, nc, S.R[r].seq, S.R[r].len, NULL, aback);
     int k = 0;
     double L = 0.0, X = 0.0, Wp = 0.0;
     for (int r = 0; r < m; r++) {
@@ -626,7 +637,7 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
     }
     *length = L; *excess = X; *moves = S.moves;
     if (warp) *warp = Wp < 1e-9 ? 0.0 : Wp;   // (a sum of rounded segment reads: below this it is none)
-    free(spool);
+    free(spool); free(S.ori); free(aback);
     free(xs); free(ys); free(dem); free(cnn); free(S.R); free(pool); free(epool); free(S.sw); free(S.rof); free(S.pof); free(S.tested); free(S.buf); free(S.seen); free(S.back);
     free(S.dck); free(S.drt); free(S.ock); free(S.ort); free(S.eck); free(S.ick); free(S.ins);
     return tw ? L + lambda * X + mu * Wp : L + lambda * X;
@@ -635,9 +646,18 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
 // Split (Prins): the customer order (nc cities) cut into routes at the least penalised cost, the fleet free but for
 // m copies; a route may carry up to 2Q (penalised). Writes the cycle with the copies: a copy before each route, the
 // unused copies adjacent at the end. Returns the number of routes.
-// tw (as pfa_route_ls's, the depot first), or NULL: a route's time warp is penalised at mu per unit.
+// tw (as pfa_route_ls's, the depot first), or NULL: a route's time warp is penalised at mu per unit. arcs (as
+// pfa_route_ls's) or NULL: a route's length is its best orientations', carried along the route in two sums.
+// Split's step with orientations: the least length from the depot through order[i .. j - 1] ending at order[j - 1] in
+// orientation o, from fa (the same through order[j - 2] in each orientation; unread at j = i + 1)
+static inline double arc_reach(const double *DA, int nc, const int *order, int i, int j, const double *fa, int o) {
+    const int c = order[j - 1] + 1;
+    if (j == i + 1) return arc_d(DA, nc, 0, 0, c, o);
+    const int b = order[j - 2] + 1;
+    return fmin(fa[0] + arc_d(DA, nc, b, 0, c, o), fa[1] + arc_d(DA, nc, b, 1, c, o));
+}
 int pfa_route_split(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
-                    const int *order, int *tour_out, const double *tw, double mu) {
+                    const int *order, int *tour_out, const double *tw, double mu, const double *arcs) {
     Tour T = {nc + m, 0, round_mode, x, y};   // for tour_d only
     const int depot = nc;
     double *best = malloc(sizeof(double) * (nc + 1));
@@ -649,10 +669,18 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
         int load = 0;
         double len = 0.0;
         Seg A = tw ? sg_city(tw, 0, depot) : (Seg){0};
+        double fa[2] = {0.0, 0.0};
         for (int j = i + 1; j <= nc; j++) {
             int c = order[j - 1];
             load += demand[c];
             if (load > 2 * Q) break;
+            if (arcs) {   // the route's least length through c in each orientation, then home
+                const double f0 = arc_reach(arcs, nc, order, i, j, fa, 0), f1 = arc_reach(arcs, nc, order, i, j, fa, 1);
+                fa[0] = f0; fa[1] = f1;
+                const double cost = best[i] + fmin(f0 + arc_d(arcs, nc, c + 1, 0, 0, 0), f1 + arc_d(arcs, nc, c + 1, 1, 0, 0)) + lambda * (load > Q ? load - Q : 0);
+                if (cost < best[j]) { best[j] = cost; prev[j] = i; cnt[j] = cnt[i] + 1; }
+                continue;
+            }
             const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
             len += dc;
             double cost = best[i] + len + tour_d(&T, c, depot) + lambda * (load > Q ? load - Q : 0);
@@ -673,10 +701,18 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
                 int load = 0;
                 double len = 0.0;
                 Seg A = tw ? sg_city(tw, 0, depot) : (Seg){0};
+                double fa[2] = {0.0, 0.0};
                 for (int j = i + 1; j <= nc; j++) {
                     int c = order[j - 1];
                     load += demand[c];
                     if (load > 2 * Q) break;
+                    if (arcs) {
+                        const double f0 = arc_reach(arcs, nc, order, i, j, fa, 0), f1 = arc_reach(arcs, nc, order, i, j, fa, 1);
+                        fa[0] = f0; fa[1] = f1;
+                        const double cost = bi + fmin(f0 + arc_d(arcs, nc, c + 1, 0, 0, 0), f1 + arc_d(arcs, nc, c + 1, 1, 0, 0)) + lambda * (load > Q ? load - Q : 0);
+                        if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
+                        continue;
+                    }
                     const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
                     len += dc;
                     double cost = bi + len + tour_d(&T, c, depot) + lambda * (load > Q ? load - Q : 0);

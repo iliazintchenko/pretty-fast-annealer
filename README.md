@@ -316,6 +316,11 @@ penalty, adapted by the loop like the load's, and the pool takes only routes wit
 time-window specialists: candidates by distance, least wait and least time warp (Vidal et al.), and half the children
 made by route exchange (SREX, as PyVRP), the rest by ordered crossover and Split. Without `windows` nothing changes.
 
+`pfa.carp()` solves capacitated arc routing on the same machinery: a required edge is a customer with two
+orientations (`route_arcs.c`), the distance from one to the next the shortest path from the first's end to the
+second's start. The moves place a moved edge in its better orientation and flip what they reverse, still in constant
+time; Split and the group fold read each route at its best orientations; the loop and pool are `route()`'s.
+
 ### Shops
 
 `pfa.shop()` solves the job shop, the makespan minimised. The start is the best of `SHOP_STARTS` non-delay schedules
@@ -486,6 +491,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   `points` (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes is free. `num_steps`
   is restarts; `rounding` also takes `"floor"` (truncated, as DIMACS's); `windows` (n × 3: ready, due, service) adds
   time windows.
+- `pfa.carp(edges, demands, capacity, depot, num_steps, seed)`: routes as lists of (from, to) node pairs, the required
+  edges in service order and direction, for `edges` (E × 3: end, end, cost) and a demand per edge (> 0: required);
+  the number of routes is free. `num_steps` is restarts.
 - `pfa.shop(machines, durations, num_steps, seed)`: the makespan and machine orders for two n × m arrays, row j job
   j's operations in order, `machines[j, i]` the machine (each once per job), `durations[j, i]` its time. `num_steps`
   is restarts.
