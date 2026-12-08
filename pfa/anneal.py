@@ -1584,13 +1584,13 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
     more = _swap_cold_move if SWAP_COLD and problem.q == 2 and counts.min() > 0 else None
-    if RUN_LEVELS and more is None and start is None and counts[counts > 0].min() >= 2 * LEVEL_MIN:
+    if RUN_LEVELS and more is None and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
         return _levels(problem, num_steps, np.random.default_rng(seed)).astype(np.int64)
     return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
                   start=None if start is None else start.astype(np.int32)).astype(np.int64)
 
 
-RUN_LEVELS = 0       # 1: run() with counts solves by levels (_levels); 0 (the default): as before, bit for bit
+RUN_LEVELS = 1       # 1 (the default): run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: as before, bit for bit
 LEVEL_MIN = 32       # coarsening stops before a level would hold under this many variables at some value
 LEVEL_SHARE = 0.25   # the coarsest level's share of a cycle's budget; the refinements share the rest in proportion to their sizes
 LEVEL_FROM = 4.0     # a refinement anneals from beta LEVEL_FROM to LEVEL_TO times its level's scale
@@ -1600,6 +1600,14 @@ LEVEL_CYCLE = 140    # steps a variable of one cycle of coarsening and refinemen
 LEVEL_WITHIN = 0     # 1: a later cycle pairs only variables at the same value in the best state, and starts from it
 LEVEL_DEPTH = 6      # the longest augmenting path in exchanges; the nearest free variable is sought twice as far
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
+
+
+def _cut_table(table):
+    """Whether the table is a cut's, c (1 - I) + d for some c > 0: every two different values cost the same, more than two
+    equal ones. Levels run only there; on other tables (k of n) they lost to the plain run at the same budget."""
+    q = len(table)
+    off = table[~np.eye(q, dtype=bool)]
+    return q > 1 and np.all(off == off[0]) and np.all(np.diag(table) == table[0, 0]) and off[0] > table[0, 0]
 
 
 def _augment(u, ptr, col, key, mate, depth):

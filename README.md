@@ -112,6 +112,10 @@ general. `pfa.anneal.RUN_TAIL = 0` turns it off; a run in which no tail fires is
 doublings of the scan, `run()` scans at `FIT_W` sweeps a slice with no cold tail, then gives what is left to restarts.
 Spins, and budgets at or above the gate, run as without it. `pfa.anneal.RUN_FIT = 0` turns it off, bit for bit.
 
+**Levels** (`RUN_LEVELS`, on by default for cut tables: a constant times one minus the identity). `run()` pairs
+strongly coupled variables level by level, solves the coarsest with its own scan and restarts, then projects back and
+refines each level with the exchange kernel; the budget buys independent cycles, merged by the fold.
+
 **Restarts.** The first anneal is the scan. Each later one melts the best state in one slice from β = 0 to the hot
 edge of the range and anneals on the schedule. A restart costs what the scan cost; the rest of the budget buys their
 number and the re-anneals after them. Their length is the scan's: nothing read from the problem tells landscapes that
@@ -214,8 +218,8 @@ chosen, `table` one between two chosen items, distances negated), against OBMA a
 little less diverse on every run read, and slower; with it on much nearer, level on one instance and behind on the
 rest. With `SWAP_COLD = 1` (off by default) it reached OBMA's value on every run read, in less time than OBMA. The
 budget-fitted scan (`RUN_FIT`, on) brought both classes nearer at small budgets: on the smaller partitioning graphs
-level with kaffpa on most seeds, and below kaffpa's mean on one graph at twice the CPU. Nothing is claimed beyond what
-was read.
+level with kaffpa on most seeds. With levels (`RUN_LEVELS`) partitioning came within a few per cent of kaffpa on
+most graphs read, and below its mean cut on a few. Nothing is claimed beyond what was read.
 
 ### Spins: the step against Metropolis
 
@@ -504,11 +508,13 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 |---|---|---|
 | `RUN_TAIL` | 1 | `run()`'s cold tail (`TAIL_SPAN`, `TAIL_HEAT`) |
 | `RUN_FIT` | 1 | `run()`'s budget-fitted scan (`FIT_W`, `FIT_UNDER`) |
+| `RUN_LEVELS` | 1 | `run()`'s multilevel solve on cut tables (`LEVEL_*`) |
 | `SWAP_COLD` | 0 | the cold move for exchanges of two values |
 | `COVER_PRESOLVE` | 1 | the cover presolve |
 | `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
 | `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |
+| `UFLP_SPARSE`, `UFLP_GRASP` | 1, 1 | the sparse swap scan; the greedy-start lane (an import) |
 
 The other settings, each described with its mechanism above: `K`, `W`, `STILL`, `PARTIAL`, `LOOP_TABLE`, `CANDIDATES`,
 `BASIS`, `WALK_SHARE`, `ROUTE_*`, `SHOP_*`, `COVER_UNIT`, `COVER_PHASE_XMAX`, `COVER_POOL_MIN`, `COVER_POOL_OPEN`,

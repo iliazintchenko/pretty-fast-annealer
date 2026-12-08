@@ -1,5 +1,5 @@
-"""run()'s tests: the partial restarts, start states, the budget-fitted scan (RUN_FIT), the cold tail (RUN_TAIL) and the cold
-move for exchanges (SWAP_COLD). Usage: PYTHONPATH=. python3 tests/test_run.py (from the repository root); no data."""
+"""run()'s tests: the partial restarts, start states, the budget-fitted scan (RUN_FIT), the cold tail (RUN_TAIL), the cold
+move for exchanges (SWAP_COLD) and the solve by levels (RUN_LEVELS). Usage: PYTHONPATH=. python3 tests/test_run.py (from the repository root); no data."""
 import ctypes
 import itertools
 import math
@@ -13,6 +13,8 @@ from pfa import anneal
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)), flush=True)
 TABLE = np.array([[0.0, 0.0], [0.0, 1.0]])   # counts' table: the couplings among the variables at 1
+SHIPPED_LEVELS = anneal.RUN_LEVELS
+anneal.RUN_LEVELS = 0   # the sections before the levels' read the plain run
 
 
 def check(name, terms, text):
@@ -615,4 +617,83 @@ pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5)
 anneal.SWAP_COLD = 0
 assert np.array_equal(a, pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5))
 print("swap cold: off is the default and a run with it on in between leaves the default run unchanged: ok", flush=True)
+# ---- run() by levels (RUN_LEVELS): each coarse level exact up to a constant, the pairing a cover, the runs held to their counts
+def levels_problems():
+    rng = np.random.default_rng(8401)
+    n = 400
+    T3 = np.array([[0.0, 1.0, 2.0], [1.0, 0.0, 1.0], [2.0, 1.0, 0.0]])
+    D = np.triu(rng.integers(0, 100, size=(n, n)), 1).astype(np.float64)
+    return {"part2": (grid_graph(40, 50), None, np.array([1000, 1000]), 1.0 - np.eye(2), 70 * 2000, 1),
+            "part8": (grid_graph(40, 50), None, np.full(8, 250), 1.0 - np.eye(8), 70 * 2000, 2),
+            "part2_odd": (grid_graph(39, 51), None, np.array([995, 994]), 1.0 - np.eye(2), 70 * 1989, 3),
+            "dense3": (sym_dense(rng, n, 1.0, -5, 5), rng.integers(-3, 4, size=(n, 3)).astype(np.float64), np.array([141, 130, 129]), T3,
+                       96 * n, 4),
+            "mdp": (-(D + D.T), None, np.array([n - 40, 40]), TABLE, 96 * n, 5)}
+
+
+def levels_energy(A, f, T, x):
+    n = A.shape[0]
+    f = np.zeros((n, T.shape[0])) if f is None else f
+    return float(f[np.arange(n), x].sum() + 0.5 * np.sum((A @ T[x])[np.arange(n), x]))
+
+
+LP = levels_problems()
+for name in ("dense3", "part2_odd", "part8"):
+    A, f, c, T, _, _ = LP[name]
+    fine = anneal._Swap(A, T, np.zeros((A.shape[0], T.shape[0])) if f is None else f, c, 3.0, 0.25)
+    rng = np.random.default_rng(7)
+    coarse, pairs, singles, values = anneal._coarse(fine, rng)
+    consts, held = [], True
+    for _ in range(5):
+        xc = coarse.start(rng)
+        y = np.empty(fine.n, dtype=np.int32)
+        y[pairs[:, 0]], y[pairs[:, 1]], y[singles] = xc, xc, values
+        consts.append(fine.fields_of(y)[1] - coarse.fields_of(xc)[1])
+        held = held and np.array_equal(np.bincount(y, minlength=len(c)), c)
+    cover = np.sort(np.concatenate([pairs.ravel(), singles]))
+    check(f"levels coarse {name}", {"one constant": np.ptp(consts) <= 1e-9 * (1 + np.abs(consts).max()), "counts halved": np.array_equal(coarse.counts, c // 2),
+                                    "projection holds the counts": held, "every variable once": np.array_equal(cover, np.arange(fine.n)),
+                                    "one single per odd count": len(singles) == np.count_nonzero(c % 2)},
+          f"constants {np.round(consts, 9).tolist()}; {len(pairs)} pairs, {len(singles)} singles")
+    x = fine.start(rng)
+    coarse, pairs, singles, values = anneal._coarse(fine, rng, x)
+    cover = np.sort(np.concatenate([pairs.ravel(), singles]))
+    check(f"levels coarse {name} within a state", {"pairs at one value": bool(np.all(x[pairs[:, 0]] == x[pairs[:, 1]])),
+                                                   "singles at their values": np.array_equal(x[singles], values),
+                                                   "every variable once": np.array_equal(cover, np.arange(fine.n))},
+          f"{len(pairs)} pairs, {len(singles)} singles")
+anneal.RUN_LEVELS = SHIPPED_LEVELS
+saved = anneal.RUN_LEVELS, anneal.LEVEL_CYCLE, anneal.LEVEL_MIN, anneal.LEVEL_WITHIN
+default = {name: pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for name, (A, f, c, T, N, s) in LP.items()}
+anneal.RUN_LEVELS = 1
+for cycle, within in ((140, 0), (24, 0), (24, 1)):
+    anneal.LEVEL_CYCLE, anneal.LEVEL_WITHIN = cycle, within
+    for name, (A, f, c, T, N, s) in LP.items():
+        anneal.LEVEL_MIN = 32 if name.startswith("part") else 16
+        if anneal._cut_table(T):
+            x, y = (pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for _ in range(2))
+        else:   # run() keeps the plain run off cut tables: the levels called directly
+            fz = np.zeros((A.shape[0], len(c))) if f is None else f
+            x, y = (anneal._levels(anneal._Swap(A, T, fz, c, 3.0, 0.25), N, np.random.default_rng(s)).astype(np.int64) for _ in range(2))
+        r = np.random.default_rng(1).permutation(np.repeat(np.arange(len(c)), c))
+        e, er = levels_energy(A, f, T, x), levels_energy(A, f, T, r)
+        check(f"levels run {name} cycle {cycle} within {within}",
+              {"counts held": np.array_equal(np.bincount(x, minlength=len(c)), c), "deterministic": np.array_equal(x, y), "below a random state": e < er},
+              f"energy {e} (a random state {er})")
+anneal.RUN_LEVELS, anneal.LEVEL_CYCLE, anneal.LEVEL_MIN, anneal.LEVEL_WITHIN = saved
+same = all(np.array_equal(default[name], pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)) for name, (A, f, c, T, N, s) in LP.items())
+check("levels default unchanged", {"the default run again after runs with other settings": same}, f"RUN_LEVELS {anneal.RUN_LEVELS}")
+# the default runs by levels on cut tables only: elsewhere RUN_LEVELS 0's result
+anneal.RUN_LEVELS = 0
+off = {name: pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for name, (A, f, c, T, N, s) in LP.items()}
+anneal.RUN_LEVELS = saved[0]
+for name, (A, f, c, T, N, s) in LP.items():
+    cut = bool(anneal._cut_table(T))
+    eq = np.array_equal(default[name], off[name])
+    k0 = len(anneal.LEVEL_PAIRS)
+    pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)
+    by_levels = len(anneal.LEVEL_PAIRS) > k0
+    check(f"levels gate {name}", {"cut table iff a partition": cut == name.startswith("part"), "RUN_LEVELS 1 is the default": anneal.RUN_LEVELS == 1,
+                                  "by levels iff a cut table": by_levels == cut, "RUN_LEVELS 0's result off cut tables": cut or eq},
+          f"cut table {cut}; by levels {by_levels}; equal to RUN_LEVELS 0 {eq}")
 print("ok: every test passed")
