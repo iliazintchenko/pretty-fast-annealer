@@ -31,6 +31,8 @@
 #define LP_SEC 1e9                 // work units of one nominal second
 #define LP_FLIP_LEAST 0.05         // nominal seconds: the flip move's shortest slice (loop.c's least)
 #define LP_FIRST_SLICE 0.1         // nominal seconds: the flip move's first slice in the first assignment's stage
+#define LP_FIRST_PATIENCE 2        // the flip move's slices in a row without halving its least count of false hard clauses that
+                                   // stall it in the first assignment's stage
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
 #define LP_POLO_FROM 1.0           // nominal seconds Polosat runs in all before the rate is judged (see lp_polosat)
@@ -560,17 +562,19 @@ static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && wall_no
 //            move at most the cycle's longest, 1 / LOOP_CYCLES of the budget; without it, stalled when a slice ends
 //            without a model); after a lucky assignment it keeps half of what was left. A model ends the stage.
 //   flips    the flip trajectory (lp_flip_*) on the hard clauses alone, one try not restarted, by probSAT's pick
-//            (ms_prob, an import); first slice LP_FIRST_SLICE; a fall is a new least count of false hard clauses;
-//            asked only while there is no assignment. Its model ends the stage, and the trajectory goes on from it.
+//            (ms_prob, an import); first slice LP_FIRST_SLICE; a fall is the least count of false hard clauses halved
+//            (progress to none on a log scale), and LP_FIRST_PATIENCE slices in a row without one stall it (loop.c's
+//            wait, doubled at each return that brings none); asked only while there is no assignment. Its model ends
+//            the stage, and the trajectory goes on from it.
 //   lucky    the lucky passes (cd.c), made once; its assignment does not end the stage.
 //   ordered  the search in index order for LP_ORDERED of work, made once and only while there is no assignment; a
 //            model ends the stage.
 // The last two are asked once the search has had LP_LUCKY of work.
-// A model of a search, the budget, or the formula refuted ends the stage. With the flip move the cycle starts at two
+// A model of a search, an assignment at the target, the budget, or the formula refuted ends the stage. With the flip move the cycle starts at two
 // LP_FIRST_SLICE and doubles after each slice of the search up to the main loop's (so the wait for a model either side
 // would find alone is at most a few times that), and the yield is off (the search has no fall before the model that
 // ends the stage); without it, one slice each, uncut.
-typedef struct { LP *P; uint64_t end; double until; int r, found, refuted, flips; uint64_t cdw; Loop *L; double cmax; } LPFirst;   // cdw: the search's work; the stage's loop and its longest cycle
+typedef struct { LP *P; uint64_t end; double until; int r, found, refuted, flips; uint64_t cdw; Loop *L; double cmax; uint32_t mark; int dry; } LPFirst;   // cdw: the search's work; the stage's loop and its longest cycle; the flip move's least at its last fall, its slices since
 static double lpf_search(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd;
     if (lp_over(P)) { F->r = -1; return 0; }
@@ -599,8 +603,12 @@ static double lpf_flips(void *ctx, uint64_t until) {
     lp_flip_slice(P, until);
     if (P->best >= 0) { F->found = 1; return INFINITY; }
     if (S->fh_least == MS_NONE) return 0;
-    return l0 == MS_NONE ? INFINITY : (double)(l0 - S->fh_least);   // a first count, or how far the least fell
+    if (l0 != MS_NONE && 2 * (uint64_t)S->fh_least > F->mark) { F->dry++; return 0; }
+    double fell = l0 == MS_NONE ? INFINITY : (double)(F->mark - S->fh_least);   // a first count, or the least at most half the last fall's
+    F->mark = S->fh_least; F->dry = 0;
+    return fell;
 }
+static int lpf_flips_stalled(void *ctx) { return ((LPFirst *)ctx)->dry >= LP_FIRST_PATIENCE; }
 static int lpf_flips_take(void *ctx) { LP *P = ((LPFirst *)ctx)->P; return P->ms ? 1 : lp_flip_take(P); }   // opened once; no hand-over before a model
 static int lpf_flips_ready(void *ctx) { return ((LPFirst *)ctx)->P->best < 0; }
 static uint64_t lpf_flips_opening(void *ctx) { return lp_flip_opening(((LPFirst *)ctx)->P); }
@@ -626,7 +634,7 @@ static double lpf_ordered(void *ctx, uint64_t until) {
     F->found = 1;
     return 1;
 }
-static int lpf_stop(void *ctx) { LPFirst *F = ctx; return F->found || F->refuted || lp_over(F->P); }
+static int lpf_stop(void *ctx) { LPFirst *F = ctx; return F->found || F->refuted || lp_hit(F->P) || lp_over(F->P); }   // a lucky assignment at the target ends it too
 static uint64_t lpf_clock(void *ctx) { return lp_work(((LPFirst *)ctx)->P); }
 
 static const int64_t *lp_sort_w;
@@ -645,7 +653,7 @@ static int lp_by_weight(const void *a, const void *b) {   // heavier first, then
 // feasible assignment of cost at most target, or the proof that the best is optimal; writes the best
 // assignment to best_out (0/1 per variable) and returns its cost, -1 if no assignment satisfying the hard clauses was
 // found. trace: the first ntrace improvements as (seconds, cost, who: 0 first model, 1 flip, 2 Polosat, 3 pass,
-// 4 bound, 5 cores, 6 a lucky assignment as the first, 7 the fold). flags: LP_F_*. stats[20]: 0 flips, 1 conflicts, 2 propagations, 3 proven optimal, 4 seconds at the best,
+// 4 bound, 5 cores, 6 a lucky assignment as the first, 7 the fold). flags: LP_F_*. stats[20]: 0 flips, 1 conflicts, 2 propagations, 3 proven optimal (or the hard clauses refuted), 4 seconds at the best,
 // the work 5 in all, 6 of the flip side, 7 of the conflict-driven side, 8 of the loop itself, 9 at the best, 10 flip
 // slices, 11 conflict-driven calls, 12 their models, the flip trajectory's 13 moves to the other side's assignment,
 // 14 tries, 15 starts from a random assignment, 16 own best cost (-1: none), 17 seconds in flip slices, 18 in
@@ -754,13 +762,13 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     if (cut) P->ended = 1;
     if (E) el_trim(E);
     // the first model: the stages of the first assignment as moves of the loop (above)
-    int done = 0;
+    int done = 0, refuted = 0;
     if (P->best < 0) {
         int fl = !(flags & LP_F_CD);   // the flip move, where the flip side runs
-        LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0, fl, 0};
+        LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0, fl, 0, .mark = MS_NONE};
         F.cmax = P->wend == UINT64_MAX ? LP_CYCLE : fmin(LP_CYCLE, (double)lp_left(P) / LP_SEC / LOOP_CYCLES);
         LoopMove st[4] = {{"search", &F, lpf_search, NULL, lpf_search_stalled, 0, fl ? fmin((double)LP_LUCKY / LP_SEC, F.cmax) : (double)LP_LUCKY / LP_SEC},
-                          {"flips", &F, lpf_flips, lpf_flips_take, NULL, LP_FLIP_LEAST, LP_FIRST_SLICE, .ready = lpf_flips_ready, .opening = lpf_flips_opening},
+                          {"flips", &F, lpf_flips, lpf_flips_take, lpf_flips_stalled, LP_FLIP_LEAST, LP_FIRST_SLICE, .ready = lpf_flips_ready, .opening = lpf_flips_opening},
                           {"lucky", &F, lpf_lucky, NULL, NULL, 0, 0, 1, 0, lpf_late_ready},
                           {"ordered", &F, lpf_ordered, NULL, NULL, 0, 0, 1, 1, lpf_late_ready}};
         if (!fl) st[1] = st[2], st[2] = st[3];
@@ -770,7 +778,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
         if (fl) Lf.yield = 0;
         F.L = &Lf;
         if (!lp_over(P)) loop_run(&Lf);
-        P->t_cd = lp_wall(P);
+        P->t_cd = lp_wall(P); refuted = F.refuted;
     }
     if (P->best >= 0) {
         // LP_F_FLIP: the flip move alone. LP_F_CD: the kernel's two moves alone.
@@ -785,7 +793,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     }
     if (stats) {
         MS *F = P->ms;
-        double st[20] = {(double)P->flips, (double)S->conflicts, (double)S->props, done || P->best == 0, P->t_best, (double)lp_work(P), F ? (double)F->work : 0,
+        double st[20] = {(double)P->flips, (double)S->conflicts, (double)S->props, done || P->best == 0 || refuted, P->t_best, (double)lp_work(P), F ? (double)F->work : 0,
                          (double)S->work, (double)P->lwork, (double)P->w_best, (double)P->slices, (double)P->calls, (double)P->models, (double)P->jumps,
                          F ? (double)(F->tries + (uint64_t)(F->in_try || F->hard)) : 0, F ? (double)F->nrandom : 0,
                          F && F->status != 3 ? (double)F->best_cost : -1, P->t_flip, P->t_cd, (double)P->ktrace};

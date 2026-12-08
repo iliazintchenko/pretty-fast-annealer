@@ -42,6 +42,18 @@ for n, ratio, seed in ((20000, 3.5, 1), (20000, 3.5, 2), (5000, 4.0, 3)):
     assert pfa.maxsat(hard, [], num_steps=1_000_000_000, seed=seed, variables=n)[0] == cost   # a function of seed and budget
 print("random 3-SAT, hard clauses alone: models found and checked")
 
+# hard clauses alone with no model (random 3-SAT at 4.6 clauses a variable): refuted, the refutation reported in
+# stats[3], and the flip move of the first stage, its least count of false hard clauses no longer halving, stalled so
+# the search holds most of the run (the flip side's work, stats[6], against the run's, stats[5])
+hard = three_sat(300, 4.6, np.random.default_rng(7))
+off, lits, w, n = pfa.anneal._clauses(hard, [0] * len(hard))
+best, st = np.zeros(n, dtype=np.uint8), np.zeros(20)
+pfa.anneal._lib.pfa_loop_yield(pfa.anneal.LOOP_YIELD)
+cost = pfa.anneal._lib.pfa_maxsat_solve(n, len(w), len(w), off, lits, None, 20_000_000_000, 0.0, 0, 1, 0, best, None, 0, st)
+assert cost == -1 and st[3] == 1, (cost, st[3])
+assert st[6] < 0.35 * st[5], (st[6], st[5])
+print("random 3-SAT with no model, hard clauses alone: refuted, the flip move stalled")
+
 # small formulas against brute force: hard 3-SAT around the threshold, soft clauses of 1 to 2 literals
 checked = unsat = 0
 for t in range(60):
