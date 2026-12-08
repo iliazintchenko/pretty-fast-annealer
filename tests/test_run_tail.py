@@ -39,6 +39,8 @@ import pfa
 from pfa import anneal
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)), flush=True)
+if hasattr(anneal, "RUN_FIT"):   # the tail is read on the unfitted run (the fit, RUN_FIT, runs no tail: tests/test_run_fit.py)
+    anneal.RUN_FIT = 0
 TABLE = np.array([[0.0, 0.0], [0.0, 1.0]])
 
 

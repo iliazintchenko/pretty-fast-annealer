@@ -647,6 +647,9 @@ TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's ed
 TAIL_FIRED = [0]  # cold tails run, for the tests and harnesses (a count; it changes no run)
 TAIL_HEAT = 0.6   # the tail also needs c = b dE / (n ln 2) at most this: b the scan's edge, dE its lowest's fall over the last doubling (a heat capacity a variable); fitted on two classes (maximum diversity 0.32-0.38, partitioning 0.88-1.03)
 SWAP_COLD = 0     # 1: on exchanges of two values, the cold move for exchanges (_swap_cold_move) runs first beside the scan and restarts; 0 (the default): as before, bit for bit
+RUN_FIT = 1       # 1 (the default): a budget under FIT_UNDER doublings of the scan is fitted (_solve: a scan of FIT_W sweeps a slice, then restarts that share what is left); 0: the old run, bit for bit
+FIT_W = 2         # sweeps per slice of the fitted scan
+FIT_UNDER = 16    # the fit's gate: a budget under FIT_UNDER * K * W steps a variable (two scans of eight doublings)
 TAIL_HEAT_SEEN = [None]   # c at the last doubling that fits, as the last scan to reach one read it (a record for the tests and harnesses; it changes no run)
 
 
@@ -946,21 +949,39 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
     the best state and the variables that still differ annealed again. A restart is made only if it fits in what is
     left of the budget. more, when given, more(problem, rng) -> a further move of the class, run beside the scan under
     the one loop; the loop's carry then pays back the restarts' late ends, so the shares by gain hold over the run.
-    Returns the best state as the kernels hold it."""
+
+    The fit (RUN_FIT, without more): a budget under FIT_UNDER doublings of the scan (FIT_UNDER * K * W steps a
+    variable) would spend most of itself on the scan, cut while still hot. The scan then runs at FIT_W sweeps a slice
+    and no cold tail, only to read where the weight freezes; its length counts as the W-sweep scan's would (W / FIT_W
+    times it) for the restarts' length and their re-anneals. The restarts then share what is left of the budget: each
+    takes what is left over the number of restarts of that length that fit (at least one), starts from the best state
+    at the grid's first edge (no melt slice: that edge is hot enough to move the weight that freezes), and puts its
+    slices where the scan saw the weight freeze (_schedule); the re-anneals take only what is left after their
+    restart. So a small budget is spent cooling through the ordering, and none of it is left unspent past the last
+    whole restart. Returns the best state as the kernels hold it."""
     walk_from = lambda x: problem.walk(x, rng)
     x0 = problem.start(rng)
     scale = problem.scale(x0)   # read from the random state, with a start too: the same temperatures
     if start is not None:
         x0 = start   # the start in place of the random state: the scan's and the loop's best begin at it
     spent = [0]   # the run's work so far: the scan's doublings and the restarts (what a restart's fit is read on)
-    scan = _profile(walk_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None)   # no tail beside a cold move
+    fit = bool(RUN_FIT) and more is None and budget < FIT_UNDER * K * W * problem.n
+    scan_from = (lambda x: problem.walk(x, rng, FIT_W)) if fit else walk_from
+    scan = _profile(scan_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None and not fit)   # no tail beside a cold move
     after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
 
-    def restart(energy, x_best, rng, depth=None):
-        states, steps = _restart(walk_from, x_best, after["grid"], None if depth is None else depth[0] * len(after["grid"]) // depth[1])
+    def restart(energy, x_best, rng, depth=None, grid=None):
+        grid = after["grid"] if grid is None else grid
+        states, steps = _restart(walk_from, x_best, grid, None if depth is None else depth[0] * len(grid) // depth[1])
         states.append((energy, x_best))
         energy, x_best = _folded(problem.fold, states)
-        energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, after["steps_for"], energy, x_best, states)
+        steps_for = after["steps_for"]
+        if fit:   # the re-anneals take only what is left of the budget after the restart
+            left = budget - spent[0] - steps
+            if left < W * problem.n:
+                return energy, x_best, steps
+            steps_for = lambda S, x, whole=steps_for: min(whole(S, x), left)
+        energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, steps_for, energy, x_best, states)
         return energy, x_best, steps + re_steps   # the re-anneals are paid for in the same currency
 
     def go(energy, x, rng, left, depth=None):
@@ -975,12 +996,23 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
                     continue
                 except StopIteration as end:
                     betas, mob, (e, xb), L = end.value
+                if fit:   # the length of the W-sweep scan
+                    L = L * W // FIT_W
                 schedule = lambda slices: _schedule(betas, mob, slices)
                 grid = schedule(max(1, L // (W * problem.n) - 1))
-                after.update(L=L, grid=grid, steps_for=problem.steps_for(L),
+                after.update(L=L, grid=grid, steps_for=problem.steps_for(L), schedule=schedule,
                              anneal=lambda S, x, e, steps: problem.reanneal(S, x, e, schedule, grid[-1][1], steps, rng))
                 if e < energy:
                     energy, x = e, xb
+                continue
+            if fit:   # the restarts share what is left
+                left = budget - spent[0]
+                if left < 2 * W * problem.n:
+                    break
+                length = left // max(1, left // after["L"])
+                energy, x, w = restart(energy, x, rng, (0, 1), after["schedule"](max(2, length // (W * problem.n))))   # two slices at least: _restart takes a lowest from each half
+                spent[0] += w
+                done += w
                 continue
             if spent[0] + after["L"] > budget:   # a restart that would not fit is not made
                 break
@@ -1525,8 +1557,8 @@ class _Cats:
         de = np.abs(de[de != 0.0])
         return 1.0 / de.mean()
 
-    def walk(self, cur, rng):
-        V, m, w = self.n, self.m, W * self.n
+    def walk(self, cur, rng, sweeps=W):
+        V, m, w = self.n, self.m, sweeps * self.n
         cur = cur.copy()
         F, energy = self.fields_of(cur)
         F = np.ascontiguousarray(F)
@@ -1747,10 +1779,10 @@ class _Swap:
         de = np.abs(de[de != 0.0])
         return 1.0 / de.mean()
 
-    def walk(self, x, rng):
-        """A walk from x advanced a slice of W sweeps at a time, on the kernel chosen for the problem; the slice's
-        lowest state is returned as the value of each variable."""
-        n, q, w = self.n, self.q, W * self.n
+    def walk(self, x, rng, sweeps=W):
+        """A walk from x advanced a slice of `sweeps` sweeps (W unless given) at a time, on the kernel chosen for the
+        problem; the slice's lowest state is returned as the value of each variable."""
+        n, q, w = self.n, self.q, sweeps * self.n
         counts, A, table = self.counts, self.A, self.table
         order = np.argsort(counts, kind="stable")                # the values by count, the largest last
         order = order[counts[order] > 0]
