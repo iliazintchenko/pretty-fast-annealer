@@ -2,10 +2,11 @@
 // conflict-driven search (cd.c), which holds the hard clauses and every soft clause with a relaxation variable (true:
 // the clause is given up). The clock is counted work (MS_W_*, CD_W_*, LP_W_*), LP_SEC units a nominal second; the wall
 // clock is read only for the optional deadline and the times reported, so a run is a function of the seed and budget.
-// The first assignment is the conflict-driven side's first model, with a lucky assignment (cd.c) and an index-order
-// search as fallbacks; without hard clauses it is the flip kernel's own start. Then cycles of LP_CYCLE: the flip
-// trajectory, and conflict-driven moves in the order of TT-Open-WBO-Inc's SAT stage: Polosat (each soft clause the best
-// falsifies tried satisfied) while it yields LP_POLO_RATE improving models a second, then Mrs. Beaver passes; beside
+// The first assignment is the first model of the hard clauses from either side: the flip search on the hard clauses
+// alone (probSAT's pick) and the conflict-driven search share the stage by falls (the flip side's in the count of
+// false hard clauses), with a lucky assignment (cd.c) and an index-order search as fallbacks; without hard clauses it
+// is the flip kernel's own start. Then cycles of LP_CYCLE: the flip trajectory, and conflict-driven moves in the
+// order of TT-Open-WBO-Inc's SAT stage: Polosat (each soft clause the best falsifies tried satisfied) while it yields LP_POLO_RATE improving models a second, then Mrs. Beaver passes; beside
 // them the cost bound (a totalizer over the relaxation variables) where it fits. Before these, when the bound's
 // encoding is large or there are weights, the disjoint cores (Fu and Malik; MSU3; RC2's disjoint-core phase). Moves
 // share the cycle by loop.c's rule. Every conflict-driven call has its first values forced to the best (TORC's rule).
@@ -29,6 +30,7 @@
 #endif
 #define LP_SEC 1e9                 // work units of one nominal second
 #define LP_FLIP_LEAST 0.05         // nominal seconds: the flip move's shortest slice (loop.c's least)
+#define LP_FIRST_SLICE 0.1         // nominal seconds: the flip move's first slice in the first assignment's stage
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
 #define LP_POLO_FROM 1.0           // nominal seconds Polosat runs in all before the rate is judged (see lp_polosat)
@@ -478,12 +480,12 @@ static int lp_flip_take(void *ctx) {
         for (int c = 0; c < m; c++) P->kw[c] = c >= nh ? LP_SW(P, c - nh) : 0;
         P->lwork += LP_W_VAR * (uint64_t)P->off[m];
         if (nh) {
-            S = P->ms = ms_open(P->n, m, nh, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->bx, P->weighted ? MS_F_STAY : LP_KFLAGS, lp_show, P);   // with weights the kernel's own weighted rules
+            S = P->ms = ms_open(P->n, m, nh, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, P->weighted ? MS_F_STAY : LP_KFLAGS, lp_show, P);   // with weights the kernel's own weighted rules
             S->max_tries_wo = UINT64_MAX; S->from_best = 1; S->geo = LP_GEO;
         } else   // without a hard clause: the kernel's reference rules, from its own start (the decimation)
             S = P->ms = ms_open(P->n, m, 0, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, 0, lp_show, P);
         if (P->fold) ms_fold_open(S);
-    } else if (S->status == 3) { memcpy(S->val, P->bx, (size_t)P->n); S->init_set = 1; P->lwork += LP_W_VAR * (uint64_t)P->n; }   // not started: its first start from the best
+    } else if (S->status == 3) { memcpy(S->val, P->bx, (size_t)P->n); S->init_set = 1; S->hard = 0; P->lwork += LP_W_VAR * (uint64_t)P->n; }   // no model of its own: its next start from the best (a try on the hard clauses alone dropped)
     else if ((uint64_t)P->best < S->best_cost) {
         uint64_t pass = ms_jump_pass(S, P->bx);   // by a pass: declined when it cannot end before the run's end
         if (pass && pass > lp_left(P)) taken = 0;
@@ -553,14 +555,22 @@ static double lp_fold_slice(void *ctx, uint64_t until) {
 }
 static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && wall_now() >= P->deadline) || lp_hit(P) || P->done || P->ended || (P->cd && P->cd->spent); }
 
-// The first assignment as three moves of the loop:
-//   search   the conflict-driven search by activity, no forced value; first slice LP_LUCKY of work, stalled when a
-//            slice ends without a model; after a lucky assignment it keeps half of what was left. A model ends the stage.
+// The first assignment as four moves of the loop:
+//   search   the conflict-driven search by activity, no forced value; first slice LP_LUCKY of work (with the flip
+//            move at most the cycle's longest, 1 / LOOP_CYCLES of the budget; without it, stalled when a slice ends
+//            without a model); after a lucky assignment it keeps half of what was left. A model ends the stage.
+//   flips    the flip trajectory (lp_flip_*) on the hard clauses alone, one try not restarted, by probSAT's pick
+//            (ms_prob, an import); first slice LP_FIRST_SLICE; a fall is a new least count of false hard clauses;
+//            asked only while there is no assignment. Its model ends the stage, and the trajectory goes on from it.
 //   lucky    the lucky passes (cd.c), made once; its assignment does not end the stage.
 //   ordered  the search in index order for LP_ORDERED of work, made once and only while there is no assignment; a
 //            model ends the stage.
-// A model of either search, the budget, or the formula refuted ends the stage.
-typedef struct { LP *P; uint64_t end; double until; int r, found, refuted; } LPFirst;
+// The last two are asked once the search has had LP_LUCKY of work.
+// A model of a search, the budget, or the formula refuted ends the stage. With the flip move the cycle starts at two
+// LP_FIRST_SLICE and doubles after each slice of the search up to the main loop's (so the wait for a model either side
+// would find alone is at most a few times that), and the yield is off (the search has no fall before the model that
+// ends the stage); without it, one slice each, uncut.
+typedef struct { LP *P; uint64_t end; double until; int r, found, refuted, flips; uint64_t cdw; Loop *L; double cmax; } LPFirst;   // cdw: the search's work; the stage's loop and its longest cycle
 static double lpf_search(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd;
     if (lp_over(P)) { F->r = -1; return 0; }
@@ -568,14 +578,32 @@ static double lpf_search(void *ctx, uint64_t until) {
     if (F->end && F->end < lim) lim = F->end;
     if (lim == UINT64_MAX) lim = 0;
     S->run_end = lp_end_at(P, S->work);
+    uint64_t w0 = S->work;
     F->r = pfa_cd_solve(S, NULL, 0, -1, lim, F->until);
+    F->cdw += S->work - w0;
+    if (F->flips && 2 * F->L->cycle <= F->cmax) F->L->cycle *= 2;
     if (F->r == 0) { F->refuted = 1; return 0; }
     if (F->r != 1) return 0;
     pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0);
     F->found = 1;
     return 1;
 }
-static int lpf_search_stalled(void *ctx) { return ((LPFirst *)ctx)->r == -1; }
+static int lpf_search_stalled(void *ctx) { LPFirst *F = ctx; return F->r == -1 && !F->flips; }
+static int lpf_late_ready(void *ctx) { LPFirst *F = ctx; return !F->flips || F->cdw >= (uint64_t)LP_LUCKY; }
+static double lpf_flips(void *ctx, uint64_t until) {
+    LPFirst *F = ctx; LP *P = F->P; MS *S = P->ms;
+    if (!S) return 0;   // declined: its opening does not fit before the run's end
+    uint32_t l0 = S->fh_least;
+    S->max_flips = 1ULL << 62;   // one try on the hard clauses, by probSAT's pick
+    if (!S->prob) ms_prob_open(S);
+    lp_flip_slice(P, until);
+    if (P->best >= 0) { F->found = 1; return INFINITY; }
+    if (S->fh_least == MS_NONE) return 0;
+    return l0 == MS_NONE ? INFINITY : (double)(l0 - S->fh_least);   // a first count, or how far the least fell
+}
+static int lpf_flips_take(void *ctx) { LP *P = ((LPFirst *)ctx)->P; return P->ms ? 1 : lp_flip_take(P); }   // opened once; no hand-over before a model
+static int lpf_flips_ready(void *ctx) { return ((LPFirst *)ctx)->P->best < 0; }
+static uint64_t lpf_flips_opening(void *ctx) { return lp_flip_opening(((LPFirst *)ctx)->P); }
 static double lpf_lucky(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd; (void)until;
     if (!cd_lucky_until(S, NULL, lp_end_at(P, S->work))) return 0;   // cut at the run's end: no assignment
@@ -728,13 +756,19 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     // the first model: the stages of the first assignment as moves of the loop (above)
     int done = 0;
     if (P->best < 0) {
-        LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0};
-        LoopMove st[3] = {{"search", &F, lpf_search, NULL, lpf_search_stalled, 0, (double)LP_LUCKY / LP_SEC},
-                          {"lucky", &F, lpf_lucky, NULL, NULL, 0, 0, 1, 0},
-                          {"ordered", &F, lpf_ordered, NULL, NULL, 0, 0, 1, 1}};
+        int fl = !(flags & LP_F_CD);   // the flip move, where the flip side runs
+        LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0, fl, 0};
+        F.cmax = P->wend == UINT64_MAX ? LP_CYCLE : fmin(LP_CYCLE, (double)lp_left(P) / LP_SEC / LOOP_CYCLES);
+        LoopMove st[4] = {{"search", &F, lpf_search, NULL, lpf_search_stalled, 0, fl ? fmin((double)LP_LUCKY / LP_SEC, F.cmax) : (double)LP_LUCKY / LP_SEC},
+                          {"flips", &F, lpf_flips, lpf_flips_take, NULL, LP_FLIP_LEAST, LP_FIRST_SLICE, .ready = lpf_flips_ready, .opening = lpf_flips_opening},
+                          {"lucky", &F, lpf_lucky, NULL, NULL, 0, 0, 1, 0, lpf_late_ready},
+                          {"ordered", &F, lpf_ordered, NULL, NULL, 0, 0, 1, 1, lpf_late_ready}};
+        if (!fl) st[1] = st[2], st[2] = st[3];
         Loop Lf;
-        loop_init(&Lf, lpf_clock, lpf_stop, &F, LP_SEC, P->wend, st, LP_LUCKY ? 3 : 1);
-        Lf.cycle = INFINITY; Lf.midstop = 1;
+        loop_init(&Lf, lpf_clock, lpf_stop, &F, LP_SEC, P->wend, st, (LP_LUCKY ? 3 : 1) + fl);
+        Lf.cycle = fl ? 2 * LP_FIRST_SLICE : INFINITY; Lf.midstop = 1;
+        if (fl) Lf.yield = 0;
+        F.L = &Lf;
         if (!lp_over(P)) loop_run(&Lf);
         P->t_cd = lp_wall(P);
     }

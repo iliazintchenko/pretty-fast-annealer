@@ -1,0 +1,61 @@
+"""maxsat()'s tests: the first model of the hard clauses from the flip move of the first stage (random 3-SAT, hard
+clauses alone, found within a nominal second and checked clause by clause), and the whole loop against brute force on
+small formulas with hard and soft clauses, weighted and not, satisfiable or not. No data. Run: PYTHONPATH=. python3 tests/test_maxsat.py"""
+import itertools
+import os
+
+import numpy as np
+
+import pfa
+
+print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+
+
+def three_sat(n, ratio, rng):
+    """random 3-SAT: round(ratio n) clauses of 3 distinct variables, random signs"""
+    return [[int(v) * (1 if rng.random() < 0.5 else -1) for v in rng.choice(np.arange(1, n + 1), 3, replace=False)]
+            for _ in range(int(round(ratio * n)))]
+
+
+def holds(c, x):
+    return any(x[abs(l) - 1] == (l > 0) for l in c)
+
+
+def brute(n, hard, soft, w):
+    """the least weight of soft clauses falsified over the assignments meeting every hard clause; -1 if none does"""
+    best = -1
+    for bits in itertools.product((0, 1), repeat=n):
+        if all(holds(c, bits) for c in hard):
+            cost = sum(wi for c, wi in zip(soft, w) if not holds(c, bits))
+            best = cost if best < 0 else min(best, cost)
+    return best
+
+
+rng = np.random.default_rng(7)
+
+# random 3-SAT below the threshold, hard clauses alone: a model within a nominal second of work
+for n, ratio, seed in ((20000, 3.5, 1), (20000, 3.5, 2), (5000, 4.0, 3)):
+    hard = three_sat(n, ratio, rng)
+    cost, x = pfa.maxsat(hard, [], num_steps=1_000_000_000, seed=seed, variables=n)
+    assert cost == 0, (n, ratio, seed, cost)
+    assert all(holds(c, x) for c in hard), (n, ratio, seed)
+    assert pfa.maxsat(hard, [], num_steps=1_000_000_000, seed=seed, variables=n)[0] == cost   # a function of seed and budget
+print("random 3-SAT, hard clauses alone: models found and checked")
+
+# small formulas against brute force: hard 3-SAT around the threshold, soft clauses of 1 to 2 literals
+checked = unsat = 0
+for t in range(60):
+    n = int(rng.integers(8, 15))
+    hard = three_sat(n, float(rng.uniform(3.0, 5.5)), rng)
+    soft = [[int(v) * (1 if rng.random() < 0.5 else -1) for v in rng.choice(np.arange(1, n + 1), int(rng.integers(1, 3)), replace=False)]
+            for _ in range(int(rng.integers(5, 25)))]
+    w = rng.integers(1, 9, len(soft)).tolist() if t % 2 else [1] * len(soft)
+    want = brute(n, hard, soft, w)
+    cost, x = pfa.maxsat(hard, soft, weights=w if t % 2 else None, num_steps=50_000_000, seed=t, variables=n)
+    assert cost == want, (t, cost, want)
+    if cost >= 0:
+        assert all(holds(c, x) for c in hard), t
+        assert sum(wi for c, wi in zip(soft, w) if not holds(c, x)) == cost, t
+    unsat += want < 0; checked += 1
+print(f"brute force: {checked} formulas at the optimum ({unsat} with no model of the hard clauses)")
+print("ok")

@@ -71,6 +71,8 @@ typedef struct {
     uint64_t max_flips, f, wo, avg;                 // flips of a try, flips into the try under way, tries without improvement, the mean soft weight
     int reuse, skip, in_try;                        // a decimation was made, the try improved (no restart after it), a try is under way
     int hard; uint64_t hf, nrandom;                 // a try of ms_solve_hard is under way, its flips; starts from a random assignment
+    uint32_t fh_least;                              // the fewest hard clauses false in any state of ms_solve_hard (MS_NONE: none yet)
+    int prob; double ptab[5][65];                   // ms_solve_hard picks by probSAT's rule (ms_prob); its weights by clause length and break count
     int init_set;                  // a given start assignment stands in for the first random one
     int flags;                     // MS_F_*
     uint64_t *stamp;               // the flip a variable was last flipped at (MS_F_NOISE)
@@ -491,6 +493,34 @@ static void ms_params(MS *S) {
     }
 }
 
+// probSAT's pick (Balint and Schoening 2012; an import), set by ms_prob_open for every try on the hard clauses alone: a false hard clause drawn at random, and of its variables one
+// drawn with weight (eps + break)^-cb, break the hard clauses the flip would leave false, cb and eps by the clause's
+// length as probSAT sets them. ms_prob_open fills the table.
+static void ms_prob_open(MS *S) {
+    static const double cb[5] = {2.06, 3.0, 3.7, 5.1, 5.4}, eps[5] = {0.9, 1, 1, 1, 1};
+    for (int k = 0; k < 5; k++) for (int b = 0; b <= 64; b++) S->ptab[k][b] = pow(eps[k] + b, -cb[k]);
+    S->prob = 1;
+}
+static uint32_t ms_prob(MS *S) {
+    uint32_t c = S->fh[ms_rnd(S, S->nfh)], n = (uint32_t)(S->off[c + 1] - S->off[c]); int k = n <= 3 ? 0 : n >= 7 ? 4 : (int)n - 3;
+    double w[64], sum = 0; uint64_t scan = 0;
+    if (n > 64) n = 64;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t v = ms_var(S->lits[S->off[c] + (int32_t)i]), b = 0;
+        for (int32_t j = S->voff[v]; j < S->voff[v + 1]; j++) {   // the clauses v alone satisfies
+            uint32_t d = S->vcl[j] >> 1;
+            if (d < S->m && S->nsat[d] == 1 && S->satvar[d] == v) b++;
+        }
+        scan += (uint64_t)(S->voff[v + 1] - S->voff[v]);
+        sum += w[i] = S->ptab[k][b < 64 ? b : 64];
+    }
+    MS_WORK(S, PICK, n); MS_WORK(S, SCAN, scan);
+    double r = (double)(rng_next(&S->rng) >> 11) * 0x1.0p-53 * sum;
+    uint32_t i = 0;
+    while (i + 1 < n && (r -= w[i]) >= 0) i++;
+    return ms_var(S->lits[S->off[c] + (int32_t)i]);
+}
+
 // The hard clauses alone until they hold (p_initVars → solveHard): the clauses in use are the hard ones, the
 // parameters the unweighted partial ones, random starts, each try max_flips flips. Returns whether they hold; stopped
 // inside a try (S->hard), the next call continues it.
@@ -507,9 +537,13 @@ static int ms_solve_hard(MS *S, int force_random) {
             MS_WORK(S, SOFT, (uint64_t)S->m);
             for (uint32_t c = 0; c < S->m; c++) S->cw[c] = 1ULL << S->shift;
             ms_init_algo(S);
+            if (S->nfh < S->fh_least) S->fh_least = S->nfh;
             S->hf = 0; S->hard = 1;
         }
-        for (; S->hf < S->max_flips && !ms_done(S) && !ms_stop(S); S->hf++) { uint32_t v = ms_select(S); if (v == MS_NONE) break; ms_flip(S, v); }
+        for (; S->hf < S->max_flips && !ms_done(S) && !ms_stop(S); S->hf++) {
+            uint32_t v = S->prob ? ms_prob(S) : ms_select(S); if (v == MS_NONE) break;
+            ms_flip(S, v); if (S->nfh < S->fh_least) S->fh_least = S->nfh;
+        }
         if (S->hf < S->max_flips && !ms_done(S)) break;   // stopped inside the try
         S->tries++; S->hard = 0;
     }
@@ -581,7 +615,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     uint32_t nsoft = (uint32_t)(m - nh);
     S->avg = nsoft > 0 ? ms_udiv(total << S->shift, (uint64_t)nsoft << S->shift, S->shift) : 0;
 
-    S->status = 3; S->best_cost = UINT64_MAX;
+    S->status = 3; S->best_cost = UINT64_MAX; S->fh_least = MS_NONE;
     S->nfh = MS_NONE;                                    // ms_done false before the first start
     MS_WORK(S, PASS, 2 * (uint64_t)L); S->work_end = UINT64_MAX; S->run_end = UINT64_MAX; S->slice_end = UINT64_MAX;   // the occurrence lists built
     return S;
