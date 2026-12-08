@@ -391,7 +391,7 @@ _lib.pfa_steiner_books.argtypes = [ctypes.c_void_p, _i64]
 _lib.pfa_steiner_tree.argtypes = [ctypes.c_void_p, _u8, _i32]
 _lib.pfa_steiner_tree.restype = ctypes.c_int
 # bin packing (binpack.c): the overflow tabu search at k bins, drops at zero overflow, the fold of two packings
-_lib.pfa_bin_new.argtypes = [ctypes.c_int, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+_lib.pfa_bin_new.argtypes = [ctypes.c_int, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
 _lib.pfa_bin_new.restype = ctypes.c_void_p
 _lib.pfa_bin_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_bin_work.argtypes = [ctypes.c_void_p]
@@ -4009,6 +4009,7 @@ BIN_TMIN = 10           # the tabu tenure: BIN_TMIN + U[0, BIN_TRANGE + the item
 BIN_TRANGE = 20
 BIN_MOVES = 63          # 1 shift an item, 2 swap two items, 4 swap a pair of an overflowing bin for one item; 8 ties broken by the
                         # largest gain in squared fills; 16 one overflowing bin drawn per iteration; 32 the two-bin region move
+BIN_PACK = 10           # the partial packing (odd lanes): tabu iterations between packs of every bin against the trash
 BIN_FOLD = 1            # 1: each lane holds a second move, the fold of its packing with the run's best; 0: the tabu search alone
 BIN_LANES = 1           # 1: fresh walks open as lanes of the loop; 0: one walk
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
@@ -4046,7 +4047,12 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     With BIN_FOLD each lane also holds the fold of its packing with the run's best: the bins without overflow of both,
     fullest first, taken whole while disjoint, up to k = min(k, best - 1), the rest put back by best fit, then the
     tabu search; the packing before the fold comes back if the fold reached neither fewer bins nor a lower overflow.
-    With BIN_LANES fresh walks (own seeds) open as lanes of the loop.
+    With BIN_LANES fresh walks (own seeds) open as lanes of the loop; the odd lanes search the partial packing instead
+    (CNS's form, Buljubasic and Vasquez): every bin within capacity, the other items in a trash whose weight is
+    minimised, the trash counting as packed when it splits exactly into two bins (so k is three below the fewest bins
+    found). Its tabu search swaps up to two items of a bin for one or two trash items not tabu (the best by the trash's
+    weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations), and every
+    BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default Martello and Toth's lower bound L2. Returns (bins, bin of each item in 0 .. bins - 1). books, a dict
     when given, gets "bound", "spent", "log" ((work, bins) at each fall), "lanes" and "walks" (iterations, drops,
@@ -4068,7 +4074,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     hs, owns = [], []
 
     def lane(k):   # a walk of seed + k * 2^32: the tabu search, and with BIN_FOLD the fold
-        h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES, int(goal))
+        h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0), int(goal), BIN_PACK)
         hs.append(h); owns.append(np.inf)
         i = len(hs) - 1
 

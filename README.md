@@ -506,7 +506,8 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin.
   k bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack);
   at zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the
-  loop; the run ends at Martello and Toth's L2 bound or `target`.
+  loop; odd lanes search CNS's partial packing instead (bins within capacity, a trash minimised by swaps and exact
+  packs). The run ends at Martello and Toth's L2 bound or `target`.
 - `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per vertex, for
   an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
 - `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run
