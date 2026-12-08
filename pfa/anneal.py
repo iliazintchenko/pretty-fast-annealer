@@ -1577,8 +1577,206 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
     more = _swap_cold_move if SWAP_COLD and problem.q == 2 and counts.min() > 0 else None
+    if RUN_LEVELS and more is None and start is None and counts[counts > 0].min() >= 2 * LEVEL_MIN:
+        return _levels(problem, num_steps, np.random.default_rng(seed)).astype(np.int64)
     return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
                   start=None if start is None else start.astype(np.int32)).astype(np.int64)
+
+
+RUN_LEVELS = 0       # 1: run() with counts solves by levels (_levels); 0 (the default): as before, bit for bit
+LEVEL_MIN = 32       # coarsening stops before a level would hold under this many variables at some value
+LEVEL_SHARE = 0.25   # the coarsest level's share of a cycle's budget; the refinements share the rest in proportion to their sizes
+LEVEL_FROM = 4.0     # a refinement anneals from beta LEVEL_FROM to LEVEL_TO times its level's scale
+LEVEL_TO = 64.0
+LEVEL_SWEEPS = 2     # sweeps per slice of a refinement
+LEVEL_CYCLE = 140    # steps a variable of one cycle of coarsening and refinement (_levels): the budget buys their number, one at least
+LEVEL_WITHIN = 0     # 1: a later cycle pairs only variables at the same value in the best state, and starts from it
+LEVEL_DEPTH = 6      # the longest augmenting path in exchanges; the nearest free variable is sought twice as far
+LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
+
+
+def _augment(u, ptr, col, key, mate, depth):
+    """Pairs the free variable u by an augmenting path of attracting couplings (key > 0), at most depth exchanges
+    long, found breadth first: each pair on the path gives up its member to the variable before it. Returns
+    whether a path was found."""
+    parent, seen, frontier = {u: None}, {u}, [u]
+    for _ in range(depth):
+        nxt = []
+        for x in frontier:
+            for v, k in zip(col[ptr[x]:ptr[x + 1]].tolist(), key[ptr[x]:ptr[x + 1]].tolist()):
+                if k <= 0 or v in seen:
+                    continue
+                seen.add(v)
+                if mate[v] < 0:   # free: the path's end
+                    while True:
+                        before = parent[x]
+                        mate[x], mate[v] = v, x
+                        if before is None:
+                            return True
+                        x, v = before
+                w = int(mate[v])
+                if w not in seen:
+                    seen.add(w)
+                    parent[w] = (x, v)
+                    nxt.append(w)
+        frontier = nxt
+    return False
+
+
+def _pairing(A, n, bar, weight, odd, rng, x=None):
+    """Every variable paired with one other but for len(odd) singles: first each variable, in random order, with
+    the free neighbour it attracts most (coupling times bar, ties at random); then each free one by an augmenting
+    path (_augment); then with the nearest free variable over any coupling; then the rest at random. The singles
+    are the free variables of least weight. With x, a state, only variables at the same value in x are paired, and
+    the single for value v is at v in x. Returns (pairs, an m x 2 array; singles, in the order of odd)."""
+    row, col, data = _entries(A)
+    ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n))))
+    key = data * bar * (1.0 + 1e-9 * rng.random(len(data)))
+    if x is not None:
+        key = np.where(x[row] == x[col], key, 0.0)
+    mate = np.full(n, -1, dtype=np.int64)
+    for u in rng.permutation(n):
+        if mate[u] >= 0:
+            continue
+        c, k = col[ptr[u]:ptr[u + 1]], key[ptr[u]:ptr[u + 1]]
+        ok = (mate[c] < 0) & (k > 0) & (c != u)
+        if ok.any():
+            v = c[ok][np.argmax(k[ok])]
+            mate[u], mate[v] = v, u
+    first = np.count_nonzero(mate >= 0) // 2
+    for u in rng.permutation(np.flatnonzero(mate < 0)):   # augmenting paths over attracting couplings
+        if mate[u] < 0:
+            _augment(u, ptr, col, key, mate, LEVEL_DEPTH)
+    second = np.count_nonzero(mate >= 0) // 2
+    for u in rng.permutation(np.flatnonzero(mate < 0)):   # the nearest free variable over any coupling
+        if mate[u] >= 0:
+            continue
+        seen, frontier = {u}, [u]
+        for _ in range(2 * LEVEL_DEPTH):
+            nxt = np.unique(np.concatenate([col[ptr[v]:ptr[v + 1]] for v in frontier] + [np.empty(0, dtype=col.dtype)]))
+            nxt = nxt[[v not in seen for v in nxt]] if len(nxt) else nxt
+            if not len(nxt):
+                break
+            free = nxt[(mate[nxt] < 0) & ((x[nxt] == x[u]) if x is not None else True)]
+            if len(free):
+                v = free[0]
+                mate[u], mate[v] = v, u
+                break
+            seen.update(nxt.tolist())
+            frontier = nxt
+    if x is None:
+        while np.count_nonzero(mate < 0) < len(odd):   # too few free for the singles: a pair broken
+            u = rng.choice(np.flatnonzero(mate >= 0))
+            mate[mate[u]], mate[u] = -1, -1
+        groups, want = [np.flatnonzero(mate < 0)], [len(odd)]
+    else:   # a value's free variables are as many as its count, modulo 2
+        groups = [np.flatnonzero((mate < 0) & (x == v)) for v in range(int(x.max()) + 1)]
+        want = [int(v in set(odd.tolist())) for v in range(len(groups))]
+    LEVEL_PAIRS.append((first, second - first, (n - sum(len(g) for g in groups)) // 2 - second, (sum(len(g) for g in groups) - len(odd)) // 2))
+    singles = {}
+    for v, (free, w) in enumerate(zip(groups, want)):
+        free = free[np.argsort(weight[free], kind="stable")]
+        if x is None:
+            singles = dict(zip(odd.tolist(), free[:w].tolist()))
+        elif w:
+            singles[v] = int(free[0])
+        rest = rng.permutation(free[w:])
+        mate[rest[0::2]], mate[rest[1::2]] = rest[1::2], rest[0::2]
+    a = np.flatnonzero(mate > np.arange(n))
+    return np.stack([a, mate[a]], axis=1), np.array([singles[v] for v in odd.tolist()], dtype=np.int64)
+
+
+def _coarse(problem, rng, x=None):
+    """The problem with each pair of _pairing() (with x: pairs at the same value in x) one variable at the pair's
+    value, and the singles fixed: one at each value of odd count. Its couplings are the sums over the pairs' members; a pair's own coupling and its couplings
+    to the singles go into its fields, so a coarse state's energy is that of the state it projects to, up to a
+    constant. Returns (the coarse problem, pairs, singles, their values)."""
+    n, q, A, T = problem.n, problem.q, problem.A, problem.table
+    odd = np.flatnonzero(problem.counts % 2)
+    off = ~np.eye(q, dtype=bool)
+    bar = float(problem.kappa[off].mean()) if q > 1 else 0.0   # attraction of a pair: coupling times the mean exchange table
+    pairs, singles = _pairing(A, n, bar, problem.weight, odd, rng, x)
+    a, b = pairs[:, 0], pairs[:, 1]
+    Ac = _sub(A, a, a) + _sub(A, a, b) + _sub(A, b, a) + _sub(A, b, b)
+    inner = np.asarray(A[a, b]).ravel()
+    if isinstance(Ac, np.ndarray):
+        np.fill_diagonal(Ac, 0.0)
+    else:
+        Ac = Ac.tocsr()
+        Ac.setdiag(0.0)
+        Ac.eliminate_zeros()
+        Ac.sort_indices()
+    F = problem.fields[a] + problem.fields[b] + inner[:, None] * np.diag(T)[None, :]
+    if len(singles):
+        F = F + (_sub(A, a, singles) + _sub(A, b, singles)) @ T[odd]
+    counts = (problem.counts - problem.counts % 2) // 2
+    coarse = _Swap(Ac, T, np.ascontiguousarray(F), counts, problem.lam, problem.tabu_tenure)
+    return coarse, pairs, singles, odd.astype(np.int32)
+
+
+def _level_scale(problem, rng, samples=1 << 16):
+    """The beta scale of a level: one over the mean |dE| of an exchange, over sampled pairs at different values of a
+    random state."""
+    x = problem.start(rng)
+    F, _ = problem.fields_of(x)
+    r, s = rng.integers(0, problem.n, samples), rng.integers(0, problem.n, samples)
+    a, b = x[r], x[s]
+    keep = a != b
+    r, s, a, b = r[keep], s[keep], a[keep], b[keep]
+    A_rs = problem.A[r, s] if isinstance(problem.A, np.ndarray) else np.asarray(problem.A[r, s]).ravel()
+    de = np.abs((F[r, b] - F[r, a]) + (F[s, a] - F[s, b]) + A_rs * problem.kappa[a, b])
+    de = de[de != 0.0]
+    return 1.0 / de.mean() if len(de) else 1.0
+
+
+def _refine(problem, x, budget, rng):
+    """x annealed from beta LEVEL_FROM to LEVEL_TO times the level's scale, geometric over slices of LEVEL_SWEEPS
+    sweeps, within the budget; the slices' lowest states folded into x. Returns the state."""
+    n = problem.n
+    slices = budget // (LEVEL_SWEEPS * n)
+    if slices < 2:
+        return x
+    betas = _level_scale(problem, rng) * LEVEL_FROM * (LEVEL_TO / LEVEL_FROM) ** (np.arange(slices + 1) / slices)
+    walk = problem.walk(x, rng, LEVEL_SWEEPS)
+    lows = [walk.step(b0, b1) for b0, b1 in zip(betas[:-1], betas[1:])]
+    k = len(lows)
+    states = [(e, st.copy()) for e, st in (min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0]))]
+    states.append((problem.fields_of(x)[1], x))
+    return _folded(problem.fold, states)[1]
+
+
+def _levels(problem, budget, rng):
+    """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
+    until a level would hold under LEVEL_MIN variables at some value, solves the coarsest as run() solves a problem
+    (_solve) on LEVEL_SHARE of the cycle's budget, then level by level projects the state (a pair's members at the
+    pair's value, the singles at theirs) and refines it (_refine), the levels sharing the rest in proportion to their
+    sizes. Without LEVEL_WITHIN the cycles are independent; with it, a cycle after the first pairs only variables at the same value in the best state and
+    its coarsest solve starts from that state; each cycle's state is folded into the best. Returns the best state."""
+    cycles = max(1, budget // (LEVEL_CYCLE * problem.n))
+    cycle = budget // cycles
+    first = int(cycle * LEVEL_SHARE)
+    best = None
+    for _ in range(cycles):
+        within = best if LEVEL_WITHIN else None
+        levels, maps, xs = [problem], [], [within]
+        while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * LEVEL_MIN:
+            coarse, pairs, singles, values = _coarse(levels[-1], rng, xs[-1])
+            levels.append(coarse)
+            maps.append((pairs, singles, values))
+            xs.append(None if within is None else np.ascontiguousarray(xs[-1][pairs[:, 0]]))
+        x = _solve(levels[-1], first, rng, start=xs[-1])
+        total = float(sum(p.n for p in levels[:-1]))
+        for p, (pairs, singles, values) in zip(levels[-2::-1], maps[::-1]):
+            y = np.empty(p.n, dtype=np.int32)
+            y[pairs[:, 0]] = x
+            y[pairs[:, 1]] = x
+            y[singles] = values
+            x = _refine(p, y, int((cycle - first) * p.n / total), rng)
+        if best is None:
+            best = x
+        else:
+            best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
+    return best
 
 
 def _swap_cold_move(problem, rng):
