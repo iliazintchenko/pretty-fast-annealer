@@ -3042,7 +3042,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
 WCOVER_REGION = 1   # with weights: the weighted region move beside the weighted exchange in the loop; 0: the exchange alone
 WCOVER_ALT = 1      # the weighted region's sides: 1, I and the rest (a vertex outside I enters with its neighbours in I);
                     # 0, any two-colouring grown by breadth-first search
-WCOVER_RKMIN, WCOVER_RKMAX = 2, 5   # the weighted region's scales 2^k, k uniform in [RKMIN, RKMAX]
+WCOVER_RKMIN, WCOVER_RKMAX = 1, 4   # the weighted region's scales 2^k, k uniform in [RKMIN, RKMAX]
 WCOVER_KICK = 1     # 1: with the queue, when it empties, the last kick undone if it lost weight and a vertex outside I forced in
 WCOVER_QUEUE = 1    # 1: the weighted region's roots first from the neighbours of vertices a gain changed; 0: random roots
 COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S taken, the bipartite rest solved exactly, kept
