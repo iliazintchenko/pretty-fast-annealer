@@ -1311,8 +1311,109 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
             s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
         return s
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
+    if SPIN_LEVELS and start is None and problem.sparse and problem.n >= 4 * SPIN_LEVEL_MIN and num_steps < SPIN_LEVEL_UNDER * problem.n:
+        return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed)))
     return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=_cold_move, partial=PARTIAL if problem.sparse else (),
                                  start=None if start is None else start.astype(np.float32)))
+
+
+SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin solves by levels (_spin_levels); 0: as
+                        # before, bit for bit
+SPIN_LEVEL_MIN = 64     # coarsening stops before a level would hold under this many spins
+SPIN_LEVEL_SHARE = 0.25 # the coarsest level's share of the budget; the refinements share the rest by their sizes
+SPIN_LEVEL_ROUNDS = 4   # rounds of mutual strongest-coupling proposals per coarsening
+SPIN_LEVEL_FROM = 4.0   # a refinement anneals from beta SPIN_LEVEL_FROM to LEVEL_TO times the level's scale
+SPIN_LEVEL_DENSE = 2.0  # coarsening stops before a level's couplings a spin would pass this many times the problem's
+SPIN_LEVEL_UNDER = 1000  # levels only for budgets under this many flips a spin
+
+
+def _spin_coarse(problem, rng):
+    """One coarsening of sparse spins: in SPIN_LEVEL_ROUNDS rounds every unpaired spin proposes to its unpaired neighbour
+    of the largest |J| (ties broken by a draw per coupling, the same from both ends), and mutual proposals pair. A pair
+    is one coarse spin, its second member at the side its coupling prefers (s_j = -sign(J_ij) s_i). Returns the coarse
+    _Spins, each spin's coarse spin and sign, and the number of pairs (None when they pair under a tenth of the spins)."""
+    import scipy.sparse as sp
+    n = problem.n
+    row, col, data = problem.couplings
+    off = row != col
+    row, col, data = row[off], col[off], data[off]   # row by row, as _entries() gives them
+    lo, hi = np.minimum(row, col).astype(np.uint64), np.maximum(row, col).astype(np.uint64)
+    draw = ((lo * np.uint64(n) + hi + np.uint64(rng.integers(1 << 32))) * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(40)
+    key = np.abs(data) * (1.0 + 1e-9 * draw.astype(np.float64))
+    starts = np.flatnonzero(np.r_[True, row[1:] != row[:-1]])
+    mate = np.full(n, -1)
+    for _ in range(SPIN_LEVEL_ROUNDS):
+        k = np.where((mate[row] < 0) & (mate[col] < 0), key, -1.0)
+        top = np.maximum.reduceat(k, starts)
+        at = np.flatnonzero((k == np.repeat(top, np.diff(np.r_[starts, len(row)]))) & (k > 0))
+        if not len(at):
+            break
+        prop = np.full(n, -1)
+        prop[row[at]] = col[at]
+        i = np.flatnonzero(prop >= 0)
+        mutual = i[(prop[prop[i]] == i) & (i < prop[i])]
+        mate[mutual] = prop[mutual]
+        mate[prop[mutual]] = mutual
+    first = np.flatnonzero((mate >= 0) & (np.arange(n) < mate))
+    if 2 * len(first) < 0.1 * n:
+        return None
+    second = mate[first]
+    where, sign = np.full(n, -1), np.ones(n)
+    where[first] = np.arange(len(first))
+    where[second] = np.arange(len(first))
+    J = sp.csr_matrix((data, (row, col)), shape=(n, n))
+    bond = (mate[row] == col) & (row < col)   # each pair's coupling, read from its first member's row
+    sign[col[bond]] = -np.sign(data[bond])
+    single = np.flatnonzero(where < 0)
+    where[single] = len(first) + np.arange(len(single))
+    m = len(first) + len(single)
+    P = sp.csr_matrix((sign, (np.arange(n), where)), shape=(n, m))
+    C = (P.T @ J @ P).tocoo()
+    keep = (C.row != C.col) & (C.data != 0.0)
+    C = sp.csr_matrix((C.data[keep], (C.row[keep], C.col[keep])), shape=(m, m))
+    C.sort_indices()
+    h = np.asarray(P.T @ problem.fields).ravel()
+    coarse = _Spins(_spin_form(C, m), np.ascontiguousarray(h, dtype=np.float64), problem.lam, problem.tenure / n)
+    return coarse, where, sign, len(first)
+
+
+def _spin_refine(problem, x, budget, rng):
+    """x annealed from beta SPIN_LEVEL_FROM to LEVEL_TO times the scale of a random state, geometric over slices of
+    LEVEL_SWEEPS sweeps, within the budget; the halves' lowest states folded into x. Returns the state."""
+    n = problem.n
+    slices = budget // (LEVEL_SWEEPS * n)
+    if slices < 2:
+        return x
+    betas = problem.scale(problem.start(rng)) * SPIN_LEVEL_FROM * (LEVEL_TO / SPIN_LEVEL_FROM) ** (np.arange(slices + 1) / slices)
+    walk = problem.walk(x, rng)
+    lows = [walk.step(b0, b1, LEVEL_SWEEPS * n) for b0, b1 in zip(betas[:-1], betas[1:])]
+    k = len(lows)
+    states = [(e, st.copy()) for e, st in (min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0]))]
+    states.append((problem.half_fields(x)[1], x.astype(np.float32)))
+    return _folded(problem.fold, states)[1]
+
+
+def _spin_levels(problem, budget, rng):
+    """run() on sparse spins by levels: coarsens (_spin_coarse) until a level would hold under SPIN_LEVEL_MIN spins, would
+    not be sparse or would hold more than SPIN_LEVEL_DENSE times the problem's couplings a spin; solves the coarsest as
+    run() solves spins (_solve, the cold move beside) on SPIN_LEVEL_SHARE of the budget; then level by level projects
+    the state (each spin its coarse spin's side times its sign) and refines it (_spin_refine), the levels sharing the
+    rest by their sizes. Returns the state."""
+    levels, maps = [problem], []
+    degree = len(problem.couplings[2]) / problem.n
+    while levels[-1].n >= 2 * SPIN_LEVEL_MIN:
+        got = _spin_coarse(levels[-1], rng)
+        if got is None or got[0].n < SPIN_LEVEL_MIN or not got[0].sparse or len(got[0].couplings[2]) > SPIN_LEVEL_DENSE * degree * got[0].n:
+            break
+        levels.append(got[0])
+        maps.append(got[1:3])
+    first = int(budget * SPIN_LEVEL_SHARE) if len(levels) > 1 else budget
+    top = levels[-1]
+    x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else ())
+    total = float(sum(p.n for p in levels[:-1]))
+    for p, (where, sign) in zip(levels[-2::-1], maps[::-1]):
+        x = _spin_refine(p, (sign * x[where]).astype(np.float32), int((budget - first) * p.n / total), rng)
+    return x.astype(np.float32)
 
 
 def _presolve(couplings, fields):
