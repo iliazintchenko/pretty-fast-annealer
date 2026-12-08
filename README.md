@@ -488,6 +488,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 `pfa.from_binary(couplings, fields, offset)` converts 0/1 variables to spins, and
 `pfa.energy(state, couplings, fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. The other functions:
 
+- `pfa.exams(students, durations, period_days, period_durations, room_capacities, *, ...)`: examination timetabling
+  (ITC2007 track 1): `timetable()`'s machinery with period constraints (after, exclusion, coincidence), room-exclusive
+  exams and the track's soft terms; coinciding exams move together.
 - `pfa.timetable(days, periods_per_day, capacities, teachers, lectures, min_days, students, curricula, unavailable,
   *, num_steps, seed, cpu_limit, target, books)`: curriculum-based course timetabling (ITC2007 track 3): the soft
   penalty, each lecture's period and room. Every state keeps the hard constraints; a lecture that cannot be placed

@@ -46,6 +46,7 @@
 //   project.c              resource-constrained project scheduling: serial SGS, FBI and a genetic algorithm, pfa_project_*()
 //   flowshop.c             permutation flow shop: Taillard's insertion, the destruction-construction kick, the fold, pfa_flow_*()
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
+//   exams.c                examination timetabling (ITC2007 track 1): annealing over group moves, room moves and Kempe chains, pfa_ex_*()
 //   timetable.c            course timetabling (ITC2007 CB-CTT): annealing over moves, swaps and Kempe chains, the fold, pfa_tt_*()
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
 //   cflp.c                 capacitated facility location: single-source assignment tabu search, pfa_cflp_*(); multi-source open-set search over exact transportation, pfa_cflms_*()
@@ -213,6 +214,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "flowshop.c"
 #include "binpack.c"
 #include "timetable.c"
+#include "exams.c"
 #include "uflp.c"
 #include "cflp.c"
 #include "steiner.c"

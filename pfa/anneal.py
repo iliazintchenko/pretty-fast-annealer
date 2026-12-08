@@ -471,6 +471,21 @@ _lib.pfa_tt_fold.argtypes = [ctypes.c_void_p, _i32, _i32, ctypes.c_long]
 _lib.pfa_tt_fold.restype = ctypes.c_int
 _lib.pfa_tt_check.argtypes = _TT_DATA + [_i32, _i32]
 _lib.pfa_tt_check.restype = ctypes.c_long
+_EX_DATA = [ctypes.c_int] * 5 + [_i32] * 17 + [_u8, _u8, _i32]
+_lib.pfa_ex_new.argtypes = _EX_DATA + [ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_long]
+_lib.pfa_ex_new.restype = ctypes.c_void_p
+_lib.pfa_ex_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_ex_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_ex_work.restype = ctypes.c_long
+_lib.pfa_ex_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_ex_best.argtypes = [ctypes.c_void_p, _i32, _i32]
+_lib.pfa_ex_best.restype = ctypes.c_long
+_lib.pfa_ex_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_ex_slice.restype = ctypes.c_long
+_lib.pfa_ex_fold.argtypes = [ctypes.c_void_p, _i32, _i32, ctypes.c_long]
+_lib.pfa_ex_fold.restype = ctypes.c_int
+_lib.pfa_ex_check.argtypes = _EX_DATA + [_i32, _i32]
+_lib.pfa_ex_check.restype = ctypes.c_long
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.pfa_uflp_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int]   # n, m, f, c, ord, seed, tenure
 _lib.pfa_uflp_new.restype = ctypes.c_void_p
@@ -5210,6 +5225,179 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
         raise RuntimeError(f"no complete timetable found: {int(e) // 100000} lectures unplaced")
     pen = int(_lib.pfa_tt_check(*data, bp, br))
     if pen != int(e):
+        raise RuntimeError(f"the best timetable checks as {pen}, the search's best {e}")
+    if books is not None:
+        books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
+    return pen, bp.astype(np.int64), br.astype(np.int64)
+
+
+EX_T0 = 1.0             # the first annealing cycle's temperature at its start and end, in units of the mean rise of a sample
+EX_T1 = 0.01            # of refused moves from the start
+EX_TR = 0.1             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
+EX_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
+EX_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
+EX_FOLD = 1             # 1: each lane also holds the fold with the run's best; 0: the annealing alone
+EX_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
+EX_UNIT = 1e8           # counted work in the loop's nominal second
+
+
+def exams(students, durations, period_days, period_durations, room_capacities, *, period_penalties=None, room_penalties=None,
+          after=None, exclusion=None, coincidence=None, room_exclusive=None, two_in_a_row: int = 0, two_in_a_day: int = 0,
+          period_spread: int = 0, mixed_durations: int = 0, front_load=(0, 0, 0), num_steps: int = 10**13, seed: int = 42,
+          cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
+    """
+    Examination timetabling (ITC2007 track 1): exam i is sat by the students students[i] (an array of ids) for
+    durations[i]; periods, in time order, lie on days period_days and last period_durations; rooms hold
+    room_capacities seats and are shared by exams up to that. Every exam takes a (period, room). Hard: no student in two
+    exams of a period; an exam within its period's duration; a room's seats; after, a k x 2 array of (i, j): i in a later
+    period than j; exclusion (i, j): different periods; coincidence (i, j): one period; room_exclusive: exams alone in
+    their room. Soft, minimised: two_in_a_row per student of two exams in consecutive periods of a day; two_in_a_day per
+    student of two exams of a day not consecutive; 1 per student of two exams at most period_spread periods apart;
+    mixed_durations per distinct duration beyond the first in a room and period; front_load = (n, k, w): w per exam of
+    the n largest in the last k periods; the periods' and rooms' penalties of each exam. A walk starts greedily (groups of
+    coinciding exams by falling degree, each at its period of least cost) and keeps every hard constraint; an exam that
+    cannot be placed stays unassigned at a large weight and insert-and-eject places it. It anneals over a group to a
+    drawn period, an exam to a drawn room of its period and, with share EX_KEMPE, the Kempe chain between two periods (the
+    exams linked by a shared student or an exclusion change periods); temperatures in units of the mean rise of a
+    sample of moves; cycles, lanes and the fold as timetable()'s (EX_CYCLE, EX_LANES, EX_FOLD). num_steps is the budget in
+    counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run
+    ends once the penalty reaches it. Returns (penalty, period, room) per exam, the penalty recomputed. books, a dict
+    when given, gets "spent", "log", "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
+    """
+    E = len(students)
+    dur = np.ascontiguousarray(durations, dtype=np.int32)
+    pday = np.ascontiguousarray(period_days, dtype=np.int32)
+    pdur = np.ascontiguousarray(period_durations, dtype=np.int32)
+    cap = np.ascontiguousarray(room_capacities, dtype=np.int32)
+    P, R = pdur.size, cap.size
+    ppen = np.ascontiguousarray(np.zeros(P) if period_penalties is None else period_penalties, dtype=np.int32)
+    rpen = np.ascontiguousarray(np.zeros(R) if room_penalties is None else room_penalties, dtype=np.int32)
+    if E < 1 or P < 1 or R < 1 or dur.size != E or pday.size != P or ppen.size != P or rpen.size != R or (dur < 0).any():
+        raise ValueError("students and durations one per exam, days and durations (and penalties) one per period, penalties one per room")
+    if P > 1 and (np.diff(pday) < 0).any():
+        raise ValueError("periods must be in time order")
+    studs = [np.unique(np.asarray(s, dtype=np.int64)) for s in students]
+    size = np.ascontiguousarray([s.size for s in studs], dtype=np.int32)
+    # exams sharing students: (exam, exam, common students), from each student's exams
+    ex_of = np.repeat(np.arange(E), size)
+    st = np.concatenate(studs) if E else np.zeros(0, np.int64)
+    o = np.lexsort((ex_of, st)); st, ex_of = st[o], ex_of[o]
+    bounds = np.flatnonzero(np.diff(st)) + 1
+    us, vs = [], []
+    for grp in np.split(ex_of, bounds):
+        if grp.size > 1:
+            a, b = np.triu_indices(grp.size, 1)
+            us.append(grp[a]); vs.append(grp[b])
+    if us:
+        key = np.concatenate(us).astype(np.int64) * E + np.concatenate(vs)
+        key, cnt = np.unique(key, return_counts=True)
+        u, v = key // E, key % E
+    else:
+        u = v = cnt = np.zeros(0, np.int64)
+    uu, vv, ww = np.concatenate((u, v)), np.concatenate((v, u)), np.concatenate((cnt, cnt))
+    o = np.argsort(uu, kind="stable")
+    adj_off = np.ascontiguousarray(np.concatenate(([0], np.cumsum(np.bincount(uu, minlength=E)))), dtype=np.int32)
+    adj, adjw = np.ascontiguousarray(vv[o], dtype=np.int32), np.ascontiguousarray(ww[o], dtype=np.int32)
+
+    def pairs(x, same=False):   # same: an exam paired with itself is allowed (and dropped)
+        a = np.zeros((0, 2), np.int64) if x is None or len(x) == 0 else np.asarray(x, dtype=np.int64).reshape(-1, 2)
+        if (a < 0).any() or (a >= E).any() or (not same and (a[:, 0] == a[:, 1]).any()):
+            raise ValueError("exam pairs must lie in 0 .. exams - 1; after and exclusion must name two different exams")
+        return a[a[:, 0] != a[:, 1]]
+    af, ex, co = pairs(after), pairs(exclusion), pairs(coincidence, True)
+    # period constraints per exam: 0 later than the other, 1 earlier, 2 a different period
+    hu = np.concatenate((af[:, 0], af[:, 1], ex[:, 0], ex[:, 1]))
+    ho = np.concatenate((af[:, 1], af[:, 0], ex[:, 1], ex[:, 0]))
+    ht = np.concatenate((np.zeros(len(af)), np.ones(len(af)), 2 * np.ones(2 * len(ex)))).astype(np.int64)
+    o = np.argsort(hu, kind="stable")
+    hc_off = np.ascontiguousarray(np.concatenate(([0], np.cumsum(np.bincount(hu, minlength=E)))), dtype=np.int32)
+    hc_oth, hc_typ = np.ascontiguousarray(ho[o], dtype=np.int32), np.ascontiguousarray(ht[o], dtype=np.int32)
+    # coinciding exams: one group each
+    root = list(range(E))
+
+    def find(x):
+        while root[x] != x:
+            root[x] = root[root[x]]; x = root[x]
+        return x
+    for a, b in co:
+        root[find(int(a))] = find(int(b))
+    _, g_of = np.unique([find(x) for x in range(E)], return_inverse=True)
+    g_of = np.ascontiguousarray(g_of, dtype=np.int32)
+    G = int(g_of.max()) + 1
+    o = np.argsort(g_of, kind="stable")
+    g_off = np.ascontiguousarray(np.concatenate(([0], np.cumsum(np.bincount(g_of, minlength=G)))), dtype=np.int32)
+    g_mem = np.ascontiguousarray(o, dtype=np.int32)
+    excl = np.zeros(E, dtype=np.uint8)
+    if room_exclusive is not None and len(room_exclusive):
+        excl[np.asarray(room_exclusive, dtype=np.int64)] = 1
+    nl, kl, wl = (int(x) for x in front_load)
+    large = np.zeros(E, dtype=np.uint8)
+    large[np.argsort(-size, kind="stable")[:nl]] = 1
+    _, dcl = np.unique(dur, return_inverse=True)
+    dcl = np.ascontiguousarray(dcl, dtype=np.int32)
+    ND = int(dcl.max()) + 1
+    w = np.ascontiguousarray([two_in_a_row, two_in_a_day, period_spread, mixed_durations, wl, kl], dtype=np.int32)
+    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
+        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    data = (E, P, R, ND, G, size, dur, dcl, pday, pdur, ppen, cap, rpen, adj_off, adj, adjw, hc_off, hc_oth, hc_typ,
+            g_of, g_off, g_mem, excl, large, w)
+    goal = 0 if target is None else int(target)
+    horizon = min(int(num_steps), int(cpu_limit * EX_UNIT)) if cpu_limit > 0 else int(num_steps)
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def lane(k):   # a walk of seed + k * 2^32: the annealing, and with EX_FOLD the fold
+        h = _lib.pfa_ex_new(*data, int(seed) + (int(k) << 32), EX_T0, EX_T1, EX_TR, EX_KEMPE, max(1, int(EX_CYCLE * horizon)))
+        hs.append(h); owns.append(np.inf)
+        i = len(hs) - 1
+
+        def out(e, x, w0):
+            bp, br = np.empty(E, dtype=np.int32), np.empty(E, dtype=np.int32)
+            b = _lib.pfa_ex_best(h, bp, br)
+            owns[i] = min(owns[i], float(b))
+            work = int(_lib.pfa_ex_work(h) - w0)
+            return (float(b), (bp, br), work) if b < e else (e, x, work)
+
+        def walk(e, x, rng, left):
+            w0 = _lib.pfa_ex_work(h)
+            _lib.pfa_ex_slice(h, max(1, int(left)))
+            return out(e, x, w0)
+
+        def fold(e, x, rng, left):
+            w0 = _lib.pfa_ex_work(h)
+            if x is None:
+                _lib.pfa_ex_slice(h, max(1, int(left)))
+            else:
+                _lib.pfa_ex_fold(h, x[0], x[1], max(1, int(left)))
+            return out(e, x, w0)
+
+        mv = [_Move(walk, cut=True, own=lambda: owns[i])]
+        if EX_FOLD:
+            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
+        return mv
+
+    log = {}
+    try:
+        h0 = lane(0)
+        bp, br = np.empty(E, dtype=np.int32), np.empty(E, dtype=np.int32)
+        e = float(_lib.pfa_ex_best(hs[0], bp, br))
+        x = (bp, br)
+        if e > goal:
+            e, x = _drive((e, x, int(_lib.pfa_ex_work(hs[0]))), h0, int(num_steps), None, target=float(goal), unit=float(EX_UNIT),
+                          books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
+                          lanes=lane if EX_LANES else None, piece=EX_UNIT / 16 if cpu_limit > 0 else 0)
+        walks = []
+        for g in hs:
+            b7 = np.zeros(7, dtype=np.int64); _lib.pfa_ex_books(g, b7)
+            walks.append(dict(zip(("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"), map(int, b7))))
+    finally:
+        for g in hs:
+            _lib.pfa_ex_free(g)
+    bp, br = x
+    if e >= 1000000:
+        raise RuntimeError(f"no complete timetable found: exams {np.flatnonzero(bp < 0).tolist()} unplaced")
+    pen = int(_lib.pfa_ex_check(*data, bp, br))
+    if pen != int(e) or (len(co) and (bp[co[:, 0]] != bp[co[:, 1]]).any()):
         raise RuntimeError(f"the best timetable checks as {pen}, the search's best {e}")
     if books is not None:
         books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
