@@ -12,6 +12,13 @@
 // fewest live columns for R3), at most cand_cap of them per test: skipping a candidate is always sound (fewer reductions,
 // never a wrong one). THE MUTANT (mutant = 1, for the test only): R2 removes the DOMINATING row i2 instead of i, which can
 // drop a constraint a cover needs: the test must catch it.
+// THE INCREMENTAL SCAN (incremental = 1; S/loop/r95/PRE_ip82.txt, READ_ip82.txt; S/loop/r96/PRE_ps82.txt): R2 and R3 test, in the
+// same index order, only the rows and columns marked since their last test; every row and column starts marked. A test's answer
+// reads only state the marks follow: R2 of row i2 reads i2's live columns and their live degrees (the pivot), and the pivot
+// column's rows (live, their degree, their live columns); R3 of column j the transposed state. Every row or column that leaves
+// marks, two hops out, every row and column whose test could read the change, so a row or column left unmarked since a test that
+// found nothing would find nothing again: the same removals in the same order as the full scan (incremental = 0), the same
+// kernel and the same stats but the counted work.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,9 +30,39 @@ typedef struct {
     int *rdeg, *cdeg;             // live columns of a live row; live rows of a live column
     int *mk, stamp;               // markers (by column for R2, by row for R3: sized max(m, n))
     long r1, r2, r3, czero; uint64_t work; int bad;
+    char *rd, *cd; int inc;       // the incremental scan: rows (R2) and columns (R3) marked since their last test; inc 1 reads them
 } Pre;
 
+static void pre_row_gone(Pre *P, int i) {   // row i leaves (before its columns' degrees fall): R2 one hop, R3 two hops
+    for (int t = P->roff[i]; t < P->roff[i + 1]; t++) {
+        int k = P->rcol[t];
+        if (P->cst[k] != 1) continue;
+        P->cd[k] = 1;                                         // R3: k's live rows and degree change
+        for (int u = P->coff[k]; u < P->coff[k + 1]; u++) {
+            int r = P->crow[u];
+            if (r == i || !P->rlive[r]) continue;
+            P->rd[r] = 1;                                     // R2: k's degree (a pivot) and i as a candidate, for the rows on k
+            for (int v = P->roff[r]; v < P->roff[r + 1]; v++) { int q = P->rcol[v]; if (P->cst[q] == 1) P->cd[q] = 1; }   // R3: k as a candidate of the columns sharing r
+        }
+    }
+}
+
+static void pre_col_gone(Pre *P, int j) {   // column j leaves (before its rows' degrees fall): R2 two hops, R3 one hop
+    for (int t = P->coff[j]; t < P->coff[j + 1]; t++) {
+        int r = P->crow[t];
+        if (!P->rlive[r]) continue;
+        P->rd[r] = 1;                                         // R2: r's live columns and degree change
+        for (int v = P->roff[r]; v < P->roff[r + 1]; v++) {
+            int q = P->rcol[v];
+            if (q == j || P->cst[q] != 1) continue;
+            P->cd[q] = 1;                                     // R3: r's degree (a pivot) and j as a candidate, for the columns on r
+            for (int u = P->coff[q]; u < P->coff[q + 1]; u++) { int s = P->crow[u]; if (P->rlive[s]) P->rd[s] = 1; }   // R2: r as a candidate of the rows sharing q
+        }
+    }
+}
+
 static void pre_remove_row(Pre *P, int i) {
+    if (P->inc) pre_row_gone(P, i);
     P->rlive[i] = 0;
     for (int t = P->roff[i]; t < P->roff[i + 1]; t++) {
         int k = P->rcol[t];
@@ -35,6 +72,7 @@ static void pre_remove_row(Pre *P, int i) {
 }
 
 static void pre_remove_col(Pre *P, int j) {
+    if (P->inc) pre_col_gone(P, j);
     P->cst[j] = 0;
     for (int t = P->coff[j]; t < P->coff[j + 1]; t++) {
         int r = P->crow[t];
@@ -44,6 +82,7 @@ static void pre_remove_col(Pre *P, int j) {
 }
 
 static void pre_fix_col(Pre *P, int j) {
+    if (P->inc) pre_col_gone(P, j);   // a superset of the marks its rows' removals make
     P->cst[j] = 2;
     for (int t = P->coff[j]; t < P->coff[j + 1]; t++) { int r = P->crow[t]; if (P->rlive[r]) pre_remove_row(P, r); }
     P->work += (uint64_t)(P->coff[j + 1] - P->coff[j]) * (MEM_SEQ + MEM_LINE);
@@ -66,6 +105,7 @@ static int pre_r2(Pre *P, int cand_cap, int mutant) {
     int ch = 0;
     for (int i2 = 0; i2 < P->m; i2++) {
         if (!P->rlive[i2] || P->rdeg[i2] < 1) continue;
+        if (P->inc) { if (!P->rd[i2]) continue; P->rd[i2] = 0; }   // untouched since a test that found nothing
         int p = -1;
         P->stamp++;
         for (int t = P->roff[i2]; t < P->roff[i2 + 1]; t++) {
@@ -98,6 +138,7 @@ static int pre_r3(Pre *P, int cand_cap) {
     int ch = 0;
     for (int j = 0; j < P->n; j++) {
         if (P->cst[j] != 1) continue;
+        if (P->inc) { if (!P->cd[j]) continue; P->cd[j] = 0; }    // untouched since a test that found nothing
         int q = -1;
         P->stamp++;
         for (int t = P->coff[j]; t < P->coff[j + 1]; t++) {
@@ -127,13 +168,18 @@ static int pre_r3(Pre *P, int cand_cap) {
 // The presolve. rlive (m) and cst (n) are written: rows 1 live / 0 removed; columns 1 live / 2 fixed in / 0 removed.
 // stats (10): fixed (R1), rows removed by R2, columns removed by R3, columns removed as covering nothing, passes, work,
 // seconds, stopped (1: the seconds or the passes ran out before a fixed point), bad (1: a row left bare: a fault),
-// live rows. Returns the live columns.
+// live rows. Returns the live columns. incremental 1: the incremental scan (the header), 0: the full scan; the same rlive, cst
+// and stats but the work (stats[5]) and the seconds.
 int pfa_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *coff, const int *crow, const int64_t *c,
-                     int mutant, int max_passes, int cand_cap, double seconds, char *rlive, char *cst, double *stats) {
+                     int mutant, int max_passes, int cand_cap, double seconds, int incremental, char *rlive, char *cst, double *stats) {
     Pre P = {0};
     P.m = m; P.n = n; P.roff = roff; P.rcol = rcol; P.coff = coff; P.crow = crow; P.c = c; P.rlive = rlive; P.cst = cst;
     P.rdeg = malloc((size_t)m * sizeof(int)); P.cdeg = malloc((size_t)n * sizeof(int));
     P.mk = calloc((size_t)(m > n ? m : n), sizeof(int));
+    if (incremental) {   // every row and column marked at the start: the first pass tests them all
+        P.inc = 1; P.rd = malloc((size_t)m + 1); P.cd = malloc((size_t)n + 1);
+        memset(P.rd, 1, (size_t)m + 1); memset(P.cd, 1, (size_t)n + 1);
+    }
     for (int i = 0; i < m; i++) { rlive[i] = 1; P.rdeg[i] = roff[i + 1] - roff[i]; }
     for (int j = 0; j < n; j++) { P.cdeg[j] = coff[j + 1] - coff[j]; cst[j] = P.cdeg[j] > 0; if (!P.cdeg[j]) P.czero++; }
     double t0 = wall_now(); int passes = 0, stopped = 0;
@@ -154,6 +200,6 @@ int pfa_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *
         stats[4] = passes; stats[5] = (double)P.work; stats[6] = wall_now() - t0; stats[7] = stopped; stats[8] = P.bad;
         stats[9] = (double)live_rows;
     }
-    free(P.rdeg); free(P.cdeg); free(P.mk);
+    free(P.rdeg); free(P.cdeg); free(P.mk); free(P.rd); free(P.cd);
     return (int)live_cols;
 }

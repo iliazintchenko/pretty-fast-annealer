@@ -266,9 +266,10 @@ _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32
                                   ctypes.c_uint64, ctypes.c_int, _u8, ctypes.c_void_p, ctypes.c_long, _f64]
 _lib.pfa_maxsat_solve.restype = ctypes.c_int64
 # set covering's exact presolve (presolve.c): m, n, CSR rows, CSC columns, costs, mutant (0), passes, candidate cap, seconds
-# (0: none), the rows' fate out (1 live), the columns' fate out (1 live, 2 fixed in), stats; returns 0
+# (0: none), incremental (1: the incremental scan, 0: the full scan; the same result), the rows' fate out (1 live), the columns'
+# fate out (1 live, 2 fixed in), stats; returns 0
 _lib.pfa_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
-                                  ctypes.c_int, ctypes.c_double, _u8, _u8, _f64]
+                                  ctypes.c_int, ctypes.c_double, ctypes.c_int, _u8, _u8, _f64]
 _lib.pfa_scp_presolve.restype = ctypes.c_int
 # set covering's second half on a unit-cost kernel (setcover_swap.c): m, n, nnz, the entries' rows and columns, seed, budget in
 # counted work, target size (0: none), the start (n ints, or NULL), the best cover out (n ints), stats (13); returns the best size
@@ -2497,6 +2498,11 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
 
 SETCOVER_PRESOLVE = 1   # the exact presolve before the search (presolve.c: mandatory columns, dominated rows, columns
                         # dominated by cost); 0 hands the whole instance to the search
+SETCOVER_PRESOLVE_INCREMENTAL = 1   # the presolve's incremental scan (presolve.c; S/loop/r95/ip82): after the first pass the domination
+                                    # tests read only rows and columns a removal touched; the same kernel as the full scan (0), less CPU.
+                                    # For the proofs and tests, not a user knob
+SETCOVER_PAIRS_UNIQUE = [0]   # setcover() calls whose (row, column) pairs needed np.unique's sort (a row's ids not strictly ascending);
+                              # a count the tests read, it changes no run
 SETCOVER_SWAP = 1       # the second half (setcover_swap.c) on a kernel _setcover_gate() admits; 0 gives 5e65181's setcover()
                         # on every input
 SETCOVER_SWAP_RHO = 2.75   # the gate: every kernel column's cost equal and the kernel's entries per row at most this
@@ -2557,8 +2563,9 @@ def _setcover_gate(km, kn, nnz, kc, budget):
 def _setcover_presolve(m, n, c, ri, cj, mutant=0, ordered=False):
     """presolve.c on the incidence (ri, cj: row and column of each entry, unique pairs): (kernel rows, kernel columns,
     the kernel's entries as (kri, kcj) in its own numbering, its columns' ids, the fixed-in mask). The kernel keeps the
-    input's order of entries. mutant 1 (the tests' control only): row domination removes the dominating row. ordered
-    (setcover()'s, whose pairs come from np.unique): the entries are already ascending by (row, column), so the row-major
+    input's order of entries. mutant 1 (the tests' control only): row domination removes the dominating row. The scan is
+    incremental at SETCOVER_PRESOLVE_INCREMENTAL 1 (the same kernel as the full scan, 0). ordered (setcover()'s, whose pairs
+    are strictly ascending, from np.unique or already so): the entries are already ascending by (row, column), so the row-major
     order is the input's own and a stable sort by column alone is the column-major order; the same arrays, one sort fewer
     and the other on one key."""
     if ordered:
@@ -2571,7 +2578,8 @@ def _setcover_presolve(m, n, c, ri, cj, mutant=0, ordered=False):
     crow = ri[o].astype(np.int32)
     coff = np.zeros(n + 1, dtype=np.int32); coff[1:] = np.cumsum(np.bincount(cj, minlength=n))
     rlive, cst, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(10)
-    _lib.pfa_scp_presolve(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), int(mutant), 1000, 256, 0.0, rlive, cst, st)
+    _lib.pfa_scp_presolve(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), int(mutant), 1000, 256, 0.0,
+                          int(SETCOVER_PRESOLVE_INCREMENTAL), rlive, cst, st)
     rows, cols = np.flatnonzero(rlive == 1), np.flatnonzero(cst == 1)
     rmap = -np.ones(m, dtype=np.int64); rmap[rows] = np.arange(len(rows))
     cmap = -np.ones(n, dtype=np.int64); cmap[cols] = np.arange(len(cols))
@@ -2635,17 +2643,18 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     if c.shape != (n,) or (c <= 0).any():
         raise ValueError("costs must give one positive int per column")
     m = len(rows)
-    pairs = np.unique(np.repeat(np.arange(m, dtype=np.int64), ln) * n + cj)
+    pairs = np.repeat(np.arange(m, dtype=np.int64), ln) * n + cj
+    if not (pairs[1:] > pairs[:-1]).all():   # strictly ascending (each row's ids strictly ascending) is np.unique's own output already
+        pairs = np.unique(pairs)
+        SETCOVER_PAIRS_UNIQUE[0] += 1
     ri, cj = pairs // n, pairs % n
     if SETCOVER_PRESOLVE:
-        km, kn, kri, kcj, cols, fixed = _setcover_presolve(m, n, c, ri, cj, ordered=True)   # pairs from np.unique: ascending
+        km, kn, kri, kcj, cols, fixed = _setcover_presolve(m, n, c, ri, cj, ordered=True)   # pairs ascending, unique: either branch above
     else:
         km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
     x = fixed.copy()
     if km > 0:
         kc = c[cols]
-        off, lits, w, nv = _setcover_clauses(km, kn, kri, kcj, kc, ordered=True)   # ascending in both branches above
-        best, st = np.zeros(max(nv, 1), dtype=np.uint8), np.zeros(20)
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
         kt = max(int(target) - int(c[fixed].sum()), 0)
         unit = int(kc[0])
@@ -2657,6 +2666,11 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         else:
             swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)   # the floor asked of the exchange's own share
         ns = nl if swap else int(num_steps)
+        if swap and loopless:   # no loop runs, so no clauses are built (S/loop/r96/DESK_after_xo82b A2): the exchange reads kri and
+            nv = kn             # kcj, and best (sized as the clause build would size it) is never read on this path
+        else:
+            off, lits, w, nv = _setcover_clauses(km, kn, kri, kcj, kc, ordered=True)   # ascending in both branches above
+        best, st = np.zeros(max(nv, 1), dtype=np.uint8), np.zeros(20)
         if swap and loopless:   # no loop: no first-half cover, so the exchange gets no start and builds its greedy
             cost = -1
         elif np.all(kc == unit):
