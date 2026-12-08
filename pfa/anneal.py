@@ -2612,6 +2612,8 @@ class _Tour:
 
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
 ROUTE_POOL = 40         # the loop's pool of solutions
+ROUTE_FIT = 150         # without time windows the pool fitted to the budget: num_steps / ROUTE_FIT members, from ROUTE_FIT_MIN up to
+ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion; 0: ROUTE_POOL at any budget
 ROUTE_FLEET = 1.3       # depot copies: ceil(ROUTE_FLEET * total demand / capacity) + 3, the fleet the routes may use
 ROUTE_REPAIR = 2        # an infeasible result's repairs after the one at ten times the penalty, each at ten times the last
 ROUTE_SECOND = 1        # 1: the descent's pass with the empty routes is made also when its first pass moved nothing
@@ -2658,7 +2660,8 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         windows = np.ascontiguousarray(windows, dtype=np.float64)
         if windows.shape != (len(points), 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
-    problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows)
+    problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
+                      restarts=num_steps)
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
     return problem.best_routes()
@@ -2676,7 +2679,7 @@ class _Routes:
     """A routing problem as the kernel sees it: customers 0 .. nc - 1, m depot copies after them, the distance matrix
     with the depot first, the candidates, the pool."""
 
-    def __init__(self, points, demands, capacity, round_mode, windows=None):
+    def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None):
         self.nc = nc = len(points) - 1
         self.Q, self.round_mode = capacity, round_mode
         self.m = m = int(np.ceil(ROUTE_FLEET * demands.sum() / capacity)) + 3
@@ -2712,12 +2715,15 @@ class _Routes:
             near = np.take_along_axis(near, np.argsort(np.take_along_axis(prox, near, 1), axis=1, kind="stable"), 1)
             self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / demands[1:].max(), 0.1), 1000.0))   # the penalty per unit of excess load
-        self.P = ROUTE_POOL
+        self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
+        if ROUTE_FIT and windows is None and restarts is not None:   # the pool fitted to the budget
+            self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
+            PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_DIVERSE, ROUTE_SREX, 0], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_DIVERSE, ROUTE_SREX, 0], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
-        PI = max(ROUTE_INFEASIBLE, 1)
+        PI = max(PI, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
         self.itw = None
         if windows is not None:   # then also the time-warp penalty (one unit of length per unit of time) and its count
