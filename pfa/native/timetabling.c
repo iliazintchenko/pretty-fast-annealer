@@ -1,0 +1,189 @@
+// The timetabling core, shared by timetable.c, exams.c and roster.c (each includes it; each prices its own
+// constraints): the walk's state, its annealing in cycles (T0 -> T1 geometrically over a cycle's work, the cycle's
+// length doubling; a later cycle starts from the walk's best at TR, or from its fold with another state), its books,
+// best, slice and fold; and, for the classes whose items take a (period, room), the unassigned items, the move's log
+// and its undo, and the Kempe chain between two periods and its swap. A class's state begins with a Tc and sets its
+// hooks.
+#ifndef PFA_TIMETABLING_C
+#define PFA_TIMETABLING_C
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "common.c"
+
+typedef struct Tc Tc;
+struct Tc {
+    int n;                               // items: lectures, exams, a roster's cells
+    int *ps, *rs;                        // the class's state: period and room of each item, -1 unassigned (rs NULL: one array)
+    int *un, *unpos, nun;                // the unassigned items
+    int *ol, *op, *or_, nlog, logcap;    // the move's log: item, its period and room before (-1: it was unassigned)
+    int *A, *B, *inA, *inB, na, nb;      // the Kempe chain's two sides
+    long *tabu;                          // insert-and-eject's (item, period) tabu
+    int *bp, *br; long beste;            // the walk's best
+    int *fp, *fr, fpend, fcyc; long fb0; // the other state a fold takes at the next cycle's start; that cycle's start best
+    double T0, T1, TR, mix, scale, temp; // first cycle's temperatures, a later cycle's start, move2's share, their unit
+    long cyc_len, cyc_at;                // this cycle's length and the work into it
+    uint64_t rng;
+    long work, moves, accepted, folds, fold_falls, cycles;
+    // the class: an item placed and lifted; the energy moves are priced by; the best kept; the state set to the walk's
+    // best at a cycle's start; the fold; insert-and-eject; the two moves; the room of period p an item of a Kempe chain
+    // takes, r its old one (-1: none fits); the books' last entry; the items of period p linked to x marked on a side
+    void (*put)(void *, int, int, int), (*lift)(void *, int), (*keep)(void *), (*restore)(void *), (*cross)(void *),
+         (*eject)(void *, long), (*move)(void *), (*move2)(void *), (*links)(void *, int, int, int);
+    double (*search)(void *);
+    int (*home)(void *, int, int, int);
+    long (*book)(void *);
+};
+
+// the walk's settings and generator; its best and the fold's arrays for n items, two arrays each when two
+static void tc_init(Tc *W, int n, int two, uint64_t seed, double T0, double T1, double TR, double mix, long cycle) {
+    W->n = n; W->T0 = T0; W->T1 = T1; W->TR = TR; W->mix = mix; W->scale = 1.0; W->cyc_len = cycle > 0 ? cycle : 1;
+    W->rng = seed * 2 + 1;
+    for (int i = 0; i < 4; i++) rng_next(&W->rng);
+    W->bp = malloc(sizeof(int) * n); W->fp = malloc(sizeof(int) * n);
+    if (two) { W->br = malloc(sizeof(int) * n); W->fr = malloc(sizeof(int) * n); }
+    for (int i = 0; i < n; i++) { W->bp[i] = -1; if (two) W->br[i] = -1; }
+}
+
+static void tc_list(Tc *W, int i) { W->unpos[i] = W->nun; W->un[W->nun++] = i; }
+static void tc_unlist(Tc *W, int i) { int k = W->unpos[i], m = W->un[--W->nun]; W->un[k] = m; W->unpos[m] = k; W->unpos[i] = -1; }
+
+// the (period, room) state ps, rs of n items, all unassigned; the log, the chain's sides and the tabu over P periods
+static void tc_items(Tc *W, int n, int *ps, int *rs, int P) {
+    W->n = n; W->ps = ps; W->rs = rs;
+    W->un = malloc(sizeof(int) * n); W->unpos = malloc(sizeof(int) * n);
+    W->logcap = 4 * n + 8;
+    W->ol = malloc(sizeof(int) * W->logcap); W->op = malloc(sizeof(int) * W->logcap); W->or_ = malloc(sizeof(int) * W->logcap);
+    W->A = malloc(sizeof(int) * n); W->B = malloc(sizeof(int) * n); W->inA = calloc(n, sizeof(int)); W->inB = calloc(n, sizeof(int));
+    W->tabu = calloc((long)n * P, sizeof(long));
+    for (int i = 0; i < n; i++) { ps[i] = rs[i] = -1; tc_list(W, i); }
+}
+
+static void tc_free(Tc *W) {
+    free(W->un); free(W->unpos); free(W->ol); free(W->op); free(W->or_); free(W->A); free(W->B); free(W->inA); free(W->inB);
+    free(W->tabu); free(W->bp); free(W->br); free(W->fp); free(W->fr);
+}
+
+// logged lifts and puts, undone in reverse by tc_undo
+static void tc_log(Tc *W, int i, int p, int r) {
+    if (W->nlog == W->logcap) {
+        W->logcap *= 2;
+        W->ol = realloc(W->ol, sizeof(int) * W->logcap); W->op = realloc(W->op, sizeof(int) * W->logcap); W->or_ = realloc(W->or_, sizeof(int) * W->logcap);
+    }
+    W->ol[W->nlog] = i; W->op[W->nlog] = p; W->or_[W->nlog++] = r;
+}
+static void tc_lift_log(Tc *W, int i) { tc_log(W, i, W->ps[i], W->rs[i]); W->lift(W, i); }
+static void tc_put_log(Tc *W, int i, int p, int r) { tc_log(W, i, -1, -1); W->put(W, i, p, r); }
+static void tc_undo(Tc *W) {
+    while (W->nlog > 0) {
+        int k = --W->nlog, i = W->ol[k];
+        if (W->op[k] < 0) W->lift(W, i); else W->put(W, i, W->op[k], W->or_[k]);
+    }
+}
+
+// the state is the walk's best when ok and its energy e is below it
+static void tc_keep(Tc *W, int ok, long e) {
+    if (!ok || e >= W->beste) return;
+    W->beste = e; memcpy(W->bp, W->ps, sizeof(int) * W->n);
+    if (W->rs) memcpy(W->br, W->rs, sizeof(int) * W->n);
+}
+
+static inline int tc_accept(Tc *W, double d) { return d <= 0 || rng_unit(&W->rng) < exp(-d / W->temp); }
+
+// x onto the chain's side B (side 1) or A, unless there
+static void tc_mark(Tc *W, int x, int side) {
+    int *in = side ? W->inB : W->inA;
+    if (in[x]) return;
+    in[x] = 1;
+    if (side) W->B[W->nb++] = x; else W->A[W->na++] = x;
+}
+
+// the Kempe chain between periods p1 and p2 from the items marked on A: each item of a side marks the items of the
+// other period linked to it onto the other side, until neither grows
+static void tc_chain(Tc *W, int p1, int p2) {
+    for (int ha = 0, hb = 0; ha < W->na || hb < W->nb;) {
+        for (; ha < W->na; ha++) W->links(W, W->A[ha], p2, 1);
+        for (; hb < W->nb; hb++) W->links(W, W->B[hb], p1, 0);
+    }
+}
+
+// the chain's two sides swap periods: all lifted (logged), B into p1 then A into p2, each into its home room;
+// accepted at the walk's temperature or undone
+static void tc_swap(Tc *W, int p1, int p2) {
+    int na = W->na, nb = W->nb, ok = 1;
+    double e0 = W->search(W);
+    W->nlog = 0;
+    for (int i = 0; i < na; i++) tc_lift_log(W, W->A[i]);
+    for (int i = 0; i < nb; i++) tc_lift_log(W, W->B[i]);
+    for (int side = 0; side < 2 && ok; side++) {
+        int *X = side ? W->A : W->B, nx = side ? na : nb, p = side ? p2 : p1;
+        for (int i = 0; i < nx; i++) {
+            int x = X[i], r = W->home(W, x, p, W->or_[side ? i : na + i]);
+            if (r < 0) { ok = 0; break; }
+            tc_put_log(W, x, p, r);
+        }
+    }
+    if (ok && tc_accept(W, W->search(W) - e0)) { W->accepted++; W->keep(W); }
+    else tc_undo(W);
+}
+
+static void tc_unmark(Tc *W) {
+    for (int i = 0; i < W->na; i++) W->inA[W->A[i]] = 0;
+    for (int i = 0; i < W->nb; i++) W->inB[W->B[i]] = 0;
+    W->na = W->nb = 0;
+}
+
+// a step of the walk: at a cycle's end the next starts (from the walk's best, or its fold); insert-and-eject every 64
+// moves while items are unassigned; move2 at its share, else move
+static void tc_step(Tc *W) {
+    if (W->cyc_at >= W->cyc_len) {
+        W->cycles++; W->cyc_at = 0; W->cyc_len *= 2;
+        W->restore(W);
+        if (W->fcyc && W->beste < W->fb0) W->fold_falls++;
+        W->fcyc = W->fpend; W->fb0 = W->beste;
+        if (W->fpend) { W->cross(W); W->folds++; W->fpend = 0; }
+        if (W->nun) W->eject(W, 50L * W->n);
+    }
+    if ((W->moves & 255) == 0) {
+        double T0 = (W->cycles ? W->TR : W->T0) * W->scale;
+        W->temp = T0 * pow(W->T1 * W->scale / T0, (double)W->cyc_at / W->cyc_len);
+    }
+    long w0 = W->work;
+    W->moves++; W->work++;
+    if (W->nun && (W->moves & 63) == 0) W->eject(W, 1);
+    if (rng_unit(&W->rng) < W->mix) W->move2(W); else W->move(W);
+    W->cyc_at += W->work - w0;
+}
+
+// the walk for `left` work or to a best of zero
+static long tc_slice(Tc *W, long left) {
+    long until = W->work + (left > 0 ? left : 1);
+    while (W->work < until && W->beste > 0) tc_step(W);
+    if (W->work < until) W->work = until;
+    return W->beste;
+}
+
+// the fold with another state (P, R): the walk's next cycle starts from the fold of its best with it instead of its
+// best; annealing for `left` work. Returns 1 when the walk's best fell.
+static int tc_fold(Tc *W, const int *P, const int *R, long left) {
+    long b0 = W->beste;
+    memcpy(W->fp, P, sizeof(int) * W->n);
+    if (R) memcpy(W->fr, R, sizeof(int) * W->n);
+    W->fpend = 1;
+    tc_slice(W, left);
+    return W->beste < b0;
+}
+
+// the best state into P (and R); returns its energy
+static long tc_best(Tc *W, int *P, int *R) {
+    memcpy(P, W->bp, sizeof(int) * W->n);
+    if (R) memcpy(R, W->br, sizeof(int) * W->n);
+    return W->beste;
+}
+
+// books: moves, accepted, folds, cycles started from a fold that lowered the walk's best, cycles, work, the class's entry
+static void tc_books(Tc *W, int64_t *out) {
+    out[0] = W->moves; out[1] = W->accepted; out[2] = W->folds; out[3] = W->fold_falls; out[4] = W->cycles; out[5] = W->work;
+    out[6] = W->book(W);
+}
+#endif

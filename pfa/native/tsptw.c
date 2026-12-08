@@ -4,9 +4,10 @@
 // (duration, time warp, earliest and latest start) of its prefixes and suffixes, so a move that rearranges a stretch
 // is priced in O(1) from a prefix, the stretch (grown one city at a time) and a suffix. The objective is the length
 // plus lam times the time warp; lam is steered by the loop towards a target share of descents ending without warp.
-// Moves (sop.c's on the path, first improvement): or-opt (up to three cities moved forward or back), the 2-opt
-// reversal and, when asked, the exchange of two cities. Each scan stops once the part it grows alone has lam times its warp above the current objective (warp
-// only grows under concatenation and lengths are not negative, so no longer move can gain).
+// Moves (sop.c's on the path, first improvement): or-opt (tour_or3.c's seg_oropt: up to three cities moved forward or
+// back), the 2-opt reversal and, when asked, the exchange of two cities. Each scan stops once the part it grows alone
+// has lam times its warp above the current objective (warp only grows under concatenation and lengths are not
+// negative, so no longer move can gain).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,8 @@ typedef struct {
     double *pc;             // the length of t[0 .. i]
     double cost, warp;
     int swap;               // 1: the exchange of two cities beside or-opt and reversal
+    Seg X, PM, MS;          // the or-opt scan's: its segment, the prefix and the suffix grown with the stretch crossed
+    double f0;              // the objective before the scan
 } Tw;
 
 #define TW_D(i, j) T->C[(long)(i) * T->n + (j)]
@@ -35,11 +38,21 @@ static void tw_sums(Tw *T) {
     T->cost = T->pc[n]; T->warp = T->P[n].warp;
 }
 
-static void tw_swap(Tw *T, int i, int len1, int len2) {   // [i, i + len1) and the next len2 exchanged
-    int *t = T->t, *buf = T->buf;
-    memcpy(buf, t + i, sizeof(int) * (len1 + len2));
-    memcpy(t + i, buf + len1, sizeof(int) * len2);
-    memcpy(t + i + len2, buf, sizeof(int) * len1);
+// the or-opt scan's pricer (tour_or3.c's seg_oropt): the stretch crossed grows the prefix (forward) or the suffix
+// (back) until lam times its warp reaches the objective; a move is kept when it lowers length + lam x warp
+static int tw_grow(void *P, int i, int L, int k) {
+    Tw *T = P;
+    const int *t = T->t;
+    if (k > i) T->PM = sg_join(T->PM, tw_city(T, t[k]), TW_D(k == i + L ? t[i - 1] : t[k - 1], t[k]));
+    else T->MS = sg_join(tw_city(T, t[k]), T->MS, TW_D(t[k], k == i - 1 ? t[i + L] : t[k + 1]));
+    return !(T->lam * (k > i ? T->PM : T->MS).warp >= T->f0);
+}
+static int tw_keep(void *P, int i, int L, int k, double dc) {
+    Tw *T = P;
+    const int *t = T->t, a1 = t[i], b = t[i + L - 1];
+    const Seg F = k > i ? sg_join(sg_join(T->PM, T->X, TW_D(t[k], a1)), T->S[k + 1], TW_D(b, t[k + 1]))
+                        : sg_join(sg_join(T->P[k - 1], T->X, TW_D(t[k - 1], a1)), T->MS, TW_D(b, t[k]));
+    return dc + T->lam * (F.warp - T->warp) < -1e-9;
 }
 
 // One descent: the moves in turn over every position until none lowers length + lam x warp. work: moves priced.
@@ -52,32 +65,13 @@ static void tw_descend(Tw *T, long *work) {
         improved = 0;
         for (int i = 1; i <= n - 1; i++) {
             int done = 0;
-            for (int L = 1; L <= 3 && i + L - 1 <= n - 1 && !done; L++) {
-                const double f0 = T->cost + lam * T->warp;
-                const int pp = t[i - 1], a1 = t[i], b = t[i + L - 1], b1 = t[i + L];
-                Seg X = tw_city(T, a1);
-                for (int q = i + 1; q < i + L; q++) X = sg_join(X, tw_city(T, t[q]), TW_D(t[q - 1], t[q]));
-                Seg PM = T->P[i - 1];
-                for (int k = i + L, prev = pp; k <= n - 1; prev = t[k], k++) {   // forward: [i, i + L) after [i + L, k]
-                    const int v = t[k], c1 = t[k + 1];
-                    PM = sg_join(PM, tw_city(T, v), TW_D(prev, v));
-                    if (lam * PM.warp >= f0) break;
-                    (*work)++;
-                    const double dc = TW_D(pp, b1) + TW_D(v, a1) + TW_D(b, c1) - TW_D(pp, a1) - TW_D(b, b1) - TW_D(v, c1);
-                    const Seg F = sg_join(sg_join(PM, X, TW_D(v, a1)), T->S[k + 1], TW_D(b, c1));
-                    if (dc + lam * (F.warp - T->warp) < -eps) { tw_swap(T, i, L, k - i - L + 1); done = 1; break; }
-                }
-                if (done) break;
-                Seg MS = T->S[i + L];
-                for (int j = i - 1, next = b1; j >= 1; next = t[j], j--) {   // back: [i, i + L) before [j, i)
-                    const int u = t[j], p0 = t[j - 1], bb = t[i - 1];
-                    MS = sg_join(tw_city(T, u), MS, TW_D(u, next));
-                    if (lam * MS.warp >= f0) break;
-                    (*work)++;
-                    const double dc = TW_D(p0, a1) + TW_D(b, u) + TW_D(bb, b1) - TW_D(p0, u) - TW_D(bb, a1) - TW_D(b, b1);
-                    const Seg F = sg_join(sg_join(T->P[j - 1], X, TW_D(p0, a1)), MS, TW_D(b, u));
-                    if (dc + lam * (F.warp - T->warp) < -eps) { tw_swap(T, j, i - j, L); done = 1; break; }
-                }
+            for (int L = 1; L <= 3 && i + L - 1 <= n - 1 && !done; L++) {   // or-opt
+                double dd = 0.0;
+                T->f0 = T->cost + lam * T->warp;
+                T->X = tw_city(T, t[i]);
+                for (int q = i + 1; q < i + L; q++) T->X = sg_join(T->X, tw_city(T, t[q]), TW_D(t[q - 1], t[q]));
+                T->PM = T->P[i - 1]; T->MS = T->S[i + L];
+                done = seg_oropt(n + 1, T->C, n, t, NULL, T->buf, i, L, tw_grow, tw_keep, T, work, &dd);
             }
             if (!done && i <= n - 2) {   // reversal of t[i .. j]
                 const double f0 = T->cost + lam * T->warp;
@@ -140,7 +134,7 @@ void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kick
         memcpy(T.t, cur, sizeof(int) * (n + 1));
         const int s = span < (n - 1) / 2 ? span : (n - 1) / 2;
         const int l1 = 1 + rng_below(&rng, s), l2 = 1 + rng_below(&rng, s), p0 = 1 + rng_below(&rng, n - l1 - l2);
-        tw_swap(&T, p0, l1, l2);
+        seg_swap(n + 1, T.t, NULL, T.buf, p0, l1, l2);
         tw_descend(&T, work);
         st[1] += 1.0; if (T.warp <= 1e-9) st[2] += 1.0;
         if (st[1] >= 50) {

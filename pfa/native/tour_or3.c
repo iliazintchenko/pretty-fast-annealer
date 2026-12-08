@@ -1,44 +1,69 @@
-// Asymmetric tours without reversal (included by pfa.c): the orientation-preserving 3-opt, which swaps two adjacent
-// segments (segment insertion: or-opt for short ones), priced in O(1) on the asymmetric matrix, and a double-bridge kick
-// (also orientation-preserving). An iterated local search from a tour: each kick of the best, descended, replaces it
-// when no longer.
+// Asymmetric tours and paths without reversal (included by pfa.c before sop.c and tsptw.c, which use its kernels): the
+// orientation-preserving 3-opt, which swaps two adjacent segments (segment insertion: or-opt for short ones), priced in
+// O(1) on the asymmetric matrix, and a double-bridge kick (also orientation-preserving). An iterated local search from
+// a tour: each kick of the best, descended, replaces it when no longer. The kernels take a pricer: plain (a tour), the
+// precedences of a path (sop.c) or its time-window segments (tsptw.c).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct {
+    const int *ps, *pv, *ss, *sv;   // immediate predecessors pv[ps[v] .. ps[v + 1]), immediate successors likewise
+} SopFeas;
+
+// The swap of [i, i + len1) and the next len2 on a path keeps every precedence exactly when no city of the second
+// segment has an immediate predecessor in the first (a longer chain passes through a city between them, so in one of
+// the two segments): checked over the shorter segment, its cities' immediate predecessors (or successors).
+static int sop_feasible(const SopFeas *F, const int *t, const int *pos, int i, int len1, int len2) {
+    const int s2 = i + len1, e2 = s2 + len2;
+    if (len2 <= len1) {
+        for (int p = s2; p < e2; p++) for (int e = F->ps[t[p]]; e < F->ps[t[p] + 1]; e++) { int q = pos[F->pv[e]]; if (q >= i && q < s2) return 0; }
+    } else {
+        for (int p = i; p < s2; p++) for (int e = F->ss[t[p]]; e < F->ss[t[p] + 1]; e++) { int q = pos[F->sv[e]]; if (q >= s2 && q < e2) return 0; }
+    }
+    return 1;
+}
+
+// [i, i + len1) and the next len2 exchanged on t of n positions (indices mod n), pos following when given
+static inline void seg_swap(int n, int *t, int *pos, int *buf, int i, int len1, int len2) {
+    for (int q = 0; q < len1 + len2; q++) { int p = i + q; buf[q] = t[p < n ? p : p - n]; }
+    for (int q = 0; q < len2; q++) { int z = buf[len1 + q], p = i + q; if (p >= n) p -= n; t[p] = z; if (pos) pos[z] = p; }
+    for (int q = 0; q < len1; q++) { int z = buf[q], p = i + len2 + q; if (p >= n) p -= n; t[p] = z; if (pos) pos[z] = p; }
+}
+
 // The move: tour ... a a' .. b b' .. c c' ... becomes ... a b' .. c a' .. b c' ..., edges (a, b'), (c, a'), (b, c') for
 // (a, a'), (b, b'), (c, c'). From each a: b' among a's out-candidates, c among a''s in-candidates, in the order a < b < c
-// from a. First improvement, a queue of active cities. Returns the change of length.
-static double or3_descend(int n, const double *C, int K, const int *out, const int *in, int *t, int *pos, int *queue,
-                          unsigned char *active, int *buf, long *work) {
+// from a. First improvement, a queue of active cities. F: NULL on a tour; on a path (its first and last city fixed), the
+// precedences a move must keep. Returns the change of length.
+static double seg_descend(int n, const double *C, int K, const int *out, const int *in, const SopFeas *F, int *t, int *pos,
+                          int *queue, unsigned char *active, int *buf, long *work) {
     double total = 0.0;
     int head = 0, count = n;
     for (int i = 0; i < n; i++) { queue[i] = t[i]; active[t[i]] = 1; }
     while (count > 0) {
         const int a = queue[head]; head = head + 1 == n ? 0 : head + 1; count--; active[a] = 0;
-        const int pa = pos[a], a1 = t[pa + 1 == n ? 0 : pa + 1];
+        const int pa = pos[a];
+        if (F && pa > n - 4) continue;
+        const int a1 = t[pa + 1 == n ? 0 : pa + 1];
         int done = 0;
         for (int k1 = 0; k1 < K && !done; k1++) {
             const int b1 = out[a * K + k1];
             const double g1 = C[(long)a * n + a1] - C[(long)a * n + b1];
             if (g1 <= 0.0) break;   // out-candidates by length: no later one gains
-            const int rb1 = (pos[b1] - pa + n) % n;   // b' at offset rb1 from a, past a' (rb1 >= 2)
-            if (rb1 < 2) continue;
+            const int rb1 = F ? pos[b1] - pa : (pos[b1] - pa + n) % n;   // b' at offset rb1 from a, past a' (rb1 >= 2)
+            if (rb1 < 2 || (F && pos[b1] > n - 2)) continue;
             const int b = t[pos[b1] == 0 ? n - 1 : pos[b1] - 1];
             const double g2 = g1 + C[(long)b * n + b1];
             (*work)++;
             for (int k2 = 0; k2 < K; k2++) {
                 const int c = in[a1 * K + k2];
-                const int rc = (pos[c] - pa + n) % n;
-                if (rc < rb1 || rc == 0) continue;   // c on b' .. (the city before a)
+                const int rc = F ? pos[c] - pa : (pos[c] - pa + n) % n;
+                if (rc < rb1 || rc == 0 || (F && pos[c] > n - 2)) continue;   // c on b' .. (the city before a)
                 const int c1 = t[pos[c] + 1 == n ? 0 : pos[c] + 1];
                 const double d = C[(long)c * n + a1] + C[(long)b * n + c1] - C[(long)c * n + c1] - g2;
-                if (d < -1e-9) {   // apply: positions pa+1 .. : a' .. b (len1), b' .. c (len2) swapped
-                    const int len1 = rb1 - 1, len2 = rc - rb1 + 1;
-                    for (int q = 0; q < len1 + len2; q++) buf[q] = t[(pa + 1 + q) % n];
-                    for (int q = 0; q < len2; q++) { int z = buf[len1 + q]; int p = (pa + 1 + q) % n; t[p] = z; pos[z] = p; }
-                    for (int q = 0; q < len1; q++) { int z = buf[q]; int p = (pa + 1 + len2 + q) % n; t[p] = z; pos[z] = p; }
-                    *work += len1 + len2;
+                if (d < -1e-9 && (!F || sop_feasible(F, t, pos, pa + 1, rb1 - 1, rc - rb1 + 1))) {
+                    seg_swap(n, t, pos, buf, pa + 1, rb1 - 1, rc - rb1 + 1);   // a' .. b and b' .. c swapped
+                    *work += rc;
                     total += d;
                     const int touch[6] = {a, a1, b, b1, c, c1};
                     for (int q = 0; q < 6; q++) if (!active[touch[q]]) { active[touch[q]] = 1; queue[(head + count) % n] = touch[q]; count++; }
@@ -51,6 +76,34 @@ static double or3_descend(int n, const double *C, int K, const int *out, const i
     return total;
 }
 
+// The or-opt scan of the segment [i, i + L) on the path t[0 .. m) (its ends fixed; C is nc x nc): moved after
+// [i + L, k] for k forward to m - 2, then before [j, i) for j back to 1. The pricer's grow(P, i, L, k) admits the city
+// at k into the stretch crossed (k > i forward, k < i back; 0 ends that direction: no longer move is feasible or
+// gains), its keep(P, i, L, k, d) judges the move of length change d. The first move kept is applied (pos following
+// when given) and d added to *dd; returns 1 then.
+static inline int seg_oropt(int m, const double *C, int nc, int *t, int *pos, int *buf, int i, int L,
+                            int (*grow)(void *, int, int, int), int (*keep)(void *, int, int, int, double), void *P,
+                            long *work, double *dd) {
+#define SEG_D(x, y) C[(long)(x) * nc + (y)]
+    const int pp = t[i - 1], a1 = t[i], b = t[i + L - 1], b1 = t[i + L];
+    for (int k = i + L; k <= m - 2; k++) {   // forward: [i, i + L) after [i + L, k]
+        const int v = t[k], c1 = t[k + 1];
+        if (!grow(P, i, L, k)) break;
+        (*work)++;
+        const double d = SEG_D(pp, b1) + SEG_D(v, a1) + SEG_D(b, c1) - SEG_D(pp, a1) - SEG_D(b, b1) - SEG_D(v, c1);
+        if (keep(P, i, L, k, d)) { seg_swap(m, t, pos, buf, i, L, k - i - L + 1); *dd += d; return 1; }
+    }
+    for (int j = i - 1; j >= 1; j--) {   // back: [i, i + L) before [j, i)
+        const int u = t[j], p0 = t[j - 1];
+        if (!grow(P, i, L, j)) break;
+        (*work)++;
+        const double d = SEG_D(p0, a1) + SEG_D(b, u) + SEG_D(pp, b1) - SEG_D(p0, u) - SEG_D(pp, a1) - SEG_D(b, b1);
+        if (keep(P, i, L, j, d)) { seg_swap(m, t, pos, buf, j, i - j, L); *dd += d; return 1; }
+    }
+    return 0;
+#undef SEG_D
+}
+
 // kicks iterations of: the best tour (t_io, the city at each position; L its length on C) cut at three random places and
 // its four segments reconnected A C B D (the double bridge), descended, kept when not longer. out, in: n x K cities by
 // C[i, j] ascending (out) and C[j, i] ascending (in). work: chains of the descent plus cities moved, added to.
@@ -61,7 +114,7 @@ double pfa_tour_or3(int n, const double *C, int K, const int *out, const int *in
     uint64_t rng = seed | 1;
     if (kicks == 0) {   // a descent of the given tour
         for (int i = 0; i < n; i++) pos[t_io[i]] = i;
-        L += or3_descend(n, C, K, out, in, t_io, pos, queue, active, buf, work);
+        L += seg_descend(n, C, K, out, in, NULL, t_io, pos, queue, active, buf, work);
     }
     for (int it = 0; it < kicks; it++) {
         int p[3];
@@ -77,7 +130,7 @@ double pfa_tour_or3(int n, const double *C, int K, const int *out, const int *in
         for (int i = p[2]; i < n; i++) t[m++] = t_io[i];
         double Lt = 0.0;
         for (int i = 0; i < n; i++) { pos[t[i]] = i; Lt += C[(long)t[i] * n + t[i + 1 == n ? 0 : i + 1]]; }
-        Lt += or3_descend(n, C, K, out, in, t, pos, queue, active, buf, work);
+        Lt += seg_descend(n, C, K, out, in, NULL, t, pos, queue, active, buf, work);
         if (Lt <= L + 1e-9) { L = Lt; memcpy(t_io, t, sizeof(int) * n); }
     }
     free(t); free(pos); free(queue); free(buf); free(active);

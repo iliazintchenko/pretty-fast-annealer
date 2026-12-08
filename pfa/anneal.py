@@ -510,21 +510,10 @@ _lib.pfa_pcen_best.argtypes = [ctypes.c_void_p, _u8]
 _lib.pfa_pcen_best.restype = ctypes.c_long
 _lib.pfa_pcen_books.argtypes = [ctypes.c_void_p, _i64]
 _lib.pfa_pcen_free.argtypes = [ctypes.c_void_p]
-_RO_DATA = [ctypes.c_int] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
-_lib.pfa_ro_new.argtypes = _RO_DATA + [ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_long]
-_lib.pfa_ro_new.restype = ctypes.c_void_p
-_lib.pfa_ro_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_ro_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_ro_work.restype = ctypes.c_long
-_lib.pfa_ro_books.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_ro_best.argtypes = [ctypes.c_void_p, _i32]
-_lib.pfa_ro_best.restype = ctypes.c_long
-_lib.pfa_ro_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_ro_slice.restype = ctypes.c_long
-_lib.pfa_ro_fold.argtypes = [ctypes.c_void_p, _i32, ctypes.c_long]
-_lib.pfa_ro_fold.restype = ctypes.c_int
-_lib.pfa_ro_check.argtypes = _RO_DATA + [_i32]
-_lib.pfa_ro_check.restype = ctypes.c_long
+# nurse rostering (roster.c): the data, then the annealing's walk, its fold and the check
+_RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
+_bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("check", _RO_DATA + [_i32], _L))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
@@ -1110,10 +1099,21 @@ def _check_budget(num_steps, seed, cpu_limit):
         raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
 
 
+def _end(cpu_limit, t0):
+    """_drive's end: with cpu_limit > 0, process CPU since t0 at or past it."""
+    return lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
+
+
 def _clock(unit, cpu_limit, t0):
-    """_drive's unit, and with cpu_limit > 0 its end (process CPU since t0) read after each sixteenth of a nominal second."""
-    return dict(unit=float(unit), end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
-                piece=unit / 16 if cpu_limit > 0 else 0)
+    """_drive's unit, and with cpu_limit > 0 its end (_end) read after each sixteenth of a nominal second."""
+    return dict(unit=float(unit), end=_end(cpu_limit, t0), piece=unit / 16 if cpu_limit > 0 else 0)
+
+
+def _kick_walk(kick, walk=None, keep=None):
+    """The loop's two moves on a path or tour, a pull each: kick(best, rng) and walk(best, rng) each give (e, t), kept by
+    keep(energy, best, e, t, rng) -> (energy, state) (default: t when e is lower); no walk: the kick alone."""
+    keep = keep or (lambda energy, best, e, t, rng: (e, t) if e < energy else (energy, best))
+    return [_Move(lambda energy, best, rng, f=f: keep(energy, best, *f(best, rng), rng) + (1,)) for f in (kick, walk) if f]
 
 
 def _walk_books(hs, books, keys, size=0):
@@ -3296,13 +3296,11 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
             t = np.empty(2 * n, dtype=np.int32); t[0::2] = o; t[1::2] = o + n
             return e, t, used
         return energy, best, used
-    t = _tour_loop(problem, num_steps, seed, (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None,
-                   [_Move(or3)])
+    t = _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0), [_Move(or3)])
     return _atsp_order(t, n).astype(np.int64)
 
 
 SOP_KICKS = 200   # sop()'s kicks per pull of its iterated segment-swap descent
-SOP_WALK = 0.8    # a walk takes the best path's next city, when it may come next, with this probability
 
 
 def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
@@ -3314,7 +3312,7 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     exhaustive or-opt pass (up to three cities moved either way, each city passed over checked once).
     Loop, two moves shared by falls: kicks of the best (a feasible double bridge, descended, kept when not longer;
     SOP_KICKS a pull) and tour()'s walk restart (each next city the best path's when it may come next, with
-    probability SOP_WALK, else one of the three nearest that may), descended. num_steps is the budget in pulls;
+    probability WALK_SHARE, else one of the three nearest that may), descended. num_steps is the budget in pulls;
     cpu_limit > 0 also ends the run after the pull that passes that many seconds of process CPU. Returns the path (int64).
     """
     t0 = time.process_time()
@@ -3358,7 +3356,7 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
         left[imm[:, 0]] -= 1
         for p in range(1, n):
             cur = t[p - 1]
-            if nxt is not None and not placed[nxt[cur]] and left[nxt[cur]] == 0 and rng.random() < SOP_WALK:
+            if nxt is not None and not placed[nxt[cur]] and left[nxt[cur]] == 0 and rng.random() < WALK_SHARE:
                 v = int(nxt[cur])
             else:
                 ready = np.flatnonzero((left == 0) & ~placed)
@@ -3378,25 +3376,21 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     best = walk(rng)
     energy = descend(best, 0, rng)
 
-    def kicked(energy, best, rng):
+    def kick(best, rng):
         t = best.copy()
-        e = descend(t, SOP_KICKS, rng)
-        return (e, t, 1) if e < energy else (energy, best, 1)
+        return descend(t, SOP_KICKS, rng), t
 
-    def walked(energy, best, rng):
+    def walked(best, rng):
         t = walk(rng, best)
-        e = descend(t, 0, rng)
-        return (e, t, 1) if e < energy else (energy, best, 1)
+        return descend(t, 0, rng), t
 
-    end = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
-    return _drive((energy, best, 1), [_Move(kicked), _Move(walked)], num_steps, rng, end=end)[1].astype(np.int64)
+    return _drive((energy, best, 1), _kick_walk(kick, walked), num_steps, rng, end=_end(cpu_limit, t0))[1].astype(np.int64)
 
 
 TSPTW_KICKS = 200    # tsptw()'s kicks per pull of its iterated descent
 TSPTW_SPAN = 20      # a kick swaps two adjacent segments of 1 .. TSPTW_SPAN cities
 TSPTW_TARGET = 0.3   # the time-warp penalty steered towards this share of descents ending without warp
 TSPTW_SWAP = 1       # 1: the exchange of two cities as a third move of the descent
-TSPTW_WALK = 0.8     # a walk takes the best tour's next city with this probability
 
 
 def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
@@ -3410,7 +3404,7 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     rearranges; the time warp is a soft constraint under a penalty that the loop steers towards TSPTW_TARGET of descents ending without warp. Loop, two
     moves shared by falls: kicks of the best (a double bridge of short segments, TSPTW_KICKS a pull, descended, kept
     when the penalised length is not higher) and tour()'s walk restart (the best's next city with probability
-    TSPTW_WALK, else one of the three that can start soonest), descended. The best is the least time warp, then the
+    WALK_SHARE, else one of the three that can start soonest), descended. The best is the least time warp, then the
     least length. num_steps is the budget in pulls; cpu_limit > 0 also ends the run after the pull that passes that many
     seconds of process CPU. Returns the cities' order from city 0 (int64); it keeps time warp only when the run met no
     tour without.
@@ -3443,7 +3437,7 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
         now = W[0, 0]
         for p in range(1, n):
             cur = t[p - 1]
-            if not placed[nxt[cur]] and rng.random() < TSPTW_WALK:
+            if not placed[nxt[cur]] and rng.random() < WALK_SHARE:
                 v = int(nxt[cur])
             else:
                 left = np.flatnonzero(~placed)
@@ -3457,18 +3451,15 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     first = np.concatenate([[0], 1 + np.lexsort((W[1:, 0], W[1:, 1]))]).astype(np.int32)   # by due time
     energy = ils(first, 0, rng)
 
-    def kicked(energy, best, rng):
+    def kick(best, rng):
         t = best.copy()
-        e = ils(t, TSPTW_KICKS, rng)
-        return (e, t, 1) if e < energy else (energy, best, 1)
+        return ils(t, TSPTW_KICKS, rng), t
 
-    def walked(energy, best, rng):
+    def walked(best, rng):
         t = walk(rng, best)
-        e = ils(t, 0, rng)
-        return (e, t, 1) if e < energy else (energy, best, 1)
+        return ils(t, 0, rng), t
 
-    end = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
-    return _drive((energy, first, 1), [_Move(kicked), _Move(walked)], num_steps, rng, end=end)[1].astype(np.int64)
+    return _drive((energy, first, 1), _kick_walk(kick, walked), num_steps, rng, end=_end(cpu_limit, t0))[1].astype(np.int64)
 
 
 TTP_CYC = 200000     # a walk's first cycle in moves; a cycle without a lower best doubles the next
@@ -3662,19 +3653,16 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
                     e, t = ef, tf
         return (e, t) if e < energy else (energy, best)
 
-    def kicked(energy, best, rng):   # the best kicked and descended
+    def kick(best, rng):   # the best kicked and descended
         t = best.copy()
         _lib.pfa_gtsp_kick(m, x, y, rm, cs, cv, cl, t, min(k, m - 1), int(rng.integers(1, 2**63)))
-        e, t = local(t)
-        return fold(energy, best, e, t, rng) + (1,)
+        return local(t)
 
-    def walked(energy, best, rng):   # tour()'s restart on the clusters: a walk biased to the best's order, descended
-        e, t = from_order(clusters_tour.walk(rng, np.ascontiguousarray(cl[best])))
-        return fold(energy, best, e, t, rng) + (1,)
+    def walked(best, rng):   # tour()'s restart on the clusters: a walk biased to the best's order, descended
+        return from_order(clusters_tour.walk(rng, np.ascontiguousarray(cl[best])))
 
-    end = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
-    moves = [_Move(kicked)] + ([_Move(walked)] if clusters_tour and GTSP_WALK else [])
-    return _drive((energy, best, 1), moves, num_steps, rng, end=end)[1].astype(np.int64)
+    moves = _kick_walk(kick, walked if clusters_tour and GTSP_WALK else None, fold)
+    return _drive((energy, best, 1), moves, num_steps, rng, end=_end(cpu_limit, t0))[1].astype(np.int64)
 
 
 def _tour_loop(problem, num_steps, seed, end=None, extra=()):
@@ -4157,7 +4145,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
         return 0.0, [[] for _ in range(vehicles)]
     rng = np.random.default_rng(seed)
     t0 = time.process_time()
-    stop = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
+    stop = _end(cpu_limit, t0)
     if cpu_limit > 0:   # the limit, read after every restart, bounds the restarts: the pool grows as they are made
         problem.made = 0
     _drive((np.inf, None, 0), [_Move(_pool_step(problem, 1 if cpu_limit > 0 else min(10, num_steps)))], num_steps, rng, end=stop)
@@ -4400,9 +4388,9 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     rl.pre, rl.R, rl.cost, rl.budget, rl.pull = "fjsp", R, cost, num_steps, min(10, num_steps)
     t0 = time.process_time()
     try:
-        _drive((np.inf, None, 0), [_Move(rl.relink_go, take=rl.relink_take, cut=True)], 2**63, rng, unit=SHOP_UNIT,
-               end=lambda: rl.restarts >= num_steps or (cpu_limit > 0 and time.process_time() - t0 >= cpu_limit),
-               piece=SHOP_UNIT / 16 if cpu_limit > 0 else 0)
+        clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
+        _drive((np.inf, None, 0), [_Move(rl.relink_go, take=rl.relink_take, cut=True)], 2**63, rng,
+               end=lambda: rl.restarts >= num_steps or cpu(), **clk)
         st = np.zeros(4, dtype=np.int64)
         _lib.pfa_fjsp_relink_stats(R, st)
     finally:
@@ -5740,8 +5728,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(target),
-                      unit=float(HP_UNIT), books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
-                      piece=HP_UNIT / 16 if cpu_limit > 0 else 0, lanes=lane if HP_LANES else None)
+                      books=log, lanes=lane if HP_LANES else None, **_clock(HP_UNIT, cpu_limit, t0))
         walks = []
         for g in hs:
             b6 = np.zeros(8, dtype=np.int64); _lib.pfa_hp_books(g, b6)
@@ -6229,9 +6216,8 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
         b = _lib.pfa_ro_best(hs[0], bx)
         e, x = (np.inf, None) if b >= NONE else (float(b), bx)
         if e > goal:
-            e, x = _drive((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, int(num_steps), None, target=float(goal), unit=float(RO_UNIT),
-                          books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
-                          lanes=lane, piece=RO_UNIT / 16 if cpu_limit > 0 else 0)
+            e, x = _drive((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, int(num_steps), None, target=float(goal), books=log,
+                          lanes=lane, **_clock(RO_UNIT, cpu_limit, t0))
         walks = []
         for g in hs:
             b7 = np.zeros(7, dtype=np.int64); _lib.pfa_ro_books(g, b7)
@@ -6793,9 +6779,8 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
 
     out = {}
     try:
-        e, x = _drive((np.inf, None, 0), lanes(0), int(num_steps), None, target=float(stop), unit=float(PCEN_UNIT * n * m), books=out,
-                      end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lanes,
-                      piece=PCEN_UNIT * n * m / 16 if cpu_limit > 0 else 0)
+        e, x = _drive((np.inf, None, 0), lanes(0), int(num_steps), None, target=float(stop), books=out, lanes=lanes,
+                      **_clock(PCEN_UNIT * n * m, cpu_limit, t0))
         walks = []
         for h in hs:
             b6 = np.zeros(6, dtype=np.int64); _lib.pfa_pcen_books(h, b6)
