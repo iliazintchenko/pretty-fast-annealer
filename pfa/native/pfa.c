@@ -48,6 +48,7 @@
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
 //   timetable.c            course timetabling (ITC2007 CB-CTT): annealing over moves, swaps and Kempe chains, the fold, pfa_tt_*()
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
+//   cflp.c                 capacitated facility location: single-source assignment tabu search, pfa_cflp_*(); multi-source open-set search over exact transportation, pfa_cflms_*()
 //   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
 // The first three kernels include their pass over memory for the chosen path, spin_<path>.c, categorical_<path>.c or
@@ -213,6 +214,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "binpack.c"
 #include "timetable.c"
 #include "uflp.c"
+#include "cflp.c"
 #include "steiner.c"
 #include "mip01.c"
 #include "presolve.c"

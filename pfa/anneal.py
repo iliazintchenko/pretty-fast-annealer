@@ -509,6 +509,24 @@ _lib.pfa_pmed_slice.restype = ctypes.c_long
 _lib.pfa_pmed_swap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_pmed_swap.restype = ctypes.c_int
 _lib.pfa_pmed_state.argtypes = [ctypes.c_void_p, _u8, _i64, _i64]
+# capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
+# open-set walk over exact transportation
+_V = ctypes.c_void_p
+_lib.pfa_cflp_new.argtypes = [ctypes.c_int, ctypes.c_int, _i64, _i64, _i64, _i64, _i32, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
+                              ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_double]   # n, m, f, s, d, c, near, K, Ks, rnear CSR, byf, seed, tenure, target
+_lib.pfa_cflp_new.restype = _V
+for _nm, _a, _r in (("free", [_V], None), ("work", [_V], ctypes.c_long), ("best", [_V, _V], ctypes.c_long), ("books", [_V, _V], None),
+                    ("stop", [_V, ctypes.c_long], None), ("load", [_V, _i32], None), ("random", [_V], None),
+                    ("slice", [_V, ctypes.c_long], ctypes.c_long), ("descend", [_V, ctypes.c_int, ctypes.c_int], ctypes.c_long),
+                    ("kick", [_V, ctypes.c_int, ctypes.c_int], ctypes.c_int), ("fold", [_V, _i32, _V, _V], ctypes.c_double)):
+    getattr(_lib, "pfa_cflp_" + _nm).argtypes = _a; getattr(_lib, "pfa_cflp_" + _nm).restype = _r
+_lib.pfa_cflms_new.argtypes = [ctypes.c_int, ctypes.c_int, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int]   # ..., seed, tenure, exact solves a step
+_lib.pfa_cflms_new.restype = _V
+for _nm, _a, _r in (("free", [_V], None), ("work", [_V], ctypes.c_long), ("best", [_V, _V], ctypes.c_double), ("load", [_V, _u8], None),
+                    ("random", [_V], None), ("flows", [_V, _u8, _i64], ctypes.c_double), ("stop", [_V, ctypes.c_long], None),
+                    ("slice", [_V, ctypes.c_long], ctypes.c_double), ("descend", [_V, ctypes.c_int, ctypes.c_int], ctypes.c_double),
+                    ("kick", [_V, ctypes.c_int, ctypes.c_int], ctypes.c_int)):
+    getattr(_lib, "pfa_cflms_" + _nm).argtypes = _a; getattr(_lib, "pfa_cflms_" + _nm).restype = _r
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, ctypes.c_uint64, ctypes.c_int,
@@ -5629,6 +5647,239 @@ class _Locate:
         if fold:
             out.update(folds=fb[0], hybrids=fb[1], fbest=fb[2])
         return cost, x.astype(np.int64), out
+
+
+CFLP_NEAR, CFLP_SWAPK = 20, 5    # single source: a customer's shifts go to its CFLP_NEAR cheapest facilities, its swaps to its CFLP_SWAPK cheapest
+CFLP_TMIN, CFLP_TMAX = 5, 15    # the tabu tenure, uniform in [CFLP_TMIN, CFLP_TMAX] steps
+CFLP_TARGET = 0.2               # the overflow penalty steered towards this share of feasible steps
+CFLP_UNIT = 10                  # the loop's nominal second: CFLP_UNIT x n x m counted work
+CFLP_KMIN, CFLP_KMAX = 1, 3     # the kick's length: random facility closings and openings
+CFLP_STALL, CFLP_CAP = 50, 2000  # a descent ends after CFLP_STALL steps without a new best, or at CFLP_CAP steps
+CFLP_ELITE, CFLP_PAIR = 10, 2   # the fold lane's elite, and of every 4 iterations with it full, those that fold two members
+CFLP_EXACT = 4                  # multi-source: the screened flips solved exactly each step
+CFLP_RELAX = 0.5                # single source: > 0, a lane spends this share of its slices on the multi-source walk and descends from its open sets
+CFLP_RELAX_LANE = 3             # that lane (1 to 3)
+CFLP_MSTALL = 10                # multi-source: a descent's stall in steps
+
+
+def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, num_steps: int = 10_000_000_000, seed: int = 42,
+         cpu_limit: float = 0.0, target: float | None = None, books: dict | None = None):
+    """
+    Capacitated facility location: n facilities, open_costs[i] the cost of opening facility i and capacities[i] its
+    capacity; m customers with demands[j] > 0; costs an n x m array, costs[i, j] the cost of serving all of customer j's
+    demand from facility i. Every value a non-negative integer below 2^40. Opening plus serving cost is minimised with
+    each facility's load within its capacity.
+    single_source: each customer served whole by one facility. The state is the assignment; a facility is open while it
+    serves someone. Loads may exceed capacities under a penalty steered towards CFLP_TARGET feasible steps (the routes'
+    and 0-1 programs' steering). A walk is a tabu search over shifts (to a customer's CFLP_NEAR cheapest facilities),
+    swaps (one side to its CFLP_SWAPK cheapest), closing a facility (its customers ejected one by one to their cheapest
+    open facility under the penalty) and opening one (customers pulled in while each pull pays), each priced exactly;
+    a tabu move that makes a feasible state below the walk's best is taken. Lane 1 is the kick (from the run's best,
+    CFLP_KMIN to CFLP_KMAX random facility closings or openings, then a descent); lane 2 the fold: random starts
+    descended and offered to an elite of distinct feasible states, each folded with a member both ways, pairs of
+    members folded. The fold takes every group of differently assigned customers, grouped by the facilities they
+    touch (so a group gives each of its facilities the other state's load and count exactly), that the other state
+    has lower; a hybrid is descended. Lane CFLP_RELAX_LANE (with CFLP_RELAX > 0) runs the multi-source walk below for
+    CFLP_RELAX of its slices; each new best open set's flows, each customer at its largest, are descended single-source,
+    else a kick from the lane's own best. Every start is a greedy open set (facilities priced by opening cost plus the
+    unserved customers they would take, cheapest a unit first, over the demand taken; one of the 3 least opened at
+    random) with the customers, largest first, at their cheapest open facility with room.
+    Multi-source (single_source False): a customer's demand may be split. The state is the open set; for a fixed open
+    set the serving cost is the transportation problem, solved exactly (costs per unit of demand c_ij / d_j; overflow
+    pushed along shortest residual paths). A walk is a flip tabu search: every flip screened by an estimate from the
+    current flows, the CFLP_EXACT best admissible solved exactly, the best taken, from the greedy open set. Lane 1 is
+    the kick (random flips from the run's best, a descent); no fold.
+    Both run under the one loop in lanes (fresh walks open as in locate). num_steps: the budget in counted work; a run
+    is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU.
+    target: ends the run at the end of the slice in which the best reaches it.
+    Returns, single source, (cost, assign): assign[j] customer j's facility; multi-source, (cost, open, flows): flows an
+    n x m array of units of demand, cost a float (a unit's cost is fractional). Both are checked: loads within the
+    capacities, every demand met, the cost recomputed. books, a dict when given, gets "spent", "log", "lanes".
+    """
+    f, s, d, c = (np.asarray(v) for v in (open_costs, capacities, demands, costs))
+    if f.ndim != 1 or s.shape != f.shape or d.ndim != 1 or c.shape != (len(f), len(d)) or len(f) < 1 or len(d) < 1:
+        raise ValueError("open_costs, capacities: n values; demands: m values; costs: n x m")
+    for v in (f, s, d, c):
+        if v.dtype.kind not in "iu" or (v < 0).any() or v.max() >= 2**40:
+            raise ValueError("every value must be a non-negative integer below 2^40")
+    if (d == 0).any():
+        raise ValueError("demands must be positive")
+    if int(s.sum()) < int(d.sum()) or (single_source and int(d.max()) > int(s.max())):
+        raise ValueError("no feasible assignment: the capacities cannot hold the demand")
+    if num_steps < 1:
+        raise ValueError("num_steps must be at least 1")
+    if not 0 <= int(seed) < 2**32:
+        raise ValueError("seed must be in 0 .. 2^32 - 1")
+    if not 0 <= cpu_limit < np.inf:
+        raise ValueError("cpu_limit must be a finite number of seconds >= 0")
+    n, m = c.shape
+    f, s, d = (np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d))
+    C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
+    t0 = time.process_time()
+    hs, owns, elite, hms = [], [], [], []
+    ss = bool(single_source)
+    pre = "pfa_cflp_" if ss else "pfa_cflms_"
+    L = lambda nm: getattr(_lib, pre + nm)
+    if ss:
+        K, Ks = min(n, CFLP_NEAR), min(n, CFLP_SWAPK)
+        order = np.argsort(c, axis=0, kind="stable")[:K].T   # m x K: each customer's K cheapest
+        near = np.ascontiguousarray(order.ravel(), dtype=np.int32)
+        ii, jj = order.ravel(), np.repeat(np.arange(m), K)
+        o = np.lexsort((c[ii, jj], ii))   # by facility, then by cost
+        rn = np.ascontiguousarray(jj[o], dtype=np.int32)
+        rnp = np.ascontiguousarray(np.concatenate([[0], np.cumsum(np.bincount(ii, minlength=n))]), dtype=np.int32)
+    byf = np.ascontiguousarray(np.argsort(c / d[None, :], axis=1, kind="stable").ravel(), dtype=np.int32)   # each facility's customers by cost a unit
+    new = (lambda k: _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET)) if ss \
+        else (lambda k: _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT))
+
+    def state(h):
+        if ss:
+            x = np.zeros(m, dtype=np.int32); v = L("best")(h, x.ctypes.data); return (float(v) if v < 1 << 60 else np.inf), x
+        x = np.zeros(n, dtype=np.uint8); v = L("best")(h, x.ctypes.data); return float(v), x
+
+    def opened(k):
+        h = new(k)
+        if not ss:
+            _lib.pfa_cflms_random(h)
+        hs.append(h); owns.append(np.inf); return h, len(hs) - 1
+
+    def walk(k):
+        h, i = opened(k)
+
+        def go(e, x, rng, left):
+            w0 = L("work")(h); L("slice")(h, max(1, int(left))); v, y = state(h)
+            owns[i] = min(owns[i], v)
+            return (v, y, int(L("work")(h) - w0)) if v < e else (e, x, int(L("work")(h) - w0))
+        return [_Move(go, cut=True, own=lambda: owns[i])]
+
+    def kicker():
+        h, i = opened(3)
+
+        def go(e, x, rng, left):
+            w0, bx, be = L("work")(h), x, e
+            while True:
+                if bx is not None:
+                    L("load")(h, bx); L("kick")(h, CFLP_KMIN, CFLP_KMAX)
+                L("descend")(h, CFLP_STALL if ss else CFLP_MSTALL, CFLP_CAP); v, y = state(h)
+                if v < be:
+                    be, bx = v, y
+                if L("work")(h) - w0 >= left:
+                    break
+            owns[i] = min(owns[i], be)
+            return be, bx, int(L("work")(h) - w0)
+        return [_Move(go, cut=True, own=lambda: owns[i])]
+
+    def folder():
+        h, i = opened(7)
+        rr, ng, nt = np.random.default_rng([int(seed), 7]), ctypes.c_int(), ctypes.c_int()
+
+        def offer(v, y):
+            if v == np.inf or any(np.array_equal(y, q) for _, q in elite):
+                return
+            if len(elite) < CFLP_ELITE:
+                elite.append((v, y))
+            elif v < max(q[0] for q in elite):
+                j = min((k for k in range(len(elite)) if elite[k][0] >= v), key=lambda k: int(np.count_nonzero(elite[k][1] != y)))
+                elite[j] = (v, y)
+
+        def folded(a, b, tried):
+            _lib.pfa_cflp_load(h, a)
+            if _lib.pfa_cflp_fold(h, b, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
+                _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP); tried.append(state(h))
+
+        def go(e, x, rng, left):
+            w0, bx, be = _lib.pfa_cflp_work(h), x, e
+            left = max(1, int(left)); _lib.pfa_cflp_stop(h, w0 + left)
+            over = lambda: _lib.pfa_cflp_work(h) - w0 >= left
+            while not over():
+                tried = []
+                if len(elite) == CFLP_ELITE and rr.integers(4) < CFLP_PAIR:
+                    a, b = rr.choice(len(elite), 2, replace=False)
+                    folded(elite[a][1], elite[b][1], tried); folded(elite[b][1], elite[a][1], tried)
+                else:
+                    _lib.pfa_cflp_random(h); _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP); o = state(h); tried.append(o)
+                    if elite and o[0] < np.inf and not over():
+                        g = elite[int(rr.integers(len(elite)))][1]
+                        folded(o[1], g, tried); folded(g, o[1], tried)
+                for v, y in tried:
+                    offer(v, y); owns[i] = min(owns[i], v)
+                    if v < be:
+                        be, bx = v, y
+            return be, bx, int(_lib.pfa_cflp_work(h) - w0)
+        return [_Move(go, cut=True, own=lambda: owns[i])]
+
+    def relaxer():   # the multi-source walk's best open set, its flows rounded (each customer to its largest), descended single-source
+        hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (11 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
+        _lib.pfa_cflms_random(hm); hms.append(hm)
+        h, i = opened(13)
+        st = dict(open=None, bx=None, be=np.inf)
+        work = lambda: _lib.pfa_cflms_work(hm) + _lib.pfa_cflp_work(h)
+
+        def go(e, x, rng, left):
+            w0, bx, be = work(), x, e
+            _lib.pfa_cflms_slice(hm, max(1, int(left * CFLP_RELAX)))
+            o = np.zeros(n, dtype=np.uint8); _lib.pfa_cflms_best(hm, o.ctypes.data)
+            while True:
+                if st["open"] is None or not np.array_equal(o, st["open"]):
+                    st["open"] = o; fl = np.zeros(n * m, dtype=np.int64); _lib.pfa_cflms_flows(hm, o, fl)
+                    _lib.pfa_cflp_load(h, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
+                elif st["bx"] is not None:
+                    _lib.pfa_cflp_load(h, st["bx"]); _lib.pfa_cflp_kick(h, CFLP_KMIN, CFLP_KMAX)
+                _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP); v, y = state(h)
+                if v < st["be"]:
+                    st["be"], st["bx"] = v, y
+                if v < be:
+                    be, bx = v, y
+                if work() - w0 >= left:
+                    break
+            owns[i] = min(owns[i], st["be"])
+            return be, bx, int(work() - w0)
+        return [_Move(go, cut=True, own=lambda: owns[i])]
+
+    special = {1: kicker}
+    if ss:   # the kick, the fold and the relaxation's open sets in lanes 1 to 3 (the relaxation's at CFLP_RELAX_LANE)
+        moves = [kicker, folder]
+        if CFLP_RELAX > 0:
+            moves.insert(CFLP_RELAX_LANE - 1, relaxer)
+        special = {k + 1: g for k, g in enumerate(moves)}
+
+    def lane(k):
+        if k in special:
+            return special[k]()
+        return walk(k - sum(j < k for j in special))
+
+    bk = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, unit=float(CFLP_UNIT * n * m), books=bk,
+                      end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane,
+                      piece=CFLP_UNIT * n * m / 16 if cpu_limit > 0 else 0)
+        if x is None:
+            raise RuntimeError("no feasible state found within the budget")
+        if not ss:
+            flows = np.zeros(n * m, dtype=np.int64); cost = _lib.pfa_cflms_flows(hs[0], np.ascontiguousarray(x, dtype=np.uint8), flows)
+    finally:
+        for g in hs:
+            L("free")(g)
+        for g in hms:
+            _lib.pfa_cflms_free(g)
+    out = dict(spent=bk["spent"], log=bk["log"], lanes=bk.get("lanes"))
+    if books is not None:
+        books.update(out)
+    if ss:
+        a = x.astype(np.int64); load = np.bincount(a, weights=d, minlength=n)
+        if (load > s).any():
+            raise RuntimeError("a load exceeds its capacity")
+        cost = int(f[np.unique(a)].sum() + c[a, np.arange(m)].astype(np.int64).sum())
+        if cost != int(e):
+            raise RuntimeError(f"the assignment costs {cost}, the search's best {e}")
+        return cost, a
+    X = flows.reshape(n, m); op = x.astype(np.int64)
+    if (X.sum(axis=0) != d).any() or (X.sum(axis=1) > s).any() or (X[op == 0] != 0).any():
+        raise RuntimeError("the flows do not meet the demand within the open capacities")
+    cost2 = float(f[op == 1].sum() + (X * (c / d[None, :])).sum())
+    if abs(cost2 - e) > 1e-6 * max(1.0, abs(e)) or abs(cost - e) > 1e-6 * max(1.0, abs(e)):
+        raise RuntimeError(f"the flows cost {cost2}, the search's best {e}")
+    return float(e), op, X
 
 
 STEINER_UNIT = 1e8             # the loop's nominal second in counted work (about a second)

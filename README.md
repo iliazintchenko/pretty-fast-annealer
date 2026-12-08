@@ -564,6 +564,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   is counted work over all lanes; `cpu_limit` > 0 also ends the run after that many seconds of process CPU
   (machine-dependent, early in a threaded caller); `target` ends it once reached, and there is no other bound; `books`
   gets the work, the falls and the lanes' books.
+- `pfa.cflp(open_costs, capacities, demands, costs, *, single_source, num_steps, seed, cpu_limit, target, books)`:
+  capacitated facility location, single- or multi-source: the least cost, the open set and the assignment. Single-
+  source: shift, swap, close and open under tabu with the overflow penalty steered by the loop, a kick lane and an
+  exact-assignment fold lane; multi-source: an open-set walk with the transportation problem solved exactly.
 - `pfa.pmedian(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the least cost and the open set of exactly
   `p` facilities, 1 ≤ `p` ≤ n − 1; the keywords are `locate()`'s.
 
