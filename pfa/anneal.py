@@ -1604,9 +1604,10 @@ LEVEL_SHARE = 0.25   # the coarsest level's share of a cycle's budget; the refin
 LEVEL_FROM = 4.0     # a refinement anneals from beta LEVEL_FROM to LEVEL_TO times its level's scale
 LEVEL_TO = 64.0
 LEVEL_SWEEPS = 2     # sweeps per slice of a refinement
-LEVEL_CYCLE = 140    # steps a variable of one cycle of coarsening and refinement (_levels): the budget buys their number, one at least
+LEVEL_CYCLE = 35     # steps a variable of one cycle of coarsening and refinement (_levels): the budget buys their number, one at least
 LEVEL_WITHIN = 0     # 1: a later cycle pairs only variables at the same value in the best state, and starts from it
 LEVEL_DEPTH = 6      # the longest augmenting path in exchanges; the nearest free variable is sought twice as far
+LEVEL_MEND = 3       # each level's refined state has its fragments moved (_mended), in at most this many passes; 0: not
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -1772,7 +1773,7 @@ def _levels(problem, budget, rng):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
     until a level would hold under LEVEL_MIN variables at some value, solves the coarsest as run() solves a problem
     (_solve) on LEVEL_SHARE of the cycle's budget, then level by level projects the state (a pair's members at the
-    pair's value, the singles at theirs) and refines it (_refine), the levels sharing the rest in proportion to their
+    pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
     sizes. Without LEVEL_WITHIN the cycles are independent; with it, a cycle after the first pairs only variables at the same value in the best state and
     its coarsest solve starts from that state; each cycle's state is folded into the best. Returns the best state."""
     cycles = max(1, budget // (LEVEL_CYCLE * problem.n))
@@ -1795,11 +1796,82 @@ def _levels(problem, budget, rng):
             y[pairs[:, 1]] = x
             y[singles] = values
             x = _refine(p, y, int((cycle - first) * p.n / total), rng)
+            if LEVEL_MEND:
+                x = _mended(p, x)
         if best is None:
             best = x
         else:
             best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
     return best
+
+
+def _mended(problem, x):
+    """x with its fragments moved: a fragment, a connected piece of a value's variables (over attracting couplings) other
+    than its largest, goes whole to the value it couples to most, and as many variables of that value go back, chosen
+    one at a time by the most gain (coupling to the fragment's value less coupling to their own), among those coupled to
+    the fragment's value. A move is kept when it lowers the energy. Fragments are tried smallest first, in passes until
+    none is kept. Returns the state."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+    A = csr_matrix(problem.A)
+    A.data = np.where(A.data > 0, A.data, 0.0)
+    A.eliminate_zeros()
+    ptr, col, w = A.indptr, A.indices, A.data
+    x = x.copy()
+    energy = problem.fields_of(x)[1]
+    for _ in range(LEVEL_MEND):
+        kept = 0
+        pieces = []
+        for a in range(problem.q):
+            S = np.flatnonzero(x == a)
+            if len(S) < 2:
+                continue
+            k, lab = connected_components(A[S][:, S], directed=False)
+            if k < 2:
+                continue
+            sizes = np.bincount(lab)
+            big = np.argmax(sizes)
+            pieces += [(int(sizes[c]), S[lab == c]) for c in range(k) if c != big]
+        for size, C in sorted(pieces, key=lambda p: p[0]):
+            a = int(x[C[0]])
+            if np.any(x[C] != a):
+                continue
+            rows = np.concatenate([col[ptr[v]:ptr[v + 1]] for v in C])
+            wts = np.concatenate([w[ptr[v]:ptr[v + 1]] for v in C])
+            to = np.bincount(x[rows], weights=wts, minlength=problem.q)
+            to[a] = 0.0
+            b = int(np.argmax(to))
+            if to[b] <= 0.0:
+                continue
+            y = x.copy()
+            y[C] = b
+            gain, heap, taken = {}, [], 0
+            def conn(v):
+                c, ww = col[ptr[v]:ptr[v + 1]], w[ptr[v]:ptr[v + 1]]
+                return float(ww[y[c] == a].sum() - ww[y[c] == b].sum())
+            Sa = np.flatnonzero(y == a)
+            front = np.unique(np.concatenate([col[ptr[v]:ptr[v + 1]] for v in Sa])) if len(Sa) else np.empty(0, dtype=col.dtype)
+            for v in front[(y[front] == b) & (x[front] == b)].tolist():
+                gain[v] = conn(v)
+                heapq.heappush(heap, (-gain[v], v))
+            while taken < size and heap:
+                g, v = heapq.heappop(heap)
+                if y[v] != b or -g != gain[v]:
+                    continue
+                y[v] = a
+                taken += 1
+                for u in col[ptr[v]:ptr[v + 1]].tolist():
+                    if y[u] == b and x[u] == b:
+                        gain[u] = conn(u)
+                        heapq.heappush(heap, (-gain[u], u))
+            if taken < size:
+                continue
+            e = problem.fields_of(y)[1]
+            if e < energy:
+                x, energy, kept = y, e, kept + 1
+        if not kept:
+            break
+    return x
 
 
 def _swap_cold_move(problem, rng):

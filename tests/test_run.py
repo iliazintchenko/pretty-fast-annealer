@@ -705,4 +705,17 @@ for name, (A, f, c, T, N, s) in LP.items():
     check(f"levels gate {name}", {"cut table iff a partition": cut == name.startswith("part"), "RUN_LEVELS 1 is the default": anneal.RUN_LEVELS == 1,
                                   "by levels iff a cut table": by_levels == cut, "RUN_LEVELS 0's result off cut tables": cut or eq},
           f"cut table {cut}; by levels {by_levels}; equal to RUN_LEVELS 0 {eq}")
+# fragments moved (_mended): a 20 x 20 grid split in halves, a 3 x 3 square of each half moved into the other, is mended
+# to the clean split; a state without fragments is returned as it is
+A = grid_graph(20, 20)
+problem = anneal._Swap(A, 1.0 - np.eye(2), np.zeros((400, 2)), np.array([200, 200]), 3.0, 0.25)
+clean = (np.arange(400) % 20 >= 10).astype(np.int32)
+x = clean.reshape(20, 20).copy()
+x[8:11, 3:6], x[8:11, 14:17] = 1, 0
+x = x.ravel()
+y = anneal._mended(problem, x)
+check("levels mend", {"counts held": np.array_equal(np.bincount(y, minlength=2), [200, 200]), "the clean split's energy": problem.fields_of(y)[1] == problem.fields_of(clean)[1],
+                      "below the fragments' state": problem.fields_of(y)[1] < problem.fields_of(x)[1],
+                      "no fragments: unchanged": np.array_equal(anneal._mended(problem, clean), clean)},
+      f"energy {problem.fields_of(x)[1]} -> {problem.fields_of(y)[1]} (clean split {problem.fields_of(clean)[1]})")
 print("ok: every test passed")
