@@ -22,8 +22,10 @@ static int col_proxi(int V, int k, const int *a, const int *b, int *work) {
     return prox;
 }
 
-// The duet under one budget of kernel iterations. Each TabuCol call runs L = min(E/8, V^2/32) iterations, clamped to
-// [1000, 1000 V].
+// The duet under one budget of kernel iterations. Each TabuCol call runs L = min(E/8, V^2/32) iterations, halved
+// when col_half is set, clamped to [1000, 1000 V].
+static int col_half = 0;
+void pfa_colour_half(int h) { col_half = h; }
 // The duet is stalled when its two parents are 99 % the same under a greedy matching of their colour classes, or when
 // COL_PATIENCE generations in a row have not lowered the best. Its fresh start: the elite of the other slot replaces a
 // parent (the elite swap), and if the parents and both elites are still all within 1 %, one parent is replaced by a
@@ -39,6 +41,7 @@ long pfa_colour_start(int V, int k, const int *off, const int *nbr, uint64_t see
     const long floor_L = 1000, cap_L = 1000L * V;
     long L = off[V] / 16;                                // an eighth of the edges (off[V] counts each twice) ...
     if (L > (long)V * V / 32) L = (long)V * V / 32;      // ... saturating at half density: a thirty-second of the vertex pairs
+    if (col_half) L /= 2;
     if (L < floor_L) L = floor_L;
     if (L > cap_L) L = cap_L;
     st[0] = rng; st[1] = 0; st[2] = 0; st[3] = (uint64_t)L; st[4] = 0; st[5] = 0;

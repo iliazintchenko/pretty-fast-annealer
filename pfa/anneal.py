@@ -197,6 +197,7 @@ _lib.pfa_colour_gen.restype = ctypes.c_long
 _lib.pfa_colour_fresh.argtypes = _lib.pfa_colour_gen.argtypes   # fresh start after a stall: the elite swap, then the kick
 _lib.pfa_colour_fresh.restype = ctypes.c_long
 _lib.pfa_colour_patience.restype = ctypes.c_int
+_lib.pfa_colour_half.argtypes = [ctypes.c_int]
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 # cover()'s presolve: reduce (V, E, the edges' ends, the counts out (11, the last the vertices the unconfined rule removed)) -> a run; the kernel's edges out (its ends);
 # the lift (the run, the kernel's cover, the cover out); close
@@ -2316,6 +2317,9 @@ class _Shop:
         return int(self.cost[i]), [list(map(int, seq[k * self.n:(k + 1) * self.n])) for k in range(self.m)]
 
 
+COLOUR_HALF = 1         # 1: the restart's length halved, min(E/16, V^2/64) (colour_loop.c); 0: min(E/8, V^2/32)
+
+
 def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 42,
            vertices: int | None = None) -> tuple[int, np.ndarray]:
     """
@@ -2342,6 +2346,7 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     off, nbr, k = off.astype(np.int32), nbr.astype(np.int32), int(k)
     best, pool, fit = np.empty(V, dtype=np.int32), np.empty(4 * V, dtype=np.int32), np.empty(4, dtype=np.int64)
     state, count = np.zeros(6, dtype=np.uint64), np.zeros(3)
+    _lib.pfa_colour_half(COLOUR_HALF)
     c = _lib.pfa_colour_start(V, k, off, nbr, int(np.random.default_rng(seed).integers(1, 2**63)), pool, fit, state, best)
 
     def generation(conflicts, _, rng):   # two children of the two parents, searched; work in kernel iterations

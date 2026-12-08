@@ -319,7 +319,8 @@ where a move changes something. `SHOP_UNIT` is the loop's nominal second. PFA's 
 TabuCol in Galinier and Hao's form at zero temperature (a Boltzmann draw did worse at every temperature tried), each
 vertex's best colours cached and kept exact only where the scan reads. The loop (`colour_loop.c`) is HEAD's duet of
 two parents with Galinier and Hao's partition crossover and elites swapped in when it stalls. The restart's length is
-read from the graph, the smaller of an eighth of the edges and a thirty-second of the vertex pairs. PFA's is the
+read from the graph, the smaller of a sixteenth of the edges and a sixty-fourth of the vertex pairs (`COLOUR_HALF`;
+0 gives twice that, the previous length). PFA's is the
 cache, that length and the one budget.
 
 ### Covers
@@ -510,6 +511,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `RUN_FIT` | 1 | `run()`'s budget-fitted scan (`FIT_W`, `FIT_UNDER`) |
 | `RUN_LEVELS` | 1 | `run()`'s multilevel solve on cut tables (`LEVEL_*`) |
 | `SWAP_COLD` | 0 | the cold move for exchanges of two values |
+| `COLOUR_HALF` | 1 | `colour()`'s restart length halved |
 | `COVER_PRESOLVE` | 1 | the cover presolve |
 | `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
