@@ -2543,6 +2543,8 @@ ROUTE_REPAIRED = 0.5    # the share of the results over the capacity that are re
 ROUTE_INFEASIBLE = 25   # the infeasible pool's size: results over the capacity kept as parents
 ROUTE_DIVERSE = 1       # 1: a full pool keeps its members by cost and diversity (Vidal's biased fitness)
 ROUTE_PER = 8           # with time windows the fleet is also at least customers / ROUTE_PER + 3 (windows shorten routes)
+ROUTE_ELIM = 1          # 1: with time windows a second move beside the restarts, route elimination (one of a member's
+                        # shortest routes emptied, its customers reinserted with time warp penalised, then descended)
 ROUTE_SREX = 0.5        # with time windows the share of children made by route exchange of the parents (SREX; an
                         # import), the rest by order crossover and Split
 ROUTE_NEAR_TW = 1       # 1: with time windows (and a matrix) the candidates are the nearest by distance plus 0.2 times the
@@ -2565,8 +2567,8 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     route leaves the depot no earlier than its ready time and is back by its due time, service at a customer starts
     within its window (waiting allowed). Time warp (lateness) is penalised in the descent like excess load, under a
     second penalty adapted by the loop; the pool takes only routes without it; the candidates weigh the pair's least
-    wait and time warp (ROUTE_NEAR_TW) and a share of the children are route exchanges (ROUTE_SREX). Returns the routes
-    as lists of customer indices into points (1 .. n - 1).
+    wait and time warp (ROUTE_NEAR_TW), a share of the children are route exchanges (ROUTE_SREX), and a second move
+    empties short routes (ROUTE_ELIM). Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = np.asarray(demands)
@@ -2580,8 +2582,16 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
     problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows)
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
     return problem.best_routes()
+
+
+def _route_moves(problem, restarts):
+    """route()'s moves for the loop: the pool's restarts and, with time windows (ROUTE_ELIM), route elimination."""
+    moves = [_Move(_pool_step(problem, restarts))]
+    if problem.tw is not None and ROUTE_ELIM:
+        moves.append(_Move(lambda energy, state, rng: (problem.loop(restarts, rng, elim=True), state, restarts)))
+    return moves
 
 
 class _Routes:
@@ -2627,7 +2637,7 @@ class _Routes:
         self.P = ROUTE_POOL
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_DIVERSE, ROUTE_SREX], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_DIVERSE, ROUTE_SREX, 0], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
         PI = max(ROUTE_INFEASIBLE, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
@@ -2636,7 +2646,8 @@ class _Routes:
             self.st = np.array([self.lam, 0.0, 0.0, 1.0, 0.0])
             self.itw = np.zeros(PI)
 
-    def loop(self, restarts, rng):
+    def loop(self, restarts, rng, elim=False):
+        self.par[5] = float(elim)   # the route elimination's restarts (with time windows)
         return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.lam, self.K, self.nn,
                                    restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None if self.D is None else self.D.ctypes.data,
                                    ROUTE_REPAIR, None if self.D16 is None else self.D16.ctypes.data, ROUTE_SECOND,
