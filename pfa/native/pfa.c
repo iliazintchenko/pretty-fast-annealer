@@ -13,12 +13,12 @@
 //   tour.c                 tours through cities by coordinates: tour structure and edge lengths
 //   tour_chain.c           Lin-Kernighan descent with don't-look bits, pfa_tour_descent(); pfa_tour_walk()
 //   alpha.c                candidate edges by alpha-nearness: pfa_tour_alpha()
-//   alternating.c          alternating cycles of two edge sets, for edge assembly on tours and routes
+//   alternating.c          alternating cycles of two edge sets, for edge assembly on tours
 //   tour_fold.c            edge assembly crossover between two tours: pfa_tour_fold()
 //   fold_one.c             the fold: groups of differing variables decided one by one, and the nested region driver
 //   tour_ipt.c             iterative partial transcription between two tours: pfa_tour_ipt()
 //   route.c                vehicle routes: local search pfa_route_ls(), Split pfa_route_split(), pfa_route_walk()
-//   route_fold.c           edge assembly on routes, pfa_route_fold(); the pool loop, pfa_route_loop()
+//   route_fold.c           the pool loop for routes and its group fold, pfa_route_loop()
 //   shop.c                 job shop: Giffler-Thompson start pfa_shop_gt(); N7 tabu search pfa_shop_tabu()
 //   shop_loop.c            path relinking over a pool of schedules: pfa_shop_loop(), pfa_shop_relink_*()
 //   colour.c               graph colouring: TabuCol, pfa_colour_tabu(); partition crossover, pfa_colour_gpx()

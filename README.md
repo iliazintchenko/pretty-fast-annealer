@@ -296,10 +296,9 @@ Möbius's and Nagata's; PFA's is the loop under one number.
 
 `pfa.route()` solves capacitated vehicle routing. The kernel (`route.c`) is Vidal's local search: relocations, swaps,
 reversals, tail exchanges and SWAP*, each in constant time, over each customer's `ROUTE_CANDIDATES` nearest, load over
-capacity penalised. The fold is edge assembly with the depot as one node (`route_fold.c`). The loop keeps a pool of
-`ROUTE_POOL` solutions: a newcomer enters if lower than some member, and of the costlier members the one with the
-fewest falls per use leaves. A restart is an ordered crossover of two members cut into routes by Prins's Split, or a
-walk biased to a member, then descended and folded. The fleet is `ROUTE_FLEET` times the demand over the capacity,
+capacity penalised, the penalty adapted by the loop. The fold is the group fold of routes (`route_fold.c`). The loop
+keeps a pool of `ROUTE_POOL` solutions by cost and diversity and a pool of infeasible ones. A restart is an ordered
+crossover of two members cut into routes by Prins's Split, or a walk biased to a member, then descended and folded. The fleet is `ROUTE_FLEET` times the demand over the capacity,
 plus a few. The reference's local search still descends faster, which is where it keeps an edge on the smallest
 instances. PFA's is the fold, the pool's rule and the loop.
 

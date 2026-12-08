@@ -2208,9 +2208,10 @@ ROUTE_SECOND = 1        # 1: the descent's pass with the empty routes is made al
 ROUTE_COMPACT = 1       # the descent reads integer distances below 2^15 from a 16-bit copy of the matrix (the same values)
 ROUTE_TARGET = 0.2      # > 0: the penalty adapted by the loop towards this share of descents ending within the capacity
 ROUTE_REPAIRED = 0.5    # the share of the results over the capacity that are repaired
-ROUTE_FOLDS = 0         # folds by edge assembly per restart: 2 into the best and the parent, 1 the best only, 0 none
 ROUTE_INFEASIBLE = 25   # the infeasible pool's size: results over the capacity kept as parents
 ROUTE_DIVERSE = 1       # 1: a full pool keeps its members by cost and diversity (Vidal's biased fitness)
+ROUTE_IDIVERSE = 0      # 1: a full infeasible pool keeps its members by penalised cost and diversity
+ROUTE_PARENTS = 0       # 1 (with ROUTE_DIVERSE): parents each the better by biased fitness of two drawn, not by cost
 
 
 def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
@@ -2267,7 +2268,7 @@ class _Routes:
         self.P = ROUTE_POOL
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_FOLDS, ROUTE_INFEASIBLE, ROUTE_DIVERSE], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_DIVERSE, ROUTE_IDIVERSE, ROUTE_PARENTS], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
         PI = max(ROUTE_INFEASIBLE, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
