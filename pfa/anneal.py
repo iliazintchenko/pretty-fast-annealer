@@ -186,6 +186,9 @@ _lib.pfa_tour_fold.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_
 _lib.pfa_tour_fold.restype = ctypes.c_double
 _lib.pfa_tour_ipt.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32]
 _lib.pfa_tour_ipt.restype = ctypes.c_double
+_lib.pfa_tour_or3.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int, ctypes.c_uint64,
+                              ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_tour_or3.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
@@ -3121,6 +3124,8 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
 
 
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
+ATSP_OR3 = 200   # atsp()'s second move: kicks per pull of an iterated orientation-preserving 3-opt on the n cities
+ATSP_OR3_K = 8   # that move's candidates: each city's nearest successors and predecessors on the matrix, ties drawn
 BASIS = 4        # the exchanges' depth (4: 5-opt moves)
 WALK_SHARE = 0.8   # a restart's walk takes an unvisited candidate on the best tour's edge with this probability
 TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a sparse graph (0: never)
@@ -3148,7 +3153,10 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     i to j; the diagonal is not read). By the symmetric transform on 2n cities (Jonker and Volgenant): each city an
     entry and an exit joined by an edge of length -M, the exit of i to the entry of j at matrix[i, j] (less the least
     entry), two entries or two exits at M, M above any tour's length, so that a tour shorter than (1 - n) M joins
-    each entry to its exit. tour()'s candidates, kernel, loop and fold then run on the 2n cities unchanged. num_steps
+    each entry to its exit. tour()'s candidates, kernel, loop and fold then run on the 2n cities unchanged; beside its
+    restarts the loop shares by falls a native move on the n cities, ATSP_OR3 kicks of an iterated local search from
+    the best (double bridge, then the orientation-preserving 3-opt: two adjacent segments swapped, priced in O(1) on
+    the matrix, never reversed), its time read as the 2n kernel's chains. num_steps
     is the budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many seconds of
     process CPU. Returns the order of the cities (int64), each followed by the next.
     """
@@ -3159,27 +3167,59 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
         raise ValueError("matrix must be n x n with n at least 4")
     off = ~np.eye(n, dtype=bool)
     C -= C[off].min()   # lengths from 0: every tour shorter by n times the least entry
-    M = float(np.where(off, C, 0.0).max(axis=1).sum()) + 1.0   # above any tour's length
+    M = float(np.ceil(np.where(off, C, 0.0).max(axis=1).sum())) + 1.0   # above any tour's length, integral
     D = np.full((2 * n, 2 * n), M)   # cities 0..n-1 the entries, n..2n-1 the exits
     D[n:, :n] = C
     D[:n, n:] = C.T
     D[np.arange(n), n + np.arange(n)] = D[n + np.arange(n), np.arange(n)] = -M
     D[np.arange(2 * n), np.arange(2 * n)] = 0.0
-    t = _tour_loop(_Tour(D, 4), num_steps, seed, (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None)
+    problem = _Tour(D, 4)
+    # the native asymmetric move on the n cities: the best read as an order, kicked and descended
+    K = min(ATSP_OR3_K, n - 1)
+    r = np.random.default_rng(seed).random((n, n))
+    Cf = np.ascontiguousarray(C)
+    big = np.where(off, Cf, np.inf)
+    out = np.lexsort((r, big), axis=1)[:, :K].astype(np.int32).ravel()
+    inn = np.lexsort((r.T, big.T), axis=1)[:, :K].astype(np.int32).ravel()
+    rate = []   # chains per second of the 2n kernel, from the first descent: the move's time as chains
+
+    def or3(energy, best, rng):
+        o = _atsp_order(best, n)
+        c0 = time.process_time()
+        work = ctypes.c_long(0)
+        L = _lib.pfa_tour_or3(n, Cf.ravel(), K, out, inn, o, float(Cf[o, np.roll(o, -1)].sum()), ATSP_OR3,
+                              int(rng.integers(1, 2**63)), ctypes.byref(work))
+        used = max(1, int((time.process_time() - c0) * rate[0]))
+        e = L - n * M
+        if e < energy:
+            t = np.empty(2 * n, dtype=np.int32); t[0::2] = o; t[1::2] = o + n
+            return e, t, used
+        return energy, best, used
+    t = _tour_loop(problem, num_steps, seed, (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None,
+                   [_Move(or3)], rate)
+    return _atsp_order(t, n).astype(np.int64)
+
+
+def _atsp_order(t, n):
+    """The cities' order from a tour of atsp()'s 2n cities: from entry 0 towards its exit, the entries"""
     t = np.roll(t, -int(np.flatnonzero(t == 0)[0]))
     if t[1] != n:   # the direction from entry 0 to its exit
         t = np.roll(t[::-1], 1)
     if not (t[1::2] == t[::2] + n).all():
         raise RuntimeError("an entry is not followed by its exit")
-    return t[::2].astype(np.int64)
+    return np.ascontiguousarray(t[::2], dtype=np.int32)
 
 
-def _tour_loop(problem, num_steps, seed, end=None):
-    """tour()'s loop on a _Tour: the first walk descended whole, then restarts by walks biased to the best tour, until
-    num_steps chains or end() returns true"""
+def _tour_loop(problem, num_steps, seed, end=None, extra=(), rate=None):
+    """tour()'s loop on a _Tour: the first walk descended whole, then restarts by walks biased to the best tour, beside
+    the extra moves, until num_steps chains or end() returns true. rate, a list when given, gets the first descent's
+    chains per second of process CPU."""
     rng = np.random.default_rng(seed)
     best = problem.walk(rng)
+    c0 = time.process_time()
     energy, spent = problem.descend(best)
+    if rate is not None:
+        rate.append(spent / max(time.process_time() - c0, 1e-6))
 
     def restart(energy, best, rng):   # a walk biased to the best tour, descended and folded into it
         t = problem.walk(rng, best)
@@ -3187,31 +3227,34 @@ def _tour_loop(problem, num_steps, seed, end=None):
         energy, best = problem.fold(energy, best, e, t, rng)
         return energy, best, used
 
-    return _drive((energy, best, spent), [_Move(restart)], num_steps, rng, end=end)[1].astype(np.int64)
+    return _drive((energy, best, spent), [_Move(restart)] + list(extra), num_steps, rng, end=end)[1].astype(np.int64)
 
 
 class _Tour:
     """A tour problem: the coordinates, the candidates, the kernel's calls. Tours are the city at each position."""
 
-    def __init__(self, points, round_mode):   # round_mode 4: points is the n x n distance matrix
+    def __init__(self, points, round_mode, K=CANDIDATES):   # round_mode 4: points is the n x n distance matrix
         self.n = n = len(points)
+        self.K = K
         self.round_mode = round_mode
         if round_mode == 4:
             self.x = np.ascontiguousarray(points, dtype=np.float64).ravel()
             self.y = self.x[n:]   # the matrix's second row: the C side reads the row length as y - x
         else:
             self.x, self.y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
-        self.nn, self.pi = np.empty(n * CANDIDATES, dtype=np.int32), np.empty(n)
+        self.nn, self.pi = np.empty(n * self.K, dtype=np.int32), np.empty(n)
         sparse = TOUR_SPARSE and n >= TOUR_SPARSE and round_mode != 4   # the sparse graph is built from coordinates
         alpha = _lib.pfa_tour_alpha_sparse if sparse else _lib.pfa_tour_alpha
-        alpha(n, self.x, self.y, round_mode, CANDIDATES, self.nn, self.pi)   # returns the Held-Karp bound, not used
+        alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi)   # returns the Held-Karp bound, not used
+        if round_mode == 4:   # integral penalties: on an integral matrix the chains' gains stay exact where the
+            self.pi = np.round(self.pi)   # lengths reach n M (fractional ones let rounding pass as gains, without end)
 
     def walk(self, rng, best=None):
         """A tour by a random walk along the candidate edges: from a random city, an unvisited candidate on the best
         tour's edge with probability WALK_SHARE when there is one, else a random unvisited candidate, else the nearest
         unvisited city."""
         t = np.empty(self.n, dtype=np.int32)
-        _lib.pfa_tour_walk(self.n, self.x, self.y, self.round_mode, CANDIDATES, self.nn, None if best is None else best.ctypes.data,
+        _lib.pfa_tour_walk(self.n, self.x, self.y, self.round_mode, self.K, self.nn, None if best is None else best.ctypes.data,
                            WALK_SHARE, int(rng.integers(1, 2**63)), t)
         return t
 
@@ -3219,7 +3262,7 @@ class _Tour:
         """The kernel from tour t (changed in place): chains to a local optimum, none started by removing an edge of
         ref (the best tour) when one is given. Returns the length and the chains."""
         chains = ctypes.c_long(0)
-        length = _lib.pfa_tour_descent(self.n, self.x, self.y, self.round_mode, CANDIDATES, self.nn, self.pi, t, BASIS,
+        length = _lib.pfa_tour_descent(self.n, self.x, self.y, self.round_mode, self.K, self.nn, self.pi, t, BASIS,
                                        ctypes.byref(chains), None if ref is None else ref.ctypes.data)
         return length, chains.value
 
@@ -3227,7 +3270,7 @@ class _Tour:
         """The best tour after folding a new one into it: the shortest of the two, their edge-assembly child and their
         transcription child."""
         child, child2 = np.empty(self.n, dtype=np.int32), np.empty(self.n, dtype=np.int32)
-        ec = _lib.pfa_tour_fold(self.n, self.x, self.y, self.round_mode, CANDIDATES, self.nn, best, t, child,
+        ec = _lib.pfa_tour_fold(self.n, self.x, self.y, self.round_mode, self.K, self.nn, best, t, child,
                                 int(rng.integers(1, 2**63)))
         ec2 = _lib.pfa_tour_ipt(self.n, self.x, self.y, self.round_mode, best, t, child2)
         return min(((energy, best), (e, t), (ec, child), (ec2, child2)), key=lambda p: p[0])
