@@ -421,7 +421,8 @@ assignment structure (each variable in one job row and one agent row, as in gene
 PFA's own join it: an exchange of two jobs' agents, a kick from the best, and dives that fix packings by Lagrangian
 prices, whose bound ends the run when reached. All of it is one move of the loop (`BINARY_UNIT` a nominal second). On
 generalized assignment's hardest type, column generation with diving remains ahead where it finds a point, at equal
-CPU.
+CPU. With `bounds`, the variables are integers in their bounds: a variable outside 0-1 also moves one unit, to a bound,
+or by Feasibility Jump's jump (its value of least violated row weight).
 
 ### Facility location
 
@@ -572,7 +573,7 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   for integer `durations` (n), `requests` (n × K), `capacities` (K) and `successors` (n lists). `num_steps` is
   schedules generated; the run returns at `target`, a lower bound the caller guarantees, or at the critical-path
   bound.
-- `pfa.binary_program(c, rows, *, num_steps, seed, target, books)`: the least cost, the point (0/1, checked) and the
+- `pfa.binary_program(c, rows, *, num_steps, seed, target, books, bounds, cpu_limit)`: the least cost, the point (checked) and the
   bound (on assignment structure; else `None`), for costs `c` and `rows` as (indices, coefficients,
   `"<="`/`">="`/`"="`, right-hand side), each of two terms or more. `num_steps` is counted work; `target` is a lower
   bound the caller guarantees; cost and point are `None` when nothing feasible was found; `books` gets the work and

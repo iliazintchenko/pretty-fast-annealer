@@ -1,6 +1,6 @@
-// 0-1 linear programs: minimise c x over binary x subject to rows a x <= b, a x >= b, a x = b. The search is
-// Local-MIP's (Shaowei Cai's group, version 2.0.10, github.com/shaowei-cai-group/Local-MIP), its binary path
-// transcribed into C, with moves of PFA's own on top, all as one move of the loop:
+// 0-1 and integer linear programs: minimise c x over integer x in bounds (0-1 by default) subject to rows a x <= b,
+// a x >= b, a x = b. The search is Local-MIP's (Shaowei Cai's group, version 2.0.10,
+// github.com/shaowei-cai-group/Local-MIP), its binary path transcribed into C, with moves of PFA's own on top, all as one move of the loop:
 //   - the model as Local-MIP prepares it: the rows in the caller's order, every equality split into two rows (the
 //     negated copy appended), >= rows negated, the objective as row 0;
 //   - the zero start; the objective's bound (row 0) at +inf until the first feasible point, then best - 1e-4;
@@ -15,6 +15,10 @@
 //     in units of the mean |cost|, rounded up); ties by a bonus (w where the move beats the best) and then by age;
 //   - tabu: a variable moved up may not move down for 4 + rng() % 7 steps, and the reverse;
 //   - restart from the best (weights back to 1) after 1e6 steps without a new best.
+//   PFA's, for integer variables (bounds lo, up per variable; 0-1 everywhere is the 0-1 program, unchanged): every move
+//   clamped to the variable's bounds; a variable outside 0-1 also takes, in the easy moves, one unit either way and the
+//   jump (Feasibility Jump's: its value of least violated row weight, mp_jump; par[7] 1 also in the tight moves); the pair
+//   lift, the assignment and the packing moves only on 0-1 variables (off unless every variable is 0-1).
 //   PFA's, where the lift move finds nothing on a feasible point:
 //   - the pair lift: under an equality row, one variable at 1 down and one at 0 with the same coefficient up, kept
 //     if every other row stays satisfied; the largest objective gain;
@@ -131,8 +135,9 @@ typedef struct {
     int *lcap, dk_done, dk_n, ndive; double lbest; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
                                             // non-integral model) the rows touched recomputed every `period` moves
-    double par[7]; double omag;   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
+    double par[8]; double omag;   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
     int *pc, *pw, *pa, *pl, *ip, ipn; double lam, lam0, *ipv;   // costs, weights (job by agent), assignment, loads, the infeasible pool
+    double *lo, *up; int gen; double *jq;   // the variables' bounds; gen: some variable not 0-1 (the general moves on); the jump's scratch
     int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
 } MpS;
 
@@ -170,7 +175,7 @@ static void mp_refresh_dirty(MpS *s) {   // Local-MIP's refresh_dirty_activities
 }
 static void mp_apply(MpS *s, size_t v, double d) {
     if (v == SIZE_MAX || d == 0) return;
-    if (!(0 - MP_FEAS <= s->x[v] + d && s->x[v] + d <= 1 + MP_FEAS)) { double lo = 0 - s->x[v], hi = 1 - s->x[v]; d = d < lo ? lo : d > hi ? hi : d; }
+    if (!(s->lo[v] - MP_FEAS <= s->x[v] + d && s->x[v] + d <= s->up[v] + MP_FEAS)) { double lo = s->lo[v] - s->x[v], hi = s->up[v] - s->x[v]; d = d < lo ? lo : d > hi ? hi : d; }
     s->x[v] += d;
     for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
         size_t c = s->vc[k]; double co = s->cc[s->cb[c] + s->vpc[k]];
@@ -206,16 +211,55 @@ static size_t mp_age(const MpS *s, size_t v) { return s->ldec[v] > s->linc[v] ? 
 static int mp_tabu(const MpS *s, size_t v, double d) { return (d < 0 && s->step < s->adec[v]) || (d > 0 && s->step < s->ainc[v]); }
 static int mp_tabu_latest(const MpS *s, size_t v, double d) { return (d < 0 && s->step == s->linc[v] + 1) || (d > 0 && s->step == s->ldec[v] + 1); }
 static void mp_push(MpS *s, size_t v, double d) { if (mp_zero(d, MP_ZERO)) return; s->opv[s->nop] = v; s->opd[s->nop++] = d; }
+#define MP_BIN(s, v) ((s)->lo[v] == 0 && (s)->up[v] == 1)
+static double mp_clamp(const MpS *s, size_t v, double t) { return t < s->lo[v] ? s->lo[v] : t > s->up[v] ? s->up[v] : t; }
+static int mp_dcmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+// the jump (Feasibility Jump's, Luteberget and Sartor 2023): v's value in its bounds that leaves the least weight of
+// its rows violated, the others held; ties to the value nearest the current one. Each row of v (not the objective)
+// holds v at or below (coefficient > 0) or at or above (< 0) a threshold; the weight violated at t is the weight of
+// the "at or below" rows whose threshold is under t plus that of the "at or above" rows whose threshold is over t,
+// a step function whose least value is at a threshold or a bound: those read in one sweep over the two lists sorted,
+// O(d log d) for d rows.
+static double mp_jump(MpS *s, size_t v) {
+    size_t nu = 0, nl = 0, d = s->vb[v + 1] - s->vb[v];
+    double *U = s->jq, *L = s->jq + 2 * d + 2, x = s->x[v], lo = s->lo[v], up = s->up[v];   // (threshold, weight) pairs
+    for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
+        size_t c = s->vc[k]; if (c == 0) continue;
+        double co = s->cc[s->cb[c] + s->vpc[k]], r = (s->cst[c] - s->act[c]) / co;
+        if (co > 0) { U[2 * nu] = x + floor(r + MP_FEAS); U[2 * nu++ + 1] = (double)s->w[c]; }
+        else { L[2 * nl] = x + ceil(r - MP_FEAS); L[2 * nl++ + 1] = (double)s->w[c]; }
+    }
+    s->work += 2 * d;
+    qsort(U, nu, 2 * sizeof(double), mp_dcmp); qsort(L, nl, 2 * sizeof(double), mp_dcmp);
+    double wl = 0; for (size_t i = 0; i < nl; i++) wl += L[2 * i + 1];
+    double best = x, bw = HUGE_VAL, bdist = HUGE_VAL; size_t iu = 0, il = 0; double wu = 0;
+    size_t nc = 0; double *C = s->jq + 4 * d + 4;   // candidates
+    if (isfinite(lo)) C[nc++] = lo;
+    if (isfinite(up)) C[nc++] = up;
+    for (size_t i = 0; i < nu; i++) if (U[2 * i] >= lo && U[2 * i] <= up) C[nc++] = U[2 * i];
+    for (size_t i = 0; i < nl; i++) if (L[2 * i] >= lo && L[2 * i] <= up) C[nc++] = L[2 * i];
+    if (!nc) return x;
+    qsort(C, nc, sizeof(double), mp_dcmp);
+    for (size_t i = 0; i < nc; i++) {
+        double t = C[i];
+        while (iu < nu && U[2 * iu] < t) wu += U[2 * iu++ + 1];   // "at or below" rows now violated
+        while (il < nl && L[2 * il] <= t) wl -= L[2 * il++ + 1];  // "at or above" rows now satisfied
+        double w = wu + wl, dist = fabs(t - x);
+        if (w < bw || (w == bw && dist < bdist)) { bw = w; bdist = dist; best = t; }
+    }
+    return best;
+}
 // the tight move on row c's term k (an inequality; Local-MIP's inequality_mixed_tight_operation, binary variables)
 static double mp_tight(const MpS *s, size_t c, size_t k) {
     size_t v = s->cv[k]; double co = s->cc[k];
     if (mp_zero(co, MP_ZERO)) return 0;
     double gap = s->act[c] - s->cst[c], d = -(gap / co);
     d = co > 0 ? floor(d) : ceil(d);
-    if (!(0 - MP_FEAS <= s->x[v] + d && s->x[v] + d <= 1 + MP_FEAS)) {
-        if (s->upos[c] != SIZE_MAX) d = co > 0 ? 0 - s->x[v] : 1 - s->x[v];
-        else d = co > 0 ? 1 - s->x[v] : 0 - s->x[v];
+    if (!(s->lo[v] - MP_FEAS <= s->x[v] + d && s->x[v] + d <= s->up[v] + MP_FEAS)) {
+        if (s->upos[c] != SIZE_MAX) d = co > 0 ? s->lo[v] - s->x[v] : s->up[v] - s->x[v];
+        else d = co > 0 ? s->up[v] - s->x[v] : s->lo[v] - s->x[v];
     }
+    if (!isfinite(d)) return 0;
     return d;
 }
 static double mp_breakthrough_op(const MpS *s, size_t k) {   // k: the term in row 0
@@ -223,8 +267,8 @@ static double mp_breakthrough_op(const MpS *s, size_t k) {   // k: the term in r
     if (mp_zero(co, MP_ZERO)) return 0;
     double gap = s->act[0] - s->cst[0], d = -(gap / co);
     d = co > 0 ? floor(d) : ceil(d);
-    if (!(0 - MP_FEAS <= s->x[v] + d && s->x[v] + d <= 1 + MP_FEAS)) d = co > 0 ? 0 - s->x[v] : 1 - s->x[v];
-    return d;
+    if (!(s->lo[v] - MP_FEAS <= s->x[v] + d && s->x[v] + d <= s->up[v] + MP_FEAS)) d = co > 0 ? s->lo[v] - s->x[v] : s->up[v] - s->x[v];
+    return isfinite(d) ? d : 0;
 }
 // sample_idxs: max of the list, without replacement (Local-MIP's remap over the list's tail)
 static const size_t *mp_sample(MpS *s, const size_t *src, size_t n, size_t max, size_t *out) {
@@ -282,8 +326,8 @@ static void mp_score(MpS *s, size_t v, double d) {
 static void mp_ops_row(MpS *s, size_t c, int latest) {
     for (size_t k = s->cb[c]; k < s->cb[c + 1]; k++) {
         size_t v = s->cv[k]; double d = mp_tight(s, c, k);
-        if (latest ? mp_tabu_latest(s, v, d) : mp_tabu(s, v, d)) continue;
-        mp_push(s, v, d);
+        if (!(latest ? mp_tabu_latest(s, v, d) : mp_tabu(s, v, d))) mp_push(s, v, d);
+        if (s->gen && s->par[7] == 1 && !MP_BIN(s, v)) { double j = mp_jump(s, v) - s->x[v]; if (j != d && !(latest ? mp_tabu_latest(s, v, j) : mp_tabu(s, v, j))) mp_push(s, v, j); }
     }
     s->work += s->cb[c + 1] - s->cb[c];
 }
@@ -318,9 +362,13 @@ static void mp_explore(MpS *s) {
         } else if (nb == 3) {   // easy (5)
             const size_t *vs = mp_sample(s, s->nf_list, s->nnf, 5, &n);
             for (size_t i = 0; i < n; i++) {
-                size_t v = vs[i]; double d = 0 - s->x[v];
-                if (fabs(d) > MP_FEAS && !mp_tabu(s, v, d)) { s->opv[s->nop] = v; s->opd[s->nop++] = d; }
-                d = 1 - s->x[v]; if (fabs(d) > MP_FEAS && !mp_tabu(s, v, d)) { s->opv[s->nop] = v; s->opd[s->nop++] = d; }
+                size_t v = vs[i]; double d = s->lo[v] - s->x[v];
+                if (isfinite(d) && fabs(d) > MP_FEAS && !mp_tabu(s, v, d)) { s->opv[s->nop] = v; s->opd[s->nop++] = d; }
+                d = s->up[v] - s->x[v]; if (isfinite(d) && fabs(d) > MP_FEAS && !mp_tabu(s, v, d)) { s->opv[s->nop] = v; s->opd[s->nop++] = d; }
+                if (s->gen && !MP_BIN(s, v)) {   // a general variable: one unit either way, and the jump
+                    double e[3] = {-1, 1, s->par[7] > 0 ? mp_jump(s, v) - s->x[v] : 0};
+                    for (int q = 0; q < 3; q++) { d = e[q]; if (fabs(d) > MP_FEAS && s->x[v] + d >= s->lo[v] && s->x[v] + d <= s->up[v] && !mp_tabu(s, v, d)) { s->opv[s->nop] = v; s->opd[s->nop++] = d; } }
+                }
             }
             m = s->nop;
         } else {   // unsat_mtm_bm_random (250)
@@ -333,7 +381,7 @@ static void mp_explore(MpS *s) {
 }
 // the lift move (Local-MIP's lift_move, lift_age scoring, strict feasibility)
 static double mp_lift_op(MpS *s, size_t t, size_t v) {
-    s->lbd[t] = 0 - s->x[v]; s->ubd[t] = 1 - s->x[v];
+    s->lbd[t] = s->lo[v] - s->x[v]; s->ubd[t] = s->up[v] - s->x[v];
     for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
         size_t c = s->vc[k]; double co = s->cc[s->cb[c] + s->vpc[k]];
         if (mp_zero(co, MP_ZERO) || c == 0) continue;
@@ -344,7 +392,8 @@ static double mp_lift_op(MpS *s, size_t t, size_t v) {
         if (s->lbd[t] >= s->ubd[t]) break;
     }
     s->work += s->vb[v + 1] - s->vb[v];
-    return s->cost[v] > 0 ? s->lbd[t] : s->ubd[t];
+    double d = s->cost[v] > 0 ? s->lbd[t] : s->ubd[t];
+    return isfinite(d) ? d : 0;   // an unbounded lift is not taken
 }
 static int mp_lift(MpS *s) {
     mp_reset_op(s, 1);
@@ -389,9 +438,9 @@ static int mp_pair_lift(MpS *s) {
         if (!s->eqcopy[e]) continue;
         s->work += s->cb[e + 1] - s->cb[e];
         for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) {
-            size_t u = s->cv[k]; if (s->x[u] < 0.5) continue;
+            size_t u = s->cv[k]; if (s->x[u] < 0.5 || (s->gen && !MP_BIN(s, u))) continue;
             for (size_t q = s->cb[e]; q < s->cb[e + 1]; q++) {
-                size_t v = s->cv[q]; if (s->x[v] > 0.5 || s->cc[q] != s->cc[k]) continue;
+                size_t v = s->cv[q]; if (s->x[v] > 0.5 || s->cc[q] != s->cc[k] || (s->gen && !MP_BIN(s, v))) continue;
                 double gain = s->cost[u] - s->cost[v];
                 size_t au = mp_age(s, u), av = mp_age(s, v), age = au > av ? au : av;
                 if (!(gain > bg + 1e-12 || (bu != SIZE_MAX && fabs(gain - bg) <= 1e-12 && age < bage))) continue;
@@ -852,7 +901,7 @@ static void mp_dives(MpS *s) {
 static int mp_iterate(MpS *s) {
     s->work++;   // a turn is counted, so a slice always ends
     if (s->step > s->last_improve + 1000000) {   // best restart (random before a feasible point)
-        for (size_t v = 0; v < s->nv; v++) s->x[v] = s->found ? s->bx[v] : (double)(mp_next(&s->rng) & 1u);
+        for (size_t v = 0; v < s->nv; v++) s->x[v] = s->found ? s->bx[v] : mp_clamp(s, v, (double)(mp_next(&s->rng) & 1u));
         for (size_t c = 0; c < s->nc; c++) s->w[c] = 1;
         memset(s->ainc, 0, s->nv * sizeof *s->ainc); memset(s->adec, 0, s->nv * sizeof *s->adec);
         memset(s->linc, 0, s->nv * sizeof *s->linc); memset(s->ldec, 0, s->nv * sizeof *s->ldec);
@@ -884,13 +933,14 @@ static int mp_iterate(MpS *s) {
 // The model: n binary variables, m rows (row r's terms rb[r]..rb[r+1) of rc (variables, increasing) and rv
 // (coefficients, none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a
 // row (anneal.py checks it all). par: the steered penalty's target share (0: off), infeasible pool, repaired share,
-// crossover share, rate (mp_pkick, mp_gkick) and the share of KICKs kept. scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
+// crossover share, rate (mp_pkick, mp_gkick), the share of KICKs kept, the objective's scale, the jump (1: in the easy and tight moves, 2: the easy only, 0: none). lo, up: the
+// variables' bounds (+-inf allowed; 0-1 everywhere: the 0-1 program). scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
 // whose tenth and half bound the dives. stop_at: the run stops when its best is at or below it (-inf: never, until a
 // bound is proven).
 void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv, const int *sense, const double *rhs,
-                    const double *cost, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par) {
+                    const double *cost, const double *lo, const double *up, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par) {
     MpS *s = calloc(1, sizeof(MpS));
-    for (int i = 0; i < 7; i++) s->par[i] = par[i];
+    for (int i = 0; i < 8; i++) s->par[i] = par[i];
     size_t nobj = 0, neq = 0; for (int v = 0; v < n; v++) nobj += cost[v] != 0;
     for (int r = 0; r < m; r++) neq += sense[r] == 2;
     size_t nc = 1 + m + neq, nz = nobj + rb[m];
@@ -911,6 +961,8 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     size_t *fill = malloc(n * sizeof(size_t)); memcpy(fill, s->vb, n * sizeof(size_t));
     for (c = 0; c < nc; c++) for (size_t q = s->cb[c]; q < s->cb[c + 1]; q++) { size_t v = s->cv[q]; s->vpc[fill[v]] = q - s->cb[c]; s->vc[fill[v]++] = c; }
     free(fill);
+    size_t dmax = 0; for (int v = 0; v < n; v++) if (s->vb[v + 1] - s->vb[v] > dmax) dmax = s->vb[v + 1] - s->vb[v];
+    s->jq = malloc((5 * dmax + 6) * sizeof(double));   // the jump's two lists and its candidates
     s->cost = calloc(n, sizeof(double)); s->obj_term = malloc(n * sizeof(size_t));
     for (int v = 0; v < n; v++) s->obj_term[v] = SIZE_MAX;
     for (size_t t = 0; t < nobj; t++) { s->cost[s->cv[t]] = s->cc[t]; s->obj_term[s->cv[t]] = t; }
@@ -920,13 +972,17 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     for (c = 1; c < nc; c++) if (s->eqcopy[c]) { s->eqrel[c] = 1; s->eqrel[s->eqcopy[c]] = 1; }
     s->rd = calloc(nc, sizeof(double)); s->rmark = calloc(nc, 1); s->rlist = malloc(nc * sizeof(size_t));
     s->dflag = calloc(nc, 1); s->dlist = malloc(nc * sizeof(size_t)); s->period = 100000;
-    s->x = calloc(n, sizeof(double)); s->bx = calloc(n, sizeof(double)); s->act = calloc(nc, sizeof(double)); s->w = malloc(nc * sizeof(size_t));
+    s->lo = malloc(n * sizeof(double)); s->up = malloc(n * sizeof(double));
+    for (int v = 0; v < n; v++) { s->lo[v] = lo[v]; s->up[v] = up[v]; s->gen |= !(lo[v] == 0 && up[v] == 1); }
+    s->x = calloc(n, sizeof(double)); s->bx = calloc(n, sizeof(double));
+    s->act = calloc(nc, sizeof(double)); s->w = malloc(nc * sizeof(size_t));
+    for (int v = 0; v < n; v++) s->x[v] = mp_clamp(s, v, 0.0);   // the zero start, at the nearer bound where 0 is outside
     for (c = 0; c < nc; c++) s->w[c] = 1;
     s->scope = scope; s->end = end; s->stop_at = stop_at; s->lbest = -INFINITY;
     if (scope) mp_sk_build(s);
     if (scope && s->par[0] > 0) pk_build(s);
     if (!scope && s->par[0] > 0) {   // packing structure: every row <=, every coefficient at least 0, every cost at most 0
-        s->pack = 1; for (int r = 0; r < m; r++) s->pack &= sense[r] == 0;
+        s->pack = !s->gen; for (int r = 0; r < m; r++) s->pack &= sense[r] == 0;
         for (int q = 0; q < rb[m]; q++) s->pack &= rv[q] >= 0;
         for (int v = 0; v < n; v++) s->pack &= cost[v] <= 0;
         if (s->pack) pg_build(s);
@@ -959,6 +1015,7 @@ uint64_t pfa_mip01_first(void *h) {
     }
     mp_refresh(s); return s->work;
 }
+// a start of the caller's (before pfa_mip01_first, in place of the zero start): x clamped to the bounds
 // steps until the clock reads `until` or the run is over; the clock after
 uint64_t pfa_mip01_slice(void *h, uint64_t until) {
     MpS *s = h;
@@ -967,11 +1024,11 @@ uint64_t pfa_mip01_slice(void *h, uint64_t until) {
 }
 // the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
 // registered best counts as the best (a dive's point not yet registered). Read only.
-double pfa_mip01_best(void *h, unsigned char *x) {
+double pfa_mip01_best(void *h, double *x) {
     MpS *s = h;
     int cur = !s->nu && !s->adirty && (!s->found || s->act[0] <= s->best_obj - MP_OPT);
     const double *p = cur ? s->x : s->bx;
-    if (x) for (size_t v = 0; v < s->nv; v++) x[v] = p[v] > 0.5;
+    if (x) memcpy(x, p, s->nv * sizeof *x);
     return cur ? s->act[0] : s->found ? s->best_obj : HUGE_VAL;
 }
 // the Lagrangian bound (-HUGE_VAL: none, off assignment structure or before the dives)
@@ -992,7 +1049,7 @@ void pfa_mip01_free(void *h) {
                  s->spos, s->ainc, s->adec, s->linc, s->ldec, s->stamp, s->lbd, s->ubd, s->ld, s->opv, s->opd, s->bms, s->rmv, s->rms, s->nf_list,
                  s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
                  s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
-                 s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact};
+                 s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact, s->lo, s->up, s->jq};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(s);
 }

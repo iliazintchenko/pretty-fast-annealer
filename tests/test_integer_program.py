@@ -1,0 +1,80 @@
+"""binary_program() with bounds (general integers): the optimum against enumeration on small integer programs, 0-1
+bounds identical to none, an infinite bound, refusals, cpu_limit. No data. Usage: PYTHONPATH=. python tests/test_integer_program.py"""
+import itertools
+import os
+import time
+
+import numpy as np
+
+import pfa
+
+print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+
+
+def value(c, rows, x):   # the cost, or None where a row is violated
+    for cols, a, s, b in rows:
+        v = float(np.dot(a, x[cols]))
+        if (s == "<=" and v > b + 1e-6) or (s == ">=" and v < b - 1e-6) or (s == "=" and abs(v - b) > 1e-6):
+            return None
+    return float(np.dot(c, x))
+
+
+def model(rng, n):   # a covering-and-packing integer program over bounds [lo, up], some lo below 0
+    lo = rng.integers(-2, 1, n); up = lo + rng.integers(1, 5, n)
+    c = rng.integers(-5, 10, n).astype(float)
+    rows = []
+    for _ in range(int(rng.integers(2, 5))):
+        cols = np.sort(rng.choice(n, int(rng.integers(2, n + 1)), replace=False))
+        a = rng.integers(-3, 6, len(cols)).astype(float); a[a == 0] = 1
+        mid = float(np.dot(a, (lo[cols] + up[cols]) / 2))
+        rows.append((cols, a, ["<=", ">="][int(rng.integers(2))], float(np.round(mid))))
+    if rng.random() < 0.5:   # an equality on two variables of unit coefficients
+        i, j = rng.choice(n, 2, replace=False); rows.append((np.array(sorted([i, j])), np.ones(2), "=", float(lo[i] + up[j])))
+    return c, rows, (lo, up)
+
+
+rng = np.random.default_rng(3)
+hit = tried = 0
+for t in range(40):
+    n = int(rng.integers(3, 6))
+    c, rows, (lo, up) = model(rng, n)
+    opt = min((v for p in itertools.product(*[range(int(a), int(b) + 1) for a, b in zip(lo, up)])
+               if (v := value(c, rows, np.array(p))) is not None), default=None)
+    cost, x, _ = pfa.binary_program(c, rows, bounds=(lo, up), num_steps=3_000_000, seed=t)
+    if opt is None:
+        assert cost is None, (t, cost)
+        continue
+    tried += 1
+    assert cost is not None and np.all(x >= lo) and np.all(x <= up) and value(c, rows, x) == cost and cost >= opt, (t, cost, opt)
+    hit += cost == opt
+assert hit == tried, (hit, tried)
+print(f"the optimum on {hit} of {tried} feasible small integer programs (bounds -2..6); none found where none exists")
+
+# 0-1 bounds are the 0-1 program itself, bit for bit
+c, rows, _ = model(np.random.default_rng(9), 8)
+rows = [(cols, a, s, b) for cols, a, s, b in rows]
+r0 = pfa.binary_program(c, rows, num_steps=500_000, seed=4)
+r1 = pfa.binary_program(c, rows, bounds=(np.zeros(8), np.ones(8)), num_steps=500_000, seed=4)
+assert r0[0] == r1[0] and (r0[1] is None or np.array_equal(r0[1], r1[1]))
+print("bounds (0, 1) return what no bounds return")
+
+# an infinite upper bound: min x0 + x1 with 2 x0 - x1 >= 3, x0 + 3 x1 >= 7 over the nonnegative integers
+c = np.array([1.0, 1.0]); rows = [(np.array([0, 1]), np.array([2.0, -1.0]), ">=", 3.0), (np.array([0, 1]), np.array([1.0, 3.0]), ">=", 7.0)]
+cost, x, _ = pfa.binary_program(c, rows, bounds=(np.zeros(2), np.full(2, np.inf)), num_steps=1_000_000, seed=1)
+opt = min(a + b for a in range(20) for b in range(20) if 2 * a - b >= 3 and a + 3 * b >= 7)
+assert cost == opt, (cost, x, opt)
+print(f"unbounded above: the optimum {opt} at {x.tolist()}")
+
+for bad in [(np.zeros(2), np.full(2, -1.0)), (np.zeros(3), np.ones(3)), (np.full(2, np.inf), np.full(2, np.inf))]:
+    try:
+        pfa.binary_program(c, rows, bounds=bad)
+        raise AssertionError(f"bounds {bad} accepted")
+    except ValueError as e:
+        print("refused:", e)
+
+t0 = time.process_time()
+pfa.binary_program(*model(np.random.default_rng(5), 5)[:2], bounds=model(np.random.default_rng(5), 5)[2], num_steps=10**18, cpu_limit=0.5, seed=1)
+spent = time.process_time() - t0
+assert spent < 1.5, spent
+print(f"cpu_limit 0.5 s: {spent:.2f} s")
+print("test_integer_program: all passed")

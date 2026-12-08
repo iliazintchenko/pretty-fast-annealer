@@ -191,8 +191,8 @@ P = anneal._Binary(c, rows)
 
 
 def native(step, end):
-    h = anneal._lib.pfa_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, 7, 1, end, -np.inf, anneal._binary_switches())
-    w, k, out, x = anneal._lib.pfa_mip01_first(h), 0, np.zeros(7 + 3 * 32), np.zeros(P.n, dtype=np.uint8)
+    h = anneal._lib.pfa_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, 7, 1, end, -np.inf, anneal._binary_switches())
+    w, k, out, x = anneal._lib.pfa_mip01_first(h), 0, np.zeros(7 + 3 * 32), np.zeros(P.n)
     while w < end and not anneal._lib.pfa_mip01_info(h, None):
         w = anneal._lib.pfa_mip01_slice(h, min(end, w + step)); k += 1
     best = anneal._lib.pfa_mip01_best(h, x.ctypes.data); raw = anneal._lib.pfa_mip01_bound(h); anneal._lib.pfa_mip01_info(h, out.ctypes.data)
@@ -204,7 +204,7 @@ a, ka, oa = native(1_000_000, 200_000_000)
 b, kb, ob = native(200_000_000, 200_000_000)
 cost, x, bound, info = P.run(200_000_000, 7, None)
 assert a == b and ka >= 100 and kb == 1 and oa[3] >= 2, (ka, kb, oa[3])
-assert cost == a[0] and info["bound_raw"] == a[1] and x.astype(np.uint8).tobytes() == a[2] and info["dives"] == [(int(oa[7 + 3 * k]), int(oa[8 + 3 * k]), int(oa[9 + 3 * k])) for k in range(int(oa[3]))]
+assert cost == a[0] and info["bound_raw"] == a[1] and x.astype(np.float64).tobytes() == a[2] and info["dives"] == [(int(oa[7 + 3 * k]), int(oa[8 + 3 * k]), int(oa[9 + 3 * k])) for k in range(int(oa[3]))]
 print(f"slices: {ka} native slices of 1e6 counts, one of 2e8 and binary_program()'s own loop give the same best {cost}, point, bound and {int(oa[3])} dives' books")
 
 # state: a run after every run above in this process equal to the same run in a fresh process; the
