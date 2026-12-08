@@ -531,6 +531,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `SWAP_COLD` | 2 | the cold move for exchanges of two values (2: dense tables not a cut's; 1: all) |
 | `COLOUR_HALF` | 1 | `colour()`'s restart length halved |
 | `COVER_PRESOLVE` | 1 | the cover presolve |
+| `LOOP_YIELD` | 2 | a move that has never lowered the best, while another has, yields its share |
 | `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
 | `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |

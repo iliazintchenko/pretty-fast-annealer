@@ -747,6 +747,10 @@ _lib.pfa_loop_lanes.restype = ctypes.c_int
 _lib.pfa_loop_lanes.argtypes = _lib.pfa_loop.argtypes[:9] + [ctypes.c_int] + _lib.pfa_loop.argtypes[9:14] + [_L_LANE, _L_LANE,
                                                                                                             ctypes.c_void_p, ctypes.c_void_p]
 LOOP_TABLE = 16         # loop.c's table of moves (pfa_loop_lanes): lanes open while the table has room
+LOOP_YIELD = 2          # loop.c's yield: a move with no fall of its own in this many slices, while another move has made
+                        # one, is stalled (it gives its time to the others until the best falls); 0: never
+_lib.pfa_loop_yield.argtypes = [ctypes.c_int]
+_lib.pfa_loop_yield.restype = None
 
 
 class _Move:
@@ -779,6 +783,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     with lanes, "lanes" (per lane: opened, work, fall_at, falls, share). Returns (energy, state)."""
     box = {"e": first[0], "x": first[1], "spent": first[2], "error": None}
     log = []
+    _lib.pfa_loop_yield(LOOP_YIELD)
 
     def slicer(m):
         def f(ctx, until):
@@ -2814,8 +2819,6 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
 COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
 COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce) and searches only the kernel; 0: no presolve
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
-COVER_YIELD = 2         # a move of cover()'s loop that has never lowered the best, after this many slices and while another
-                        # move has, counts as stalled: the loop gives its time to the others until the best falls; 0: never
 COVER_POOL = 8          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: one run
 COVER_POOL_MIN = 2000   # the lower gate: the tree only on a graph searched of at least this many vertices
 COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted work per vertex of the graph searched
@@ -2928,29 +2931,18 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
     budget = int(num_steps) * _lib.pfa_cover_step_work(run) if budget is None else int(budget)
 
-    led = [0]   # how many moves have lowered the best (COVER_YIELD)
-
     def kernel(counted, slice_, take, best_of):   # a resumable kernel, cut into the slices the loop gives it
-        slices, fell = [0], [0]
-
         def step(size, x, rng, left):
             w0 = counted()
             b = slice_(int(left))
             work = counted() - w0
-            slices[0] += 1
-            if b < size:
-                led[0] += fell[0] == 0
-                fell[0] += 1
             return (b, best_of(), work) if b < size else (size, x, work)
-
-        def stalled():   # COVER_YIELD: never a lower best of its own in that many slices, while another move has made one
-            return fell[0] == 0 and slices[0] >= COVER_YIELD and led[0] > 0
 
         def taken(size, x, rng):
             w0 = counted()
             t = take(x)
             return t, counted() - w0
-        return _Move(step, take=taken, cut=True, stalled=stalled if COVER_YIELD > 0 else None)
+        return _Move(step, take=taken, cut=True)
 
     def arw_best_of():
         _lib.pfa_arw_best(arw, arw_best)
@@ -3131,9 +3123,11 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     rng = int(np.random.default_rng(seed).integers(1, 2**63))
     unit = int(w[nh]) if nh < len(w) else 1
     if np.all(w[nh:] == unit):   # every soft clause the same weight: the count of falsified ones
+        _lib.pfa_loop_yield(LOOP_YIELD)
         cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, None, int(num_steps), 0.0, int(target) // unit, rng, 0, best, None, 0, st)
         return int(cost) * unit if cost >= 0 else -1, best
     sw = np.ascontiguousarray(w[nh:], dtype=np.int64)
+    _lib.pfa_loop_yield(LOOP_YIELD)
     cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, int(target), rng, 0, best, None, 0, st)
     return int(cost), best
 
@@ -3302,9 +3296,11 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         if swap and loopless:   # no loop cover: the exchange builds its greedy start
             cost = -1
         elif np.all(kc == unit):
+            _lib.pfa_loop_yield(LOOP_YIELD)
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, ns, 0.0, kt // unit, rng, 0, best, None, 0, st)
         else:
             sw = np.ascontiguousarray(kc, dtype=np.int64)
+            _lib.pfa_loop_yield(LOOP_YIELD)
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, kt, rng, 0, best, None, 0, st)
         if swap and st[3]:
             SETCOVER_SWAP_SKIPPED[0] += 1

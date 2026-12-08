@@ -31,6 +31,9 @@
 //       (`back` doubles at each return that brings nothing, and resets at a fall of its own). When every move is stalled,
 //       the one with the shortest wait is asked again, or with `giveup` the loop ends (LOOP_STALLED). After two cycles in
 //       a row with no work done the stalled moves are asked again, once; idle again, the loop ends.
+//   The yield. With `yield` (loop_yield, pfa_loop_yield), a move that has made that many slices without a fall of its
+//       own (a first best from none not counted; with lanes, its lane's own), while another move has made one, is
+//       stalled as above. A move made once or only for a first state never yields.
 //   The end. The count reaching `end`, or stop(), read at the top of each cycle (with `midstop`, before every slice); no
 //       slice runs past `end`. A move whose `ready` says no is passed over that cycle.
 //   The fall log. pfa_loop_log() opens it: one line per slice; the loop never reads it.
@@ -76,6 +79,7 @@ typedef struct LoopMove {
     int offer, dry, cs;           // the best is on offer to it; its slices in a row without a gain; its slices in the cycle under way (at its end, the cycle just made)
     int notready;                 // ready() said no at the top of this cycle
     int out; uint64_t out_at, wake; double back;   // stalled: the count of falls then, the count at which it is asked again, the wait's factor
+    long owned;                   // its own falls, as the yield counts them
 } LoopMove;
 
 typedef struct Loop {
@@ -86,6 +90,7 @@ typedef struct Loop {
     int carry, patience;          // late ends are taken off the next slices; slices in a row without a gain that make a stall (0: stalled() alone)
     int midstop;                  // stop() is read before every slice, not only at the top of a cycle
     int giveup;                   // every move stalled ends the loop (LOOP_STALLED); 0: the move whose wait is shortest is asked again at once
+    int yield; int led;           // slices without a fall of its own before a move yields (0: never); moves with a fall of their own
     uint64_t end;                 // the count the run ends at (UINT64_MAX: none)
     LoopMove *moves; int n;
     uint64_t falls;               // slices in which the best fell
@@ -115,15 +120,19 @@ void pfa_loop_log(const char *path) {
     fprintf(loop_log, "# loop cycle move name w0 ask cycle given took fell gain share credit cpu\n");
 }
 
+// The yield every loop starts with (pfa_loop_yield sets it).
+static int loop_yield = 2;
+void pfa_loop_yield(int y) { loop_yield = y; }
+
 static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), void *ctx, double unit, uint64_t end, LoopMove *moves, int n) {
     memset(L, 0, sizeof *L);
     L->log_id = ++loop_log_loops;
     L->clock = clock; L->stop = stop; L->ctx = ctx; L->unit = unit; L->end = end; L->moves = moves; L->n = n;
-    L->cycle = 4.0;
+    L->cycle = 4.0; L->yield = loop_yield;
     for (int i = 0; i < n; i++) {
         LoopMove *m = &moves[i];
         m->gain = m->fsum = m->gsum = m->join = 0; m->share = 1.0 / n; m->used = m->debt = 0; m->slices = m->sat_out = m->takes = 0;
-        m->offer = 1; m->dry = 0; m->out = 0; m->out_at = m->wake = 0; m->back = 1;
+        m->offer = 1; m->dry = 0; m->out = 0; m->out_at = m->wake = 0; m->back = 1; m->owned = 0;
     }
 }
 
@@ -219,7 +228,9 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         L->falls++; m->dry = 0; m->back = 1; m->offer = 0;
         for (int i = 0; i < L->n; i++) if (&L->moves[i] != m && L->moves[i].lane == m->lane) L->moves[i].offer = 1;
     } else m->dry++;
-    if ((m->stalled && m->stalled(m->ctx)) || (L->patience && m->dry >= L->patience)) {
+    if (L->lane_open ? own : gain > 0 && isfinite(gain)) { if (m->owned++ == 0) L->led++; }
+    int yields = L->yield && !m->owned && m->slices >= L->yield && L->led > 0 && !m->once && !m->until_fall;
+    if ((m->stalled && m->stalled(m->ctx)) || (L->patience && m->dry >= L->patience) || yields) {
         m->out = 1; m->out_at = L->falls;
         m->wake = L->clock(L->ctx) + (uint64_t)(m->back * (double)(took ? took : 1));
         if (m->back < 1e6) m->back *= 2;
