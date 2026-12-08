@@ -422,9 +422,12 @@ PFA's own join it: an exchange of two jobs' agents, a kick from the best, and di
 prices, whose bound ends the run when reached. All of it is one move of the loop (`BINARY_UNIT` a nominal second). On
 generalized assignment's hardest type, column generation with diving remains ahead where it finds a point, at equal
 CPU. With `bounds`, the variables are integers in their bounds: a variable outside 0-1 also moves one unit, to a
-bound, or by Feasibility Jump's jump (its value of least violated row weight). With `continuous`, flagged variables
-are real and move exactly. Where a variable is outside 0-1 the walk restarts from the best after a stall fitted to its
-last descent, three objective variables first made one unit cheaper (`BINARY_STALL`, `BINARY_KICKS`).
+bound, or by Feasibility Jump's jump (its value of least violated row weight). With `Q` (sparse, symmetric) the
+objective is quadratic: each variable keeps a field (its cost plus its couplings to the variables at 1) so every move
+scores its exact change; on packing structure a tabu walk over flips and swaps replaces the steered descent
+(`BINARY_TABU`). With `continuous`, flagged variables are real and move exactly. Where a variable is outside 0-1 the
+walk restarts from the best after a stall fitted to its last descent, three objective variables first made one unit
+cheaper (`BINARY_STALL`, `BINARY_KICKS`).
 
 ### Facility location
 

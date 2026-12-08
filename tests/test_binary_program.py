@@ -191,7 +191,7 @@ P = anneal._Binary(c, rows)
 
 
 def native(step, end):
-    h = anneal._lib.pfa_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, P.cont, 7, 1, end, -np.inf, anneal._binary_switches())
+    h = anneal._lib.pfa_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, P.cont, 7, 1, end, -np.inf, anneal._binary_switches(), *P.quad)
     w, k, out, x = anneal._lib.pfa_mip01_first(h), 0, np.zeros(7 + 3 * 32), np.zeros(P.n)
     while w < end and not anneal._lib.pfa_mip01_info(h, None):
         w = anneal._lib.pfa_mip01_slice(h, min(end, w + step)); k += 1

@@ -536,7 +536,7 @@ _bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _u8, ctypes.c_uint64, ctypes.c_int,
-                               ctypes.c_uint64, ctypes.c_double, _f64]   # variables, rows, the rows' CSR, senses, right-hand sides, costs, bounds, continuous, seed, scope, end, stop, switches
+                               ctypes.c_uint64, ctypes.c_double, _f64, ctypes.c_int, _i32, _i32, _f64]   # variables, rows, the rows' CSR, senses, right-hand sides, costs, bounds, continuous, seed, scope, end, stop, switches, the couplings' CSR (quad)
 _lib.pfa_mip01_new.restype = ctypes.c_void_p
 _lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_first.restype = ctypes.c_uint64
@@ -6359,14 +6359,18 @@ BINARY_DEPEND = 4       # > 0: a continuous variable in at most this many of the
                         # best response after every move of a variable sharing a row with it, the move scored with the responses; 0: off
 
 
+BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, the descent of the steered penalty is a tabu walk over
+                        # flips and swaps of candidates, ended this many steps after its last new best (mip01.c's pg_tabu); 0: the descent
+
+
 def _binary_switches():
     """the kernel's switches, in mip01.c's order"""
     return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP, BINARY_STALL, BINARY_KICKS,
-                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND], dtype=np.float64)
+                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND, BINARY_TABU], dtype=np.float64)
 
 
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
-                   books: dict | None = None, bounds=None, cpu_limit: float = 0.0, continuous=None) -> tuple[int | float | None, np.ndarray | None, int | None]:
+                   books: dict | None = None, bounds=None, cpu_limit: float = 0.0, continuous=None, Q=None) -> tuple[int | float | None, np.ndarray | None, int | None]:
     """
     A 0-1 linear program: minimise c x over x in {0, 1}^n, c one number per variable, subject to rows, each
     (columns, coefficients, sense, rhs) with sense "<=", ">=" or "=". Coefficients and costs below 1e-9 in magnitude
@@ -6401,13 +6405,18 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     past a tenth, none past half, each one's subgradients fitted to the room left to half. seed: 0 to 2^32 - 1.
     target: None stops at the bound rounded up (assignment structure only); an integer lower bound the caller
     guarantees stops there (or at the bound, if higher). A target that is not a lower bound stops the run early.
+    Q, an n x n array or scipy.sparse matrix, makes the objective quadratic: c x + x Q x (0-1 variables only; Q's diagonal is
+    read as costs, Q + Q' off it as the couplings). Every move then reads its change of objective from a field kept per
+    variable, its cost plus its couplings to the variables at 1, moved along a variable's couplings when it moves (a
+    coupling touched is counted work); the assignment moves are off. On packing structure with BINARY_TABU the steered
+    descent is a tabu walk over flips and candidate swaps, its penalty steered by the walk's last states, its best kept.
     Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
     integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
     or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
     "lanes" (searches opened); "steps", "over" and "dives" are the best lane's.
     """
-    problem = _Binary(c, rows, bounds, continuous)
+    problem = _Binary(c, rows, bounds, continuous, Q)
     cost, x, bound, info = problem.run(int(num_steps), seed, target, cpu_limit)
     if books is not None:
         books.update(info, path="assignment" if problem.scope else "general")
@@ -6418,7 +6427,7 @@ class _Binary:
     """A 0-1 linear program as the kernel takes it: the rows in the caller's order, each row's terms by variable, the
     terms below 1e-9 dropped; scope, whether the assignment moves apply (the scope test, on the rows as given)."""
 
-    def __init__(self, c, rows, bounds=None, continuous=None):
+    def __init__(self, c, rows, bounds=None, continuous=None, Q=None):
         cost = np.asarray(c, dtype=np.float64)
         if cost.ndim != 1 or len(cost) == 0 or not np.isfinite(cost).all():
             raise ValueError("c must be one finite number per variable, at least one")
@@ -6456,9 +6465,21 @@ class _Binary:
         if len(rc) + n >= 2**31:
             raise ValueError("more than 2^31 terms")
         self.n, self.m, self.cost = n, len(sense), cost
+        self.lin, self.Q, self.quad = cost, None, (0, np.zeros(n + 1, dtype=np.int32), np.zeros(1, dtype=np.int32), np.zeros(1))
+        if Q is not None:   # x Q x on 0-1 variables: the diagonal joins the costs, Q + Q' off it the couplings (CSR, symmetric)
+            from scipy.sparse import csr_matrix
+            q = csr_matrix(Q, dtype=np.float64)
+            if q.shape != (n, n) or not np.isfinite(q.data).all():
+                raise ValueError("Q must be an n x n matrix of finite numbers")
+            if not self.binary:
+                raise ValueError("Q needs every variable 0-1 (no bounds, no continuous variables)")
+            p = (q + q.T).tolil(); p.setdiag(0); p = csr_matrix(p); p.eliminate_zeros(); p.sort_indices()
+            self.lin, self.Q = cost + q.diagonal(), q
+            self.quad = (1, p.indptr.astype(np.int32), p.indices.astype(np.int32), p.data.astype(np.float64))
         self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
         self.rv, self.sense, self.rhs = np.array(rv, dtype=np.float64), np.array(sense, dtype=np.int32), np.array(rhs, dtype=np.float64)
-        self.scope = self._assignment()
+        self.scope = self.Q is None and self._assignment()
+        cost = self.lin
         self.kernel = (self.rv, self.sense, self.rhs, cost)   # the rows as the kernel takes them
         if BINARY_SIGNS and not self.scope:
             row = np.repeat(np.arange(self.m), np.diff(self.rb))
@@ -6509,7 +6530,7 @@ class _Binary:
         def lane(k):   # lane k: a fresh search of seed + k 0x9E3779B1 (mod 2^32), from the zero start
             sd = (int(seed) + k * 0x9E3779B1) % 2**32
             hs.append(_lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, kv, ks, kr, kc, self.lo, self.up, self.cont, sd,
-                                         int(self.scope), num_steps, stop, sw))
+                                         int(self.scope), num_steps, stop, sw, *self.quad))
             clocks.append(int(_lib.pfa_mip01_first(hs[-1])))
             i, h = len(hs) - 1, hs[-1]
 
@@ -6541,12 +6562,13 @@ class _Binary:
         if best == np.inf:
             return None, None, bound, info
         self.check(x)
-        cost = float(self.cost @ x)
+        cost = float(self.cost @ x) + (0.0 if self.Q is None else float(x @ (self.Q @ x)))
         if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
             raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
         if self.cont.any():
             return best, np.where(self.cont, x, np.rint(x)), bound, info
-        return (int(best) if np.all(self.cost == np.floor(self.cost)) else best), np.rint(x).astype(np.int64), bound, info
+        whole = np.all(self.cost == np.floor(self.cost)) and (self.Q is None or np.all(self.Q.data == np.floor(self.Q.data)))
+        return (int(best) if whole else best), np.rint(x).astype(np.int64), bound, info
 
     def check(self, x):
         """every row of the model at x, within Local-MIP's feasibility tolerance 1e-6"""
