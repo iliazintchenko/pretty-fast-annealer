@@ -166,11 +166,11 @@ steps between two moves of a variable at that value. Recombination also joins th
 of their exchanges, so every cluster keeps the counts. Elimination does not apply.
 
 **The cold move for exchanges** (`SWAP_COLD`, 2 by default). On exchanges of two values the loop runs first, beside
-the scan and restarts, spins' cold move carried to exchanges: every step the exchange of lowest ΔE, a drawn tabu tenure
-on the two variables, aspiration below its own lowest, and a fresh random start when it stalls. With 2 it runs where
-the table is not a cut's (cut tables go to levels) and the scan reads the array (its work is counted in array steps;
-on a sparse scan it would take many times the CPU of the steps it is charged). With 1 it runs on every exchange of two
-values; with 0 the run is the run without it, bit for bit.
+the scan and restarts, spins' cold move carried to exchanges: every step the exchange of lowest ΔE, a drawn tabu
+tenure on the two variables, aspiration below its own lowest, and a fresh random start when it stalls. With 2 it runs
+where the table is not a cut's (cut tables go to levels) and the scan reads the array (its work is counted in array
+steps; on a sparse scan it would take many times the CPU of the steps it is charged). With 1 it runs on every exchange
+of two values; with 0 the run is the run without it, bit for bit.
 
 ### One loop
 
@@ -220,8 +220,8 @@ chosen, `table` one between two chosen items, distances negated), against OBMA a
 little less diverse on every run read, and slower; with it on much nearer, level on one instance and behind on the
 rest. With the cold move for exchanges (`SWAP_COLD`, on) it reached OBMA's value on every run read, in less time than
 OBMA. The budget-fitted scan (`RUN_FIT`, on) brought both classes nearer at small budgets: on the smaller partitioning
-graphs level with kaffpa on most seeds. With levels (`RUN_LEVELS`) partitioning came within a few per cent of kaffpa on
-most graphs read, and below its mean cut on a few. Nothing is claimed beyond what was read.
+graphs level with kaffpa on most seeds. With levels (`RUN_LEVELS`) partitioning came within a few per cent of kaffpa
+on most graphs read, and below its mean cut on a few. Nothing is claimed beyond what was read.
 
 ### Spins: the step against Metropolis
 
@@ -300,9 +300,9 @@ Möbius's and Nagata's; PFA's is the loop under one number.
 reversals, tail exchanges and SWAP*, each in constant time, over each customer's `ROUTE_CANDIDATES` nearest, load over
 capacity penalised, the penalty adapted by the loop. The fold is the group fold of routes (`route_fold.c`). The loop
 keeps a pool of `ROUTE_POOL` solutions by cost and diversity and a pool of infeasible ones. A restart is an ordered
-crossover of two members cut into routes by Prins's Split, or a walk biased to a member, then descended and folded. The fleet is `ROUTE_FLEET` times the demand over the capacity,
-plus a few. The reference's local search still descends faster, which is where it keeps an edge on the smallest
-instances. PFA's is the fold, the pool's rule and the loop.
+crossover of two members cut into routes by Prins's Split, or a walk biased to a member, then descended and folded.
+The fleet is `ROUTE_FLEET` times the demand over the capacity, plus a few. The reference's local search still descends
+faster, which is where it keeps an edge on the smallest instances. PFA's is the fold, the pool's rule and the loop.
 
 ### Shops
 
@@ -386,7 +386,7 @@ beyond what was read.
 generated schedules. The state is an activity list decoded by the serial scheme; the move Hartmann's genetic algorithm
 (`project.c`, population `PROJECT_POP`, adjacent swaps at `PROJECT_PMUT`) with forward-backward improvement on every
 child and generations alternating direction. Below `PROJECT_FIT` schedules the population shrinks with the square root
-of the budget (32 at 5,000). `PROJECT_PEAK` percent of children come by Valls et al.'s peak crossover, an import: the
+of the budget. `PROJECT_PEAK` percent of children come by Valls et al.'s peak crossover, an import: the
 father's window of highest resource use kept in his order, the rest in the mother's. The GA runs in lanes and ends at
 `num_steps` schedules, the critical-path bound or `target`. A new lane starts fresh, without the best.
 `PROJECT_UNIT` decodes are the nominal second, and the result depends on it. At the field's count on its largest set
@@ -520,7 +520,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
 | `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |
 | `UFLP_SPARSE`, `UFLP_GRASP` | 1, 1 | the sparse swap scan; the greedy-start lane (an import) |
-| `PROJECT_FIT`, `PROJECT_PEAK` | 50,000, 50 | the population fitted to budgets below it; the peak crossover's share (an import) |
+| `PROJECT_FIT`, `PROJECT_PEAK` | 50,000, 50 | population fitted below this budget; peak crossover share (import) |
 
 The other settings, each described with its mechanism above: `K`, `W`, `STILL`, `PARTIAL`, `LOOP_TABLE`, `CANDIDATES`,
 `BASIS`, `WALK_SHARE`, `ROUTE_*`, `SHOP_*`, `COVER_UNIT`, `COVER_PHASE_XMAX`, `COVER_POOL_MIN`, `COVER_POOL_OPEN`,
