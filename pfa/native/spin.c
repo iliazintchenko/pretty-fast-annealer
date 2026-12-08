@@ -1,4 +1,4 @@
-// PFA spin kernel (included by pfa.c): after flipping spin i, ONE pass over all spins updates every
+// PFA spin kernel (included by pfa.c): after flipping spin i, one pass over all spins updates every
 // local field and finds the next spin to flip, argmax_j(-beta * dE_j + noise_j) (Gumbel-max sampling).
 //
 // State per spin j: phi_j = (h_j + sum_k J_jk s_k) / 2 in float64, and s_j as a float32 +-1. Then
@@ -41,9 +41,8 @@ static inline void tail_pass(const double *Ji, double *phi, const float *s, cons
 
 // pen[j]: the shift c_j currently applied to phi[j] (0 when j is not tabu); last[j]: step of j's last flip;
 // recent[t % tenure]: the spin flipped at step t.
-// A negative tenure -c: each flip's tenure is drawn, c + 1 + rand(10) flips (the rule of the reference one-flip tabu
-// search on these problems, Glover, Lu and Hao 2010, where the draw is what breaks the cycles a fixed tenure makes on
-// a plateau). The spins to release are kept by the step they are released at, modulo c + 11, at most 10 to a step:
+// A negative tenure -c: each flip's tenure is drawn, c + 1 + rand(10) flips (as in Glover, Lu and Hao 2010). The
+// spins to release are kept by the step they are released at, modulo c + 11, at most 10 to a step:
 // rel[slot * 10 + k] the spin, rat[...] the step it flipped at (it is released only if it has not flipped since).
 // The lowest state is kept for each half of the flips: sbest for the first, slate for the second.
 PINNED

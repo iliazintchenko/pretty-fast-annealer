@@ -1,15 +1,11 @@
-// The job shop: n jobs, m machines, job j the operations o = j*m + i in order, each on machine mach[o] for dur[o].
-// The state is the order of the jobs on every machine (seq[k*n + p] the job at position p of machine k); its makespan
-// is the longest path of the disjunctive graph, every operation's start the later of its job predecessor's end and
-// its machine predecessor's end. The kernel is Zhang et al.'s tabu search on the N7 neighbourhood at zero temperature:
-// the critical path is cut into blocks (maximal runs of one machine), every inner operation of a block is moved to
-// the block's front or back and the block's ends are moved inside, each move generated only when Balas and
-// Vazacopoulos's O(1) condition guarantees it leaves the graph acyclic, evaluated by the head/tail recurrence over
-// the re-sequenced stretch (exact for the adjacent swap when the estimate is at least the makespan, an estimate
-// otherwise), the best non-tabu move taken uphill included, aspiration when the estimate beats the best makespan,
-// heads and tails recomputed exactly after every applied move. The tabu is Zhang et al.'s as their search keeps it:
-// a move made is held as the stretch of jobs it rearranged, and a move that would put that stretch back where it
-// stood is tabu (the stretch tabu, below); the time windows keep the tabu on the arcs a move reverses.
+// The job shop: n jobs, m machines; job j's operations o = j*m + i in order, each on machine mach[o] for dur[o].
+// The state is the job order on every machine (seq[k*n + p] the job at position p of machine k); the makespan is the
+// longest path of the disjunctive graph. The kernel is Zhang et al.'s tabu search on the N7 neighbourhood: the critical
+// path is cut into blocks (maximal runs on one machine), each inner operation of a block moved to the block's front or
+// back and the block's ends moved inside, a move generated only when Balas and Vazacopoulos's O(1) condition keeps the
+// graph acyclic, and scored by the head/tail recurrence over the re-sequenced stretch (an estimate). The best non-tabu
+// move is taken, uphill included, with aspiration when the estimate beats the best makespan; heads and tails are
+// recomputed exactly after every move. Tabu: Zhang et al.'s stretch tabu in the search, the arc tabu in the windows.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,57 +28,31 @@ typedef struct {
                                  // unless an owner (a restart, a move of the loop) gives it one
 } Shop;
 
-static int shop_incr_threshold = 0x7fffffff;   // operations from which a move's recompute is incremental: off by default, since a critical move's
-                                                // reach measured 94-97% of the operations at 10,000-100,000 of them and the full pass is twice as fast
+static int shop_incr_threshold = 0x7fffffff;   // operation count from which a move's recompute is incremental (default: never)
 static int shop_all_ends = 0;              // 1: no front/back exclusion of N7 moves (the path is a truncated window segment)
 #define SHOP_STARTS 8                       // non-delay draws the first schedule is the best of
-static long shop_kick = 1000;              // a random move after this many iterations without a new best (Xie et al.'s rule has 200; 1000 measured better; 0: never)
+static long shop_kick = 1000;              // a random move after this many iterations without a new best (after Xie et al.; 0: never)
 void pfa_shop_knob(int incr_threshold) { shop_incr_threshold = incr_threshold; }
 void pfa_shop_kick(long kick) { shop_kick = kick; }
 
-// The clock counts memory traffic, read off the code of each step, in sixteenths of a 64-byte line: a value of a
-// sequential sweep over an int array is 1, a value read or written at an index the code computes (a neighbour, a queue
-// or heap entry, a machine position) is a whole line, 16. No count is fitted to a time. Per step:
-//   SHOP_C_PASS   a full pass, per operation: 6 sequential (pos, indeg and topo in the first sweep, topo forward and
-//                 backward) and 14 lines: forward mpred, r, dur, r and dur of the machine predecessor, indeg, msucc,
-//                 indeg of the machine successor (the job neighbours share the operation's lines); backward q, msucc,
-//                 q and dur of the machine successor, dur, r
-//   SHOP_C_SET    a pass over a set (the incremental recompute, a window's sets), per operation: the pass's 14 lines,
-//                 the marks of the two neighbours in the degree step and in Kahn's (4 lines), 6 sequential
-//   SHOP_C_EST    an estimate: 6 lines for the block's outer neighbours (mpred, r, dur; msucc, q, dur), and per
-//                 operation of the block 3 lines (r and dur of the job predecessor, q of the job successor) and 4
-//                 sequential (the order, R, Q, the final scan)
-//   SHOP_C_CRIT   the critical path: per operation 4 lines (mpred, r and dur of the machine predecessor, r); per job
-//                 scanned for the path's end 2 lines (r and dur of its last operation)
-//   SHOP_C_STEP   a relink step's scan, per operation: 3 sequential (posB, the two orders) and 2 lines (posB at the
-//                 two jobs of the pair)
-//   SHOP_C_ARC    an arc distance, per operation: 2 sequential (posB, v), 1 line (posB at the job), and the merge
-//                 sort's 4 sequential (v and tmp read and written) per level, ceil(log2 n) levels
-//   SHOP_C_GT     a Giffler-Thompson draw, per operation: the heap's pop and push, ceil(log2 n) lines each, and 6
-//                 lines (the waiting list's unlink and link, the job's next, jfree, mfree, the machine's list head)
-//   SHOP_C_WIN    a window's entry (win_build), per operation of W: 12 sequential (set, the eleven local arrays) and
-//                 15 lines (r, q, dur; mark and loc of the job neighbours; mpred, msucc; mark and loc of the machine
-//                 neighbours; the ends of neighbours outside W)
-//   SHOP_C_WEVAL  a window's two passes (win_eval), per local operation: 8 sequential and 13 lines a pass (lr and lp of
-//                 the two neighbours, the two boundary values, the two predecessor links, lr written, the two
-//                 successor links, their two in-degrees)
-//   SHOP_C_POP    a pop of the window's worklist: 11 lines (the bucket, its next and the bitmap; the two neighbour
-//                 links, lr and lp of the two neighbours, the two boundary values); SHOP_C_CHG more when the value
-//                 changes: 28 lines (set and the global r or q written, the change marks, the two successor links,
-//                 and for each successor its head or tail read again (8) and its push (3))
-//   SHOP_C_TREE   the window's maximum kept in a tree, per changed value: lr, lp, lq read (3 lines), and per level of
-//                 the tree (log2 of its size) the two children's values (1 line, adjacent), the parent's value and
-//                 operation written and the winning child's operation read (3 lines)
-//   SHOP_C_SEG    the critical segment inside a window, per operation: the neighbour link, its mark, its r and dur or q
-//                 and dur, the operation's r or q (5 lines), and the path written (1 sequential)
-//   SHOP_C_ARCRD  the arc tabu, per ring entry read: half a line (32 bytes, read in ring order) = 8
-//   SHOP_C_ZRD    the stretch tabu, per entry read: 8 (as an arc entry); per job compared, 2 sequential (the machine's
-//                 order and the entry's stored stretch)
-//   SHOP_C_REIDX  a move applied, per position re-indexed: pos, mpred, msucc written and the job's operation read
-//                 (4 lines); per job of the moved stretch 2 sequential (the shift); per tabu entry written 8 (an arc)
-//                 or 8 + the stretch's length (a stretch)
-//   SHOP_C_OK     an acyclicity test of a candidate move (Balas and Vazacopoulos): r or q and dur of the two
-//                 operations it compares (4 lines)
+// The clock counts memory traffic in sixteenths of a 64-byte line: a value of a sequential sweep over an int array is
+// 1, a value at a computed index (a neighbour, a queue or heap entry, a machine position) is a whole line, 16. Per step:
+//   SHOP_C_PASS   a full head/tail pass, per operation: 6 sequential, 14 lines
+//   SHOP_C_SET    a pass over a set (incremental recompute, a window), per operation: 6 sequential, 18 lines
+//   SHOP_C_EST    an estimate: 6 lines, and per operation of the block 4 sequential, 3 lines
+//   SHOP_C_CRIT   the critical path, per operation: 4 lines; SHOP_C_CRITJOB per job scanned for its end: 2 lines
+//   SHOP_C_STEP   a relink step's scan, per operation: 3 sequential, 2 lines
+//   SHOP_C_ARC    an arc distance, per operation: 2 sequential, 1 line, and 4 sequential per merge-sort level
+//   SHOP_C_GT     a Giffler-Thompson draw, per operation: 6 lines, and ceil(log2 n) lines for each heap pop and push
+//   SHOP_C_WIN    a window's entry (win_build), per operation of W: 12 sequential, 15 lines
+//   SHOP_C_WEVAL  a window's two passes (win_eval), per local operation
+//   SHOP_C_POP    a pop of the window's worklist: 11 lines; SHOP_C_CHG 28 lines more when the value changes
+//   SHOP_C_TREE   the window's max-tree, per changed value: 3 lines, and 4 lines per tree level
+//   SHOP_C_SEG    the critical segment inside a window, per operation: 5 lines, 1 sequential
+//   SHOP_C_ARCRD  the arc tabu, per ring entry read: half a line
+//   SHOP_C_ZRD    the stretch tabu, per entry read: half a line; SHOP_C_ZJOB per job compared: 2 sequential
+//   SHOP_C_REIDX  a move applied, per position re-indexed: 4 lines
+//   SHOP_C_OK     an acyclicity test of a candidate move: 4 lines
 #define SHOP_C_OK 64
 #define SHOP_C_TREE(size) (16 * (3 + 4 * (uint64_t)shop_log2(size)))
 #define SHOP_C_SEG 81
@@ -106,7 +76,7 @@ static inline int shop_log2(int n) { int k = 0; while ((1 << k) < n) k++; return
 // The clock's count of pfa_shop_start's `draws` Giffler-Thompson draws, each with the full pass that scores it.
 uint64_t pfa_shop_start_work(int n, int m, int draws) { return (uint64_t)draws * (SHOP_C_GT(n) + SHOP_C_PASS) * (uint64_t)n * m; }
 
-static inline uint64_t shop_seed(uint64_t seed) { return (seed << 1) | 1; }   // an odd state per seed, distinct seeds distinct (or-ing in the low bit made seeds 2k and 2k+1 the same)
+static inline uint64_t shop_seed(uint64_t seed) { return (seed << 1) | 1; }   // an odd state per seed, distinct for distinct seeds
 
 static inline int shop_jp(const Shop *S, int o) { return o % S->m ? o - 1 : -1; }
 static inline int shop_js(const Shop *S, int o) { return (o + 1) % S->m ? o + 1 : -1; }
@@ -218,10 +188,9 @@ int pfa_shop_makespan(int n, int m, const int *mach, const int *dur, const int *
 
 // Giffler and Thompson's active schedules: the schedulable operation with the earliest completion fixes the machine
 // and the time c*; among that machine's schedulable operations that could start before c* (the conflict set) one is
-// scheduled: `rule` 0 draws it at random (the pool's diversity), 1 takes the one that can start earliest, ties at
-// random (the non-delay schedule; a third of the gap less than the random choice on the million-operation instance,
-// 0.13 s). A heap over the jobs keyed by their next operation's earliest completion, re-keyed (lazily, by version)
-// only for the jobs waiting on the machine just used. Writes the machine orders.
+// scheduled: `rule` 0 draws it at random, 1 takes the one that can start earliest, ties at random (non-delay).
+// A heap over the jobs keyed by their next operation's earliest completion, re-keyed (lazily, by version) only for
+// the jobs waiting on the machine just used. Writes the machine orders.
 typedef struct { long key; int job, ver; } GtItem;
 static void gt_push(GtItem *h, int *hn, GtItem it) {
     int i = (*hn)++; h[i] = it;
@@ -273,8 +242,7 @@ void pfa_shop_gt(int n, int m, const int *mach, const int *dur, uint64_t seed, i
     free(next); free(jfree); free(mfree); free(fill); free(ver); free(wait); free(wnext); free(whead); free(wprev); free(heap); free(cand);
 }
 
-// The first schedule: the best of `draws` non-delay starts (their makespans spread about two percent at a million
-// operations, 0.15 s each there; the shipped count is SHOP_STARTS). Returns its makespan.
+// The first schedule: the best of `draws` non-delay starts. Returns its makespan.
 int pfa_shop_start(int n, int m, const int *mach, const int *dur, uint64_t seed, int draws, int *seq_out) {
     uint64_t rng = shop_seed(seed);
     int *t = malloc(sizeof(int) * n * m), best = 0x7fffffff;
@@ -342,10 +310,9 @@ static int shop_estimate(const Shop *S, const int *blk, int len, int from, int t
 static inline int shop_ok_after(const Shop *S, int u, int v) { *S->work += SHOP_C_OK; return shop_tail(S, v) >= shop_tail(S, shop_js(S, u)); }
 static inline int shop_ok_before(const Shop *S, int u, int v) { *S->work += SHOP_C_OK; return shop_end(S, u) >= shop_end(S, shop_jp(S, v)); }
 
-// The tabu of a search is one of two rules, a field of the search's tabu state (`stretch`) fixed when the search
-// starts: the stretch tabu (the tabu search, pfa_shop_tabu, and so the shop loop) or the arc tabu (the time windows,
-// pfa_shop_tabu_win). The arc tabu: arcs (a before b on machine k) a move reversed, forbidden to be recreated until an
-// iteration.
+// A search's tabu is one of two rules, fixed at its start (`stretch`): the stretch tabu (pfa_shop_tabu) or the arc
+// tabu (pfa_shop_tabu_win). The arc tabu: arcs (a before b on machine k) a move reversed, forbidden to be recreated
+// until an iteration.
 typedef struct { int k, a, b; long until, added; } ShopArc;
 #define SHOP_TABU_CAP 8192
 typedef struct ShopZ ShopZ;
@@ -366,14 +333,10 @@ static void tabu_add(ShopTabu *T, int k, int a, int b, long until, long it) {
     if (T->count < SHOP_TABU_CAP) T->count++;
 }
 
-// The stretch tabu: Zhang et al.'s rule, as the published searches' reference code (Constantino
-// and Segura's) holds it. An entry is a whole move: its machine, the first position of the stretch it touched and that
-// stretch's jobs as they stood before it; a candidate is tabu when, after it, those positions would hold exactly those
-// jobs again. The arc tabu forbids more: a move that recreates any one reversed arc, wherever the rest of the stretch
-// stands (on ta03 the arcs forbid 28 % of the moves evaluated, the stretches 16 %). Measured against it on Taillard's
-// 15 x 15 instances in the shop loop at 2 M iterations, seeds 4-13: the optimum in 30 runs of 50 against 13, cheaper
-// per iteration (the scan reads only the live entries: from the newest, stopping at the first older than the longest
-// tenure). The tenure and the aspiration are the arc tabu's.
+// The stretch tabu: Zhang et al.'s rule (as in Constantino and Segura's code). An entry is a whole move: its machine,
+// the first position of the stretch it touched and that stretch's jobs as they stood before it; a candidate is tabu
+// when, after it, those positions would hold exactly those jobs again. The scan reads entries from the newest,
+// stopping at the first older than the longest tenure. Tenure and aspiration as in the arc tabu.
 typedef struct { int k, lo, len; long until, added; } ShopStretch;
 #define SHOP_ZCAP 256   // the ring's least size; it holds every live entry: more when the longest tenure is longer
 struct ShopZ { ShopStretch *e; int *seq; int head, count, n, cap; long max_tenure; };
@@ -527,12 +490,11 @@ static int shop_segment_in(const Shop *S, int x, int stamp, int *path_out) {
     return len;
 }
 
-// The window search's machinery: a worklist keyed by the stored head or tail (a topological key, durations being
-// positive, so repeats are rare; the empty worklist is consistency with every neighbour and hence exactness), and a
-// segment tree over W's local indices holding r + p + q with the maximum and its operation at the root.
-// The worklist as a bucket queue over the key (a head or a tail, at most the makespan): O(1) push and pop, the next
-// non-empty bucket found in a bitmap word scan; an operation is queued at most once (re-queued after it is popped),
-// a key below the sweep pointer is clamped to it.
+// The window search's worklist and max-tree. The worklist is keyed by the stored head or tail (a topological key, as
+// durations are positive, so repeats are rare; an empty worklist means every value is consistent with its neighbours),
+// a bucket queue: O(1) push and pop, the next non-empty bucket found by a bitmap word scan; an operation is queued at
+// most once at a time, a key below the sweep pointer is clamped to it. The tree is a segment tree over W's local
+// indices holding r + p + q, the maximum and its operation at the root.
 typedef struct { int *bucket, *next; char *in; uint64_t *bits; int cap, ptr, n; } WQueue;
 static void wq_init(WQueue *Q, int cap, int nloc) {
     Q->cap = cap; Q->bucket = malloc(sizeof(int) * cap); for (int k = 0; k < cap; k++) Q->bucket[k] = -1;
@@ -565,8 +527,7 @@ typedef struct {
     int *set, ns, stamp;   // W, in machine order
     int *loc;              // a W operation's index in set
     int *chg, nchg, *cst, cver;   // the local indices changed by the last move
-    // the compact window: W's values and links by local index, so the recompute streams from cache (the global
-    // arrays at a million operations put every neighbour lookup in another cache line, 90 ns a value)
+    // the compact window: W's values and links by local index, so the recompute stays in cache
     int *lr, *lq, *lp;             // heads, tails, durations
     int *ljp, *ljs, *lmp, *lms;    // neighbours as local indices, -1 when outside W or absent
     int *bjp, *bjs, *bmp, *bms;    // the fixed value of a neighbour outside W: a predecessor's end, a successor's tail + p (0 when absent)
@@ -667,15 +628,13 @@ static inline long shop_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTO
 // max(K, max_W r' + p + q') with r', q' recomputed over W alone and K the longest path that jumps W (an arc from P to
 // F, at most one per machine and per job, or a path ending in P), a constant of the window: the window's search is
 // exact. After a move only the heads and tails that change are recomputed (`win_recompute`), the window's maximum
-// kept in a tree. The windows are swept backward in time, from the makespan to 0 in steps of width / 2: sweeping
-// backward the new P is a subset of the old (heads exact, never written), the new F is the old F plus the old W's
-// operations with exact head at or above the new T1 (successor-closed; F's tails are exact since moves in W change
-// tails upstream only), and membership by the stored heads is exact since both predicates are monotone along every
-// machine and job, so W is a position range per machine found by two binary searches; only the tails of the new W's
-// old-P members are stale, which one pass over W at entry fixes. (The forward sweep cannot drop its global pass: an
-// uphill move raises a head above the next T1 while its old-F successor's stale head stays below, and F is not
-// successor-closed at the seam.) The full pass runs once per sweep and asserts the tracked makespan (stats[3] counts
-// mismatches; zero or the run is wrong). Each window is searched for at most `win_iters` iterations and left after
+// kept in a tree. The windows are swept backward in time, from the makespan to 0 in steps of width / 2: the new P is
+// a subset of the old (heads exact, never written), the new F is the old F plus the old W's operations with exact
+// head at or above the new T1 (successor-closed; F's tails stay exact since moves in W change tails upstream only),
+// and both predicates are monotone along every machine and job, so W is a position range per machine found by two
+// binary searches; only the tails of the new W's old-P members are stale, which one pass over W at entry fixes.
+// The full pass runs once per sweep and checks the tracked makespan (stats[3] counts mismatches, which must be 0).
+// Each window is searched for at most `win_iters` iterations and left after
 // `win_idle` without a window best; the tabu list, the best and the kick carry across windows. Stops after `seconds`
 // of CPU time or `iters` iterations. seq_io: the trajectory (in and out); best_seq: the best; t0_io: the sweep
 // position carried across calls. stats (16): iterations, moves evaluated, windows searched, mismatches at the sweep
@@ -816,7 +775,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
                       int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats) {
     return shop_tabu_win(n, m, mach, dur, seq_io, seconds, iters, seed, best_seq, width, win_iters, win_idle, t0_io, stats, NULL);
 }
-// The same search with its work added to *work_io (the walk as a move of the one loop, on the relink's clock).
+// The same search with its work added to *work_io.
 int pfa_shop_tabu_win_counted(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
                               int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats, uint64_t *work_io) {
     return shop_tabu_win(n, m, mach, dur, seq_io, seconds, iters, seed, best_seq, width, win_iters, win_idle, t0_io, stats, work_io);
@@ -858,9 +817,8 @@ void pfa_shop_estimate_check(int n, int m, const int *mach, const int *dur, cons
 // state; best_seq the best found, its makespan returned. stats (8 longs): iterations, moves evaluated, iterations
 // with every move tabu, improvements of the best, applied moves whose estimate missed the exact makespan, moves that
 // were adjacent swaps, the sum of path lengths, the operations recomputed incrementally.
-// The search is an object that can stop between two iterations and go on from there (shop_search_run until a count of
-// the clock): its schedule, tabu ring, counts and generator are kept, so where it is stopped changes nothing it does.
-// pfa_shop_tabu() runs one to its end.
+// The search can stop between two iterations and resume (shop_search_run until a clock count) with its state kept, so
+// where it stops changes nothing it does. pfa_shop_tabu() runs one to its end.
 typedef struct {
     Shop *S; ShopTabu *T; int L;
     int *path, *work, *seq_io, *best_seq; ShopMove *moves;

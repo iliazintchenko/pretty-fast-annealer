@@ -31,10 +31,8 @@ static inline double sums_8(const double *w) {
     return ((w[0] + w[1]) + (w[2] + w[3])) + ((w[4] + w[5]) + (w[6] + w[7]));
 }
 
-// A weight, exp(a). Below -746 the double exp(a) is +0 (the smallest subnormal is exp(-744.44), and every libm rounds
-// what lies under half of it to 0), so the weight is written as 0 without the call: the same bits, and a weight that
-// underflows costs a store, not an exp. At the cold move's beta nearly every weight underflows, and a full computation
-// of the tree is then a pass over memory, which is what the clock counts.
+// A weight, exp(a). Below -746 the double exp(a) is +0 (the smallest subnormal is exp(-744.44)), so the weight is
+// written as 0 without the call: the same bits, a store instead of an exp.
 static inline double sums_weight(double a) { return a < -746.0 ? 0.0 : exp(a); }
 
 // After new x[lo .. hi): their weights and the sums above them.

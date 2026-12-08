@@ -7,27 +7,19 @@
 // c_aj < d2[j]; closing a, those with i1 or i2 = a; each such city's part of S is taken out and put back. ord[j * n + k]:
 // city j's facilities by cost (the caller's stable sort, so ties go by index). The gains are Whitaker's, from his
 // decomposition for the p-median's interchange; the losses as computed here are Resende and Werneck's, and the affected
-// cities and the sorted lists are kept as they keep them in their p-median and facility location heuristics.
-// The move: a flip tabu search, in the family of Michel and Van Hentenryck's tabu search for this problem, the walk's
-// state kept between slices. Each step takes the best flip whose facility is not tabu, or a tabu one that would beat
-// the walk's best (aspiration), ties uniform; the last open facility is never closed; the flipped facility is tabu
-// for a tenure uniform in [tmin, tmax] steps. With the swap on (pfa_uflp_swapon: locate's default), each step also
-// scans every closed fi x open fr swap, its change of cost f[fi] - f[fr] + S[fr] - S[fi] - X[fi * n + fr] read at once
-// from Resende and Werneck's extra X (below), and takes the best admissible move of both kinds (ties uniform over
-// both); a swap opens fi, then closes fr, and makes both tabu for one tenure: Resende and Werneck's swap with
-// insertions and deletions, the neighbourhood of their facility location heuristic, under the flip walk's tabu. The first state: each facility open
-// with probability 1/2 (at least one). Counted work: facilities evaluated, cities visited, sorted-list entries walked.
-// pfa_uflp_new(), pfa_uflp_swapon(), pfa_uflp_slice(), pfa_uflp_best(), pfa_uflp_work(), pfa_uflp_books(),
-// pfa_uflp_free(); for the exactness tests, a single flip, a swap's change of cost, a load and the state:
-// pfa_uflp_flip(), pfa_uflp_sdelta(), pfa_uflp_load(), pfa_uflp_cost(), pfa_uflp_state().
-// The p-median (open costs 0, p open): the same state plus X[fi * n + fr], Resende and Werneck's extra: the sum over
-// the cities j with i1[j] = fr and c(fi, j) < d2[j] of d2[j] - max(c(fi, j), d1[j]); kept by uf_contribx when X is
-// allocated (locate's walk allocates it when the swap is on; without it the walk is the flip walk alone). A swap's change of cost, fi in and fr out, is then
-// -S[fi] + S[fr] - X[fi * n + fr], read in O(1): the gains are Whitaker's, the losses and the extra Resende and
-// Werneck's; the state and the swap term are their p-median machinery. The move: a swap tabu search, in the family of
-// Mladenovic, Moreno and Moreno-Vega's tabu search for the p-median (the entered facility kept in, the left one kept
-// out; the two lists Resende and Werneck describe for their swap), over every closed x open pair, from a uniformly
-// random p-subset. pfa_pmed_new(), pfa_pmed_slice(); for the tests pfa_pmed_swap(), pfa_pmed_state().
+// cities and the sorted lists are kept as in their p-median and facility location heuristics.
+// The move: a flip tabu search (after Michel and Van Hentenryck), its state kept between slices. Each step takes the
+// best non-tabu flip, or a tabu one that beats the walk's best (aspiration), ties uniform; the last open facility is
+// never closed; the flipped facility is tabu for a tenure uniform in [tmin, tmax] steps. With the swap on
+// (pfa_uflp_swapon), each step also scans every closed fi x open fr swap, its change of cost
+// f[fi] - f[fr] + S[fr] - S[fi] - X[fi * n + fr], and takes the best admissible move of both kinds; a swap opens fi,
+// closes fr and makes both tabu for one tenure. The first state: each facility open with probability 1/2 (at least
+// one). Counted work: facilities evaluated, cities visited, sorted-list entries walked.
+// The p-median (open costs 0, p open): the same state plus Resende and Werneck's extra X[fi * n + fr], the sum over
+// the cities j with i1[j] = fr and c(fi, j) < d2[j] of d2[j] - max(c(fi, j), d1[j]), kept by uf_contribx when X is
+// allocated. A swap's change of cost, fi in and fr out, is -S[fi] + S[fr] - X[fi * n + fr], O(1). The move: a swap
+// tabu search (after Mladenovic, Moreno and Moreno-Vega) over every closed x open pair, from a uniformly random
+// p-subset.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,21 +90,19 @@ long pfa_uflp_best(void *h, unsigned char *out) { Uf *u = h; if (out) memcpy(out
 void pfa_uflp_state(void *h, unsigned char *open, long *S) { Uf *u = h; memcpy(open, u->open, u->n); memcpy(S, u->S, sizeof(long) * u->n); }
 void pfa_uflp_books(void *h, long *out) { Uf *u = h; out[0] = u->step; out[1] = u->evals; out[2] = u->work; out[3] = u->nopen; }
 int pfa_uflp_flip(void *h, int a) { Uf *u = h; if (u->open[a] && u->nopen == 1) return 0; uf_flip(u, a); return 1; }   // refused (0): the last open one
-// The swap on a locate walk: with the extra X, a swap, fi in and fr out, changes the cost by
-// f[fi] - f[fr] + S[fr] - S[fi] - X[fi * n + fr] (the p-median's swap term plus the opening-cost difference).
+// A swap's change of cost, fi in and fr out: the p-median's swap term plus the opening-cost difference.
 static long uf_sdelta(Uf *u, int fi, int fr) { return (long)u->f[fi] - u->f[fr] + u->S[fr] - u->S[fi] - u->X[(long)fi * u->n + fr]; }
 void pfa_uflp_swapon(void *h) {   // X allocated and the state reloaded from the current open set (no random draw)
     Uf *u = h; if (u->X) return;
     u->X = calloc((size_t)u->n * u->n, sizeof(long)); u->sl = malloc(sizeof(int) * 2 * (size_t)u->n);
-    if (!u->X || !u->sl) abort();   // never a silent flip walk: X NULL is how the walk means the swap off
+    if (!u->X || !u->sl) abort();   // X NULL would mean the swap off
     memcpy(u->start, u->open, u->n); uf_load(u, u->start);
 }
 void pfa_uflp_sparse(void *h, int on) { ((Uf *)h)->sparse = on; }   // the sparse swap scan on (UFLP_SPARSE)
 long pfa_uflp_sdelta(void *h, int fi, int fr) { return uf_sdelta((Uf *)h, fi, fr); }
 void pfa_uflp_load(void *h, const unsigned char *open) { Uf *u = h; uf_load(u, open); u->best = u->cost; memcpy(u->bopen, u->open, u->n); }
-// The move: tabu steps until the counted work has grown by `left` (one step at least; a step is never cut), the walk's
-// best cost returned. With X (the swap on), each step also scans every closed fi x open fr swap after the flips, the
-// best admissible move of both kinds taken (ties uniform over both); a swap makes both facilities tabu for one tenure.
+// Tabu steps until the counted work has grown by `left` (at least one whole step); returns the walk's best cost.
+// With X (the swap on), each step also scans the swaps and takes the best admissible move of both kinds.
 long pfa_uflp_slice(void *h, long left) {
     Uf *u = h; int n = u->n; long until = u->work + left;
     while (u->work < until) {
@@ -125,12 +115,10 @@ long pfa_uflp_slice(void *h, long left) {
             if (pick < 0 || d < bd) { pick = i; bd = d; ties = 1; }
             else if (d == bd && uf_below(u, ++ties) == 0) pick = i;   // ties: uniform
         }
-        // the sparse scan where it is the cheaper: a city's list up to d2 holds about 2 n / open entries, so m (2 n / open)
-        // entries against the closed x open pairs
-        if (u->X && u->sparse && 2.0 * u->m * n < (double)(n - u->nopen) * u->nopen * u->nopen) {   // the sparse swap scan (UFLP_SPARSE): a swap's change is A[fi] + B[fr] - X[fi, fr], with
-            // A = f - S over the closed and B = S - f over the open, and X >= 0 nonzero only where fi is nearer than d2 to a
-            // city whose nearest is fr; so the best swap is the better of the best A plus the best B (X taken as 0, exact
-            // where X is 0 and an upper bound elsewhere) and the pairs X names, found from each city's sorted list up to d2
+        // the sparse swap scan (UFLP_SPARSE), where m (2 n / open) list entries cost less than closed x open pairs: a swap's
+        // change is A[fi] + B[fr] - X[fi, fr] (A = f - S closed, B = S - f open, X >= 0 nonzero only where fi is nearer
+        // than d2 to a city whose nearest is fr), so the best swap is the better of best A + best B and the pairs X names
+        if (u->X && u->sparse && 2.0 * u->m * n < (double)(n - u->nopen) * u->nopen * u->nopen) {
             long bA = UF_BIG, bB = UF_BIG, gA = UF_BIG, gB = UF_BIG; int iA = -1, iB = -1, jA = -1, jB = -1;
             for (int i = 0; i < n; i++) {
                 int t = u->tabu[i] > u->step; long v; u->work++;
@@ -178,7 +166,7 @@ long pfa_uflp_slice(void *h, long left) {
     }
     return u->best;
 }
-// The p-median: a walk made as locate's, then X allocated and a uniformly random p-subset loaded (1 <= p < n)
+// The p-median: a walk with X allocated and a uniformly random p-subset loaded (1 <= p < n)
 void *pfa_pmed_new(int n, int m, const int *f, const int *c, const int *ord, uint64_t seed, int p, int tmin, int tmax) {
     Uf *u = pfa_uflp_new(n, m, f, c, ord, seed, tmin, tmax); int *ix = malloc(sizeof(int) * n);
     u->X = calloc((size_t)n * n, sizeof(long));
@@ -192,9 +180,8 @@ int pfa_pmed_swap(void *h, int fi, int fr, long *delta) {   // fi in, fr out; re
     Uf *u = h; if (u->open[fi] || !u->open[fr]) return 0;
     *delta = u->S[fr] - u->S[fi] - u->X[(long)fi * u->n + fr]; uf_flip(u, fi); uf_flip(u, fr); return 1;
 }
-// The move: swap tabu steps until the counted work has grown by `left` (one step at least; a step is never cut), the
-// walk's best cost returned. Each step the best pair whose facilities are not tabu, or a tabu one that would beat the
-// walk's best, ties uniform; with none admissible, the best pair; both facilities then tabu for one tenure.
+// Swap tabu steps until the counted work has grown by `left` (at least one whole step); returns the walk's best cost.
+// Each step takes the best admissible pair (with none admissible, the best pair); both facilities become tabu.
 long pfa_pmed_slice(void *h, long left) {
     Uf *u = h; int n = u->n, no = 0, nc = 0; long until = u->work + left; int *op = malloc(sizeof(int) * n), *cl = malloc(sizeof(int) * n);
     while (u->work < until) {
@@ -215,10 +202,8 @@ long pfa_pmed_slice(void *h, long left) {
     }
     free(op); free(cl); return u->best;
 }
-// The kick (locate's UFLP_KICK; iterated local search's kick): from the loaded state, L moves (L uniform in [kmin, kmax],
-// returned), each drawn uniformly from the whole move set of the swap walk (the flip of any facility, the last open one
-// never closed, or the swap of any closed fi with any open fr), with no target; then the walk's best is set to the kicked
-// state, as a load sets it, so the descent starts there. The swap must be on (sl is its scratch).
+// The kick of iterated local search: L uniformly random flips or swaps (L uniform in [kmin, kmax], returned), then
+// the walk's best set to the kicked state. The swap must be on (sl is its scratch).
 int pfa_uflp_kick(void *h, int kmin, int kmax) {
     Uf *u = h; int n = u->n, *op = u->sl, *cl = u->sl + n, made = 0;
     if (!u->X) abort();

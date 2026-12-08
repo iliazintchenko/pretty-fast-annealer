@@ -1,5 +1,4 @@
-// The cold move for exchanges of two values (anneal.py _swap_cold_move): spins' cold move (anneal.py _cold_move) on
-// exchanges. One trajectory at zero temperature: every step makes the exchange of lowest dE, ties drawn, but for a
+// The cold move for exchanges of two values (anneal.py _swap_cold_move). One trajectory at zero temperature: every step makes the exchange of lowest dE, ties drawn, but for a
 // tabu on the two variables just exchanged, each for a tenure drawn at the exchange; a tabu exchange is made when it
 // takes the trajectory below its own lowest (the aspiration). Dense couplings, q = 2.
 // With d_r = F[r, 1 - x_r] - F[r, x_r], the change of r's move alone, an exchange of i (at 0) and j (at 1) changes the

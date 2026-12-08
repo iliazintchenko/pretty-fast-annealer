@@ -13,16 +13,14 @@
 // Costs O(n^2) per ascent iteration, of at most a hundred, and O(n) memory: a distance is computed where it is read,
 // and the tree path maxima are walked from one city at a time. nn_out: n x K candidate cities; pi_out: the penalties;
 // the bound reached is returned.
-// THE RESCUE: when no step after the first raises the bound (on clustered cities the first step, sized from a
-// nearest-neighbour tour 40-55 % above the bound, overshoots so far that none comes back: tour/r80/READ_aipi70), the ascent
-// is run again from pi = 0 with the penalties returned to the best whenever lambda halves. Where any later step raised the
-// bound the ascent is as before, bit for bit: there, restoring loses bound (tour/r80/READ_asc71_dry).
+// When no step after the first raises the bound (the first step can overshoot past recovery), the ascent is run again
+// from pi = 0 with the penalties returned to the best whenever lambda halves.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #define ALPHA_D(i, j) ((float)tour_dist(x, y, round_mode, i, j))   // a distance, as a float
 #ifndef ALPHA_STEPS
-#define ALPHA_STEPS 100   // the ascent's iterations at most (a build flag only so a control can set 0)
+#define ALPHA_STEPS 100   // the ascent's iterations at most
 #endif
 
 // Prim over the cities but s from (s + 1) % n, then s's two cheapest edges. order: the insertion order of the n - 1
@@ -89,9 +87,8 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
         double t = lambda * (UB - W) / norm;
         for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
     }
-    if (!later) {   // THE RESCUE: no step after the first raised the bound (tour/r80/READ_aipi70, READ_asc71_dry)
-        // the ascent again from pi = 0, and whenever lambda halves the penalties go back to the best and the momentum to 0;
-        // everywhere a later step was kept above, nothing here runs and every output is the old one bit for bit
+    if (!later) {   // no step after the first raised the bound: the ascent again from pi = 0, and whenever lambda
+        // halves the penalties go back to the best and the momentum to 0
         memset(pi, 0, sizeof(double) * n); memset(pi_best, 0, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n);
         Wbest = -INFINITY; lambda = 2.0; noimp = 0;
         for (int it = 0; it < ALPHA_STEPS; it++) {

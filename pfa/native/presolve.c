@@ -1,41 +1,32 @@
-// presolve.c (Loop seat, round 65; S/loop/r79/DESIGN_scp66.txt): EXACT SET-COVER REDUCTIONS for scp64, the field's own
-// technique (setcoveringsolver reduces ds087 from 232,411 x 232,411 to 32,128 x 34,126 and fixes 66,010 sets:
-// READ_own65_ds2). Not in the library: appended to a COPY of pfa.c on the box, after scp.c. Three rules, each exact (the
-// kernel's optimum plus the fixed cost is the instance's optimum), iterated to a fixed point:
-//   R1 MANDATORY: a live row with one live column: the column is fixed in; every live row it covers is removed.
-//   R2 ROW DOMINATION: live rows i, i2 with cols(i2) a subset of cols(i) (live columns): row i is implied: removed. Equal
+// Exact set-cover reductions (the kernel's optimum plus the fixed cost is the instance's optimum), iterated to a fixed point:
+//   R1 mandatory: a live row with one live column: the column is fixed in; every live row it covers is removed.
+//   R2 row domination: live rows i, i2 with cols(i2) a subset of cols(i) (live columns): row i is implied: removed. Equal
 //      rows: the one of larger index is removed.
-//   R3 COLUMN DOMINATION BY COST: live columns j, k with rows(j) a subset of rows(k) (live rows) and c_j >= c_k: some
+//   R3 column domination by cost: live columns j, k with rows(j) a subset of rows(k) (live rows) and c_j >= c_k: some
 //      optimum avoids j: removed. Equal columns of equal cost: the larger index is removed.
-// A column left covering no live row is removed (it is never needed). The domination tests read each candidate against
-// a stamped marker array, the candidates drawn from the pivot (the live column of fewest live rows for R2, the live row of
-// fewest live columns for R3), at most cand_cap of them per test: skipping a candidate is always sound (fewer reductions,
-// never a wrong one). THE MUTANT (mutant = 1, for the test only): R2 removes the DOMINATING row i2 instead of i, which can
-// drop a constraint a cover needs: the test must catch it.
-// THE INCREMENTAL SCAN (incremental = 1; S/loop/r95/PRE_ip82.txt, READ_ip82.txt; S/loop/r96/PRE_ps82.txt): R2 and R3 test, in the
-// same index order, only the rows and columns marked since their last test; every row and column starts marked. A test's answer
-// reads only state the marks follow: R2 of row i2 reads i2's live columns and their live degrees (the pivot), and the pivot
-// column's rows (live, their degree, their live columns); R3 of column j the transposed state. Every row or column that leaves
-// marks, two hops out, every row and column whose test could read the change, so a row or column left unmarked since a test that
-// found nothing would find nothing again: the same removals in the same order as the full scan (incremental = 0), the same
-// kernel and the same stats but the counted work.
+// A column left covering no live row is removed. The domination tests read each candidate against a stamped marker array,
+// the candidates drawn from the pivot (the live column of fewest live rows for R2, the live row of fewest live columns for
+// R3), at most cand_cap of them per test: skipping a candidate is always sound (fewer reductions, never a wrong one).
+// mutant = 1 (a planted fault for the tests): R2 removes the dominating row i2 instead of i.
+// The incremental scan (incremental = 1): R2 and R3 test, in the same index order, only the rows and columns marked since
+// their last test; every row and column starts marked. Every row or column that leaves marks, two hops out, every row and
+// column whose test could read the change (R2 of row i2 reads i2's live columns, their live degrees, and the pivot column's
+// rows; R3 the transposed state), so it gives the same removals in the same order as the full scan (incremental = 0): the
+// same kernel and stats but the counted work.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
 
-// R4 SET FOLDING (rules & 1; Tour seat, round 83): THE FIELD'S EXACT REDUCTION, PORTED: setcoveringsolver's reduce_set_folding
-// (Fontan; src/reduction.cpp), itself the vertex-cover kernels' vertex folding (Akiba and Iwata, TCS 2016) read for set cover. A live
-// column s whose live rows meet exactly two other live columns a and b (its neighbours), c_s = c_a = c_b, every live row of s on a or
-// b, neither a nor b on every live row of s, and each of a, b on a live row not of s: some optimum takes s alone or a and b without s
-// (a row of s off b has only s and a, so dropping s needs a, and b likewise; s with one of them is no better than both). So s's rows
-// leave, a and b leave (column state 3: decided by the fold), and s becomes s', covering the live rows of a or b off s, at cost c_s:
-// s' taken means a and b, s' left means s; the cover costs the kernel's plus c_s for each fold. Folds are applied one at a time, in
-// column order, each against the state the earlier ones left; the folded columns' rows are kept in an arena (cb/ce point into it),
-// and a row on a or b has a's (or b's) entry rewritten to s. The log (s, a, b) is unfolded backwards (setcover()'s lift).
-// Marks (incremental 1): everything a fold changes is marked as a removal would mark it, before (s's rows, a, b and s leave) and after
-// (s' as it now stands), so the incremental scan and the full scan give the same kernel with the rule on; the fold test itself is
-// incremental on fd, set wherever cd is (a fold test of s reads s's rows, the columns on them, and a's and b's rows).
+// R4 set folding (rules & 1), as in setcoveringsolver (Fontan), after the vertex folding of vertex-cover kernels (Akiba and
+// Iwata, TCS 2016). A live column s whose live rows meet exactly two other live columns a and b, c_s = c_a = c_b, every live
+// row of s on a or b, neither a nor b on every live row of s, and each of a, b on a live row not of s: some optimum takes s
+// alone or a and b without s. So s's rows leave, a and b leave (column state 3), and s becomes s', covering the live rows of
+// a or b off s, at cost c_s: s' taken means a and b, s' left means s; the cover costs the kernel's plus c_s per fold. Folds
+// are applied one at a time in column order; the folded columns' rows are kept in an arena (cb/ce point into it), and a row
+// on a or b has a's (or b's) entry rewritten to s. The log (s, a, b) is unfolded backwards by setcover()'s lift.
+// With incremental 1, a fold marks what a removal would, before and after, so both scans give the same kernel; the fold
+// test is incremental on fd, set wherever cd is.
 typedef struct {
     int m, n; const int *roff, *rcol, *cb, *ce, *crow; const int64_t *c;   // a column's rows: crow[cb[j] .. ce[j])
     char *rlive, *cst;            // rows: 1 live; columns: 1 live, 2 fixed in, 0 removed, 3 folded away (R4)
@@ -144,7 +135,7 @@ static int pre_r2(Pre *P, int cand_cap, int mutant) {
             for (int u = P->roff[i]; u < P->roff[i + 1]; u++) { int k = P->rcol[u]; if (P->cst[k] == 1 && P->mk[k] == P->stamp) cnt++; }
             P->work += (uint64_t)(P->roff[i + 1] - P->roff[i]) * (MEM_SEQ + 2 * MEM_LINE);
             if (cnt == P->rdeg[i2]) {                         // cols(i2) within cols(i): row i implied
-                if (mutant) { pre_remove_row(P, i2); P->r2++; ch = 1; break; }   // THE MUTANT: the wrong row
+                if (mutant) { pre_remove_row(P, i2); P->r2++; ch = 1; break; }   // planted fault: the wrong row
                 pre_remove_row(P, i); P->r2++; ch = 1;
             }
         }
@@ -243,12 +234,10 @@ static int pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns
     return ch;
 }
 
-// R5 VERTEX-COVER DOMINATION (rules & 2; Tour seat, round 83): THE FIELD'S EXACT REDUCTION, PORTED: setcoveringsolver's
-// reduce_vertex_cover_domination. The 2-neighbours of a live column s: the other live column of each live row of s with two live
-// columns. If some 2-neighbour t with c_s <= c_t has every live row on s or on a 2-neighbour of s other than t, s is fixed in: a cover
-// without s holds every 2-neighbour (each shares a two-column row with s), t among them, and t can then give way to s. Applied one
-// column at a time in column order, each test against the state the earlier fixings left; a full scan, run only on a pass where the
-// other rules found nothing (so the incremental and full scans give the same kernel), its fixings marked as R1's are (pre_fix_col).
+// R5 vertex-cover domination (rules & 2), as in setcoveringsolver. The 2-neighbours of a live column s: the other live column
+// of each live row of s with two live columns. If some 2-neighbour t with c_s <= c_t has every live row on s or on a
+// 2-neighbour of s other than t, s is fixed in: a cover without s holds every 2-neighbour, t among them, and t can give way to
+// s. A full scan in column order, run only on a pass where the other rules found nothing (so both scans give the same kernel).
 static int pre_vcd(Pre *P) {
     int ch = 0;
     for (int s = 0; s < P->n; s++) {
@@ -296,10 +285,9 @@ static int pre_vcd(Pre *P) {
 // passes, work, seconds, stopped (1: the seconds or the passes ran out before a fixed point), bad (1: a row left bare: a fault),
 // live rows; with rules: folds (R4), the folded live columns' entries written to (fr, fc), arena entries, R5's fixings (counted
 // apart from R1's). Returns the live columns.
-// incremental 1: the incremental scan (the header), 0: the full scan; the same rlive, cst and stats but the work (stats[5]) and the
-// seconds. rules: bit 0 R4 (set folding), bit 1 R5 (vertex-cover domination); 0 is pfa_scp_presolve's run, the same arrays. flog (3 * (n / 2 + 1) ints): the folds'
-// (s, a, b) in order; fr, fc (nnz ints each): the live rows of each live column a fold rewrote (the kernel's entries for those
-// columns, which the input's entries no longer give).
+// incremental 1: the incremental scan, 0: the full scan (the same results but stats[5] and the seconds). rules: bit 0 R4,
+// bit 1 R5; 0 is pfa_scp_presolve. flog (3 * (n / 2 + 1) ints): the folds' (s, a, b) in order; fr, fc (nnz ints each): the
+// live rows of each live column a fold rewrote (entries the input no longer gives).
 int pfa_scp_presolve_rules(int m, int n, const int *roff, const int *rcol, const int *coff, const int *crow, const int64_t *c,
                            int mutant, int max_passes, int cand_cap, double seconds, int incremental, int rules, char *rlive,
                            char *cst, int *flog, int *fr, int *fc, double *stats) {

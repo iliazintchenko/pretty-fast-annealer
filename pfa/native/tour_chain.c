@@ -1,7 +1,5 @@
 // The tour kernel (included by pfa.c after tour.c): Lin and Kernighan's chain of sequential exchanges over the
-// candidates, at zero temperature. The move is the Boltzmann draw's limit on this landscape: at any finite
-// temperature the distribution over tours is exp(-beta L) whatever the moves, so a richer move only mixes faster,
-// while a tour's quality is the local optimum of the chained neighbourhood, which is reached cold.
+// candidates, at zero temperature.
 //
 // A chain starts at a tour edge (t1, t2). Its state is the open path from t1 to a tip f, the tour without the edge
 // (f, t1). From the tip, every sequential exchange of at most depth + 1 edges over the candidates is enumerated:
@@ -14,9 +12,8 @@
 // else the chain's exchanges are undone. The chain is kept from undoing itself by Lin and Kernighan's rule in LKH's
 // form: the last edge an open option removes must be an edge of the tour the chain started from that no earlier
 // option removed; every other edge removed may be any edge of the tour, the chain's own added ones included. A step
-// enumerates at most STEP_BUDGET options: on clustered instances every candidate edge is as long as the next and the
-// gain criterion prunes nothing, so an unbounded step costs ten times a step elsewhere for the same choice.
-// depth 4 gives the 5-opt basis. The gains are read on the penalised distances of the ascent (every tour changes by
+// enumerates at most STEP_BUDGET options (the gain criterion prunes nothing when the candidate edges are of near-equal
+// length). depth 4 gives the 5-opt basis. The gains are read on the penalised distances of the ascent (every tour changes by
 // the same constant, so the choices change and the lengths do not), as in LKH.
 //
 // A descent runs chains from both tour edges of every active city, with don't-look bits. Given a reference tour (the

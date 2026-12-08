@@ -1,5 +1,5 @@
-"""PSPLIB's .sm files as project()'s arguments (from schedule/r27/rcpsp.py's read_sm: the same parse, the arrays as the
-entry point takes them), and the best-known table. Activities numbered from 0, the file's dummies kept."""
+"""PSPLIB's .sm files as project()'s arguments, and the best-known table. Activities numbered from 0, the file's dummies
+kept."""
 import re
 
 import numpy as np

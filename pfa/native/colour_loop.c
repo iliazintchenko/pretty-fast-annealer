@@ -1,7 +1,6 @@
-// The loop around the colouring kernel: the duet of Moalic and Gondran (two parents, each generation two children by GPX
-// in the two parent orders, each searched by TabuCol, two elites), as the solver's one loop's first state and move,
-// and a loop over them for a harness with a wall limit. HEAD's own form with a tuned length per instance
-// (pfa_colour_head) is in the notes, real-world-problems/colouring/head_loop.c, for the harnesses that compare with it.
+// The loop around the colouring kernel: the HEAD duet of Moalic and Gondran (two parents, each generation two children
+// by GPX in the two parent orders, each searched by TabuCol, two elites), as the shared loop's first state and move,
+// and a loop over them with a wall limit.
 #include "common.c"
 #include "loop.c"
 
@@ -23,26 +22,15 @@ static int col_proxi(int V, int k, const int *a, const int *b, int *work) {
     return prox;
 }
 
-// PFA's loop: HEAD's duet under one budget of kernel iterations, with the restart's length a quantity of the graph
-// instead of a number tuned per instance. HEAD's tuned lengths on the random graphs, 3 to 70 iterations per vertex,
-// are an eighth of the edges per vertex up to half density and flat past it, so the length is the smaller of E/8 and
-// V^2/32: the iterations per vertex grow with the degree up to half density and then hold, within a factor of two of
-// the tuned value on every random graph of HEAD's table. On the structured graphs HEAD tunes a hundred times longer
-// per edge (le450_25c, R1000.5), and the loop does not follow it: six rules that read the length from the run were
-// built and measured against the tuned values and none separated a call too short from a call whose descent fills it
-// whatever its length, which is what the sparse random graphs do at the right length; the one that lengthened when
-// the first best fell late in the call doubled the length on those graphs until they failed, and reached no success
-// on the structured ones that the tuned length did not also reach.
-// The duet's restarts are the one loop's stall (loop.c): the duet is stalled when its two parents are 99 % the same
-// under a greedy matching of their colour classes (its own sign: nothing left to cross; stalled()), or when ten
-// generations in a row have not lowered the best (the loop's patience, COL_PATIENCE). The loop then ends (giveup) and
-// the duet's fresh start is the class's: the elite of the other slot replaces a parent (the elite swap), and if the
-// parents and both elites are still all within 1 %, one parent is replaced by a random colouring and searched (the
-// kick); then the loop again.
-// The loop itself is the solver's one loop (the caller's: anneal.py's _drive, or pfa_colour_run below for a harness
-// with a wall limit); here are its first state and its move. The state is the caller's: pop, four colourings of V (the
-// two parents, then the two elites), fit, their conflicts, and st, six words: the generator, the generation, the
-// current elite, the length, the generation of the best, the stall (parents 99 % the same after the last generation).
+// The duet under one budget of kernel iterations. Each TabuCol call runs L = min(E/8, V^2/32) iterations, clamped to
+// [1000, 1000 V].
+// The duet is stalled when its two parents are 99 % the same under a greedy matching of their colour classes, or when
+// COL_PATIENCE generations in a row have not lowered the best. Its fresh start: the elite of the other slot replaces a
+// parent (the elite swap), and if the parents and both elites are still all within 1 %, one parent is replaced by a
+// random colouring and searched (the kick).
+// The state is the caller's: pop, four colourings of V (the two parents, then the two elites), fit, their conflicts,
+// and st, six words: the generator, the generation, the current elite, the length, the generation of the best, the
+// stall (parents 99 % the same after the last generation).
 // pfa_colour_start fills them from the seed and returns the best conflicts, the best colouring in best_out.
 long pfa_colour_start(int V, int k, const int *off, const int *nbr, uint64_t seed, int *pop, long *fit, uint64_t *st, int *best_out) {
     uint64_t rng = (seed << 1) | 1;
@@ -121,10 +109,9 @@ long pfa_colour_fresh(int V, int k, const int *off, const int *nbr, int *pop_, l
 #define COL_PATIENCE 10
 int pfa_colour_patience(void) { return COL_PATIENCE; }
 
-// The loop for a harness with a wall limit, the solver's one loop as colour() runs it: the duet's generations under
-// loop.c until it stalls, the fresh start, again, until a legal colouring, the budget of kernel iterations or the
-// seconds. stats: kernel iterations, generations, best conflicts, seconds, elite swaps, generation of the best,
-// kicks, the length, 0, the length again (the harness's doublings and mean length, constant with a fixed length).
+// The loop with a wall limit: the duet's generations under loop.c until it stalls, the fresh start, again, until a
+// legal colouring, the budget of kernel iterations or the seconds. stats: kernel iterations, generations, best
+// conflicts, seconds, elite swaps, generation of the best, kicks, the length, 0, the length again.
 typedef struct { int V, k; const int *off, *nbr; int *pop; long fit[4]; uint64_t st[6]; long best; int *best_out; double count[3], t0, seconds; } ColRun;
 static uint64_t colrun_clock(void *c) { return (uint64_t)((ColRun *)c)->count[0]; }
 static int colrun_stop(void *c) { ColRun *R = c; return R->best <= 0 || (R->seconds > 0 && wall_now() - R->t0 >= R->seconds); }

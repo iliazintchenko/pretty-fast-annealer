@@ -62,8 +62,8 @@ _lib.pfa_anneal_categorical.argtypes = [
     ctypes.c_int,  # tabu tenure, in moves
 ]
 _lib.pfa_anneal_categorical.restype = None
-# the sparse kernels: the couplings argument is replaced by the stored couplings, and they take no noise buffer
-# (and no first spin): the seed is for their draws
+# the sparse kernels: the stored couplings replace the couplings argument; no noise buffer and no first spin (the seed
+# drives their draws)
 _spin_args, _cat_args = _lib.pfa_anneal_spin.argtypes, _lib.pfa_anneal_categorical.argtypes
 _lib.pfa_anneal_sparse_spin.argtypes = [
     _i64,  # where each row of the couplings starts
@@ -92,8 +92,7 @@ _lib.pfa_eliminate.argtypes = [
     np.ctypeslib.ndpointer(dtype=np.int8, ndim=1, flags="C_CONTIGUOUS"),  # per value, value 0 included: allowed (out)
 ]
 _lib.pfa_eliminate.restype = ctypes.c_long
-# the folds: the first state takes from the second every cluster of variables that the second has lower (in place),
-# and the energy change is returned
+# the folds: the first state takes, in place, every cluster of variables the second has lower; returns the energy change
 _lib.pfa_fold_spin.argtypes = [_f64_2d, _f64, ctypes.c_int, _f32, _f32]   # couplings, fields, spins, two states
 _lib.pfa_fold_spin.restype = ctypes.c_double
 _lib.pfa_fold_sparse_spin.argtypes = _lib.pfa_anneal_sparse_spin.argtypes[:3] + [_f64, ctypes.c_int, _f32, _f32]
@@ -146,9 +145,9 @@ _lib.pfa_anneal_sparse_swap.restype = None
 # couplings, table, fields, n, q, two states as the value of each variable
 _lib.pfa_fold_swap.argtypes = [_f64_2d, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.pfa_fold_swap.restype = ctypes.c_double
-# the cold move for exchanges of two values (swap_cold.c): couplings (dense, n x n), table (2 x 2), n, M, F (n x 2, in
-# place), x (in place), the tabu's ends (in place), the step count (in place), energy, the trajectory's lowest, its
-# state (out), steps, seed, the tenure's least and span, scratch (n doubles, 2 n ints), the entries read (added to)
+# the cold move for exchanges of two values (swap_cold.c): couplings (n x n), table (2 x 2), n, M, F (n x 2, in place),
+# x (in place), the tabu's ends (in place), the step count (in place), energy, the trajectory's lowest, its state (out),
+# steps, seed, the tenure's least and span, scratch (n doubles, 2 n ints), the entries read (added to)
 _lib.pfa_swap_cold.argtypes = [_f64_2d, _f64_2d, ctypes.c_int, ctypes.c_double, _f64_2d, _i32, _i64, _i64,
                                ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), _i32, ctypes.c_int64,
                                ctypes.c_uint64, ctypes.c_int, ctypes.c_int, _f64, _i32, _u64]
@@ -173,8 +172,8 @@ _lib.pfa_tour_ipt.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p]
 _lib.pfa_route_loop.restype = ctypes.c_int
-# the relink restart as an object that stops at a count of its clock and goes on (shop_loop.c): n, m, the operations'
-# machines and durations, the long search's cutoff, the pool's size, the pool, its makespans, its distances
+# the relink restart, resumable at a count of its clock (shop_loop.c): n, m, the operations' machines and durations,
+# the long search's cutoff, the pool's size, the pool, its makespans, its distances
 _lib.pfa_shop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, _i64]
 _lib.pfa_shop_relink_new.restype = ctypes.c_void_p
 _lib.pfa_shop_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
@@ -194,7 +193,7 @@ _lib.pfa_colour_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes
 _lib.pfa_colour_start.restype = ctypes.c_long
 _lib.pfa_colour_gen.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i64, _u64, ctypes.c_long, _i32, _f64]
 _lib.pfa_colour_gen.restype = ctypes.c_long
-_lib.pfa_colour_fresh.argtypes = _lib.pfa_colour_gen.argtypes   # the duet's fresh start after a stall: the elite swap, then the kick
+_lib.pfa_colour_fresh.argtypes = _lib.pfa_colour_gen.argtypes   # fresh start after a stall: the elite swap, then the kick
 _lib.pfa_colour_fresh.restype = ctypes.c_long
 _lib.pfa_colour_patience.restype = ctypes.c_int
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
@@ -202,7 +201,7 @@ _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 # the lift (the run, the kernel's cover, the cover out); close
 _lib.pfa_mis_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64]
 _lib.pfa_mis_reduce.restype = ctypes.c_void_p
-# the same with flags (1: the unconfined rule too) and counts (11: the eleventh, the vertices that rule removed)
+# the same with flags (1: the unconfined rule too) and 11 counts (the last: the vertices that rule removed)
 _lib.pfa_mis_reduce2.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, ctypes.c_int]
 _lib.pfa_mis_reduce2.restype = ctypes.c_void_p
 _lib.pfa_mis_kernel.argtypes = [ctypes.c_void_p, _i32, _i32]
@@ -246,10 +245,8 @@ _lib.pfa_region_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_region_counted.restype = ctypes.c_uint64
 _lib.pfa_region_stats.argtypes = [ctypes.c_void_p, _f64]
 _lib.pfa_region_close.argtypes = [ctypes.c_void_p]
-# the region move's phase step: drawn among the scales (1) or not (0, the default); one phase step by itself, the best
-# cover's size after it; the structure gate (X built once, the draw on only when |X| <= share x V; returns |X|); |X| (-1:
-# not built); dead (1) or live
-_lib.pfa_region_set_phase.argtypes = [ctypes.c_void_p, ctypes.c_int]
+# the region move's phase step: phase_step (one step, returns the best cover's size); phase_init (builds X once, the
+# draw on only when |X| <= share x V; returns |X|); phase_x (|X|, -1: not built); phase_dead (1: dead)
 _lib.pfa_region_phase_step.argtypes = [ctypes.c_void_p]
 _lib.pfa_region_phase_step.restype = ctypes.c_long
 _lib.pfa_region_phase_init.argtypes = [ctypes.c_void_p, ctypes.c_double]
@@ -258,8 +255,8 @@ _lib.pfa_region_phase_x.argtypes = [ctypes.c_void_p]
 _lib.pfa_region_phase_x.restype = ctypes.c_long
 _lib.pfa_region_phase_dead.argtypes = [ctypes.c_void_p]
 _lib.pfa_region_phase_dead.restype = ctypes.c_int
-# the exact crossover of two independent sets (cover_region.c; for a pool of runs, which cover() does not yet hold): opened on a
-# graph (V, E, eu, ev); the child of two covers (1 in the cover) into a third, its size returned; its counted work; closed
+# the exact crossover of two independent sets (cover_region.c): open on a graph (V, E, eu, ev); combine two covers (1 in
+# the cover) into a third, returning its size; counted work; close
 _lib.pfa_combine_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.pfa_combine_open.restype = ctypes.c_void_p
 _lib.pfa_combine.argtypes = [ctypes.c_void_p, _i32, _i32, _i32]
@@ -273,17 +270,17 @@ _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32
                                   ctypes.c_uint64, ctypes.c_int, _u8, ctypes.c_void_p, ctypes.c_long, _f64]
 _lib.pfa_maxsat_solve.restype = ctypes.c_int64
 # set covering's exact presolve (presolve.c): m, n, CSR rows, CSC columns, costs, mutant (0), passes, candidate cap, seconds
-# (0: none), incremental (1: the incremental scan, 0: the full scan; the same result), the rows' fate out (1 live), the columns'
-# fate out (1 live, 2 fixed in), stats; returns 0
+# (0: none), incremental (1: incremental scan, 0: full scan; same result), the rows' fate out (1 live), the columns' fate out
+# (1 live, 2 fixed in), stats; returns 0
 _lib.pfa_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
                                   ctypes.c_int, ctypes.c_double, ctypes.c_int, _u8, _u8, _f64]
 _lib.pfa_scp_presolve.restype = ctypes.c_int
-# the same with its rules (presolve.c): ..., incremental, rules (bit 0: R4, set folding), the rows' fate, the columns' fate (3 folded
-# away), the folds' log (3 per fold), the folded live columns' entries (rows, columns), stats (13); returns the live columns
+# the same with rules: ..., incremental, rules (bit 0: set folding), the rows' fate, the columns' fate (3 folded away), the
+# folds' log (3 per fold), the folded live columns' entries (rows, columns), stats (13); returns the live columns
 _lib.pfa_scp_presolve_rules.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
                                         ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_int, _u8, _u8, _i32, _i32, _i32, _f64]
 _lib.pfa_scp_presolve_rules.restype = ctypes.c_int
-# set covering's second half on a unit-cost kernel (setcover_swap.c): m, n, nnz, the entries' rows and columns, seed, budget in
+# set covering's local search on a unit-cost kernel (setcover_swap.c): m, n, nnz, the entries' rows and columns, seed, budget in
 # counted work, target size (0: none), the start (n ints, or NULL), the best cover out (n ints), stats (13); returns the best size
 _lib.pfa_setcover_swap.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32, ctypes.c_uint64, ctypes.c_uint64,
                                    ctypes.c_long, ctypes.c_void_p, _i32, _f64]
@@ -292,8 +289,6 @@ _lib.pfa_shop_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c
 _lib.pfa_shop_start.restype = ctypes.c_int
 _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_long, _f64, _i64]
 _lib.pfa_shop_tabu_win.restype = ctypes.c_int
-_lib.pfa_shop_tabu_win_counted.argtypes = _lib.pfa_shop_tabu_win.argtypes + [ctypes.POINTER(ctypes.c_uint64)]   # the same, its work added to the last
-_lib.pfa_shop_tabu_win_counted.restype = ctypes.c_int
 # the resource-constrained project (project.c): the bidirectional GA as one move of the loop
 _PJ = [ctypes.c_int, ctypes.c_int] + [_i32] * 7   # activities, resources, durations, requests, capacities, the CSR arcs
 _lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_double]
@@ -396,97 +391,60 @@ def run(
     start: np.ndarray | None = None,
 ) -> np.ndarray:
     """
-    Minimizes 0.5 * s @ couplings @ s + fields @ s over spins s = +-1, or
-    with sizes the energy of a categorical problem (below), with PFA, a
-    rejection-free annealer (see the README): every step flips one spin,
-    chosen with probability proportional to exp(-beta * dE) by Gumbel-max
-    sampling, while beta rises. For the tabu_tenure * n flips after a spin
-    flips, its dE is raised by tabu_lambda temperatures at the time of its
-    flip (a tabu). The budget is num_steps, the total number of steps, and
-    the only number: everything else is read from the problem. A scan from a
-    random start cools in slices of eight sweeps, doubling beta every two
-    slices, and records at each doubling the weight mobility, the share of
-    the coupling weight (sum of |J| and |h| per spin) carried by the spins
-    that still move between slices; it ends two doublings after that share
-    has fallen under a tenth. Each restart then melts the best state so far
-    (one slice from beta = 0; on the sparse kernel two more restarts melt
-    it only part way, from a point down the schedule) and anneals again
-    over the same range, its slices shared among the doublings in
-    proportion to the weight that froze in each, so the time goes where
-    the energy is decided and none to the tail of light spins; the restart costs what the scan cost, and the budget
-    buys their number. After each anneal the best state takes from the
-    anneal's lowest states (one per half of its slices) every cluster of
-    spins that they have lower: the spins on which two states differ fall
-    into clusters not coupled to each other, and each cluster is taken from
-    the state where it costs less; the spins that still differ are annealed
-    again as a problem of their own (see the README). Compiled to native
-    code on one core.
+    Minimizes 0.5 * s @ couplings @ s + fields @ s over spins s = +-1 (or, with sizes or counts, the
+    energies below) with PFA, a rejection-free annealer (see the README): every step flips one spin, chosen
+    with probability proportional to exp(-beta * dE) by Gumbel-max sampling, while beta rises. For
+    tabu_tenure * n flips after a spin flips, its dE is raised by tabu_lambda temperatures (a tabu).
 
-    On spin problems the loop runs a second move beside the scan and
-    restarts, the cold move: one trajectory at beta a million times a random
-    start's scale, every flip the best one but for a hard tabu (a penalty of
-    4e10 temperatures) whose tenure is drawn at every flip, n/100 + 1 to
-    n/100 + 10 flips; it ignores tabu_lambda and tabu_tenure, and it moves to
-    the best state when the scan or the restarts have lowered it. The loop's
-    shares by gain divide the budget between the two (see the README).
+    num_steps is the only budget; the schedule is read from the problem. A scan from a random start cools
+    K slices of W sweeps per doubling of beta, recording at each doubling the share of the coupling weight
+    (sum of |J| and |h| per spin) on spins that still move; it ends STILL doublings after that share falls
+    under a tenth. Each restart melts the best state (on the sparse spin kernel some only part way) and
+    re-anneals over the scanned range, the slices shared among the doublings in proportion to the weight
+    that froze in each; the rest of the budget buys restarts of the scan's cost. After each anneal the best
+    state takes every cluster of spins that the anneal's lowest states have lower (clusters: the uncoupled
+    groups of differing spins), and the spins that still differ are annealed as a problem of their own.
+    On spin problems a cold move runs beside these: a best-flip trajectory at very high beta with a hard
+    tabu of drawn tenure (n/100 + 1 to n/100 + 10 flips), ignoring tabu_lambda and tabu_tenure; the loop
+    divides the budget between the moves by gain.
 
-    The couplings are an array or a scipy.sparse matrix; the format does not
-    change the run. run() picks the kernel from the number of nonzero
-    couplings. The array kernels update the local fields and select the next
-    spin in one SIMD pass over memory, and read a C-contiguous float64 array
-    in place. When a step changes few enough local fields, the sparse kernels
-    are faster: they store only the nonzero couplings, update the fields of
-    the neighbours only, and draw the next spin with the same probability
-    from a tree of sums of the weights exp(-beta * dE). A seed gives a
-    different run on the sparse kernels than on the array kernels. If the
-    array of the array kernels would take more than half of the machine's
-    memory, the kernel whose couplings take less memory runs instead.
+    The couplings are an array or a scipy.sparse matrix; the format does not change the run. run() picks
+    the array kernel (one SIMD pass over a C-contiguous float64 array per step) or the sparse kernel (only
+    the neighbours' fields updated, the next spin drawn from a tree of weight sums) by the number of nonzero
+    couplings, or by memory when the array would take more than half of it. A seed gives different runs on
+    the two kernels.
 
-    With sizes, the problem is categorical: variable r takes one integer value
-    x_r in 0 .. sizes[r] - 1. Each value other than 0 has a row and column of
-    the couplings and an entry of the fields, variable by variable (variable
-    0's values 1 .. sizes[0] - 1 first), and the energy sums the fields of the
-    values taken plus half the couplings between every two of them; value 0
-    adds nothing. Couplings between two values of the same variable must be 0.
-    Every step changes one variable's value, chosen among all variables and
-    values by the same rule. The tabu acts per variable, for tabu_tenure times
-    the number of variables steps. Before the anneal, values that another
-    value of the same variable is at least as good as, whatever the other
-    variables do, are removed (dead-end elimination): a state of the lowest
-    energy always remains. from_one_hot() converts the one-hot
-    form.
+    With sizes, the problem is categorical: variable r takes a value x_r in 0 .. sizes[r] - 1. Each value
+    other than 0 has a row and column of the couplings and an entry of the fields, variable by variable;
+    the energy sums the fields of the values taken plus half the couplings between every two of them, and
+    value 0 adds nothing. Couplings between two values of the same variable must be 0. Every step changes
+    one variable's value; the tabu acts per variable, for tabu_tenure times the number of variables steps.
+    Dead-end elimination first removes values that another value of the same variable dominates.
+    from_one_hot() converts the one-hot form.
 
-    With counts, the variables exchange values: variable r takes a value x_r
-    in 0 .. q - 1, counts[v] variables at value v throughout, and the energy is
+    With counts, variable r takes a value x_r in 0 .. q - 1, counts[v] variables at value v throughout,
+    and the energy is
         sum over r of fields[r, x_r] + sum over r < s of couplings[r, s] * table[x_r, x_s]
-    with couplings n x n between the variables, table q x q between the values
-    and fields n x q. Every step exchanges the values of two variables, chosen
-    among all pairs at different values by the same rule, so the counts never
-    change: k of n (counts (n - k, k)), balanced partitions (equal counts),
-    permutations (counts all 1: quadratic assignment, tours by position).
-    The tabu holds a variable's return to the value it left, for tabu_tenure
-    times the mean number of steps between two moves of a variable at that
-    value.
+    with couplings n x n, table q x q and fields n x q. Every step exchanges the values of two variables at
+    different values, so the counts never change: k of n, balanced partitions, permutations (counts all 1).
+    The tabu holds a variable's return to the value it left, for tabu_tenure times the mean number of steps
+    between two moves of a variable at that value.
 
     Parameters:
-        couplings (np.ndarray or scipy.sparse matrix): The couplings matrix for the system, such that couplings[i,j] is the coupling between spin_i and spin_j.
-        fields (np.ndarray, optional): External field terms. Defaults to None.
-        sizes (np.ndarray, optional): For categorical problems, the number of values of each variable. Defaults to None.
-        counts (np.ndarray, optional): For variables that exchange values, the number of variables at each value. Defaults to None.
-        table (np.ndarray, optional): With counts, the q x q symmetric table between the values. Defaults to None.
+        couplings (np.ndarray or scipy.sparse matrix): couplings[i, j] is the coupling between spins i and j.
+        fields (np.ndarray, optional): External fields (n x q with counts). Defaults to None (zero).
+        sizes (np.ndarray, optional): For categorical problems, the number of values of each variable.
+        counts (np.ndarray, optional): For variables that exchange values, the number of variables at each value.
+        table (np.ndarray, optional): With counts, the q x q symmetric table between the values.
         num_steps (int): The budget: steps in all, each flipping a spin or changing one variable's value, at least
-            sixteen per variable (one doubling of the scan). The scan takes what it needs and the rest buys restarts of
-            the scan's length, each with its re-anneals of the differing variables, in proportion to their share.
-            Defaults to 1000.
-        seed (int): Seed for the random number generator
-        tabu_lambda (float): Tabu penalty on a just-flipped spin, in temperatures. Defaults to 3.0;
-            rarely worth changing.
-        tabu_tenure (float): How long a spin stays tabu, as a fraction of n flips; 0 turns the tabu
-            off. Defaults to 0.25; rarely worth changing.
-        start (np.ndarray, optional): A state to begin from, in the form run() returns: +-1 spins, or with counts
-            the value of each variable, counts[v] of them at value v. The scan begins from it in place of a random
-            state (its temperatures are still read from a random one), so the state returned is never above it in
-            energy. Not taken with sizes. Defaults to None: a random start, as without it.
+            K * W per variable (one doubling of the scan). Defaults to 1000.
+        seed (int): Seed for the random number generator.
+        tabu_lambda (float): Tabu penalty on a just-flipped spin, in temperatures. Defaults to 3.0.
+        tabu_tenure (float): How long a spin stays tabu, as a fraction of n flips; 0 turns the tabu off.
+            Defaults to 0.25.
+        start (np.ndarray, optional): A state to begin from, in the form run() returns (+-1 spins, or with counts
+            the value of each variable). The scan begins from it (temperatures are still read from a random
+            state), so the result is never above it in energy. Not taken with sizes. Defaults to None: random.
     Returns:
         np.ndarray: The lowest-energy state found: +-1 spins, or with sizes or counts the value of each variable.
     Raises:
@@ -560,10 +518,9 @@ def run(
 
 
 def _sparse_is_faster(changed, size, spins):
-    """Which kernel takes less time per step. A step of a sparse kernel costs a fixed part plus one exponential per
-    weight it changes; a step of an array kernel is one pass over all size candidates. changed: the weights a step
-    changes on average, the neighbours of a spin or the values of a variable's neighbours. The constants are
-    fitted to timings of both kernels (on an Apple M4)."""
+    """Whether a sparse-kernel step (a fixed cost plus one exponential per changed weight) is faster than an
+    array-kernel step (one pass over size candidates). changed: the weights a step changes on average. The
+    constants come from timings of both kernels."""
     return changed < (size / 30 - 7 if spins else size / 9 - 20)
 
 
@@ -573,9 +530,8 @@ def _memory():
 
 
 def _use_sparse(changed, size, spins, stored):
-    """Whether the sparse kernel runs the problem: where its step is faster. The array kernel needs the couplings as
-    a size x size float64 array; if that takes more than half of the machine's memory, memory decides and not speed:
-    the sparse kernel runs where its couplings take less, stored bytes."""
+    """Whether the sparse kernel runs: where its step is faster, unless the size x size float64 array would take
+    more than half of the machine's memory; then where its couplings (stored bytes) take less."""
     array = 8 * size * size
     if 2 * array > _memory():
         return stored < array
@@ -583,8 +539,8 @@ def _use_sparse(changed, size, spins, stored):
 
 
 def _entries(couplings):
-    """(row, column, value) of the nonzero couplings, row by row with ascending columns: the same arrays for an
-    array and for a scipy.sparse CSR matrix with sorted columns and no stored zeros. Entries are returned as given."""
+    """(row, column, value) of the nonzero couplings, row by row with ascending columns, from an array, a CSR matrix
+    with sorted columns and no stored zeros, or entries (returned as given)."""
     if isinstance(couplings, tuple):
         return couplings
     if hasattr(couplings, "tocsr"):
@@ -610,26 +566,24 @@ def _count(couplings):
 
 
 def _spin_form(couplings, n):
-    """The couplings of a problem of n spins as the kernel chosen for them takes them, from an array, a scipy.sparse
-    CSR matrix or entries: a float64 array for the array kernel, or _entries() for the sparse kernel. Whatever is
-    computed from either form does not depend on the input format."""
+    """The couplings of n spins in the chosen kernel's form: a float64 array for the array kernel, or _entries() for
+    the sparse kernel. Input is an array, a CSR matrix or entries; the result does not depend on the input format."""
     count = _count(couplings)
-    if _use_sparse(count / n, n, True, 24 * count):   # the entries: 24 bytes per nonzero coupling
+    if _use_sparse(count / n, n, True, 24 * count):   # 24 bytes per stored coupling
         return _entries(couplings)
     return _array(couplings, n)
 
 
 def _folded(fold, states):
-    """The lowest of the states, as (energy, state) pairs, after it has taken from the others every cluster of
-    variables that one of them has lower (fold(a, b) does that for a from b and returns the energy change), going
-    round until its energy no longer falls: its energy and the state."""
+    """Folds the others of states ((energy, state) pairs) into the lowest with _fold_into; returns (energy, state).
+    fold(a, b) takes into a, in place, every cluster of variables b has lower and returns the energy change."""
     energy, state = min(states, key=lambda pair: pair[0])
     return _fold_into(fold, energy, state, [other for _, other in states if other is not state]), state
 
 
 def _fold_into(fold, energy, state, others):
-    """The energy of state after it has taken from the others, in place, every cluster one of them has lower (by more
-    than the rounding of the cluster's sum: the fold's rule), going round until its energy no longer falls."""
+    """Folds each of the others into state, in place, round after round until its energy no longer falls; returns
+    the energy."""
     while True:
         change = 0   # summed left to right: the built-in sum() of floats is compensated from Python 3.12 on
         for other in others:
@@ -643,35 +597,26 @@ def _fold_into(fold, energy, state, others):
 K = 2       # slices per doubling of beta in the scan
 W = 8       # sweeps per slice: a slice is W moves per variable, one kernel call
 STILL = 2   # doublings with under a tenth of the weight moving that end the scan
-PARTIAL = ((1, 3), (2, 3))   # added restart moves, on the sparse spin kernel only: (k, d) melts the best to edge k * len(grid) // d of the grid
-RUN_TAIL = 1      # 1 (the default): a scan the budget cuts may end with a cold tail (_profile); 0: the scan as before, bit for bit
-TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge (256 times it), over its K slices
-TAIL_FIRED = [0]  # cold tails run, for the tests and harnesses (a count; it changes no run)
-TAIL_HEAT = 0.6   # the tail also needs c = b dE / (n ln 2) at most this: b the scan's edge, dE its lowest's fall over the last doubling (a heat capacity a variable); fitted on two classes (maximum diversity 0.32-0.38, partitioning 0.88-1.03)
-SWAP_COLD = 0     # 1: on exchanges of two values, the cold move for exchanges (_swap_cold_move) runs first beside the scan and restarts; 0 (the default): as before, bit for bit
-RUN_FIT = 1       # 1 (the default): a budget under FIT_UNDER doublings of the scan is fitted (_solve: a scan of FIT_W sweeps a slice, then restarts that share what is left); 0: the old run, bit for bit
+PARTIAL = ((1, 3), (2, 3))   # extra restarts on the sparse spin kernel: (k, d) anneals the best from grid edge k * len(grid) // d on
+RUN_TAIL = 1      # 1: a scan the budget cuts may end with a cold tail (_profile); 0: no tail
+TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge, over its K slices
+TAIL_FIRED = [0]  # count of cold tails run, for tests
+TAIL_HEAT = 0.6   # the tail runs only if c = b dE / (n ln 2) is at most this: b the scan's edge, dE the lowest's fall over the last doubling
+SWAP_COLD = 0     # 1: on exchanges of two values, the cold move (_swap_cold_move) runs first in the loop, beside the scan and restarts; 0: off
+RUN_FIT = 1       # 1: a budget under FIT_UNDER doublings of the scan runs a scan of FIT_W sweeps a slice, then restarts (_solve); 0: off
 FIT_W = 2         # sweeps per slice of the fitted scan
-FIT_UNDER = 16    # the fit's gate: a budget under FIT_UNDER * K * W steps a variable (two scans of eight doublings)
-TAIL_HEAT_SEEN = [None]   # c at the last doubling that fits, as the last scan to reach one read it (a record for the tests and harnesses; it changes no run)
+FIT_UNDER = 16    # RUN_FIT's gate: a budget under FIT_UNDER * K * W steps per variable
+TAIL_HEAT_SEEN = [None]   # c at the last doubling that fit in the latest scan, for tests
 
 
 def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
-    """The scan: from a tenth of the scale, K slices per doubling of beta, recording at each doubling the weight
-    mobility, the share of the weight carried by the variables on which consecutive slices' lowest states differ, to
-    STILL doublings with under a tenth moving or the budget (spent[0], the run's work so far, the scan's included). A
-    generator, so that the scan can be cut: it yields the work of each doubling and the lowest state so far, as
-    (work, energy, state), and returns the cold edge of each doubling, the mobility, the lowest state as (energy,
-    state) and the steps the scan used. With tail, the doubling that is the last the budget fits, when the doubling
-    before it moved more than a tenth of the weight (so the scan cannot end but by the budget) and the scan's heat
-    capacity a variable over that doubling, c = b dE / (n ln 2), is at most TAIL_HEAT, is spent instead on a cold
-    tail: a walk from the lowest state so far, its K slices taking beta from the scan's edge to 2^TAIL_SPAN times it;
-    the tail's work is counted as the doubling's would be (its CPU is not: a run whose tail fires can take more time
-    than the same run without it), and the returned edges and mobility are the scan's without it. c reads low
-    wherever the lowest state has nearly stopped falling: while the scan is still hot as well as once it has ordered.
-    On the runs read, a forced tail lost on most of the scans whose c was above TAIL_HEAT. A scan that had
-    cooled past its ordering can still lose to its own last doubling. Every scan that ends by STILL, or still could,
-    or whose c is above TAIL_HEAT, is the old scan. The tail runs only where RUN_TAIL is set, as it is by default;
-    RUN_TAIL = 0 gives the old scan everywhere."""
+    """The scan: from beta = scale / 10, K slices per doubling, recording at each doubling the weight mobility (the
+    share of the weight on variables where consecutive slices' states differ), until STILL doublings with under a
+    tenth moving or the budget (spent[0], the run's work so far, updated). A generator, so the scan can be cut: it
+    yields (work, energy, state) per doubling, the lowest state so far, and returns (edges, mobility, (energy,
+    state), steps used). With tail, the last doubling the budget fits, if the one before moved over a tenth and
+    c = b dE / (n ln 2) <= TAIL_HEAT, is replaced by a cold tail: a walk from the lowest state, K slices from the
+    scan's edge to 2^TAIL_SPAN times it, its work counted as the doubling's; edges and mobility exclude it."""
     walk = walk_from(x0)
     w = walk.w
     g = 2.0 ** (1.0 / K)
@@ -680,10 +625,10 @@ def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
     lowest, x_low = walk.energy(), x0
     betas, mob, used, still, last, drop = [], [], 0, 0, None, 0.0
     while spent[0] + K * w <= budget and still < STILL:
-        if mob and spent[0] + 2 * K * w > budget:   # the last doubling that fits: c read and recorded (no draw, no step)
+        if mob and spent[0] + 2 * K * w > budget:   # the last doubling that fits: record c
             heat = b * drop / (w / W * float(np.log(2.0)))
             TAIL_HEAT_SEEN[0] = heat
-        if tail and mob and mob[-1] * 10 > 1 and spent[0] + 2 * K * w > budget and heat <= TAIL_HEAT:   # the last that fits, still = 0, c low
+        if tail and mob and mob[-1] * 10 > 1 and spent[0] + 2 * K * w > budget and heat <= TAIL_HEAT:
             cold = walk_from(x_low)
             w0, grow = cold.spent(), 2.0 ** (TAIL_SPAN / K)
             for i in range(K):
@@ -710,7 +655,7 @@ def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
         spent[0] += dw
         if low[0] < lowest:
             lowest, x_low = low
-        drop = float(top - lowest)   # the lowest's fall over this doubling (c's dE at the next decision)
+        drop = float(top - lowest)   # the lowest's fall over this doubling: c's dE
         yield dw, lowest, x_low
         betas.append(b)
         mob.append(float(np.mean(moved)) if moved else 0.5)
@@ -719,13 +664,12 @@ def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
 
 
 def _schedule(betas, mob, slices):
-    """The slices of an anneal over the scanned range shared among the doublings in proportion to the weight that
-    froze in each, the mobility's fall across it (the first doubling against a free walk's half), as (beta_from,
-    beta_to) per slice, geometric within a doubling. Doublings in which nothing froze get none; the melt slice from
-    beta = 0 to the first edge is not included."""
+    """An anneal's slices as (beta_from, beta_to), shared among the scanned doublings in proportion to the weight
+    that froze in each (the mobility's fall, from 0.5 before the first), geometric within a doubling. The melt slice
+    from beta = 0 is not included."""
     before = np.array([0.5] + mob[:-1])
     freezing = np.maximum(0.0, before - np.array(mob))
-    if not freezing.sum() > 0.0:   # a scan too short to see anything freeze: the slices to its last doubling
+    if not freezing.sum() > 0.0:   # nothing froze: all slices to the last doubling
         freezing[-1] = 1.0
     share = freezing / freezing.sum()
     counts = np.floor(share * slices).astype(int)
@@ -740,9 +684,8 @@ def _schedule(betas, mob, slices):
 
 
 def _restart(walk_from, x, grid, edge=None):
-    """One anneal from x: a melt slice from beta = 0 to the grid's first edge, then the grid; with edge, a partial
-    melt: the slices grid[edge:] from x. The lowest states of the two halves of its slices, as (energy, state), and
-    the steps used."""
+    """One anneal from x: a melt slice from beta = 0, then the grid; with edge, only grid[edge:]. Returns the lowest
+    (energy, state) of each half of its slices, and the steps used."""
     walk = walk_from(x)
     if edge is None:
         lows = [walk.step(0.0, grid[0][0])] + [walk.step(b0, b1) for b0, b1 in grid]
@@ -753,8 +696,7 @@ def _restart(walk_from, x, grid, edge=None):
     return [(e, st.copy()) for e, st in states], walk.spent()
 
 
-# The loop is loop.c's (pfa_loop), the one every class runs under; here are its ctypes signature and the adapters that
-# give it Python moves. A move's slice is a Python function, called from C.
+# loop.c's pfa_loop, which every problem class runs under; a move's slice is a Python callback called from C.
 _L_SLICE = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p, ctypes.c_uint64)
 _L_FLAG = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
 _L_CLOCK = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p)
@@ -770,44 +712,33 @@ LOOP_TABLE = 16         # loop.c's table of moves (pfa_loop_lanes): lanes open w
 
 
 class _Move:
-    """A move of the loop: go(energy, state, rng) -> (energy, state, work) is one pull from the best state, returning
-    the best after it and the work it took; cost is the work of a pull when that is known before it is made (0: not
-    known): a pull is then made only if it fits in what is left. A move with cut set can be stopped: go is then called
-    as go(energy, state, rng, left) and works about `left` more (the slice the loop gives it). take, when given, is the
-    hand-over, take(energy, state, rng) -> (taken, work): the move brings its own state to the best, or declines
-    (taken False: the offer stands, and is made again at its next slice); the loop offers it at the move's first slice
-    and when another move has lowered the best since. stalled, when given, stalled() -> bool after a slice: the move
-    brings nothing more from where it stands (the loop gives its time to the others until the best falls). own, in a
-    run with lanes (_drive's lanes), own() -> the best of the move's lane after its last slice (inf before it has one)."""
+    """A move of the loop.
+    go(energy, state, rng) -> (energy, state, work): one pull from the best state; with cut, go(energy, state, rng,
+        left) works about `left` more.
+    cost: a pull's work if known in advance (0: unknown); the pull is then made only if it fits in what is left.
+    take(energy, state, rng) -> (taken, work): moves the move's own state to the best, or declines (offered again
+        at its next slice); offered at the move's first slice and whenever another move has lowered the best.
+    stalled() -> bool: the move brings nothing more; the loop gives its time to the others until the best falls.
+    own() -> the best of the move's lane after its last slice (inf before), in a run with lanes (_drive)."""
 
     def __init__(self, go, cost=0, take=None, cut=False, stalled=None, own=None):
         self.go, self.cost, self.take, self.cut, self.stalled, self.own = go, cost, take, cut, stalled, own
 
 
 def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None, cross=0):
-    """The class's first state, (energy, state, work), and its table of moves, run under the solver's one loop
-    (pfa_loop in loop.c): the clock is the work the moves report, the budget its end. The cycle, the shares by gain,
-    the hand-over (each move's take, its decision passed on) and the stall (each move's stalled, and `patience` slices
-    in a row without a gain) are loop.c's. A pull that is not cut is a whole restart. The run also ends when a move
-    whose pull has a known cost would not fit in what is left, and at an energy that reaches the target. unit is the
-    work of a nominal second; carry is loop.c's balance for moves whose slices end late (0: forgiven at once); the other
-    settings of the loop are fixed (see loop.c): a cycle of four nominal seconds (capped at an eighth of what is left of
-    the budget when two moves or more run, loop.c's LOOP_CYCLES), every credit started as one fall over the move's
-    parity time (the cycle over the moves), nothing under the shares but their floor. A slice that lowers a best of no
-    cost yet (the first state's infinite energy) returns an infinite gain, which the loop reads only as a fall. With one
-    move the shares, the offers and the stall's waits decide nothing a move does: a one-move class runs as its pulls in
-    a row. books, a dict when given, gets the first state's work and energy ("first"), the work spent
-    ("spent"), the best after every slice that lowered it ("log": (work, energy)) and the loop's books per move
-    ("moves": work, slices, turns passed over, hand-overs taken, last share, last gain) and why the loop ended ("why":
-    loop.c's LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3). giveup: every move stalled ends the loop (LOOP_STALLED) and
-    the class's fresh start is the caller's; 0, the default, asks the move whose wait is shortest again at once.
-    end, when given, end() -> bool: the class's own end of the run, read where the target is (a budget the class
-    counts in its own steps while the loop's clock is its counted work). lanes, when given, lanes(k) -> the moves of
-    lane k (a list like `moves`, each with own()), for k = 1, 2, ... while LOOP_TABLE has room: loop.c opens the next
-    lane when the newest has gone without a fall of its own best for as much work as it took to reach its last one, and
-    a lane's credit counts its own falls; cross 1 offers a best across lanes (new lanes then carry take), cross 0 only
-    within a lane (new lanes carry none). books then also gets "lanes": per lane the clock at its opening, its work W,
-    F (W at its last own fall) and its own falls. Returns (energy, state)."""
+    """Run a class's moves under pfa_loop (loop.c) from `first`, (energy, state, work). The clock is the work the
+    moves report; the run ends at `budget`, at an energy <= target, when end() returns true, or when a move with a
+    known cost would not fit in what is left. A move that is not cut runs a whole pull per slice. unit: the work of a
+    nominal second (a cycle is four). patience: slices in a row without a gain before a move counts as stalled.
+    carry: loop.c's balance for slices that end late (0: forgiven at once). giveup: nonzero ends the loop when every
+    move is stalled (LOOP_STALLED); 0 asks the move with the shortest wait again. A slice that lowers the first
+    state's infinite energy returns an infinite gain, read only as a fall.
+    lanes(k), when given, returns lane k's moves (like `moves`, each with own()); loop.c opens the next lane when the
+    newest has gone without a fall of its own best for as much work as it took to reach its last one. cross 1 offers
+    a best across lanes, 0 only within a lane.
+    books, a dict when given, gets "first" (work, energy), "spent", "log" ((work, energy) at each new best), "moves"
+    (per move: work, slices, passed_over, takes, share, gain), "why" (LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3) and,
+    with lanes, "lanes" (per lane: opened, work, fall_at, falls, share). Returns (energy, state)."""
     box = {"e": first[0], "x": first[1], "spent": first[2], "error": None}
     log = []
 
@@ -822,7 +753,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                 else:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng)
                 box["spent"] += work
-                if box["e"] < e0:   # a fall, the first from a best of no cost (inf) included: its gain is then inf
+                if box["e"] < e0:   # a fall; from the first state's inf the gain is inf
                     log.append((box["spent"], box["e"]))
                     return float(e0 - box["e"])
                 return 0.0
@@ -879,8 +810,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
 
 
 def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, cross, first):
-    """_drive with lanes (its docstring): the table's slots, lane k's at [k n, (k + 1) n), filled when loop.c opens the
-    lane; a slot calls its move through the table, and records whether the slice lowered the lane's own best."""
+    """_drive with lanes: lane k's moves fill table slots [k n, (k + 1) n) when loop.c opens it; each slot records
+    whether its slice lowered the lane's own best."""
     n = len(moves)
     cap = LOOP_TABLE - LOOP_TABLE % n
     table, fell = list(moves) + [None] * (cap - n), [0] * cap
@@ -917,7 +848,7 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
             return 0
 
     slices = (_L_SLICE * cap)(*[slot_slice(i) for i in range(cap)])
-    # a slot's take and stalled as its table move's (lane k's moves mirror the table's), NULL where that move has none
+    # a slot's take and stalled follow the first lane's move in that position; NULL where it has none
     takes = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 1)(ctx)) if moves[i % n].take else _L_FLAG() for i in range(cap)]) if any(m.take for m in moves) else None
     stalls = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 2)(ctx)) if moves[i % n].stalled else _L_FLAG() for i in range(cap)]) if any(m.stalled for m in moves) else None
     out, lo = (ctypes.c_double * (6 * cap))(), (ctypes.c_double * (1 + 4 * 16))()
@@ -937,36 +868,31 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
 
 
 def _pool_step(problem, restarts):
-    """The move of a class whose state is a pool the problem object holds (routes, shops): a pull is that many
-    restarts of the class's pool step, the energy the pool's best cost, the work the restarts."""
+    """The move of a class whose state is a pool held by the problem object (routes, shops): a pull is `restarts`
+    pool steps; the energy is the pool's best cost, the work the restarts."""
     def go(energy, state, rng):
         return problem.loop(restarts, rng), state, restarts
     return go
 
 
 def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=False):
-    """run()'s move, for the loop (_drive), on a problem object (_Spins, _Cats, _Swap): the scan from a random start,
-    a doubling of beta at a time (the move is cut, so the loop can stop it between doublings), then restarts of the
-    scan's length, each melted from the best state and annealed on the scan's schedule, its lowest states folded into
-    the best state and the variables that still differ annealed again. A restart is made only if it fits in what is
-    left of the budget. more, when given, more(problem, rng) -> a further move of the class, run beside the scan under
-    the one loop; the loop's carry then pays back the restarts' late ends, so the shares by gain hold over the run.
+    """run()'s search on a problem object (_Spins, _Cats, _Swap), driven by _drive. The scan runs from a random
+    state (or `start`) one doubling of beta per slice; then come restarts of the scan's length, each melted from the
+    best state and annealed on the scan's schedule, its lowest states folded into the best and the variables that
+    still differ annealed again. A restart is made only if it fits in what is left of the budget. more(problem, rng),
+    when given, is a further move run beside the scan (first in the table if more_first); carry then repays the
+    restarts' late ends. partial: restart depths (num, den) as fractions of the grid, each run as its own move.
 
-    The fit (RUN_FIT, without more): a budget under FIT_UNDER doublings of the scan (FIT_UNDER * K * W steps a
-    variable) would spend most of itself on the scan, cut while still hot. The scan then runs at FIT_W sweeps a slice
-    and no cold tail, only to read where the weight freezes; its length counts as the W-sweep scan's would (W / FIT_W
-    times it) for the restarts' length and their re-anneals. The restarts then share what is left of the budget: each
-    takes what is left over the number of restarts of that length that fit (at least one), starts from the best state
-    at the grid's first edge (no melt slice: that edge is hot enough to move the weight that freezes), and puts its
-    slices where the scan saw the weight freeze (_schedule); the re-anneals take only what is left after their
-    restart. So a small budget is spent cooling through the ordering, and none of it is left unspent past the last
-    whole restart. Returns the best state as the kernels hold it."""
+    With RUN_FIT and no `more`, a budget under FIT_UNDER * K * W steps a variable runs the scan at FIT_W sweeps a
+    slice with no cold tail, its length scaled by W / FIT_W; the restarts then split what is left of the budget, each
+    from the best state at the grid's first edge (no melt slice), with slices where the scan saw the weight freeze,
+    and the re-anneals take only what is left after their restart. Returns the best state as the kernels hold it."""
     walk_from = lambda x: problem.walk(x, rng)
     x0 = problem.start(rng)
-    scale = problem.scale(x0)   # read from the random state, with a start too: the same temperatures
+    scale = problem.scale(x0)   # from the random state even with a start, so the temperatures do not depend on it
     if start is not None:
-        x0 = start   # the start in place of the random state: the scan's and the loop's best begin at it
-    spent = [0]   # the run's work so far: the scan's doublings and the restarts (what a restart's fit is read on)
+        x0 = start
+    spent = [0]   # the run's work so far (scan and restarts), against which a restart's fit is read
     fit = bool(RUN_FIT) and more is None and budget < FIT_UNDER * K * W * problem.n
     scan_from = (lambda x: problem.walk(x, rng, FIT_W)) if fit else walk_from
     scan = _profile(scan_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None and not fit)   # no tail beside a cold move
@@ -984,13 +910,13 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
                 return energy, x_best, steps
             steps_for = lambda S, x, whole=steps_for: min(whole(S, x), left)
         energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, steps_for, energy, x_best, states)
-        return energy, x_best, steps + re_steps   # the re-anneals are paid for in the same currency
+        return energy, x_best, steps + re_steps
 
     def go(energy, x, rng, left, depth=None):
         done = 0
         while done == 0 or done < left:
             if not after:   # the scan: one doubling more, or its end
-                try:   # the scan's lowest so far is its best, as any move's is, so the loop sees its gain as it goes
+                try:   # the scan's lowest so far is reported as it goes, so the loop sees its gain
                     w, e, xb = next(scan)
                     done += w
                     if e < energy:
@@ -1024,7 +950,7 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
         return energy, x, done
 
     moves = [_Move(go, cut=True)]
-    if more is not None:   # its work counts in the run's work too (a restart's fit)
+    if more is not None:   # its work counts in spent too
         m = more(problem, rng)
 
         def more_go(energy, x, rng, left):
@@ -1043,10 +969,9 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
 
 
 class _Slicer:
-    """A walk advanced a slice at a time: step(b0, b1) anneals one slice of W sweeps from beta b0 to b1 and returns
-    its lowest (energy, state) over all the variables; step(b0, b1, flips), on a walk that takes it, a step of that
-    many flips instead; energy() the walk's current energy; w the steps of a slice; spent() the steps counted so far,
-    the flips made and extra(), the work the kernel reports beyond its flips in steps."""
+    """A walk advanced a slice at a time. step(b0, b1) anneals one slice of w steps from beta b0 to b1 and returns
+    its lowest (energy, state); step(b0, b1, flips), where the walk takes it, runs that many flips instead. energy():
+    the walk's current energy. spent(): the flips made plus extra(), the kernel's work beyond its flips, in steps."""
 
     def __init__(self, step, energy, w, extra=None):
         self._step, self.energy, self.w, self._extra, self.flips = step, energy, w, extra or (lambda: 0), 0
@@ -1063,13 +988,12 @@ class _Slicer:
 
 
 def _sums_flips(n, stored):
-    """The work of the sparse kernels' tree of weights (sums.c) that a flip's count does not hold, in flips, counted
-    from the code as the entries each reads against those a flip reads: a full computation of the tree (sums_build: the
-    n values scanned for their maximum, the n weights, the sums above them, 8 entries a sum, n 8/7 in all) and a
-    rejected draw (a walk down the levels, 8 entries a level, and the weight read). A flip recomputes the weights of the
-    flipped spin, its neighbours and a spin leaving the tabu list (the mean degree plus two), each with its sums up the
-    levels, updates its neighbours' fields (3 entries each: the index, the coupling, the field) and draws the next spin
-    down the levels. Returns (flips a rebuild, flips a rejected draw)."""
+    """The work of the sparse kernels' tree of weights (sums.c) beyond the flip count, in flips: entries read per
+    operation over entries read per flip. A rebuild (sums_build) reads the n values, the n weights and the sums above
+    them (8 entries a sum, n 8/7 in all); a rejected draw walks down the levels (8 entries each) and reads a weight.
+    A flip recomputes the weights of the flipped spin, its neighbours and the spin leaving the tabu list (mean degree
+    + 2) with their sums up the levels, updates the neighbours' fields (3 entries each) and draws the next spin.
+    Returns (flips a rebuild, flips a rejected draw)."""
     cnt, top = (n + 7) & ~7, 0
     while cnt > 8:   # the tree's levels above the weights, as sums_new builds them
         cnt, top = ((cnt >> 3) + 7) & ~7, top + 1
@@ -1166,8 +1090,8 @@ class _Spins:
         return _Spins(_spin_form(sub, m), np.ascontiguousarray(self.fields[S] + fixed), self.lam, self.tenure / n)
 
     def reanneal(self, S, x, energy, schedule, cold, steps, rng):
-        """The spins S annealed again on the scan's schedule with the slices steps affords: a melt slice then the
-        grid, on the sub-problem. The two halves' lowest states over all the spins."""
+        """The spins S annealed again on the sub-problem: a melt slice, then the scan's schedule in as many slices
+        as steps affords. Returns each half's lowest (energy, state) over all the spins."""
         part = self.sub(S, x)
         walk = part.walk(x[S], rng)
         offset = energy - walk.energy()   # the fixed spins' energy
@@ -1189,27 +1113,20 @@ class _Spins:
 
 
 def _cold_move(problem, rng):
-    """The cold move for spins, a move of the loop beside the scan and restarts: one trajectory at beta a million
-    times a random start's scale and with a hard tabu whose tenure is drawn at every flip (the kernel's negative
-    tenure), continued slice after slice (cut), the best state it passes through. Its take moves the trajectory to the
-    common best when that is lower than anything the trajectory has found itself (a best it found is behind it: taking
-    it back would undo the trajectory), at the kernel's set-up (n steps). Before its first slice it has found nothing
-    and takes nothing: the trajectory starts from its own random state. It is stalled when
-    its own work since its own last new lowest is at least its own work from its start, or its last take, to that
-    lowest (the record law: a trajectory whose states were exchangeable would find no new lowest by that age with
-    chance 1/2); the loop then gives its time to the scan until the best falls (the offer brings it the lower state) or
-    its wait ends."""
+    """The cold move for spins, run beside the scan and restarts: one trajectory from its own random state at beta
+    1e6 times that state's scale, with a hard tabu whose tenure is drawn at every flip, continued slice after slice.
+    take() moves the trajectory to the common best, at n steps, only when that is lower than anything the trajectory
+    has found itself. It is stalled when its work since its last new lowest is at least its work from its start (or
+    last take) to that lowest (the record law: chance 1/2 for exchangeable states)."""
     cold = copy.copy(problem)
-    cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; the drawn tenure
+    cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; negative: drawn tenure
     x0 = problem.start(rng)
     beta = 1e6 * problem.scale(x0)
     walk = [cold.walk(x0, rng)]
     own = [np.inf]   # the lowest energy the trajectory has found itself
     age, low_at = [0], [0]   # its own work since its start or its last take, and that work at its last new lowest
-    # the flips of its next step, sized from the count of its last so that a step is charged one slice's work: a slice's
-    # flips where the walk charges nothing but its flips (the dense kernel); on the sparse kernel, whose tree's
-    # rebuilds are charged too and are not known before a step, the first step is two flips (the fewest a kernel's
-    # step takes: its schedule spreads beta over the flips less one)
+    # flips of the next step, sized so that a step is charged one slice's work; the sparse kernel also charges tree
+    # rebuilds, unknown in advance, so it starts at two flips (the fewest a kernel step takes)
     flips = [2 if problem.sparse else walk[0].w]
 
     def go(energy, state, rng, left):
@@ -1220,7 +1137,7 @@ def _cold_move(problem, rng):
             c = walk[0].spent() - w0
             done += c
             age[0] += c
-            flips[0] = max(2, min(walk[0].w, flips[0] * walk[0].w // max(1, c)))   # the next step's charged work, one slice's
+            flips[0] = max(2, min(walk[0].w, flips[0] * walk[0].w // max(1, c)))
             if e < own[0]:
                 own[0], low_at[0] = e, age[0]
             if e < energy:
@@ -1238,11 +1155,10 @@ def _cold_move(problem, rng):
 
 
 def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start=None):
-    """run() for spins, on validated input, with the couplings as _spin_form() returns them: the scan and restarts and
-    the cold move, two moves of the one loop, the time between them the loop's shares by gain. Spins with two
-    neighbours or fewer, and spins with three and no field, are first eliminated exactly (_presolve): the rest run,
-    with the whole budget, and the eliminated spins are then set from them. A start, when given, is cut to the spins
-    that run; the cold move keeps its own random start."""
+    """run() for spins, on validated input, couplings as _spin_form() returns them: the scan and restarts and the
+    cold move under one loop. Spins with at most two neighbours, or three and no field, are first eliminated exactly
+    (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A start, when given,
+    is cut to the spins that run; the cold move keeps its own random start."""
     pre = _presolve(couplings, fields)
     if pre is not None:
         keep, sub, subfields, order = pre
@@ -1259,15 +1175,13 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
 
 
 def _presolve(couplings, fields):
-    """Exact elimination of the spins with at most two neighbours, None if there are none. A spin v's part of the
-    energy, s_v (h_v + sum over its neighbours u of J_vu s_u), is at its lowest -|h_v + sum J_vu s_u| whatever its
-    neighbours do; that is written exactly as a constant, a field on each neighbour and one coupling between the two
-    (a coupling that becomes 0 is dropped). A leaf's neighbour loses a neighbour and a spin with two joins them, so a
-    chain shortens. A spin with three neighbours and no field is eliminated too: -|J_va s_a + J_vb s_b + J_vc s_c| is
-    even in the spins, so it is exactly a constant and a coupling between each two of its neighbours (a star becomes a
-    triangle), and no field. The elimination goes on until every spin left has four neighbours or more, or three and a
-    field. Returns the spins left, their couplings as _entries(), their fields, and the eliminations in order: (spin,
-    its field then, its neighbours and couplings then)."""
+    """Exact elimination of the spins with at most two neighbours, or three and no field; None if there are none.
+    A spin v's part of the energy at its best side, -|h_v + sum over neighbours u of J_vu s_u|, is written exactly as
+    a constant, a field on each neighbour and a coupling between the two (couplings that become 0 are dropped). With
+    three neighbours and no field it is even in the spins: a constant and a coupling between each pair (a star becomes
+    a triangle). Repeats until every spin left has four neighbours or more, or three and a field. Returns the spins
+    left, their couplings as _entries(), their fields, and the eliminations in order: (spin, its field then, its
+    neighbours and couplings then)."""
     n = len(fields)
     if isinstance(couplings, tuple):   # a diagonal entry (validate() lets one of rounding size through) is no neighbour
         row, col, val = couplings
@@ -1304,9 +1218,8 @@ def _presolve(couplings, fields):
             h[u] += (abs(h[v] - a) - abs(h[v] + a)) / 2
         elif len(nb) == 2:
             (u, a), (w, b) = nb
-            # the four values of g (x, y = +-1), and its coefficients on x, y and xy, summed left to right in a fixed
-            # order: the built-in sum() of floats is compensated from Python 3.12 on, and the result must not depend
-            # on the version (a coefficient of exactly 0 is dropped below)
+            # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
+            # floats is compensated from Python 3.12, and the result must not depend on the version
             pp, pm, mp, mm = (-abs(h[v] + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
             h[u] += (((pp + pm) - mp) - mm) / 4
             h[w] += (((pp - pm) + mp) - mm) / 4
@@ -1590,10 +1503,9 @@ class _Cats:
 
 
 def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_lambda, tabu_tenure):
-    """One anneal from beta = 0 of the variables S, not all, of a categorical problem in the form of _Form, the others
-    fixed at their rows in cur0 and their couplings folded into the fields, from cur0 on S with energy0 the energy of
-    cur0: the lowest state of the first half of the steps and the lowest of the second half, as (energy, state) pairs
-    over all the variables, a state being the current row of each variable (-1: value 0)."""
+    """One anneal, beta 0 to beta_max, of the variables S (not all) of a categorical problem in the form of _Form,
+    from cur0 (energy energy0), the others fixed and folded into the fields. Returns the lowest (energy, state) of
+    each half of the steps, over all the variables; a state is the current row of each variable (-1: value 0)."""
     whole_starts = form.starts
     V, m = len(whole_starts) - 1, int(whole_starts[-1])
     sizes = np.diff(whole_starts) + 1
@@ -1660,10 +1572,9 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_l
 
 
 def _sparse_swap_is_faster(d, n, q, pairs):
-    """Which exchange kernel takes less time per step. The array kernel streams every pair, updates F, n q entries,
-    and does O(n) work besides; a sparse step refreshes the single moves of the exchanged variables and their
-    neighbours, (2d + 2)(q - 1) leaves, as many blocks, and their coupled pairs, (2d + 2) d. The constants, in
-    seconds, are fitted to timings of both kernels (on an Apple M4)."""
+    """Whether a sparse exchange step is faster than an array step. The array kernel streams every pair, updates the
+    n q entries of F and does O(n) work besides; a sparse step refreshes (2d + 2)(q - 1) single moves, as many blocks,
+    and (2d + 2) d coupled pairs. The constants are seconds per unit of work on one core."""
     return (2 * d + 2) * (120e-9 * (q - 1) + 18e-9 * d) < 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
 
 
@@ -1680,15 +1591,12 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
 
 
 def _swap_cold_move(problem, rng):
-    """The cold move for exchanges of two values, spins' cold move (_cold_move) on exchanges, a move of the loop beside
-    the scan and restarts, and the first move of the loop: one trajectory at zero temperature, every step the exchange
-    of lowest dE (found exactly, swap_cold.c) but for a tabu on the two variables exchanged, each for a tenure drawn at
-    the exchange, n/100 + 1 to n/100 + 10 steps (spins' cold move's), lifted for an exchange that takes the trajectory
-    below its own lowest (the aspiration), continued slice after slice (cut), the best state it passes through. Its work
-    is the entries its steps read, in steps of the scan's kernel (a step of which reads the pairs at different values
-    and the fields: problem.pairs + 7 n entries). Its take and start are spins' cold move's. Where spins' cold move
-    stalls (the record law: its own work since its own last new lowest at least its work to that lowest) this one
-    starts again from a fresh random state."""
+    """The cold move for exchanges of two values (SWAP_COLD), the loop's first move: a zero-temperature trajectory
+    taking each step the exchange of lowest dE (swap_cold.c), the two variables exchanged then tabu for a tenure drawn
+    in n/100 + 1 .. n/100 + 10 steps, lifted when the exchange goes below the trajectory's own lowest (aspiration).
+    It runs slice after slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel
+    (problem.pairs + 7 n entries each). By the record law (its work since its last new lowest at least its work to that
+    lowest) it restarts from a random state."""
     n, A, T = problem.n, problem.A_arr, np.ascontiguousarray(problem.table, dtype=np.float64)
     M = abs(2.0 * T[0, 1] - T[0, 0] - T[1, 1]) * float(np.abs(A).max())
     tmin, tspan = n // 100 + 1, 10
@@ -1703,13 +1611,13 @@ def _swap_cold_move(problem, rng):
 
     reset(problem.start(rng))
     own = [np.inf]   # the lowest energy the trajectory has found itself
-    age, low_at, carry = [0], [0], [0]   # its own work since its start or its last take, at its last new lowest; entries not yet charged
-    rate = [7.0 * n]   # entries a step of the walk read, the last chunk's
+    age, low_at, carry = [0], [0], [0]   # work since start or last take; age at the last new lowest; entries not yet charged
+    rate = [7.0 * n]   # entries per step of the walk, in the last chunk
 
     def go(energy, state, rng, left):
         done = 0
         while done < max(left, 1):
-            k = max(1, min(10 * n, int((max(left, 1) - done) * per_step / rate[0])))   # the record law read every 10 n steps at most
+            k = max(1, min(10 * n, int((max(left, 1) - done) * per_step / rate[0])))   # record law checked at least every 10 n steps
             lo = ctypes.c_double(own[0])
             o0, i0 = int(ops[0]), int(w["it"][0])
             _lib.pfa_swap_cold(A, T, n, M, w["F"], w["x"], w["until"], w["it"], ctypes.byref(w["e"]), ctypes.byref(lo), w["xb"], k,
@@ -1723,7 +1631,7 @@ def _swap_cold_move(problem, rng):
                 own[0], low_at[0] = lo.value, age[0]
                 if lo.value < energy:
                     energy, state = lo.value, w["xb"].copy()
-            elif low_at[0] > 0 and age[0] - low_at[0] >= low_at[0]:   # the record law: a fresh random start
+            elif low_at[0] > 0 and age[0] - low_at[0] >= low_at[0]:   # record law: restart from a random state
                 reset(problem.start(rng))
                 own[0], age[0], low_at[0] = np.inf, 0, 0
         return energy, state, done
@@ -1842,12 +1750,10 @@ class _Swap:
 
 
 def _reannealed(anneal, fold, steps_for, energy, x, states):
-    """x after the variables on which it differs from each of the states have been annealed again from beta = 0,
-    the agreeing variables fixed, for steps_for(S, x) steps: in proportion to the moves of the differing variables S.
-    What the anneal finds folds into x (by the fold's rule, so that a state the anneal reports a rounding lower is
-    not a gain), and when that lowers x the two states of the anneal join the states to go round again, until no
-    anneal brings anything. (On dense couplings the differing variables form one cluster, which the fold cannot
-    take.) Returns the energy, x and the steps the anneals took."""
+    """For each state, the variables S on which x differs from it annealed again from beta = 0 for steps_for(S, x)
+    steps, the others fixed. The anneal's states fold into x (by the fold's rule, so a state reported a rounding lower
+    is not a gain); when that lowers x they join the pool, until no anneal improves x. Returns the energy, x and the
+    steps spent."""
     pool = [y for _, y in states if y is not x]
     spent = 0
     while pool:
@@ -1874,9 +1780,9 @@ def _sub(M, I, J):
 
 
 def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, rng, tabu_lambda, tabu_tenure):
-    """One anneal from beta = 0 of the variables S, not all, the others fixed at their values in x0 and their couplings
-    folded into the fields, from x0 on S with energy0 the energy of x0: the lowest state of the first half of the
-    steps and the lowest of the second half, as (energy, state) pairs over all the variables."""
+    """One anneal from beta = 0 of the variables S (not all), starting from x0 (of energy energy0), the others fixed
+    at their values in x0 and folded into the fields. Returns the lowest state of the first half of the steps and
+    that of the second half, as (energy, state) pairs over all the variables."""
     n, q = len(fields), len(counts)
     T = np.setdiff1d(np.arange(n), S, assume_unique=True)
     A_S = _sub(A, S, S)
@@ -1905,8 +1811,7 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
         A_S = _array(A_S, m)
         rs = np.concatenate(([0], np.cumsum((m - e + 63) // 64 * 64))).astype(np.int64)   # rows padded to 64 pairs
         P = int(rs[-1])
-    # tenure of a variable at value v: tabu_tenure times its mean number of steps between moves, which is the pairs
-    # over the positions of the other values
+    # tenure at value v: tabu_tenure times the mean steps between moves of a variable, pairs / (positions of other values)
     tenure = np.zeros(q, dtype=np.int64)
     tenure[order] = (tabu_tenure * pairs / (m - sizes)).astype(np.int64)
     pos = np.argsort(block[x0[S]], kind="stable").astype(np.int32)   # the variables by block of their value
@@ -1943,21 +1848,19 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
 
 
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
-BASIS = 4        # the exchanges' depth: 4, the 5-opt basis
+BASIS = 4        # the exchanges' depth (4: 5-opt moves)
 WALK_SHARE = 0.8   # a restart's walk takes an unvisited candidate on the best tour's edge with this probability
 
 
 def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: str | None = None) -> np.ndarray:
     """
-    The shortest closed tour through points (n x 2 coordinates). The candidate edges are each city's five
-    alpha-nearest, from the Held-Karp relaxation; the kernel is Lin and Kernighan's chain of sequential 5-opt exchanges
-    over them at zero temperature, with the non-sequential bridge of an exchange that splits the tour, the Boltzmann
-    draw's limit on this landscape (see the README); the loop is PFA's:
-    restarts from a walk along the candidate edges biased to the best tour's, each descended to a local optimum by
-    chains that start away from the edges kept from the best tour, and folded into the best tour by partial
-    transcription and edge assembly, as long as the budget holds. num_steps is the budget, the number of
-    chains in all; the first descent runs whole. rounding: None for Euclidean distances, "nint" for TSPLIB's EUC_2D
-    (rounded to the nearest integer), "ceil" for CEIL_2D. Returns the tour as the order of the cities (int64).
+    The shortest closed tour through points (n x 2 coordinates). Candidate edges: each city's CANDIDATES alpha-nearest
+    (Held-Karp). Kernel: Lin-Kernighan chains of sequential 5-opt exchanges over the candidates at zero temperature,
+    with the non-sequential bridge for an exchange that splits the tour. Loop: restarts from a walk along the candidate
+    edges biased to the best tour, each descended (no chain started on the best tour's edges) and folded into the best
+    tour by partial transcription and edge assembly. num_steps is the budget in chains; the first descent runs whole.
+    rounding: None for Euclidean distances, "nint" for TSPLIB's EUC_2D, "ceil" for CEIL_2D. Returns the order of the
+    cities (int64).
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 8:
@@ -1967,7 +1870,7 @@ def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: st
     best = problem.walk(rng)
     energy, spent = problem.descend(best)
 
-    def restart(energy, best, rng):   # the loop's move: a walk biased to the best tour, descended and folded into it
+    def restart(energy, best, rng):   # a walk biased to the best tour, descended and folded into it
         t = problem.walk(rng, best)
         e, used = problem.descend(t, best)
         energy, best = problem.fold(energy, best, e, t, rng)
@@ -2023,13 +1926,12 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     """
     Capacitated vehicle routes: points (n x 2 coordinates, the depot first), demands (n, zero at the depot) and the
     capacity of a vehicle; the routes of least total length, each from the depot and back with load at most the
-    capacity, every customer on one route, the number of routes free. The kernel is the local search of the route
-    moves (relocate, swap, 2-opt, 2-opt*, SWAP*) over each customer's nearest customers, at zero temperature, with the
-    excess load penalised; the loop is PFA's with a pool: restarts as children of two pool members (ordered crossover
-    then Split) or as walks biased to a member, each descended and folded by edge assembly into the best and the member,
-    the pool kept by each member's falls per use (see the README). num_steps is the budget, the number of restarts.
-    rounding: None for Euclidean distances, "nint" for the rounded distances of CVRPLIB, "ceil" for CEIL_2D. Returns the
-    routes as lists of customer indices into points (1 .. n - 1).
+    capacity, every customer on one route, the number of routes free. Kernel: local search with relocate, swap, 2-opt,
+    2-opt* and SWAP* over each customer's nearest customers, at zero temperature, excess load penalised. Loop: a pool;
+    restarts are children of two members (ordered crossover then Split) or walks biased to a member, each descended and
+    folded by edge assembly into the best and the member; members are kept by the share of their uses after which the best fell.
+    num_steps is the budget in restarts. rounding: None for Euclidean distances, "nint" for CVRPLIB's rounded distances,
+    "ceil" for CEIL_2D. Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = np.asarray(demands)
@@ -2054,7 +1956,7 @@ class _Routes:
         self.x = np.ascontiguousarray(np.concatenate([points[1:, 0], np.full(m, points[0, 0])]))
         self.y = np.ascontiguousarray(np.concatenate([points[1:, 1], np.full(m, points[0, 1])]))
         self.demand = np.ascontiguousarray(np.concatenate([demands[1:], np.zeros(m, dtype=np.int64)]).astype(np.int32))
-        if nc <= 3000:   # the distance matrix for the kernel; beyond that the kernel computes distances
+        if nc <= 3000:   # a distance matrix; beyond that the kernel computes distances
             d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
             self.D = np.ascontiguousarray(np.floor(d + 0.5) if round_mode == 1 else np.ceil(d) if round_mode == 2 else d)
             maxd = self.D.max()
@@ -2090,21 +1992,19 @@ class _Routes:
 
 SHOP_POOL = 30          # the loop's pool of schedules
 SHOP_CUTOFF = 12500     # the long tabu search's cutoff, iterations without a new best; the short one a 25th of it
-SHOP_WINDOWS = 5000     # operations from which the search runs in time windows (when machines are at least half the jobs), one trajectory, a restart being SHOP_CUTOFF iterations
-SHOP_STARTS = 8         # non-delay Giffler-Thompson draws the first schedule is the best of (their spread is about two percent; 0.15 s each at a million operations)
-SHOP_WIDTH = 25.0       # the window's width in mean durations, times max(1, machines / jobs) (measured: 25 on 100x100, 30 on 1000x1000, 200 on 100x1000)
-SHOP_UNIT = 1e10        # counts of the shop's clock (memory traffic read off the code, sixteenths of a 64-byte line: shop.c's SHOP_C_*) in the loop's nominal second: 0.5 to 1 s of a laptop core (the relink 1.9e10 counts a second, the walk 1.0e10), so a slice of the loop's cycle is a few seconds
+SHOP_WINDOWS = 5000     # operations from which (with machines at least half the jobs) the search is one trajectory in time windows; a restart is SHOP_CUTOFF iterations
+SHOP_STARTS = 8         # non-delay Giffler-Thompson draws; the first schedule is the best of them
+SHOP_WIDTH = 25.0       # the window's width in mean durations, times max(1, machines / jobs)
+SHOP_UNIT = 1e10        # counts of the shop's clock (memory traffic in sixteenths of a 64-byte line, shop.c's SHOP_C_*) in the loop's nominal second
 
 
 def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed: int = 42) -> tuple[int, list[list[int]]]:
     """
     The job shop: machines and durations are n x m, row j the operations of job j in order, machines[j, i] the machine
     (0 .. m - 1, each once per job) and durations[j, i] its processing time; one operation at a time per machine;
-    the makespan minimised. The kernel is Zhang et al.'s tabu search on the N7 neighbourhood of the critical path at
-    zero temperature; the loop is Peng, Lu and Cheng's path relinking over a pool of schedules (see the README), a
-    move of the one loop that the loop can stop and resume at any count of its clock.
-    num_steps is the budget, the number of restarts. Returns (makespan, orders): orders[k] the jobs on machine k in
-    sequence.
+    the makespan minimised. Kernel: Zhang et al.'s tabu search on the N7 neighbourhood of the critical path at zero
+    temperature. Loop: Peng, Lu and Cheng's path relinking over a pool of schedules, resumable at any count of its clock.
+    num_steps is the budget in restarts. Returns (makespan, orders): orders[k] the jobs on machine k in sequence.
     """
     machines, durations = np.asarray(machines), np.asarray(durations)
     if machines.ndim != 2 or machines.shape != durations.shape or machines.shape[0] < 2 or machines.shape[1] < 2:
@@ -2114,9 +2014,9 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
         raise ValueError("every job must visit every machine once, with positive durations")
     problem = _Shop(machines, durations)
     rng = np.random.default_rng(seed)
-    if problem.windows():   # the large regime: one trajectory in time windows, in pulls of restarts
+    if problem.windows():   # one trajectory in time windows, in pulls of restarts
         _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
-    else:   # the relink, cut by the loop at its counted work; the run ends with the num_steps-th restart
+    else:   # the relink, sliced by the loop at its counted work; ends with the num_steps-th restart
         problem.budget, problem.pull = num_steps, min(10, num_steps)
         problem.relink_open()
         try:
@@ -2141,19 +2041,17 @@ class _Shop:
         self.R, self.restarts, self.budget, self.pull, self.seeded = None, 0, 0, 10, -1
 
     def windows(self):
-        """the large regime: one trajectory in time windows (with jobs far outnumbering machines the relink closes the
-        instance faster)"""
+        """Whether to search as one trajectory in time windows rather than by the relink."""
         return self.n * self.m >= SHOP_WINDOWS and 2 * self.m >= self.n
 
     def relink_open(self):
-        """the relink's restart object over the pool (seeded by relink_go, a seed for each pull)"""
+        """Open the relink's restart object over the pool (relink_go seeds it once per pull)."""
         self.R = _lib.pfa_shop_relink_new(self.n, self.m, self.mach, self.dur, SHOP_CUTOFF, self.P, self.pool, self.cost, self.dm)
 
     def relink_go(self, energy, state, rng, left):
-        """a slice of the relink: restarts until the clock has counted `left` more (stopped inside a restart, it goes on
-        at the next slice) or until the budget's last restart has ended; the pool's best, its schedule, the work. The
-        restarts come in pulls of `pull` (ten), each pull seeded with the next draw of the run's stream; a run makes
-        exactly `budget` restarts, the last pull cut short"""
+        """A slice of the relink: restarts until the clock has counted `left` more (a restart stopped midway resumes at
+        the next slice) or the budget's last restart has ended. Restarts come in pulls of `pull`, each seeded from the
+        run's stream; a run makes exactly `budget` restarts. Returns the pool's best makespan, state and the work."""
         w0 = _lib.pfa_shop_relink_work(self.R)
         until = w0 + max(1, int(left))
         while self.restarts < self.budget and _lib.pfa_shop_relink_work(self.R) < until:
@@ -2166,8 +2064,8 @@ class _Shop:
         return (float(c) if c < 0x7fffffff else np.inf), state, int(_lib.pfa_shop_relink_work(self.R) - w0)
 
     def relink_take(self, energy, state, rng):
-        """the hand-over: the loop's best, when it is another move's schedule (state) lower than the pool's best, offered
-        to the pool by its rule for a newcomer; declined otherwise"""
+        """The hand-over: another move's schedule (state), when lower than the pool's best, is offered to the pool by its
+        rule for a newcomer; declined otherwise. Returns (taken, work)."""
         if state is None or not energy < float(self.cost.min()):
             return False, 0
         w0 = _lib.pfa_shop_relink_work(self.R)
@@ -2179,7 +2077,7 @@ class _Shop:
         self.R = None
 
     def loop(self, restarts, rng):
-        """the large regime's pull: one trajectory in time windows, continued across calls; the best makespan"""
+        """A pull of the windowed search: one trajectory in time windows, continued across calls. Returns the best makespan."""
         N = self.n * self.m
         if self.cost[0] == 0x7fffffff:
             _lib.pfa_shop_start(self.n, self.m, self.mach, self.dur, int(rng.integers(1, 2**63)), SHOP_STARTS, self.pool[:N])   # the best of the non-delay starts
@@ -2205,11 +2103,11 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     """
     Graph colouring with k colours: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to
     one more than the largest index); the number of edges whose ends share a colour minimised, zero being a legal
-    colouring. The kernel is TabuCol at zero temperature, one conflicting vertex recoloured per iteration; the loop is
-    the duet of Moalic and Gondran around it, two parents crossed by Galinier and Hao's partition crossover, two elites,
-    with the restart's length read from the children's descents (see the README); the duet's elite swap and kick are
-    its fresh start when the loop's stall ends it (its parents 99 % the same, or ten generations without a lower best).
-    num_steps is the budget in kernel iterations; a legal colouring returns early. Returns (conflicts, colours), colours one per vertex in 0 .. k - 1.
+    colouring. Kernel: TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
+    Gondran's duet, two parents crossed by Galinier and Hao's partition crossover, two elites, the restart's length read
+    from the children's descents; when the duet stalls, its elite swap and kick are its fresh start.
+    num_steps is the budget in kernel iterations; a legal colouring returns early. Returns (conflicts, colours), colours
+    one per vertex in 0 .. k - 1.
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -2228,12 +2126,11 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     state, count = np.zeros(6, dtype=np.uint64), np.zeros(3)
     c = _lib.pfa_colour_start(V, k, off, nbr, int(np.random.default_rng(seed).integers(1, 2**63)), pool, fit, state, best)
 
-    def generation(conflicts, _, rng):   # the loop's move: two children of the two parents, searched; the work is the kernel's iterations
+    def generation(conflicts, _, rng):   # two children of the two parents, searched; work in kernel iterations
         before = count[0]
         return _lib.pfa_colour_gen(V, k, off, nbr, pool, fit, state, int(conflicts), best, count), None, count[0] - before
 
-    # the duet stalls (its parents 99 % the same, or the loop's patience without a lower best); the loop then ends and
-    # the fresh start is the class's: the elite swap and, while the pool still agrees, the kick
+    # a stall (parents nearly identical, or patience without a lower best) ends the loop; then the elite swap and kick
     move, spent, patience = _Move(generation, stalled=lambda: bool(state[5])), 0, _lib.pfa_colour_patience()
     while True:
         books = {}
@@ -2247,33 +2144,30 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
 
 
 COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
-COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce2, cover.c) and searches only what is left
-COVER_UNCONFINED = 1    # 1: the presolve also removes unconfined vertices (pfa_mis_reduce2); 0: the presolve as before
-COVER_REGION = 1        # 1: the Konig region move is the search's third move; 0: the search as before it (two moves)
+COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce2) and searches only the kernel; 0: no presolve
+COVER_UNCONFINED = 1    # 1: the presolve also removes unconfined vertices; 0: it does not
+COVER_REGION = 1        # 1: the Konig region move is the search's third move; 0: two moves only
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
-COVER_POOL = 8          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: as before
+COVER_POOL = 8          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: one run
 COVER_POOL_BACK = 1     # s > 0: the tree's best merged with its members after the root, s sweeps at most (_cover_back); 0: off
 COVER_POOL_MIN = 2000   # the lower gate: the tree only on a graph searched of at least this many vertices
-COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted work a vertex of the graph searched (graph/r66/
-                        # READ_time66b: 1.553 s on a reduced graph of 6.8 million vertices, 2.3e-7 s a vertex, at about 1.5e-10
-                        # s a unit of counted work, tour/r77/READ_tline67)
+COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted work per vertex of the graph searched
 COVER_POOL_SHARE = 0.25 # the upper gate: the tree only when its 2L - 1 openings fit this share of the budget
 
 
 def _cover_tree_step(V, E):
-    """one exchange step's work as cover.c's pfa_cover_step_work counts it, with the cover taken as all V vertices: the
-    upper gate's step, read from V and E alone so the gate opens nothing. Every cover has at most V vertices, so it is
-    never below the step _cover reads at its greedy cover, and the gate never refuses a call that the same rule at the
-    measured step would admit (tests/test_cover_pool.py (J) checks it against pfa_cover_step_work at the cover of all V)"""
+    """One exchange step's work as pfa_cover_step_work counts it, with the cover taken as all V vertices: the upper
+    gate's step, from V and E alone so the gate opens nothing. It is never below the step at the greedy cover, so the
+    gate never refuses a call the measured step would admit."""
     deg = (2 * E + V - 1) // V   # the mean degree, rounded up, as cover.c
     return 4 * V + 576 + 244 * deg
 
 
 def _search(V, E, num_steps):
-    """cover()'s search for a graph searched of V vertices and E edges: the tree (_cover_pool) with COVER_POOL > 0 between
-    the two gates, else the single run (_cover). The lower gate: V >= COVER_POOL_MIN. The upper gate: the tree's 2L - 1
-    openings, COVER_POOL_OPEN counted units a vertex each, at most COVER_POOL_SHARE of the budget, num_steps x _cover_tree_step.
-    Both are read before any opening, so a call outside them is the single run, its work and its result unchanged."""
+    """cover()'s search for a graph of V vertices and E edges: the tree (_cover_pool) when COVER_POOL > 0 and both gates
+    pass, else the single run (_cover). Lower gate: V >= COVER_POOL_MIN. Upper gate: the tree's 2L - 1 openings, at
+    COVER_POOL_OPEN a vertex each, at most COVER_POOL_SHARE of the budget, num_steps x _cover_tree_step. Both are read
+    before any opening."""
     if COVER_POOL > 0 and V >= COVER_POOL_MIN and \
             (2 * COVER_POOL - 1) * COVER_POOL_OPEN * V <= COVER_POOL_SHARE * int(num_steps) * _cover_tree_step(V, E):
         return _cover_pool
@@ -2281,17 +2175,15 @@ def _search(V, E, num_steps):
 
 
 def _rising(u, v):
-    """every row u < v and the rows strictly rising in (u, v) order: an edge list already without self-loops, oriented,
-    sorted and unique"""
+    """Whether every row has u < v and the rows strictly rise in (u, v) order: an edge list already without self-loops,
+    oriented, sorted and unique."""
     return bool((u < v).all()) and bool(((u[1:] > u[:-1]) | ((u[1:] == u[:-1]) & (v[1:] > v[:-1]))).all())
 
 
 def _edges(edges):
-    """a graph's edges as cover() and colour() read them: self-loops dropped, each edge as (min, max) once, in lexicographic
-    order, of the input's dtype: np.unique(np.sort(e, axis=1), axis=0)'s rows. A list that is already so (as converted
-    graphs arrive) is that unique's fixed point, so it is taken as it is, after two vectorised comparisons over it: the
-    unique's row-wise sort was 1.27 s of a 1.81 s opening on a road network of 2.8 million edges (tour/r75/READ_lib1.txt).
-    Its first 1,024 rows are checked first, so any other list goes straight to the unique, as before."""
+    """A graph's edges as cover() and colour() read them: self-loops dropped, each edge once as (min, max), in
+    lexicographic order, of the input's dtype, as np.unique(np.sort(e, axis=1), axis=0). An integer list already in that
+    form is returned as is; its first 1,024 rows are checked first, so other lists go straight to the unique."""
     u, v = edges[:, 0], edges[:, 1]
     if np.issubdtype(edges.dtype, np.integer) and _rising(u[:1024], v[:1024]) and _rising(u, v):
         return edges
@@ -2302,32 +2194,23 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
           target: int = 0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
-    than the largest index); the smallest set of vertices touching every edge is sought. First the graph is reduced
-    exactly (cover.c's pfa_mis_reduce2: degrees 0, 1 and 2 with folding, domination and, with COVER_UNCONFINED (the
-    default), the unconfined rule, to a fixed point; COVER_UNCONFINED = 0 gives the presolve without it); the reduced
-    graph is searched and its cover lifted back, however much of the graph it keeps. A reduced graph with no edge left
-    is solved exactly by the reductions.
-    Three moves share the budget under the one loop, from the greedy cover of the graph searched: the two-stage
-    exchange with edge weights at zero temperature, which runs at a fixed set size, drops one vertex whenever every edge
-    is covered and continues; Andrade, Resende and Werneck's iterated local search on the complement (see the README);
-    and, with COVER_REGION (the default), the Konig region move on an independent set of its own: a region grown by
-    breadth-first search around a vertex of least slack, at a scale of 2^k vertices up to the whole graph searched,
-    admitting only vertices that keep it bipartite, re-solved exactly by a maximum matching (Konig's theorem) with the
-    set outside it held fixed, never to fewer vertices; on a graph that is bipartite over large regions it flips whole
-    domains of a locally built set at once. Each move takes the others' better cover. COVER_REGION = 0 gives cover()
-    as before the region move. num_steps scales the budget: the run ends when its counted work reaches num_steps times
-    that of one exchange step at the greedy cover of the graph searched, so the exchange alone would make about
-    num_steps steps, fewer where its steps grow dearer. A cover of size target or smaller returns early. books, a dict
-    when given, gets the search's loop books (as _drive's), with the region move its counts ("region": cover_region.c's
-    128 statistics), and on the reduced path "presolve": (the kernel's vertices, its edges, the cover settled outside
-    it); it changes no run. With COVER_POOL = L (a power of two) the graph searched is searched by a tree instead
-    (_cover_pool): L short runs of the three moves, merged in pairs up a binary tree by the exact crossover
-    (cover_region.c's pfa_combine: the parents' common vertices and a maximum independent set of their symmetric
-    difference, which is bipartite, by one maximum matching), the three moves run again from each child; the best cover
-    seen is returned. It is the default (COVER_POOL = 8, with one back sweep, COVER_POOL_BACK = 1) between two gates, both
-    read before any opening (_search): the graph searched must have at least COVER_POOL_MIN vertices, and the tree's 2L - 1
-    openings (COVER_POOL_OPEN counted units a vertex each) must fit COVER_POOL_SHARE of the budget. Outside the gates, or
-    with COVER_POOL = 0, cover() is the single run as before, bit for bit. Returns (size, cover), cover one 0/1 per vertex.
+    than the largest index); the smallest set of vertices touching every edge is sought. With COVER_PRESOLVE the graph
+    is first reduced exactly (pfa_mis_reduce2: degrees 0, 1 and 2 with folding, domination and, with COVER_UNCONFINED,
+    the unconfined rule, to a fixed point); the kernel is searched and its cover lifted back. A kernel with no edges is
+    solved by the reductions alone.
+    Three moves share the budget under one loop, from the greedy cover, each taking the others' better cover: the
+    two-stage exchange with edge weights at zero temperature (fixed set size, one vertex dropped whenever every edge is
+    covered); Andrade, Resende and Werneck's iterated local search on the complement; and, with COVER_REGION, the Konig
+    region move on an independent set of its own: a region of 2^k vertices grown by breadth-first search around a
+    vertex of least slack, admitting only vertices that keep it bipartite, re-solved exactly by maximum matching
+    (Konig's theorem) with the rest fixed, never to a smaller set.
+    With COVER_POOL = L (a power of two), between the gates of _search, the search is a tree instead (_cover_pool): L
+    short runs merged in pairs up a binary tree by an exact crossover (pfa_combine), the moves run again from each child.
+    num_steps scales the budget: the run ends when its counted work reaches num_steps times one exchange step's at the
+    greedy cover. A cover of size target or smaller returns early. books, a dict when given, gets the loop's books (as
+    _drive's), "region" (cover_region.c's 128 statistics) and, on the reduced path, "presolve": (kernel vertices, kernel
+    edges, cover size settled outside the kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
+    vertex.
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -2358,19 +2241,17 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     return _search(V, len(eu), num_steps)(V, eu, ev, num_steps, seed, target, books)
 
 
-COVER_PHASE = 1         # 1: the region move also draws the phase step (cover_region.c: X \ S taken, the bipartite rest solved
-                        # exactly, kept when larger: one exact step between a near-bipartite graph's two phases), behind the
-                        # structure gate; 0: as before, bit for bit
-COVER_PHASE_XMAX = 0.031     # the structure gate: the step is drawn only when its odd cycle transversal X holds at most this
-                        # share of the searched graph (graph/r64 READ_xcensus64: fe_ocean 0.0046, the roads, the meshes and
-                        # frb 0.21-0.98: c = sqrt(0.0046 x 0.21))
+COVER_PHASE = 1         # 1: the region move also draws the phase step (X \ S taken, the bipartite rest solved exactly, kept
+                        # when larger), behind the structure gate; 0: off
+COVER_PHASE_XMAX = 0.031     # the structure gate: the phase step is drawn only when the odd cycle transversal X holds at most
+                             # this share of the searched graph
 
 
 def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None):
     """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order. start,
-    when given, a cover (one 0/1 per vertex): the loop's first state, which every move takes at its first slice (the
-    hand-over), in place of the greedy cover; budget, when given, the loop's budget in counted work in place of
-    num_steps times one exchange step's. Both None: the search as before, bit for bit."""
+    when given, is a cover (one 0/1 per vertex) used as the loop's first state in place of the greedy cover, taken by
+    every move at its first slice; budget, when given, is the loop's budget in counted work in place of num_steps times
+    one exchange step's. Returns (size, cover)."""
     E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
@@ -2404,10 +2285,10 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
              kernel(lambda: _lib.pfa_arw_counted(arw), lambda left: _lib.pfa_arw_slice(arw, left),               # the local search on the complement
                     lambda x: _lib.pfa_arw_take(arw, x), arw_best_of)]
     region = None
-    if COVER_REGION:   # its seed drawn after the other two's, so their runs open as without it
+    if COVER_REGION:   # seed drawn after the other two's, so theirs do not depend on COVER_REGION
         region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
                                       COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
-        if COVER_PHASE:   # the structure gate, at the opening (its work in the region's clock); off: the region move as before
+        if COVER_PHASE:   # the structure gate, at the opening; its work is in the region's clock
             phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))
         region_best = np.empty(V, dtype=np.int32)
 
@@ -2437,23 +2318,18 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
 
 
 def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
-    """cover()'s search as a tree of exact merges (COVER_POOL = L, a power of two, 2 or more; the society's Tour seat, round
-    66, tour/r76/DESIGN_tree66.txt; the crossover, the Graph seat's): the budget B is _cover's (num_steps times one
-    exchange step's work at the greedy cover). cover() calls it only between its two gates (_search). Leaves: L runs of
-    _cover from the greedy cover, seeds drawn in turn, B / 2L of counted work each. Then d = log2 L levels: the members paired in order (1-2, 3-4, ...), each pair crossed by cover_region.c's pfa_combine (the
-    parents' common vertices and a maximum independent set of their symmetric difference: never larger than either
-    parent's cover) and the child run by _cover from it (start) for (B / 2d) / (the level's merges); the runs' bests are
-    the next level's members, to the root. With COVER_POOL_BACK = s > 0 the best is then merged with each of the 2L - 2
-    members below the root (the leaves and the inner runs' bests, in the tree's order) by _cover_back, in s sweeps at most.
-    Every run's work and every crossover's (pfa_combine_counted; the back sweep's included) is counted in "spent", but not
-    deducted from the runs' budgets; the measuring cover run's opening is in "spent" too, and the greedy covers and
-    pfa_combine_open's work are counted nowhere, so the tree spends more than B. With one back sweep, spent / B 1.0055-1.0061
-    on roadNet-PA, 1.0091-1.0097 on roadNet-CA and 1.0514-1.0581 on delaunay_n18 (tour/r78/line68's TREEB rows, the line
-    that admitted the sweep); without it, 1.0002-1.039 on roadNet-PA, roadNet-CA, web-Google, delaunay_n18 and
-    rgg_n_2_18_s0, and 1.04-1.18 on fe_ocean (tour/r77/panel67's TREE rows). A cover of size target or smaller returns at
-    once. books, when given, gets
-    "pool": L, B, the leaves' sizes, and per merge (the parents' sizes, the child's, the run's best, the level), and with
-    COVER_POOL_BACK the size after each sweep ("back"); and "spent". Returns the best cover seen."""
+    """cover()'s search as a tree of exact merges (COVER_POOL = L, a power of two, at least 2), called between
+    _search's gates. The budget B is _cover's (num_steps times one exchange step's work at the greedy cover). Leaves: L
+    runs of _cover from the greedy cover, seeds drawn in turn, B / 2L counted work each. Then d = log2 L levels: members
+    paired in order (1-2, 3-4, ...), each pair crossed by pfa_combine (the parents' common vertices plus a maximum
+    independent set of their symmetric difference, never larger than either parent) and _cover run from the child for
+    (B / 2d) / (the level's merges); the runs' bests form the next level, up to the root. With COVER_POOL_BACK = s > 0
+    the best is then merged with each of the 2L - 2 members below the root, in tree order, by _cover_back.
+    All runs' and crossovers' work, and the opening of the run that measures B, is counted in "spent" but not deducted
+    from the runs' budgets; greedy covers and pfa_combine_open are counted nowhere, so the tree spends somewhat more than
+    B. A cover of size target or smaller returns at once. books, when given, gets "pool" (L, B, the leaves' sizes, per
+    merge the parents' sizes, the child's, the run's best and the level, and with COVER_POOL_BACK the size after each
+    sweep as "back") and "spent". Returns the best cover seen."""
     E = len(eu)
     P = int(COVER_POOL)
     assert P >= 2 and P & (P - 1) == 0, "COVER_POOL: a power of two, 2 or more"
@@ -2525,11 +2401,10 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
 
 
 def _cover_back(comb, best, members, sweeps):
-    """the back sweep (COVER_POOL_BACK; the society's Graph seat, round 68, graph/r67/DESIGN_back68.txt): best = (size, cover)
-    merged by pfa_combine (comb, from pfa_combine_open on the same graph) with each member cover in turn, each child taken
-    as the new best (it is never larger: the parents' common vertices and a maximum independent set of their symmetric
-    difference, which is bipartite); a sweep is one pass over the members, and the sweeps stop after sweeps of them or
-    when one leaves the size unchanged. Returns (size, cover, the size after each sweep, the merges' counted work)."""
+    """The back sweep (COVER_POOL_BACK): best = (size, cover) merged by pfa_combine (comb, opened on the same graph)
+    with each member cover in turn, each child taken as the new best (it is never larger). A sweep is one pass over the
+    members; at most `sweeps` sweeps, stopping early when one leaves the size unchanged. Returns (size, cover, the size
+    after each sweep, the merges' counted work)."""
     size, x = int(best[0]), np.array(best[1], dtype=np.int32)
     child, after = np.empty_like(x), []
     w0 = _lib.pfa_combine_counted(comb)
@@ -2572,16 +2447,13 @@ def _clauses(clauses, weights):
 def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int = 42, variables: int | None = None,
            target: int = 0) -> tuple[int, np.ndarray]:
     """
-    Weighted partial Max-SAT: hard and soft are lists of clauses, a clause a sequence of nonzero ints in the DIMACS
-    convention (the sign the polarity, variables numbered from 1; variables defaults to the largest named); weights
-    one positive int per soft clause, all ones if None. An assignment satisfying every hard clause with the least
-    total weight of falsified soft clauses is sought. The solver is the loop over two kernels, the weighted flip
-    search and the conflict-driven search, each started from the other's best (see the README); with weights that
-    differ the cost bound is built where the weights are small integers. num_steps is the budget in units of counted
-    work, the memory the kernels touch, about a nanosecond each; a run is a function of the seed and the budget. A
-    feasible assignment of cost at most target returns early, and so does the proof that the best is optimal.
-    Returns (cost, assignment), assignment one 0/1 per variable; cost is -1 when no assignment satisfying the hard
-    clauses was found.
+    Weighted partial Max-SAT: hard and soft are lists of clauses, each a sequence of nonzero ints in DIMACS convention
+    (sign the polarity, variables from 1; variables defaults to the largest named); weights one positive int per soft
+    clause, all ones if None. Minimises the total weight of falsified soft clauses subject to every hard clause.
+    The search is the loop over the weighted flip search and the conflict-driven search, each started from the
+    other's best (see the README). num_steps is the budget in counted work (memory the kernels touch, about a
+    nanosecond each); a run is a function of the seed and the budget. Returns early at a feasible cost <= target or
+    on a proof of optimality. Returns (cost, assignment), one 0/1 per variable; cost -1 if no feasible assignment was found.
     """
     hard, soft = list(hard), list(soft)
     weights = [1] * len(soft) if weights is None else [int(w) for w in weights]
@@ -2604,59 +2476,43 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     return int(cost), best
 
 
-SETCOVER_PRESOLVE = 1   # the exact presolve before the search (presolve.c: mandatory columns, dominated rows, columns
-                        # dominated by cost); 0 hands the whole instance to the search
-SETCOVER_PRESOLVE_INCREMENTAL = 1   # the presolve's incremental scan (presolve.c; S/loop/r95/ip82): after the first pass the domination
-                                    # tests read only rows and columns a removal touched; the same kernel as the full scan (0), less CPU.
-                                    # For the proofs and tests, not a user knob
-SETCOVER_PRESOLVE_FOLD = 1   # R4, set folding (presolve.c): THE FIELD'S EXACT REDUCTION, PORTED (setcoveringsolver's reduce_set_folding,
-                             # the vertex-cover kernels' vertex folding): a column of cost c whose rows meet exactly two others of
-                             # cost c is folded with them, and the cover unfolded after the search; on by default (S/tour/r93: the
-                             # DS kernels 16-17 % smaller, ds087's band from BEHIND to LEVEL with Root); 0 gives 27696a2's setcover()
-SETCOVER_PRESOLVE_VCD = 0    # R5, vertex-cover domination (presolve.c): THE FIELD'S EXACT REDUCTION, PORTED (setcoveringsolver's
-                             # reduce_vertex_cover_domination): a column fixed in when a neighbour it shares a two-column row with
-                             # is covered by it and its other such neighbours; 0 gives 2ebd370's setcover()
-SETCOVER_PAIRS_UNIQUE = [0]   # setcover() calls whose (row, column) pairs needed np.unique's sort (a row's ids not strictly ascending);
-                              # a count the tests read, it changes no run
-SETCOVER_SWAP = 1       # the second half (setcover_swap.c) on a kernel _setcover_gate() admits; 0 gives 5e65181's setcover()
-                        # on every input
+SETCOVER_PRESOLVE = 1   # exact presolve before the search (mandatory columns, dominated rows, columns dominated by cost);
+                        # 0 hands the whole instance to the search
+SETCOVER_PRESOLVE_INCREMENTAL = 1   # 1: after the first pass, the domination tests read only rows and columns a removal touched;
+                                    # 0: full rescan. Both give the same kernel
+SETCOVER_PRESOLVE_FOLD = 1   # set folding (as in setcoveringsolver): a column of cost c whose rows meet exactly two others of cost c
+                             # is folded with them, and the cover unfolded after the search; 0 turns it off
+SETCOVER_PRESOLVE_VCD = 0    # vertex-cover domination (as in setcoveringsolver): a column is fixed in when a neighbour it shares a
+                             # two-column row with is covered by it and its other such neighbours; 0 turns it off
+SETCOVER_PAIRS_UNIQUE = [0]   # count of calls whose (row, column) pairs needed np.unique (a row's ids not strictly ascending)
+SETCOVER_SWAP = 1       # 1: the exchange (setcover_swap.c) runs on kernels _setcover_gate() admits; 0 turns it off
 SETCOVER_SWAP_RHO = 2.75   # the gate: every kernel column's cost equal and the kernel's entries per row at most this
-SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the second half runs only if its budget is at least this many times its set-up's
-                           # counted work (_setcover_swap_setup), so it is never a stepless half (R76.18 (b))
-SETCOVER_SWAP_SKIPPED = [0]   # gated-on runs whose second half was skipped because the first proved its cover optimal (a count
-                              # the tests and harnesses read; it changes no run)
-SETCOVER_SWAP_FLOORED = [0]   # runs the gate refused on the floor alone (the loop took the whole budget; a count, it changes no run)
-SETCOVER_SWAP_LAST = [None]   # the last second half's 13 stats (setcover_swap.c), for the tests; it changes no run
-SETCOVER_RATE = (130, 10)  # the second half's budget from the loop's units, A FIT (S/loop/r95/cal82b): one loop unit is 130 / 10
-                           # exchange units, the units that cost about the same CPU. The median, over three held-out PACE 2025
-                           # hitting-set instances (hs059, hs073, hs069), of the exchange's counted units a CPU second over the loop's
-                           # (12.5258, to two figures 13); no cover in it. The same rule read 79 / 10 on three held-out dominating-set
-                           # kernels (cal82c), which this library does not use. (16, 10), 6951fa0's, was a ratio of two code constants
-SETCOVER_SPLIT = (1, 4)   # the loop's share of the counted budget when the exchange runs, num_steps * SPLIT[0] // SPLIT[1]: a quarter,
-                          # a design choice (DESIGN_rate82 §2 (b)), not a fit; (1, 2) with SETCOVER_RATE (16, 10) is 6951fa0's setcover()
-SETCOVER_LOOPLESS_RHO = 4.0   # the no-loop band (S/tour/r91/PRE_lds83): on a kernel whose columns all cost the same and whose entries
-                              # per row lie above SETCOVER_SWAP_RHO and at most this, no loop runs; the exchange builds its own greedy
-                              # start (setcover_swap.c, as Root does) and is given the whole budget, num_steps * SETCOVER_RATE. The
-                              # bounds are what was read, not a fit: loop and exchange on hitting-set kernels at or under 2.75 (seat82),
-                              # no loop on dominating-set kernels at 3.27-3.56 (dsr82). Set to SETCOVER_SWAP_RHO, the band is empty
-                              # and setcover() is e08fb73's, run for run
+SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the exchange runs only if its budget is at least this many times its set-up work
+SETCOVER_SWAP_SKIPPED = [0]   # count of gated-on runs whose exchange was skipped because the loop proved its cover optimal
+SETCOVER_SWAP_FLOORED = [0]   # count of runs the gate refused on the floor alone
+SETCOVER_SWAP_LAST = [None]   # the last exchange's 13 stats (setcover_swap.c)
+SETCOVER_RATE = (130, 10)  # one loop unit is RATE[0] / RATE[1] exchange units (about equal CPU)
+SETCOVER_SPLIT = (1, 4)   # the loop's share of the budget when the exchange runs: num_steps * SPLIT[0] // SPLIT[1]
+SETCOVER_LOOPLESS_RHO = 4.0   # the no-loop band: on a kernel of equal column costs with entries per row above SETCOVER_SWAP_RHO and
+                              # at most this, no loop runs and the exchange starts from its own greedy cover with the whole budget,
+                              # num_steps * SETCOVER_RATE; set to SETCOVER_SWAP_RHO, the band is empty
 
 
 def _setcover_swap_setup(km, kn, nnz):
-    """a lower bound, in common.c's units, of the work setcover_swap.c counts before its first step: its data-independent charges
-    (setcover_swap.c's header: 101 per entry, 11 per row, 28 per column), read off the code, not fitted to a time"""
+    """A lower bound, in counted work, of what setcover_swap.c charges before its first step: 101 per entry, 11 per row,
+    28 per column."""
     return 101 * int(nnz) + 11 * int(km) + 28 * int(kn)
 
 
 def _setcover_loopless(km, nnz, kc):
-    """the no-loop band (SETCOVER_LOOPLESS_RHO): SETCOVER_SWAP on, a kernel with rows, every kernel column's cost equal, and the
-    kernel's entries per row above SETCOVER_SWAP_RHO and at most SETCOVER_LOOPLESS_RHO"""
+    """Whether the kernel is in the no-loop band: SETCOVER_SWAP on, rows present, equal column costs, and entries per row
+    above SETCOVER_SWAP_RHO and at most SETCOVER_LOOPLESS_RHO."""
     return bool(SETCOVER_SWAP) and km > 0 and bool(np.all(kc == kc[0])) and SETCOVER_SWAP_RHO * km < nnz <= SETCOVER_LOOPLESS_RHO * km
 
 
 def _setcover_floor(km, kn, nnz, budget):
-    """the gate's floor alone, for the no-loop band: the exchange's whole budget at least SETCOVER_SWAP_FLOOR times its set-up's
-    counted work; a refusal is counted in SETCOVER_SWAP_FLOORED, as the gate counts its own"""
+    """The gate's floor alone, for the no-loop band: budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up work;
+    a refusal is counted in SETCOVER_SWAP_FLOORED."""
     if int(budget) < SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, nnz):
         SETCOVER_SWAP_FLOORED[0] += 1
         return False
@@ -2664,9 +2520,8 @@ def _setcover_floor(km, kn, nnz, budget):
 
 
 def _setcover_gate(km, kn, nnz, kc, budget):
-    """the second half's gate (S/loop/r89/DESIGN_frz76.txt §1; the floor, S/loop/r92/DESIGN_commit79.txt §2): SETCOVER_SWAP on, a
-    kernel with rows, every kernel column's cost equal, the kernel's entries per row (nnz / km) at most SETCOVER_SWAP_RHO, and the
-    second half's budget at least SETCOVER_SWAP_FLOOR times its set-up's counted work"""
+    """Whether the exchange runs after the loop: SETCOVER_SWAP on, rows present, equal column costs, nnz / km at most
+    SETCOVER_SWAP_RHO, and budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up work."""
     if not (bool(SETCOVER_SWAP) and km > 0 and bool(np.all(kc == kc[0])) and nnz <= SETCOVER_SWAP_RHO * km):
         return False
     if int(budget) < SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, nnz):
@@ -2676,13 +2531,10 @@ def _setcover_gate(km, kn, nnz, kc, budget):
 
 
 def _setcover_presolve(m, n, c, ri, cj, mutant=0, ordered=False):
-    """presolve.c on the incidence (ri, cj: row and column of each entry, unique pairs): (kernel rows, kernel columns,
-    the kernel's entries as (kri, kcj) in its own numbering, its columns' ids, the fixed-in mask). The kernel keeps the
-    input's order of entries. mutant 1 (the tests' control only): row domination removes the dominating row. The scan is
-    incremental at SETCOVER_PRESOLVE_INCREMENTAL 1 (the same kernel as the full scan, 0). ordered (setcover()'s, whose pairs
-    are strictly ascending, from np.unique or already so): the entries are already ascending by (row, column), so the row-major
-    order is the input's own and a stable sort by column alone is the column-major order; the same arrays, one sort fewer
-    and the other on one key."""
+    """presolve.c on the incidence (ri, cj: row and column of each entry, unique pairs). Returns (kernel rows, kernel
+    columns, kernel entries (kri, kcj) in kernel numbering, the kernel columns' ids, the fixed-in mask); entries keep the
+    input's order. mutant 1 (tests only): row domination removes the dominating row. ordered: the pairs are already
+    ascending by (row, column), which saves a sort."""
     if ordered:
         rcol = cj.astype(np.int32)
         o = np.argsort(cj, kind="stable")
@@ -2703,9 +2555,9 @@ def _setcover_presolve(m, n, c, ri, cj, mutant=0, ordered=False):
 
 
 def _setcover_presolve_rules(m, n, c, ri, cj, rules):
-    """presolve.c with its rules (bit 0 R4, set folding; bit 1 R5, vertex-cover domination) on the incidence (ri, cj: unique pairs,
-    ascending by (row, column)): _setcover_presolve's six returns, the kernel's entries ascending by (row, column) with each folded column's rows as the folds left them, and the folds
-    (an array of (s, a, b), in order) for _setcover_unfold. The fixed mask may hold folded columns: their fixing is unfolded too."""
+    """presolve.c with rules (bit 0 set folding, bit 1 vertex-cover domination) on the incidence (ri, cj: unique pairs,
+    ascending by (row, column)). Returns _setcover_presolve's six values, kernel entries ascending by (row, column), plus
+    the folds (rows of (s, a, b), in order) for _setcover_unfold. The fixed mask may hold folded columns."""
     rcol = cj.astype(np.int32)
     o = np.argsort(cj, kind="stable")
     roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
@@ -2732,8 +2584,8 @@ def _setcover_presolve_rules(m, n, c, ri, cj, rules):
 
 
 def _setcover_unfold(x, folds):
-    """the cover of the instance from a cover x (one bool per column) of the folded one: the folds undone last first, s' taken
-    giving a and b, s' left giving s (presolve.c's R4)"""
+    """The instance's cover from a cover x (one bool per column) of the folded one: folds undone last first; a folded
+    column s taken gives a and b, left out it gives s."""
     if len(folds) == 0:
         return x
     v = bytearray(x.astype(np.uint8).tobytes())
@@ -2743,11 +2595,9 @@ def _setcover_unfold(x, folds):
 
 
 def _setcover_clauses(km, kn, kri, kcj, kc, ordered=False):
-    """The kernel as weighted partial Max-SAT in _clauses's own arrays, built without a loop over clauses: a hard clause per
-    row (its columns, in ascending order), then a soft clause not-x_j of weight c_j per column. Equal to
-    _clauses(hard + soft, [0] * km + kc) array for array when each row's columns are distinct (tests/test_setcover.py).
-    ordered (setcover()'s): the entries are already ascending by (row, column), as the presolve keeps its input's order
-    through increasing maps, so no sort is needed; the same arrays."""
+    """The kernel as weighted partial Max-SAT in _clauses's arrays, vectorised: a hard clause per row (its columns,
+    ascending), then a soft clause not-x_j of weight c_j per column. Equals _clauses(hard + soft, [0] * km + kc) when each
+    row's columns are distinct. ordered: entries already ascending by (row, column), so no sort is needed."""
     o = slice(None) if ordered else np.lexsort((kcj, kri))
     off = np.zeros(km + kn + 1, dtype=np.int64)
     off[1:km + 1] = np.cumsum(np.bincount(kri, minlength=km))
@@ -2761,35 +2611,24 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
              target: int = 0) -> tuple[int, np.ndarray]:
     """
     Weighted set covering: rows a sequence of rows, each a non-empty sequence of column ids from 0 (columns defaults to
-    the largest named plus one); costs one positive int per column, all ones if None. A set of columns meeting every row
-    with the least total cost is sought. An exact presolve first takes out the columns every cover needs, the rows another
-    row implies, and the columns another covers more cheaply (SETCOVER_PRESOLVE; its own pass is not counted in the
-    budget), and folds a column whose rows meet exactly two others of the same cost into one column standing for those two
-    (SETCOVER_PRESOLVE_FOLD: the field's set folding, unfolded in the lift); the kernel left is solved as weighted partial Max-SAT by maxsat()'s loop (each row a hard clause of its
-    columns, each column a soft clause of its cost against taking it), and the cover lifted back with the columns the
-    presolve fixed. On a kernel whose columns all cost the same and whose rows hold at most SETCOVER_SWAP_RHO entries on
-    average, given an exchange's share of the budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up
-    (_setcover_gate), the loop takes SETCOVER_SPLIT (a quarter) of the budget and the rest, converted by SETCOVER_RATE
-    (130 / 10 of the loop's, a fit of the two halves' CPU) into the exchange's units, goes to an exchange from its cover
-    (setcover_swap.c: Root's joint pair move, the add from a drawn uncovered row and the removal chosen together by the
-    uncovered weight they leave, with weights on rows bumped as Root's hitting-set search bumps them: +1 to one uncovered
-    row after each step that does not lower the uncovered count), whose best cover is lifted; a first half that proves its
-    cover optimal, or meets target, returns it. On a kernel whose columns all cost the same and whose rows hold more than
-    SETCOVER_SWAP_RHO and at most SETCOVER_LOOPLESS_RHO entries on average (the no-loop band), no loop runs: the exchange
-    builds its own greedy start, as Root does, and is given the whole budget, num_steps * SETCOVER_RATE in its units, the
-    floor asked of it. The band's bounds are the cells read, not a fit; no kernel above 3.56 entries a row has been read with
-    no loop. SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO (2.75) empties the band, and SETCOVER_SWAP = 0 turns it off with the exchange.
-    num_steps is the search's budget in units of counted work, as in maxsat(); a run is a function of the seed and the
-    budget. On a kernel the gate admits, a num_steps buys about 130 / 73 the CPU it bought at 6951fa0's split and rate;
-    num_steps * 73 // 130 buys about the old CPU. target returns as soon as a cover of at most that cost is found. Returns
-    (cost, cover), cover one 0/1 per column; cost is -1 when the search found no cover of the kernel.
+    the largest named plus one); costs one positive int per column, all ones if None. Minimises the total cost of a set
+    of columns meeting every row.
+    An exact presolve (SETCOVER_PRESOLVE, not counted in the budget) removes the columns every cover needs, rows another
+    row implies and columns another covers more cheaply, and folds columns (SETCOVER_PRESOLVE_FOLD). The kernel is solved
+    as weighted partial Max-SAT by maxsat()'s loop (a hard clause per row, a soft clause per column of its cost) and the
+    cover lifted back. On a kernel _setcover_gate admits, the loop gets SETCOVER_SPLIT of the budget and the rest,
+    converted by SETCOVER_RATE, goes to an exchange from the loop's cover (setcover_swap.c: Root's joint pair move with
+    row weights bumped as in Root's hitting-set search); a loop that proves its cover optimal or meets target returns it.
+    In the no-loop band (SETCOVER_LOOPLESS_RHO) the exchange alone runs from its own greedy start with the whole budget.
+    num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. Returns
+    early at a cover of cost <= target. Returns (cost, cover), one 0/1 per column; cost -1 if no cover was found.
     """
     from itertools import chain
     rows = [list(r) for r in rows]
     ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
     if not rows or (ln == 0).any():
         raise ValueError("every row needs at least one column")
-    cj = np.fromiter(chain.from_iterable(rows), dtype=np.int64, count=int(ln.sum()))   # no Python frame an entry (S/loop/r95/py82)
+    cj = np.fromiter(chain.from_iterable(rows), dtype=np.int64, count=int(ln.sum()))
     if cj.min() < 0:
         raise ValueError("column ids start at 0")
     n = int(cj.max()) + 1 if columns is None else int(columns)
@@ -2800,16 +2639,16 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         raise ValueError("costs must give one positive int per column")
     m = len(rows)
     pairs = np.repeat(np.arange(m, dtype=np.int64), ln) * n + cj
-    if not (pairs[1:] > pairs[:-1]).all():   # strictly ascending (each row's ids strictly ascending) is np.unique's own output already
+    if not (pairs[1:] > pairs[:-1]).all():   # strictly ascending pairs are already np.unique's output
         pairs = np.unique(pairs)
         SETCOVER_PAIRS_UNIQUE[0] += 1
     ri, cj = pairs // n, pairs % n
     folds = np.zeros((0, 3), dtype=np.int64)
-    if SETCOVER_PRESOLVE and (SETCOVER_PRESOLVE_FOLD or SETCOVER_PRESOLVE_VCD):   # R4, R5: the kernel's entries still ascending, the
-        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve_rules(                # folds unfolded in the lift
+    if SETCOVER_PRESOLVE and (SETCOVER_PRESOLVE_FOLD or SETCOVER_PRESOLVE_VCD):   # folds are undone in the lift
+        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve_rules(
             m, n, c, ri, cj, int(bool(SETCOVER_PRESOLVE_FOLD)) | 2 * int(bool(SETCOVER_PRESOLVE_VCD)))
     elif SETCOVER_PRESOLVE:
-        km, kn, kri, kcj, cols, fixed = _setcover_presolve(m, n, c, ri, cj, ordered=True)   # pairs ascending, unique: either branch above
+        km, kn, kri, kcj, cols, fixed = _setcover_presolve(m, n, c, ri, cj, ordered=True)   # pairs are ascending and unique
     else:
         km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
     x = fixed.copy()
@@ -2818,20 +2657,20 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
         kt = max(int(target) - int(c[fixed].sum()) - int(c[folds[:, 0]].sum()), 0)   # each fold costs its c_s over the kernel's
         unit = int(kc[0])
-        loopless = _setcover_loopless(km, len(kri), kc)   # the no-loop band: no loop, the exchange from its own greedy
-        nl = 0 if loopless else int(num_steps) * SETCOVER_SPLIT[0] // SETCOVER_SPLIT[1]   # the loop's share (6951fa0: int(num_steps) // 2)
-        hx = (int(num_steps) - nl) * SETCOVER_RATE[0] // SETCOVER_RATE[1]   # the second half in the exchange's units
-        if loopless:   # the band asks the floor alone, of the whole budget
+        loopless = _setcover_loopless(km, len(kri), kc)
+        nl = 0 if loopless else int(num_steps) * SETCOVER_SPLIT[0] // SETCOVER_SPLIT[1]   # the loop's share
+        hx = (int(num_steps) - nl) * SETCOVER_RATE[0] // SETCOVER_RATE[1]   # the exchange's share, in its units
+        if loopless:   # the floor alone, on the whole budget
             swap = _setcover_floor(km, kn, len(kri), int(num_steps))
         else:
-            swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)   # the floor asked of the exchange's own share
+            swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)
         ns = nl if swap else int(num_steps)
-        if swap and loopless:   # no loop runs, so no clauses are built (S/loop/r96/DESK_after_xo82b A2): the exchange reads kri and
-            nv = kn             # kcj, and best (sized as the clause build would size it) is never read on this path
+        if swap and loopless:   # no loop runs, so no clauses are built; best is never read on this path
+            nv = kn
         else:
-            off, lits, w, nv = _setcover_clauses(km, kn, kri, kcj, kc, ordered=True)   # ascending in both branches above
+            off, lits, w, nv = _setcover_clauses(km, kn, kri, kcj, kc, ordered=True)
         best, st = np.zeros(max(nv, 1), dtype=np.uint8), np.zeros(20)
-        if swap and loopless:   # no loop: no first-half cover, so the exchange gets no start and builds its greedy
+        if swap and loopless:   # no loop cover: the exchange builds its greedy start
             cost = -1
         elif np.all(kc == unit):
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, ns, 0.0, kt // unit, rng, 0, best, None, 0, st)
@@ -2840,8 +2679,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, kt, rng, 0, best, None, 0, st)
         if swap and st[3]:
             SETCOVER_SWAP_SKIPPED[0] += 1
-        if swap and not st[3] and not (kt > 0 and 0 <= cost <= kt // unit):   # the second half, unless the first proved its
-                                                                                  # cover optimal (st[3]) or met the target
+        if swap and not st[3] and not (kt > 0 and 0 <= cost <= kt // unit):   # unless the loop proved optimality (st[3]) or met target
             start = np.ascontiguousarray(best[:kn], dtype=np.int32) if cost >= 0 else None
             kb, sst = np.zeros(kn, dtype=np.int32), np.zeros(13)
             size = _lib.pfa_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
@@ -2862,36 +2700,27 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
 
 PROJECT_POP = 100       # the GA's population
 PROJECT_PMUT = 0.05     # the adjacent swap's probability at each position of a child
-PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second: part of the class (see project())
+PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second; another value gives other results
 PROJECT_LANE_TAKE = 0   # lanes (loop.c): 1, a new lane's fresh population takes the best and falls are offered across lanes; 0, neither
 
 
 def project(durations, requests, capacities, successors, num_steps: int = 50_000, seed: int = 42,
             target: int | None = None) -> tuple[int, np.ndarray]:
     """
-    The resource-constrained project: n activities, durations[a] >= 0 each; K renewable resources, capacities[k] > 0;
-    requests n x K, requests[a, k] >= 0 the units of resource k that activity a holds while it runs; successors a list
-    of n lists, successors[a] the activities that may start only once a has finished. Every value an integer. The
-    activities may come in any order (they are relabelled in a topological order inside), and a source and a sink of
-    no duration are added where the project has more than one activity without predecessors or without successors;
-    the starts returned are the caller's activities'. The makespan is minimised.
+    The resource-constrained project scheduling problem: minimise the makespan. n activities, durations[a] >= 0; K
+    renewable resources, capacities[k] > 0; requests n x K, requests[a, k] >= 0 the units of resource k activity a holds
+    while it runs; successors[a] the activities that may start only once a has finished. Every value an integer.
+    Activities may come in any order (relabelled topologically inside); a zero-duration source and sink are added where
+    needed.
     The move is a genetic algorithm on precedence-feasible activity lists decoded by the serial schedule-generation
-    scheme, its generations alternating between the project and the reversed project, with forward-backward
-    improvement on every child (see the README); it runs under the one loop from the latest-finish-time list, in lanes:
-    the loop opens a fresh GA (its own handle and seed) when the newest has gone without a fall of its own for as much
-    counted work as it took to reach that fall, while the loop's table has room (PROJECT_LANE_TAKE: the new lane's
-    population takes the best, or not). num_steps counts the schedules of all lanes.
-    num_steps is the field's count: the schedules generated, every pass of the decoder one (the first state's decode,
-    each child's, each FBI pass, the backward decode of a backward child), the protocol of the published tables.
-    The loop's nominal second is PROJECT_UNIT decodes of the instance, and the GA ranks its population at every
-    slice's end, on a partial generation: the result depends on where the loop cuts the slices, so the unit is part of
-    the class's definition, and another unit gives other results.
-    target: None ends the run when the best reaches the critical-path bound (the longest path with durations), where
-    it is optimal; an integer, a lower bound the caller guarantees (PSPLIB's lower-bound files, or a bound of their
-    own), ends it at max(that, the critical-path bound). A target that is not a lower bound stops the run early, and
-    that is the caller's error: the library proves only its own bound.
-    Returns (makespan, starts), starts one int per activity, of a schedule checked against every arc and every
-    resource at every time.
+    scheme, alternating forward and backward generations, with forward-backward improvement on every child (see the
+    README). It runs under the one loop in lanes, from the latest-finish-time list: a fresh GA opens when the newest
+    has gone as long without a fall as it took to reach its last one (PROJECT_LANE_TAKE: whether it takes the best).
+    num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA
+    ranks its population at each slice's end, so results depend on PROJECT_UNIT.
+    target: None stops at the critical-path bound; an integer lower bound the caller guarantees (e.g. PSPLIB's) stops
+    at max(target, critical-path bound). A target that is not a lower bound stops the run early.
+    Returns (makespan, starts), one int per activity, of a schedule checked against every arc and resource.
     """
     problem = _Project(durations, requests, capacities, successors)
     t = problem.cp if target is None else max(problem.cp, int(target))
@@ -2969,10 +2798,8 @@ class _Project:
         self.cp = max(ef)
 
     def run(self, num_steps, seed, target):
-        """the GA under the one loop from the latest-finish-time list, in lanes (the loop opens a fresh GA, a new handle of
-        its own seed, when the newest has gone without a fall of its own for as much counted work as it took to reach
-        that fall), until num_steps schedules summed over the lanes or the best at target (None: no target); (makespan,
-        starts in the inner labels, {schedules, falls, lanes})"""
+        """The GA under the one loop in lanes, until num_steps schedules over all lanes or the best at target (None: no
+        target). Returns (makespan, starts in inner labels, {schedules, falls, lanes})."""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1, the first state's decode")
         n, a = self.n, (self.n, self.K, self.dur, self.req, self.cap, self.ps, self.pl, self.ss, self.sl)
@@ -2983,7 +2810,7 @@ class _Project:
         def total():   # the schedules of all lanes, the field's count less the first state's decode
             return sum(int(_lib.pfa_project_count(g)) for g in hs)
 
-        def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32 (lane 0: seed, so until a lane opens the run is the GA's alone)
+        def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32
             h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), PROJECT_POP, PROJECT_PMUT)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
@@ -3045,7 +2872,7 @@ class _Project:
         return start[self.lab[self.o:len(self.lab) - int(self.sink)]].astype(np.int64)
 
 
-BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second: the reference kernel's box CPU second
+BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)
 BINARY_SENSES = {"<=": 0, ">=": 1, "=": 2}
 
 
@@ -3053,31 +2880,22 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                    books: dict | None = None) -> tuple[int | float | None, np.ndarray | None, int | None]:
     """
     A 0-1 linear program: minimise c x over x in {0, 1}^n, c one number per variable, subject to rows, each
-    (columns, coefficients, sense, rhs): the variables' indices, their coefficients, sense "<=", ">=" or "=", and the
-    right-hand side. Coefficients and costs below 1e-9 in magnitude are dropped (a cost so small is 0), as Local-MIP's
-    reader drops them, and a row
-    left with fewer than two terms is refused (ValueError), as Local-MIP's presolve would delete it: such a row fixes
-    its variable, and fixing it (and what it forces) is the caller's. A variable named twice in one row is refused;
-    two variables with the same column are two variables. The search starts from all zeros; there is no start given.
-    The search is Local-MIP's, transcribed, with the pair lift; on assignment structure (every variable in one "="
-    row with coefficient and right-hand side 1, its job, and in exactly one other row, a "<=" row of nonnegative
-    integer coefficients and right-hand side, its agent; every pair of a job and an agent exactly one variable; integer
-    costs) also the exchange of two jobs' agents, the kick from the best, and the pool dives with their Lagrangian bound
-    (see the README). Outside that structure there is no bound.
-    num_steps is the budget in counted work (row and column terms touched, the knapsacks' cells), so a run is a function
-    of the seed and the budget: num_steps / 2.814e8 is box CPU seconds for Local-MIP's walk; on assignment structure the
-    same count took about 0.38-0.48 of that (113-144 s of box CPU at 8.442e10 counts, on generalized assignment
-    instances of 400 jobs, where the dives count faster than the kernel). The dives run between a tenth and a half of
-    num_steps; the first is made at the first descent's end past a tenth whatever its count, which on large instances
-    can be many times num_steps (the run then ends with it, and returns its point if lower). seed: 0 to 2^32 - 1.
-    target: None ends the run when the best reaches the bound rounded up (assignment structure only), where it is
-    optimal; an integer, a lower bound the caller guarantees, ends it there (or at the bound rounded up, if higher). A
-    target that is not a lower bound stops the run early, and that is the caller's error.
+    (columns, coefficients, sense, rhs) with sense "<=", ">=" or "=". Coefficients and costs below 1e-9 in magnitude
+    are dropped, as Local-MIP's reader does. A row left with fewer than two terms is refused (ValueError): fixing its
+    variable is the caller's. A variable named twice in one row is refused. The search starts from all zeros.
+    The search is Local-MIP's with the pair lift; on assignment structure (every variable in one "=" row with
+    coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
+    rhs, its agent; every (job, agent) pair exactly one variable; integer costs) also the exchange of two jobs'
+    agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README).
+    num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
+    seed and the budget. The dives run between a tenth and a half of num_steps; the first, made at the first descent's
+    end past a tenth, is never cut and may overrun num_steps. seed: 0 to 2^32 - 1.
+    target: None stops at the bound rounded up (assignment structure only); an integer lower bound the caller
+    guarantees stops there (or at the bound, if higher). A target that is not a lower bound stops the run early.
     Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
     integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
-    books, a dict when given, gets the run's books: the counted work spent ("work", which may pass num_steps by the
-    last step, a dive not being cut), "steps", "over" (the run ended at the target or the bound), "path"
-    ("assignment" or "general"), "dives" ((clock at its start, its count, its point or -1) each), "bound_raw".
+    books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
+    or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw".
     """
     problem = _Binary(c, rows)
     cost, x, bound, info = problem.run(int(num_steps), seed, target)
@@ -3195,9 +3013,9 @@ class _Binary:
 UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, UFLP_TMAX] steps
 UFLP_UNIT = 10                 # the loop's nominal second: UFLP_UNIT x n x m counted work, about ten passes over every city's list
 PMED_TMIN, PMED_TMAX = 5, 15   # the swap tabu's tenure, uniform in [PMED_TMIN, PMED_TMAX] steps
-UFLP_SWAP = 1                  # 1: locate's walks also take swaps (fi in, fr out); 0: the flip walk alone, as before the swap
-UFLP_SPARSE = 1                # 1: where m (2 n / open) < closed x open, the swap scan from the pairs the extra names (each city's list up to its second-nearest) plus the best opening and closing apart, a step's scan O(n + entries) instead of O(closed x open); 0: every pair
-UFLP_KICK = 1                  # 1: locate's lane 1 is the kick move (kicks and descents from the run's best); 0: as before the kick
+UFLP_SWAP = 1                  # 1: locate's walks also take swaps (fi in, fr out); 0: flips only
+UFLP_SPARSE = 1                # 1: the swap scan reads only the pairs the extra names (Resende and Werneck's sparse extra), where cheaper; 0: every pair
+UFLP_KICK = 1                  # 1: locate's lane 1 is the kick move (kicks and descents from the run's best); 0: no kick move
 UFLP_KMIN, UFLP_KMAX = 7, 13   # the kick's length, uniform in [UFLP_KMIN, UFLP_KMAX] random moves
 UFLP_STALL, UFLP_CAP = 100, 5000   # a descent ends after UFLP_STALL steps without a new best, or at UFLP_CAP steps
 
@@ -3206,44 +3024,29 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
            target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Uncapacitated facility location: n facilities, open_costs[i] >= 0 the cost of opening facility i; m cities; costs
-    an n x m array, costs[i, j] >= 0 the cost of serving city j from facility i (row i is facility i). Every value an
-    integer below 2^31. Each city is served by its cheapest open facility, and the opening costs plus the serving costs
-    are minimised; at least one facility is open.
-    The state is the open set with each city's nearest and second-nearest open facility and each facility's gain if
-    opened (Whitaker's, from his decomposition for the p-median's interchange) or loss if closed (Resende and Werneck's),
-    kept incrementally as Resende and Werneck keep them, so a flip's change of cost is read in O(1) and a flip scans the
-    cities once and updates only those whose nearest or second-nearest it changes. The move is a flip and swap tabu
-    search: each step the best flip, or the best swap (one facility opened and one closed, its change of cost read at
-    once from Resende and Werneck's extra, as the p-median's), whose facilities are not tabu, or a tabu one that beats
-    the walk's best, the moved facilities tabu for a tenure uniform in [UFLP_TMIN, UFLP_TMAX] steps, from an open set
-    drawn with each facility open with probability 1/2. The flip walk is in the family of Michel and Van Hentenryck's
-    tabu search for this problem; the swap with insertions and deletions is the neighbourhood of Resende and
-    Werneck's facility location heuristic. With UFLP_KICK (the default; it needs the swap), the loop's lane 1 is a kick
-    move instead of a fresh walk: from the run's best, the best loaded into its own walk, a kick of UFLP_KMIN to UFLP_KMAX
-    moves drawn uniformly from the whole flip and swap move set with no target, then the tabu walk as a descent (tabu
-    cleared, until UFLP_STALL steps without a new best or UFLP_CAP steps), its best the run's if lower, again until its
-    slice is spent; it shares the cycle with the walks by its own falls, as the lanes do, and the walks go on beside it
-    (the walk of lane k is the walk HEAD opens as lane k - 1). UFLP_KICK = 0 gives locate as before the kick. The extra takes 8 n^2 bytes a walk, and the loop keeps up to LOOP_TABLE walks
-    (lanes never close): up to 128 n^2 bytes, about 275 MiB at n = 1,500. UFLP_SWAP = 0 gives the flip walk alone, with
-    its memory. With UFLP_SPARSE (the default) the swap scan, where it is the cheaper (2 m n < closed x
-    open^2: many open), reads the best swap from the best opening plus the best closing apart (exact where the extra is 0,
-    above it elsewhere) and the pairs the extra names, each city's sorted list up to its second-nearest open facility:
-    the same best change of cost as the scan of every pair (Resende and Werneck's sparse extra), ties drawn otherwise.
-    It runs under the one loop in lanes: the loop opens a fresh walk (its own handle and seed, a new random open set)
-    when the newest has gone without a fall of its own for as much counted work as it took to reach that fall, while
-    the loop's table has room. No best passes between the lanes. Lanes never close: up to LOOP_TABLE walks share each
-    cycle by their own recent falls, so the first walk's share falls as fresh walks climb.
-    num_steps is the budget in counted work (facilities evaluated, cities visited, sorted-list entries walked) summed
-    over the lanes, so a run is a function of the seed and the budget; the loop's nominal second is UFLP_UNIT x n x m of
-    it. cpu_limit, when above 0, also ends the run after that many seconds of the process's CPU time, counted from the
-    end of the model's construction and read at the loop's slice ends (the field's protocol is time): such a run
-    depends on the machine, and since the process's CPU (time.process_time) counts every thread, in a threaded caller
-    it ends early. seed: 0 to 2^32 - 1. There is no bound, so no run ends before its budget.
-    target: None, the default, ends nothing; an integer, a cost the caller would stop at, ends the run at the end of the
-    slice in which the best reaches it (at most target), read where cpu_limit is. A target never reached ends nothing.
-    Returns (cost, open): open one 0/1 per facility, its cost recomputed from the arrays and checked against the
-    search's. books, a dict when given, gets the counted work spent ("spent"), the best after every slice that lowered
-    it ("log": (work, cost)), the loop's books per lane ("lanes") and each lane's walk ("walks": steps, evals, work).
+    an n x m array, costs[i, j] >= 0 the cost of serving city j from facility i. Every value an integer below 2^31.
+    Each city is served by its cheapest open facility; opening plus serving cost is minimised, at least one open.
+    The state keeps each city's nearest and second-nearest open facility and each facility's gain if opened
+    (Whitaker) or loss if closed (Resende and Werneck), incrementally, so a flip's change of cost is read in O(1).
+    The move is a tabu search (in the family of Michel and Van Hentenryck's): each step the best non-tabu flip or
+    swap (one opened, one closed, via Resende and Werneck's extra), or a tabu one that beats the walk's best; moved
+    facilities are tabu for a tenure uniform in [UFLP_TMIN, UFLP_TMAX]. Walks start from a random open set (each
+    facility open with probability 1/2). With UFLP_KICK (needs UFLP_SWAP), lane 1 is a kick move: from the run's best,
+    UFLP_KMIN to UFLP_KMAX random flips and swaps, then a tabu descent (until UFLP_STALL steps without a new best or
+    UFLP_CAP steps), repeated until its slice is spent. The extra takes 8 n^2 bytes a walk, up to LOOP_TABLE walks.
+    With UFLP_SPARSE, where 2 m n < closed x open^2, the best swap is read from the best opening plus the best closing
+    and the pairs the extra names (each city's list up to its second-nearest), as Resende and Werneck's sparse extra.
+    It runs under the one loop in lanes: a fresh walk (own seed, random open set) opens when the newest has gone as
+    long without a fall as it took to reach its last one, while the table has room. No best passes between lanes, and
+    lanes never close.
+    num_steps is the budget in counted work (facilities evaluated, cities visited, sorted-list entries walked) over all
+    lanes; a run is a function of the seed and the budget. The loop's nominal second is UFLP_UNIT x n x m of it.
+    cpu_limit > 0 also ends the run after that many seconds of process CPU (time.process_time, all threads), read at
+    slice ends; such a run depends on the machine. seed: 0 to 2^32 - 1. There is no bound.
+    target: None ends nothing; an integer ends the run at the end of the slice in which the best reaches it.
+    Returns (cost, open): open one 0/1 per facility, its cost recomputed and checked against the search's. books, a
+    dict when given, gets "spent" (counted work), "log" ((work, cost) at each fall), "lanes" (the loop's books per
+    lane) and "walks" (steps, evals, work per walk).
     """
     problem = _Locate(open_costs, costs)
     cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)),
@@ -3257,26 +3060,16 @@ def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
             target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     The p-median: n facilities, m users; costs an n x m array, costs[i, j] >= 0 the cost of serving user j from facility
-    i (row i is facility i), every value an integer below 2^31. Exactly p facilities are open (p an integer,
-    1 <= p < n), each user is served by its cheapest open facility, and the serving costs are minimised.
-    The state is locate's (each user's nearest and second-nearest open facility, each facility's gain if opened or loss
-    if closed: Whitaker's gains, Resende and Werneck's losses) with Resende and Werneck's extra(fi, fr) beside it, an
-    n x n array, so a swap's change of cost (fi in, fr out) is read in O(1) and a swap updates only the users whose
-    nearest or second-nearest it changes; the state and the swap term are Resende and Werneck's p-median machinery. The
-    extra takes 8 n^2 bytes a walk, and up to LOOP_TABLE walks are open at once. The move is a swap tabu search, in the
-    family of Mladenovic, Moreno and Moreno-Vega's tabu search for the p-median (the entered facility kept in, the left
-    one kept out), on the two tabu lists Resende and Werneck describe for their swap state: each step the best of every
-    closed x open pair whose facilities are not tabu, or a tabu one that beats the walk's best (with none admissible,
-    the best pair), both facilities tabu for a tenure uniform in [PMED_TMIN, PMED_TMAX] steps, from a uniformly random
-    p-subset. It runs under the one loop in lanes, as locate does: fresh walks of their own seeds, no best passed
-    between them. num_steps is the budget in counted work (pairs evaluated, users visited, sorted-list entries walked)
-    summed over the lanes; the loop's nominal second is UFLP_UNIT x n x m of it. cpu_limit, when above 0, also ends the
-    run after that many seconds of the process's CPU time, as in locate. seed: 0 to 2^32 - 1. There is no bound, so no
-    run ends before its budget. target: None, the default, ends nothing; an integer, a cost the caller would stop at,
-    ends the run at the end of the slice in which the best reaches it (at most target), read where cpu_limit is. A
-    target never reached ends nothing.
-    Returns (cost, open): open one 0/1 per facility, p of them 1, its cost recomputed from the array and checked
-    against the search's. books, a dict when given, gets the same books as locate's.
+    i, every value an integer below 2^31. Exactly p facilities are open (1 <= p < n), each user is served by its
+    cheapest open facility, and the serving costs are minimised.
+    The state is locate's plus Resende and Werneck's extra(fi, fr), an n x n array (8 n^2 bytes a walk), so a swap's
+    change of cost (fi in, fr out) is read in O(1). The move is a swap tabu search in the family of Mladenovic, Moreno
+    and Moreno-Vega's, with Resende and Werneck's two tabu lists: each step the best non-tabu closed x open pair, or a
+    tabu one that beats the walk's best (the best pair if none is admissible); both facilities tabu for a tenure
+    uniform in [PMED_TMIN, PMED_TMAX], from a random p-subset. Lanes, num_steps (pairs evaluated, users visited,
+    sorted-list entries walked), cpu_limit, seed and target are as in locate.
+    Returns (cost, open): open one 0/1 per facility, p of them 1, its cost recomputed and checked against the search's.
+    books gets the same books as locate's.
     """
     c = np.asarray(costs)
     if c.ndim != 2 or c.shape[0] < 2 or c.shape[1] == 0:
@@ -3321,9 +3114,9 @@ class _Locate:
         return int(self.f[idx].astype(np.int64).sum() + self.C[idx].min(axis=0).sum())
 
     def run(self, num_steps, seed, cpu_limit, target, *, p):
-        """the flip tabu search under the one loop, in lanes, until num_steps counted work summed over the lanes,
-        cpu_limit seconds of process CPU (0: none) or the best at target (None: no target): (cost, open, books); p > 0,
-        the p-median's swap tabu search at p open instead"""
+        """The tabu search under the one loop in lanes, until num_steps counted work over all lanes, cpu_limit seconds of
+        process CPU (0: none) or the best at target (None: none); p > 0 runs the p-median's swap search instead.
+        Returns (cost, open, books)."""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1")
         if not 0 <= int(seed) < 2**32:
@@ -3363,7 +3156,7 @@ class _Locate:
 
             return [_Move(go, cut=True, own=lambda: owns[i])]
 
-        def walk(k):   # a walk of seed + k * 2^32 (walk 0 at lane 0: seed, so until a lane opens the run is one walk)
+        def walk(k):   # a walk of seed + k * 2^32
             h = (_lib.pfa_pmed_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), p, PMED_TMIN, PMED_TMAX) if p else
                  _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), UFLP_TMIN, UFLP_TMAX))
             if not p and UFLP_SWAP:

@@ -73,11 +73,11 @@ static int shop_pool_offer_worst(int P, int N, int n, int m, int *pool, int *pco
 // The restart as a machine (ShopRelink) that stops when its clock reaches a count and goes on from there: between two
 // iterations of a search, between two steps of the path, or before a restart. Everything a restart holds is kept (the
 // path's schedule and members, its counters, the search in progress, the generator), so where it is stopped changes
-// nothing it does: the cut relink. Its clock counts the heads and tails its searches compute and the operations it
-// scans (a Giffler-Thompson draw, a relink step, an arc distance).
+// nothing it does. Its clock counts the heads and tails its searches compute and the operations it scans (a
+// Giffler-Thompson draw, a relink step, an arc distance).
 //
 // A restart: until the pool holds P members, a search from a Giffler-Thompson start (the first member the best of the
-// non-delay draws, the others a random choice, for the pool's spread). Then TS/PR's (Peng, Lu and Cheng): two members
+// non-delay draws, the others a random choice). Then TS/PR's (Peng, Lu and Cheng): two members
 // drawn uniformly, the path from A toward B walked with a point taken every beta = max(d/10, 2) steps from distance
 // alpha = max(d/5, 1) until within alpha of B, a tabu search of a 25th of `cutoff` (at least 50) non-improving
 // iterations from each point, then one of `cutoff` (from the last point's best when that search lowered the
@@ -131,7 +131,7 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
             int filled = 0;
             for (int i = 0; i < P; i++) filled += R->pcost[i] < 0x7fffffff;
             if (filled < P) {   // the pool fills first
-                if (filled == 0) { pfa_shop_start(n, m, R->mach, R->dur, rng_next(&R->rng), SHOP_STARTS, R->t); R->clock += pfa_shop_start_work(n, m, SHOP_STARTS); }   // the first member the best of the non-delay draws, the rest random for the pool's spread
+                if (filled == 0) { pfa_shop_start(n, m, R->mach, R->dur, rng_next(&R->rng), SHOP_STARTS, R->t); R->clock += pfa_shop_start_work(n, m, SHOP_STARTS); }   // the first member the best of the non-delay draws, the rest random
                 else { pfa_shop_gt(n, m, R->mach, R->dur, rng_next(&R->rng), 0, R->t); R->clock += SHOP_C_GT(n) * (uint64_t)N; }
                 R->X = rl_search(R, R->cutoff); R->phase = RL_LONG;
                 break;

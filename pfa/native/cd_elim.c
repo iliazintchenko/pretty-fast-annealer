@@ -1,6 +1,6 @@
 // Preprocessing of the hard clauses before the conflict-driven kernel is loaded: unit propagation at level 0, bounded
 // variable elimination by clause distribution (Davis and Putnam's resolution step as SatELite bounds it: Eén and
-// Biere, SAT 2005), backward subsumption and self-subsuming resolution. Written from the papers, no solver's code.
+// Biere, SAT 2005), backward subsumption and self-subsuming resolution.
 // A literal is 2·variable + (1 if negated), as in cd.c. The clauses live in one arena of 32-bit words: a header (size
 // and flags), a signature (the set of the clause's variables mod 32), the literals; a clause that loses a literal
 // leaves a filler word behind it, so the arena can still be walked. Every literal has the list of the clauses holding
@@ -35,7 +35,7 @@ static const int el_len = 100;         // the longest resolvent
 static const int el_pairs = 2000;      // pairs of clauses tried for one variable, beyond its clauses
 static const int el_occ = 100;         // the most clauses either literal of an eliminated variable may be in, unless the other is in none
 static const double el_effort = 20;    // the work limit: literals read and written per literal and clause of the formula
-static const uint64_t el_floor = 20000000, el_cap = 500000000;   // and at least, at most this many: a few seconds on the largest formulas
+static const uint64_t el_floor = 20000000, el_cap = 500000000;   // and at least, at most this many
 static const double el_subshare = 0.5; // the share of the limit the backward checks may take
 static const int el_yield = 1000;      // elimination stops when work equal to the formula's size removed fewer than one variable in this many
 static const int el_sublen = 100;      // a clause longer than this is not read by a backward check (its signature has every bit set)

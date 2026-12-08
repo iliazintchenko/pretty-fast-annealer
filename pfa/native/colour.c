@@ -1,7 +1,7 @@
 // Graph colouring with k colours: every vertex one colour, the energy the number of edges whose ends share one. The
 // state keeps, per vertex and colour, the number of neighbours in that colour (gamma), so a move's delta is one
-// subtraction and its update one pass over the moved vertex's neighbours; the coupling is the graph once and the
-// identity on colours, never a table per edge. The kernel is TabuCol in Galinier and Hao's form as HEAD runs it: one
+// subtraction and its update one pass over the moved vertex's neighbours. The kernel is TabuCol in Galinier and Hao's
+// form (as in HEAD): one
 // conflicting vertex recoloured per iteration, the best non-tabu move over the conflicting vertices (each vertex's
 // best colours cached and maintained), ties broken uniformly, aspiration when a move beats the call's best, the colour
 // left tabu for 0.6 |C| + rand(10) iterations, C the conflicting set; zero temperature. The fold is Galinier and Hao's
@@ -77,8 +77,7 @@ static void col_free(Col *S) {
 // The move v: col[v] -> c, the gamma update over the neighbours and the maintenance of their cached best colours. The
 // cache is exact for every vertex in C, the only ones the scan reads, and stale for the rest: a vertex leaving C is
 // marked with bval = -1 and bcnt = 0, which no count is below or equal to, so the maintenance below passes it without a
-// branch; a vertex entering C is rescanned once; the moved vertex is rescanned only if it stays in C. Near a legal
-// colouring nearly every neighbour is outside C, and maintaining their true minima was half the iteration.
+// branch; a vertex entering C is rescanned once; the moved vertex is rescanned only if it stays in C.
 static void col_apply(Col *S, int v, int c) {
     const int k = S->k, cv = S->col[v];
     S->tabu[(size_t)v * k + cv] = (int)(S->it + rng_below(&S->rng, 10) + 0.6 * S->nc);
@@ -170,7 +169,7 @@ long pfa_colour_conflicts(int V, const int *off, const int *nbr, const int *col)
     return t / 2;
 }
 
-// The call log (the restart-length study): per call a row of 8: the target (the parents' level, set by the loop),
+// The call log: per call a row of 8: the target (the parents' level, set by the loop),
 // the first iteration at or under it (-1 if never), the first and the last iteration at the call's best, the best,
 // the iterations run, the start conflicts, the end conflicts.
 static double *col_log = NULL;
@@ -190,7 +189,7 @@ long pfa_colour_tabu(int V, int k, const int *off, const int *nbr, int *col_io, 
     long start = S.total, t_level = S.total <= col_target ? 0 : -1, first_best = 0;
     while (S.it < iters && col_step(&S)) {
         if (S.total < S.best) first_best = S.it;
-        if (S.total <= S.best) { S.best = S.total; S.best_it = S.it; memcpy(best_out, col_io, V * sizeof(int)); }   // the most recent of the best, as HEAD keeps it
+        if (S.total <= S.best) { S.best = S.total; S.best_it = S.it; memcpy(best_out, col_io, V * sizeof(int)); }   // the most recent of the best
         if (t_level < 0 && S.total <= col_target) t_level = S.it;
     }
     if (stats) {

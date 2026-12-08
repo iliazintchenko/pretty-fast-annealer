@@ -1,34 +1,24 @@
-// Conflict-driven search over clauses (CDCL): decide a variable, propagate the unit clauses that follow, and at a
-// conflict learn the clause that excludes it and jump back to where that clause is unit. Written from the algorithms
-// as published (MiniSat's structure, Glucose's restarts and clause-database reduction), no solver's code.
-// A literal is 2·variable + (1 if negated), variables from 0. The clauses live in one arena of 32-bit words: a header
-// (size and flags), the literals, and for a learned clause its LBD (the number of decision levels among its literals)
-// and its activity. Every clause is watched at its first two literals; the watch of a literal carries a blocker, some
-// other literal of the clause, and when that is true the clause is not read; the watch of a binary clause carries the
-// other literal and the clause is never read. The decision variable is the unassigned one of greatest activity (a
-// heap; the variables of every conflict's derivation are bumped by an increment that grows geometrically), and its
-// value is the preference when one is set (pfa_cd_prefer: forced on every decision, never overwritten), otherwise the
-// value it last had. Learning is to the first unique implication point with recursive minimisation. A restart comes
-// when the mean LBD of the last 50 learned clauses exceeds the mean over the run by 1/0.8, and is put off while the
-// trail is 1.4 times its recent mean; the learned clauses are halved, the greatest LBD and least activity first,
-// those of LBD ≤ 2 and the binary ones kept, at conflict counts that grow by a rising interval. Reduction happens at
-// level 0, after a restart forced for it, together with the removal of the clauses satisfied at level 0 and of their
-// false literals: the arena is copied compact and the watches rebuilt from it, so no clause reference outlives it.
-// Chronological backtracking (Nadel and Ryvchin, SAT 2018; Möhle and Biere, SAT 2019), from the papers: when the level
-// the learned clause is unit at lies more than CD_CHRONO levels below the conflict's, the search goes back one level
-// only and the trail below stays, not unassigned and propagated again (after the first CD_CHRONO_C conflicts, or
-// before them where the jump would undo more than CD_CHRONO_BIG literals: see cd_back). What that changes: an implied literal's level
-// is the highest level among the other literals of its reason, which can be below the current one, so the trail is no
-// longer in level order; going back to a level keeps the literals of lower levels that lie above its start, moved
-// down in order, and propagates them again (a clause one of them left watched as satisfied may have lost the literal
-// that satisfied it); a conflict's level is the highest among the false clause's literals, the search first goes back
-// to it, and a false clause with one literal at that level is no conflict but a late implication, which becomes its
-// reason below that level; the derivation walks the trail over the literals of the conflict's level only; literals
-// of level 0 can lie anywhere on the trail and are counted, not read off its start.
-// Target values (Biere and Fleury's target phases, from the paper): at every conflict the trail below the conflict's
-// level propagated without conflict; the values of the longest such trail are kept, and a variable without a forced
-// value is first tried at its value there, otherwise at the value it last had. The target is forgotten at growing
-// intervals, its values then the last values.
+// Conflict-driven search over clauses (CDCL) after MiniSat, with Glucose's restarts and clause-database reduction:
+// decide a variable, propagate the unit clauses that follow, and at a conflict learn the clause that excludes it and
+// jump back to where that clause is unit. A literal is 2·variable + (1 if negated), variables from 0. The clauses live
+// in one arena of 32-bit words: a header (size and flags), the literals, and for a learned clause its LBD (the number
+// of decision levels among its literals) and its activity. Every clause is watched at its first two literals; a watch
+// carries a blocker, another literal of the clause, and when that is true the clause is not read; a binary clause's
+// watch carries the other literal and the clause is never read. The decision variable is the unassigned one of
+// greatest activity, its value the preference when set (pfa_cd_prefer), else the target value, else its last value.
+// Learning is to the first unique implication point with recursive minimisation. A restart comes when the mean LBD of
+// the last CD_LQ learned clauses exceeds the run's mean by 1/0.8, put off while the trail is 1.4 times its recent
+// mean. At growing conflict intervals, at level 0, the learned clauses are halved (greatest LBD and least activity
+// first; LBD ≤ 2 and binary ones kept) and the clauses satisfied at level 0 and their false literals removed: the
+// arena is copied compact and the watches rebuilt, so no clause reference outlives it.
+// Chronological backtracking (Nadel and Ryvchin, SAT 2018; Möhle and Biere, SAT 2019; when: cd_back): an implied
+// literal's level is the highest among the other literals of its reason, so the trail is not in level order; going
+// back to a level keeps the lower-level literals above its start, moved down in order, and propagates them again; a
+// conflict's level is the highest among the false clause's literals, and a false clause with one literal at that
+// level is a late implication, not a conflict; the derivation walks the conflict level's literals only; literals of
+// level 0 can lie anywhere on the trail and are counted, not read off its start.
+// Target phases (Biere and Fleury): the values of the longest trail that propagated without conflict are kept and
+// tried first; the target is forgotten at growing intervals.
 // The search's clock is the work it counts (CD_W_*); the wall clock is read for the deadline alone.
 #include <assert.h>
 #include <stdint.h>
@@ -50,9 +40,8 @@
 #define CD_CHRONO_BIG 100000       // or before them when the jump would undo more literals than this
 // The work counted (S->work), the search's clock: a literal propagated, a watch visited, a clause read (in
 // propagation, as a reason, in a reduction), a literal scanned in one, a literal of the derivation, a literal
-// unassigned, a decision, a word of the arena copied, a variable of a pass over all of them. The weights are fixed
-// numbers: nanoseconds per count fitted once to sixteen instances, under which a unit took 0.80 to 1.76 ns
-// there, median 1.04; the flip kernel's MS_W_* are in the same unit.
+// unassigned, a decision, a word of the arena copied, a variable of a pass over all of them. The unit is about a
+// nanosecond, the same as the flip kernel's MS_W_*.
 #define CD_W_PROP 4
 #define CD_W_WATCH 2
 #define CD_W_CLAUSE 30
@@ -65,12 +54,9 @@
 #define CD_WORK(S, K, cnt) ((S)->work += CD_W_##K * (uint64_t)(cnt))
 
 typedef struct { uint32_t c; int32_t blk; } CDWatch;
-// The watch lists: a literal's first CD_INL watches live in its list's own 64 bytes, one cache line with the count,
-// so a propagated literal with few watches costs one line, not two (a header, then the list it points to); a longer
-// list moves whole to a block of a power of two, taken from chunks that are large allocations (so they and the
-// headers get huge pages, which a heap of millions of small lists does not) and given back to a free list by size
-// when the list outgrows it. The watches of a list keep their order: where a list lives changes nothing the search
-// reads or counts.
+// The watch lists: a literal's first CD_INL watches live in its list's own 64 bytes, one cache line with the count; a
+// longer list moves whole to a power-of-two block cut from large chunks, given back to a free list by size when the
+// list outgrows it. A list keeps its order: where it lives changes nothing the search reads or counts.
 #define CD_INL 7
 #define CD_WCHUNK ((size_t)1 << 22)   // watches of the largest chunk (32 MB)
 typedef struct { uint32_t n, cap; union { CDWatch *a; CDWatch in[CD_INL]; } u; } CDList;   // cap 0: the watches in place
@@ -164,11 +150,8 @@ static void cd_bumpclause(CD *S, uint32_t *h) {
 }
 
 // ---- assignment -------------------------------------------------------------------------------------------------
-// The prefetch along the trail: on a formula of tens of millions of clauses the first search is memory traffic, a
-// propagated literal's watch list, the blockers' values and the clauses each a miss. The trail is the queue of what
-// will be read: a literal's list header is asked for when it is enqueued, its list when the literal before it on the
-// trail is taken, a blocker's value CD_AHEAD watches before its watch is read. Nothing read or counted changes: the
-// gain is wall time at the same work.
+// Prefetch along the trail: a literal's list header when it is enqueued, its list when the literal before it on the
+// trail is taken, a blocker's value CD_AHEAD watches before its watch is read. Nothing read or counted changes.
 #define CD_AHEAD 4
 #define CD_FETCH(a) __builtin_prefetch((a), 0, 1)
 static inline void cd_enqueue(CD *S, int32_t p, uint32_t from, int lv) {
@@ -535,10 +518,8 @@ int pfa_cd_add(CD *S, const int32_t *lits, int n) {
 void pfa_cd_prefer(CD *S, const uint8_t *val, int n) { assert(n <= S->n); memcpy(S->pref, val, (size_t)n); }
 
 // The level to go back to from a conflict at the current level whose clause is unit at level jump: one level only
-// when the jump is longer than the distance and does not end among the assumptions' levels. Not in the first
-// CD_CHRONO_C conflicts unless the jump would undo more than CD_CHRONO_BIG literals: keeping the trail is what a
-// huge trail needs from the first conflict, and on a small one it kept stale decisions and cost a first assignment
-// that the plain jump finds in a few thousand conflicts.
+// when the jump is longer than CD_CHRONO levels and does not end among the assumptions' levels. Not in the first
+// CD_CHRONO_C conflicts unless the jump would undo more than CD_CHRONO_BIG literals.
 static inline int cd_back(const CD *S, int jump) {
     if (S->conflicts < CD_CHRONO_C && S->ntrail - S->lim[jump] <= CD_CHRONO_BIG) return jump;
     return jump >= S->nassume && S->nlim - jump > CD_CHRONO ? S->nlim - 1 : jump;
@@ -573,12 +554,8 @@ static void cd_final(CD *S, int32_t p) {
 int pfa_cd_core(CD *S, const int32_t **out) { *out = S->core; return S->ncore; }
 
 // The ordered search: with on = 1 every decision is the unassigned variable of least index and no activity is kept;
-// with 0 the decisions are by activity again, every activity zero. An encoding written out by a compiler numbers the
-// variables a model is made of before the variables that follow from them (sums, comparisons, the objective's
-// register), and the loop numbers the relaxation variables last: in index order the search decides what determines
-// the rest and propagation does the rest, where the activities draw it into the arithmetic. It is the lucky pass
-// made complete: the same order, with learning and going back in place of giving up. Called at level 0; the learned
-// clauses, the phases and the target stay.
+// with 0 the decisions are by activity again, every activity zero. Suited to encodings that number the model's
+// variables before those that follow from them. Called at level 0; the learned clauses, the phases and the target stay.
 void pfa_cd_order(CD *S, int on) {
     assert(S->nlim == 0);
     S->order = on; S->inc = 1; S->nheap = 0;
@@ -587,15 +564,12 @@ void pfa_cd_order(CD *S, int on) {
     CD_WORK(S, VAR, 2 * S->n);
 }
 
-// The lucky assignments (Biere's lucky phases in CaDiCaL, as its lucky.cpp runs them): decisions without search. One
-// pass decides every unassigned variable in index order, forward or backward, at one value, propagating after each;
-// when that conflicts the variable takes the other value, once, and the pass is given up if that conflicts too. A
-// Horn pass first decides, for every original clause not yet satisfied, its first unassigned literal of one sign, and
-// then the rest at the other value. Structured encodings (circuits whose inputs come first, formulas that are nearly
-// Horn) are satisfied by one of these outright where the search needs very many conflicts.
-// work_end: the count past which the pass is given up (UINT64_MAX: none), and its opening (the count of
-// the variables' pass) not begun when it would end past it; -1 then. The count read is the pass's with the undoing of
-// its trail, which every pass ends with whatever it finds.
+// The lucky assignments (Biere's lucky phases, as in CaDiCaL): decisions without search. One pass decides every
+// unassigned variable in index order, forward or backward, at one value, propagating after each; when that conflicts
+// the variable takes the other value, once, and the pass is given up if that conflicts too. A Horn pass first
+// decides, for every original clause not yet satisfied, its first unassigned literal of one sign, and then the rest
+// at the other value. work_end: the count past which a pass is given up, -1 returned (UINT64_MAX: none); the count
+// checked includes undoing the pass's trail.
 #define CD_FITS(S, cost, end) ((S)->work <= (end) && (end) - (S)->work >= (cost))
 #define CD_UNDO0(S) ((S)->nlim ? CD_W_UNDO * (uint64_t)((S)->ntrail - (S)->lim[0]) : 0)   // cd_cancel(S, 0, .)'s count
 static int cd_lucky_pass(CD *S, int backward, int value, uint64_t work_end) {
@@ -655,14 +629,12 @@ int pfa_cd_lucky(CD *S, int *which) { return cd_lucky_until(S, which, UINT64_MAX
 
 // 1 with a model (pfa_cd_model), 0 if refuted under the assumptions (for good when there are none), -1 at a limit:
 // max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a time of wall_now (0: none;
-// the one place the search reads the clock: it ends the run, it decides nothing before). The assumptions are the first decisions, one level each; one found
-// false there refutes, and the assumptions that made it false are the call's core (pfa_cd_core). Ends at level 0; the
+// it ends the run, it decides nothing). The assumptions are the first decisions, one level each; one found false
+// there refutes, and the assumptions that made it false are the call's core (pfa_cd_core). Ends at level 0; the
 // learned clauses, activities and phases stay for the next call.
-// The run's end in a call (S->run_end, set by the class): the call ends, as at its limit, once its count with the
-// undoing of the trail it will end with (cd_home's count, CD_UNDO0) would pass the run's end; read where the limit is
-// and after each conflict, since a run of conflicts does not reach the limit's check. A call of a run that keeps its
-// budget never meets it: every literal above level 0 is undone, and counted, before the call returns. The call's own
-// limit (work_end) is read as before, the undo not added: calls that stop there inside the budget are as they were.
+// The run's end (S->run_end, set by the class): the call ends, as at its limit, once its count plus the undoing of
+// the trail (CD_UNDO0) would pass it; checked at the limit's check and after each conflict. work_end is checked
+// without the undo.
 #define CD_PAST(S) loop_past((S)->work, (S)->run_end, CD_UNDO0(S))
 int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflicts, uint64_t work_end, double deadline) {
     assert(S->nlim == 0);
@@ -730,7 +702,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
                 // the reduction and the rebuild, their counts known here (cd_reduce, cd_collect): not begun when they
                 // cannot end before the run's end; the call ends at its limit and the kernel is spent
                 uint64_t cost = (due ? CD_W_CLAUSE * 16 * (uint64_t)S->nlearnts : 0) + CD_W_WORD * S->na + CD_W_VAR * (2 * (uint64_t)S->n + (uint64_t)S->ntrail);
-                if (loop_past(S->work, S->run_end, cost)) { S->spent = 1; return cd_home(S) ? -1 : 0; }   // cost >= 1: as at work >= run_end before
+                if (loop_past(S->work, S->run_end, cost)) { S->spent = 1; return cd_home(S) ? -1 : 0; }
                 if (due) cd_reduce(S);
                 cd_collect(S);
             }
@@ -763,13 +735,11 @@ void pfa_cd_model(CD *S, uint8_t *val) { memcpy(val, S->model, (size_t)S->n); }
 
 // Unit propagation of the assumptions from level 0, nothing kept: the values as 0/1, 2 unassigned (the literals fixed
 // at level 0 included). Returns 0 on a conflict, the values then being those at the conflict.
-// cd_propagate_until: no assumption is placed once the count, with what the call ends with (the values read out
-// and the trail undone), has passed work_end; what is propagated by then is returned, and no conflict found by then
-// reads as none (probe_cut says it was cut).
-// cd_propagate_keep, the probe's: the same, but a cut with keep set leaves the assumptions placed so far on the trail
-// (nothing read out, nothing undone, the place kept in S->rp_*), and the next call with the same assumptions goes on
-// from there: the same steps, in the same order, as one uncut call, the read-out and the undo once, at its end. The
-// kernel is not used in between (its owner's other moves do not touch it).
+// cd_propagate_until: no assumption is placed once the count, plus the read-out and the undo, would pass work_end;
+// what is propagated by then is returned, no conflict by then reading as none (probe_cut set).
+// cd_propagate_keep: the same, but a cut with keep set leaves the placed assumptions on the trail (the place kept in
+// S->rp_*), and the next call with the same assumptions resumes there, making the same steps as one uncut call. The
+// kernel must not be used in between.
 static int cd_propagate_keep(CD *S, const int32_t *assume, int nassume, uint8_t *val_out, uint64_t work_end, int keep) {
     int ok, i;
     if (S->rp_on) { ok = S->rp_ok; i = S->rp_i; S->rp_on = 0; }
@@ -788,23 +758,14 @@ static int cd_propagate_keep(CD *S, const int32_t *assume, int nassume, uint8_t 
     return ok;
 }
 static int cd_propagate_until(CD *S, const int32_t *assume, int nassume, uint8_t *val_out, uint64_t work_end) { return cd_propagate_keep(S, assume, nassume, val_out, work_end, 0); }
-// The same propagation's answer by counts, the watches, the trail and the values untouched: 1 if the assumptions in
-// their order (after the literals of level 0) meet no conflict by unit propagation, 0 if they do. Every clause of the
-// arena is read, as the watches hold them (the reduction's dead ones too, until a rebuild); a clause satisfied at
-// level 0 is left out. For each other one, the count of its literals not false; a literal made true lowers the count
-// of the clauses holding its negation, and a clause whose count falls to 1 is read once for the literal left (none
-// unassigned: a true one satisfies it; read again if its count falls to 0), so the whole propagation reads each
-// occurrence once and each clause at most twice more: linear in the formula, where the watches' search for a replacement reads a long clause from its third
-// literal at every visit. Whether unit propagation meets a conflict does not depend on its order, so the answer is
-// the watches' wherever both run to the end. Counted with the kernel's weights: the arena read twice, to count and to
-// fill (WORD a word each time), the per-literal arrays passed over four times, their zeroing (the calloc), their sums,
-// the fill positions' copy and the values' copy (VAR an entry), each occurrence listed and each visited (WATCH), each
-// literal set (PROP), each literal read for a unit (LIT). Given up, reading as no conflict, once the count has passed
-// work_end (UINT64_MAX: none); its reading and its lists are not begun when their counts would pass it (probe_cut says
-// it was cut, probe_need what its next uncut part counts). Its state is kept in S->pc between calls: a call that is
-// cut, or whose reading or lists did not fit, is taken up by the next one where it stopped (the first read made, the
-// lists built, the assumptions placed and their propagation under way), so a probe cut into calls makes the same steps
-// as one uncut call; the state is freed when the probe ends, and with the kernel.
+// The same propagation's answer by counter-based propagation, the watches, the trail and the values untouched: 1 if
+// the assumptions in order (after the literals of level 0) meet no conflict, 0 if they do. Every arena clause not
+// satisfied at level 0 is read (dead ones too, until a rebuild) and keeps a count of its literals not false; a clause
+// whose count falls to 1 is read for the literal left. Linear in the formula; the answer equals the watches' since a
+// conflict does not depend on propagation order. Counted with the kernel's weights. Given up, reading as no conflict,
+// once the count passes work_end (UINT64_MAX: none); its two reads of the arena are not begun when their counts would
+// pass it (probe_cut set, probe_need the next part's count). The state is kept in S->pc so the next call resumes where
+// this one stopped, making the same steps as one uncut call; it is freed when the probe ends, and with the kernel.
 typedef struct { int phase, ok, i, draining, qh, qt; uint32_t nc; uint64_t nocc; uint32_t *ostart, *occ, *cref, *cnt, *fill; uint8_t *val; int32_t *q; } CDProbe;
 static void cd_probe_free(CD *S) {
     CDProbe *P = S->pc; if (!P) return;

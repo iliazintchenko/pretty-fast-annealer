@@ -1,15 +1,8 @@
-"""run()'s tests: the partial restarts and their gate. The table of moves _solve hands the loop (its length and carry),
-read by wrapping _drive, on each path of run(): spins on the sparse kernel (the scan and restarts, the cold move and the
-two partial restarts, carry 1), spins on the array kernel (the first two, carry 1), several values and exchanges (one
-move, carry 0); and two doors into the sparse spin kernel: variables with two values (sizes all 2, a sparse torus), and
-spins the presolve reduces to a sparse kernel (a torus with leaves; the kept count read by wrapping _presolve), each with
-the four moves and carry 1, each leaf at its best side; with PARTIAL = () every path has the table without the partial
-restarts. The partial restarts' edges,
-read by wrapping _restart. On the array kernel, several values and exchanges the run with the partial restarts
-available equals the run with PARTIAL = (), bit for bit (within this tree; equality with the library before them is
-equal.py's). Each result valid; a seed and budget give the same state twice. Seconds, no data. Its first line names
-the pfa package it imported (keep it in the log).
-Usage: PYTHONPATH=. python tests/test_run.py   (from the repository root)"""
+"""run()'s tests: the partial restarts, start states, the budget-fitted scan (RUN_FIT), the cold tail (RUN_TAIL) and the cold
+move for exchanges (SWAP_COLD). Usage: PYTHONPATH=. python3 tests/test_run.py (from the repository root); no data."""
+import ctypes
+import itertools
+import math
 import os
 
 import numpy as np
@@ -18,9 +11,277 @@ import scipy.sparse as sp
 import pfa
 from pfa import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)), flush=True)
+TABLE = np.array([[0.0, 0.0], [0.0, 1.0]])   # counts' table: the couplings among the variables at 1
+
+
+def check(name, terms, text):
+    """assert every term; the message names the failed ones"""
+    bad = [k for k, v in terms.items() if not v]
+    assert not bad, f"{name} [failed: {'; '.join(bad)}]: {text}"
+    print(f"{name}: {text}: ok", flush=True)
+
+
+def sym_dense(rng, n, density, lo, hi):
+    J = np.triu(rng.integers(lo, hi + 1, size=(n, n)) * (rng.random((n, n)) < density), 1).astype(np.float64)
+    return J + J.T
+
+
+def sym_sparse(n, edges, w):
+    r = np.concatenate([edges[:, 0], edges[:, 1]])
+    c = np.concatenate([edges[:, 1], edges[:, 0]])
+    A = sp.coo_matrix((np.concatenate([w, w]).astype(np.float64), (r, c)), shape=(n, n)).tocsr()
+    A.sum_duplicates()
+    A.eliminate_zeros()
+    return A
+
+
+def rand_edges(rng, n, m):
+    e = rng.integers(0, n, size=(m, 2))
+    e = e[e[:, 0] != e[:, 1]]
+    e = np.sort(e, axis=1)
+    return np.unique(e, axis=0)
+
+
+def grid_graph(r, c):
+    """an r x c grid's adjacency"""
+    idx = np.arange(r * c).reshape(r, c)
+    e = np.concatenate([np.stack([idx[:, :-1].ravel(), idx[:, 1:].ravel()], 1), np.stack([idx[:-1, :].ravel(), idx[1:, :].ravel()], 1)])
+    n = r * c
+    A = sp.coo_matrix((np.ones(2 * len(e)), (np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([e[:, 1], e[:, 0]]))), shape=(n, n))
+    return A.tocsr()
+
+
+def counts_problem(seed, n, m):
+    """maximum diversity's form: D dense integers in [-100, 100], zero diagonal; counts (n - m, m)"""
+    rng = np.random.default_rng(seed)
+    Q = np.triu(rng.integers(-100, 101, size=(n, n)), 1).astype(np.float64)
+    return Q + Q.T, np.array([n - m, m], dtype=np.int64)
+
+
+def budget_problems():
+    """name: (kind, couplings, counts or sizes, budget, seed), for the fit and tail sections"""
+    rng = np.random.default_rng(8501)
+    out = {}
+    J = np.triu(rng.integers(-1, 2, size=(200, 200)) * (rng.random((200, 200)) < 0.5), 1).astype(np.float64)
+    out["spin_dense"] = ("spin", J + J.T, None, 96 * 200, 5)
+    e = rng.integers(0, 1000, size=(1500, 2))
+    e = np.unique(np.sort(e[e[:, 0] != e[:, 1]], axis=1), axis=0)
+    w = rng.choice([-1.0, 1.0], size=len(e))
+    A = sp.coo_matrix((np.concatenate([w, w]), (np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([e[:, 1], e[:, 0]]))), shape=(1000, 1000)).tocsr()
+    out["spin_sparse"] = ("spin", A, None, 96 * 1000, 6)
+    D, c = counts_problem(8502, 300, 120)
+    out["counts_cut"] = ("counts", -D, c, 96 * 300, 7)
+    D, c = counts_problem(8503, 60, 20)
+    out["counts_frozen"] = ("counts", -D, c, 2000 * 60, 8)
+    D, c = counts_problem(8504, 300, 120)
+    out["counts_floor"] = ("counts", -D, c, 16 * 300, 9)
+    nv, q = 20, 3
+    rows = nv * (q - 1)
+    C = np.triu(rng.integers(-5, 6, size=(rows, rows)), 1).astype(np.float64)
+    C = C + C.T
+    for v in range(nv):
+        C[2 * v:2 * v + 2, 2 * v:2 * v + 2] = 0.0
+    out["categorical"] = ("sizes", C, np.full(nv, q, dtype=np.int64), 96 * nv, 10)
+    G = grid_graph(40, 50)
+    out["partition"] = ("part", G, np.array([1000, 1000], dtype=np.int64), 70 * 2000, 11)
+    out["partition_gate"] = ("part", G, np.array([1000, 1000], dtype=np.int64), anneal.FIT_UNDER * anneal.K * anneal.W * 2000, 12)
+    out["partition_large"] = ("part", G, np.array([1000, 1000], dtype=np.int64), 600 * 2000, 13)
+    return out
+
+
+def budget_solve(kind, A, c, N, seed):
+    if kind == "spin":
+        x = pfa.run(A, num_steps=N, seed=seed)
+    elif kind == "counts":
+        x = pfa.run(A, counts=c, table=TABLE, num_steps=N, seed=seed)
+    elif kind == "part":
+        x = pfa.run(A, counts=c, table=1.0 - np.eye(2), num_steps=N, seed=seed)
+    else:
+        x = pfa.run(A, sizes=c, num_steps=N, seed=seed)
+    return np.ascontiguousarray(np.asarray(x))
+
+
+def budget_energy(kind, A, c, x):
+    if kind == "counts":   # TABLE: the couplings among the variables at 1
+        y = (x == 1).astype(np.float64)
+        return float(0.5 * y @ A @ y)
+    if kind == "part":     # the cut
+        r, s = A.nonzero()
+        return float(0.5 * np.sum(np.asarray(A[r, s]).ravel() * (x[r] != x[s])))
+    raise ValueError(kind)
+
+
+SCANS = []   # one record a _profile call: its generator, its yields (work, lowest), its return
+
+
+def record_scans():
+    """wrap anneal._profile so each scan's record lands in SCANS; returns the original"""
+    orig = anneal._profile
+
+    def profile(*args, **kw):
+        gen = orig(*args, **kw)
+        rec = {"gen": gen, "yields": [], "end": None}
+        SCANS.append(rec)
+        while True:
+            try:
+                v = next(gen)
+            except StopIteration as end:
+                rec["end"] = end.value
+                return end.value
+            rec["yields"].append((float(v[0]), float(v[1])))
+            yield v
+    anneal._profile = profile
+    return orig
+
+
+def ended(rec):
+    """the scan's record (edges, mobility, lowest, steps): its return if run() drew it; else the scan is drawn once more here, after
+    run() has returned, and must return at once (a cut scan's loop has no room left). Returns (record or None, how it was got)."""
+    if rec.get("end") is not None:
+        return rec["end"], "returned inside run()"
+    if rec.get("gen") is None:
+        return None, "no scan ran"
+    n0 = len(rec["yields"])
+    try:
+        next(rec["gen"])
+    except StopIteration as end:
+        return end.value, f"drawn after run(): returned at once after {n0} yields"
+    return None, f"drawn after run(): it YIELDED again after {n0} yields (not a cut scan)"
+
+
+def watched(kind, A, c, N, seed):
+    """the run with its walks recorded: (result, the sweeps of each walk's slice in order, the steps all walks took, the tails fired,
+    the scan's lowest energy); needs record_scans() installed"""
+    sweeps, walks = [], []
+    classes = (anneal._Swap, anneal._Cats)
+    origs = {cl: cl.walk for cl in classes}
+
+    def wrap(cl):
+        def walk(self, x, rng, *a):
+            wk = origs[cl](self, x, rng, *a)
+            sweeps.append(wk.w // self.n)
+            walks.append(wk)
+            return wk
+        return walk
+    for cl in classes:
+        cl.walk = wrap(cl)
+    SCANS.clear()
+    f0 = anneal.TAIL_FIRED[0]
+    try:
+        x = budget_solve(kind, A, c, N, seed)
+    finally:
+        for cl in classes:
+            cl.walk = origs[cl]
+    lows = [r["end"][2][0] for r in SCANS if r["end"] is not None]
+    return x, sweeps, sum(wk.spent() for wk in walks), anneal.TAIL_FIRED[0] - f0, lows[0] if lows else None
+
+
+class Planted:
+    """a planted walk for _profile: w steps a slice; the states it returns cycle through `states`, energies through `energies`"""
+
+    def __init__(self, states, energies, log):
+        self.w, self.n, self.states, self.energies, self.log = 10, 0, states, energies, log
+
+    def spent(self):
+        return self.n
+
+    def energy(self):
+        return 0.0
+
+    def step(self, b0, b1):
+        i = len(self.log["steps"])
+        self.log["steps"].append((b0, b1))
+        self.n += self.w
+        return self.energies[i % len(self.energies)], np.array(self.states[i % len(self.states)])
+
+
+def run_profile(states_per_walk, energies, budget=60):
+    """drive _profile with planted walks: (yields, its return, the walks made, the steps' beta ranges, TAIL_FIRED's rise)"""
+    log, walks = {"steps": []}, []
+
+    def walk_from(x):
+        walks.append(np.array(x))
+        return Planted(states_per_walk[len(walks) - 1], energies[len(walks) - 1], log)
+    f0 = anneal.TAIL_FIRED[0]
+    gen = anneal._profile(walk_from, np.zeros(4), 10.0, np.ones(4), budget, [0], tail=True)
+    ys = []
+    while True:
+        try:
+            ys.append(next(gen))
+        except StopIteration as end:
+            ret = end.value
+            break
+    return ys, ret, walks, log["steps"], anneal.TAIL_FIRED[0] - f0
+
+
+def start_problem(kind, seed):
+    """(couplings, fields, counts, table): spins when counts is None"""
+    rng = np.random.default_rng(seed)
+    if kind == "spin_dense":       # 200 spins, half the pairs coupled by -1, 0 or +1: the array kernel
+        n = 200
+        return sym_dense(rng, n, 0.5, -1, 1), rng.integers(-1, 2, n).astype(np.float64), None, None
+    if kind == "spin_sparse":      # 2,000 spins, about 3,000 edges of weight +-1: the sparse kernel
+        n = 2000
+        e = rand_edges(rng, n, 3000)
+        return sym_sparse(n, e, rng.choice([-1.0, 1.0], len(e))), np.zeros(n), None, None
+    if kind == "spin_pre":         # 400 spins: a random tree and 40 more edges (many spins of two neighbours or fewer)
+        n = 400
+        tree = np.array([(int(rng.integers(0, i)), i) for i in range(1, n)])
+        e = np.unique(np.sort(np.concatenate([tree, rand_edges(rng, n, 40)]), axis=1), axis=0)
+        return sym_sparse(n, e, rng.choice([-1.0, 1.0], len(e))), rng.choice([-1.0, 1.0], n), None, None
+    if kind == "swap_dense":       # 120 variables, 4 values of 30 each, full integer couplings and fields
+        n, q = 120, 4
+        return (sym_dense(rng, n, 1.0, 0, 3), rng.integers(0, 3, size=(n, q)).astype(np.float64), np.full(q, n // q),
+                1.0 - np.eye(q))
+    if kind == "swap_sparse":      # 1,500 variables, 2 values of 750: a bisection of a sparse random graph
+        n = 1500
+        e = rand_edges(rng, n, 4500)
+        return sym_sparse(n, e, np.ones(len(e))), None, np.array([750, 750]), 1.0 - np.eye(2)
+    raise ValueError(kind)
+
+
+def start_energy(P, x):
+    J, h, counts, table = P
+    x = np.asarray(x)
+    if counts is None:
+        s = x.astype(np.float64)
+        return float(0.5 * s @ (J @ s) + h @ s)
+    n, q = J.shape[0], len(counts)
+    f = 0.0 if h is None else float(h[np.arange(n), x].sum())
+    T = table[x]                                           # n x q: table[x_r, v]
+    return f + 0.5 * float(np.sum((J @ np.eye(q)[x]) * T))   # sum over r, s of J_rs table[x_r, x_s], halved
+
+
+def start_solve(P, steps_a_var, seed, start=None):
+    J, h, counts, table = P
+    n = J.shape[0]
+    kw = dict(fields=h, num_steps=steps_a_var * n, seed=seed)
+    if counts is not None:
+        kw.update(counts=counts, table=table)
+    if start is not None:
+        kw["start"] = start
+    return np.asarray(pfa.run(J, **kw))
+
+
+def swap_problem(n, k, seed, table=TABLE):
+    rng = np.random.default_rng(seed)
+    J = np.triu(rng.integers(-9, 10, (n, n)).astype(float), 1)
+    J = J + J.T
+    return J, np.array([n - k, k], dtype=np.int64), np.array(table)
+
+
+def swap_energy(J, T, x):
+    return 0.5 * float(np.sum(J * T[x][:, x]))
+
+
+# the shipped switches, read before any section sets one
+assert anneal.PARTIAL == ((1, 3), (2, 3)), anneal.PARTIAL
+assert anneal.RUN_FIT == 1 and anneal.RUN_TAIL == 1 and anneal.SWAP_COLD == 0, (anneal.RUN_FIT, anneal.RUN_TAIL, anneal.SWAP_COLD)
+
+# ---- partial restarts: the table of moves _solve hands _drive on each path of run(), and the partial restarts' edges
 rng = np.random.default_rng(5)
-L = 20   # a 20 x 20 torus, +-1 couplings, degree 4: the sparse kernel (degree under n / 30 - 7)
+L = 20   # a 20 x 20 torus, +-1 couplings, degree 4: the sparse kernel
 idx = lambda r, c: (r % L) * L + c % L
 i = np.array([idx(r, c) for r in range(L) for c in range(L)] * 2)
 j = np.array([idx(r, c + 1) for r in range(L) for c in range(L)] + [idx(r + 1, c) for r in range(L) for c in range(L)])
@@ -39,11 +300,7 @@ CASES = {
     "exchanges": (dict(couplings=F.astype(float), counts=np.ones(8, dtype=np.int64), table=D.astype(float), num_steps=100_000), (1, 0)),
 }
 HEAD_TABLE = {"spins, sparse kernel": (2, 1), "spins, array kernel": (2, 1), "several values": (1, 0), "exchanges": (1, 0)}
-# Two cases the gate reaches through other doors (drawn after the four above, so their draws are unchanged):
-# two values on a sparse torus: a 24 x 24 torus of 0/1 variables (sizes all 2), +-1 couplings between the value-1 rows and
-# small fields; run() takes it as categorical and hands it on as spins, which run on the sparse kernel;
-# a presolve case: the 20 x 20 torus with 100 leaves, each a spin coupled to one torus spin only; the presolve eliminates
-# the leaves and the kept spins, the torus, run on the sparse kernel.
+# two more doors to the sparse kernel: 0/1 variables on a 24 x 24 torus (sizes all 2), and the torus with 100 leaves the presolve eliminates
 M = 24
 i2 = np.array([(r % M) * M + c % M for r in range(M) for c in range(M)] * 2)
 j2 = np.array([(r % M) * M + (c + 1) % M for r in range(M) for c in range(M)] + [((r + 1) % M) * M + c % M for r in range(M) for c in range(M)])
@@ -100,7 +357,6 @@ def traced(kw, seed, partial):
     return x, tables, edges, grids
 
 
-assert anneal.PARTIAL == ((1, 3), (2, 3)), anneal.PARTIAL
 for name, (kw, table) in CASES.items():
     x, tables, edges, grids = traced(kw, 1, anneal.PARTIAL)
     x0, tables0, edges0, _ = traced(kw, 1, ())
@@ -125,8 +381,238 @@ for name, (kw, table) in CASES.items():
     assert np.array_equal(x, traced(kw, 1, anneal.PARTIAL)[0]), name   # a seed and budget give the same state
     if name == "spins, presolved to the sparse kernel":   # each leaf at its best side given its torus spin
         assert np.all(wl * x[leaf] * x[at] < 0), name
-    print(f"{name}: table {tables} (PARTIAL = (): {tables0}); partial edges {sorted(edges) or 'none'}: ok")
-got = kept()   # the presolve ran once, outside, and kept the torus: the sparse kernel's 400 spins (the table above)
+    print(f"{name}: table {tables} (PARTIAL = (): {tables0}); partial edges {sorted(edges) or 'none'}: ok", flush=True)
+got = kept()   # the presolve ran once, outside, and kept the torus; none to eliminate in the kept spins
 assert got == [L * L, None], got
-print(f"presolve: kept {got[0]} of {L * L + LEAVES} spins, then none to eliminate in the kept spins: ok")
+print(f"presolve: kept {got[0]} of {L * L + LEAVES} spins, then none to eliminate in the kept spins: ok", flush=True)
+
+# ---- start states: run(start=...) reproduces, reaches the search, rejects bad starts, and passes through _presolve
+print("kernels: spin_dense", "sparse" if isinstance(anneal._spin_form(start_problem("spin_dense", 1)[0], 200), tuple) else "array",
+      "; spin_sparse", "sparse" if isinstance(anneal._spin_form(start_problem("spin_sparse", 1)[0], 2000), tuple) else "array", flush=True)
+KINDS = ("spin_dense", "spin_sparse", "swap_dense", "swap_sparse")
+# the same problem, seed and start give the same state
+for kind in KINDS:
+    P = start_problem(kind, 11)
+    s = start_solve(P, 32, 5)
+    a, b = start_solve(P, 32, 7, start=s), start_solve(P, 32, 7, start=s)
+    assert np.array_equal(a, b), f"start {kind}: the same start and seed gave two states"
+print("start: the same problem, seed and start give the same state, on all four kinds: ok", flush=True)
+# from a good state s, run(start=s) at the floor is never above s, and without start it is above s often enough to tell
+for kind in KINDS:
+    kept_, above = 0, 0
+    for i in range(20):
+        P = start_problem(kind, 100 + i)
+        good = start_solve(P, 256, 3)
+        eg = start_energy(P, good)
+        warm = start_solve(P, 16, 9, start=good)
+        cold = start_solve(P, 16, 9)
+        kept_ += start_energy(P, warm) <= eg + 1e-9
+        above += start_energy(P, cold) > eg + 1e-9
+    assert kept_ == 20, f"start {kind}: run(start=s) above s on {20 - kept_} of 20"
+    assert above >= 15, f"start {kind}: the floor run without start was above s on only {above} of 20 (the test cannot tell)"
+    print(f"start {kind}: run(start=s) at the floor never above s (20 of 20); without start above s on {above} of 20: ok", flush=True)
+# a bad start raises ValueError
+P2 = start_problem("spin_dense", 1)
+P4 = start_problem("swap_dense", 1)
+bad = [("a wrong length", P2, np.ones(199)), ("a spin not +-1", P2, np.r_[np.ones(199), 0.0]),
+       ("a value out of range", P4, np.r_[np.repeat(np.arange(4), 30)[:-1], 4]),
+       ("a value not an integer", P4, np.r_[np.repeat(np.arange(4), 30)[:-1], 2.5]),
+       ("a count that does not match", P4, np.r_[np.repeat(np.arange(4), 30)[:-1], 0])]
+for what, P, st in bad:
+    try:
+        start_solve(P, 16, 1, start=st)
+    except ValueError:
+        continue
+    raise AssertionError(f"start {what}: no ValueError")
+try:
+    pfa.run(np.zeros((3, 3)), fields=np.zeros(3), sizes=np.array([2, 2, 2]), num_steps=64, start=np.zeros(3))
+except ValueError as e:
+    assert "start" in str(e), f"start with sizes: a ValueError, but not about start: {e}"
+else:
+    raise AssertionError("start with sizes: no ValueError")
+print("start: six bad starts each raised ValueError: ok", flush=True)
+# through _presolve: the result is never above the start
+elim = 0
+for i in range(20):
+    P = start_problem("spin_pre", 200 + i)
+    J, h = P[0], P[1]
+    pre = anneal._presolve(anneal._spin_form(J, len(h)), h)
+    elim += 0 if pre is None else len(h) - len(pre[0])
+    st = np.random.default_rng(i).choice([-1, 1], len(h))
+    for s0 in (st, start_solve(P, 64, 3)):
+        r = start_solve(P, 16, 9, start=s0)
+        assert start_energy(P, r) <= start_energy(P, s0) + 1e-9, f"start spin_pre {200 + i}: the result is above its start"
+assert elim > 0, "start: _presolve eliminated nothing: the test does not reach it"
+print(f"start: through _presolve ({elim} spins eliminated over 20 graphs): never above the start, 40 of 40: ok", flush=True)
+
+# ---- the budget-fitted scan (RUN_FIT): equal to RUN_FIT 0 at and above its gate and on spins; under it, the fit runs within budget
+P = budget_problems()
+orig_profile = record_scans()
+FIT_SAME = ("spin_dense", "spin_sparse", "counts_frozen", "partition_gate", "partition_large")
+anneal.RUN_FIT = 0
+off = {name: budget_solve(*P[name]) for name in FIT_SAME}
+anneal.RUN_FIT = 1
+for name in FIT_SAME:
+    eq = np.array_equal(budget_solve(*P[name]), off[name])
+    check(f"fit {name}", {"equal to RUN_FIT 0": eq}, f"equal to RUN_FIT 0 {eq}")
+for name in ("partition", "counts_cut", "categorical"):
+    kind, A, c, N, seed = P[name]
+    x, sweeps, steps, fired, scan_low = watched(kind, A, c, N, seed)
+    terms = {"the scan fitted": len(sweeps) >= 2 and sweeps[0] == anneal.FIT_W, "restarts at W": all(s == anneal.W for s in sweeps[1:]),
+             "no tail": fired == 0, "within the budget": steps <= N}
+    text = f"walks' sweeps {sweeps[:6]}{'...' if len(sweeps) > 6 else ''}; steps {steps} of {N}; tails {fired}"
+    if kind != "sizes":
+        held = np.array_equal(np.bincount(x.astype(np.int64), minlength=len(c)), c)
+        e = budget_energy(kind, A, c, x)
+        terms.update({"counts held": held, "not above the scan's lowest": scan_low is not None and e <= scan_low + 1e-6 * (1 + abs(scan_low))})
+        text += f"; counts held {held}; energy {e} against the scan's lowest {scan_low}"
+    check(f"fit {name}", terms, text)
+
+# ---- the cold tail (RUN_TAIL), read on the unfitted run: when it fires, what it does, and RUN_TAIL 0's result where it does not
+anneal.RUN_FIT = 0
+SHIPPED = anneal.TAIL_HEAT
+anneal.RUN_TAIL = 0
+off = {name: budget_solve(*P[name]) for name in ("counts_frozen", "spin_dense", "spin_sparse", "counts_floor")}
+anneal.RUN_TAIL = 1
+
+
+def on(name):
+    f0 = anneal.TAIL_FIRED[0]
+    SCANS.clear()
+    anneal.TAIL_HEAT_SEEN[0] = None
+    x = budget_solve(*P[name])
+    return x, anneal.TAIL_FIRED[0] - f0, SCANS[-1] if SCANS else {}, anneal.TAIL_HEAT_SEEN[0]
+
+
+# a scan that freezes (ends by STILL): no tail, RUN_TAIL 0's result
+x, fired, rec, _ = on("counts_frozen")
+end, how = ended(rec)
+mob = list(end[1]) if end else []
+check("tail counts_frozen", {"no tail": fired == 0, "equal to RUN_TAIL 0": np.array_equal(x, off["counts_frozen"]),
+                             "ended by STILL": len(mob) >= 2 and mob[-1] * 10 <= 1 and mob[-2] * 10 <= 1},
+      f"tails fired {fired} (0); the scan's record {how}; its doublings {len(mob)}, its last two mobilities {mob[-2:]} (both at most 0.1)")
+# a scan the budget cuts, the c gate opened: one tail, the counts held, the energy recounted, the scan's work RUN_TAIL 0's
+kind, A, c, N, seed = P["counts_cut"]
+anneal.RUN_TAIL = 0
+SCANS.clear()
+anneal.TAIL_HEAT_SEEN[0] = None
+x_off = budget_solve(*P["counts_cut"])
+rec0 = SCANS[-1] if SCANS else {}
+heat_off = anneal.TAIL_HEAT_SEEN[0]
+end0, how0 = ended(rec0)
+mob0 = list(end0[1]) if end0 else []
+anneal.RUN_TAIL = 1
+anneal.TAIL_HEAT = float("inf")
+x, fired, rec, heat_on = on("counts_cut")
+anneal.TAIL_HEAT = SHIPPED
+x_mech = x
+e = budget_energy(kind, A, c, x)
+counts = np.bincount(x.astype(np.int64), minlength=2)
+last_low = rec["yields"][-1][1] if rec.get("yields") else None
+w_on, w_off = sum(v[0] for v in rec["yields"]), sum(v[0] for v in rec0["yields"])
+check("tail counts_cut, gate open", {"one tail": fired == 1, "counts held": np.array_equal(counts, c),
+                                     "energy recounts": last_low is not None and abs(e - last_low) <= 1e-6 * (1 + abs(e)),
+                                     "work RUN_TAIL 0's": w_on == w_off, "RUN_TAIL 0's scan record read": end0 is not None,
+                                     "precondition (second-last mobility over 0.1)": len(mob0) >= 2 and mob0[-2] * 10 > 1},
+      f"tails fired {fired} (1); counts {counts.tolist()} against {c.tolist()}; energy {e} against the scan's last lowest {last_low}; "
+      f"the scan's work {w_on} against RUN_TAIL 0's {w_off}; RUN_TAIL 0's scan record {how0}; its mobility by doubling "
+      f"{[round(v, 4) for v in mob0]}; c at the decision {heat_off}")
+# the same problem at the shipped TAIL_HEAT: fires iff the c read is at most TAIL_HEAT; the same c on and off
+x, fired, rec, heat_on = on("counts_cut")
+want = heat_off is not None and heat_off <= SHIPPED
+same = np.array_equal(x, x_mech) if want else np.array_equal(x, x_off)
+check("tail counts_cut, shipped gate", {"c read": heat_off is not None, "the same c on and off": heat_on == heat_off,
+                                        "fires iff c <= TAIL_HEAT": fired == (1 if want else 0),
+                                        "result as the gate-open run if fired, as RUN_TAIL 0 if not": same},
+      f"TAIL_HEAT {SHIPPED}; c read off {heat_off}, on {heat_on}; tails fired {fired} ({1 if want else 0}); "
+      f"result {'equal to the gate-open run' if want else 'equal to RUN_TAIL 0'} {same}")
+# the rule on _profile with planted walks (gate opened; budget 60, K 2, w 10: doublings at work 0, 20, 40): a tail after a moving doubling
+A0, B0 = [0, 0, 0, 0], [1, 1, 1, 1]
+anneal.TAIL_HEAT = float("inf")
+ys, ret, walks, steps, fired = run_profile([[A0, B0, A0, B0, A0, B0], [B0, B0]], [[0.0, -1.0, -2.0, -3.0, -4.0, -4.0], [-3.0, -5.0]])
+b = steps[-2][0] if len(steps) >= 2 else None   # the scan's edge after two doublings: 4 up to rounding
+check("tail planted, moving", {"one tail": fired == 1, "two walks": len(walks) == 2, "three yields": len(ys) == 3,
+                               "edge 4": b is not None and abs(b - 4.0) <= 1e-9 * 4.0,
+                               "tail betas": b is not None and steps[-2:] == [(b, 16.0 * b), (16.0 * b, 256.0 * b)],
+                               "the tail's lowest taken": ret[2][0] == -5.0, "edges and mobility without it": len(ret[0]) == 2 and len(ret[1]) == 2,
+                               "work 60": ret[3] == 60},
+      f"tails {fired} (1); walks {len(walks)} (2); yields {len(ys)} (3); the tail's beta ranges {steps[-2:]} (b about 4.0, then 16 b and 256 b); "
+      f"lowest {ret[2][0]} (-5.0); edges {len(ret[0])}, mobility {len(ret[1])} (2 each); work {ret[3]} (60)")
+# ... and none after a still doubling
+ys, ret, walks, steps, fired = run_profile([[A0, B0, B0, B0, B0, B0]], [[0.0, -1.0, -2.0, -2.0, -2.0, -2.0]])
+anneal.TAIL_HEAT = SHIPPED
+check("tail planted, still", {"no tail": fired == 0, "one walk": len(walks) == 1, "three yields": len(ys) == 3,
+                              "three doublings, the second still": len(ret[1]) == 3 and ret[1][1] * 10 <= 1},
+      f"tails {fired} (0); walks {len(walks)} (1); yields {len(ys)} (3); mobility by doubling {ret[1]}")
+# spins at a cutting budget (a cold move beside the scan) and counts at one doubling: no tail, RUN_TAIL 0's result
+for name in ("spin_dense", "spin_sparse", "counts_floor"):
+    x, fired, rec, _ = on(name)
+    eq = np.array_equal(x, off[name])
+    check(f"tail {name}", {"no tail": fired == 0, "equal to RUN_TAIL 0": eq}, f"tails fired {fired} (0); equal to RUN_TAIL 0 {eq}")
+# the c gate at the shipped TAIL_HEAT, both sides: c = b dE / (n ln 2), b 4.0, n = w / W
+for dE, fire in ((0.129, True), (0.131, False)):
+    anneal.TAIL_HEAT_SEEN[0] = None
+    e1 = -1.0 - dE
+    ys, ret, walks, steps, fired = run_profile([[A0, B0, A0, B0, A0, B0], [B0, B0]], [[0.0, -1.0, -1.0, e1, e1, e1], [e1 - 0.1, e1 - 0.2]])
+    seen = anneal.TAIL_HEAT_SEEN[0]
+    b = steps[3][1] if len(steps) >= 4 else None   # the edge after two doublings
+    want_c = b * (-1.0 - e1) / (10 / anneal.W * math.log(2.0)) if b is not None else None
+    side = "below" if fire else "above"
+    check(f"tail c {side}", {f"c {side} {SHIPPED}": seen is not None and ((seen <= SHIPPED) if fire else (seen > SHIPPED)),
+                             "c as the formula's": seen is not None and want_c is not None and abs(seen - want_c) <= 1e-9,
+                             "a tail iff below": fired == (1 if fire else 0), "walks": len(walks) == (2 if fire else 1),
+                             "lowest": ret[2][0] == ((e1 - 0.2) if fire else e1), "work 60": ret[3] == 60},
+          f"dE {dE}; c recorded {seen}, by the formula {want_c}; tails {fired} ({1 if fire else 0}); walks {len(walks)}; "
+          f"lowest {ret[2][0]}; work {ret[3]} (60); mobility {ret[1]}")
+anneal._profile = orig_profile
+anneal.RUN_FIT = 1
+
+# ---- the cold move for exchanges (SWAP_COLD): each step the lowest exchange the tabu allows, its fields and energy kept exactly
+for seed in range(5):
+    J, counts, T = swap_problem(24, 9, seed, table=((0.3, -1.0), (-1.0, 0.5)))
+    n = len(J)
+    p = anneal._Swap(J, T, np.zeros((n, 2)), counts, 3.0, 0.25)
+    x = p.start(np.random.default_rng(seed))
+    F, e = p.fields_of(x)
+    Mx = abs(2 * T[0, 1] - T[0, 0] - T[1, 1]) * np.abs(J).max()
+    until, it = np.zeros(n, dtype=np.int64), np.zeros(1, dtype=np.int64)
+    ec, lo, xb = ctypes.c_double(e), ctypes.c_double(np.inf), x.copy()
+    d, cand, ops = np.empty(n), np.empty(2 * n, dtype=np.int32), np.zeros(1, dtype=np.uint64)
+    for step in range(60):
+        x0, u0, e0, lo0 = x.copy(), until.copy(), ec.value, lo.value
+        moves = []   # every exchange the tabu allows (or the aspiration), with its energy
+        for i in range(n):
+            for j in range(n):
+                if x0[i] == 0 and x0[j] == 1:
+                    y = x0.copy()
+                    y[i], y[j] = 1, 0
+                    tabu = u0[i] > step or u0[j] > step
+                    ey = swap_energy(J, T, y)
+                    if not tabu or ey < lo0 - 1e-9:
+                        moves.append(ey)
+        anneal._lib.pfa_swap_cold(J, T, n, Mx, F, x, until, it, ctypes.byref(ec), ctypes.byref(lo), xb, 1, 7 + step, 1, 3, d, cand, ops)
+        assert np.bincount(x, minlength=2).tolist() == counts.tolist(), (seed, step)
+        assert abs(ec.value - swap_energy(J, T, x)) < 1e-6, (seed, step)
+        assert abs(ec.value - min(moves)) < 1e-6, (seed, step)
+        assert np.allclose(F, p.fields_of(x)[0]), (seed, step)
+        assert lo.value <= min(lo0, ec.value) + 1e-9 and abs(swap_energy(J, T, xb) - lo.value) < 1e-6, (seed, step)
+print("swap cold: each step the lowest allowed exchange, fields, energy and record exact (5 problems, 60 steps): ok", flush=True)
+# with SWAP_COLD 1, run() keeps the counts and reaches the brute-force optimum on small problems
+anneal.SWAP_COLD = 1
+for seed in range(3):
+    J, counts, T = swap_problem(16, 5, seed)
+    best = min(swap_energy(J, T, np.isin(np.arange(16), S).astype(int)) for S in itertools.combinations(range(16), 5))
+    x = pfa.run(J, counts=counts, table=T, num_steps=4000, seed=seed)
+    assert np.bincount(x, minlength=2).tolist() == counts.tolist(), seed
+    assert abs(swap_energy(J, T, x) - best) < 1e-9, seed
+anneal.SWAP_COLD = 0
+print("swap cold: run() with SWAP_COLD 1 keeps the counts and reaches the optimum (3 problems): ok", flush=True)
+# a run with SWAP_COLD 1 in between leaves the default run unchanged
+J, counts, T = swap_problem(30, 10, 4)
+a = pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5)
+anneal.SWAP_COLD = 1
+pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5)
+anneal.SWAP_COLD = 0
+assert np.array_equal(a, pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5))
+print("swap cold: off is the default and a run with it on in between leaves the default run unchanged: ok", flush=True)
 print("ok: every test passed")

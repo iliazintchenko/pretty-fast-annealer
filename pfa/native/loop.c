@@ -1,113 +1,44 @@
-// The loop, once, for every class: moves on one best state under one clock of counted work.
-// A class gives the loop its clock (the count of the memory its kernels touch, in one unit for all of them, `unit` of
-// them a nominal second) and a table of moves. A move is three functions on the class's own context:
-//   slice(until) -> gain   work from the state the move is in until the clock reads `until`, or until its own end;
-//                          returns how far the common best fell in the slice, in the class's unit of cost (infinite
-//                          for a fall from a best of no cost yet; the loop reads only whether it is above 0). A
-//                          move reports, at each slice's end, the best it holds: a state lower than the common
-//                          best becomes the common best at that slice's end, not at the end of a longer step of
-//                          its own. A gain that shows only when a long step ends looks to the shares like no gain
-//                          and to the hand-over like nothing to give, and the loop cannot tell the two apart
-//   take() -> taken        the hand-over: bring the move's state to the common best. Returns 0 when the move
-//                          declines (it cannot use the best yet, or its own state is better in its own terms), and
-//                          the offer then stands (NULL: the move reads the best by itself at no cost worth a rule)
-//   stalled()              nonzero when the slice ended because the move brings nothing more from where it stands,
-//                          by the kernel's own sign of it (NULL: the kernel has none)
-// Everything that is not a class's state or move is here and nowhere else:
+// The loop, for every class: moves on one common best state under one clock of counted work.
+// A class gives the loop its clock (the work its kernels count, in one unit; `unit` of them make a nominal second) and a
+// table of moves. A move is three functions on the class's context:
+//   slice(until) -> gain   work until the clock reads `until` or the move's own end; returns how far the common best fell
+//                          in the slice, in the class's cost unit (infinite for a first best; the loop reads only gain > 0).
+//                          A move reports its best at each slice's end: a fall seen only when a longer step of its own
+//                          ends is invisible to the shares and the hand-over.
+//   take() -> taken        the hand-over: bring the move's state to the common best; 0 when the move declines, and the
+//                          offer then stands (NULL: the move reads the best by itself)
+//   stalled()              nonzero when the move has nothing more to bring from where it stands (NULL: never)
+// The loop owns:
 //   The clock. Every length, share and rate is read off the count, so a run is a function of the seed and the budget.
-//   The cycle. Each cycle every move is asked, in the table's order, for its share of `cycle` nominal seconds. A
-//       move's first slice may have a length of its own (`first`: the class knows what a first state costs), given
-//       as that many nominal seconds of counted work to the count. A move may be one the class makes at most once
-//       (`once`: after its first slice it is never asked again, and its share goes to the others), and a move may
-//       be one for the class's first state only (`until_fall`: it is not asked once a slice has lowered the best).
-//   The share. A move's gain is the rate at which its slices lower the best: its falls (one for a slice that lowered
-//       it, none for one that did not) over the time it held the run (the nominal seconds of the slices the cycle sized
-//       for it, a balance paid taken off, or what a slice took when it ran past that), each smoothed by halves, and
-//       the one over the other: a ratio of the two sums, so a fall weighs one fall whatever its slice's length (a mean
-//       of per-slice rates would make a fall in a short slice count as a high rate, and a move held at a small share
-//       has short slices). The time is the time held, not only the time taken: a share is a claim on the cycle, and a
-//       slice that ends early does not hand the rest to the others in that cycle (their slices were sized before it
-//       ran), so what is rated is the return on the time reserved, and a slice that runs past it held the run longer.
-//       A slice that does no work is then a slice without a fall over its whole claim, not a rate over no time. It
-//       starts as one fall at the level it joins (the moves of its group's mean gain, else all moves', else one fall a
-//       parity time, the cycle over the groups): Laplace's add-one, its credit until its first slice, whenever it starts.
-//       The falls are counted, not sized: the size of a fall shrinks by orders of magnitude over a run, so a credit
-//       in the cost's unit lets one early fall (a descent from a start any move would make) outweigh every later one
-//       for the whole run, and no unit of the cost sets the scale at which moves should be compared. A count has no
-//       unit, and needs no start-up gain in the cost's unit. Its start is a count too: a credit that started at none
-//       would let one fall take a move from the floor to the whole share, a weight no single observation carries;
-//       one prior fall, the least a count can be, gives the first real fall the weight of one more, no more. Its
-//       share is its gain over the sum of all the moves', with a floor under every move (1 / 4n: an eighth for two
-//       moves, so the other has at most seven eighths); the last move of the table has what the others leave.
-//       The shares do not depend on how a class cuts its work into moves. Moves that work one state of the class (one
-//       kernel, the steps of one side) name one `group`, and the cycle is shared between the groups first, each group's
-//       gain the summed falls over the summed time held of its moves sliced in the cycle just made (the group rated as a
-//       move is, however it is cut), then within a group between its moves by their gains (floor 1 / 4k for k moves).
-//       The first cycle is equal between the groups, then between a group's moves. In a cycle a group's part goes to its
-//       moves that are asked (not stalled, ready, not gone), split between them by their own gains: a move not asked
-//       makes no claim, and its gain, which no slice updates, says nothing of the cycle; only a group with none asked
-//       leaves its part to the others. A move with no group is a group of its own: then this is the share above.
-//   The hand-over. A best is offered to a move at its first slice and whenever the best has fallen by another move's
-//       slice since the move last took it or itself lowered it; an offer declined is made again at the move's next
-//       slice, until the move takes it or lowers the best itself. A best the move made is never offered back to it: it
-//       is behind the move, and taking it would undo the move's own way from it. take() is on
-//       the slice's clock, but at most half of the slice: where the hand-over is longer than a short slice, the slice
-//       would hold no move at all whenever another move had improved, the move would show no gain and keep the floor
-//       for the whole run. A move with a hand-over is given a count of work (the hand-over's cost is taken from it);
-//       a move without one is given the time the cycle allots.
-//   The opening. A move may name the step it must make before it can go on, one it cannot cut and that a slice too
-//       short for it leaves undone (`opening`: its count, read before each of its slices; NULL or 0: none). Such a
-//       step is not begun when it cannot end before the slice's `until` (the class's rule), so a move whose step is
-//       longer than its share would never make it. The loop adds the step to the slice: the step does not take the
-//       move's share, and the move goes on past it in the same slice. The step's count is the class's to know (a
-//       restart's start, a pass over the formula) or to bound (a step a slice cut once is named again at twice what it
-//       took, so a step of unknown count is made after a few slices, in at most twice its count wasted). The opening
-//       is added to the move's share of the cycle; the move's least slice bounds the sum from below, not the share
-//       alone, so a step longer than the least is not paid twice. It is the cycle's: a slice the class makes outside
-//       the cycle (loop_slice called before loop_run, its length the class's) is as asked, and the cap on the cycle,
-//       which does not bound such a slice, is not undone by an opening added to it. Nor is it added to a move's first
-//       slice: there the step is the move's first start, and a move that comes first in the cycle would, with it, run
-//       ahead of the moves after it by the whole step before any of them has had its slice (the first falls, and the
-//       hand-over they make, would be set by the table's order and the step's length); the move makes what its share
-//       holds, and its next slice names the rest.
-//   The move that cannot be cut. A slice may end late: a move whose step is a whole restart ignores `until`. With
-//       `carry` set the loop keeps a balance for each move, what it took beyond what it was given over all its
-//       turns: a slice is shortened by the balance, and a move whose balance covers the whole of its next slice sits
-//       that turn out. Over the run every move has its share of the work, and the longest uncuttable step sets the
-//       real length of a cycle (the rule "the next pull to the move furthest behind its share", in cycles). With
-//       carry 0 a late end is forgiven at once (the Max-SAT cycle's way).
-//   The stall. A move is stalled when it says so after a slice, or, with `patience` set, when that many of its
-//       slices in a row brought nothing. It is then not asked, and its share of the cycle goes to the moves that are,
-//       until the best has fallen by another move's slice (the hand-over gives it the new state) or until the work
-//       since is `back` times what its last slice took, `back` doubling at every return that brings nothing and
-//       going back to one at a gain of its own. When every move is stalled, the one whose wait is shortest is
-//       asked again at once (the waits go on doubling, so the loop spends less and less on moves that bring
-//       nothing, and never stops before the budget); with `giveup` the loop ends instead (LOOP_STALLED) and what a
-//       fresh start is, is the class's. A wait is a count of work: when a move is out at the end of the second
-//       cycle in a row in which the moves asked did no work, the clock would never reach its wait, so the moves out
-//       are asked again rather than the loop ending (once in an idle stretch). A stalled move whose only partners do
-//       no work is then asked again at every idle stretch: there the loop no longer spends less and less on it, since
-//       nothing else can use the time.
-//   The end. The count reaching `end`, or stop() (the class's target reached, its optimum proven, a wall deadline),
-//       both read at the top of a cycle: a cycle that began is finished, every move seeing the end in its own slice,
-//       whose `until` is never past `end` (a slice asked for after the end is given none); with `midstop`, stop() is
-//       read before every slice, for moves that do not know the class's target. A move that can run only at times
-//       says so through `ready`: one not ready is passed over that cycle.
-//   The fall log. Off unless a caller opens it (pfa_loop_log): every slice of every loop then writes one line, for
-//       readers of a run (which move fell when, what it was given and took, the share it held). The loop's choices
-//       never read it.
-//   The lanes. A class may open its table again as a lane: fresh copies of its moves (new handles, a generator of
-//       their own) in the same table, under the same clock and the same shares (pfa_loop_lanes; off unless the class
-//       gives `open`). A lane's credit counts the falls of its own best, not the common best's (a fresh lane climbs
-//       from a start every older lane is below, and would show no fall), read through the class's `fell`; the
-//       hand-over, the stall and the fall log go on counting the common best's. The newest lane is read at every
-//       cycle's top: when it has gone without a fall of its own for as much work as it took to reach its last one (its
-//       slices' work W since it opened, at least twice F, W at the end of that fall's slice), the next lane opens, its
-//       moves joining at the others' level as any move does. The table's size bounds the lanes. With `cross` 0 a fall
-//       is offered to the moves of its own lane only, and new lanes have no hand-over: lanes never pass a best; with
-//       `cross` 1 the hand-over is as above, across lanes.
-// The defaults of loop_init() are the Max-SAT cycle's (maxsat_loop.c: the flips, the conflict-driven moves and the
-// fold): a cycle of 4 nominal seconds, halves for the smoothing, no ledger, no patience.
+//   The cycle. Each cycle every move is asked, in table order, for its share of `cycle` nominal seconds. `first`: the
+//       length of a move's first slice; `once`: asked at most once; `until_fall`: asked only until the best first falls.
+//   The share. A move's gain is its falls (1 per slice that lowered the best, not sized) over the nominal seconds it held
+//       the run (its slice as the cycle sized it, less a balance paid, or what it took when more), both sums smoothed by
+//       halves. A move starts with one fall at the level it joins: the mean gain of its group, else of all moves, else the
+//       number of groups over the cycle. Shares are proportional to gains with a floor of 1 / 4n; the last move takes what
+//       the others leave. Moves naming the same `group` work one state: the cycle is split between groups first (a group's
+//       gain its summed falls over its summed time), then within a group (floor 1 / 4k). A group's part goes to its moves
+//       that are asked; only a group with none asked leaves its part to the others. The first cycle is equal.
+//   The hand-over. A best is offered to a move at its first slice and whenever another move's slice has lowered it since
+//       the move last took it or lowered it itself; a declined offer is made again at the next slice. take() runs on the
+//       slice's clock, but leaves at least half of the slice to the move.
+//   The opening. `opening` (NULL or 0: none) gives the count of a step the move cannot cut and must make before it can go
+//       on. Inside loop_run it is added to every slice but the first, on top of the share; `least` bounds the sum below.
+//   The carry. With `carry` set, work a slice takes past what it was given is a balance taken off the move's next slices;
+//       a move whose balance covers a whole slice sits that turn out. With carry 0 a late end is forgiven.
+//   The stall. A move is stalled when stalled() says so or, with `patience`, after that many slices in a row without a
+//       fall. It is not asked until another move lowers the best or the work since reaches `back` times its last slice's
+//       (`back` doubles at each return that brings nothing, and resets at a fall of its own). When every move is stalled,
+//       the one with the shortest wait is asked again, or with `giveup` the loop ends (LOOP_STALLED). After two cycles in
+//       a row with no work done the stalled moves are asked again, once; idle again, the loop ends.
+//   The end. The count reaching `end`, or stop(), read at the top of each cycle (with `midstop`, before every slice); no
+//       slice runs past `end`. A move whose `ready` says no is passed over that cycle.
+//   The fall log. pfa_loop_log() opens it: one line per slice; the loop never reads it.
+//   The lanes. A class may open fresh copies of its moves as a lane (pfa_loop_lanes; `open`), under the same clock and
+//       shares. A lane's credit counts the falls of its own best (the class's `fell`). The newest lane is read at each
+//       cycle's top: once its work W since opening is at least twice F (W at its last own fall), the next lane opens. With
+//       `cross` 0 a fall is offered only to its own lane and new lanes have no hand-over; with 1, across lanes.
+// loop_init()'s defaults are the Max-SAT cycle's (maxsat_loop.c): a cycle of 4 nominal seconds, no carry, no patience.
 #ifndef PFA_LOOP_C
 #define PFA_LOOP_C
 #include <math.h>
@@ -127,55 +58,53 @@ typedef struct LoopMove {
     int (*stalled)(void *ctx);
     double least;                 // the shortest slice the move is ever asked for, in nominal seconds (0: none)
     double first;                 // the length of its first slice, in nominal seconds (0: its share of the cycle)
-    int once;                     // asked at most once (a step that has nothing to give a second time)
+    int once;                     // asked at most once
     int until_fall;               // asked only while no slice has lowered the best (a way to a first state)
-    int (*ready)(void *ctx);      // NULL: always; else the class's word, read once a cycle, that the move can run now: a
-                                  // move not ready is passed over that cycle (its share to the others, its stall's books
-                                  // as they are), and when no move can run, the loop ends (LOOP_STALLED)
-    uint64_t (*opening)(void *ctx);   // NULL: none; else the count of the step the move must make before it can go on,
-                                  // which it cannot cut (the opening, above): added to its slice
-    int group;                    // 0: a group of its own; else the moves naming the same group work one state of the
-                                  // class (one kernel), and share one part of the cycle (the share, above)
-    int lane;                     // the lane it belongs to (0: the class's own table; the lanes, above)
+    int (*ready)(void *ctx);      // NULL: always; else read once a cycle: 0 passes the move over that cycle; when no
+                                  // move can run, the loop ends (LOOP_STALLED)
+    uint64_t (*opening)(void *ctx);   // NULL: none; else the count of the uncuttable step the move must make before it
+                                  // can go on (the opening, above)
+    int group;                    // 0: a group of its own; else the moves naming the same group work one state and
+                                  // share one part of the cycle
+    int lane;                     // the lane it belongs to (0: the class's own table)
     // the loop's own
     double gain, share;           // the smoothed gain per nominal second; the share of the cycle now
-    double fsum, gsum, join;      // the falls and the seconds held, smoothed by halves: gain = fsum / gsum (gsum 0: no slice yet); the prior's rate set at the cycle's top
+    double fsum, gsum, join;      // falls and seconds held, smoothed by halves: gain = fsum / gsum (gsum 0: no slice yet); the join level set at the cycle's top
     uint64_t used, debt;          // the work of its slices in all; what it took beyond what it was given (carry)
     uint64_t cyc;                 // the work of its slices in the cycle under way (and, at its end, in the cycle just made)
     long slices, sat_out, takes;  // slices made, turns passed over, hand-overs taken
     int offer, dry, cs;           // the best is on offer to it; its slices in a row without a gain; its slices in the cycle under way (at its end, the cycle just made)
     int notready;                 // ready() said no at the top of this cycle
-    int out; uint64_t out_at, wake; double back;   // stalled: the count of falls of the best then, the count at which it is asked again, the factor of that wait
+    int out; uint64_t out_at, wake; double back;   // stalled: the count of falls then, the count at which it is asked again, the wait's factor
 } LoopMove;
 
 typedef struct Loop {
-    uint64_t (*clock)(void *ctx); // the work counted so far, by every kernel of the class and by the class's own passes
+    uint64_t (*clock)(void *ctx); // the work counted so far, by every kernel of the class and by its own passes
     int (*stop)(void *ctx);       // nonzero: the run is over for a reason of the class's (NULL: never)
     void *ctx;
     double unit, cycle;           // counts of work in a nominal second; nominal seconds of a cycle (INFINITY: one slice each, uncut)
-    int carry, patience;          // late ends are taken off the next slices; slices in a row without a gain that make a stall (0: the kernel's sign alone)
-    int midstop;                  // stop() is read before every slice, not only at the top of a cycle (0: the Max-SAT cycle's way)
+    int carry, patience;          // late ends are taken off the next slices; slices in a row without a gain that make a stall (0: stalled() alone)
+    int midstop;                  // stop() is read before every slice, not only at the top of a cycle
     int giveup;                   // every move stalled ends the loop (LOOP_STALLED); 0: the move whose wait is shortest is asked again at once
     uint64_t end;                 // the count the run ends at (UINT64_MAX: none)
     LoopMove *moves; int n;
     uint64_t falls;               // slices in which the best fell
     long paid;                    // turns sat out that paid some of a balance (carry): progress, though the clock does not move
-    int cycling;                  // loop_run is under way: a move's opening is added to its slices there, not to a slice the class makes outside the cycle
+    int cycling;                  // loop_run is under way: openings are added to slices only then
     int grouped;                  // the class names groups (loop_groups): the cycle's parts are handed out by group
-    long log_id, log_cycle;       // the fall log's number for this loop (its order in the process) and the cycle under way (0: before loop_run)
+    long log_id, log_cycle;       // the fall log's number for this loop and the cycle under way (0: before loop_run)
     int (*lane_open)(void *ctx, int lane);   // NULL: no lanes; else the class opens lane `lane` (0: declined, no more lanes)
-    int (*lane_fell)(void *ctx, int move);   // the class's word that the move's last slice lowered its lane's own best
-    int nb, lanes, cap, cross;    // moves a lane, lanes open, the table's room, the hand-over across lanes (the lanes, above)
+    int (*lane_fell)(void *ctx, int move);   // nonzero: the move's last slice lowered its lane's own best
+    int nb, lanes, cap, cross;    // moves a lane, lanes open, the table's room, the hand-over across lanes
     uint64_t lane_w[16], lane_f[16], lane_at[16]; long lane_falls[16];   // per lane: W, F, the clock at its opening, its own falls
 } Loop;
 
-// The fall log (above): NULL, off. pfa_loop_log(path) opens `path` for appending (one path per process: several
-// processes appending to one file can interleave), pfa_loop_log(NULL) closes it. One line a slice, after the slice's
-// books: the loop, the cycle (0: a slice the class made before the cycle), the move's index in the table and its name,
-// the clock at the slice's start, the nominal seconds asked, the cycle's nominal seconds, the count given (before a
-// balance and the hand-over), the count taken, 1 if the best fell in the slice and 0 if not, how far it fell (the
-// class's unit), the move's share as the shares last set it, its credit after the slice, and the process CPU seconds the
-// slice took (clock(), read only while the log is open: a move's price is its CPU over its counts taken, read from the log).
+// The fall log: NULL, off. pfa_loop_log(path) opens `path` for appending (one path per process: several processes
+// appending to one file can interleave), pfa_loop_log(NULL) closes it. One line a slice: the loop, the cycle (0: a slice
+// before loop_run), the move's index and name, the clock at the slice's start, the nominal seconds asked, the cycle's
+// nominal seconds, the count given (before a balance and the hand-over), the count taken, whether the best fell, how far
+// (the class's unit), the move's share, its credit after the slice, and the process CPU seconds the slice took (clock(),
+// read only while the log is open).
 static FILE *loop_log; static long loop_log_loops;
 void pfa_loop_log(const char *path) {
     if (loop_log) { fclose(loop_log); loop_log = NULL; }
@@ -211,19 +140,16 @@ static uint64_t loop_until(const Loop *L, uint64_t w1, double ask) {
     return c;
 }
 
-// Whether a step that cannot be cut, of `cost` counts, begun when a clock reads `at`, would end past `end` (UINT64_MAX:
-// no end): the one test of "not begun past the run's end", for the loop's slices and for the steps inside a class's
-// kernels, each in the kernel's own count. A step of no count is past only once the clock is past the end.
+// Whether an uncuttable step of `cost` counts, begun when a clock reads `at`, would end past `end` (UINT64_MAX: no
+// end); for the loop's slices and for the steps inside a class's kernels. A step of no count is past only once the
+// clock is past the end.
 static inline int loop_past(uint64_t at, uint64_t end, uint64_t cost) { return end != UINT64_MAX && (at > end || end - at < cost); }
 
-// One slice of move m, asked for `ask` nominal seconds: the hand-over, then the move, then the books (the gain
-// smoothed, the work, the balance, the offer to the others, the stall). Returns the gain of the slice. Also the
-// class's way to make a slice outside the cycle (a first state that is one move's own).
 // A move that is never asked again: made once already, or for a first state when the best has fallen.
 static inline int loop_gone(const Loop *L, const LoopMove *m) { return (m->once && m->slices > 0) || (m->until_fall && L->falls > 0); }
 static inline int loop_same(const LoopMove *a, const LoopMove *b) { return a == b || (a->group > 0 && a->group == b->group); }
-// The level a move joins at (the share, above: the others'); its credit, that level before its first slice, its gain after,
-// and a stalled move's no higher than the level it returns to (loop_back makes that its record: it joins as a new move).
+// The level a move joins at (the share, above). A move's credit: that level before its first slice, its gain after, and
+// for a stalled move no higher than the level (loop_back makes that its gain on return).
 static double loop_level(const Loop *L, const LoopMove *m) {
     double sg = 0, sa = 0; int kg = 0, ka = 0, ng = 0;
     for (int i = 0; i < L->n; i++) { const LoopMove *q = &L->moves[i]; int j = 0; while (j < i && !loop_same(&L->moves[j], q)) j++; ng += j == i;
@@ -232,16 +158,18 @@ static double loop_level(const Loop *L, const LoopMove *m) {
 }
 static inline double loop_credit(const Loop *L, const LoopMove *m) { return m->gsum <= 0 ? loop_level(L, m) : m->out ? fmin(m->gain, loop_level(L, m)) : m->gain; }
 static void loop_back(const Loop *L, LoopMove *m) { double l = loop_credit(L, m); m->out = 0; m->wake = 0; if (m->gsum > 0 && l < m->gain) { m->gain = l; m->fsum = l * m->gsum; } }
+// One slice of move m, asked for `ask` nominal seconds: the hand-over, then the move, then the books (the gain
+// smoothed, the work, the balance, the offer to the others, the stall). Returns the gain of the slice. Also the
+// class's way to make a slice outside the cycle.
 static double loop_slice(Loop *L, LoopMove *m, double ask) {
-    double want = fmax(m->least, ask + (m->opening && L->cycling && m->slices ? (double)m->opening(m->ctx) / L->unit : 0));   // (the best's cost before the slice is no longer read: a fall is counted, not sized)
+    double want = fmax(m->least, ask + (m->opening && L->cycling && m->slices ? (double)m->opening(m->ctx) / L->unit : 0));
     clock_t c0 = loop_log ? clock() : 0;   // the slice's CPU, for the log only
     uint64_t w0 = L->clock(L->ctx), now = w0, until, given, held;   // now: the clock after the hand-over, when there is one; held: the slice's count after a balance (the credit's time)
     if (m->take) {
         // a count of work, the hand-over's cost taken from it, but half of it left to the move whatever that cost
         uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
         given = w;
-        // a balance is paid with the whole turn the cycle offers: near the end of the budget, a turn first cut to what
-        // is left would pay a little at a time, for as many empty cycles as the balance is long
+        // a balance is paid with the whole turn, before it is cut to what is left of the budget
         if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid += w > 0; return 0; } w -= m->debt; }   // a turn that pays nothing (a slice of no work) is not progress
         held = w;
         if (L->end - w0 < w) w = L->end - w0;
@@ -252,8 +180,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         else if (L->end - now < left) left = L->end - now;
         until = now + left;
     } else if (m->first > 0 && m->slices == 0) {
-        // the first slice: `first` nominal seconds as a count, to the count (the time the cycle allots is read off
-        // the clock in nominal seconds, and can end a count past it)
+        // the first slice: `first` nominal seconds as an exact count
         uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
         given = w;
         if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid += w > 0; return 0; } w -= m->debt; }
@@ -274,7 +201,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     uint64_t took = L->clock(L->ctx) - w0;
     int own = L->lane_open ? L->lane_fell(L->ctx, (int)(m - L->moves)) : gain > 0;
     if (L->lane_open) { L->lane_w[m->lane] += took; if (own) { L->lane_f[m->lane] = L->lane_w[m->lane]; L->lane_falls[m->lane]++; } }
-    {   double g = (double)(took > held ? took : held) / L->unit;   // the time the move held the run: its slice as the cycle sized it (its opening and hand-over included, a balance paid taken off), or what it took when it ran past that
+    {   double g = (double)(took > held ? took : held) / L->unit;   // the time the move held the run: its slice as sized (a balance paid taken off), or what it took when more
         if (g > 0) {   // a slice of no time (a hand-over's slice whose count rounds to none) is no evidence: nothing is updated
             if (m->gsum == 0) { double j = m->join > 0 ? m->join : loop_level(L, m); m->fsum = 1.0; m->gsum = 1.0 / j; }   // the start: one fall at the level it joins
             m->fsum = 0.5 * m->fsum + 0.5 * (own ? 1.0 : 0.0);   // a fall counted, not sized (its lane's own with lanes)
@@ -300,10 +227,9 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     return gain;
 }
 
-// The shares from the gains: each move's gain over the sum (equal while all are zero; nothing under them), every one but
-// the last within the floor 1 / 4n and what the others' floors leave, the last with the rest. With more than two moves the
-// clipped shares of the first n - 1 can leave the last under its floor; they are then scaled down to leave it the floor.
-// The shares of n parts from their gains g, into s (the rule above for one level).
+// The shares of n parts from their gains g, into s: each gain over the sum (equal while all are zero), every part but the
+// last clipped to [1 / 4n, what the others' floors leave], the last the rest; when the first n - 1 leave the last under
+// its floor, they are scaled down to leave it the floor.
 static void loop_split(int n, const double *g, double *s) {
     double sum = 0, lo = 1.0 / (4 * n), hi = 1.0 - (n - 1) * lo, head = 0;
     for (int i = 0; i < n; i++) sum += g[i];
@@ -357,22 +283,15 @@ static void loop_lane(Loop *L) {
     loop_shares(L);
 }
 
-// The fewest cycles a run of two moves or more is cut into. The first cycle runs at equal shares in the table's order
-// (no move has a credit yet), and from the second the counted falls set the shares. With 8 cycles the first is an
-// eighth of the run; with 4 it would be a quarter, and the table's order this cap removes would weigh again. With 16 a
-// cycle a sixteenth of a short run gives each move a slice of 1/(16 n) of it, too short to show a fall on a formula
-// whose single step is a sizeable part of the run. (Set when the start-up gain still carried weight for three cycles;
-// kept, as its other reason stands.)
+// The fewest cycles a run of two moves or more is cut into, so the first cycle (equal shares, in table order) is at
+// most that fraction of the run.
 #define LOOP_CYCLES 8
 // The loop. Returns why it ended (LOOP_*).
 static int loop_run(Loop *L) {
     L->cycling = 1;
     loop_groups(L);
     int n = L->n, idle = 0, woken = 0; long paid0;   // n: the moves now (lanes open add to it)
-    // With two moves or more, a cycle is at most an eighth of what is left of the budget when the loop starts: the
-    // first cycle, at equal shares in the table's order, is then an eighth of the run, and the measured gains set the
-    // rest, however short the budget (with a cycle longer than the run, the table's order was the schedule). A cycle of
-    // INFINITY (one uncut slice each) and a loop with no end are as they are.
+    // with two moves or more, a cycle is at most 1 / LOOP_CYCLES of the budget left (an INFINITY cycle or no end: as is)
     if (n > 1 && isfinite(L->cycle) && L->end != UINT64_MAX) {
         uint64_t now = L->clock(L->ctx);
         double span = now < L->end ? (double)(L->end - now) / L->unit : 0;
@@ -438,10 +357,8 @@ static int loop_run(Loop *L) {
             loop_back(L, w);
             continue;
         }
-        // two cycles in a row in which no move counted any work and no balance was paid: nothing more can happen (a
-        // cycle in which every move sits out its balance is not idle: the balances fall, and a move works again).
-        // Unless a move is out: its wait is a count of work, which an idle clock never reaches, so the moves out are
-        // asked again, once in an idle stretch (until the clock moves); idle again after that, the loop ends.
+        // two cycles in a row with no work counted and no balance paid: the stalled moves (whose waits an idle clock
+        // never reaches) are asked again, once per idle stretch; idle again after that, the loop ends
         if (L->clock(L->ctx) == at_top && L->paid == paid0 && ++idle >= 2) {
             int woke = 0;
             if (!woken) for (int i = 0; i < n; i++) { LoopMove *m = &L->moves[i]; if (m->out && !loop_gone(L, m)) { loop_back(L, m); woke = 1; } }
@@ -454,10 +371,8 @@ static int loop_run(Loop *L) {
     }
 }
 
-// The same loop for a caller that is not C (pfa/anneal.py through ctypes, its moves Python functions): the table as
-// arrays of the three functions, the contexts NULL (a Python function carries its own). least and first may be NULL;
-// giveup: every move stalled ends the loop (LOOP_STALLED), its fresh start the caller's (0: the shortest wait is asked).
-// out, when given, receives per move its work, slices, turns passed over, hand-overs taken, last share and gain
+// The same loop for a caller through ctypes (pfa/anneal.py, its moves Python functions): the table as arrays of the
+// three functions, the contexts NULL. least and first may be NULL. out, when given, receives per move its work, slices, turns passed over, hand-overs taken, last share and gain
 // (6 doubles a move). Returns why the loop ended.
 // pfa_loop_lanes: the same with lanes (above). The table has room for `cap` moves, the first n the class's own (lane
 // 0); the slots of lane k, [k n, (k + 1) n), are filled by open(NULL, k) before the loop asks them. fell(NULL, i): move
@@ -474,7 +389,7 @@ int pfa_loop_lanes(uint64_t (*clock)(void *), int (*stop)(void *), double unit, 
     loop_init(&L, clock, stop, NULL, unit, end, mv, n);
     L.cycle = cycle; L.carry = carry; L.patience = patience; L.giveup = giveup; L.midstop = 1;
     if (open) { L.lane_open = open; L.lane_fell = fell; L.nb = n; L.lanes = 1; L.cap = cap; L.cross = cross; }
-    for (int i = 0; i < n; i++) mv[i].gain = 0;   // a count needs no start-up gain (the share, above)
+    for (int i = 0; i < n; i++) mv[i].gain = 0;
     int why = loop_run(&L);
     for (int i = 0; out && i < L.n; i++) {
         double *o = out + 6 * i;

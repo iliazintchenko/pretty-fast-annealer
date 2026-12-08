@@ -3,9 +3,8 @@
 // (fold_one.c, pfa_fold_nested). Two tours are shrunk to the cities at which they differ, the common paths between
 // them collapsed; a block is a run of cities that is a path in both tours with the same two ends; the shorter of its
 // two paths replaces the longer, smallest blocks first, until no block is left; the shorter of the two tours so
-// improved is expanded back and returned. Where edge assembly exchanges one alternating cycle, this exchanges every
-// block whose two readings differ, independently. The class's regions are the blocks, one a level: the smallest the
-// search finds (blocks of one size resolved in the order of the search), so the exchanges are IPT's.
+// improved is expanded back and returned. The class's regions are the blocks, one a level: the smallest the search
+// finds (blocks of one size resolved in the order of the search).
 #include "fold_one.c"
 static double ipt_sum(const double *c, int m, int from, int count) {
     double s = 0.0;

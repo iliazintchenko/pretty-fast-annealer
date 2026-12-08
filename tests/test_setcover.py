@@ -1,20 +1,6 @@
-"""setcover() (round 68; the society's Loop seat; S/loop/r82/READ_sc68.txt: the exact presolve, then maxsat()'s loop on the
-kernel, then the lift, as the line sc68 ran it as arm S2):
-(A) the kernel's clauses built without a loop (_setcover_clauses) equal to _clauses(hard + soft, ...) array for array, on
-random kernels, unit and weighted;
-(B) the presolve is exact: on small random instances the optimum by enumeration equals the fixed columns' cost plus the
-kernel's optimum by enumeration, and the kernel's optimal cover lifted is a cover of the instance; THE CONTROL: the presolve's
-mutant (row domination removing the dominating row) must break that on at least one instance;
-(C) setcover() returns a cover, its cost equal to its columns' costs, and on small instances the optimum, through the
-exchange second half where the gate admits it (round 78: the count of those runs is printed);
-(D) a run is a function of the seed and the budget;
-(E) setcover() equals the composition the line ran (the presolve, anneal._clauses on the kernel's lists, pfa_maxsat_solve)
-at the same seed and budget, cover for cover: with SETCOVER_SWAP = 0 on every instance, and with the exchange on where the gate
-refuses (round 78; where it admits, the composition with the exchange is test_setcover_swap.py's (D));
-(F) with SETCOVER_PRESOLVE = 0, setcover() equals maxsat() on the same hard and soft clauses, cover for cover;
-(G) degenerate inputs and the errors; (H) target.
-No data. Its first line names the pfa package it imported.
-Usage: test_setcover.py (the library on PYTHONPATH)."""
+"""setcover(): clauses, presolve and set folding against brute force, the exchange's gate, split, floor and no-loop band against their
+compositions, determinism, degenerate inputs. No data. Run: PYTHONPATH=. python3 tests/test_setcover.py"""
+import contextlib
 import ctypes
 import itertools
 import os
@@ -23,32 +9,143 @@ import numpy as np
 
 import pfa
 from pfa import anneal
-anneal.SETCOVER_PRESOLVE_FOLD = 0   # this file's compositions build the kernel with _setcover_presolve (no set folding), so it reads
-                                    # setcover() with folding off; folding's own path is tests/test_setcover_fold83.py's
-
-anneal.SETCOVER_SPLIT, anneal.SETCOVER_RATE = (1, 2), (16, 10)   # round 81: these tests read setcover() with 6951fa0's split and rate
-                                                                 # (the switch off); tests/test_setcover_split.py reads the defaults
-anneal.SETCOVER_LOOPLESS_RHO = anneal.SETCOVER_SWAP_RHO   # round 82: and no loopless band (tests/test_setcover_loopless.py reads it)
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
-rng = np.random.default_rng(6801)
+BIG = 1 << 62   # a budget no floor refuses
 
 
-def instance(m, n, dens, wmax):
-    """m rows over n columns, each row at least one column, each column in some row; costs 1..wmax"""
-    A = rng.random((m, n)) < dens
+@contextlib.contextmanager
+def pinned(**switches):
+    """anneal's switches set for the block; every SETCOVER_* name restored after"""
+    was = {k: getattr(anneal, k) for k in dir(anneal) if k.startswith("SETCOVER_")}
+    for k, v in switches.items():
+        assert k in was, k
+        setattr(anneal, k, v)
+    try:
+        yield
+    finally:
+        for k, v in was.items():
+            setattr(anneal, k, v)
+
+
+def section(**switches):
+    """run the decorated section at once, with these switches pinned"""
+    def run(f):
+        with pinned(**switches):
+            f()
+        return f
+    return run
+
+
+def costs(g, n, wmax):
+    """costs 1..wmax drawn from g; wmax 0: unit costs, nothing drawn"""
+    return np.ones(n, dtype=np.int64) if wmax == 0 else g.integers(1, wmax + 1, n).astype(np.int64)
+
+
+def matrix(rows, n):
+    A = np.zeros((len(rows), n), dtype=bool)
+    for i, r in enumerate(rows):
+        A[i, r] = True
+    return A
+
+
+def grid(m, n, ri, cj):
+    A = np.zeros((m, n), dtype=bool)
+    A[ri, cj] = True
+    return A
+
+
+def dense(g, m, n, dens, wmax=1):
+    """m rows over n columns at density dens, each row at least one column, each column in some row: (rows, incidence, costs)"""
+    A = g.random((m, n)) < dens
     for i in range(m):
         if not A[i].any():
-            A[i, rng.integers(n)] = True
+            A[i, g.integers(n)] = True
     for j in range(n):
         if not A[:, j].any():
-            A[rng.integers(m), j] = True
-    rows = [list(np.flatnonzero(A[i])) for i in range(m)]
-    return rows, A, rng.integers(1, wmax + 1, n).astype(np.int64)
+            A[g.integers(m), j] = True
+    return [list(np.flatnonzero(A[i])) for i in range(m)], A, costs(g, n, wmax)
+
+
+def two_three(g, n, m2, m3):
+    """m2 rows of two columns and m3 of three over n columns, every column in some row"""
+    rows = [sorted(g.choice(n, 2, replace=False).tolist()) for _ in range(m2)]
+    rows += [sorted(g.choice(n, 3, replace=False).tolist()) for _ in range(m3)]
+    hit = np.zeros(n, dtype=bool)
+    for r in rows:
+        hit[r] = True
+    for j in np.flatnonzero(~hit):
+        rows.append(sorted({int(j), int(g.integers(n))}))
+    return rows
+
+
+def near_graph(g, n, m2, m3, wmax=1):
+    rows = two_three(g, n, m2, m3)
+    return rows, matrix(rows, n), costs(g, n, wmax)
+
+
+def planted(m, n, seed):
+    """m rows of 3 or 4 columns drawn from n, unit costs, from their own generator"""
+    g = np.random.default_rng(seed)
+    rows = [sorted(g.choice(n, size=int(g.integers(3, 5)), replace=False).tolist()) for _ in range(m)]
+    return rows, matrix(rows, n), np.ones(n, dtype=np.int64)
+
+
+def ds_graph(g, n, p):
+    """the closed neighbourhoods of a random graph on n vertices (each edge with probability p), plus a path through some"""
+    A = np.triu(g.random((n, n)) < p, 1)
+    for i in range(n - 1):
+        if g.random() < 0.5:
+            A[i, i + 1] = True
+    A = A | A.T
+    return [sorted([i] + np.flatnonzero(A[i]).tolist()) for i in range(n)], n
+
+
+def incidence(rows, n):
+    """(m, ri, cj): the unique (row, column) pairs, row-major"""
+    m = len(rows)
+    ln = np.array([len(r) for r in rows])
+    pairs = np.unique(np.repeat(np.arange(m), ln) * n + np.concatenate([np.asarray(r, dtype=np.int64) for r in rows]))
+    return m, pairs // n, pairs % n
+
+
+def kernel(rows, n, c):
+    m, ri, cj = incidence(rows, n)
+    return anneal._setcover_presolve(m, n, c, ri, cj)
+
+
+def gated(rows, n, c):
+    """the gate's first conditions (equal costs, short rows), at a budget no floor refuses"""
+    km, kn, kri, kcj, cols, fixed = kernel(rows, n, c)
+    return km > 0 and anneal._setcover_gate(km, kn, len(kri), c[cols], BIG)
+
+
+def band(rows, n, c):
+    K = kernel(rows, n, c)
+    return K[0] > 0 and anneal._setcover_loopless(K[0], len(K[2]), c[K[4]])
+
+
+def rho_of(rows, n, c):
+    K = kernel(rows, n, c)
+    return len(K[2]) / K[0] if K[0] else float("nan")
+
+
+def bound_of(K):
+    return anneal._setcover_swap_setup(K[0], K[1], len(K[2]))
+
+
+def nl_of(N):
+    """the loop's share at num_steps N when the exchange runs"""
+    return int(N) * anneal.SETCOVER_SPLIT[0] // anneal.SETCOVER_SPLIT[1]
+
+
+def hx_of(N):
+    """the exchange's budget at num_steps N, in its own units"""
+    return (int(N) - nl_of(N)) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1]
 
 
 def optimum(A, c):
-    """least cost cover by enumeration (n <= 12), None if none"""
+    """least cost cover by enumeration (n <= 14), None if none"""
     m, n = A.shape
     if n == 0:
         return 0 if m == 0 else None
@@ -57,153 +154,759 @@ def optimum(A, c):
     return int((masks[ok] @ c).min()) if ok.any() else None
 
 
-def incidence(rows, n):
-    m = len(rows)
-    ln = np.array([len(r) for r in rows])
-    pairs = np.unique(np.repeat(np.arange(m), ln) * n + np.concatenate([np.asarray(r, dtype=np.int64) for r in rows]))
-    return m, pairs // n, pairs % n
+def covers(A, x):
+    return bool(A[:, np.asarray(x).astype(bool)].any(axis=1).all())
 
 
-# (A) the clauses
-for t in range(200):
-    km, kn = int(rng.integers(1, 40)), int(rng.integers(1, 40))
-    rows, A, kc = instance(km, kn, 0.15, 1 if t % 2 else 9)
-    _, kri, kcj = incidence(rows, kn)
-    got = anneal._setcover_clauses(km, kn, kri, kcj, kc)
-    hard = [[j + 1 for j in r] for r in rows]
-    soft = [[-(j + 1)] for j in range(kn)]
-    want = anneal._clauses(hard + soft, [0] * km + kc.tolist())
-    for g, w, name in zip(got[:3], want[:3], ("off", "lits", "weights")):
-        assert g.dtype == w.dtype and np.array_equal(g, w), f"(A) case {t}: {name} differs"
-    assert got[3] == want[3], f"(A) case {t}: the variable count differs"
-print("(A) the kernel's clauses equal to _clauses on 200 random kernels, unit and weighted")
-
-# (B) the presolve is exact, and its mutant is caught
-caught, fired = 0, 0
-for t in range(300):
-    m, n = int(rng.integers(1, 11)), int(rng.integers(1, 11))
-    rows, A, c = instance(m, n, 0.3, 1 if t % 3 == 0 else 5)
-    _, ri, cj = incidence(rows, n)
-    opt = optimum(A, c)
-    for mutant in (0, 1):
-        km, kn, kri, kcj, cols, fixed = anneal._setcover_presolve(m, n, c, ri, cj, mutant=mutant)
-        K = np.zeros((km, kn), dtype=bool); K[kri, kcj] = True
-        kopt = optimum(K, c[cols])
-        exact = kopt is not None and int(c[fixed].sum()) + kopt == opt
-        if kopt is not None:   # the kernel's optimal cover, lifted, must cover the instance
-            masks = ((np.arange(2 ** kn)[:, None] >> np.arange(kn)) & 1).astype(bool) if kn else np.zeros((1, 0), dtype=bool)
-            okk = [mk for mk in masks if (K[:, mk].any(axis=1)).all() and int(c[cols][mk].sum()) == kopt] if km else [masks[0]]
-            x = fixed.copy(); x[cols[okk[0]]] = True
-            exact = exact and bool(A[:, x].any(axis=1).all())
-        if mutant == 0:
-            assert exact, f"(B) case {t}: the presolve is not exact (opt {opt}, fixed {int(c[fixed].sum())}, kernel {kopt})"
-        else:
-            fired += 1
-            caught += not exact
-assert caught > 0, "(B) THE CONTROL: the presolve's mutant was never caught: the exactness test is blind"
-print(f"(B) the presolve exact on 300 small instances; its mutant caught on {caught} of {fired}")
-
-# (C) covers, their costs, the optimum on small instances (round 78: through the exchange where the gate admits it)
-c_swap = 0
-for t in range(200):
-    m, n = int(rng.integers(1, 13)), int(rng.integers(1, 13))
-    rows, A, c = instance(m, n, 0.3, 1 if t % 2 else 7)
-    anneal.SETCOVER_SWAP_LAST[0] = None
-    cost, x = pfa.setcover(rows, c, num_steps=20_000_000, seed=t, columns=n)
-    c_swap += anneal.SETCOVER_SWAP_LAST[0] is not None
-    x = np.asarray(x).astype(bool)
-    assert A[:, x].any(axis=1).all(), f"(C) case {t}: not a cover"
-    assert cost == int(c[x].sum()), f"(C) case {t}: the cost is not the cover's"
-    assert cost == optimum(A, c), f"(C) case {t}: {cost} against the optimum {optimum(A, c)}"
-print(f"(C) setcover() a cover at its own cost, and the optimum, on 200 small instances ({c_swap} of them through the exchange "
-      f"second half)")
-
-# (D) a function of the seed and the budget
-rows, A, c = instance(300, 600, 0.01, 9)
-r1 = pfa.setcover(rows, c, num_steps=50_000_000, seed=5, columns=600)
-r2 = pfa.setcover(rows, c, num_steps=50_000_000, seed=5, columns=600)
-assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "(D) the same seed and budget gave different covers"
-print("(D) the same seed and budget, the same cover")
+def same(got, cost, x):
+    return got[0] == cost and np.array_equal(np.asarray(got[1]).astype(bool), np.asarray(x).astype(bool))
 
 
-# (E) the composition the line ran (sc68's arm S2, without its CPU deadline)
-def composed(rows, n, c, num_steps, seed):
-    m, ri, cj = incidence(rows, n)
-    km, kn, kri, kcj, cols, fixed = anneal._setcover_presolve(m, n, c, ri, cj)
+def arrays_same(a, b):
+    return len(a) == len(b) and all(np.asarray(x).dtype == np.asarray(y).dtype and np.array_equal(x, y) for x, y in zip(a, b))
+
+
+def first_half(rows, n, c, N, seed, target=0, proof=None):
+    """the loop alone at N units (presolve, _setcover_clauses, pfa_maxsat_solve): (cost, x as bool, the kernel, the kernel cover or
+    None, the seed's draw); proof, a list when given, gets the loop's "proven optimal" flag (its stats[3])"""
+    km, kn, kri, kcj, cols, fixed = kernel(rows, n, c)
     x = fixed.copy()
+    K = (km, kn, kri, kcj, cols, fixed)
     if km == 0:
-        return int(c[x].sum()), x
+        return int(c[x].sum()), x, K, None, None
     kc = c[cols]
-    order = np.argsort(kri, kind="stable"); starts = np.searchsorted(kri[order], np.arange(km + 1))
-    hard = [(kcj[order][starts[i]:starts[i + 1]] + 1).tolist() for i in range(km)]
-    soft = [[-(j + 1)] for j in range(kn)]
-    off, lits, w, nv = anneal._clauses(hard + soft, [0] * len(hard) + kc.tolist())
-    nv = kn
-    nh = int(np.count_nonzero(w == 0))
+    off, lits, w, nv = anneal._setcover_clauses(km, kn, kri, kcj, kc)
     best, st = np.zeros(max(nv, 1), dtype=np.uint8), np.zeros(20)
     r = int(np.random.default_rng(seed).integers(1, 2**63))
-    unit = int(w[nh])
-    if np.all(w[nh:] == unit):
-        ret = anneal._lib.pfa_maxsat_solve(nv, len(w), nh, off, lits, None, num_steps, 0.0, 0, r, 0, best, None, 0, st)
+    kt = max(int(target) - int(c[fixed].sum()), 0)
+    unit = int(kc[0])
+    if np.all(kc == unit):
+        cost = anneal._lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, int(N), 0.0, kt // unit, r, 0, best, None, 0, st)
     else:
-        sw = np.ascontiguousarray(w[nh:], dtype=np.int64)
-        ret = anneal._lib.pfa_maxsat_solve(nv, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), num_steps, 0.0, 0, r, 0, best, None, 0, st)
-    assert ret >= 0
-    x[cols[best[:kn].astype(bool)]] = True
-    return int(c[x].sum()), x
+        sw = np.ascontiguousarray(kc, dtype=np.int64)
+        cost = anneal._lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(N), 0.0, kt, r, 0, best,
+                                            None, 0, st)
+    if proof is not None:
+        proof.append(bool(st[3]))
+    if cost < 0:
+        return -1, x, K, None, r
+    kx = best[:kn].astype(bool)
+    x[cols[kx]] = True
+    return int(c[x].sum()), x, K, kx, r
 
 
-e_on = 0
-for t, (m, n, d, wmax) in enumerate([(300, 600, 0.01, 1), (300, 600, 0.01, 9), (2000, 3000, 0.002, 1), (1000, 400, 0.01, 20)]):
-    rows, A, c = instance(m, n, d, wmax)
-    want = composed(rows, n, c, 30_000_000, 11 + t)
-    _, ri, cj = incidence(rows, n)
-    km, kn, kri, kcj, cols, fixed = anneal._setcover_presolve(m, n, c, ri, cj)
-    on = km > 0 and anneal._setcover_gate(km, kn, len(kri), c[cols], 30_000_000 - 30_000_000 // 2)   # the gate setcover() will ask
-    e_on += int(bool(on))
-    for sw in (0, 1):
-        anneal.SETCOVER_SWAP = sw
-        got = pfa.setcover(rows, c, num_steps=30_000_000, seed=11 + t, columns=n)
-        if sw == 0 or not on:
-            assert got[0] == want[0] and np.array_equal(np.asarray(got[1]).astype(bool), want[1]), \
-                f"(E) case {t}, SETCOVER_SWAP = {sw}: not the line's composition"
-    anneal.SETCOVER_SWAP = 1
-print(f"(E) setcover() equal to the line's composition (presolve, _clauses, pfa_maxsat_solve) on 4 instances, cover for cover, with "
-      f"SETCOVER_SWAP = 0 on all and with the exchange on where the gate refuses ({4 - e_on} of 4; the {e_on} it admits are "
-      f"test_setcover_swap.py's (D))")
+def swap(K, start, r, budget, target=0):
+    """pfa_setcover_swap on the kernel K from start (bool over the kernel's columns, or None): (size, kernel cover, its 13 stats)"""
+    km, kn, kri, kcj, cols, fixed = K
+    kb, st = np.zeros(kn, dtype=np.int32), np.zeros(13)
+    s = None if start is None else np.ascontiguousarray(start, dtype=np.int32)
+    size = anneal._lib.pfa_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
+                                         r, int(budget), int(target), None if s is None else s.ctypes.data_as(ctypes.c_void_p), kb, st)
+    return int(size), kb.astype(bool), st
 
-# (F) the presolve off: maxsat() on the same clauses
-anneal.SETCOVER_PRESOLVE = 0
-for t, (m, n, d, wmax) in enumerate([(200, 300, 0.02, 1), (200, 300, 0.02, 9)]):
-    rows, A, c = instance(m, n, d, wmax)
-    got = pfa.setcover(rows, c, num_steps=20_000_000, seed=3 + t, columns=n)
-    hard = [[j + 1 for j in sorted(set(r))] for r in rows]
-    soft = [[-(j + 1)] for j in range(n)]
-    want = pfa.maxsat(hard, soft, weights=c.tolist(), num_steps=20_000_000, seed=3 + t, variables=n)
-    assert got[0] == want[0] and np.array_equal(np.asarray(got[1]), np.asarray(want[1][:n]).astype(np.int32)), f"(F) case {t}"
-anneal.SETCOVER_PRESOLVE = 1
-print("(F) SETCOVER_PRESOLVE = 0: setcover() equal to maxsat() on the same clauses, cover for cover")
 
-# (G) degenerate inputs and the errors
-assert pfa.setcover([[0]])[0] == 1
-cost, x = pfa.setcover([[0, 1], [1]], [5, 2])
-assert cost == 2 and list(x) == [0, 1]
-cost, x = pfa.setcover([[0], [0]], [3, 1], columns=2)        # column 1 covers nothing
-assert cost == 3 and list(x) == [1, 0]
-cost, x = pfa.setcover([[2, 0], [1, 2], [0, 1]])
-assert cost == 2 and int(np.asarray(x).sum()) == 2
-for bad, kw in (([[0], []], {}), ([[-1]], {}), ([[3]], {"columns": 2}), ([[0, 1]], {"costs": [1, 0]}), ([[0, 1]], {"costs": [1]}), ([], {})):
+def noloop(rows, n, c, N, seed):
+    """the band's composition: pfa_setcover_swap on the kernel with no start, at N x RATE, target 0: (cost, x as bool, 13 stats)"""
+    K = kernel(rows, n, c)
+    r = int(np.random.default_rng(seed).integers(1, 2**63))
+    size, kb, st = swap(K, None, r, int(N) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1])
+    assert size >= 0, "a kernel row with no column"
+    x = K[5].copy()
+    x[K[4][kb]] = True
+    return int(c[x].sum()), x, st
+
+
+def csr(m, n, ri, cj):
+    o = np.argsort(cj, kind="stable")
+    roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
+    coff = np.zeros(n + 1, dtype=np.int32); coff[1:] = np.cumsum(np.bincount(cj, minlength=n))
+    return roff, cj.astype(np.int32), coff, ri[o].astype(np.int32)
+
+
+def raw(m, n, c, ri, cj, inc, rules):
+    """pfa_scp_presolve_rules: (kernel rows, row flags, column states, folds, fold rows, fold columns, 14 stats)"""
+    rl, cs, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(14)
+    fl = np.zeros(3 * (n // 2 + 1), dtype=np.int32); fr = np.zeros(len(ri), dtype=np.int32); fc = np.zeros(len(ri), dtype=np.int32)
+    k = anneal._lib.pfa_scp_presolve_rules(m, n, *csr(m, n, ri, cj), c.astype(np.int64), 0, 1000, 256, 0.0, inc, rules, rl, cs,
+                                           fl, fr, fc, st)
+    return k, rl, cs, fl, fr, fc, st
+
+
+def raw_old(m, n, c, ri, cj, inc):
+    """pfa_scp_presolve: (kernel rows, row flags, column states, 10 stats)"""
+    rl, cs, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(10)
+    k = anneal._lib.pfa_scp_presolve(m, n, *csr(m, n, ri, cj), c.astype(np.int64), 0, 1000, 256, 0.0, inc, rl, cs, st)
+    return k, rl, cs, st
+
+
+class Spy:
+    """within the block, anneal._lib and anneal._setcover_clauses wrapped: the native loop's calls and the clause builds counted, the
+    C presolve's last stats kept; every other name the library's own"""
+    def __enter__(self):
+        self.loops = self.clauses = 0
+        self.st = None
+        self.real_lib, self.real_clauses = anneal._lib, anneal._setcover_clauses
+        spy, real = self, self.real_lib
+
+        class Lib:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def pfa_maxsat_solve(self, *a):
+                spy.loops += 1
+                return real.pfa_maxsat_solve(*a)
+
+            def pfa_scp_presolve(self, *a):
+                r = real.pfa_scp_presolve(*a)
+                spy.st = [float(v) for v in a[-1]]
+                return r
+
+        def clauses(*a, **k):
+            spy.clauses += 1
+            return spy.real_clauses(*a, **k)
+        anneal._lib, anneal._setcover_clauses = Lib(), clauses
+        return self
+
+    def __exit__(self, *e):
+        anneal._lib, anneal._setcover_clauses = self.real_lib, self.real_clauses
+        return False
+
+
+# the shipped defaults
+assert (anneal.SETCOVER_PRESOLVE, anneal.SETCOVER_PRESOLVE_INCREMENTAL, anneal.SETCOVER_PRESOLVE_FOLD, anneal.SETCOVER_SWAP) == (1, 1, 1, 1)
+assert anneal.SETCOVER_SWAP_RHO == 2.75 and anneal.SETCOVER_SWAP_FLOOR == 2 and anneal.SETCOVER_LOOPLESS_RHO == 4.0
+assert tuple(anneal.SETCOVER_SPLIT) == (1, 4) and tuple(anneal.SETCOVER_RATE) == (130, 10)
+assert not hasattr(anneal, "SETCOVER_SWAP_UNIT"), "a fitted unit in the library"
+assert nl_of(10) == 2 and hx_of(10) == 104 and nl_of(2_000_000) == 500_000 and hx_of(2_000_000) == 19_500_000, "the default shares"
+print("the defaults: presolve, incremental scan, folding and exchange on; split (1, 4), rate (130, 10), band (2.75, 4.0]")
+
+
+# the basics, with folding off, an even split at rate (16, 10) and no no-loop band
+@section(SETCOVER_PRESOLVE_FOLD=0, SETCOVER_SPLIT=(1, 2), SETCOVER_RATE=(16, 10), SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO)
+def basics():
+    g = np.random.default_rng(6801)
+
+    # the kernel's clauses (_setcover_clauses) equal _clauses on the same hard and soft lists, unit and weighted
+    for t in range(200):
+        km, kn = int(g.integers(1, 40)), int(g.integers(1, 40))
+        rows, A, kc = dense(g, km, kn, 0.15, 1 if t % 2 else 9)
+        _, kri, kcj = incidence(rows, kn)
+        got = anneal._setcover_clauses(km, kn, kri, kcj, kc)
+        hard = [[j + 1 for j in r] for r in rows]
+        soft = [[-(j + 1)] for j in range(kn)]
+        want = anneal._clauses(hard + soft, [0] * km + kc.tolist())
+        for a, b, name in zip(got[:3], want[:3], ("off", "lits", "weights")):
+            assert a.dtype == b.dtype and np.array_equal(a, b), f"clauses case {t}: {name} differs"
+        assert got[3] == want[3], f"clauses case {t}: the variable count differs"
+    print("clauses: _setcover_clauses equal to _clauses on 200 random kernels")
+
+    # the presolve is exact by enumeration (fixed cost + kernel optimum, the lifted kernel cover a cover); its mutant must be caught
+    caught, fired = 0, 0
+    for t in range(300):
+        m, n = int(g.integers(1, 11)), int(g.integers(1, 11))
+        rows, A, c = dense(g, m, n, 0.3, 1 if t % 3 == 0 else 5)
+        _, ri, cj = incidence(rows, n)
+        opt = optimum(A, c)
+        for mutant in (0, 1):
+            km, kn, kri, kcj, cols, fixed = anneal._setcover_presolve(m, n, c, ri, cj, mutant=mutant)
+            K = grid(km, kn, kri, kcj)
+            kopt = optimum(K, c[cols])
+            exact = kopt is not None and int(c[fixed].sum()) + kopt == opt
+            if kopt is not None:
+                masks = ((np.arange(2 ** kn)[:, None] >> np.arange(kn)) & 1).astype(bool) if kn else np.zeros((1, 0), dtype=bool)
+                okk = [mk for mk in masks if (K[:, mk].any(axis=1)).all() and int(c[cols][mk].sum()) == kopt] if km else [masks[0]]
+                x = fixed.copy(); x[cols[okk[0]]] = True
+                exact = exact and bool(A[:, x].any(axis=1).all())
+            if mutant == 0:
+                assert exact, f"presolve case {t}: not exact (opt {opt}, fixed {int(c[fixed].sum())}, kernel {kopt})"
+            else:
+                fired += 1
+                caught += not exact
+    assert caught > 0, "presolve control: the mutant was never caught, the exactness test is blind"
+    print(f"presolve: exact on 300 small instances; its mutant caught on {caught} of {fired}")
+
+    # setcover() returns a cover at its own cost, and the optimum on small instances
+    c_swap = 0
+    for t in range(200):
+        m, n = int(g.integers(1, 13)), int(g.integers(1, 13))
+        rows, A, c = dense(g, m, n, 0.3, 1 if t % 2 else 7)
+        anneal.SETCOVER_SWAP_LAST[0] = None
+        cost, x = pfa.setcover(rows, c, num_steps=20_000_000, seed=t, columns=n)
+        c_swap += anneal.SETCOVER_SWAP_LAST[0] is not None
+        x = np.asarray(x).astype(bool)
+        assert A[:, x].any(axis=1).all(), f"optimum case {t}: not a cover"
+        assert cost == int(c[x].sum()), f"optimum case {t}: the cost is not the cover's"
+        assert cost == optimum(A, c), f"optimum case {t}: {cost} against the optimum {optimum(A, c)}"
+    print(f"optimum: setcover() optimal on 200 small instances ({c_swap} through the exchange)")
+
+    # the same seed and budget give the same cover
+    rows, A, c = dense(g, 300, 600, 0.01, 9)
+    r1 = pfa.setcover(rows, c, num_steps=50_000_000, seed=5, columns=600)
+    r2 = pfa.setcover(rows, c, num_steps=50_000_000, seed=5, columns=600)
+    assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "the same seed and budget gave different covers"
+
+    # setcover() equals the loop alone, with the exchange off everywhere and with it on where the gate refuses
+    for t, (m, n, d, wmax) in enumerate([(300, 600, 0.01, 1), (300, 600, 0.01, 9), (2000, 3000, 0.002, 1), (1000, 400, 0.01, 20)]):
+        rows, A, c = dense(g, m, n, d, wmax)
+        want = first_half(rows, n, c, 30_000_000, 11 + t)[:2]
+        km, kn, kri, kcj, cols, fixed = kernel(rows, n, c)
+        on = km > 0 and anneal._setcover_gate(km, kn, len(kri), c[cols], 30_000_000 - 30_000_000 // 2)
+        for sw in (0, 1):
+            with pinned(SETCOVER_SWAP=sw):
+                got = pfa.setcover(rows, c, num_steps=30_000_000, seed=11 + t, columns=n)
+            if sw == 0 or not on:
+                assert same(got, *want), f"composition case {t}, SETCOVER_SWAP = {sw}: not the loop alone"
+
+    # SETCOVER_PRESOLVE = 0: setcover() equals maxsat() on the same clauses
+    for t, (m, n, d, wmax) in enumerate([(200, 300, 0.02, 1), (200, 300, 0.02, 9)]):
+        rows, A, c = dense(g, m, n, d, wmax)
+        with pinned(SETCOVER_PRESOLVE=0):
+            got = pfa.setcover(rows, c, num_steps=20_000_000, seed=3 + t, columns=n)
+        hard = [[j + 1 for j in sorted(set(r))] for r in rows]
+        soft = [[-(j + 1)] for j in range(n)]
+        want = pfa.maxsat(hard, soft, weights=c.tolist(), num_steps=20_000_000, seed=3 + t, variables=n)
+        assert got[0] == want[0] and np.array_equal(np.asarray(got[1]), np.asarray(want[1][:n]).astype(np.int32)), f"presolve off case {t}"
+
+    # degenerate inputs right, bad ones refused
+    assert pfa.setcover([[0]])[0] == 1
+    cost, x = pfa.setcover([[0, 1], [1]], [5, 2])
+    assert cost == 2 and list(x) == [0, 1]
+    cost, x = pfa.setcover([[0], [0]], [3, 1], columns=2)        # column 1 covers nothing
+    assert cost == 3 and list(x) == [1, 0]
+    cost, x = pfa.setcover([[2, 0], [1, 2], [0, 1]])
+    assert cost == 2 and int(np.asarray(x).sum()) == 2
+    for bad, kw in (([[0], []], {}), ([[-1]], {}), ([[3]], {"columns": 2}), ([[0, 1]], {"costs": [1, 0]}), ([[0, 1]], {"costs": [1]}),
+                    ([], {})):
+        try:
+            pfa.setcover(bad, **kw)
+        except ValueError:
+            continue
+        raise AssertionError(f"no error on {bad} {kw}")
+
+    # target: a cover within it
+    rows, A, c = dense(g, 300, 600, 0.01, 1)
+    full = pfa.setcover(rows, c, num_steps=50_000_000, seed=1, columns=600)[0]
+    cost, x = pfa.setcover(rows, c, num_steps=50_000_000, seed=1, columns=600, target=full + 20)
+    assert cost <= full + 20 and covers(A, x), "target"
+    print("determinism, the loop-alone composition, presolve off = maxsat(), degenerate inputs, target: ok")
+
+
+# set folding (rules 1) and vertex-cover domination (rules 2), and both (3), at the shipped defaults otherwise
+@section()
+def folding():
+    g = np.random.default_rng(8301)
+    cases = folds_seen = r5_seen = lifts = f5 = 0
+    for t in range(400):
+        if t % 2 == 0:
+            rows, n = ds_graph(g, int(g.integers(5, 15)), float(g.uniform(0.08, 0.3)))
+        else:
+            n = int(g.integers(5, 15))
+            rows = two_three(g, n, int(g.integers(2, 12)), int(g.integers(0, 8)))
+        c = np.ones(n, dtype=np.int64) if t % 4 < 2 else g.integers(1, 3, n).astype(np.int64)
+        m, ri, cj = incidence(rows, n)
+        A = grid(m, n, ri, cj)
+        opt = optimum(A, c)
+        for rules in (1, 2, 3):
+            km, kn, kri, kcj, cols, fixed, folds = anneal._setcover_presolve_rules(m, n, c, ri, cj, rules)
+            folds_seen += len(folds)
+            r5_seen += int(raw(m, n, c, ri, cj, 1, rules)[6][13])
+            off = int(c[fixed].sum()) + (int(c[folds[:, 0]].sum()) if len(folds) else 0)
+            kc, KA = c[cols], grid(km, kn, kri, kcj)
+            # exact: the kernel's optimum plus the fixed columns' and the folds' cost is the instance's optimum
+            assert optimum(KA, kc) + off == opt, (t, rules, off, opt, folds)
+            assert (np.diff(kri * max(kn, 1) + kcj) > 0).all(), (t, rules)   # kernel entries ascending, unique
+            # the lift: every kernel cover (all, or the first 1024), unfolded, covers the instance at its cost plus the offset
+            for xs in itertools.islice(itertools.product((0, 1), repeat=kn), 0, 1 << min(kn, 10)):
+                xk = np.array(xs, dtype=bool)
+                if km and not covers(KA, xk):
+                    continue
+                x = fixed.copy(); x[cols[xk]] = True
+                x = anneal._setcover_unfold(x, folds)
+                assert covers(A, x), (t, rules)
+                assert int(c[x].sum()) == int(kc[xk].sum()) + off, (t, rules)
+                lifts += 1
+            # the incremental scan and the full scan: the same kernel, folds and stats but the work and the seconds
+            a, b = raw(m, n, c, ri, cj, 1, rules), raw(m, n, c, ri, cj, 0, rules)
+            assert a[0] == b[0] and all(np.array_equal(p, q) for p, q in zip(a[1:6], b[1:6])), (t, rules)
+            assert np.array_equal(np.delete(a[6], [5, 6]), np.delete(b[6], [5, 6])), (t, rules)
+        # rules 0 equals pfa_scp_presolve, arrays and stats
+        for inc in (0, 1):
+            p, q = raw(m, n, c, ri, cj, inc, 0), raw_old(m, n, c, ri, cj, inc)
+            assert p[0] == q[0] and np.array_equal(p[1], q[1]) and np.array_equal(p[2], q[2]), (t, inc)
+            assert np.array_equal(np.delete(p[6][:10], 6), np.delete(q[3], 6)), (t, inc)
+        # setcover() with folding and vertex-cover domination on: a cover at its own cost, the optimum
+        if t % 5 == 0:
+            with pinned(SETCOVER_PRESOLVE_FOLD=1, SETCOVER_PRESOLVE_VCD=1):
+                cost, x = pfa.setcover(rows, costs=c, num_steps=200_000, seed=t, columns=n)
+            xb = x.astype(bool)
+            assert covers(A, xb) and cost == int(c[xb].sum()) and cost == opt, (t, cost, opt)
+            f5 += 1
+        cases += 1
+    assert folds_seen > 50 and r5_seen > 50, (folds_seen, r5_seen)
+    # the shipped defaults (folding on) on larger planted instances: a cover at its own cost, the same cover again; folds occur
+    f6folds = 0
+    for t, (nn, m2, m3, w) in enumerate(((600, 900, 100, 1), (400, 500, 150, 1), (2000, 2600, 300, 1), (600, 900, 100, 5))):
+        rows, A, c = near_graph(np.random.default_rng(8360 + t), nn, m2, m3, w)
+        m, ri, cj = incidence(rows, nn)
+        f6folds += len(anneal._setcover_presolve_rules(m, nn, c, ri, cj, 1)[6])
+        for N in (300_000, 2_000_000):
+            cost, x = pfa.setcover(rows, costs=c, num_steps=N, seed=t, columns=nn)
+            again = pfa.setcover(rows, costs=c, num_steps=N, seed=t, columns=nn)
+            xb = x.astype(bool)
+            assert covers(A, xb) and cost == int(c[xb].sum()), (t, N)
+            assert again[0] == cost and np.array_equal(again[1], x), (t, N)
+    assert f6folds > 100, f6folds
+    print(f"folding: {cases} instances exact, {lifts} kernel covers lifted, incremental = full, rules 0 = pfa_scp_presolve, {f5} setcover() "
+          f"runs optimal ({folds_seen} folds, {r5_seen} R5 fixings); default runs covers and repeatable ({f6folds} folds)")
+
+
+# the default split and rate, with folding off and no no-loop band
+@section(SETCOVER_PRESOLVE_FOLD=0, SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO)
+def split():
+    g = np.random.default_rng(8101)
+
+    # gated on: the loop at N // 4, then pfa_setcover_swap from its cover with hx, cover for cover, stats setcover()'s, work >= hx
+    ond = [near_graph(g, 600, 900, 100), near_graph(g, 400, 500, 150), near_graph(g, 2000, 2600, 300), near_graph(g, 800, 1300, 60)]
+    ond = [(r, A, c) for r, A, c in ond if gated(r, A.shape[1], c)]
+    assert len(ond) >= 3, f"split: only {len(ond)} gated-on cases"
+    N = 9_000_001
+    swapped, proven = 0, 0
+    for t, (rows, A, c) in enumerate(ond):
+        n = A.shape[1]
+        assert N - nl_of(N) >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c)), f"split case {t}: floored at {N}"
+        s0, f0 = anneal.SETCOVER_SWAP_SKIPPED[0], anneal.SETCOVER_SWAP_FLOORED[0]
+        anneal.SETCOVER_SWAP_LAST[0] = None
+        got = pfa.setcover(rows, c, num_steps=N, seed=60 + t, columns=n)
+        assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"split case {t}: not a cover at its cost"
+        assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"split case {t}: floored"
+        proof = []
+        cost, x, K, kx, r = first_half(rows, n, c, nl_of(N), 60 + t, proof=proof)
+        assert anneal.SETCOVER_SWAP_SKIPPED[0] - s0 == int(proof[0]), f"split case {t}: the skip count is not the first half's proof"
+        if proof[0]:
+            proven += 1
+            assert same(got, cost, x), f"split case {t}: proven optimal at N // 4 and not the first half's cover"
+            continue
+        size, kb, st = swap(K, kx if cost >= 0 else None, r, hx_of(N))
+        y = K[5].copy()
+        y[K[4][kb]] = True
+        assert same(got, int(c[y].sum()), y), f"split case {t}: not the composition at N // 4 and hx"
+        assert anneal.SETCOVER_SWAP_LAST[0] == [float(v) for v in st], f"split case {t}: setcover()'s stats are not the swap's"
+        assert st[8] >= hx_of(N), f"split case {t}: the swap counted {st[8]} units, under hx {hx_of(N)}"
+        swapped += 1
+    assert swapped >= 1, f"split: no case reached the swap ({proven} proven at N // 4)"
+
+    # the floor window: a share N - N // 4 at the floor is admitted, and refused at split (1, 2), which then runs the loop alone
+    for t, (rows, A, c) in enumerate(ond[:3]):
+        n = A.shape[1]
+        F = anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))
+        N3 = 2 * F - 2
+        assert N3 - N3 // 2 < F <= N3 - nl_of(N3), f"window case {t}: not a window case (F {F}, N {N3})"
+        f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+        pfa.setcover(rows, c, num_steps=N3, seed=100 + t, columns=n)
+        assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"window case {t}: refused at the defaults (share {N3 - nl_of(N3)}, floor {F})"
+        f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+        with pinned(SETCOVER_SPLIT=(1, 2)):
+            old = pfa.setcover(rows, c, num_steps=N3, seed=100 + t, columns=n)
+        assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, f"window case {t}: admitted at (1, 2) (half {N3 - N3 // 2}, floor {F})"
+        cost, x = first_half(rows, n, c, N3, 100 + t)[:2]
+        assert same(old, cost, x), f"window case {t}: refused at (1, 2) and not the loop alone at the whole budget"
+
+    # gated off (unequal costs; rows too long): the loop alone on the whole budget, the same at (1, 4) / (130, 10) and (1, 2) / (16, 10)
+    offc = [near_graph(g, 600, 900, 100, 5), dense(g, 300, 600, 0.01), dense(g, 2000, 3000, 0.002), near_graph(g, 300, 100, 400),
+            dense(g, 400, 300, 0.012)]
+    offc = [(r, A, c) for r, A, c in offc if not gated(r, A.shape[1], c)]
+    assert len(offc) >= 3, f"split: only {len(offc)} gated-off cases"
+    for t, (rows, A, c) in enumerate(offc):
+        n = A.shape[1]
+        got = pfa.setcover(rows, c, num_steps=6_000_000, seed=40 + t, columns=n)
+        with pinned(SETCOVER_SPLIT=(1, 2), SETCOVER_RATE=(16, 10)):
+            old = pfa.setcover(rows, c, num_steps=6_000_000, seed=40 + t, columns=n)
+        cost, x = first_half(rows, n, c, 6_000_000, 40 + t)[:2]
+        assert same(got, cost, x) and same(old, cost, x), f"gated-off case {t}: not the same loop-only run"
+
+    # the same seed and budget give the same cover
+    rows, A, c = ond[0]
+    r1 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=A.shape[1])
+    r2 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=A.shape[1])
+    assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "split: the same seed and budget gave different covers"
+    print(f"split: the composition at N // 4 and hx on {len(ond)} gated-on instances (swap ran on {swapped}, {proven} proven); the floor "
+          f"window; {len(offc)} gated-off instances the loop alone; determinism")
+
+
+# the pre-search: incremental scan, pairs without np.unique, no clauses on the band; folding off
+@section(SETCOVER_PRESOLVE_FOLD=0)
+def presearch():
+    g = np.random.default_rng(8204)
+
+    def presolved(rows, n, c, inc):
+        """(_setcover_presolve's six returns, the C stats) at SETCOVER_PRESOLVE_INCREMENTAL inc"""
+        m, ri, cj = incidence(rows, n)
+        with pinned(SETCOVER_PRESOLVE_INCREMENTAL=inc), Spy() as s:
+            K = anneal._setcover_presolve(m, n, c, ri, cj)
+        return K, s.st
+
+    def run_at(rows, n, c, N, seed, inc):
+        with pinned(SETCOVER_PRESOLVE_INCREMENTAL=inc):
+            return pfa.setcover(rows, c, num_steps=N, seed=seed, columns=n)
+
+    # the incremental scan against the full scan: the same kernel (dtype included), stats but the work (never more) and seconds,
+    # and the same cover
+    sr = np.random.default_rng(8203)
+    small = []
+    for t in range(300):
+        m, n = int(sr.integers(5, 40)), int(sr.integers(5, 30))
+        small.append(dense(sr, m, n, float(sr.uniform(0.1, 0.5)), 1 if t % 2 == 0 else 3))
+    pg = np.random.default_rng(8202)
+    plant = [near_graph(pg, 600, 900, 100), near_graph(pg, 400, 500, 150), near_graph(pg, 2000, 2600, 300), near_graph(pg, 150, 200, 40),
+             near_graph(pg, 800, 1300, 60), near_graph(pg, 600, 900, 100, 5), dense(pg, 300, 600, 0.01), dense(pg, 2000, 3000, 0.002),
+             near_graph(pg, 300, 100, 400), dense(pg, 200, 300, 0.02, 9)]
+    reduced = 0
+    for t, (rows, A, c) in enumerate(small + plant):
+        n = A.shape[1]
+        K1, s1 = presolved(rows, n, c, 1)
+        K0, s0 = presolved(rows, n, c, 0)
+        assert arrays_same(K1, K0), f"scan case {t}: the kernel at 1 is not the kernel at 0"
+        assert len(s1) == len(s0) == 10 and all(s1[i] == s0[i] for i in (0, 1, 2, 3, 4, 7, 8, 9)), f"scan case {t}: stats {s1} at 1, {s0} at 0"
+        assert s1[5] <= s0[5] and s1[8] == 0, f"scan case {t}: the work {s1[5]} at 1 over {s0[5]} at 0, or a bare row"
+        reduced += s1[1] + s1[2] > 0
+    assert reduced >= 10, f"scan: only {reduced} cases had a domination removal"
+    for t, (rows, A, c) in enumerate(small[:60] + plant):
+        n = A.shape[1]
+        a = run_at(rows, n, c, 2_000_000, 400 + t, 1)
+        b = run_at(rows, n, c, 2_000_000, 400 + t, 0)
+        assert same(a, *b), f"scan case {t}: setcover() differs at 1 and 0"
+
+    # strictly ascending rows skip np.unique; descending rows or a repeated id take it; the same int64 pairs and the same cover
+    seen = {}
+    real_pre = anneal._setcover_presolve
+
+    def caught(*a, **k):
+        seen["ri"], seen["cj"] = a[3].copy(), a[4].copy()
+        return real_pre(*a, **k)
+
+    cases = [near_graph(g, 600, 900, 100), dense(g, 300, 600, 0.01), dense(g, 200, 300, 0.02, 9)]
+    anneal._setcover_presolve = caught
     try:
-        pfa.setcover(bad, **kw)
-    except ValueError:
-        continue
-    raise AssertionError(f"(G) no error on {bad} {kw}")
-print("(G) degenerate inputs right, bad ones refused")
+        for t, (rows, A, c) in enumerate(cases):
+            n = A.shape[1]
+            assert all(all(r[i] < r[i + 1] for i in range(len(r) - 1)) for r in rows), f"pairs case {t}: a row not strictly ascending"
+            u0 = anneal.SETCOVER_PAIRS_UNIQUE[0]
+            a = pfa.setcover(rows, c, num_steps=3_000_000, seed=60 + t, columns=n)
+            pa = (seen["ri"], seen["cj"])
+            assert anneal.SETCOVER_PAIRS_UNIQUE[0] == u0, f"pairs case {t}: ascending rows took np.unique"
+            assert pa[0].dtype == np.int64 and pa[1].dtype == np.int64, f"pairs case {t}: the pairs' dtype {pa[0].dtype}"
+            desc = [list(reversed(r)) for r in rows]
+            assert any(len(r) > 1 for r in desc), f"pairs case {t}: no row of two ids to reverse"
+            dup = [list(r) for r in rows]
+            dup[0] = dup[0] + [dup[0][0]]
+            for form, rr in (("descending", desc), ("an id repeated", dup)):
+                u0 = anneal.SETCOVER_PAIRS_UNIQUE[0]
+                b = pfa.setcover(rr, c, num_steps=3_000_000, seed=60 + t, columns=n)
+                assert anneal.SETCOVER_PAIRS_UNIQUE[0] == u0 + 1, f"pairs case {t}, {form}: np.unique not taken"
+                assert arrays_same(pa, (seen["ri"], seen["cj"])), f"pairs case {t}, {form}: other pairs"
+                assert same(a, *b), f"pairs case {t}, {form}: another (cost, cover)"
+    finally:
+        anneal._setcover_presolve = real_pre
 
-# (H) target: a cover at most the target's cost, returned
-rows, A, c = instance(300, 600, 0.01, 1)
-full = pfa.setcover(rows, c, num_steps=50_000_000, seed=1, columns=600)[0]
-cost, x = pfa.setcover(rows, c, num_steps=50_000_000, seed=1, columns=600, target=full + 20)
-assert cost <= full + 20 and A[:, np.asarray(x).astype(bool)].any(axis=1).all(), "(H) target"
-print("(H) target: a cover within it")
+    # the no-loop band builds no clauses and runs no loop; under its floor, and where the gate admits, one build and one loop
+    bg = np.random.default_rng(8205)
+    bandc = []
+    for rows, A, c in (planted(3000, 800, 81), planted(2000, 600, 82), near_graph(bg, 300, 100, 400), near_graph(bg, 500, 60, 700)):
+        n = A.shape[1]
+        K = kernel(rows, n, c)
+        if K[0] > 0 and anneal._setcover_loopless(K[0], len(K[2]), c[K[4]]):
+            bandc.append((rows, n, c, anneal.SETCOVER_SWAP_FLOOR * bound_of(K)))
+    assert bandc, "no-clauses: no band instance"
+    for t, (rows, n, c, F) in enumerate(bandc):
+        with Spy() as k:
+            pfa.setcover(rows, c, num_steps=max(9_000_001, F), seed=80 + t, columns=n)
+        assert k.clauses == 0 and k.loops == 0, f"no-clauses case {t}: on the band {k.clauses} clause builds and {k.loops} loops"
+        with Spy() as k:
+            pfa.setcover(rows, c, num_steps=F - 1, seed=80 + t, columns=n)
+        assert k.clauses == 1 and k.loops == 1, f"no-clauses case {t}: under the floor {k.clauses} clause builds and {k.loops} loops"
+    rows, A, c = near_graph(g, 600, 900, 100)
+    n = A.shape[1]
+    K = kernel(rows, n, c)
+    assert K[0] > 0 and anneal._setcover_gate(K[0], K[1], len(K[2]), c[K[4]], BIG), "no-clauses: the gate refuses the near-graph kernel"
+    with Spy() as k:
+        pfa.setcover(rows, c, num_steps=9_000_001, seed=90, columns=n)
+    assert k.clauses == 1 and k.loops == 1, f"no-clauses: where the gate admits, {k.clauses} clause builds and {k.loops} loops"
+    print(f"pre-search: incremental = full scan on {len(small) + len(plant)} instances ({reduced} with a removal); ascending pairs skip "
+          f"np.unique; the band ({len(bandc)} instances) builds no clauses")
+
+
+# the no-loop band (entries per row in (SETCOVER_SWAP_RHO, SETCOVER_LOOPLESS_RHO], equal costs); folding off
+@section(SETCOVER_PRESOLVE_FOLD=0)
+def loopless():
+    g = np.random.default_rng(8201)
+
+    # the band's edges, from the kernel alone, and with the switches that empty it
+    u = np.ones(4, dtype=np.int64)
+    assert not anneal._setcover_loopless(4, 11, u), "band: 2.75 entries a row in the band"
+    assert anneal._setcover_loopless(4, 12, u) and anneal._setcover_loopless(4, 16, u), "band: 3.0 or 4.0 entries a row not in the band"
+    assert not anneal._setcover_loopless(4, 17, u), "band: 4.25 entries a row in the band"
+    assert not anneal._setcover_loopless(4, 12, np.array([1, 1, 2, 1])), "band: unequal costs in the band"
+    assert anneal._setcover_loopless(4, 12, 3 * u), "band: equal costs other than 1 not in the band"
+    assert not anneal._setcover_loopless(0, 0, u[:0]), "band: no rows in the band"
+    with pinned(SETCOVER_SWAP=0):
+        assert not anneal._setcover_loopless(4, 12, u), "band: the band with SETCOVER_SWAP = 0"
+    with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
+        assert not any(anneal._setcover_loopless(4, k, u) for k in range(0, 40)), "band: not empty at SETCOVER_LOOPLESS_RHO = 2.75"
+    assert not anneal._setcover_gate(4, 4, 12, u, BIG) and not anneal._setcover_gate(4, 4, 16, u, BIG), "band: the gate admits a band kernel"
+    b = anneal._setcover_swap_setup(4, 4, 12)
+    f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+    assert anneal._setcover_floor(4, 4, 12, 2 * b) and anneal.SETCOVER_SWAP_FLOORED[0] == f0, "band: the floor refused its own threshold"
+    assert not anneal._setcover_floor(4, 4, 12, 2 * b - 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "band: the floor admitted under it"
+
+    cands = [planted(3000, 800, 81), planted(2000, 600, 82), near_graph(g, 300, 100, 400, 0), near_graph(g, 500, 60, 700, 0),
+             dense(g, 400, 300, 0.012, 0), dense(g, 600, 400, 0.009, 0)]
+    inb = [(r, A, c) for r, A, c in cands if band(r, A.shape[1], c)]
+    assert len(inb) >= 2, f"band: only {len(inb)} band instances; entries a row {[round(rho_of(r, A.shape[1], c), 3) for r, A, c in cands]}"
+    low = [near_graph(g, 600, 900, 100, 0), near_graph(g, 400, 500, 150, 0), near_graph(g, 800, 1300, 60, 0)]
+    low = [(r, A, c) for r, A, c in low if not band(r, A.shape[1], c) and rho_of(r, A.shape[1], c) <= 2.75]
+    assert len(low) >= 2, f"band: only {len(low)} instances at or under 2.75"
+
+    # on the band: pfa_setcover_swap alone from its own greedy at N x RATE, cover for cover, its stats, no loop called
+    N = 9_000_001
+    for t, (rows, A, c) in enumerate(inb):
+        n = A.shape[1]
+        assert N >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c)), f"band case {t}: floored at {N}"
+        anneal.SETCOVER_SWAP_LAST[0] = None
+        f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+        with Spy() as k:
+            got = pfa.setcover(rows, c, num_steps=N, seed=70 + t, columns=n)
+        assert k.loops == 0, f"band case {t}: the native loop was called {k.loops} times on the band"
+        assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"band case {t}: floored"
+        assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"band case {t}: not a cover at its cost"
+        cost, x, st = noloop(rows, n, c, N, 70 + t)
+        assert same(got, cost, x), f"band case {t}: not the composition (no start, N x 130 // 10)"
+        assert anneal.SETCOVER_SWAP_LAST[0] == [float(v) for v in st], f"band case {t}: setcover()'s stats are not the swap's"
+        assert st[9] == -1 and st[3] > 0, f"band case {t}: a start was given (stats[9] {st[9]}) or no greedy built (stats[3] {st[3]})"
+        assert st[8] >= N * 130 // 10, f"band case {t}: the swap counted {st[8]} units, under {N * 130 // 10}"
+
+    # the switch off (SETCOVER_LOOPLESS_RHO = 2.75): a band kernel runs the loop alone; kernels at or under 2.75 run the same either way
+    for t, (rows, A, c) in enumerate(inb):
+        n = A.shape[1]
+        with pinned(SETCOVER_LOOPLESS_RHO=2.75), Spy() as k:
+            got = pfa.setcover(rows, c, num_steps=6_000_000, seed=40 + t, columns=n)
+        cost, x = first_half(rows, n, c, 6_000_000, 40 + t)[:2]
+        assert k.loops == 1 and same(got, cost, x), f"band off case {t}: at 2.75 a band kernel did not run the loop alone"
+    for t, (rows, A, c) in enumerate(low):
+        n = A.shape[1]
+        a = pfa.setcover(rows, c, num_steps=9_000_001, seed=50 + t, columns=n)
+        with pinned(SETCOVER_LOOPLESS_RHO=2.75):
+            b = pfa.setcover(rows, c, num_steps=9_000_001, seed=50 + t, columns=n)
+        assert same(a, *b), f"band off case {t}: a kernel at or under 2.75 changed with the band"
+
+    # the floor on the band: one unit under it refused (FLOORED + 1) and the loop alone; at it, admitted with no loop
+    rows, A, c = inb[0]
+    n = A.shape[1]
+    F = anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))
+    f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+    with Spy() as k:
+        got = pfa.setcover(rows, c, num_steps=F - 1, seed=9, columns=n)
+    cost, x = first_half(rows, n, c, F - 1, 9)[:2]
+    assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1 and k.loops == 1 and same(got, cost, x), \
+        f"band floor: under it ({F - 1} < {F}): FLOORED {anneal.SETCOVER_SWAP_FLOORED[0] - f0}, loops {k.loops}, or not the loop alone"
+    f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+    with Spy() as k:
+        pfa.setcover(rows, c, num_steps=F, seed=9, columns=n)
+    assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 and k.loops == 0, f"band floor: at it ({F}): refused, or the loop called"
+
+    # the same seed and budget give the same cover on the band
+    r1 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
+    r2 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
+    assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "band: the same seed and budget gave different covers"
+    print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances; off at 2.75 the loop alone, {len(low)} kernels under "
+          f"2.75 unchanged; its floor; determinism")
+
+
+# the exchange's gate, composition, floor and pfa_setcover_swap alone, with folding off, an even split at rate (16, 10), no band
+@section(SETCOVER_PRESOLVE_FOLD=0, SETCOVER_SPLIT=(1, 2), SETCOVER_RATE=(16, 10), SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO)
+def exchange():
+    g = np.random.default_rng(7601)
+
+    # the gate: entries threshold, costs, floor (FLOORED counts floor refusals only), SETCOVER_SWAP = 0
+    assert tuple(anneal.SETCOVER_RATE) == (16, 10) and hx_of(10) == 8 and hx_of(11) == 9 and hx_of(2_000_000) == 1_600_000, \
+        f"gate: the converted half: hx_of(10) {hx_of(10)}, hx_of(11) {hx_of(11)}, hx_of(2,000,000) {hx_of(2_000_000)}"
+    u = np.ones(4, dtype=np.int64)
+    assert anneal._setcover_gate(4, 4, 11, u, BIG) and not anneal._setcover_gate(4, 4, 12, u, BIG)        # 2.75 on; 3 off
+    assert anneal._setcover_gate(400, 4, 1100, u, BIG) and not anneal._setcover_gate(400, 4, 1101, u, BIG)
+    assert not anneal._setcover_gate(4, 4, 8, np.array([1, 1, 2, 1]), BIG) and anneal._setcover_gate(4, 4, 8, 3 * u, BIG)
+    assert not anneal._setcover_gate(0, 0, 0, u, BIG)
+    b = anneal._setcover_swap_setup(4, 4, 8)
+    assert b == 101 * 8 + 11 * 4 + 28 * 4
+    f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+    assert anneal._setcover_gate(4, 4, 8, u, 2 * b) and anneal.SETCOVER_SWAP_FLOORED[0] == f0, "gate: the floor refused its own threshold"
+    assert not anneal._setcover_gate(4, 4, 8, u, 2 * b - 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "gate: the floor admitted under it"
+    assert not anneal._setcover_gate(4, 4, 12, u, 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "gate: FLOORED moved on a kernel the rows refuse"
+    with pinned(SETCOVER_SWAP=0):
+        assert not anneal._setcover_gate(4, 4, 8, u, BIG)
+
+    # SETCOVER_SWAP = 0: the loop alone everywhere, gated on or off
+    cases = [near_graph(g, 600, 900, 100), near_graph(g, 400, 500, 150), near_graph(g, 600, 900, 100, 5), dense(g, 300, 600, 0.01),
+             dense(g, 200, 300, 0.02, 9)]
+    on = sum(gated(r, A.shape[1], c) for r, A, c in cases)
+    assert on >= 2, f"swap off: only {on} of the cases are gated on"
+    for t, (rows, A, c) in enumerate(cases):
+        n = A.shape[1]
+        with pinned(SETCOVER_SWAP=0):
+            got = pfa.setcover(rows, c, num_steps=6_000_000, seed=20 + t, columns=n)
+        cost, x = first_half(rows, n, c, 6_000_000, 20 + t)[:2]
+        assert same(got, cost, x), f"swap off case {t}: not the loop alone"
+
+    # gated off: the loop alone
+    offc = [near_graph(g, 600, 900, 100, 5), dense(g, 300, 600, 0.01), dense(g, 2000, 3000, 0.002), near_graph(g, 300, 100, 400),
+            dense(g, 400, 300, 0.012)]
+    offc = [(r, A, c) for r, A, c in offc if not gated(r, A.shape[1], c)]
+    assert len(offc) >= 3, f"gated off: only {len(offc)} cases"
+    for t, (rows, A, c) in enumerate(offc):
+        n = A.shape[1]
+        got = pfa.setcover(rows, c, num_steps=6_000_000, seed=40 + t, columns=n)
+        cost, x = first_half(rows, n, c, 6_000_000, 40 + t)[:2]
+        assert same(got, cost, x), f"gated off case {t}: not the loop alone"
+
+    # gated on: a cover at its cost, never above the first half, the first half then the swap with hx (stats setcover()'s), or the
+    # first half's cover where it was proven; under the floor, the loop alone on the whole budget; the row-weight bump runs
+    ond = [near_graph(g, 600, 900, 100), near_graph(g, 400, 500, 150), near_graph(g, 2000, 2600, 300), near_graph(g, 150, 200, 40),
+           near_graph(g, 800, 1300, 60)]
+    ond = [(r, A, c) for r, A, c in ond if gated(r, A.shape[1], c)]
+    assert len(ond) >= 3, f"gated on: only {len(ond)} cases"
+    bumped = 0
+    for t, (rows, A, c) in enumerate(ond):
+        n = A.shape[1]
+        for N in (2_000_000, 9_000_001):
+            admitted = N - N // 2 >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))
+            s0, f0 = anneal.SETCOVER_SWAP_SKIPPED[0], anneal.SETCOVER_SWAP_FLOORED[0]
+            anneal.SETCOVER_SWAP_LAST[0] = None
+            got = pfa.setcover(rows, c, num_steps=N, seed=60 + t, columns=n)
+            assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"gated on case {t}: not a cover at its cost"
+            assert anneal.SETCOVER_SWAP_FLOORED[0] - f0 == int(not admitted), f"gated on case {t}: FLOORED is not the floor's answer"
+            if not admitted:
+                cost, x = first_half(rows, n, c, N, 60 + t)[:2]
+                assert same(got, cost, x), f"gated on case {t}: floored and not the loop alone"
+                continue
+            proof = []
+            cost, x, K, kx, r = first_half(rows, n, c, N // 2, 60 + t, proof=proof)
+            assert anneal.SETCOVER_SWAP_SKIPPED[0] - s0 == int(proof[0]), f"gated on case {t}: the skip count is not the first half's proof"
+            assert cost < 0 or got[0] <= cost, f"gated on case {t}: {got[0]} above the first half's {cost}"
+            if proof[0]:
+                assert same(got, cost, x), f"gated on case {t}: proven optimal at the half and not the first half's cover"
+                continue
+            size, kb, st = swap(K, kx if cost >= 0 else None, r, hx_of(N))
+            y = K[5].copy(); y[K[4][kb]] = True
+            assert same(got, int(c[y].sum()), y), f"gated on case {t}: not the composition with the swap"
+            assert anneal.SETCOVER_SWAP_LAST[0] == [float(v) for v in st], f"gated on case {t}: setcover()'s stats are not the swap's"
+            bumped += st[11] > 0
+    assert bumped >= 1, "gated on: no second half bumped a row's weight"
+
+    # small gated-on instances: covers, never below the optimum by enumeration
+    seen = 0
+    for t in range(3000):
+        if seen >= 60:
+            break
+        n = int(g.integers(4, 13))
+        rows, A, c = near_graph(g, n, int(g.integers(n // 2, 2 * n)), int(g.integers(0, n // 2 + 1)))
+        if not gated(rows, n, c):
+            continue
+        seen += 1
+        cost, x = pfa.setcover(rows, c, num_steps=400_000, seed=t, columns=n)
+        assert covers(A, x) and cost == int(c[np.asarray(x).astype(bool)].sum()), f"small case {t}: not a cover at its cost"
+        assert cost >= optimum(A, c), f"small case {t}: {cost} below the optimum {optimum(A, c)}"
+    assert seen >= 30, f"small: only {seen} instances gated on"
+
+    # the same seed and budget give the same cover
+    rows, A, c = ond[0]
+    r1 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=A.shape[1])
+    r2 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=A.shape[1])
+    assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "exchange: the same seed and budget gave different covers"
+
+    # target: a cover; the first half's cover when it meets the target, else never above it
+    rows, A, c = ond[-1]
+    n = A.shape[1]
+    assert 4_000_000 - 2_000_000 >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c)), "target: the instance is floored at 4,000,000"
+    full = pfa.setcover(rows, c, num_steps=4_000_000, seed=1, columns=n)[0]
+    for tg in (full + 40, full, max(full - 3, 1)):
+        cost, x = pfa.setcover(rows, c, num_steps=4_000_000, seed=1, columns=n, target=tg)
+        assert covers(A, x), f"target {tg}: not a cover"
+        h = first_half(rows, n, c, 2_000_000, 1, target=tg)
+        if 0 <= h[0] <= tg:
+            assert same((cost, x), h[0], h[1]), f"target {tg}: the first half met it and was not returned"
+        else:
+            assert h[0] < 0 or cost <= h[0], f"target {tg}: above the first half"
+
+    # pfa_setcover_swap alone: budget 0 the completed start; never above a covering start; always a cover; the work reaches the
+    # budget unless stopped early; its set-up (stats[12]) at least the bound, and from a covering start at most the floor
+    rows, A, c = ond[1]
+    n = A.shape[1]
+    K = kernel(rows, n, c)
+    km, kn = K[0], K[1]
+    bnd = bound_of(K)
+    KA = grid(km, kn, K[2], K[3])
+    r = int(np.random.default_rng(9).integers(1, 2**63))
+    size, kb, st = swap(K, np.ones(kn, dtype=bool), r, 0)
+    assert KA[:, kb].any(axis=1).all() and size == int(kb.sum()) <= kn and st[0] == 0 and st[3] == st[9] == kn and st[10] == 1, \
+        "swap: budget 0 from a covering start: no step, the start's level drops only"
+    assert bnd <= st[12] <= anneal.SETCOVER_SWAP_FLOOR * bnd, f"swap: the set-up {st[12]} outside [{bnd}, {anneal.SETCOVER_SWAP_FLOOR} x {bnd}]"
+    size, kb, st = swap(K, None, r, 0)
+    assert KA[:, kb].any(axis=1).all() and size == int(kb.sum()) <= st[3] and st[0] == 0 and st[9] == -1, "swap: budget 0 from no start"
+    assert st[12] >= bnd, "swap: the set-up under its bound from no start"
+    for t in range(30):
+        s = g.random(kn) < g.random()
+        for b in (0, 50_000, 3_000_000):
+            size, kb, st = swap(K, s, r + t, b, target=0)
+            assert KA[:, kb].any(axis=1).all() and size == int(kb.sum()), f"swap case {t}: not a cover"
+            assert st[12] >= bnd, f"swap case {t}: the set-up {st[12]} under its bound {bnd}"
+            if KA[:, s].any(axis=1).all():
+                assert size <= int(s.sum()) and st[10] == 1, f"swap case {t}: above its covering start"
+                assert st[12] <= anneal.SETCOVER_SWAP_FLOOR * bnd, f"swap case {t}: the set-up {st[12]} over the floor from a covering start"
+            assert size <= st[3], f"swap case {t}: above the completed start"
+            assert st[8] >= b or st[7] <= 1, f"swap case {t}: stopped at work {st[8]} under the budget {b}"
+
+    # the floor: a half one unit under it refused and the loop alone; 1.5 floors admitted and a step taken; control: floor 1 changes a run
+    ran, ctl = 0, 0
+    for t, (rows, A, c) in enumerate(ond):
+        n = A.shape[1]
+        bnd = bound_of(kernel(rows, n, c))
+        F = anneal.SETCOVER_SWAP_FLOOR * bnd
+        N = 2 * (F - 1)
+        f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+        got = pfa.setcover(rows, c, num_steps=N, seed=80 + t, columns=n)
+        assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, f"floor case {t}: half {N - N // 2} under the floor {F} and not refused"
+        cost, x = first_half(rows, n, c, N, 80 + t)[:2]
+        assert same(got, cost, x), f"floor case {t}: refused and not the loop alone at the whole budget"
+        N = 3 * F
+        f0, s0 = anneal.SETCOVER_SWAP_FLOORED[0], anneal.SETCOVER_SWAP_SKIPPED[0]
+        anneal.SETCOVER_SWAP_LAST[0] = None
+        pfa.setcover(rows, c, num_steps=N, seed=80 + t, columns=n)
+        assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"floor case {t}: refused at a half of {N - N // 2} (floor {F})"
+        if anneal.SETCOVER_SWAP_SKIPPED[0] == s0:
+            assert anneal.SETCOVER_SWAP_LAST[0] is not None and anneal.SETCOVER_SWAP_LAST[0][0] >= 1, f"floor case {t}: a stepless second half"
+            ran += 1
+        h = (3 * bnd) // 2   # a half between one and two bounds: under a floor of 2, over a floor of 1
+        want = first_half(rows, n, c, 2 * h, 90 + t)[:2]
+        with pinned(SETCOVER_SWAP_FLOOR=1):
+            got = pfa.setcover(rows, c, num_steps=2 * h, seed=90 + t, columns=n)
+        ctl += not same(got, *want)
+    assert len(ond) >= 3 and ran >= 1, f"floor: refused {len(ond)}, ran {ran}"
+    assert ctl >= 1, "floor control: with the floor at 1 no run differed from the loop alone, the floor's test is blind"
+
+    # a loop half under the floor is refused even when its converted hx would reach it, and the run is the loop alone
+    for t, (rows, A, c) in enumerate(ond):
+        n = A.shape[1]
+        F = anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))
+        ha = (anneal.SETCOVER_RATE[1] * F - 1) // anneal.SETCOVER_RATE[0] + 1
+        N = 2 * ha
+        assert N - N // 2 < F <= hx_of(N), f"hx band case {t}: not a band case (half {N - N // 2}, hx {hx_of(N)}, floor {F})"
+        f0 = anneal.SETCOVER_SWAP_FLOORED[0]
+        anneal.SETCOVER_SWAP_LAST[0] = None
+        got = pfa.setcover(rows, c, num_steps=N, seed=100 + t, columns=n)
+        assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1 and anneal.SETCOVER_SWAP_LAST[0] is None, \
+            f"hx band case {t}: half {N - N // 2} under the floor {F} (hx {hx_of(N)}) and not refused"
+        cost, x = first_half(rows, n, c, N, 100 + t)[:2]
+        assert same(got, cost, x), f"hx band case {t}: refused and not the loop alone at the whole budget"
+    print(f"exchange: the gate; swap off and {len(offc)} gated-off runs the loop alone; {len(ond)} gated-on instances the composition "
+          f"(bump in {bumped}); {seen} small never below the optimum; target; the swap alone; the floor (control differs on {ctl})")
+
+
 print("ok: every test passed")

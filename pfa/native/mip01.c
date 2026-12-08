@@ -1,7 +1,6 @@
 // 0-1 linear programs: minimise c x over binary x subject to rows a x <= b, a x >= b, a x = b. The search is
-// Local-MIP's (Shaowei Cai's group, version 2.0.10, github.com/shaowei-cai-group/Local-MIP at commit
-// 3bd2d611bf9f2e1a8c759a1b26c0385cd8aaf94e), its binary path transcribed into C, with moves of PFA's own on top, all
-// as one move of the loop:
+// Local-MIP's (Shaowei Cai's group, version 2.0.10, github.com/shaowei-cai-group/Local-MIP), its binary path
+// transcribed into C, with moves of PFA's own on top, all as one move of the loop:
 //   - the model as Local-MIP prepares it: the rows in the caller's order, every equality split into two rows (the
 //     negated copy appended), >= rows negated, the objective as row 0;
 //   - the zero start; the objective's bound (row 0) at +inf until the first feasible point, then best - 1e-4;
@@ -18,9 +17,9 @@
 //   PFA's, where the lift move finds nothing on a feasible point:
 //   - the pair lift: under an equality row, one variable at 1 down and one at 0 with the same coefficient up, kept
 //     if every other row stays satisfied; the largest objective gain;
-//   - on assignment structure only (anneal.py's scope test: every variable in one equality row with coefficient and
-//     right-hand side 1, its job, and in one other row, a <= row of nonnegative integer weights, its agent; every
-//     pair of a job and an agent one variable; integer costs):
+//   - on assignment structure only (every variable in one equality row with coefficient and right-hand side 1, its
+//     job, and in one other row, a <= row of nonnegative integer weights, its agent; every pair of a job and an agent
+//     one variable; integer costs):
 //     - SK, the exchange of two jobs' agents, each job's best partner kept and rescanned only where its rows changed;
 //     - KICK: at a descent's end, back to the best and three random exchanges that keep both agents within capacity;
 //     - the pool dives, once, at the first descent's end past a tenth of the run: Lagrangian prices on the job rows
@@ -30,16 +29,13 @@
 //       a pool of the subgradient's packings for its columns); dives at U_0 (1 + k 2e-4), U_0 the best then, k = 0,
 //       1, ..., at most 32, each begun only if it ends, at the last one's count, before half of the run; the best
 //       dive's point replaces the state if lower.
-// Arithmetic: Local-MIP computes a non-integral model's activities, and the lift's gaps, in long double, which is 64
-// bits on Apple arm64 (where the transcription was certified), 80 on x86-64 and 128 in software on aarch64 Linux. Here
-// they are double on every platform, so a run is the same on the machines tested (arm64 macOS, aarch64 Linux); x86-64
-// untested. That is Local-MIP's own arithmetic on Apple arm64, and on integral models (exact below 2^53) the same
-// results as Local-MIP's on any machine.
-// Driven from anneal.py as one move of loop.c's loop: pfa_mip01_new(), pfa_mip01_first() (the zero start),
-// pfa_mip01_slice() (steps until the clock reads `until`), pfa_mip01_best(), pfa_mip01_bound(), pfa_mip01_info(),
-// pfa_mip01_free(). The clock is counted work: row and column terms touched, the knapsacks' cells, the dives' own
-// array passes. The generator is the handle's own, so two runs in one process share nothing. The run stops when its
-// best reaches `stop_at` (a caller's lower bound, or the bound rounded up on assignment structure).
+// Arithmetic: Local-MIP computes a non-integral model's activities in long double; here they are double on every
+// platform, which is Local-MIP's arithmetic where long double is 64 bits (Apple arm64) and on integral models (exact
+// below 2^53) the same on any machine.
+// Entry points: pfa_mip01_new(), pfa_mip01_first() (the zero start), pfa_mip01_slice() (steps until the clock reads
+// `until`), pfa_mip01_best(), pfa_mip01_bound(), pfa_mip01_info(), pfa_mip01_free(). The clock is counted work: row
+// and column terms touched, the knapsacks' cells, the dives' own array passes. The generator is the handle's own. The
+// run stops when its best reaches `stop_at` (a caller's lower bound, or the bound rounded up on assignment structure).
 //
 // The search above is a transcription of Local-MIP's code, and this file carries its notice:
 //   MIT License. Copyright (c) 2025 Local-MIP
@@ -57,9 +53,9 @@
 // Its random draws are std::mt19937 (Matsumoto and Nishimura, ACM TOMACS 8(1), 1998) through libc++'s
 // std::uniform_int_distribution<size_t>: mp_below() transcribes into C, restricted to ranges of 2^32 or less, the
 // rejection sampling over w bits of libc++'s operator() and __independent_bits_engine
-// (libcxx/include/__random/uniform_int_distribution.h, the LLVM Project, github.com/llvm/llvm-project), checked
-// against Local-MIP built with Apple clang 21's libc++. libc++ is under the Apache License v2.0 with LLVM Exceptions;
-// THIRD_PARTY.md at the repository's root holds both notices and that licence's text.
+// (libcxx/include/__random/uniform_int_distribution.h, the LLVM Project, github.com/llvm/llvm-project). libc++ is
+// under the Apache License v2.0 with LLVM Exceptions; THIRD_PARTY.md at the repository's root holds both notices and
+// that licence's text.
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -126,9 +122,8 @@ typedef struct {
     int scope; size_t nj, na, *rowjob, *rowagt, *job_of, *agt_of, *jrow, *arow, *jag, *one, *bk, *bage, *rdl, nrdl, *dl;   // SK, KICK
     double *acoef, *bgain; unsigned char *rdirty, *jd, *ad; int sk_all;
     int *lcap, dk_done, dk_n, ndive; double lbest; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
-    int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // Local-MIP's activity arithmetic: exact
-                                            // doubles, or (a non-integral model) the rows touched recomputed every `period`
-                                            // moves; Local-MIP's long double is double here on every platform (see below)
+    int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
+                                            // non-integral model) the rows touched recomputed every `period` moves
 } MpS;
 
 static void mp_ins(size_t *list, size_t *pos, size_t *n, size_t c) { pos[c] = *n; list[(*n)++] = c; }
@@ -183,7 +178,7 @@ static void mp_apply(MpS *s, size_t v, double d) {
     size_t off = mp_next(&s->rng) % 7;
     if (d > 0) { s->linc[v] = s->step; s->adec[v] = s->step + 4 + off; }
     else { s->ldec[v] = s->step; s->ainc[v] = s->step + 4 + off; }
-#ifdef MIP01_TRACE   // the certificate's build only (real-world-problems/binary/trace.py): every applied move, as Local-MIP's patched trace prints it
+#ifdef MIP01_TRACE   // trace build only: every applied move, in the format of Local-MIP's patched trace
     printf("t %zu %zu %.17g\n", s->step, v, d);
 #endif
 }
@@ -766,9 +761,8 @@ uint64_t pfa_mip01_slice(void *h, uint64_t until) {
     while (!s->done && s->work < until) if (!mp_iterate(s)) s->done = 1;
     return s->work;
 }
-// the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible state the search holds below its
-// registered best is the best: the dives put their point in the state, and the search registers it at its next turn,
-// which a run that ends inside the dives' overrun never makes. Read only: no step of the search changes.
+// the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
+// registered best counts as the best (a dive's point not yet registered). Read only.
 double pfa_mip01_best(void *h, unsigned char *x) {
     MpS *s = h;
     int cur = !s->nu && !s->adirty && (!s->found || s->act[0] <= s->best_obj - MP_OPT);

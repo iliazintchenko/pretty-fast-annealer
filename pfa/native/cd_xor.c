@@ -1,15 +1,12 @@
-// Parity constraints among the hard clauses, solved as a linear system before the search (CryptoMiniSat's Gauss-Jordan,
-// Soos, Nohl and Castelluccia, SAT 2009, as a preprocessing; written from the idea, no solver's code).
+// Parity constraints among the hard clauses, solved as a linear system before the search (Gauss-Jordan elimination as
+// in CryptoMiniSat; Soos, Nohl and Castelluccia, SAT 2009).
 // A parity constraint x1 + ... + xk = b (mod 2) arrives in clause form as the 2^(k-1) clauses over those k variables
-// that forbid the assignments of the wrong parity. A conflict-driven search needs exponentially many learned clauses
-// to refute a chain of them and a flip search breaks one with every flip; Gaussian elimination solves the system in
-// polynomial time. Here: every such group of 3 to XR_K variables among the hard clauses is found (those clauses
-// sorted by their variable sets), and with them the hard units and two-variable parities over the same variables;
-// Gauss-Jordan elimination on dense rows of bits; every row the reduced system leaves with one variable is a value
-// fixed, with two variables an equality or an inequality: these come back as unit and two-literal clauses, implied by
-// the hard clauses, for the preprocessing and the kernel to use. An instance that is a chain of parities with full
-// rank is solved by them outright. A system whose elimination would pass XR_WORK word operations is left alone, and
-// so is every formula without a parity constraint of three or more variables: its run is unchanged.
+// that forbid the assignments of the wrong parity. Every such group of 3 to XR_K variables among the hard clauses is
+// found (those clauses sorted by their variable sets), with the hard units and two-variable parities over the same
+// variables; Gauss-Jordan elimination runs on dense rows of bits; every reduced row with one variable fixes a value,
+// with two an equality or an inequality: these come back as unit and two-literal clauses implied by the hard clauses.
+// A system whose elimination would pass XR_WORK word operations is left alone, as is every formula without a parity
+// constraint of three or more variables.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,14 +58,12 @@ static long xr_groups(const XRec *rec, long nrec, XEq *eq) {
 
 // The hard clauses 0..nh-1 of off/lits (a literal 2 v + negated; no clause with a variable twice). Returns the number of
 // derived clauses, written as literal ranges to *doff (count + 1 entries) and *dlits (both allocated here; NULL when
-// the count is 0); *work has the word operations added. cap: the most the call's own work may come to (the run's end as
-// the class reads it; UINT64_MAX: none): a reading stage is not begun when its count would take the call past it, and
-// the elimination is given up at the first column where the call's count is past it; -1 then.
-// What it reads, in the order that lets it stop early: the clause lengths alone (fewer than four clauses of three to
-// XR_K literals: no parity of three variables can exist, nothing is copied); then those clauses alone, copied and
-// sorted, and the parities among them (none: it ends there, the two-literal clauses never read); only then the units
-// and the two-literal clauses over the variables of those parities. The equations are the two-variable parities
-// first, then the longer ones, then the units.
+// the count is 0); *work has the word operations added. cap: the most the call's own work may come to (UINT64_MAX:
+// none): a reading stage is not begun when its count would pass it, and the elimination is given up at the first
+// column past it; -1 then.
+// It reads in stages so it can stop early: the clause lengths; then the clauses of three to XR_K literals and the
+// parities among them; only then the units and two-literal clauses over those parities' variables. The equations are
+// the two-variable parities first, then the longer ones, then the units.
 static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits, uint64_t *work, uint64_t cap) {
     *doff = *dlits = NULL; uint64_t work0 = *work;
     long nlongc = 0;   // the clauses of three to XR_K literals

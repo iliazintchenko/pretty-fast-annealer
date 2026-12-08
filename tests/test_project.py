@@ -1,10 +1,6 @@
-"""project()'s tests beyond the reproduction rows (LIBRARY.txt 5 (c)-(d) and Loop's review, loop/r47/REVIEW_library.txt
-NAMED CHANGE 3): a permuted instance and one without its dummy source and sink, each checked against every arc and
-every resource; determinism in one process and across two threads; the target (None, a caller's bound above and
-below the critical path); validation; the smallest projects. Every schedule is checked here again in the caller's
-labels (psplib.check), apart from the library's own check.
-Usage: PFA_PROJECT_DATA=<folder> PYTHONPATH=. python tests/test_project.py   (from the repository root; the folder holds
-PSPLIB's j120/)"""
+"""project()'s tests: a permuted instance and one without dummy source and sink; determinism in one process and across
+two threads; the target; the smallest projects; validation. Every schedule is rechecked in the caller's labels.
+Usage: PFA_PROJECT_DATA=<folder holding PSPLIB's j120/> PYTHONPATH=. python tests/test_project.py"""
 import os
 import sys
 import threading
@@ -21,7 +17,7 @@ print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 D = os.environ.get("PFA_PROJECT_DATA")
 if not D:
     raise SystemExit("PFA_PROJECT_DATA is not set: it names the folder holding PSPLIB's j120/")
-dur, req, cap, succ = psplib.read_sm(os.path.join(D, "j120", "j1201_2.sm"))   # the instance whose plain qsort differed by platform
+dur, req, cap, succ = psplib.read_sm(os.path.join(D, "j120", "j1201_2.sm"))
 n = len(dur)
 
 
@@ -30,13 +26,13 @@ def ok(label, d, r, c, s, mk, st):
     print(f"{label}: makespan {mk}, checked")
 
 
-# the public entry point at the field's count, the critical-path bound as target
+# project() equals _Project.run at the default budget with the critical-path bound as target
 mk, st = pfa.project(dur, req, cap, succ, seed=11)
 ok("j1201_2, project(), seed 11", dur, req, cap, succ, mk, st)
 P = anneal._Project(dur, req, cap, succ)
 assert (mk, list(st)) == (lambda m, s, i: (m, list(P.starts(s))))(*P.run(50_000, 11, P.cp)), "project() is _Project.run with the bound"
 
-# determinism: the same seed twice in one process; two runs at once in two threads, each its seed's sequential result
+# determinism: the same seed twice; two threads, each equal to its sequential run
 a, b = pfa.project(dur, req, cap, succ, num_steps=5000, seed=3), pfa.project(dur, req, cap, succ, num_steps=5000, seed=3)
 assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
 seq = {s: pfa.project(dur, req, cap, succ, num_steps=20_000, seed=s) for s in (4, 5)}
@@ -47,7 +43,7 @@ assert all(par[s][0] == seq[s][0] and (par[s][1] == seq[s][1]).all() for s in (4
 print("determinism: the same seed twice equal; two threads equal to their sequential runs (makespans",
       [int(seq[s][0]) for s in (4, 5)], ")")
 
-# the target: a caller's bound above the critical path stops there; one below it is the critical path's
+# the target: one above the critical path stops there; one below it acts as the critical path
 cp = P.cp
 m_hi, s_hi = pfa.project(dur, req, cap, succ, num_steps=50_000, seed=11, target=mk + 5)
 ok(f"target {mk + 5} (above the best at 50,000)", dur, req, cap, succ, m_hi, s_hi)
@@ -56,7 +52,7 @@ m_lo, _ = pfa.project(dur, req, cap, succ, num_steps=50_000, seed=11, target=cp 
 assert m_lo == mk, "a caller's bound under the critical path is the critical path's"
 print(f"target: {mk + 5} gives {m_hi}; {cp - 10} (under the critical path {cp}) gives the default's {m_lo}")
 
-# the activities permuted: relabelled inside, the schedule in the caller's labels
+# activities permuted: the schedule comes back in the caller's labels
 rng = np.random.default_rng(7)
 pi = rng.permutation(n)                   # activity a is called pi[a]
 inv = np.argsort(pi)
@@ -67,7 +63,7 @@ assert not P2.src and not P2.sink and P2.cp == P.cp
 mk2, st2 = pfa.project(dp, rp, cap, sp, seed=11)
 ok(f"permuted (the original's {mk}; not canonicalised, so only valid)", dp, rp, cap, sp, mk2, st2)
 
-# no dummy source or sink: activities 1 .. n-2 alone; the library adds both
+# no dummy source or sink: the library adds both
 dn, rn = dur[1:-1], req[1:-1]
 sn = [[b - 1 for b in succ[a] if b != n - 1] for a in range(1, n - 1)]
 P3 = anneal._Project(dn, rn, cap, sn)

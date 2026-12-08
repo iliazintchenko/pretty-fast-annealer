@@ -1,11 +1,11 @@
-// Edge assembly between two tours (included by pfa.c): Nagata's EAX in its single-cycle form, the fold for tours.
-// Two low tours do not differ in clusters a partition could exchange: their differing edges form a graph in which
-// every city has as many edges of one tour as of the other, and it decomposes into AB-cycles, cycles alternating an
+// Edge assembly between two tours (included by pfa.c): Nagata's EAX in its single-cycle form. The differing edges of
+// two tours form a graph in which every city has as many edges of one tour as of the other, and it decomposes into
+// AB-cycles, cycles alternating an
 // edge of A and an edge of B. Removing a cycle's A-edges from A and adding its B-edges gives a 2-regular graph, a set
 // of subtours, merged into one tour by the cheapest 2-exchange between the smallest subtour and any other (the
 // exchange's first edge at a candidate pair), repeatedly. Each AB-cycle gives one child, both ways round (B's edges
-// into A, A's into B); the shortest child is returned. The AB-cycles are walked by alternating.c, as routes' are, from
-// the cities in a random order.
+// into A, A's into B); the shortest child is returned. The AB-cycles are walked by alternating.c from the cities in a
+// random order.
 #include "alternating.c"
 
 typedef struct {

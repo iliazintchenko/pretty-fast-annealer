@@ -1,16 +1,5 @@
-"""The one loop (_drive) with two Python moves: seconds, no data.
-Usage: PYTHONPATH=. python tests/test_drive.py   (from the repository root)
-The world: an energy that A lowers by one every 100 units of work it is given (one cycle in three or so) (A can be cut: it works what the slice
-gives it) and B never lowers. B's hand-over declines its first two offers and takes the rest (5 units each); B says it
-is stalled after every slice. A third test runs A alone and compares it with its pulls in a row.
-What must hold:
-  1. the hand-over: B's take is called once more after each decline (the offer stands), the books count only the
-     offers it took, and every take after the first two is taken;
-  2. the stall: B, stalled after each slice, sits out the turns in which the best has not fallen since, and is back
-     after A lowers it or when its wait (doubling at each return) ends: its turns passed over are counted, and its
-     slices that follow no fall are at most the doublings that fit in the budget;
-  3. the shares: B, which never lowers the best, has the floor (1 / 8) at the end, and A the rest;
-  4. one move: A alone under _drive ends where its pulls in a row end, with the same work."""
+"""The one loop (_drive) with two Python moves (A lowers the energy, B never does): the hand-over, the stall, the shares,
+and A alone equal to its pulls in a row. No data. Usage: PYTHONPATH=. python tests/test_drive.py"""
 import os
 
 import pfa

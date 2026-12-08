@@ -1,27 +1,21 @@
-// Covers' third move: the Konig region move (the society's Graph seat, round 58), a move of the one loop beside the
-// two-stage exchange (cover.c) and the iterated local search (arw.c), which pfa.c includes before this file: its state
-// is an independent set S in arw.c's state (tightness, the free list, the (1,2)-swaps), its own.
+// Covers' third move: the Konig region move, a move of the loop beside the two-stage exchange (cover.c) and the
+// iterated local search (arw.c, which pfa.c includes before this file): its state is an independent set S in its own
+// arw.c state (tightness, the free list, the (1,2)-swaps).
 // pfa_region_open, pfa_region_take (the hand-over), pfa_region_slice (region steps until a count of work),
 // pfa_region_best, pfa_region_counted, pfa_region_stats, pfa_region_close.
-// One region step: a centre (of 64 vertices drawn, the one outside S of least tightness: the slack sits on S's walls); a
-// scale 2^k, k uniform in [kmin, kmax] (kmax = ceil(log2 V): the top scale is the whole graph); the region R grown by BFS
-// from the centre, a vertex admitted only if its neighbours already in R all have the other colour, so G[R] is
-// bipartite by construction (a vertex that would close an odd cycle is left out and keeps its state); P = the vertices of
-// R with no neighbour in S outside R (S outside R is the boundary, held fixed; S & R lies in P); the exact maximum
-// independent set I of the bipartite G[P] by Konig's theorem: a maximum matching by Hopcroft and Karp's phases,
-// warm-started from S (each vertex outside S matched to a free neighbour in S), then Z, the vertices alternating-reachable
-// from the free left vertices, and I = (left & Z) | (right \ Z), |I| = |P| - |M|; S & R replaced by I. Since S & R is
-// independent inside P, |I| >= |S & R|: a step never loses, and among equal optima it moves (the side called left is
-// drawn at random). Then the free vertices are inserted and the (1,2)-swaps run from the changed vertices.
-// Why: on a graph bipartite over large regions a maximal set built by local moves is a patchwork of the two colour
-// classes, and every wall between them loses vertices along its length; moves of one to three vertices only drift a
-// wall, while this step flips a whole domain at once, and at the top scale solves the whole bipartite part exactly
-// given the vertices left out. On a graph with odd cycles everywhere its regions stay small (a small exact step the
-// loop's shares can starve).
-// A region whose matching passes about 64 phases' work is abandoned unchanged (a bound on a step's cost). Every step
-// checks itself: the matching maximum (no augmenting path met in Z), |I| = |P| - |M|, I independent in G[P], |I| >=
-// |S & R|, every inserted vertex free; a failure aborts. Work is counted as arw.c counts (common.c's units), into the
-// Arw's own counter.
+// One region step: a centre (of 64 vertices drawn, the one outside S of least tightness); a scale 2^k, k uniform in
+// [kmin, kmax]; the region R grown by BFS from the centre, a vertex admitted only if its neighbours already in R all
+// have the other colour, so G[R] is bipartite by construction; P = the vertices of R with no neighbour in S outside R
+// (S outside R is the boundary, held fixed; S & R lies in P); the exact maximum independent set I of the bipartite
+// G[P] by Konig's theorem: a maximum matching by Hopcroft and Karp's phases, warm-started from S (each vertex outside S
+// matched to a free neighbour in S), then Z, the vertices alternating-reachable from the free left vertices, and
+// I = (left & Z) | (right \ Z), |I| = |P| - |M|; S & R replaced by I. Since S & R is independent inside P,
+// |I| >= |S & R|: a step never loses, and among equal optima it moves (the left side is drawn at random). Then the free
+// vertices are inserted and the (1,2)-swaps run from the changed vertices. On a graph bipartite over large regions this
+// flips a whole colour-class domain at once, where moves of one to three vertices only drift its wall.
+// A region whose matching passes about 64 phases' work is abandoned unchanged. Every step checks itself: the matching
+// maximum, |I| = |P| - |M|, I independent in G[P], |I| >= |S & R|, every inserted vertex free; a failure aborts. Work
+// is counted as arw.c counts (common.c's units), into the Arw's own counter.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,19 +24,15 @@
 #define REGION_INF (1 << 30)
 #define REGION_PHASE_CLS (REGION_NCLS - 1)   // the scale class that counts the phase steps (and scales >= 23, above 4M vertices)
 
-// THE PHASE STEP (round 63; the society's Graph seat: graph/r62/READ_oct61_r3.txt, READ_phase63.txt). On a graph that is
-// bipartite but for a few odd cycles, a set near the maximum is one of the two colour classes' phases, and the region
-// step, which holds the vertices it leaves out at their states, keeps the phase it is in. With an odd cycle transversal X
-// fixed once (a BFS 2-colouring, each component from its lowest vertex; its same-colour edges covered greedily, in vertex
-// order, by the end with more of them), the phase step takes F = X \ S, pruned to an independent set in vertex order,
-// excludes X \ F and N(F), solves the rest (bipartite by construction) exactly by a maximum matching (warm-started
-// greedily, then Hopcroft and Karp's phases) and Konig's theorem, and takes F | I as S when it is larger: it crosses from
-// one phase to the other in one exact step, and declines otherwise. With pfa_region_set_phase(G, 1) a region step draws
-// it in place of a scale (one more value in the scale's draw); off (the default), the region move is as before, bit for bit.
-// THE STRUCTURE GATE (round 64: drawn on any graph it ran where it could not gain, graph/r63/READ_phase63line.txt):
-// pfa_region_phase_init builds the colouring and X once (its work counted) and turns the draw on only when X holds at most
-// a share of the vertices; a graph with more has no two phases to cross, and the step is dead for the run (graph/r64
-// READ_xcensus64: fe_ocean's X 0.46 %, the roads, the meshes and frb 21-98 %).
+// The phase step: on a graph bipartite but for a few odd cycles, a set near the maximum is one of the two colour
+// classes' phases, and the region step keeps the phase it is in. With an odd cycle transversal X fixed once (a BFS
+// 2-colouring, each component from its lowest vertex; its same-colour edges covered greedily, in vertex order, by the
+// end with more of them), the phase step takes F = X \ S, pruned to an independent set in vertex order, excludes X \ F
+// and N(F), solves the rest (bipartite) exactly by a maximum matching (warm-started greedily, then Hopcroft and Karp)
+// and Konig's theorem, and takes F | I as S when it is larger. With pfa_region_set_phase(G, 1) a region step draws it
+// in place of a scale (one more value in the scale's draw).
+// The structure gate: pfa_region_phase_init builds the colouring and X once (its work counted) and turns the draw on
+// only when X holds at most a given share of the vertices; otherwise the step is dead for the run.
 // Every step checks itself: R's edges join the two colours, the matching maximum, |I| = |R| - |M|, F | I independent.
 
 typedef struct {
@@ -431,14 +421,14 @@ void pfa_region_stats(const Region *G, double *out) {
     }
 }
 
-// The phase step on (1) or off (0, the default: the region move bit for bit as before it).
+// The phase step on (1) or off (0, the default).
 void pfa_region_set_phase(Region *G, int on) { G->phase = on != 0; }
 
 // One phase step, by itself (for tests and readers): returns the best cover's size after it.
 long pfa_region_phase_step(Region *G) { phase_step(G); return G->V - G->A->nbest; }
 
-// The structure gate (round 64): builds the colouring and X (once; the work counted in the region's clock), judges the step
-// dead when X holds more than share x V vertices, and draws it among the scales only when it is live. Returns |X|.
+// The structure gate: builds the colouring and X (once; the work counted in the region's clock), judges the step dead
+// when X holds more than share x V vertices, and draws it among the scales only when it is live. Returns |X|.
 long pfa_region_phase_init(Region *G, double share) {
     G->xmax = share;
     if (!G->gcol) phase_setup(G);
@@ -461,17 +451,13 @@ void pfa_region_close(Region *G) {
     free(G->poff); free(G->padj); free(G->mate); free(G->dist); free(G->itp); free(G->qu); free(G->sk); free(G);
 }
 
-// THE EXACT CROSSOVER (round 66; the society's Graph seat, for the Tour seat's pool: tour/r75/DESIGN_pool66.txt). Of two
-// independent sets A and B, given as covers (1 in the cover, as cover() holds them), the common part C = A & B and a maximum
-// independent set of G[A ^ B]: no vertex of A ^ B touches C (each lies in an independent set with all of C), and every edge
-// inside A ^ B joins A \ B to B \ A (each side is independent), so G[A ^ B] is bipartite with those two sides and its maximum
-// set is Konig's: one maximum matching (warm-started greedily, then Hopcroft and Karp's phases, the phase step's method) and
-// the vertices reached from the free left vertices by alternating paths, left side, with the right side's unreached. The
-// child C | I is a largest independent set among those inside A | B that hold C, so it is never smaller than either parent.
-// No fill and no swaps (the moves run on the child do that). Every call checks itself: both parents independent, the
-// matching maximum (no augmenting path left), |I| = |A ^ B| - |M|, the child independent and not smaller than either parent;
-// any failure aborts. It needs no region: pfa_combine_open holds the graph (its own adjacency, built once) and the work arrays,
-// and counts its work in the region's units (common.c's memory traffic). cover() never calls it: off is cover() as before.
+// The exact crossover. Of two independent sets A and B, given as covers (1 in the cover), the common part C = A & B
+// and a maximum independent set I of G[A ^ B]: no vertex of A ^ B touches C, and every edge inside A ^ B joins A \ B to
+// B \ A, so G[A ^ B] is bipartite and I is Konig's (a maximum matching, warm-started greedily, then Hopcroft and Karp).
+// The child C | I is a largest independent set inside A | B that holds C, so never smaller than either parent. No fill
+// and no swaps. Every call checks itself (both parents independent, the matching maximum, |I| = |A ^ B| - |M|, the
+// child independent and not smaller than either parent); any failure aborts. pfa_combine_open holds its own adjacency
+// and work arrays, and counts work in common.c's units.
 typedef struct {
     int V, *off, *nbr;
     char *side, *z;                            // per vertex: 1 in A only, 2 in B only, 3 in both, 0 in neither; Konig's marks

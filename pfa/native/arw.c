@@ -1,8 +1,6 @@
-// Covers' second move: Andrade, Resende and Werneck's iterated local search for the maximum independent set (J.
-// Heuristics 2012) on the complement of the cover, a move of the one loop beside the two-stage exchange (cover.c):
-// pfa_arw_open, pfa_arw_take (the hand-over: the loop's offer of the common best), pfa_arw_slice (iterations until a
-// count of work), pfa_arw_close. It has no stall sign of its own: the loop's shares by gain give its time to the other
-// move when it brings nothing.
+// Vertex cover by Andrade, Resende and Werneck's iterated local search for the maximum independent set (J. Heuristics
+// 2012) on the complement of the cover: pfa_arw_open, pfa_arw_take (load the loop's common best), pfa_arw_slice
+// (iterations until a count of work), pfa_arw_close.
 // The state is an independent set S, maximal after every step, with per vertex its tightness (neighbours in S), S as a
 // list with positions and the free vertices (outside S, tightness 0) as a list with positions. The local search is the
 // (1,2)-swap: a vertex x of S with two non-adjacent neighbours u, w whose only neighbour in S is x is replaced by u and
@@ -12,9 +10,8 @@
 // adjacent to one already forced, removing its neighbours from S; then the local search, the forced vertices kept in S
 // during it. The result S' is accepted if it is no smaller than S, else with probability 1/(1 + d d*), d = |S| - |S'|,
 // d* = |S*| - |S'| (ARW's rule); a rejected S' is undone from a log of the moves. S* is the best.
-// Work is the memory traffic the code makes, in common.c's units, as cover.c counts its own: a value at an index the
-// code computes (a tightness, a flag, a position, a mark) is a line, a value walked in order (a neighbour list, the
-// log, the copy of the best) its part of one. The generator is common.c's.
+// Work is memory traffic in common.c's units: a value at a computed index is a line, a value walked in order its part
+// of one.
 #include "common.c"
 #include <stdint.h>
 #include <stdlib.h>
@@ -146,7 +143,7 @@ Arw *pfa_arw_open(int V, int E, const int *eu, const int *ev, const int *cover, 
     return A;
 }
 
-// The take: S from the common best cover, kept as S* if larger. Declined (0) when it is not smaller than S*'s cover.
+// S from the given cover, kept as S* if larger. Declined (0) when the cover is not smaller than S*'s.
 int pfa_arw_take(Arw *A, const int *cover) {
     int size = 0; for (int v = 0; v < A->V; v++) size += cover[v];
     if (A->V - size <= A->nbest) return 0;
@@ -207,7 +204,7 @@ long pfa_arw_slice(Arw *A, uint64_t work) {
     return A->V - A->nbest;
 }
 
-// The work counted so far, the opening's included (the loop's clock is the sum of the moves' counts).
+// The work counted so far, the opening's included.
 uint64_t pfa_arw_counted(const Arw *A) { return A->work; }
 
 void pfa_arw_best(Arw *A, int *cover) { for (int v = 0; v < A->V; v++) cover[v] = !A->best[v]; }

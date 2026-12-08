@@ -27,8 +27,7 @@ typedef struct {
     long *ts;                    // step of the vertex's last move
     int *ulist, *upos, nu;       // uncovered edges, a list with positions
     int *clist, *cpos, nc;       // C, a list with positions
-    int *dsc; long *tsc;         // the scores (32-bit: a score is bounded by a vertex's weighted degree, far under 2^31) and time
-                                 // stamps of C by position: the removal scan reads these two arrays and nothing else
+    int *dsc; long *tsc;         // scores and time stamps of C by position: all the removal scan reads
     int tabu;                    // the vertex just added, or -1
     FW fw;                       // the weights' rule (fw.c): +1 on every uncovered edge after a step, all scaled by 0.3 at a mean of V/2
     long step;
@@ -129,8 +128,7 @@ static void cov_free(Cov *S) {
 }
 
 // The vertex of C with the greatest score, the one just added excepted, ties to the oldest (the first in C's order
-// among equals). Two passes over the contiguous score array, the maximum then the oldest at it: the scan NuMVC makes
-// through the vertex arrays, which was two thirds of the step, on the two arrays the scan reads and nothing else.
+// among equals). Two passes over C's contiguous scores and stamps: the maximum, then the oldest at it.
 static int cov_best_remove(Cov *S) {
     int nc = S->nc, tp = S->tabu >= 0 ? S->cpos[S->tabu] : -1;
     int saved = 0, m = -(1 << 30);
@@ -179,13 +177,9 @@ static uint64_t cov_hpop(uint64_t *h, long *n) {
 
 // The greedy on S from the empty set: the vertex of greatest score (the weighted uncovered edges it covers) added until
 // every edge is covered, ties to the lowest index, by S's own weights. The pick comes off a max-heap of (score, lowest
-// index) with stale entries left in place: while the greedy runs a vertex's score only falls (an added vertex covers
-// its edges; no weight is negative), so every vertex outside the cover holds an entry whose key is at least its score;
-// an entry on top whose key is its vertex's score is the greatest score, the lowest index among equals, the vertex a
-// scan of all scores picks; an entry above its score goes back at the score. The heap never holds more than V entries
-// (a pop before each push). O((V + E) log V), in place of a scan of all V scores at each pick (V times the cover's
-// size: about 10^10 on a mesh of 143,437 vertices). The vertices are added in the order a scan picks them, so S's lists
-// are the scan's. Returns the heap's pushes and pops.
+// index) with stale entries left in place: a vertex's score only falls while the greedy runs, so an entry on top whose
+// key is its vertex's score is the pick a full scan would make, and an entry above its score goes back at the score.
+// At most V entries; O((V + E) log V). Returns the heap's pushes and pops.
 static long cov_heap_greedy(Cov *S) {
     uint64_t *h = malloc(((size_t)S->V + 1) * sizeof(uint64_t));
     long n = 0, ops = S->V;
@@ -214,22 +208,13 @@ void pfa_cover_greedy(int V, int E, const int *eu, const int *ev, int *inc) {
 }
 
 // The search, resumable. A run is opened on the set inc (any set; its size is the level) and the edge weights w (E
-// 64-bit ints, carried between runs; all ones for a fresh memory), with the vertex time stamps and configuration flags
-// fresh, and is then made in slices: each slice goes on from exactly where the last one stopped, so a run cut into
-// slices of any lengths is the run made in one (the same steps, the same draws, the same weights). Everything the
-// search reads between steps lives in the run: the graph's arrays, the set and both lists in their order (an
-// uncovered edge is drawn by its index in its list; the drop to the next level takes the first vertex of greatest
-// score in C's list), the scores, the stamps and the step count, the configuration flags, the vertex just added, the
-// generator, the weights' rule with its counter, the best cover and the fewest uncovered edges at the last level. A
-// slice reads no clock. It is cut only before a step, never between finding a cover and dropping to the next level.
-// The work a slice counts is the memory traffic of what it reads and writes, read off the code (common.c's units: a
-// value of an array walked in order is its part of a line, a value at an index the code computes a whole line): the
-// removal scan (the scores and stamps of C in order), the two neighbour passes and the scores, lists and flags they
-// reach, the edge drawn, the weights' rise over the uncovered edges, and a scaling of the weights and the level drops
-// when they happen; the opening counts its build, told with the first slice.
-// The run ends at a cover of size target or at max_steps steps in all (both read before every step); then every slice
-// returns at once. best_out gets the smallest cover found (inc itself if none is complete), low_out, if given, the state
-// with the fewest uncovered edges seen at the last level; inc is the search's state, w its weights.
+// 64-bit ints, carried between runs; all ones for a fresh memory), and is then made in slices: a run cut into slices
+// of any lengths is the run made in one (the same steps, draws and weights). A slice reads no clock and is cut only
+// before a step, never between finding a cover and dropping to the next level. Its work is the memory traffic of what
+// it reads and writes, in common.c's units; the opening's build is told with the first slice.
+// The run ends at a cover of size target or at max_steps steps in all; then every slice returns at once. best_out gets
+// the smallest cover found (inc itself if none is complete), low_out, if given, the state with the fewest uncovered
+// edges seen at the last level; inc is the search's state, w its weights (both updated in place).
 typedef struct {
     Cov S;
     int target, done; long best, best_step, min_nu;
@@ -243,10 +228,8 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
     cov_init(&R->S, V, E, eu, ev, inc, w, seed);
     R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out;
     R->work = 6 * MEM_SEQ * (uint64_t)E + 8 * MEM_SEQ * (uint64_t)V + (uint64_t)E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);   // the adjacency built; the scores from the weights
-    // the empty set with edges uncovered has no vertex for a step to remove, and a level of zero holds no cover: the
-    // run first makes the greedy cover from it by its own weights (cov_heap_greedy; pfa_cover_greedy's cover, the
-    // start cover() gives every run, when the weights are all ones), and searches from there. Counted: the adds, and
-    // each push and pop of the heap a line per level of the heap and two for the vertex it reads (inc, ds)
+    // from the empty set (nothing to remove), the greedy cover by the run's own weights first; counted: the adds, and
+    // per heap push or pop a line per heap level plus two (inc, ds)
     if (R->S.nc == 0 && R->S.nu > 0) {
         uint64_t lv = 1;
         while ((1ULL << lv) <= (uint64_t)V) lv++;
@@ -270,8 +253,7 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
         if (S->nu < R->min_nu) { R->min_nu = S->nu; if (R->low_out) memcpy(R->low_out, S->inc, V * sizeof(int)); }
         if (S->nu == 0) {
             if (S->nc < R->best) { R->best = S->nc; R->best_step = S->step; memcpy(R->best_out, S->inc, V * sizeof(int)); }
-            // a cover of one vertex is a minimum (every edge needs one): no level below it to search. Dropping to the empty
-            // set left the next step nothing to remove, and its cov_remove of a stale clist[0] wrote ulist[E] and clist[-1]
+            // a cover of one vertex is a minimum; dropping to the empty set would leave the next step nothing to remove
             if (S->nc <= R->target || S->nc == 1) { R->done = 1; break; }
             int v = cov_argmax_c(S);                              // one level down: drop the vertex of least loss
             R->work += (uint64_t)S->nc * MEM_SEQ;
@@ -372,18 +354,13 @@ long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, uint
 // to their other neighbours (a maximum set holds u and w, for the new vertex in, or v); a vertex u with a neighbour v
 // whose closed neighbourhood lies in u's leaves the graph (some maximum set avoids it). Each rule keeps the size of a
 // maximum set: MIS(G) = MIS(kernel) + taken + folds. The degree rules run from a stack (a vertex is pushed when its
-// degree falls to 2 or less, and checked again when popped), then one domination pass over the vertices in index
-// order, each removal made on the graph as it stands, and, when asked (pfa_mis_reduce2's flag), one pass of the
-// unconfined rule (Xiao and Nagamochi; Akiba and Iwata): S = {v}; while some u in N(S) has exactly one neighbour in S,
-// take the first such u with the fewest neighbours outside N[S]; none outside: v is unconfined, some maximum set avoids
-// it, and it leaves the graph; exactly one, w: w joins S; more, or no such u: v is confined (S is capped at 64, which
-// only makes the rule weaker); each removal made on the graph as it stands; until a pass removes nothing. A dominated
-// vertex is unconfined, so the rule generalises domination; it leaves the cover's lift unchanged (a removed vertex is
-// in the cover). Its first pass checks every vertex; each later pass only a vertex that, or a neighbour of which, lost
-// a neighbour or gained one (a fold) since the previous pass began: a check skipped only makes the rule weaker, and each
-// removal is still made on the graph as it stands. The lists live in one pool: an
-// entry of a vertex that has left is skipped, and dropped when its list moves to grow; folded vertices are numbered
-// from V. Round 57's _independent_kernel (the society's Tour seat, in Python) in C.
+// degree falls to 2 or less), then one domination pass in index order, and, when asked (pfa_mis_reduce2's flag), one
+// pass of the unconfined rule (Xiao and Nagamochi; Akiba and Iwata): S = {v}; while some u in N(S) has exactly one
+// neighbour in S, take the first such u with the fewest neighbours outside N[S]; none outside: v is unconfined and
+// leaves the graph; exactly one, w: w joins S; more, or no such u: v is confined (|S| capped at 64); until a pass
+// removes nothing. Every removal is made on the graph as it stands. The rule's later passes check only a vertex whose
+// neighbourhood, or a neighbour's, changed since the previous pass began. The lists live in one pool: an entry of a
+// vertex that has left is skipped, and dropped when its list moves to grow; folded vertices are numbered from V.
 typedef struct {
     int V, n, nmax;                    // original vertices; vertices made so far (V + folds); the most there can be
     int *pool; int64_t np, pcap;       // the adjacency lists

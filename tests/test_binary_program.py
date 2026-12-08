@@ -1,9 +1,5 @@
-"""binary_program()'s tests (clause/r36/LIBRARY.txt 2, 5 and 6 with Amendment 1 C and D; Loop's review, loop/r49):
-the bound against brute force on tiny GAP instances and the stop at it; the scope test's acceptances and refusals, each
-refusal run on the general path with no bound; the refusals of the input; determinism in one process and across two
-threads; a caller's target; models outside the assignment structure (covering, knapsack, partitioning); the MPS
-reader against the GAP layout, and its refusals. Every point returned is checked here again against every row.
-Usage: PYTHONPATH=. python tests/test_binary_program.py   (from the repository root; no data)"""
+"""binary_program(): the bound against brute force on tiny GAPs, the scope test, input refusals, determinism, target,
+non-assignment models and the MPS reader. No data. Usage: PYTHONPATH=. python tests/test_binary_program.py"""
 import itertools
 import json
 import os
@@ -59,7 +55,7 @@ for t in range(12):
         proved += 1
 print(f"the bound never above the optimum on 12 tiny GAP instances; the best at the bound on {proved}, each run ended there")
 
-# the scope test: a GAP accepted; each change of Amendment 1 C refused and run on the general path, with no bound
+# the scope test: a GAP accepted; each change that leaves the assignment structure refused and run on the general path, with no bound
 c, rows = models.gap(np.random.default_rng(2), 12, 3, "D")
 n, m = 12, 3
 
@@ -188,7 +184,7 @@ with tempfile.TemporaryDirectory() as d:
             raise AssertionError(label)
 print("read_mps: a GAP's MPS reads as read_gap's layout, and solves alike")
 
-# slices (loop/r50 C5): the native slice driven 1e6 counts at a time to 2e8, against one call to the same end and
+# slices: the native slice driven 1e6 counts at a time to 2e8, against one call to the same end and
 # against binary_program()'s own path (the loop's slices of 4 nominal seconds): the same best, point, bound and books
 c, rows = models.gap(np.random.default_rng(6), 60, 5, "E")
 P = anneal._Binary(c, rows)
@@ -211,7 +207,7 @@ assert a == b and ka >= 100 and kb == 1 and oa[3] >= 2, (ka, kb, oa[3])
 assert cost == a[0] and info["bound_raw"] == a[1] and x.astype(np.uint8).tobytes() == a[2] and info["dives"] == [(int(oa[7 + 3 * k]), int(oa[8 + 3 * k]), int(oa[9 + 3 * k])) for k in range(int(oa[3]))]
 print(f"slices: {ka} native slices of 1e6 counts, one of 2e8 and binary_program()'s own loop give the same best {cost}, point, bound and {int(oa[3])} dives' books")
 
-# state (loop/r50 C2): a run after every run above in this process equal to the same run in a fresh process; the
+# state: a run after every run above in this process equal to the same run in a fresh process; the
 # threads above ran dives
 c, rows = models.gap(np.random.default_rng(8), 30, 4, "D")
 bk = {}
@@ -227,7 +223,7 @@ pfa.binary_program(c, rows, num_steps=50_000_000, seed=4, books=bk)
 assert len(bk["dives"]) >= 1 and bk["path"] == "assignment"
 print(f"state: a run after the others equal to a fresh process's (cost {here[0]}, {d1} dives); the threads' runs dived ({len(bk['dives'])})")
 
-# nothing feasible (loop/r50 C6 (c), (d)): (None, None, None), and the work spent in books
+# nothing feasible: (None, None, None), and the work spent in books
 bk = {}
 r = pfa.binary_program([1, 1, 1], [([0, 1], [1, 1], "=", 1), ([0, 1], [1, 1], ">=", 2)], num_steps=2_000_000, seed=1, books=bk)
 assert r == (None, None, None) and bk["work"] >= 2_000_000 and bk["path"] == "general"
@@ -238,7 +234,7 @@ r2 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=b
 assert r2 == (None, None, None) and bk2["work"] >= 2_000_000
 print(f"nothing feasible: (None, None, None) and the work spent, {bk['work']} and {bk2['work']} counts (a pool with no exact cover)")
 
-# a run that ends inside the dives' overrun (loop/r50 LAUNCH C): the dives' point is held in the state when the budget
+# a run that ends inside the dives' overrun: the dives' point is held in the state when the budget
 # ends; the run returns it, never a worse point than a feasible dive's
 ended_in = 0
 for t, (n, m, kind, budget) in enumerate([(40, 4, "D", 2_000_000), (40, 4, "D", 5_000_000), (60, 5, "E", 3_000_000), (60, 5, "D", 10_000_000)]):

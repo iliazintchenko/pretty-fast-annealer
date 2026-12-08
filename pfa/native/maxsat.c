@@ -3,21 +3,17 @@
 // satisfying it when that count is one, per variable its score (the weighted change in falsified clauses if it
 // flips, positive when flipping helps), the variables of positive score as a list with positions, and the falsified
 // hard and soft clauses as two lists with positions, so a flip's update is one pass over the variable's clauses. The
-// kernel is noSAT-MaxSATv3's (Lübke, MSE 2024), the NuWLS-c-2023 local search written without a SAT solver, as its
-// code runs it: at zero temperature the variable of greatest score, sampled from the positive-score list when that
-// list is longer than the sample size (best from multiple selections), ties to the first drawn; at a local optimum
-// every falsified hard clause's weight rises by h_inc and, when every hard clause holds, every soft clause's by its
-// increment (its weight over the mean weight in the weighted case), and a falsified clause is drawn at random, hard
-// first, and its least-flipped variable is flipped (frequency fitness). A try is max_flips flips from a start by
-// decimation (unit propagation with random choices under a best-of-sample rule on the variables longest unassigned
-// in the previous decimation) of the best assignment, or of a random one after three tries without improvement; a
-// try that improved continues without a restart. The weights are the search's memory in place of a tabu.
-// The search is one trajectory that can be stopped and continued: ms_open builds the state, ms_go runs it to a limit
-// and returns with everything kept (the assignment, the weights, the scores, the flip counts and stamps, the bandit,
-// the try's counters, the generator), ms_close frees it. The one-call entry points are these three in a row.
-// Three rules beyond the reference's, each a flag the loop (maxsat_loop.c) sets: MS_F_STAY, MS_F_NOISE, MS_F_BANDIT
-// (below). Two more are fields the loop sets after ms_open: from_best (a try that did not improve is followed by one
-// from the best assignment) and geo (the tries' lengths grow).
+// kernel is noSAT-MaxSATv3's (Lübke, MSE 2024), the NuWLS-c-2023 local search without a SAT solver: the variable of
+// greatest score, sampled from the positive-score list when that list is longer than the sample size (best from
+// multiple selections), ties to the first drawn; at a local optimum every falsified hard clause's weight rises by
+// h_inc and, when every hard clause holds, every soft clause's by its increment (its weight over the mean weight in
+// the weighted case), and a falsified clause is drawn at random, hard first, and its least-flipped variable is
+// flipped. A try is max_flips flips from a start by decimation (unit propagation with random choices, best-of-sample
+// on the variables longest unassigned in the previous decimation) of the best assignment, or of a random one after
+// three tries without improvement; a try that improved continues without a restart.
+// ms_open builds the state, ms_go runs it to a limit and returns with everything kept, so a run can be continued;
+// ms_close frees it. Flags MS_F_STAY, MS_F_NOISE, MS_F_BANDIT (below) and the fields from_best and geo add rules
+// beyond the reference's.
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -29,11 +25,7 @@
 
 #define MS_NONE UINT32_MAX
 
-// The flip's memory: an occurrence of a variable carries its clause and its sign (vcl), so the flip's pass reads
-// neither the clause of the literal position (pcl) nor the literal itself (lits), two lines at random per
-// occurrence, and the branch on "the literal is now true" waits for neither. Measured at
-// fixed work, same run: a third of the flip seconds where they are occurrence passes. A clause record and a variable
-// record of 16 bytes and a prefetch along the occurrences were measured too and gained nothing.
+// An occurrence of a variable carries its clause and its sign (vcl), so the flip's pass reads neither pcl nor lits.
 
 typedef struct {
     uint32_t n, m, mall, nh;       // variables, clauses in use (hard first), clauses in all, hard clauses
@@ -66,10 +58,9 @@ typedef struct {
     uint8_t *best; uint64_t best_cost; int status;  // 0 optimum, 1 feasible, 3 infeasible
     uint64_t total_flips, best_flip, budget, tries; double best_time;
     uint64_t work, work_end, best_work;             // the work counted (MS_W_*), ms_go's limit on it, the work at the best
-    uint64_t run_end;              // the run's end in this count (UINT64_MAX: none): a try's start, a pass over the formula, is not begun past it
-    uint64_t slice_end;            // the end of the caller's slice in this count (UINT64_MAX: none): a try's start is not begun past it
-                                   // either (the loop's move, maxsat_loop.c, which names the start as its opening, loop.c)
-    int over;                      // a weight update was declined or cut at the run's end (ms_update_weights): the run is over
+    uint64_t run_end;              // the run's end in this count (UINT64_MAX: none): a try's start is not begun past it
+    uint64_t slice_end;            // the end of the caller's slice in this count (UINT64_MAX: none): likewise
+    int over;                      // a weight update was declined or cut at the run's end: the run is over
     int32_t *trace; long ntrace, ktrace;
     uint64_t rng;
     double t0, until; int seconds;                  // opened at; ms_go's limit as a time of wall_now, when seconds is set
@@ -86,8 +77,7 @@ typedef struct {
     uint64_t rd, rw;               // the noise, in 1e-8
     double *cscore; uint32_t *ctimes; uint32_t sel[54]; uint64_t ltimes, pre_cost;   // the bandit
     void (*on_best)(void *, int64_t); void *on_ctx;   // called with the cost the moment a better feasible assignment is recorded
-    // the fold (ms_fold, for the loop's fold move): its arrays, opened when the loop has a fold move (ms_fold_open); the
-    // state each try ends in, kept for that move (keep), and the copies made since the move last read it
+    // the fold (ms_fold, opened by ms_fold_open): its arrays, the state each try ends in (kept), the copies made
     PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int keep, kept_set, f_skipped; uint64_t kept_copies, f_scan, f_work;
     uint32_t *fstamp;              // per clause, the fold's pass that read it last (pfa_fold_term_once)
 } MS;
@@ -103,12 +93,9 @@ typedef struct {
 #define MS_F_NOISE 4
 #define MS_F_BANDIT 8
 
-// The work counted (S->work), the search's clock: a flip, an occurrence of the flipped variable (its clause's count,
-// weight and literal read: the memory touched at random), a literal of a clause scanned, a variable sampled or
-// scanned at the pick, a soft clause of the weight update, a literal of a pass over the whole formula (the state
-// built from an assignment, the hard clauses checked, the decimation). The weights are fixed numbers: nanoseconds per
-// count fitted once to sixteen instances, under which a unit took 0.77 to 1.78 ns there, median 1.05; the
-// conflict-driven kernel's CD_W_* are in the same unit.
+// The work counted (S->work), the search's clock, per: flip, occurrence of the flipped variable, literal of a clause
+// scanned, variable sampled or scanned at the pick, soft clause of the weight update, literal of a pass over the whole
+// formula. Same unit as cd.c's CD_W_*.
 #define MS_W_FLIP 30
 #define MS_W_OCC 10
 #define MS_W_SCAN 1
@@ -257,13 +244,10 @@ static void ms_update_scores(MS *S, uint32_t c, int64_t inc) {
     } else if (S->nsat[c] == 1) { uint32_t v = S->satvar[c]; S->score[v] -= inc; ms_dec_del(S, v); }
 }
 
-// The hard clauses' weights are fw.c's failure weights by the increment h_inc, never forgotten: a falsified hard
-// clause's rise is on the clock and reaches the score of every variable in it.
-// A weight update at the run's end (S->run_end): one whose count is known once it is chosen is not begun when that
-// count would pass the end; the rises, whose count is not, stop between two clauses once it has passed. Either way the
-// step makes no flip and the run is over (S->over; the class ends it). A clause cut from a rise of fw.c keeps fw.c's
-// new weight without its scores: the state is not read again. A run that keeps its budget never meets this: each of
-// its updates ended at or before the run's end, the coin that chose it drawn as before.
+// The hard clauses' weights are fw.c's failure weights by the increment h_inc; a rise reaches the score of every
+// variable in the clause. At the run's end (S->run_end) an update of known count is not begun if it would pass the
+// end, and the rises stop between two clauses once it has passed; either way no flip is made and S->over is set (a
+// clause cut from a rise keeps its new weight without its scores: the state is not read again).
 #define MS_PAST(S, cost) loop_past((S)->work, (S)->run_end, (cost))
 static void ms_hard_risen(void *ctx, uint32_t c, uint64_t inc) {
     MS *S = ctx;
@@ -468,7 +452,7 @@ static void ms_flip(MS *S, uint32_t v) {
             } else if (S->nsat[c] == 2) { uint32_t u = S->satvar[c]; S->score[u] += cs; ms_dec_add(S, u); }
         } else {
             if (--S->nsat[c] == 1) {
-                scan += (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1;   // to the true literal: half on average, counted not measured
+                scan += (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1;   // to the true literal: half on average
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) {
                     uint32_t u = ms_var(S->lits[p]); S->score[u] -= cs; ms_dec_del(S, u); S->satvar[c] = u; break;
                 }
@@ -484,8 +468,7 @@ static void ms_flip(MS *S, uint32_t v) {
     MS_WORK(S, FLIP, 1); MS_WORK(S, OCC, S->voff[v + 1] - S->voff[v]); MS_WORK(S, SCAN, scan);
 }
 
-// The limits: flips, work, and the deadline (the one place the search reads the clock: it ends the run, it decides
-// nothing before).
+// The limits: flips, work, and the deadline (the only place the search reads the clock).
 static inline int ms_stop(const MS *S) {
     return S->over || S->total_flips >= S->budget || S->work >= S->work_end || (S->seconds && (S->total_flips & 1023) == 0 && wall_now() >= S->until);
 }
@@ -541,10 +524,9 @@ static int ms_solve_hard(MS *S, int force_random) {
 // appended to the variables' occurrence lists (the reference appends in file order; NULL for 0..m-1); no clause is
 // empty, has a repeated variable, and every soft weight is positive. The clause arrays and best_out are the caller's
 // and must outlive the state. A try is max_flips flips. best_out receives the best assignment (0/1 per variable) at
-// every improvement, trace the first ntrace flipped variables. init, if given, is the assignment the first try starts
-// from in place of the random one (kept if it satisfies the hard clauses, else the hard clauses are solved alone from
-// it; a start that satisfies them is recorded as it is, any other goes through the start's decimation). on_best, if
-// given, is called with on_ctx and the cost at every improvement of the best, when it is found. No flip is made here.
+// every improvement, trace the first ntrace flipped variables. init, if given, is the first try's start in place of a
+// random one (kept as it is if it satisfies the hard clauses, else the hard clauses are solved alone from it).
+// on_best, if given, is called with on_ctx and the cost at every improvement of the best. No flip is made here.
 static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w, const int32_t *occ_order,
                    long max_flips, uint64_t seed, uint8_t *best_out, int32_t *trace, long ntrace, const uint8_t *init, int flags,
                    void (*on_best)(void *, int64_t), void *on_ctx) {
@@ -609,7 +591,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
 // terms the clauses; a clause's change of cost is its weight when it turns false and minus its weight when it turns
 // true; a hard clause false in the giving assignment marks its group as not to be taken. a, which satisfies the hard
 // clauses, takes from b every group of differing variables b has lower; b_state: b is the trajectory's state, its
-// clauses' truth read from the counts (not inside a try of the hard clauses alone, where the soft counts are not kept).
+// clauses' truth read from the counts (not valid inside a try of the hard clauses alone).
 // Returns the cost a fell by; S->f_work is the work it took, for the caller to charge.
 typedef struct { MS *S; const uint8_t *a, *b; int b_state; } MSF;
 static inline int msf_true(const MS *S, const uint8_t *x, uint32_t c) {
@@ -665,10 +647,9 @@ static int ms_hit(const MS *S, int64_t target) { return S->status != 3 && (int64
 // The trajectory continued until `budget` flips in all since ms_open, S->work reaches work_end, the deadline `until`
 // (of wall_now; 0: none), or a feasible assignment of cost at most target. Stopped inside a try, the try stays open and
 // the next call makes the flip this one would have made next: any cut of a run into calls is the same flips.
-// A try's start reads the formula whole. Its count, as the start in ms_go charges it: the hard clauses checked (a
-// given start: once more), the weights set, the state built; the decimation when a start is not a given feasible one
-// and MS_F_STAY is off (left out where the start is given: whether it is feasible is not known before, so the count is
-// the least it can be). 0 when no start comes next: a try under way, or one that improved (no restart after it).
+// The work of the next try's start as ms_go charges it: the hard clauses checked, the weights set, the state built,
+// and the decimation unless the start is given or MS_F_STAY is on (a lower bound when a start is given). 0 when no
+// start comes next.
 static uint64_t ms_start_count(const MS *S) {
     if (S->in_try || S->skip) return 0;
     return MS_W_SOFT * (uint64_t)S->m + MS_W_PASS * (uint64_t)S->off[S->m]
@@ -682,13 +663,11 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
         if (!S->in_try) {
             if (ms_done(S) || ms_stop(S)) return;
             if (!S->skip) {
-                // a try's start: not begun when it cannot end before the run's end, nor before the caller's slice's
-                // end (slice_end); it is then the first thing the next call makes, so the flips are the same however
-                // the run is cut into calls
+                // a try's start is not begun when it cannot end before run_end or slice_end; the next call begins it
                 uint64_t start = ms_start_count(S);
-                if (loop_past(S->work, S->run_end, start) || loop_past(S->work, S->slice_end, start)) return;   // start >= 1 (a soft clause read): as at work >= run_end before
+                if (loop_past(S->work, S->run_end, start) || loop_past(S->work, S->slice_end, start)) return;
                 int force = S->wo >= S->max_tries_wo;
-                int given = S->init_set && ms_feasible_w(S);   // a given start that satisfies the hard clauses is the state: recorded as it is, not decimated first
+                int given = S->init_set && ms_feasible_w(S);   // a given feasible start is kept as it is, not decimated
                 if (S->from_best && S->partial && !S->hard && S->status != 3) memcpy(S->val, S->best, S->n);   // a try that did not improve is followed by one from the best
                 if (S->partial) {                            // p_initVars: the current assignment stands when feasible
                     if ((S->hard || !ms_feasible_w(S)) && !ms_solve_hard(S, force)) return;   // stopped before they held: continued at the next call
@@ -712,8 +691,8 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
         { int u = ms_update_result(S, S->nfh > 0); S->skip |= u; S->own |= u; }
         if (ms_hit(S, target)) return;
         if (S->f < S->max_flips && !ms_done(S)) return;   // stopped inside the try
-        if (S->keep) { memcpy(S->kept, S->val, S->n); S->kept_set = 1; S->kept_copies++; }   // the state the try ends in, for the loop's fold move (the copy is that move's work)
-        S->wo = S->own ? 0 : S->wo + 1; S->tries++; S->in_try = 0;   // only the try's own improvement brings the length back to the shortest
+        if (S->keep) { memcpy(S->kept, S->val, S->n); S->kept_set = 1; S->kept_copies++; }   // the try's end state, for the loop's fold move
+        S->wo = S->own ? 0 : S->wo + 1; S->tries++; S->in_try = 0;   // only the try's own improvement resets the length
     }
 }
 
@@ -721,22 +700,19 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
 // from here. The weights, the flip counts and stamps, the bandit's values and the generator stay; the try under way
 // counts as one that improved (a try of ms_solve_hard under way is dropped); the bandit's last cost is the new
 // state's, so the move is no reward. Not before the first start (the weights are set there).
-// The move to x's count when it is made by a pass over the formula (ms_jump's second branch), else 0 (the first
-// branch: the differing variables flipped one by one, a count not known before they are, under half a pass). The
-// differing variables are counted as ms_jump counts them, uncharged: ms_jump charges them when it is made.
+// The work of the move to x when ms_jump makes it by a pass over the formula, else 0 (flipped one by one). Charges
+// nothing.
 static uint64_t ms_jump_pass(const MS *S, const uint8_t *x) {
     uint64_t occ = 0, nd = 0;
     for (uint32_t v = 0; v < S->n; v++) if (S->val[v] != x[v]) { nd++; occ += (uint64_t)(S->voff[v + 1] - S->voff[v]); }
     if (!S->hard && 2 * (MS_W_FLIP * nd + 2 * MS_W_OCC * occ) < MS_W_PASS * (uint64_t)S->off[S->m]) return 0;
     return MS_W_SCAN * (uint64_t)S->n + MS_W_PASS * (uint64_t)S->off[S->m];
 }
-// work_end: the flips of the first branch stop once the count has passed it (UINT64_MAX: none): each flip leaves the
-// state whole, but not at x, and the move returns 0 with the best as it was; 1 once at x. A run that keeps its budget
-// never stops one: its move ends before the run's end, and the count only grows.
+// work_end: flipping one by one stops once the count has passed it (UINT64_MAX: none), returning 0 with the state
+// whole but not at x and the best as it was; returns 1 once at x.
 static int ms_jump(MS *S, const uint8_t *x, uint64_t work_end) {
-    // the variables that differ are flipped one by one when their occurrences are few against a pass over the formula
-    // (the counts of true literals, the scores and the lists follow as in any flip; the flip counts, the stamps and
-    // the flips made stay as they were): on a large formula a pass at every move costs more than a short slice
+    // the differing variables are flipped one by one when their occurrences are few against a pass over the formula
+    // (the flip counts and stamps are left as they were), else the state is rebuilt from x
     uint64_t occ = 0, nd = 0;
     for (uint32_t v = 0; v < S->n; v++) if (S->val[v] != x[v]) { nd++; occ += (uint64_t)(S->voff[v + 1] - S->voff[v]); }
     MS_WORK(S, SCAN, (uint64_t)S->n);

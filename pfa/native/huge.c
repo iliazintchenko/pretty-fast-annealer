@@ -3,9 +3,7 @@
 // data cache: the page walk is a second miss per read. Pages of 2 MiB cover 512 times the memory per entry. The
 // kernel gives them to a range only when asked (transparent huge pages in their "madvise" setting, the usual one),
 // so every allocation of PFA_HUGE_MIN bytes or more is followed by that request for the aligned part of its range.
-// The many small allocations of a search (its watch lists) come from the allocator's heap and are not covered: asking
-// for the heap as it grows was measured and gives nothing, since it grows in steps far smaller than a huge page.
-// Nothing that is computed changes: the gain is wall time at the same work. Included before the kernels, whose
+// Small allocations are not covered. Nothing that is computed changes. Included before the kernels, whose
 // malloc, calloc and realloc then go through here; a kernel file compiled without it allocates as usual.
 #include <stdint.h>
 #include <stdlib.h>
@@ -27,7 +25,7 @@ static inline void *pfa_malloc(size_t n) { return pfa_huge(malloc(n), n); }
 static inline void *pfa_calloc(size_t k, size_t n) { return pfa_huge(calloc(k, n), k * n); }
 static inline void *pfa_realloc(void *q, size_t n) { return pfa_huge(realloc(q, n), n); }
 
-#ifndef PFA_NO_HUGE   // the timing arm without them
+#ifndef PFA_NO_HUGE   // defined: no huge pages
 #define malloc(n) pfa_malloc(n)
 #define calloc(k, n) pfa_calloc(k, n)
 #define realloc(q, n) pfa_realloc(q, n)

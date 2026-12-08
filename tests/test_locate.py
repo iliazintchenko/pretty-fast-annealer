@@ -1,15 +1,7 @@
-"""locate()'s tests: the kernel's exactness (after every random flip, its cost and every facility's gain or loss against a
-recomputation from scratch, on an asymmetric instance with tied costs and n != m); the swap's exactness (every closed x
-open swap's change of cost against scratch after loads and every 100th step of the walk with swaps, and that walk, step
-by step, against scratch; the swap off, the flip walk alone, within its one-step bound); the optimum on small instances by
-enumeration; a short run at the proven optimum of a UflLib instance; the ends of a run (num_steps alone, cpu_limit
-0; cpu_limit; a caller's target, None and a target never reached ending nothing); determinism in one process and across
-two threads; the kick (UFLP_KICK: the kick and the descent against scratch, the run equal to the run without the kick
-until lane 1 opens, lane 1's kicks, the kick's length 0, the kick off, pmedian untouched); the smallest problems, each
-also with a budget long enough that lane 1 opens (one facility: no kick move exists, so the kick moves nothing);
-validation. Its first line names the pfa package it imported (keep it in the log).
-Usage: PFA_LOCATE_DATA=<folder> PYTHONPATH=. python tests/test_locate.py   (from the repository root; the folder holds
-gs250a-1 and gs250a-1.opt from UflLib's Koerkel-Ghosh symmetric package)"""
+"""locate()'s tests: the kernel's cost, gains and swap changes against a recount after random flips, loads and walk steps;
+the optimum on small instances by enumeration and on a UflLib instance; num_steps, cpu_limit and target; determinism in
+one process and across two threads; the swap off; the kick (UFLP_KICK); the sparse swap scan; the smallest problems; validation.
+Usage: PFA_LOCATE_DATA=<folder holding UflLib's gs250a-1 and gs250a-1.opt> PYTHONPATH=. python tests/test_locate.py"""
 import itertools
 import os
 import threading
@@ -28,7 +20,7 @@ L = anneal._lib
 
 
 def scratch(f, c, op):
-    """cost and gains/losses from scratch, ties as the kernel takes them (a city's facilities in a stable sort by cost)"""
+    """cost and gains/losses from scratch, ties broken by a stable sort as in the kernel"""
     n, m = c.shape
     o = np.argsort(c, axis=0, kind="stable")
     S = np.zeros(n, dtype=np.int64); cost = int(f[op == 1].sum())
@@ -47,7 +39,7 @@ def checked(f, c, cost, x):
     return cost
 
 
-# the kernel's exactness: random flips on an asymmetric instance, n != m, costs from a narrow range (many ties)
+# the kernel's exactness: random flips; asymmetric, n != m, many tied costs
 rng = np.random.default_rng(5)
 for n, m, flips in ((23, 31, 3000), (40, 17, 2000)):
     f, c = rng.integers(0, 6, n), rng.integers(0, 9, (n, m))
@@ -63,9 +55,8 @@ for n, m, flips in ((23, 31, 3000), (40, 17, 2000)):
     L.pfa_uflp_free(h)
     print(f"exactness, {n} x {m}: {flips} random flips, the cost and all {n} gains or losses equal to scratch after each ({refused} refused: the last open one)")
 
-# the swap (UFLP_SWAP, locate's default): every closed x open swap's change of cost as the kernel reads it against
-# scratch on random open sets, then the walk with swaps one step at a time, its cost and every gain or loss against
-# scratch after each step
+# the swap (UFLP_SWAP): every closed x open swap's change of cost against scratch on random open sets, then the walk
+# with swaps step by step
 for n, m, sets, steps in ((23, 31, 6, 2000), (40, 17, 6, 2000)):
     f, c = rng.integers(0, 6, n), rng.integers(0, 9, (n, m))
     P = anneal._Locate(f, c)
@@ -89,7 +80,7 @@ for n, m, sets, steps in ((23, 31, 6, 2000), (40, 17, 6, 2000)):
         swaps += int(before.sum() == op.sum() and (before != op).sum() == 2)
         cb, Sb = scratch(f, c, op)
         assert L.pfa_uflp_cost(h) == cb and (S == Sb).all(), f"step {t}: the walk's cost or gains differ from scratch"
-        if t % 100 == 99 or t == steps - 1:   # the extra's upkeep under the walk's own flips and swaps: every pair again
+        if t % 100 == 99 or t == steps - 1:   # every pair again, under the walk's own moves
             for fi in np.flatnonzero(op == 0):
                 for fr in np.flatnonzero(op == 1):
                     y = op.copy(); y[fi] = 1; y[fr] = 0; upkeep += 1
@@ -108,7 +99,7 @@ for t in range(6):
     assert checked(f, c, cost, x) == opt, f"instance {t}: {cost} against the optimum {opt}"
 print("the optimum by enumeration (4,095 open sets), 6 instances of 12 x 20: reached by every run at 2,000,000 counted work")
 
-# a short run at the proven optimum of a UflLib instance (its .opt file: an assignment, then the cost)
+# a UflLib instance's proven optimum (the .opt file ends with the cost)
 T = open(os.path.join(D, "gs250a-1")).read().split("\n")
 n, m = (int(v) for v in T[1].split()[:2])
 M = np.array([T[2 + i].split() for i in range(n)], dtype=np.int64)
@@ -120,12 +111,10 @@ assert checked(f, c, cost, x) == opt, f"gs250a-1: {cost} against the optimum {op
 print(f"gs250a-1 (UflLib, proven optimum {opt}): reached at 200,000,000 counted work, seed 1; {len(books['walks'])} lanes, "
       f"{len(books['log'])} falls")
 
-# the two ends: num_steps alone (cpu_limit 0, the default) ends at the budget, past it by less than one step's work (a flip:
-# n facilities scanned, then the flip's m cities and at most three list walks of n each for each; with the swap on, the
-# n x n pairs, the lists, and two flips)
+# num_steps alone ends at the budget, past it by less than one step's work (a flip: n scanned, m cities with up to three
+# list walks of n each; with the swap: n x n pairs, the lists and two flips)
 step = 2 * n + n * n + 2 * m + 6 * n * m if anneal.UFLP_SWAP else n + 4 * n * m
-# seed 3: the target's test needs a run that falls at least twice by 30,000,000 (with the sparse swap scan, seed 2's
-# first slice already ends at gs250a-1's optimum)
+# seed 3: a run that falls at least twice by 30,000,000
 for budget in (1, 50_000, 30_000_000):
     b = books = {}
     cost, x = pfa.locate(f, c, num_steps=budget, seed=3, books=b)
@@ -133,8 +122,7 @@ for budget in (1, 50_000, 30_000_000):
     assert budget <= b["spent"] < budget + step, (budget, b["spent"])
     print(f"num_steps {budget:,} alone: spent {b['spent']:,} (past the budget by {b['spent'] - budget:,}, under one step's bound "
           f"{step:,}), cost {cost}")
-# a caller's target: the run is the run without one until the end of the slice in which the best reaches the target,
-# and ends there; None, and a target never reached, end nothing (the run without a target, bit for bit)
+# target: the run without one, ended at the slice where the best reaches it; None or an unreached target changes nothing
 full = cost, x, books["spent"], books["log"]
 first = int(full[3][0][1])
 assert len(full[3]) >= 2 and full[3][-1][0] < 30_000_000, full[3]
@@ -150,7 +138,7 @@ for label, t in (("None", None), ("-1, never reached", -1), ("the first fall's c
         assert b["log"] == full[3][:k + 1] and b["spent"] == full[3][k][0] and cost == int(full[3][k][1]) <= t, label
         print(f"target {label} ({t}): the run without a target to its fall {k + 1} of {len(full[3])}, ended there at "
               f"{b['spent']:,} of 30,000,000, cost {cost}")
-# ... and cpu_limit ends a run whose num_steps would not
+# cpu_limit ends a run whose num_steps would not
 t0 = time.process_time()
 cost, x = pfa.locate(f, c, num_steps=10**15, seed=2, cpu_limit=0.3)
 dt = time.process_time() - t0
@@ -158,7 +146,7 @@ checked(f, c, cost, x)
 assert 0.3 <= dt < 2.0, dt
 print(f"cpu_limit 0.3 s with num_steps 10^15: returned after {dt:.3f} s of process CPU, cost {cost}")
 
-# determinism: the same seed and budget twice; two threads, each equal to its sequential run
+# determinism: the same seed twice; two threads, each equal to its sequential run
 a, b = pfa.locate(f, c, num_steps=5_000_000, seed=9), pfa.locate(f, c, num_steps=5_000_000, seed=9)
 assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
 seq = {s: pfa.locate(f, c, num_steps=20_000_000, seed=s) for s in (4, 5)}
@@ -168,7 +156,7 @@ th = [threading.Thread(target=lambda s=s: par.__setitem__(s, pfa.locate(f, c, nu
 assert all(par[s][0] == seq[s][0] and (par[s][1] == seq[s][1]).all() for s in (4, 5)), "two threads"
 print("determinism: the same seed twice equal; two threads equal to their sequential runs (costs", [seq[s][0] for s in (4, 5)], ")")
 
-# the swap off (UFLP_SWAP = 0): the flip walk alone, every step evaluating the n flips only (no pair), within its one-step bound
+# the swap off: each step evaluates the n flips only, within the flip step's bound
 anneal.UFLP_SWAP = 0
 for budget in (1, 50_000, 3_000_000):
     b = {}
@@ -180,7 +168,8 @@ for budget in (1, 50_000, 3_000_000):
           f"{sum(w['steps'] for w in b['walks']):,} steps of n evaluations each, cost {cost}")
 anneal.UFLP_SWAP = 1
 
-# the kick (UFLP_KICK, locate's default with the swap): the kick and the descent on the kernel against scratch, then runs
+# the kick (UFLP_KICK): the kick and its descent against scratch; then a run with the kick equals the run without it
+# until lane 1 opens; the kick's length 0; pmedian has no kick
 assert anneal.UFLP_KICK == 1 and anneal.UFLP_SWAP == 1
 r = np.random.default_rng(3); fk, ck = r.integers(50, 400, 90), r.integers(0, 1000, (90, 110))
 P = anneal._Locate(fk, ck)
@@ -199,7 +188,7 @@ for s in range(5):
         assert P.cost(y) == d and L.pfa_uflp_work(h) > w0, "a kick and its descent spend counted work"
     L.pfa_uflp_free(h)
 print("the kick: 15 kicks (7-13, 0, 1-3 moves) and their descents equal to scratch, each spending counted work")
-f2, c2 = r.integers(50, 400, 150), r.integers(0, 1000, (150, 200)); W = 40_000_000   # slices of about 1.2e6: lane 1 opens
+f2, c2 = r.integers(50, 400, 150), r.integers(0, 1000, (150, 200)); W = 40_000_000   # long enough that lane 1 opens
 b1, b2, b0 = {}, {}, {}
 k1, k2 = pfa.locate(f2, c2, num_steps=W, seed=11, books=b1), pfa.locate(f2, c2, num_steps=W, seed=11, books=b2)
 assert k1[0] == k2[0] and (k1[1] == k2[1]).all() and b1["log"] == b2["log"] and (b1["kicks"], b1["kept"]) == (b2["kicks"], b2["kept"])
@@ -231,8 +220,37 @@ for label, f_, c_, want in (("one facility, one city", [5], [[7]], 12),
         assert budget <= b["spent"], (label, budget)
         print(f"{label}, num_steps {budget:,}: cost {cost}, {len(b['lanes'])} lanes, {b['kicks']} kicks")
 
+# the sparse swap scan (UFLP_SPARSE): from the same loaded open set, one step reaches the same cost as the scan of every
+# pair (many open, so the gate admits it); a default run's cost recounted
+def sparse_step(P, o, sparse):
+    h = L.pfa_uflp_new(P.n, P.m, P.f, P.c, P.ord, 7, 5, 15)
+    L.pfa_uflp_swapon(h)
+    L.pfa_uflp_sparse(h, sparse)
+    L.pfa_uflp_load(h, o)
+    L.pfa_uflp_slice(h, 1)
+    cost = L.pfa_uflp_cost(h)
+    L.pfa_uflp_free(h)
+    return cost
+
+
+rng = np.random.default_rng(83)
+for t in range(60):
+    n_, m_ = int(rng.integers(20, 70)), int(rng.integers(20, 90))
+    P = anneal._Locate(rng.integers(0, 30, n_), rng.integers(0, 1000, (n_, m_)))
+    for q in (0.5, 0.7, 0.9):
+        o = (rng.random(n_) < q).astype(np.uint8)
+        o[rng.integers(n_)] = 1
+        assert sparse_step(P, o, 0) == sparse_step(P, o, 1), (t, q)
+rng = np.random.default_rng(85)
+f_, c_ = rng.integers(0, 40, 50), rng.integers(0, 1000, (50, 70))
+assert anneal.UFLP_SPARSE == 1
+cost, x = pfa.locate(f_, c_, num_steps=2_000_000, seed=3)
+idx = np.flatnonzero(x)
+assert cost == int(f_[idx].sum() + c_[idx].min(axis=0).sum())
+print("sparse swap scan: one step equal to the full scan on 60 instances x 3 open shares; the default run recounted")
+
 # validation
-bad = (("no facilities", ([], np.zeros((0, 3), dtype=int)), {}),
+bad =(("no facilities", ([], np.zeros((0, 3), dtype=int)), {}),
        ("no cities", ([1, 2], np.zeros((2, 0), dtype=int)), {}),
        ("costs of the wrong shape", ([1, 2], [[1, 2, 3]]), {}),
        ("fractional costs", ([1.5], [[1]]), {}),
