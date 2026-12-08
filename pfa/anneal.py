@@ -482,6 +482,21 @@ _lib.pfa_pcen_best.argtypes = [ctypes.c_void_p, _u8]
 _lib.pfa_pcen_best.restype = ctypes.c_long
 _lib.pfa_pcen_books.argtypes = [ctypes.c_void_p, _i64]
 _lib.pfa_pcen_free.argtypes = [ctypes.c_void_p]
+_RO_DATA = [ctypes.c_int] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
+_lib.pfa_ro_new.argtypes = _RO_DATA + [ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_long]
+_lib.pfa_ro_new.restype = ctypes.c_void_p
+_lib.pfa_ro_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_ro_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_ro_work.restype = ctypes.c_long
+_lib.pfa_ro_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_ro_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_ro_best.restype = ctypes.c_long
+_lib.pfa_ro_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_ro_slice.restype = ctypes.c_long
+_lib.pfa_ro_fold.argtypes = [ctypes.c_void_p, _i32, ctypes.c_long]
+_lib.pfa_ro_fold.restype = ctypes.c_int
+_lib.pfa_ro_check.argtypes = _RO_DATA + [_i32]
+_lib.pfa_ro_check.restype = ctypes.c_long
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
@@ -5664,6 +5679,125 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     if books is not None:
         books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
     return pen, bp.astype(np.int64), br.astype(np.int64)
+
+
+RO_T0 = 1.0             # the first annealing cycle's temperature at its start and end, in units of the mean rise of a sample
+RO_T1 = 0.01            # of moves from the start
+RO_TR = 0.1             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
+RO_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
+RO_SWAP = 0.5           # the share of moves that swap a block of days between two nurses
+RO_UNIT = 1e8           # counted work in the loop's nominal second
+
+
+def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work, max_consec_work,
+           min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, requests=None,
+           hist_last_shift=None, hist_consec_shift=None, hist_consec_work=None, hist_consec_off=None, hist_total=None,
+           hist_weekends=None, *, weights=(30, 30, 30, 15, 10, 30, 20, 30), end_min: bool = False, num_steps: int = 10**13,
+           seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None):
+    """
+    Nurse rostering (INRC-II, the static form over D days, D a multiple of 7, day 0 a Monday): N nurses, S shift types,
+    K skills. Each nurse takes on each day a (shift, skill) of a skill she has (nurse_skills N x K) or a day off. Hard:
+    forbidden[a, b] (S x S): shift b may not follow shift a on the next day, also after the history's last shift; cover
+    of at least cover_min[d, s, k] nurses (D x S x K). Soft, with weights = (cover, working days, days off, shift type,
+    request, weekend, total, weekends), INRC-II's 30, 30, 30, 15, 10, 30, 20, 30: per nurse below cover_opt; per day a run
+    of working days, of days off or of one shift type falls short of or exceeds the nurse's (or shift's) bounds (a run
+    from the history counts its days before day 0, its excess only on days of the horizon; a run reaching the last day is
+    judged on its maximum, and on its minimum when end_min); per assignment outside [min_total, max_total] (history
+    included); per working weekend over max_weekends; per weekend worked on one day only when complete_weekends; per
+    shift-off request met (requests: k x 3 (nurse, day, shift or -1 for any)). A walk starts greedily (each minimum filled
+    by the free nurses with the fewest assignments) and anneals over one nurse's day to a drawn (shift, skill) or off and,
+    with share RO_SWAP, the swap of a block of 1-7 days between two nurses; a missing minimum cover is the partial form
+    (a large weight; the best has none). Cycles, lanes and the fold as timetable()'s. num_steps is the budget in counted
+    work; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the penalty
+    reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1 off; the penalty recomputed.
+    """
+    a = lambda v, n=None: np.ascontiguousarray(v, dtype=np.int32).ravel()
+    smin, smax = a(shift_min_consec), a(shift_max_consec)
+    Sn = smin.size
+    nsk = np.ascontiguousarray(nurse_skills, dtype=np.uint8)
+    N, K = nsk.shape
+    forb = np.ascontiguousarray(forbidden, dtype=np.uint8)
+    cmin, copt = np.asarray(cover_min), np.asarray(cover_opt)
+    D = cmin.shape[0]
+    if forb.shape != (Sn, Sn) or cmin.shape != (D, Sn, K) or copt.shape != (D, Sn, K) or D % 7 or smax.size != Sn:
+        raise ValueError("forbidden S x S, cover D x S x K with D a multiple of 7, shift bounds one per shift")
+    con = np.ascontiguousarray(np.stack([a(v) for v in (min_total, max_total, min_consec_work, max_consec_work, min_consec_off,
+                                                          max_consec_off, max_weekends, complete_weekends)], axis=1), dtype=np.int32).ravel()
+    if con.size != 8 * N:
+        raise ValueError("the contract arrays need one value per nurse")
+    z = np.zeros(N, dtype=np.int32)
+    hist = np.ascontiguousarray(np.stack([z - 1 if hist_last_shift is None else a(hist_last_shift)] +
+                                         [z if v is None else a(v) for v in (hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends)],
+                                         axis=1), dtype=np.int32).ravel()
+    rq = np.zeros((0, 3), np.int64) if requests is None or len(requests) == 0 else np.asarray(requests, dtype=np.int64).reshape(-1, 3)
+    if (rq[:, 0] < 0).any() or (rq[:, 0] >= N).any() or (rq[:, 1] < 0).any() or (rq[:, 1] >= D).any() or (rq[:, 2] < -1).any() or (rq[:, 2] >= Sn).any():
+        raise ValueError("requests must be (nurse, day, shift or -1) within range")
+    rq = np.ascontiguousarray(rq.ravel(), dtype=np.int32)
+    w = np.ascontiguousarray(list(weights) + [int(bool(end_min))], dtype=np.int32)
+    if w.size != 9:
+        raise ValueError("weights: eight values")
+    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
+        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    data = (N, D, Sn, K, rq.size // 3, smin, smax, forb.ravel(), nsk.ravel(), con, a(cmin), a(copt), rq, hist, w)
+    goal = 0 if target is None else int(target)
+    horizon = min(int(num_steps), int(cpu_limit * RO_UNIT)) if cpu_limit > 0 else int(num_steps)
+    t0 = time.process_time()
+    hs, owns = [], []
+    NONE = 1 << 60
+
+    def lane(k):   # a walk of seed + k * 2^32: the annealing, and the fold
+        h = _lib.pfa_ro_new(*data, int(seed) + (int(k) << 32), RO_T0, RO_T1, RO_TR, RO_SWAP, max(1, int(RO_CYCLE * horizon)))
+        hs.append(h); owns.append(np.inf)
+        i = len(hs) - 1
+
+        def out(e, x, w0):
+            bx = np.empty(N * D, dtype=np.int32)
+            b = _lib.pfa_ro_best(h, bx)
+            b = np.inf if b >= NONE else float(b)
+            owns[i] = min(owns[i], b)
+            work = int(_lib.pfa_ro_work(h) - w0)
+            return (b, bx, work) if b < e else (e, x, work)
+
+        def walk(e, x, rng, left):
+            w0 = _lib.pfa_ro_work(h)
+            _lib.pfa_ro_slice(h, max(1, int(left)))
+            return out(e, x, w0)
+
+        def fold(e, x, rng, left):
+            w0 = _lib.pfa_ro_work(h)
+            if x is None:
+                _lib.pfa_ro_slice(h, max(1, int(left)))
+            else:
+                _lib.pfa_ro_fold(h, x, max(1, int(left)))
+            return out(e, x, w0)
+
+        return [_Move(walk, cut=True, own=lambda: owns[i]), _Move(fold, cut=True, own=lambda: owns[i])]
+
+    log = {}
+    try:
+        h0 = lane(0)
+        bx = np.empty(N * D, dtype=np.int32)
+        b = _lib.pfa_ro_best(hs[0], bx)
+        e, x = (np.inf, None) if b >= NONE else (float(b), bx)
+        if e > goal:
+            e, x = _drive((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, int(num_steps), None, target=float(goal), unit=float(RO_UNIT),
+                          books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
+                          lanes=lane, piece=RO_UNIT / 16 if cpu_limit > 0 else 0)
+        walks = []
+        for g in hs:
+            b7 = np.zeros(7, dtype=np.int64); _lib.pfa_ro_books(g, b7)
+            walks.append(dict(zip(("moves", "accepted", "folds", "fold_falls", "cycles", "work", "missing"), map(int, b7))))
+    finally:
+        for g in hs:
+            _lib.pfa_ro_free(g)
+    if x is None:
+        raise RuntimeError("no roster meeting every minimum cover found")
+    pen = int(_lib.pfa_ro_check(*data, x))
+    if pen != int(e):
+        raise RuntimeError(f"the best roster checks as {pen}, the search's best {e}")
+    if books is not None:
+        books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
+    return pen, x.reshape(N, D).astype(np.int64)
 
 
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)

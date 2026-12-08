@@ -48,6 +48,7 @@
 //   flowshop.c             permutation flow shop: Taillard's insertion on perm.c, NEH, pfa_flow_*()
 //   lop.c                  linear ordering: insertion by running sums on perm.c, pfa_lop_*()
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
+//   roster.c               nurse rostering (INRC-II, static): annealing over day changes and block swaps, pfa_ro_*()
 //   exams.c                examination timetabling (ITC2007 track 1): annealing over group moves, room moves and Kempe chains, pfa_ex_*()
 //   timetable.c            course timetabling (ITC2007 CB-CTT): annealing over moves, swaps and Kempe chains, the fold, pfa_tt_*()
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
@@ -221,6 +222,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "binpack.c"
 #include "timetable.c"
 #include "exams.c"
+#include "roster.c"
 #include "uflp.c"
 #include "cflp.c"
 #include "steiner.c"
