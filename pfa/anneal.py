@@ -203,6 +203,9 @@ _lib.pfa_gtsp_kick.restype = ctypes.c_double
 _lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int,
                              ctypes.c_uint64, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_sop_ils.restype = ctypes.c_double
+_lib.pfa_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, _f64, ctypes.c_int, ctypes.c_uint64,
+                               _f64, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_tsptw_ils.restype = None
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
@@ -3369,6 +3372,85 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
 
     end = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
     return _drive((energy, best, 1), [_Move(kicked), _Move(walked)], num_steps, rng, end=end)[1].astype(np.int64)
+
+
+TSPTW_KICKS = 200    # tsptw()'s kicks per pull of its iterated descent
+TSPTW_SPAN = 20      # a kick swaps two adjacent segments of 1 .. TSPTW_SPAN cities
+TSPTW_TARGET = 0.3   # the time-warp penalty steered towards this share of descents ending without warp
+TSPTW_SWAP = 1       # 1: the exchange of two cities as a third move of the descent
+TSPTW_WALK = 0.8     # a walk takes the best tour's next city with this probability
+
+
+def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
+    """
+    The TSP with time windows: the shortest cycle from city 0 (the depot) through all n cities back to it on an
+    asymmetric matrix (n x n, matrix[i, j] >= 0 both the travel time and the length from i to j, service at i
+    included), city c reached no later than windows[c, 1] and served no earlier than windows[c, 0] (waiting allowed;
+    the depot's window bounds the start and the return). Minimises the length. Kernel (tsptw.c): sop()'s path moves,
+    or-opt (up to three cities moved either way), the 2-opt reversal and the exchange of two cities (TSPTW_SWAP),
+    priced in O(1) by route()'s time-window segments of the path's prefixes and suffixes and of the stretch a move
+    rearranges; the time warp is a soft constraint under a penalty that the loop steers towards TSPTW_TARGET of descents ending without warp. Loop, two
+    moves shared by falls: kicks of the best (a double bridge of short segments, TSPTW_KICKS a pull, descended, kept
+    when the penalised length is not higher) and tour()'s walk restart (the best's next city with probability
+    TSPTW_WALK, else one of the three that can start soonest), descended. The best is the least time warp, then the
+    least length. num_steps is the budget in pulls; cpu_limit > 0 also ends the run after the pull that passes that many
+    seconds of process CPU. Returns the cities' order from city 0 (int64); it keeps time warp only when the run met no
+    tour without.
+    """
+    t0 = time.process_time()
+    C = np.ascontiguousarray(matrix, dtype=np.float64)
+    W = np.asarray(windows, dtype=np.float64)
+    n = len(C)
+    if C.ndim != 2 or C.shape != (n, n) or n < 4 or W.shape != (n, 2):
+        raise ValueError("matrix must be n x n with n at least 4, windows n x 2")
+    if (C[~np.eye(n, dtype=bool)] < 0).any():
+        raise ValueError("the matrix must not be negative")
+    tw = np.ascontiguousarray(np.column_stack([W, np.zeros(n)]).ravel())
+    Cf = C.ravel()
+    big = float(C.max()) * n + 1.0   # a unit of time warp above any length: the loop compares by warp, then length
+    st = np.array([1.0, 0.0, 0.0])
+    res = np.zeros(2)
+    work = ctypes.c_long(0)
+    rng = np.random.default_rng(seed)
+
+    def ils(t, kicks, rng):
+        _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, st, TSPTW_SWAP, int(rng.integers(1, 2**63)), res,
+                           ctypes.byref(work))
+        return res[0] + big * res[1]
+
+    def walk(rng, best):   # from city 0: the best's next city, or one of the three unplaced that can start soonest
+        nxt = np.empty(n, dtype=np.int64); nxt[best] = np.roll(best, -1)
+        placed = np.zeros(n, dtype=bool); placed[0] = True
+        t = np.empty(n, dtype=np.int32); t[0] = 0
+        now = W[0, 0]
+        for p in range(1, n):
+            cur = t[p - 1]
+            if not placed[nxt[cur]] and rng.random() < TSPTW_WALK:
+                v = int(nxt[cur])
+            else:
+                left = np.flatnonzero(~placed)
+                start = np.maximum(now + C[cur, left], W[left, 0])
+                near = left[np.argsort(start, kind="stable")[:3]]
+                v = int(near[rng.integers(len(near))])
+            now = max(now + C[cur, v], W[v, 0])
+            t[p] = v; placed[v] = True
+        return t
+
+    first = np.concatenate([[0], 1 + np.lexsort((W[1:, 0], W[1:, 1]))]).astype(np.int32)   # by due time
+    energy = ils(first, 0, rng)
+
+    def kicked(energy, best, rng):
+        t = best.copy()
+        e = ils(t, TSPTW_KICKS, rng)
+        return (e, t, 1) if e < energy else (energy, best, 1)
+
+    def walked(energy, best, rng):
+        t = walk(rng, best)
+        e = ils(t, 0, rng)
+        return (e, t, 1) if e < energy else (energy, best, 1)
+
+    end = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
+    return _drive((energy, first, 1), [_Move(kicked), _Move(walked)], num_steps, rng, end=end)[1].astype(np.int64)
 
 
 def _atsp_order(t, n):

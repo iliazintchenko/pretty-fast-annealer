@@ -200,6 +200,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "route_fold.c"
 #include "route_pairs.c"
 #include "route_prize.c"
+#include "tsptw.c"
 #include "shop.c"
 #include "shop_loop.c"
 #include "fjsp.c"
