@@ -42,6 +42,7 @@
 //   flowshop.c             permutation flow shop: Taillard's insertion, the destruction-construction kick, the fold, pfa_flow_*()
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
 //   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
+//   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
 // The first three kernels include their pass over memory for the chosen path, spin_<path>.c, categorical_<path>.c or
 // swap_<path>.c:
 //   sve      vector-length agnostic, predicated   ARM with SVE (Graviton3 and 4, NVIDIA Grace, A64FX, ...)
@@ -199,6 +200,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "project.c"
 #include "flowshop.c"
 #include "uflp.c"
+#include "steiner.c"
 #include "mip01.c"
 #include "presolve.c"
 #include "setcover_swap.c"

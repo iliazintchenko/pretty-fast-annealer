@@ -368,6 +368,27 @@ _lib.pfa_flow_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
 _lib.pfa_flow_take.restype = ctypes.c_int
 _lib.pfa_flow_makespan.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.pfa_flow_makespan.restype = ctypes.c_int
+# Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
+_lib.pfa_steiner_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _u8, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i64, _i32, _i32,
+                                    ctypes.POINTER(ctypes.c_int)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
+_lib.pfa_steiner_reduce.restype = ctypes.c_int
+_lib.pfa_steiner_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _u8, ctypes.c_uint64, ctypes.c_double]   # n, m, u, v, w, terminal, seed, sigma
+_lib.pfa_steiner_new.restype = ctypes.c_void_p
+_lib.pfa_steiner_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_steiner_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_int]   # work, noise on the first state
+_lib.pfa_steiner_slice.restype = ctypes.c_double
+_lib.pfa_steiner_fold.argtypes = [ctypes.c_void_p, _u8, _u8, ctypes.c_long]
+_lib.pfa_steiner_fold.restype = ctypes.c_double
+_lib.pfa_steiner_state.argtypes = [ctypes.c_void_p, _u8]
+_lib.pfa_steiner_state.restype = ctypes.c_double
+_lib.pfa_steiner_best.argtypes = [ctypes.c_void_p, _u8]
+_lib.pfa_steiner_best.restype = ctypes.c_double
+_lib.pfa_steiner_mode.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]   # local kicks in 1/1000, moves on (bits)
+_lib.pfa_steiner_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_steiner_work.restype = ctypes.c_uint64
+_lib.pfa_steiner_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_steiner_tree.argtypes = [ctypes.c_void_p, _u8, _i32]
+_lib.pfa_steiner_tree.restype = ctypes.c_int
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.pfa_uflp_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int]   # n, m, f, c, ord, seed, tenure
 _lib.pfa_uflp_new.restype = ctypes.c_void_p
@@ -4170,6 +4191,165 @@ class _Locate:
         if kick:
             out.update(kicks=kb[0], kept=kb[1])
         return cost, x.astype(np.int64), out
+
+
+STEINER_UNIT = 1e8             # the loop's nominal second in counted work (about a second)
+STEINER_SIGMA = 0.5            # the kick's noise: each weight times 1 + U(0, s), s uniform in [0, STEINER_SIGMA] per kick
+STEINER_LOCAL = 0.75           # the share of local kicks (1 to 3 key paths replaced by the shortest path avoiding them, then a descent
+                               # reading only candidates near the changes: don't-look bits); the rest are the noise kick
+STEINER_MOVES = 7              # the moves on: 1 key-path exchange, 2 key-vertex elimination, 4 Steiner-node insertion
+STEINER_FOLD = 1               # k > 0: lane k is the fold (two members of an elite of the walks' bests, joined, descended); 0: none
+STEINER_ELITE = 8              # the fold's elite: distinct vertex sets, the lowest kept
+STEINER_PROBE = 64             # the presolve's long-edge test: vertices settled per edge (0: no test)
+STEINER_ROUNDS = 4             # the presolve's rounds of degree tests and the long-edge test
+
+
+def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+            target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    The Steiner tree problem in graphs: n vertices; edges an m x 2 array of vertex pairs, weights m non-negative
+    integers below 2^40; terminals the vertices to join. Finds a tree of edges joining every terminal of least total
+    weight. Loops are dropped and of parallel edges the lightest is kept.
+    Presolve: non-terminals of degree 0 or 1 deleted, of degree 2 replaced by one edge, and an edge deleted when a path
+    no longer than it joins its ends (a bounded Dijkstra), in rounds (STEINER_ROUNDS, STEINER_PROBE).
+    The state is the set of Steiner nodes; the tree is the minimum spanning tree of the subgraph the terminals and
+    they induce, non-terminal leaves pruned. A walk descends by key-path exchange, key-vertex elimination and
+    Steiner-node insertion until none gains, then kicks from its best: a local kick (STEINER_LOCAL of them: 1 to 3
+    key paths replaced by the shortest paths avoiding them, then a descent that reads only candidates near a change,
+    the tours' don't-look bits), else a descent under weights with noise and again under the true weights. Its first state is Mehlhorn's distance-network tree. The fold (lane STEINER_FOLD) joins
+    two members of an elite of the walks' bests: the union of their vertex sets, its tree, the descent.
+    It runs under the one loop in lanes: a fresh walk (own seed, noise on its first state) opens when the newest has
+    gone as long without a fall as it took to reach its last one, while the table has room.
+    num_steps: the budget in counted work (heap operations, edges scanned) over all lanes; a run is a function of the
+    seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU, read at slice ends.
+    target: an integer ends the run at the end of the slice in which the best reaches it.
+    Returns (cost, chosen): chosen the indices of the tree's edges in `edges`, ascending; the tree and its cost are
+    checked. books, a dict when given, gets "presolve" (n, m after it), "spent", "log", "lanes" and "walks".
+    """
+    E = np.asarray(edges)
+    W = np.asarray(weights)
+    if not isinstance(n, (int, np.integer)) or isinstance(n, bool) or n < 1 or n >= 2**31:
+        raise ValueError("n must be a positive integer")
+    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
+        raise ValueError("edges must be an m x 2 integer array of vertices in 0 .. n - 1")
+    if W.shape != (len(E),) or W.dtype.kind not in "iu" or (len(W) and (W.min() < 0 or W.max() >= 2**40)):
+        raise ValueError("weights must be m non-negative integers below 2^40")
+    T = np.unique(np.asarray(terminals))
+    if T.dtype.kind not in "iu" or (len(T) and (T.min() < 0 or T.max() >= n)):
+        raise ValueError("terminals must be vertices in 0 .. n - 1")
+    if num_steps < 1:
+        raise ValueError("num_steps must be at least 1")
+    if not 0 <= int(seed) < 2**32:
+        raise ValueError("seed must be in 0 .. 2^32 - 1")
+    if not 0 <= cpu_limit < np.inf:
+        raise ValueError("cpu_limit must be a finite number of seconds >= 0")
+    if len(T) <= 1:
+        return 0, np.zeros(0, dtype=np.int64)
+    t0 = time.process_time()
+    u0, v0 = np.minimum(E[:, 0], E[:, 1]).astype(np.int64), np.maximum(E[:, 0], E[:, 1]).astype(np.int64)
+    order = np.lexsort((W, v0, u0))
+    order = order[u0[order] != v0[order]]
+    first = np.ones(len(order), dtype=bool)
+    first[1:] = (u0[order][1:] != u0[order][:-1]) | (v0[order][1:] != v0[order][:-1])
+    kept = order[first]   # input index of each simple edge
+    m = len(kept)
+    term = np.zeros(n, dtype=np.uint8); term[T] = 1
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    _, lab = connected_components(coo_matrix((np.ones(m), (u0[kept], v0[kept])), shape=(n, n)), directed=False)
+    if len(np.unique(lab[T])) > 1:
+        raise ValueError("the terminals are not all joined in the graph")
+    vmap, ru, rv = np.zeros(n, dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32)
+    rw, coff, cids, mm = np.zeros(max(m, 1), dtype=np.int64), np.zeros(m + 1, dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32), ctypes.c_int()
+    nn = _lib.pfa_steiner_reduce(n, m, np.ascontiguousarray(u0[kept], dtype=np.int32), np.ascontiguousarray(v0[kept], dtype=np.int32),
+                                 np.ascontiguousarray(W[kept], dtype=np.int64), term, int(STEINER_PROBE), int(STEINER_ROUNDS),
+                                 vmap, ru, rv, rw, coff, cids, ctypes.byref(mm))
+    mm = mm.value
+    ru, rv, rw = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].astype(np.float64)
+    rterm = np.zeros(nn, dtype=np.uint8); rterm[vmap[T]] = 1
+    hs, owns, elite, walks = [], [], [], []
+    rr = np.random.default_rng([int(seed), 7])
+
+    def handle(k):
+        h = _lib.pfa_steiner_new(nn, mm, ru, rv, rw, rterm, int(seed) + (int(k) << 32), float(STEINER_SIGMA))
+        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES))
+        hs.append(h); owns.append(np.inf)
+        return h, len(hs) - 1
+
+    def offer(c, s):   # enters if new and below the worst (or room); the worst leaves
+        if any(c == ec and np.array_equal(s, es) for ec, es in elite):
+            return
+        elite.append((c, s)); elite.sort(key=lambda q: q[0])
+        del elite[STEINER_ELITE:]
+
+    def walk(k):
+        h, i = handle(k)
+
+        def go(e, x, rng, left):
+            w0 = _lib.pfa_steiner_work(h)
+            b = _lib.pfa_steiner_slice(h, max(1, int(left)), int(k > 0))
+            work = int(_lib.pfa_steiner_work(h) - w0)
+            if b < owns[i]:
+                owns[i] = b
+                s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_best(h, s); offer(b, s)
+                if b < e:
+                    return b, s, work
+            return e, x, work
+
+        return [_Move(go, cut=True, own=lambda: owns[i])]
+
+    def fold(k):
+        h, i = handle(k)
+
+        def go(e, x, rng, left):
+            w0 = _lib.pfa_steiner_work(h); bx, be = x, e
+            while _lib.pfa_steiner_work(h) - w0 < left:
+                if len(elite) < 2:   # its own walk until the elite has two
+                    b = _lib.pfa_steiner_slice(h, max(1, int(left - (_lib.pfa_steiner_work(h) - w0))), 1)
+                    s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_best(h, s)
+                else:
+                    a, c = rr.choice(len(elite), 2, replace=False)
+                    b = _lib.pfa_steiner_fold(h, elite[a][1], elite[c][1], max(1, int(left - (_lib.pfa_steiner_work(h) - w0))))
+                    s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_state(h, s)
+                offer(b, s)
+                owns[i] = min(owns[i], b)
+                if b < be:
+                    be, bx = b, s
+            return be, bx, int(_lib.pfa_steiner_work(h) - w0)
+
+        return [_Move(go, cut=True, own=lambda: owns[i])]
+
+    def lane(k):
+        if STEINER_FOLD and k == STEINER_FOLD:
+            return fold(k)
+        return walk(k - int(bool(STEINER_FOLD) and k > STEINER_FOLD))
+
+    info = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, unit=float(STEINER_UNIT), books=info,
+                      end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane)
+        out = np.zeros(max(nn, 1), dtype=np.int32)
+        nte = _lib.pfa_steiner_tree(hs[0], x, out)
+        for g in hs:
+            b5 = np.zeros(5, dtype=np.int64); _lib.pfa_steiner_books(g, b5)
+            walks.append(dict(kicks=int(b5[0]), keypath=int(b5[1]), keyvertex=int(b5[2]), insert=int(b5[3]), work=int(b5[4])))
+    finally:
+        for g in hs:
+            _lib.pfa_steiner_free(g)
+    chosen = np.sort(kept[np.concatenate([cids[coff[r]:coff[r + 1]] for r in out[:nte]]) if nte else np.zeros(0, dtype=np.int64)])
+    cost = int(W[chosen].astype(np.int64).sum())
+    if cost != int(round(e)):
+        raise RuntimeError(f"the best tree costs {cost}, the search's best {e}")
+    # a tree joining every terminal: edges one fewer than its vertices, one component
+    vs = np.unique(E[chosen].ravel())
+    if len(chosen) != len(vs) - 1 or not np.isin(T, vs).all():
+        raise RuntimeError("the best edge set is not a tree over the terminals")
+    loc = np.searchsorted(vs, E[chosen])
+    if connected_components(coo_matrix((np.ones(len(chosen)), (loc[:, 0], loc[:, 1])), shape=(len(vs), len(vs))), directed=False)[0] != 1:
+        raise RuntimeError("the best edge set is not connected")
+    if books is not None:
+        books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks)
+    return cost, chosen.astype(np.int64)
 
 
 def _one_hot_layout(groups):
