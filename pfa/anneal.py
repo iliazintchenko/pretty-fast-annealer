@@ -6072,11 +6072,16 @@ BINARY_KICKS = 103      # at such a restart, k random moves (a variable of a ran
                         # (a variable of the objective one unit cheaper, its rows left to the walk)
 BINARY_JUMP = 2         # with bounds, a variable outside 0-1 also takes the jump (the value of least violated row weight): 1 in the easy and
                         # tight moves, 2 in the easy moves only, 0 never
+BINARY_RESTART01 = 1    # 1: the restart of BINARY_STALL and BINARY_KICKS also on 0-1 programs
+BINARY_REWEIGH = 1      # at that restart the row weights: 0 back to 1, 1 kept, 2 halved
+BINARY_DEPEND = 4       # > 0: a continuous variable in at most this many of the kernel's rows (an equality counts twice) is re-set to its
+                        # best response after every move of a variable sharing a row with it, the move scored with the responses; 0: off
 
 
 def _binary_switches():
     """the kernel's switches, in mip01.c's order"""
-    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP, BINARY_STALL, BINARY_KICKS], dtype=np.float64)
+    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP, BINARY_STALL, BINARY_KICKS,
+                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND], dtype=np.float64)
 
 
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
@@ -6090,9 +6095,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     outside 0-1 also moves one unit either way, to its bounds, and by the jump (Feasibility Jump's: the value leaving
     the least row weight violated), and starts at 0 or its nearer bound; the assignment and packing moves need every
     variable 0-1.
-    With a variable outside 0-1 (BINARY_STALL, BINARY_KICKS), once a feasible point is known the walk restarts from the best
-    after twice the steps the last restart took to its best, and three variables of the objective are first made one unit
-    cheaper (ejected), the rows they break left to the walk.
+    Once a feasible point is known (BINARY_STALL, BINARY_KICKS, BINARY_RESTART01) the walk restarts from the best after twice
+    the steps the last restart took to its best, its row weights kept (BINARY_REWEIGH), and three variables of the objective
+    are first made one unit cheaper (ejected), the rows they break left to the walk. With BINARY_DEPEND a continuous variable
+    in few rows (as one defined by an equality) follows every move that touches it to its best response, so a move is scored
+    with the objective it reaches through such variables.
     continuous, one flag per variable, marks variables real in their bounds: their moves are exact (a row made tight,
     a bound, the jump's threshold, no rounding), and their values in the point are returned as they are.
     The search is Local-MIP's with the pair lift; on assignment structure (every variable in one "=" row with

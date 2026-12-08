@@ -20,8 +20,11 @@
 //   jump (Feasibility Jump's: its value of least violated row weight, mp_jump; par[7] 1 also in the tight moves); the pair
 //   lift, the assignment and the packing moves only on 0-1 variables (off unless every variable is 0-1).
 //   Continuous variables (cont): their steps exact (a row made tight, a bound, the jump's thresholds), no rounding.
-//   With a variable outside 0-1, once feasible: the restart from the best after par[8]'s short stall (fitted to the steps the
-//   last restart took to its best), then par[9]'s kick: random moves, or ejections (objective variables one unit cheaper).
+//   Once feasible (par[10]; else only with a variable outside 0-1): the restart from the best after par[8]'s short stall (fitted
+//   to the steps the last restart took to its best), the row weights kept (par[11]), then par[9]'s kick: random moves, or
+//   ejections (objective variables one unit cheaper).
+//   The dependent variables (par[12]): continuous ones in few rows follow every move that touches them to their best response
+//   (mp_compound, mp_follow); the breakthrough moves also draw a row reached from the objective through them.
 //   PFA's, where the lift move finds nothing on a feasible point:
 //   - the pair lift: under an equality row, one variable at 1 down and one at 0 with the same coefficient up, kept
 //     if every other row stays satisfied; the largest objective gain;
@@ -138,10 +141,11 @@ typedef struct {
     int *lcap, dk_done, dk_n, ndive; double lbest; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
                                             // non-integral model) the rows touched recomputed every `period` moves
-    double par[10]; double omag; size_t rs;   // rs: the step of the last restart   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
+    double par[13]; double omag; size_t rs;   // rs: the step of the last restart   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
     int *pc, *pw, *pa, *pl, *ip, ipn; double lam, lam0, *ipv;   // costs, weights (job by agent), assignment, loads, the infeasible pool
     double *lo, *up; unsigned char *cont; int gen; double *jq;   // the variables' bounds; gen: some variable not 0-1 (the general moves on); the jump's scratch
     int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
+    size_t ndep, nodep, *odep, norow, *orow, m1, *db, *dv, *cdl, ncl, *cy, ny; unsigned char *dep, *hasdep; double *cdd, *cyd; uint32_t *cdm, *cym, cdtok;   // the dependent variables (par[12])
 } MpS;
 
 static void mp_ins(size_t *list, size_t *pos, size_t *n, size_t c) { pos[c] = *n; list[(*n)++] = c; }
@@ -213,7 +217,7 @@ static void mp_update_best(MpS *s) {
 static size_t mp_age(const MpS *s, size_t v) { return s->ldec[v] > s->linc[v] ? s->ldec[v] : s->linc[v]; }
 static int mp_tabu(const MpS *s, size_t v, double d) { return (d < 0 && s->step < s->adec[v]) || (d > 0 && s->step < s->ainc[v]); }
 static int mp_tabu_latest(const MpS *s, size_t v, double d) { return (d < 0 && s->step == s->linc[v] + 1) || (d > 0 && s->step == s->ldec[v] + 1); }
-static void mp_push(MpS *s, size_t v, double d) { if (mp_zero(d, MP_ZERO)) return; s->opv[s->nop] = v; s->opd[s->nop++] = d; }
+static void mp_push(MpS *s, size_t v, double d) { if (mp_zero(d, MP_ZERO) || (s->ndep && s->dep[v])) return; s->opv[s->nop] = v; s->opd[s->nop++] = d; }
 #define MP_BIN(s, v) (!(s)->cont[v] && (s)->lo[v] == 0 && (s)->up[v] == 1)
 #define MP_FL(s, v, d) ((s)->cont[v] ? (d) : floor(d))   // a step down to the variable's grid (integers) or exact (continuous)
 #define MP_CL(s, v, d) ((s)->cont[v] ? (d) : ceil(d))
@@ -300,10 +304,101 @@ static size_t mp_sample_op(MpS *s, size_t max) {
     }
     return max;
 }
+// The dependent variables (par[12] > 0): a continuous variable in at most par[12] rows is re-set after every move of a
+// variable sharing a row with it, to its best response, the value in its bounds of least violated row weight, ties to the
+// cheaper and then the nearer; the move is scored with these responses (a row-wise exact step for the continuous part).
+static void mp_cd_add(MpS *s, size_t c, double v) { if (s->cdm[c] != s->cdtok) { s->cdm[c] = s->cdtok; s->cdd[c] = 0; s->cdl[s->ncl++] = c; } s->cdd[c] += v; }
+static void mp_cd_new(MpS *s) { if (++s->cdtok == 0) { memset(s->cdm, 0, s->nc * sizeof *s->cdm); memset(s->cym, 0, s->nv * sizeof *s->cym); s->cdtok = 1; } s->ncl = 0; s->ny = 0; }
+static double mp_dep_best(MpS *s, size_t y, int deltas, double x) {   // y at x; deltas: the activities read with those of the rows marked under cdtok
+    size_t nu = 0, nl = 0, d = s->vb[y + 1] - s->vb[y];
+    double *U = s->jq, *L = s->jq + 2 * d + 2, lo = s->lo[y], up = s->up[y], cy = s->cost[y];
+    for (size_t k = s->vb[y]; k < s->vb[y + 1]; k++) {
+        size_t c = s->vc[k]; if (c == 0) continue;
+        double co = s->cc[s->cb[c] + s->vpc[k]], a = s->act[c] + (deltas && s->cdm[c] == s->cdtok ? s->cdd[c] : 0), t = x + (s->cst[c] - a) / co;
+        if (co > 0) { U[2 * nu] = t; U[2 * nu++ + 1] = (double)s->w[c]; } else { L[2 * nl] = t; L[2 * nl++ + 1] = (double)s->w[c]; }
+    }
+    s->work += 2 * d;
+    qsort(U, nu, 2 * sizeof(double), mp_dcmp); qsort(L, nl, 2 * sizeof(double), mp_dcmp);
+    double wl = 0; for (size_t i = 0; i < nl; i++) wl += L[2 * i + 1];
+    double best = x, bw = HUGE_VAL, bc = HUGE_VAL, bdist = HUGE_VAL, wu = 0; size_t iu = 0, il = 0, nc = 0; double *C = s->jq + 4 * d + 4;
+    if (isfinite(lo)) C[nc++] = lo;
+    if (isfinite(up)) C[nc++] = up;
+    for (size_t i = 0; i < nu; i++) if (U[2 * i] >= lo && U[2 * i] <= up) C[nc++] = U[2 * i];
+    for (size_t i = 0; i < nl; i++) if (L[2 * i] >= lo && L[2 * i] <= up) C[nc++] = L[2 * i];
+    if (!nc) return x;
+    qsort(C, nc, sizeof(double), mp_dcmp);
+    for (size_t i = 0; i < nc; i++) {
+        double t = C[i];
+        while (iu < nu && U[2 * iu] < t) wu += U[2 * iu++ + 1];
+        while (il < nl && L[2 * il] <= t) wl -= L[2 * il++ + 1];
+        double w = wu + wl, cc = cy * t, dist = fabs(t - x);
+        if (w < bw || (w == bw && (cc < bc || (cc == bc && dist < bdist)))) { bw = w; bc = cc; bdist = dist; best = t; }
+    }
+    return best;
+}
+// v moved by d with its dependent variables' responses: the rows' deltas (cdl, cdd), the responses (cy, cyd); the objective's change
+static double mp_compound(MpS *s, size_t v, double d) {
+    mp_cd_new(s);
+    double od = s->cost[v] * d;
+    for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
+        size_t c = s->vc[k]; if (c == 0) continue;
+        mp_cd_add(s, c, s->cc[s->cb[c] + s->vpc[k]] * d);
+        for (size_t q = s->db[c]; q < s->db[c + 1]; q++) { size_t y = s->dv[q]; if (y != v && s->cym[y] != s->cdtok) { s->cym[y] = s->cdtok; s->cy[s->ny++] = y; } }
+        s->work += s->db[c + 1] - s->db[c];
+    }
+    s->work += s->vb[v + 1] - s->vb[v];
+    for (size_t i = 0; i < s->ny; i++) s->cyd[i] = 0;
+    for (int pass = 0; pass < 2; pass++) for (size_t i = 0; i < s->ny; i++) {   // twice: a response read before a later one moved its rows
+        size_t y = s->cy[i]; double base = s->x[y] + s->cyd[i], dy = mp_dep_best(s, y, 1, base) - base;
+        if (dy == 0) continue;
+        s->cyd[i] += dy; od += s->cost[y] * dy;
+        for (size_t k = s->vb[y]; k < s->vb[y + 1]; k++) { size_t c = s->vc[k]; if (!c) continue; mp_cd_add(s, c, s->cc[s->cb[c] + s->vpc[k]] * dy);
+            for (size_t q = s->db[c]; q < s->db[c + 1]; q++) { size_t u = s->dv[q]; if (s->cym[u] != s->cdtok) { s->cym[u] = s->cdtok; s->cyd[s->ny] = 0; s->cy[s->ny++] = u; } } }
+        s->work += s->vb[y + 1] - s->vb[y];
+    }
+    return od;
+}
+static void mp_score_compound(MpS *s, size_t v, double d) {
+    double od = mp_compound(s, v, d);
+    long sc = 0, bonus = 0;
+    for (size_t i = 0; i < s->ncl; i++) {
+        size_t c = s->cdl[i]; long w = (long)s->w[c], w2 = 2 * w;
+        double pg = s->act[c] - s->cst[c], ng = pg + s->cdd[c];
+        int ps = pg <= MP_FEAS, ns = ng <= MP_FEAS;
+        if (!ps && ns) sc += w2; else if (ps && !ns) sc -= w2;
+        else if (!ps && !ns) sc += ng < pg ? w : -w;
+    }
+    s->work += s->ncl;
+    if (s->found && fabs(od) > 1e-12) {
+        long w2 = 2 * (long)s->w[0], q = s->omag > 0 ? (long)ceil(fabs(od) / s->omag) : 1;
+        sc += od < 0 ? w2 * q : -w2 * q;
+        if (s->act[0] + od < s->best_obj) bonus += (long)s->w[0];
+    }
+    size_t age = mp_age(s, v);
+    int better = s->best_score < sc;
+    if (s->best_score == sc) better = s->best_sub < bonus || (s->best_sub == bonus && age < s->best_age);
+    if (!better) return;
+    s->best_var = v; s->best_delta = d; s->best_score = sc; s->best_sub = bonus; s->best_age = age;
+}
+static void mp_apply(MpS *s, size_t v, double d);
+static void mp_follow(MpS *s, size_t v) {   // after v's move: its dependent variables to their responses, one after the other
+    if (v == SIZE_MAX || !s->ndep || !s->hasdep[v] || s->dep[v]) return;
+    mp_cd_new(s);
+    for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) { size_t c = s->vc[k]; if (c == 0) continue;
+        for (size_t q = s->db[c]; q < s->db[c + 1]; q++) { size_t y = s->dv[q]; if (y != v && s->cym[y] != s->cdtok) { s->cym[y] = s->cdtok; s->cy[s->ny++] = y; } } }
+    for (int pass = 0; pass < 2; pass++) for (size_t i = 0; i < s->ny; i++) {
+        size_t y = s->cy[i]; double dy = mp_dep_best(s, y, 0, s->x[y]) - s->x[y];
+        if (dy == 0) continue;
+        mp_apply(s, y, dy);
+        for (size_t k = s->vb[y]; k < s->vb[y + 1]; k++) { size_t c = s->vc[k]; if (!c) continue;
+            for (size_t q = s->db[c]; q < s->db[c + 1]; q++) { size_t u = s->dv[q]; if (s->cym[u] != s->cdtok) { s->cym[u] = s->cdtok; s->cy[s->ny++] = u; } } }
+    }
+}
 // progress_bonus scoring (Local-MIP's Scoring::progress)
 static void mp_score(MpS *s, size_t v, double d) {
     if (s->stamp[v] == s->token) return;
     s->stamp[v] = s->token;
+    if (s->ndep && s->hasdep[v] && !s->dep[v]) { mp_score_compound(s, v, d); return; }
     long sc = 0, bonus = 0;
     if (s->vb[v + 1] == s->vb[v]) return;
     for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
@@ -338,6 +433,16 @@ static void mp_ops_row(MpS *s, size_t c, int latest) {
 }
 static void mp_ops_breakthrough(MpS *s, int latest) {
     if (!(s->found && !s->breakthrough)) return;
+    if (s->norow) {   // a row reached from a dependent variable of the objective through dependent variables, drawn: its variables move the objective
+        size_t c = s->orow[mp_below(&s->rng, s->norow - 1)];
+        {
+            for (size_t r = s->cb[c]; r < s->cb[c + 1]; r++) { size_t u = s->cv[r]; if (s->cont[u]) continue;
+                double ds[2] = {MP_BIN(s, u) ? (s->x[u] > 0.5 ? -1.0 : 1.0) : 1.0, MP_BIN(s, u) ? 0 : -1.0};
+                for (int z = 0; z < 2; z++) { double dd = ds[z]; if (dd == 0 || s->x[u] + dd > s->up[u] || s->x[u] + dd < s->lo[u]) continue;
+                    if (!(latest ? mp_tabu_latest(s, u, dd) : mp_tabu(s, u, dd))) mp_push(s, u, dd); } }
+            s->work += s->cb[c + 1] - s->cb[c];
+        }
+    }
     for (size_t k = s->cb[0]; k < s->cb[1]; k++) {
         size_t v = s->cv[k]; double d = mp_breakthrough_op(s, k);
         if (latest ? mp_tabu_latest(s, v, d) : mp_tabu(s, v, d)) continue;
@@ -368,6 +473,7 @@ static void mp_explore(MpS *s) {
             const size_t *vs = mp_sample(s, s->nf_list, s->nnf, 5, &n);
             for (size_t i = 0; i < n; i++) {
                 size_t v = vs[i]; double d = s->lo[v] - s->x[v];
+                if (s->ndep && s->dep[v]) continue;
                 if (isfinite(d) && fabs(d) > MP_FEAS && !mp_tabu(s, v, d)) { s->opv[s->nop] = v; s->opd[s->nop++] = d; }
                 d = s->up[v] - s->x[v]; if (isfinite(d) && fabs(d) > MP_FEAS && !mp_tabu(s, v, d)) { s->opv[s->nop] = v; s->opd[s->nop++] = d; }
                 if (s->gen && !MP_BIN(s, v)) {   // a general variable: one unit either way (integers), and the jump
@@ -905,15 +1011,16 @@ static void mp_dives(MpS *s) {
 // one turn of Local-MIP's run_search loop; returns 0 when the search is over
 static int mp_iterate(MpS *s) {
     s->work++;   // a turn is counted, so a slice always ends
-    // Local-MIP's stall, 1e6 steps; with a variable outside 0-1 and a feasible point known, par[8] > 0 that many steps, < 0 -par[8]
-    // times the steps the last restart took to its last best (at least 1000), and at the restart par[9]'s kick
-    int brief = s->gen && s->found && s->par[8] != 0;
+    // Local-MIP's stall, 1e6 steps; with a variable outside 0-1 (or par[10] > 0) and a feasible point known, par[8] > 0 that many
+    // steps, < 0 -par[8] times the steps the last restart took to its last best (at least 1000), and at the restart par[9]'s kick,
+    // the row weights kept (par[11] 1), halved (2) or back to 1 (0)
+    int brief = (s->gen || s->par[10] > 0) && s->found && s->par[8] != 0;
     size_t stall = 1000000;
     if (brief && s->par[8] > 0) stall = (size_t)s->par[8];
     else if (brief) { stall = (size_t)(-s->par[8] * (double)(s->last_improve - s->rs)); if (stall < 1000) stall = 1000; }
     if (s->step > s->last_improve + stall) {   // best restart (random before a feasible point)
         for (size_t v = 0; v < s->nv; v++) s->x[v] = s->found ? s->bx[v] : mp_clamp(s, v, (double)(mp_next(&s->rng) & 1u));
-        for (size_t c = 0; c < s->nc; c++) s->w[c] = 1;
+        for (size_t c = 0; c < s->nc; c++) s->w[c] = !brief || s->par[11] == 0 ? 1 : s->par[11] == 2 ? (s->w[c] + 1) / 2 : s->w[c];   // par[11]: kept (1), halved (2)
         memset(s->ainc, 0, s->nv * sizeof *s->ainc); memset(s->adec, 0, s->nv * sizeof *s->adec);
         memset(s->linc, 0, s->nv * sizeof *s->linc); memset(s->ldec, 0, s->nv * sizeof *s->ldec);
         s->last_improve = s->rs = s->step; mp_refresh(s);
@@ -948,7 +1055,7 @@ static int mp_iterate(MpS *s) {
         }
     }
     mp_explore(s);
-    mp_apply(s, s->best_var, s->best_delta);
+    mp_apply(s, s->best_var, s->best_delta); mp_follow(s, s->best_var);
     s->keep_feas = 0; s->step++;
     return 1;
 }
@@ -956,14 +1063,15 @@ static int mp_iterate(MpS *s) {
 // The model: n binary variables, m rows (row r's terms rb[r]..rb[r+1) of rc (variables, increasing) and rv
 // (coefficients, none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a
 // row (anneal.py checks it all). par: the steered penalty's target share (0: off), infeasible pool, repaired share,
-// crossover share, rate (mp_pkick, mp_gkick), the share of KICKs kept, the objective's scale, the jump (1: in the easy and tight moves, 2: the easy only, 0: none). lo, up: the
+// crossover share, rate (mp_pkick, mp_gkick), the share of KICKs kept, the objective's scale, the jump (1: in the easy and tight moves, 2: the easy only, 0: none),
+// the stall, the kick, the restart on 0-1 programs, the weights at the restart, the dependent variables' row limit. lo, up: the
 // variables' bounds (+-inf allowed; 0-1 everywhere: the 0-1 program). scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
 // whose tenth and half bound the dives. stop_at: the run stops when its best is at or below it (-inf: never, until a
 // bound is proven).
 void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv, const int *sense, const double *rhs,
                     const double *cost, const double *lo, const double *up, const unsigned char *cont, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par) {
     MpS *s = calloc(1, sizeof(MpS));
-    for (int i = 0; i < 10; i++) s->par[i] = par[i];
+    for (int i = 0; i < 13; i++) s->par[i] = par[i];
     size_t nobj = 0, neq = 0; for (int v = 0; v < n; v++) nobj += cost[v] != 0;
     for (int r = 0; r < m; r++) neq += sense[r] == 2;
     size_t nc = 1 + m + neq, nz = nobj + rb[m];
@@ -1015,12 +1123,42 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     s->ainc = calloc(n, sizeof(size_t)); s->adec = calloc(n, sizeof(size_t)); s->linc = calloc(n, sizeof(size_t)); s->ldec = calloc(n, sizeof(size_t));
     s->stamp = calloc(n, sizeof(uint32_t));
     s->lbd = calloc(nobj + 1, sizeof(double)); s->ubd = calloc(nobj + 1, sizeof(double)); s->ld = calloc(nobj + 1, sizeof(double));
-    s->opv = malloc((nz + nobj + 16) * sizeof(size_t)); s->opd = malloc((nz + nobj + 16) * sizeof(double));
+    s->opv = malloc((4 * nz + nobj + 16) * sizeof(size_t)); s->opd = malloc((4 * nz + nobj + 16) * sizeof(double));
     size_t big = (nc > (size_t)n ? nc : (size_t)n) + 1;
     s->bms = malloc(big * sizeof(size_t)); s->rmv = malloc(big * sizeof(size_t)); s->rms = calloc(big, sizeof(size_t));
     s->nf_list = malloc(n * sizeof(size_t)); for (int v = 0; v < n; v++) s->nf_list[s->nnf++] = v;
     s->touch = calloc(n, 1); s->touched = malloc(n * sizeof(size_t));
     if (!scope && s->par[6] > 0 && nobj) { double t = 0; for (size_t q = 0; q < nobj; q++) t += fabs(s->cc[q]); s->omag = t / (double)nobj; }
+    s->m1 = 1 + (size_t)m;
+    if (s->par[12] > 0) {   // the dependent variables: continuous, in 1 .. par[12] rows
+        s->dep = calloc(n, 1); s->hasdep = calloc(n, 1); s->db = calloc(nc + 1, sizeof(size_t));
+        for (int v = 0; v < n; v++) { size_t dg = s->vb[v + 1] - s->vb[v] - (s->obj_term[v] != SIZE_MAX); if (s->cont[v] && dg >= 1 && dg <= (size_t)s->par[12]) { s->dep[v] = 1; s->ndep++; } }
+        for (int v = 0; v < n; v++) if (s->dep[v]) for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) if (s->vc[k]) s->db[s->vc[k] + 1]++;
+        for (c = 0; c < nc; c++) s->db[c + 1] += s->db[c];
+        s->dv = malloc((s->db[nc] + 1) * sizeof(size_t)); size_t *fl = malloc(nc * sizeof(size_t)); memcpy(fl, s->db, nc * sizeof(size_t));
+        for (int v = 0; v < n; v++) if (s->dep[v]) for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) if (s->vc[k]) s->dv[fl[s->vc[k]]++] = v;
+        free(fl);
+        for (c = 1; c < nc; c++) if (s->db[c + 1] > s->db[c]) for (size_t q = s->cb[c]; q < s->cb[c + 1]; q++) s->hasdep[s->cv[q]] = 1;
+        s->cdd = calloc(nc, sizeof(double)); s->cdm = calloc(nc, sizeof(uint32_t)); s->cdl = malloc(nc * sizeof(size_t));
+        s->cy = malloc((s->ndep + 1) * sizeof(size_t)); s->cyd = malloc((s->ndep + 1) * sizeof(double)); s->cym = calloc(n, sizeof(uint32_t));
+        if (s->ndep && s->par[6] > 0) {   // the objective's unit: the mean |cost| of a variable with its responses' costs, rows read once
+            double t = 0; size_t cnt = 0;
+            for (int v = 0; v < n; v++) { if (s->dep[v]) continue; double e = fabs(s->cost[v]);
+                for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) { size_t r = s->vc[k]; if (r == 0 || r >= s->m1) continue; double co = s->cc[s->cb[r] + s->vpc[k]];
+                    for (size_t q = s->db[r]; q < s->db[r + 1]; q++) { size_t y = s->dv[q]; if (y == (size_t)v || s->cost[y] == 0) continue;
+                        for (size_t j = s->vb[y]; j < s->vb[y + 1]; j++) if (s->vc[j] == r) { e += fabs(s->cost[y] * co / s->cc[s->cb[r] + s->vpc[j]]); break; } } }
+                if (e > 0) { t += e; cnt++; } }
+            if (cnt) s->omag = t / (double)cnt;
+        }
+        s->odep = malloc((s->ndep + 1) * sizeof(size_t)); for (int v = 0; v < n; v++) if (s->dep[v] && s->cost[v] != 0) s->odep[s->nodep++] = v;
+        s->orow = malloc(nc * sizeof(size_t)); unsigned char *rs = calloc(nc, 1), *ys = calloc(n, 1); size_t *qu = malloc((s->ndep + 1) * sizeof(size_t)), nq = 0;
+        for (size_t i = 0; i < s->nodep; i++) { ys[s->odep[i]] = 1; qu[nq++] = s->odep[i]; }
+        for (size_t i = 0; i < nq; i++) { size_t y = qu[i];   // the caller's rows of the dependent variables reached from the objective's
+            for (size_t k = s->vb[y]; k < s->vb[y + 1]; k++) { size_t r = s->vc[k]; if (r == 0 || r >= s->m1 || rs[r]) continue; rs[r] = 1; s->orow[s->norow++] = r;
+                for (size_t q = s->db[r]; q < s->db[r + 1]; q++) { size_t u = s->dv[q]; if (!ys[u]) { ys[u] = 1; qu[nq++] = u; } } } }
+        free(rs); free(ys); free(qu);
+        if (!s->ndep) s->par[12] = 0;
+    }
     mp_seed(&s->rng, (uint32_t)seed); s->best_obj = MP_INF;
     return s;
 }
@@ -1073,7 +1211,8 @@ void pfa_mip01_free(void *h) {
                  s->spos, s->ainc, s->adec, s->linc, s->ldec, s->stamp, s->lbd, s->ubd, s->ld, s->opv, s->opd, s->bms, s->rmv, s->rms, s->nf_list,
                  s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
                  s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
-                 s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact, s->lo, s->up, s->jq, s->cont};
+                 s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact, s->lo, s->up, s->jq, s->cont,
+                 s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(s);
 }
