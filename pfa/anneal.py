@@ -3893,6 +3893,9 @@ BINARY_REPAIRED = 0.5   # the share of the results over a capacity that are repa
 BINARY_CROSS = 0.5      # the share of the starts drawn from the infeasible pool that are children of it and the best (each job's agent from one)
 BINARY_KICK = 0.5       # with BINARY_TARGET, the share of the kicks on assignment structure that stay KICK's (from the best, within capacity)
 BINARY_RATE = 0.2       # the penalty's step after each descent, in e-folds per unit of the target's error (0: the penalty fixed)
+BINARY_SIGNS = 1        # 1: off assignment structure, a "<=" or ">=" row of negative coefficients is passed negated (the kernel's own
+                        # rows unchanged), so the packing test sees a knapsack written as -a x >= -b; 0: the rows as given
+BINARY_LANES = 1        # 1: off assignment structure the search runs in lanes, each a fresh search of its own seed, opened by the loop; 0: one
 
 
 def _binary_switches():
@@ -3914,7 +3917,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     half the kicks are instead a descent over shifts and exchanges under a penalty on excess load that the run adapts towards
     a target share of feasible results, from the best or a member of a pool of infeasible results, and the start is
     the cheapest agents descended under that penalty; on packing structure (every row "<=" with nonnegative
-    coefficients, every cost at most 0) the same descent over flips and swaps follows the lifts once feasible.
+    coefficients, every cost at most 0) the same descent over flips and swaps follows the lifts once feasible. With
+    BINARY_SIGNS a "<=" or ">=" row of negative coefficients counts as its negation in that test.
+    With BINARY_LANES, off assignment structure, the loop opens lanes, each a fresh search of its own seed from the zero
+    start, when the newest has gone as long without a fall of its own as it took to reach its last; the best of all is returned.
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
     seed and the budget. The dives run between a tenth and a half of num_steps; the first, made at the first descent's
     end past a tenth, is never cut and may overrun num_steps. seed: 0 to 2^32 - 1.
@@ -3923,7 +3929,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
     integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
-    or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw".
+    or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
+    "lanes" (searches opened); "steps", "over" and "dives" are the best lane's.
     """
     problem = _Binary(c, rows)
     cost, x, bound, info = problem.run(int(num_steps), seed, target)
@@ -3966,6 +3973,12 @@ class _Binary:
         self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
         self.rv, self.sense, self.rhs = np.array(rv, dtype=np.float64), np.array(sense, dtype=np.int32), np.array(rhs, dtype=np.float64)
         self.scope = self._assignment()
+        self.kernel = (self.rv, self.sense, self.rhs, cost)   # the rows as the kernel takes them
+        if BINARY_SIGNS and not self.scope:
+            row = np.repeat(np.arange(self.m), np.diff(self.rb))
+            neg = (np.bincount(row, weights=self.rv > 0, minlength=self.m) == 0) & (self.sense != 2)   # every coefficient below 0
+            self.kernel = (np.where(neg[row], -self.rv, self.rv), np.where(neg, 1 - self.sense, self.sense).astype(np.int32),
+                           np.where(neg, -self.rhs, self.rhs), cost)
 
     def _assignment(self):
         """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1
@@ -3999,27 +4012,39 @@ class _Binary:
             raise ValueError("num_steps must be at least 1")
         if not 0 <= int(seed) < 2**32:
             raise ValueError("seed must be in 0 .. 2^32 - 1")
-        h = _lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, self.rv, self.sense, self.rhs, self.cost, int(seed), int(self.scope),
-                               num_steps, -np.inf if target is None else float(int(target)),
-                               _binary_switches())
+        kv, ks, kr, kc = self.kernel
+        stop, sw = -np.inf if target is None else float(int(target)), _binary_switches()
+        hs, clocks = [], []   # the lanes' searches and their clocks
         x, out = np.zeros(self.n, dtype=np.uint8), np.zeros(7 + 3 * 32)
+
+        def lane(k):   # lane k: a fresh search of seed + k 0x9E3779B1 (mod 2^32), from the zero start
+            hs.append(_lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, kv, ks, kr, kc, (int(seed) + k * 0x9E3779B1) % 2**32,
+                                         int(self.scope), num_steps, stop, sw))
+            clocks.append(int(_lib.pfa_mip01_first(hs[-1])))
+            i, h = len(hs) - 1, hs[-1]
+
+            def go(e, state, rng, left):   # a slice: steps until this lane's clock has run `left` more; the state is the best's lane
+                w = int(_lib.pfa_mip01_slice(h, clocks[i] + left)); work, clocks[i] = w - clocks[i], w
+                b = _lib.pfa_mip01_best(h, None)
+                return (b, i, work) if b < e else (e, state, work)
+
+            return _Move(go, cut=True, own=lambda: _lib.pfa_mip01_best(h, None))
+
         try:
-            clock = [int(_lib.pfa_mip01_first(h))]
-
-            def go(e, state, rng, left):   # a slice: steps until the clock has run `left` more
-                w = int(_lib.pfa_mip01_slice(h, clock[0] + left)); work, clock[0] = w - clock[0], w
-                return _lib.pfa_mip01_best(h, None), state, work
-
-            books = {}
-            _drive((np.inf, None, clock[0]), [_Move(go, cut=True)], num_steps, None, unit=BINARY_UNIT, books=books,
-                   end=lambda: _lib.pfa_mip01_info(h, None) != 0)
+            first = lane(0)
+            books, lanes = {}, BINARY_LANES and not self.scope
+            _, j = _drive((np.inf, 0, clocks[0]), [first], num_steps, None, unit=BINARY_UNIT, books=books,
+                          end=lambda: any(_lib.pfa_mip01_info(g, None) != 0 for g in hs), lanes=(lambda k: [lane(k)]) if lanes else None)
+            h = hs[j]
             best = _lib.pfa_mip01_best(h, x.ctypes.data)
             raw = _lib.pfa_mip01_bound(h)
             _lib.pfa_mip01_info(h, out.ctypes.data)
         finally:
-            _lib.pfa_mip01_free(h)
+            for g in hs:
+                _lib.pfa_mip01_free(g)
         dives = int(out[3])
-        info = dict(over=bool(out[0]), steps=int(out[1]), work=int(out[2]), falls=len(books["log"]), bound_raw=raw, dive_used=bool(out[4]),
+        info = dict(over=bool(out[0]), steps=int(out[1]), work=int(out[2]) if len(hs) == 1 else sum(clocks), falls=len(books["log"]),
+                    lanes=len(hs), bound_raw=raw, dive_used=bool(out[4]),
                     dives=[(int(out[7 + 3 * k]), int(out[8 + 3 * k]), int(out[9 + 3 * k])) for k in range(dives)])
         bound = None if raw == -np.inf else int(np.ceil(raw - 1e-6))
         if best == np.inf:
