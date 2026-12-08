@@ -504,6 +504,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.shop(machines, durations, num_steps, seed)`: the makespan and machine orders for two n × m arrays, row j job
   j's operations in order, `machines[j, i]` the machine (each once per job), `durations[j, i]` its time. `num_steps`
   is restarts.
+- `pfa.fjsp(jobs, num_steps, seed, cpu_limit, books)`: the flexible job shop's makespan and schedule, `jobs` a list
+  of jobs, each a list of operations, each a list of (machine, time) choices. `shop()`'s critical-block tabu search
+  with a machine reassignment move at Mastrolilli and Gambardella's insertion range, under the same loop.
 - `pfa.flowshop(p, *, num_steps, seed, cpu_limit, target, books)`: the makespan and job order of a permutation flow
   shop, `p` n × m processing times. Insertion with Taillard's acceleration is the move and iterated greedy's
   destruction and construction the kick (an import); lanes and the fold of two orders run in the loop.

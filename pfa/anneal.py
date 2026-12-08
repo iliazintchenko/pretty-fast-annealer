@@ -203,6 +203,23 @@ _lib.pfa_shop_relink_offer.restype = ctypes.c_int
 _lib.pfa_shop_relink_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_shop_relink_busy.argtypes = [ctypes.c_void_p]
 _lib.pfa_shop_relink_busy.restype = ctypes.c_int
+# the flexible job shop's relink (fjsp.c): n, m, each job's first operation (n + 1), durations per operation and machine
+# (0: not in its set), the cutoff, the pool's size, the pool (states of 2N), its makespans, its distances, reassignment on
+_lib.pfa_fjsp_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, _i64, ctypes.c_int]
+_lib.pfa_fjsp_relink_new.restype = ctypes.c_void_p
+_lib.pfa_fjsp_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_fjsp_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]
+_lib.pfa_fjsp_relink_run.restype = ctypes.c_long
+_lib.pfa_fjsp_relink_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_fjsp_relink_work.restype = ctypes.c_uint64
+_lib.pfa_fjsp_relink_offer.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
+_lib.pfa_fjsp_relink_offer.restype = ctypes.c_int
+_lib.pfa_fjsp_relink_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_fjsp_relink_busy.argtypes = [ctypes.c_void_p]
+_lib.pfa_fjsp_relink_busy.restype = ctypes.c_int
+_lib.pfa_fjsp_relink_stats.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_fjsp_makespan.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
+_lib.pfa_fjsp_makespan.restype = ctypes.c_int
 # the colouring loop's first state and its move, one generation: vertices, colours, neighbour ranges and neighbours, then (start) the seed,
 # (both) the pool of four colourings, their conflicts, the loop's five words of state, (move) the best conflicts so far, (both) the best
 # colouring, (move) the counts added to: kernel iterations, elite swaps, kicks. Each returns the best conflicts.
@@ -3267,6 +3284,88 @@ class _Shop:
 
 COLOUR_ELIM = 1         # 1: the duet's fresh start eliminates the smallest class of the elite it copies, reinserting its vertices
                         # where they conflict least, and searches it (route elimination on colour classes); 0: off
+FJSP_REASSIGN = 1       # 1: the tabu search also reassigns critical operations (0: N7 only, the machines fixed at the start)
+
+
+def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
+    """
+    The flexible job shop: jobs[j] the operations of job j in order, each a list of (machine, duration) pairs, the
+    machines (0 .. m - 1, each at most once per operation) that can process it and its positive integer duration
+    there; every operation runs on one machine of its set, one operation at a time per machine; the makespan is
+    minimised. shop() generalised: the state is the machines and the orders; the kernel is the tabu search on the
+    critical path, N7's moves within blocks and the reassignment of a critical operation to another machine of its
+    set at the best place of Mastrolilli and Gambardella's range; the loop is shop()'s path relinking over a pool
+    (SHOP_FIT), its steps putting an operation on the other member's machine or swapping a pair the other member
+    orders differently. num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds
+    of process CPU, read after each sixteenth of a slice. Returns (makespan, orders): orders[k] the (job, operation index) pairs on
+    machine k in sequence. books, a dict when given, gets "restarts", "iterations", "steps", "taken".
+    """
+    if len(jobs) < 1 or any(len(ops) < 1 for ops in jobs) or any(len(alt) < 1 for ops in jobs for alt in ops):
+        raise ValueError("every job needs an operation and every operation a machine")
+    m = 1 + max(int(k) for ops in jobs for alt in ops for k, _ in alt)
+    n = len(jobs)
+    jfirst = np.zeros(n + 1, dtype=np.int32)
+    for j, ops in enumerate(jobs):
+        jfirst[j + 1] = jfirst[j] + len(ops)
+    N = int(jfirst[-1])
+    pd = np.zeros(N * m, dtype=np.int32)
+    o = 0
+    for ops in jobs:
+        for alt in ops:
+            for k, p in alt:
+                if int(k) < 0 or int(p) <= 0 or int(p) != p or pd[o * m + int(k)]:
+                    raise ValueError("machines must be >= 0 and once per operation, durations positive integers")
+                pd[o * m + int(k)] = int(p)
+            o += 1
+    if pd.astype(np.int64).reshape(N, m).max(1).sum() >= 2**30:
+        raise ValueError("durations too large")
+    P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
+    pool, cost, dm = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32), np.zeros(P * P, dtype=np.int64)
+    R = _lib.pfa_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost, dm, FJSP_REASSIGN)
+    rng = np.random.default_rng(seed)
+    box = {"restarts": 0, "seeded": -1}
+    pull, t0 = min(10, num_steps), time.process_time()
+
+    def go(energy, state, rng, left):   # shop()'s relink_go
+        w0 = _lib.pfa_fjsp_relink_work(R)
+        until = w0 + max(1, int(left))
+        while box["restarts"] < num_steps and _lib.pfa_fjsp_relink_work(R) < until:
+            if box["restarts"] % pull == 0 and box["seeded"] != box["restarts"] and not _lib.pfa_fjsp_relink_busy(R):
+                _lib.pfa_fjsp_relink_seed(R, int(rng.integers(1, 2**63)))
+                box["seeded"] = box["restarts"]
+            k = min(num_steps - box["restarts"], pull - box["restarts"] % pull)
+            box["restarts"] += _lib.pfa_fjsp_relink_run(R, k, until)
+        c = int(cost.min())
+        return (float(c) if c < 0x7fffffff else np.inf), state, int(_lib.pfa_fjsp_relink_work(R) - w0)
+
+    def take(energy, state, rng):
+        if state is None or not energy < float(cost.min()):
+            return False, 0
+        w0 = _lib.pfa_fjsp_relink_work(R)
+        return bool(_lib.pfa_fjsp_relink_offer(R, np.ascontiguousarray(state, dtype=np.int32), int(energy))), int(_lib.pfa_fjsp_relink_work(R) - w0)
+
+    try:
+        _drive((np.inf, None, 0), [_Move(go, take=take, cut=True)], 2**63, rng, unit=SHOP_UNIT,
+               end=lambda: box["restarts"] >= num_steps or (cpu_limit > 0 and time.process_time() - t0 >= cpu_limit),
+               piece=SHOP_UNIT / 16 if cpu_limit > 0 else 0)
+        st = np.zeros(4, dtype=np.int64)
+        _lib.pfa_fjsp_relink_stats(R, st)
+    finally:
+        _lib.pfa_fjsp_relink_free(R)
+    if books is not None:
+        books.update(restarts=int(st[0]), iterations=int(st[1]), steps=int(st[2]), taken=int(st[3]))
+    i = int(np.argmin(cost))
+    state = pool[i * 2 * N:(i + 1) * 2 * N]
+    mk = _lib.pfa_fjsp_makespan(n, m, jfirst, pd, np.ascontiguousarray(state))
+    assert mk == int(cost[i]), "the pool's makespan is not its state's"
+    job = np.repeat(np.arange(n), np.diff(jfirst))
+    orders, s = [], N
+    for k in range(m):
+        c = int((state[:N] == k).sum())
+        orders.append([(int(job[x]), int(x - jfirst[job[x]])) for x in state[s:s + c]])
+        s += c
+    return mk, orders
+
 COLOUR_HALF = 1         # 1: the restart's length halved, min(E/16, V^2/64) (colour_loop.c); 0: min(E/8, V^2/32)
 
 
