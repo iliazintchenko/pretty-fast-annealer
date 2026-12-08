@@ -386,7 +386,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         } else if (rx) {   // route exchange: k neighbouring routes of one parent (by the angle of their centre) replace b's nearest; missing pairs put back
             GSet A, B;
             const int *a = PMEM(j), *bb = PMEM(j2);
-            gf_read(&A, nc, m, x, y, 0, dist, a, NULL); gf_read(&B, nc, m, x, y, 0, dist, bb, NULL);
+            gf_read(&A, nc, m, x, y, 0, dist, a, NULL, 0); gf_read(&B, nc, m, x, y, 0, dist, bb, NULL, 0);
             const int lo = A.nr < B.nr ? A.nr : B.nr;
             int *oa = malloc(sizeof(int) * (A.nr + B.nr)), *ob = oa + A.nr;
             double *aa = malloc(sizeof(double) * (A.nr + B.nr)), *ab = aa + A.nr;
@@ -464,7 +464,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             if (filled)   // the group fold with every member (whole routes: each pair stays on one)
                 for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
                     int tk, gr; const double pl = plen[i];
-                    const double c = route_gfold(nc, m, x, y, 0, dist, pool + (long)i * n, t, child, &tk, &gr, NULL, fixed);
+                    const double c = route_gfold(nc, m, x, y, 0, dist, pool + (long)i * n, t, child, &tk, &gr, NULL, fixed, NULL);
                     if (tk && c < fmin(pl, c0) - 1e-9) { used[i] = 1; offer(child, c); }
                 }
         }

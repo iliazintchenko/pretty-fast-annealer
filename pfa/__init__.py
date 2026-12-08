@@ -2,5 +2,5 @@
 +-1 spins, variables with several values, or variables that exchange values with a fixed count per value. run() does
 the work; see its docstring and the README."""
 
-from .anneal import binary_program, binpack, carp, clique, colour, cover, flowshop, from_one_hot, maxsat, locate, pdptw, pmedian, project, route, run, setcover, shop, simd_path, steiner, to_one_hot, tour
+from .anneal import binary_program, binpack, carp, clique, colour, cover, flowshop, from_one_hot, maxsat, locate, mdvrp, pdptw, pmedian, project, route, run, setcover, shop, simd_path, steiner, to_one_hot, tour
 from .utils import energy, from_binary

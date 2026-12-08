@@ -135,7 +135,7 @@ static void pool_edges(int nc, int m, const int *t, int *bn) {
 // customers, joined, and each group covers the same customers in both, so either reading of it is a set of routes
 // within the capacity when both sets are. The child is a with every group b has shorter: no descent, exact, O(n).
 // Both sets as the pool holds them: a cycle of the customers 0 .. nc - 1 and m depot copies nc .. nc + m - 1.
-typedef struct { int nr; int *start, *len, *seq, *rof, *nb; double *cost; unsigned char *diff; } GSet;   // routes in order; nb: 2 per customer, -1 the depot
+typedef struct { int nr; int *start, *len, *seq, *rof, *nb, *cp; double *cost; unsigned char *diff; } GSet;   // routes in order; nb: 2 per customer, -1 the depot; cp: each route's copy
 typedef struct { const GSet *A, *B; double *gain; } GCtx;
 
 static inline double gf_d(int nc, const double *x, const double *y, int round_mode, const double *dist, int i, int j) {   // i, j customers, or -1 the depot
@@ -143,14 +143,17 @@ static inline double gf_d(int nc, const double *x, const double *y, int round_mo
     return tour_dist(x, y, round_mode, i < 0 ? nc : i, j < 0 ? nc : j);
 }
 
-// arcs (pfa_route_ls's) or NULL: a route's cost is then its best orientations'
-static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *t, const double *arcs) {
+// arcs (pfa_route_ls's) or NULL: a route's cost is then its best orientations'. md: depots, a route's ends at its copy
+// (at its depot's coordinates; dist unread)
+static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *t, const double *arcs, int md) {
     const int n = nc + m;
     G->start = malloc(sizeof(int) * (m + 1)); G->len = malloc(sizeof(int) * (m + 1)); G->cost = malloc(sizeof(double) * (m + 1));
     G->seq = malloc(sizeof(int) * nc); G->rof = malloc(sizeof(int) * nc); G->nb = malloc(sizeof(int) * 2 * nc);
-    G->diff = calloc(m + 1, 1); G->nr = 0;
-    int first = 0, k = 0;
+    G->diff = calloc(m + 1, 1); G->nr = 0; G->cp = malloc(sizeof(int) * (m + 1));
+    int first = 0, k = 0, cp = 0;
     while (t[first] < nc) first++;
+    cp = t[first];
+#define GF_D(i, j) (md ? tour_dist(x, y, round_mode, (i) < 0 ? cp : (i), (j) < 0 ? cp : (j)) : gf_d(nc, x, y, round_mode, dist, i, j))
     for (int q = 1, open = 0, prev = -1; q <= n; q++) {
         int c = t[(first + q) % n];
         if (c >= nc) {   // a depot copy: the route under way ends
@@ -161,19 +164,20 @@ static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, in
                     for (int q2 = 0; q2 < G->len[G->nr]; q2++) s[q2] = G->seq[G->start[G->nr] + q2] + 1;
                     G->cost[G->nr] = arc_orient(arcs, nc, s, G->len[G->nr], NULL, s + G->len[G->nr]);
                     free(s);
-                } else G->cost[G->nr] += gf_d(nc, x, y, round_mode, dist, prev, -1);
+                } else G->cost[G->nr] += GF_D(prev, -1);
                 G->nr++; open = 0;
             }
-            prev = -1;
+            prev = -1; cp = c;
             continue;
         }
-        if (!open) { G->start[G->nr] = k; G->cost[G->nr] = 0.0; open = 1; }
-        if (!arcs) G->cost[G->nr] += gf_d(nc, x, y, round_mode, dist, prev, c);
+        if (!open) { G->start[G->nr] = k; G->cost[G->nr] = 0.0; G->cp[G->nr] = cp; open = 1; }
+        if (!arcs) G->cost[G->nr] += GF_D(prev, c);
         G->nb[2 * c] = prev; if (prev >= 0) G->nb[2 * prev + 1] = c;
         G->seq[k++] = c; G->rof[c] = G->nr; prev = c;
     }
+#undef GF_D
 }
-static void gf_free(GSet *G) { free(G->start); free(G->len); free(G->cost); free(G->seq); free(G->rof); free(G->nb); free(G->diff); }
+static void gf_free(GSet *G) { free(G->start); free(G->len); free(G->cost); free(G->seq); free(G->rof); free(G->nb); free(G->diff); free(G->cp); }
 
 static void gf_terms(void *ctx, int32_t v, PfaFold *F) {
     const GCtx *X = ctx; const GSet *A = X->A, *B = X->B;
@@ -191,9 +195,9 @@ static const PfaFoldClass gf_class = {gf_terms, gf_charge, NULL};
 // returns its length (each route also costing fixed); *taken the groups taken, *groups the groups (taken 0, and a's length, when the two do not
 // differ, nothing is shorter, or the child would need more than m routes).
 static double route_gfold(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b, int *child,
-                       int *taken, int *groups, const double *arcs, double fixed) {
+                       int *taken, int *groups, const double *arcs, double fixed, const int *cdep) {
     GSet A, B;
-    gf_read(&A, nc, m, x, y, round_mode, dist, a, arcs); gf_read(&B, nc, m, x, y, round_mode, dist, b, arcs);
+    gf_read(&A, nc, m, x, y, round_mode, dist, a, arcs, cdep != NULL); gf_read(&B, nc, m, x, y, round_mode, dist, b, arcs, cdep != NULL);
     if (fixed > 0) { for (int r = 0; r < A.nr; r++) A.cost[r] += fixed; for (int r = 0; r < B.nr; r++) B.cost[r] += fixed; }
     double total = 0.0, *gain = calloc(nc, sizeof(double));
     int32_t *dv = malloc(sizeof(int32_t) * nc), nd = 0;
@@ -213,7 +217,22 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
 #define GF_TAKEN(G, r) ((G).diff[r] && gain[pfa_fold_root(F, (uint32_t)(G).seq[(G).start[r]])] < -1e-9)
         for (int r = 0; r < A.nr; r++) routes += !GF_TAKEN(A, r);
         for (int r = 0; r < B.nr; r++) routes += GF_TAKEN(B, r);
-        if (*taken && routes <= m) {
+        if (*taken && routes <= m && cdep) {   // depots: each route keeps its copy, or takes a free copy of its depot; none free, no child
+            unsigned char *use = calloc(m, 1); int *bcp = malloc(sizeof(int) * (B.nr + 1)), ok = 1;
+            for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) use[A.cp[r] - nc] = 1;
+            for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) { bcp[r] = B.cp[r]; if (use[bcp[r] - nc]) bcp[r] = -1; else use[bcp[r] - nc] = 1; }
+            for (int r = 0; r < B.nr && ok; r++) if (GF_TAKEN(B, r) && bcp[r] < 0) {
+                int q = 0; while (q < m && (use[q] || cdep[q] != cdep[B.cp[r] - nc])) q++;
+                if (q == m) ok = 0; else { use[q] = 1; bcp[r] = nc + q; }
+            }
+            if (ok) {
+                for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) { child[k++] = A.cp[r]; memcpy(child + k, A.seq + A.start[r], sizeof(int) * A.len[r]); k += A.len[r]; }
+                for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) { child[k++] = bcp[r]; memcpy(child + k, B.seq + B.start[r], sizeof(int) * B.len[r]); k += B.len[r]; }
+                for (int q = 0; q < m; q++) if (!use[q]) child[k++] = nc + q;
+                total -= won;
+            } else *taken = 0;
+            free(use); free(bcp);
+        } else if (*taken && routes <= m) {
             for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) { memcpy(child + k, A.seq + A.start[r], sizeof(int) * A.len[r]); k += A.len[r]; child[k++] = dep++; }
             for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) { memcpy(child + k, B.seq + B.start[r], sizeof(int) * B.len[r]); k += B.len[r]; child[k++] = dep++; }
             while (dep < nc + m) child[k++] = dep++;
@@ -281,7 +300,7 @@ static double ang_of(const GSet *G, int r, const double *x, const double *y, int
 static void route_srex(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b,
                        int *child, uint64_t *rng, const double *tw, double mu) {
     GSet A, B;
-    gf_read(&A, nc, m, x, y, round_mode, dist, a, NULL); gf_read(&B, nc, m, x, y, round_mode, dist, b, NULL);
+    gf_read(&A, nc, m, x, y, round_mode, dist, a, NULL, 0); gf_read(&B, nc, m, x, y, round_mode, dist, b, NULL, 0);
     const int lo = A.nr < B.nr ? A.nr : B.nr;
     int *oa = malloc(sizeof(int) * (A.nr + B.nr)), *ob = oa + A.nr;
     double *aa = malloc(sizeof(double) * (A.nr + B.nr)), *ab = aa + A.nr;
@@ -328,7 +347,7 @@ static void route_srex(int nc, int m, const double *x, const double *y, int roun
 static void route_elim(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, int *child,
                        uint64_t *rng, const double *tw, double mu, const int *demand, int Q, double lam) {
     GSet A;
-    gf_read(&A, nc, m, x, y, round_mode, dist, a, NULL);
+    gf_read(&A, nc, m, x, y, round_mode, dist, a, NULL, 0);
     int sh[3] = {-1, -1, -1};
     for (int r = 0; r < A.nr; r++) {   // the three shortest
         int v = r;
@@ -383,8 +402,8 @@ static void ipool_offer(int PI, int n, int *ipool, double *ilen, double *iex, co
 int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                    int K, const int *nn, int restarts, uint64_t seed, double share, int P, int *pool, double *plen, int *cnt, const double *dist,
                    int repair, const short *d16, int second, const double *par, double *st, int *ipool, double *ilen, double *iex,
-                   const double *tw, double *itw) {
-    const int n = nc + m, PT = P, PI = (int)par[2];
+                   const double *tw, double *itw, const int *cdep, int nd) {
+    const int n = nc + m, PT = P, PI = (int)par[2], md = cdep != NULL;
     const double target = par[0], rshare = par[1];
     const double srex = tw ? par[4] : 0.0;   // with time windows: this share of the children by route exchange, not order crossover and Split
     const int elim = tw && par[5] > 0;
@@ -431,8 +450,9 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         else pfa_route_walk(nc, x, y, K, nn, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
 #undef PMEM
 #undef PCOST
-        if (!rx && !el) pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs);
-        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed && !el ? bn : NULL, dist, d16, second, tw, mu, &wp, arcs);
+        if (!rx && !el && md) pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd);
+        else if (!rx && !el) pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs);
+        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed && !el ? bn : NULL, dist, d16, second, tw, mu, &wp, arcs, md);
         if (target > 0) {   // the penalty, the loop's: towards the target share of descents within the capacity
             st[1] += ex == 0; st[2] += 1;
             if (tw) st[4] += wp == 0;
@@ -451,13 +471,13 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         }
         if ((ex > 0 || wp > 0) && PI > 0) ipool_offer(PI, n, ipool, ilen, iex, t, len, ex, lam, tw ? itw : NULL, wp, mu);
         if ((ex > 0 || wp > 0) && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
-            for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, t, &len, &ex, &mv, NULL, dist, d16, second, tw, f * mu, &wp, arcs);
+            for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, t, &len, &ex, &mv, NULL, dist, d16, second, tw, f * mu, &wp, arcs, md);
         if (ex == 0 && wp == 0) {
             offer(P, nc, m, pool, plen, t, len, cnt);
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
                 for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
                     int tk, gr; const double pl = plen[i];
-                    double c = route_gfold(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr, arcs, 0.0);
+                    double c = route_gfold(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr, arcs, 0.0, cdep);
                     if (tk && c < fmin(pl, len) - 1e-9) { used[i] = 1; offer(P, nc, m, pool, plen, child, c, cnt); }
                 }
         }

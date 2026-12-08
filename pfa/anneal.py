@@ -182,7 +182,8 @@ _lib.pfa_tour_ipt.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32
 _lib.pfa_tour_ipt.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
-                                ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p]
+                                ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
+                                ctypes.c_void_p, ctypes.c_int]
 _lib.pfa_route_loop.restype = ctypes.c_int
 _lib.pfa_pair_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, _i32, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, ctypes.c_int,
@@ -2890,7 +2891,7 @@ class _Routes:
                                    restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None if self.D is None else self.D.ctypes.data,
                                    ROUTE_REPAIR, None if self.D16 is None else self.D16.ctypes.data, ROUTE_SECOND,
                                    self.par, self.st, self.ipool, self.ilen, self.iex,
-                                   None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data)
+                                   None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data, None, 0)
 
     def best_routes(self):
         n = self.nc + self.m
@@ -2903,6 +2904,96 @@ class _Routes:
             else:
                 cur.append(int(c) + 1)
         if cur: routes.append(cur)
+        return routes
+
+
+def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, fleet, num_steps: int = 1000, seed: int = 42,
+          duration: float | None = None, service: np.ndarray | None = None) -> list[tuple[int, list[int]]]:
+    """
+    Multi-depot vehicle routes: points (n x 2), the first `depots` rows the depots, demands (n, zero at the depots),
+    the capacity of a vehicle and fleet, the vehicles at each depot (an int, or one per depot). Each route starts and
+    ends at one depot with load at most the capacity; every customer on one route; the least total length (Euclidean).
+    duration: the longest a route may take (travel plus service; None: no limit); service: per point its service time
+    (zero at the depots). route()'s machinery with a route carrying its depot (its copy, at the depot's coordinates):
+    the descent prices a customer moved to a route of another depot with that depot as the route's ends (tails are
+    exchanged only between routes of one depot); Split serves each route from the depot that costs it least, with a
+    free vehicle there; the loop, pool, penalties and group fold are route()'s, the fold keeping each route's depot.
+    A duration limit is read as a time window at every depot ([0, duration]) and penalised as route()'s time warp.
+    num_steps is the budget in restarts. Returns (depot, customers) per route, indices into points.
+    """
+    problem = _Depots(points, demands, capacity, depots, fleet, duration, service, restarts=num_steps)
+    rng = np.random.default_rng(seed)
+    _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
+    return problem.best_routes()
+
+
+class _Depots(_Routes):
+    """mdvrp()'s problem as route()'s kernel sees it: customers 0 .. nc - 1, the copies nc .. nc + m - 1 grouped by
+    depot (cdep), each at its depot's coordinates; distances from the coordinates; with a duration limit a window per
+    city, the copies' rows after the customers' (nc + 1 + r)."""
+
+    def __init__(self, points, demands, capacity, depots, fleet, duration=None, service=None, restarts=None):
+        points = np.ascontiguousarray(points, dtype=np.float64)
+        demands = np.asarray(demands, dtype=np.int64)
+        k = int(depots)
+        if points.ndim != 2 or points.shape[1] != 2 or len(demands) != len(points) or not 1 <= k <= len(points) - 3:
+            raise ValueError("points must be n x 2 coordinates with a demand each, the depots first, at least three customers")
+        if (demands[:k] != 0).any() or (demands[k:] <= 0).any() or (demands[k:] > capacity).any():
+            raise ValueError("the depots' demands must be zero and every customer's between one and the capacity")
+        fleet = np.broadcast_to(np.asarray(fleet, dtype=np.int64), (k,))
+        if (fleet < 1).any():
+            raise ValueError("every depot needs a vehicle")
+        self.nc = nc = len(points) - k
+        self.Q, self.round_mode, self.k = int(capacity), 0, k
+        self.cdep = np.ascontiguousarray(np.repeat(np.arange(k), fleet).astype(np.int32))
+        self.m = m = len(self.cdep)
+        self.x = np.ascontiguousarray(np.concatenate([points[k:, 0], points[self.cdep, 0]]))
+        self.y = np.ascontiguousarray(np.concatenate([points[k:, 1], points[self.cdep, 1]]))
+        self.demand = np.ascontiguousarray(np.concatenate([demands[k:], np.zeros(m, dtype=np.int64)]).astype(np.int32))
+        self.D = self.D16 = None
+        self.tw = self.itw = None
+        if duration is not None:   # rows: city 0, the customers, the copies
+            s = np.zeros(len(points)) if service is None else np.asarray(service, dtype=np.float64)
+            self.tw = np.zeros((nc + 1 + m, 3))
+            self.tw[:, 1] = float(duration)
+            self.tw[1:nc + 1, 2] = s[k:]
+        maxd = float(np.sqrt(((points.max(0) - points.min(0)) ** 2).sum()))
+        self.K = min(ROUTE_CANDIDATES, nc - 1)
+        from scipy.spatial import cKDTree
+        q = cKDTree(points[k:]).query(points[k:], k=self.K + 1)[1]
+        self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
+        self.lam = float(min(max(maxd / demands[k:].max(), 0.1), 1000.0))
+        self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
+        if ROUTE_FIT and self.tw is None and restarts is not None:
+            self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
+            PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
+        self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
+        self.cnt = np.zeros(2 * self.P, dtype=np.int32)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_DIVERSE, 0.0, 0, 0], dtype=np.float64)
+        self.st = np.array([self.lam, 0.0, 0.0]) if self.tw is None else np.array([self.lam, 0.0, 0.0, 1.0, 0.0])
+        PI = max(PI, 1)
+        self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
+        if self.tw is not None:
+            self.itw = np.zeros(PI)
+
+    def loop(self, restarts, rng, elim=False):
+        return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, 0, self.demand, self.Q, self.lam, self.K, self.nn,
+                                   restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None,
+                                   ROUTE_REPAIR, None, ROUTE_SECOND, self.par, self.st, self.ipool, self.ilen, self.iex,
+                                   None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data,
+                                   self.cdep.ctypes.data, self.k)
+
+    def best_routes(self):
+        n = self.nc + self.m
+        t = self.pool[int(np.argmin(self.plen)) * n:][:n]
+        first = int(np.flatnonzero(t >= self.nc)[0])
+        routes, cur, dep = [], [], -1
+        for c in list(np.roll(t, -first)) + [self.nc]:
+            if c >= self.nc:
+                if cur: routes.append((dep, cur))
+                cur, dep = [], int(self.cdep[c - self.nc])
+            else:
+                cur.append(int(c) + self.k)
         return routes
 
 

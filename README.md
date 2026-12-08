@@ -491,6 +491,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   `points` (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes is free. `num_steps`
   is restarts; `rounding` also takes `"floor"` (truncated, as DIMACS's); `windows` (n × 3: ready, due, service) adds
   time windows.
+- `pfa.mdvrp(points, demands, capacity, depots, fleet, num_steps, seed, duration, service)`: routes as (depot,
+  customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route duration.
+  Each route carries its depot, so moving a customer between depots is priced like any move; Split picks each
+  route's cheapest depot with a free vehicle; the loop, pool and fold are `route()`'s.
 - `pfa.pdptw(points, demands, capacity, pairs, windows, num_steps, seed)`: routes for pickup and delivery with time
   windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then distance. Pairs
   move to their best two places by time-window and load segments; route elimination and `route()`'s loop and pool.
