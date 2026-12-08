@@ -282,14 +282,19 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
 // `restarts` restarts of the loop. nn: nc x K candidate customers (0-based); dist: the (nc + 1)^2 distance matrix with
 // the depot first, or NULL. The pool's P members: pool (P x n), plen (INFINITY where empty) and cnt (2 P) persist across
 // calls. Returns the restarts after which the best changed.
+// repair: the repairs of an infeasible result after the one at ten times the penalty, each at ten times the last.
+// d16: dist in 16 bits for the descent, or NULL (see LS). second: 1, the descent's second pass with the empty routes always made.
 int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
-                   int K, const int *nn, int restarts, uint64_t seed, double share, int P, int *pool, double *plen, int *cnt, const double *dist) {
+                   int K, const int *nn, int restarts, uint64_t seed, double share, int P, int *pool, double *plen, int *cnt, const double *dist,
+                   int repair, const short *d16, int second) {
     const int n = nc + m, PT = P;
     int *order = malloc(sizeof(int) * nc), *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n), *bn = malloc(sizeof(int) * 2 * nc);
     unsigned char *taken = malloc(nc), *used = malloc(PT);   // used: the members this restart served in
     double *was = malloc(sizeof(double) * PT);
     uint64_t rng = seed | 1;
     int improved = 0;
+    double fmax = 10;
+    for (int q = 0; q < repair; q++) fmax *= 10;
     double len, ex, lc, exc;
     long mv;
     for (int r = 0; r < restarts; r++) {
@@ -310,8 +315,8 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         if (crossed) pool_ox(nc, m, pool + (long)j * n, pool + (long)j2 * n, order, &rng, taken);
         else pfa_route_walk(nc, x, y, K, nn, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
         pfa_route_split(nc, m, x, y, round_mode, demand, Q, lambda, order, t);
-        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lambda, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed ? bn : NULL, dist);
-        if (ex > 0) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, 10 * lambda, K, nn, t, &len, &ex, &mv, NULL, dist);
+        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lambda, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed ? bn : NULL, dist, d16, second);
+        for (double f = 10; ex > 0 && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lambda, K, nn, t, &len, &ex, &mv, NULL, dist, d16, second);
         if (ex == 0) {
             if (filled) {   // the fold into the best and into the member
                 used[b] = 1;
@@ -321,8 +326,8 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
                     double c = pfa_route_fold(nc, m, x, y, round_mode, demand, Q, lambda, par, t, child, rng_next(&rng), dist);
                     if (c == INFINITY) continue;
                     pool_edges(nc, m, par, bn);
-                    pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lambda, K, nn, child, &lc, &exc, &mv, bn, dist);
-                    if (exc > 0) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, 10 * lambda, K, nn, child, &lc, &exc, &mv, NULL, dist);
+                    pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lambda, K, nn, child, &lc, &exc, &mv, bn, dist, d16, second);
+                    for (double f = 10; exc > 0 && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lambda, K, nn, child, &lc, &exc, &mv, NULL, dist, d16, second);
                     if (exc == 0) pool_offer(P, nc, m, pool, plen, child, lc, cnt);
                 }
             }
