@@ -146,3 +146,264 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     free(ba); free(bd);
     return Wbest;
 }
+
+// The same ascent on a sparse graph, for many cities: each city's ALPHA_NEAR nearest and ALPHA_QUAD nearest in each
+// quadrant around it (found on a grid of about two cities a cell), both ways. A tree costs O(m log n) (Prim on a
+// heap), the upper bound is the nearest-neighbour tour over the graph's edges (all cities when none is unvisited),
+// alpha is read only on the graph's edges, the tree path's longest edge by binary lifting. When the graph does not
+// connect the cities, the dense ascent above. Same arguments and return as pfa_tour_alpha.
+#define ALPHA_NEAR 8
+#define ALPHA_QUAD 2
+typedef struct { float k; int v; } AlphaHeap;
+static void alpha_push(AlphaHeap *h, int *hn, float k, int v) {
+    int i = (*hn)++;
+    while (i > 0 && h[(i - 1) / 2].k > k) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
+    h[i] = (AlphaHeap){k, v};
+}
+static AlphaHeap alpha_pop(AlphaHeap *h, int *hn) {
+    AlphaHeap top = h[0], last = h[--(*hn)];
+    int i = 0;
+    for (;;) {
+        int c = 2 * i + 1;
+        if (c >= *hn) break;
+        if (c + 1 < *hn && h[c + 1].k < h[c].k) c++;
+        if (h[c].k >= last.k) break;
+        h[i] = h[c]; i = c;
+    }
+    if (*hn > 0) h[i] = last;
+    return top;
+}
+
+// the sparse graph as rows: as[i] .. as[i + 1] of aj (cities) and aw (distances); returns the row starts
+static int *alpha_graph(int n, const double *x, const double *y, int round_mode, int **aj_out, float **aw_out) {
+    double x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
+    for (int i = 1; i < n; i++) { x0 = fmin(x0, x[i]); x1 = fmax(x1, x[i]); y0 = fmin(y0, y[i]); y1 = fmax(y1, y[i]); }
+    int G = (int)ceil(sqrt(n / 2.0));
+    double cw = (x1 - x0) / G + 1e-9, ch = (y1 - y0) / G + 1e-9, cmin = fmin(cw, ch);
+    int *cell = malloc(sizeof(int) * n), *cs = calloc((size_t)G * G + 1, sizeof(int)), *cl = malloc(sizeof(int) * n);
+    for (int i = 0; i < n; i++) {
+        int cx = (int)((x[i] - x0) / cw), cy = (int)((y[i] - y0) / ch);
+        cx = cx < G ? cx : G - 1; cy = cy < G ? cy : G - 1;
+        cell[i] = cy * G + cx; cs[cell[i] + 1]++;
+    }
+    for (int c = 0; c < G * G; c++) cs[c + 1] += cs[c];
+    int *fill = malloc(sizeof(int) * G * G);
+    memcpy(fill, cs, sizeof(int) * G * G);
+    for (int i = 0; i < n; i++) cl[fill[cell[i]]++] = i;
+    const int W = ALPHA_NEAR + 4 * ALPHA_QUAD;
+    int *dj = malloc(sizeof(int) * (size_t)n * W), *dn = calloc(n, sizeof(int));
+    for (int i = 0; i < n; i++) {
+        int qn[4] = {0}, qj[4][ALPHA_QUAD], an = 0, aj[ALPHA_NEAR];
+        double qd[4][ALPHA_QUAD], ad[ALPHA_NEAR];
+        const int cx = cell[i] % G, cy = cell[i] / G;
+        for (int r = 0; r <= G; r++) {
+            for (int gy = cy - r; gy <= cy + r; gy++) {
+                if (gy < 0 || gy >= G) continue;
+                for (int gx = cx - r; gx <= cx + r; gx++) {
+                    if (gx < 0 || gx >= G || (gy != cy - r && gy != cy + r && gx != cx - r && gx != cx + r)) continue;
+                    for (int q = cs[gy * G + gx]; q < cs[gy * G + gx + 1]; q++) {
+                        int j = cl[q];
+                        if (j == i) continue;
+                        double dx = x[j] - x[i], dy = y[j] - y[i], d = dx * dx + dy * dy;
+                        int qq = dx >= 0 && dy > 0 ? 0 : dx < 0 && dy >= 0 ? 1 : dx <= 0 && dy < 0 ? 2 : 3;
+                        if (qn[qq] < ALPHA_QUAD || d < qd[qq][ALPHA_QUAD - 1]) {
+                            int p = qn[qq] < ALPHA_QUAD ? qn[qq]++ : ALPHA_QUAD - 1;
+                            while (p > 0 && d < qd[qq][p - 1]) { qd[qq][p] = qd[qq][p - 1]; qj[qq][p] = qj[qq][p - 1]; p--; }
+                            qd[qq][p] = d; qj[qq][p] = j;
+                        }
+                        if (an < ALPHA_NEAR || d < ad[ALPHA_NEAR - 1]) {
+                            int p = an < ALPHA_NEAR ? an++ : ALPHA_NEAR - 1;
+                            while (p > 0 && d < ad[p - 1]) { ad[p] = ad[p - 1]; aj[p] = aj[p - 1]; p--; }
+                            ad[p] = d; aj[p] = j;
+                        }
+                    }
+                }
+            }
+            double bound = (r * cmin) * (r * cmin);   // every city beyond ring r is at least this far (squared)
+            int done = an == ALPHA_NEAR && ad[ALPHA_NEAR - 1] <= bound;
+            for (int qq = 0; qq < 4 && done; qq++) done = qn[qq] == ALPHA_QUAD && qd[qq][ALPHA_QUAD - 1] <= bound;
+            if (done) break;
+        }
+        for (int p = 0; p < an; p++) dj[(size_t)i * W + dn[i]++] = aj[p];
+        for (int qq = 0; qq < 4; qq++) for (int p = 0; p < qn[qq]; p++) dj[(size_t)i * W + dn[i]++] = qj[qq][p];
+    }
+    // both ways, each pair once a row
+    int *as = calloc(n + 1, sizeof(int));
+    for (int i = 0; i < n; i++) for (int p = 0; p < dn[i]; p++) { as[i + 1]++; as[dj[(size_t)i * W + p] + 1]++; }
+    for (int i = 0; i < n; i++) as[i + 1] += as[i];
+    int *raw = malloc(sizeof(int) * as[n]);
+    int *at = malloc(sizeof(int) * n);
+    for (int i = 0; i < n; i++) at[i] = as[i];
+    for (int i = 0; i < n; i++) for (int p = 0; p < dn[i]; p++) { int j = dj[(size_t)i * W + p]; raw[at[i]++] = j; raw[at[j]++] = i; }
+    int *bs = calloc(n + 1, sizeof(int)), *aj = malloc(sizeof(int) * as[n]), m = 0;
+    unsigned char *mark = calloc(n, 1);
+    for (int i = 0; i < n; i++) {
+        bs[i] = m;
+        for (int q = as[i]; q < as[i + 1]; q++) if (!mark[raw[q]]) { mark[raw[q]] = 1; aj[m++] = raw[q]; }
+        for (int q = bs[i]; q < m; q++) mark[aj[q]] = 0;
+    }
+    bs[n] = m;
+    float *aw = malloc(sizeof(float) * m);
+    for (int i = 0; i < n; i++) for (int q = bs[i]; q < bs[i + 1]; q++) aw[q] = ALPHA_D(i, aj[q]);
+    free(cell); free(cs); free(cl); free(fill); free(dj); free(dn); free(as); free(raw); free(at); free(mark);
+    *aj_out = aj; *aw_out = aw;
+    return bs;
+}
+
+// Prim over the graph but s, from (s + 1) % n, then s's two cheapest graph edges; as alpha_tree. Returns -1 when the
+// graph leaves a city out.
+static double alpha_tree_sparse(int n, const int *bs, const int *aj, const float *aw, const double *pi, int s, int *parent,
+                                double *key, int *deg, unsigned char *in, AlphaHeap *h) {
+    const int r = (s + 1) % n;
+    for (int j = 0; j < n; j++) { key[j] = INFINITY; in[j] = 0; deg[j] = 0; parent[j] = -1; }
+    key[r] = 0.0;
+    int hn = 0, reached = 0;
+    double L = 0.0;
+    alpha_push(h, &hn, 0.0f, r);
+    while (hn > 0) {
+        AlphaHeap top = alpha_pop(h, &hn);
+        int u = top.v;
+        if (in[u]) continue;
+        in[u] = 1; reached++;
+        if (parent[u] >= 0) { deg[u]++; deg[parent[u]]++; L += key[u]; }
+        for (int q = bs[u]; q < bs[u + 1]; q++) {
+            int j = aj[q];
+            if (j == s || in[j]) continue;
+            double w = aw[q] + pi[u] + pi[j];
+            if (w < key[j]) { key[j] = w; parent[j] = u; alpha_push(h, &hn, (float)w, j); }
+        }
+    }
+    if (reached < n - 1) return -1.0;
+    int j1 = -1, j2 = -1;
+    double w1 = INFINITY, w2 = INFINITY;
+    for (int q = bs[s]; q < bs[s + 1]; q++) {
+        int j = aj[q];
+        double w = aw[q] + pi[s] + pi[j];
+        if (w < w1) { j2 = j1; w2 = w1; j1 = j; w1 = w; } else if (w < w2) { j2 = j; w2 = w; }
+    }
+    if (j2 < 0) return -1.0;
+    deg[s] = 2; deg[j1]++; deg[j2]++;
+    return L + w1 + w2;
+}
+
+double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out) {
+    int *aj; float *aw;
+    int *bs = alpha_graph(n, x, y, round_mode, &aj, &aw);
+    const int m = bs[n];
+    double *pi = calloc(n, sizeof(double)), *pi_best = calloc(n, sizeof(double)), *vprev = calloc(n, sizeof(double));
+    double *key = malloc(sizeof(double) * n);
+    int *parent = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
+    unsigned char *in = malloc(n);
+    AlphaHeap *h = malloc(sizeof(AlphaHeap) * (m + n + 1));
+    const int s = 0;
+    if (alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h) < 0.0) {   // not connected: the dense ascent
+        free(bs); free(aj); free(aw); free(pi); free(pi_best); free(vprev); free(key); free(parent); free(deg); free(in); free(h);
+        return pfa_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out);
+    }
+    double UB = 0.0;   // the nearest-neighbour tour from city 0 over the graph, else to the nearest of all
+    {
+        memset(in, 0, n);
+        int u = 0; in[0] = 1;
+        for (int it = 1; it < n; it++) {
+            int v = -1;
+            for (int q = bs[u]; q < bs[u + 1]; q++) if (!in[aj[q]] && (v < 0 || aw[q] < ALPHA_D(u, v))) v = aj[q];
+            if (v < 0) for (int j = 0; j < n; j++) if (!in[j] && (v < 0 || ALPHA_D(u, j) < ALPHA_D(u, v))) v = j;
+            UB += ALPHA_D(u, v); in[v] = 1; u = v;
+        }
+        UB += ALPHA_D(u, 0);
+    }
+    double Wbest = -INFINITY, lambda = 2.0;
+    int noimp = 0, later = 0;
+    for (int it = 0; it < ALPHA_STEPS; it++) {   // as pfa_tour_alpha's
+        double L = alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h), sum = 0.0, norm = 0.0;
+        for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
+        double W = L - 2.0 * sum;
+        if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; if (it > 0) later = 1; }
+        else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; }
+        if (norm == 0.0 || lambda < 1e-3 || UB <= W) break;
+        double t = lambda * (UB - W) / norm;
+        for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
+    }
+    if (!later) {
+        memset(pi, 0, sizeof(double) * n); memset(pi_best, 0, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n);
+        Wbest = -INFINITY; lambda = 2.0; noimp = 0;
+        for (int it = 0; it < ALPHA_STEPS; it++) {
+            double L = alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h), sum = 0.0, norm = 0.0;
+            for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
+            double W = L - 2.0 * sum;
+            int halved = 0;
+            if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; }
+            else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; halved = 1; }
+            if (norm == 0.0 || lambda < 1e-3 || UB <= W) break;
+            if (halved) { memcpy(pi, pi_best, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n); continue; }
+            double t = lambda * (UB - W) / norm;
+            for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
+        }
+    }
+    alpha_tree_sparse(n, bs, aj, aw, pi_best, s, parent, key, deg, in, h);
+    // binary lifting over the tree rooted at (s + 1) % n: up[l][v] the 2^l-th ancestor, mx[l][v] the longest edge on
+    // the way; depth by the parents in Prim's order (a parent is reached before its child)
+    int LOG = 1;
+    while ((1 << LOG) < n) LOG++;
+    int *up = malloc(sizeof(int) * (size_t)LOG * n), *depth = malloc(sizeof(int) * n), *ord = malloc(sizeof(int) * n);
+    float *mx = malloc(sizeof(float) * (size_t)LOG * n);
+    {   // an order with parents first: walk the children lists from the root
+        int *cs2 = calloc(n + 1, sizeof(int)), *ct = malloc(sizeof(int) * n), *fr = malloc(sizeof(int) * n), r = (s + 1) % n, no = 0;
+        for (int u = 0; u < n; u++) if (parent[u] >= 0) cs2[parent[u] + 1]++;
+        for (int u = 0; u < n; u++) { cs2[u + 1] += cs2[u]; fr[u] = cs2[u]; }
+        for (int u = 0; u < n; u++) if (parent[u] >= 0) ct[fr[parent[u]]++] = u;
+        ord[no++] = r;
+        for (int q = 0; q < no; q++) for (int e = cs2[ord[q]]; e < cs2[ord[q] + 1]; e++) ord[no++] = ct[e];
+        free(cs2); free(ct); free(fr);
+    }
+    for (int q = 0; q < n - 1; q++) {
+        int v = ord[q], p = parent[v];
+        depth[v] = p >= 0 ? depth[p] + 1 : 0;
+        up[v] = p >= 0 ? p : v; mx[v] = p >= 0 ? (float)key[v] : 0.0f;
+    }
+    for (int l = 1; l < LOG; l++)
+        for (int q = 0; q < n - 1; q++) {
+            int v = ord[q], a = up[(size_t)(l - 1) * n + v];
+            up[(size_t)l * n + v] = up[(size_t)(l - 1) * n + a];
+            float m1 = mx[(size_t)(l - 1) * n + v], m2 = mx[(size_t)(l - 1) * n + a];
+            mx[(size_t)l * n + v] = m1 > m2 ? m1 : m2;
+        }
+    double d2s = INFINITY, d1s = INFINITY;
+    for (int q = bs[s]; q < bs[s + 1]; q++) {
+        double w = aw[q] + pi_best[s] + pi_best[aj[q]];
+        if (w < d1s) { d2s = d1s; d1s = w; } else if (w < d2s) d2s = w;
+    }
+    double *ba = malloc(sizeof(double) * K), *bd = malloc(sizeof(double) * K);
+    for (int i = 0; i < n; i++) {
+        int cnt = 0, *bj = nn_out + (long)i * K;
+        for (int q = bs[i]; q < bs[i + 1]; q++) {
+            int j = aj[q];
+            double d = aw[q], w = d + pi_best[i] + pi_best[j], a;
+            if (i == s || j == s) a = w > d2s ? w - d2s : 0.0;
+            else {   // the longest edge on the tree path from i to j
+                int u = i, v = j;
+                float b = 0.0f;
+                if (depth[u] < depth[v]) { int t = u; u = v; v = t; }
+                for (int l = LOG - 1; l >= 0; l--)
+                    if (depth[u] - (1 << l) >= depth[v]) { b = b > mx[(size_t)l * n + u] ? b : mx[(size_t)l * n + u]; u = up[(size_t)l * n + u]; }
+                if (u != v) {
+                    for (int l = LOG - 1; l >= 0; l--)
+                        if (up[(size_t)l * n + u] != up[(size_t)l * n + v]) {
+                            b = b > mx[(size_t)l * n + u] ? b : mx[(size_t)l * n + u]; b = b > mx[(size_t)l * n + v] ? b : mx[(size_t)l * n + v];
+                            u = up[(size_t)l * n + u]; v = up[(size_t)l * n + v];
+                        }
+                    b = b > mx[u] ? b : mx[u]; b = b > mx[v] ? b : mx[v];
+                }
+                a = w - b;
+            }
+            if (cnt == K && (a > ba[K - 1] || (a == ba[K - 1] && d >= bd[K - 1]))) continue;
+            int p = cnt < K ? cnt++ : K - 1;
+            while (p > 0 && (a < ba[p - 1] || (a == ba[p - 1] && d < bd[p - 1]))) { ba[p] = ba[p - 1]; bd[p] = bd[p - 1]; bj[p] = bj[p - 1]; p--; }
+            ba[p] = a; bd[p] = d; bj[p] = j;
+        }
+    }
+    memcpy(pi_out, pi_best, sizeof(double) * n);
+    free(bs); free(aj); free(aw); free(pi); free(pi_best); free(vprev); free(key); free(parent); free(deg); free(in); free(h);
+    free(up); free(depth); free(ord); free(mx); free(ba); free(bd);
+    return Wbest;
+}

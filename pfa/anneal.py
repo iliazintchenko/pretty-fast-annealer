@@ -155,6 +155,8 @@ _lib.pfa_swap_cold.restype = None
 # n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K); returns the Held-Karp bound
 _lib.pfa_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64]
 _lib.pfa_tour_alpha.restype = ctypes.c_double
+_lib.pfa_tour_alpha_sparse.argtypes = _lib.pfa_tour_alpha.argtypes   # the same on a sparse graph, for many cities
+_lib.pfa_tour_alpha_sparse.restype = ctypes.c_double
 # n, x, y, rounding, K, the candidates (n x K), the tour (city at each position, in and out), the exchanges' depth,
 # the number of chains run (added to); returns the length
 _lib.pfa_tour_descent.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_int,
@@ -2137,6 +2139,7 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
 BASIS = 4        # the exchanges' depth (4: 5-opt moves)
 WALK_SHARE = 0.8   # a restart's walk takes an unvisited candidate on the best tour's edge with this probability
+TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a sparse graph (0: never)
 
 
 def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: str | None = None) -> np.ndarray:
@@ -2174,7 +2177,8 @@ class _Tour:
         self.round_mode = round_mode
         self.x, self.y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
         self.nn, self.pi = np.empty(n * CANDIDATES, dtype=np.int32), np.empty(n)
-        _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, CANDIDATES, self.nn, self.pi)   # returns the Held-Karp bound, not used
+        alpha = _lib.pfa_tour_alpha_sparse if TOUR_SPARSE and n >= TOUR_SPARSE else _lib.pfa_tour_alpha
+        alpha(n, self.x, self.y, round_mode, CANDIDATES, self.nn, self.pi)   # returns the Held-Karp bound, not used
 
     def walk(self, rng, best=None):
         """A tour by a random walk along the candidate edges: from a random city, an unvisited candidate on the best
