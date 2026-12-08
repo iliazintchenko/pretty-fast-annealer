@@ -526,6 +526,8 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `RUN_TAIL` | 1 | `run()`'s cold tail (`TAIL_SPAN`, `TAIL_HEAT`) |
 | `RUN_FIT` | 1 | `run()`'s budget-fitted scan (`FIT_W`, `FIT_UNDER`) |
 | `RUN_LEVELS` | 1 | `run()`'s multilevel solve on cut tables (`LEVEL_*`) |
+| `CAT_LEVELS` | 1 | the same for `sizes` where coupled variables cost the same at a shared value |
+| `SHOP_FIT` | 5 | `shop()`'s relink pool fitted to the budget |
 | `SWAP_COLD` | 2 | the cold move for exchanges of two values (2: dense tables not a cut's; 1: all) |
 | `COLOUR_HALF` | 1 | `colour()`'s restart length halved |
 | `COVER_PRESOLVE` | 1 | the cover presolve |

@@ -1307,13 +1307,14 @@ def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tab
     form = _Form(couplings, sizes[multi])
     alive = np.empty(form.starts[-1] + len(form.starts) - 1, dtype=np.int8)
     if not _lib.pfa_eliminate(*form.lines, np.ascontiguousarray(fields), alive):
-        x[multi] = _anneal_categorical(form, fields, *args)
+        x[multi] = _anneal_categorical(form, fields, *args, kinds=sizes[multi])
         return x
     couplings, fields, count, value = _reduced(form, fields, alive.astype(bool))
     at = np.cumsum(count) - count          # where each variable's allowed values start in value
     free = count > 1
-    if free.any():
-        at[free] += _anneal_categorical(_Form(couplings, count[free]), fields, *args)
+    if free.any():   # a kind per variable: its allowed values, in order
+        kinds = np.unique(np.array([hash(tuple(value[a:a + c].tolist())) for a, c in zip(at[free], count[free])]), return_inverse=True)[1]
+        at[free] += _anneal_categorical(_Form(couplings, count[free]), fields, *args, kinds=kinds)
     x[multi] = value[at]
     return x
 
@@ -1448,8 +1449,10 @@ def _reduced(form, fields, alive):
     return out, out_fields, count, value
 
 
-def _anneal_categorical(form, fields, num_steps, seed, tabu_lambda, tabu_tenure):
-    """The anneal of a categorical problem in the form of _Form: the value of each variable, 0 for its value 0."""
+def _anneal_categorical(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, kinds=None):
+    """The anneal of a categorical problem in the form of _Form: the value of each variable, 0 for its value 0. kinds:
+    one per variable, two variables of a kind having the same values row by row; with them and CAT_LEVELS, by levels
+    (_cat_levels) when the problem is of the same-value form (_same_value_form)."""
     starts, couplings = form.starts, form.couplings
     V, m = len(starts) - 1, int(starts[-1])
     sizes = np.diff(starts) + 1
@@ -1466,7 +1469,152 @@ def _anneal_categorical(form, fields, num_steps, seed, tabu_lambda, tabu_tenure)
         return values(np.where(spins > 0, np.arange(V), -1))
 
     problem = _Cats(form, np.ascontiguousarray(fields, dtype=np.float64), tabu_lambda, tabu_tenure)
+    if CAT_LEVELS and kinds is not None and V >= 2 * CAT_LEVEL_MIN and _same_value_form(problem, kinds):
+        problem.kind = np.asarray(kinds, dtype=np.int64)
+        x = _cat_levels(problem, num_steps, np.random.default_rng(seed))
+        if x is not None:
+            return values(x)
     return values(_solve(problem, num_steps, np.random.default_rng(seed)))
+
+
+CAT_LEVELS = 1          # 1: run() with sizes solves by levels (_cat_levels) on the same-value form (_same_value_form); 0: as before, bit for bit
+CAT_LEVEL_MIN = 64      # coarsening stops before a level would hold under this many variables
+CAT_LEVEL_CYCLE = 200   # steps a variable of one cycle (_cat_levels): the budget buys their number, one at least
+CAT_LEVEL_FROM = 1.0    # a refinement anneals from beta CAT_LEVEL_FROM to LEVEL_TO times the scale of a random state (_cat_refine)
+
+
+def _same_value_form(problem, kinds):
+    """Whether most couplings are between variables of one kind (the same values), and every two coupled variables of one
+    kind cost w when at the same value, nothing otherwise, up to fields: their table between values 1 .. q - 1 is o off
+    the diagonal and 2 o on it (value 0 has no rows), for some o.
+    Levels run only there (the categorical analogue of _cut_table)."""
+    C = _cat_csr(problem).tocoo()
+    st, grp, sizes = problem.starts, problem.grp, problem.sizes
+    r, c = grp[C.row].astype(np.int64), grp[C.col].astype(np.int64)
+    alike = kinds[r] == kinds[c]
+    if 2 * np.count_nonzero(alike) < len(r):   # most couplings between variables of one kind
+        return False
+    C = C.__class__((C.data[alike], (C.row[alike], C.col[alike])), shape=C.shape)
+    r, c = r[alike], c[alike]
+    same = (C.row - st[r]) == (C.col - st[c])
+    key = r * problem.n + c
+    keys, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
+    if np.any(cnt != (sizes[keys // problem.n] - 1) ** 2):   # every table full
+        return False
+    o = np.full(len(keys), np.nan)
+    o[inv[~same]] = C.data[~same]
+    o[inv[same]] = np.where(np.isnan(o[inv[same]]), 0.5 * C.data[same], o[inv[same]])   # two values: any table is of the form
+    return bool(np.allclose(C.data, np.where(same, 2.0, 1.0) * o[inv]))
+
+
+def _cat_csr(problem):
+    """The couplings of a _Cats problem as a CSR matrix."""
+    from scipy.sparse import csr_matrix
+    C = problem.form.couplings
+    if isinstance(C, np.ndarray):
+        return csr_matrix(C)
+    row, col, data = C
+    return csr_matrix((data, (row, col)), shape=(problem.m, problem.m))
+
+
+def _cat_coarse(problem, C, rng):
+    """The problem with pairs of attracting variables merged, a pair one variable at one value: the pairs, heaviest
+    attraction first (ties at random), among variables of one kind; a pair's attraction is the mean coupling of its two
+    variables at different values less the mean at the same value. The coarse couplings are the sums over the pairs'
+    rows; a pair's coupling between its members at one value goes into the field. Returns (coarse problem, its CSR
+    couplings, the coarse variable of each variable), or None when under a fifth of the variables would pair or the
+    level would hold under CAT_LEVEL_MIN."""
+    from scipy.sparse import csr_matrix
+    n, st, grp, sizes = problem.n, problem.starts, problem.grp, problem.sizes
+    Ccoo = C.tocoo()
+    r, c, d = grp[Ccoo.row].astype(np.int64), grp[Ccoo.col].astype(np.int64), Ccoo.data
+    ok = (r < c) & (problem.kind[r] == problem.kind[c])
+    r, c, d, same = r[ok], c[ok], d[ok], (Ccoo.row - st[grp[Ccoo.row]])[ok] == (Ccoo.col - st[grp[Ccoo.col]])[ok]
+    key = r * n + c
+    keys, inv = np.unique(key, return_inverse=True)
+    if not len(keys):
+        return None
+    D = np.bincount(inv, weights=np.where(same, d, 0.0), minlength=len(keys))
+    O = np.bincount(inv, weights=np.where(same, 0.0, d), minlength=len(keys))
+    q = sizes[keys // n].astype(np.float64)
+    pull = O / (q * (q - 1)) - D / q
+    order = np.lexsort((rng.random(len(keys)), -pull))
+    mate = np.full(n, -1, dtype=np.int64)
+    for i in order[pull[order] > 0].tolist():
+        a, b = divmod(int(keys[i]), n)
+        if mate[a] < 0 and mate[b] < 0:
+            mate[a], mate[b] = b, a
+    paired = np.count_nonzero(mate >= 0)
+    if paired < 0.2 * n or n - paired // 2 < CAT_LEVEL_MIN:
+        return None
+    rep = np.where(mate < 0, np.arange(n), np.minimum(np.arange(n), mate))
+    _, to = np.unique(rep, return_inverse=True)
+    nc = int(to.max()) + 1
+    csizes = np.zeros(nc, dtype=np.int64)
+    csizes[to] = sizes
+    cst = np.concatenate(([0], np.cumsum(csizes - 1)))
+    rows = np.arange(problem.m)
+    P = csr_matrix((np.ones(problem.m), (rows, cst[to[grp]] + rows - st[grp])), shape=(problem.m, int(cst[-1])))
+    Cc = (P.T @ C @ P).tocoo()
+    cgrp = np.repeat(np.arange(nc), csizes - 1)
+    fields = P.T @ problem.fields + 0.5 * np.bincount(Cc.row[Cc.row == Cc.col], weights=Cc.data[Cc.row == Cc.col], minlength=int(cst[-1]))
+    keep = cgrp[Cc.row] != cgrp[Cc.col]
+    Cc = csr_matrix((Cc.data[keep], (Cc.row[keep], Cc.col[keep])), shape=Cc.shape)
+    Cc.sum_duplicates()
+    Cc.eliminate_zeros()
+    Cc.sort_indices()
+    form = _Form(Cc if not isinstance(problem.form.couplings, np.ndarray) else Cc.toarray(), csizes)
+    coarse = _Cats(form, np.ascontiguousarray(fields, dtype=np.float64), problem.lam, problem.tenure / problem.n)
+    coarse.kind = np.zeros(nc, dtype=np.int64)
+    coarse.kind[to] = problem.kind
+    return coarse, Cc, to
+
+
+def _cat_refine(problem, x, budget, rng):
+    """_refine for a _Cats problem: x annealed from beta CAT_LEVEL_FROM to LEVEL_TO times the scale of a random state."""
+    slices = budget // (LEVEL_SWEEPS * problem.n)
+    if slices < 2:
+        return x
+    betas = problem.scale(problem.start(rng)) * CAT_LEVEL_FROM * (LEVEL_TO / CAT_LEVEL_FROM) ** (np.arange(slices + 1) / slices)
+    walk = problem.walk(x, rng, LEVEL_SWEEPS)
+    lows = [walk.step(b0, b1) for b0, b1 in zip(betas[:-1], betas[1:])]
+    k = len(lows)
+    states = [(e, st.copy()) for e, st in (min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0]))]
+    states.append((problem.fields_of(x)[1], x))
+    return _folded(problem.fold, states)[1]
+
+
+def _cat_levels(problem, budget, rng):
+    """_levels for a categorical problem: cycles of CAT_LEVEL_CYCLE steps a variable (one at least), each coarsening by
+    attracting pairs (_cat_coarse) until no level pairs enough, solving the coarsest as run() does on LEVEL_SHARE of
+    the cycle, then projecting and refining (_cat_refine) level by level on the rest in proportion to their sizes; the
+    cycles' states folded into the best. Returns None when the first cycle does not coarsen."""
+    cycles = max(1, budget // (CAT_LEVEL_CYCLE * problem.n))
+    cycle = budget // cycles
+    first = int(cycle * LEVEL_SHARE)
+    best, C = None, _cat_csr(problem)
+    for _ in range(cycles):
+        levels, maps, mats = [problem], [], [C]
+        while True:
+            got = _cat_coarse(levels[-1], mats[-1], rng)
+            if got is None:
+                break
+            levels.append(got[0])
+            mats.append(got[1])
+            maps.append(got[2])
+        if len(levels) == 1:   # no level: the cycles so far, or None
+            return best
+        x = _solve(levels[-1], first, rng)
+        total = float(sum(p.n for p in levels[:-1]))
+        for p, pc, to in zip(levels[-2::-1], levels[:0:-1], maps[::-1]):
+            v = np.where(x >= 0, x - pc.starts[:-1], -1)[to]
+            y = np.where(v >= 0, p.starts[:-1] + v, -1).astype(np.int32)
+            x = _cat_refine(p, y, int((cycle - first) * p.n / total), rng)
+        if best is None:
+            best = x
+        else:
+            best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
+    return best
 
 
 class _Cats:
@@ -1786,7 +1934,6 @@ LEVEL_FROM = 4.0     # a refinement anneals from beta LEVEL_FROM to LEVEL_TO tim
 LEVEL_TO = 64.0
 LEVEL_SWEEPS = 2     # sweeps per slice of a refinement
 LEVEL_CYCLE = 35     # steps a variable of one cycle of coarsening and refinement (_levels): the budget buys their number, one at least
-LEVEL_WITHIN = 0     # 1: a later cycle pairs only variables at the same value in the best state, and starts from it
 LEVEL_DEPTH = 6      # the longest augmenting path in exchanges; the nearest free variable is sought twice as far
 LEVEL_MEND = 3       # each level's refined state has its fragments moved (_mended), in at most this many passes; 0: not
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
@@ -1955,21 +2102,18 @@ def _levels(problem, budget, rng):
     until a level would hold under LEVEL_MIN variables at some value, solves the coarsest as run() solves a problem
     (_solve) on LEVEL_SHARE of the cycle's budget, then level by level projects the state (a pair's members at the
     pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
-    sizes. Without LEVEL_WITHIN the cycles are independent; with it, a cycle after the first pairs only variables at the same value in the best state and
-    its coarsest solve starts from that state; each cycle's state is folded into the best. Returns the best state."""
+    sizes. The cycles are independent; each cycle's state is folded into the best. Returns the best state."""
     cycles = max(1, budget // (LEVEL_CYCLE * problem.n))
     cycle = budget // cycles
     first = int(cycle * LEVEL_SHARE)
     best = None
     for _ in range(cycles):
-        within = best if LEVEL_WITHIN else None
-        levels, maps, xs = [problem], [], [within]
+        levels, maps = [problem], []
         while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * LEVEL_MIN:
-            coarse, pairs, singles, values = _coarse(levels[-1], rng, xs[-1])
+            coarse, pairs, singles, values = _coarse(levels[-1], rng)
             levels.append(coarse)
             maps.append((pairs, singles, values))
-            xs.append(None if within is None else np.ascontiguousarray(xs[-1][pairs[:, 0]]))
-        x = _solve(levels[-1], first, rng, start=xs[-1])
+        x = _solve(levels[-1], first, rng)
         total = float(sum(p.n for p in levels[:-1]))
         for p, (pairs, singles, values) in zip(levels[-2::-1], maps[::-1]):
             y = np.empty(p.n, dtype=np.int32)
@@ -2514,6 +2658,8 @@ SHOP_WINDOWS = 5000     # operations from which (with machines at least half the
 SHOP_STARTS = 8         # non-delay Giffler-Thompson draws; the first schedule is the best of them
 SHOP_WIDTH = 25.0       # the window's width in mean durations, times max(1, machines / jobs)
 SHOP_UNIT = 1e10        # counts of the shop's clock (memory traffic in sixteenths of a 64-byte line, shop.c's SHOP_C_*) in the loop's nominal second
+SHOP_FIT = 5            # the relink's pool fitted to the budget: at most num_steps / SHOP_FIT members (at least SHOP_FIT_MIN), so filling it
+SHOP_FIT_MIN = 4        # takes at most that share of the restarts; 0: SHOP_POOL at any budget
 
 
 def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed: int = 42) -> tuple[int, list[list[int]]]:
@@ -2530,7 +2676,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     n, m = machines.shape
     if any(sorted(machines[j]) != list(range(m)) for j in range(n)) or (durations <= 0).any():
         raise ValueError("every job must visit every machine once, with positive durations")
-    problem = _Shop(machines, durations)
+    problem = _Shop(machines, durations, min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL)
     rng = np.random.default_rng(seed)
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
         _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
@@ -2548,11 +2694,11 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
 class _Shop:
     """A job-shop problem as the kernel sees it: operations j*m + i, the pool of machine orders."""
 
-    def __init__(self, machines, durations):
+    def __init__(self, machines, durations, P):
         self.n, self.m = machines.shape
         self.mach = np.ascontiguousarray(machines.reshape(-1), dtype=np.int32)
         self.dur = np.ascontiguousarray(durations.reshape(-1), dtype=np.int32)
-        self.P = SHOP_POOL
+        self.P = P   # the relink's pool (the windowed search keeps its schedule at 0)
         self.pool = np.zeros(self.P * self.n * self.m, dtype=np.int32)
         self.cost = np.full(self.P, 0x7fffffff, dtype=np.int32)
         self.dm = np.zeros(self.P * self.P, dtype=np.int64)

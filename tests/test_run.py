@@ -693,11 +693,11 @@ for name in ("dense3", "part2_odd", "part8"):
                                                    "every variable once": np.array_equal(cover, np.arange(fine.n))},
           f"{len(pairs)} pairs, {len(singles)} singles")
 anneal.RUN_LEVELS = SHIPPED_LEVELS
-saved = anneal.RUN_LEVELS, anneal.LEVEL_CYCLE, anneal.LEVEL_MIN, anneal.LEVEL_WITHIN
+saved = anneal.RUN_LEVELS, anneal.LEVEL_CYCLE, anneal.LEVEL_MIN
 default = {name: pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for name, (A, f, c, T, N, s) in LP.items()}
 anneal.RUN_LEVELS = 1
-for cycle, within in ((140, 0), (24, 0), (24, 1)):
-    anneal.LEVEL_CYCLE, anneal.LEVEL_WITHIN = cycle, within
+for cycle in (140, 24):
+    anneal.LEVEL_CYCLE = cycle
     for name, (A, f, c, T, N, s) in LP.items():
         anneal.LEVEL_MIN = 32 if name.startswith("part") else 16
         if anneal._cut_table(T):
@@ -707,10 +707,10 @@ for cycle, within in ((140, 0), (24, 0), (24, 1)):
             x, y = (anneal._levels(anneal._Swap(A, T, fz, c, 3.0, 0.25), N, np.random.default_rng(s)).astype(np.int64) for _ in range(2))
         r = np.random.default_rng(1).permutation(np.repeat(np.arange(len(c)), c))
         e, er = levels_energy(A, f, T, x), levels_energy(A, f, T, r)
-        check(f"levels run {name} cycle {cycle} within {within}",
+        check(f"levels run {name} cycle {cycle}",
               {"counts held": np.array_equal(np.bincount(x, minlength=len(c)), c), "deterministic": np.array_equal(x, y), "below a random state": e < er},
               f"energy {e} (a random state {er})")
-anneal.RUN_LEVELS, anneal.LEVEL_CYCLE, anneal.LEVEL_MIN, anneal.LEVEL_WITHIN = saved
+anneal.RUN_LEVELS, anneal.LEVEL_CYCLE, anneal.LEVEL_MIN = saved
 same = all(np.array_equal(default[name], pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)) for name, (A, f, c, T, N, s) in LP.items())
 check("levels default unchanged", {"the default run again after runs with other settings": same}, f"RUN_LEVELS {anneal.RUN_LEVELS}")
 # the default runs by levels on cut tables only: elsewhere RUN_LEVELS 0's result
