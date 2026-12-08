@@ -344,7 +344,8 @@ void pfa_tour_walk(int n, const double *x, const double *y, int round_mode, int 
             int bestc = left[0];
             double bd = INFINITY;
             for (int i = 0; i < nleft; i++) {
-                double dx = x[cur] - x[left[i]], dy = y[cur] - y[left[i]], d = dx * dx + dy * dy;
+                double dx = x[cur] - x[left[i]], dy = y[cur] - y[left[i]];
+                double d = round_mode == 4 ? tour_dist(x, y, round_mode, cur, left[i]) : dx * dx + dy * dy;
                 if (d < bd) { bd = d; bestc = left[i]; }
             }
             cur = bestc;

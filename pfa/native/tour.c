@@ -2,7 +2,8 @@
 // the city at each position and the position of each city, each city's two tour neighbours with the lengths of those
 // two edges, and the length of every candidate edge, so that the chain's enumeration reads lengths and computes one
 // distance per option, the closing edge's. Distances come from the coordinates, with TSPLIB's rounding on request
-// (round_mode 0 none, 1 nearest integer, 2 ceiling).
+// (round_mode 0 none, 1 nearest integer, 2 ceiling), or from a symmetric matrix (round_mode 4: x the row-major
+// matrix, y its second row, so that y - x is the row length).
 //
 // The neighbours are orientation-free (Helsgaun's trick in a small form): nb[2a], nb[2a + 1] are a's neighbours in a
 // fixed order, so a reversal of a path leaves their entries alone; only the ends of an exchange's segments get new
@@ -27,6 +28,7 @@ typedef struct {
 // The distance between cities i and j, with TSPLIB's rounding on request: for tours, their fold and alpha-nearness,
 // and for routes
 static inline double tour_dist(const double *x, const double *y, int round_mode, int i, int j) {
+    if (round_mode == 4) return x[(long)i * (y - x) + j];
     double dx = x[i] - x[j], dy = y[i] - y[j], r = sqrt(dx * dx + dy * dy);
     return round_mode == 1 ? floor(r + 0.5) : round_mode == 2 ? ceil(r) : round_mode == 3 ? floor(r) : r;   // one return: a loop of these vectorizes
 }

@@ -2728,7 +2728,44 @@ def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: st
     points = np.ascontiguousarray(points, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 8:
         raise ValueError("points must be n x 2 coordinates of at least eight cities")
-    problem = _Tour(points, {None: 0, "nint": 1, "ceil": 2}[rounding])
+    return _tour_loop(_Tour(points, {None: 0, "nint": 1, "ceil": 2}[rounding]), num_steps, seed)
+
+
+def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
+    """
+    The shortest closed tour through n cities under an asymmetric distance matrix (n x n, matrix[i, j] the length from
+    i to j; the diagonal is not read). By the symmetric transform on 2n cities (Jonker and Volgenant): each city an
+    entry and an exit joined by an edge of length -M, the exit of i to the entry of j at matrix[i, j] (less the least
+    entry), two entries or two exits at M, M above any tour's length, so that a tour shorter than (1 - n) M joins
+    each entry to its exit. tour()'s candidates, kernel, loop and fold then run on the 2n cities unchanged. num_steps
+    is the budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many seconds of
+    process CPU. Returns the order of the cities (int64), each followed by the next.
+    """
+    t0 = time.process_time()
+    C = np.array(matrix, dtype=np.float64)
+    n = len(C)
+    if C.ndim != 2 or C.shape != (n, n) or n < 4:
+        raise ValueError("matrix must be n x n with n at least 4")
+    off = ~np.eye(n, dtype=bool)
+    C -= C[off].min()   # lengths from 0: every tour shorter by n times the least entry
+    M = float(np.where(off, C, 0.0).max(axis=1).sum()) + 1.0   # above any tour's length
+    D = np.full((2 * n, 2 * n), M)   # cities 0..n-1 the entries, n..2n-1 the exits
+    D[n:, :n] = C
+    D[:n, n:] = C.T
+    D[np.arange(n), n + np.arange(n)] = D[n + np.arange(n), np.arange(n)] = -M
+    D[np.arange(2 * n), np.arange(2 * n)] = 0.0
+    t = _tour_loop(_Tour(D, 4), num_steps, seed, (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None)
+    t = np.roll(t, -int(np.flatnonzero(t == 0)[0]))
+    if t[1] != n:   # the direction from entry 0 to its exit
+        t = np.roll(t[::-1], 1)
+    if not (t[1::2] == t[::2] + n).all():
+        raise RuntimeError("an entry is not followed by its exit")
+    return t[::2].astype(np.int64)
+
+
+def _tour_loop(problem, num_steps, seed, end=None):
+    """tour()'s loop on a _Tour: the first walk descended whole, then restarts by walks biased to the best tour, until
+    num_steps chains or end() returns true"""
     rng = np.random.default_rng(seed)
     best = problem.walk(rng)
     energy, spent = problem.descend(best)
@@ -2739,18 +2776,23 @@ def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: st
         energy, best = problem.fold(energy, best, e, t, rng)
         return energy, best, used
 
-    return _drive((energy, best, spent), [_Move(restart)], num_steps, rng)[1].astype(np.int64)
+    return _drive((energy, best, spent), [_Move(restart)], num_steps, rng, end=end)[1].astype(np.int64)
 
 
 class _Tour:
     """A tour problem: the coordinates, the candidates, the kernel's calls. Tours are the city at each position."""
 
-    def __init__(self, points, round_mode):
+    def __init__(self, points, round_mode):   # round_mode 4: points is the n x n distance matrix
         self.n = n = len(points)
         self.round_mode = round_mode
-        self.x, self.y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
+        if round_mode == 4:
+            self.x = np.ascontiguousarray(points, dtype=np.float64).ravel()
+            self.y = self.x[n:]   # the matrix's second row: the C side reads the row length as y - x
+        else:
+            self.x, self.y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
         self.nn, self.pi = np.empty(n * CANDIDATES, dtype=np.int32), np.empty(n)
-        alpha = _lib.pfa_tour_alpha_sparse if TOUR_SPARSE and n >= TOUR_SPARSE else _lib.pfa_tour_alpha
+        sparse = TOUR_SPARSE and n >= TOUR_SPARSE and round_mode != 4   # the sparse graph is built from coordinates
+        alpha = _lib.pfa_tour_alpha_sparse if sparse else _lib.pfa_tour_alpha
         alpha(n, self.x, self.y, round_mode, CANDIDATES, self.nn, self.pi)   # returns the Held-Karp bound, not used
 
     def walk(self, rng, best=None):

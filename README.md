@@ -487,6 +487,8 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 
 - `pfa.tour(points, num_steps, seed, rounding)`: the city order (int64) through `points` (n × 2). `num_steps` is
   chains in all; `rounding` is `None` (Euclidean), `"nint"` (TSPLIB's EUC_2D) or `"ceil"` (CEIL_2D).
+- `pfa.atsp(matrix, num_steps, seed, cpu_limit)`: the shortest tour under an asymmetric matrix, by the 2n symmetric
+  transform into `tour()`'s kernel, loop and fold.
 - `pfa.route(points, demands, capacity, num_steps, seed, rounding, windows)`: routes as lists of customer indices, for
   `points` (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes is free. `num_steps`
   is restarts; `rounding` also takes `"floor"` (truncated, as DIMACS's); `windows` (n × 3: ready, due, service) adds

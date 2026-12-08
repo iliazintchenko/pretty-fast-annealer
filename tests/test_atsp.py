@@ -1,0 +1,46 @@
+"""atsp(): on small random asymmetric matrices (9 cities, with and without the triangle inequality, one with negative
+lengths) the order visits every city once and its length is the optimum found by enumeration (every order from city
+0); a seed gives the same order; the transform's tour reads the same length on the matrix as its own.
+Usage: PYTHONPATH=. python tests/test_atsp.py"""
+import itertools
+import os
+
+import numpy as np
+
+import pfa
+
+print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+
+
+def length(C, o):
+    return C[o, np.roll(o, -1)].sum()
+
+
+def optimum(C):
+    n = len(C)
+    return min(length(C, np.array((0,) + p)) for p in itertools.permutations(range(1, n)))
+
+
+for seed in range(6):
+    rng = np.random.default_rng(seed)
+    n = 9
+    C = rng.integers(0, 1000, (n, n)).astype(float)
+    if seed % 3 == 1:   # closed under shortest paths
+        for k in range(n):
+            C = np.minimum(C, C[:, k:k + 1] + C[k:k + 1, :])
+    if seed % 3 == 2:   # negative lengths
+        C -= 500
+    o = pfa.atsp(C, num_steps=2000, seed=seed)
+    assert sorted(o) == list(range(n)), f"seed {seed}: not a permutation: {o}"
+    L, opt = length(C, o), optimum(C)
+    assert L == opt, f"seed {seed}: length {L}, optimum {opt}"
+    assert np.array_equal(o, pfa.atsp(C, num_steps=2000, seed=seed)), f"seed {seed}: not reproducible"
+    print(f"seed {seed}: length {L:.0f} = optimum")
+# an asymmetric instance where the reversed tour is much longer: the order's direction is read from the transform
+C = np.full((12, 12), 100.0)
+for i in range(12):
+    C[i, (i + 1) % 12] = 1.0
+o = pfa.atsp(C, num_steps=2000, seed=1)
+assert length(C, o) == 12, f"the ring 0 -> 1 -> ... read as {o}"
+print("ring: length 12 in the matrix's direction")
+print("ok")
