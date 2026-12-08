@@ -881,17 +881,17 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
     when given, is a further move run beside the scan (first in the table if more_first); carry then repays the
     restarts' late ends. partial: restart depths (num, den) as fractions of the grid, each run as its own move.
 
-    With RUN_FIT and no `more`, a budget under FIT_UNDER * K * W steps a variable runs the scan at FIT_W sweeps a
-    slice with no cold tail, its length scaled by W / FIT_W; the restarts then split what is left of the budget, each
-    from the best state at the grid's first edge (no melt slice), with slices where the scan saw the weight freeze,
-    and the re-anneals take only what is left after their restart. Returns the best state as the kernels hold it."""
+    With RUN_FIT and no `more` (or `more` run first), a budget under FIT_UNDER * K * W steps a variable runs the scan
+    at FIT_W sweeps a slice with no cold tail, its length scaled by W / FIT_W; the restarts then split what is left of
+    the budget, each from the best state at the grid's first edge (no melt slice), with slices where the scan saw the
+    weight freeze, and the re-anneals take only what is left after their restart. Returns the best state as the kernels hold it."""
     walk_from = lambda x: problem.walk(x, rng)
     x0 = problem.start(rng)
     scale = problem.scale(x0)   # from the random state even with a start, so the temperatures do not depend on it
     if start is not None:
         x0 = start
     spent = [0]   # the run's work so far (scan and restarts), against which a restart's fit is read
-    fit = bool(RUN_FIT) and more is None and budget < FIT_UNDER * K * W * problem.n
+    fit = bool(RUN_FIT) and (more is None or more_first) and budget < FIT_UNDER * K * W * problem.n
     scan_from = (lambda x: problem.walk(x, rng, FIT_W)) if fit else walk_from
     scan = _profile(scan_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None and not fit)   # no tail beside a cold move
     after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
@@ -922,6 +922,11 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
                     continue
                 except StopIteration as end:
                     betas, mob, (e, xb), L = end.value
+                if not mob:   # the budget ended before one doubling (spent by a move run first): no schedule, no restarts
+                    after.update(empty=True)
+                    if e < energy:
+                        energy, x = e, xb
+                    break
                 if fit:   # the length of the W-sweep scan
                     L = L * W // FIT_W
                 schedule = lambda slices: _schedule(betas, mob, slices)
@@ -931,6 +936,8 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
                 if e < energy:
                     energy, x = e, xb
                 continue
+            if "empty" in after:
+                break
             if fit:   # the restarts share what is left
                 left = budget - spent[0]
                 if left < 2 * W * problem.n:

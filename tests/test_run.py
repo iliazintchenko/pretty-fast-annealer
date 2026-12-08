@@ -609,6 +609,15 @@ for seed in range(3):
     assert abs(swap_energy(J, T, x) - best) < 1e-9, seed
 anneal.SWAP_COLD = 0
 print("swap cold: run() with SWAP_COLD 1 keeps the counts and reaches the optimum (3 problems): ok", flush=True)
+# at the least budget the cold move can spend it all before the scan's first doubling: run() still returns its state
+anneal.SWAP_COLD = 1
+rng = np.random.default_rng(0)
+A = rng.standard_normal((200, 200)); A = (A + A.T) / 2; np.fill_diagonal(A, 0)
+for steps in (3200, 4000):
+    x = pfa.run(A, counts=[100, 100], table=1.0 - np.eye(2), num_steps=steps, seed=1)
+    assert np.bincount(x, minlength=2).tolist() == [100, 100], steps
+anneal.SWAP_COLD = 0
+print("swap cold: at the least budget run() ends without a schedule and keeps the counts: ok", flush=True)
 # a run with SWAP_COLD 1 in between leaves the default run unchanged
 J, counts, T = swap_problem(30, 10, 4)
 a = pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5)
