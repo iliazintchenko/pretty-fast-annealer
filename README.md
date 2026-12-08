@@ -554,7 +554,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
 | `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |
 | `UFLP_SPARSE`, `UFLP_FOLD` | 1, 1 | the sparse swap scan; the fold lane (an elite of local optima folded) |
-| `BINARY_SIGNS`, `BINARY_LANES` | 1, 1 | negative rows passed negated; fresh searches in lanes (off assignment structure) |
+| `BINARY_SIGNS`, `BINARY_LANES` | 1, 1 | negative rows negated; fresh searches in lanes (off assignment structure) |
 | `BINARY_TARGET` | 0.2 | `binary_program()`'s penalty steered to this feasible share, with an infeasible pool |
 | `PROJECT_FIT`, `PROJECT_PEAK` | 50,000, 50 | population fitted below this budget; peak crossover share (import) |
 
