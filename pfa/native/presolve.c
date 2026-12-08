@@ -13,7 +13,7 @@
 // read the change (R2 of row i2 reads i2's live columns, their live degrees, and the pivot column's rows; R3 the transposed
 // state), so it gives the same removals in the same order as a full scan of every row and column each pass.
 // R2's subset test first checks a 64-bit signature per row (one hashed bit per column the row has held) and stops counting
-// once the count can no longer reach, or has reached, the dominated row's degree (Loop seat: V2 SIG).
+// once the count can no longer reach, or has reached, the dominated row's degree.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

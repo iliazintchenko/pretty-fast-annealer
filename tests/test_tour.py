@@ -48,6 +48,6 @@ print(f"(A) clustered, 1,000 cities: penalties moved (max |pi| {np.abs(pi).max()
 nn, pi, bound = alpha(points("uniform", 500, 7))
 assert lists_ok(nn), "(B) the lists are not valid"
 assert (sha(nn), sha(pi), bound) == ("2ee06a840e0248fa", "644f4850771dbb11", 16337873.42307239), \
-    f"(B) the outputs differ from a291084's: {sha(nn)}, {sha(pi)}, {bound!r}"
-print("(B) uniform, 500 cities: the lists, penalties and bound are a291084's, bit for bit")
+    f"(B) the outputs differ from the expected: {sha(nn)}, {sha(pi)}, {bound!r}"
+print("(B) uniform, 500 cities: the lists, penalties and bound are as expected, bit for bit")
 print("ok: every test passed")
