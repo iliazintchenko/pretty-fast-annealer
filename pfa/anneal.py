@@ -445,7 +445,7 @@ _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_W
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
-      ("set", [_V, _I, _I, _D, _I, ctypes.c_void_p]))
+      ("set", [_V, _I, _I, _D, _I, ctypes.c_void_p]), ("nlevel", [_V, _I, _I, _I, _D]))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
@@ -5434,6 +5434,11 @@ HP_RATE = 200           # nets above this many pins are not read when rating pai
                         # vertices on more nets are not re-priced as neighbours (priced when drawn)
 HP_FLOW = 1             # flow refinement of block pairs: 2 at every level but the coarsest, 1 at the finest, 0 none
 HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the other block may take under (1 + alpha eps) ceil(W / k)
+HP_NLEVEL = 1           # 1: n-level uncoarsening (clusters split one at a time from the coarsest, a local search from the two halves
+                        # after each split when either touches a cut net); 0: level by level, each annealed and descended
+HP_PEN = 1              # 1: a pair's rating is divided by the product of the weights; 0: not
+HP_CAP = 0.0            # > 0: a cluster weighs at most lmax / HP_CAP (also under lmax k over the coarsest's size)
+HP_NIDLE = 20           # a split's local search ends after this many moves without a lower cost
 HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the cost
 
 
@@ -5449,9 +5454,12 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     pairs with the not yet clustered neighbour of the highest rating (HP_PAIR), the sum over shared nets of
     w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices, partitions
     the coarsest by recursive bisection (HP_RB; HP_TRIES annealed tries per bisection, each brought back under its bound
-    and descended by the cold move), then at each finer level anneals the projection (HP_SWEEPS sweeps, every vertex
-    offered its best move, then greedy sweeps), undoing the moves after the lowest feasible cost seen, and descends by the
-    cold move (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the lowest). The levels run with
+    and descended by the cold move), then uncoarsens: with HP_NLEVEL the clusters of each level split one at a time, a
+    local search from the two halves after each split (best moves even at a loss, each unit once, ending after HP_NIDLE
+    moves without a lower cost, undone after the lowest); without, each finer level anneals the projection (HP_SWEEPS
+    sweeps, every vertex offered its best move, then greedy sweeps), undoing the moves after the lowest feasible cost
+    seen, and descends by the cold move (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the
+    lowest). The levels run with
     slack (HP_SLACK, at least the heaviest vertex); the finest state is brought under the bound by the cheapest moves out
     of each overloaded block (a moved vertex's neighbours re-priced), then quenched. A walk's later cycles are V-cycles
     from its best (clusters within its blocks, the coarsest annealed from beta HP_KICK); with HP_FOLD a lane's second
@@ -5495,9 +5503,11 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     hs, owns = [], []
 
     def lane(j):   # a walk of seed + j * 2^32: its cycles, and the fold with HP_FOLD
-        h = _lib.pfa_hp_new(n, m, eptr, pin32, vw, ew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS, HP_ISWEEPS,
-                            HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, HP_RB, HP_PAIR, HP_CMIN)
+        h = _lib.pfa_hp_new(n, m, eptr, pin32, vw, ew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
+                            HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK,
+                            HP_RB, HP_PAIR, HP_CMIN)
         _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), None)
+        _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP))
         hs.append(h); owns.append(np.inf)
         i = len(hs) - 1
 
