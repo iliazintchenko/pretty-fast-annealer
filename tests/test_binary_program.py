@@ -234,18 +234,14 @@ r2 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=b
 assert r2 == (None, None, None) and bk2["work"] >= 2_000_000
 print(f"nothing feasible: (None, None, None) and the work spent, {bk['work']} and {bk2['work']} counts (a pool with no exact cover)")
 
-# a run that ends inside the dives' overrun: the dives' point is held in the state when the budget
-# ends; the run returns it, never a worse point than a feasible dive's
-ended_in = 0
+# small budgets: the dives fitted to the room left to half the run, so the run ends within 1 % of its budget (a step
+# ends past it); the cost at or below every feasible dive's point
 for t, (n, m, kind, budget) in enumerate([(40, 4, "D", 2_000_000), (40, 4, "D", 5_000_000), (60, 5, "E", 3_000_000), (60, 5, "D", 10_000_000)]):
     c, rows = models.gap(np.random.default_rng(30 + t), n, m, kind)
     P = anneal._Binary(c, rows)
     cost, x, bound, info = P.run(budget, 1, None)
     pts = [p for _, _, p in info["dives"] if p >= 0]
-    assert pts and cost <= min(pts) and feasible(c, rows, x) == cost, (t, cost, pts)
-    at, cnt, _ = info["dives"][-1]
-    if info["work"] <= at + cnt + 2 * (P.rb[-1] + P.n + 1):   # the run's end is the dives' end and the refresh after them
-        ended_in += 1
-assert ended_in >= 1, "no case ended inside the dives' overrun"
-print(f"the dives' overrun: on 4 small budgets the cost is at or below every feasible dive's point; {ended_in} ended inside the overrun")
+    assert info["dives"] and cost is not None and cost <= min(pts, default=cost) and feasible(c, rows, x) == cost, (t, cost, pts)
+    assert info["work"] <= 1.01 * budget, (t, info["work"], budget)
+print("the dives on 4 small budgets: each run within 1 % of its budget, the cost at or below every feasible dive's point")
 print("ok: every test passed")

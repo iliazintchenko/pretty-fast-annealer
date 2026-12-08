@@ -46,6 +46,8 @@ typedef struct {
     double *sw;            // scratch, 2 * (nc + 1)
     const double *tw;      // nc + 1 rows of (ready, due, service), the depot at 0; NULL: no time windows
     double mu;             // the penalty per unit of time warp
+    double eps;            // the least gain a move must make: 1e-9, with time windows at least 1e-11 mu times the
+                           // depot's due time (time warp is read from sums of times, rounded at that scale)
     double gchk;           // the change the last applied move was priced at (read by ROUTE_CHECK builds)
     int *ori;              // customers with two orientations (route_arcs.c): each customer's own, or NULL
     const double *DA;      // then the distances between oriented customers, 2 (nc + 1) square
@@ -165,7 +167,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     int *mid = S->buf;
 #define W1(a) (mu * ((a) - w0))
 #define W2(a, b) (mu * ((a) + (b) - w0))
-#define TWOK(gg) ((gg) - mu * w0 < -1e-9)   // the time warp can at most fall to zero: below this bound no move gains
+#define TWOK(gg) ((gg) - mu * w0 < -S->eps)   // the time warp can at most fall to zero: below this bound no move gains
     // relocate u after v
     if (!(ru == rv && (j == i || j == i - 1))) {
         g = ls_d(S, P, N) - EU[i] - EU[i + 1] + ls_d(S, u, v) + ls_d(S, u, Nv) - EV[j + 1];
@@ -176,7 +178,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             else if (j < i) { mid[0] = u; memcpy(mid + 1, RU->seq + j + 1, sizeof(int) * (i - j - 1)); g += W1(sg_mid(S, RU, j + 1, i, mid)); }
             else { memcpy(mid, RU->seq + i + 1, sizeof(int) * (j - i)); mid[j - i] = u; g += W1(sg_mid(S, RU, i, j, mid)); }
         }
-        if (g < -1e-9) { S->gchk = g; ls_relocate(S, ru, i, 1, rv, j, 0); return 1; }
+        if (g < -S->eps) { S->gchk = g; ls_relocate(S, ru, i, 1, rv, j, 0); return 1; }
     }
     // relocate (u, x) after v, as is or reversed
     if (x && !(ru == rv && (j == i || j == i + 1 || j == i - 1))) {
@@ -194,7 +196,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             else { memcpy(mid, RU->seq + i + 2, sizeof(int) * (j - i - 1)); mid[j - i - 1] = b0; mid[j - i] = b1; w = W1(sg_mid(S, RU, i, j, mid)); }
             if (o) g2 += w; else g1 += w;
         }
-        if (g1 < -1e-9 || g2 < -1e-9) { S->gchk = g2 < g1 ? g2 : g1; ls_relocate(S, ru, i, 2, rv, j, g2 < g1); return 1; }
+        if (g1 < -S->eps || g2 < -S->eps) { S->gchk = g2 < g1 ? g2 : g1; ls_relocate(S, ru, i, 2, rv, j, g2 < g1); return 1; }
     }
     if (j < 0) {   // v is the depot: the 2-opt* with the route's whole tail
         if (!inter) return 0;
@@ -202,7 +204,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         g = ls_d(S, u, Nv) + ls_d(S, N, 0) - EU[i + 1] - EV[0]
             + ls_pen(S, RU->cum[i + 1] + RV->load) + ls_pen(S, tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[0]).warp, sg_cat(S, RV->fw[0], RU->bw[i + 1]).warp) : 0.0;
-        if (g < -1e-9) { S->gchk = g;   // u's head takes v's route; v's route becomes u's tail
+        if (g < -S->eps) { S->gchk = g;   // u's head takes v's route; v's route becomes u's tail
             int *b = S->buf, lenT = RU->len - i - 1;
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenT);
             memcpy(RU->seq + i + 1, RV->seq, sizeof(int) * RV->len); RU->len = i + 1 + RV->len;
@@ -216,7 +218,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             for (int q = RU->len - 1; q > i; q--) A = sg_add(S, A, RU->seq[q]);
             g += W2(sg_cat(S, RU->fw[i + 1], RU->bw[RU->len]).warp, sg_cat(S, A, RV->bw[0]).warp);
         } else if (T) g = 0.0;
-        if (g < -1e-9) { S->gchk = g;
+        if (g < -S->eps) { S->gchk = g;
             int *b = S->buf, lenT = RU->len - i - 1;
             for (int q = 0; q < lenT; q++) b[q] = RU->seq[RU->len - 1 - q];
             memmove(RV->seq + lenT, RV->seq, sizeof(int) * RV->len); memcpy(RV->seq, b, sizeof(int) * lenT); RV->len += lenT;
@@ -238,7 +240,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
                 g += W1(sg_mid(S, RU, lo, hi, mid));
             }
         }
-        if (g < -1e-9) { S->gchk = g; ls_swap_blocks(S, ru, i, 1, rv, j, 1); return 1; }
+        if (g < -S->eps) { S->gchk = g; ls_swap_blocks(S, ru, i, 1, rv, j, 1); return 1; }
     }
     // swap (u, x) with v
     if (x && !(ru == rv && (j >= i - 1 && j <= i + 2))) {
@@ -250,7 +252,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             else if (i < j) { mid[0] = v; memcpy(mid + 1, RU->seq + i + 2, sizeof(int) * (j - i - 2)); mid[j - i - 1] = u; mid[j - i] = x; g += W1(sg_mid(S, RU, i, j, mid)); }
             else { mid[0] = u; mid[1] = x; memcpy(mid + 2, RU->seq + j + 1, sizeof(int) * (i - j - 1)); mid[i - j + 1] = v; g += W1(sg_mid(S, RU, j, i + 1, mid)); }
         }
-        if (g < -1e-9) { S->gchk = g; ls_swap_blocks(S, ru, i, 2, rv, j, 1); return 1; }
+        if (g < -S->eps) { S->gchk = g; ls_swap_blocks(S, ru, i, 2, rv, j, 1); return 1; }
     }
     // swap (u, x) with (v, y)
     const int y = j + 1 < RV->len ? RV->seq[j + 1] : 0, dy = y ? S->dem[y] : 0, Ny = ls_city(RV, j + 2);
@@ -266,7 +268,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
                 g += W1(sg_mid(S, RU, lo, hi + 1, mid));
             }
         }
-        if (g < -1e-9) { S->gchk = g; ls_swap_blocks(S, ru, i, 2, rv, j, 2); return 1; }
+        if (g < -S->eps) { S->gchk = g; ls_swap_blocks(S, ru, i, 2, rv, j, 2); return 1; }
     }
     if (!inter) {   // 2-opt: reverse the path strictly between u and v's successor edges
         int a = i < j ? i : j, b = i < j ? j : i;
@@ -275,7 +277,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         g = ls_d(S, ca, cb) + ls_d(S, na, nb) - EU[a + 1] - EU[b + 1];
         if (T && TWOK(g)) { Seg A = RU->fw[a + 1]; for (int q = b; q > a; q--) A = sg_add(S, A, RU->seq[q]); g += W1(sg_cat(S, A, RU->bw[b + 1]).warp); }
         else if (T) g = 0.0;
-        if (g < -1e-9) { S->gchk = g;
+        if (g < -S->eps) { S->gchk = g;
             for (int lo = a + 1, hi = b; lo < hi; lo++, hi--) { int t = RU->seq[lo]; RU->seq[lo] = RU->seq[hi]; RU->seq[hi] = t; }
             ls_update(S, ru); S->moves++; return 1;
         }
@@ -286,7 +288,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         int headU = RU->cum[i + 1], headV = RV->cum[j + 1], tailU = RU->load - headU, tailV = RV->load - headV;
         g = ls_d(S, u, Nv) + ls_d(S, N, v) - EU[i + 1] - EV[j + 1] + ls_pen(S, headU + tailV) + ls_pen(S, headV + tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[j + 1]).warp, sg_cat(S, RV->fw[j + 1], RU->bw[i + 1]).warp) : 0.0;
-        if (g < -1e-9) { S->gchk = g;   // the tails exchanged
+        if (g < -S->eps) { S->gchk = g;   // the tails exchanged
             int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenTU);
             memcpy(RU->seq + i + 1, RV->seq + j + 1, sizeof(int) * lenTV); RU->len = i + 1 + lenTV;
@@ -300,7 +302,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             for (int q = RU->len - 1; q > i; q--) B = sg_add(S, B, RU->seq[q]);
             g += W2(sg_cat(S, A, RU->bw[RU->len]).warp, sg_cat(S, B, RV->bw[j + 1]).warp);
         } else if (T) g = 0.0;
-        if (g < -1e-9) { S->gchk = g;   // u's head joined to v's head reversed; u's tail reversed joined to v's tail
+        if (g < -S->eps) { S->gchk = g;   // u's head joined to v's head reversed; u's tail reversed joined to v's tail
             int *b = S->buf, *b2 = S->buf + S->nc + 1, lenTU = RU->len - i - 1, lenHV = j + 1;
             for (int q = 0; q < lenTU; q++) b[q] = RU->seq[RU->len - 1 - q];   // u's tail reversed
             for (int q = 0; q < lenHV; q++) b2[q] = RV->seq[j - q];             // v's head reversed
@@ -356,7 +358,7 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     if (A->len == 0 || B->len == 0) return 0;
     for (int i = 0; i < A->len; i++) ls_ins3c(S, A->seq[i], r2, &I1[i]);
     for (int j = 0; j < B->len; j++) ls_ins3c(S, B->seq[j], r1, &I2[j]);
-    double best = -1e-9, *remB = S->sw, *pnB = S->sw + S->nc + 1;   // per customer of B: its removal's saving, its neighbours' distance
+    double best = -S->eps, *remB = S->sw, *pnB = S->sw + S->nc + 1;   // per customer of B: its removal's saving, its neighbours' distance
     int bi = -1, bj = -1, bpu = 0, bpv = 0;
     for (int j = 0; j < B->len; j++) { pnB[j] = ls_d(S, ls_city(B, j - 1), ls_city(B, j + 1)); remB[j] = B->e[j] + B->e[j + 1] - pnB[j]; }
     for (int i = 0; i < A->len; i++) {
@@ -393,12 +395,12 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     if (bi < 0 && bj < 0) return 0;
     if (S->tw) {   // the best move by length and load, priced again with the routes' time warp (PyVRP's order); kept only if it still gains
         const double w0 = A->warp + B->warp;
-        if (best - S->mu * w0 >= -1e-9) return 0;
+        if (best - S->mu * w0 >= -S->eps) return 0;
         double w;
         if (reloc == 1) w = sg_movein(S, A, bi, 0, 0) + sg_movein(S, B, -1, bpu, A->seq[bi]);
         else if (reloc == 2) w = sg_movein(S, B, bj, 0, 0) + sg_movein(S, A, -1, bpv, B->seq[bj]);
         else w = sg_movein(S, A, bi, bpv, B->seq[bj]) + sg_movein(S, B, bj, bpu, A->seq[bi]);
-        if (best + S->mu * (w - w0) >= -1e-9) return 0;
+        if (best + S->mu * (w - w0) >= -S->eps) return 0;
         best += S->mu * (w - w0);
     }
     S->gchk = best;
@@ -565,6 +567,7 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
     LS S = {nc, m, K, Q, round_mode, lambda};
     S.second = second;
     S.Dm = dist; S.D16 = d16; S.tw = tw; S.mu = mu;
+    S.eps = tw ? fmax(1e-9, 1e-11 * mu * fabs(tw[1])) : 1e-9;
     S.DA = arcs; S.ori = arcs ? calloc(nc + 1, sizeof(int)) : NULL;
     int *aback = arcs ? malloc(sizeof(int) * 2 * (nc + 1)) : NULL;
     double *xs = malloc(sizeof(double) * (nc + 1)), *ys = malloc(sizeof(double) * (nc + 1));

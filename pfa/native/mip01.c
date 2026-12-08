@@ -28,8 +28,9 @@
 //       agent, the packing seen most often in the last 50 iterations, re-pricing the rest after each, the leftover
 //       jobs placed and the capacities repaired (the dive of Sadykov, Vanderbeck, Pessoa and Uchoa, SBPO 2015, with
 //       a pool of the subgradient's packings for its columns); dives at U_0 (1 + k 2e-4), U_0 the best then, k = 0,
-//       1, ..., at most 32, each begun only if it ends, at the last one's count, before half of the run; the best
-//       dive's point replaces the state if lower.
+//       1, ..., at most 32, each begun only if it ends, at the last one's count, before half of the run (none past
+//       half; a dive's subgradients fitted to the room left to half, its repair stopped there); the best dive's point
+//       replaces the state if lower.
 //   - the steered penalty (par[0] > 0, PFA's routes' rule): a share 1 - par[5] of KICKs replaced by a descent under a penalty on
 //     excess load that is adapted towards a target share of feasible ends, from the best, a member of a pool of
 //     infeasible results, or their child (mp_pkick); the start the cheapest agents descended under it. On packing
@@ -660,7 +661,7 @@ typedef struct {
     int m, n, *c, *a, *b, cmax;
     double *dp, *r; int *w, *idx, *x; unsigned char *take;
     int ring_n; unsigned char *ring; long rcount;   // ring[(t % ring_n) m n + i n + j]: agent i's packing at iteration t
-    uint64_t work;
+    uint64_t work, limit, itc;   // its count, the count at which its subgradients and repair stop, a subgradient iteration's count
 } MpDv;
 static double dv_knap(MpDv *D, int k, int cap) {   // the knapsack's DP over k items, capacity cap; the chosen items in x
     double *dp = D->dp; const double *r = D->r; const int *w = D->w;   // held here: a store through tk may alias D's fields
@@ -689,13 +690,14 @@ static double dv_subgrad(MpDv *D, double *pi, const unsigned char *open, const u
     int m = D->m, n = D->n;
     double *g = malloc(sizeof(double) * n), *bestpi = malloc(sizeof(double) * n), best = -INFINITY; int since = 0; long it = 0;
     memcpy(bestpi, pi, sizeof(double) * n);
-    while (maxit == 0 || it < maxit) {
+    while ((maxit == 0 || it < maxit) && D->work < D->limit) {
+        const uint64_t w0 = D->work;
         double L = 0; for (int j = 0; j < n; j++) { g[j] = 0; if (open[j]) { L += pi[j]; g[j] = 1; } }
         unsigned char *rr = D->ring_n ? D->ring + (size_t)(D->rcount % D->ring_n) * m * n : NULL; if (rr) memset(rr, 0, (size_t)m * n);
         D->work += 3 * (uint64_t)n + (rr ? (uint64_t)m * n : 0);
         for (int i = 0; i < m; i++) { if (!aopen[i]) continue; int k; L += dv_price(D, i, pi, open, &k); for (int q = 0; q < k; q++) if (D->x[q]) { g[D->idx[q]] -= 1; if (rr) rr[(size_t)i * n + D->idx[q]] = 1; } }
         if (rr) D->rcount++;
-        it++;
+        it++; D->itc = D->work - w0;
         if (L > best + 1e-9) { best = L; since = 0; memcpy(bestpi, pi, sizeof(double) * n); } else if (++since >= 20) { lambda /= 2; since = 0; }
         double gg = 0; for (int j = 0; j < n; j++) gg += g[j] * g[j];
         if (gg == 0 || lambda < 1e-12) break;
@@ -748,7 +750,11 @@ static long dv_dive(MpDv *D, const double *pi0, double U, int *asg, int *feas) {
             for (int q = 0; q < k; q++) if (D->x[q]) { int j = D->idx[q]; asg[j] = bi; open[j] = 0; load[bi] += a[bi * n + j]; fixedcost += c[bi * n + j]; }
         }
         aopen[bi] = 0;
-        if (step + 1 < m) { D->ring_n = 50; D->rcount = 0; dv_subgrad(D, pi, open, aopen, U - fixedcost, 0.5, 50); }
+        if (step + 1 < m) {   // 50 iterations, or as many as the steps left share of the room at the last iteration's count
+            long it = 50;
+            if (D->itc && D->limit > D->work) { uint64_t per = (D->limit - D->work) / ((uint64_t)(m - 1 - step) * D->itc); if (per < 50) it = per < 1 ? 1 : (long)per; }
+            D->ring_n = 50; D->rcount = 0; dv_subgrad(D, pi, open, aopen, U - fixedcost, 0.5, it);
+        }
     }
     // the leftover jobs: the cheapest agent that fits, else the one it overflows least
     for (int j = 0; j < n; j++) if (asg[j] < 0) {
@@ -758,7 +764,7 @@ static long dv_dive(MpDv *D, const double *pi0, double U, int *asg, int *feas) {
     }
     // the repair: while an agent is over capacity, the shift or exchange that most reduces the total overflow per unit
     // of added cost
-    for (long pass = 0; pass < 10L * n; pass++) {
+    for (long pass = 0; pass < 10L * n && D->work < D->limit; pass++) {
         int over = 0; for (int i = 0; i < m; i++) if (load[i] > b[i]) over = 1;
         D->work += m;
         if (!over) break;
@@ -800,13 +806,17 @@ static long dv_run(MpDv *D, double U, int *asg, int *feas, double *bound) {
     D->work += (uint64_t)m * n;
     unsigned char *open = malloc(n), *aopen = malloc(m); memset(open, 1, n); memset(aopen, 1, m);
     D->ring_n = 200; D->rcount = 0;
+    const uint64_t lim = D->limit;   // the first subgradient: at most a third of the room, the rest the dive's
+    if (lim > D->work) D->limit = D->work + (lim - D->work) / 3;
     *bound = dv_subgrad(D, pi, open, aopen, U, 2, 0);
+    D->limit = lim;
     long cost = dv_dive(D, pi, U, asg, feas);
     free(pi); free(open); free(aopen);
     return cost;
 }
 // the dives at U_0 (1 + k 2e-4) from the best, each begun only if it ends, at the last one's count, before half of the
-// run; the best replaces the state if lower
+// run, and none past half; each fitted to the room left to half the run (the first subgradient a third of it, each dive
+// step's iterations the steps left's share of the rest, the repair stopped there); the best replaces the state if lower
 static void mp_dives(MpS *s) {
     size_t nj = s->nj, na = s->na;
     MpDv D; memset(&D, 0, sizeof D);
@@ -820,9 +830,9 @@ static void mp_dives(MpS *s) {
     D.x = malloc(sizeof(int) * nj); D.take = malloc(nj * (size_t)(D.cmax + 1)); D.ring = malloc((size_t)200 * na * nj);
     double U0 = s->best_obj; uint64_t last = 0, half = s->end / 2; long best = -1; int k;
     for (k = 0; k < 32; k++) {
-        if (k > 0 && s->work + last > half) break;
+        if (s->work >= half || (k > 0 && s->work + last > half)) break;
         int feas = 0; double bound = 0; double U = U0 * (1 + k * 2e-4);
-        s->dk_at[k] = s->work; D.work = 0;
+        s->dk_at[k] = s->work; D.work = 0; D.limit = half - s->work;
         long cost = dv_run(&D, U, asg, &feas, &bound);
         last = D.work; s->work += D.work; s->dk_cnt[k] = D.work; s->dk_pt[k] = feas ? cost : -1;
         if (bound > s->lbest) s->lbest = bound;

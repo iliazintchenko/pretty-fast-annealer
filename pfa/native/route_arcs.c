@@ -58,13 +58,13 @@ static int arc_try_(LS *S, int u, int rv, int j) {
     int o, o2;
     if (!inter && j < 0) {   // u flipped in place
         g = arc_f(S, P, arc_o(S, P), u, !ou) + arc_f(S, u, !ou, N, arc_o(S, N)) - EU[i] - EU[i + 1];
-        if (g < -1e-9) { S->gchk = g; S->ori[u] ^= 1; ls_update(S, ru); S->moves++; return 1; }
+        if (g < -S->eps) { S->gchk = g; S->ori[u] ^= 1; ls_update(S, ru); S->moves++; return 1; }
     }
     // relocate u after v, in its better orientation
     if (!(ru == rv && (j == i || j == i - 1))) {
         g = arc_e(S, P, N) - EU[i] - EU[i + 1] + arc_ins(S, v, u, Nv, &o) - EV[j + 1];
         if (inter) g += ls_dpen2(S, RU->load, RV->load, du);
-        if (g < -1e-9) { S->gchk = g; S->ori[u] = o; ls_relocate(S, ru, i, 1, rv, j, 0); return 1; }
+        if (g < -S->eps) { S->gchk = g; S->ori[u] = o; ls_relocate(S, ru, i, 1, rv, j, 0); return 1; }
     }
     // relocate (u, x) after v, as is or reversed (both flipped)
     if (x && !(ru == rv && (j == i || j == i + 1 || j == i - 1))) {
@@ -72,7 +72,7 @@ static int arc_try_(LS *S, int u, int rv, int j) {
         if (inter) base += ls_dpen2(S, RU->load, RV->load, du + dx);
         const int ov = arc_o(S, v), oN = arc_o(S, Nv), ox = S->ori[x];
         const double g1 = base + arc_f(S, v, ov, u, ou) + arc_f(S, x, ox, Nv, oN), g2 = base + arc_f(S, v, ov, x, !ox) + arc_f(S, u, !ou, Nv, oN);
-        if (g1 < -1e-9 || g2 < -1e-9) {
+        if (g1 < -S->eps || g2 < -S->eps) {
             S->gchk = g2 < g1 ? g2 : g1;
             if (g2 < g1) { S->ori[u] ^= 1; S->ori[x] ^= 1; }
             ls_relocate(S, ru, i, 2, rv, j, g2 < g1); return 1;
@@ -83,7 +83,7 @@ static int arc_try_(LS *S, int u, int rv, int j) {
         const int tailU = RU->load - RU->cum[i + 1];
         g = arc_e(S, u, Nv) + arc_e(S, 0, N) - EU[i + 1] - EV[0]
             + ls_pen(S, RU->cum[i + 1] + RV->load) + ls_pen(S, tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
-        if (g < -1e-9) { S->gchk = g;
+        if (g < -S->eps) { S->gchk = g;
             int *b = S->buf, lenT = RU->len - i - 1;
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenT);
             memcpy(RU->seq + i + 1, RV->seq, sizeof(int) * RV->len); RU->len = i + 1 + RV->len;
@@ -92,7 +92,7 @@ static int arc_try_(LS *S, int u, int rv, int j) {
         }
         g = arc_e(S, u, 0) + (N ? arc_f(S, N, !S->ori[N], Nv, arc_o(S, Nv)) : arc_e(S, 0, Nv)) - EU[i + 1] - EV[0]
             + ls_pen(S, RU->cum[i + 1]) + ls_pen(S, tailU + RV->load) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
-        if (g < -1e-9) { S->gchk = g;
+        if (g < -S->eps) { S->gchk = g;
             int *b = S->buf, lenT = RU->len - i - 1;
             arc_flip(S, RU, i + 1, RU->len - 1);
             for (int q = 0; q < lenT; q++) b[q] = RU->seq[RU->len - 1 - q];
@@ -107,14 +107,14 @@ static int arc_try_(LS *S, int u, int rv, int j) {
     if (!(ru == rv && (j == i - 1 || j == i + 1 || j == i))) {
         g = arc_ins(S, P, v, N, &o2) + arc_ins(S, Pv, u, Nv, &o) - EU[i] - EU[i + 1] - EV[j] - EV[j + 1];
         if (inter) g += ls_dpen2(S, RU->load, RV->load, du - dv);
-        if (g < -1e-9) { S->gchk = g; S->ori[u] = o; S->ori[v] = o2; ls_swap_blocks(S, ru, i, 1, rv, j, 1); return 1; }
+        if (g < -S->eps) { S->gchk = g; S->ori[u] = o; S->ori[v] = o2; ls_swap_blocks(S, ru, i, 1, rv, j, 1); return 1; }
     }
     if (!inter) {   // 2-opt: the path strictly between u and v's successor edges reversed, its customers flipped
         const int a = i < j ? i : j, b = i < j ? j : i;
         if (b == a + 1) return 0;
         const int ca = RU->seq[a], cb = RU->seq[b], na = RU->seq[a + 1], nb = ls_city(RU, b + 1);
         g = arc_f(S, ca, S->ori[ca], cb, !S->ori[cb]) + arc_f(S, na, !S->ori[na], nb, arc_o(S, nb)) - EU[a + 1] - EU[b + 1];
-        if (g < -1e-9) { S->gchk = g;
+        if (g < -S->eps) { S->gchk = g;
             arc_flip(S, RU, a + 1, b);
             for (int lo = a + 1, hi = b; lo < hi; lo++, hi--) { int t = RU->seq[lo]; RU->seq[lo] = RU->seq[hi]; RU->seq[hi] = t; }
             ls_update(S, ru); S->moves++; return 1;
@@ -124,7 +124,7 @@ static int arc_try_(LS *S, int u, int rv, int j) {
     {   // 2-opt* across routes
         const int headU = RU->cum[i + 1], headV = RV->cum[j + 1], tailU = RU->load - headU, tailV = RV->load - headV;
         g = arc_e(S, u, Nv) + arc_e(S, v, N) - EU[i + 1] - EV[j + 1] + ls_pen(S, headU + tailV) + ls_pen(S, headV + tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
-        if (g < -1e-9) { S->gchk = g;
+        if (g < -S->eps) { S->gchk = g;
             int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenTU);
             memcpy(RU->seq + i + 1, RV->seq + j + 1, sizeof(int) * lenTV); RU->len = i + 1 + lenTV;
@@ -134,7 +134,7 @@ static int arc_try_(LS *S, int u, int rv, int j) {
         // u's head then v's head reversed; u's tail reversed then v's tail (the reversed parts flipped)
         g = arc_f(S, u, ou, v, !S->ori[v]) + (N ? arc_f(S, N, !S->ori[N], Nv, arc_o(S, Nv)) : arc_e(S, 0, Nv)) - EU[i + 1] - EV[j + 1]
             + ls_pen(S, headU + headV) + ls_pen(S, tailU + tailV) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
-        if (g < -1e-9) { S->gchk = g;
+        if (g < -S->eps) { S->gchk = g;
             arc_flip(S, RU, i + 1, RU->len - 1); arc_flip(S, RV, 0, j);
             int *b = S->buf, *b2 = S->buf + S->nc + 1, lenTU = RU->len - i - 1, lenHV = j + 1;
             for (int q = 0; q < lenTU; q++) b[q] = RU->seq[RU->len - 1 - q];
@@ -174,7 +174,7 @@ static int arc_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     if (A->len == 0 || B->len == 0) return 0;
     for (int i = 0; i < A->len; i++) ls_ins3c(S, A->seq[i], r2, &I1[i]);
     for (int j = 0; j < B->len; j++) ls_ins3c(S, B->seq[j], r1, &I2[j]);
-    double best = -1e-9, *remB = S->sw, *pnB = S->sw + S->nc + 1;
+    double best = -S->eps, *remB = S->sw, *pnB = S->sw + S->nc + 1;
     int bi = -1, bj = -1, bpu = 0, bpv = 0, o;
     for (int j = 0; j < B->len; j++) { pnB[j] = arc_e(S, ls_city(B, j - 1), ls_city(B, j + 1)); remB[j] = B->e[j] + B->e[j + 1] - pnB[j]; }
     for (int i = 0; i < A->len; i++) {

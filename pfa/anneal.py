@@ -340,9 +340,10 @@ _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32
 _lib.pfa_maxsat_solve.restype = ctypes.c_int64
 # set covering's exact presolve (presolve.c): m, n, CSR rows, CSC columns, costs, mutant (0), passes, candidate cap, seconds
 # (0: none), the rows' fate out (1 live), the columns' fate out (1 live, 2 fixed in, 3 folded away), the folds' log (3 per
-# fold), the folded live columns' entries (rows, columns), stats (13); returns the live columns
+# fold), the folded live columns' entries (rows, columns), stats (13), the work at which the tests stop (0: none); returns
+# the live columns
 _lib.pfa_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
-                                  ctypes.c_int, ctypes.c_double, _u8, _u8, _i32, _i32, _i32, _f64]
+                                  ctypes.c_int, ctypes.c_double, _u8, _u8, _i32, _i32, _i32, _f64, ctypes.c_uint64]
 _lib.pfa_scp_presolve.restype = ctypes.c_int
 # set covering's local search on a unit-cost kernel (setcover_swap.c): m, n, nnz, the entries' rows and columns, seed, budget in
 # counted work, target size (0: none), the start (n ints, or NULL), the best cover out (n ints), stats (13); returns the best size
@@ -877,12 +878,14 @@ class _Move:
         self.go, self.cost, self.take, self.cut, self.stalled, self.own = go, cost, take, cut, stalled, own
 
 
-def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None):
+def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None,
+           piece=0):
     """Run a class's moves under pfa_loop (loop.c) from `first`, (energy, state, work). The clock is the work the
     moves report; the run ends at `budget`, at an energy <= target, when end() returns true, or when a move with a
     known cost would not fit in what is left. A move that is not cut runs a whole pull per slice. unit: the work of a
     nominal second (a cycle is four). patience: slices in a row without a gain before a move counts as stalled.
-    carry: loop.c's balance for slices that end late (0: forgiven at once). giveup: nonzero ends the loop when every
+    carry: loop.c's balance for slices that end late (0: forgiven at once). piece > 0: a cut move's slice is made in calls
+    of at most `piece` work, end() read after each (a CPU limit then cuts a slice that the clock sized long). giveup: nonzero ends the loop when every
     move is stalled (LOOP_STALLED); 0 asks the move with the shortest wait again. A slice that lowers the first
     state's infinite energy returns an infinite gain, read only as a fall.
     lanes(k), when given, returns lane k's moves (like `moves`, each with own()); loop.c opens the next lane when the
@@ -901,7 +904,14 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                 return 0.0
             try:
                 e0 = box["e"]
-                if m.cut:
+                if m.cut and piece > 0:
+                    total, work = max(0, int(until) - int(box["spent"])), 0
+                    while True:
+                        box["e"], box["x"], w = m.go(box["e"], box["x"], rng, min(int(piece), total - work))
+                        work += w
+                        if work >= total or w <= 0 or (end is not None and end()):
+                            break
+                elif m.cut:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng, max(0, int(until) - int(box["spent"])))
                 else:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng)
@@ -3685,6 +3695,8 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
 
 SETCOVER_PRESOLVE = 1   # exact presolve before the search (mandatory columns, dominated rows, columns dominated by cost, and
                         # set folding as in setcoveringsolver); 0 hands the whole instance to the search
+SETCOVER_PRESOLVE_SHARE = 0.5   # the presolve's work at most this share of num_steps or SETCOVER_PRESOLVE_LEAST, the larger
+SETCOVER_PRESOLVE_LEAST = 10**8  # (its tests stop there; about a tenth of a second); SHARE 0: no limit
 SETCOVER_PAIRS_UNIQUE = [0]   # count of calls whose (row, column) pairs needed np.unique (a row's ids not strictly ascending)
 SETCOVER_SWAP_RHO = 2.75   # the gate: every kernel column's cost equal and the kernel's entries per row at most this
 SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the exchange runs only if its budget is at least this many times its set-up work
@@ -3730,11 +3742,12 @@ def _setcover_gate(km, kn, nnz, kc, budget):
     return True
 
 
-def _setcover_presolve(m, n, c, ri, cj, mutant=0):
+def _setcover_presolve(m, n, c, ri, cj, mutant=0, cap=0):
     """presolve.c on the incidence (ri, cj: unique pairs, ascending by (row, column)). Returns (kernel rows, kernel
     columns, kernel entries (kri, kcj) in kernel numbering, ascending by (row, column), the kernel columns' ids, the
     fixed-in mask, the folds (rows of (s, a, b), in order) for _setcover_unfold); the fixed mask may hold folded columns.
-    mutant 1 (tests only): row domination removes the dominating row."""
+    mutant 1 (tests only): row domination removes the dominating row. cap > 0: the tests stop once presolve.c's work
+    reaches it (the reductions made so far)."""
     rcol = cj.astype(np.int32)
     o = np.argsort(cj, kind="stable")
     roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
@@ -3744,7 +3757,7 @@ def _setcover_presolve(m, n, c, ri, cj, mutant=0):
     flog = np.zeros(3 * (n // 2 + 1), dtype=np.int32)
     fr, fc = np.zeros(max(len(ri), 1), dtype=np.int32), np.zeros(max(len(ri), 1), dtype=np.int32)
     _lib.pfa_scp_presolve(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), int(mutant), 1000, 256, 0.0,
-                          rlive, cst, flog, fr, fc, st)
+                          rlive, cst, flog, fr, fc, st, int(cap))
     if st[8]:
         raise RuntimeError("presolve: a row left bare")
     folds = flog[:3 * int(st[10])].reshape(-1, 3).astype(np.int64)
@@ -3822,7 +3835,8 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     ri, cj = pairs // n, pairs % n
     folds = np.zeros((0, 3), dtype=np.int64)
     if SETCOVER_PRESOLVE:   # pairs are ascending and unique; folds are undone in the lift
-        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(m, n, c, ri, cj)
+        cap = max(int(SETCOVER_PRESOLVE_LEAST), int(int(num_steps) * SETCOVER_PRESOLVE_SHARE)) if SETCOVER_PRESOLVE_SHARE else 0
+        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(m, n, c, ri, cj, cap=cap)
     else:
         km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
     x = fixed.copy()
@@ -4130,6 +4144,7 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
                       unit=float(FLOW_UNIT), books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
+                      piece=FLOW_UNIT / 16 if cpu_limit > 0 else 0,
                       lanes=lane if FLOW_LANES else None)
         walks = []
         for g in hs:
@@ -4255,7 +4270,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         if e > goal:
             e, x = _drive((e, x, int(_lib.pfa_bin_work(hs[0]))), h0, int(num_steps), None, target=goal, unit=float(BIN_UNIT),
                           books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
-                          lanes=lane if BIN_LANES else None)
+                          lanes=lane if BIN_LANES else None, piece=BIN_UNIT / 16 if cpu_limit > 0 else 0)
         walks = []
         for g in hs:
             b7 = np.zeros(7, dtype=np.int64); _lib.pfa_bin_books(g, b7)
@@ -4316,8 +4331,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     With BINARY_SCALE, off assignment structure, the objective's term in the score is the cost change in units of the mean
     |cost| (Local-MIP's counts only its sign).
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
-    seed and the budget. The dives run between a tenth and a half of num_steps; the first, made at the first descent's
-    end past a tenth, is never cut and may overrun num_steps. seed: 0 to 2^32 - 1.
+    seed and the budget. The dives run between a tenth and a half of num_steps: the first at the first descent's end
+    past a tenth, none past half, each one's subgradients fitted to the room left to half. seed: 0 to 2^32 - 1.
     target: None stops at the bound rounded up (assignment structure only); an integer lower bound the caller
     guarantees stops there (or at the bound, if higher). A target that is not a lower bound stops the run early.
     Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
@@ -4687,7 +4702,8 @@ class _Locate:
         books = {}
         try:
             e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, unit=float(UFLP_UNIT * n * m), books=books,
-                          end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane)
+                          end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane,
+                          piece=UFLP_UNIT * n * m / 16 if cpu_limit > 0 else 0)
             walks = []
             for g in hs:
                 b4 = np.zeros(4, dtype=np.int64); _lib.pfa_uflp_books(g, b4)
@@ -4840,7 +4856,8 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     info = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, unit=float(STEINER_UNIT), books=info,
-                      end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane)
+                      end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane,
+                      piece=STEINER_UNIT / 16 if cpu_limit > 0 else 0)
         out = np.zeros(max(nn, 1), dtype=np.int32)
         nte = _lib.pfa_steiner_tree(hs[0], x, out)
         for g in hs:
