@@ -44,7 +44,7 @@ static int fold_subtours(Fold *F) {
 
 // merges the subtours of adj into one tour
 static void fold_merge(Fold *F) {
-    const int n = F->n, K = F->K;
+    const int K = F->K;
     const double *x = F->x, *y = F->y;
     const int rm = F->round_mode;
     int cnt = fold_subtours(F);

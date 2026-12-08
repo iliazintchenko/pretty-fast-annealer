@@ -92,7 +92,6 @@ static double sg_movein(const LS *S, const Route *R, int i, int p, int c) {
     for (int q = i + 1; q <= p; q++) A = sg_add(S, A, R->seq[q]);
     return sg_cat(S, sg_add(S, A, c), R->bw[p + 1]).warp;
 }
-static inline double sg_rev(const LS *S, Seg A, const Route *R, int lo, int hi) { for (int q = hi; q >= lo; q--) A = sg_add(S, A, R->seq[q]); return A.warp; }
 
 static void ls_update(LS *S, int r) {
     Route *R = &S->R[r];
@@ -395,7 +394,7 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
         if (g < best) { best = g; bi = i; bj = -1; bpu = I1[i].p[0]; reloc = 1; }
     }
     for (int j = 0; j < B->len; j++) {
-        int v = B->seq[j], Pv = ls_city(B, j - 1), Nv = ls_city(B, j + 1);
+        int v = B->seq[j];
         double g = pnB[j] - B->e[j] - B->e[j + 1] + I2[j].c[0]
                    + ls_pen(S, B->load - S->dem[v]) + ls_pen(S, A->load + S->dem[v]) - ls_pen(S, A->load) - ls_pen(S, B->load);
         if (g < best) { best = g; bj = j; bi = -1; bpv = I2[j].p[0]; reloc = 2; }

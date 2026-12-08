@@ -42,7 +42,6 @@ typedef struct {
 
 static inline long ex_energy(const EX *S) { return S->soft + EX_W * S->nun; }
 static inline double ex_search(const EX *S) { return S->soft + S->wc * S->over + (double)EX_W * S->nun; }
-static inline double ex_u(EX *S) { return (rng_next(&S->rng) >> 11) * (1.0 / 9007199254740992.0); }
 
 // the soft penalty exam e adds at (p, r) when placed now
 static long ex_ins(EX *S, int e, int p, int r) {
@@ -160,7 +159,7 @@ static int ex_group_to(EX *S, int e, int p) {
 
 static inline int ex_accept(EX *S, double d) {
     if (d <= 0) return 1;
-    return ex_u(S) < exp(-d / S->temp);
+    return rng_unit(&S->rng) < exp(-d / S->temp);
 }
 
 static void ex_move(EX *S) {
@@ -358,7 +357,7 @@ static void ex_step(EX *S) {
     long w0 = S->work;
     S->moves++; S->work++;
     if (S->nun && (S->moves & 63) == 0) ex_eject(S, 1);
-    if (ex_u(S) < S->kempe) ex_kempe(S); else ex_move(S);
+    if (rng_unit(&S->rng) < S->kempe) ex_kempe(S); else ex_move(S);
     S->cyc_at += S->work - w0;
 }
 

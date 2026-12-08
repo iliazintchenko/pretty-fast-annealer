@@ -70,7 +70,7 @@ static void perm_descend(Perm *P, int *seq, long *c) {
     for (int gain = 1; gain;) {
         gain = 0;
         for (int i = 0; i < n; i++) ord[i] = i;
-        for (int i = n - 1; i > 0; i--) { int r = rng_below(&P->rng, i + 1), t = ord[i]; ord[i] = ord[r]; ord[r] = t; }
+        rng_shuffle(&P->rng, ord, n);
         for (int i = 0; i < n; i++) {
             int x = ord[i], at = 0;
             while (seq[at] != x) at++;
@@ -96,7 +96,7 @@ static void perm_descend(Perm *P, int *seq, long *c) {
 // cur <- tmp (cost s) by the acceptance at temperature T; best follows
 static void perm_accept(Perm *P, long s) {
     int n = P->n;
-    if (s < P->cc || (s > P->cc ? exp(-(double)(s - P->cc) / P->T) > (rng_next(&P->rng) >> 11) * 0x1.0p-53 : 1)) {
+    if (s < P->cc || (s > P->cc ? exp(-(double)(s - P->cc) / P->T) > rng_unit(&P->rng) : 1)) {
         memcpy(P->cur, P->tmp, sizeof(int) * n);
         P->cc = s;
         if (s < P->bc) { P->bc = s; memcpy(P->best, P->cur, sizeof(int) * n); }
@@ -159,7 +159,7 @@ static int perm_fold(Perm *P, const int *other) {
         if (pa[x] == pb[x]) P->tmp[k++] = x; else P->rem[r++] = x;
     }
     if (!r) return 0;
-    for (int i = r - 1; i > 0; i--) { int u = rng_below(&P->rng, i + 1), t = P->rem[i]; P->rem[i] = P->rem[u]; P->rem[u] = t; }
+    rng_shuffle(&P->rng, P->rem, r);
     long s = P->cost(P, P->tmp, k);
     perm_build(P, P->tmp, k, P->rem, r, &s);
     perm_descend(P, P->tmp, &s);

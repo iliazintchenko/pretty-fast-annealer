@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "common.c"
 typedef struct {
     int n, m, K, Ks, tmin, tmax; const long *f, *s, *d, *c; const int *near, *rnp, *rn, *byf;
     int *a, *ba, *cnt, *hd, *nx, *pv, *tabu, *ftabu, *lj, *li, nl, *sj, *si, ns; long *load, F, C, O, best, step, work, stop;
@@ -25,8 +26,6 @@ typedef struct {
 } Cf;
 #define CF_BIG (1L << 60)
 #define CF_STOPPED(u) ((u)->stop && (u)->work >= (u)->stop)
-static uint64_t cf_rnd(Cf *u) { uint64_t r = u->rs; r ^= r >> 12; r ^= r << 25; r ^= r >> 27; u->rs = r; return r * 2685821657736338717ULL; }
-static int cf_below(Cf *u, int k) { return (int)((cf_rnd(u) >> 33) % (uint64_t)k); }
 static inline long cf_ov(const Cf *u, int i, long L) { return L > u->s[i] ? L - u->s[i] : 0; }
 static void cf_shift(Cf *u, int j, int i2) {   // customer j to facility i2, the books kept
     int i1 = u->a[j]; long dj = u->d[j], m = u->m;
@@ -74,11 +73,11 @@ static void cf_pick(Cf *u, unsigned char *op, long tot) {
             tv[p] = r; top[p] = i;
         }
         if (!nt) break;
-        int i = top[cf_below(u, nt)]; long room = u->s[i]; const int *o = u->byf + (long)i * m; op[i] = 1;
+        int i = top[rng_mod(&u->rs, nt)]; long room = u->s[i]; const int *o = u->byf + (long)i * m; op[i] = 1;
         for (int k = 0; k < m && room >= dmin; k++) { int j = o[k]; if (!as[j] && u->d[j] <= room) { room -= u->d[j]; left -= u->d[j]; as[j] = 1; } }
     }
     long capo = 0; for (int i = 0; i < n; i++) if (op[i]) capo += u->s[i];
-    while (capo < tot) { int i = cf_below(u, n); if (!op[i]) { op[i] = 1; capo += u->s[i]; } }   // the capacity made to cover the demand
+    while (capo < tot) { int i = rng_mod(&u->rs, n); if (!op[i]) { op[i] = 1; capo += u->s[i]; } }   // the capacity made to cover the demand
     free(as);
 }
 // A start: cf_pick's open set; the customers, largest demand first, each to its cheapest open facility with room, else its cheapest open one.
@@ -171,7 +170,7 @@ static void cf_step(Cf *u) {
     int n = u->n, K = u->K, Ks = u->Ks, ties = 0, typ = -1, bj = -1, bk = -1; long m = u->m, st = u->step; double bd = 0, P = u->P;
     long FC = u->F + u->C, O = u->O;
 #define CF_CAND(t_, j_, k_, d_) do { double d__ = (d_); if (typ < 0 || d__ < bd) { typ = t_; bj = j_; bk = k_; bd = d__; ties = 1; } \
-        else if (d__ == bd && cf_below(u, ++ties) == 0) { typ = t_; bj = j_; bk = k_; } } while (0)
+        else if (d__ == bd && rng_mod(&u->rs, ++ties) == 0) { typ = t_; bj = j_; bk = k_; } } while (0)
     for (int j = 0; j < m; j++) {
         int i1 = u->a[j]; long dj = u->d[j], c1 = u->c[i1 * m + j], L1 = u->load[i1];
         long o1 = cf_ov(u, i1, L1 - dj) - cf_ov(u, i1, L1); long f1 = u->cnt[i1] == 1 ? u->f[i1] : 0;
@@ -206,7 +205,7 @@ static void cf_step(Cf *u) {
         cf_undo(u, 0);
     }
 #undef CF_CAND
-    int ten = u->tmin + cf_below(u, u->tmax - u->tmin + 1);
+    int ten = u->tmin + rng_mod(&u->rs, u->tmax - u->tmin + 1);
     if (typ == 0) { u->tabu[bj * (long)n + u->a[bj]] = (int)(st + ten); cf_shift(u, bj, bk); }
     else if (typ == 1) {
         int i1 = u->a[bj], i2 = u->a[bk];
@@ -229,10 +228,10 @@ long pfa_cflp_descend(void *h, int stall, int cap) {
 // The kick: L uniform in [kmin, kmax] random facility moves (a random open facility closed, or a random closed one
 // opened, half each), then the state is the walk's start (its best reset to it if feasible). Returns L.
 int pfa_cflp_kick(void *h, int kmin, int kmax) {
-    Cf *u = h; int len = kmin + cf_below(u, kmax - kmin + 1);
+    Cf *u = h; int len = kmin + rng_mod(&u->rs, kmax - kmin + 1);
     for (int t = 0; t < len; t++) {
-        int i = cf_below(u, u->n);
-        if (cf_rnd(u) >> 63) { if (u->cnt[i]) cf_close(u, i); }
+        int i = rng_mod(&u->rs, u->n);
+        if (rng_next(&u->rs) >> 63) { if (u->cnt[i]) cf_close(u, i); }
         else if (!u->cnt[i]) cf_open(u, i);
         u->nl = 0;
     }
@@ -242,22 +241,21 @@ int pfa_cflp_kick(void *h, int kmin, int kmax) {
 // facilities they touch (a union-find over facilities), so that taking a group gives every facility it touches b's
 // load and count exactly. Every group whose change of value (serving, opening, penalised overflow) is negative is
 // taken. The result is loaded and made the walk's best; returns the change of value; *ng groups, *nt taken.
-static int cf_root(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
 double pfa_cflp_fold(void *h, const int *b, int *ng, int *nt) {
     Cf *u = h; int n = u->n, m = u->m, *p = malloc(sizeof(int) * n), *cb = calloc(n, sizeof(int)), *mark = calloc(n, sizeof(int));
     long *lb = calloc(n, sizeof(long)); double *sum = calloc(n, sizeof(double)); int g = 0, t = 0;
     for (int i = 0; i < n; i++) p[i] = i;
-    for (int j = 0; j < m; j++) { lb[b[j]] += u->d[j]; cb[b[j]]++; if (u->a[j] != b[j]) { int x = cf_root(p, u->a[j]), y = cf_root(p, b[j]); if (x != y) p[x] = y; mark[u->a[j]] = mark[b[j]] = 1; } }
+    for (int j = 0; j < m; j++) { lb[b[j]] += u->d[j]; cb[b[j]]++; if (u->a[j] != b[j]) { int x = uf_find(p, u->a[j]), y = uf_find(p, b[j]); if (x != y) p[x] = y; mark[u->a[j]] = mark[b[j]] = 1; } }
     u->work += m;
-    for (int j = 0; j < m; j++) if (u->a[j] != b[j]) sum[cf_root(p, b[j])] += (double)(u->c[(long)b[j] * m + j] - u->c[(long)u->a[j] * m + j]);
+    for (int j = 0; j < m; j++) if (u->a[j] != b[j]) sum[uf_find(p, b[j])] += (double)(u->c[(long)b[j] * m + j] - u->c[(long)u->a[j] * m + j]);
     for (int i = 0; i < n; i++) if (mark[i]) {
-        int r = cf_root(p, i);
+        int r = uf_find(p, i);
         sum[r] += (double)((cb[i] > 0) - (u->cnt[i] > 0)) * (double)u->f[i] + u->P * (double)(cf_ov(u, i, lb[i]) - cf_ov(u, i, u->load[i]));
     }
     double gain = 0;
-    for (int i = 0; i < n; i++) if (mark[i] && cf_root(p, i) == i) { g++; if (sum[i] < -1e-9) { gain += sum[i]; t++; } }
+    for (int i = 0; i < n; i++) if (mark[i] && uf_find(p, i) == i) { g++; if (sum[i] < -1e-9) { gain += sum[i]; t++; } }
     int *x = malloc(sizeof(int) * m);
-    for (int j = 0; j < m; j++) x[j] = (u->a[j] != b[j] && sum[cf_root(p, b[j])] < -1e-9) ? b[j] : u->a[j];
+    for (int j = 0; j < m; j++) x[j] = (u->a[j] != b[j] && sum[uf_find(p, b[j])] < -1e-9) ? b[j] : u->a[j];
     pfa_cflp_load(h, x);
     free(x); free(p); free(cb); free(mark); free(lb); free(sum);
     if (ng) *ng = g; if (nt) *nt = t;
@@ -406,11 +404,11 @@ static void ms_step(Ms *M) {
     for (int a = 0; a < k && tried < M->R; a++) {
         int i = M->ix[a]; M->open[i] ^= 1; double v = ms_eval(M, M->open); M->open[i] ^= 1;
         if (M->ftabu[i] > M->step && v >= M->best - 1e-9) continue;
-        tried++; if (v < bv - 1e-9 || (fabs(v - bv) <= 1e-9 && cf_below(u, 2) == 0)) { bv = v; pick = i; }
+        tried++; if (v < bv - 1e-9 || (fabs(v - bv) <= 1e-9 && rng_mod(&u->rs, 2) == 0)) { bv = v; pick = i; }
     }
     if (pick >= 0) {
         M->open[pick] ^= 1; M->capo += M->open[pick] ? u->s[pick] : -u->s[pick]; M->cost = bv;
-        M->ftabu[pick] = (int)(M->step + u->tmin + cf_below(u, u->tmax - u->tmin + 1));
+        M->ftabu[pick] = (int)(M->step + u->tmin + rng_mod(&u->rs, u->tmax - u->tmin + 1));
         if (bv < M->best - 1e-9) { M->best = bv; memcpy(M->bopen, M->open, n); }
     }
     M->step++;
@@ -423,7 +421,7 @@ double pfa_cflms_descend(void *h, int stall, int cap) {
 }
 void pfa_cflms_stop(void *h, long until) { ((Ms *)h)->u->stop = until; }
 int pfa_cflms_kick(void *h, int kmin, int kmax) {   // L random flips that keep the capacity, then the walk's best reset to the result
-    Ms *M = h; Cf *u = M->u; int n = u->n, len = kmin + cf_below(u, kmax - kmin + 1);
-    for (int t = 0; t < len; t++) { int i = cf_below(u, n); if (M->open[i] && M->capo - u->s[i] < M->tot) continue; M->open[i] ^= 1; M->capo += M->open[i] ? u->s[i] : -u->s[i]; }
+    Ms *M = h; Cf *u = M->u; int n = u->n, len = kmin + rng_mod(&u->rs, kmax - kmin + 1);
+    for (int t = 0; t < len; t++) { int i = rng_mod(&u->rs, n); if (M->open[i] && M->capo - u->s[i] < M->tot) continue; M->open[i] ^= 1; M->capo += M->open[i] ? u->s[i] : -u->s[i]; }
     M->cost = M->best = ms_eval(M, M->open); memcpy(M->bopen, M->open, n); memset(M->ftabu, 0, sizeof(int) * n); M->step = 0; return len;
 }

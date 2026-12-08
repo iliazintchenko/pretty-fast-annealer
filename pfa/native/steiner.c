@@ -67,7 +67,6 @@ static StH st_pop(StW *W) {
     W->work++;
     return top;
 }
-static inline int uf_find(int *uf, int x) { while (uf[x] != x) { uf[x] = uf[uf[x]]; x = uf[x]; } return x; }
 
 // The tree of the state: Prim over the subgraph `in` induces, from terms[0]; vertices it cannot reach leave the
 // state; non-terminal leaves are pruned; then the tree's adjacency and its rooting.
@@ -170,7 +169,6 @@ static int st_tgt_side(StW *W, int v) {
     int t = W->tin[W->loc[v]], inB = t >= W->kb_lo && t <= W->kb_hi;
     return inB != W->srcB;
 }
-static void st_path_in(StW *W, int v) { while (v >= 0) { W->in[v] = 1; v = W->pred[v]; } }   // the path from v back to a source into the state
 static int st_newmark(StW *W, int step) { W->mks += step; if (W->mks > 0x3fffffff || W->mks < 64) W->mks = 64; return W->mks; }
 static void st_touch(StW *W, int v) {   // v and its neighbours are near a change
     if (!W->dirty[v]) { W->dirty[v] = 1; W->dq[W->ndq++] = v; }
@@ -178,7 +176,6 @@ static void st_touch(StW *W, int v) {   // v and its neighbours are near a chang
     W->work += W->off[v + 1] - W->off[v];
 }
 static void st_clean(StW *W) { for (int i = 0; i < W->ndq; i++) W->dirty[W->dq[i]] = 0; W->ndq = 0; }
-static void st_shuffle(StW *W, int *a, int n) { for (int i = n - 1; i > 0; i--) { int j = rng_below(&W->rng, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }
 
 // Key-path exchange for the key path whose bottom is tree vertex v (global index); 1 if made.
 static int st_try_keypath(StW *W, int v) {
@@ -344,7 +341,7 @@ static int st_collect(StW *W, int kind) {
         }
         W->work += nc; nc = c2;
     }
-    st_shuffle(W, W->lst, nc);
+    rng_shuffle(&W->rng, W->lst, nc);
     memcpy(W->lst2, W->lst, sizeof(int) * nc);
     return nc;
 }
@@ -410,7 +407,7 @@ static void st_mehlhorn(StW *W) {
 }
 
 static void st_noise(StW *W, double sigma) {
-    for (int e = 0; e < W->m; e++) W->noisy[e] = W->w[e] * (1.0 + sigma * ((rng_next(&W->rng) >> 11) * 0x1.0p-53));
+    for (int e = 0; e < W->m; e++) W->noisy[e] = W->w[e] * (1.0 + sigma * rng_unit(&W->rng));
     W->work += W->m;
     W->wt = W->noisy;
 }
@@ -489,7 +486,7 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
                 st_kick_local(W); W->phase = 3;
             } else {
                 memcpy(W->in, W->bin, W->n);
-                st_noise(W, W->sigma * ((rng_next(&W->rng) >> 11) * 0x1.0p-53));
+                st_noise(W, W->sigma * rng_unit(&W->rng));
                 st_rebuild(W); W->phase = 1;
             }
             st_descent_new(W);

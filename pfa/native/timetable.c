@@ -169,7 +169,7 @@ static void tt_eject(TT *S, long iters) {
 
 static inline int tt_accept(TT *S, long d) {
     if (d <= 0) return 1;
-    double u = (rng_next(&S->rng) >> 11) * (1.0 / 9007199254740992.0);
+    double u = rng_unit(&S->rng);
     return u < exp(-d / S->temp);
 }
 
@@ -274,7 +274,7 @@ static void tt_step(TT *S) {
     long w0 = S->work;
     S->moves++; S->work++;
     if (S->nun && (S->moves & 63) == 0) tt_eject(S, 1);
-    if ((rng_next(&S->rng) >> 11) * (1.0 / 9007199254740992.0) < S->kempe) tt_kempe(S); else tt_move(S);
+    if (rng_unit(&S->rng) < S->kempe) tt_kempe(S); else tt_move(S);
     S->cyc_at += S->work - w0;
 }
 

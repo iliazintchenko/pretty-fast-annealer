@@ -640,11 +640,9 @@ static inline long shop_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTO
 // position carried across calls. stats (16): iterations, moves evaluated, windows searched, mismatches at the sweep
 // assertion, sweeps, new bests, |W| summed, the start's makespan, heads changed, tails changed, entry ns, recompute ns,
 // windows left by the iteration cap, segment+moves+selection ns, windows skipped (the path jumps them), worklist pops.
-// counter: the count the search's work is added to (NULL: its own, discarded); pfa_shop_tabu_win_counted gives it.
-static int shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
-                         int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats, uint64_t *counter) {
+int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
+                      int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats) {
     Shop *S = shop_new(n, m, mach, dur, seq_io);
-    if (counter) S->work = counter;
     if (!shop_eval(S)) { shop_free(S); return -1; }
     const int N = S->N, L = 10 + n / m;
     ShopTabu *T = shop_tabu_new(n, L + L / 2 + 1, 0);   // the windows keep the arc tabu
@@ -770,15 +768,6 @@ static int shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq
     if (stats) memcpy(stats, st, sizeof(st));
     shop_free(S); shop_tabu_free(T); free(path); free(work); free(moves); free(W.set); free(W.loc); free(W.cst); free(W.chg); free(lbuf); wq_free(&W.q); free(W.tree.val); free(W.tree.op); free(ulog);
     return best;
-}
-int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
-                      int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats) {
-    return shop_tabu_win(n, m, mach, dur, seq_io, seconds, iters, seed, best_seq, width, win_iters, win_idle, t0_io, stats, NULL);
-}
-// The same search with its work added to *work_io.
-int pfa_shop_tabu_win_counted(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
-                              int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats, uint64_t *work_io) {
-    return shop_tabu_win(n, m, mach, dur, seq_io, seconds, iters, seed, best_seq, width, win_iters, win_idle, t0_io, stats, work_io);
 }
 
 // The estimate checked against the exact makespan: `steps` tabu iterations from seq; out[0] steps, out[1] steps whose

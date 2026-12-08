@@ -367,7 +367,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         const int el = elim && j >= 0 && j < PT;
         if (elim) j2 = -1;
         S.shut = el && par[9] > 0;
-        const int rx = !elim && j2 >= 0 && r % 4 != 3 && (double)(rng_next(&rng) >> 11) * 0x1p-53 < srex;
+        const int rx = !elim && j2 >= 0 && r % 4 != 3 && rng_unit(&rng) < srex;
         if (el) {   // route elimination: one of the three shortest routes of the parent emptied, its pairs put back into the others
             pr_load(&S, PMEM(j));
             int sh[3] = {-1, -1, -1};
@@ -422,7 +422,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             free(oa); free(aa); free(selA); free(selB); gf_free(&A); gf_free(&B);
         } else if (j >= 0) {   // a member with related pairs taken out (the nearest to a drawn pair, or drawn ones) and put back
             pr_load(&S, PMEM(j));
-            const int q = (int)(rlo * np + (rhi - rlo) * np * ((double)(rng_next(&rng) >> 11) * 0x1p-53));
+            const int q = (int)(rlo * np + (rhi - rlo) * np * rng_unit(&rng));
             const int nps = q < 2 ? 2 : q > np ? np : q;
             for (int i = 0; i < np; i++) ord[i] = picks[i];
             if (rng_next(&rng) & 1) {
@@ -456,7 +456,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         }
         // the infeasible pool takes no result of fewer routes than one below the best's
         if ((ex > 0 || wp > 0) && PI > 0 && (!filled || nr + 1 >= (int)(best0 / fixed))) ipool_offer(PI, n, ipool, ilen, iex, t, len + fixed * nr, ex, S.lam, itw, wp, S.mu);
-        if ((ex > 0 || wp > 0) && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
+        if ((ex > 0 || wp > 0) && (rshare >= 1 || rng_unit(&rng) < rshare))
             for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) { pr_prices(&S, f * S.lam, f * S.mu); pr_descend(&S); nr = pr_write(&S, t, &len, &ex, &wp); }
         if (ex == 0 && wp == 0) {
             const double c0 = len + fixed * nr;

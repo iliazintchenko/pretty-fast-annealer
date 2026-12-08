@@ -405,161 +405,69 @@ _lib.pfa_project_first.argtypes = _PJ + [_i32, _i32, ctypes.POINTER(ctypes.c_lon
 _lib.pfa_project_first.restype = ctypes.c_int
 _lib.pfa_project_decode.argtypes = _PJ[:7] + [_i32, _i32]
 _lib.pfa_project_decode.restype = ctypes.c_int
+_V, _L, _I, _D = ctypes.c_void_p, ctypes.c_long, ctypes.c_int, ctypes.c_double
+
+
+def _bind(pre, *entries):
+    """pfa_<pre>_<name>'s argtypes and, when given, restype, for each (name, argtypes[, restype])."""
+    for nm, a, *r in entries:
+        f = getattr(_lib, f"pfa_{pre}_{nm}")
+        f.argtypes = a
+        if r:
+            f.restype = r[0]
+
+
+# the walks of a class under the loop's lanes: new -> a handle; free, work, books (int64s out), best (the state out)
+_WALK = (("free", [_V]), ("work", [_V], _L), ("books", [_V, _i64]))
 # the permutation flow shop (flowshop.c): a walk of NEH, the insertion descent, kicks and folds
-_lib.pfa_flow_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_double]
-_lib.pfa_flow_new.restype = ctypes.c_void_p
-_lib.pfa_flow_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_flow_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_flow_work.restype = ctypes.c_long
-_lib.pfa_flow_books.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_flow_best.argtypes = [ctypes.c_void_p, _i32]
-_lib.pfa_flow_best.restype = ctypes.c_int
-_lib.pfa_flow_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_flow_slice.restype = ctypes.c_int
-_lib.pfa_flow_fold.argtypes = [ctypes.c_void_p, _i32]
-_lib.pfa_flow_fold.restype = ctypes.c_int
-_lib.pfa_flow_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
-_lib.pfa_flow_take.restype = ctypes.c_int
-_lib.pfa_flow_makespan.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32]
-_lib.pfa_flow_makespan.restype = ctypes.c_int
+_bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D], _V), *_WALK, ("best", [_V, _i32], _I), ("slice", [_V, _L], _I),
+      ("fold", [_V, _i32], _I), ("take", [_V, _i32, _I], _I), ("makespan", [_I, _I, _i32, _i32], _I))
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
-_lib.pfa_lop_new.argtypes = [ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_int]
-_lib.pfa_lop_new.restype = ctypes.c_void_p
-_lib.pfa_lop_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_lop_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_lop_work.restype = ctypes.c_long
-_lib.pfa_lop_books.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_lop_best.argtypes = [ctypes.c_void_p, _i32]
-_lib.pfa_lop_best.restype = ctypes.c_long
-_lib.pfa_lop_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_lop_slice.restype = ctypes.c_long
-_lib.pfa_lop_fold.argtypes = [ctypes.c_void_p, _i32]
-_lib.pfa_lop_fold.restype = ctypes.c_int
-_lib.pfa_lop_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_long]
-_lib.pfa_lop_take.restype = ctypes.c_int
+_bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
-_lib.pfa_steiner_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _u8, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i64, _i32, _i32,
-                                    ctypes.POINTER(ctypes.c_int)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
-_lib.pfa_steiner_reduce.restype = ctypes.c_int
-_lib.pfa_steiner_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _u8, ctypes.c_uint64, ctypes.c_double]   # n, m, u, v, w, terminal, seed, sigma
-_lib.pfa_steiner_new.restype = ctypes.c_void_p
-_lib.pfa_steiner_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_steiner_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_int]   # work, noise on the first state
-_lib.pfa_steiner_slice.restype = ctypes.c_double
-_lib.pfa_steiner_fold.argtypes = [ctypes.c_void_p, _u8, _u8, ctypes.c_long]
-_lib.pfa_steiner_fold.restype = ctypes.c_double
-_lib.pfa_steiner_state.argtypes = [ctypes.c_void_p, _u8]
-_lib.pfa_steiner_state.restype = ctypes.c_double
-_lib.pfa_steiner_best.argtypes = [ctypes.c_void_p, _u8]
-_lib.pfa_steiner_best.restype = ctypes.c_double
-_lib.pfa_steiner_mode.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]   # local kicks in 1/1000, moves on (bits)
-_lib.pfa_steiner_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_steiner_work.restype = ctypes.c_uint64
-_lib.pfa_steiner_books.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_steiner_tree.argtypes = [ctypes.c_void_p, _u8, _i32]
-_lib.pfa_steiner_tree.restype = ctypes.c_int
+_lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _i32, _i32, _i32, _i64, _i32, _i32,
+                                    ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
+_lib.pfa_steiner_reduce.restype = _I
+_bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _V),   # n, m, u, v, w, terminal, seed, sigma
+      ("free", [_V]), ("slice", [_V, _L, _I], _D),   # work, noise on the first state
+      ("fold", [_V, _u8, _u8, _L], _D), ("state", [_V, _u8], _D), ("best", [_V, _u8], _D),
+      ("mode", [_V, _I, _I]),   # local kicks in 1/1000, moves on (bits)
+      ("work", [_V], ctypes.c_uint64), ("books", [_V, _i64]), ("tree", [_V, _u8, _i32], _I))
 # bin packing (binpack.c): the overflow tabu search at k bins, drops at zero overflow, the fold of two packings
-_lib.pfa_bin_new.argtypes = [ctypes.c_int, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-_lib.pfa_bin_new.restype = ctypes.c_void_p
-_lib.pfa_bin_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_bin_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_bin_work.restype = ctypes.c_long
-_lib.pfa_bin_books.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_bin_best.argtypes = [ctypes.c_void_p, _i32]
-_lib.pfa_bin_best.restype = ctypes.c_int
-_lib.pfa_bin_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_bin_slice.restype = ctypes.c_int
-_lib.pfa_bin_fold.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int, ctypes.c_long]
-_lib.pfa_bin_fold.restype = ctypes.c_int
-_lib.pfa_bin_check.argtypes = [ctypes.c_int, _i32, ctypes.c_int, _i32]
-_lib.pfa_bin_check.restype = ctypes.c_int
-_u8 = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")
-_TT_DATA = [ctypes.c_int] * 5 + [_i32] * 7 + [_u8]
-_lib.pfa_tt_new.argtypes = _TT_DATA + [ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_long]
-_lib.pfa_tt_new.restype = ctypes.c_void_p
-_lib.pfa_tt_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_tt_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_tt_work.restype = ctypes.c_long
-_lib.pfa_tt_books.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_tt_best.argtypes = [ctypes.c_void_p, _i32, _i32]
-_lib.pfa_tt_best.restype = ctypes.c_long
-_lib.pfa_tt_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_tt_slice.restype = ctypes.c_long
-_lib.pfa_tt_fold.argtypes = [ctypes.c_void_p, _i32, _i32, ctypes.c_long]
-_lib.pfa_tt_fold.restype = ctypes.c_int
-_lib.pfa_tt_check.argtypes = _TT_DATA + [_i32, _i32]
-_lib.pfa_tt_check.restype = ctypes.c_long
-_EX_DATA = [ctypes.c_int] * 5 + [_i32] * 17 + [_u8, _u8, _i32]
-_lib.pfa_ex_new.argtypes = _EX_DATA + [ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_long]
-_lib.pfa_ex_new.restype = ctypes.c_void_p
-_lib.pfa_ex_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_ex_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_ex_work.restype = ctypes.c_long
-_lib.pfa_ex_books.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_ex_best.argtypes = [ctypes.c_void_p, _i32, _i32]
-_lib.pfa_ex_best.restype = ctypes.c_long
-_lib.pfa_ex_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_ex_slice.restype = ctypes.c_long
-_lib.pfa_ex_fold.argtypes = [ctypes.c_void_p, _i32, _i32, ctypes.c_long]
-_lib.pfa_ex_fold.restype = ctypes.c_int
-_lib.pfa_ex_check.argtypes = _EX_DATA + [_i32, _i32]
-_lib.pfa_ex_check.restype = ctypes.c_long
+_bind("bin", ("new", [_I, _i32, _I, ctypes.c_uint64] + [_I] * 5, _V), *_WALK, ("best", [_V, _i32], _I), ("slice", [_V, _L], _I),
+      ("fold", [_V, _i32, _I, _L], _I), ("check", [_I, _i32, _I, _i32], _I))
+_u8n = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")   # any shape
+# course and exam timetabling (timetable.c, exams.c): the data, then the annealing's walk, its fold and the check
+for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i32] * 17 + [_u8n, _u8n, _i32])):
+    _bind(_p, ("new", _data + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
+          ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", _data + [_i32, _i32], _L))
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
-_lib.pfa_uflp_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int]   # n, m, f, c, ord, seed, tenure
-_lib.pfa_uflp_new.restype = ctypes.c_void_p
-_lib.pfa_uflp_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_uflp_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_uflp_work.restype = ctypes.c_long
-_lib.pfa_uflp_cost.argtypes = [ctypes.c_void_p]
-_lib.pfa_uflp_cost.restype = ctypes.c_long
-_lib.pfa_uflp_best.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-_lib.pfa_uflp_best.restype = ctypes.c_long
-_lib.pfa_uflp_state.argtypes = [ctypes.c_void_p, _u8, _i64]
-_lib.pfa_uflp_books.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_uflp_flip.argtypes = [ctypes.c_void_p, ctypes.c_int]
-_lib.pfa_uflp_flip.restype = ctypes.c_int
-_lib.pfa_uflp_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_uflp_slice.restype = ctypes.c_long
-_lib.pfa_uflp_sparse.argtypes = [ctypes.c_void_p, ctypes.c_int]
-_lib.pfa_uflp_sparse.restype = None
-_lib.pfa_uflp_swapon.argtypes = [ctypes.c_void_p]   # the swap on a locate walk; for the tests, a swap's delta and a load
-_lib.pfa_uflp_sdelta.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
-_lib.pfa_uflp_sdelta.restype = ctypes.c_long
-_lib.pfa_uflp_load.argtypes = [ctypes.c_void_p, _u8]
-_lib.pfa_uflp_kick.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]   # locate's kick move (UFLP_KICK): kmin, kmax; L returned
-_lib.pfa_uflp_kick.restype = ctypes.c_int
-_lib.pfa_uflp_descend.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]   # the descent after a kick: stall, cap
-_lib.pfa_uflp_descend.restype = ctypes.c_long
-_lib.pfa_uflp_stop.argtypes = [ctypes.c_void_p, ctypes.c_long]   # the fold move's work limit
-_lib.pfa_uflp_fold.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]   # the fold: b, groups, taken
-_lib.pfa_uflp_fold.restype = ctypes.c_long
-_lib.pfa_uflp_random.argtypes = [ctypes.c_void_p]   # a random open set loaded
+_lib.pfa_uflp_new.argtypes = [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I]   # n, m, f, c, ord, seed, tenure
+_lib.pfa_uflp_new.restype = _V
+_bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V, _u8n, _i64]), ("flip", [_V, _I], _I),
+      ("slice", [_V, _L], _L), ("sparse", [_V, _I], None),
+      ("swapon", [_V]),   # the swap on a locate walk; for the tests, a swap's delta and a load
+      ("sdelta", [_V, _I, _I], _L), ("load", [_V, _u8n]),
+      ("kick", [_V, _I, _I], _I),   # locate's kick move (UFLP_KICK): kmin, kmax; L returned
+      ("descend", [_V, _I, _I], _L),   # the descent after a kick: stall, cap
+      ("stop", [_V, _L]),   # the fold move's work limit
+      ("fold", [_V, _V, _V, _V], _L),   # the fold: b, groups, taken
+      ("random", [_V]))   # a random open set loaded
 # the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
-_lib.pfa_pmed_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int]   # ..., seed, p, tenure
-_lib.pfa_pmed_new.restype = ctypes.c_void_p
-_lib.pfa_pmed_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_pmed_slice.restype = ctypes.c_long
-_lib.pfa_pmed_swap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_long)]
-_lib.pfa_pmed_swap.restype = ctypes.c_int
-_lib.pfa_pmed_state.argtypes = [ctypes.c_void_p, _u8, _i64, _i64]
+_bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure
+      ("slice", [_V, _L], _L), ("swap", [_V, _I, _I, ctypes.POINTER(_L)], _I), ("state", [_V, _u8n, _i64, _i64]))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
-_V = ctypes.c_void_p
-_lib.pfa_cflp_new.argtypes = [ctypes.c_int, ctypes.c_int, _i64, _i64, _i64, _i64, _i32, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
-                              ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_double]   # n, m, f, s, d, c, near, K, Ks, rnear CSR, byf, seed, tenure, target
-_lib.pfa_cflp_new.restype = _V
-for _nm, _a, _r in (("free", [_V], None), ("work", [_V], ctypes.c_long), ("best", [_V, _V], ctypes.c_long), ("books", [_V, _V], None),
-                    ("stop", [_V, ctypes.c_long], None), ("load", [_V, _i32], None), ("random", [_V], None),
-                    ("slice", [_V, ctypes.c_long], ctypes.c_long), ("descend", [_V, ctypes.c_int, ctypes.c_int], ctypes.c_long),
-                    ("kick", [_V, ctypes.c_int, ctypes.c_int], ctypes.c_int), ("fold", [_V, _i32, _V, _V], ctypes.c_double)):
-    getattr(_lib, "pfa_cflp_" + _nm).argtypes = _a; getattr(_lib, "pfa_cflp_" + _nm).restype = _r
-_lib.pfa_cflms_new.argtypes = [ctypes.c_int, ctypes.c_int, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int]   # ..., seed, tenure, exact solves a step
-_lib.pfa_cflms_new.restype = _V
-for _nm, _a, _r in (("free", [_V], None), ("work", [_V], ctypes.c_long), ("best", [_V, _V], ctypes.c_double), ("load", [_V, _u8], None),
-                    ("random", [_V], None), ("flows", [_V, _u8, _i64], ctypes.c_double), ("stop", [_V, ctypes.c_long], None),
-                    ("slice", [_V, ctypes.c_long], ctypes.c_double), ("descend", [_V, ctypes.c_int, ctypes.c_int], ctypes.c_double),
-                    ("kick", [_V, ctypes.c_int, ctypes.c_int], ctypes.c_int)):
-    getattr(_lib, "pfa_cflms_" + _nm).argtypes = _a; getattr(_lib, "pfa_cflms_" + _nm).restype = _r
+_bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
+      # n, m, f, s, d, c, near, K, Ks, rnear CSR, byf, seed, tenure, target
+      ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _L), ("books", [_V, _V], None), ("stop", [_V, _L], None),
+      ("load", [_V, _i32], None), ("random", [_V], None), ("slice", [_V, _L], _L), ("descend", [_V, _I, _I], _L),
+      ("kick", [_V, _I, _I], _I), ("fold", [_V, _i32, _V, _V], _D))
+_bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, tenure, exact solves a step
+      ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _D), ("load", [_V, _u8n], None), ("random", [_V], None),
+      ("flows", [_V, _u8n, _i64], _D), ("stop", [_V, _L], None), ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
+      ("kick", [_V, _I, _I], _I))
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, ctypes.c_uint64, ctypes.c_int,
@@ -1127,6 +1035,75 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
                      lanes=[dict(opened=lo[1 + 4 * k], work=lo[2 + 4 * k], fall_at=lo[3 + 4 * k], falls=lo[4 + 4 * k],
                                  share=sum(mv[i]["share"] for i in range(k * n, (k + 1) * n))) for k in range(nl)])
     return box["e"], box["x"]
+
+
+def _check_budget(num_steps, seed, cpu_limit):
+    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
+        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+
+
+def _clock(unit, cpu_limit, t0):
+    """_drive's unit, and with cpu_limit > 0 its end (process CPU since t0) read after each sixteenth of a nominal second."""
+    return dict(unit=float(unit), end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
+                piece=unit / 16 if cpu_limit > 0 else 0)
+
+
+def _walk_books(hs, books, keys, size=0):
+    """Each native walk's books (int64s, `size` of them, default one per key) as a dict."""
+    out = []
+    for h in hs:
+        b = np.zeros(size or len(keys), dtype=np.int64); books(h, b)
+        out.append(dict(zip(keys, map(int, b))))
+    return out
+
+
+def _lane(pre, hs, owns, h, best, fold=None, take=None):
+    """A native walk h of pfa_<pre>_* as a lane's moves for _drive: slices of its search and, with fold(h, e, x, left), of
+    folds with the run's best. best(h) -> (energy, state); take(h, state, energy) -> taken, the state offered as int32."""
+    hs.append(h); owns.append(np.inf)
+    i = len(hs) - 1
+    work, slice_ = getattr(_lib, f"pfa_{pre}_work"), getattr(_lib, f"pfa_{pre}_slice")
+
+    def out(e, x, w0):
+        b, bx = best(h)
+        owns[i] = min(owns[i], float(b))
+        w = int(work(h) - w0)
+        return (float(b), bx, w) if b < e else (e, x, w)
+
+    def walk(e, x, rng, left):
+        w0 = work(h)
+        slice_(h, max(1, int(left)))
+        return out(e, x, w0)
+
+    def folded(e, x, rng, left):
+        w0 = work(h)
+        fold(h, e, x, max(1, int(left)))
+        return out(e, x, w0)
+
+    def taken(e, x, rng):
+        if x is None:
+            return False, 0
+        t = take(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
+        if t:
+            owns[i] = min(owns[i], float(e))
+        return bool(t), 0
+
+    mv = [_Move(walk, take=taken if take else None, cut=True, own=lambda: owns[i])]
+    if fold:
+        mv.append(_Move(folded, cut=True, own=lambda: owns[i]))
+    return mv
+
+
+def _perm_fold(pre):
+    """flowshop's and lop's fold: folds with the run's best until `left` is spent, the walk's slice once they take nothing."""
+    work, slice_, fold = (getattr(_lib, f"pfa_{pre}_{nm}") for nm in ("work", "slice", "fold"))
+
+    def go(h, e, x, left):
+        w0 = work(h)
+        while work(h) - w0 < left:
+            if x is None or not fold(h, np.ascontiguousarray(x, dtype=np.int32)):
+                slice_(h, left - (work(h) - w0))
+    return go
 
 
 def _pool_step(problem, restarts):
@@ -3824,7 +3801,41 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     return problem.best()
 
 
-class _Shop:
+class _Relink:
+    """Path relinking over a native pool (pfa_<pre>_relink_*: shop.c's, fjsp.c's) as a cut move of the loop: R the restart
+    object, cost the pool's makespans, budget the restarts to make, in pulls of `pull`."""
+    pre, R, cost, restarts, budget, pull, seeded = "shop", None, None, 0, 0, 10, -1
+
+    def _f(self, nm):
+        return getattr(_lib, f"pfa_{self.pre}_relink_{nm}")
+
+    def relink_go(self, energy, state, rng, left):
+        """A slice of the relink: restarts until the clock has counted `left` more (a restart stopped midway resumes at
+        the next slice) or the budget's last restart has ended. Restarts come in pulls of `pull`, each seeded from the
+        run's stream; a run makes exactly `budget` restarts. Returns the pool's best makespan, state and the work."""
+        work = self._f("work")
+        w0 = work(self.R)
+        until = w0 + max(1, int(left))
+        while self.restarts < self.budget and work(self.R) < until:
+            if self.restarts % self.pull == 0 and self.seeded != self.restarts and not self._f("busy")(self.R):
+                self._f("seed")(self.R, int(rng.integers(1, 2**63)))   # a pull begins
+                self.seeded = self.restarts
+            k = min(self.budget - self.restarts, self.pull - self.restarts % self.pull)   # to the pull's end at most
+            self.restarts += self._f("run")(self.R, k, until)
+        c = int(self.cost.min())
+        return (float(c) if c < 0x7fffffff else np.inf), state, int(work(self.R) - w0)
+
+    def relink_take(self, energy, state, rng):
+        """The hand-over: another move's schedule (state), when lower than the pool's best, is offered to the pool by its
+        rule for a newcomer; declined otherwise. Returns (taken, work)."""
+        if state is None or not energy < float(self.cost.min()):
+            return False, 0
+        w0 = self._f("work")(self.R)
+        taken = self._f("offer")(self.R, np.ascontiguousarray(state, dtype=np.int32), int(energy))
+        return bool(taken), int(self._f("work")(self.R) - w0)
+
+
+class _Shop(_Relink):
     """A job-shop problem as the kernel sees it: operations j*m + i, the pool of machine orders."""
 
     def __init__(self, machines, durations, P):
@@ -3844,30 +3855,6 @@ class _Shop:
     def relink_open(self):
         """Open the relink's restart object over the pool (relink_go seeds it once per pull)."""
         self.R = _lib.pfa_shop_relink_new(self.n, self.m, self.mach, self.dur, SHOP_CUTOFF, self.P, self.pool, self.cost, self.dm)
-
-    def relink_go(self, energy, state, rng, left):
-        """A slice of the relink: restarts until the clock has counted `left` more (a restart stopped midway resumes at
-        the next slice) or the budget's last restart has ended. Restarts come in pulls of `pull`, each seeded from the
-        run's stream; a run makes exactly `budget` restarts. Returns the pool's best makespan, state and the work."""
-        w0 = _lib.pfa_shop_relink_work(self.R)
-        until = w0 + max(1, int(left))
-        while self.restarts < self.budget and _lib.pfa_shop_relink_work(self.R) < until:
-            if self.restarts % self.pull == 0 and self.seeded != self.restarts and not _lib.pfa_shop_relink_busy(self.R):
-                _lib.pfa_shop_relink_seed(self.R, int(rng.integers(1, 2**63)))   # a pull begins
-                self.seeded = self.restarts
-            k = min(self.budget - self.restarts, self.pull - self.restarts % self.pull)   # to the pull's end at most
-            self.restarts += _lib.pfa_shop_relink_run(self.R, k, until)
-        c = int(self.cost.min())
-        return (float(c) if c < 0x7fffffff else np.inf), state, int(_lib.pfa_shop_relink_work(self.R) - w0)
-
-    def relink_take(self, energy, state, rng):
-        """The hand-over: another move's schedule (state), when lower than the pool's best, is offered to the pool by its
-        rule for a newcomer; declined otherwise. Returns (taken, work)."""
-        if state is None or not energy < float(self.cost.min()):
-            return False, 0
-        w0 = _lib.pfa_shop_relink_work(self.R)
-        taken = _lib.pfa_shop_relink_offer(self.R, np.ascontiguousarray(state, dtype=np.int32), int(energy))
-        return bool(taken), int(_lib.pfa_shop_relink_work(self.R) - w0)
 
     def relink_close(self):
         _lib.pfa_shop_relink_free(self.R)
@@ -3936,30 +3923,12 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     pool, cost, dm = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32), np.zeros(P * P, dtype=np.int64)
     R = _lib.pfa_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost, dm, FJSP_REASSIGN)
     rng = np.random.default_rng(seed)
-    box = {"restarts": 0, "seeded": -1}
-    pull, t0 = min(10, num_steps), time.process_time()
-
-    def go(energy, state, rng, left):   # shop()'s relink_go
-        w0 = _lib.pfa_fjsp_relink_work(R)
-        until = w0 + max(1, int(left))
-        while box["restarts"] < num_steps and _lib.pfa_fjsp_relink_work(R) < until:
-            if box["restarts"] % pull == 0 and box["seeded"] != box["restarts"] and not _lib.pfa_fjsp_relink_busy(R):
-                _lib.pfa_fjsp_relink_seed(R, int(rng.integers(1, 2**63)))
-                box["seeded"] = box["restarts"]
-            k = min(num_steps - box["restarts"], pull - box["restarts"] % pull)
-            box["restarts"] += _lib.pfa_fjsp_relink_run(R, k, until)
-        c = int(cost.min())
-        return (float(c) if c < 0x7fffffff else np.inf), state, int(_lib.pfa_fjsp_relink_work(R) - w0)
-
-    def take(energy, state, rng):
-        if state is None or not energy < float(cost.min()):
-            return False, 0
-        w0 = _lib.pfa_fjsp_relink_work(R)
-        return bool(_lib.pfa_fjsp_relink_offer(R, np.ascontiguousarray(state, dtype=np.int32), int(energy))), int(_lib.pfa_fjsp_relink_work(R) - w0)
-
+    rl = _Relink()
+    rl.pre, rl.R, rl.cost, rl.budget, rl.pull = "fjsp", R, cost, num_steps, min(10, num_steps)
+    t0 = time.process_time()
     try:
-        _drive((np.inf, None, 0), [_Move(go, take=take, cut=True)], 2**63, rng, unit=SHOP_UNIT,
-               end=lambda: box["restarts"] >= num_steps or (cpu_limit > 0 and time.process_time() - t0 >= cpu_limit),
+        _drive((np.inf, None, 0), [_Move(rl.relink_go, take=rl.relink_take, cut=True)], 2**63, rng, unit=SHOP_UNIT,
+               end=lambda: rl.restarts >= num_steps or (cpu_limit > 0 and time.process_time() - t0 >= cpu_limit),
                piece=SHOP_UNIT / 16 if cpu_limit > 0 else 0)
         st = np.zeros(4, dtype=np.int64)
         _lib.pfa_fjsp_relink_stats(R, st)
@@ -4981,59 +4950,24 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
         raise ValueError("p must be an n x m array with at least two jobs and one machine")
     if P.dtype.kind not in "iu" or (P < 0).any() or P.sum(axis=0).max() * P.shape[1] >= 2**31:
         raise ValueError("p must hold non-negative integers whose makespans stay below 2^31")
-    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
-        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    _check_budget(num_steps, seed, cpu_limit)
     n, m = P.shape
     pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
     t0 = time.process_time()
     hs, owns = [], []
 
+    def best(h):
+        bx = np.empty(n, dtype=np.int32); return _lib.pfa_flow_best(h, bx), bx
+
     def lane(k):   # a walk of seed + k * 2^32: the kick move, and with FLOW_FOLD the fold move
         h = _lib.pfa_flow_new(n, m, pf, int(seed) + (int(k) << 32), FLOW_D, FLOW_TP)
-        hs.append(h); owns.append(np.inf)
-        i = len(hs) - 1
-
-        def out(e, x, w0):
-            bx = np.empty(n, dtype=np.int32); b = _lib.pfa_flow_best(h, bx)
-            owns[i] = min(owns[i], float(b))
-            work = int(_lib.pfa_flow_work(h) - w0)
-            return (float(b), bx, work) if b < e else (e, x, work)
-
-        def kick(e, x, rng, left):
-            w0 = _lib.pfa_flow_work(h)
-            _lib.pfa_flow_slice(h, max(1, int(left)))
-            return out(e, x, w0)
-
-        def fold(e, x, rng, left):   # folds with the run's best until the slice is spent; kicks once they take nothing out
-            w0, left = _lib.pfa_flow_work(h), max(1, int(left))
-            while _lib.pfa_flow_work(h) - w0 < left:
-                if x is None or not _lib.pfa_flow_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
-                    _lib.pfa_flow_slice(h, left - (_lib.pfa_flow_work(h) - w0))
-            return out(e, x, w0)
-
-        def take(e, x, rng):
-            if x is None:
-                return False, 0
-            t = _lib.pfa_flow_take(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
-            if t:
-                owns[i] = min(owns[i], float(e))
-            return bool(t), 0
-
-        mv = [_Move(kick, take=take if k == 0 else None, cut=True, own=lambda: owns[i])]
-        if FLOW_FOLD:
-            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
-        return mv
+        return _lane("flow", hs, owns, h, best, _perm_fold("flow") if FLOW_FOLD else None, _lib.pfa_flow_take if k == 0 else None)
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
-                      unit=float(FLOW_UNIT), books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
-                      piece=FLOW_UNIT / 16 if cpu_limit > 0 else 0,
-                      lanes=lane if FLOW_LANES else None)
-        walks = []
-        for g in hs:
-            b4 = np.zeros(4, dtype=np.int64); _lib.pfa_flow_books(g, b4)
-            walks.append(dict(kicks=int(b4[0]), folds=int(b4[1]), fold_falls=int(b4[2]), work=int(b4[3])))
+                      books=log, lanes=lane if FLOW_LANES else None, **_clock(FLOW_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_flow_books, ("kicks", "folds", "fold_falls", "work"))
     finally:
         for g in hs:
             _lib.pfa_flow_free(g)
@@ -5082,8 +5016,7 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
         raise ValueError("a must be an n x n array with n >= 2")
     if A.dtype.kind not in "iu" or np.abs(A).max() >= 2**30 or float(np.abs(A).max()) * A.shape[0] ** 2 >= 2**62:
         raise ValueError("a must hold integers below 2^30 in magnitude whose sums stay below 2^62")
-    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
-        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    _check_budget(num_steps, seed, cpu_limit)
     n = A.shape[0]
     A = A.astype(np.int64)
     np.fill_diagonal(A, 0)
@@ -5093,53 +5026,19 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     t0 = time.process_time()
     hs, owns = [], []
 
+    def best(h):
+        bx = np.empty(n, dtype=np.int32); return _lib.pfa_lop_best(h, bx), bx
+
     def lane(k):   # a walk of seed + k * 2^32: the kick move, and the fold move with LOP_FOLD
         h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP)
-        hs.append(h); owns.append(np.inf)
-        i = len(hs) - 1
-
-        def out(e, x, w0):
-            bx = np.empty(n, dtype=np.int32); b = _lib.pfa_lop_best(h, bx)
-            owns[i] = min(owns[i], float(b))
-            work = int(_lib.pfa_lop_work(h) - w0)
-            return (float(b), bx, work) if b < e else (e, x, work)
-
-        def kick(e, x, rng, left):
-            w0 = _lib.pfa_lop_work(h)
-            _lib.pfa_lop_slice(h, max(1, int(left)))
-            return out(e, x, w0)
-
-        def fold(e, x, rng, left):   # folds with the run's best until the slice is spent; kicks once they take nothing out
-            w0, left = _lib.pfa_lop_work(h), max(1, int(left))
-            while _lib.pfa_lop_work(h) - w0 < left:
-                if x is None or not _lib.pfa_lop_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
-                    _lib.pfa_lop_slice(h, left - (_lib.pfa_lop_work(h) - w0))
-            return out(e, x, w0)
-
-        def take(e, x, rng):
-            if x is None:
-                return False, 0
-            t = _lib.pfa_lop_take(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
-            if t:
-                owns[i] = min(owns[i], float(e))
-            return bool(t), 0
-
-        mv = [_Move(kick, take=take if k == 0 else None, cut=True, own=lambda: owns[i])]
-        if LOP_FOLD:
-            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
-        return mv
+        return _lane("lop", hs, owns, h, best, _perm_fold("lop") if LOP_FOLD else None, _lib.pfa_lop_take if k == 0 else None)
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
                       target=None if target is None else float(total - int(target)),
-                      unit=float(LOP_UNIT), books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
-                      piece=LOP_UNIT / 16 if cpu_limit > 0 else 0,
-                      lanes=lane if LOP_LANES else None)
-        walks = []
-        for g in hs:
-            b4 = np.zeros(4, dtype=np.int64); _lib.pfa_lop_books(g, b4)
-            walks.append(dict(kicks=int(b4[0]), folds=int(b4[1]), fold_falls=int(b4[2]), work=int(b4[3])))
+                      books=log, lanes=lane if LOP_LANES else None, **_clock(LOP_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_lop_books, ("kicks", "folds", "fold_falls", "work"))
     finally:
         for g in hs:
             _lib.pfa_lop_free(g)
@@ -5213,8 +5112,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         raise ValueError("sizes must be a non-empty 1-d array of integers")
     if C < 1 or (w < 1).any() or (w > C).any() or int(w.sum()) >= 2**31:
         raise ValueError("sizes must lie in 1 .. capacity and sum below 2^31")
-    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
-        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    _check_budget(num_steps, seed, cpu_limit)
     n = w.size
     wf = np.ascontiguousarray(w, dtype=np.int32)
     bound = _bin_bound(wf, C)
@@ -5222,49 +5120,30 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     t0 = time.process_time()
     hs, owns = [], []
 
+    def best(h):
+        bx = np.empty(n, dtype=np.int32); return _lib.pfa_bin_best(h, bx), bx
+
+    def fold(h, e, x, left):   # the fold with the run's best, then the tabu search for the rest of the slice
+        w0 = _lib.pfa_bin_work(h)
+        if x is not None:
+            _lib.pfa_bin_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(e), left)
+        r = left - (_lib.pfa_bin_work(h) - w0)
+        if r > 0:
+            _lib.pfa_bin_slice(h, r)
+
     def lane(k):   # a walk of seed + k * 2^32: the tabu search, and with BIN_FOLD the fold
         h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0), int(goal), BIN_PACK)
-        hs.append(h); owns.append(np.inf)
-        i = len(hs) - 1
-
-        def out(e, x, w0):
-            bx = np.empty(n, dtype=np.int32); b = _lib.pfa_bin_best(h, bx)
-            owns[i] = min(owns[i], float(b))
-            work = int(_lib.pfa_bin_work(h) - w0)
-            return (float(b), bx, work) if b < e else (e, x, work)
-
-        def walk(e, x, rng, left):
-            w0 = _lib.pfa_bin_work(h)
-            _lib.pfa_bin_slice(h, max(1, int(left)))
-            return out(e, x, w0)
-
-        def fold(e, x, rng, left):
-            w0, left = _lib.pfa_bin_work(h), max(1, int(left))
-            if x is not None:
-                _lib.pfa_bin_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(e), left)
-            r = left - (_lib.pfa_bin_work(h) - w0)
-            if r > 0:
-                _lib.pfa_bin_slice(h, r)
-            return out(e, x, w0)
-
-        mv = [_Move(walk, cut=True, own=lambda: owns[i])]
-        if BIN_FOLD:
-            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
-        return mv
+        return _lane("bin", hs, owns, h, best, fold if BIN_FOLD else None)
 
     log = {}
     try:
         h0 = lane(0)
-        bx = np.empty(n, dtype=np.int32); b0 = _lib.pfa_bin_best(hs[0], bx)
-        e, x = float(b0), bx
+        b0, x = best(hs[0])
+        e = float(b0)
         if e > goal:
-            e, x = _drive((e, x, int(_lib.pfa_bin_work(hs[0]))), h0, int(num_steps), None, target=goal, unit=float(BIN_UNIT),
-                          books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
-                          lanes=lane if BIN_LANES else None, piece=BIN_UNIT / 16 if cpu_limit > 0 else 0)
-        walks = []
-        for g in hs:
-            b7 = np.zeros(7, dtype=np.int64); _lib.pfa_bin_books(g, b7)
-            walks.append(dict(zip(("iterations", "drops", "folds", "fold_kept", "work", "bins", "overflow"), map(int, b7))))
+            e, x = _drive((e, x, int(_lib.pfa_bin_work(hs[0]))), h0, int(num_steps), None, target=goal, books=log,
+                          lanes=lane if BIN_LANES else None, **_clock(BIN_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_bin_books, ("iterations", "drops", "folds", "fold_kept", "work", "bins", "overflow"))
     finally:
         for g in hs:
             _lib.pfa_bin_free(g)
@@ -5277,6 +5156,22 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     if books is not None:
         books.update(bound=bound, spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
     return k, x.astype(np.int64)
+
+
+def _tt_best(pre, n):   # timetable()'s and exams()'s best: (penalty, (period, room) per entry)
+    def best(h):
+        bp, br = np.empty(n, dtype=np.int32), np.empty(n, dtype=np.int32)
+        return getattr(_lib, f"pfa_{pre}_best")(h, bp, br), (bp, br)
+    return best
+
+
+def _tt_fold(pre):   # their fold with the run's best (its walk's slice before there is one)
+    def fold(h, e, x, left):
+        if x is None:
+            getattr(_lib, f"pfa_{pre}_slice")(h, left)
+        else:
+            getattr(_lib, f"pfa_{pre}_fold")(h, x[0], x[1], left)
+    return fold
 
 
 TT_T0 = 4.0             # the first annealing cycle's temperature at its start and end (units of the soft penalty)
@@ -5337,8 +5232,7 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
             raise ValueError("unavailable pairs must be (course, period) within range")
         avail[u[:, 0], u[:, 1]] = 0
     avail = np.ascontiguousarray(avail.ravel())
-    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
-        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    _check_budget(num_steps, seed, cpu_limit)
     L = int(nl.sum())
     data = (C, R, D, H, len(qs), tid, nl, mwd, st, cap, q_off, q_c, avail)
     goal = 0 if target is None else int(target)
@@ -5348,48 +5242,17 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
 
     def lane(k):   # a walk of seed + k * 2^32: the annealing, and with TT_FOLD the fold
         h = _lib.pfa_tt_new(*data, int(seed) + (int(k) << 32), TT_T0, TT_T1, TT_TR, TT_KEMPE, max(1, int(TT_CYCLE * horizon)))
-        hs.append(h); owns.append(np.inf)
-        i = len(hs) - 1
-
-        def out(e, x, w0):
-            bp, br = np.empty(L, dtype=np.int32), np.empty(L, dtype=np.int32)
-            b = _lib.pfa_tt_best(h, bp, br)
-            owns[i] = min(owns[i], float(b))
-            work = int(_lib.pfa_tt_work(h) - w0)
-            return (float(b), (bp, br), work) if b < e else (e, x, work)
-
-        def walk(e, x, rng, left):
-            w0 = _lib.pfa_tt_work(h)
-            _lib.pfa_tt_slice(h, max(1, int(left)))
-            return out(e, x, w0)
-
-        def fold(e, x, rng, left):
-            w0 = _lib.pfa_tt_work(h)
-            if x is None:
-                _lib.pfa_tt_slice(h, max(1, int(left)))
-            else:
-                _lib.pfa_tt_fold(h, x[0], x[1], max(1, int(left)))
-            return out(e, x, w0)
-
-        mv = [_Move(walk, cut=True, own=lambda: owns[i])]
-        if TT_FOLD:
-            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
-        return mv
+        return _lane("tt", hs, owns, h, _tt_best("tt", L), _tt_fold("tt") if TT_FOLD else None)
 
     log = {}
     try:
         h0 = lane(0)
-        bp, br = np.empty(L, dtype=np.int32), np.empty(L, dtype=np.int32)
-        e = float(_lib.pfa_tt_best(hs[0], bp, br))
-        x = (bp, br)
+        e, x = _tt_best("tt", L)(hs[0])
+        e = float(e)
         if e > goal:
-            e, x = _drive((e, x, int(_lib.pfa_tt_work(hs[0]))), h0, int(num_steps), None, target=float(goal), unit=float(TT_UNIT),
-                          books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
-                          lanes=lane if TT_LANES else None, piece=TT_UNIT / 16 if cpu_limit > 0 else 0)
-        walks = []
-        for g in hs:
-            b7 = np.zeros(7, dtype=np.int64); _lib.pfa_tt_books(g, b7)
-            walks.append(dict(zip(("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"), map(int, b7))))
+            e, x = _drive((e, x, int(_lib.pfa_tt_work(hs[0]))), h0, int(num_steps), None, target=float(goal), books=log,
+                          lanes=lane if TT_LANES else None, **_clock(TT_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_tt_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
     finally:
         for g in hs:
             _lib.pfa_tt_free(g)
@@ -5510,8 +5373,7 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     dcl = np.ascontiguousarray(dcl, dtype=np.int32)
     ND = int(dcl.max()) + 1
     w = np.ascontiguousarray([two_in_a_row, two_in_a_day, period_spread, mixed_durations, wl, kl], dtype=np.int32)
-    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
-        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    _check_budget(num_steps, seed, cpu_limit)
     data = (E, P, R, ND, G, size, dur, dcl, pday, pdur, ppen, cap, rpen, adj_off, adj, adjw, hc_off, hc_oth, hc_typ,
             g_of, g_off, g_mem, excl, large, w)
     goal = 0 if target is None else int(target)
@@ -5521,48 +5383,17 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
 
     def lane(k):   # a walk of seed + k * 2^32: the annealing, and with EX_FOLD the fold
         h = _lib.pfa_ex_new(*data, int(seed) + (int(k) << 32), EX_T0, EX_T1, EX_TR, EX_KEMPE, max(1, int(EX_CYCLE * horizon)))
-        hs.append(h); owns.append(np.inf)
-        i = len(hs) - 1
-
-        def out(e, x, w0):
-            bp, br = np.empty(E, dtype=np.int32), np.empty(E, dtype=np.int32)
-            b = _lib.pfa_ex_best(h, bp, br)
-            owns[i] = min(owns[i], float(b))
-            work = int(_lib.pfa_ex_work(h) - w0)
-            return (float(b), (bp, br), work) if b < e else (e, x, work)
-
-        def walk(e, x, rng, left):
-            w0 = _lib.pfa_ex_work(h)
-            _lib.pfa_ex_slice(h, max(1, int(left)))
-            return out(e, x, w0)
-
-        def fold(e, x, rng, left):
-            w0 = _lib.pfa_ex_work(h)
-            if x is None:
-                _lib.pfa_ex_slice(h, max(1, int(left)))
-            else:
-                _lib.pfa_ex_fold(h, x[0], x[1], max(1, int(left)))
-            return out(e, x, w0)
-
-        mv = [_Move(walk, cut=True, own=lambda: owns[i])]
-        if EX_FOLD:
-            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
-        return mv
+        return _lane("ex", hs, owns, h, _tt_best("ex", E), _tt_fold("ex") if EX_FOLD else None)
 
     log = {}
     try:
         h0 = lane(0)
-        bp, br = np.empty(E, dtype=np.int32), np.empty(E, dtype=np.int32)
-        e = float(_lib.pfa_ex_best(hs[0], bp, br))
-        x = (bp, br)
+        e, x = _tt_best("ex", E)(hs[0])
+        e = float(e)
         if e > goal:
-            e, x = _drive((e, x, int(_lib.pfa_ex_work(hs[0]))), h0, int(num_steps), None, target=float(goal), unit=float(EX_UNIT),
-                          books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
-                          lanes=lane if EX_LANES else None, piece=EX_UNIT / 16 if cpu_limit > 0 else 0)
-        walks = []
-        for g in hs:
-            b7 = np.zeros(7, dtype=np.int64); _lib.pfa_ex_books(g, b7)
-            walks.append(dict(zip(("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"), map(int, b7))))
+            e, x = _drive((e, x, int(_lib.pfa_ex_work(hs[0]))), h0, int(num_steps), None, target=float(goal), books=log,
+                          lanes=lane if EX_LANES else None, **_clock(EX_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_ex_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
     finally:
         for g in hs:
             _lib.pfa_ex_free(g)
@@ -5846,6 +5677,17 @@ def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     return cost, x
 
 
+def _offer(elite, size, c, s):
+    """(c, s) enters the elite if new and below the worst (or room); it replaces the nearest member not below it."""
+    if any(np.array_equal(s, es) for _, es in elite):
+        return
+    if len(elite) < size:
+        elite.append((c, s))
+    elif c < max(q[0] for q in elite):
+        j = min((k for k in range(len(elite)) if elite[k][0] >= c), key=lambda k: int(np.count_nonzero(elite[k][1] != s)))
+        elite[j] = (c, s)
+
+
 class _Locate:
     """A facility location problem as the kernel takes it: the opening costs f and the costs c (row i facility i,
     flattened) as int32, and ord, each city's facilities sorted by cost (stable: ties by index), city by city."""
@@ -5875,12 +5717,7 @@ class _Locate:
         """The tabu search under the one loop in lanes, until num_steps counted work over all lanes, cpu_limit seconds of
         process CPU (0: none) or the best at target (None: none); p > 0 runs the p-median's swap search instead.
         Returns (cost, open, books)."""
-        if num_steps < 1:
-            raise ValueError("num_steps must be at least 1")
-        if not 0 <= int(seed) < 2**32:
-            raise ValueError("seed must be in 0 .. 2^32 - 1")
-        if not 0 <= cpu_limit < np.inf:
-            raise ValueError("cpu_limit must be a finite number of seconds >= 0")
+        _check_budget(num_steps, seed, cpu_limit)
         n, m = self.n, self.m
         t0 = time.process_time()
         hs, owns = [], []   # the lanes' walks, and each lane's own best
@@ -5903,14 +5740,8 @@ class _Locate:
             i, elite, rr = len(hs) - 1, [], np.random.default_rng([int(seed), 7])
             ng, nt = ctypes.c_int(), ctypes.c_int()
 
-            def offer(c, s):   # enters if below the worst (or room) and new; it replaces the nearest member not below it
-                if any(np.array_equal(s, es) for _, es in elite):
-                    return
-                if len(elite) < UFLP_ELITE:
-                    elite.append((c, s))
-                elif c < max(q[0] for q in elite):
-                    j = min((k for k in range(len(elite)) if elite[k][0] >= c), key=lambda k: int(np.count_nonzero(elite[k][1] != s)))
-                    elite[j] = (c, s)
+            def offer(c, s):
+                _offer(elite, UFLP_ELITE, c, s)
 
             def got():
                 s = np.zeros(n, dtype=np.uint8); v = float(_lib.pfa_uflp_best(h, s.ctypes.data)); return v, s
@@ -5989,13 +5820,9 @@ class _Locate:
 
         books = {}
         try:
-            e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, unit=float(UFLP_UNIT * n * m), books=books,
-                          end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane,
-                          piece=UFLP_UNIT * n * m / 16 if cpu_limit > 0 else 0)
-            walks = []
-            for g in hs:
-                b4 = np.zeros(4, dtype=np.int64); _lib.pfa_uflp_books(g, b4)
-                walks.append(dict(steps=int(b4[0]), evals=int(b4[1]), work=int(b4[2])))
+            e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=books, lanes=lane,
+                          **_clock(UFLP_UNIT * n * m, cpu_limit, t0))
+            walks = _walk_books(hs, _lib.pfa_uflp_books, ("steps", "evals", "work"), 4)
         finally:
             for g in hs:
                 _lib.pfa_uflp_free(g)
@@ -6067,12 +5894,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         raise ValueError("demands must be positive")
     if int(s.sum()) < int(d.sum()) or (single_source and int(d.max()) > int(s.max())):
         raise ValueError("no feasible assignment: the capacities cannot hold the demand")
-    if num_steps < 1:
-        raise ValueError("num_steps must be at least 1")
-    if not 0 <= int(seed) < 2**32:
-        raise ValueError("seed must be in 0 .. 2^32 - 1")
-    if not 0 <= cpu_limit < np.inf:
-        raise ValueError("cpu_limit must be a finite number of seconds >= 0")
+    _check_budget(num_steps, seed, cpu_limit)
     n, m = c.shape
     f, s, d = (np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d))
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
@@ -6105,13 +5927,10 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         hs.append(h); owns.append(np.inf); return h, len(hs) - 1
 
     def walk(k):
-        h, i = opened(k)
-
-        def go(e, x, rng, left):
-            w0 = L("work")(h); L("slice")(h, max(1, int(left))); v, y = state(h)
-            owns[i] = min(owns[i], v)
-            return (v, y, int(L("work")(h) - w0)) if v < e else (e, x, int(L("work")(h) - w0))
-        return [_Move(go, cut=True, own=lambda: owns[i])]
+        h = new(k)
+        if not ss:
+            _lib.pfa_cflms_random(h)
+        return _lane(pre[4:-1], hs, owns, h, state)
 
     def kicker():
         h, i = opened(3)
@@ -6135,13 +5954,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         rr, ng, nt = np.random.default_rng([int(seed), 7]), ctypes.c_int(), ctypes.c_int()
 
         def offer(v, y):
-            if v == np.inf or any(np.array_equal(y, q) for _, q in elite):
-                return
-            if len(elite) < CFLP_ELITE:
-                elite.append((v, y))
-            elif v < max(q[0] for q in elite):
-                j = min((k for k in range(len(elite)) if elite[k][0] >= v), key=lambda k: int(np.count_nonzero(elite[k][1] != y)))
-                elite[j] = (v, y)
+            if v != np.inf:
+                _offer(elite, CFLP_ELITE, v, y)
 
         def folded(a, b, tried):
             _lib.pfa_cflp_load(h, a)
@@ -6211,9 +6025,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
 
     bk = {}
     try:
-        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, unit=float(CFLP_UNIT * n * m), books=bk,
-                      end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane,
-                      piece=CFLP_UNIT * n * m / 16 if cpu_limit > 0 else 0)
+        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=bk, lanes=lane,
+                      **_clock(CFLP_UNIT * n * m, cpu_limit, t0))
         if x is None:
             raise RuntimeError("no feasible state found within the budget")
         if not ss:
@@ -6287,12 +6100,7 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     T = np.unique(np.asarray(terminals))
     if T.dtype.kind not in "iu" or (len(T) and (T.min() < 0 or T.max() >= n)):
         raise ValueError("terminals must be vertices in 0 .. n - 1")
-    if num_steps < 1:
-        raise ValueError("num_steps must be at least 1")
-    if not 0 <= int(seed) < 2**32:
-        raise ValueError("seed must be in 0 .. 2^32 - 1")
-    if not 0 <= cpu_limit < np.inf:
-        raise ValueError("cpu_limit must be a finite number of seconds >= 0")
+    _check_budget(num_steps, seed, cpu_limit)
     if len(T) <= 1:
         return 0, np.zeros(0, dtype=np.int64)
     t0 = time.process_time()
@@ -6317,7 +6125,7 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     mm = mm.value
     ru, rv, rw = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].astype(np.float64)
     rterm = np.zeros(nn, dtype=np.uint8); rterm[vmap[T]] = 1
-    hs, owns, elite, walks = [], [], [], []
+    hs, owns, elite = [], [], []
     rr = np.random.default_rng([int(seed), 7])
 
     def handle(k):
@@ -6376,14 +6184,11 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
 
     info = {}
     try:
-        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, unit=float(STEINER_UNIT), books=info,
-                      end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane,
-                      piece=STEINER_UNIT / 16 if cpu_limit > 0 else 0)
+        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=info, lanes=lane,
+                      **_clock(STEINER_UNIT, cpu_limit, t0))
         out = np.zeros(max(nn, 1), dtype=np.int32)
         nte = _lib.pfa_steiner_tree(hs[0], x, out)
-        for g in hs:
-            b5 = np.zeros(5, dtype=np.int64); _lib.pfa_steiner_books(g, b5)
-            walks.append(dict(kicks=int(b5[0]), keypath=int(b5[1]), keyvertex=int(b5[2]), insert=int(b5[3]), work=int(b5[4])))
+        walks = _walk_books(hs, _lib.pfa_steiner_books, ("kicks", "keypath", "keyvertex", "insert", "work"))
     finally:
         for g in hs:
             _lib.pfa_steiner_free(g)

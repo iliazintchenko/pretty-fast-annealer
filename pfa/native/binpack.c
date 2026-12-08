@@ -429,7 +429,7 @@ void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trang
     B->keep = malloc(sizeof(int) * n); B->ov_items = malloc(sizeof(int) * n); B->tabu = calloc(n, sizeof(long));
     B->tmp = malloc(sizeof(int) * n); B->used = malloc(sizeof(int) * n); B->ord = malloc(sizeof(int) * n);
     for (int i = 0; i < n; i++) B->ord[i] = i;
-    for (int i = n - 1; i > 0; i--) { int r = rng_below(&B->rng, i + 1), t = B->ord[i]; B->ord[i] = B->ord[r]; B->ord[r] = t; }
+    rng_shuffle(&B->rng, B->ord, n);
     bin_sort_desc(B, B->ord, n);
     B->k = 0;
     for (int x = 0; x < n; x++) {

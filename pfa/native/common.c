@@ -7,6 +7,10 @@
 // xorshift64*: the state steps and the output is the state times the multiplier
 static inline uint64_t rng_next(uint64_t *s) { *s ^= *s >> 12; *s ^= *s << 25; *s ^= *s >> 27; return *s * 2685821657736338717ULL; }
 static inline int rng_below(uint64_t *s, int n) { return (int)(((rng_next(s) >> 32) * (uint64_t)n) >> 32); }   // in [0, n)
+static inline int rng_mod(uint64_t *s, int n) { return (int)((rng_next(s) >> 33) % (uint64_t)n); }   // in [0, n), by modulo
+static inline double rng_unit(uint64_t *s) { return (rng_next(s) >> 11) * (1.0 / 9007199254740992.0); }   // in [0, 1)
+static inline void rng_shuffle(uint64_t *s, int *a, int n) { for (int i = n - 1; i > 0; i--) { int j = rng_below(s, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }   // Fisher-Yates
+static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }   // union-find root, path halving
 // The work clocks' unit: memory traffic in sixteenths of a 64-byte line. A value read or written in the order of an
 // array is its part of a line (MEM_SEQ for 4 bytes, MEM_SEQ8 for 8), a value at a computed index is a whole line
 // (MEM_LINE).

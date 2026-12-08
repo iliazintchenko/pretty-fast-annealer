@@ -608,7 +608,7 @@ static int cd_lucky_horn(CD *S, int negative, uint64_t work_end) {
 }
 // 1 with a model (pfa_cd_model) if one of the lucky assignments satisfies the formula, 0 otherwise; which: 1 forward
 // false, 2 forward true, 3 backward false, 4 backward true, 5 negative Horn, 6 positive Horn. At level 0, nothing kept.
-// cd_lucky_until: given up once the count passes work_end (a pass given up is no assignment, and no later one is made).
+// Given up once the count passes work_end (a pass given up is no assignment, and no later one is made).
 static int cd_lucky_until(CD *S, int *which, uint64_t work_end) {
     assert(S->nlim == 0);
     if (!S->ok || cd_propagate(S) != CD_NONE) return 0;
@@ -625,7 +625,6 @@ static int cd_lucky_until(CD *S, int *which, uint64_t work_end) {
     }
     return 0;
 }
-int pfa_cd_lucky(CD *S, int *which) { return cd_lucky_until(S, which, UINT64_MAX); }
 
 // 1 with a model (pfa_cd_model), 0 if refuted under the assumptions (for good when there are none), -1 at a limit:
 // max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a time of wall_now (0: none;

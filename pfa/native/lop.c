@@ -82,7 +82,7 @@ void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, doub
     }
     for (int j = 0; j < n; j++) P->ord[j] = j;
     if (shuffle) {
-        for (int i = n - 1; i > 0; i--) { int r = rng_below(&P->rng, i + 1), t = P->ord[i]; P->ord[i] = P->ord[r]; P->ord[r] = t; }
+        rng_shuffle(&P->rng, P->ord, n);
     } else {
         for (int a = 1; a < n; a++) {   // insertion sort: decreasing sum, stable
             int x = P->ord[a], b = a;
