@@ -327,6 +327,8 @@ _lib.pfa_uflp_flip.argtypes = [ctypes.c_void_p, ctypes.c_int]
 _lib.pfa_uflp_flip.restype = ctypes.c_int
 _lib.pfa_uflp_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
 _lib.pfa_uflp_slice.restype = ctypes.c_long
+_lib.pfa_uflp_sparse.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_lib.pfa_uflp_sparse.restype = None
 _lib.pfa_uflp_swapon.argtypes = [ctypes.c_void_p]   # the swap on a locate walk; for the tests, a swap's delta and a load
 _lib.pfa_uflp_sdelta.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
 _lib.pfa_uflp_sdelta.restype = ctypes.c_long
@@ -3194,6 +3196,7 @@ UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, 
 UFLP_UNIT = 10                 # the loop's nominal second: UFLP_UNIT x n x m counted work, about ten passes over every city's list
 PMED_TMIN, PMED_TMAX = 5, 15   # the swap tabu's tenure, uniform in [PMED_TMIN, PMED_TMAX] steps
 UFLP_SWAP = 1                  # 1: locate's walks also take swaps (fi in, fr out); 0: the flip walk alone, as before the swap
+UFLP_SPARSE = 1                # 1: where m (2 n / open) < closed x open, the swap scan from the pairs the extra names (each city's list up to its second-nearest) plus the best opening and closing apart, a step's scan O(n + entries) instead of O(closed x open); 0: every pair
 UFLP_KICK = 1                  # 1: locate's lane 1 is the kick move (kicks and descents from the run's best); 0: as before the kick
 UFLP_KMIN, UFLP_KMAX = 7, 13   # the kick's length, uniform in [UFLP_KMIN, UFLP_KMAX] random moves
 UFLP_STALL, UFLP_CAP = 100, 5000   # a descent ends after UFLP_STALL steps without a new best, or at UFLP_CAP steps
@@ -3222,7 +3225,10 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     slice is spent; it shares the cycle with the walks by its own falls, as the lanes do, and the walks go on beside it
     (the walk of lane k is the walk HEAD opens as lane k - 1). UFLP_KICK = 0 gives locate as before the kick. The extra takes 8 n^2 bytes a walk, and the loop keeps up to LOOP_TABLE walks
     (lanes never close): up to 128 n^2 bytes, about 275 MiB at n = 1,500. UFLP_SWAP = 0 gives the flip walk alone, with
-    its memory.
+    its memory. With UFLP_SPARSE (the default) the swap scan, where it is the cheaper (2 m n < closed x
+    open^2: many open), reads the best swap from the best opening plus the best closing apart (exact where the extra is 0,
+    above it elsewhere) and the pairs the extra names, each city's sorted list up to its second-nearest open facility:
+    the same best change of cost as the scan of every pair (Resende and Werneck's sparse extra), ties drawn otherwise.
     It runs under the one loop in lanes: the loop opens a fresh walk (its own handle and seed, a new random open set)
     when the newest has gone without a fall of its own for as much counted work as it took to reach that fall, while
     the loop's table has room. No best passes between the lanes. Lanes never close: up to LOOP_TABLE walks share each
@@ -3337,6 +3343,7 @@ class _Locate:
         def kicker():   # the kick move: from the run's best, a kick and a descent, again until the slice's work is spent
             h = _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (3 << 32), UFLP_TMIN, UFLP_TMAX)
             _lib.pfa_uflp_swapon(h)
+            if UFLP_SPARSE: _lib.pfa_uflp_sparse(h, 1)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 
@@ -3361,6 +3368,7 @@ class _Locate:
                  _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), UFLP_TMIN, UFLP_TMAX))
             if not p and UFLP_SWAP:
                 _lib.pfa_uflp_swapon(h)
+                if UFLP_SPARSE: _lib.pfa_uflp_sparse(h, 1)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 

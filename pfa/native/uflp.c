@@ -35,7 +35,7 @@
 typedef struct {
     int n, m, tmin, tmax, nopen; const int *f, *c, *ord;
     unsigned char *open, *bopen, *start; int *i1, *i2, *aff, *sl; long *d1, *d2, *S, *tabu, *X;
-    long cost, best, step, work, evals; uint64_t rs;
+    long cost, best, step, work, evals; uint64_t rs; int sparse;
 } Uf;
 static uint64_t uf_rnd(Uf *u) { uint64_t r = u->rs; r ^= r >> 12; r ^= r << 25; r ^= r >> 27; u->rs = r; return r * 2685821657736338717ULL; }
 static int uf_below(Uf *u, int k) { return (int)((uf_rnd(u) >> 33) % (uint64_t)k); }
@@ -107,6 +107,7 @@ void pfa_uflp_swapon(void *h) {   // X allocated and the state reloaded from the
     if (!u->X || !u->sl) abort();   // never a silent flip walk: X NULL is how the walk means the swap off
     memcpy(u->start, u->open, u->n); uf_load(u, u->start);
 }
+void pfa_uflp_sparse(void *h, int on) { ((Uf *)h)->sparse = on; }   // the sparse swap scan on (UFLP_SPARSE)
 long pfa_uflp_sdelta(void *h, int fi, int fr) { return uf_sdelta((Uf *)h, fi, fr); }
 void pfa_uflp_load(void *h, const unsigned char *open) { Uf *u = h; uf_load(u, open); u->best = u->cost; memcpy(u->bopen, u->open, u->n); }
 // The move: tabu steps until the counted work has grown by `left` (one step at least; a step is never cut), the walk's
@@ -124,7 +125,35 @@ long pfa_uflp_slice(void *h, long left) {
             if (pick < 0 || d < bd) { pick = i; bd = d; ties = 1; }
             else if (d == bd && uf_below(u, ++ties) == 0) pick = i;   // ties: uniform
         }
-        if (u->X) {
+        // the sparse scan where it is the cheaper: a city's list up to d2 holds about 2 n / open entries, so m (2 n / open)
+        // entries against the closed x open pairs
+        if (u->X && u->sparse && 2.0 * u->m * n < (double)(n - u->nopen) * u->nopen * u->nopen) {   // the sparse swap scan (UFLP_SPARSE): a swap's change is A[fi] + B[fr] - X[fi, fr], with
+            // A = f - S over the closed and B = S - f over the open, and X >= 0 nonzero only where fi is nearer than d2 to a
+            // city whose nearest is fr; so the best swap is the better of the best A plus the best B (X taken as 0, exact
+            // where X is 0 and an upper bound elsewhere) and the pairs X names, found from each city's sorted list up to d2
+            long bA = UF_BIG, bB = UF_BIG, gA = UF_BIG, gB = UF_BIG; int iA = -1, iB = -1, jA = -1, jB = -1;
+            for (int i = 0; i < n; i++) {
+                int t = u->tabu[i] > u->step; long v; u->work++;
+                if (u->open[i]) { v = u->S[i] - u->f[i]; if (v < gB) { gB = v; jB = i; } if (!t && v < bB) { bB = v; iB = i; } }
+                else { v = (long)u->f[i] - u->S[i]; if (v < gA) { gA = v; jA = i; } if (!t && v < bA) { bA = v; iA = i; } }
+            }
+#define UF_CAND(fi_, fr_, d_, adm_) do { long d__ = (d_); if (adm_) { if (pick < 0 || d__ < bd) { pick = fi_; pr = fr_; bd = d__; ties = 1; } \
+                else if (d__ == bd && uf_below(u, ++ties) == 0) { pick = fi_; pr = fr_; } } } while (0)
+            if (iA >= 0 && iB >= 0) UF_CAND(iA, iB, bA + bB, 1);
+            if (jA >= 0 && jB >= 0 && (jA != iA || jB != iB)) UF_CAND(jA, jB, gA + gB, u->cost + gA + gB < u->best);
+            for (int j = 0; j < u->m; j++) {
+                int fr = u->i1[j]; long d2 = u->d2[j]; const int *o = u->ord + (long)j * n;
+                int tr = u->tabu[fr] > u->step;
+                for (int k = 0; k < n; k++) {
+                    int fi = o[k]; u->work++;
+                    if (u->c[(long)fi * u->m + j] >= d2) break;
+                    if (u->open[fi]) continue;
+                    long d = uf_sdelta(u, fi, fr); u->evals++;
+                    UF_CAND(fi, fr, d, !((tr || u->tabu[fi] > u->step) && u->cost + d >= u->best));
+                }
+            }
+#undef UF_CAND
+        } else if (u->X) {
             int no = 0, nc = 0, *op = u->sl, *cl = u->sl + n;
             for (int i = 0; i < n; i++) { if (u->open[i]) op[no++] = i; else cl[nc++] = i; } u->work += n;
             for (int a = 0; a < nc; a++) {

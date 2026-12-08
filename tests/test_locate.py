@@ -124,9 +124,11 @@ print(f"gs250a-1 (UflLib, proven optimum {opt}): reached at 200,000,000 counted 
 # n facilities scanned, then the flip's m cities and at most three list walks of n each for each; with the swap on, the
 # n x n pairs, the lists, and two flips)
 step = 2 * n + n * n + 2 * m + 6 * n * m if anneal.UFLP_SWAP else n + 4 * n * m
+# seed 3: the target's test needs a run that falls at least twice by 30,000,000 (with the sparse swap scan, seed 2's
+# first slice already ends at gs250a-1's optimum)
 for budget in (1, 50_000, 30_000_000):
     b = books = {}
-    cost, x = pfa.locate(f, c, num_steps=budget, seed=2, books=b)
+    cost, x = pfa.locate(f, c, num_steps=budget, seed=3, books=b)
     checked(f, c, cost, x)
     assert budget <= b["spent"] < budget + step, (budget, b["spent"])
     print(f"num_steps {budget:,} alone: spent {b['spent']:,} (past the budget by {b['spent'] - budget:,}, under one step's bound "
@@ -138,7 +140,7 @@ first = int(full[3][0][1])
 assert len(full[3]) >= 2 and full[3][-1][0] < 30_000_000, full[3]
 for label, t in (("None", None), ("-1, never reached", -1), ("the first fall's cost", first), ("one below the first fall's cost", first - 1)):
     b = {}
-    cost, x = pfa.locate(f, c, num_steps=30_000_000, seed=2, target=t, books=b)
+    cost, x = pfa.locate(f, c, num_steps=30_000_000, seed=3, target=t, books=b)
     checked(f, c, cost, x)
     k = None if t is None or t < full[0] else min(i for i, (_, e) in enumerate(full[3]) if e <= t)
     if k is None:
