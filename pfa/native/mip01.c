@@ -11,7 +11,8 @@
 //     easy moves on 5 sampled variables, and last, after the weights rise on every violated row (and on row 0 when
 //     feasible), tight moves over one random violated row (250);
 //   - the score: per row of the variable, +2w for a row it satisfies, -2w for one it breaks, +-w for a violated row's
-//     gap, +-2w on the objective once feasible; ties by a bonus (w where the move beats the best) and then by age;
+//     gap, +-2w on the objective once feasible (with par[6], off assignment structure, PFA's: +-2w times the cost change
+//     in units of the mean |cost|, rounded up); ties by a bonus (w where the move beats the best) and then by age;
 //   - tabu: a variable moved up may not move down for 4 + rng() % 7 steps, and the reverse;
 //   - restart from the best (weights back to 1) after 1e6 steps without a new best.
 //   PFA's, where the lift move finds nothing on a feasible point:
@@ -129,7 +130,7 @@ typedef struct {
     int *lcap, dk_done, dk_n, ndive; double lbest; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
                                             // non-integral model) the rows touched recomputed every `period` moves
-    double par[6];                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
+    double par[7]; double omag;   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
     int *pc, *pw, *pa, *pl, *ip, ipn; double lam, lam0, *ipv;   // costs, weights (job by agent), assignment, loads, the infeasible pool
     int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
 } MpS;
@@ -260,7 +261,8 @@ static void mp_score(MpS *s, size_t v, double d) {
         long w = (long)s->w[c], w2 = 2 * w;
         if (c == 0 && s->found) {
             double no = s->act[0] + co * d;
-            sc += no < s->act[0] ? w2 : -w2;
+            long q = s->omag > 0 ? (long)ceil(fabs(co * d) / s->omag) : 1;   // the cost change in units of the mean |cost|, at least 1
+            sc += no < s->act[0] ? w2 * q : -w2 * q;
             if (no < s->best_obj) bonus += w;
         } else {
             double na = s->act[c] + co * d, pg = s->act[c] - s->cst[c], ng = na - s->cst[c];
@@ -878,7 +880,7 @@ static int mp_iterate(MpS *s) {
 void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv, const int *sense, const double *rhs,
                     const double *cost, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par) {
     MpS *s = calloc(1, sizeof(MpS));
-    for (int i = 0; i < 6; i++) s->par[i] = par[i];
+    for (int i = 0; i < 7; i++) s->par[i] = par[i];
     size_t nobj = 0, neq = 0; for (int v = 0; v < n; v++) nobj += cost[v] != 0;
     for (int r = 0; r < m; r++) neq += sense[r] == 2;
     size_t nc = 1 + m + neq, nz = nobj + rb[m];
@@ -928,6 +930,7 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     s->bms = malloc(big * sizeof(size_t)); s->rmv = malloc(big * sizeof(size_t)); s->rms = calloc(big, sizeof(size_t));
     s->nf_list = malloc(n * sizeof(size_t)); for (int v = 0; v < n; v++) s->nf_list[s->nnf++] = v;
     s->touch = calloc(n, 1); s->touched = malloc(n * sizeof(size_t));
+    if (!scope && s->par[6] > 0 && nobj) { double t = 0; for (size_t q = 0; q < nobj; q++) t += fabs(s->cc[q]); s->omag = t / (double)nobj; }
     mp_seed(&s->rng, (uint32_t)seed); s->best_obj = MP_INF;
     return s;
 }

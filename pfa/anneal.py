@@ -4030,11 +4030,13 @@ BINARY_RATE = 0.2       # the penalty's step after each descent, in e-folds per 
 BINARY_SIGNS = 1        # 1: off assignment structure, a "<=" or ">=" row of negative coefficients is passed negated (the kernel's own
                         # rows unchanged), so the packing test sees a knapsack written as -a x >= -b; 0: the rows as given
 BINARY_LANES = 1        # 1: off assignment structure the search runs in lanes, each a fresh search of its own seed, opened by the loop; 0: one
+BINARY_SCALE = 1        # 1: off assignment structure the objective's term in Local-MIP's score is scaled by the cost change in units of the
+                        # mean |cost| (rounded up); 0: its sign alone, as Local-MIP
 
 
 def _binary_switches():
     """the kernel's switches, in mip01.c's order"""
-    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK], dtype=np.float64)
+    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE], dtype=np.float64)
 
 
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
@@ -4055,6 +4057,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     BINARY_SIGNS a "<=" or ">=" row of negative coefficients counts as its negation in that test.
     With BINARY_LANES, off assignment structure, the loop opens lanes, each a fresh search of its own seed from the zero
     start, when the newest has gone as long without a fall of its own as it took to reach its last; the best of all is returned.
+    With BINARY_SCALE, off assignment structure, the objective's term in the score is the cost change in units of the mean
+    |cost| (Local-MIP's counts only its sign).
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
     seed and the budget. The dives run between a tenth and a half of num_steps; the first, made at the first descent's
     end past a tenth, is never cut and may overrun num_steps. seed: 0 to 2^32 - 1.
