@@ -285,7 +285,7 @@ _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
 _lib.pfa_shop_tabu_win.restype = ctypes.c_int
 # the resource-constrained project (project.c): the bidirectional GA as one move of the loop
 _PJ = [ctypes.c_int, ctypes.c_int] + [_i32] * 7   # activities, resources, durations, requests, capacities, the CSR arcs
-_lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_double]
+_lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_double, ctypes.c_int]
 _lib.pfa_project_new.restype = ctypes.c_void_p
 _lib.pfa_project_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_project_work.argtypes = [ctypes.c_void_p]
@@ -2954,7 +2954,9 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     return int(c[x].sum()), x.astype(np.int32)
 
 
-PROJECT_POP = 100       # the GA's population
+PROJECT_POP = 100       # the GA's population at PROJECT_FIT schedules and above
+PROJECT_FIT = 50_000    # below it the population is fitted to the budget, PROJECT_POP sqrt(num_steps / PROJECT_FIT); 0 off
+PROJECT_PEAK = 50       # percent of children by the peak crossover (an import, Valls et al. 2008); 0 none
 PROJECT_PMUT = 0.05     # the adjacent swap's probability at each position of a child
 PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second; another value gives other results
 
@@ -2969,8 +2971,10 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     needed.
     The move is a genetic algorithm on precedence-feasible activity lists decoded by the serial schedule-generation
     scheme, alternating forward and backward generations, with forward-backward improvement on every child (see the
-    README). It runs under the one loop in lanes, from the latest-finish-time list: a fresh GA opens when the newest
-    has gone as long without a fall as it took to reach its last one; a new lane does not take the best.
+    README). A share of children (PROJECT_PEAK percent) come by the peak crossover instead (Valls et al. 2008, an
+    import). Below PROJECT_FIT schedules the population is fitted to the budget. It runs under the one loop in lanes,
+    from the latest-finish-time list: a fresh GA opens when the newest has gone as long without a fall as it took to
+    reach its last one; a new lane does not take the best.
     num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT.
     target: None stops at the critical-path bound; an integer lower bound the caller guarantees (e.g. PSPLIB's) stops
@@ -3061,12 +3065,13 @@ class _Project:
         first, st, w = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int32), ctypes.c_long(0)
         mk0 = _lib.pfa_project_first(*a, first, st, ctypes.byref(w))
         hs, owns = [], []   # the lanes' GA handles, and each lane's own best
+        pop = PROJECT_POP if not PROJECT_FIT or num_steps >= PROJECT_FIT else max(2, round(PROJECT_POP * (num_steps / PROJECT_FIT) ** 0.5))
 
         def total():   # the schedules of all lanes, the field's count less the first state's decode
             return sum(int(_lib.pfa_project_count(g)) for g in hs)
 
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32
-            h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), PROJECT_POP, PROJECT_PMUT)
+            h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), pop, PROJECT_PMUT, PROJECT_PEAK)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 

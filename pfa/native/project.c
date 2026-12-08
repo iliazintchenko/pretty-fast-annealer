@@ -8,6 +8,8 @@
 //     precedence window, and an adjacent swap of an unrelated pair tried at every position with probability pmut;
 //     on even generations on the forward lists, decoded forward; on odd generations on the reversed lists of the
 //     reversed project, decoded backward and justified forward (the forward SGS in order of its starts); then FBI;
+//   - with probability peak/100 the crossover is instead the peak crossover (Valls et al. 2008; an import): the
+//     father's window of highest resource utilisation kept in his order, the rest in the mother's (pj_peak);
 //   - survival: the best `pop` distinct lists of parents and children, children winning ties, at each generation's
 //     end and at each slice's end (on a partial generation: the result depends on where the loop cuts the slices).
 // Driven from anneal.py as one move of loop.c's loop: pfa_project_new(), pfa_project_slice() (a slice of counted work,
@@ -140,24 +142,49 @@ static void pj_crossover(PjP *p, const int *m, const int *f, int *child, unsigne
 }
 
 typedef struct {
-    PjP p; uint64_t rs; int pop, np, best, started; long gen; double pmut;
+    PjP p; uint64_t rs; int pop, np, best, started, peak; long gen; double pmut;
     int *L, *mk, *st, *fi, *pos, *idx, *tmp, *bestL; unsigned char *used;
+    int *S, *S2; double *ru;          // each list's forward starts (S2 survival's copy), the utilisation profile
 } PjGA;
 
+// The peak crossover: in the father's schedule fs (makespan fm), the window of length l in [fm/10, fm/2] with the
+// highest resource utilisation (the requests over the capacities, summed); the child is the mother's order of the
+// activities the father starts before the window, the father's order of those he starts inside it, the mother's
+// order of the rest. Precedence-feasible: the father's starts never decrease along an arc, each group's order is.
+static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, int *child) {
+    PjP *p = &g->p; int n = p->n, K = p->K; double *ru = g->ru;
+    if (fm < 2) { memcpy(child, m, sizeof(int) * n); return; }
+    for (int t = 0; t < fm; t++) ru[t] = 0;
+    for (int a = 0; a < n; a++) {
+        double r = 0; for (int k = 0; k < K; k++) r += (double)p->req[a * K + k] / p->cap[k];
+        for (int t = fs[a]; t < fs[a] + p->dur[a]; t++) ru[t] += r;
+        p->work += 1 + p->dur[a] + K;
+    }
+    int lo = fm / 10 > 1 ? fm / 10 : 1, hi = fm / 2 > lo ? fm / 2 : lo, l = lo + pj_below(p, hi - lo + 1), t1 = 0;
+    double w = 0, bw; for (int t = 0; t < l; t++) w += ru[t]; bw = w;
+    for (int t = 1; t + l <= fm; t++) { w += ru[t + l - 1] - ru[t - 1]; if (w > bw) { bw = w; t1 = t; } }
+    p->work += fm;
+    int c = 0;
+    for (int i = 0; i < n; i++) if (fs[m[i]] < t1) child[c++] = m[i];
+    for (int i = 0; i < n; i++) if (fs[f[i]] >= t1 && fs[f[i]] < t1 + l) child[c++] = f[i];
+    for (int i = 0; i < n; i++) if (fs[m[i]] >= t1 + l) child[c++] = m[i];
+}
+
 void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
-                      const int *sl, uint64_t seed, int pop, double pmut) {
+                      const int *sl, uint64_t seed, int pop, double pmut, int peak) {
     PjGA *g = calloc(1, sizeof(PjGA));
     g->p = (PjP){n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &g->rs};
     for (int a = 0; a < n; a++) g->p.H += dur[a];
     g->p.use = malloc(sizeof(int) * K * (g->p.H + 1));
-    g->pop = pop; g->pmut = pmut; g->best = 1 << 30;
+    g->pop = pop; g->pmut = pmut; g->peak = peak; g->best = 1 << 30;
     g->L = malloc(sizeof(int) * n * pop * 2); g->mk = malloc(sizeof(int) * pop * 2); g->st = malloc(sizeof(int) * n); g->fi = malloc(sizeof(int) * n);
     g->pos = malloc(sizeof(int) * n); g->idx = malloc(sizeof(int) * pop * 2); g->tmp = malloc(sizeof(int) * n * pop); g->bestL = malloc(sizeof(int) * n);
     g->used = malloc(n);
+    g->S = malloc(sizeof(int) * n * pop * 2); g->S2 = malloc(sizeof(int) * n * pop); g->ru = malloc(sizeof(double) * (g->p.H + 1));
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
     return g;
 }
-void pfa_project_free(void *h) { PjGA *g = h; free(g->p.use); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos); free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g); }
+void pfa_project_free(void *h) { PjGA *g = h; free(g->p.use); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos); free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g); }
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
 
@@ -170,9 +197,10 @@ static void pj_survive(PjGA *g, int tot) {   // the best `pop` distinct lists of
         const int *c = g->L + (long)g->idx[i] * n; int dup = 0;
         for (int j = 0; j < keep && !dup; j++) dup = mk2[j] == g->mk[g->idx[i]] && !memcmp(g->tmp + (long)j * n, c, sizeof(int) * n);
         if (dup) continue;
-        memcpy(g->tmp + (long)keep * n, c, sizeof(int) * n); mk2[keep++] = g->mk[g->idx[i]];
+        memcpy(g->tmp + (long)keep * n, c, sizeof(int) * n); memcpy(g->S2 + (long)keep * n, g->S + (long)g->idx[i] * n, sizeof(int) * n);
+        mk2[keep++] = g->mk[g->idx[i]];
     }
-    memcpy(g->L, g->tmp, sizeof(int) * n * keep); memcpy(g->mk, mk2, sizeof(int) * keep); free(mk2); g->np = keep;
+    memcpy(g->L, g->tmp, sizeof(int) * n * keep); memcpy(g->S, g->S2, sizeof(int) * n * keep); memcpy(g->mk, mk2, sizeof(int) * keep); free(mk2); g->np = keep;
 }
 
 // The hand-over: `list` (the loop's best) in place of the population's worst, when lower; one schedule, counted.
@@ -183,7 +211,7 @@ int pfa_project_take(void *h, const int *list) {
     int v = pj_ssgs(p, list, p->ps, p->pl, g->st, g->fi), w = 0;
     for (int i = 1; i < g->np; i++) if (g->mk[i] > g->mk[w]) w = i;
     if (v >= g->mk[w]) return 0;
-    memcpy(g->L + (long)w * n, list, sizeof(int) * n); g->mk[w] = v;
+    memcpy(g->L + (long)w * n, list, sizeof(int) * n); memcpy(g->S + (long)w * n, g->st, sizeof(int) * n); g->mk[w] = v;
     if (v < g->best) { g->best = v; memcpy(g->bestL, list, sizeof(int) * n); }
     return 1;
 }
@@ -215,6 +243,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             int *l = g->L + (long)i * n; pj_random_list(p, l);
             g->mk[i] = pj_ssgs(p, l, p->ps, p->pl, g->st, g->fi);
             if (p->count < cap) g->mk[i] = pj_fbi(p, l, g->st, g->fi);
+            memcpy(g->S + (long)i * n, g->st, sizeof(int) * n);
             if (g->mk[i] < g->best) { g->best = g->mk[i]; memcpy(g->bestL, l, sizeof(int) * n); }
             g->np = i + 1;
         }
@@ -222,17 +251,24 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
     while (p->work < until && p->count < cap) {
         int nc = 0, back = g->gen & 1;
         for (int c = 0; c < g->pop && p->work < until && p->count < cap; c++) {
-            int *m = g->L + (long)pj_below(p, g->np) * n, *f = g->L + (long)pj_below(p, g->np) * n, *ch = g->L + (long)(g->np + nc) * n, v;
+            int jm = pj_below(p, g->np), jf = pj_below(p, g->np), *m = g->L + (long)jm * n, *f = g->L + (long)jf * n, *ch = g->L + (long)(g->np + nc) * n, v;
+            int peak = g->peak && pj_below(p, 100) < g->peak;
+            if (peak) {   // the child in forward order; on odd generations reversed, as the moves below take it
+                pj_peak(g, m, f, g->S + (long)jf * n, g->mk[jf], back ? rm : ch);
+                if (back) for (int i = 0; i < n; i++) rc[i] = rm[n - 1 - i];
+            }
             if (!back) {
-                pj_crossover(p, m, f, ch, g->used);
+                if (!peak) pj_crossover(p, m, f, ch, g->used);
                 for (int k = 0; k < n; k++) g->pos[ch[k]] = k;
                 pj_shift(p, ch, g->pos);
                 for (int q = 1; q < n - 2; q++)
                     if ((double)(pj_rnd(p) >> 11) / 9007199254740992.0 < g->pmut && !pj_related(p, ch[q], ch[q + 1])) { int x = ch[q]; ch[q] = ch[q + 1]; ch[q + 1] = x; }
                 v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
             } else {
-                for (int i = 0; i < n; i++) { rm[i] = m[n - 1 - i]; rf[i] = f[n - 1 - i]; }
-                pj_crossover(p, rm, rf, rc, g->used);
+                if (!peak) {
+                    for (int i = 0; i < n; i++) { rm[i] = m[n - 1 - i]; rf[i] = f[n - 1 - i]; }
+                    pj_crossover(p, rm, rf, rc, g->used);
+                }
                 for (int k = 0; k < n; k++) pos[rc[k]] = k;
                 pj_shift(&pr, rc, pos);
                 for (int q = 1; q < n - 2; q++)
@@ -240,6 +276,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 v = pj_back_child(g, rc, ch);
             }
             if (p->count < cap) v = pj_fbi(p, ch, g->st, g->fi);
+            memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
             g->mk[g->np + nc] = v; nc++;
             if (v < g->best) { g->best = v; memcpy(g->bestL, ch, sizeof(int) * n); }
         }
