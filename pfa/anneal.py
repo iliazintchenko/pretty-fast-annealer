@@ -446,6 +446,22 @@ _lib.pfa_bin_fold.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int, ctypes.c_long
 _lib.pfa_bin_fold.restype = ctypes.c_int
 _lib.pfa_bin_check.argtypes = [ctypes.c_int, _i32, ctypes.c_int, _i32]
 _lib.pfa_bin_check.restype = ctypes.c_int
+_u8 = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")
+_TT_DATA = [ctypes.c_int] * 5 + [_i32] * 7 + [_u8]
+_lib.pfa_tt_new.argtypes = _TT_DATA + [ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_long]
+_lib.pfa_tt_new.restype = ctypes.c_void_p
+_lib.pfa_tt_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_tt_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_tt_work.restype = ctypes.c_long
+_lib.pfa_tt_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_tt_best.argtypes = [ctypes.c_void_p, _i32, _i32]
+_lib.pfa_tt_best.restype = ctypes.c_long
+_lib.pfa_tt_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_tt_slice.restype = ctypes.c_long
+_lib.pfa_tt_fold.argtypes = [ctypes.c_void_p, _i32, _i32, ctypes.c_long]
+_lib.pfa_tt_fold.restype = ctypes.c_int
+_lib.pfa_tt_check.argtypes = _TT_DATA + [_i32, _i32]
+_lib.pfa_tt_check.restype = ctypes.c_long
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.pfa_uflp_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int]   # n, m, f, c, ord, seed, tenure
 _lib.pfa_uflp_new.restype = ctypes.c_void_p
@@ -4937,6 +4953,131 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     if books is not None:
         books.update(bound=bound, spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
     return k, x.astype(np.int64)
+
+
+TT_T0 = 4.0             # the first annealing cycle's temperature at its start and end (units of the soft penalty)
+TT_T1 = 0.2
+TT_TR = 1.0             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
+TT_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
+TT_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
+TT_FOLD = 1             # 1: each lane also holds the fold of its timetable with the run's best; 0: the annealing alone
+TT_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
+TT_UNIT = 1e8           # counted work (moves and the count updates they make) in the loop's nominal second
+
+
+def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, min_days, students, curricula,
+              unavailable=None, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+              books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
+    """
+    Curriculum-based course timetabling (ITC2007 track 3): course c has lectures[c] lectures, taught by teachers[c] (an
+    integer id) to students[c] students, to be spread over at least min_days[c] days; curricula is a list of arrays of
+    courses; unavailable a k x 2 array of (course, period) pairs, period = day * periods_per_day + slot; rooms have the
+    given capacities. Every lecture takes a (period, room). Hard: the lectures of one course, of one teacher or of one
+    curriculum in different periods; one lecture a room and period; no lecture in an unavailable period. Soft, minimised:
+    per lecture the students over its room's capacity; 5 per day a course's working days fall short of its minimum; 2
+    per lecture of a curriculum with no lecture of the same curriculum next to it in its day; per course, 1 per room
+    beyond its first. A walk starts greedily (the lecture with the fewest open periods first, at its cheapest place) and
+    keeps every hard constraint; a lecture that cannot be placed stays unassigned at a large weight and insert-and-eject
+    places it (the place with the fewest lectures in the way, which leave, tabu there for a while). It anneals over moving
+    a lecture to a drawn (period, room), swapping with the lecture there, and with share TT_KEMPE the Kempe chain between
+    the lecture's period and another (the lectures of the two linked by conflicts change periods); the first cycle cools
+    TT_T0 -> TT_T1 over the share TT_CYCLE of the budget, each later one starts from the walk's best at TT_TR and is twice
+    as long.
+    With TT_FOLD each lane also holds the fold with the run's best: the walk's next cycle starts from its best with the
+    run's best places for a drawn half of the courses whose periods differ, then insert-and-eject. With TT_LANES fresh walks (own seeds) open as
+    lanes of the loop. num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that
+    many seconds of process CPU. target: the run ends once the penalty reaches it. Returns (penalty, period, room) per
+    lecture, the lectures course by course; the penalty recomputed. books, a dict when given, gets "spent", "log" ((work,
+    penalty) at each fall), "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
+    """
+    D, H = int(days), int(periods_per_day)
+    cap = np.ascontiguousarray(capacities, dtype=np.int32)
+    t_in = np.asarray(teachers)
+    _, tid = np.unique(t_in, return_inverse=True)
+    tid = np.ascontiguousarray(tid.ravel(), dtype=np.int32)
+    nl = np.ascontiguousarray(lectures, dtype=np.int32)
+    mwd = np.ascontiguousarray(min_days, dtype=np.int32)
+    st = np.ascontiguousarray(students, dtype=np.int32)
+    C, R, P = nl.size, cap.size, D * H
+    if D < 1 or H < 1 or R < 1 or C < 1 or not (tid.size == mwd.size == st.size == C) or (nl < 0).any() or (st < 0).any() or (mwd < 0).any():
+        raise ValueError("days, periods a day, rooms and courses at least 1; per course a teacher, lectures, min days, students >= 0")
+    qs = [np.asarray(q, dtype=np.int64).ravel() for q in curricula]
+    if any(q.size and (q.min() < 0 or q.max() >= C or np.unique(q).size != q.size) for q in qs):
+        raise ValueError("a curriculum must list distinct courses in 0 .. courses - 1")
+    q_off = np.ascontiguousarray(np.concatenate(([0], np.cumsum([q.size for q in qs]))), dtype=np.int32)
+    q_c = np.ascontiguousarray(np.concatenate(qs + [np.zeros(0, np.int64)]), dtype=np.int32)
+    avail = np.ones((C, P), dtype=np.uint8)
+    if unavailable is not None and len(unavailable):
+        u = np.asarray(unavailable, dtype=np.int64).reshape(-1, 2)
+        if (u[:, 0] < 0).any() or (u[:, 0] >= C).any() or (u[:, 1] < 0).any() or (u[:, 1] >= P).any():
+            raise ValueError("unavailable pairs must be (course, period) within range")
+        avail[u[:, 0], u[:, 1]] = 0
+    avail = np.ascontiguousarray(avail.ravel())
+    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
+        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    L = int(nl.sum())
+    data = (C, R, D, H, len(qs), tid, nl, mwd, st, cap, q_off, q_c, avail)
+    goal = 0 if target is None else int(target)
+    horizon = min(int(num_steps), int(cpu_limit * TT_UNIT)) if cpu_limit > 0 else int(num_steps)
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def lane(k):   # a walk of seed + k * 2^32: the annealing, and with TT_FOLD the fold
+        h = _lib.pfa_tt_new(*data, int(seed) + (int(k) << 32), TT_T0, TT_T1, TT_TR, TT_KEMPE, max(1, int(TT_CYCLE * horizon)))
+        hs.append(h); owns.append(np.inf)
+        i = len(hs) - 1
+
+        def out(e, x, w0):
+            bp, br = np.empty(L, dtype=np.int32), np.empty(L, dtype=np.int32)
+            b = _lib.pfa_tt_best(h, bp, br)
+            owns[i] = min(owns[i], float(b))
+            work = int(_lib.pfa_tt_work(h) - w0)
+            return (float(b), (bp, br), work) if b < e else (e, x, work)
+
+        def walk(e, x, rng, left):
+            w0 = _lib.pfa_tt_work(h)
+            _lib.pfa_tt_slice(h, max(1, int(left)))
+            return out(e, x, w0)
+
+        def fold(e, x, rng, left):
+            w0 = _lib.pfa_tt_work(h)
+            if x is None:
+                _lib.pfa_tt_slice(h, max(1, int(left)))
+            else:
+                _lib.pfa_tt_fold(h, x[0], x[1], max(1, int(left)))
+            return out(e, x, w0)
+
+        mv = [_Move(walk, cut=True, own=lambda: owns[i])]
+        if TT_FOLD:
+            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
+        return mv
+
+    log = {}
+    try:
+        h0 = lane(0)
+        bp, br = np.empty(L, dtype=np.int32), np.empty(L, dtype=np.int32)
+        e = float(_lib.pfa_tt_best(hs[0], bp, br))
+        x = (bp, br)
+        if e > goal:
+            e, x = _drive((e, x, int(_lib.pfa_tt_work(hs[0]))), h0, int(num_steps), None, target=float(goal), unit=float(TT_UNIT),
+                          books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
+                          lanes=lane if TT_LANES else None, piece=TT_UNIT / 16 if cpu_limit > 0 else 0)
+        walks = []
+        for g in hs:
+            b7 = np.zeros(7, dtype=np.int64); _lib.pfa_tt_books(g, b7)
+            walks.append(dict(zip(("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"), map(int, b7))))
+    finally:
+        for g in hs:
+            _lib.pfa_tt_free(g)
+    bp, br = x
+    if e >= 100000:
+        raise RuntimeError(f"no complete timetable found: {int(e) // 100000} lectures unplaced")
+    pen = int(_lib.pfa_tt_check(*data, bp, br))
+    if pen != int(e):
+        raise RuntimeError(f"the best timetable checks as {pen}, the search's best {e}")
+    if books is not None:
+        books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
+    return pen, bp.astype(np.int64), br.astype(np.int64)
 
 
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)

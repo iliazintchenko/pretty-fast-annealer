@@ -487,6 +487,11 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 `pfa.from_binary(couplings, fields, offset)` converts 0/1 variables to spins, and
 `pfa.energy(state, couplings, fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. The other functions:
 
+- `pfa.timetable(days, periods_per_day, capacities, teachers, lectures, min_days, students, curricula, unavailable,
+  *, num_steps, seed, cpu_limit, target, books)`: curriculum-based course timetabling (ITC2007 track 3): the soft
+  penalty, each lecture's period and room. Every state keeps the hard constraints; a lecture that cannot be placed
+  waits unassigned and is placed by insert-and-eject (bin packing's partial form); moves, swaps and Kempe chains
+  between two periods are annealed under the loop.
 - `pfa.tour(points, num_steps, seed, rounding)`: the city order (int64) through `points` (n × 2). `num_steps` is
   chains in all; `rounding` is `None` (Euclidean), `"nint"` (TSPLIB's EUC_2D) or `"ceil"` (CEIL_2D).
 - `pfa.atsp(matrix, num_steps, seed, cpu_limit)`: the shortest tour under an asymmetric matrix, by the 2n symmetric
