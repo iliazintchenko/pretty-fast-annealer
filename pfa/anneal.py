@@ -209,6 +209,7 @@ _lib.pfa_colour_fresh.argtypes = _lib.pfa_colour_gen.argtypes   # fresh start af
 _lib.pfa_colour_fresh.restype = ctypes.c_long
 _lib.pfa_colour_patience.restype = ctypes.c_int
 _lib.pfa_colour_half.argtypes = [ctypes.c_int]
+_lib.pfa_colour_elim.argtypes = [ctypes.c_int]
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 # cover()'s presolve: reduce (V, E, the edges' ends, the counts out (11, the last the vertices the unconfined rule removed)) -> a run; the kernel's edges out (its ends);
 # the lift (the run, the kernel's cover, the cover out); close
@@ -2948,6 +2949,8 @@ class _Shop:
         return int(self.cost[i]), [list(map(int, seq[k * self.n:(k + 1) * self.n])) for k in range(self.m)]
 
 
+COLOUR_ELIM = 1         # 1: the duet's fresh start eliminates the smallest class of the elite it copies, reinserting its vertices
+                        # where they conflict least, and searches it (route elimination on colour classes); 0: off
 COLOUR_HALF = 1         # 1: the restart's length halved, min(E/16, V^2/64) (colour_loop.c); 0: min(E/8, V^2/32)
 
 
@@ -2958,7 +2961,8 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     one more than the largest index); the number of edges whose ends share a colour minimised, zero being a legal
     colouring. Kernel: TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
     Gondran's duet, two parents crossed by Galinier and Hao's partition crossover, two elites, the restart's length read
-    from the children's descents; when the duet stalls, its elite swap and kick are its fresh start.
+    from the children's descents; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
+    with its smallest colour class emptied, its vertices put where they conflict least, and searched (COLOUR_ELIM).
     num_steps is the budget in kernel iterations; a legal colouring returns early. Returns (conflicts, colours), colours
     one per vertex in 0 .. k - 1.
     """
@@ -2977,7 +2981,7 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     off, nbr, k = off.astype(np.int32), nbr.astype(np.int32), int(k)
     best, pool, fit = np.empty(V, dtype=np.int32), np.empty(4 * V, dtype=np.int32), np.empty(4, dtype=np.int64)
     state, count = np.zeros(6, dtype=np.uint64), np.zeros(3)
-    _lib.pfa_colour_half(COLOUR_HALF)
+    _lib.pfa_colour_half(COLOUR_HALF); _lib.pfa_colour_elim(COLOUR_ELIM)
     c = _lib.pfa_colour_start(V, k, off, nbr, int(np.random.default_rng(seed).integers(1, 2**63)), pool, fit, state, best)
 
     def generation(conflicts, _, rng):   # two children of the two parents, searched; work in kernel iterations

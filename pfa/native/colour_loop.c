@@ -76,19 +76,54 @@ long pfa_colour_gen(int V, int k, const int *off, const int *nbr, int *pop_, lon
     return best;
 }
 
+// Class elimination (route elimination's move on colour classes; col_elim > 0): the smallest class of col emptied (ties
+// at random) and its vertices, in random order, each put in the class where it has the fewest neighbours (ties at
+// random), conflicts allowed; the emptied colour stays free for the search that follows.
+static int col_elim = 0;
+void pfa_colour_elim(int e) { col_elim = e; }
+static void col_eliminate(int V, int k, const int *off, const int *nbr, int *col, uint64_t *rng, int *work) {
+    int *size = work, *cnt = work + k;
+    for (int c = 0; c < k; c++) size[c] = 0;
+    for (int v = 0; v < V; v++) size[col[v]]++;
+    int e = -1, ties = 0;
+    for (int c = 0; c < k; c++) if (e < 0 || size[c] < size[e]) { e = c; ties = 1; } else if (size[c] == size[e] && rng_below(rng, ++ties) == 0) e = c;
+    int *vs = cnt + k, n = 0;
+    for (int v = 0; v < V; v++) if (col[v] == e) vs[n++] = v;
+    for (int i = n - 1; i > 0; i--) { int j = rng_below(rng, i + 1), t = vs[i]; vs[i] = vs[j]; vs[j] = t; }
+    for (int i = 0; i < n; i++) {
+        int v = vs[i];
+        for (int c = 0; c < k; c++) cnt[c] = 0;
+        for (int q = off[v]; q < off[v + 1]; q++) cnt[col[nbr[q]]]++;
+        int b = -1; ties = 0;
+        for (int c = 0; c < k; c++) { if (c == e) continue;
+            if (b < 0 || cnt[c] < cnt[b]) { b = c; ties = 1; } else if (cnt[c] == cnt[b] && rng_below(rng, ++ties) == 0) b = c; }
+        col[v] = b;
+    }
+}
+
 // The duet's fresh start after a stall: the elite swap, then the kick if the parents and both elites are still all
-// within 1 %. The best so far given and the best after it returned; count as for a generation.
+// within 1 %. With col_elim, the elite copied in has its smallest class eliminated (col_eliminate) and is searched.
+// The best so far given and the best after it returned; count as for a generation.
 long pfa_colour_fresh(int V, int k, const int *off, const int *nbr, int *pop_, long *fit, uint64_t *st, long best, int *best_out, double *count) {
     uint64_t rng = st[0];
     long L = (long)st[3];
     int elite = (int)st[2] ^ 1, seuil = (int)(0.99 * V);
-    int *pop[4], *tmp = malloc(V * sizeof(int)), *work = malloc((size_t)k * k * sizeof(int));
+    int *pop[4], *tmp = malloc(V * sizeof(int)), *work = malloc(((size_t)k * k + 2 * (size_t)k + V) * sizeof(int));
     for (int i = 0; i < 4; i++) pop[i] = pop_ + (size_t)i * V;
     int r = rng_below(&rng, 2);
     if (col_proxi(V, k, pop[r ^ 1], pop[2 + elite], work) >= seuil) r ^= 1;
     memcpy(pop[r], pop[2 + elite], V * sizeof(int)); fit[r] = fit[2 + elite];
     fit[2 + elite] = 1L << 60;
     count[1]++;
+    if (col_elim && k > 1) {   // the elite with a class eliminated, searched
+        double s[8];
+        memcpy(tmp, pop[r], V * sizeof(int));
+        col_eliminate(V, k, off, nbr, tmp, &rng, work);
+        col_target = -1;
+        fit[r] = pfa_colour_tabu(V, k, off, nbr, tmp, L, rng_next(&rng), pop[r], s);
+        count[0] += s[0];
+        if (fit[r] < best) { best = fit[r]; st[4] = st[1]; memcpy(best_out, pop[r], V * sizeof(int)); }
+    }
     if (col_proxi(V, k, pop[0], pop[1], work) >= seuil) {
         int all = 1;
         for (int e = 2; e < 4 && all; e++) all = col_proxi(V, k, pop[0], pop[e], work) >= seuil;
