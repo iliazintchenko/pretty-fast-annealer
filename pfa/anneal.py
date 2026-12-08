@@ -354,7 +354,7 @@ _lib.pfa_pmed_state.argtypes = [ctypes.c_void_p, _u8, _i64, _i64]
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, ctypes.c_uint64, ctypes.c_int,
-                               ctypes.c_uint64, ctypes.c_double]   # variables, rows, the rows' CSR, senses, right-hand sides, costs, seed, scope, end, stop
+                               ctypes.c_uint64, ctypes.c_double, _f64]   # variables, rows, the rows' CSR, senses, right-hand sides, costs, seed, scope, end, stop, switches
 _lib.pfa_mip01_new.restype = ctypes.c_void_p
 _lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_first.restype = ctypes.c_uint64
@@ -3519,6 +3519,18 @@ class _Project:
 
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)
 BINARY_SENSES = {"<=": 0, ">=": 1, "=": 2}
+BINARY_TARGET = 0.2     # > 0: on assignment structure the kick is a descent under an excess-load penalty adapted towards this share of feasible results
+                        # (mip01.c's mp_pkick), on packing structure the same over flips and swaps (mp_gkick); 0: KICK, and Local-MIP's moves alone
+BINARY_INFEASIBLE = 25  # the infeasible pool's size: results over a capacity kept as starts
+BINARY_REPAIRED = 0.5   # the share of the results over a capacity that are repaired
+BINARY_CROSS = 0.5      # the share of the starts drawn from the infeasible pool that are children of it and the best (each job's agent from one)
+BINARY_KICK = 0.5       # with BINARY_TARGET, the share of the kicks on assignment structure that stay KICK's (from the best, within capacity)
+BINARY_RATE = 0.2       # the penalty's step after each descent, in e-folds per unit of the target's error (0: the penalty fixed)
+
+
+def _binary_switches():
+    """the kernel's switches, in mip01.c's order"""
+    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK], dtype=np.float64)
 
 
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
@@ -3531,7 +3543,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     The search is Local-MIP's with the pair lift; on assignment structure (every variable in one "=" row with
     coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
     rhs, its agent; every (job, agent) pair exactly one variable; integer costs) also the exchange of two jobs'
-    agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README).
+    agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README). With BINARY_TARGET
+    half the kicks are instead a descent over shifts and exchanges under a penalty on excess load that the run adapts towards
+    a target share of feasible results, from the best or a member of a pool of infeasible results, and the start is
+    the cheapest agents descended under that penalty; on packing structure (every row "<=" with nonnegative
+    coefficients, every cost at most 0) the same descent over flips and swaps follows the lifts once feasible.
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
     seed and the budget. The dives run between a tenth and a half of num_steps; the first, made at the first descent's
     end past a tenth, is never cut and may overrun num_steps. seed: 0 to 2^32 - 1.
@@ -3617,7 +3633,8 @@ class _Binary:
         if not 0 <= int(seed) < 2**32:
             raise ValueError("seed must be in 0 .. 2^32 - 1")
         h = _lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, self.rv, self.sense, self.rhs, self.cost, int(seed), int(self.scope),
-                               num_steps, -np.inf if target is None else float(int(target)))
+                               num_steps, -np.inf if target is None else float(int(target)),
+                               _binary_switches())
         x, out = np.zeros(self.n, dtype=np.uint8), np.zeros(7 + 3 * 32)
         try:
             clock = [int(_lib.pfa_mip01_first(h))]

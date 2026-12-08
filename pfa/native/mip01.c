@@ -29,6 +29,11 @@
 //       a pool of the subgradient's packings for its columns); dives at U_0 (1 + k 2e-4), U_0 the best then, k = 0,
 //       1, ..., at most 32, each begun only if it ends, at the last one's count, before half of the run; the best
 //       dive's point replaces the state if lower.
+//   - the steered penalty (par[0] > 0, PFA's routes' rule): a share 1 - par[5] of KICKs replaced by a descent under a penalty on
+//     excess load that is adapted towards a target share of feasible ends, from the best, a member of a pool of
+//     infeasible results, or their child (mp_pkick); the start the cheapest agents descended under it. On packing
+//     structure (every row <=, nonnegative coefficients, costs at most 0) the same over flips and swaps once the lifts
+//     find nothing (mp_gkick).
 // Arithmetic: Local-MIP computes a non-integral model's activities in long double; here they are double on every
 // platform, which is Local-MIP's arithmetic where long double is 64 bits (Apple arm64) and on integral models (exact
 // below 2^53) the same on any machine.
@@ -124,6 +129,9 @@ typedef struct {
     int *lcap, dk_done, dk_n, ndive; double lbest; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
                                             // non-integral model) the rows touched recomputed every `period` moves
+    double par[6];                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
+    int *pc, *pw, *pa, *pl, *ip, ipn; double lam, lam0, *ipv;   // costs, weights (job by agent), assignment, loads, the infeasible pool
+    int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
 } MpS;
 
 static void mp_ins(size_t *list, size_t *pos, size_t *n, size_t c) { pos[c] = *n; list[(*n)++] = c; }
@@ -485,6 +493,166 @@ static int mp_kick(MpS *s) {
     return made;
 }
 
+// The steered penalty (par[0] > 0), on assignment structure in place of a share 1 - par[5] of KICKs: a descent over shifts (a job to another
+// agent) and exchanges (two jobs' agents) of cost plus lam times the excess load, from the best or a member of the
+// infeasible pool after three random exchanges, or (a share par[3] of the starts from the pool) from the child of the
+// best and the member, each job's agent from one of them at random; after each descent lam is multiplied by exp(par[4] (par[0] - 1)) if it
+// ended within every capacity, by exp(par[4] par[0]) if not (at rest at a share par[0] of feasible ends). A result over a capacity
+// enters the infeasible pool (par[1] members, by cost) and a share par[2] of them is repaired (the descent at 10 lam,
+// then 100 lam). A result within every capacity becomes the state.
+#define PK_COUNT 2   // counted work per move priced in the descent (two loads and two costs read)
+static long pk_ex(const MpS *s, size_t i, long l) { long e = l - s->lcap[i]; return e > 0 ? e : 0; }
+static void pk_descent(MpS *s, int *asg, int *load, double lam) {
+    const size_t nj = s->nj, na = s->na; const int *C = s->pc, *A = s->pw;
+    for (int any = 1; any;) {
+        any = 0;
+        for (size_t j = 0; j < nj; j++) {   // shifts: j's best
+            size_t a = asg[j]; double bd = -1e-9; size_t bb = SIZE_MAX;
+            long ea0 = pk_ex(s, a, load[a]), ea1 = pk_ex(s, a, load[a] - A[j * na + a]);
+            for (size_t b = 0; b < na; b++) { if (b == a) continue;
+                double d = C[j * na + b] - C[j * na + a] + lam * (double)(ea1 - ea0 + pk_ex(s, b, load[b] + A[j * na + b]) - pk_ex(s, b, load[b]));
+                if (d < bd) { bd = d; bb = b; } }
+            s->work += PK_COUNT * na;
+            if (bb != SIZE_MAX) { load[a] -= A[j * na + a]; load[bb] += A[j * na + bb]; asg[j] = (int)bb; any = 1; }
+        }
+        for (size_t j = 0; j < nj; j++) {   // exchanges: j's best partner
+            size_t a = asg[j]; double bd = -1e-9; size_t bk = SIZE_MAX;
+            for (size_t k = j + 1; k < nj; k++) { size_t b = asg[k]; if (b == a) continue;
+                long la = load[a] - A[j * na + a] + A[k * na + a], lb = load[b] - A[k * na + b] + A[j * na + b];
+                double d = C[j * na + b] + C[k * na + a] - C[j * na + a] - C[k * na + b]
+                         + lam * (double)(pk_ex(s, a, la) + pk_ex(s, b, lb) - pk_ex(s, a, load[a]) - pk_ex(s, b, load[b]));
+                if (d < bd) { bd = d; bk = k; } }
+            s->work += PK_COUNT * (nj - j);
+            if (bk != SIZE_MAX) { size_t b = asg[bk];
+                load[a] += A[bk * na + a] - A[j * na + a]; load[b] += A[j * na + b] - A[bk * na + b]; asg[j] = (int)b; asg[bk] = (int)a; any = 1; }
+        }
+    }
+}
+static long pk_excess(const MpS *s, const int *load) { long e = 0; for (size_t i = 0; i < s->na; i++) e += pk_ex(s, i, load[i]); return e; }
+static long pk_cost(const MpS *s, const int *asg) { long c = 0; for (size_t j = 0; j < s->nj; j++) c += s->pc[j * s->na + asg[j]]; return c; }
+static void pk_loads(const MpS *s, const int *asg, int *load) { memset(load, 0, s->na * sizeof(int)); for (size_t j = 0; j < s->nj; j++) load[asg[j]] += s->pw[j * s->na + asg[j]]; }
+static void pk_build(MpS *s) {
+    size_t nj = s->nj, na = s->na, PI = s->par[1] > 0 ? (size_t)s->par[1] : 1;
+    s->pc = malloc(nj * na * sizeof(int)); s->pw = malloc(nj * na * sizeof(int)); s->pa = malloc(nj * sizeof(int)); s->pl = malloc(na * sizeof(int));
+    s->ip = malloc(PI * nj * sizeof(int)); s->ipv = malloc(PI * sizeof(double)); s->ipn = 0;
+    double sc = 0, sw = 0;
+    for (size_t j = 0; j < nj; j++) for (size_t i = 0; i < na; i++) { size_t v = s->jag[j * na + i];
+        s->pc[j * na + i] = (int)s->cost[v]; s->pw[j * na + i] = (int)s->acoef[v]; sc += fabs(s->cost[v]); sw += s->acoef[v]; }
+    s->lam = s->lam0 = sw > 0 && sc > 0 ? sc / sw : 1.0;
+}
+static int mp_pkick(MpS *s) {
+    size_t nj = s->nj, na = s->na; int *asg = s->pa, *load = s->pl;
+    int from = s->ipn && (mp_next(&s->rng) & 1u), cross = from && s->par[3] > 0 && (double)mp_next(&s->rng) / 4294967296.0 < s->par[3];
+    const int *mem = from ? s->ip + (size_t)(mp_next(&s->rng) % (uint32_t)s->ipn) * nj : NULL;
+    if (from && !cross) memcpy(asg, mem, nj * sizeof(int));
+    else for (size_t j = 0; j < nj; j++) { size_t e = s->jrow[j];
+        for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) if (s->bx[s->cv[k]] > 0.5) { asg[j] = (int)s->agt_of[s->cv[k]]; break; } }
+    s->work += s->cb[s->nc] + nj;
+    if (cross) for (size_t j = 0; j < nj; j++) { if (mp_next(&s->rng) & 1u) asg[j] = mem[j]; }   // the child: each job's agent from the best or the member
+    else for (int t = 0; t < 3; t++) { size_t j = mp_below(&s->rng, nj - 1), k = mp_below(&s->rng, nj - 1); int x = asg[j]; asg[j] = asg[k]; asg[k] = x; }
+    pk_loads(s, asg, load);
+    pk_descent(s, asg, load, s->lam);
+    long ex = pk_excess(s, load);
+    s->lam *= exp(s->par[4] * (s->par[0] - (ex == 0)));   // steered: at rest when a share par[0] of the descents ends feasible
+    if (s->lam > 1e4 * s->lam0) s->lam = 1e4 * s->lam0; else if (s->lam < 1e-3 * s->lam0) s->lam = 1e-3 * s->lam0;
+    if (ex) {
+        size_t PI = (size_t)s->par[1];
+        if (PI) {   // the infeasible pool, by cost; a copy of a member is not taken
+            double c = (double)pk_cost(s, asg); size_t worst = 0; int dup = 0;
+            for (size_t p = 0; p < (size_t)s->ipn && !dup; p++) { if (s->ipv[p] > s->ipv[worst]) worst = p; dup = s->ipv[p] == c && !memcmp(s->ip + p * nj, asg, nj * sizeof(int)); }
+            s->work += (size_t)s->ipn + nj;
+            if (!dup && (size_t)s->ipn < PI) { memcpy(s->ip + (size_t)s->ipn * nj, asg, nj * sizeof(int)); s->ipv[s->ipn++] = c; }
+            else if (!dup && c < s->ipv[worst]) { memcpy(s->ip + worst * nj, asg, nj * sizeof(int)); s->ipv[worst] = c; }
+        }
+        if ((double)mp_next(&s->rng) / 4294967296.0 >= s->par[2]) return 1;
+        for (int r = 0; r < 2 && ex; r++) { pk_descent(s, asg, load, s->lam * (r ? 100.0 : 10.0)); ex = pk_excess(s, load); }
+        if (ex) return 1;
+    }
+    for (size_t v = 0; v < s->nv; v++) s->x[v] = 0;
+    for (size_t j = 0; j < nj; j++) s->x[s->jag[j * na + asg[j]]] = 1;
+    mp_refresh(s); s->work += s->cb[s->nc] + s->nv;
+    return 1;
+}
+
+// The same on packing structure (every row <= with nonnegative coefficients, every cost at most 0; par[0] > 0), in
+// Local-MIP's place once feasible and the lifts find nothing: a descent over flips (one variable in or out) and swaps
+// (one out, one in) of cost plus lam times the rows' summed excess, from the best or a member of the infeasible pool
+// after three random flips, or from their child; lam, the pool and the repair as in mp_pkick. Rows 1 .. m of the kernel are the caller's.
+static double pg_ex(const MpS *s, size_t c, double a) { double e = a - s->cst[c]; return e > 0 ? e : 0; }
+static double pg_flip(MpS *s, const unsigned char *xb, const double *act, size_t v, double lam) {
+    double d = xb[v] ? -1.0 : 1.0, de = 0;
+    for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) { size_t c = s->vc[k]; if (!c) continue; double co = s->cc[s->cb[c] + s->vpc[k]];
+        de += pg_ex(s, c, act[c] + d * co) - pg_ex(s, c, act[c]); }
+    s->work += s->vb[v + 1] - s->vb[v];
+    return d * s->cost[v] + lam * de;
+}
+static void pg_apply(MpS *s, unsigned char *xb, double *act, size_t v) {
+    double d = xb[v] ? -1.0 : 1.0; xb[v] ^= 1;
+    for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) { size_t c = s->vc[k]; if (!c) continue; act[c] += d * s->cc[s->cb[c] + s->vpc[k]]; }
+    s->work += s->vb[v + 1] - s->vb[v];
+}
+static void pg_descent(MpS *s, unsigned char *xb, double *act, double lam) {
+    size_t n = s->nv;
+    for (;;) {
+        double bd = -1e-9; size_t bu = SIZE_MAX, bv = SIZE_MAX;
+        for (size_t v = 0; v < n; v++) { double d = pg_flip(s, xb, act, v, lam); if (d < bd) { bd = d; bv = v; } }
+        if (bv != SIZE_MAX) { pg_apply(s, xb, act, bv); continue; }
+        for (size_t u = 0; u < n; u++) { if (!xb[u]) continue;   // swaps: u out (applied), then each v in
+            double du = pg_flip(s, xb, act, u, lam); pg_apply(s, xb, act, u);
+            for (size_t v = 0; v < n; v++) { if (xb[v] || v == u) continue;
+                double d = du + pg_flip(s, xb, act, v, lam);
+                if (d < bd) { bd = d; bu = u; bv = v; } }
+            pg_apply(s, xb, act, u);
+        }
+        if (bu == SIZE_MAX) return;
+        pg_apply(s, xb, act, bu); pg_apply(s, xb, act, bv);
+    }
+}
+static void pg_build(MpS *s) {
+    size_t PI = s->par[1] > 0 ? (size_t)s->par[1] : 1;
+    s->gx = malloc(s->nv); s->gact = calloc(s->nc, sizeof(double)); s->gp = malloc(PI * s->nv); s->ipv = malloc(PI * sizeof(double)); s->ipn = 0;
+    double sc = 0, sw = 0; for (size_t v = 0; v < s->nv; v++) sc += fabs(s->cost[v]);
+    for (size_t q = s->cb[1]; q < s->cb[s->nc]; q++) sw += s->cc[q];
+    sc /= (double)s->nv; sw /= (double)(s->cb[s->nc] - s->cb[1]);
+    s->lam = s->lam0 = sw > 0 && sc > 0 ? sc / sw : 1.0;
+}
+static long pg_excess_n(const MpS *s, const double *act) { long e = 0; for (size_t c = 1; c < s->nc; c++) e += act[c] - s->cst[c] > MP_FEAS; return e; }
+static void pg_acts(MpS *s, const unsigned char *xb, double *act) {
+    for (size_t c = 1; c < s->nc; c++) { double a = 0; for (size_t k = s->cb[c]; k < s->cb[c + 1]; k++) a += s->cc[k] * xb[s->cv[k]]; act[c] = a; }
+    s->work += s->cb[s->nc] - s->cb[1];
+}
+static int mp_gkick(MpS *s) {
+    size_t n = s->nv; unsigned char *xb = s->gx; double *act = s->gact;
+    int from = s->ipn && (mp_next(&s->rng) & 1u), cross = from && s->par[3] > 0 && (double)mp_next(&s->rng) / 4294967296.0 < s->par[3];
+    const unsigned char *mem = from ? s->gp + (size_t)(mp_next(&s->rng) % (uint32_t)s->ipn) * n : NULL;
+    if (from && !cross) memcpy(xb, mem, n);
+    else for (size_t v = 0; v < n; v++) xb[v] = s->bx[v] > 0.5;
+    if (cross) for (size_t v = 0; v < n; v++) { if (mp_next(&s->rng) & 1u) xb[v] = mem[v]; }   // the child: each variable from the best or the member
+    else for (int t = 0; t < 3; t++) { size_t v = mp_below(&s->rng, n - 1); xb[v] ^= 1; }
+    pg_acts(s, xb, act);
+    pg_descent(s, xb, act, s->lam);
+    long ex = pg_excess_n(s, act);
+    s->lam *= exp(s->par[4] * (s->par[0] - (ex == 0)));
+    if (s->lam > 1e4 * s->lam0) s->lam = 1e4 * s->lam0; else if (s->lam < 1e-3 * s->lam0) s->lam = 1e-3 * s->lam0;
+    if (ex) {
+        size_t PI = (size_t)s->par[1];
+        if (PI) {
+            double c = 0; for (size_t v = 0; v < n; v++) c += s->cost[v] * xb[v];
+            size_t worst = 0; int dup = 0;
+            for (size_t p = 0; p < (size_t)s->ipn && !dup; p++) { if (s->ipv[p] > s->ipv[worst]) worst = p; dup = s->ipv[p] == c && !memcmp(s->gp + p * n, xb, n); }
+            s->work += (size_t)s->ipn + n;
+            if (!dup && (size_t)s->ipn < PI) { memcpy(s->gp + (size_t)s->ipn * n, xb, n); s->ipv[s->ipn++] = c; }
+            else if (!dup && c < s->ipv[worst]) { memcpy(s->gp + worst * n, xb, n); s->ipv[worst] = c; }
+        }
+        if ((double)mp_next(&s->rng) / 4294967296.0 >= s->par[2]) return 1;
+        for (int r = 0; r < 2 && ex; r++) { pg_descent(s, xb, act, s->lam * (r ? 100.0 : 10.0)); ex = pg_excess_n(s, act); }
+        if (ex) return 1;
+    }
+    for (size_t v = 0; v < n; v++) s->x[v] = xb[v];
+    mp_refresh(s); s->work += s->cb[s->nc] + n;
+    return 1;
+}
+
 // ---- the pool dive: m agents, n jobs, costs c[i n + j], weights a[i n + j], capacities b[i]; its own count in work ----
 typedef struct {
     int m, n, *c, *a, *b, cmax;
@@ -684,6 +852,7 @@ static int mp_iterate(MpS *s) {
         int ok = mp_lift(s); s->step++;
         if (ok) return 1;
         if (mp_pair_lift(s)) { s->step++; return 1; }
+        if (s->pack && mp_gkick(s)) { s->step++; return 1; }
         if (s->scope) {
             if (mp_swap_lift(s)) { s->step++; return 1; }
             if (!s->dk_done && s->work >= s->end / 10) {   // the dives, at the first descent's end past a tenth of the run
@@ -691,7 +860,7 @@ static int mp_iterate(MpS *s) {
                 if (s->best_obj <= s->stop_at) return 0;
                 if (s->ndive) { s->step++; return 1; }
             }
-            if (mp_kick(s)) { s->step++; return 1; }
+            if (s->par[0] > 0 && (s->par[5] <= 0 || (double)mp_next(&s->rng) / 4294967296.0 >= s->par[5]) ? mp_pkick(s) : mp_kick(s)) { s->step++; return 1; }
         }
     }
     mp_explore(s);
@@ -702,12 +871,14 @@ static int mp_iterate(MpS *s) {
 
 // The model: n binary variables, m rows (row r's terms rb[r]..rb[r+1) of rc (variables, increasing) and rv
 // (coefficients, none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a
-// row (anneal.py checks it all). scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
+// row (anneal.py checks it all). par: the steered penalty's target share (0: off), infeasible pool, repaired share,
+// crossover share, rate (mp_pkick, mp_gkick) and the share of KICKs kept. scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
 // whose tenth and half bound the dives. stop_at: the run stops when its best is at or below it (-inf: never, until a
 // bound is proven).
 void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv, const int *sense, const double *rhs,
-                    const double *cost, uint64_t seed, int scope, uint64_t end, double stop_at) {
+                    const double *cost, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par) {
     MpS *s = calloc(1, sizeof(MpS));
+    for (int i = 0; i < 6; i++) s->par[i] = par[i];
     size_t nobj = 0, neq = 0; for (int v = 0; v < n; v++) nobj += cost[v] != 0;
     for (int r = 0; r < m; r++) neq += sense[r] == 2;
     size_t nc = 1 + m + neq, nz = nobj + rb[m];
@@ -741,6 +912,13 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     for (c = 0; c < nc; c++) s->w[c] = 1;
     s->scope = scope; s->end = end; s->stop_at = stop_at; s->lbest = -INFINITY;
     if (scope) mp_sk_build(s);
+    if (scope && s->par[0] > 0) pk_build(s);
+    if (!scope && s->par[0] > 0) {   // packing structure: every row <=, every coefficient at least 0, every cost at most 0
+        s->pack = 1; for (int r = 0; r < m; r++) s->pack &= sense[r] == 0;
+        for (int q = 0; q < rb[m]; q++) s->pack &= rv[q] >= 0;
+        for (int v = 0; v < n; v++) s->pack &= cost[v] <= 0;
+        if (s->pack) pg_build(s);
+    }
     s->unsat = malloc(nc * sizeof(size_t)); s->upos = malloc(nc * sizeof(size_t)); s->sat = malloc(nc * sizeof(size_t)); s->spos = malloc(nc * sizeof(size_t));
     s->ainc = calloc(n, sizeof(size_t)); s->adec = calloc(n, sizeof(size_t)); s->linc = calloc(n, sizeof(size_t)); s->ldec = calloc(n, sizeof(size_t));
     s->stamp = calloc(n, sizeof(uint32_t));
@@ -754,7 +932,20 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     return s;
 }
 // the zero start (Local-MIP's init_state): every variable 0, the objective's bound +inf; the clock after it
-uint64_t pfa_mip01_first(void *h) { MpS *s = h; s->cst[0] = MP_INF; mp_refresh(s); return s->work; }
+// With the steered penalty on assignment structure, the start is instead each job at its cheapest agent, descended
+// under the penalty at lam, 10 lam, ... (at most 8 times) until within every capacity; the zero start if never.
+uint64_t pfa_mip01_first(void *h) {
+    MpS *s = h; s->cst[0] = MP_INF;
+    if (s->scope && s->par[0] > 0) {
+        size_t nj = s->nj, na = s->na; int *asg = s->pa, *load = s->pl; long ex = 1;
+        for (size_t j = 0; j < nj; j++) { size_t b = 0; for (size_t i = 1; i < na; i++) if (s->pc[j * na + i] < s->pc[j * na + b]) b = i; asg[j] = (int)b; }
+        s->work += nj * na;
+        pk_loads(s, asg, load);
+        for (int r = 0; r < 8 && ex; r++) { pk_descent(s, asg, load, s->lam0 * pow(10.0, r)); ex = pk_excess(s, load); }
+        if (!ex) for (size_t j = 0; j < nj; j++) s->x[s->jag[j * na + asg[j]]] = 1;
+    }
+    mp_refresh(s); return s->work;
+}
 // steps until the clock reads `until` or the run is over; the clock after
 uint64_t pfa_mip01_slice(void *h, uint64_t until) {
     MpS *s = h;
@@ -787,7 +978,8 @@ void pfa_mip01_free(void *h) {
     void *p[] = {s->cb, s->cv, s->vpc, s->cc, s->vb, s->vc, s->cost, s->obj_term, s->x, s->bx, s->act, s->cst, s->w, s->unsat, s->upos, s->sat,
                  s->spos, s->ainc, s->adec, s->linc, s->ldec, s->stamp, s->lbd, s->ubd, s->ld, s->opv, s->opd, s->bms, s->rmv, s->rms, s->nf_list,
                  s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
-                 s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist};
+                 s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
+                 s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(s);
 }
