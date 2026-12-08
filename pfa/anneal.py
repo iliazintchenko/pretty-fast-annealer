@@ -291,6 +291,24 @@ _lib.pfa_wcover_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_wcover_counted.restype = ctypes.c_uint64
 _lib.pfa_wcover_step_work.argtypes = [ctypes.c_void_p]
 _lib.pfa_wcover_step_work.restype = ctypes.c_uint64
+# maximum weight clique's reductions (clique.c): V, CSR offsets and neighbours, weights, seed, growth budget, kernel out,
+# best clique out, its size out; returns its weight
+_lib.pfa_clique_reduce.argtypes = [ctypes.c_int, _i64, _i32, _i64, ctypes.c_uint64, ctypes.c_int64, _i32, _i32, _i32]
+_lib.pfa_clique_reduce.restype = ctypes.c_int64
+_lib.pfa_clique_csr.argtypes = [ctypes.c_int, ctypes.c_int64, _i32, _i32, _i64, _i32]
+# the clique walk (clique.c): open (V, CSR offsets and neighbours, weights, seed); slice (work), returns the best's cost;
+# the best as the complement's cover; take a cover's clique; counted work; close
+_lib.pfa_cwalk_open.argtypes = [ctypes.c_int, _i64, _i32, _i64, ctypes.c_uint64]
+_lib.pfa_cwalk_open.restype = ctypes.c_void_p
+_lib.pfa_cwalk_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_cwalk_slice.restype = ctypes.c_int64
+_lib.pfa_cwalk_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_cwalk_take.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_cwalk_take.restype = ctypes.c_int
+_lib.pfa_cwalk_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_cwalk_counted.restype = ctypes.c_uint64
+_lib.pfa_cwalk_close.argtypes = [ctypes.c_void_p]
+_lib.pfa_cwalk_size.argtypes = [ctypes.c_void_p]
 _lib.pfa_wmis_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i64]
 _lib.pfa_wmis_reduce.restype = ctypes.c_void_p
 _lib.pfa_wmis_kernel.argtypes = [ctypes.c_void_p, _i32, _i32, _i64]
@@ -3248,6 +3266,129 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     return _search(V, len(eu), num_steps)(V, eu, ev, num_steps, seed, target, books)
 
 
+CLIQUE_WORK = 64        # the reductions' greedy growth: this many adjacency entries read per adjacency entry
+CLIQUE_DENSE = 16_000_000   # a kernel whose complement has at most this many edges is searched with the complement's covers
+CLIQUE_WALK = 2         # 2: the walk beside the complement's cover moves in one loop on kernels within CLIQUE_DENSE, the
+                        # walk alone above; 1: the walk alone on every kernel; 0: cover() alone within CLIQUE_DENSE
+
+
+def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int = 10_000_000, seed: int = 42,
+           vertices: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Maximum (weight) clique: edges is E x 2 (0-based; vertices defaults to one more than the largest index); weights,
+    when given, one positive int per vertex, else every vertex weighs 1. The reductions (pfa_clique_reduce) grow greedy
+    cliques and peel every vertex whose weight plus its kept neighbours' cannot exceed the best clique's; the kept
+    vertices (the kernel) hold every heavier clique. An empty kernel proves the greedy clique optimal. Otherwise a clique
+    of the kernel is an independent set of its complement. When the complement has at most CLIQUE_DENSE edges, one loop
+    (_cover's, weighted when weights are given) runs the complement's cover moves beside the clique walk (clique.c: adds,
+    swaps and drops on the clique, read from the neighbours of its members) for num_steps; above, the walk alone runs
+    (_clique_walk). The best replaces the greedy clique when heavier. books, a dict when given,
+    gets cover()'s books and "clique": (vertices, kernel vertices, the greedy clique's weight). Returns (weight, clique),
+    clique one 0/1 per vertex.
+    """
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
+        raise ValueError("edges must be E x 2 non-negative vertex indices")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()):
+        raise ValueError("vertices must exceed every index")
+    w = np.ones(V, dtype=np.int64) if weights is None else np.ascontiguousarray(weights, dtype=np.int64)
+    if w.shape != (V,) or (w <= 0).any():
+        raise ValueError("weights must give one positive int per vertex")
+    e = _edges(edges)
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
+    keep, best, size = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(1, dtype=np.int32)
+    g = np.random.default_rng(seed)
+    L = int(_lib.pfa_clique_reduce(V, off, adj, w, int(g.integers(1, 2**63)), CLIQUE_WORK * len(adj), keep, best, size))
+    x = np.zeros(V, dtype=np.int32)
+    x[best[:size[0]]] = 1
+    K = np.flatnonzero(keep)
+    k = len(K)
+    if books is not None:
+        books["clique"] = (V, k, L)
+    if k == 0:
+        return L, x
+    pos = np.full(V, -1, dtype=np.int64)
+    pos[K] = np.arange(k)
+    pu, pv = pos[e[:, 0]], pos[e[:, 1]]
+    inner = (pu >= 0) & (pv >= 0)
+    pu, pv, wk = pu[inner], pv[inner], w[K]
+    if CLIQUE_WALK == 1 or k * (k - 1) // 2 - len(pu) > CLIQUE_DENSE:
+        koff, kadj = _clique_csr(k, pu, pv)
+        c = _clique_walk(k, koff, kadj, wk, num_steps, int(g.integers(1, 2**63)), books)
+        indep = c == 0
+    else:
+        A = np.zeros((k, k), dtype=bool)
+        A[pu, pv] = True
+        A |= A.T
+        np.fill_diagonal(A, True)
+        cu, cv = np.nonzero(np.triu(~A, 1))
+        del A
+        if len(cu) == 0:   # the kernel is a clique
+            indep = np.ones(k, dtype=bool)
+        elif CLIQUE_WALK == 2:   # the walk beside the complement's cover moves, in one loop
+            cu, cv = cu.astype(np.int32), cv.astype(np.int32)
+            koff, kadj = _clique_csr(k, pu, pv)
+            run = _lib.pfa_cwalk_open(k, koff, kadj, wk, int(g.integers(1, 2**63)))
+            try:
+                _, c = _cover(k, cu, cv, num_steps, seed, 0, books, vw=None if weights is None else wk,
+                              extra=[_cwalk_move(run)])
+            finally:
+                _lib.pfa_cwalk_close(run)
+            indep = np.asarray(c) == 0
+        else:
+            _, c = cover(np.stack([cu, cv], 1), num_steps=num_steps, seed=seed, vertices=k,
+                         weights=None if weights is None else wk, books=books)
+            indep = np.asarray(c) == 0
+    if int(wk[indep].sum()) > L:
+        x[:] = 0
+        x[K[indep]] = 1
+        L = int(wk[indep].sum())
+    return L, x
+
+
+def _clique_csr(V, u, v):
+    """Both directions of the edges (u[i], v[i]) as CSR over V vertices: (offsets, neighbours)."""
+    off, adj = np.empty(V + 1, dtype=np.int64), np.empty(2 * len(u), dtype=np.int32)
+    _lib.pfa_clique_csr(V, len(u), np.ascontiguousarray(u, dtype=np.int32), np.ascontiguousarray(v, dtype=np.int32), off, adj)
+    return off, adj
+
+
+def _clique_walk(k, off, adj, w, num_steps, seed, books):
+    """The clique walk (pfa_cwalk_*) on a kernel of k vertices under the loop, for num_steps times the kernel's mean
+    degree plus one in counted work. Returns the best clique as the complement's cover (0 on the clique)."""
+    run = _lib.pfa_cwalk_open(k, off, adj, w, seed)
+    first = np.empty(k, dtype=np.int32)
+    _lib.pfa_cwalk_best(run, first)
+    budget = int(num_steps) * (len(adj) // k + 1)
+    try:
+        _, x = _drive((int(w[first != 0].sum()), first, _lib.pfa_cwalk_counted(run)), [_cwalk_move(run)],
+                      budget, None, unit=COVER_UNIT, books=books)
+    finally:
+        _lib.pfa_cwalk_close(run)
+    return np.asarray(x, dtype=np.int32)
+
+
+def _cwalk_move(run):
+    """The clique walk `run` as a move of the loop over the complement's covers."""
+    best = np.empty(_lib.pfa_cwalk_size(run), dtype=np.int32)
+
+    def step(size, x, rng, left):
+        w0 = _lib.pfa_cwalk_counted(run)
+        b = _lib.pfa_cwalk_slice(run, int(left))
+        work = _lib.pfa_cwalk_counted(run) - w0
+        if b < size:
+            _lib.pfa_cwalk_best(run, best)
+            return int(b), best.copy(), work
+        return size, x, work
+
+    def taken(size, x, rng):
+        w0 = _lib.pfa_cwalk_counted(run)
+        t = _lib.pfa_cwalk_take(run, np.ascontiguousarray(x, dtype=np.int32))
+        return t, _lib.pfa_cwalk_counted(run) - w0
+    return _Move(step, take=taken, cut=True)
+
+
 WCOVER_REGION = 1   # with weights: the weighted region move beside the weighted exchange in the loop; 0: the exchange alone
 WCOVER_ALT = 1      # the weighted region's sides: 1, I and the rest (a vertex outside I enters with its neighbours in I);
                     # 0, any two-colouring grown by breadth-first search
@@ -3258,13 +3399,14 @@ COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S 
                              # when larger) only when the odd cycle transversal X holds at most this share of the searched graph
 
 
-def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None):
+def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=()):
     """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order. start,
     when given, is a cover (one 0/1 per vertex) used as the loop's first state in place of the greedy cover, taken by
     every move at its first slice; budget, when given, is the loop's budget in counted work in place of num_steps times
-    one exchange step's. vw, when given, the vertex weights: _wsearch's run instead. Returns (size, cover)."""
+    one exchange step's. vw, when given, the vertex weights: _wsearch's run instead. extra: further moves of the loop on
+    the same covers (clique()'s walk). Returns (size, cover)."""
     if vw is not None:
-        return _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw)
+        return _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra)
     E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
@@ -3310,6 +3452,7 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
                         lambda x: _lib.pfa_region_take(region, x), region_best_of))
     first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
     try:   # the loop's clock: the moves' counted memory traffic, the openings included
+        moves += list(extra)
         size, x = _drive((int(first.sum()), first, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw) + _lib.pfa_region_counted(region)),
                          moves, budget, None, target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
         if books is not None:
@@ -3324,7 +3467,7 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     return int(size), np.asarray(x, dtype=np.int32)
 
 
-def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw):
+def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=()):
     """_cover with vertex weights vw: the loop over the weighted exchange and, with WCOVER_REGION, the weighted region
     move (wcover.c), from the weighted greedy cover or start; the size is the cover's weight. Returns (weight, cover)."""
     E = len(eu)
@@ -3361,6 +3504,7 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw):
         moves.append(kernel(lambda: _lib.pfa_wregion_counted(region), lambda left: _lib.pfa_wregion_slice(region, left),
                             lambda x: _lib.pfa_wregion_take(region, x), region_best))
     try:
+        moves += list(extra)
         size, x = _drive((int(vw[first != 0].sum()), first, _lib.pfa_wcover_counted(run) + (_lib.pfa_wregion_counted(region) if region else 0)),
                          moves, budget, None, target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
     finally:

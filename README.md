@@ -508,6 +508,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   at zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the
   loop; odd lanes search CNS's partial packing instead (bins within capacity, a trash minimised by swaps and exact
   packs). The run ends at Martello and Toth's L2 bound or `target`.
+- `pfa.clique(edges, weights=None, num_steps, seed, vertices, books)`: the largest (or heaviest) clique's size or
+  weight and the clique (0/1 per vertex). One loop runs `cover()`'s moves on the complement beside a clique walk
+  (add, swap, drop; LSCC's move set, an import); a peeling bound (FastWClq's, an import) reduces the graph first.
 - `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per vertex, for
   an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
 - `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run
