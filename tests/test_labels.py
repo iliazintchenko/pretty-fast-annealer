@@ -72,3 +72,62 @@ for bad in (dict(labels=0), dict(labels=3, fields=np.zeros(34)), dict(labels=3, 
     except ValueError:
         pass
 print("refusals: ok")
+
+# correlation clustering (signed couplings, any number of labels)
+
+import ctypes
+
+import numpy as np
+from scipy.sparse import csr_matrix
+
+import pfa
+from pfa import anneal
+
+
+def partitions(n):
+    """Every partition of n items, as restricted growth strings (rows)."""
+    rows = [[0]]
+    for i in range(1, n):
+        rows = [r + [v] for r in rows for v in range(max(r) + 2)]
+    return np.array(rows)
+
+
+def signed(n, p, rng):
+    """A random signed graph: each pair coupled with probability p, weight normal; symmetric CSR couplings."""
+    i, j = np.triu_indices(n, 1)
+    keep = rng.random(len(i)) < p
+    i, j, w = i[keep], j[keep], rng.normal(size=keep.sum())
+    return csr_matrix((np.r_[w, w], (np.r_[i, j], np.r_[j, i])), shape=(n, n))
+
+
+def energy(J, x):
+    J = J.tocoo()
+    return 0.5 * float(J.data[x[J.row] == x[J.col]].sum())
+
+
+rng = np.random.default_rng(5)
+
+# the pair chains' energy against a recount
+for t in range(20):
+    J = signed(40, 0.2, rng)
+    level = anneal._Labels(J.tocsr(), np.zeros((40, 0)), 40)
+    x = rng.integers(0, 6, 40).astype(np.int32)
+    e0 = energy(J, x)
+    cnt = np.bincount(x, minlength=40).astype(np.int32)
+    e = ctypes.c_double(e0)
+    anneal._lib.pfa_labels_pairs(40, level.ptr, level.idx, level.w, 40, x, cnt, 4, 64, ctypes.byref(e))
+    assert abs(e.value - energy(J, x)) < 1e-9 and e.value <= e0 + 1e-12, (e.value, energy(J, x), e0)
+    assert np.array_equal(cnt, np.bincount(x, minlength=40))
+print("pair chains: energy and counts ok")
+
+# exact optima: n = 9 (21147 partitions), 12 graphs x 4 seeds
+P = partitions(9)
+for t in range(12):
+    J = signed(9, 0.6, rng)
+    C = J.tocoo()
+    same = P[:, C.row] == P[:, C.col]
+    best = 0.5 * (same * C.data).sum(axis=1).min()
+    for seed in range(4):
+        x = pfa.run(J, labels=10**9, num_steps=20_000, seed=seed)
+        assert abs(energy(J, x) - best) < 1e-9, (t, seed, energy(J, x), best)
+print("exact optima: 12 graphs x 4 seeds on n = 9")

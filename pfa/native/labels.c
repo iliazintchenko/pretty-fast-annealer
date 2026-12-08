@@ -110,3 +110,122 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     free(acc); free(seen); free(list); free(empty); free(order); free(queued); free(uu);
     return steps;
 }
+
+// A heap of moves by dE (lazy: an entry whose version is not its variable's is stale).
+typedef struct { double d; int r, ver; } lab_item;
+
+static void lab_push(lab_item **h, long *len, long *cap, lab_item it) {
+    if (*len == *cap) { *cap = *cap * 2 + 16; *h = realloc(*h, sizeof(lab_item) * *cap); }
+    long i = (*len)++;
+    while (i > 0) { long p = (i - 1) / 2; if ((*h)[p].d <= it.d) break; (*h)[i] = (*h)[p]; i = p; }
+    (*h)[i] = it;
+}
+
+static lab_item lab_pop(lab_item *h, long *len) {
+    lab_item top = h[0], last = h[--*len];
+    long i = 0;
+    for (;;) {
+        long c = 2 * i + 1;
+        if (c >= *len) break;
+        if (c + 1 < *len && h[c + 1].d < h[c].d) c++;
+        if (h[c].d >= last.d) break;
+        h[i] = h[c]; i = c;
+    }
+    if (*len > 0) h[i] = last;
+    return top;
+}
+
+// Chains on pairs of values (f = 0): for every two values with a coupling between them, a best-prefix chain over the
+// variables at the smaller one and those at the larger coupled to them: each step moves the free one with the lowest
+// dE among the two values and one unused value, uphill too, and locks it; after stall steps without a new lowest
+// energy (or none free) it is rolled back to its lowest prefix, and repeated while that lowers the energy (at most
+// passes chains a pair). x, cnt in place; E_io the energy, updated. Returns the steps.
+static int lab_cmp_long(const void *a, const void *b) { long u = *(const long *)a, v = *(const long *)b; return (u > v) - (u < v); }
+
+long pfa_labels_pairs(int n, const int *ptr, const int *idx, const double *w, int q, int *x, int *cnt, int passes,
+                      int stall, double *E_io) {
+    long npairs = 0, *pairs = malloc(sizeof(long) * (ptr[n] + 1));
+    for (int r = 0; r < n; r++)
+        for (int e = ptr[r]; e < ptr[r + 1]; e++) if (x[r] < x[idx[e]]) pairs[npairs++] = (long)x[r] * q + x[idx[e]];
+    qsort(pairs, npairs, sizeof(long), lab_cmp_long);
+    long u = 0;
+    for (long i = 0; i < npairs; i++) if (i == 0 || pairs[i] != pairs[i - 1]) pairs[u++] = pairs[i];
+    npairs = u;
+    int *start = calloc(q + 1, sizeof(int)), *mem = malloc(sizeof(int) * n);   // the members of each value, at the start
+    for (int r = 0; r < n; r++) start[x[r] + 1]++;
+    for (int v = 0; v < q; v++) start[v + 1] += start[v];
+    int *fill = malloc(sizeof(int) * q);
+    for (int v = 0; v < q; v++) fill[v] = start[v];
+    for (int r = 0; r < n; r++) mem[fill[x[r]]++] = r;
+    int *region = malloc(sizeof(int) * n), *to = malloc(sizeof(int) * n), *ver = calloc(n, sizeof(int));
+    int *logr = malloc(sizeof(int) * n), *loga = malloc(sizeof(int) * n);
+    long *in = malloc(sizeof(long) * n);
+    char *locked = calloc(n, 1);
+    for (int r = 0; r < n; r++) in[r] = -1;
+    long hcap = 1024, hlen = 0, steps = 0;
+    lab_item *heap = malloc(sizeof(lab_item) * hcap);
+    double E = *E_io;
+    int fresh = -1;
+    for (int v = 0; v < q; v++) if (cnt[v] == 0) { fresh = v; break; }
+    for (long p = 0; p < npairs; p++) {
+        const int A = (int)(pairs[p] / q), B = (int)(pairs[p] % q);
+        if (cnt[A] == 0 || cnt[B] == 0) continue;
+        if (fresh >= 0 && cnt[fresh] != 0) { fresh = -1; for (int v = 0; v < q; v++) if (cnt[v] == 0) { fresh = v; break; } }
+        const int S = cnt[A] <= cnt[B] ? A : B, L = S == A ? B : A;   // the smaller value whole, the larger's border
+        int m = 0;
+        for (int i = start[S]; i < start[S + 1]; i++) if (x[mem[i]] == S) { region[m++] = mem[i]; in[mem[i]] = p; }
+        for (int i = 0, ms = m; i < ms; i++)
+            for (int e = ptr[region[i]]; e < ptr[region[i] + 1]; e++) {
+                const int s = idx[e];
+                if (x[s] == L && in[s] != p) { region[m++] = s; in[s] = p; }
+            }
+        const int T[3] = {A, B, fresh};
+        // the best move of r among T: its dE and value (to[r])
+#define LAB_PAIR(r, out) { \
+            const int a_ = x[r]; double s_[3] = {0.0, 0.0, 0.0}; \
+            for (int e = ptr[r]; e < ptr[(r) + 1]; e++) { const int b_ = x[idx[e]]; \
+                for (int k_ = 0; k_ < 3; k_++) if (b_ == T[k_]) s_[k_] += w[e]; } \
+            const double wa_ = a_ == A ? s_[0] : a_ == B ? s_[1] : s_[2]; \
+            double lo_ = INFINITY; int t_ = -1; \
+            for (int k_ = 0; k_ < 3; k_++) { if (T[k_] < 0 || T[k_] == a_) continue; \
+                if (T[k_] == fresh && cnt[fresh] == 0 && cnt[a_] == 1) continue; \
+                if (s_[k_] - wa_ < lo_) { lo_ = s_[k_] - wa_; t_ = T[k_]; } } \
+            to[r] = t_; out = lo_; }
+        for (int pass = 0; pass < passes; pass++) {
+            hlen = 0;
+            for (int i = 0; i < m; i++) {
+                const int r = region[i];
+                double d; LAB_PAIR(r, d)
+                if (d < INFINITY) lab_push(&heap, &hlen, &hcap, (lab_item){d, r, ver[r]});
+            }
+            double low = E;
+            int len = 0, keep = 0, idle = 0;
+            while (hlen > 0 && idle < stall) {
+                lab_item it = lab_pop(heap, &hlen);
+                const int r = it.r;
+                if (locked[r] || it.ver != ver[r]) continue;
+                const int a = x[r], b = to[r];
+                x[r] = b; cnt[a]--; cnt[b]++;
+                E += it.d; locked[r] = 1; logr[len] = r; loga[len] = a; len++; steps++;
+                if (E < low - 1e-9 * (1.0 + fabs(low))) { low = E; keep = len; idle = 0; } else idle++;
+                for (int e = ptr[r]; e < ptr[r + 1]; e++) {
+                    const int s = idx[e];
+                    if (in[s] != p || locked[s]) continue;
+                    double d; LAB_PAIR(s, d)
+                    ver[s]++;
+                    if (d < INFINITY) lab_push(&heap, &hlen, &hcap, (lab_item){d, s, ver[s]});
+                }
+            }
+            for (int i = len - 1; i >= keep; i--) { const int r = logr[i]; cnt[x[r]]--; x[r] = loga[i]; cnt[loga[i]]++; }
+            for (int i = 0; i < len; i++) locked[logr[i]] = 0;
+            E = low;
+            if (keep == 0) break;
+            if (fresh >= 0 && cnt[fresh] > 0) break;   // the unused value now taken: its members join the next pairs' round
+        }
+#undef LAB_PAIR
+    }
+    *E_io = E;
+    free(pairs); free(start); free(mem); free(fill); free(region); free(to); free(ver); free(logr); free(loga); free(in);
+    free(locked); free(heap);
+    return steps;
+}

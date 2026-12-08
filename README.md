@@ -121,8 +121,9 @@ counts by cheapest paths, then cyclic exchanges along runs of parts descend (`LE
 **Labels with low-rank terms** (`labels=q`, `factors=U`). Each variable takes one of `q` values; the energy is the
 couplings between variables at the same value plus half the squared norm, per value, of the summed rows of `U`. The
 dense term is held as running sums, never as a matrix: modularity's null model is rank one, and Potts colouring and
-soft-balanced cuts are other cases. Solved by levels (clusters within a value coarsened, an import of Leiden's
-refinement idea), the coarse level annealed, and lanes.
+soft-balanced cuts are other cases; with `q` above n any move may open an empty label, which is correlation clustering
+(minimum-cost multicut) with signed couplings and no factors. Solved by levels (clusters within a value coarsened, an
+import of Leiden's refinement idea), the coarse level annealed, and lanes.
 
 **Restarts.** The first anneal is the scan. Each later one melts the best state in one slice from β = 0 to the hot
 edge of the range and anneals on the schedule. A restart costs what the scan cost; the rest of the budget buys their

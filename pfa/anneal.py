@@ -108,6 +108,12 @@ _lib.pfa_labels.argtypes = [
     ctypes.POINTER(ctypes.c_double), _i32, ctypes.POINTER(ctypes.c_double),  # energy; lowest state and energy (in place)
 ]
 _lib.pfa_labels.restype = ctypes.c_long
+_lib.pfa_labels_pairs.argtypes = [
+    ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR
+    ctypes.c_int, _i32, _i32,  # values; value of each variable and counts (in place)
+    ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double),  # chains a pair; steps without a new lowest; energy (in place)
+]
+_lib.pfa_labels_pairs.restype = ctypes.c_long
 _lib.pfa_anneal_swap.argtypes = [
     _f64_2d,  # couplings between the variables, n x n
     _f64_2d,  # table between the values, q x q
@@ -600,7 +606,9 @@ def run(
     with factors n x f (default none): a low-rank coupling between every two variables at the same value, kept as one
     running sum per value and factor. Modularity is couplings -A and factors the degrees over sqrt(2m) (the energy is
     -m times the modularity, up to a constant). A move of r draws its value among its neighbours' values and one
-    unused value (every value with labels at most LABEL_ALL). Solved by levels in cycles (_run_labels).
+    unused value (every value with labels at most LABEL_ALL). Solved by levels in cycles (_run_labels). Labels above n
+    are n: any number of values, as in correlation clustering (minimum-cost multicut: couplings minus the cut costs, no
+    factors), where each cycle ends in chains on every two coupled values (LABEL_PAIRS).
 
     Parameters:
         couplings (np.ndarray or scipy.sparse matrix): couplings[i, j] is the coupling between spins i and j.
@@ -617,7 +625,7 @@ def run(
         start (np.ndarray, optional): A state to begin from, in the form run() returns (+-1 spins, or with counts
             the value of each variable). The scan begins from it (temperatures are still read from a random
             state), so the result is never above it in energy. Not taken with sizes. Defaults to None: random.
-        labels (int, optional): The number of values of every variable in the label form above.
+        labels (int, optional): The number of values of every variable in the label form above (above n: n).
         factors (np.ndarray, optional): With labels, the n x f factors of the low-rank term. Defaults to None.
     Returns:
         np.ndarray: The lowest-energy state found: +-1 spins, or with sizes or counts the value of each variable.
@@ -639,7 +647,7 @@ def run(
             raise ValueError("labels must be at least 1")
         if num_steps < n:
             raise ValueError("num_steps must be at least one step per variable")
-        return _run_labels(A, U, int(labels), num_steps, seed)[0].astype(np.int64)
+        return _run_labels(A, U, min(int(labels), n), num_steps, seed)[0].astype(np.int64)
     if counts is not None:
         if sizes is not None:
             raise ValueError("sizes and counts cannot both be given")
@@ -2042,6 +2050,8 @@ LABEL_TO = 64.0
 LABEL_ALL = 16      # with at most this many values, every value is a candidate of every move
 LABEL_SPLIT = 1     # 1: a level is coarsened by clusters within its values (_Labels.split), the coarse state at their values; 0: by its values
 LABEL_STALL = 3     # a lane ends after this many cycles in a row that do not lower its best; 0: one lane
+LABEL_PAIRS = 4     # without factors, a cycle ends in chains on every two coupled values, at most this many a pair; 0: not
+LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowest energy
 LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
 
 
@@ -2078,6 +2088,13 @@ class _Labels:
         if sweeps > 0:
             x[:] = best
         return steps
+
+    def pairs(self, x):
+        """x moved in place by chains on every two coupled values (pfa_labels_pairs; no factors). Returns the steps."""
+        cnt = np.bincount(x, minlength=self.q).astype(np.int32)
+        energy = ctypes.c_double(0.0)
+        return _lib.pfa_labels_pairs(self.n, self.ptr, self.idx, self.w, self.q, x, cnt, LABEL_PAIRS, LABEL_CHAIN_STALL,
+                                     ctypes.byref(energy))
 
     def split(self, x, rng):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
@@ -2138,6 +2155,8 @@ def _label_cycle(top, x, rng, sweeps):
     for p, m in zip(levels[-2::-1], maps[::-1]):
         x = np.ascontiguousarray(x[m])
         steps += p.move(x, rng, 0)
+    if LABEL_PAIRS and top.U.shape[1] == 0:
+        steps += top.pairs(x)
     return x, steps
 
 
