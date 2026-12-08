@@ -353,8 +353,11 @@ off, is behind its specialist on most of what was read. Balanced graph partition
 `table` one minus the identity) was read against
 kaffpa, KaHIP's partitioner in its strong preconfiguration, with both held to exact balance and to about the same CPU
 on each run: with the cold tail off, the library's cut was larger on every graph and every run read,
-many times larger on the larger graphs and somewhat larger on the smallest. On the two larger graphs read, the same
-library with the cold tail on came nearer kaffpa's cut but stayed behind it; on the smallest the tail did not run.
+many times larger on the larger graphs and somewhat larger on the smallest. With the cold tail on, the same library
+came nearer kaffpa's cut on the two larger graphs but stayed behind it. On the larger of those two it was read
+run against run with both held to exact balance; on the other it was read run against run only with kaffpa allowed
+a little imbalance, and at exact balance only against kaffpa's cuts from separate runs. On the smallest the tail did
+not run.
 Maximum diversity (`counts` the items left out and chosen, `table` one between two chosen items, the distances
 negated) was read against OBMA, the opposition-based memetic algorithm, at about the same CPU on each run: with the
 cold tail off, the library's chosen set was less diverse than OBMA's on every instance and every run read, by a small
