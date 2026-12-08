@@ -814,8 +814,8 @@ def back_swept(sweep, call):
     members, the sweep's result))"""
     real, calls = anneal._cover_back, []
 
-    def f(comb, best, members):
-        out = sweep(real, comb, best, members)
+    def f(comb, best, members, *rest):
+        out = sweep(lambda *a: real(*a, *rest), comb, best, members)
         calls.append((int(best[0]), len(members), out))
         return out
     anneal._cover_back = f

@@ -189,6 +189,12 @@ _lib.pfa_tour_ipt.restype = ctypes.c_double
 _lib.pfa_tour_or3.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int, ctypes.c_uint64,
                               ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_tour_or3.restype = ctypes.c_double
+_lib.pfa_gtsp_co.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32]
+_lib.pfa_gtsp_co.restype = ctypes.c_double
+_lib.pfa_gtsp_insert.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_gtsp_insert.restype = ctypes.c_double
+_lib.pfa_gtsp_kick.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.c_int, ctypes.c_uint64]
+_lib.pfa_gtsp_kick.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
@@ -3200,6 +3206,106 @@ def _atsp_order(t, n):
     if not (t[1::2] == t[::2] + n).all():
         raise RuntimeError("an entry is not followed by its exit")
     return np.ascontiguousarray(t[::2], dtype=np.int32)
+
+
+GTSP_KICK = 0.1   # a restart's kick: this share of the clusters (at least 2) taken out and put back at their best places
+GTSP_WALK = 1     # 1: beside the kicks, tour()'s walk restarts on the clusters as a second move
+GTSP_NEAR = 8     # candidates per city for the tour kernel on a tour's cities: the nearest among them
+
+
+def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, rounding: str | None = None,
+         cpu_limit: float = 0.0) -> np.ndarray:
+    """
+    The shortest closed tour through exactly one city of each cluster (the generalized TSP): points (n x 2
+    coordinates), clusters (n labels 0 .. m - 1, every label used). Local search: the insertion descent (each cluster
+    taken out and put back at its best place with its best city), tour()'s chain kernel on the tour's cities, and the
+    cluster optimisation (for the clusters' order, the city of each by a shortest path round the cycle), in turn until
+    none shortens the tour. Loop (tour()'s), two moves shared by falls: the best kicked (GTSP_KICK of the clusters taken
+    out and put back) and descended; tour()'s walk over the clusters biased to the best's order, its cities by the
+    cluster optimisation, descended. Each result is folded into the best by edge assembly over the clusters' orders
+    (the distance of two clusters their closest cities; the child's cities by the cluster optimisation, then
+    descended). num_steps is the budget in
+    restarts; cpu_limit > 0 also ends the run after the restart that passes that many seconds of process CPU.
+    rounding as for tour(). Returns the cities in tour order (int64), one per cluster.
+    """
+    t0 = time.process_time()
+    points = np.ascontiguousarray(points, dtype=np.float64)
+    cl = np.ascontiguousarray(clusters, dtype=np.int32)
+    n = len(points)
+    m = int(cl.max()) + 1 if n else 0
+    if points.ndim != 2 or points.shape[1] != 2 or cl.shape != (n,) or cl.min() < 0 or m < 3 or len(np.unique(cl)) != m:
+        raise ValueError("points must be n x 2, clusters n labels 0 .. m - 1 each used, m at least 3")
+    rm = {None: 0, "nint": 1, "ceil": 2}[rounding]
+    x, y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
+    cv = np.argsort(cl, kind="stable").astype(np.int32)
+    cs = np.concatenate([[0], np.cumsum(np.bincount(cl, minlength=m))]).astype(np.int32)
+    rng = np.random.default_rng(seed)
+
+    def dist(a, b):   # the distances between cities a (k) and b (l), k x l, rounded as the kernel
+        r = np.sqrt((x[a][:, None] - x[b][None, :]) ** 2 + (y[a][:, None] - y[b][None, :]) ** 2)
+        return np.floor(r + 0.5) if rm == 1 else np.ceil(r) if rm == 2 else r
+
+    Dc = np.full((m, m), np.inf)   # clusters' distances: their closest cities
+    for c in range(m):
+        Dc[c] = np.minimum.reduceat(dist(cv[cs[c]:cs[c + 1]], cv).min(axis=0), cs[:-1])
+    np.fill_diagonal(Dc, 0.0)
+    clusters_tour = _Tour(Dc, 4) if m >= 8 else None
+    work = ctypes.c_long(0)
+    K = min(GTSP_NEAR, m - 1)
+    pi0 = np.zeros(m)
+
+    def kernel(t):   # tour()'s chains on the tour's m cities, their nearest as candidates
+        px, py = np.ascontiguousarray(x[t]), np.ascontiguousarray(y[t])
+        nn = np.argsort(dist(t, t) + np.diag(np.full(m, np.inf)), axis=1, kind="stable")[:, :K].astype(np.int32).ravel()
+        o = np.arange(m, dtype=np.int32)
+        chains = ctypes.c_long(0)
+        _lib.pfa_tour_descent(m, px, py, rm, K, nn, pi0, o, BASIS, ctypes.byref(chains), None)
+        return np.ascontiguousarray(t[o])
+
+    def local(t):   # the three descents in turn until none shortens the tour
+        L = np.inf
+        while True:
+            Li = _lib.pfa_gtsp_insert(m, x, y, rm, cs, cv, cl, t, ctypes.byref(work))
+            if m >= 8:
+                t = kernel(t)
+            Lc = _lib.pfa_gtsp_co(m, x, y, rm, cs, cv, cl, t)
+            if Lc >= L - 1e-9 and Li >= L - 1e-9:
+                return Lc, t
+            L = min(Lc, Li)
+
+    def from_order(order):   # a tour through the clusters in this order: its cities by the cluster optimisation
+        t = np.ascontiguousarray(cv[cs[order]], dtype=np.int32)
+        _lib.pfa_gtsp_co(m, x, y, rm, cs, cv, cl, t)
+        return local(t)
+
+    first = clusters_tour.walk(rng) if clusters_tour else rng.permutation(m).astype(np.int32)
+    energy, best = from_order(first)
+    k = max(2, int(round(GTSP_KICK * m)))
+
+    def fold(energy, best, e, t, rng):   # the shorter of the two and their fold over the clusters' orders
+        if clusters_tour:
+            child = np.empty(m, dtype=np.int32)
+            ec = _lib.pfa_tour_fold(m, clusters_tour.x, clusters_tour.y, 4, clusters_tour.K, clusters_tour.nn,
+                                    np.ascontiguousarray(cl[best]), np.ascontiguousarray(cl[t]), child, int(rng.integers(1, 2**63)))
+            if np.isfinite(ec):
+                ef, tf = from_order(child)
+                if ef < e:
+                    e, t = ef, tf
+        return (e, t) if e < energy else (energy, best)
+
+    def kicked(energy, best, rng):   # the best kicked and descended
+        t = best.copy()
+        _lib.pfa_gtsp_kick(m, x, y, rm, cs, cv, cl, t, min(k, m - 1), int(rng.integers(1, 2**63)))
+        e, t = local(t)
+        return fold(energy, best, e, t, rng) + (1,)
+
+    def walked(energy, best, rng):   # tour()'s restart on the clusters: a walk biased to the best's order, descended
+        e, t = from_order(clusters_tour.walk(rng, np.ascontiguousarray(cl[best])))
+        return fold(energy, best, e, t, rng) + (1,)
+
+    end = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
+    moves = [_Move(kicked)] + ([_Move(walked)] if clusters_tour and GTSP_WALK else [])
+    return _drive((energy, best, 1), moves, num_steps, rng, end=end)[1].astype(np.int64)
 
 
 def _tour_loop(problem, num_steps, seed, end=None, extra=(), rate=None):

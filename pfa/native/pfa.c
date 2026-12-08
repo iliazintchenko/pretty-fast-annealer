@@ -192,6 +192,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "tour_fold.c"
 #include "tour_ipt.c"
 #include "tour_or3.c"
+#include "tour_gtsp.c"
 #include "route.c"
 #include "route_fold.c"
 #include "route_pairs.c"
