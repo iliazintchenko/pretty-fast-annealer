@@ -38,6 +38,7 @@
 //   eliminate.c            categorical variables: pfa_eliminate()
 //   fold.c                 pfa_fold_spin/sparse_spin/categorical/swap(): one state takes every lower part of another
 //   project.c              resource-constrained project scheduling: serial SGS, FBI and a genetic algorithm, pfa_project_*()
+//   flowshop.c             permutation flow shop: Taillard's insertion, the destruction-construction kick, the fold, pfa_flow_*()
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
 //   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
 // The first three kernels include their pass over memory for the chosen path, spin_<path>.c, categorical_<path>.c or
@@ -194,6 +195,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "eliminate.c"
 #include "fold.c"
 #include "project.c"
+#include "flowshop.c"
 #include "uflp.c"
 #include "mip01.c"
 #include "presolve.c"

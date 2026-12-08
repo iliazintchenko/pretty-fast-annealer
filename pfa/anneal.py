@@ -311,6 +311,23 @@ _lib.pfa_project_first.argtypes = _PJ + [_i32, _i32, ctypes.POINTER(ctypes.c_lon
 _lib.pfa_project_first.restype = ctypes.c_int
 _lib.pfa_project_decode.argtypes = _PJ[:7] + [_i32, _i32]
 _lib.pfa_project_decode.restype = ctypes.c_int
+# the permutation flow shop (flowshop.c): a walk of NEH, the insertion descent, kicks and folds
+_lib.pfa_flow_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_double]
+_lib.pfa_flow_new.restype = ctypes.c_void_p
+_lib.pfa_flow_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_flow_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_flow_work.restype = ctypes.c_long
+_lib.pfa_flow_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_flow_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_flow_best.restype = ctypes.c_int
+_lib.pfa_flow_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_flow_slice.restype = ctypes.c_int
+_lib.pfa_flow_fold.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_flow_fold.restype = ctypes.c_int
+_lib.pfa_flow_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
+_lib.pfa_flow_take.restype = ctypes.c_int
+_lib.pfa_flow_makespan.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32]
+_lib.pfa_flow_makespan.restype = ctypes.c_int
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.pfa_uflp_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int]   # n, m, f, c, ord, seed, tenure
 _lib.pfa_uflp_new.restype = ctypes.c_void_p
@@ -3515,6 +3532,103 @@ class _Project:
     def starts(self, start):
         """the starts of the caller's activities, from the inner labels"""
         return start[self.lab[self.o:len(self.lab) - int(self.sink)]].astype(np.int64)
+
+
+FLOW_D = 4              # jobs taken out by the destruction-construction kick (Ruiz and Stuetzle's d)
+FLOW_TP = 0.4           # the acceptance's temperature: FLOW_TP x the mean processing time / 10 (their T)
+FLOW_FOLD = 1           # 1: each lane holds a second move, the fold of its permutation with the run's best; 0 kicks alone
+FLOW_LANES = 1          # 1: fresh walks open as lanes of the loop; 0: one walk
+FLOW_UNIT = 2e7         # counted work (cells of Taillard's tables) in the loop's nominal second, about 20 ms
+
+
+def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+             books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    The permutation flow shop: p an n x m array, p[j, i] >= 0 the integer processing time of job j on machine i; every
+    machine takes the jobs in one order, each job visits machines 0 .. m - 1 in turn; the makespan is minimised.
+    The state is a permutation. The native move is insertion with Taillard's acceleration (every position of one job in
+    O(n m)): the descent takes each job out and puts it back at its best position, in a random order, until a pass
+    gains nothing. The kick is iterated greedy's destruction and construction (Ruiz and Stuetzle 2007): FLOW_D jobs out
+    at random, put back one by one at their best positions, then the descent, accepted at the constant temperature
+    FLOW_TP. A walk starts from NEH and its descent. With FLOW_FOLD each lane also holds the fold of its current
+    permutation with the run's best: the jobs whose predecessor differs between the two come out and go back one by one
+    at their best positions, then the descent and the same acceptance. With FLOW_LANES fresh walks (own seeds) open
+    as lanes of the loop when the newest has gone as long without a fall as it took to reach its last one.
+    num_steps is the budget in counted work (cells of Taillard's tables) over all lanes; cpu_limit > 0 also ends the run
+    after that many seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the slice
+    in which the best reaches it. Returns (makespan, order): order the jobs in sequence, its makespan recomputed.
+    books, a dict when given, gets "spent", "log" ((work, makespan) at each fall), "lanes" and "walks" (kicks, folds,
+    folds that lowered their walk, work per walk).
+    """
+    P = np.asarray(p)
+    if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
+        raise ValueError("p must be an n x m array with at least two jobs and one machine")
+    if P.dtype.kind not in "iu" or (P < 0).any() or P.sum(axis=0).max() * P.shape[1] >= 2**31:
+        raise ValueError("p must hold non-negative integers whose makespans stay below 2^31")
+    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
+        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    n, m = P.shape
+    pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def lane(k):   # a walk of seed + k * 2^32: the kick move, and with FLOW_FOLD the fold move
+        h = _lib.pfa_flow_new(n, m, pf, int(seed) + (int(k) << 32), FLOW_D, FLOW_TP)
+        hs.append(h); owns.append(np.inf)
+        i = len(hs) - 1
+
+        def out(e, x, w0):
+            bx = np.empty(n, dtype=np.int32); b = _lib.pfa_flow_best(h, bx)
+            owns[i] = min(owns[i], float(b))
+            work = int(_lib.pfa_flow_work(h) - w0)
+            return (float(b), bx, work) if b < e else (e, x, work)
+
+        def kick(e, x, rng, left):
+            w0 = _lib.pfa_flow_work(h)
+            _lib.pfa_flow_slice(h, max(1, int(left)))
+            return out(e, x, w0)
+
+        def fold(e, x, rng, left):   # folds with the run's best until the slice is spent; kicks once they take nothing out
+            w0, left = _lib.pfa_flow_work(h), max(1, int(left))
+            while _lib.pfa_flow_work(h) - w0 < left:
+                if x is None or not _lib.pfa_flow_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
+                    _lib.pfa_flow_slice(h, left - (_lib.pfa_flow_work(h) - w0))
+            return out(e, x, w0)
+
+        def take(e, x, rng):
+            if x is None:
+                return False, 0
+            t = _lib.pfa_flow_take(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
+            if t:
+                owns[i] = min(owns[i], float(e))
+            return bool(t), 0
+
+        mv = [_Move(kick, take=take if k == 0 else None, cut=True, own=lambda: owns[i])]
+        if FLOW_FOLD:
+            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
+        return mv
+
+    log = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
+                      unit=float(FLOW_UNIT), books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
+                      lanes=lane if FLOW_LANES else None)
+        walks = []
+        for g in hs:
+            b4 = np.zeros(4, dtype=np.int64); _lib.pfa_flow_books(g, b4)
+            walks.append(dict(kicks=int(b4[0]), folds=int(b4[1]), fold_falls=int(b4[2]), work=int(b4[3])))
+    finally:
+        for g in hs:
+            _lib.pfa_flow_free(g)
+    order = np.ascontiguousarray(x, dtype=np.int32)
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the best order is not a permutation of the jobs")
+    mk = int(_lib.pfa_flow_makespan(n, m, pf, order))
+    if mk != int(e):
+        raise RuntimeError(f"the best order's makespan is {mk}, the search's best {e}")
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
+    return mk, order.astype(np.int64)
 
 
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)
