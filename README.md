@@ -553,7 +553,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
 | `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |
-| `UFLP_SPARSE`, `UFLP_GRASP` | 1, 1 | the sparse swap scan; the greedy-start lane (an import) |
+| `UFLP_SPARSE`, `UFLP_FOLD` | 1, 1 | the sparse swap scan; the fold lane (an elite of local optima folded) |
 | `BINARY_TARGET` | 0.2 | `binary_program()`'s penalty steered to this feasible share, with an infeasible pool |
 | `PROJECT_FIT`, `PROJECT_PEAK` | 50,000, 50 | population fitted below this budget; peak crossover share (import) |
 

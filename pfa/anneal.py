@@ -416,12 +416,10 @@ _lib.pfa_uflp_kick.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]   # 
 _lib.pfa_uflp_kick.restype = ctypes.c_int
 _lib.pfa_uflp_descend.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]   # the descent after a kick: stall, cap
 _lib.pfa_uflp_descend.restype = ctypes.c_long
-_lib.pfa_uflp_greedy.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]   # the randomized greedy start: sample, p (0: locate)
-_lib.pfa_uflp_relink.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]   # path relinking toward a guide: guide, p
-_lib.pfa_uflp_relink.restype = ctypes.c_long
-_lib.pfa_pmed_descend.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
-_lib.pfa_pmed_descend.restype = ctypes.c_long
-_lib.pfa_uflp_stop.argtypes = [ctypes.c_void_p, ctypes.c_long]   # the greedy-start move's work limit
+_lib.pfa_uflp_stop.argtypes = [ctypes.c_void_p, ctypes.c_long]   # the fold move's work limit
+_lib.pfa_uflp_fold.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]   # the fold: b, groups, taken
+_lib.pfa_uflp_fold.restype = ctypes.c_long
+_lib.pfa_uflp_random.argtypes = [ctypes.c_void_p]   # a random open set loaded
 # the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
 _lib.pfa_pmed_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int]   # ..., seed, p, tenure
 _lib.pfa_pmed_new.restype = ctypes.c_void_p
@@ -4047,13 +4045,11 @@ PMED_TMIN, PMED_TMAX = 5, 15   # the swap tabu's tenure, uniform in [PMED_TMIN, 
 UFLP_SWAP = 1                  # 1: locate's walks also take swaps (fi in, fr out); 0: flips only
 UFLP_SPARSE = 1                # 1: the swap scan reads only the pairs the extra names (Resende and Werneck's sparse extra), where cheaper; 0: every pair
 UFLP_KICK = 1                  # 1: locate's lane 1 is the kick move (kicks and descents from the run's best); 0: no kick move
-UFLP_KMIN, UFLP_KMAX = 7, 13   # the kick's length, uniform in [UFLP_KMIN, UFLP_KMAX] random moves
-UFLP_STALL, UFLP_CAP = 100, 5000   # a descent ends after UFLP_STALL steps without a new best, or at UFLP_CAP steps
-UFLP_GRASP = 1                 # k > 0: lane k is the greedy-start move (randomized greedy starts and descents, relinked within an elite of distinct local optima); 0: none, as before it
-UFLP_SAMPLE = 0                # the greedy start's draw: 0 for ceil(log2(n / p)) (p-median) or ceil(log2(n)) (locate), at least 2
-UFLP_ELITE, UFLP_GSTALL = 10, 100  # the greedy-start move's elite size, and its descents' stall (as UFLP_STALL)
-UFLP_RELINK = 1                # 1: each new local optimum is relinked with an elite member; 0: starts and descents only
-UFLP_PAIR = 2                  # with the elite full, UFLP_PAIR of every 4 iterations relink two elite members instead of a new start
+UFLP_KMIN, UFLP_KMAX = 10, 20  # the kick's length, uniform in [UFLP_KMIN, UFLP_KMAX] random moves
+UFLP_STALL, UFLP_CAP = 15, 5000    # a descent ends after UFLP_STALL steps without a new best, or at UFLP_CAP steps
+UFLP_FOLD = 1                  # 1: locate's lane 2 is the fold move (an elite of distinct local optima, pairs folded and descended); 0: none
+UFLP_ELITE, UFLP_FSTALL = 10, 100  # the fold move's elite size, and its descents' stall (as UFLP_STALL)
+UFLP_PAIR = 2                  # with the elite full, UFLP_PAIR of every 4 iterations fold two elite members instead of a new start
 
 
 def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -4069,7 +4065,11 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     facilities are tabu for a tenure uniform in [UFLP_TMIN, UFLP_TMAX]. Walks start from a random open set (each
     facility open with probability 1/2). With UFLP_KICK (needs UFLP_SWAP), lane 1 is a kick move: from the run's best,
     UFLP_KMIN to UFLP_KMAX random flips and swaps, then a tabu descent (until UFLP_STALL steps without a new best or
-    UFLP_CAP steps), repeated until its slice is spent. The extra takes 8 n^2 bytes a walk, up to LOOP_TABLE walks.
+    UFLP_CAP steps), repeated until its slice is spent. With UFLP_FOLD (needs UFLP_SWAP), lane 2 is the fold move: random
+    starts descended (UFLP_FSTALL), offered to an elite of UFLP_ELITE distinct local optima; each folded with a member
+    both ways and, with the elite full, UFLP_PAIR of 4 iterations fold two members instead. The fold takes into one state
+    every group of differing facilities the other has lower (exact: a city reads only the differing facilities nearer
+    than both states' nearest); a result that is neither state is descended. The extra takes 8 n^2 bytes a walk, up to LOOP_TABLE walks.
     With UFLP_SPARSE, where 2 m n < closed x open^2, the best swap is read from the best opening plus the best closing
     and the pairs the extra names (each city's list up to its second-nearest), as Resende and Werneck's sparse extra.
     It runs under the one loop in lanes: a fresh walk (own seed, random open set) opens when the newest has gone as
@@ -4163,26 +4163,23 @@ class _Locate:
         t0 = time.process_time()
         hs, owns = [], []   # the lanes' walks, and each lane's own best
         kick, kb = not p and UFLP_SWAP and UFLP_KICK, [0, 0]   # the kick move at lane 1 (locate); kicks made and kept
-        grasp = int(UFLP_GRASP) if p or UFLP_SWAP else 0   # the greedy-start move's lane (0: none)
-        special = {grasp: lambda: grasper()} if grasp else {}
-        if kick:   # the kick move at the first lane from 1 not taken
-            special[min(j for j in range(1, 3) if j not in special)] = lambda: kicker()
-        sample = int(UFLP_SAMPLE) or max(2, int(np.ceil(np.log2(n / p if p else n))))
+        fold, fb = not p and UFLP_SWAP and UFLP_FOLD, [0, 0, 0]   # the fold move at lane 2 (locate); folds made, hybrids, new bests
+        special = {2: lambda: folder()} if fold else {}
+        if kick:   # the kick move at lane 1
+            special[1] = lambda: kicker()
 
         def lane(k):   # lane k's move: a special move, else the walk numbered k less the special lanes below k
             if k in special:
                 return special[k]()
             return walk(k - sum(j < k for j in special))
 
-        def grasper():   # greedy starts and descents, each local optimum relinked with an elite member and offered to the elite
-            h = (_lib.pfa_pmed_new(n, m, self.f, self.c, self.ord, int(seed) + (5 << 32), p, PMED_TMIN, PMED_TMAX) if p else
-                 _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (5 << 32), UFLP_TMIN, UFLP_TMAX))
-            if not p:
-                _lib.pfa_uflp_swapon(h)
-            if UFLP_SPARSE and not p: _lib.pfa_uflp_sparse(h, 1)
+        def folder():   # the fold move: new local optima offered to an elite, each folded with a member both ways; pairs of members folded
+            h = _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (7 << 32), UFLP_TMIN, UFLP_TMAX)
+            _lib.pfa_uflp_swapon(h)
+            if UFLP_SPARSE: _lib.pfa_uflp_sparse(h, 1)
             hs.append(h); owns.append(np.inf)
-            i, elite, rr = len(hs) - 1, [], np.random.default_rng([int(seed), 5])
-            descend = _lib.pfa_pmed_descend if p else _lib.pfa_uflp_descend
+            i, elite, rr = len(hs) - 1, [], np.random.default_rng([int(seed), 7])
+            ng, nt = ctypes.c_int(), ctypes.c_int()
 
             def offer(c, s):   # enters if below the worst (or room) and new; it replaces the nearest member not below it
                 if any(np.array_equal(s, es) for _, es in elite):
@@ -4196,31 +4193,30 @@ class _Locate:
             def got():
                 s = np.zeros(n, dtype=np.uint8); v = float(_lib.pfa_uflp_best(h, s.ctypes.data)); return v, s
 
+            def folded(a, b, tried):   # a takes b's lower groups; a hybrid (some groups taken, not all) is descended
+                _lib.pfa_uflp_load(h, a); fb[0] += 1
+                if _lib.pfa_uflp_fold(h, b.ctypes.data, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
+                    fb[1] += 1; _lib.pfa_uflp_descend(h, UFLP_FSTALL, UFLP_CAP); tried.append(got())
+
             def go(e, x, rng, left):
                 w0, bx, be = _lib.pfa_uflp_work(h), x, e
                 left = max(1, int(left)); _lib.pfa_uflp_stop(h, w0 + left)   # each part ends at the slice's end, cut there
                 over = lambda: _lib.pfa_uflp_work(h) - w0 >= left
                 while not over():
-                    fresh = not (len(elite) == UFLP_ELITE and rr.integers(4) < UFLP_PAIR)
-                    if not fresh:   # two elite members relinked
+                    tried = []
+                    if len(elite) == UFLP_ELITE and rr.integers(4) < UFLP_PAIR:   # two members folded, both ways
                         a, b = rr.choice(len(elite), 2, replace=False)
-                        _lib.pfa_uflp_load(h, elite[a][1]); tried = []
-                        if _lib.pfa_uflp_relink(h, elite[b][1].ctypes.data, p) < 1 << 40:
-                            descend(h, UFLP_GSTALL, UFLP_CAP); tried.append(got())
+                        folded(elite[a][1], elite[b][1], tried); folded(elite[b][1], elite[a][1], tried)
                     else:
-                        _lib.pfa_uflp_greedy(h, sample, p)
-                        descend(h, UFLP_GSTALL, UFLP_CAP)
-                        tried = [got()]
-                    if UFLP_RELINK and elite and fresh and not over():
-                        g = elite[int(rr.integers(len(elite)))][1]
-                        o = tried[0][1]; a, b = (o, g) if rr.integers(2) else (g, o)
-                        _lib.pfa_uflp_load(h, a)
-                        if _lib.pfa_uflp_relink(h, b.ctypes.data, p) < 1 << 40:
-                            descend(h, UFLP_GSTALL, UFLP_CAP); tried.append(got())
+                        _lib.pfa_uflp_random(h)
+                        _lib.pfa_uflp_descend(h, UFLP_FSTALL, UFLP_CAP); o = got(); tried.append(o)
+                        if elite and not over():
+                            g = elite[int(rr.integers(len(elite)))][1]
+                            folded(o[1], g, tried); folded(g, o[1], tried)
                     for v, o in tried:
                         offer(v, o); owns[i] = min(owns[i], v)
                         if v < be:
-                            be, bx = v, o
+                            be, bx = v, o; fb[2] += 1
                 return be, bx, int(_lib.pfa_uflp_work(h) - w0)
 
             return [_Move(go, cut=True, own=lambda: owns[i])]
@@ -4286,6 +4282,8 @@ class _Locate:
         out = dict(spent=books["spent"], log=books["log"], lanes=books.get("lanes"), walks=walks)
         if kick:
             out.update(kicks=kb[0], kept=kb[1])
+        if fold:
+            out.update(folds=fb[0], hybrids=fb[1], fbest=fb[2])
         return cost, x.astype(np.int64), out
 
 

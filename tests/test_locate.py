@@ -1,6 +1,7 @@
 """locate()'s tests: the kernel's cost, gains and swap changes against a recount after random flips, loads and walk steps;
 the optimum on small instances by enumeration and on a UflLib instance; num_steps, cpu_limit and target; determinism in
-one process and across two threads; the swap off; the kick (UFLP_KICK); the sparse swap scan; the smallest problems; validation.
+one process and across two threads; the swap off; the kick (UFLP_KICK); the sparse swap scan; the fold (UFLP_FOLD); the
+smallest problems; validation.
 Usage: PFA_LOCATE_DATA=<folder holding UflLib's gs250a-1 and gs250a-1.opt> PYTHONPATH=. python tests/test_locate.py"""
 import itertools
 import os
@@ -203,7 +204,7 @@ print(f"the kick in a run: lane 1 opened at {op:,.0f} as the run without the kic
       f"to there; {b1['kicks']} kicks, {b1['kept']} kept; determinism; the kick off has no kick books")
 anneal.UFLP_KMIN = anneal.UFLP_KMAX = 0
 b = {}; checked(f2, c2, *pfa.locate(f2, c2, num_steps=W, seed=11, books=b)); assert b["kicks"] > 0
-anneal.UFLP_KMIN, anneal.UFLP_KMAX = 7, 13
+anneal.UFLP_KMIN, anneal.UFLP_KMAX = 10, 20
 b = {}; pfa.pmedian(c2, 5, num_steps=2_000_000, seed=3, books=b); assert "kicks" not in b
 print("the kick's length 0 runs; pmedian has no kick")
 
@@ -269,46 +270,35 @@ for label, args, kw in bad:
         print(f"ValueError on {label}: {e}")
     else:
         raise AssertionError(f"no ValueError on {label}")
-# the greedy-start move (UFLP_GRASP): greedy start and relinking path against scratch, then runs on and off
+# the fold move (UFLP_FOLD): the fold against a recount, then runs on and off
 from pfa import anneal as A
 L, rng = A._lib, np.random.default_rng(84)
-assert A.UFLP_GRASP == 1
+assert A.UFLP_FOLD == 1
 
-for t in range(30):
-    n, m, p = int(rng.integers(3, 40)), int(rng.integers(1, 60)), 0 if t % 2 == 0 else None
+import ctypes
+ng, nt = ctypes.c_int(), ctypes.c_int()
+for t in range(200):   # the fold: a takes b's lower groups; exact, so never above a, nor above b
+    n, m = int(rng.integers(2, 40)), int(rng.integers(1, 60))
     f, c = rng.integers(0, 3000, n), rng.integers(0, 1000, (n, m))
-    P = A._Locate(f, c)
-    if p is None:
-        p = int(rng.integers(1, n))
-        h = L.pfa_pmed_new(n, m, P.f, P.c, P.ord, t, p, A.PMED_TMIN, A.PMED_TMAX)
-    else:
-        h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, t, A.UFLP_TMIN, A.UFLP_TMAX); L.pfa_uflp_swapon(h)
-    x = np.zeros(n, dtype=np.uint8)
-    for k in range(3):
-        L.pfa_uflp_greedy(h, int(rng.integers(1, 6)), p)
-        v = L.pfa_uflp_best(h, x.ctypes.data)
-        assert v == L.pfa_uflp_cost(h) == P.cost(x) and (not p or x.sum() == p), (t, k)
-        a = x.copy()
-        g = np.zeros(n, dtype=np.uint8)
-        if p:
-            g[rng.choice(n, p, replace=False)] = 1
-        else:
-            g[rng.integers(n)] = 1; g |= (rng.random(n) < 0.5).astype(np.uint8)
-        r = L.pfa_uflp_relink(h, g.ctypes.data, p)
-        if r < 1 << 40:
-            v = L.pfa_uflp_best(h, x.ctypes.data)
-            assert r == v == P.cost(x) and (not p or x.sum() == p), (t, k)
-            assert ((x == a) | (x == g)).all() and (x != g).any(), "the path's best lies between its ends, not at the guide"
+    P = A._Locate(f, c); h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, t, A.UFLP_TMIN, A.UFLP_TMAX); L.pfa_uflp_swapon(h)
+    a, g = (rng.random((2, n)) < rng.uniform(0.1, 0.9)).astype(np.uint8); a[rng.integers(n)] = g[rng.integers(n)] = 1
+    L.pfa_uflp_load(h, a); x = np.zeros(n, dtype=np.uint8)
+    d = L.pfa_uflp_fold(h, g.ctypes.data, ctypes.byref(ng), ctypes.byref(nt))
+    v = L.pfa_uflp_best(h, x.ctypes.data)
+    assert v == L.pfa_uflp_cost(h) == P.cost(x) == P.cost(a) + d and d <= 0 and v <= P.cost(g), t
+    assert ((x == a) | (x == g)).all() and 0 <= nt.value <= ng.value <= int((a != g).sum()), t
     L.pfa_uflp_free(h)
-print("the greedy start and the relinking path: 90 of each on 30 instances, costs recounted, p open, the path's best between its ends")
+print("the fold: 200 pairs, costs recounted, never above either state")
 
 f, c = rng.integers(0, 3000, 60), rng.integers(0, 1000, (60, 80))
-b = {}; a1 = pfa.locate(f, c, num_steps=30_000_000, seed=5, books=b); a2 = pfa.locate(f, c, num_steps=30_000_000, seed=5)
+b = {}; a1 =pfa.locate(f, c, num_steps=30_000_000, seed=5, books=b); a2 = pfa.locate(f, c, num_steps=30_000_000, seed=5)
 assert a1[0] == a2[0] and (a1[1] == a2[1]).all() and len(b["lanes"]) >= 3, len(b["lanes"])
+assert b["folds"] > 0 and 0 <= b["hybrids"] <= b["folds"], (b["folds"], b["hybrids"])
 q = {}; pm = pfa.pmedian(c, 7, num_steps=30_000_000, seed=5, books=q)
-assert pm[1].sum() == 7 and len(q["lanes"]) >= 3
-A.UFLP_GRASP = 0
+assert pm[1].sum() == 7 and len(q["lanes"]) >= 3 and "folds" not in q
+A.UFLP_FOLD = 0
 b0 = {}; pfa.locate(f, c, num_steps=30_000_000, seed=5, books=b0)
-A.UFLP_GRASP = 1
+assert "folds" not in b0
+A.UFLP_FOLD = 1
 print(f"runs: locate {a1[0]} with {len(b['lanes'])} lanes, twice equal; pmedian p = 7 {pm[0]}; off: {len(b0['lanes'])} lanes")
 print("ok: every test passed")
