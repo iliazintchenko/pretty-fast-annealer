@@ -511,6 +511,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   TSPLIB's -1 entries): precedence-feasible segment swaps and or-opt, feasible kicks and `tour()`'s walk restart.
 - `pfa.tsptw(matrix, windows, num_steps, seed, cpu_limit)`: the TSP with time windows: `sop()`'s path moves and a city
   exchange priced by `route()`'s time-window segments, time warp under a penalty the loop steers.
+- `pfa.ttp(dist, num_steps, seed, cpu_limit)`: the traveling tournament problem (a double round robin of n teams
+  minimising travel, at most three consecutive home or away games, no repeaters): TTSA's five moves re-pricing only the
+  teams they touch, the two constraints under a penalty each walk steers, annealing cycles, lanes and a fold.
 - `pfa.route(points, demands, capacity, num_steps, seed, rounding, windows)`: routes as lists of customer indices, for
   `points` (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes is free. `num_steps`
   is restarts; `rounding` also takes `"floor"` (truncated, as DIMACS's); `windows` (n × 3: ready, due, service) adds

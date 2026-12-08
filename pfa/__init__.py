@@ -39,5 +39,6 @@ from .anneal import (
     top,
     tour,
     tsptw,
+    ttp,
 )
 from .utils import energy, from_binary

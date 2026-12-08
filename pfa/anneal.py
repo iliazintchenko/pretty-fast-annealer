@@ -206,6 +206,22 @@ _lib.pfa_sop_ils.restype = ctypes.c_double
 _lib.pfa_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, _f64, ctypes.c_int, ctypes.c_uint64,
                                _f64, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_tsptw_ils.restype = None
+_lib.pfa_ttp_new.argtypes = [ctypes.c_int, _f64, ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_long, ctypes.c_double, _f64]
+_lib.pfa_ttp_new.restype = ctypes.c_void_p
+_lib.pfa_ttp_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_ttp_free.restype = None
+_lib.pfa_ttp_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_ttp_work.restype = ctypes.c_long
+_lib.pfa_ttp_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_ttp_best.restype = ctypes.c_double
+_lib.pfa_ttp_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_ttp_books.restype = None
+_lib.pfa_ttp_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_ttp_slice.restype = ctypes.c_long
+_lib.pfa_ttp_anneal.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_double, ctypes.c_double]
+_lib.pfa_ttp_anneal.restype = ctypes.c_long
+_lib.pfa_ttp_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_double]
+_lib.pfa_ttp_take.restype = ctypes.c_int
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
@@ -3453,6 +3469,102 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
 
     end = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
     return _drive((energy, first, 1), [_Move(kicked), _Move(walked)], num_steps, rng, end=end)[1].astype(np.int64)
+
+
+TTP_CYC = 200000     # a walk's first cycle in moves; a cycle without a lower best doubles the next
+TTP_TARGET = 0.5     # the penalty per broken constraint steered towards this share of states keeping every one
+TTP_P = (0.1, 0.1, 0.1, 0.35, 0.35)   # shares of swap homes, swap rounds, swap teams, partial swap rounds, partial swap teams
+TTP_UNIT = 1e8       # counted work (row entries priced) in the loop's nominal second
+TTP_FIT_T0 = 0.3
+TTP_FIT_T1 = 0.002
+
+
+def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
+    """
+    The traveling tournament problem: n teams (n even, dist an n x n distance matrix, team i's venue i) play a double
+    round robin over 2 (n - 1) rounds, every pair twice, once at each venue; each team starts and ends at home and
+    travels venue to venue. Minimises the total travel with at most three consecutive home or away games per team and
+    no repeater (the same two teams in consecutive rounds).
+    The state is the schedule. The moves are TTSA's (swap homes, swap rounds, swap teams, partial swap rounds, partial
+    swap teams; shares TTP_P), each re-pricing only the rows of the teams it touches; the two constraints are counted
+    (a run of L home or away games counts L - 3, a repeater one for each team) under a penalty that each walk steers
+    towards TTP_TARGET of its states keeping them all. One walk anneals once over the whole
+    budget (TTP_FIT_T0 to TTP_FIT_T1 times a sampled mean rise, by the share of the budget spent: CPU time against
+    cpu_limit when it is given, else counted work against num_steps).
+    num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU.
+    Returns (travel, schedule): schedule[t, r] = o + 1 when t hosts o in round r, -(o + 1) when t plays at o; it breaks
+    a constraint only when the run met no schedule without (books["violations"]). books, a dict when given, also gets
+    "spent", "log", "lanes" and "walks" (moves, accepted, cycles, folds, fold_falls, work, lam).
+    """
+    D = np.ascontiguousarray(dist, dtype=np.float64)
+    n = len(D)
+    if D.ndim != 2 or D.shape != (n, n) or n < 4 or n % 2:
+        raise ValueError("dist must be n x n with n even and at least 4")
+    if (D < 0).any():
+        raise ValueError("distances must not be negative")
+    _check_budget(num_steps, seed, cpu_limit)
+    R = 2 * (n - 1)
+    Df = D.ravel()
+    p = np.ascontiguousarray(np.asarray(TTP_P, dtype=np.float64) / sum(TTP_P))
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def best(h):
+        bx = np.empty(n * R, dtype=np.int32); return _lib.pfa_ttp_best(h, bx), bx
+
+    def fitted():   # one walk annealed once over the budget: its share spent read from CPU time, else from work
+        h = _lib.pfa_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_CYC, TTP_TARGET, p)
+        hs.append(h)
+        spent = [0]
+
+        def share(w):
+            return (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else w / num_steps
+
+        def go(e, x, rng, left):
+            f0 = share(spent[0])
+            w = _lib.pfa_ttp_anneal(h, max(1, int(left)), f0, share(spent[0] + left) if cpu_limit <= 0 else f0 + left / TTP_UNIT / cpu_limit)
+            spent[0] += w
+            b, bx = best(h)
+            return (float(b), bx, w) if b < e else (e, x, w)
+        return [_Move(go, cut=True)]
+
+    log = {}
+    try:
+        e, x = _drive((np.inf, None, 0), fitted(), int(num_steps), None, books=log, **_clock(TTP_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_ttp_books, ("moves", "accepted", "cycles", "folds", "fold_falls", "work", "lam"))
+    finally:
+        for g in hs:
+            _lib.pfa_ttp_free(g)
+    S = np.asarray(x, dtype=np.int64).reshape(n, R)
+    travel, viol = _ttp_cost(D, S)
+    if viol == 0 and abs(e - travel) > 1e-6 * max(1.0, travel):
+        raise RuntimeError(f"the best schedule travels {travel}, the search's best {e}")
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, violations=viol)
+    return travel, S
+
+
+def _ttp_cost(D, S):
+    """(travel, violations) of a schedule, checked to be a double round robin (ttp()'s counting)."""
+    n, R = S.shape
+    opp = np.abs(S) - 1
+    for r in range(R):
+        if not np.array_equal(opp[opp[:, r], r], np.arange(n)) or (np.sign(S[opp[:, r], r]) == np.sign(S[:, r])).any():
+            raise RuntimeError(f"round {r} is not a matching with one host per game")
+    for i in range(n):
+        if sorted(S[i].tolist()) != sorted([j + 1 for j in range(n) if j != i] + [-(j + 1) for j in range(n) if j != i]):
+            raise RuntimeError(f"team {i} does not meet every other team once at each venue")
+    travel, viol = 0.0, 0
+    for i in range(n):
+        at = np.where(S[i] > 0, i, opp[i])
+        path = np.concatenate([[i], at, [i]])
+        travel += float(D[path[:-1], path[1:]].sum())
+        run = 1
+        for r in range(1, R):
+            run = run + 1 if (S[i, r] > 0) == (S[i, r - 1] > 0) else 1
+            viol += run > 3
+            viol += opp[i, r] == opp[i, r - 1]
+    return travel, int(viol)
 
 
 def _atsp_order(t, n):
