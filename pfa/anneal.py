@@ -1269,16 +1269,21 @@ def _cold_move(problem, rng):
     # flips of the next step, sized so that a step is charged one slice's work; the sparse kernel also charges tree
     # rebuilds, unknown in advance, so it starts at two flips (the fewest a kernel step takes)
     flips = [2 if problem.sparse else walk[0].w]
+    rate = [0.0]   # the work a flip of the last step took (the sparse kernel's rebuilds at this beta can make it many flips')
 
     def go(energy, state, rng, left):
         done = 0
         while done < max(left, 1):
+            f = flips[0]
+            if rate[0] > 0:   # no more flips than the rest of the slice buys at the last step's work a flip
+                f = max(2, min(f, int((max(left, 1) - done) / rate[0]) + 1))
             w0 = walk[0].spent()
-            e, s = walk[0].step(beta, beta, flips[0])
+            e, s = walk[0].step(beta, beta, f)
             c = walk[0].spent() - w0
+            rate[0] = c / f
             done += c
             age[0] += c
-            flips[0] = max(2, min(walk[0].w, flips[0] * walk[0].w // max(1, c)))
+            flips[0] = max(2, min(walk[0].w, 2 * f, f * walk[0].w // max(1, c)))   # at most twice the last step's
             if e < own[0]:
                 own[0], low_at[0] = e, age[0]
             if e < energy:
