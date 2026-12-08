@@ -109,16 +109,24 @@ _lib.pfa_labels.argtypes = [
 ]
 _lib.pfa_labels.restype = ctypes.c_long
 _lib.pfa_labels_pairs.argtypes = [
-    ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR
-    ctypes.c_int, _i32, _i32,  # values; value of each variable and counts (in place)
+    ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
+    ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
     ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double),  # chains a pair; steps without a new lowest; energy (in place)
 ]
 _lib.pfa_labels_pairs.restype = ctypes.c_long
 _lib.pfa_labels_joins.argtypes = [
-    ctypes.c_int, _i32, _i32, _f64, ctypes.c_int, _i32,  # variables; the couplings as CSR; values; value of each (in place)
+    ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
+    ctypes.c_int, _i32,  # values; value of each variable (in place)
     ctypes.c_double, ctypes.c_ulonglong, ctypes.POINTER(ctypes.c_double),  # price noise; seed; energy (in place)
 ]
 _lib.pfa_labels_joins.restype = ctypes.c_long
+_lib.pfa_labels_kicks.argtypes = [
+    ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
+    ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
+    ctypes.c_long, ctypes.c_int, ctypes.c_long, ctypes.c_uint64,  # kicks; variables a kick moves at most; queued a repair; seed
+    ctypes.POINTER(ctypes.c_double),  # energy (in place)
+]
+_lib.pfa_labels_kicks.restype = ctypes.c_long
 _lib.pfa_anneal_swap.argtypes = [
     _f64_2d,  # couplings between the variables, n x n
     _f64_2d,  # table between the values, q x q
@@ -2153,14 +2161,21 @@ LABEL_JOINS = 17    # without factors, greedy joins of values (pfa_labels_joins)
                     # is coarsened by joins within its values; 8: a cycle ends in splits (_Labels.splits) and chains again;
                     # 16: with 1, only every other lane (the others from singletons); 0: none
 LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
+LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
+LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
+LABEL_KICK_ROUND = 4096 # kicks between two reads of the budget
 LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
 
 
 class _Labels:
-    """A level of a label problem: couplings A (CSR, no diagonal) and factors U (n x f), q values."""
+    """A level of a label problem: couplings A (CSR, no diagonal) and factors U (n x f), q values. chained: the pair
+    chains and joins run on it, with one factor (f = 1) as well as with none (they always run with none)."""
 
-    def __init__(self, A, U, q):
+    def __init__(self, A, U, q, chained=False):
         self.A, self.U, self.q, self.n = A, np.ascontiguousarray(U, dtype=np.float64), q, A.shape[0]
+        self.chained = self.U.shape[1] == 0 or (chained and self.U.shape[1] == 1)
+        self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 and self.chained else None
+        self.kick = 0.0   # kicks per variable after a cycle's chains (_Labels.kicks), on the finest level
         self.ptr, self.idx = A.indptr.astype(np.int32), A.indices.astype(np.int32)
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.scale = 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
@@ -2194,13 +2209,34 @@ class _Labels:
         """x moved in place by chains on every two coupled values (pfa_labels_pairs; no factors). Returns the steps."""
         cnt = np.bincount(x, minlength=self.q).astype(np.int32)
         energy = ctypes.c_double(0.0)
-        return _lib.pfa_labels_pairs(self.n, self.ptr, self.idx, self.w, self.q, x, cnt, LABEL_PAIRS, LABEL_CHAIN_STALL,
+        u, sig = self.u, None if self.u is None else np.bincount(x, weights=self.u, minlength=self.q)
+        return _lib.pfa_labels_pairs(self.n, self.ptr, self.idx, self.w, None if u is None else u.ctypes.data, self.q, x, cnt,
+                                     None if sig is None else sig.ctypes.data, LABEL_PAIRS, LABEL_CHAIN_STALL,
                                      ctypes.byref(energy))
+
+    def kicks(self, x, rng, stop):
+        """x moved in place by self.kick kicks per variable, each repaired at zero temperature and kept unless it raised the
+        energy (pfa_labels_kicks), in rounds of at most LABEL_KICK_ROUND kicks until stop(steps so far) holds. Returns the
+        steps."""
+        cnt = np.bincount(x, minlength=self.q).astype(np.int32)
+        energy = ctypes.c_double(0.0)
+        u, sig = self.u, None if self.u is None else np.bincount(x, weights=self.u, minlength=self.q)
+        steps, left = 0, int(self.kick * self.n)
+        while left > 0:
+            k = min(left, LABEL_KICK_ROUND)
+            left -= k
+            steps += _lib.pfa_labels_kicks(self.n, self.ptr, self.idx, self.w, None if u is None else u.ctypes.data, self.q, x,
+                                           cnt, None if sig is None else sig.ctypes.data, k, LABEL_KICK_WIDTH,
+                                           LABEL_KICK_CAP, int(rng.integers(1, 2**63)), ctypes.byref(energy))
+            if stop(steps):
+                break
+        return steps
 
     def joins(self, x, rng):
         """x's values merged in place by greedy joins (pfa_labels_joins; no factors). Returns the merges."""
         energy = ctypes.c_double(0.0)
-        return _lib.pfa_labels_joins(self.n, self.ptr, self.idx, self.w, self.q, x, LABEL_JOIN_NOISE,
+        return _lib.pfa_labels_joins(self.n, self.ptr, self.idx, self.w, None if self.u is None else self.u.ctypes.data,
+                                     self.q, x, LABEL_JOIN_NOISE,
                                      int(rng.integers(1, 2**63)), ctypes.byref(energy))
 
     def splits(self, x, rng):
@@ -2210,7 +2246,8 @@ class _Labels:
         row = np.repeat(np.arange(self.n), np.diff(self.ptr))
         keep = x[row] == x[self.idx]
         from scipy.sparse import csr_matrix
-        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n)
+        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n,
+                        self.chained)
         y = np.arange(self.n, dtype=np.int32)
         inner.joins(y, rng)
         whole = np.bincount(x[row[keep]], weights=self.w[keep], minlength=self.q)
@@ -2231,10 +2268,11 @@ class _Labels:
         row = np.repeat(np.arange(self.n), np.diff(self.ptr))
         keep = x[row] == x[self.idx]
         from scipy.sparse import csr_matrix
-        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n)
+        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n,
+                        self.chained)
         inner.scale = self.scale
         y = np.arange(self.n, dtype=np.int32)
-        if LABEL_JOINS & 4 and self.U.shape[1] == 0:
+        if LABEL_JOINS & 4 and self.chained:
             inner.joins(y, rng)
         inner.move(y, rng, 0)
         return y
@@ -2253,13 +2291,14 @@ class _Labels:
         Uc = np.zeros((c, self.U.shape[1]))
         for j in range(self.U.shape[1]):
             Uc[:, j] = np.bincount(x, weights=self.U[:, j], minlength=c)
-        return _Labels(Ac, Uc, self.q if self.q < self.n else c), x.astype(np.int32)
+        return _Labels(Ac, Uc, self.q if self.q < self.n else c, self.chained), x.astype(np.int32)
 
 
-def _label_cycle(top, x, rng, sweeps):
+def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
     then coarsened by clusters within its values (_Labels.split; without LABEL_SPLIT by its values) until nothing
     merges; then level by level the state projected and moved again.
+    With top.kick the cycle ends in kicks, in rounds of one per variable until stop(the cycle's steps) holds.
     Returns the state and the steps, at every level."""
     levels, maps, steps = [top], [], 0
     while True:
@@ -2286,25 +2325,29 @@ def _label_cycle(top, x, rng, sweeps):
     for p, m in zip(levels[-2::-1], maps[::-1]):
         x = np.ascontiguousarray(x[m])
         steps += p.move(x, rng, 0)
-    if LABEL_PAIRS and top.U.shape[1] == 0:
-        steps += top.pairs(x)
+    if LABEL_PAIRS and top.chained:
+        if top.u is None:
+            steps += top.pairs(x)
         if LABEL_JOINS & 2 and top.joins(x, rng):
             steps += top.pairs(x)
         if LABEL_JOINS & 8 and top.q >= top.n and top.splits(x, rng):
             steps += top.pairs(x)
+        if top.kick:
+            steps += top.kicks(x, rng, lambda s: stop(steps + s))
     return x, steps
 
 
-def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0):
+def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False, kick=0.0):
     """run() with labels, on validated input; cpu_limit > 0 also ends it before a cycle that would end past that many
-    seconds of process CPU, at the last cycle's length. Cycles run in lanes: a lane's first cycle starts from every
+    seconds of process CPU, at the last cycle's length. chained: pair chains and joins with one factor (_Labels); kick: kicks per variable after a cycle's chains. Cycles run in lanes: a lane's first cycle starts from every
     variable at a value of its own (q >= n) or at random values, each later one from the lane's best state with an
     anneal on the levels from LABEL_LEVEL up; after LABEL_STALL cycles in a row that do not lower the lane's best, a new
     lane starts.
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time()
-    top = _Labels(A, U, q)
+    top = _Labels(A, U, q, chained)
+    top.kick = kick
     n = top.n
     best, low, spent, last = None, np.inf, 0, 0.0
     lane, lane_low, stall, lanes = None, np.inf, 0, 0
@@ -2312,12 +2355,13 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0):
         begun = time.process_time()
         if lane is None:
             x = np.arange(n, dtype=np.int32) if q >= n else rng.integers(0, q, n).astype(np.int32)
-            if LABEL_JOINS & 1 and q >= n and U.shape[1] == 0 and not (LABEL_JOINS & 16 and lanes % 2):
+            if LABEL_JOINS & 1 and q >= n and top.chained and not (LABEL_JOINS & 16 and lanes % 2):
                 top.joins(x, rng)
             lanes += 1
         else:
             x = lane.copy()
-        x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS)
+        x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS,
+                            lambda s: spent + s >= num_steps or bool(cpu_limit and time.process_time() - clock > cpu_limit))
         spent += s
         e = top.energy(x)
         last = time.process_time() - begun
@@ -5764,6 +5808,60 @@ BIN_LANES = 1           # 1: fresh walks open as lanes of the loop; 0: one walk
 BIN_WEIGH = 1           # the partial search's item weights: 0 the sizes; 1 raised by BIN_RISE as an item enters the trash;
 BIN_RISE = 100          # 2 raised by BIN_RISE each iteration it stays there
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
+
+
+CE_TWINS = 1    # 1: vertices with the same closed neighbourhood (critical cliques) are one variable, its size the factor; 0: not
+CE_CHAINS = 1   # 1: the pair chains and joins with the factor (_Labels chained); 0: the levels' moves alone
+CE_KICKS = 20.0  # kicks per variable after each cycle's chains (_Labels.kicks), cut by the budget
+
+
+def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
+    """
+    Cluster editing: the fewest edges added or deleted that turn the graph (vertices 0 .. n - 1, edges a list of pairs)
+    into disjoint cliques; a clustering costs the edges between its clusters plus the non-edges within them.
+    It is correlation clustering with weights +-1, solved by run()'s label form (_run_labels, labels above n): each
+    variable takes a cluster, an edge couples its ends by -2 and every two variables at the same value pay 1 through one
+    factor of 1 each (0.5 sum over values of the count squared, held as a running sum), so the dense non-edges cost
+    nothing to store. With CE_TWINS each critical clique (vertices with the same closed neighbourhood, which an optimal
+    clustering keeps together) is first one variable whose factor is its size, the coupling between two -2 times the
+    product of their sizes. With CE_CHAINS the joins and pair chains run with the factor. Each cycle ends in CE_KICKS
+    kicks per variable (a variable and up to 3 neighbours at its value moved to a neighbour's value or a new one, repaired
+    at zero temperature from the moved and their neighbours, undone if the energy rose), cut by the budget.
+    num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run before a cycle that would end
+    past that many seconds of process CPU (and the kicks at it). Returns (edits, cluster of each vertex).
+    """
+    n = int(n)
+    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if n < 1 or (len(E) and (E.min() < 0 or E.max() >= n or np.any(E[:, 0] == E[:, 1]))):
+        raise ValueError("n must be at least 1 and edges pairs of distinct vertices in 0 .. n - 1")
+    if num_steps < n or not 0 <= cpu_limit < np.inf:
+        raise ValueError("num_steps must be at least one step per vertex, cpu_limit finite and >= 0")
+    from scipy.sparse import csr_matrix
+    E = np.unique(np.sort(E, axis=1), axis=0)
+    G = csr_matrix((np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), shape=(n, n))
+    if CE_TWINS:   # a vertex's class: its closed neighbourhood, hashed by a sum of random 64-bit keys, and its degree
+        key = np.random.default_rng(0).integers(0, 2**63, n, dtype=np.uint64)
+        deg = np.diff(G.indptr)
+        h = np.add.reduceat(np.r_[key[G.indices], np.uint64(0)], np.minimum(G.indptr[:-1], len(G.indices)))
+        h = np.where(deg > 0, h, np.uint64(0)) + key
+        _, cls = np.unique(np.stack([h.view(np.int64), deg]), axis=1, return_inverse=True)
+        cls = cls.ravel()
+    else:
+        cls = np.arange(n)
+    k = int(cls.max()) + 1
+    size = np.bincount(cls, minlength=k).astype(np.float64)
+    P = csr_matrix((np.ones(n), (np.arange(n), cls)), shape=(n, k))
+    A = (P.T @ G @ P).tocsr()
+    A.setdiag(0.0)
+    A.eliminate_zeros()
+    A.data[:] = -2.0 * size[np.repeat(np.arange(k), np.diff(A.indptr))] * size[A.indices]
+    A.sort_indices()
+    x, _ = _run_labels(A, size[:, None], k, max(num_steps, k), seed, cpu_limit, chained=bool(CE_CHAINS), kick=CE_KICKS)
+    _, part = np.unique(np.asarray(x)[cls], return_inverse=True)
+    part = part.ravel().astype(np.int64)
+    within = int(np.count_nonzero(part[E[:, 0]] == part[E[:, 1]])) if len(E) else 0
+    c = np.bincount(part).astype(np.int64)
+    return len(E) - within + int((c * (c - 1) // 2).sum()) - within, part
 
 
 def _bin_bound(w, C):

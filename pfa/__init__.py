@@ -9,6 +9,7 @@ from .anneal import (
     carp,
     cflp,
     clique,
+    cluster_edit,
     colour,
     cover,
     exams,
