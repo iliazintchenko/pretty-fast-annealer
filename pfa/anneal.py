@@ -2674,7 +2674,7 @@ SHOP_WINDOWS = 5000     # operations from which (with machines at least half the
 SHOP_STARTS = 8         # non-delay Giffler-Thompson draws; the first schedule is the best of them
 SHOP_WIDTH = 25.0       # the window's width in mean durations, times max(1, machines / jobs)
 SHOP_UNIT = 1e10        # counts of the shop's clock (memory traffic in sixteenths of a 64-byte line, shop.c's SHOP_C_*) in the loop's nominal second
-SHOP_FIT = 5            # the relink's pool fitted to the budget: at most num_steps / SHOP_FIT members (at least SHOP_FIT_MIN), so filling it
+SHOP_FIT = 10           # the relink's pool fitted to the budget: at most num_steps / SHOP_FIT members (at least SHOP_FIT_MIN), so filling it
 SHOP_FIT_MIN = 4        # takes at most that share of the restarts; 0: SHOP_POOL at any budget
 
 
