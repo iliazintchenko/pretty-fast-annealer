@@ -536,6 +536,11 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   an n × n integer array scoring `a[i, j]` for each pair with i before j. Insertion by running sums (Schiavinotto
   and Stuetzle) on `flowshop()`'s permutation kernel, MA-LOP's pair-exchange kick (an import); lanes and the fold of
   two orders run in the loop.
+- `pfa.hypart(pins, offsets, k, epsilon, *, vertex_weights, net_weights, num_steps, seed, cpu_limit, target, books)`:
+  hypergraph partitioning under the connectivity metric (λ − 1), k ≤ 64, every block within (1 + ε)⌈W/k⌉. A counter of
+  pins per block on each net gives a move's gain in O(degree); levels by heavy-net clustering, the coarsest by
+  recursive bisection, each level annealed then descended by the cold move; slack through the levels, restored at the
+  finest; V-cycles, the fold of two partitions and lanes run in the loop.
 - `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit)`: the least Steiner tree's weight and
   edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node moves, in
   lanes under the loop with a fold that joins two trees.

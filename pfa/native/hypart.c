@@ -1,0 +1,650 @@
+// Hypergraph partitioning into k <= 64 blocks under the connectivity metric: the sum over nets of the net's weight times
+// (the blocks its pins touch - 1), every block's weight at most lmax. Each net keeps a counter of its pins per block and
+// a 64-bit set of the blocks it touches, so a vertex's gain to every block is read in O(its degree): leaving its block
+// saves a net where it is the last pin there, entering a block costs a net that does not touch it. By levels: clusters
+// of vertices joined by heavy nets (rating w(e) / (|e| - 1) over the weights' product), contracted with parallel nets
+// merged, until about max(cmin, t k) vertices; the coarsest partitioned by annealed tries, each finer level annealed from its
+// projection, the move log rolled back to the lowest feasible cost seen. The levels run with slack in lmax; the finest
+// state is brought back under lmax by the cheapest moves out of each overloaded block, then quenched. A cycle may be
+// restricted to one or two partitions (clusters only within a block of each): the V-cycle from the walk's best and the
+// fold of two partitions, whose coarsest takes the better parent. pfa_hp_*().
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <limits.h>
+#include "common.c"
+
+typedef struct {
+    int n, m;
+    int *eptr, *pins, *vptr, *vnets;
+    long *vw, *ew;
+} HG;
+
+typedef struct {
+    HG *g; int k;
+    int *part; long *bw; int *phi; uint64_t *mask; long cost;
+    int over; long lmax;   // blocks above lmax
+} St;
+
+typedef struct {
+    HG g0;
+    int k; long lmax, lslack;
+    uint64_t rng;
+    long work;
+    double b0, b1, kick, islack;
+    int sweeps, isweeps, tries, t, idle, rb, pair, cmin;
+    int *best; long bc;
+    int *ord; long *conn; double *acc;
+    int *logv, *logf; long logn, logcap;
+    long cycles, vcycles, folds, fold_falls, vfalls;
+} Hyp;
+
+static void hg_incidence(HG *g) {
+    g->vptr = calloc(g->n + 1, sizeof(int));
+    for (int e = 0; e < g->m; e++) for (int i = g->eptr[e]; i < g->eptr[e + 1]; i++) g->vptr[g->pins[i] + 1]++;
+    for (int v = 0; v < g->n; v++) g->vptr[v + 1] += g->vptr[v];
+    g->vnets = malloc(sizeof(int) * (g->vptr[g->n] + 1));
+    int *at = malloc(sizeof(int) * (g->n + 1));
+    memcpy(at, g->vptr, sizeof(int) * g->n);
+    for (int e = 0; e < g->m; e++) for (int i = g->eptr[e]; i < g->eptr[e + 1]; i++) g->vnets[at[g->pins[i]]++] = e;
+    free(at);
+}
+
+static void hg_free(HG *g) { free(g->eptr); free(g->pins); free(g->vptr); free(g->vnets); free(g->vw); free(g->ew); }
+
+static void st_init(St *s, HG *g, int k, const int *part, long lmax) {
+    s->g = g; s->k = k; s->lmax = lmax;
+    s->part = malloc(sizeof(int) * g->n); memcpy(s->part, part, sizeof(int) * g->n);
+    s->bw = calloc(k, sizeof(long));
+    s->phi = calloc((size_t)g->m * k, sizeof(int));
+    s->mask = calloc(g->m, sizeof(uint64_t));
+    for (int v = 0; v < g->n; v++) s->bw[part[v]] += g->vw[v];
+    s->cost = 0;
+    for (int e = 0; e < g->m; e++) {
+        for (int i = g->eptr[e]; i < g->eptr[e + 1]; i++) {
+            int b = part[g->pins[i]];
+            if (s->phi[(size_t)e * k + b]++ == 0) s->mask[e] |= 1ULL << b;
+        }
+        s->cost += g->ew[e] * (__builtin_popcountll(s->mask[e]) - 1);
+    }
+    s->over = 0;
+    for (int b = 0; b < k; b++) s->over += s->bw[b] > lmax;
+}
+
+static void st_free(St *s) { free(s->part); free(s->bw); free(s->phi); free(s->mask); }
+
+static void st_limit(St *s, long lmax) {
+    s->lmax = lmax; s->over = 0;
+    for (int b = 0; b < s->k; b++) s->over += s->bw[b] > lmax;
+}
+
+static inline void st_move(Hyp *H, St *s, int v, int to) {
+    HG *g = s->g;
+    int k = s->k, from = s->part[v];
+    long w = g->vw[v];
+    s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
+    s->bw[from] -= w; s->bw[to] += w;
+    s->over += (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
+    s->part[v] = to;
+    for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+        int e = g->vnets[i];
+        int *ph = s->phi + (size_t)e * k;
+        if (--ph[from] == 0) { s->mask[e] &= ~(1ULL << from); s->cost -= g->ew[e]; }
+        if (ph[to]++ == 0) { s->mask[e] |= 1ULL << to; s->cost += g->ew[e]; }
+    }
+    H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+}
+
+// the best move of v to a block its nets touch with room for it under lmax: returns the gain (cost saved), *to = -1
+// when there is none; with any, a block no net of v touches (the lightest) when no touched block has room
+static long st_best(Hyp *H, St *s, int v, long lmax, int *to, int any) {
+    HG *g = s->g;
+    int k = s->k, from = s->part[v];
+    long ben = 0, tot = 0, *conn = H->conn;
+    uint64_t adj = 0, fb = 1ULL << from;
+    for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+        int e = g->vnets[i];
+        long w = g->ew[e];
+        tot += w;
+        if (s->phi[(size_t)e * k + from] == 1) ben += w;
+        uint64_t mk = s->mask[e] & ~fb;
+        adj |= mk;
+        while (mk) { conn[__builtin_ctzll(mk)] += w; mk &= mk - 1; }
+    }
+    H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+    long best = LONG_MIN, vw = g->vw[v];
+    int bt = -1, ties = 0;
+    for (uint64_t a = adj; a; a &= a - 1) {
+        int b = __builtin_ctzll(a);
+        long gn = ben - (tot - conn[b]);
+        conn[b] = 0;
+        if (s->bw[b] + vw > lmax) continue;
+        if (gn > best) { best = gn; bt = b; ties = 1; }
+        else if (gn == best && rng_below(&H->rng, ++ties) == 0) bt = b;
+    }
+    if (bt < 0 && any) {
+        for (int b = 0; b < k; b++) if (b != from && !(adj >> b & 1) && s->bw[b] + vw <= lmax && (bt < 0 || s->bw[b] < s->bw[bt])) bt = b;
+        if (bt >= 0) best = ben - tot;
+    }
+    *to = bt;
+    return best;
+}
+
+static void log_push(Hyp *H, int v, int f) {
+    if (H->logn == H->logcap) {
+        H->logcap = H->logcap ? 2 * H->logcap : 1024;
+        H->logv = realloc(H->logv, sizeof(int) * H->logcap); H->logf = realloc(H->logf, sizeof(int) * H->logcap);
+    }
+    H->logv[H->logn] = v; H->logf[H->logn++] = f;
+}
+
+
+
+// annealing sweeps from beta b0 to b1 (in units of the mean net weight), each vertex in a random order offered its best
+// move, then greedy sweeps until one makes no gain; the moves after the lowest feasible cost seen are undone
+static void anneal(Hyp *H, St *s, int sweeps, double b0, double b1) {
+    HG *g = s->g;
+    int n = g->n;
+    double scale = 0;
+    for (int e = 0; e < g->m; e++) scale += g->ew[e];
+    scale = g->m ? scale / g->m : 1.0;
+    int *ord = H->ord;
+    for (int v = 0; v < n; v++) ord[v] = v;
+    long bestc = s->over ? LONG_MAX : s->cost;
+    H->logn = 0;
+    for (int sw = 0; sw < sweeps + 8; sw++) {
+        int hot = sw < sweeps;
+        double beta = hot ? (sweeps > 1 ? b0 * pow(b1 / b0, (double)sw / (sweeps - 1)) : b1) / scale : INFINITY;
+        rng_shuffle(&H->rng, ord, n);
+        long gained = 0;
+        for (int i = 0; i < n; i++) {
+            int v = ord[i], to;
+            long gn = st_best(H, s, v, s->lmax, &to, 0);
+            if (to < 0) continue;
+            int ok = gn > 0 || (gn == 0 && hot && (rng_next(&H->rng) >> 63)) || (hot && gn < 0 && rng_unit(&H->rng) < exp(beta * gn));
+            if (!ok) continue;
+            log_push(H, v, s->part[v]);
+            st_move(H, s, v, to);
+            if (gn > 0) gained += gn;
+            if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; }
+        }
+        if (!hot && gained == 0) break;
+    }
+    if (bestc < LONG_MAX)
+        while (H->logn > 0) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+}
+
+// a max-heap of (gain, vertex, block)
+typedef struct { long g; int v, b; } HE;
+static void heap_push(HE **h, long *n, long *cap, HE x) {
+    if (*n == *cap) { *cap = *cap ? 2 * *cap : 1024; *h = realloc(*h, sizeof(HE) * *cap); }
+    long i = (*n)++;
+    while (i > 0) { long p = (i - 1) / 2; if ((*h)[p].g >= x.g) break; (*h)[i] = (*h)[p]; i = p; }
+    (*h)[i] = x;
+}
+static HE heap_pop(HE *h, long *n) {
+    HE top = h[0], x = h[--(*n)];
+    long i = 0;
+    for (;;) {
+        long c = 2 * i + 1;
+        if (c >= *n) break;
+        if (c + 1 < *n && h[c + 1].g > h[c].g) c++;
+        if (h[c].g <= x.g) break;
+        h[i] = h[c]; i = c;
+    }
+    if (*n > 0) h[i] = x;
+    return top;
+}
+
+// every block brought under lmax: while one is over, the cheapest move out of an overloaded block to a block with room
+// (gains read lazily: a popped move whose gain changed goes back with its new gain; a moved vertex's neighbours in
+// overloaded blocks go in at their new gains)
+static void restore(Hyp *H, St *s, long lmax) {
+    st_limit(s, lmax);
+    if (!s->over) return;
+    HG *g = s->g;
+    HE *h = NULL; long hn = 0, hc = 0;
+    for (int v = 0; v < g->n; v++) {
+        if (s->bw[s->part[v]] <= lmax) continue;
+        int to; long gn = st_best(H, s, v, lmax, &to, 1);
+        if (to >= 0) heap_push(&h, &hn, &hc, (HE){gn, v, to});
+    }
+    while (s->over && hn > 0) {
+        HE x = heap_pop(h, &hn);
+        if (s->bw[s->part[x.v]] <= lmax) continue;
+        int to; long gn = st_best(H, s, x.v, lmax, &to, 1);
+        if (to < 0) continue;
+        if (gn != x.g || to != x.b) { heap_push(&h, &hn, &hc, (HE){gn, x.v, to}); continue; }
+        st_move(H, s, x.v, to);
+        for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1]; i++) {   // its nets' pins still in overloaded blocks, at their new gains
+            int e = g->vnets[i];
+            if (g->eptr[e + 1] - g->eptr[e] > 1000) continue;
+            for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                int u = g->pins[p];
+                if (s->bw[s->part[u]] <= lmax) continue;
+                long gu = st_best(H, s, u, lmax, &to, 1);
+                if (to >= 0) heap_push(&h, &hn, &hc, (HE){gu, u, to});
+            }
+        }
+    }
+    free(h);
+}
+
+// one coarsening pass: vertices in a random order each join the neighbouring cluster of the highest rating (within the
+// same group, the cluster's weight at most cmax) until the count falls to n / 2.5. Returns the coarse hypergraph's
+// vertex of each vertex in map and the coarse hypergraph in c; 0 when it shrinks too little.
+static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
+    int n = g->n;
+    int *cl = malloc(sizeof(int) * n), *rep = malloc(sizeof(int) * n), *touched = malloc(sizeof(int) * n);
+    long *cw = malloc(sizeof(long) * n);
+    double *acc = H->acc;
+    for (int v = 0; v < n; v++) cl[v] = -1;
+    int *ord = H->ord;
+    for (int v = 0; v < n; v++) ord[v] = v;
+    rng_shuffle(&H->rng, ord, n);
+    int ncl = 0, left = n, goal = (int)(n / 2.5);
+    for (int i = 0; i < n && left > goal; i++) {
+        int v = ord[i];
+        if (cl[v] >= 0) continue;
+        int nt = 0;
+        for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
+            int e = g->vnets[j], sz = g->eptr[e + 1] - g->eptr[e];
+            if (sz > 1000) continue;
+            double r = (double)g->ew[e] / (sz - 1);
+            for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                int u = g->pins[p];
+                if (u == v || (grp && grp[u] != grp[v])) continue;
+                int key = cl[u] < 0 ? u : rep[cl[u]];
+                if (acc[key] == 0) touched[nt++] = key;
+                acc[key] += r;
+            }
+            H->work += (long)sz * MEM_LINE;
+        }
+        int bu = -1, bj = -1; double br = 0, bjr = 0;   // the best single (with pair), the best of all
+        for (int t = 0; t < nt; t++) {
+            int u = touched[t];
+            long w = cl[u] < 0 ? g->vw[u] : cw[cl[u]];
+            double r = acc[u] / ((double)w * g->vw[v]);
+            acc[u] = 0;
+            if (w + g->vw[v] > cmax) continue;
+            if (r > bjr || (r == bjr && bj >= 0 && (rng_next(&H->rng) >> 63))) { bjr = r; bj = u; }
+            if (cl[u] < 0 && (r > br || (r == br && bu >= 0 && (rng_next(&H->rng) >> 63)))) { br = r; bu = u; }
+        }
+        if (!H->pair || (bu < 0 && H->pair == 2)) bu = bj;
+        if (bu < 0) continue;
+        if (cl[bu] < 0) { cl[bu] = ncl; rep[ncl] = bu; cw[ncl] = g->vw[bu]; ncl++; }
+        cl[v] = cl[bu]; cw[cl[v]] += g->vw[v];
+        left--;
+    }
+    if (left > n / 1.05) { free(cl); free(rep); free(touched); free(cw); return 0; }
+    // coarse ids: clusters first, then the vertices left alone
+    int nc = ncl;
+    for (int v = 0; v < n; v++) map[v] = cl[v] >= 0 ? cl[v] : nc++;
+    c->n = nc;
+    c->vw = calloc(nc, sizeof(long));
+    for (int v = 0; v < n; v++) c->vw[map[v]] += g->vw[v];
+    // nets: pins mapped and deduplicated, single pins dropped, parallel nets merged
+    int *stamp = malloc(sizeof(int) * nc);
+    for (int u = 0; u < nc; u++) stamp[u] = -1;
+    int *eptr = malloc(sizeof(int) * (g->m + 1)), *pins = malloc(sizeof(int) * (g->eptr[g->m] + 1));
+    long *ew = malloc(sizeof(long) * (g->m + 1));
+    uint64_t *hs = malloc(sizeof(uint64_t) * (g->m + 1));
+    int m = 0, np = 0;
+    eptr[0] = 0;
+    for (int e = 0; e < g->m; e++) {
+        int st = np;
+        uint64_t hh = 0;
+        for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+            int u = map[g->pins[p]];
+            if (stamp[u] == e) continue;
+            stamp[u] = e; pins[np++] = u;
+            uint64_t z = (uint64_t)u * 0x9E3779B97F4A7C15ULL; z ^= z >> 29; z *= 0xBF58476D1CE4E5B9ULL; z ^= z >> 32;
+            hh += z;
+        }
+        H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ * 4;
+        if (np - st < 2) { np = st; continue; }
+        ew[m] = g->ew[e]; hs[m] = hh ^ ((uint64_t)(np - st) << 56); eptr[++m] = np;
+    }
+    // parallel nets: sorted by hash, equal hashes compared pin by pin
+    long *ix = malloc(sizeof(long) * (m + 1));
+    for (int e = 0; e < m; e++) ix[e] = e;
+    // sort ix by hs (shell-free: qsort with a global would not be reentrant; a radix on 64 bits is overkill: merge sort)
+    long *tmp = malloc(sizeof(long) * (m + 1));
+    for (long w = 1; w < m; w *= 2) {
+        for (long lo = 0; lo < m; lo += 2 * w) {
+            long mid = lo + w < m ? lo + w : m, hi = lo + 2 * w < m ? lo + 2 * w : m, a = lo, b = mid, o = lo;
+            while (a < mid && b < hi) tmp[o++] = hs[ix[a]] <= hs[ix[b]] ? ix[a++] : ix[b++];
+            while (a < mid) tmp[o++] = ix[a++];
+            while (b < hi) tmp[o++] = ix[b++];
+        }
+        long *t2 = ix; ix = tmp; tmp = t2;
+    }
+    char *dead = calloc(m + 1, 1);
+    for (int u = 0; u < nc; u++) stamp[u] = -1;
+    for (long i = 0; i < m;) {
+        long j = i + 1;
+        while (j < m && hs[ix[j]] == hs[ix[i]]) j++;
+        for (long a = i; a < j; a++) {
+            long ea = ix[a];
+            if (dead[ea]) continue;
+            for (int p = eptr[ea]; p < eptr[ea + 1]; p++) stamp[pins[p]] = (int)ea;
+            for (long b = a + 1; b < j; b++) {
+                long eb = ix[b];
+                if (dead[eb] || eptr[eb + 1] - eptr[eb] != eptr[ea + 1] - eptr[ea]) continue;
+                int same = 1;
+                for (int p = eptr[eb]; p < eptr[eb + 1] && same; p++) same = stamp[pins[p]] == (int)ea;
+                if (same) { dead[eb] = 1; ew[ea] += ew[eb]; }
+            }
+        }
+        i = j;
+    }
+    c->eptr = malloc(sizeof(int) * (m + 1)); c->pins = malloc(sizeof(int) * (np + 1)); c->ew = malloc(sizeof(long) * (m + 1));
+    int cm = 0, cp = 0;
+    c->eptr[0] = 0;
+    for (int e = 0; e < m; e++) {
+        if (dead[e]) continue;
+        for (int p = eptr[e]; p < eptr[e + 1]; p++) c->pins[cp++] = pins[p];
+        c->ew[cm] = ew[e]; c->eptr[++cm] = cp;
+    }
+    c->m = cm;
+    hg_incidence(c);
+    free(cl); free(rep); free(touched); free(cw); free(stamp); free(eptr); free(pins); free(ew); free(hs); free(ix); free(tmp); free(dead);
+    return 1;
+}
+
+// the cold move: from the boundary, the vertex of the best move (read lazily from a heap: a popped move whose gain
+// changed goes back with its new gain) is moved even at a loss and barred for the rest of the pass; its nets'
+// unbarred pins go into the heap with their gains. A pass ends after idle moves without a lower feasible cost, then
+// the moves after the lowest are undone. Passes repeat while one lowers the cost.
+static void cold(Hyp *H, St *s, int idle) {
+    HG *g = s->g;
+    int n = g->n;
+    char *bar = malloc(n);
+    HE *h = NULL; long hn, hc = 0;
+    for (int pass = 0; pass < 8; pass++) {
+        memset(bar, 0, n);
+        hn = 0;
+        long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
+        H->logn = 0;
+        for (int v = 0; v < n; v++) {
+            int to; long gn = st_best(H, s, v, s->lmax, &to, 0);
+            if (to >= 0) heap_push(&h, &hn, &hc, (HE){gn, v, to});
+        }
+        int since = 0;
+        while (hn > 0 && since < idle) {
+            HE x = heap_pop(h, &hn);
+            if (bar[x.v]) continue;
+            int to; long gn = st_best(H, s, x.v, s->lmax, &to, 0);
+            if (to < 0) continue;
+            if (gn != x.g || to != x.b) { heap_push(&h, &hn, &hc, (HE){gn, x.v, to}); continue; }
+            log_push(H, x.v, s->part[x.v]);
+            st_move(H, s, x.v, to);
+            bar[x.v] = 1;
+            since++;
+            if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
+            for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1]; i++) {
+                int e = g->vnets[i];
+                if (g->eptr[e + 1] - g->eptr[e] > 1000) continue;
+                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                    int u = g->pins[p];
+                    if (bar[u]) continue;
+                    long gu = st_best(H, s, u, s->lmax, &to, 0);
+                    if (to >= 0) heap_push(&h, &hn, &hc, (HE){gu, u, to});
+                }
+            }
+        }
+        if (bestc < LONG_MAX)
+            while (H->logn > 0) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+        if (s->cost >= start) break;
+    }
+    free(bar); free(h);
+}
+
+// tries into k blocks under lmax from a random greedy assignment (heaviest first into the lightest block), each
+// annealed under a bound raised by islack (at least the heaviest vertex), brought back under lmax and descended by the cold move; the best kept
+static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
+    int n = g->n;
+    int *ord = malloc(sizeof(int) * n), *cur = malloc(sizeof(int) * n);
+    long bc = LONG_MAX;
+    for (int t = 0; t < H->tries; t++) {
+        for (int v = 0; v < n; v++) ord[v] = v;
+        rng_shuffle(&H->rng, ord, n);
+        for (int a = 1; a < n; a++) {   // stable by decreasing weight, the shuffled order among equals
+            int x = ord[a], b = a;
+            if (g->vw[ord[b - 1]] >= g->vw[x]) continue;
+            while (b > 0 && g->vw[ord[b - 1]] < g->vw[x]) { ord[b] = ord[b - 1]; b--; }
+            ord[b] = x;
+        }
+        long *bw = calloc(k, sizeof(long));
+        for (int i = 0; i < n; i++) {
+            int v = ord[i], lb = 0;
+            for (int b = 1; b < k; b++) if (bw[b] < bw[lb]) lb = b;
+            cur[v] = lb; bw[lb] += g->vw[v];
+        }
+        free(bw);
+        long wide = (long)(H->islack * lmax), mw = 0;
+        for (int v = 0; v < n; v++) if (g->vw[v] > mw) mw = g->vw[v];
+        St s; st_init(&s, g, k, cur, lmax + (wide > mw ? wide : mw));
+        anneal(H, &s, H->isweeps, H->b0 * 0.25, H->b1);
+        restore(H, &s, lmax);
+        if (H->idle) cold(H, &s, H->idle);
+        long c = s.over ? LONG_MAX - 1 : s.cost;
+        if (c < bc) { bc = c; memcpy(part, s.part, sizeof(int) * n); }
+        st_free(&s);
+    }
+    free(ord); free(cur);
+}
+
+// k (a power of two) blocks by recursive bisection: each half's nets keep their pins on that half (cut nets split),
+// every bisection under (1 + eps1) times half its weight
+static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
+    int n = g->n;
+    if (k == 1 || n < 2) { for (int v = 0; v < n; v++) part[v] = 0; return; }
+    long W = 0, mw = 0;
+    for (int v = 0; v < n; v++) { W += g->vw[v]; if (g->vw[v] > mw) mw = g->vw[v]; }
+    long lm = (long)((1 + eps1) * ceil(W / 2.0));
+    if (lm < mw) lm = mw;
+    int *p2 = malloc(sizeof(int) * n);
+    tries(H, g, 2, lm, p2);
+    if (k == 2) { memcpy(part, p2, sizeof(int) * n); free(p2); return; }
+    int *loc = malloc(sizeof(int) * n), *cnt = malloc(sizeof(int) * (g->m + 1));
+    for (int side = 0; side < 2; side++) {
+        HG h; memset(&h, 0, sizeof h);
+        int *back = malloc(sizeof(int) * n);
+        for (int v = 0; v < n; v++) if (p2[v] == side) { loc[v] = h.n; back[h.n++] = v; } else loc[v] = -1;
+        h.vw = malloc(sizeof(long) * (h.n + 1));
+        for (int i = 0; i < h.n; i++) h.vw[i] = g->vw[back[i]];
+        int np = 0;
+        h.eptr = malloc(sizeof(int) * (g->m + 1)); h.ew = malloc(sizeof(long) * (g->m + 1));
+        h.pins = malloc(sizeof(int) * (g->eptr[g->m] + 1));
+        h.eptr[0] = 0;
+        for (int e = 0; e < g->m; e++) {
+            int st = np;
+            for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) if (loc[g->pins[p]] >= 0) h.pins[np++] = loc[g->pins[p]];
+            if (np - st < 2) { np = st; continue; }
+            h.ew[h.m] = g->ew[e]; h.eptr[++h.m] = np;
+        }
+        H->work += (long)g->eptr[g->m] * MEM_SEQ;
+        hg_incidence(&h);
+        int *sp = malloc(sizeof(int) * (h.n + 1));
+        bisect(H, &h, k / 2, eps1, sp);
+        for (int i = 0; i < h.n; i++) part[back[i]] = side * (k / 2) + sp[i];
+        free(sp); free(back); hg_free(&h);
+    }
+    free(loc); free(cnt); free(p2);
+}
+
+// the coarsest partitioned: by recursive bisection when k is a power of two, then annealed and descended at k;
+// otherwise by tries at k
+static void initial(Hyp *H, HG *g, int *part) {
+    int k = H->k;
+    if (H->rb && (k & (k - 1)) == 0) {
+        long W = 0;
+        for (int v = 0; v < g->n; v++) W += g->vw[v];
+        double eps = (double)H->lslack / ceil((double)W / k) - 1, eps1 = pow(1 + eps, 1.0 / __builtin_ctz(k)) - 1;
+        bisect(H, g, k, eps1, part);
+        St s; st_init(&s, g, k, part, H->lslack);
+        restore(H, &s, H->lslack);
+        if (H->idle) cold(H, &s, H->idle);
+        memcpy(part, s.part, sizeof(int) * g->n);
+        st_free(&s);
+    } else tries(H, g, k, H->lslack, part);
+}
+
+static long cost_of(Hyp *H, const int *part) {
+    HG *g = &H->g0;
+    St s; st_init(&s, g, H->k, part, H->lmax);
+    long c = s.over ? LONG_MAX : s.cost;
+    st_free(&s);
+    return c;
+}
+
+// one cycle of levels; with a (and b) the clusters stay within the blocks of a (and of b), and the coarsest starts from
+// a's projection, annealed from beta kick. Returns the finest state's cost (LONG_MAX if over lmax) in out.
+static long cycle(Hyp *H, const int *a, const int *b, int *out) {
+    int k = H->k;
+    HG *lv[64]; int *maps[64], *grp[64];
+    int L = 0;
+    lv[0] = &H->g0;
+    grp[0] = NULL;
+    if (a) {
+        grp[0] = malloc(sizeof(int) * H->g0.n);
+        for (int v = 0; v < H->g0.n; v++) grp[0][v] = a[v] + (b ? k * b[v] : 0);
+    }
+    long goal = (long)H->t * k > H->cmin ? (long)H->t * k : H->cmin;   // the coarsest's size; a cluster weighs at most lmax k / goal
+    long cmax = (long)ceil((double)H->lmax * k / goal);
+    if (cmax < 1) cmax = 1;
+    while (L < 63 && lv[L]->n > goal) {
+        HG *c = calloc(1, sizeof(HG));
+        int *map = malloc(sizeof(int) * lv[L]->n);
+        if (!coarsen(H, lv[L], grp[L], cmax, map, c)) { free(c); free(map); break; }
+        maps[L] = map;
+        lv[L + 1] = c;
+        grp[L + 1] = NULL;
+        if (grp[L]) {
+            grp[L + 1] = malloc(sizeof(int) * c->n);
+            for (int v = 0; v < lv[L]->n; v++) grp[L + 1][map[v]] = grp[L][v];
+        }
+        L++;
+    }
+    int *part = malloc(sizeof(int) * lv[L]->n);
+    St s;
+    if (a) {
+        for (int v = 0; v < lv[L]->n; v++) part[v] = grp[L][v] % k;
+        st_init(&s, lv[L], k, part, H->lslack);
+        anneal(H, &s, H->sweeps, H->kick, H->b1);
+    } else {
+        initial(H, lv[L], part);
+        st_init(&s, lv[L], k, part, H->lslack);
+    }
+    for (int l = L - 1; l >= 0; l--) {
+        int *fp = malloc(sizeof(int) * lv[l]->n);
+        for (int v = 0; v < lv[l]->n; v++) fp[v] = s.part[maps[l][v]];
+        st_free(&s);
+        st_init(&s, lv[l], k, fp, H->lslack);
+        free(fp);
+        anneal(H, &s, H->sweeps, H->b0, H->b1);
+        if (H->idle) cold(H, &s, H->idle);
+    }
+    restore(H, &s, H->lmax);
+    anneal(H, &s, 0, H->b1, H->b1);
+    if (H->idle) cold(H, &s, H->idle);
+    long c = s.over ? LONG_MAX : s.cost;
+    memcpy(out, s.part, sizeof(int) * H->g0.n);
+    st_free(&s);
+    for (int l = 1; l <= L; l++) { hg_free(lv[l]); free(lv[l]); }
+    for (int l = 0; l < L; l++) free(maps[l]);
+    for (int l = 0; l <= L; l++) free(grp[l]);
+    free(part);
+    H->cycles++;
+    return c;
+}
+
+void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw, const long *ew, int k, long lmax,
+                 long lslack, uint64_t seed, int sweeps, int isweeps, int tries, int t, double b0, double b1, double kick, int idle, double islack, int rb, int pair, int cmin) {
+    Hyp *H = calloc(1, sizeof(Hyp));
+    HG *g = &H->g0;
+    g->n = n; g->m = m;
+    g->eptr = malloc(sizeof(int) * (m + 1)); memcpy(g->eptr, eptr, sizeof(int) * (m + 1));
+    g->pins = malloc(sizeof(int) * (eptr[m] + 1)); memcpy(g->pins, pins, sizeof(int) * eptr[m]);
+    g->vw = malloc(sizeof(long) * n); memcpy(g->vw, vw, sizeof(long) * n);
+    g->ew = malloc(sizeof(long) * (m + 1)); memcpy(g->ew, ew, sizeof(long) * m);
+    hg_incidence(g);
+    H->k = k; H->lmax = lmax; H->lslack = lslack;
+    H->rng = seed * 0x9E3779B97F4A7C15ULL + 0x2545F4914F6CDD1DULL;
+    for (int i = 0; i < 4; i++) rng_next(&H->rng);
+    H->sweeps = sweeps; H->isweeps = isweeps; H->tries = tries; H->t = t;
+    H->b0 = b0; H->b1 = b1; H->kick = kick; H->idle = idle; H->islack = islack; H->rb = rb; H->pair = pair; H->cmin = cmin;
+    H->ord = malloc(sizeof(int) * n);
+    H->conn = calloc(64, sizeof(long));
+    H->acc = calloc(n, sizeof(double));
+    H->best = malloc(sizeof(int) * n);
+    H->bc = LONG_MAX;
+    return H;
+}
+
+void pfa_hp_free(void *h) {
+    Hyp *H = h;
+    hg_free(&H->g0);
+    free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->logv); free(H->logf);
+    free(H);
+}
+
+long pfa_hp_work(void *h) { return ((Hyp *)h)->work; }
+
+long pfa_hp_best(void *h, int *out) {
+    Hyp *H = h;
+    memcpy(out, H->best, sizeof(int) * H->g0.n);
+    return H->bc;
+}
+
+// books: cycles, V-cycles, V-cycles that lowered the best, folds, folds that lowered the best, work
+void pfa_hp_books(void *h, int64_t *out) {
+    Hyp *H = h;
+    out[0] = H->cycles; out[1] = H->vcycles; out[2] = H->vfalls; out[3] = H->folds; out[4] = H->fold_falls; out[5] = H->work;
+}
+
+static int keep(Hyp *H, int *x, long c) {
+    if (c < H->bc || (c == H->bc && c < LONG_MAX)) {
+        int fell = c < H->bc;
+        memcpy(H->best, x, sizeof(int) * H->g0.n); H->bc = c;
+        return fell;
+    }
+    return 0;
+}
+
+// cycles until left work is spent: a fresh cycle while the walk has no best, else V-cycles from its best
+long pfa_hp_slice(void *h, long left) {
+    Hyp *H = h;
+    long w0 = H->work;
+    int *x = malloc(sizeof(int) * H->g0.n);
+    while (H->work - w0 < left) {
+        if (H->bc == LONG_MAX) keep(H, x, cycle(H, NULL, NULL, x));
+        else { H->vcycles++; H->vfalls += keep(H, x, cycle(H, H->best, NULL, x)); }
+    }
+    free(x);
+    return H->bc;
+}
+
+// the fold of the walk's best with other: clusters within the blocks of both, the coarsest from the better's projection
+int pfa_hp_fold(void *h, const int *other, long oc) {
+    Hyp *H = h;
+    int *x = malloc(sizeof(int) * H->g0.n);
+    const int *a = H->best, *b = other;
+    if (H->bc == LONG_MAX) { free(x); return 0; }
+    if (oc < H->bc) { a = other; b = H->best; }
+    H->folds++;
+    int fell = keep(H, x, cycle(H, a, b, x));
+    H->fold_falls += fell;
+    free(x);
+    return 1;
+}
+
+int pfa_hp_take(void *h, const int *x, long c) {
+    Hyp *H = h;
+    if (c >= H->bc) return 0;
+    memcpy(H->best, x, sizeof(int) * H->g0.n); H->bc = c;
+    return 1;
+}
+
+long pfa_hp_cost(void *h, const int *part) { return cost_of(h, part); }

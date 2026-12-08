@@ -439,6 +439,9 @@ _bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D], _V), *_WALK, ("be
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
 _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
+# hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
+_bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
+      *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
@@ -5325,6 +5328,149 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     if books is not None:
         books.update(spent=log["spent"], log=[(w, total - c) for w, c in log["log"]], lanes=log.get("lanes"), walks=walks)
     return score, order
+
+
+HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
+HP_T = 40               # coarsening stops at about max(HP_CMIN, HP_T k) vertices; a cluster weighs at most lmax k over that
+HP_CMIN = 320
+HP_SWEEPS = 6           # annealing sweeps per level (then greedy sweeps until one gains nothing)
+HP_ISWEEPS = 40         # annealing sweeps per try at the coarsest level
+HP_TRIES = 8            # tries at the coarsest level of a fresh cycle (per bisection with HP_RB)
+HP_PAIR = 1             # a coarsening pass joins a vertex to: 1, the best neighbour not yet clustered (a level halves at most); 2, that, else the best cluster; 0, the best of all
+HP_RB = 1               # 1: the coarsest by recursive bisection when k is a power of two; 0: tries at k
+HP_ISLACK = 0.1         # a try anneals with lmax raised by this share more, then is brought back under the levels' bound and descends by the cold move
+HP_B0 = 0.5             # a level's anneal runs from beta HP_B0 to HP_B1, in units of the level's mean net weight
+HP_B1 = 8.0
+HP_KICK = 1.0           # a V-cycle's (or a fold's) coarsest state is annealed from this beta
+HP_FOLD = 1             # 1: each lane holds the fold of its best with the run's best as a move; 0: none
+HP_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
+HP_IDLE = 200           # each level's annealed state then descends by the cold move (best moves even at a loss, each vertex once a pass, undone after the lowest), a pass ending after this many moves without a lower cost; 0: not
+HP_UNIT = 2e9           # counted work in the loop's nominal second
+
+
+def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None, net_weights=None, num_steps: int = 10**13,
+           seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Hypergraph partitioning under the connectivity metric: net e holds the vertices pins[offsets[e]:offsets[e + 1]]
+    (vertices 0 .. n - 1, n the largest pin + 1 or len(vertex_weights)); a partition into k blocks (2 <= k <= 64)
+    costs the sum over nets of the net's weight times (the number of blocks its pins touch - 1), every block's weight at
+    most (1 + epsilon) ceil(W / k), W the total vertex weight. Weights default to 1.
+    The state is a block per vertex. Each net keeps a counter of its pins per block and the set of blocks it touches, so
+    a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
+    pairs with the not yet clustered neighbour of the highest rating (HP_PAIR), the sum over shared nets of
+    w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices, partitions
+    the coarsest by recursive bisection (HP_RB; HP_TRIES annealed tries per bisection, each brought back under its bound
+    and descended by the cold move), then at each finer level anneals the projection (HP_SWEEPS sweeps, every vertex
+    offered its best move, then greedy sweeps), undoing the moves after the lowest feasible cost seen, and descends by the
+    cold move (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the lowest). The levels run with
+    slack (HP_SLACK, at least the heaviest vertex); the finest state is brought under the bound by the cheapest moves out
+    of each overloaded block (a moved vertex's neighbours re-priced), then quenched. A walk's later cycles are V-cycles
+    from its best (clusters within its blocks, the coarsest annealed from beta HP_KICK); with HP_FOLD a lane's second
+    move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); with
+    HP_LANES fresh walks open as lanes of the loop.
+    num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU, read
+    at slice ends. target: the run ends at the end of the slice in which the cost reaches it. Returns (cost, part).
+    books, a dict when given, gets "spent", "log", "lanes" and "walks".
+    """
+    P = np.ascontiguousarray(np.asarray(pins), dtype=np.int64)
+    O = np.ascontiguousarray(np.asarray(offsets), dtype=np.int64)
+    if O.ndim != 1 or len(O) < 1 or O[0] != 0 or O[-1] != len(P) or np.any(np.diff(O) < 0) or (len(P) and P.min() < 0):
+        raise ValueError("offsets must rise from 0 to len(pins) and pins be vertex indices >= 0")
+    if not 2 <= int(k) <= 64 or not 0 <= epsilon < np.inf:
+        raise ValueError("k must lie in 2 .. 64 and epsilon be finite and >= 0")
+    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
+        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    n = int(P.max()) + 1 if len(P) else 0
+    if vertex_weights is not None:
+        n = max(n, len(vertex_weights))
+    m = len(O) - 1
+    vw = np.ones(n, dtype=np.int64) if vertex_weights is None else np.ascontiguousarray(vertex_weights, dtype=np.int64)
+    ew = np.ones(m, dtype=np.int64) if net_weights is None else np.ascontiguousarray(net_weights, dtype=np.int64)
+    if len(vw) != n or len(ew) != m or (n and vw.min() < 1) or (m and ew.min() < 1):
+        raise ValueError("vertex_weights (n) and net_weights (m) must be positive integers")
+    if n < k or len(P) >= 2**31:
+        raise ValueError("need at least k vertices and fewer than 2^31 pins")
+    # pins deduplicated within each net
+    net = np.repeat(np.arange(m), np.diff(O))
+    key = np.unique(net * np.int64(n) + P)
+    net, P = key // n, key % n
+    O = np.concatenate(([0], np.cumsum(np.bincount(net, minlength=m)))).astype(np.int64)
+    W = int(vw.sum())
+    lmax = int(np.floor((1 + epsilon) * -(-W // k)))
+    if vw.max() > lmax:
+        raise ValueError("a vertex weighs more than a block may")
+    lslack = lmax + max(int(np.ceil(HP_SLACK * W / k)), int(vw.max()))   # at least one vertex's room, so that a move is open at exact balance
+    eptr = np.ascontiguousarray(O, dtype=np.int32)
+    pin32 = np.ascontiguousarray(P, dtype=np.int32)
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def lane(j):   # a walk of seed + j * 2^32: its cycles, and the fold with HP_FOLD
+        h = _lib.pfa_hp_new(n, m, eptr, pin32, vw, ew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS, HP_ISWEEPS,
+                            HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, HP_RB, HP_PAIR, HP_CMIN)
+        hs.append(h); owns.append(np.inf)
+        i = len(hs) - 1
+
+        def out(e, x, w0):
+            bx = np.empty(n, dtype=np.int32); b = _lib.pfa_hp_best(h, bx)
+            b = np.inf if b >= 2**62 else float(b)
+            owns[i] = min(owns[i], b)
+            work = int(_lib.pfa_hp_work(h) - w0)
+            return (b, bx, work) if b < e else (e, x, work)
+
+        def walk(e, x, rng, left):
+            w0 = _lib.pfa_hp_work(h)
+            _lib.pfa_hp_slice(h, max(1, int(left)))
+            return out(e, x, w0)
+
+        def fold(e, x, rng, left):   # folds with the run's best until the slice is spent; V-cycles when there is none
+            w0, left = _lib.pfa_hp_work(h), max(1, int(left))
+            while _lib.pfa_hp_work(h) - w0 < left:
+                if x is None or not _lib.pfa_hp_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(min(e, 2**62))):
+                    _lib.pfa_hp_slice(h, left - (_lib.pfa_hp_work(h) - w0))
+            return out(e, x, w0)
+
+        def take(e, x, rng):
+            if x is None:
+                return False, 0
+            t = _lib.pfa_hp_take(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
+            if t:
+                owns[i] = min(owns[i], float(e))
+            return bool(t), 0
+
+        mv = [_Move(walk, take=take if j == 0 else None, cut=True, own=lambda: owns[i])]
+        if HP_FOLD:
+            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
+        return mv
+
+    log = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(target),
+                      unit=float(HP_UNIT), books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
+                      piece=HP_UNIT / 16 if cpu_limit > 0 else 0, lanes=lane if HP_LANES else None)
+        walks = []
+        for g in hs:
+            b6 = np.zeros(6, dtype=np.int64); _lib.pfa_hp_books(g, b6)
+            walks.append(dict(cycles=int(b6[0]), vcycles=int(b6[1]), vcycle_falls=int(b6[2]), folds=int(b6[3]),
+                              fold_falls=int(b6[4]), work=int(b6[5])))
+    finally:
+        for g in hs:
+            _lib.pfa_hp_free(g)
+    if x is None:
+        raise RuntimeError("no partition within the balance bound was found")
+    part = np.asarray(x, dtype=np.int64)
+    bw = np.bincount(part, weights=vw, minlength=k)
+    if part.min() < 0 or part.max() >= k or bw.max() > lmax:
+        raise RuntimeError("the best partition breaks the balance bound")
+    pb = part[P]
+    first = np.unique(net * np.int64(k) + pb) // k
+    lam = np.bincount(first, minlength=m)
+    cost = int((ew * np.maximum(lam - 1, 0)).sum())
+    if cost != int(e):
+        raise RuntimeError(f"the best partition's cost is {cost}, the search's best {int(e)}")
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
+    return cost, part
 
 
 BIN_TMIN = 10           # the tabu tenure: BIN_TMIN + U[0, BIN_TRANGE + the items scanned) iterations
