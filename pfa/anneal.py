@@ -114,6 +114,11 @@ _lib.pfa_labels_pairs.argtypes = [
     ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double),  # chains a pair; steps without a new lowest; energy (in place)
 ]
 _lib.pfa_labels_pairs.restype = ctypes.c_long
+_lib.pfa_labels_joins.argtypes = [
+    ctypes.c_int, _i32, _i32, _f64, ctypes.c_int, _i32,  # variables; the couplings as CSR; values; value of each (in place)
+    ctypes.c_double, ctypes.c_ulonglong, ctypes.POINTER(ctypes.c_double),  # price noise; seed; energy (in place)
+]
+_lib.pfa_labels_joins.restype = ctypes.c_long
 _lib.pfa_anneal_swap.argtypes = [
     _f64_2d,  # couplings between the variables, n x n
     _f64_2d,  # table between the values, q x q
@@ -2100,6 +2105,11 @@ LABEL_SPLIT = 1     # 1: a level is coarsened by clusters within its values (_La
 LABEL_STALL = 3     # a lane ends after this many cycles in a row that do not lower its best; 0: one lane
 LABEL_PAIRS = 4     # without factors, a cycle ends in chains on every two coupled values, at most this many a pair; 0: not
 LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowest energy
+LABEL_JOINS = 17    # without factors, greedy joins of values (pfa_labels_joins): 1: a lane starts from the joins of
+                    # every variable at a value of its own (q >= n); 2: a cycle ends in joins and chains again; 4: a level
+                    # is coarsened by joins within its values; 8: a cycle ends in splits (_Labels.splits) and chains again;
+                    # 16: with 1, only every other lane (the others from singletons); 0: none
+LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
 LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
 
 
@@ -2144,6 +2154,34 @@ class _Labels:
         return _lib.pfa_labels_pairs(self.n, self.ptr, self.idx, self.w, self.q, x, cnt, LABEL_PAIRS, LABEL_CHAIN_STALL,
                                      ctypes.byref(energy))
 
+    def joins(self, x, rng):
+        """x's values merged in place by greedy joins (pfa_labels_joins; no factors). Returns the merges."""
+        energy = ctypes.c_double(0.0)
+        return _lib.pfa_labels_joins(self.n, self.ptr, self.idx, self.w, self.q, x, LABEL_JOIN_NOISE,
+                                     int(rng.integers(1, 2**63)), ctypes.byref(energy))
+
+    def splits(self, x, rng):
+        """x's values split in place where that lowers the energy: each value's variables joined from singletons over the
+        couplings inside it (pfa_labels_joins); a value whose parts hold a lower energy than it does whole takes them, at
+        unused values (q >= n). Returns the values split."""
+        row = np.repeat(np.arange(self.n), np.diff(self.ptr))
+        keep = x[row] == x[self.idx]
+        from scipy.sparse import csr_matrix
+        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n)
+        y = np.arange(self.n, dtype=np.int32)
+        inner.joins(y, rng)
+        whole = np.bincount(x[row[keep]], weights=self.w[keep], minlength=self.q)
+        part = y[row] == y[self.idx]
+        parts = np.bincount(x[row[part]], weights=self.w[part], minlength=self.q)
+        split = parts < whole - 1e-9 * (1.0 + np.abs(whole))
+        if not split.any():
+            return 0
+        move = split[x]
+        _, z = np.unique(y[move], return_inverse=True)
+        free = np.setdiff1d(np.arange(self.q), x[~move])
+        x[move] = free[z]
+        return int(split.sum())
+
     def split(self, x, rng):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
         couplings between variables at the same value only. Returns the clusters, a value per variable."""
@@ -2153,6 +2191,8 @@ class _Labels:
         inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n)
         inner.scale = self.scale
         y = np.arange(self.n, dtype=np.int32)
+        if LABEL_JOINS & 4 and self.U.shape[1] == 0:
+            inner.joins(y, rng)
         inner.move(y, rng, 0)
         return y
 
@@ -2205,6 +2245,10 @@ def _label_cycle(top, x, rng, sweeps):
         steps += p.move(x, rng, 0)
     if LABEL_PAIRS and top.U.shape[1] == 0:
         steps += top.pairs(x)
+        if LABEL_JOINS & 2 and top.joins(x, rng):
+            steps += top.pairs(x)
+        if LABEL_JOINS & 8 and top.q >= top.n and top.splits(x, rng):
+            steps += top.pairs(x)
     return x, steps
 
 
@@ -2220,11 +2264,14 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0):
     top = _Labels(A, U, q)
     n = top.n
     best, low, spent, last = None, np.inf, 0, 0.0
-    lane, lane_low, stall = None, np.inf, 0
+    lane, lane_low, stall, lanes = None, np.inf, 0, 0
     while best is None or (spent < num_steps and not (cpu_limit and time.process_time() - clock + last > cpu_limit)):
         begun = time.process_time()
         if lane is None:
             x = np.arange(n, dtype=np.int32) if q >= n else rng.integers(0, q, n).astype(np.int32)
+            if LABEL_JOINS & 1 and q >= n and U.shape[1] == 0 and not (LABEL_JOINS & 16 and lanes % 2):
+                top.joins(x, rng)
+            lanes += 1
         else:
             x = lane.copy()
         x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS)

@@ -229,3 +229,117 @@ long pfa_labels_pairs(int n, const int *ptr, const int *idx, const double *w, in
     free(locked); free(heap);
     return steps;
 }
+
+// Greedy joins of values (f = 0): while two values have a negative coupling sum between them, the pair with the most
+// negative sum (each priced times 1 + noise u, u uniform in [0, 1)) is merged and its sums with the others added; ends
+// when no negative sum is left. Each value keeps its sums in an open-addressing table; the one with fewer neighbours is
+// merged into the other, and only the sums that changed are queued again (an entry is stale once its sum differs).
+// x in place (a merged value takes the other's value); E_io the energy, updated. Returns the merges.
+typedef struct { int *key; double *s; int cap, len, used; } lab_tab;   // key -1 empty, -2 removed
+typedef struct { double d, s; int a, b; } lab_join;
+
+static int lab_slot(const lab_tab *t, int c) {   // c's slot, or the empty slot where it would go
+    unsigned h = (unsigned)c * 2654435761u;
+    for (int i = h & (t->cap - 1), tomb = -1;; i = (i + 1) & (t->cap - 1)) {
+        if (t->key[i] == c) return i;
+        if (t->key[i] == -2 && tomb < 0) tomb = i;
+        if (t->key[i] == -1) return tomb >= 0 ? tomb : i;
+    }
+}
+
+static void lab_tadd(lab_tab *t, int c, double s);
+
+static void lab_grow(lab_tab *t, int cap) {
+    lab_tab o = *t;
+    t->cap = cap; t->len = t->used = 0;
+    t->key = malloc(sizeof(int) * cap); t->s = malloc(sizeof(double) * cap);
+    for (int i = 0; i < cap; i++) t->key[i] = -1;
+    for (int i = 0; i < o.cap; i++) if (o.key[i] >= 0) lab_tadd(t, o.key[i], o.s[i]);
+    free(o.key); free(o.s);
+}
+
+static void lab_tadd(lab_tab *t, int c, double s) {   // the sum at c plus s (inserted if absent)
+    if (2 * (t->used + 1) > t->cap) lab_grow(t, 2 * (t->len + 1) > t->cap / 2 ? 2 * t->cap : t->cap);
+    int i = lab_slot(t, c);
+    if (t->key[i] == c) { t->s[i] += s; return; }
+    if (t->key[i] == -1) t->used++;
+    t->key[i] = c; t->s[i] = s; t->len++;
+}
+
+static void lab_jpush(lab_join **h, long *len, long *cap, lab_join it) {
+    if (*len == *cap) { *cap = *cap * 2 + 16; *h = realloc(*h, sizeof(lab_join) * *cap); }
+    long i = (*len)++;
+    while (i > 0) { long p = (i - 1) / 2; if ((*h)[p].d <= it.d) break; (*h)[i] = (*h)[p]; i = p; }
+    (*h)[i] = it;
+}
+
+static lab_join lab_jpop(lab_join *h, long *len) {
+    lab_join top = h[0], last = h[--*len];
+    long i = 0;
+    for (;;) {
+        long c = 2 * i + 1;
+        if (c >= *len) break;
+        if (c + 1 < *len && h[c + 1].d < h[c].d) c++;
+        if (h[c].d >= last.d) break;
+        h[i] = h[c]; i = c;
+    }
+    if (*len > 0) h[i] = last;
+    return top;
+}
+
+long pfa_labels_joins(int n, const int *ptr, const int *idx, const double *w, int q, int *x, double noise,
+                      unsigned long long seed, double *E_io) {
+    int *id = malloc(sizeof(int) * q), *val = malloc(sizeof(int) * n), k = 0;   // values renumbered 0..k-1
+    for (int v = 0; v < q; v++) id[v] = -1;
+    for (int r = 0; r < n; r++) if (id[x[r]] < 0) { val[k] = x[r]; id[x[r]] = k++; }
+    lab_tab *T = malloc(sizeof(lab_tab) * k);
+    int *root = malloc(sizeof(int) * k);
+    for (int c = 0; c < k; c++) {
+        root[c] = c; T[c].cap = 4; T[c].len = T[c].used = 0;
+        T[c].key = malloc(sizeof(int) * 4); T[c].s = malloc(sizeof(double) * 4);
+        for (int i = 0; i < 4; i++) T[c].key[i] = -1;
+    }
+    for (int r = 0; r < n; r++)
+        for (int e = ptr[r]; e < ptr[r + 1]; e++) if (x[r] != x[idx[e]]) lab_tadd(&T[id[x[r]]], id[x[idx[e]]], w[e]);
+    unsigned long long rs = seed | 1;
+#define LAB_U() (rs ^= rs << 13, rs ^= rs >> 7, rs ^= rs << 17, (double)(rs >> 11) * 0x1.0p-53)
+    long hlen = 0, hcap = 1024, merges = 0;
+    lab_join *heap = malloc(sizeof(lab_join) * hcap);
+    for (int a = 0; a < k; a++)
+        for (int i = 0; i < T[a].cap; i++) {
+            const int c = T[a].key[i];
+            if (c > a && T[a].s[i] < 0)
+                lab_jpush(&heap, &hlen, &hcap, (lab_join){T[a].s[i] * (1.0 + noise * LAB_U()), T[a].s[i], a, c});
+        }
+    double E = *E_io;
+    while (hlen > 0) {
+        lab_join it = lab_jpop(heap, &hlen);
+        int a = it.a, b = it.b;
+        if (root[a] != a || root[b] != b) continue;
+        int i = lab_slot(&T[a], b);
+        if (T[a].key[i] != b || T[a].s[i] != it.s) continue;   // stale
+        if (T[a].len < T[b].len) { int t = a; a = b; b = t; }   // b into the one with more neighbours
+        T[a].key[lab_slot(&T[a], b)] = -2; T[a].len--;
+        for (int j = 0; j < T[b].cap; j++) {
+            const int c = T[b].key[j];
+            if (c < 0 || c == a) continue;
+            const double s = T[b].s[j];
+            int l = lab_slot(&T[c], b);
+            T[c].key[l] = -2; T[c].len--;
+            lab_tadd(&T[c], a, s);
+            lab_tadd(&T[a], c, s);
+            const int u = a < c ? a : c, v = a < c ? c : a;   // the sum as the smaller's table holds it (the stale test's)
+            const double t = T[u].s[lab_slot(&T[u], v)];
+            if (t < 0) lab_jpush(&heap, &hlen, &hcap, (lab_join){t * (1.0 + noise * LAB_U()), t, u, v});
+        }
+        free(T[b].key); free(T[b].s); T[b].key = NULL; T[b].s = NULL; T[b].cap = T[b].len = 0;
+        root[b] = a; merges++;
+        E += it.s;
+    }
+#undef LAB_U
+    for (int r = 0; r < n; r++) { int c = id[x[r]]; while (root[c] != c) c = root[c]; x[r] = val[c]; }
+    *E_io = E;
+    for (int c = 0; c < k; c++) { free(T[c].key); free(T[c].s); }
+    free(T); free(id); free(val); free(root); free(heap);
+    return merges;
+}
