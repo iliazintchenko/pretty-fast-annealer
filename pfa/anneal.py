@@ -454,6 +454,7 @@ _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _
 # bin packing (binpack.c): the overflow tabu search at k bins, drops at zero overflow, the fold of two packings
 _bind("bin", ("new", [_I, _i32, _I, ctypes.c_uint64] + [_I] * 5, _V), *_WALK, ("best", [_V, _i32], _I), ("slice", [_V, _L], _I),
       ("fold", [_V, _i32, _I, _L], _I), ("check", [_I, _i32, _I, _i32], _I))
+_bind("bin", ("weigh", [_I, _I]))
 _u8n = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")   # any shape
 # course and exam timetabling (timetable.c, exams.c): the data, then the annealing's walk, its fold and the check
 for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i32] * 17 + [_u8n, _u8n, _i32])):
@@ -5480,6 +5481,8 @@ BIN_MOVES = 63          # 1 shift an item, 2 swap two items, 4 swap a pair of an
 BIN_PACK = 10           # the partial packing (odd lanes): tabu iterations between packs of every bin against the trash
 BIN_FOLD = 1            # 1: each lane holds a second move, the fold of its packing with the run's best; 0: the tabu search alone
 BIN_LANES = 1           # 1: fresh walks open as lanes of the loop; 0: one walk
+BIN_WEIGH = 1           # the partial search's item weights: 0 the sizes; 1 raised by BIN_RISE as an item enters the trash;
+BIN_RISE = 100          # 2 raised by BIN_RISE each iteration it stays there
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
 
 
@@ -5519,7 +5522,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     (CNS's form, Buljubasic and Vasquez): every bin within capacity, the other items in a trash whose weight is
     minimised, the trash counting as packed when it splits exactly into two bins (so k is three below the fewest bins
     found). Its tabu search swaps up to two items of a bin for one or two trash items not tabu (the best by the trash's
-    weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations), and every
+    weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations; an item weighs
+    its size plus BIN_RISE for each time it entered the trash, BIN_WEIGH), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default Martello and Toth's lower bound L2. Returns (bins, bin of each item in 0 .. bins - 1). books, a dict
@@ -5550,6 +5554,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         r = left - (_lib.pfa_bin_work(h) - w0)
         if r > 0:
             _lib.pfa_bin_slice(h, r)
+
+    _lib.pfa_bin_weigh(int(BIN_WEIGH), int(BIN_RISE))
 
     def lane(k):   # a walk of seed + k * 2^32: the tabu search, and with BIN_FOLD the fold
         h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0), int(goal), BIN_PACK)

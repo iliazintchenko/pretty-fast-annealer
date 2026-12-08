@@ -4,12 +4,18 @@
 // (the overflow allowed), k one less. The fold of two packings keeps the fullest disjoint bins of both, the rest put
 // back by best fit. The partial packing (moves & 64) keeps every bin within capacity and the rest in a trash whose
 // weight is minimised: a tabu search swaps up to two items of a bin for one or two trash items, the pack fills a bin
-// exactly from its items and the trash, and the trash counts as packed when it splits into two bins. pfa_bin_*().
+// exactly from its items and the trash, and the trash counts as packed when it splits into two bins. The swap prices
+// items by weights: their sizes, raised (pfa_bin_weigh) as an item enters the trash or while it stays there, so the
+// items that keep returning to it are packed first. pfa_bin_*().
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
 
 #define BIN_PACK_MAX 96   // the most items in a pack or a split of the trash
+
+static int bin_weigh = 0, bin_rise = 0;   // the partial search's item weights: 0 the sizes; 1 raised by bin_rise as an item
+                                          // enters the trash; 2 raised by bin_rise each iteration it stays there
+void pfa_bin_weigh(int mode, int rise) { bin_weigh = mode; bin_rise = rise; }
 
 typedef struct {
     int n, k, C;              // items, bins now, capacity
@@ -26,7 +32,8 @@ typedef struct {
     int moves;                // 1 shift, 2 swap, 4 a pair of an overflowing bin for one item
     int partial, pack;        // the partial packing (moves & 64): bin -1 is the trash, F its weight; pack: iterations between packs
     int *ub, *pi, *pj, *head, *nxt, nu, np;   // the partial search's scratch: trash items by size, their pairs, items by bin
-    long *ps;
+    long *ps, *wt, *pw;       // wt: each item's weight in the partial search (its size, raised); pw: the pairs' weights
+    int *pm, *pmp;            // prefix argmax of the weight over the trash items by size and over the pairs by sum
     uint64_t *dp;             // the pack's reachable sums, one row per item
     uint64_t rng;
     long work, drops, folds, fold_falls;
@@ -371,6 +378,10 @@ static void bin_pstep(Bin *B) {
             B->ps[z] = v; B->pi[z] = ub[x]; B->pj[z] = ub[y];
         }
     B->work += (long)np * 4 + nu;
+    const long *wt = B->wt;
+    for (int x = 0; x < nu; x++) B->pm[x] = x > 0 && wt[ub[B->pm[x - 1]]] > wt[ub[x]] ? B->pm[x - 1] : x;   // the last of the heaviest
+    for (int z = 0; z < np; z++) { B->pw[z] = wt[B->pi[z]] + wt[B->pj[z]]; B->pmp[z] = z > 0 && B->pw[B->pmp[z - 1]] > B->pw[z] ? B->pmp[z - 1] : z; }
+    if (bin_weigh) B->work += nu + np;
     // items by bin
     for (int b = 0; b < k; b++) B->head[b] = -1;
     for (int i = n - 1; i >= 0; i--) if (bin[i] >= 0) { B->nxt[i] = B->head[bin[i]]; B->head[bin[i]] = i; }
@@ -387,12 +398,13 @@ static void bin_pstep(Bin *B) {
             for (int y = x < 0 ? -1 : x; y < cnt; y++) {   // S = {}, {bi[x]} (y == x) or {bi[x], bi[y]}
                 int a = x < 0 ? -1 : bi[x], c = y > x ? bi[y] : -1;
                 long ws = (a >= 0 ? w[a] : 0) + (c >= 0 ? w[c] : 0), cap = C - load[b] + ws;
-                int lo = 0, hi = nu;   // the largest trash item and the largest pair within cap
+                long vs = (a >= 0 ? wt[a] : 0) + (c >= 0 ? wt[c] : 0);
+                int lo = 0, hi = nu;   // the heaviest trash item and the heaviest pair within cap
                 while (lo < hi) { int md = (lo + hi) / 2; if (w[ub[md]] <= cap) lo = md + 1; else hi = md; }
-                if (lo > 0) PCAND(ws - w[ub[lo - 1]], b, a, c, ub[lo - 1], -1);
+                if (lo > 0) { int u = ub[B->pm[lo - 1]]; PCAND(vs - wt[u], b, a, c, u, -1); }
                 lo = 0; hi = np;
                 while (lo < hi) { int md = (lo + hi) / 2; if (B->ps[md] <= cap) lo = md + 1; else hi = md; }
-                if (lo > 0) PCAND(ws - B->ps[lo - 1], b, a, c, B->pi[lo - 1], B->pj[lo - 1]);
+                if (lo > 0) { int z = B->pmp[lo - 1]; PCAND(vs - B->pw[z], b, a, c, B->pi[z], B->pj[z]); }
                 B->work += 8;
                 if (x < 0) break;
             }
@@ -402,14 +414,15 @@ static void bin_pstep(Bin *B) {
     if (bb >= 0) {
         long ten = B->tmin + rng_below(&B->rng, B->trange);
         long mv = (t1 >= 0 ? w[t1] : 0) + (t2 >= 0 ? w[t2] : 0) - (s1 >= 0 ? w[s1] : 0) - (s2 >= 0 ? w[s2] : 0);
-        if (s1 >= 0) { bin[s1] = -1; B->tabu[s1] = B->it + ten; }
-        if (s2 >= 0) { bin[s2] = -1; B->tabu[s2] = B->it + ten; }
+        if (s1 >= 0) { bin[s1] = -1; B->tabu[s1] = B->it + ten; if (bin_weigh == 1) B->wt[s1] += bin_rise; }
+        if (s2 >= 0) { bin[s2] = -1; B->tabu[s2] = B->it + ten; if (bin_weigh == 1) B->wt[s2] += bin_rise; }
         if (t1 >= 0) bin[t1] = bb;
         if (t2 >= 0) bin[t2] = bb;
         load[bb] += (int)mv;
-        B->F += bd;
+        B->F -= mv;
         if (B->F < B->Fb) B->Fb = B->F;
     }
+    if (bin_weigh == 2) { for (int i = 0; i < n; i++) if (bin[i] < 0) B->wt[i] += bin_rise; B->work += n; }   // what stays out weighs more
     if (B->F > 0 && B->pack > 0 && B->it % B->pack == 0) bin_pack_all(B);
     if (B->partial ? B->F <= 2L * C : B->F == 0) bin_found(B);
 }
@@ -421,6 +434,9 @@ void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trang
     B->ub = malloc(sizeof(int) * n); B->head = malloc(sizeof(int) * n); B->nxt = malloc(sizeof(int) * n);
     long npair = (long)BIN_PACK_MAX * BIN_PACK_MAX / 2 + 1;
     B->ps = malloc(sizeof(long) * npair); B->pi = malloc(sizeof(int) * npair); B->pj = malloc(sizeof(int) * npair);
+    B->pw = malloc(sizeof(long) * npair); B->pmp = malloc(sizeof(int) * npair); B->pm = malloc(sizeof(int) * n);
+    B->wt = malloc(sizeof(long) * n);
+    for (int i = 0; i < n; i++) B->wt[i] = w[i];
     B->dp = malloc(sizeof(uint64_t) * (BIN_PACK_MAX + 1) * (C / 64 + 1));
     B->n = n; B->w = w; B->C = C; B->tmin = tmin; B->trange = trange > 0 ? trange : 1; B->moves = moves;
     B->rng = seed * 2 + 1;
@@ -448,7 +464,7 @@ void pfa_bin_free(void *h) {
     Bin *B = h;
     free(B->bin); free(B->load); free(B->best); free(B->keep); free(B->ov_items); free(B->tabu); free(B->tmp);
     free(B->used); free(B->ord); free(B->ub); free(B->head); free(B->nxt); free(B->ps); free(B->pi); free(B->pj); free(B->dp);
-    free(B);
+    free(B->pw); free(B->pmp); free(B->pm); free(B->wt); free(B);
 }
 
 long pfa_bin_work(void *h) { return ((Bin *)h)->work; }
