@@ -304,6 +304,12 @@ crossover of two members cut into routes by Prins's Split, or a walk biased to a
 The fleet is `ROUTE_FLEET` times the demand over the capacity, plus a few. The reference's local search still descends
 faster, which is where it keeps an edge on the smallest instances. PFA's is the fold, the pool's rule and the loop.
 
+With `windows=` (ready time, due time, service time per city) the same kernel prices every move with Vidal's
+time-window segments (duration, time warp, earliest and latest start, joined in constant time); time warp has its own
+penalty, adapted by the loop like the load's, and the pool takes only routes without it. Imports from the
+time-window specialists: candidates by distance, least wait and least time warp (Vidal et al.), and half the children
+made by route exchange (SREX, as PyVRP), the rest by ordered crossover and Split. Without `windows` nothing changes.
+
 ### Shops
 
 `pfa.shop()` solves the job shop, the makespan minimised. The start is the best of `SHOP_STARTS` non-delay schedules
@@ -470,9 +476,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 
 - `pfa.tour(points, num_steps, seed, rounding)`: the city order (int64) through `points` (n × 2). `num_steps` is
   chains in all; `rounding` is `None` (Euclidean), `"nint"` (TSPLIB's EUC_2D) or `"ceil"` (CEIL_2D).
-- `pfa.route(points, demands, capacity, num_steps, seed, rounding)`: routes as lists of customer indices, for `points`
-  (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes is free. `num_steps` is
-  restarts.
+- `pfa.route(points, demands, capacity, num_steps, seed, rounding, windows)`: routes as lists of customer indices, for
+  `points` (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes is free. `num_steps`
+  is restarts; `rounding` also takes `"floor"` (truncated, as DIMACS's); `windows` (n × 3: ready, due, service) adds
+  time windows.
 - `pfa.shop(machines, durations, num_steps, seed)`: the makespan and machine orders for two n × m arrays, row j job
   j's operations in order, `machines[j, i]` the machine (each once per job), `durations[j, i]` its time. `num_steps`
   is restarts.

@@ -215,6 +215,89 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
     return total;
 }
 
+// Route exchange (Nagata and Kobayashi's SREX, PyVRP's crossover for time windows; an import): k neighbouring routes
+// of a (by the polar angle of their centre about the depot) replace the k routes of b nearest them in angle; a's
+// customers leave b's other routes, and the customers of the replaced routes that a's routes do not hold are put back
+// one by one at their cheapest place by length plus mu times the time warp it adds (after a placed customer or at a
+// route's start; tw as pfa_route_ls's, the depot its row 0). The child keeps b's
+// route count, so a child of two parents has no more routes than they have (order crossover and Split on routes that
+// each span the horizon make more). Writes the cycle with the copies into child.
+static double ang_of(const GSet *G, int r, const double *x, const double *y, int nc) {
+    double cx = 0.0, cy = 0.0;
+    for (int q = 0; q < G->len[r]; q++) { cx += x[G->seq[G->start[r] + q]]; cy += y[G->seq[G->start[r] + q]]; }
+    return atan2(cy / G->len[r] - y[nc], cx / G->len[r] - x[nc]);
+}
+static void route_srex(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b,
+                       int *child, uint64_t *rng, const double *tw, double mu) {
+    GSet A, B;
+    gf_read(&A, nc, m, x, y, round_mode, dist, a); gf_read(&B, nc, m, x, y, round_mode, dist, b);
+    const int lo = A.nr < B.nr ? A.nr : B.nr;
+    int *oa = malloc(sizeof(int) * (A.nr + B.nr)), *ob = oa + A.nr;
+    double *aa = malloc(sizeof(double) * (A.nr + B.nr)), *ab = aa + A.nr;
+    for (int r = 0; r < A.nr; r++) { aa[r] = ang_of(&A, r, x, y, nc); oa[r] = r; }
+    for (int r = 0; r < B.nr; r++) { ab[r] = ang_of(&B, r, x, y, nc); ob[r] = r; }
+    for (int i = 1; i < A.nr; i++) for (int j = i; j > 0 && aa[oa[j]] < aa[oa[j - 1]]; j--) { int t = oa[j]; oa[j] = oa[j - 1]; oa[j - 1] = t; }
+    for (int i = 1; i < B.nr; i++) for (int j = i; j > 0 && ab[ob[j]] < ab[ob[j - 1]]; j--) { int t = ob[j]; ob[j] = ob[j - 1]; ob[j - 1] = t; }
+    const int k = 1 + (int)((rng_next(rng) >> 33) % (uint64_t)(lo / 2 > 1 ? lo / 2 : 1));
+    const int sa = (int)((rng_next(rng) >> 33) % (uint64_t)A.nr);
+    int sb = 0;
+    for (int q = 1; q < B.nr; q++) {   // b's route nearest in angle to a's first
+        double d1 = fabs(remainder(ab[ob[q]] - aa[oa[sa]], 6.283185307179586)), d0 = fabs(remainder(ab[ob[sb]] - aa[oa[sa]], 6.283185307179586));
+        if (d1 < d0) sb = q;
+    }
+    unsigned char *inA = calloc(nc, 1), *selB = calloc(B.nr, 1), *selA = calloc(A.nr, 1);
+    for (int q = 0; q < k && q < A.nr; q++) selA[oa[(sa + q) % A.nr]] = 1;
+    for (int q = 0; q < k && q < B.nr; q++) selB[ob[(sb + q) % B.nr]] = 1;
+    for (int r = 0; r < A.nr; r++) if (selA[r]) for (int q = 0; q < A.len[r]; q++) inA[A.seq[A.start[r] + q]] = 1;
+    // the child as linked routes: nx/pv per customer (-1 the depot), head per route
+    int *nx = malloc(sizeof(int) * nc), *pv = malloc(sizeof(int) * nc), *head = malloc(sizeof(int) * (m + 1)), *rt = malloc(sizeof(int) * nc), nr = 0;
+    unsigned char *placed = calloc(nc, 1);
+    #define SX_ADD(c) { int c_ = (c); if (last < 0) head[nr] = c_; else nx[last] = c_; pv[c_] = last; nx[c_] = -1; rt[c_] = nr; placed[c_] = 1; last = c_; }
+    for (int r = 0; r < B.nr; r++) if (!selB[r]) {
+        int last = -1;
+        for (int q = 0; q < B.len[r]; q++) { int c = B.seq[B.start[r] + q]; if (!inA[c]) SX_ADD(c) }
+        if (last >= 0) nr++;
+    }
+    for (int r = 0; r < A.nr; r++) if (selA[r]) { int last = -1; for (int q = 0; q < A.len[r]; q++) SX_ADD(A.seq[A.start[r] + q]) if (last >= 0) nr++; }
+    #undef SX_ADD
+    #define SX_D(i, j) gf_d(nc, x, y, round_mode, dist, i, j)
+    #define SX_S(i) sg_city(tw, (i) + 1, i)   // a city's segment, -1 the depot (row 0)
+    Seg *fs = malloc(sizeof(Seg) * (nc + 2)), *bs = malloc(sizeof(Seg) * (nc + 2));
+    int *rs = malloc(sizeof(int) * (nc + 1));
+    for (int r = 0; r < B.nr; r++) if (selB[r]) for (int q = 0; q < B.len[r]; q++) {
+        const int c = B.seq[B.start[r] + q];
+        if (placed[c]) continue;
+        double best = INFINITY; int after = -2, br = -1;   // after: a customer, or -1 with br the route whose start
+        for (int h = 0; h < nr; h++) {   // each route: the places after its start and after each customer
+            int L = 0; for (int e = head[h]; e >= 0; e = nx[e]) rs[L++] = e;
+            if (tw) {   // fs[i]: the depot and rs[0 .. i - 1]; bs[i]: rs[i ..] and the depot
+                fs[0] = bs[L] = SX_S(-1);
+                for (int i = 0; i < L; i++) fs[i + 1] = sg_join(fs[i], SX_S(rs[i]), SX_D(i ? rs[i - 1] : -1, rs[i]));
+                for (int i = L - 1; i >= 0; i--) bs[i] = sg_join(SX_S(rs[i]), bs[i + 1], SX_D(rs[i], i + 1 < L ? rs[i + 1] : -1));
+            }
+            const double w0 = tw ? sg_join(fs[L], bs[L], SX_D(L ? rs[L - 1] : -1, -1)).warp : 0.0;
+            for (int i = 0; i <= L; i++) {   // c between position i - 1 and i
+                const int pa = i ? rs[i - 1] : -1, pb = i < L ? rs[i] : -1;
+                double g = SX_D(pa, c) + SX_D(c, pb) - SX_D(pa, pb);
+                if (tw && g < best) g += mu * (sg_join(sg_join(fs[i], SX_S(c), SX_D(pa, c)), bs[i], SX_D(c, pb)).warp - w0);
+                if (g < best) { best = g; if (i) after = pa; else { after = -1; br = h; } }
+            }
+        }
+        if (nr < m && 2 * SX_D(-1, c) < best) { head[nr] = c; pv[c] = nx[c] = -1; rt[c] = nr++; placed[c] = 1; continue; }
+        if (after >= 0) { nx[c] = nx[after]; pv[c] = after; if (nx[after] >= 0) pv[nx[after]] = c; nx[after] = c; rt[c] = rt[after]; }
+        else { nx[c] = head[br]; pv[c] = -1; pv[head[br]] = c; head[br] = c; rt[c] = br; }
+        placed[c] = 1;
+    }
+    #undef SX_D
+    #undef SX_S
+    free(fs); free(bs); free(rs);
+    int kk = 0, dep = nc;
+    for (int h = 0; h < nr; h++) { child[kk++] = dep++; for (int c = head[h]; c >= 0; c = nx[c]) child[kk++] = c; }
+    while (dep < nc + m) child[kk++] = dep++;
+    free(oa); free(aa); free(inA); free(selB); free(selA); free(nx); free(pv); free(head); free(rt); free(placed);
+    gf_free(&A); gf_free(&B);
+}
+
 // `restarts` restarts of the loop. nn: nc x K candidate customers (0-based); dist: the (nc + 1)^2 distance matrix with
 // the depot first, or NULL. The pool's P members: pool (P x n), plen (INFINITY where empty) and cnt (2 P) persist across
 // calls. Returns the restarts after which the best changed.
@@ -226,23 +309,33 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
 // par[1]: the share of such results repaired (1 all). par[0] > 0: the penalty is the loop's,
 // st[0], and every 100 restarts it is raised by a fifth when fewer than par[0] - 0.05 of the descents ended within the
 // capacity and lowered by 15 per cent when more than par[0] + 0.05 did (st[1], st[2]: those descents, all descents).
-static void ipool_offer(int PI, int n, int *ipool, double *ilen, double *iex, const int *t, double len, double ex, double lam) {
+// With time windows (tw, see pfa_route_ls): a result is feasible within the capacity and without time warp; the
+// infeasible pool keeps each member's time warp in itw, its penalised cost adding mu per unit; the loop's time-warp
+// penalty is st[3], adapted as the load's towards the same target share (st[4]: the descents without time warp).
+static void ipool_offer(int PI, int n, int *ipool, double *ilen, double *iex, const int *t, double len, double ex, double lam,
+                        double *itw, double wp, double mu) {
+#define IPC(i) (itw ? ilen[i] + lam * iex[i] + mu * itw[i] : ilen[i] + lam * iex[i])
     int slot = -1;
     for (int i = 0; i < PI; i++) {
         if (ilen[i] == INFINITY) { if (slot < 0 || ilen[slot] < INFINITY) slot = i; continue; }
-        if (fabs(ilen[i] - len) < 1e-9 && iex[i] == ex) return;
+        if (fabs(ilen[i] - len) < 1e-9 && iex[i] == ex && (!itw || itw[i] == wp)) return;
         if (slot >= 0 && ilen[slot] == INFINITY) continue;
-        if (slot < 0 || ilen[i] + lam * iex[i] > ilen[slot] + lam * iex[slot]) slot = i;
+        if (slot < 0 || IPC(i) > IPC(slot)) slot = i;
     }
-    if (ilen[slot] < INFINITY && ilen[slot] + lam * iex[slot] <= len + lam * ex) return;
+    if (ilen[slot] < INFINITY && IPC(slot) <= (itw ? len + lam * ex + mu * wp : len + lam * ex)) return;
+#undef IPC
     ilen[slot] = len; iex[slot] = ex; memcpy(ipool + (long)slot * n, t, sizeof(int) * n);
+    if (itw) itw[slot] = wp;
 }
+#define TW_UPDATE 20   // with time windows: the descents between the penalties' updates
 int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                    int K, const int *nn, int restarts, uint64_t seed, double share, int P, int *pool, double *plen, int *cnt, const double *dist,
-                   int repair, const short *d16, int second, const double *par, double *st, int *ipool, double *ilen, double *iex) {
+                   int repair, const short *d16, int second, const double *par, double *st, int *ipool, double *ilen, double *iex,
+                   const double *tw, double *itw) {
     const int n = nc + m, PT = P, PI = (int)par[2];
     const double target = par[0], rshare = par[1];
-    double lam = target > 0 ? st[0] : lambda;
+    const double srex = tw ? par[4] : 0.0;   // with time windows: this share of the children by route exchange, not order crossover and Split
+    double lam = target > 0 ? st[0] : lambda, mu = tw ? st[3] : 0.0, wp = 0.0;
     const int diverse = par[3] > 0;
     DivPool V;
     if (diverse) div_open(&V, P, nc, m, pool, plen);
@@ -265,7 +358,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         int j = -1, j2 = -1;
         for (int i = 0; i < PT; i++) { was[i] = plen[i]; used[i] = 0; }
         // members 0 .. PT - 1 the pool's, PT .. PT + PI - 1 the infeasible pool's, at their penalised cost
-#define PCOST(i) ((i) < PT ? plen[i] : ilen[(i) - PT] + lam * iex[(i) - PT])
+#define PCOST(i) ((i) < PT ? plen[i] : tw ? ilen[(i) - PT] + lam * iex[(i) - PT] + mu * itw[(i) - PT] : ilen[(i) - PT] + lam * iex[(i) - PT])
 #define PMEM(i) ((i) < PT ? pool + (long)(i) * n : ipool + (long)((i) - PT) * n)
 #define PICK(out) { int pick = (int)((rng_next(&rng) >> 33) % (uint64_t)all); for (int i = 0; i < PT + PI; i++) if (PCOST(i) < INFINITY && pick-- == 0) { out = i; break; } }
         if (filled) {   // two parents, each the better of two drawn
@@ -275,25 +368,34 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         }
 #undef PICK
         const int crossed = j2 >= 0 && r % 4 != 3;
-        if (crossed) pool_ox(nc, m, PMEM(j), PMEM(j2), order, &rng, taken);
+        const int rx = crossed && srex > 0 && (srex >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < srex);
+        if (rx) route_srex(nc, m, x, y, round_mode, dist, PMEM(j), PMEM(j2), t, &rng, tw, mu);
+        else if (crossed) pool_ox(nc, m, PMEM(j), PMEM(j2), order, &rng, taken);
         else pfa_route_walk(nc, x, y, K, nn, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
 #undef PMEM
 #undef PCOST
-        pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t);
-        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed ? bn : NULL, dist, d16, second);
+        if (!rx) pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu);
+        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed ? bn : NULL, dist, d16, second, tw, mu, &wp);
         if (target > 0) {   // the penalty, the loop's: towards the target share of descents within the capacity
             st[1] += ex == 0; st[2] += 1;
-            if (st[2] >= 100) {
+            if (tw) st[4] += wp == 0;
+            if (st[2] >= (tw ? TW_UPDATE : 100)) {
                 const double f = st[1] / st[2];
                 if (f < target - 0.05) { st[0] *= 1.2; if (st[0] > 1e5) st[0] = 1e5; }
                 else if (f > target + 0.05) { st[0] *= 0.85; if (st[0] < 0.1) st[0] = 0.1; }
+                if (tw) {
+                    const double fw = st[4] / st[2];
+                    if (fw < target - 0.05) { st[3] *= 1.2; if (st[3] > 1e5) st[3] = 1e5; }
+                    else if (fw > target + 0.05) { st[3] *= 0.85; if (st[3] < 0.01) st[3] = 0.01; }
+                    st[4] = 0;
+                }
                 st[1] = st[2] = 0;
             }
         }
-        if (ex > 0 && PI > 0) ipool_offer(PI, n, ipool, ilen, iex, t, len, ex, lam);
-        if (ex > 0 && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
-            for (double f = 10; ex > 0 && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, t, &len, &ex, &mv, NULL, dist, d16, second);
-        if (ex == 0) {
+        if ((ex > 0 || wp > 0) && PI > 0) ipool_offer(PI, n, ipool, ilen, iex, t, len, ex, lam, tw ? itw : NULL, wp, mu);
+        if ((ex > 0 || wp > 0) && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
+            for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, t, &len, &ex, &mv, NULL, dist, d16, second, tw, f * mu, &wp);
+        if (ex == 0 && wp == 0) {
             offer(P, nc, m, pool, plen, t, len, cnt);
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
                 for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {

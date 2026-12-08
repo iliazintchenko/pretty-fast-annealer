@@ -1,6 +1,7 @@
 """route()'s descent: the 16-bit distance matrix (ROUTE_COMPACT) gives the routes of the 64-bit one, and the repair
 switches (ROUTE_REPAIR, ROUTE_SECOND) give valid, deterministic routes, and on a tight instance fill the pool at least as
-far as the shipped repair. No data. Usage: PYTHONPATH=. python tests/test_route.py"""
+far as the shipped repair; with time windows the routes are feasible and their cost, recounted from scratch, is the
+pool's. No data. Usage: PYTHONPATH=. python tests/test_route.py"""
 import os
 
 import numpy as np
@@ -67,4 +68,48 @@ for rep, sec in ((0, 0), (2, 1)):
 anneal.ROUTE_REPAIR, anneal.ROUTE_SECOND = 0, 0
 assert filled[2, 1] >= filled[0, 0], filled
 print(f"C3 ok: pool members after 40 restarts, shipped {filled[0, 0]}, REPAIR 2 + SECOND 1 {filled[2, 1]}")
+
+# C4: time windows. Random windows around a reference visit time; every returned route recounted from scratch (service
+# starts no earlier than the ready time, the vehicle waits; no customer and not the depot reached after its due time;
+# load within the capacity) and its length equal to the pool's best; a seed gives the same routes; tight windows need
+# more routes than the capacity alone
+def windows(pts, seed, width):
+    rng = np.random.default_rng(seed)
+    d0 = np.hypot(*(pts - pts[0]).T)
+    horizon = 3 * d0.max() + width + 30   # every customer reachable alone: from the depot by its ready time, back by the horizon
+    mid = d0 + width / 2 + 1 + rng.uniform(0, horizon - 2 * d0 - width - 20)
+    w = np.column_stack([np.floor(mid - width / 2), np.floor(mid + width / 2), np.full(len(pts), 10.0)])
+    w[0] = (0, horizon, 0)
+    return w
+
+
+def recount(routes, pts, dem, cap, w, rounding):
+    d = lambda a, b: (lambda r: np.floor(r + 0.5) if rounding == "nint" else np.floor(r))(np.hypot(*(pts[a] - pts[b])))
+    length = 0.0
+    for r in routes:
+        t, prev = w[0, 0], 0
+        for c in r + [0]:
+            t = max(t + w[prev, 2] + d(prev, c), w[c, 0])
+            if t > w[c, 1]: return None
+            length += d(prev, c); prev = c
+        if dem[r].sum() > cap: return None
+    return length
+
+
+for n, seed, width, rounding in ((80, 7, 200.0, "nint"), (150, 8, 120.0, "floor"), (200, 9, 400.0, "nint")):
+    pts, dem, cap = instance(n, seed, 0.9)
+    w = windows(pts, seed, width)
+    rmode = {"nint": 1, "floor": 3}[rounding]
+    q = anneal._Routes(np.ascontiguousarray(pts, dtype=np.float64), dem.astype(np.int64), cap, rmode, w)
+    q.loop(60, np.random.default_rng(seed))
+    routes = q.best_routes()
+    assert sorted(c for r in routes for c in r) == list(range(1, n + 1)), n
+    L = recount(routes, pts, dem, cap, w, rounding)
+    assert L is not None and abs(L - q.plen.min()) < 1e-6, (n, L, q.plen.min())
+    a = anneal.route(pts, dem, cap, num_steps=40, seed=3, rounding=rounding, windows=w)
+    b = anneal.route(pts, dem, cap, num_steps=40, seed=3, rounding=rounding, windows=w)
+    assert a == b and recount(a, pts, dem, cap, w, rounding) is not None, n
+    free = anneal.route(pts, dem, cap, num_steps=40, seed=3, rounding=rounding)
+    print(f"  n {n}: {len(routes)} routes, length {L:.0f} (recounted = pool's); without windows {len(free)} routes")
+print("C4 ok: routes with time windows feasible when recounted, lengths the pool's, deterministic")
 print("ok")

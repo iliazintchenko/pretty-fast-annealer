@@ -173,7 +173,7 @@ _lib.pfa_tour_ipt.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32
 _lib.pfa_tour_ipt.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
-                                ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64]
+                                ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_loop.restype = ctypes.c_int
 # the relink restart, resumable at a count of its clock (shop_loop.c): n, m, the operations' machines and durations,
 # the long search's cutoff, the pool's size, the pool, its makespans, its distances
@@ -2217,10 +2217,15 @@ ROUTE_TARGET = 0.2      # > 0: the penalty adapted by the loop towards this shar
 ROUTE_REPAIRED = 0.5    # the share of the results over the capacity that are repaired
 ROUTE_INFEASIBLE = 25   # the infeasible pool's size: results over the capacity kept as parents
 ROUTE_DIVERSE = 1       # 1: a full pool keeps its members by cost and diversity (Vidal's biased fitness)
+ROUTE_PER = 8           # with time windows the fleet is also at least customers / ROUTE_PER + 3 (windows shorten routes)
+ROUTE_SREX = 0.5        # with time windows the share of children made by route exchange of the parents (SREX; an
+                        # import), the rest by order crossover and Split
+ROUTE_NEAR_TW = 1       # 1: with time windows (and a matrix) the candidates are the nearest by distance plus 0.2 times the
+                        # least wait and the least time warp between the pair (Vidal et al.'s correlation; an import)
 
 
 def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
-          rounding: str | None = None) -> list[list[int]]:
+          rounding: str | None = None, windows: np.ndarray | None = None) -> list[list[int]]:
     """
     Capacitated vehicle routes: points (n x 2 coordinates, the depot first), demands (n, zero at the depot) and the
     capacity of a vehicle; the routes of least total length, each from the depot and back with load at most the
@@ -2230,7 +2235,13 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     infeasible ones; restarts are children of two members (ordered crossover then Split) or walks biased to a member,
     each descended, half of those over the capacity repaired, and group-folded with every member.
     num_steps is the budget in restarts. rounding: None for Euclidean distances, "nint" for CVRPLIB's rounded distances,
-    "ceil" for CEIL_2D. Returns the routes as lists of customer indices into points (1 .. n - 1).
+    "ceil" for CEIL_2D, "floor" for truncated ones (DIMACS: points and times scaled by 10 first). windows (n x 3, the
+    depot first): time windows, each city's ready time, due time and service time, the travel time the distance; a
+    route leaves the depot no earlier than its ready time and is back by its due time, service at a customer starts
+    within its window (waiting allowed). Time warp (lateness) is penalised in the descent like excess load, under a
+    second penalty adapted by the loop; the pool takes only routes without it; the candidates weigh the pair's least
+    wait and time warp (ROUTE_NEAR_TW) and a share of the children are route exchanges (ROUTE_SREX). Returns the routes
+    as lists of customer indices into points (1 .. n - 1).
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = np.asarray(demands)
@@ -2238,7 +2249,11 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first")
     if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any():
         raise ValueError("the depot's demand must be zero and every customer's between one and the capacity")
-    problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2}[rounding])
+    if windows is not None:
+        windows = np.ascontiguousarray(windows, dtype=np.float64)
+        if windows.shape != (len(points), 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
+            raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
+    problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows)
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
     return problem.best_routes()
@@ -2248,17 +2263,20 @@ class _Routes:
     """A routing problem as the kernel sees it: customers 0 .. nc - 1, m depot copies after them, the distance matrix
     with the depot first, the candidates, the pool."""
 
-    def __init__(self, points, demands, capacity, round_mode):
+    def __init__(self, points, demands, capacity, round_mode, windows=None):
         self.nc = nc = len(points) - 1
         self.Q, self.round_mode = capacity, round_mode
         self.m = m = int(np.ceil(ROUTE_FLEET * demands.sum() / capacity)) + 3
+        if windows is not None:
+            self.m = m = max(m, int(np.ceil(nc / ROUTE_PER)) + 3)
+        self.tw = windows   # (nc + 1) x 3 or None
         self.x = np.ascontiguousarray(np.concatenate([points[1:, 0], np.full(m, points[0, 0])]))
         self.y = np.ascontiguousarray(np.concatenate([points[1:, 1], np.full(m, points[0, 1])]))
         self.demand = np.ascontiguousarray(np.concatenate([demands[1:], np.zeros(m, dtype=np.int64)]).astype(np.int32))
         self.D16 = None
         if nc <= 3000:   # a distance matrix; beyond that the kernel computes distances
             d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
-            self.D = np.ascontiguousarray(np.floor(d + 0.5) if round_mode == 1 else np.ceil(d) if round_mode == 2 else d)
+            self.D = np.ascontiguousarray(np.floor(d + 0.5) if round_mode == 1 else np.ceil(d) if round_mode == 2 else np.floor(d) if round_mode == 3 else d)
             maxd = self.D.max()
             if ROUTE_COMPACT and round_mode and maxd < 2 ** 15:
                 self.D16 = np.ascontiguousarray(self.D.astype(np.int16))
@@ -2269,20 +2287,36 @@ class _Routes:
         from scipy.spatial import cKDTree
         q = cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
         self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
+        if windows is not None and self.D is not None and ROUTE_NEAR_TW:   # i then j: the least wait at j, the least time warp at j
+            e, l, s = windows[1:, 0], windows[1:, 1], windows[1:, 2]
+            d = self.D[1:, 1:]
+            wait = np.maximum(e[None, :] - d - s[:, None] - l[:, None], 0.0)
+            warp = np.maximum(e[:, None] + s[:, None] + d - l[None, :], 0.0)
+            prox = d + 0.2 * wait + warp
+            prox = np.minimum(prox, prox.T)
+            np.fill_diagonal(prox, np.inf)
+            near = np.argpartition(prox, self.K, axis=1)[:, :self.K]
+            near = np.take_along_axis(near, np.argsort(np.take_along_axis(prox, near, 1), axis=1, kind="stable"), 1)
+            self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / demands[1:].max(), 0.1), 1000.0))   # the penalty per unit of excess load
         self.P = ROUTE_POOL
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_DIVERSE], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_DIVERSE, ROUTE_SREX], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
         PI = max(ROUTE_INFEASIBLE, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
+        self.itw = None
+        if windows is not None:   # then also the time-warp penalty (one unit of length per unit of time) and its count
+            self.st = np.array([self.lam, 0.0, 0.0, 1.0, 0.0])
+            self.itw = np.zeros(PI)
 
     def loop(self, restarts, rng):
         return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.lam, self.K, self.nn,
                                    restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None if self.D is None else self.D.ctypes.data,
                                    ROUTE_REPAIR, None if self.D16 is None else self.D16.ctypes.data, ROUTE_SECOND,
-                                   self.par, self.st, self.ipool, self.ilen, self.iex)
+                                   self.par, self.st, self.ipool, self.ilen, self.iex,
+                                   None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data)
 
     def best_routes(self):
         n = self.nc + self.m

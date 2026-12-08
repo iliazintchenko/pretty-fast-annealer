@@ -28,7 +28,7 @@ typedef struct {
 // and for routes
 static inline double tour_dist(const double *x, const double *y, int round_mode, int i, int j) {
     double dx = x[i] - x[j], dy = y[i] - y[j], r = sqrt(dx * dx + dy * dy);
-    return round_mode == 1 ? floor(r + 0.5) : round_mode == 2 ? ceil(r) : r;   // one return: a loop of these vectorizes
+    return round_mode == 1 ? floor(r + 0.5) : round_mode == 2 ? ceil(r) : round_mode == 3 ? floor(r) : r;   // one return: a loop of these vectorizes
 }
 static inline double tour_d(const Tour *T, int i, int j) { return tour_dist(T->x, T->y, T->round_mode, i, j); }
 static inline double tour_c(const Tour *T, int i, int j) {   // the penalised distance: every tour changes by the same 2 sum pi
