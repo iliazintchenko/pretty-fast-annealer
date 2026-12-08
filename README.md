@@ -589,6 +589,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_SIGNS`, `BINARY_LANES` | 1, 1 | negative rows negated; fresh searches in lanes (off assignment structure) |
 | `BINARY_SCALE` | 1 | the objective's move score scaled by its cost change (off assignment structure) |
 | `BINARY_TARGET` | 0.2 | `binary_program()`'s penalty steered to this feasible share, with an infeasible pool |
+| `PROJECT_SLACK` | 0.5 | children decoded with resource overload at a steered penalty, then repaired |
 | `PROJECT_FIT`, `PROJECT_PEAK` | 50,000, 50 | population fitted below this budget; peak crossover share (import) |
 
 The other settings, each described with its mechanism above: `K`, `W`, `STILL`, `PARTIAL`, `LOOP_TABLE`, `CANDIDATES`,

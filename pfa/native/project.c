@@ -10,6 +10,10 @@
 //     reversed project, decoded backward and justified forward (the forward SGS in order of its starts); then FBI;
 //   - with probability peak/100 the crossover is instead the peak crossover (Valls et al. 2008; an import): the
 //     father's window of highest resource utilisation kept in his order, the rest in the mother's (pj_peak);
+//   - with slack > 0, a child's first decode (forward, or backward on odd generations) is relaxed: an activity may
+//     start early by overloading a resource at a penalty (pj_rssgs); FBI, or the forward justification, then restores a
+//     feasible schedule; the penalty steered at each generation's end toward a share `slack` of relaxed decodes with
+//     no overload;
 //   - survival: the best `pop` distinct lists of parents and children, children winning ties, at each generation's
 //     end and at each slice's end (on a partial generation: the result depends on where the loop cuts the slices).
 // Driven from anneal.py as one move of loop.c's loop: pfa_project_new(), pfa_project_slice() (a slice of counted work,
@@ -61,6 +65,58 @@ static int pj_ssgs(PjP *p, const int *list, const int *bs, const int *bl, int *s
         start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
     }
     p->count++; p->work += K * (H + 1);   // the profile cleared
+    return mk;
+}
+
+// The relaxed serial SGS: as pj_ssgs, but an activity may start before its earliest resource-feasible start t* at the
+// t in [es, t*) of least t + lam * (the overload it adds: the units above each capacity, over the capacity, summed over
+// its run), when that is below t*; the profile may then exceed the capacities. The overload added over all activities
+// into *over (0: the schedule pj_ssgs gives); cw, H + 1 doubles of scratch. One schedule in the count.
+static int pj_rssgs(PjP *p, const int *list, const int *bs, const int *bl, int *start, int *finish, double lam, double *cw, double *over) {
+    int n = p->n, K = p->K, H = p->H, mk = 0; double ov = 0;
+    memset(p->use, 0, sizeof(int) * K * (H + 1));
+    for (int i = 0; i < n; i++) {
+        int a = list[i], es = 0, d = p->dur[a];
+        for (int e = bs[a]; e < bs[a + 1]; e++) if (finish[bl[e]] > es) es = finish[bl[e]];
+        p->work += 1 + (bs[a + 1] - bs[a]);
+        int t = es;
+        if (d > 0) {
+            for (;;) {
+                int bad = -1;
+                for (int tau = t; tau < t + d && bad < 0; tau++)
+                    for (int k = 0; k < K; k++) {
+                        p->work++;
+                        if (p->req[a * K + k] && p->use[k * (H + 1) + tau] + p->req[a * K + k] > p->cap[k]) { bad = tau; break; }
+                    }
+                if (bad < 0) break;
+                t = bad + 1;
+            }
+            if (t > es) {   // cw[tau - es]: the overload one unit of the run at tau adds; the window sums slid over [es, t)
+                int ts = t, span = ts - es + d - 1; double w = 0, bs_ = ts, bw = 0;
+                for (int q = 0; q < span; q++) {
+                    double c = 0; int tau = es + q;
+                    for (int k = 0; k < K; k++) {
+                        int r = p->req[a * K + k]; if (!r) continue;
+                        int u = p->use[k * (H + 1) + tau], cp = p->cap[k], o0 = u > cp ? u - cp : 0, o1 = u + r > cp ? u + r - cp : 0;
+                        c += (double)(o1 - o0) / cp;
+                    }
+                    cw[q] = c;
+                }
+                p->work += (long)span * K;
+                for (int q = 0; q < d; q++) w += cw[q];
+                for (int u = es; u < ts; u++) {
+                    if (u > es) w += cw[u - es + d - 1] - cw[u - es - 1];
+                    if (u + lam * w < bs_) { bs_ = u + lam * w; t = u; bw = w; }
+                }
+                if (t == ts) bw = 0;
+                ov += bw;
+            }
+            for (int k = 0; k < K; k++) if (p->req[a * K + k]) { for (int tau = t; tau < t + d; tau++) p->use[k * (H + 1) + tau] += p->req[a * K + k]; p->work += d; }
+        }
+        start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
+    }
+    p->count++; p->work += K * (H + 1);
+    *over = ov;
     return mk;
 }
 
@@ -145,6 +201,7 @@ typedef struct {
     PjP p; uint64_t rs; int pop, np, best, started, peak; long gen; double pmut;
     int *L, *mk, *st, *fi, *pos, *idx, *tmp, *bestL; unsigned char *used;
     int *S, *S2; double *ru;          // each list's forward starts (S2 survival's copy), the utilisation profile
+    double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
 } PjGA;
 
 // The peak crossover: in the father's schedule fs (makespan fm), the window of length l in [fm/10, fm/2] with the
@@ -171,7 +228,7 @@ static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, 
 }
 
 void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
-                      const int *sl, uint64_t seed, int pop, double pmut, int peak) {
+                      const int *sl, uint64_t seed, int pop, double pmut, int peak, double slack) {
     PjGA *g = calloc(1, sizeof(PjGA));
     g->p = (PjP){n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &g->rs};
     for (int a = 0; a < n; a++) g->p.H += dur[a];
@@ -181,10 +238,11 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
     g->pos = malloc(sizeof(int) * n); g->idx = malloc(sizeof(int) * pop * 2); g->tmp = malloc(sizeof(int) * n * pop); g->bestL = malloc(sizeof(int) * n);
     g->used = malloc(n);
     g->S = malloc(sizeof(int) * n * pop * 2); g->S2 = malloc(sizeof(int) * n * pop); g->ru = malloc(sizeof(double) * (g->p.H + 1));
+    g->slack = slack; g->lam = 2.0; g->cw = malloc(sizeof(double) * (g->p.H + 1));
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
     return g;
 }
-void pfa_project_free(void *h) { PjGA *g = h; free(g->p.use); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos); free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g); }
+void pfa_project_free(void *h) { PjGA *g = h; free(g->p.use); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos); free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw); free(g); }
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
 
@@ -219,10 +277,11 @@ int pfa_project_take(void *h, const int *list) {
 // a child of the reversed project: decoded backward (one schedule), justified forward (one schedule: the forward SGS
 // in order of its starts, ties in the order the reversed list gives them, so the sort is the same with any qsort); its
 // forward list into out; the forward makespan returned (g->st, g->fi its schedule)
-static int pj_back_child(PjGA *g, const int *rev, int *out) {
-    PjP *p = &g->p; int n = p->n;
+static int pj_back_child(PjGA *g, const int *rev, int *out, int relax) {
+    PjP *p = &g->p; int n = p->n; double ov = 0;
     int *s2 = malloc(sizeof(int) * n), *f2 = malloc(sizeof(int) * n), *sr = malloc(sizeof(int) * n), *fr = malloc(sizeof(int) * n);
-    int mkb = pj_ssgs(p, rev, p->ss, p->sl, s2, f2);
+    int mkb = relax ? pj_rssgs(p, rev, p->ss, p->sl, s2, f2, g->lam, g->cw, &ov) : pj_ssgs(p, rev, p->ss, p->sl, s2, f2);
+    if (relax) { g->nrel++; g->nfeas += ov == 0; }
     for (int a = 0; a < n; a++) { sr[a] = mkb - f2[a]; fr[a] = mkb - s2[a]; }
     for (int i = 0; i < n; i++) { out[i] = rev[n - 1 - i]; s2[out[i]] = i; }   // s2 (spent) now each activity's position
     pj_k1 = sr; pj_k2 = fr; pj_k3 = s2; qsort(out, n, sizeof(int), pj_back_key);
@@ -263,7 +322,11 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 pj_shift(p, ch, g->pos);
                 for (int q = 1; q < n - 2; q++)
                     if ((double)(pj_rnd(p) >> 11) / 9007199254740992.0 < g->pmut && !pj_related(p, ch[q], ch[q + 1])) { int x = ch[q]; ch[q] = ch[q + 1]; ch[q + 1] = x; }
-                v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
+                if (g->slack > 0) {   // relaxed; an overloaded schedule the budget cannot repair is no child
+                    double ov; v = pj_rssgs(p, ch, p->ps, p->pl, g->st, g->fi, g->lam, g->cw, &ov);
+                    g->nrel++; g->nfeas += ov == 0;
+                    if (ov > 0 && p->count >= cap) continue;
+                } else v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
             } else {
                 if (!peak) {
                     for (int i = 0; i < n; i++) { rm[i] = m[n - 1 - i]; rf[i] = f[n - 1 - i]; }
@@ -273,7 +336,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 pj_shift(&pr, rc, pos);
                 for (int q = 1; q < n - 2; q++)
                     if ((double)(pj_rnd(p) >> 11) / 9007199254740992.0 < g->pmut && !pj_related(&pr, rc[q], rc[q + 1])) { int x = rc[q]; rc[q] = rc[q + 1]; rc[q + 1] = x; }
-                v = pj_back_child(g, rc, ch);
+                v = pj_back_child(g, rc, ch, g->slack > 0);
             }
             if (p->count < cap) v = pj_fbi(p, ch, g->st, g->fi);
             memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
@@ -282,6 +345,12 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
         }
         pj_survive(g, g->np + nc);
         g->gen++;
+        if (g->slack > 0 && g->nrel >= g->pop / 2) {   // the penalty steered toward the target share of feasible relaxed decodes
+            double sh = (double)g->nfeas / g->nrel;
+            g->lam *= sh < g->slack ? 1.5 : 1 / 1.5;
+            if (g->lam < 1e-3) g->lam = 1e-3; if (g->lam > 1e6) g->lam = 1e6;
+            g->nrel = g->nfeas = 0;
+        }
     }
     free(rm); free(rf); free(rc); free(pos);
     memcpy(best_list, g->bestL, sizeof(int) * n);
