@@ -1,6 +1,6 @@
 """atsp(): on small random asymmetric matrices (9 cities, with and without the triangle inequality, one with negative
 lengths) the order visits every city once and its length is the optimum found by enumeration (every order from city
-0); a seed gives the same order; the transform's tour reads the same length on the matrix as its own.
+0); a seed gives the same order, under any process clock; the transform's tour reads the same length on the matrix as its own.
 Usage: PYTHONPATH=. python tests/test_atsp.py"""
 import itertools
 import os
@@ -43,4 +43,25 @@ for i in range(12):
 o = pfa.atsp(C, num_steps=2000, seed=1)
 assert length(C, o) == 12, f"the ring 0 -> 1 -> ... read as {o}"
 print("ring: length 12 in the matrix's direction")
+# a run is a function of the seed and num_steps: the same order under process clocks of uneven ticks
+real = pfa.anneal.time
+
+
+class Ticks:   # the time module, its process clock advancing by uneven ticks drawn from a seed
+    def __init__(self, seed): self.t, self.rng = 0.0, np.random.default_rng(seed)
+    def process_time(self): self.t += self.rng.uniform(1e-4, 1e-2); return self.t
+    def __getattr__(self, k): return getattr(real, k)
+
+
+rng = np.random.default_rng(7)
+P = rng.uniform(0, 1000, (80, 2))
+C = np.floor(np.sqrt(((P[:, None] - P[None]) ** 2).sum(-1)) + rng.uniform(0, 300, (80, 80)))
+np.fill_diagonal(C, 0)
+orders = []
+for clock in range(3):
+    pfa.anneal.time = Ticks(clock)
+    orders.append(pfa.atsp(C, num_steps=20000, seed=3))
+pfa.anneal.time = real
+assert all(np.array_equal(orders[0], o) for o in orders[1:]), [length(C, o) for o in orders]
+print(f"80 cities: the same order (length {length(C, orders[0]):.0f}) under three clocks")
 print("ok")

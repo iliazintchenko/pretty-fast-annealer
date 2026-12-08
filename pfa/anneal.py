@@ -3209,6 +3209,7 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
 ATSP_OR3 = 200   # atsp()'s second move: kicks per pull of an iterated orientation-preserving 3-opt on the n cities
 ATSP_OR3_K = 8   # that move's candidates: each city's nearest successors and predecessors on the matrix, ties drawn
+ATSP_OR3_WORK = 150   # that move's work (pairs tried plus cities moved) charged as one chain of the 2n kernel: about the CPU a chain takes
 BASIS = 4        # the exchanges' depth (4: 5-opt moves)
 WALK_SHARE = 0.8   # a restart's walk takes an unvisited candidate on the best tour's edge with this probability
 TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a sparse graph (0: never)
@@ -3239,7 +3240,7 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     each entry to its exit. tour()'s candidates, kernel, loop and fold then run on the 2n cities unchanged; beside its
     restarts the loop shares by falls a native move on the n cities, ATSP_OR3 kicks of an iterated local search from
     the best (double bridge, then the orientation-preserving 3-opt: two adjacent segments swapped, priced in O(1) on
-    the matrix, never reversed), its time read as the 2n kernel's chains. num_steps
+    the matrix, never reversed), its counted work charged as chains at ATSP_OR3_WORK a chain. num_steps
     is the budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many seconds of
     process CPU. Returns the order of the cities (int64), each followed by the next.
     """
@@ -3264,22 +3265,20 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     big = np.where(off, Cf, np.inf)
     out = np.lexsort((r, big), axis=1)[:, :K].astype(np.int32).ravel()
     inn = np.lexsort((r.T, big.T), axis=1)[:, :K].astype(np.int32).ravel()
-    rate = []   # chains per second of the 2n kernel, from the first descent: the move's time as chains
 
     def or3(energy, best, rng):
         o = _atsp_order(best, n)
-        c0 = time.process_time()
         work = ctypes.c_long(0)
         L = _lib.pfa_tour_or3(n, Cf.ravel(), K, out, inn, o, float(Cf[o, np.roll(o, -1)].sum()), ATSP_OR3,
                               int(rng.integers(1, 2**63)), ctypes.byref(work))
-        used = max(1, int((time.process_time() - c0) * rate[0]))
+        used = max(1, work.value // ATSP_OR3_WORK)
         e = L - n * M
         if e < energy:
             t = np.empty(2 * n, dtype=np.int32); t[0::2] = o; t[1::2] = o + n
             return e, t, used
         return energy, best, used
     t = _tour_loop(problem, num_steps, seed, (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None,
-                   [_Move(or3)], rate)
+                   [_Move(or3)])
     return _atsp_order(t, n).astype(np.int64)
 
 
@@ -3563,16 +3562,12 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     return _drive((energy, best, 1), moves, num_steps, rng, end=end)[1].astype(np.int64)
 
 
-def _tour_loop(problem, num_steps, seed, end=None, extra=(), rate=None):
+def _tour_loop(problem, num_steps, seed, end=None, extra=()):
     """tour()'s loop on a _Tour: the first walk descended whole, then restarts by walks biased to the best tour, beside
-    the extra moves, until num_steps chains or end() returns true. rate, a list when given, gets the first descent's
-    chains per second of process CPU."""
+    the extra moves, until num_steps chains or end() returns true."""
     rng = np.random.default_rng(seed)
     best = problem.walk(rng)
-    c0 = time.process_time()
     energy, spent = problem.descend(best)
-    if rate is not None:
-        rate.append(spent / max(time.process_time() - c0, 1e-6))
 
     def restart(energy, best, rng):   # a walk biased to the best tour, descended and folded into it
         t = problem.walk(rng, best)
@@ -3904,6 +3899,8 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     problem = _Pairs(points, demands, int(capacity), pairs, windows)
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
+    if not np.isfinite(problem.plen).any():
+        raise RuntimeError("no routes within the capacity and the windows were found in num_steps restarts")
     return problem.best_routes()
 
 

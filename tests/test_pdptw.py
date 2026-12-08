@@ -1,7 +1,8 @@
 """pdptw(): on small random instances (3 pairs, time windows, a capacity) the routes serve every customer once,
 each pair on one route with its pickup first, within the windows and the capacity at every point, and they are the
 optimum found by enumeration (fewest routes, then the least length: every order of the customers cut into routes);
-a seed gives the same routes. No data; with PDPTW_LILIM, a directory of Li & Lim's files, also lc106 at seed 2, whose
+a seed gives the same routes; at budgets too short for a descent to end feasible (25 pairs without windows, 20 with,
+one or three restarts) the routes are still feasible. No data; with PDPTW_LILIM, a directory of Li & Lim's files, also lc106 at seed 2, whose
 descent once cycled on moves priced below zero within the rounding of a high time-warp penalty (the strict-improvement
 guard ends it): it must return, feasible, within two minutes. Usage: PYTHONPATH=. python tests/test_pdptw.py"""
 import itertools
@@ -83,6 +84,18 @@ for seed in range(8):
     checked += 1
     print(f"seed {seed}: {npairs} pairs, {got[0]} routes, length {got[1]:.4f} = optimum")
 print(f"ok: {checked} instances at the optimum")
+# a budget too short for a descent within the capacity (25 pairs without windows: one route, pickups piled up under a
+# penalty below the route cost) or the windows (20 pairs at one restart): the insertion the run started from is returned
+for npairs, timed, steps in ((25, False, 1), (25, False, 3), (20, True, 1)):
+    for seed in range(6):
+        pts, dem, pairs, tw, D = instance(npairs, seed)
+        if not timed:
+            tw[:, 0] = 0; tw[:, 1] = 1e15
+        routes = pfa.pdptw(pts, dem, cap, pairs, tw if timed else None, num_steps=steps, seed=seed)
+        assert sorted(c for r in routes for c in r) == list(range(1, len(pts))), (npairs, seed, routes)
+        before = {int(d): int(p) for p, d in pairs}
+        assert all(route_ok(r, dem, tw, D, cap, before) is not None for r in routes), ("infeasible", npairs, seed, routes)
+    print(f"{npairs} pairs, {'windows' if timed else 'no windows'}, num_steps {steps}: 6 seeds feasible")
 if os.environ.get("PDPTW_LILIM"):
     rows = [l.split() for l in open(os.path.join(os.environ["PDPTW_LILIM"], "lc106.txt")) if l.strip()]
     R = np.array([[float(z) for z in r] for r in rows[1:]])

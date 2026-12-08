@@ -346,6 +346,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
     for (int q = 0; q < repair; q++) fmax *= 10;
     for (int r = 0; r < restarts; r++) {
         int filled = 0, ifilled = 0;
+        double ins = INFINITY;
         for (int i = 0; i < PT; i++) filled += plen[i] < INFINITY;
         for (int i = 0; i < PI; i++) ifilled += ilen[i] < INFINITY;
         const int b = pool_best(PT, plen), all = filled + ifilled;
@@ -441,6 +442,9 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             for (int i = 0; i < np; i++) ps[i] = picks[i];
             pr_shuffle(ps, np, &rng);
             pr_insert_all(&S, ps, np, 1);
+            double l0, x0, w0;   // the insertion kept in child, with its pool cost when within the capacity and windows
+            const int n0 = pr_write(&S, child, &l0, &x0, &w0);
+            if (x0 == 0 && w0 == 0) ins = l0 + fixed * n0;
         }
         pr_descend(&S);
         int nr = pr_write(&S, t, &len, &ex, &wp);
@@ -467,7 +471,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
                     const double c = route_gfold(nc, m, x, y, 0, dist, pool + (long)i * n, t, child, &tk, &gr, NULL, fixed, NULL, NULL);
                     if (tk && c < fmin(pl, c0) - 1e-9) { used[i] = 1; offer(child, c); }
                 }
-        }
+        } else if (ins < INFINITY) offer(child, ins);   // an empty pool takes the insertion the descent left infeasible
 #undef PMEM
 #undef PCOST
         const int fell = plen[pool_best(PT, plen)] < best0 - 1e-9;
