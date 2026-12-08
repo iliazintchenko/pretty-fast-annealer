@@ -19,6 +19,8 @@ import numpy as np
 
 import pfa
 from pfa import anneal
+anneal.SETCOVER_PRESOLVE_FOLD = 0   # this file's compositions build the kernel with _setcover_presolve (no set folding), so it reads
+                                    # setcover() with folding off; folding's own path is tests/test_setcover_fold83.py's
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 rng = np.random.default_rng(8101)

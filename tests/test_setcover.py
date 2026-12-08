@@ -23,6 +23,8 @@ import numpy as np
 
 import pfa
 from pfa import anneal
+anneal.SETCOVER_PRESOLVE_FOLD = 0   # this file's compositions build the kernel with _setcover_presolve (no set folding), so it reads
+                                    # setcover() with folding off; folding's own path is tests/test_setcover_fold83.py's
 
 anneal.SETCOVER_SPLIT, anneal.SETCOVER_RATE = (1, 2), (16, 10)   # round 81: these tests read setcover() with 6951fa0's split and rate
                                                                  # (the switch off); tests/test_setcover_split.py reads the defaults

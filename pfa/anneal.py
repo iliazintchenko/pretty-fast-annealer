@@ -2575,9 +2575,10 @@ SETCOVER_PRESOLVE = 1   # the exact presolve before the search (presolve.c: mand
 SETCOVER_PRESOLVE_INCREMENTAL = 1   # the presolve's incremental scan (presolve.c; S/loop/r95/ip82): after the first pass the domination
                                     # tests read only rows and columns a removal touched; the same kernel as the full scan (0), less CPU.
                                     # For the proofs and tests, not a user knob
-SETCOVER_PRESOLVE_FOLD = 0   # R4, set folding (presolve.c): THE FIELD'S EXACT REDUCTION, PORTED (setcoveringsolver's reduce_set_folding,
+SETCOVER_PRESOLVE_FOLD = 1   # R4, set folding (presolve.c): THE FIELD'S EXACT REDUCTION, PORTED (setcoveringsolver's reduce_set_folding,
                              # the vertex-cover kernels' vertex folding): a column of cost c whose rows meet exactly two others of
-                             # cost c is folded with them, and the cover unfolded after the search; 0 gives 2ebd370's setcover()
+                             # cost c is folded with them, and the cover unfolded after the search; on by default (S/tour/r93: the
+                             # DS kernels 16-17 % smaller, ds087's band from BEHIND to LEVEL with Root); 0 gives 27696a2's setcover()
 SETCOVER_PRESOLVE_VCD = 0    # R5, vertex-cover domination (presolve.c): THE FIELD'S EXACT REDUCTION, PORTED (setcoveringsolver's
                              # reduce_vertex_cover_domination): a column fixed in when a neighbour it shares a two-column row with
                              # is covered by it and its other such neighbours; 0 gives 2ebd370's setcover()
@@ -2729,7 +2730,8 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     the largest named plus one); costs one positive int per column, all ones if None. A set of columns meeting every row
     with the least total cost is sought. An exact presolve first takes out the columns every cover needs, the rows another
     row implies, and the columns another covers more cheaply (SETCOVER_PRESOLVE; its own pass is not counted in the
-    budget); the kernel left is solved as weighted partial Max-SAT by maxsat()'s loop (each row a hard clause of its
+    budget), and folds a column whose rows meet exactly two others of the same cost into one column standing for those two
+    (SETCOVER_PRESOLVE_FOLD: the field's set folding, unfolded in the lift); the kernel left is solved as weighted partial Max-SAT by maxsat()'s loop (each row a hard clause of its
     columns, each column a soft clause of its cost against taking it), and the cover lifted back with the columns the
     presolve fixed. On a kernel whose columns all cost the same and whose rows hold at most SETCOVER_SWAP_RHO entries on
     average, given an exchange's share of the budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up

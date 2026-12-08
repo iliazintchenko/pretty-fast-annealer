@@ -6,7 +6,8 @@ instances (dominating sets of sparse graphs, rows of two and three columns, unit
 optimal kernel cover unfolds to an optimal cover);
 (F3) the incremental scan and the full scan give the same kernel, folds and stats but the work and the seconds, with the rules on;
 (F4) R4 off: pfa_scp_presolve_rules with rules 0 equals pfa_scp_presolve, arrays and stats;
-(F5) setcover() with SETCOVER_PRESOLVE_FOLD and SETCOVER_PRESOLVE_VCD 1 returns a cover whose cost is its own recount, and the optimum on the small ones.
+(F5) setcover() with SETCOVER_PRESOLVE_FOLD and SETCOVER_PRESOLVE_VCD 1 returns a cover whose cost is its own recount, and the optimum on the small ones;
+(F6) at the shipped defaults (folding on), on larger planted instances: a cover, its cost its own recount, the same cover at the same seed and budget.
 Folds and R5 fixings must occur (counted). No data. Usage: test_setcover_fold83.py (the library on PYTHONPATH)."""
 import itertools
 import os
@@ -128,13 +129,37 @@ for t in range(400):
         assert np.array_equal(np.delete(p[6][:10], 6), np.delete(q[3], 6)), t
         f4 += 1
     if t % 5 == 0:                                                                           # F5
+        was = (anneal.SETCOVER_PRESOLVE_FOLD, anneal.SETCOVER_PRESOLVE_VCD)
         anneal.SETCOVER_PRESOLVE_FOLD = anneal.SETCOVER_PRESOLVE_VCD = 1
         cost, x = pfa.setcover(rows, costs=c, num_steps=200_000, seed=t, columns=n)
-        anneal.SETCOVER_PRESOLVE_FOLD = anneal.SETCOVER_PRESOLVE_VCD = 0
+        anneal.SETCOVER_PRESOLVE_FOLD, anneal.SETCOVER_PRESOLVE_VCD = was
         assert covers(m, ri, cj, x.astype(bool)) and cost == int(c[x.astype(bool)].sum()) and cost == opt, (t, cost, opt)
         f5 += 1
     cases += 1
 assert folds_seen > 50 and r5_seen > 50, (folds_seen, r5_seen)
+# (F6) setcover() at the shipped defaults (SETCOVER_PRESOLVE_FOLD 1) on larger planted instances, rows of two and three columns (equal.py's
+# setcover cases' generator, unit and 1-5 costs): a cover, its cost its own recount, the same cover again at the same seed and budget, and
+# folds on each
+assert anneal.SETCOVER_PRESOLVE_FOLD == 1, "folding is on by default"
+f6, f6folds = 0, 0
+for t, (nn, m2, m3, w) in enumerate(((600, 900, 100, 1), (400, 500, 150, 1), (2000, 2600, 300, 1), (600, 900, 100, 5))):
+    g = np.random.default_rng(8360 + t)
+    rows = [sorted(g.choice(nn, 2, replace=False).tolist()) for _ in range(m2)] + [sorted(g.choice(nn, 3, replace=False).tolist()) for _ in range(m3)]
+    hit = np.zeros(nn, dtype=bool)
+    for r in rows:
+        hit[r] = True
+    rows += [sorted({int(j), int(g.integers(nn))}) for j in np.flatnonzero(~hit)]
+    c = g.integers(1, w + 1, nn).astype(np.int64)
+    m, ri, cj = pairs_of(rows, nn)
+    f6folds += len(anneal._setcover_presolve_rules(m, nn, c, ri, cj, 1)[6])
+    for N in (300_000, 2_000_000):
+        cost, x = pfa.setcover(rows, costs=c, num_steps=N, seed=t, columns=nn)
+        again = pfa.setcover(rows, costs=c, num_steps=N, seed=t, columns=nn)
+        xb = x.astype(bool)
+        assert covers(m, ri, cj, xb) and cost == int(c[xb].sum()), (t, N)
+        assert again[0] == cost and np.array_equal(again[1], x), (t, N)
+        f6 += 1
+assert f6folds > 100, f6folds
 print(f"F1 {cases} exact; F2 {lifts} kernel covers lifted; F3 {f3} incremental = full; F4 {f4} rules 0 = pfa_scp_presolve; "
-      f"F5 {f5} setcover() optimal; folds {folds_seen}, R5 fixings {r5_seen}")
+      f"F5 {f5} setcover() optimal; folds {folds_seen}, R5 fixings {r5_seen}; F6 {f6} default runs covers, repeatable ({f6folds} folds)")
 print("FOLD83: PASS")
