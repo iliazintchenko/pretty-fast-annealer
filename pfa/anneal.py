@@ -2189,6 +2189,8 @@ LEVEL_SWEEPS = 2     # sweeps per slice of a refinement
 LEVEL_CYCLE = 35     # steps a variable of one cycle of coarsening and refinement (_levels): the budget buys their number, one at least
 LEVEL_DEPTH = 6      # the longest augmenting path in exchanges; the nearest free variable is sought twice as far
 LEVEL_MEND = 3       # each level's refined state has its fragments moved (_mended), in at most this many passes; 0: not
+LEVEL_SLACK = 0.01   # the levels run with slack (_slacked) at this share of the largest count, the finest state then brought back to the counts (_balanced) and lowered by cyclic exchanges; 0: exact throughout
+LEVEL_RING = 2       # each level's mended state then descends by cyclic exchanges: 2, of runs of moves (_cycled_seq); 1, of single moves (_cycled); 0: not
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -2360,8 +2362,9 @@ def _levels(problem, budget, rng):
     cycle = budget // cycles
     first = int(cycle * LEVEL_SHARE)
     best = None
+    root = _slacked(problem, LEVEL_SLACK) if LEVEL_SLACK > 0 else problem
     for _ in range(cycles):
-        levels, maps = [problem], []
+        levels, maps = [root], []
         while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * LEVEL_MIN:
             coarse, pairs, singles, values = _coarse(levels[-1], rng)
             levels.append(coarse)
@@ -2376,11 +2379,92 @@ def _levels(problem, budget, rng):
             x = _refine(p, y, int((cycle - first) * p.n / total), rng)
             if LEVEL_MEND:
                 x = _mended(p, x)
+            if LEVEL_RING and root is problem:   # with slack, single moves are made already
+                x = _cycled_seq(p, x) if LEVEL_RING == 2 else _cycled(p, x)
+        if len(x) != problem.n:   # back to the counts, then cyclic exchanges
+            x = _balanced(problem, x[:problem.n])
+            if LEVEL_RING:
+                x = _cycled_seq(problem, x) if LEVEL_RING == 2 else _cycled(problem, x)
         if best is None:
             best = x
         else:
             best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
+            if LEVEL_RING:
+                best = _cycled_seq(problem, best) if LEVEL_RING == 2 else _cycled(problem, best)
     return best
+
+
+def _slacked(problem, share):
+    """The problem with ceil(share * the largest count) free variables (no couplings, no fields) more at each value
+    held, so an exchange with one is a single move: a value then holds from its count less the others' free
+    variables to its count plus its own in the problem's variables."""
+    from scipy.sparse import block_diag, csr_matrix
+    q, counts = problem.q, problem.counts
+    p = int(np.ceil(share * counts.max()))
+    more = np.where(counts > 0, p, 0)
+    m = int(more.sum())
+    if isinstance(problem.A, np.ndarray):
+        A = np.pad(problem.A, ((0, m), (0, m)))
+    else:
+        A = block_diag((csr_matrix(problem.A), csr_matrix((m, m)))).tocsr()
+    F = np.ascontiguousarray(np.vstack((problem.fields, np.zeros((m, q)))))
+    return _Swap(A, problem.table, F, counts + more, problem.lam, problem.tabu_tenure)
+
+
+def _balanced(problem, x):
+    """x brought to the problem's counts by paths of single moves: while a value holds more than its count, the
+    cheapest path (Bellman-Ford over the q x q gains of each pair of values' best single move, read from the fields)
+    from a value over its count to one under it is made, one variable leaving each value on it for the next.
+    Returns the state."""
+    n, q = problem.n, problem.q
+    R = _Ring(problem, x)
+    rows = np.arange(n)
+    while True:
+        have = np.bincount(R.x, minlength=q)
+        over, under = have > problem.counts, have < problem.counts
+        if not over.any():
+            break
+        G = R.F - R.F[rows, R.x][:, None]
+        G[rows, R.x] = np.inf
+        W, B = np.full((q, q), np.inf), np.zeros((q, q), dtype=np.int64)
+        for a in range(q):
+            idx = np.flatnonzero(R.x == a)
+            if len(idx):
+                j = G[idx].argmin(axis=0)
+                B[a], W[a] = idx[j], G[idx[j], np.arange(q)]
+        path = _cheapest_path(W, over, under)
+        if path is None:   # a negative cycle on the way: the cheapest direct move
+            D = np.where(over[:, None] & under[None, :], W, np.inf)
+            path = list(np.unravel_index(np.argmin(D), D.shape))
+        for a, b in zip(path[:-1], path[1:]):
+            R.move(int(B[a, b]), int(b))
+    return R.x
+
+
+def _cheapest_path(W, over, under):
+    """The cheapest path over the q x q gains W from a value in over to one in under (Bellman-Ford), as a list of
+    values, or None when none is found or a negative cycle lies on it."""
+    q = len(W)
+    dist, pred = np.where(over, 0.0, np.inf), np.full(q, -1)
+    for _ in range(q - 1):
+        cand = dist[:, None] + W
+        frm = cand.argmin(axis=0)
+        d = cand[frm, np.arange(q)]
+        better = d < dist - 1e-12
+        if not better.any():
+            break
+        dist[better], pred[better] = d[better], frm[better]
+    t = int(np.argmin(np.where(under, dist, np.inf)))
+    if not np.isfinite(dist[t]):
+        return None
+    path, seen = [t], {t}
+    while not over[path[-1]]:
+        a = int(pred[path[-1]])
+        if a < 0 or a in seen:
+            return None
+        path.append(a)
+        seen.add(a)
+    return path[::-1]
 
 
 def _mended(problem, x):
@@ -2450,6 +2534,262 @@ def _mended(problem, x):
         if not kept:
             break
     return x
+
+
+def _ring_search(W, longest):
+    """The most negative simple cycle of the q x q gain matrix W (W[a, b]: the gain of the best move from a to b; inf
+    on the diagonal and where there is none), over closed walks of 2 .. longest edges by min-plus powers; a walk is cut
+    into its simple cycles. Returns the cycle as a list of values [a1, .., aL] (a1 -> a2 -> .. -> aL -> a1), or None."""
+    q = len(W)
+    D, preds, best = W.copy(), [None], (0.0, 0)
+    for L in range(2, min(longest, q) + 1):
+        S = D[:, :, None] + W[None, :, :]            # S[s, m, t]: s to m in L - 1 edges, then m -> t
+        pred = S.argmin(axis=1)
+        D = np.take_along_axis(S, pred[:, None, :], axis=1)[:, 0, :]
+        preds.append(pred)
+        d = np.diag(D)
+        s = int(np.argmin(d))
+        if d[s] < best[0]:
+            best = (float(d[s]), L, s)
+    if best[0] >= 0.0:
+        return None
+    _, L, s = best
+    back, t = [], s                                   # back from s to s over L edges
+    for l in range(L, 1, -1):
+        t = int(preds[l - 1][s, t])
+        back.append(t)
+    walk = [s] + back[::-1]                           # forward: each next value the move's target, the last back to s
+    seen, cycles, stack = {}, [], []
+    for a in walk + [s]:
+        if a in seen:
+            i = seen[a]
+            cyc = stack[i:]
+            cycles.append(cyc)
+            for b in cyc:
+                del seen[b]
+            stack = stack[:i]
+        seen[a] = len(stack)
+        stack.append(a)
+    cycles = [c for c in cycles if len(c) >= 2]
+    gain = lambda c: sum(W[c[i], c[(i + 1) % len(c)]] for i in range(len(c)))
+    c = min(cycles, key=gain)
+    return c if gain(c) < 0.0 else None
+
+
+RING_LONGEST = 8     # the longest cycle of values a cyclic exchange (_cycled) moves along
+
+
+def _cycled(problem, x, count=False):
+    """x lowered by cyclic exchanges: along a cycle of values a1 -> a2 -> .. -> aL -> a1 one variable leaves each value
+    for the next, so the counts hold (L = 2 is an exchange). For each ordered pair of values (a, b), the variable at a
+    whose move alone to b lowers the energy most; the most negative cycle of that q x q matrix (_ring_search) is priced
+    with the couplings among its variables and made when it lowers the energy; when it does not, the later variable of
+    each coupled pair on it is barred. Ends when no negative cycle is left. Returns the state (with count, and the
+    cycles priced)."""
+    from scipy.sparse import csr_matrix
+    n, q, T = problem.n, problem.q, problem.table
+    dense = isinstance(problem.A, np.ndarray)
+    A = problem.A if dense else csr_matrix(problem.A)
+    x = x.copy()
+    F, energy = problem.fields_of(x)
+    rows = np.arange(n)
+    barred = np.zeros(n, dtype=bool)
+    kappa2 = lambda a, b, c, d: T[b, d] - T[b, c] - T[a, d] + T[a, c]   # i: a -> b, j: c -> d
+    tried = 0
+    for tried in range(n):
+        G = F - F[rows, x][:, None]
+        G[rows, x] = np.inf
+        G[barred] = np.inf
+        W, B = np.full((q, q), np.inf), np.zeros((q, q), dtype=np.int64)
+        for a in range(q):
+            idx = np.flatnonzero(x == a)
+            if len(idx) == 0:
+                continue
+            j = G[idx].argmin(axis=0)
+            B[a], W[a] = idx[j], G[idx[j], np.arange(q)]
+        cyc = _ring_search(W, RING_LONGEST)
+        if cyc is None:
+            break
+        L = len(cyc)
+        frm = cyc
+        to = [cyc[(i + 1) % L] for i in range(L)]
+        vs = [int(B[a, b]) for a, b in zip(frm, to)]
+        de = float(sum(W[a, b] for a, b in zip(frm, to)))
+        coupled = []
+        for i in range(L):
+            for j in range(i + 1, L):
+                Aij = A[vs[i], vs[j]]
+                if Aij != 0.0:
+                    de += Aij * kappa2(frm[i], to[i], frm[j], to[j])
+                    coupled.append((i, j))
+        if de < -1e-9 * max(1.0, abs(energy)):
+            for v, a, b in zip(vs, frm, to):
+                x[v] = b
+                if dense:
+                    F += np.outer(A[:, v], T[b] - T[a])
+                else:
+                    lo, hi = A.indptr[v], A.indptr[v + 1]
+                    F[A.indices[lo:hi]] += A.data[lo:hi, None] * (T[b] - T[a])[None, :]
+            energy += de
+        else:
+            for i, j in coupled:
+                barred[vs[j] if W[frm[j], to[j]] >= W[frm[i], to[i]] else vs[i]] = True
+            if not coupled:   # priced as estimated but not below: nothing left to gain
+                break
+    return (x, tried) if count else x
+
+
+RING_STOP = 12       # a pair search (_pair_run) ends this many moves after its last best
+RING_CAP = 400       # and after this many moves in all
+
+
+class _Ring:
+    """A sparse problem's state with its fields, moved one variable at a time and rolled back (the cyclic exchanges'
+    working state)."""
+
+    def __init__(self, problem, x):
+        from scipy.sparse import csr_matrix
+        A = csr_matrix(problem.A)
+        self.ptr, self.col, self.w = A.indptr, A.indices, A.data
+        self.T, self.q = problem.table, problem.q
+        self.x = x.copy()
+        self.F, self.energy = problem.fields_of(self.x)
+
+    def move(self, v, b):
+        """v to value b; returns dE."""
+        a = int(self.x[v])
+        de = float(self.F[v, b] - self.F[v, a])
+        lo, hi = self.ptr[v], self.ptr[v + 1]
+        self.F[self.col[lo:hi]] += self.w[lo:hi, None] * (self.T[b] - self.T[a])[None, :]
+        self.x[v] = b
+        self.energy += de
+        return de
+
+    def pair_run(self, a, b, starts):
+        """A local search between values a and b from the current state, rolled back at its end: moves alternate
+        a -> b and b -> a, each the unmoved variable of most gain (fields read as they change), starting from
+        `starts` (variables at a or b next to the other) and growing with each move's neighbours at a or b. Ends
+        RING_STOP moves after its best, or at RING_CAP. Returns (best gain with one variable more at b, its moves;
+        best gain with the counts unchanged, its moves), the moves as (variable, value) pairs."""
+        x, F, ptr, col = self.x, self.F, self.ptr, self.col
+        heaps = {a: [], b: []}             # by the value the variable is at: (-gain to the other, v)
+        for v in starts:
+            s = int(x[v])
+            o = b if s == a else a
+            heaps[s].append((float(F[v, o] - F[v, s]), int(v)))
+        heapq.heapify(heaps[a])
+        heapq.heapify(heaps[b])
+        moved, done, total = set(), [], 0.0
+        best1, best0, since = (np.inf, 0), (0.0, 0), 0
+        side = a
+        while len(done) < RING_CAP and since < RING_STOP:
+            h, o = heaps[side], (b if side == a else a)
+            v = -1
+            while h:
+                g, u = heapq.heappop(h)
+                if u in moved or x[u] != side:
+                    continue
+                if g != float(F[u, o] - F[u, side]):   # stale: pushed again at its gain now
+                    heapq.heappush(h, (float(F[u, o] - F[u, side]), u))
+                    continue
+                v = u
+                break
+            if v < 0:
+                break
+            total += self.move(v, o)
+            moved.add(v)
+            done.append((v, side))
+            for u in col[ptr[v]:ptr[v + 1]].tolist():
+                s = int(x[u])
+                if u not in moved and (s == a or s == b):
+                    t = b if s == a else a
+                    heapq.heappush(heaps[s], (float(F[u, t] - F[u, s]), u))
+            since += 1
+            if len(done) % 2 == 1 and total < best1[0] - 1e-12:
+                best1, since = (total, len(done)), 0
+            elif len(done) % 2 == 0 and total < best0[0] - 1e-12:
+                best0, since = (total, len(done)), 0
+            side = o
+        seq = [(v, b if s == a else a) for v, s in done]
+        for v, s in reversed(done):
+            self.move(v, s)
+        return (best1[0], seq[:best1[1]]), (best0[0], seq[:best0[1]])
+
+
+def _pair_gains(R, row):
+    """For each ordered pair of values (a, b) next to each other, a local search between them (_Ring.pair_run) from
+    R's state: W[a, b] the best gain of a run of moves leaving one variable more at b (inf where none), seqs[a, b] its
+    moves. The first run found that keeps the counts and lowers the energy is made at once and the search stops.
+    Returns (W, seqs, whether a run was made)."""
+    q, xs, col = R.q, R.x, R.col
+    cross = xs[row] != xs[col]
+    r, c = row[cross], col[cross]
+    key = xs[r].astype(np.int64) * q + xs[c]
+    order = np.argsort(key, kind="stable")
+    r, key = r[order], key[order]
+    cuts = np.searchsorted(key, np.arange(q * q + 1))
+    W, seqs = np.full((q, q), np.inf), {}
+    for a in range(q):
+        for b in range(a + 1, q):
+            starts = np.unique(np.concatenate((r[cuts[a * q + b]:cuts[a * q + b + 1]], r[cuts[b * q + a]:cuts[b * q + a + 1]])))
+            if len(starts) == 0:
+                continue
+            (g1, s1), (g0, s0) = R.pair_run(a, b, starts)
+            if g0 < -1e-9 * max(1.0, abs(R.energy)):   # the counts kept: made now
+                for v, t in s0:
+                    R.move(v, t)
+                return W, seqs, True
+            W[a, b], seqs[a, b] = g1, s1
+            (g1, s1), _ = R.pair_run(b, a, starts)
+            W[b, a], seqs[b, a] = g1, s1
+    return W, seqs, False
+
+
+def _runs_made(R, path, seqs):
+    """The runs seqs[a, b] along path (a list of (a, b)) made in order; all rolled back if a variable is no longer at
+    the value its run moves it from. Returns whether they were made."""
+    log = []
+    for a, b in path:
+        for v, t in seqs[a, b]:
+            s = int(R.x[v])
+            if s != (a if t == b else b):   # moved already by an earlier run
+                for u, w in reversed(log):
+                    R.move(u, w)
+                return False
+            log.append((v, s))
+            R.move(v, t)
+    return True
+
+
+def _cycled_seq(problem, x):
+    """x lowered by cyclic exchanges of runs: the pairs' local searches (_pair_gains) make a run that keeps the counts
+    and lowers the energy at once; otherwise the most negative cycle of the q x q gains (_ring_search) is made run by
+    run (_runs_made), and rolled back unless it lowers the energy (its edges then barred until the next success).
+    Ends when nothing lowers the energy. Returns the state."""
+    R = _Ring(problem, x)
+    row = np.repeat(np.arange(problem.n), np.diff(R.ptr))
+    for _ in range(problem.n):
+        W, seqs, made = _pair_gains(R, row)
+        if made:
+            continue
+        while True:
+            cyc = _ring_search(W, RING_LONGEST)
+            if cyc is None:
+                break
+            e0 = R.energy
+            path = [(a, cyc[(i + 1) % len(cyc)]) for i, a in enumerate(cyc)]
+            if _runs_made(R, path, seqs):
+                if R.energy < e0 - 1e-9 * max(1.0, abs(e0)):
+                    made = True
+                    break
+                for (a, b) in path[::-1]:
+                    for v, t in seqs[a, b][::-1]:
+                        R.move(v, a if t == b else b)
+            for a, b in path:
+                W[a, b] = np.inf
+        if not made:
+            break
+    return R.x
 
 
 def _swap_cold_move(problem, rng):
