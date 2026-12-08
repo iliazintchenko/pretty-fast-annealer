@@ -202,85 +202,6 @@ def greedy_scan(V, e, w):
     return inc
 
 
-def search(V, eu, ev, num_steps, seed, target, books=None, region=False):
-    """the loop over the exchange and ARW (and the region move if `region`), built by hand: what cover()'s search must
-    equal with COVER_REGION = 0 (region False) or COVER_PHASE = 0 (region True)"""
-    E = len(eu)
-    greedy = np.empty(V, dtype=np.int32)
-    L.pfa_cover_greedy(V, E, eu, ev, greedy)
-    inc, w = greedy.copy(), np.ones(E, dtype=np.uint64)
-    best, low, arw_best, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
-    g = np.random.default_rng(seed)
-    kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
-    run = L.pfa_cover_open(V, E, eu, ev, inc, w, int(target), kseed, best, low)
-    arw = L.pfa_arw_open(V, E, eu, ev, greedy, aseed)
-    budget = int(num_steps) * L.pfa_cover_step_work(run)
-
-    def exchange(size, x, rng, left):
-        w0 = L.pfa_cover_counted(run)
-        b = L.pfa_cover_slice(run, 1 << 62, int(left), st)
-        work = L.pfa_cover_counted(run) - w0
-        return (b, best.copy(), work) if b < size else (size, x, work)
-
-    def exchange_take(size, x, rng):
-        w0 = L.pfa_cover_counted(run)
-        taken = L.pfa_cover_take(run, x)
-        return taken, L.pfa_cover_counted(run) - w0
-
-    def ils(size, x, rng, left):
-        w0 = L.pfa_arw_counted(arw)
-        b = L.pfa_arw_slice(arw, int(left))
-        work = L.pfa_arw_counted(arw) - w0
-        if b < size:
-            L.pfa_arw_best(arw, arw_best)
-            return b, arw_best.copy(), work
-        return size, x, work
-
-    def ils_take(size, x, rng):
-        w0 = L.pfa_arw_counted(arw)
-        taken = L.pfa_arw_take(arw, x)
-        return taken, L.pfa_arw_counted(arw) - w0
-
-    moves = [anneal._Move(exchange, take=exchange_take, cut=True), anneal._Move(ils, take=ils_take, cut=True)]
-    if region:
-        rg = L.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), anneal.COVER_RKMIN,
-                               anneal.COVER_RKMAX if anneal.COVER_RKMAX > 0 else max(anneal.COVER_RKMIN, (V - 1).bit_length()))
-        region_best = np.empty(V, dtype=np.int32)
-
-        def solve(size, x, rng, left):
-            w0 = L.pfa_region_counted(rg)
-            b = L.pfa_region_slice(rg, int(left))
-            work = L.pfa_region_counted(rg) - w0
-            if b < size:
-                L.pfa_region_best(rg, region_best)
-                return b, region_best.copy(), work
-            return size, x, work
-
-        def solve_take(size, x, rng):
-            w0 = L.pfa_region_counted(rg)
-            taken = L.pfa_region_take(rg, x)
-            return taken, L.pfa_region_counted(rg) - w0
-        moves.append(anneal._Move(solve, take=solve_take, cut=True))
-    work0 = L.pfa_cover_counted(run) + L.pfa_arw_counted(arw) + (L.pfa_region_counted(rg) if region else 0)
-    try:
-        size, x = anneal._drive((int(greedy.sum()), greedy, work0), moves, budget, None,
-                                target=int(target) if target > 0 else None, unit=anneal.COVER_UNIT, books=books)
-    finally:
-        L.pfa_cover_close(run)
-        L.pfa_arw_close(arw)
-        if region:
-            L.pfa_region_close(rg)
-    return int(size), np.asarray(x, dtype=np.int32)
-
-
-LOOP_BOOKS = ("first", "spent", "log", "moves", "why")
-
-
-def same_search(a, b, ba, bb):
-    """two searches the same bit for bit: size, cover and the loop's books (the trajectory)"""
-    return a[0] == b[0] and np.array_equal(a[1], b[1]) and all(ba[k] == bb[k] for k in LOOP_BOOKS)
-
-
 def region_alone(V, eu, ev, start, seed, kmin, kmax, steps, stop=None):
     """the region move by itself from the cover `start`, one step per slice, until `steps` or a cover of size `stop`:
     (its best cover, the steps made)"""
@@ -302,7 +223,7 @@ def reduced(n, e):
     """pfa_mis_reduce, the kernel's maximum set by brute force, the lift: (the edges as cover() makes them, counts, cover)"""
     e = np.unique(np.sort(np.asarray(e, dtype=np.int64).reshape(-1, 2), axis=1), axis=0)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
-    counts = np.zeros(10, dtype=np.int64)
+    counts = np.zeros(11, dtype=np.int64)
     run = L.pfa_mis_reduce(n, len(e), eu, ev, counts)
     try:
         k, ke = int(counts[0]), int(counts[1])
@@ -321,25 +242,6 @@ def reduced(n, e):
     assert set(np.unique(x).tolist()) <= {0, 1} and is_cover(e, x), "the lifted set is no cover"
     assert n - int(x.sum()) == len(S) + int(counts[2]) + int(counts[3]), "MIS(G) = MIS(kernel) + taken + folds"
     return e, counts, x
-
-
-def reduced2(n, e, flag):
-    """pfa_mis_reduce2 (flag 1: the unconfined rule too), the kernel's maximum set by brute force, the lift"""
-    e = np.unique(np.sort(np.asarray(e, dtype=np.int64).reshape(-1, 2), axis=1), axis=0)
-    eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
-    counts = np.zeros(11, dtype=np.int64)
-    run = L.pfa_mis_reduce2(n, len(e), eu, ev, counts, flag)
-    try:
-        k, ke = int(counts[0]), int(counts[1])
-        ku, kv = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32)
-        L.pfa_mis_kernel(run, ku, kv)
-        S = mis_set(adj_of(k, zip(ku.tolist(), kv.tolist())))
-        kx = np.array([0 if i in S else 1 for i in range(k)], dtype=np.int32)
-        x = np.full(n, 7, dtype=np.int32)
-        L.pfa_mis_lift(run, kx, x)
-    finally:
-        L.pfa_mis_close(run)
-    return e, counts, ku, kv, x, len(S)
 
 
 def forest_cover(n, e):
@@ -520,55 +422,7 @@ for label, n, e in (("the Petersen graph", 10, PETERSEN), ("a torus 8 x 8", 64, 
     assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"{label}: nothing reduces, yet the search differs from presolve off"
 print(f"6. the presolve: exact on 600 small graphs (settled whole on {settled_whole}), forests and cycles settled whole")
 
-# 7a. COVER_REGION 0: the search equals the two-move search bit for bit, books included (whole, presolved, reduced path)
-n_same = 0
-with switched(COVER_REGION=0):
-    for seed in range(60):
-        G = small(seed)
-        n = len(G)
-        e, eu, ev = as_searched(edges_of(G))
-        if len(e) == 0:
-            continue
-        for target in (0, n - mis_size(G)):
-            ba, bb = {}, {}
-            a, b = anneal._cover(n, eu, ev, 2000, seed, target, ba), search(n, eu, ev, 2000, seed, target, bb)
-            assert same_search(a, b, ba, bb), f"COVER_REGION 0, small graph {seed}, target {target}: not the two-move search"
-            n_same += 1
-    r = random.Random(9)
-    for label, n, e, flags in (("the Petersen graph", 10, PETERSEN, (0, 1)), ("a torus 8 x 8", 64, torus_edges(8), (0, 1)),
-                               ("a torus 12 x 12", 144, torus_edges(12), (0, 1)),
-                               ("G(300, 0.02)", 300, [(a, b) for a in range(300) for b in range(a + 1, 300) if r.random() < 0.02], (0,)),
-                               ("G(500, 0.05)", 500, [(a, b) for a in range(500) for b in range(a + 1, 500) if r.random() < 0.05], (0,))):
-        e, eu, ev = as_searched(e)
-        for flag in flags:
-            ba, bb = {}, {}
-            with switched(COVER_PRESOLVE=flag):
-                a = pfa.cover(e, num_steps=3000, seed=5, vertices=n, books=ba)
-            b = search(n, eu, ev, 3000, 5, 0, bb)
-            assert same_search(a, b, ba, bb), f"COVER_REGION 0, cover() on {label} (presolve {flag}): not the two-move search"
-            n_same += 1
-    tree = [(r.randrange(v), v) for v in range(1, 40)]
-    e = np.array(tree + [(40 + a, 40 + b) for a, b in PETERSEN], dtype=np.int64)   # a tree beside a Petersen graph: a kernel of 10
-    books, bb = {}, {}
-    a = pfa.cover(e, num_steps=3000, seed=6, vertices=50, books=books)
-    k, ke, settled = books["presolve"]
-    _, ku, kv = as_searched(e)
-    counts = np.zeros(10, dtype=np.int64)
-    run = L.pfa_mis_reduce(50, len(ku), ku, kv, counts)
-    try:
-        kku, kkv = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32)
-        L.pfa_mis_kernel(run, kku, kkv)
-        _, kx = search(k, kku, kkv, 3000, 6, 0, bb)
-        x = np.empty(50, dtype=np.int32)
-        L.pfa_mis_lift(run, kx, x)
-    finally:
-        L.pfa_mis_close(run)
-    assert (k, ke) == (10, 15) and "region" not in books and same_search(a, (int(x.sum()), x), books, bb), \
-        f"COVER_REGION 0, the reduced path: kernel {(k, ke)}, region books {'region' in books}, cover {a[0]} against {int(x.sum())}"
-    n_same += 1
-print(f"7a. COVER_REGION 0: the two-move search bit for bit on {n_same} runs")
-
-# 7b. the region move alone reaches the minimum cover of connected bipartite graphs within 20 steps at the whole scale
+# 7a. the region move alone reaches the minimum cover of connected bipartite graphs within 20 steps at the whole scale
 for seed in range(200):
     r = random.Random(30_000 + seed)
     n = r.randint(2, 24)
@@ -585,9 +439,9 @@ for seed in range(200):
     want = n - mis_size(adj_of(n, e.tolist()))
     x, made = region_alone(n, eu, ev, greedy_of(n, eu, ev), seed + 1, 6, 6, 20, stop=want)
     assert checked(e, n, int(x.sum()), x) == want, f"the region move alone, bipartite graph {seed}: {int(x.sum())}, the minimum {want}"
-print("7b. the region move alone: the minimum on 200 bipartite graphs")
+print("7a. the region move alone: the minimum on 200 bipartite graphs")
 
-# 7c. the region move alone on 300 small graphs: valid, never above its start, never below the minimum
+# 7b. the region move alone on 300 small graphs: valid, never above its start, never below the minimum
 for seed in range(300):
     G = small(seed)
     n = len(G)
@@ -598,18 +452,18 @@ for seed in range(300):
     x, _ = region_alone(n, eu, ev, g0, seed + 1, 6, 6, 30)
     size = checked(e, n, int(x.sum()), x)
     assert n - mis_size(G) <= size <= int(g0.sum()), f"the region move alone, small graph {seed}: {size}, greedy {int(g0.sum())}"
-print("7c. the region move alone on 300 small graphs: valid, between the minimum and its start")
+print("7b. the region move alone on 300 small graphs: valid, between the minimum and its start")
 
-# 7d. the region move alone crosses the wall between a 40 x 40 grid's two phases to the maximum set
+# 7c. the region move alone crosses the wall between a 40 x 40 grid's two phases to the maximum set
 V = 1600
 e, eu, ev = as_searched([(i * 40 + j, i * 40 + j + 1) for i in range(40) for j in range(39)] + [(i * 40 + j, (i + 1) * 40 + j) for i in range(39) for j in range(40)])
 s0 = np.array([1 if (j < 20 and (i + j) % 2 == 0) or (j >= 21 and (i + j) % 2 == 1) else 0 for i in range(40) for j in range(40)], dtype=np.int32)
 assert int(s0.sum()) == 780 and not bool((s0[eu] & s0[ev]).any())
 x, made = region_alone(V, eu, ev, 1 - s0, 11, 6, 11, 400, stop=800)
 assert checked(e, V, int(x.sum()), x) == 800, f"the grid's wall: the region move alone ends at a cover of {int(x.sum())}, not 800"
-print(f"7d. the grid's wall crossed in {made} steps")
+print(f"7c. the grid's wall crossed in {made} steps")
 
-# 7e. cover() with the region move: the minimum and region books on the reduced path; _cover positional valid
+# 7d. cover() with the region move: the minimum and region books on the reduced path; _cover positional valid
 r = random.Random(9)
 tree = [(r.randrange(v), v) for v in range(1, 40)]
 e = np.array(tree + [(40 + a, 40 + b) for a, b in PETERSEN], dtype=np.int64)
@@ -625,10 +479,10 @@ for n, p, gs in ((300, 0.02, 21), (500, 0.05, 22)):
     for seed in (1, 2, 3):
         size, x = anneal._cover(n, eu, ev, 3000, seed, 0)
         checked(e, n, size, x)
-print("7e. cover() with the region move: the minimum on the reduced path; _cover valid")
+print("7d. cover() with the region move: the minimum on the reduced path; _cover valid")
 
 
-# 8. the unconfined rule (pfa_mis_reduce2): exact by brute force, off equal to pfa_mis_reduce; cover() valid with it on and off
+# 8. the unconfined rule (in pfa_mis_reduce): the lifted kernel optimum a minimum cover where it fires; cover() valid there
 def three_partners(seed):
     r = random.Random(80_000 + seed)
     n = r.randint(10, 18)
@@ -651,62 +505,19 @@ for seed in range(900):
         continue
     n_graphs += 1
     want = n - mis_size(G)
-    e0, c0, ku0, kv0, x0, _ = reduced2(n, e, 0)
-    counts = np.zeros(10, dtype=np.int64)
-    run = L.pfa_mis_reduce(n, len(e0), np.ascontiguousarray(e0[:, 0], dtype=np.int32), np.ascontiguousarray(e0[:, 1], dtype=np.int32), counts)
-    try:
-        kk, kv_old = np.empty(int(counts[1]), dtype=np.int32), np.empty(int(counts[1]), dtype=np.int32)
-        L.pfa_mis_kernel(run, kk, kv_old)
-    finally:
-        L.pfa_mis_close(run)
-    assert c0[:10].tolist() == counts.tolist() and c0[10] == 0 and np.array_equal(kk, ku0) and np.array_equal(kv_old, kv0), \
-        f"the unconfined rule off, graph {seed}: not pfa_mis_reduce's run"
-    e1, c1, ku1, kv1, x1, ks = reduced2(n, e, 1)
-    assert set(np.unique(x1).tolist()) <= {0, 1} and is_cover(e1, x1), f"the unconfined rule, graph {seed}: the lift is no cover"
-    assert int(x1.sum()) == want, f"the unconfined rule, graph {seed}: the lifted cover {int(x1.sum())}, the minimum {want}"
-    assert n - int(x1.sum()) == ks + int(c1[2]) + int(c1[3]), f"the unconfined rule, graph {seed}: MIS(G) != MIS(kernel) + taken + folds"
-    if c1[10] > 0:
+    e, counts, x = reduced(n, e)
+    assert int(x.sum()) == want, f"the unconfined rule, graph {seed}: the lifted cover {int(x.sum())}, the minimum {want}"
+    if counts[10] > 0:
         fires += 1
         fired.append((seed, n, e, want))
 assert fires >= 20, f"the unconfined rule fired on {fires} graphs only: not exercised"
-for flag in (1, 0):
-    with switched(COVER_UNCONFINED=flag):
-        for seed, n, e, want in fired[:60]:
-            for target in (0, want):
-                size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
-                assert checked(e, n, size, x) >= want, f"cover() with COVER_UNCONFINED {flag}, graph {seed}: {size} below {want}"
-print(f"8. the unconfined rule: exact on {n_graphs} graphs, fired on {fires}; off equal to pfa_mis_reduce")
+for seed, n, e, want in fired[:60]:
+    for target in (0, want):
+        size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
+        assert checked(e, n, size, x) >= want, f"cover() where the unconfined rule fires, graph {seed}: {size} below {want}"
+print(f"8. the unconfined rule: exact on {n_graphs} graphs, fired on {fires}; cover() valid where it fires")
 
-# 9a. COVER_PHASE 0: the search equals the three-move search bit for bit, books included, presolve off and on
-assert anneal.COVER_REGION == 1
-n_same = 0
-with switched(COVER_PHASE=0):
-    for seed in range(60):
-        G = small(seed)
-        n = len(G)
-        e, eu, ev = as_searched(edges_of(G))
-        if len(e) == 0:
-            continue
-        for target in (0, n - mis_size(G)):
-            ba, bb = {}, {}
-            a, b = anneal._cover(n, eu, ev, 2000, seed, target, ba), search(n, eu, ev, 2000, seed, target, bb, region=True)
-            assert same_search(a, b, ba, bb), f"COVER_PHASE 0, small graph {seed}, target {target}: not the three-move search"
-            n_same += 1
-    r = random.Random(9)
-    for label, n, e, flags in (("a torus 8 x 8", 64, torus_edges(8), (0, 1)), ("a torus 12 x 12", 144, torus_edges(12), (0, 1)),
-                               ("G(300, 0.02)", 300, [(a, b) for a in range(300) for b in range(a + 1, 300) if r.random() < 0.02], (0,)),
-                               ("G(500, 0.05)", 500, [(a, b) for a in range(500) for b in range(a + 1, 500) if r.random() < 0.05], (0,))):
-        e, eu, ev = as_searched(e)
-        for flag in flags:
-            ba, bb = {}, {}
-            with switched(COVER_PRESOLVE=flag):
-                a = pfa.cover(e, num_steps=3000, seed=5, vertices=n, books=ba)
-            b = search(n, eu, ev, 3000, 5, 0, bb, region=True)
-            assert same_search(a, b, ba, bb), f"COVER_PHASE 0, cover() on {label} (presolve {flag}): not the three-move search"
-            n_same += 1
-print(f"9a. COVER_PHASE 0: the three-move search bit for bit on {n_same} runs")
-
-# 9b. the phase step alone on the planted torus: from the other phase's optimum (792) to the maximum (800); at 800 declined
+# 9a. the phase step alone on the planted torus: from the other phase's optimum (792) to the maximum (800); at 800 declined
 e, eu, ev = as_searched(PLANTED)
 par = np.array([(v // LT + v % LT) % 2 for v in range(VT)])
 s1 = par == 1
@@ -726,9 +537,9 @@ for start, before_want, label in ((1 - s1, 792, "the other phase"), (par, 800, "
         f"the planted torus, {label}: {before} -> {after}, not {before_want} -> 800"
     if before_want == 800:
         assert np.array_equal(out, par.astype(np.int32)), "the planted torus, the maximum: the set changed"
-print("9b. the phase step on the planted torus: 792 -> 800; 800 kept")
+print("9a. the phase step on the planted torus: 792 -> 800; 800 kept")
 
-# 9c. the phase step alone on 300 small graphs: valid, never above its start, never below the minimum
+# 9b. the phase step alone on 300 small graphs: valid, never above its start, never below the minimum
 for seed in range(300):
     G = small(seed)
     n = len(G)
@@ -747,18 +558,17 @@ for seed in range(300):
         L.pfa_region_close(R)
     want = n - mis_size(G)
     assert want <= b2 <= b1 <= b0 and int(out.sum()) == b2 and is_cover(e, out), f"the phase step, small graph {seed}: {b0}, {b1}, {b2} (minimum {want})"
-print("9c. the phase step alone on 300 small graphs: valid, between the minimum and its start")
+print("9b. the phase step alone on 300 small graphs: valid, between the minimum and its start")
 
-# 9d. cover() with the phase step on (its default) draws it on the planted torus searched whole
-assert anneal.COVER_PHASE == 1
+# 9c. cover() draws the phase step on the planted torus searched whole
 e, eu, ev = as_searched(PLANTED)
 books = {}
 with switched(COVER_PRESOLVE=0):
     size, x = pfa.cover(e, num_steps=20000, seed=7, vertices=VT, books=books)
 assert is_cover(e, np.asarray(x)) and float(books["region"][16 + 23]) > 0, f"cover() on the planted torus: {size}, no phase step drawn"
-print("9d. cover() on the planted torus: phase steps drawn")
+print("9c. cover() on the planted torus: phase steps drawn")
 
-# 9e. the structure gate (COVER_PHASE_XMAX) on the step alone: live or dead by the share of X
+# 9d. the structure gate (COVER_PHASE_XMAX) on the step alone: live or dead by the share of X
 XMAX = anneal.COVER_PHASE_XMAX
 r = random.Random(17)
 dense = [(a, b) for a in range(500) for b in range(a + 1, 500) if r.random() < 0.05]
@@ -782,9 +592,9 @@ for label, n, el, share, want_x, live in (("the planted torus", VT, PLANTED, XMA
         assert stats[16 + 23] == (1 if live else 0) and (live or b1 == b0) and b1 <= b0, f"{label}: steps {stats[16 + 23]}, {b0} -> {b1}"
     finally:
         L.pfa_region_close(R)
-print("9e. the structure gate on the step alone: live and dead as the share of X says")
+print("9d. the structure gate on the step alone: live and dead as the share of X says")
 
-# 9f. the structure gate in cover(): live and drawn on the planted torus, dead and never drawn on G(500, 0.05)
+# 9e. the structure gate in cover(): live and drawn on the planted torus, dead and never drawn on G(500, 0.05)
 with switched(COVER_PRESOLVE=0):
     e, eu, ev = as_searched(PLANTED)
     for seed in (1, 2, 3):
@@ -797,7 +607,7 @@ with switched(COVER_PRESOLVE=0):
     size, x = pfa.cover(e, num_steps=5000, seed=3, vertices=500, books=bk)
 assert is_cover(e, np.asarray(x)) and not bk["phase"]["live"] and bk["phase"]["share"] > XMAX and float(bk["region"][16 + 23]) == 0, \
     f"the step dead in cover(), G(500, 0.05): {bk['phase']}"
-print("9f. the structure gate in cover(): live on the planted torus, dead on G(500, 0.05)")
+print("9e. the structure gate in cover(): live on the planted torus, dead on G(500, 0.05)")
 
 
 # 10. anneal._edges equals the row-wise reference in values, shape and dtype (random, structured, every dtype, large indices)
@@ -998,7 +808,24 @@ with switched(COVER_POOL=4, COVER_POOL_MIN=0, COVER_POOL_SHARE=float("inf")):
                 merges += 1
 print(f"12b. the pool on small graphs: valid, never below the minimum, the target met; {merges} merges checked")
 
-# 12c. _cover_pool's tree (back sweep off), L = 4 and 8: L leaves, L - 1 merges, L / 2^j at level j, the tree's best
+
+def back_swept(sweep, call):
+    """call() with anneal._cover_back as sweep(the real one, comb, best, members): (its result, per sweep (best's size,
+    members, the sweep's result))"""
+    real, calls = anneal._cover_back, []
+
+    def f(comb, best, members):
+        out = sweep(real, comb, best, members)
+        calls.append((int(best[0]), len(members), out))
+        return out
+    anneal._cover_back = f
+    try:
+        return call(), calls
+    finally:
+        anneal._cover_back = real
+
+
+# 12c. _cover_pool's tree, L = 4 and 8: L leaves, L - 1 merges, L / 2^j at level j; its best handed to the back sweep
 r = random.Random(7)
 radj = {v: set() for v in range(2000)}
 while sum(len(s) for s in radj.values()) < 12000:
@@ -1007,27 +834,31 @@ while sum(len(s) for s in radj.values()) < 12000:
         radj[a].add(b)
         radj[b].add(a)
 POOL_GRAPHS = (("the torus 40 x 40", torus(40)), ("G(2000, 6000 edges)", radj))
+POOL_RUNS = {}
 for P in (4, 8):
     for label, G in POOL_GRAPHS:
         e, eu, ev = arrays(G)
         n = len(G)
-        bk = {}
-        with switched(COVER_POOL=P, COVER_POOL_BACK=0):
-            size, x = anneal._cover_pool(n, eu, ev, 200_000, 3, 0, bk)
-        x = np.asarray(x)
-        pool = bk["pool"]
-        assert is_cover(e, x) and int(x.sum()) == size, f"the pool, {label}, L {P}: not a cover of its size"
+        b0, b1 = {}, {}
+        with switched(COVER_POOL=P):
+            (s0, _), _ = back_swept(lambda real, comb, best, members: (int(best[0]), best[1], [int(best[0])], 0),
+                                     lambda: anneal._cover_pool(n, eu, ev, 200_000, 3, 0, b0))
+            (s1, x1), c1 = back_swept(lambda real, *args: real(*args), lambda: anneal._cover_pool(n, eu, ev, 200_000, 3, 0, b1))
+        POOL_RUNS[P, label] = (e, s0, b0, s1, np.asarray(x1), b1, c1)
+        pool = b1["pool"]
         assert len(pool["seeded"]) == P, f"the pool, {label}, L {P}: {len(pool['seeded'])} leaves, not {P}"
         assert len(pool["steps"]) == P - 1, f"the pool, {label}, L {P}: {len(pool['steps'])} merges, not {P - 1}"
         for lv in range(1, P.bit_length()):
             assert sum(st[4] == lv for st in pool["steps"]) == P >> lv, f"the pool, {label}, L {P}: level {lv} has the wrong count of merges"
         assert all(c <= min(pa, pb) and r_ <= c for pa, pb, c, r_, lv in pool["steps"]), f"the pool, {label}, L {P}: a child above a parent"
-        assert size == min(pool["seeded"] + [r_ for _, _, _, r_, _ in pool["steps"]]), f"the pool, {label}, L {P}: not the tree's best"
+        tree_best = min(pool["seeded"] + [r_ for _, _, _, r_, _ in pool["steps"]])
+        assert s0 == tree_best and len(c1) == 1 and c1[0][:2] == (tree_best, 2 * P - 2), \
+            f"the pool, {label}, L {P}: the tree's best {tree_best}, the sweep's start {c1[0][:2] if c1 else None}, the tree alone {s0}"
 print("12c. the pool's tree: its shape and its best")
 
 # 12d. the pool's defaults
-assert (anneal.COVER_POOL, anneal.COVER_POOL_BACK, anneal.COVER_POOL_MIN, anneal.COVER_POOL_OPEN, anneal.COVER_POOL_SHARE) == \
-    (8, 1, 2000, 1500, 0.25), "the pool's default and its gates"
+assert (anneal.COVER_POOL, anneal.COVER_POOL_MIN, anneal.COVER_POOL_OPEN, anneal.COVER_POOL_SHARE) == \
+    (8, 2000, 1500, 0.25), "the pool's default and its gates"
 print("12d. the pool's defaults")
 
 # 12e. the back sweep on a planted pair (two paths of five, each parent least on one): one merge gives the least cover, 4
@@ -1039,15 +870,15 @@ B[[1, 2, 3, 6, 8]] = 1
 assert is_cover(e, A) and is_cover(e, B) and int(A.sum()) == 5 and int(B.sum()) == 5, "the back sweep's planted pair"
 comb = L.pfa_combine_open(10, len(eu), eu, ev)
 try:
-    size, x, after, work = anneal._cover_back(comb, (5, A), [B.astype(np.uint8)], 3)
+    size, x, after, work = anneal._cover_back(comb, (5, A), [B.astype(np.uint8)])
 finally:
     L.pfa_combine_close(comb)
 x = np.asarray(x)
 assert size == 4 and int(x.sum()) == 4 and is_cover(e, x), f"the back sweep: planted pair gave {size}, not 4"
-assert after == [4, 4] and work > 0, f"the back sweep: planted pair's sweeps {after} (want [4, 4]) or work {work}"
+assert after == [4] and work > 0, f"the back sweep: planted pair's sweep {after} (want [4]) or work {work}"
 print("12e. the back sweep on a planted pair: 5 and 5 -> 4")
 
-# 12f. the back sweep on small graphs at 1 and 3 sweeps: a cover between the minimum and the best given, sizes never rising
+# 12f. the back sweep on small graphs: a cover between the minimum and the best given, its one size the cover's
 for seed in range(300):
     G = small(30_000 + seed, **POOL_SMALL)
     n = len(G)
@@ -1060,38 +891,23 @@ for seed in range(300):
     members = [cov(maximal(G, r), n).astype(np.uint8) for _ in range(4)]
     comb = L.pfa_combine_open(n, len(eu), eu, ev)
     try:
-        for sweeps in (1, 3):
-            size, x, after, work = anneal._cover_back(comb, (int(best_x.sum()), best_x), members, sweeps)
-            x = np.asarray(x)
-            assert is_cover(e, x) and int(x.sum()) == size, f"the back sweep, graph {seed}: not a cover of its size"
-            assert want <= size <= int(best_x.sum()), f"the back sweep, graph {seed}: {size} outside [{want}, {int(best_x.sum())}]"
-            assert 1 <= len(after) <= sweeps and after[-1] == size and all(a >= b for a, b in zip(after, after[1:])), \
-                f"the back sweep, graph {seed}: sweeps {after}"
+        size, x, after, work = anneal._cover_back(comb, (int(best_x.sum()), best_x), members)
     finally:
         L.pfa_combine_close(comb)
-print("12f. the back sweep on small graphs: between the minimum and the best given, never rising")
+    x = np.asarray(x)
+    assert is_cover(e, x) and int(x.sum()) == size, f"the back sweep, graph {seed}: not a cover of its size"
+    assert want <= size <= int(best_x.sum()), f"the back sweep, graph {seed}: {size} outside [{want}, {int(best_x.sum())}]"
+    assert after == [size] and work > 0, f"the back sweep, graph {seed}: sweep {after}, work {work}"
+print("12f. the back sweep on small graphs: between the minimum and the best given")
 
-# 12g. the back sweep in the tree (L 4 and 8, 1 and 3 sweeps): the tree unchanged, no larger than its best, work counted
-for P in (4, 8):
-    for label, G in POOL_GRAPHS:
-        e, eu, ev = arrays(G)
-        n = len(G)
-        b0 = {}
-        with switched(COVER_POOL=P, COVER_POOL_BACK=0):
-            s0, x0 = anneal._cover_pool(n, eu, ev, 200_000, 3, 0, b0)
-        assert "back" not in b0["pool"], f"the back sweep off, {label}, L {P}: books carry a sweep"
-        for sweeps in (1, 3):
-            b1 = {}
-            with switched(COVER_POOL=P, COVER_POOL_BACK=sweeps):
-                s1, x1 = anneal._cover_pool(n, eu, ev, 200_000, 3, 0, b1)
-            x1 = np.asarray(x1)
-            p0, p1 = b0["pool"], b1["pool"]
-            assert p1["seeded"] == p0["seeded"] and p1["steps"] == p0["steps"], f"the back sweep, {label}, L {P}: the tree changed"
-            back = p1["back"]
-            assert is_cover(e, x1) and int(x1.sum()) == s1 and s1 <= s0, f"the back sweep, {label}, L {P}: {s1} against the tree's {s0}"
-            assert 1 <= len(back) <= sweeps and back[-1] == s1 and back[0] <= s0 and all(a >= b for a, b in zip(back, back[1:])), \
-                f"the back sweep, {label}, L {P}: sweeps {back}"
-            assert b1["spent"] > b0["spent"], f"the back sweep, {label}, L {P}: its work not counted"
+# 12g. the back sweep in the tree (L 4 and 8): the tree unchanged by it, no larger than the tree's best, its work counted
+for (P, label), (e, s0, b0, s1, x1, b1, c1) in POOL_RUNS.items():
+    p0, p1 = b0["pool"], b1["pool"]
+    assert p1["seeded"] == p0["seeded"] and p1["steps"] == p0["steps"], f"the back sweep, {label}, L {P}: the tree changed"
+    assert is_cover(e, x1) and int(x1.sum()) == s1 and s1 <= s0, f"the back sweep, {label}, L {P}: {s1} against the tree's {s0}"
+    assert p1["back"] == [s1], f"the back sweep, {label}, L {P}: its books {p1['back']}, not [{s1}]"
+    work = c1[0][2][3]
+    assert work > 0 and b1["spent"] - b0["spent"] == work, f"the back sweep, {label}, L {P}: its work {work} not counted"
 print("12g. the back sweep in the tree: the tree unchanged, no larger, its work counted")
 
 

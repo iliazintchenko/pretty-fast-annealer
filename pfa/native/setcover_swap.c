@@ -14,9 +14,6 @@
 // enters; counted in stats[4], ccfall). The joint step has no configuration checking.
 // Work is counted in common.c's units, so a run is a function of the seed, the start and the budget. The fallback step's reads in
 // scs_best_remove and its two stamps are not counted.
-// SETCOVER_SWAP_TEST: scs_check() after each step, and after each joint swap the realised fall of the uncovered weight against the
-// value step (v) predicted (code 30). Planted faults for the tests: SETCOVER_SWAPJ_MUTANT skips step (iii)'s relief;
-// SETCOVER_SWAPW_MUTANT makes the bump skip the row's last column.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -161,49 +158,10 @@ static void scs_bump(Scs *S) {
     S->w[i] += 1; S->bumps++;
     S->work += 3 * MEM_LINE;                                             // the draw, w, cnt
     if (S->cnt[i] == 0) {   // uncovered: every column of i is outside C and gains 1
-#ifdef SETCOVER_SWAPW_MUTANT
-        b -= 1;             // planted fault: the row's last column is not updated
-#endif
         for (long q = a; q < b; q++) S->sc[S->rcol[q]] += 1;
         S->work += (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE);
     }
 }
-
-#ifdef SETCOVER_SWAP_TEST
-// 0 if every kept quantity equals its value recomputed from scratch (weighted), else a code naming the first mismatch.
-static int scs_check(const Scs *S) {
-    int nc = 0, nu = 0;
-    for (int j = 0; j < S->n; j++) {
-        nc += S->inc[j] != 0;
-        if ((S->hpos[j] >= 0) != (S->inc[j] != 0)) return 10;
-        if (S->hpos[j] >= 0 && (S->hpos[j] >= S->nc || S->heap[S->hpos[j]] != j)) return 11;
-    }
-    if (nc != S->nc) return 12;
-    for (int p = 1; p < S->nc; p++) if (scs_better(S, S->heap[p], S->heap[(p - 1) / 2])) return 13;
-    int64_t *sc = calloc(S->n, sizeof(int64_t));
-    int bad = 0;
-    for (int i = 0; i < S->m && !bad; i++) {
-        int c = 0; int64_t s = 0;
-        for (long q = S->roff[i]; q < S->roff[i + 1]; q++) { int k = S->rcol[q]; if (S->inc[k]) { c++; s += k; } }
-        if (c != S->cnt[i]) bad = 20;
-        else if (s != S->csum[i]) bad = 21;
-        else if ((c == 0) != (S->upos[i] >= 0)) bad = 22;
-        else if (c == 0 && (S->upos[i] >= S->nu || S->ulist[S->upos[i]] != i)) bad = 23;
-        if (c == 0) { nu++; for (long q = S->roff[i]; q < S->roff[i + 1]; q++) sc[S->rcol[q]] += S->w[i]; }
-        else if (c == 1) sc[s] -= S->w[i];
-    }
-    if (!bad && nu != S->nu) bad = 25;
-    for (int j = 0; j < S->n && !bad; j++) if (sc[j] != S->sc[j]) bad = 26;
-    free(sc);
-    return bad;
-}
-static int64_t scs_uw(const Scs *S) { int64_t u = 0; for (int t = 0; t < S->nu; t++) u += S->w[S->ulist[t]]; return u; }
-int scs_fail = 0;   // the first check code seen in a run (0: none); the tests read it through pfa_setcover_swap_fail()
-int pfa_setcover_swap_fail(void) { int f = scs_fail; scs_fail = 0; return f; }
-#define SCS_CHECK(S) do { if (!scs_fail) scs_fail = scs_check(S); } while (0)
-#else
-#define SCS_CHECK(S) do { } while (0)
-#endif
 
 // The greedy completion (lazy heap: a score only falls while it runs).
 static void scs_greedy(Scs *S) {
@@ -268,9 +226,7 @@ static int scs_relief(Scs *S, int a) {
         if (S->cnt[i] != 1) continue;
         int b = (int)S->csum[i];
         if (S->rmark[b] != S->rstamp) { S->rmark[b] = S->rstamp; S->ramt[b] = 0; S->rlist[nr++] = b; S->work += 2 * MEM_LINE; }
-#ifndef SETCOVER_SWAPJ_MUTANT
         S->ramt[b] += S->w[i];
-#endif
         S->work += MEM_LINE;
     }
     return nr;
@@ -328,16 +284,10 @@ static int scs_joint_step(Scs *S) {
         if (ba < 0 || v > bv || (v == bv && scs_better(S, a, ba))) { ba = a; bb = b; bv = v; }
     }
     if (ba < 0) return -1;
-#ifdef SETCOVER_SWAP_TEST
-    int64_t u0 = scs_uw(S);
-#endif
     scs_add(S, ba);
     scs_remove(S, bb);
     S->ts[ba] = S->ts[bb] = S->step; S->work += 2 * MEM_LINE; scs_update(S, ba);
     S->tabu = ba; S->tabu_add = bb;
-#ifdef SETCOVER_SWAP_TEST
-    if (!scs_fail && u0 - scs_uw(S) != bv) scs_fail = 30;
-#endif
     return 0;
 }
 
@@ -388,7 +338,6 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
             st_covers = S.nu == 0;
         }
         scs_greedy(&S);
-        SCS_CHECK(&S);
         greedy = S.nc;
         setup = S.work;
         for (;;) {
@@ -400,7 +349,6 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
                 scs_remove(&S, v);
                 S.tabu_add = v;
                 S.drops++;
-                SCS_CHECK(&S);
                 continue;
             }
             if (S.work >= budget) break;
@@ -416,8 +364,7 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
                 S.tabu = av; S.tabu_add = rv;
             }
             S.step++;
-            SCS_CHECK(&S);
-            if (S.nu >= nu0) { scs_bump(&S); SCS_CHECK(&S); }
+            if (S.nu >= nu0) scs_bump(&S);
         }
         ret = best;
     }

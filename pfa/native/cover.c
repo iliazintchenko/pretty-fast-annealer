@@ -354,7 +354,7 @@ long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, uint
 // to their other neighbours (a maximum set holds u and w, for the new vertex in, or v); a vertex u with a neighbour v
 // whose closed neighbourhood lies in u's leaves the graph (some maximum set avoids it). Each rule keeps the size of a
 // maximum set: MIS(G) = MIS(kernel) + taken + folds. The degree rules run from a stack (a vertex is pushed when its
-// degree falls to 2 or less), then one domination pass in index order, and, when asked (pfa_mis_reduce2's flag), one
+// degree falls to 2 or less), then one domination pass in index order, and one
 // pass of the unconfined rule (Xiao and Nagamochi; Akiba and Iwata): S = {v}; while some u in N(S) has exactly one
 // neighbour in S, take the first such u with the fewest neighbours outside N[S]; none outside: v is unconfined and
 // leaves the graph; exactly one, w: w joins S; more, or no such u: v is confined (|S| capped at 64); until a pass
@@ -371,8 +371,8 @@ typedef struct {
     int *taken, nt, *fold, nf;         // the vertices taken; the folds (v, u, w, new), four ints each
     int k, *ids; int64_t ke; int *ku, *kv;   // the kernel: its vertices in order, its edges renumbered
     int64_t c_deg0, c_deg1, c_tri, c_dom, passes;
-    int *ins2, *cnt, *nsl; int64_t c_unc;   // the unconfined rule (when asked): S's marks, |N(u) & S| by mark, N(S) as a list
-    int *dirty, tick;                  // with the rule: the pass (tick) in which a vertex's neighbourhood last changed
+    int *ins2, *cnt, *nsl; int64_t c_unc;   // the unconfined rule: S's marks, |N(u) & S| by mark, N(S) as a list
+    int *dirty, tick;                  // the pass (tick) in which a vertex's neighbourhood last changed
 } Mis;
 
 static void mis_push(Mis *M, int v) { if (!M->ins[v]) { M->ins[v] = 1; M->stk[M->ns++] = v; } }
@@ -383,7 +383,7 @@ static void mis_kill(Mis *M, int v) {   // v leaves the graph (into the cover)
         int y = M->pool[i];
         if (M->alive[y]) {
             if (--M->deg[y] <= 2) mis_push(M, y);
-            if (M->dirty) M->dirty[y] = M->tick;
+            M->dirty[y] = M->tick;
         }
     }
 }
@@ -436,8 +436,8 @@ static void mis_degrees(Mis *M) {   // the degree rules until the stack is empty
         mis_kill(M, v); mis_kill(M, u); mis_kill(M, w);
         M->alive[x] = 1; M->deg[x] = nj; M->cp[x] = nj + 4; M->ln[x] = nj; M->st[x] = mis_block(M, nj + 4);
         memcpy(M->pool + M->st[x], M->buf, nj * sizeof(int));
-        for (int t = 0; t < nj; t++) { int y = M->buf[t]; mis_append(M, y, x); if (++M->deg[y] <= 2) mis_push(M, y); if (M->dirty) M->dirty[y] = M->tick; }
-        if (M->dirty) M->dirty[x] = M->tick;
+        for (int t = 0; t < nj; t++) { int y = M->buf[t]; mis_append(M, y, x); if (++M->deg[y] <= 2) mis_push(M, y); M->dirty[y] = M->tick; }
+        M->dirty[x] = M->tick;
         if (nj <= 2) mis_push(M, x);
     }
 }
@@ -503,12 +503,11 @@ static int64_t mis_unconfined(Mis *M) {
 
 static int mis_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
 
-// The reductions on the graph of V vertices and E edges (each once, no self-loop); flags & 1 adds the unconfined rule.
-// counts (10): the kernel's vertices, its edges, the vertices taken, the folds, the takes at degree 0, at degree 1 and at
-// degree 2 (a triangle), the dominated vertices removed, the domination passes, the vertex numbers used. Returns the run
-// for pfa_mis_kernel and pfa_mis_lift; pfa_mis_close frees it. pfa_mis_reduce2's counts have an eleventh: the vertices
-// the unconfined rule removed. pfa_mis_reduce is pfa_mis_reduce2 without the rule.
-static Mis *mis_run(int V, int E, const int *eu, const int *ev, int flags) {
+// The reductions on the graph of V vertices and E edges (each once, no self-loop).
+// counts (11): the kernel's vertices, its edges, the vertices taken, the folds, the takes at degree 0, at degree 1 and at
+// degree 2 (a triangle), the dominated vertices removed, the domination passes, the vertex numbers used, the
+// vertices the unconfined rule removed. Returns the run for pfa_mis_kernel and pfa_mis_lift; pfa_mis_close frees it.
+void *pfa_mis_reduce(int V, int E, const int *eu, const int *ev, int64_t *counts) {
     Mis *M = calloc(1, sizeof *M);
     int nmax = V + V / 2 + 1;
     M->V = V; M->n = V; M->nmax = nmax;
@@ -521,15 +520,13 @@ static Mis *mis_run(int V, int E, const int *eu, const int *ev, int flags) {
     for (int v = 0; v < V; v++) { M->st[v] = M->np; M->cp[v] = M->deg[v]; M->np += M->deg[v]; M->alive[v] = 1; }
     for (int e = 0; e < E; e++) { int a = eu[e], b = ev[e]; M->pool[M->st[a] + M->ln[a]++] = b; M->pool[M->st[b] + M->ln[b]++] = a; }
     for (int v = 0; v < V; v++) if (M->deg[v] <= 2) mis_push(M, v);
-    if (flags & 1) {
-        M->ins2 = calloc(nmax, sizeof(int)); M->cnt = malloc(nmax * sizeof(int)); M->nsl = malloc(nmax * sizeof(int));
-        M->dirty = calloc(nmax, sizeof(int));
-    }
+    M->ins2 = calloc(nmax, sizeof(int)); M->cnt = malloc(nmax * sizeof(int)); M->nsl = malloc(nmax * sizeof(int));
+    M->dirty = calloc(nmax, sizeof(int));
     for (;;) {   // a pass that removes nothing leaves the stack empty: the fixed point
         mis_degrees(M); M->passes++;
         int64_t gone = mis_dominate(M);
         M->c_dom += gone;
-        if (flags & 1) { int64_t g = mis_unconfined(M); M->c_unc += g; gone += g; }
+        int64_t g = mis_unconfined(M); M->c_unc += g; gone += g;
         if (!gone) break;
     }
     // the kernel: the vertices left in index order, renumbered; its edges (u < v) in order
@@ -546,18 +543,6 @@ static Mis *mis_run(int V, int E, const int *eu, const int *ev, int flags) {
         for (int t = 0; t < nr; t++) M->ku[q + t] = i;
         q += nr;
     }
-    return M;
-}
-
-void *pfa_mis_reduce(int V, int E, const int *eu, const int *ev, int64_t *counts) {
-    Mis *M = mis_run(V, E, eu, ev, 0);
-    int64_t c[10] = {M->k, M->ke, M->nt, M->nf, M->c_deg0, M->c_deg1, M->c_tri, M->c_dom, M->passes, M->n};
-    memcpy(counts, c, sizeof c);
-    return M;
-}
-
-void *pfa_mis_reduce2(int V, int E, const int *eu, const int *ev, int64_t *counts, int flags) {
-    Mis *M = mis_run(V, E, eu, ev, flags);
     int64_t c[11] = {M->k, M->ke, M->nt, M->nf, M->c_deg0, M->c_deg1, M->c_tri, M->c_dom, M->passes, M->n, M->c_unc};
     memcpy(counts, c, sizeof c);
     return M;

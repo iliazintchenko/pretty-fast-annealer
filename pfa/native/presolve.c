@@ -8,39 +8,41 @@
 // the candidates drawn from the pivot (the live column of fewest live rows for R2, the live row of fewest live columns for
 // R3), at most cand_cap of them per test: skipping a candidate is always sound (fewer reductions, never a wrong one).
 // mutant = 1 (a planted fault for the tests): R2 removes the dominating row i2 instead of i.
-// The incremental scan (incremental = 1): R2 and R3 test, in the same index order, only the rows and columns marked since
-// their last test; every row and column starts marked. Every row or column that leaves marks, two hops out, every row and
-// column whose test could read the change (R2 of row i2 reads i2's live columns, their live degrees, and the pivot column's
-// rows; R3 the transposed state), so it gives the same removals in the same order as the full scan (incremental = 0): the
-// same kernel and stats but the counted work.
+// The scan is incremental: R2, R3 and R4 test, in index order, only the rows and columns marked since their last test; every
+// row and column starts marked. Every row or column that leaves marks, two hops out, every row and column whose test could
+// read the change (R2 of row i2 reads i2's live columns, their live degrees, and the pivot column's rows; R3 the transposed
+// state), so it gives the same removals in the same order as a full scan of every row and column each pass.
+// R2's subset test first checks a 64-bit signature per row (one hashed bit per column the row has held) and stops counting
+// once the count can no longer reach, or has reached, the dominated row's degree (Loop seat: V2 SIG).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
 
-// R4 set folding (rules & 1), as in setcoveringsolver (Fontan), after the vertex folding of vertex-cover kernels (Akiba and
+// R4 set folding, as in setcoveringsolver (Fontan), after the vertex folding of vertex-cover kernels (Akiba and
 // Iwata, TCS 2016). A live column s whose live rows meet exactly two other live columns a and b, c_s = c_a = c_b, every live
 // row of s on a or b, neither a nor b on every live row of s, and each of a, b on a live row not of s: some optimum takes s
 // alone or a and b without s. So s's rows leave, a and b leave (column state 3), and s becomes s', covering the live rows of
 // a or b off s, at cost c_s: s' taken means a and b, s' left means s; the cover costs the kernel's plus c_s per fold. Folds
 // are applied one at a time in column order; the folded columns' rows are kept in an arena (cb/ce point into it), and a row
 // on a or b has a's (or b's) entry rewritten to s. The log (s, a, b) is unfolded backwards by setcover()'s lift.
-// With incremental 1, a fold marks what a removal would, before and after, so both scans give the same kernel; the fold
-// test is incremental on fd, set wherever cd is.
+// A fold marks what a removal would, before and after; the fold test is incremental on fd, set wherever cd is.
 typedef struct {
     int m, n; const int *roff, *rcol, *cb, *ce, *crow; const int64_t *c;   // a column's rows: crow[cb[j] .. ce[j])
     char *rlive, *cst;            // rows: 1 live; columns: 1 live, 2 fixed in, 0 removed, 3 folded away (R4)
     int *rdeg, *cdeg;             // live columns of a live row; live rows of a live column
     int *mk, stamp;               // markers (by column for R2, by row for R3: sized max(m, n))
     long r1, r2, r3, czero; uint64_t work; int bad;
-    char *rd, *cd; int inc;       // the incremental scan: rows (R2) and columns (R3) marked since their last test; inc 1 reads them
-    int fold; char *fd, *fmod;    // R4 on; columns marked for the fold test (inc 1); columns whose rows a fold rewrote
+    char *rd, *cd;                // rows (R2) and columns (R3) marked since their last test
+    char *fd, *fmod;              // columns marked for the fold test; columns whose rows a fold rewrote
     int *rcw, *cbw, *cew, *crw; long cap, used;   // R4's own writable rows (rcol copy), column ranges and arena
     int *flog; long folds;        // R4's log: (s, a, b) per fold
-    long r5;                      // R5's fixings
+    uint64_t *rsig;               // R2: per row, one hashed bit per column it has held (a superset of its live columns)
 } Pre;
 
-#define PRE_MARKC(P, q) do { (P)->cd[q] = 1; if ((P)->fd) (P)->fd[q] = 1; } while (0)
+static inline uint64_t pre_bit(int k) { return 1ULL << (((uint64_t)(uint32_t)k * 0x9E3779B97F4A7C15ULL) >> 58); }
+
+#define PRE_MARKC(P, q) do { (P)->cd[q] = 1; (P)->fd[q] = 1; } while (0)
 
 static void pre_row_gone(Pre *P, int i) {   // row i leaves (before its columns' degrees fall): R2 one hop, R3 two hops
     for (int t = P->roff[i]; t < P->roff[i + 1]; t++) {
@@ -71,7 +73,7 @@ static void pre_col_gone(Pre *P, int j) {   // column j leaves (before its rows'
 }
 
 static void pre_remove_row(Pre *P, int i) {
-    if (P->inc) pre_row_gone(P, i);
+    pre_row_gone(P, i);
     P->rlive[i] = 0;
     for (int t = P->roff[i]; t < P->roff[i + 1]; t++) {
         int k = P->rcol[t];
@@ -81,7 +83,7 @@ static void pre_remove_row(Pre *P, int i) {
 }
 
 static void pre_remove_col(Pre *P, int j) {
-    if (P->inc) pre_col_gone(P, j);
+    pre_col_gone(P, j);
     P->cst[j] = 0;
     for (int t = P->cb[j]; t < P->ce[j]; t++) {
         int r = P->crow[t];
@@ -91,7 +93,7 @@ static void pre_remove_col(Pre *P, int j) {
 }
 
 static void pre_fix_col(Pre *P, int j) {
-    if (P->inc) pre_col_gone(P, j);   // a superset of the marks its rows' removals make
+    pre_col_gone(P, j);   // a superset of the marks its rows' removals make
     P->cst[j] = 2;
     for (int t = P->cb[j]; t < P->ce[j]; t++) { int r = P->crow[t]; if (P->rlive[r]) pre_remove_row(P, r); }
     P->work += (uint64_t)(P->ce[j] - P->cb[j]) * (MEM_SEQ + MEM_LINE);
@@ -114,26 +116,35 @@ static int pre_r2(Pre *P, int cand_cap, int mutant) {
     int ch = 0;
     for (int i2 = 0; i2 < P->m; i2++) {
         if (!P->rlive[i2] || P->rdeg[i2] < 1) continue;
-        if (P->inc) { if (!P->rd[i2]) continue; P->rd[i2] = 0; }   // untouched since a test that found nothing
-        int p = -1;
+        if (!P->rd[i2]) continue; P->rd[i2] = 0;   // untouched since a test that found nothing
+        int p = -1, s = 0; uint64_t sig2 = 0;   // s: i2's stamped columns; sig2 their bits
         P->stamp++;
         for (int t = P->roff[i2]; t < P->roff[i2 + 1]; t++) {
             int k = P->rcol[t];
             if (P->cst[k] != 1) continue;
-            P->mk[k] = P->stamp;
+            P->mk[k] = P->stamp; s++; sig2 |= pre_bit(k);
             if (p < 0 || P->cdeg[k] < P->cdeg[p]) p = k;
         }
         P->work += (uint64_t)(P->roff[i2 + 1] - P->roff[i2]) * (MEM_SEQ + 2 * MEM_LINE);
         if (p < 0) continue;
         int seen = 0;
+        // a bit of sig2 missing from rsig[i] means a column of i2 not in i; the count stops once it cannot reach rdeg[i2]
+        // or, when s = rdeg[i2], once it has
+        const int need = P->rdeg[i2], exact = s == need;
         for (int t = P->cb[p]; t < P->ce[p] && seen < cand_cap; t++) {
             int i = P->crow[t];
             if (i == i2 || !P->rlive[i]) continue;
             if (P->rdeg[i] < P->rdeg[i2] || (P->rdeg[i] == P->rdeg[i2] && i < i2)) continue;
             seen++;
+            if (exact && (P->rsig[i] & sig2) != sig2) { P->work += MEM_LINE; continue; }
             int cnt = 0;
-            for (int u = P->roff[i]; u < P->roff[i + 1]; u++) { int k = P->rcol[u]; if (P->cst[k] == 1 && P->mk[k] == P->stamp) cnt++; }
-            P->work += (uint64_t)(P->roff[i + 1] - P->roff[i]) * (MEM_SEQ + 2 * MEM_LINE);
+            const int u0 = P->roff[i], u1 = P->roff[i + 1];
+            int u = u0;
+            for (; u < u1; u++) {
+                if (cnt + (u1 - u) < need || (exact && cnt == need)) break;
+                int k = P->rcol[u]; if (P->cst[k] == 1 && P->mk[k] == P->stamp) cnt++;
+            }
+            P->work += (uint64_t)(u - u0) * (MEM_SEQ + 2 * MEM_LINE);
             if (cnt == P->rdeg[i2]) {                         // cols(i2) within cols(i): row i implied
                 if (mutant) { pre_remove_row(P, i2); P->r2++; ch = 1; break; }   // planted fault: the wrong row
                 pre_remove_row(P, i); P->r2++; ch = 1;
@@ -147,7 +158,7 @@ static int pre_r3(Pre *P, int cand_cap) {
     int ch = 0;
     for (int j = 0; j < P->n; j++) {
         if (P->cst[j] != 1) continue;
-        if (P->inc) { if (!P->cd[j]) continue; P->cd[j] = 0; }    // untouched since a test that found nothing
+        if (!P->cd[j]) continue; P->cd[j] = 0;    // untouched since a test that found nothing
         int q = -1;
         P->stamp++;
         for (int t = P->cb[j]; t < P->ce[j]; t++) {
@@ -178,7 +189,7 @@ static int pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns
     int ch = 0;
     for (int s = 0; s < P->n; s++) {
         if (P->cst[s] != 1) continue;
-        if (P->inc) { if (!P->fd[s]) continue; P->fd[s] = 0; }   // untouched since a test that found nothing
+        if (!P->fd[s]) continue; P->fd[s] = 0;   // untouched since a test that found nothing
         if (P->cdeg[s] < 2) continue;
         int a = -1, b = -1, many = 0, thin = 0;
         for (int t = P->cb[s]; t < P->ce[s] && !many; t++) {   // s's neighbours: at most two, else many
@@ -200,10 +211,9 @@ static int pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns
         for (int t = P->cb[b]; t < P->ce[b]; t++) { int r = P->crow[t]; if (P->rlive[r]) { if (P->mk[r] == st) inb++; else outb++; } }
         P->work += (uint64_t)(P->ce[a] - P->cb[a] + P->ce[b] - P->cb[b]) * (MEM_SEQ + MEM_LINE);
         if (!outa || !outb || ina == P->cdeg[s] || inb == P->cdeg[s]) continue;
-        if (P->inc) {   // as removals mark: s's rows, a, b and s (its rows change) leave
-            for (int t = P->cb[s]; t < P->ce[s]; t++) { int r = P->crow[t]; if (P->rlive[r]) pre_row_gone(P, r); }
-            pre_col_gone(P, a); pre_col_gone(P, b); pre_col_gone(P, s);
-        }
+        // as removals mark: s's rows, a, b and s (its rows change) leave
+        for (int t = P->cb[s]; t < P->ce[s]; t++) { int r = P->crow[t]; if (P->rlive[r]) pre_row_gone(P, r); }
+        pre_col_gone(P, a); pre_col_gone(P, b); pre_col_gone(P, s);
         if (P->used + outa + outb > P->cap) {
             while (P->used + outa + outb > P->cap) P->cap *= 2;
             P->crw = realloc(P->crw, (size_t)P->cap * sizeof(int)); P->crow = P->crw;
@@ -221,96 +231,48 @@ static int pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns
             for (int v = P->roff[r]; v < P->roff[r + 1]; v++) {
                 int q = P->rcw[v];
                 if (q != a && q != b) continue;
-                if (!hit) { P->rcw[v] = s; hit = 1; } else P->rdeg[r]--;
+                if (!hit) { P->rcw[v] = s; hit = 1; P->rsig[r] |= pre_bit(s); } else P->rdeg[r]--;
             }
             P->work += (uint64_t)(P->roff[r + 1] - P->roff[r]) * (MEM_SEQ + MEM_LINE);
         }
         P->cst[a] = 3; P->cst[b] = 3;
         P->cbw[s] = (int)beg; P->cew[s] = (int)P->used; P->cdeg[s] = (int)(P->used - beg); P->fmod[s] = 1;
         P->flog[3 * P->folds] = s; P->flog[3 * P->folds + 1] = a; P->flog[3 * P->folds + 2] = b; P->folds++;
-        if (P->inc) { pre_col_gone(P, s); PRE_MARKC(P, s); }   // s' as it now stands: its rows, the columns on them, two hops
+        pre_col_gone(P, s); PRE_MARKC(P, s);   // s' as it now stands: its rows, the columns on them, two hops
         ch = 1;
     }
     return ch;
 }
 
-// R5 vertex-cover domination (rules & 2), as in setcoveringsolver. The 2-neighbours of a live column s: the other live column
-// of each live row of s with two live columns. If some 2-neighbour t with c_s <= c_t has every live row on s or on a
-// 2-neighbour of s other than t, s is fixed in: a cover without s holds every 2-neighbour, t among them, and t can give way to
-// s. A full scan in column order, run only on a pass where the other rules found nothing (so both scans give the same kernel).
-static int pre_vcd(Pre *P) {
-    int ch = 0;
-    for (int s = 0; s < P->n; s++) {
-        if (P->cst[s] != 1) continue;
-        int st = ++P->stamp, any = 0;
-        for (int t = P->cb[s]; t < P->ce[s]; t++) {   // s's 2-neighbours, marked
-            int r = P->crow[t];
-            if (!P->rlive[r] || P->rdeg[r] != 2) continue;
-            for (int v = P->roff[r]; v < P->roff[r + 1]; v++) {
-                int q = P->rcol[v]; if (q != s && P->cst[q] == 1) { P->mk[q] = st; any = 1; break; }
-            }
-            P->work += (uint64_t)(P->roff[r + 1] - P->roff[r]) * MEM_SEQ;
-        }
-        P->work += (uint64_t)(P->ce[s] - P->cb[s]) * MEM_SEQ;
-        if (!any) continue;
-        int fix = 0;
-        for (int t = P->cb[s]; t < P->ce[s] && !fix; t++) {   // each 2-neighbour u (met through s's rows; repeats are harmless)
-            int r = P->crow[t];
-            if (!P->rlive[r] || P->rdeg[r] != 2) continue;
-            int u = -1;
-            for (int v = P->roff[r]; v < P->roff[r + 1]; v++) { int q = P->rcol[v]; if (q != s && P->cst[q] == 1) { u = q; break; } }
-            if (u < 0 || P->c[s] > P->c[u]) continue;
-            int dom = 1;
-            for (int w = P->cb[u]; w < P->ce[u] && dom; w++) {
-                int r2 = P->crow[w];
-                if (!P->rlive[r2]) continue;
-                int ok = 0;
-                for (int v = P->roff[r2]; v < P->roff[r2 + 1]; v++) {
-                    int q = P->rcol[v];
-                    if (q == u || P->cst[q] != 1) continue;
-                    if (q == s || P->mk[q] == st) { ok = 1; break; }
-                }
-                P->work += (uint64_t)(P->roff[r2 + 1] - P->roff[r2]) * (MEM_SEQ + MEM_LINE);
-                dom = ok;
-            }
-            fix = dom;
-        }
-        if (fix) { pre_fix_col(P, s); P->r5++; ch = 1; }
-    }
-    return ch;
-}
-
 // The presolve. rlive (m) and cst (n) are written: rows 1 live / 0 removed; columns 1 live / 2 fixed in / 0 removed / 3 folded
-// away (R4). stats (10, 14 with rules): fixed (R1), rows removed by R2, columns removed by R3, columns removed as covering nothing,
-// passes, work, seconds, stopped (1: the seconds or the passes ran out before a fixed point), bad (1: a row left bare: a fault),
-// live rows; with rules: folds (R4), the folded live columns' entries written to (fr, fc), arena entries, R5's fixings (counted
-// apart from R1's). Returns the live columns.
-// incremental 1: the incremental scan, 0: the full scan (the same results but stats[5] and the seconds). rules: bit 0 R4,
-// bit 1 R5; 0 is pfa_scp_presolve. flog (3 * (n / 2 + 1) ints): the folds' (s, a, b) in order; fr, fc (nnz ints each): the
-// live rows of each live column a fold rewrote (entries the input no longer gives).
-int pfa_scp_presolve_rules(int m, int n, const int *roff, const int *rcol, const int *coff, const int *crow, const int64_t *c,
-                           int mutant, int max_passes, int cand_cap, double seconds, int incremental, int rules, char *rlive,
-                           char *cst, int *flog, int *fr, int *fc, double *stats) {
+// away (R4). stats (13): fixed (R1), rows removed by R2, columns removed by R3, columns removed as covering nothing, passes,
+// work, seconds, stopped (1: the seconds or the passes ran out before a fixed point), bad (1: a row left bare: a fault), live
+// rows, folds (R4), the folded live columns' entries written to (fr, fc), arena entries. Returns the live columns.
+// flog (3 * (n / 2 + 1) ints): the folds' (s, a, b) in order; fr, fc (nnz ints each): the live rows of each live column a
+// fold rewrote (entries the input no longer gives).
+int pfa_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *coff, const int *crow, const int64_t *c,
+                     int mutant, int max_passes, int cand_cap, double seconds, char *rlive, char *cst, int *flog, int *fr,
+                     int *fc, double *stats) {
     Pre P = {0};
-    P.m = m; P.n = n; P.roff = roff; P.rcol = rcol; P.cb = coff; P.ce = coff + 1; P.crow = crow; P.c = c; P.rlive = rlive; P.cst = cst;
+    P.m = m; P.n = n; P.roff = roff; P.c = c; P.rlive = rlive; P.cst = cst;
     P.rdeg = malloc((size_t)m * sizeof(int)); P.cdeg = malloc((size_t)n * sizeof(int));
     P.mk = calloc((size_t)(m > n ? m : n), sizeof(int));
-    if (incremental) {   // every row and column marked at the start: the first pass tests them all
-        P.inc = 1; P.rd = malloc((size_t)m + 1); P.cd = malloc((size_t)n + 1);
-        memset(P.rd, 1, (size_t)m + 1); memset(P.cd, 1, (size_t)n + 1);
-    }
-    if (rules & 1) {   // R4's writable copies: the rows' columns, the columns' ranges, and the arena (doubles when full)
-        long nnz = coff[n];
-        P.fold = 1; P.flog = flog; P.fmod = calloc((size_t)n + 1, 1);
-        P.rcw = malloc(((size_t)roff[m] + 1) * sizeof(int)); memcpy(P.rcw, rcol, (size_t)roff[m] * sizeof(int)); P.rcol = P.rcw;
-        P.cbw = malloc(((size_t)n + 1) * sizeof(int)); P.cew = malloc(((size_t)n + 1) * sizeof(int));
-        for (int j = 0; j < n; j++) { P.cbw[j] = coff[j]; P.cew[j] = coff[j + 1]; }
-        P.cb = P.cbw; P.ce = P.cew;
-        P.cap = nnz < 8 ? 16 : 2 * nnz; P.used = nnz;
-        P.crw = malloc((size_t)P.cap * sizeof(int)); memcpy(P.crw, crow, (size_t)nnz * sizeof(int)); P.crow = P.crw;
-        if (incremental) { P.fd = malloc((size_t)n + 1); memset(P.fd, 1, (size_t)n + 1); }
-    }
+    // every row and column marked at the start: the first pass tests them all
+    P.rd = malloc((size_t)m + 1); P.cd = malloc((size_t)n + 1); P.fd = malloc((size_t)n + 1);
+    memset(P.rd, 1, (size_t)m + 1); memset(P.cd, 1, (size_t)n + 1); memset(P.fd, 1, (size_t)n + 1);
+    // R4's writable copies: the rows' columns, the columns' ranges, and the arena (doubles when full)
+    long nnz = coff[n];
+    P.flog = flog; P.fmod = calloc((size_t)n + 1, 1);
+    P.rcw = malloc(((size_t)roff[m] + 1) * sizeof(int)); memcpy(P.rcw, rcol, (size_t)roff[m] * sizeof(int)); P.rcol = P.rcw;
+    P.cbw = malloc(((size_t)n + 1) * sizeof(int)); P.cew = malloc(((size_t)n + 1) * sizeof(int));
+    for (int j = 0; j < n; j++) { P.cbw[j] = coff[j]; P.cew[j] = coff[j + 1]; }
+    P.cb = P.cbw; P.ce = P.cew;
+    P.cap = nnz < 8 ? 16 : 2 * nnz; P.used = nnz;
+    P.crw = malloc((size_t)P.cap * sizeof(int)); memcpy(P.crw, crow, (size_t)nnz * sizeof(int)); P.crow = P.crw;
     for (int i = 0; i < m; i++) { rlive[i] = 1; P.rdeg[i] = roff[i + 1] - roff[i]; }
+    P.rsig = malloc((size_t)(m ? m : 1) * sizeof(uint64_t));
+    for (int i = 0; i < m; i++) { uint64_t g = 0; for (int t = roff[i]; t < roff[i + 1]; t++) g |= pre_bit(rcol[t]); P.rsig[i] = g; }
+    P.work += (uint64_t)roff[m] * MEM_SEQ + (uint64_t)m * MEM_SEQ8;
     for (int j = 0; j < n; j++) { P.cdeg[j] = coff[j + 1] - coff[j]; cst[j] = P.cdeg[j] > 0; if (!P.cdeg[j]) P.czero++; }
     double t0 = wall_now(); int passes = 0, stopped = 0;
     for (;;) {
@@ -320,31 +282,22 @@ int pfa_scp_presolve_rules(int m, int n, const int *roff, const int *rcol, const
         ch |= pre_r2(&P, cand_cap, mutant);
         ch |= pre_r1(&P);
         ch |= pre_r3(&P, cand_cap);
-        if (P.fold) ch |= pre_fold(&P);
-        if (!ch && (rules & 2)) ch = pre_vcd(&P);   // R5 on a pass where the others found nothing
+        ch |= pre_fold(&P);
         if (!ch) break;
     }
     long live_rows = 0, live_cols = 0, nf = 0;
     for (int i = 0; i < m; i++) live_rows += rlive[i];
     for (int j = 0; j < n; j++) live_cols += cst[j] == 1;
-    if (P.fold)
-        for (int j = 0; j < n; j++) {
-            if (cst[j] != 1 || !P.fmod[j]) continue;
-            for (int t = P.cb[j]; t < P.ce[j]; t++) { int r = P.crow[t]; if (rlive[r]) { fr[nf] = r; fc[nf] = j; nf++; } }
-        }
+    for (int j = 0; j < n; j++) {
+        if (cst[j] != 1 || !P.fmod[j]) continue;
+        for (int t = P.cb[j]; t < P.ce[j]; t++) { int r = P.crow[t]; if (rlive[r]) { fr[nf] = r; fc[nf] = j; nf++; } }
+    }
     if (stats) {
         stats[0] = (double)P.r1; stats[1] = (double)P.r2; stats[2] = (double)P.r3; stats[3] = (double)P.czero;
         stats[4] = passes; stats[5] = (double)P.work; stats[6] = wall_now() - t0; stats[7] = stopped; stats[8] = P.bad;
-        stats[9] = (double)live_rows;
-        if (rules) { stats[10] = (double)P.folds; stats[11] = (double)nf; stats[12] = (double)P.used; stats[13] = (double)P.r5; }
+        stats[9] = (double)live_rows; stats[10] = (double)P.folds; stats[11] = (double)nf; stats[12] = (double)P.used;
     }
-    free(P.rdeg); free(P.cdeg); free(P.mk); free(P.rd); free(P.cd);
+    free(P.rdeg); free(P.cdeg); free(P.mk); free(P.rd); free(P.cd); free(P.rsig);
     free(P.fd); free(P.fmod); free(P.rcw); free(P.cbw); free(P.cew); free(P.crw);
     return (int)live_cols;
-}
-
-int pfa_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *coff, const int *crow, const int64_t *c,
-                     int mutant, int max_passes, int cand_cap, double seconds, int incremental, char *rlive, char *cst, double *stats) {
-    return pfa_scp_presolve_rules(m, n, roff, rcol, coff, crow, c, mutant, max_passes, cand_cap, seconds, incremental, 0, rlive,
-                                  cst, NULL, NULL, NULL, stats);
 }

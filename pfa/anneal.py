@@ -197,13 +197,10 @@ _lib.pfa_colour_fresh.argtypes = _lib.pfa_colour_gen.argtypes   # fresh start af
 _lib.pfa_colour_fresh.restype = ctypes.c_long
 _lib.pfa_colour_patience.restype = ctypes.c_int
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
-# cover()'s presolve: reduce (V, E, the edges' ends, the counts out (10)) -> a run; the kernel's edges out (its ends);
+# cover()'s presolve: reduce (V, E, the edges' ends, the counts out (11, the last the vertices the unconfined rule removed)) -> a run; the kernel's edges out (its ends);
 # the lift (the run, the kernel's cover, the cover out); close
 _lib.pfa_mis_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64]
 _lib.pfa_mis_reduce.restype = ctypes.c_void_p
-# the same with flags (1: the unconfined rule too) and 11 counts (the last: the vertices that rule removed)
-_lib.pfa_mis_reduce2.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, ctypes.c_int]
-_lib.pfa_mis_reduce2.restype = ctypes.c_void_p
 _lib.pfa_mis_kernel.argtypes = [ctypes.c_void_p, _i32, _i32]
 _lib.pfa_mis_lift.argtypes = [ctypes.c_void_p, _i32, _i32]
 _lib.pfa_mis_close.argtypes = [ctypes.c_void_p]
@@ -270,16 +267,11 @@ _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32
                                   ctypes.c_uint64, ctypes.c_int, _u8, ctypes.c_void_p, ctypes.c_long, _f64]
 _lib.pfa_maxsat_solve.restype = ctypes.c_int64
 # set covering's exact presolve (presolve.c): m, n, CSR rows, CSC columns, costs, mutant (0), passes, candidate cap, seconds
-# (0: none), incremental (1: incremental scan, 0: full scan; same result), the rows' fate out (1 live), the columns' fate out
-# (1 live, 2 fixed in), stats; returns 0
+# (0: none), the rows' fate out (1 live), the columns' fate out (1 live, 2 fixed in, 3 folded away), the folds' log (3 per
+# fold), the folded live columns' entries (rows, columns), stats (13); returns the live columns
 _lib.pfa_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
-                                  ctypes.c_int, ctypes.c_double, ctypes.c_int, _u8, _u8, _f64]
+                                  ctypes.c_int, ctypes.c_double, _u8, _u8, _i32, _i32, _i32, _f64]
 _lib.pfa_scp_presolve.restype = ctypes.c_int
-# the same with rules: ..., incremental, rules (bit 0: set folding), the rows' fate, the columns' fate (3 folded away), the
-# folds' log (3 per fold), the folded live columns' entries (rows, columns), stats (13); returns the live columns
-_lib.pfa_scp_presolve_rules.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
-                                        ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_int, _u8, _u8, _i32, _i32, _i32, _f64]
-_lib.pfa_scp_presolve_rules.restype = ctypes.c_int
 # set covering's local search on a unit-cost kernel (setcover_swap.c): m, n, nnz, the entries' rows and columns, seed, budget in
 # counted work, target size (0: none), the start (n ints, or NULL), the best cover out (n ints), stats (13); returns the best size
 _lib.pfa_setcover_swap.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32, ctypes.c_uint64, ctypes.c_uint64,
@@ -706,7 +698,7 @@ _lib.pfa_loop.argtypes = [_L_CLOCK, _L_FLAG, ctypes.c_double, ctypes.c_double, c
                           ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _L_LANE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
 _lib.pfa_loop_lanes.restype = ctypes.c_int
-_lib.pfa_loop_lanes.argtypes = _lib.pfa_loop.argtypes[:9] + [ctypes.c_int] + _lib.pfa_loop.argtypes[9:14] + [_L_LANE, _L_LANE, ctypes.c_int,
+_lib.pfa_loop_lanes.argtypes = _lib.pfa_loop.argtypes[:9] + [ctypes.c_int] + _lib.pfa_loop.argtypes[9:14] + [_L_LANE, _L_LANE,
                                                                                                             ctypes.c_void_p, ctypes.c_void_p]
 LOOP_TABLE = 16         # loop.c's table of moves (pfa_loop_lanes): lanes open while the table has room
 
@@ -725,7 +717,7 @@ class _Move:
         self.go, self.cost, self.take, self.cut, self.stalled, self.own = go, cost, take, cut, stalled, own
 
 
-def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None, cross=0):
+def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None):
     """Run a class's moves under pfa_loop (loop.c) from `first`, (energy, state, work). The clock is the work the
     moves report; the run ends at `budget`, at an energy <= target, when end() returns true, or when a move with a
     known cost would not fit in what is left. A move that is not cut runs a whole pull per slice. unit: the work of a
@@ -734,8 +726,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     move is stalled (LOOP_STALLED); 0 asks the move with the shortest wait again. A slice that lowers the first
     state's infinite energy returns an infinite gain, read only as a fall.
     lanes(k), when given, returns lane k's moves (like `moves`, each with own()); loop.c opens the next lane when the
-    newest has gone without a fall of its own best for as much work as it took to reach its last one. cross 1 offers
-    a best across lanes, 0 only within a lane.
+    newest has gone without a fall of its own best for as much work as it took to reach its last one. A best is offered
+    only within its lane, and lane k > 0's moves have no take.
     books, a dict when given, gets "first" (work, energy), "spent", "log" ((work, energy) at each new best), "moves"
     (per move: work, slices, passed_over, takes, share, gain), "why" (LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3) and,
     with lanes, "lanes" (per lane: opened, work, fall_at, falls, share). Returns (energy, state)."""
@@ -792,7 +784,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
 
     n = len(moves)
     if lanes is not None:
-        return _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, cross, first)
+        return _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, first)
     slices = (_L_SLICE * n)(*[slicer(m) for m in moves])
     takes = (_L_FLAG * n)(*[taker(m) if m.take else _L_FLAG() for m in moves]) if any(m.take for m in moves) else None
     stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
@@ -809,7 +801,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     return box["e"], box["x"]
 
 
-def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, cross, first):
+def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, first):
     """_drive with lanes: lane k's moves fill table slots [k n, (k + 1) n) when loop.c opens it; each slot records
     whether its slice lowered the lane's own best."""
     n = len(moves)
@@ -837,10 +829,9 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
             return 0
         try:
             new = list(lanes(k))
-            if len(new) != n or not all(m.own and not m.cost and (m.take is not None) == (bool(cross) and b.take is not None)
+            if len(new) != n or not all(m.own and not m.cost and m.take is None
                                         and (m.stalled is not None) == (b.stalled is not None) for m, b in zip(new, moves)):
-                raise ValueError("a lane's moves: one per move of the table, in its order, each with own(), a take where the table's "
-                                 "move has one and cross is set, a stalled where the table's move has one")
+                raise ValueError("a lane's moves: one per move of the table, in its order, each with own(), no take, a stalled where the table's move has one")
             table[k * n:(k + 1) * n] = new
             return 1
         except BaseException as err:
@@ -855,7 +846,7 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
     c_open, c_fell = _L_LANE(opened), _L_LANE(lambda ctx, i: fell[i])
     why = _lib.pfa_loop_lanes(c_clock, c_stop, unit, 4.0, carry, patience, giveup, int(budget), n, cap, slices, takes, stalls,
-                              None, None, c_open, c_fell, int(cross), ctypes.cast(out, ctypes.c_void_p), ctypes.cast(lo, ctypes.c_void_p))
+                              None, None, c_open, c_fell, ctypes.cast(out, ctypes.c_void_p), ctypes.cast(lo, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
     if books is not None:
@@ -2144,12 +2135,9 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
 
 
 COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
-COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce2) and searches only the kernel; 0: no presolve
-COVER_UNCONFINED = 1    # 1: the presolve also removes unconfined vertices; 0: it does not
-COVER_REGION = 1        # 1: the Konig region move is the search's third move; 0: two moves only
+COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce) and searches only the kernel; 0: no presolve
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
 COVER_POOL = 8          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: one run
-COVER_POOL_BACK = 1     # s > 0: the tree's best merged with its members after the root, s sweeps at most (_cover_back); 0: off
 COVER_POOL_MIN = 2000   # the lower gate: the tree only on a graph searched of at least this many vertices
 COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted work per vertex of the graph searched
 COVER_POOL_SHARE = 0.25 # the upper gate: the tree only when its 2L - 1 openings fit this share of the budget
@@ -2195,13 +2183,13 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     """
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
     than the largest index); the smallest set of vertices touching every edge is sought. With COVER_PRESOLVE the graph
-    is first reduced exactly (pfa_mis_reduce2: degrees 0, 1 and 2 with folding, domination and, with COVER_UNCONFINED,
-    the unconfined rule, to a fixed point); the kernel is searched and its cover lifted back. A kernel with no edges is
+    is first reduced exactly (pfa_mis_reduce: degrees 0, 1 and 2 with folding, domination and the unconfined rule, to a
+    fixed point); the kernel is searched and its cover lifted back. A kernel with no edges is
     solved by the reductions alone.
     Three moves share the budget under one loop, from the greedy cover, each taking the others' better cover: the
     two-stage exchange with edge weights at zero temperature (fixed set size, one vertex dropped whenever every edge is
-    covered); Andrade, Resende and Werneck's iterated local search on the complement; and, with COVER_REGION, the Konig
-    region move on an independent set of its own: a region of 2^k vertices grown by breadth-first search around a
+    covered); Andrade, Resende and Werneck's iterated local search on the complement; and the Konig region
+    move on an independent set of its own: a region of 2^k vertices grown by breadth-first search around a
     vertex of least slack, admitting only vertices that keep it bipartite, re-solved exactly by maximum matching
     (Konig's theorem) with the rest fixed, never to a smaller set.
     With COVER_POOL = L (a power of two), between the gates of _search, the search is a tree instead (_cover_pool): L
@@ -2222,7 +2210,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     if COVER_PRESOLVE:
         counts = np.zeros(11, dtype=np.int64)
-        run = _lib.pfa_mis_reduce2(V, len(eu), eu, ev, counts, 1 if COVER_UNCONFINED else 0)
+        run = _lib.pfa_mis_reduce(V, len(eu), eu, ev, counts)
         try:
             k, ke = int(counts[0]), int(counts[1])
             ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
@@ -2241,10 +2229,8 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     return _search(V, len(eu), num_steps)(V, eu, ev, num_steps, seed, target, books)
 
 
-COVER_PHASE = 1         # 1: the region move also draws the phase step (X \ S taken, the bipartite rest solved exactly, kept
-                        # when larger), behind the structure gate; 0: off
-COVER_PHASE_XMAX = 0.031     # the structure gate: the phase step is drawn only when the odd cycle transversal X holds at most
-                             # this share of the searched graph
+COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S taken, the bipartite rest solved exactly, kept
+                             # when larger) only when the odd cycle transversal X holds at most this share of the searched graph
 
 
 def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None):
@@ -2284,36 +2270,30 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
                     lambda x: _lib.pfa_cover_take(run, x), best.copy),
              kernel(lambda: _lib.pfa_arw_counted(arw), lambda left: _lib.pfa_arw_slice(arw, left),               # the local search on the complement
                     lambda x: _lib.pfa_arw_take(arw, x), arw_best_of)]
-    region = None
-    if COVER_REGION:   # seed drawn after the other two's, so theirs do not depend on COVER_REGION
-        region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
-                                      COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
-        if COVER_PHASE:   # the structure gate, at the opening; its work is in the region's clock
-            phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))
-        region_best = np.empty(V, dtype=np.int32)
+    region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
+                                  COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
+    phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))   # the structure gate; its work is in the region's clock
+    region_best = np.empty(V, dtype=np.int32)
 
-        def region_best_of():
-            _lib.pfa_region_best(region, region_best)
-            return region_best.copy()
+    def region_best_of():
+        _lib.pfa_region_best(region, region_best)
+        return region_best.copy()
 
-        moves.append(kernel(lambda: _lib.pfa_region_counted(region), lambda left: _lib.pfa_region_slice(region, left),   # region steps
-                            lambda x: _lib.pfa_region_take(region, x), region_best_of))
+    moves.append(kernel(lambda: _lib.pfa_region_counted(region), lambda left: _lib.pfa_region_slice(region, left),   # region steps
+                        lambda x: _lib.pfa_region_take(region, x), region_best_of))
     first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
     try:   # the loop's clock: the moves' counted memory traffic, the openings included
-        size, x = _drive((int(first.sum()), first, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw)
-                          + (_lib.pfa_region_counted(region) if region is not None else 0)),
+        size, x = _drive((int(first.sum()), first, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw) + _lib.pfa_region_counted(region)),
                          moves, budget, None, target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
-        if books is not None and region is not None:
+        if books is not None:
             stats = np.zeros(128)
             _lib.pfa_region_stats(region, stats)
             books["region"] = stats
-            if COVER_PHASE:   # |X|, its share of the searched graph, and whether the step was live
-                books["phase"] = dict(x=phase_x, share=phase_x / V, live=not _lib.pfa_region_phase_dead(region))
+            books["phase"] = dict(x=phase_x, share=phase_x / V, live=not _lib.pfa_region_phase_dead(region))
     finally:
         _lib.pfa_cover_close(run)
         _lib.pfa_arw_close(arw)
-        if region is not None:
-            _lib.pfa_region_close(region)
+        _lib.pfa_region_close(region)
     return int(size), np.asarray(x, dtype=np.int32)
 
 
@@ -2323,13 +2303,12 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
     runs of _cover from the greedy cover, seeds drawn in turn, B / 2L counted work each. Then d = log2 L levels: members
     paired in order (1-2, 3-4, ...), each pair crossed by pfa_combine (the parents' common vertices plus a maximum
     independent set of their symmetric difference, never larger than either parent) and _cover run from the child for
-    (B / 2d) / (the level's merges); the runs' bests form the next level, up to the root. With COVER_POOL_BACK = s > 0
-    the best is then merged with each of the 2L - 2 members below the root, in tree order, by _cover_back.
+    (B / 2d) / (the level's merges); the runs' bests form the next level, up to the root. The best is then merged with each of the 2L - 2 members below the root, in tree order, by _cover_back.
     All runs' and crossovers' work, and the opening of the run that measures B, is counted in "spent" but not deducted
     from the runs' budgets; greedy covers and pfa_combine_open are counted nowhere, so the tree spends somewhat more than
     B. A cover of size target or smaller returns at once. books, when given, gets "pool" (L, B, the leaves' sizes, per
-    merge the parents' sizes, the child's, the run's best and the level, and with COVER_POOL_BACK the size after each
-    sweep as "back") and "spent". Returns the best cover seen."""
+    merge the parents' sizes, the child's, the run's best and the level, and the size after the
+    back sweep as "back") and "spent". Returns the best cover seen."""
     E = len(eu)
     P = int(COVER_POOL)
     assert P >= 2 and P & (P - 1) == 0, "COVER_POOL: a power of two, 2 or more"
@@ -2351,8 +2330,7 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
         size, x = _cover(V, eu, ev, num_steps, int(g.integers(1, 2**63)), target, bk, start=start, budget=b)
         if best[0] is None or size < best[0][0]:
             best[0] = (size, x)
-        if COVER_POOL_BACK > 0:
-            kept.append(np.asarray(x, dtype=np.uint8))
+        kept.append(np.asarray(x, dtype=np.uint8))
         return size, x, int(bk["spent"])
 
     def reached():
@@ -2385,8 +2363,8 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
                     break
             level = nxt
         back = None
-        if COVER_POOL_BACK > 0 and len(kept) == 2 * P - 1 and not reached():
-            bsize, bx, back, work = _cover_back(comb, best[0], kept[:2 * P - 2], int(COVER_POOL_BACK))
+        if len(kept) == 2 * P - 1 and not reached():
+            bsize, bx, back, work = _cover_back(comb, best[0], kept[:2 * P - 2])
             spent += work
             best[0] = (bsize, bx)
     finally:
@@ -2400,24 +2378,18 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
     return int(size), np.asarray(x, dtype=np.int32)
 
 
-def _cover_back(comb, best, members, sweeps):
-    """The back sweep (COVER_POOL_BACK): best = (size, cover) merged by pfa_combine (comb, opened on the same graph)
-    with each member cover in turn, each child taken as the new best (it is never larger). A sweep is one pass over the
-    members; at most `sweeps` sweeps, stopping early when one leaves the size unchanged. Returns (size, cover, the size
-    after each sweep, the merges' counted work)."""
+def _cover_back(comb, best, members):
+    """The back sweep: best = (size, cover) merged by pfa_combine (comb, opened on the same graph) with each member cover
+    in turn, each child taken as the new best (it is never larger). Returns (size, cover, [the size after the sweep], the
+    merges' counted work)."""
     size, x = int(best[0]), np.array(best[1], dtype=np.int32)
-    child, after = np.empty_like(x), []
+    child = np.empty_like(x)
     w0 = _lib.pfa_combine_counted(comb)
-    for _ in range(sweeps):
-        before = size
-        for m in members:
-            s = int(_lib.pfa_combine(comb, x, np.ascontiguousarray(m, dtype=np.int32), child))
-            assert s <= size, "the back sweep: a child larger than the best"
-            size, x, child = s, child, x
-        after.append(size)
-        if size == before:
-            break
-    return size, x, after, int(_lib.pfa_combine_counted(comb) - w0)
+    for m in members:
+        s = int(_lib.pfa_combine(comb, x, np.ascontiguousarray(m, dtype=np.int32), child))
+        assert s <= size, "the back sweep: a child larger than the best"
+        size, x, child = s, child, x
+    return size, x, [size], int(_lib.pfa_combine_counted(comb) - w0)
 
 
 def _clauses(clauses, weights):
@@ -2476,16 +2448,9 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     return int(cost), best
 
 
-SETCOVER_PRESOLVE = 1   # exact presolve before the search (mandatory columns, dominated rows, columns dominated by cost);
-                        # 0 hands the whole instance to the search
-SETCOVER_PRESOLVE_INCREMENTAL = 1   # 1: after the first pass, the domination tests read only rows and columns a removal touched;
-                                    # 0: full rescan. Both give the same kernel
-SETCOVER_PRESOLVE_FOLD = 1   # set folding (as in setcoveringsolver): a column of cost c whose rows meet exactly two others of cost c
-                             # is folded with them, and the cover unfolded after the search; 0 turns it off
-SETCOVER_PRESOLVE_VCD = 0    # vertex-cover domination (as in setcoveringsolver): a column is fixed in when a neighbour it shares a
-                             # two-column row with is covered by it and its other such neighbours; 0 turns it off
+SETCOVER_PRESOLVE = 1   # exact presolve before the search (mandatory columns, dominated rows, columns dominated by cost, and
+                        # set folding as in setcoveringsolver); 0 hands the whole instance to the search
 SETCOVER_PAIRS_UNIQUE = [0]   # count of calls whose (row, column) pairs needed np.unique (a row's ids not strictly ascending)
-SETCOVER_SWAP = 1       # 1: the exchange (setcover_swap.c) runs on kernels _setcover_gate() admits; 0 turns it off
 SETCOVER_SWAP_RHO = 2.75   # the gate: every kernel column's cost equal and the kernel's entries per row at most this
 SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the exchange runs only if its budget is at least this many times its set-up work
 SETCOVER_SWAP_SKIPPED = [0]   # count of gated-on runs whose exchange was skipped because the loop proved its cover optimal
@@ -2505,9 +2470,9 @@ def _setcover_swap_setup(km, kn, nnz):
 
 
 def _setcover_loopless(km, nnz, kc):
-    """Whether the kernel is in the no-loop band: SETCOVER_SWAP on, rows present, equal column costs, and entries per row
-    above SETCOVER_SWAP_RHO and at most SETCOVER_LOOPLESS_RHO."""
-    return bool(SETCOVER_SWAP) and km > 0 and bool(np.all(kc == kc[0])) and SETCOVER_SWAP_RHO * km < nnz <= SETCOVER_LOOPLESS_RHO * km
+    """Whether the kernel is in the no-loop band: rows present, equal column costs, and entries per row above
+    SETCOVER_SWAP_RHO and at most SETCOVER_LOOPLESS_RHO."""
+    return km > 0 and bool(np.all(kc == kc[0])) and SETCOVER_SWAP_RHO * km < nnz <= SETCOVER_LOOPLESS_RHO * km
 
 
 def _setcover_floor(km, kn, nnz, budget):
@@ -2520,9 +2485,9 @@ def _setcover_floor(km, kn, nnz, budget):
 
 
 def _setcover_gate(km, kn, nnz, kc, budget):
-    """Whether the exchange runs after the loop: SETCOVER_SWAP on, rows present, equal column costs, nnz / km at most
-    SETCOVER_SWAP_RHO, and budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up work."""
-    if not (bool(SETCOVER_SWAP) and km > 0 and bool(np.all(kc == kc[0])) and nnz <= SETCOVER_SWAP_RHO * km):
+    """Whether the exchange runs after the loop: rows present, equal column costs, nnz / km at most SETCOVER_SWAP_RHO, and
+    budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up work."""
+    if not (km > 0 and bool(np.all(kc == kc[0])) and nnz <= SETCOVER_SWAP_RHO * km):
         return False
     if int(budget) < SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, nnz):
         SETCOVER_SWAP_FLOORED[0] += 1
@@ -2530,44 +2495,21 @@ def _setcover_gate(km, kn, nnz, kc, budget):
     return True
 
 
-def _setcover_presolve(m, n, c, ri, cj, mutant=0, ordered=False):
-    """presolve.c on the incidence (ri, cj: row and column of each entry, unique pairs). Returns (kernel rows, kernel
-    columns, kernel entries (kri, kcj) in kernel numbering, the kernel columns' ids, the fixed-in mask); entries keep the
-    input's order. mutant 1 (tests only): row domination removes the dominating row. ordered: the pairs are already
-    ascending by (row, column), which saves a sort."""
-    if ordered:
-        rcol = cj.astype(np.int32)
-        o = np.argsort(cj, kind="stable")
-    else:
-        o = np.lexsort((cj, ri)); rcol = cj[o].astype(np.int32)
-        o = np.lexsort((ri, cj))
-    roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
-    crow = ri[o].astype(np.int32)
-    coff = np.zeros(n + 1, dtype=np.int32); coff[1:] = np.cumsum(np.bincount(cj, minlength=n))
-    rlive, cst, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(10)
-    _lib.pfa_scp_presolve(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), int(mutant), 1000, 256, 0.0,
-                          int(SETCOVER_PRESOLVE_INCREMENTAL), rlive, cst, st)
-    rows, cols = np.flatnonzero(rlive == 1), np.flatnonzero(cst == 1)
-    rmap = -np.ones(m, dtype=np.int64); rmap[rows] = np.arange(len(rows))
-    cmap = -np.ones(n, dtype=np.int64); cmap[cols] = np.arange(len(cols))
-    keep = (rlive[ri] == 1) & (cst[cj] == 1)
-    return len(rows), len(cols), rmap[ri[keep]], cmap[cj[keep]], cols, cst == 2
-
-
-def _setcover_presolve_rules(m, n, c, ri, cj, rules):
-    """presolve.c with rules (bit 0 set folding, bit 1 vertex-cover domination) on the incidence (ri, cj: unique pairs,
-    ascending by (row, column)). Returns _setcover_presolve's six values, kernel entries ascending by (row, column), plus
-    the folds (rows of (s, a, b), in order) for _setcover_unfold. The fixed mask may hold folded columns."""
+def _setcover_presolve(m, n, c, ri, cj, mutant=0):
+    """presolve.c on the incidence (ri, cj: unique pairs, ascending by (row, column)). Returns (kernel rows, kernel
+    columns, kernel entries (kri, kcj) in kernel numbering, ascending by (row, column), the kernel columns' ids, the
+    fixed-in mask, the folds (rows of (s, a, b), in order) for _setcover_unfold); the fixed mask may hold folded columns.
+    mutant 1 (tests only): row domination removes the dominating row."""
     rcol = cj.astype(np.int32)
     o = np.argsort(cj, kind="stable")
     roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
     crow = ri[o].astype(np.int32)
     coff = np.zeros(n + 1, dtype=np.int32); coff[1:] = np.cumsum(np.bincount(cj, minlength=n))
-    rlive, cst, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(14)
+    rlive, cst, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(13)
     flog = np.zeros(3 * (n // 2 + 1), dtype=np.int32)
     fr, fc = np.zeros(max(len(ri), 1), dtype=np.int32), np.zeros(max(len(ri), 1), dtype=np.int32)
-    _lib.pfa_scp_presolve_rules(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), 0, 1000, 256, 0.0,
-                                int(SETCOVER_PRESOLVE_INCREMENTAL), int(rules), rlive, cst, flog, fr, fc, st)
+    _lib.pfa_scp_presolve(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), int(mutant), 1000, 256, 0.0,
+                          rlive, cst, flog, fr, fc, st)
     if st[8]:
         raise RuntimeError("presolve: a row left bare")
     folds = flog[:3 * int(st[10])].reshape(-1, 3).astype(np.int64)
@@ -2614,7 +2556,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     the largest named plus one); costs one positive int per column, all ones if None. Minimises the total cost of a set
     of columns meeting every row.
     An exact presolve (SETCOVER_PRESOLVE, not counted in the budget) removes the columns every cover needs, rows another
-    row implies and columns another covers more cheaply, and folds columns (SETCOVER_PRESOLVE_FOLD). The kernel is solved
+    row implies and columns another covers more cheaply, and folds columns. The kernel is solved
     as weighted partial Max-SAT by maxsat()'s loop (a hard clause per row, a soft clause per column of its cost) and the
     cover lifted back. On a kernel _setcover_gate admits, the loop gets SETCOVER_SPLIT of the budget and the rest,
     converted by SETCOVER_RATE, goes to an exchange from the loop's cover (setcover_swap.c: Root's joint pair move with
@@ -2644,11 +2586,8 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         SETCOVER_PAIRS_UNIQUE[0] += 1
     ri, cj = pairs // n, pairs % n
     folds = np.zeros((0, 3), dtype=np.int64)
-    if SETCOVER_PRESOLVE and (SETCOVER_PRESOLVE_FOLD or SETCOVER_PRESOLVE_VCD):   # folds are undone in the lift
-        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve_rules(
-            m, n, c, ri, cj, int(bool(SETCOVER_PRESOLVE_FOLD)) | 2 * int(bool(SETCOVER_PRESOLVE_VCD)))
-    elif SETCOVER_PRESOLVE:
-        km, kn, kri, kcj, cols, fixed = _setcover_presolve(m, n, c, ri, cj, ordered=True)   # pairs are ascending and unique
+    if SETCOVER_PRESOLVE:   # pairs are ascending and unique; folds are undone in the lift
+        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(m, n, c, ri, cj)
     else:
         km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
     x = fixed.copy()
@@ -2701,7 +2640,6 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
 PROJECT_POP = 100       # the GA's population
 PROJECT_PMUT = 0.05     # the adjacent swap's probability at each position of a child
 PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second; another value gives other results
-PROJECT_LANE_TAKE = 0   # lanes (loop.c): 1, a new lane's fresh population takes the best and falls are offered across lanes; 0, neither
 
 
 def project(durations, requests, capacities, successors, num_steps: int = 50_000, seed: int = 42,
@@ -2715,7 +2653,7 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     The move is a genetic algorithm on precedence-feasible activity lists decoded by the serial schedule-generation
     scheme, alternating forward and backward generations, with forward-backward improvement on every child (see the
     README). It runs under the one loop in lanes, from the latest-finish-time list: a fresh GA opens when the newest
-    has gone as long without a fall as it took to reach its last one (PROJECT_LANE_TAKE: whether it takes the best).
+    has gone as long without a fall as it took to reach its last one; a new lane does not take the best.
     num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT.
     target: None stops at the critical-path bound; an integer lower bound the caller guarantees (e.g. PSPLIB's) stops
@@ -2833,13 +2771,13 @@ class _Project:
                     owns[i] = float(e)
                 return bool(t), int(_lib.pfa_project_work(h) - w0)
 
-            return _Move(go, take=take if k == 0 or PROJECT_LANE_TAKE else None, cut=True, own=lambda: owns[i])
+            return _Move(go, take=take if k == 0 else None, cut=True, own=lambda: owns[i])
 
         books = {}
         try:
             e, x = _drive((float(mk0), first, w.value), [lane(0)], 10**18, np.random.default_rng(seed),
                           target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
-                          end=lambda: total() >= num_steps - 1, lanes=lambda k: [lane(k)], cross=PROJECT_LANE_TAKE)
+                          end=lambda: total() >= num_steps - 1, lanes=lambda k: [lane(k)])
             info = dict(schedules=total() + 1, falls=len(books["log"]),
                         lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o)) for g, o in zip(hs, owns)])
         finally:
@@ -3180,7 +3118,7 @@ class _Locate:
         books = {}
         try:
             e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, unit=float(UFLP_UNIT * n * m), books=books,
-                          end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane, cross=0)
+                          end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lane)
             walks = []
             for g in hs:
                 b4 = np.zeros(4, dtype=np.int64); _lib.pfa_uflp_books(g, b4)

@@ -29,8 +29,8 @@
 // 2-colouring, each component from its lowest vertex; its same-colour edges covered greedily, in vertex order, by the
 // end with more of them), the phase step takes F = X \ S, pruned to an independent set in vertex order, excludes X \ F
 // and N(F), solves the rest (bipartite) exactly by a maximum matching (warm-started greedily, then Hopcroft and Karp)
-// and Konig's theorem, and takes F | I as S when it is larger. With pfa_region_set_phase(G, 1) a region step draws it
-// in place of a scale (one more value in the scale's draw).
+// and Konig's theorem, and takes F | I as S when it is larger. When drawn, it takes the place of a scale (one more
+// value in the scale's draw).
 // The structure gate: pfa_region_phase_init builds the colouring and X once (its work counted) and turns the draw on
 // only when X holds at most a given share of the vertices; otherwise the step is dead for the run.
 // Every step checks itself: R's edges join the two colours, the matching maximum, |I| = |R| - |M|, F | I independent.
@@ -45,7 +45,7 @@ typedef struct {
     int *mate, *dist, *itp, *qu, *sk;          // Hopcroft-Karp and Konig
     double regions, gains, gain_sum, plateau, same, size_sum, p_sum, rej_sum, fill_sum, local_sum, empty, abandoned, phases;
     double cls_n[REGION_NCLS], cls_gain[REGION_NCLS], cls_work[REGION_NCLS], cls_size[REGION_NCLS], cls_ab[REGION_NCLS];
-    int phase;                                 // 1: the phase step is drawn beside the scales (pfa_region_set_phase)
+    int phase;                                 // 1: the phase step is drawn beside the scales (pfa_region_phase_init)
     signed char *gcol; char *inX, *pF, *pR, *pZ;   // the phase step's colouring and transversal (built at its first step) and work arrays
     int *pmate, *pdist, *pit, *pq, *psk, *pcov;
     double xmax; int dead; long nx;            // the structure gate: dead for the run when |X| = nx > xmax V (built once)
@@ -420,9 +420,6 @@ void pfa_region_stats(const Region *G, double *out) {
         if (k < 16) out[112 + k] = G->cls_ab[k];
     }
 }
-
-// The phase step on (1) or off (0, the default).
-void pfa_region_set_phase(Region *G, int on) { G->phase = on != 0; }
 
 // One phase step, by itself (for tests and readers): returns the best cover's size after it.
 long pfa_region_phase_step(Region *G) { phase_step(G); return G->V - G->A->nbest; }

@@ -321,17 +321,17 @@ cache, that length and the one budget.
 ### Covers
 
 `pfa.cover()` finds a small vertex cover (equivalently an independent set, or a clique of the complement). A presolve
-(`COVER_PRESOLVE`) first applies KaMIS's cheap exact reductions, unconfined vertices among them (`COVER_UNCONFINED`).
+(`COVER_PRESOLVE`) first applies KaMIS's cheap exact reductions, unconfined vertices among them.
 
 - **The exchange** (`cover.c`) is NuMVC's two-stage exchange at a fixed size, with configuration checking and edge
   weights (`fw.c`). A restart or fold of its own states added nothing on this class.
 - **The second move** is Andrade, Resende and Werneck's iterated local search on the complement (`arw.c`): better than
   the exchange alone on sparse graphs, slightly worse on dense planted ones at short budgets.
-- **The region move** (`cover_region.c`, `COVER_REGION`) re-solves a bipartite region exactly by maximum matching
-  (König's theorem). Its **phase step** (`COVER_PHASE`) takes out an odd cycle transversal X and re-solves the rest,
-  drawn only where X is at most a `COVER_PHASE_XMAX` share of the graph.
-- **The tree of merges** (`COVER_POOL` leaf runs): short searches merged pairwise by an exact crossover, then
-  `COVER_POOL_BACK` sweeps of the best against the others; only on graphs of at least `COVER_POOL_MIN` vertices whose
+- **The region move** (`cover_region.c`) re-solves a bipartite region exactly by maximum matching (König's theorem).
+  Its **phase step** takes out an odd cycle transversal X and re-solves the rest, drawn only where X is at most a
+  `COVER_PHASE_XMAX` share of the graph.
+- **The tree of merges** (`COVER_POOL` leaf runs): short searches merged pairwise by an exact crossover, then one
+  sweep of the best against the others; only on graphs of at least `COVER_POOL_MIN` vertices whose
   openings (`COVER_POOL_OPEN` each) fit a `COVER_POOL_SHARE` of the budget.
 
 On a large mesh where the reductions leave little, the search reaches the proven optimum, level with KaMIS and not
@@ -359,17 +359,14 @@ Kissat-based configurations.
 ### Set covers
 
 `pfa.setcover()` solves weighted set covering. An exact presolve (`presolve.c`, `SETCOVER_PRESOLVE`) fixes the columns
-every cover needs and drops implied rows and dominated columns; `SETCOVER_PRESOLVE_INCREMENTAL` (on) re-tests only
-what a removal touched, with the same kernel as the full scan. Two of the field's exact reductions are ported: set
-folding (`SETCOVER_PRESOLVE_FOLD`, on) and vertex-cover domination (`SETCOVER_PRESOLVE_VCD`, off). The kernel is
-solved as weighted partial Max-SAT by `maxsat()`'s loop.
+every cover needs, drops implied rows and dominated columns, and folds columns (set folding, as in setcoveringsolver);
+each pass re-tests only what a removal touched. The kernel is solved as weighted partial Max-SAT by `maxsat()`'s loop.
 
 When every kernel column costs the same and rows hold at most `SETCOVER_SWAP_RHO` entries on average, the loop takes
 the `SETCOVER_SPLIT` share of the budget and the rest, converted by the fitted `SETCOVER_RATE`, goes to team Root's
 pair exchange from the loop's cover (`setcover_swap.c`). Above that, up to `SETCOVER_LOOPLESS_RHO`, no loop runs: the
 exchange starts from its own greedy cover with the whole budget. An exchange budget under `SETCOVER_SWAP_FLOOR` times
-its set-up leaves the run to the loop. `SETCOVER_SWAP = 0` turns the exchange off;
-`SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO` empties the band.
+its set-up leaves the run to the loop. `SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO` empties the band.
 
 On the hitting-set instances read, at matched counts and CPU, the covers were cheaper than team Root's solver's on one
 instance and not shown behind on the others; the search behind them is Root's move. On the dominating-set instances
@@ -383,7 +380,7 @@ beyond what was read.
 generated schedules. The state is an activity list decoded by the serial scheme; the move Hartmann's genetic algorithm
 (`project.c`, population `PROJECT_POP`, adjacent swaps at `PROJECT_PMUT`) with forward-backward improvement on every
 child and generations alternating direction. The GA runs in lanes and ends at `num_steps` schedules, the critical-path
-bound or `target`. `PROJECT_LANE_TAKE = 1` lets a new lane take the best (measured behind lanes that do not).
+bound or `target`. A new lane starts fresh, without the best.
 `PROJECT_UNIT` decodes are the nominal second, and the result depends on it. At the field's count on its largest set
 the class stands about level with the median published GA, several methods ahead; lanes lowered its deviation at the
 largest count, and the leaders there remain ahead. Those are the authors' figures at equal count, not timed alike.
@@ -508,13 +505,9 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `RUN_TAIL` | 1 | `run()`'s cold tail (`TAIL_SPAN`, `TAIL_HEAT`) |
 | `RUN_FIT` | 1 | `run()`'s budget-fitted scan (`FIT_W`, `FIT_UNDER`) |
 | `SWAP_COLD` | 0 | the cold move for exchanges of two values |
-| `COVER_PRESOLVE`, `COVER_UNCONFINED` | 1, 1 | the cover presolve; its unconfined rule |
-| `COVER_REGION`, `COVER_PHASE` | 1, 1 | the region move; its phase step |
-| `COVER_POOL`, `COVER_POOL_BACK` | 8, 1 | the tree of merges (leaf runs); its back sweeps |
-| `SETCOVER_PRESOLVE`, `SETCOVER_PRESOLVE_INCREMENTAL` | 1, 1 | the presolve; its incremental scan |
-| `SETCOVER_PRESOLVE_FOLD`, `SETCOVER_PRESOLVE_VCD` | 1, 0 | set folding; vertex-cover domination |
-| `SETCOVER_SWAP` | 1 | the pair exchange and the no-loop band |
-| `PROJECT_LANE_TAKE` | 0 | new lanes take the best |
+| `COVER_PRESOLVE` | 1 | the cover presolve |
+| `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |
+| `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
 | `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |
 
 The other settings, each described with its mechanism above: `K`, `W`, `STILL`, `PARTIAL`, `LOOP_TABLE`, `CANDIDATES`,
