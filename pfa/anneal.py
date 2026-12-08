@@ -99,6 +99,15 @@ _lib.pfa_fold_sparse_spin.argtypes = _lib.pfa_anneal_sparse_spin.argtypes[:3] + 
 _lib.pfa_fold_sparse_spin.restype = ctypes.c_double
 _lib.pfa_fold_categorical.argtypes = _lib.pfa_eliminate.argtypes[:9] + [_i32, _i32]   # two states, as rows
 _lib.pfa_fold_categorical.restype = ctypes.c_double
+_lib.pfa_labels.argtypes = [
+    ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR: row starts, columns, values (no diagonal)
+    ctypes.c_int, _f64,  # factors per variable, the factors (n x f, row by row)
+    ctypes.c_int, _i32, _f64, _i32,  # values; value of each variable, per value sums of the factors and counts (in place)
+    ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_uint64,  # sweeps (0: zero temperature, a queue), betas, seed
+    ctypes.c_int, ctypes.c_long,  # every value a candidate; the step cap of a queue
+    ctypes.POINTER(ctypes.c_double), _i32, ctypes.POINTER(ctypes.c_double),  # energy; lowest state and energy (in place)
+]
+_lib.pfa_labels.restype = ctypes.c_long
 _lib.pfa_anneal_swap.argtypes = [
     _f64_2d,  # couplings between the variables, n x n
     _f64_2d,  # table between the values, q x q
@@ -391,6 +400,8 @@ def run(
     tabu_lambda: float = 3.0,
     tabu_tenure: float = 0.25,
     start: np.ndarray | None = None,
+    labels: int | None = None,
+    factors: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Minimizes 0.5 * s @ couplings @ s + fields @ s over spins s = +-1 (or, with sizes or counts, the
@@ -432,6 +443,13 @@ def run(
     The tabu holds a variable's return to the value it left, for tabu_tenure times the mean number of steps
     between two moves of a variable at that value.
 
+    With labels, variable r takes any value x_r in 0 .. labels - 1, and the energy is
+        sum over r < s of couplings[r, s] [x_r == x_s]  +  0.5 sum over values v of |sum over r at v of factors[r]|^2
+    with factors n x f (default none): a low-rank coupling between every two variables at the same value, kept as one
+    running sum per value and factor. Modularity is couplings -A and factors the degrees over sqrt(2m) (the energy is
+    -m times the modularity, up to a constant). A move of r draws its value among its neighbours' values and one
+    unused value (every value with labels at most LABEL_ALL). Solved by levels in cycles (_run_labels).
+
     Parameters:
         couplings (np.ndarray or scipy.sparse matrix): couplings[i, j] is the coupling between spins i and j.
         fields (np.ndarray, optional): External fields (n x q with counts). Defaults to None (zero).
@@ -447,12 +465,29 @@ def run(
         start (np.ndarray, optional): A state to begin from, in the form run() returns (+-1 spins, or with counts
             the value of each variable). The scan begins from it (temperatures are still read from a random
             state), so the result is never above it in energy. Not taken with sizes. Defaults to None: random.
+        labels (int, optional): The number of values of every variable in the label form above.
+        factors (np.ndarray, optional): With labels, the n x f factors of the low-rank term. Defaults to None.
     Returns:
         np.ndarray: The lowest-energy state found: +-1 spins, or with sizes or counts the value of each variable.
     Raises:
         ValueError: If input parameters are invalid.
     """
 
+    if labels is not None:
+        if sizes is not None or counts is not None or fields is not None or start is not None:
+            raise ValueError("labels takes no sizes, counts, fields or start")
+        validate(couplings)
+        from scipy.sparse import csr_matrix
+        A = csr_matrix(couplings, dtype=np.float64)
+        A.eliminate_zeros()
+        A.sort_indices()
+        n = A.shape[0]
+        U = np.zeros((n, 0)) if factors is None else np.asarray(factors, dtype=np.float64).reshape(n, -1)
+        if int(labels) < 1:
+            raise ValueError("labels must be at least 1")
+        if num_steps < n:
+            raise ValueError("num_steps must be at least one step per variable")
+        return _run_labels(A, U, int(labels), num_steps, seed)[0].astype(np.int64)
     if counts is not None:
         if sizes is not None:
             raise ValueError("sizes and counts cannot both be given")
@@ -1578,6 +1613,147 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_l
         whole[S] = np.where(found >= 0, found - starts[:-1] + whole_starts[S], -1)
         states.append((value + offset, whole))
     return states
+
+
+LABEL_SWEEPS = 8    # a cycle after the first anneals each level for this many sweeps before its zero-temperature pass
+LABEL_LEVEL = 1     # the anneal runs on the levels from this one (0: the finest) up
+LABEL_FROM = 4.0    # that anneal runs from beta LABEL_FROM to LABEL_TO times the level's scale
+LABEL_TO = 64.0
+LABEL_ALL = 16      # with at most this many values, every value is a candidate of every move
+LABEL_SPLIT = 1     # 1: a level is coarsened by clusters within its values (_Labels.split), the coarse state at their values; 0: by its values
+LABEL_STALL = 3     # a lane ends after this many cycles in a row that do not lower its best; 0: one lane
+LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
+
+
+class _Labels:
+    """A level of a label problem: couplings A (CSR, no diagonal) and factors U (n x f), q values."""
+
+    def __init__(self, A, U, q):
+        self.A, self.U, self.q, self.n = A, np.ascontiguousarray(U, dtype=np.float64), q, A.shape[0]
+        self.ptr, self.idx = A.indptr.astype(np.int32), A.indices.astype(np.int32)
+        self.w = np.ascontiguousarray(A.data, dtype=np.float64)
+        self.scale = 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
+
+    def energy(self, x):
+        row = np.repeat(np.arange(self.n), np.diff(self.ptr))
+        same = x[row] == x[self.idx]
+        sig = np.zeros((self.q, self.U.shape[1]))
+        for j in range(self.U.shape[1]):
+            sig[:, j] = np.bincount(x, weights=self.U[:, j], minlength=self.q)
+        return 0.5 * float(self.w[same].sum()) + 0.5 * float((sig * sig).sum())
+
+    def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=0):
+        """x moved by the kernel in place: sweeps at beta b0 to b1 times the scale (sweeps > 0), or a zero-temperature
+        queue. Returns the steps; x holds the lowest state."""
+        n, f, q = self.n, self.U.shape[1], self.q
+        sig = np.zeros(q * f)
+        for j in range(f):
+            sig[j::f] = np.bincount(x, weights=self.U[:, j], minlength=q)
+        cnt = np.bincount(x, minlength=q).astype(np.int32)
+        energy, low = ctypes.c_double(0.0), ctypes.c_double(0.0)
+        best = x.copy()
+        steps = _lib.pfa_labels(n, self.ptr, self.idx, self.w, f, self.U.reshape(-1), q, x, sig, cnt, sweeps,
+                                b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)), int(q <= LABEL_ALL),
+                                cap or 64 * n, ctypes.byref(energy), best, ctypes.byref(low))
+        if sweeps > 0:
+            x[:] = best
+        return steps
+
+    def split(self, x, rng):
+        """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
+        couplings between variables at the same value only. Returns the clusters, a value per variable."""
+        row = np.repeat(np.arange(self.n), np.diff(self.ptr))
+        keep = x[row] == x[self.idx]
+        from scipy.sparse import csr_matrix
+        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n)
+        inner.scale = self.scale
+        y = np.arange(self.n, dtype=np.int32)
+        inner.move(y, rng, 0)
+        return y
+
+    def coarse(self, x):
+        """The level with each value of x one variable: couplings and factors summed over its members. Returns the
+        level and x renumbered."""
+        from scipy.sparse import csr_matrix
+        _, x = np.unique(x, return_inverse=True)
+        c = int(x.max()) + 1
+        P = csr_matrix((np.ones(self.n), (np.arange(self.n), x)), shape=(self.n, c))
+        Ac = (P.T @ self.A @ P).tocsr()
+        Ac.setdiag(0.0)
+        Ac.eliminate_zeros()
+        Ac.sort_indices()
+        Uc = np.zeros((c, self.U.shape[1]))
+        for j in range(self.U.shape[1]):
+            Uc[:, j] = np.bincount(x, weights=self.U[:, j], minlength=c)
+        return _Labels(Ac, Uc, self.q if self.q < self.n else c), x.astype(np.int32)
+
+
+def _label_cycle(top, x, rng, sweeps):
+    """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
+    then coarsened by clusters within its values (_Labels.split; without LABEL_SPLIT by its values) until nothing
+    merges; then level by level the state projected and moved again.
+    Returns the state and the steps, at every level."""
+    levels, maps, steps = [top], [], 0
+    while True:
+        p = levels[-1]
+        if sweeps and len(levels) > LABEL_LEVEL:
+            steps += p.move(x, rng, sweeps, LABEL_FROM, LABEL_TO)
+        steps += p.move(x, rng, 0)
+        if LABEL_SPLIT:
+            c, y = p.coarse(p.split(x, rng))
+            if c.n == p.n or c.n == 1:
+                break
+            z = np.empty(c.n, dtype=np.int32)
+            z[y] = np.unique(x, return_inverse=True)[1]
+            levels.append(c)
+            maps.append(y)
+            x = z
+            continue
+        c, x = p.coarse(x)
+        if c.n == p.n or c.n == 1:
+            break
+        levels.append(c)
+        maps.append(x)
+        x = np.arange(c.n, dtype=np.int32)
+    for p, m in zip(levels[-2::-1], maps[::-1]):
+        x = np.ascontiguousarray(x[m])
+        steps += p.move(x, rng, 0)
+    return x, steps
+
+
+def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0):
+    """run() with labels, on validated input; cpu_limit > 0 also ends it before a cycle that would end past that many
+    seconds of process CPU, at the last cycle's length. Cycles run in lanes: a lane's first cycle starts from every
+    variable at a value of its own (q >= n) or at random values, each later one from the lane's best state with an
+    anneal on the levels from LABEL_LEVEL up; after LABEL_STALL cycles in a row that do not lower the lane's best, a new
+    lane starts.
+    Returns the best state and its energy."""
+    rng = np.random.default_rng(seed)
+    clock = time.process_time()
+    top = _Labels(A, U, q)
+    n = top.n
+    best, low, spent, last = None, np.inf, 0, 0.0
+    lane, lane_low, stall = None, np.inf, 0
+    while best is None or (spent < num_steps and not (cpu_limit and time.process_time() - clock + last > cpu_limit)):
+        begun = time.process_time()
+        if lane is None:
+            x = np.arange(n, dtype=np.int32) if q >= n else rng.integers(0, q, n).astype(np.int32)
+        else:
+            x = lane.copy()
+        x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS)
+        spent += s
+        e = top.energy(x)
+        last = time.process_time() - begun
+        LABEL_LOG.append((time.process_time() - clock, e))
+        if lane is None or e < lane_low - 1e-9 * abs(lane_low):
+            lane, lane_low, stall = x, e, 0
+        else:
+            stall += 1
+            if LABEL_STALL and stall >= LABEL_STALL:
+                lane, lane_low, stall = None, np.inf, 0
+        if e < low:
+            best, low = x, e
+    return best, low
 
 
 def _sparse_swap_is_faster(d, n, q, pairs):

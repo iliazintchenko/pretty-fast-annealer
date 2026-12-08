@@ -1,0 +1,74 @@
+"""run() with labels: the kernel's running energy against a recount, modularity on Zachary's karate club (its optimum,
+0.4198), a proper 3-colouring of an odd cycle with every value a candidate, input refusals and determinism. No data.
+Usage: PYTHONPATH=. python tests/test_labels.py"""
+import ctypes
+
+import numpy as np
+from scipy.sparse import csr_matrix
+
+import pfa
+from pfa import anneal
+
+KARATE = [(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6), (0, 7), (0, 8), (0, 10), (0, 11), (0, 12), (0, 13), (0, 17),
+          (0, 19), (0, 21), (0, 31), (1, 2), (1, 3), (1, 7), (1, 13), (1, 17), (1, 19), (1, 21), (1, 30), (2, 3), (2, 7),
+          (2, 8), (2, 9), (2, 13), (2, 27), (2, 28), (2, 32), (3, 7), (3, 12), (3, 13), (4, 6), (4, 10), (5, 6), (5, 10),
+          (5, 16), (6, 16), (8, 30), (8, 32), (8, 33), (9, 33), (13, 33), (14, 32), (14, 33), (15, 32), (15, 33),
+          (18, 32), (18, 33), (19, 33), (20, 32), (20, 33), (22, 32), (22, 33), (23, 25), (23, 27), (23, 29), (23, 32),
+          (23, 33), (24, 25), (24, 27), (24, 31), (25, 31), (26, 29), (26, 33), (27, 33), (28, 31), (28, 33), (29, 32),
+          (29, 33), (30, 32), (30, 33), (31, 32), (31, 33), (32, 33)]
+
+
+def graph(edges, n):
+    e = np.array(edges)
+    A = csr_matrix((np.ones(2 * len(e)), (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])), shape=(n, n))
+    return A
+
+
+def modularity(A, x):
+    k = np.asarray(A.sum(axis=1)).ravel()
+    m2 = k.sum()
+    row, col = A.nonzero()
+    return (A.data[x[row] == x[col]].sum() - (np.bincount(x, weights=k) ** 2).sum() / m2) / m2
+
+
+A = graph(KARATE, 34)
+k = np.asarray(A.sum(axis=1)).ravel()
+U = (k / np.sqrt(k.sum()))[:, None]
+
+# the kernel's energy against a recount, hot sweeps and a queue
+level = anneal._Labels(-A.tocsr(), U, 34)
+rng = np.random.default_rng(3)
+for sweeps in (5, 0):
+    x = rng.integers(0, 6, 34).astype(np.int32)
+    sig = np.zeros(34)
+    sig[:] = np.bincount(x, weights=U[:, 0], minlength=34)
+    cnt = np.bincount(x, minlength=34).astype(np.int32)
+    e0 = level.energy(x)
+    energy, low, best = ctypes.c_double(e0), ctypes.c_double(np.inf), x.copy()
+    anneal._lib.pfa_labels(34, level.ptr, level.idx, level.w, 1, U.reshape(-1), 34, x, sig, cnt, sweeps, 0.5, 0.5, 7, 0,
+                           10**6, ctypes.byref(energy), best, ctypes.byref(low))
+    assert abs(energy.value - level.energy(x)) < 1e-9, (sweeps, energy.value, level.energy(x))
+    assert np.allclose(sig, np.bincount(x, weights=U[:, 0], minlength=34)) and np.array_equal(cnt, np.bincount(x, minlength=34))
+    if sweeps:
+        assert abs(low.value - level.energy(best)) < 1e-9
+print("kernel energy: ok")
+
+for seed in range(4):
+    x = pfa.run(-A, labels=34, factors=U, num_steps=20_000, seed=seed)
+    assert abs(modularity(A, x) - 0.4197896) < 1e-6, modularity(A, x)
+assert np.array_equal(pfa.run(-A, labels=34, factors=U, num_steps=20_000, seed=5),
+                      pfa.run(-A, labels=34, factors=U, num_steps=20_000, seed=5))
+print("karate: 0.4198 on 4 of 4 seeds; deterministic")
+
+C = graph([(i, (i + 1) % 9) for i in range(9)], 9)
+x = pfa.run(C, labels=3, num_steps=10_000, seed=1)
+assert all(x[i] != x[(i + 1) % 9] for i in range(9)), x
+print("odd cycle: proper 3-colouring")
+
+for bad in (dict(labels=0), dict(labels=3, fields=np.zeros(34)), dict(labels=3, sizes=np.full(34, 2))):
+    try:
+        pfa.run(-A, num_steps=20_000, **bad)
+        raise AssertionError(bad)
+    except ValueError:
+        pass
+print("refusals: ok")
