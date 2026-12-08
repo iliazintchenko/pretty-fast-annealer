@@ -390,6 +390,21 @@ _lib.pfa_steiner_work.restype = ctypes.c_uint64
 _lib.pfa_steiner_books.argtypes = [ctypes.c_void_p, _i64]
 _lib.pfa_steiner_tree.argtypes = [ctypes.c_void_p, _u8, _i32]
 _lib.pfa_steiner_tree.restype = ctypes.c_int
+# bin packing (binpack.c): the overflow tabu search at k bins, drops at zero overflow, the fold of two packings
+_lib.pfa_bin_new.argtypes = [ctypes.c_int, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+_lib.pfa_bin_new.restype = ctypes.c_void_p
+_lib.pfa_bin_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_bin_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_bin_work.restype = ctypes.c_long
+_lib.pfa_bin_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_bin_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_bin_best.restype = ctypes.c_int
+_lib.pfa_bin_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_bin_slice.restype = ctypes.c_int
+_lib.pfa_bin_fold.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int, ctypes.c_long]
+_lib.pfa_bin_fold.restype = ctypes.c_int
+_lib.pfa_bin_check.argtypes = [ctypes.c_int, _i32, ctypes.c_int, _i32]
+_lib.pfa_bin_check.restype = ctypes.c_int
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.pfa_uflp_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int]   # n, m, f, c, ord, seed, tenure
 _lib.pfa_uflp_new.restype = ctypes.c_void_p
@@ -3882,6 +3897,125 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return mk, order.astype(np.int64)
+
+
+BIN_TMIN = 10           # the tabu tenure: BIN_TMIN + U[0, BIN_TRANGE + the items scanned) iterations
+BIN_TRANGE = 20
+BIN_MOVES = 63          # 1 shift an item, 2 swap two items, 4 swap a pair of an overflowing bin for one item; 8 ties broken by the
+                        # largest gain in squared fills; 16 one overflowing bin drawn per iteration; 32 the two-bin region move
+BIN_FOLD = 1            # 1: each lane holds a second move, the fold of its packing with the run's best; 0: the tabu search alone
+BIN_LANES = 1           # 1: fresh walks open as lanes of the loop; 0: one walk
+BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
+
+
+def _bin_bound(w, C):
+    """Martello and Toth's L2: for each a in 0 .. C/2, the items above C - a each need a bin, those in (C/2, C - a] too,
+    and those in [a, C/2] fill what those leave free and then whole bins."""
+    w = np.sort(np.asarray(w, dtype=np.int64))
+    best = int(-(-int(w.sum()) // C))
+    for a in np.unique(np.concatenate(([0], w[w <= C // 2]))):
+        j1 = w > C - a
+        j2 = (w > C / 2) & ~j1
+        j3 = (w >= a) & (w <= C / 2)
+        free = int(j2.sum()) * C - int(w[j2].sum())
+        rest = int(w[j3].sum()) - free
+        best = max(best, int(j1.sum() + j2.sum()) + max(0, -(-rest // C)))
+    return best
+
+
+def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+            books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    One-dimensional bin packing: items of integer sizes 1 .. capacity into the fewest bins of that capacity.
+    A walk starts from first fit decreasing. It fixes k bins and minimises the overflow (the sum over bins of the load
+    above the capacity) by a tabu search: each iteration makes the best move (ties at random) that takes an item out of an
+    overflowing bin, by BIN_MOVES a shift of one item to another bin, a swap with a smaller item of another bin, or a
+    swap of a pair for one smaller item, ties broken by the largest gain in the sum of squared fills (best fit), the items
+    taken from one overflowing bin drawn at random; a moved item is tabu for BIN_TMIN + U[0, BIN_TRANGE + its bin's
+    items) iterations unless the move lowers the overflow below its lowest at k. When no move lowers the overflow, the
+    region move on two bins comes first: the drawn bin and another with room for its overflow, their items (at most 20)
+    split exactly by enumeration so that neither overflows, the first such bin from a random start. At zero overflow the packing is kept and the
+    lightest bin dropped (its items put back largest first where they fit fullest, else in the lightest bin), k one
+    less. This is the soft-constraint form: every item always has a bin, the capacity is the penalised constraint.
+    With BIN_FOLD each lane also holds the fold of its packing with the run's best: the bins without overflow of both,
+    fullest first, taken whole while disjoint, up to k = min(k, best - 1), the rest put back by best fit, then the
+    tabu search; the packing before the fold comes back if the fold reached neither fewer bins nor a lower overflow.
+    With BIN_LANES fresh walks (own seeds) open as lanes of the loop.
+    num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
+    many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default Martello and Toth's lower bound L2. Returns (bins, bin of each item in 0 .. bins - 1). books, a dict
+    when given, gets "bound", "spent", "log" ((work, bins) at each fall), "lanes" and "walks" (iterations, drops,
+    folds, kept folds, work, bins and overflow now per walk).
+    """
+    w = np.asarray(sizes)
+    C = int(capacity)
+    if w.ndim != 1 or w.size < 1 or w.dtype.kind not in "iu":
+        raise ValueError("sizes must be a non-empty 1-d array of integers")
+    if C < 1 or (w < 1).any() or (w > C).any() or int(w.sum()) >= 2**31:
+        raise ValueError("sizes must lie in 1 .. capacity and sum below 2^31")
+    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
+        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    n = w.size
+    wf = np.ascontiguousarray(w, dtype=np.int32)
+    bound = _bin_bound(wf, C)
+    goal = float(bound if target is None else int(target))
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def lane(k):   # a walk of seed + k * 2^32: the tabu search, and with BIN_FOLD the fold
+        h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES, int(goal))
+        hs.append(h); owns.append(np.inf)
+        i = len(hs) - 1
+
+        def out(e, x, w0):
+            bx = np.empty(n, dtype=np.int32); b = _lib.pfa_bin_best(h, bx)
+            owns[i] = min(owns[i], float(b))
+            work = int(_lib.pfa_bin_work(h) - w0)
+            return (float(b), bx, work) if b < e else (e, x, work)
+
+        def walk(e, x, rng, left):
+            w0 = _lib.pfa_bin_work(h)
+            _lib.pfa_bin_slice(h, max(1, int(left)))
+            return out(e, x, w0)
+
+        def fold(e, x, rng, left):
+            w0, left = _lib.pfa_bin_work(h), max(1, int(left))
+            if x is not None:
+                _lib.pfa_bin_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(e), left)
+            r = left - (_lib.pfa_bin_work(h) - w0)
+            if r > 0:
+                _lib.pfa_bin_slice(h, r)
+            return out(e, x, w0)
+
+        mv = [_Move(walk, cut=True, own=lambda: owns[i])]
+        if BIN_FOLD:
+            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
+        return mv
+
+    log = {}
+    try:
+        h0 = lane(0)
+        bx = np.empty(n, dtype=np.int32); b0 = _lib.pfa_bin_best(hs[0], bx)
+        e, x = float(b0), bx
+        if e > goal:
+            e, x = _drive((e, x, int(_lib.pfa_bin_work(hs[0]))), h0, int(num_steps), None, target=goal, unit=float(BIN_UNIT),
+                          books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
+                          lanes=lane if BIN_LANES else None)
+        walks = []
+        for g in hs:
+            b7 = np.zeros(7, dtype=np.int64); _lib.pfa_bin_books(g, b7)
+            walks.append(dict(zip(("iterations", "drops", "folds", "fold_kept", "work", "bins", "overflow"), map(int, b7))))
+    finally:
+        for g in hs:
+            _lib.pfa_bin_free(g)
+    x = np.ascontiguousarray(x, dtype=np.int32)
+    _, x = np.unique(x, return_inverse=True)   # bins numbered 0 .. bins - 1
+    x = np.ascontiguousarray(x, dtype=np.int32)
+    k = int(_lib.pfa_bin_check(n, wf, C, x))
+    if k != int(e):
+        raise RuntimeError(f"the best packing checks as {k} bins, the search's best {e}")
+    if books is not None:
+        books.update(bound=bound, spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
+    return k, x.astype(np.int64)
 
 
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)

@@ -1,0 +1,73 @@
+"""binpack()'s tests: optima by dynamic programming over subsets on small random instances, the lower bound, perfect
+packings, determinism for a seed and a budget, the target, validation. Every returned packing is checked here.
+Usage: PYTHONPATH=. python tests/test_binpack.py"""
+import numpy as np
+
+import pfa
+
+
+def optimum(w, C):
+    """The fewest bins: over subsets, the least (bins, load of the open bin) when the subset's items go in some order."""
+    n = len(w)
+    dp = [(0, C)] + [None] * ((1 << n) - 1)
+    for mask in range(1, 1 << n):
+        best = None
+        for i in range(n):
+            if mask >> i & 1:
+                b, l = dp[mask ^ (1 << i)]
+                c = (b, l + w[i]) if l + w[i] <= C else (b + 1, w[i])
+                if best is None or c < best:
+                    best = c
+        dp[mask] = best
+    return dp[-1][0]
+
+
+def check(w, C, k, x):
+    assert x.shape == (len(w),) and x.min() == 0 and x.max() == k - 1, "bins not numbered 0 .. k - 1"
+    loads = np.bincount(x, weights=w, minlength=k)
+    assert (loads <= C).all() and (loads > 0).all(), "a bin overflows or is empty"
+
+
+rng = np.random.default_rng(7)
+hits = runs = 0
+for n in (6, 8, 10, 12):
+    for C, lo, hi in ((100, 20, 70), (100, 10, 60), (150, 30, 100)):
+        for s in range(5):
+            w = rng.integers(lo, hi, size=n)
+            best = optimum(w.tolist(), C)
+            k, x = pfa.binpack(w, C, num_steps=20_000_000, seed=s)
+            check(w, C, k, x)
+            assert k >= best, "fewer bins than the optimum"
+            assert pfa.anneal._bin_bound(w, C) <= best, "the bound above the optimum"
+            hits += k == best; runs += 1
+assert hits == runs, f"the optimum on {hits} of {runs}"
+print(f"small instances: the optimum on {hits} of {runs}")
+
+# perfect packings: 40 bins each cut into 3 to 5 items, shuffled
+for s in range(3):
+    C, w = 1000, []
+    for _ in range(40):
+        cuts = np.sort(rng.choice(np.arange(1, C), size=rng.integers(2, 5), replace=False))
+        w += np.diff(np.concatenate(([0], cuts, [C]))).tolist()
+    w = rng.permutation(np.array(w))
+    k, x = pfa.binpack(w, C, num_steps=10**10, seed=s, cpu_limit=20)
+    check(w, C, k, x)
+    assert k == 40, f"a perfect packing of 40 bins: {k}"
+print("perfect packings: 40 bins on 3 of 3")
+
+# the same seed and budget twice; the target
+w = rng.integers(100, 500, size=120)
+a, b = pfa.binpack(w, 1000, num_steps=50_000_000, seed=3), pfa.binpack(w, 1000, num_steps=50_000_000, seed=3)
+assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
+check(w, 1000, *a)
+k, x = pfa.binpack(w, 1000, num_steps=10**12, seed=3, target=10**6)
+check(w, 1000, k, x)
+print("determinism, target: ok")
+
+for bad in ((np.array([1.5, 2.0]), 10), (np.array([0, 3]), 10), (np.array([11, 3]), 10), (np.array([], dtype=int), 10)):
+    try:
+        pfa.binpack(*bad, num_steps=10)
+    except ValueError:
+        continue
+    raise AssertionError("bad input accepted")
+print("validation: ok")

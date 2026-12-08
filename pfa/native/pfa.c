@@ -41,6 +41,7 @@
 //   fold.c                 pfa_fold_spin/sparse_spin/categorical/swap(): one state takes every lower part of another
 //   project.c              resource-constrained project scheduling: serial SGS, FBI and a genetic algorithm, pfa_project_*()
 //   flowshop.c             permutation flow shop: Taillard's insertion, the destruction-construction kick, the fold, pfa_flow_*()
+//   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
 //   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
@@ -200,6 +201,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "fold.c"
 #include "project.c"
 #include "flowshop.c"
+#include "binpack.c"
 #include "uflp.c"
 #include "steiner.c"
 #include "mip01.c"
