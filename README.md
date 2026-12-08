@@ -422,10 +422,9 @@ PFA's own join it: an exchange of two jobs' agents, a kick from the best, and di
 prices, whose bound ends the run when reached. All of it is one move of the loop (`BINARY_UNIT` a nominal second). On
 generalized assignment's hardest type, column generation with diving remains ahead where it finds a point, at equal
 CPU. With `bounds`, the variables are integers in their bounds: a variable outside 0-1 also moves one unit, to a
-bound, or by Feasibility Jump's jump (its value of least violated row weight).
-With `continuous`, flagged variables are real and move exactly. Where a variable is outside 0-1 the walk restarts from the
-best after a stall fitted to its last descent, three objective variables first made one unit cheaper (`BINARY_STALL`,
-`BINARY_KICKS`).
+bound, or by Feasibility Jump's jump (its value of least violated row weight). With `continuous`, flagged variables
+are real and move exactly. Where a variable is outside 0-1 the walk restarts from the best after a stall fitted to its
+last descent, three objective variables first made one unit cheaper (`BINARY_STALL`, `BINARY_KICKS`).
 
 ### Facility location
 
@@ -544,7 +543,8 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   hypergraph partitioning under the connectivity metric (λ − 1), k ≤ 64, every block within (1 + ε)⌈W/k⌉. A counter of
   pins per block on each net gives a move's gain in O(degree); levels by heavy-net clustering, the coarsest by
   recursive bisection, each level annealed then descended by the cold move; slack through the levels, restored at the
-  finest; V-cycles, the fold of two partitions and lanes run in the loop.
+  finest, then a minimum cut per pair of blocks on a region around their cut nets (weighted cover's Dinic); V-cycles,
+  the fold of two partitions and lanes run in the loop.
 - `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit)`: the least Steiner tree's weight and
   edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node moves, in
   lanes under the loop with a fold that joins two trees.

@@ -569,27 +569,11 @@ static void wflow_room(WFlow *F, int N, int M) {
 
 static void wflow_free(WFlow *F) { free(F->aoff); free(F->ato); free(F->rev); free(F->lev); free(F->it); free(F->qu); free(F->stk); free(F->arc); free(F->cap); }
 
-static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, const int *loff, const int *ladj, char *in) {
-    int s = n, t = n + 1, N = n + 2, M = 2 * n;
-    for (int i = 0; i < n; i++) if (side[i] == 1) M += 2 * (loff[i + 1] - loff[i]);
-    wflow_room(F, N, M);
+// Dinic on F (arcs aoff/ato/cap/rev over N nodes) from s to t, then F->lev[x] = 1 for the nodes the source reaches in
+// the residual graph (the minimum cut's source side). Returns the traversals made.
+static uint64_t wflow_cut(WFlow *F, int N, int s, int t) {
     uint64_t trav = 0;
-    int *deg = F->lev, *fill = F->it;
-    for (int x = 0; x < N; x++) deg[x] = 0;
-    for (int i = 0; i < n; i++) {
-        if (side[i] == 1) { deg[s]++; deg[i]++; for (int j = loff[i]; j < loff[i + 1]; j++) { deg[i]++; deg[ladj[j]]++; } }
-        else { deg[i]++; deg[t]++; }
-    }
-    F->aoff[0] = 0;
-    for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + deg[x];
-    for (int x = 0; x < N; x++) fill[x] = F->aoff[x];
-    #define WF_ARC(x, y, c) do { int p = fill[x]++, r = fill[y]++; F->ato[p] = y; F->cap[p] = c; F->ato[r] = x; F->cap[r] = 0; F->rev[p] = r; F->rev[r] = p; } while (0)
     const int64_t INF = INT64_MAX / 4;
-    for (int i = 0; i < n; i++) {
-        if (side[i] == 1) { WF_ARC(s, i, w[i]); for (int j = loff[i]; j < loff[i + 1]; j++) WF_ARC(i, ladj[j], INF); }
-        else WF_ARC(i, t, w[i]);
-    }
-    #undef WF_ARC
     for (;;) {   // Dinic
         for (int x = 0; x < N; x++) F->lev[x] = -1;
         int qh = 0, qt = 0; F->qu[qt++] = s; F->lev[s] = 0;
@@ -620,6 +604,31 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
         int x = F->qu[qh++];
         for (int a = F->aoff[x]; a < F->aoff[x + 1]; a++) { trav++; int y = F->ato[a]; if (F->cap[a] > 0 && !F->lev[y]) { F->lev[y] = 1; F->qu[qt++] = y; } }
     }
+    return trav;
+}
+
+static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, const int *loff, const int *ladj, char *in) {
+    int s = n, t = n + 1, N = n + 2, M = 2 * n;
+    for (int i = 0; i < n; i++) if (side[i] == 1) M += 2 * (loff[i + 1] - loff[i]);
+    wflow_room(F, N, M);
+    uint64_t trav = 0;
+    int *deg = F->lev, *fill = F->it;
+    for (int x = 0; x < N; x++) deg[x] = 0;
+    for (int i = 0; i < n; i++) {
+        if (side[i] == 1) { deg[s]++; deg[i]++; for (int j = loff[i]; j < loff[i + 1]; j++) { deg[i]++; deg[ladj[j]]++; } }
+        else { deg[i]++; deg[t]++; }
+    }
+    F->aoff[0] = 0;
+    for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + deg[x];
+    for (int x = 0; x < N; x++) fill[x] = F->aoff[x];
+    #define WF_ARC(x, y, c) do { int p = fill[x]++, r = fill[y]++; F->ato[p] = y; F->cap[p] = c; F->ato[r] = x; F->cap[r] = 0; F->rev[p] = r; F->rev[r] = p; } while (0)
+    const int64_t INF = INT64_MAX / 4;
+    for (int i = 0; i < n; i++) {
+        if (side[i] == 1) { WF_ARC(s, i, w[i]); for (int j = loff[i]; j < loff[i + 1]; j++) WF_ARC(i, ladj[j], INF); }
+        else WF_ARC(i, t, w[i]);
+    }
+    #undef WF_ARC
+    trav += wflow_cut(F, N, s, t);
     for (int i = 0; i < n; i++) in[i] = (side[i] == 1) == (F->lev[i] == 1);
     return trav + (uint64_t)M;
 }

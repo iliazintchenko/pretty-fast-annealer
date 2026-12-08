@@ -7,7 +7,8 @@
 // projection, the move log rolled back to the lowest feasible cost seen. The levels run with slack in lmax; the finest
 // state is brought back under lmax by the cheapest moves out of each overloaded block, then quenched. A cycle may be
 // restricted to one or two partitions (clusters only within a block of each): the V-cycle from the walk's best and the
-// fold of two partitions, whose coarsest takes the better parent. pfa_hp_*().
+// fold of two partitions, whose coarsest takes the better parent. Flow refinement of block pairs by a minimum cut on
+// a region (wcover.c's Dinic, included before); clusters may be kept within given communities. pfa_hp_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -32,7 +33,9 @@ typedef struct {
     uint64_t rng;
     long work;
     double b0, b1, kick, islack;
-    int sweeps, isweeps, tries, t, idle, rb, pair, cmin;
+    int sweeps, isweeps, tries, t, idle, rb, pair, cmin, rate, flow, rounds;
+    double alpha; long avgw; int *comm; WFlow F;
+    long flows, flow_falls;
     int *best; long bc;
     int *ord; long *conn; double *acc;
     int *logv, *logf; long logn, logcap;
@@ -218,10 +221,10 @@ static void restore(Hyp *H, St *s, long lmax) {
         st_move(H, s, x.v, to);
         for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1]; i++) {   // its nets' pins still in overloaded blocks, at their new gains
             int e = g->vnets[i];
-            if (g->eptr[e + 1] - g->eptr[e] > 1000) continue;
+            if (g->eptr[e + 1] - g->eptr[e] > H->rate) continue;
             for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                 int u = g->pins[p];
-                if (s->bw[s->part[u]] <= lmax) continue;
+                if (s->bw[s->part[u]] <= lmax || g->vptr[u + 1] - g->vptr[u] > H->rate) continue;
                 long gu = st_best(H, s, u, lmax, &to, 1);
                 if (to >= 0) heap_push(&h, &hn, &hc, (HE){gu, u, to});
             }
@@ -233,7 +236,7 @@ static void restore(Hyp *H, St *s, long lmax) {
 // one coarsening pass: vertices in a random order each join the neighbouring cluster of the highest rating (within the
 // same group, the cluster's weight at most cmax) until the count falls to n / 2.5. Returns the coarse hypergraph's
 // vertex of each vertex in map and the coarse hypergraph in c; 0 when it shrinks too little.
-static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
+static int coarsen(Hyp *H, HG *g, const int *grp, const int *com, long cmax, int *map, HG *c) {
     int n = g->n;
     int *cl = malloc(sizeof(int) * n), *rep = malloc(sizeof(int) * n), *touched = malloc(sizeof(int) * n);
     long *cw = malloc(sizeof(long) * n);
@@ -249,11 +252,11 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
         int nt = 0;
         for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
             int e = g->vnets[j], sz = g->eptr[e + 1] - g->eptr[e];
-            if (sz > 1000) continue;
+            if (sz > H->rate) continue;
             double r = (double)g->ew[e] / (sz - 1);
             for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                 int u = g->pins[p];
-                if (u == v || (grp && grp[u] != grp[v])) continue;
+                if (u == v || (grp && grp[u] != grp[v]) || (com && com[u] != com[v])) continue;
                 int key = cl[u] < 0 ? u : rep[cl[u]];
                 if (acc[key] == 0) touched[nt++] = key;
                 acc[key] += r;
@@ -384,10 +387,10 @@ static void cold(Hyp *H, St *s, int idle) {
             if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
             for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1]; i++) {
                 int e = g->vnets[i];
-                if (g->eptr[e + 1] - g->eptr[e] > 1000) continue;
+                if (g->eptr[e + 1] - g->eptr[e] > H->rate) continue;
                 for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                     int u = g->pins[p];
-                    if (bar[u]) continue;
+                    if (bar[u] || g->vptr[u + 1] - g->vptr[u] > H->rate) continue;
                     long gu = st_best(H, s, u, s->lmax, &to, 0);
                     if (to >= 0) heap_push(&h, &hn, &hc, (HE){gu, u, to});
                 }
@@ -499,14 +502,213 @@ static long cost_of(Hyp *H, const int *part) {
     return c;
 }
 
+// flow refinement of one pair of blocks (a, b) whose nets cut: a region of a's and b's vertices grown by breadth-first
+// search from the pair's cut nets, each side at most what the other block may take under (1 + alpha eps) ceil(W / k);
+// the rest of a is the source, the rest of b the sink. The nets with pins in the region are Lawler's two nodes and an
+// arc of the net's weight (a net touching both the rest of a and the rest of b is cut whatever the region does, and
+// left out), the region's pins joined to them both ways without limit. A minimum cut (wcover.c's Dinic) splits the
+// region: the source side's split, else the sink side's, whichever keeps both blocks under the bound; alpha halves
+// while neither does. The split is kept when it lowers the cost. Returns 1 when it did.
+static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int *rid, int *nid, int *q, int *list) {
+    HG *g = s->g;
+    long bound = s->lmax;
+    double eps = (double)H->lmax / H->avgw - 1;
+    for (double al = H->alpha; al >= 1; al /= 2) {
+        long L = (long)((1 + al * eps) * H->avgw);
+        long cap[2] = {L - s->bw[b], L - s->bw[a]}, got[2] = {0, 0};
+        int blks[2] = {a, b};
+        int R = 0;
+        for (int sd = 0; sd < 2; sd++) {   // a breadth-first region per side
+            if (cap[sd] <= 0) continue;
+            int qh = 0, qt = 0, blk = blks[sd];
+            for (int i = 0; i < ns; i++) {
+                int e = seeds[i];
+                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                    int v = g->pins[p];
+                    if (s->part[v] != blk || rid[v] >= 0 || got[sd] + g->vw[v] > cap[sd]) continue;
+                    rid[v] = R; list[R++] = v; got[sd] += g->vw[v]; q[qt++] = v;
+                }
+            }
+            while (qh < qt) {
+                int v = q[qh++];
+                for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+                    int e = g->vnets[i];
+                    if (g->eptr[e + 1] - g->eptr[e] > H->rate) continue;
+                    for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                        int u = g->pins[p];
+                        if (s->part[u] != blk || rid[u] >= 0 || got[sd] + g->vw[u] > cap[sd]) continue;
+                        rid[u] = R; list[R++] = u; got[sd] += g->vw[u]; q[qt++] = u;
+                    }
+                    H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
+                }
+            }
+        }
+        if (R == 0) return 0;
+        // the network: region vertices 0 .. R - 1, two nodes per net kept, then the source and the sink
+        int N = R, M = 0, *nets = q, nn = 0;   // q holds the nets now
+        for (int i = 0; i < R; i++) {
+            int v = list[i];
+            for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
+                int e = g->vnets[j];
+                if (nid[e] != -1) continue;
+                int hs = 0, ht = 0, in = 0;
+                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                    int u = g->pins[p];
+                    if (rid[u] >= 0) in++;
+                    else if (s->part[u] == a) hs = 1;
+                    else if (s->part[u] == b) ht = 1;
+                }
+                H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_LINE;
+                nets[nn++] = e;
+                if ((hs && ht) || (in == 1 && !hs && !ht)) { nid[e] = -2; continue; }
+                nid[e] = N; N += 2;
+                M += 2 * (1 + 2 * in + hs + ht);
+            }
+        }
+        int src = N, snk = N + 1;
+        N += 2;
+        WFlow *F = &H->F;
+        wflow_room(F, N, M);
+        int *deg = F->lev, *fill = F->it;
+        for (int x = 0; x < N; x++) deg[x] = 0;
+        for (int i = 0; i < nn; i++) {
+            int e = nets[i], x = nid[e];
+            if (x < 0) continue;
+            deg[x]++; deg[x + 1]++;
+            int hs = 0, ht = 0;
+            for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                int u = g->pins[p];
+                if (rid[u] >= 0) { deg[rid[u]] += 2; deg[x]++; deg[x + 1]++; }
+                else if (s->part[u] == a) hs = 1;
+                else if (s->part[u] == b) ht = 1;
+            }
+            if (hs) { deg[src]++; deg[x]++; }
+            if (ht) { deg[snk]++; deg[x + 1]++; }
+        }
+        F->aoff[0] = 0;
+        for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + deg[x];
+        for (int x = 0; x < N; x++) fill[x] = F->aoff[x];
+        #define HP_ARC(x, y, c) do { int p_ = fill[x]++, r_ = fill[y]++; F->ato[p_] = y; F->cap[p_] = c; F->ato[r_] = x; F->cap[r_] = 0; F->rev[p_] = r_; F->rev[r_] = p_; } while (0)
+        const int64_t INF = INT64_MAX / 4;
+        for (int i = 0; i < nn; i++) {
+            int e = nets[i], x = nid[e];
+            if (x < 0) continue;
+            HP_ARC(x, x + 1, g->ew[e]);
+            int hs = 0, ht = 0;
+            for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                int u = g->pins[p];
+                if (rid[u] >= 0) { HP_ARC(rid[u], x, INF); HP_ARC(x + 1, rid[u], INF); }
+                else if (s->part[u] == a) hs = 1;
+                else if (s->part[u] == b) ht = 1;
+            }
+            if (hs) HP_ARC(src, x, INF);
+            if (ht) HP_ARC(x + 1, snk, INF);
+        }
+        #undef HP_ARC
+        H->work += (long)wflow_cut(F, N, src, snk) * MEM_LINE;
+        // the source side's split, else the sink side's
+        long wa = s->bw[a], wb = s->bw[b], d = 0;
+        for (int i = 0; i < R; i++) {
+            int v = list[i], to = F->lev[i] == 1 ? a : b;
+            if (to != s->part[v]) d += to == a ? g->vw[v] : -g->vw[v];
+        }
+        int which = 0;
+        if (wa + d <= bound && wb - d <= bound) which = 1;
+        else {   // the nodes that reach the sink in the residual graph
+            int *mk = F->stk;
+            for (int x = 0; x < N; x++) mk[x] = 0;
+            int qh = 0, qt = 0; F->qu[qt++] = snk; mk[snk] = 1;
+            while (qh < qt) {
+                int y = F->qu[qh++];
+                for (int ar = F->aoff[y]; ar < F->aoff[y + 1]; ar++) {
+                    int x = F->ato[ar];
+                    if (!mk[x] && F->cap[F->rev[ar]] > 0) { mk[x] = 1; F->qu[qt++] = x; }
+                }
+            }
+            d = 0;
+            for (int i = 0; i < R; i++) {
+                int v = list[i], to = mk[i] ? b : a;
+                if (to != s->part[v]) d += to == a ? g->vw[v] : -g->vw[v];
+            }
+            if (wa + d <= bound && wb - d <= bound) {
+                which = 2;
+                for (int i = 0; i < R; i++) F->lev[i] = mk[i] ? 0 : 1;
+            }
+        }
+        int done = 0;
+        if (which) {
+            long before = s->cost;
+            H->logn = 0;
+            for (int i = 0; i < R; i++) {
+                int v = list[i], to = F->lev[i] == 1 ? a : b;
+                if (to != s->part[v]) { log_push(H, v, s->part[v]); st_move(H, s, v, to); }
+            }
+            if (s->cost < before) done = 1;
+            else while (H->logn > 0) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+        }
+        for (int i = 0; i < R; i++) rid[list[i]] = -1;
+        for (int i = 0; i < nn; i++) nid[nets[i]] = -1;
+        if (which) return done;
+    }
+    return 0;
+}
+
+// one round of flow refinement over the pairs of blocks that share cut nets, the heaviest pair cut first
+static void flows(Hyp *H, St *s) {
+    HG *g = s->g;
+    int k = s->k, P = k * k;
+    long *pw = calloc(P, sizeof(long));
+    int *cnt = calloc(P + 1, sizeof(int));
+    for (int e = 0; e < g->m; e++) {
+        uint64_t mk = s->mask[e];
+        if (__builtin_popcountll(mk) < 2) continue;
+        for (uint64_t x = mk; x; x &= x - 1) {
+            int a = __builtin_ctzll(x);
+            for (uint64_t y = x & (x - 1); y; y &= y - 1) { int b = __builtin_ctzll(y); cnt[a * k + b + 1]++; pw[a * k + b] += g->ew[e]; }
+        }
+    }
+    for (int i = 0; i < P; i++) cnt[i + 1] += cnt[i];
+    int *at = malloc(sizeof(int) * (P + 1)), *pn = malloc(sizeof(int) * (cnt[P] + 1));
+    memcpy(at, cnt, sizeof(int) * (P + 1));
+    for (int e = 0; e < g->m; e++) {
+        uint64_t mk = s->mask[e];
+        if (__builtin_popcountll(mk) < 2) continue;
+        for (uint64_t x = mk; x; x &= x - 1) {
+            int a = __builtin_ctzll(x);
+            for (uint64_t y = x & (x - 1); y; y &= y - 1) { int b = __builtin_ctzll(y); pn[at[a * k + b]++] = e; }
+        }
+    }
+    H->work += (long)g->m * MEM_SEQ * 4;
+    int *ord = malloc(sizeof(int) * P), no = 0;
+    for (int i = 0; i < P; i++) if (pw[i] > 0) ord[no++] = i;
+    for (int i = 1; i < no; i++) { int x = ord[i], j = i; while (j > 0 && pw[ord[j - 1]] < pw[x]) { ord[j] = ord[j - 1]; j--; } ord[j] = x; }
+    int *rid = malloc(sizeof(int) * g->n), *nid = malloc(sizeof(int) * (g->m + 1));
+    int *q = malloc(sizeof(int) * (g->n + g->m + 1)), *list = malloc(sizeof(int) * (g->n + 1));
+    for (int v = 0; v < g->n; v++) rid[v] = -1;
+    for (int e = 0; e < g->m; e++) nid[e] = -1;
+    for (int i = 0; i < no; i++) {
+        int a = ord[i] / k, b = ord[i] % k, *sd = pn + cnt[ord[i]], ns = 0;
+        for (int j = cnt[ord[i]]; j < cnt[ord[i] + 1]; j++) {   // this pair's nets still cut between a and b
+            int e = pn[j];
+            if ((s->mask[e] >> a & 1) && (s->mask[e] >> b & 1)) sd[ns++] = e;
+        }
+        if (!ns) continue;
+        rng_shuffle(&H->rng, sd, ns);
+        H->flows++;
+        H->flow_falls += flow_pair(H, s, a, b, sd, ns, rid, nid, q, list);
+    }
+    free(pw); free(cnt); free(at); free(pn); free(ord); free(rid); free(nid); free(q); free(list);
+}
+
 // one cycle of levels; with a (and b) the clusters stay within the blocks of a (and of b), and the coarsest starts from
 // a's projection, annealed from beta kick. Returns the finest state's cost (LONG_MAX if over lmax) in out.
 static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     int k = H->k;
-    HG *lv[64]; int *maps[64], *grp[64];
+    HG *lv[64]; int *maps[64], *grp[64], *cm[64];
     int L = 0;
     lv[0] = &H->g0;
     grp[0] = NULL;
+    cm[0] = H->comm;
     if (a) {
         grp[0] = malloc(sizeof(int) * H->g0.n);
         for (int v = 0; v < H->g0.n; v++) grp[0][v] = a[v] + (b ? k * b[v] : 0);
@@ -517,10 +719,15 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     while (L < 63 && lv[L]->n > goal) {
         HG *c = calloc(1, sizeof(HG));
         int *map = malloc(sizeof(int) * lv[L]->n);
-        if (!coarsen(H, lv[L], grp[L], cmax, map, c)) { free(c); free(map); break; }
+        if (!coarsen(H, lv[L], grp[L], cm[L], cmax, map, c)) { free(c); free(map); break; }
         maps[L] = map;
         lv[L + 1] = c;
         grp[L + 1] = NULL;
+        cm[L + 1] = NULL;
+        if (cm[L]) {
+            cm[L + 1] = malloc(sizeof(int) * c->n);
+            for (int v = 0; v < lv[L]->n; v++) cm[L + 1][map[v]] = cm[L][v];
+        }
         if (grp[L]) {
             grp[L + 1] = malloc(sizeof(int) * c->n);
             for (int v = 0; v < lv[L]->n; v++) grp[L + 1][map[v]] = grp[L][v];
@@ -545,16 +752,23 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         free(fp);
         anneal(H, &s, H->sweeps, H->b0, H->b1);
         if (H->idle) cold(H, &s, H->idle);
+        if (H->flow == 2 && l > 0) flows(H, &s);
     }
     restore(H, &s, H->lmax);
     anneal(H, &s, 0, H->b1, H->b1);
     if (H->idle) cold(H, &s, H->idle);
+    for (int r = 0; H->flow && r < H->rounds; r++) {   // rounds while one lowers the cost
+        long c0 = s.cost;
+        flows(H, &s);
+        if (s.cost >= c0) break;
+    }
     long c = s.over ? LONG_MAX : s.cost;
     memcpy(out, s.part, sizeof(int) * H->g0.n);
     st_free(&s);
     for (int l = 1; l <= L; l++) { hg_free(lv[l]); free(lv[l]); }
     for (int l = 0; l < L; l++) free(maps[l]);
     for (int l = 0; l <= L; l++) free(grp[l]);
+    for (int l = 1; l <= L; l++) free(cm[l]);
     free(part);
     H->cycles++;
     return c;
@@ -580,13 +794,17 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
     H->acc = calloc(n, sizeof(double));
     H->best = malloc(sizeof(int) * n);
     H->bc = LONG_MAX;
+    H->rate = 1000; H->flow = 0; H->alpha = 1;
+    long W = 0;
+    for (int v = 0; v < n; v++) W += vw[v];
+    H->avgw = (W + k - 1) / k;
     return H;
 }
 
 void pfa_hp_free(void *h) {
     Hyp *H = h;
     hg_free(&H->g0);
-    free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->logv); free(H->logf);
+    free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->logv); free(H->logf); free(H->comm); wflow_free(&H->F);
     free(H);
 }
 
@@ -598,10 +816,12 @@ long pfa_hp_best(void *h, int *out) {
     return H->bc;
 }
 
-// books: cycles, V-cycles, V-cycles that lowered the best, folds, folds that lowered the best, work
+// books: cycles, V-cycles, V-cycles that lowered the best, folds, folds that lowered the best, work, pair flows, pair
+// flows that lowered the cost
 void pfa_hp_books(void *h, int64_t *out) {
     Hyp *H = h;
     out[0] = H->cycles; out[1] = H->vcycles; out[2] = H->vfalls; out[3] = H->folds; out[4] = H->fold_falls; out[5] = H->work;
+    out[6] = H->flows; out[7] = H->flow_falls;
 }
 
 static int keep(Hyp *H, int *x, long c) {
@@ -648,3 +868,14 @@ int pfa_hp_take(void *h, const int *x, long c) {
 }
 
 long pfa_hp_cost(void *h, const int *part) { return cost_of(h, part); }
+
+// the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
+// (flow: 0 none, 1 the finest level, 2 every level but the coarsest; alpha the largest region's scale; at most rounds
+// rounds at the finest while one lowers the cost); the communities
+// clusters stay within (comm, one per vertex, or none)
+void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, const int *comm) {
+    Hyp *H = h;
+    H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds;
+    free(H->comm); H->comm = NULL;
+    if (comm) { H->comm = malloc(sizeof(int) * H->g0.n); memcpy(H->comm, comm, sizeof(int) * H->g0.n); }
+}

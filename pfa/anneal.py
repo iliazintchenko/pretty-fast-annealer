@@ -441,7 +441,8 @@ _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_W
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
-      *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I))
+      *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
+      ("set", [_V, _I, _I, _D, _I, ctypes.c_void_p]))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
@@ -5347,6 +5348,11 @@ HP_FOLD = 1             # 1: each lane holds the fold of its best with the run's
 HP_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
 HP_IDLE = 200           # each level's annealed state then descends by the cold move (best moves even at a loss, each vertex once a pass, undone after the lowest), a pass ending after this many moves without a lower cost; 0: not
 HP_UNIT = 2e9           # counted work in the loop's nominal second
+HP_RATE = 200           # nets above this many pins are not read when rating pairs, pricing neighbours or growing flow regions;
+                        # vertices on more nets are not re-priced as neighbours (priced when drawn)
+HP_FLOW = 1             # flow refinement of block pairs: 2 at every level but the coarsest, 1 at the finest, 0 none
+HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the other block may take under (1 + alpha eps) ceil(W / k)
+HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the cost
 
 
 def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None, net_weights=None, num_steps: int = 10**13,
@@ -5409,6 +5415,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     def lane(j):   # a walk of seed + j * 2^32: its cycles, and the fold with HP_FOLD
         h = _lib.pfa_hp_new(n, m, eptr, pin32, vw, ew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS, HP_ISWEEPS,
                             HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, HP_RB, HP_PAIR, HP_CMIN)
+        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), None)
         hs.append(h); owns.append(np.inf)
         i = len(hs) - 1
 
@@ -5451,9 +5458,9 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
                       piece=HP_UNIT / 16 if cpu_limit > 0 else 0, lanes=lane if HP_LANES else None)
         walks = []
         for g in hs:
-            b6 = np.zeros(6, dtype=np.int64); _lib.pfa_hp_books(g, b6)
+            b6 = np.zeros(8, dtype=np.int64); _lib.pfa_hp_books(g, b6)
             walks.append(dict(cycles=int(b6[0]), vcycles=int(b6[1]), vcycle_falls=int(b6[2]), folds=int(b6[3]),
-                              fold_falls=int(b6[4]), work=int(b6[5])))
+                              fold_falls=int(b6[4]), work=int(b6[5]), flows=int(b6[6]), flow_falls=int(b6[7])))
     finally:
         for g in hs:
             _lib.pfa_hp_free(g)
