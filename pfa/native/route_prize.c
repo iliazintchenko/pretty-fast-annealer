@@ -138,7 +138,8 @@ static void pz_split(int nc, int m, const int *order, const double *D, double li
 
 // `restarts` restarts of the loop for prizes, route()'s loop: a pool of P solutions (pool, plen, cnt persist; route
 // cycles of nc + 1 customers with the marker and m + 1 copies) by cost and diversity (par[2] > 0); a restart is a child
-// of two members (each the better of two drawn) by order crossover and the split above, or every fourth a walk biased
+// of two members (each the better of two drawn) by order crossover and the split above, or every fourth (counted from
+// par[3], the restarts made before the call) a walk biased
 // to a member's route edges, then descended; a result over the limit is descended again at ten, a hundred, ... times
 // mu (par[1] more), and a result within it offered to the pool and group-folded with every member (the unvisited as
 // one route costed by its prizes). mu is the loop's, st[0], raised by a fifth every 20 descents when fewer than par[0]
@@ -177,7 +178,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
             pool_edges(nc1, m1, pool + (long)j * n, bn);
         }
 #undef PICK
-        const int crossed = j2 >= 0 && r % 4 != 3;
+        const int crossed = j2 >= 0 && (r + (int)par[3]) % 4 != 3;
         if (crossed) pool_ox(nc1, m1, pool + (long)j * n, pool + (long)j2 * n, order, &rng, taken);
         else pfa_route_walk(nc1, x, y, K, nnw, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
         pz_split(nc, m, order, D, limit, pzc, t, pos, jend, sc, f, take);

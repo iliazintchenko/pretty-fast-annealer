@@ -3693,7 +3693,9 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     rng = np.random.default_rng(seed)
     t0 = time.process_time()
     stop = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
-    _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng, end=stop)
+    if cpu_limit > 0:   # the limit, read after every restart, bounds the restarts: the pool grows as they are made
+        problem.made = 0
+    _drive((np.inf, None, 0), [_Move(_pool_step(problem, 1 if cpu_limit > 0 else min(10, num_steps)))], num_steps, rng, end=stop)
     return problem.best()
 
 
@@ -3733,12 +3735,19 @@ class _Top:
         self.n = n = nc + m + 2
         self.pool, self.plen = np.zeros(self.P * n, dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, ROUTE_DIVERSE], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, ROUTE_DIVERSE, 0.0], dtype=np.float64)
         self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
+        self.made = None   # restarts made so far, when the pool grows with them
 
     def loop(self, restarts, rng):
+        P = self.P   # growing: the members fitted to the restarts made, as num_steps fits them (slots past P stay empty)
+        if self.made is not None:
+            if ROUTE_FIT:
+                P = int(min(self.P, max(ROUTE_FIT_MIN, self.made // ROUTE_FIT)))
+            self.par[3] = self.made % 4
+            self.made += restarts
         return _lib.pfa_top_loop(self.nc, self.m, self.x, self.y, self.K, self.nn, self.nnw, restarts, int(rng.integers(1, 2**63)),
-                                 WALK_SHARE, self.P, self.pool, self.plen, self.cnt, self.D, self.Dg, self.tw, self.pz,
+                                 WALK_SHARE, P, self.pool, self.plen, self.cnt, self.D, self.Dg, self.tw, self.pz,
                                  self.par, self.st)
 
     def best(self):
