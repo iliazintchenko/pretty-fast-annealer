@@ -171,7 +171,7 @@ _lib.pfa_tour_ipt.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32
 _lib.pfa_tour_ipt.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
-                                ctypes.c_void_p, ctypes.c_int]
+                                ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64]
 _lib.pfa_route_loop.restype = ctypes.c_int
 # the relink restart, resumable at a count of its clock (shop_loop.c): n, m, the operations' machines and durations,
 # the long search's cutoff, the pool's size, the pool, its makespans, its distances
@@ -2129,11 +2129,16 @@ class _Tour:
 
 
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
-ROUTE_POOL = 24         # the loop's pool of solutions
+ROUTE_POOL = 40         # the loop's pool of solutions
 ROUTE_FLEET = 1.3       # depot copies: ceil(ROUTE_FLEET * total demand / capacity) + 3, the fleet the routes may use
 ROUTE_REPAIR = 2        # an infeasible result's repairs after the one at ten times the penalty, each at ten times the last
 ROUTE_SECOND = 1        # 1: the descent's pass with the empty routes is made also when its first pass moved nothing
 ROUTE_COMPACT = 1       # the descent reads integer distances below 2^15 from a 16-bit copy of the matrix (the same values)
+ROUTE_TARGET = 0.2      # > 0: the penalty adapted by the loop towards this share of descents ending within the capacity
+ROUTE_REPAIRED = 0.5    # the share of the results over the capacity that are repaired
+ROUTE_FOLDS = 0         # folds by edge assembly per restart: 2 into the best and the parent, 1 the best only, 0 none
+ROUTE_INFEASIBLE = 25   # the infeasible pool's size: results over the capacity kept as parents
+ROUTE_DIVERSE = 1       # 1: a full pool keeps its members by cost and diversity (Vidal's biased fitness)
 
 
 def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
@@ -2142,9 +2147,10 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     Capacitated vehicle routes: points (n x 2 coordinates, the depot first), demands (n, zero at the depot) and the
     capacity of a vehicle; the routes of least total length, each from the depot and back with load at most the
     capacity, every customer on one route, the number of routes free. Kernel: local search with relocate, swap, 2-opt,
-    2-opt* and SWAP* over each customer's nearest customers, at zero temperature, excess load penalised. Loop: a pool;
-    restarts are children of two members (ordered crossover then Split) or walks biased to a member, each descended and
-    folded by edge assembly into the best and the member; members are kept by the share of their uses after which the best fell.
+    2-opt* and SWAP* over each customer's nearest customers, at zero temperature, excess load penalised, the penalty
+    adapted by the loop (ROUTE_TARGET). Loop: a pool of feasible solutions kept by cost and diversity and one of
+    infeasible ones; restarts are children of two members (ordered crossover then Split) or walks biased to a member,
+    each descended, half of those over the capacity repaired, and group-folded with every member.
     num_steps is the budget in restarts. rounding: None for Euclidean distances, "nint" for CVRPLIB's rounded distances,
     "ceil" for CEIL_2D. Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
@@ -2189,11 +2195,16 @@ class _Routes:
         self.P = ROUTE_POOL
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_FOLDS, ROUTE_INFEASIBLE, ROUTE_DIVERSE], dtype=np.float64)
+        self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
+        PI = max(ROUTE_INFEASIBLE, 1)
+        self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
 
     def loop(self, restarts, rng):
         return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.lam, self.K, self.nn,
                                    restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None if self.D is None else self.D.ctypes.data,
-                                   ROUTE_REPAIR, None if self.D16 is None else self.D16.ctypes.data, ROUTE_SECOND)
+                                   ROUTE_REPAIR, None if self.D16 is None else self.D16.ctypes.data, ROUTE_SECOND,
+                                   self.par, self.st, self.ipool, self.ilen, self.iex)
 
     def best_routes(self):
         n = self.nc + self.m

@@ -162,6 +162,69 @@ static void pool_offer(int P, int nc, int m, int *pool, double *plen, const int 
 
 static int pool_best(int P, const double *plen) { int b = 0; for (int i = 1; i < P; i++) if (plen[i] < plen[b]) b = i; return b; }
 
+// the route neighbours of each customer in the cycle t, -1 at the depot, into bn (2 per customer)
+static void pool_edges(int nc, int m, const int *t, int *bn);
+
+// The pool by cost and diversity (Vidal's biased fitness): with the newcomer the P + 1 solutions are ranked by cost and
+// by their mean broken-pairs distance to their 5 nearest; the one of the worst rank of cost plus (1 - 4 / (P + 1)) times
+// rank of distance leaves (the best by cost never). A newcomer at distance 0 from a member, or of a member's length, is
+// not taken. The members' route neighbours (mb, 2 nc each) and their distances (D, P x P) are kept by the offers.
+typedef struct { int *mb, *nb; double *D, *dn; } DivPool;
+
+static double pool_dist(int nc, const int *a, const int *b) {   // the share of a's route edges (customer to its successor) not in b
+    int d = 0;
+    for (int c = 0; c < nc; c++) { const int s = a[2 * c + 1]; d += s != b[2 * c] && s != b[2 * c + 1]; }
+    return (double)d / nc;
+}
+
+static void div_open(DivPool *V, int P, int nc, int m, const int *pool, const double *plen) {
+    const int n = nc + m;
+    V->mb = malloc(sizeof(int) * 2L * nc * P); V->nb = malloc(sizeof(int) * 2 * nc);
+    V->D = malloc(sizeof(double) * P * P); V->dn = malloc(sizeof(double) * (P + 1));
+    for (int i = 0; i < P; i++) if (plen[i] < INFINITY) pool_edges(nc, m, pool + (long)i * n, V->mb + 2L * nc * i);
+    for (int i = 0; i < P; i++) for (int j = i + 1; j < P; j++)
+        if (plen[i] < INFINITY && plen[j] < INFINITY) V->D[i * P + j] = V->D[j * P + i] = pool_dist(nc, V->mb + 2L * nc * i, V->mb + 2L * nc * j);
+}
+static void div_close(DivPool *V) { free(V->mb); free(V->nb); free(V->D); free(V->dn); }
+
+// the mean of the `close` least of row (len entries, entry skip left out)
+static double div_near(const double *row, int len, int skip, int close) {
+    double s = 0.0, last = -1.0; int taken = 0;
+    while (taken < close) {
+        double lo = INFINITY; int cntlo = 0;
+        for (int j = 0; j < len; j++) if (j != skip && row[j] > last) { if (row[j] < lo) { lo = row[j]; cntlo = 1; } else if (row[j] == lo) cntlo++; }
+        int k = cntlo < close - taken ? cntlo : close - taken;
+        s += k * lo; taken += k; last = lo;
+    }
+    return s / close;
+}
+
+static void pool_offer_div(DivPool *V, int P, int nc, int m, int *pool, double *plen, const int *t, double len, int *cnt) {
+    const int n = nc + m;
+    int slot = -1;
+    for (int i = 0; i < P; i++) if (fabs(plen[i] - len) < 1e-9) return;
+    pool_edges(nc, m, t, V->nb);
+    for (int i = 0; i < P; i++) if (plen[i] < INFINITY) { V->dn[i] = pool_dist(nc, V->nb, V->mb + 2L * nc * i); if (V->dn[i] == 0.0) return; }
+    for (int i = 0; i < P && slot < 0; i++) if (plen[i] == INFINITY) slot = i;
+    if (slot < 0) {   // full: the P + 1 by biased fitness, the newcomer at index P
+        const int N = P + 1, close = P < 5 ? P : 5;
+        double div[N], bf[N], cost[N], row[N];
+        for (int i = 0; i < N; i++) {
+            for (int j = 0; j < N; j++) row[j] = i == P ? (j < P ? V->dn[j] : 0.0) : j == P ? V->dn[i] : V->D[i * P + j];
+            div[i] = div_near(row, N, i, close); cost[i] = i < P ? plen[i] : len;
+        }
+        for (int i = 0; i < N; i++) { int r = 0; for (int j = 0; j < N; j++) r += cost[j] < cost[i] || (cost[j] == cost[i] && j < i); bf[i] = (double)r / (N - 1); }
+        for (int i = 0; i < N; i++) { int r = 0; for (int j = 0; j < N; j++) r += div[j] > div[i] || (div[j] == div[i] && j < i); bf[i] += (1.0 - 4.0 / N) * r / (N - 1); }
+        int best = 0; for (int i = 1; i < N; i++) if (cost[i] < cost[best]) best = i;
+        int worst = -1; for (int i = 0; i < N; i++) if (i != best && (worst < 0 || bf[i] > bf[worst])) worst = i;
+        if (worst == P) return;
+        slot = worst;
+    }
+    plen[slot] = len; memcpy(pool + (long)slot * n, t, sizeof(int) * n); cnt[2 * slot] = cnt[2 * slot + 1] = 0;
+    memcpy(V->mb + 2L * nc * slot, V->nb, sizeof(int) * 2 * nc);
+    for (int i = 0; i < P; i++) if (i != slot && plen[i] < INFINITY) V->D[slot * P + i] = V->D[i * P + slot] = V->dn[i];
+}
+
 // Vidal's ordered crossover on the customer orders of two cycles: a random stretch of a, the rest in b's order
 static void pool_ox(int nc, int m, const int *a, const int *b, int *order, uint64_t *rng, unsigned char *taken) {
     const int n = nc + m;
@@ -284,10 +347,34 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
 // calls. Returns the restarts after which the best changed.
 // repair: the repairs of an infeasible result after the one at ten times the penalty, each at ten times the last.
 // d16: dist in 16 bits for the descent, or NULL (see LS). second: 1, the descent's second pass with the empty routes always made.
+// The infeasible pool (PI members, PI = par[3] > 0): a result still over the capacity after its descent is offered to it
+// (a clone, the same length and excess, is not; when full it replaces the member of the highest penalised cost if lower);
+// parents are drawn from both pools. par[1]: the share of such results repaired (1 all). par[2]: the folds by edge
+// assembly per restart (2 into the best and the member, 1 the best only, 0 none). par[0] > 0: the penalty is the loop's,
+// st[0], and every 100 restarts it is raised by a fifth when fewer than par[0] - 0.05 of the descents ended within the
+// capacity and lowered by 15 per cent when more than par[0] + 0.05 did (st[1], st[2]: those descents, all descents).
+static void ipool_offer(int PI, int n, int *ipool, double *ilen, double *iex, const int *t, double len, double ex, double lam) {
+    int slot = -1;
+    for (int i = 0; i < PI; i++) {
+        if (ilen[i] == INFINITY) { if (slot < 0 || ilen[slot] < INFINITY) slot = i; continue; }
+        if (fabs(ilen[i] - len) < 1e-9 && iex[i] == ex) return;
+        if (slot >= 0 && ilen[slot] == INFINITY) continue;
+        if (slot < 0 || ilen[i] + lam * iex[i] > ilen[slot] + lam * iex[slot]) slot = i;
+    }
+    if (ilen[slot] < INFINITY && ilen[slot] + lam * iex[slot] <= len + lam * ex) return;
+    ilen[slot] = len; iex[slot] = ex; memcpy(ipool + (long)slot * n, t, sizeof(int) * n);
+}
+
 int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                    int K, const int *nn, int restarts, uint64_t seed, double share, int P, int *pool, double *plen, int *cnt, const double *dist,
-                   int repair, const short *d16, int second) {
-    const int n = nc + m, PT = P;
+                   int repair, const short *d16, int second, const double *par, double *st, int *ipool, double *ilen, double *iex) {
+    const int n = nc + m, PT = P, PI = (int)par[3], folds = (int)par[2];
+    const double target = par[0], rshare = par[1];
+    double lam = target > 0 ? st[0] : lambda;
+    const int diverse = par[4] > 0;   // the pool by cost and diversity
+    DivPool V;
+    if (diverse) div_open(&V, P, nc, m, pool, plen);
+#define offer(P_, nc_, m_, pool_, plen_, t_, l_, cnt_) (diverse ? pool_offer_div(&V, P_, nc_, m_, pool_, plen_, t_, l_, cnt_) : pool_offer(P_, nc_, m_, pool_, plen_, t_, l_, cnt_))
     int *order = malloc(sizeof(int) * nc), *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n), *bn = malloc(sizeof(int) * 2 * nc);
     unsigned char *taken = malloc(nc), *used = malloc(PT);   // used: the members this restart served in
     double *was = malloc(sizeof(double) * PT);
@@ -298,53 +385,72 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     double len, ex, lc, exc;
     long mv;
     for (int r = 0; r < restarts; r++) {
-        int filled = 0;
+        int filled = 0, ifilled = 0;
         for (int i = 0; i < PT; i++) filled += plen[i] < INFINITY;
-        const int b = pool_best(PT, plen);
+        for (int i = 0; i < PI; i++) ifilled += ilen[i] < INFINITY;
+        const int b = pool_best(PT, plen), all = filled + ifilled;
         const double best0 = plen[b];
         int j = -1, j2 = -1;
         for (int i = 0; i < PT; i++) { was[i] = plen[i]; used[i] = 0; }
-#define PICK(out) { int pick = (int)((rng_next(&rng) >> 33) % (uint64_t)filled); for (int i = 0; i < PT; i++) if (plen[i] < INFINITY && pick-- == 0) { out = i; break; } }
+        // members 0 .. PT - 1 the pool's, PT .. PT + PI - 1 the infeasible pool's, at their penalised cost
+#define PCOST(i) ((i) < PT ? plen[i] : ilen[(i) - PT] + lam * iex[(i) - PT])
+#define PMEM(i) ((i) < PT ? pool + (long)(i) * n : ipool + (long)((i) - PT) * n)
+#define PICK(out) { int pick = (int)((rng_next(&rng) >> 33) % (uint64_t)all); for (int i = 0; i < PT + PI; i++) if (PCOST(i) < INFINITY && pick-- == 0) { out = i; break; } }
         if (filled) {   // two parents, each the better by cost of two drawn
-            PICK(j); { int alt = j; PICK(alt); if (plen[alt] < plen[j]) j = alt; }
-            if (filled >= 2) { do { PICK(j2); int alt = j2; PICK(alt); if (plen[alt] < plen[j2]) j2 = alt; } while (j2 == j); }
-            pool_edges(nc, m, pool + (long)j * n, bn);
+            PICK(j); { int alt = j; PICK(alt); if (PCOST(alt) < PCOST(j)) j = alt; }
+            if (all >= 2) { do { PICK(j2); int alt = j2; PICK(alt); if (PCOST(alt) < PCOST(j2)) j2 = alt; } while (j2 == j); }
+            pool_edges(nc, m, PMEM(j), bn);
         }
 #undef PICK
         const int crossed = j2 >= 0 && r % 4 != 3;
-        if (crossed) pool_ox(nc, m, pool + (long)j * n, pool + (long)j2 * n, order, &rng, taken);
+        if (crossed) pool_ox(nc, m, PMEM(j), PMEM(j2), order, &rng, taken);
         else pfa_route_walk(nc, x, y, K, nn, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
-        pfa_route_split(nc, m, x, y, round_mode, demand, Q, lambda, order, t);
-        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lambda, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed ? bn : NULL, dist, d16, second);
-        for (double f = 10; ex > 0 && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lambda, K, nn, t, &len, &ex, &mv, NULL, dist, d16, second);
+#undef PMEM
+#undef PCOST
+        pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t);
+        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed ? bn : NULL, dist, d16, second);
+        if (target > 0) {   // the penalty, the loop's: towards the target share of descents within the capacity
+            st[1] += ex == 0; st[2] += 1;
+            if (st[2] >= 100) {
+                const double f = st[1] / st[2];
+                if (f < target - 0.05) { st[0] *= 1.2; if (st[0] > 1e5) st[0] = 1e5; }
+                else if (f > target + 0.05) { st[0] *= 0.85; if (st[0] < 0.1) st[0] = 0.1; }
+                st[1] = st[2] = 0;
+            }
+        }
+        if (ex > 0 && PI > 0) ipool_offer(PI, n, ipool, ilen, iex, t, len, ex, lam);
+        if (ex > 0 && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
+            for (double f = 10; ex > 0 && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, t, &len, &ex, &mv, NULL, dist, d16, second);
         if (ex == 0) {
-            if (filled) {   // the fold into the best and into the member
+            if (filled && folds > 0) {   // the fold into the best and into the member
                 used[b] = 1;
-                int partners[2] = {b, j}, np = j == b ? 1 : 2;
+                int partners[2] = {b, j}, np = j == b || j >= PT || folds < 2 ? 1 : 2;
                 for (int q = 0; q < np; q++) {
-                    const int *par = pool + (long)partners[q] * n;
-                    double c = pfa_route_fold(nc, m, x, y, round_mode, demand, Q, lambda, par, t, child, rng_next(&rng), dist);
+                    const int *par_ = pool + (long)partners[q] * n;
+                    double c = pfa_route_fold(nc, m, x, y, round_mode, demand, Q, lam, par_, t, child, rng_next(&rng), dist);
                     if (c == INFINITY) continue;
-                    pool_edges(nc, m, par, bn);
-                    pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lambda, K, nn, child, &lc, &exc, &mv, bn, dist, d16, second);
-                    for (double f = 10; exc > 0 && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lambda, K, nn, child, &lc, &exc, &mv, NULL, dist, d16, second);
-                    if (exc == 0) pool_offer(P, nc, m, pool, plen, child, lc, cnt);
+                    pool_edges(nc, m, par_, bn);
+                    pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, child, &lc, &exc, &mv, bn, dist, d16, second);
+                    for (double f = 10; exc > 0 && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, child, &lc, &exc, &mv, NULL, dist, d16, second);
+                    if (exc == 0) offer(P, nc, m, pool, plen, child, lc, cnt);
                 }
             }
-            pool_offer(P, nc, m, pool, plen, t, len, cnt);
+            offer(P, nc, m, pool, plen, t, len, cnt);
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
                 for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
                     int tk, gr; const double pl = plen[i];
                     double c = route_gfold(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr);
-                    if (tk && c < fmin(pl, len) - 1e-9) { used[i] = 1; pool_offer(P, nc, m, pool, plen, child, c, cnt); }
+                    if (tk && c < fmin(pl, len) - 1e-9) { used[i] = 1; offer(P, nc, m, pool, plen, child, c, cnt); }
                 }
         }
         const int fell = plen[pool_best(PT, plen)] < best0 - 1e-9;
         improved += fell;
-        if (j >= 0) used[j] = 1;
-        if (j2 >= 0) used[j2] = 1;
+        if (j >= 0 && j < PT) used[j] = 1;
+        if (j2 >= 0 && j2 < PT) used[j2] = 1;
         for (int i = 0; i < PT; i++) if (used[i] && plen[i] == was[i]) { cnt[2 * i]++; cnt[2 * i + 1] += fell; }   // a member replaced in the restart has left
     }
+#undef offer
+    if (diverse) div_close(&V);
     free(order); free(t); free(child); free(bn); free(taken); free(used); free(was);
     return improved;
 }
