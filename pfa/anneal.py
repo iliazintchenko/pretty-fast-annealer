@@ -2458,6 +2458,8 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
 COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
 COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce) and searches only the kernel; 0: no presolve
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
+COVER_YIELD = 2         # a move of cover()'s loop that has never lowered the best, after this many slices and while another
+                        # move has, counts as stalled: the loop gives its time to the others until the best falls; 0: never
 COVER_POOL = 8          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: one run
 COVER_POOL_MIN = 2000   # the lower gate: the tree only on a graph searched of at least this many vertices
 COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted work per vertex of the graph searched
@@ -2570,18 +2572,29 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
     budget = int(num_steps) * _lib.pfa_cover_step_work(run) if budget is None else int(budget)
 
+    led = [0]   # how many moves have lowered the best (COVER_YIELD)
+
     def kernel(counted, slice_, take, best_of):   # a resumable kernel, cut into the slices the loop gives it
+        slices, fell = [0], [0]
+
         def step(size, x, rng, left):
             w0 = counted()
             b = slice_(int(left))
             work = counted() - w0
+            slices[0] += 1
+            if b < size:
+                led[0] += fell[0] == 0
+                fell[0] += 1
             return (b, best_of(), work) if b < size else (size, x, work)
+
+        def stalled():   # COVER_YIELD: never a lower best of its own in that many slices, while another move has made one
+            return fell[0] == 0 and slices[0] >= COVER_YIELD and led[0] > 0
 
         def taken(size, x, rng):
             w0 = counted()
             t = take(x)
             return t, counted() - w0
-        return _Move(step, take=taken, cut=True)
+        return _Move(step, take=taken, cut=True, stalled=stalled if COVER_YIELD > 0 else None)
 
     def arw_best_of():
         _lib.pfa_arw_best(arw, arw_best)
