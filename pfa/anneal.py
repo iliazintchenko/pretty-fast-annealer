@@ -2823,6 +2823,8 @@ COVER_POOL = 8          # L (a power of two): the search is a tree of exact merg
 COVER_POOL_MIN = 2000   # the lower gate: the tree only on a graph searched of at least this many vertices
 COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted work per vertex of the graph searched
 COVER_POOL_SHARE = 0.25 # the upper gate: the tree only when its 2L - 1 openings fit this share of the budget
+COVER_POOL_LEAF = 65536 # the fit: L grows (doubling, up to COVER_POOL_MAX) while each leaf keeps this much counted work
+COVER_POOL_MAX = 32     # per vertex of the graph searched; 0: L is COVER_POOL
 
 
 def _cover_tree_step(V, E):
@@ -2981,7 +2983,8 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
 
 def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
     """cover()'s search as a tree of exact merges (COVER_POOL = L, a power of two, at least 2), called between
-    _search's gates. The budget B is _cover's (num_steps times one exchange step's work at the greedy cover). Leaves: L
+    _search's gates. The fit: L doubles, up to COVER_POOL_MAX, while each leaf would keep COVER_POOL_LEAF counted work
+    per vertex. The budget B is _cover's (num_steps times one exchange step's work at the greedy cover). Leaves: L
     runs of _cover from the greedy cover, seeds drawn in turn, B / 2L counted work each. Then d = log2 L levels: members
     paired in order (1-2, 3-4, ...), each pair crossed by pfa_combine (the parents' common vertices plus a maximum
     independent set of their symmetric difference, never larger than either parent) and _cover run from the child for
@@ -2994,7 +2997,6 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
     E = len(eu)
     P = int(COVER_POOL)
     assert P >= 2 and P & (P - 1) == 0, "COVER_POOL: a power of two, 2 or more"
-    d = P.bit_length() - 1
     g = np.random.default_rng(seed)
     greedy, w = np.empty(V, dtype=np.int32), np.ones(E, dtype=np.uint64)
     _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
@@ -3005,6 +3007,9 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None):
         spent = int(_lib.pfa_cover_counted(run))
     finally:
         _lib.pfa_cover_close(run)
+    while COVER_POOL_MAX and 2 * P <= COVER_POOL_MAX and budget // (4 * P) >= COVER_POOL_LEAF * V:   # the fit
+        P *= 2
+    d = P.bit_length() - 1
     log, best, kept = [], [None], []
 
     def one(start, b):
