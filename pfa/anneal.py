@@ -185,6 +185,9 @@ _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
                                 ctypes.c_void_p, ctypes.c_int]
 _lib.pfa_route_loop.restype = ctypes.c_int
+_lib.pfa_top_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_double,
+                              ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64]
+_lib.pfa_top_loop.restype = ctypes.c_int
 _lib.pfa_pair_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, _i32, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, ctypes.c_int,
                                _f64, _f64, _i32, _f64, _f64, _f64, _f64, ctypes.c_double]
@@ -3569,6 +3572,99 @@ class _Arcs(_Routes):
             out.append([tuple(int(z) for z in (self.ends[c - 1] if o == 0 else self.ends[c - 1][::-1])) for c, o in zip(r, ori)])
         return out
 
+
+def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num_steps: int = 1000, seed: int = 42,
+        end: int = 0, cpu_limit: float = 0.0) -> tuple[float, list[list[int]]]:
+    """
+    Team orienteering: points (n x 2 coordinates, the start first), a score per point and `vehicles` routes, each from
+    the start to the end point (index `end`, 0: the start) of Euclidean length at most `limit`; the routes visiting
+    customers (each at most once) of greatest total score. route()'s machinery (route_prize.c): a customer may be
+    unvisited; the descent's moves are route()'s on the visited customers plus insert, remove and replace-in-place of
+    an unvisited customer; a route's length over the limit is penalised as time warp under a penalty steered by the
+    loop (ROUTE_TARGET); the loop, its pool by cost and diversity and its group fold are route()'s (the unvisited one
+    more route, costed by their scores); children by order crossover and the split of a giant tour into saturated
+    routes (Bouly et al.'s; an import). num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that
+    many CPU seconds. Returns (the total score, the routes as lists of point indices in visiting order).
+    """
+    points = np.ascontiguousarray(points, dtype=np.float64)
+    scores = np.asarray(scores, dtype=np.float64)
+    if points.ndim != 2 or points.shape[1] != 2 or len(scores) != len(points) or not 0 <= end < len(points) or vehicles < 1:
+        raise ValueError("points must be n x 2 coordinates with a score each, end an index into them, vehicles >= 1")
+    if (scores < 0).any() or limit < 0:
+        raise ValueError("scores and the limit must be nonnegative")
+    problem = _Top(points, scores, int(vehicles), float(limit), end, restarts=num_steps)
+    if problem.nc == 0:
+        return 0.0, [[] for _ in range(vehicles)]
+    rng = np.random.default_rng(seed)
+    t0 = time.process_time()
+    stop = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
+    _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng, end=stop)
+    return problem.best()
+
+
+class _Top:
+    """top()'s problem as pfa_top_loop sees it: the customers that fit alone (0 .. nc - 1, ids into points in cust),
+    the marker nc, the depot last in x and y; D the distances, the depot first (its row from the start, its column to the
+    end), Dg D with the marker last."""
+
+    def __init__(self, points, scores, m, limit, end, restarts):
+        d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
+        others = np.array([i for i in range(1, len(points)) if i != end], dtype=np.int64)
+        ds, de = d[0, others], d[others, end]
+        self.cust = cust = others[(ds + de <= limit) & (scores[others] > 0)]   # the customers some route can visit alone
+        self.points, self.scores, self.m, self.limit, self.end, self.d = points, scores, m, limit, end, d
+        self.nc = nc = len(cust)
+        if nc == 0:
+            return
+        ds, de, dd = d[0, cust], d[cust, end], d[np.ix_(cust, cust)]
+        p = scores[cust]
+        u = np.unique(p)
+        step = min(u[0], np.diff(u).min()) if len(u) > 1 else u[0]   # the least score or difference of scores
+        self.W = W = (m * limit + 1.0) / step   # that step outweighs every route's length
+        D = np.zeros((nc + 1, nc + 1)); D[1:, 1:] = dd; D[0, 1:] = ds; D[1:, 0] = de
+        Dg = np.zeros((nc + 2, nc + 2)); Dg[:nc + 1, :nc + 1] = D
+        self.D, self.Dg = (np.ascontiguousarray(a.reshape(-1)) for a in (D, Dg))
+        self.tw = np.ascontiguousarray(np.tile([0.0, limit, 0.0], nc + 1))
+        self.pz = np.ascontiguousarray(np.concatenate([W * p, [0.0]]))
+        self.x = np.ascontiguousarray(np.concatenate([points[cust, 0], [points[0, 0]]]))
+        self.y = np.ascontiguousarray(np.concatenate([points[cust, 1], [points[0, 1]]]))
+        self.K = K = max(1, min(ROUTE_CANDIDATES, nc - 1))
+        near = np.argsort(dd + np.diag(np.full(nc, np.inf)), axis=1, kind="stable")[:, :K] if nc > 1 else np.zeros((1, 1), dtype=np.int64)
+        self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
+        self.nnw = np.ascontiguousarray(np.concatenate([near, np.argsort(ds + de, kind="stable")[None, :K]]).astype(np.int32).reshape(-1))
+        self.P = ROUTE_POOL
+        if ROUTE_FIT and restarts is not None:
+            self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
+        self.n = n = nc + m + 2
+        self.pool, self.plen = np.zeros(self.P * n, dtype=np.int32), np.full(self.P, np.inf)
+        self.cnt = np.zeros(2 * self.P, dtype=np.int32)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, ROUTE_DIVERSE], dtype=np.float64)
+        self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
+
+    def loop(self, restarts, rng):
+        return _lib.pfa_top_loop(self.nc, self.m, self.x, self.y, self.K, self.nn, self.nnw, restarts, int(rng.integers(1, 2**63)),
+                                 WALK_SHARE, self.P, self.pool, self.plen, self.cnt, self.D, self.Dg, self.tw, self.pz,
+                                 self.par, self.st)
+
+    def best(self):
+        nc, n = self.nc, self.n
+        t = self.pool[int(np.argmin(self.plen)) * n:][:n]
+        first = int(np.flatnonzero(t > nc)[0])
+        routes, cur, skip = [], [], False
+        for c in list(np.roll(t, -first)) + [nc + 1]:
+            if c > nc:
+                if cur and not skip: routes.append([int(self.cust[i]) for i in cur])
+                cur, skip = [], False
+            elif c == nc:
+                skip = True
+            else:
+                cur.append(int(c))
+        routes += [[] for _ in range(self.m - len(routes))]
+        assert len(routes) == self.m and len({c for r in routes for c in r}) == sum(map(len, routes))
+        for r in routes:   # recounted from the coordinates
+            L = sum(self.d[a, b] for a, b in zip([0] + r, r + [self.end])) if r else 0.0
+            assert L <= self.limit * (1 + 1e-9) + 1e-9, ("a route over the limit", L, self.limit)
+        return float(sum(self.scores[c] for r in routes for c in r)), routes
 
 SHOP_POOL = 30          # the loop's pool of schedules
 SHOP_CUTOFF = 12500     # the long tabu search's cutoff, iterations without a new best; the short one a 25th of it

@@ -464,7 +464,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             if (filled)   // the group fold with every member (whole routes: each pair stays on one)
                 for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
                     int tk, gr; const double pl = plen[i];
-                    const double c = route_gfold(nc, m, x, y, 0, dist, pool + (long)i * n, t, child, &tk, &gr, NULL, fixed, NULL);
+                    const double c = route_gfold(nc, m, x, y, 0, dist, pool + (long)i * n, t, child, &tk, &gr, NULL, fixed, NULL, NULL);
                     if (tk && c < fmin(pl, c0) - 1e-9) { used[i] = 1; offer(child, c); }
                 }
         }

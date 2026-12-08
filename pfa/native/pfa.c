@@ -21,6 +21,7 @@
 //   route_arcs.c           (included by route.c) customers with two orientations, arc routing's required edges
 //   route_fold.c           the pool loop for routes and its group fold, pfa_route_loop()
 //   route_pairs.c          pickup and delivery pairs on routes: their descent and loop, pfa_pair_loop()
+//   route_prize.c          prizes (team orienteering): unvisited customers, their moves, split and loop, pfa_top_loop()
 //   shop.c                 job shop: Giffler-Thompson start pfa_shop_gt(); N7 tabu search pfa_shop_tabu()
 //   shop_loop.c            path relinking over a pool of schedules: pfa_shop_loop(), pfa_shop_relink_*()
 //   fjsp.c                 flexible job shop: N7 and reassignment tabu search, the relink over machines and orders, pfa_fjsp_*()
@@ -189,6 +190,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "route.c"
 #include "route_fold.c"
 #include "route_pairs.c"
+#include "route_prize.c"
 #include "shop.c"
 #include "shop_loop.c"
 #include "fjsp.c"

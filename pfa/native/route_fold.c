@@ -193,12 +193,18 @@ static const PfaFoldClass gf_class = {gf_terms, gf_charge, NULL};
 
 // a, b: two sets of routes within the capacity. Writes to child a with every group of routes b has shorter and
 // returns its length (each route also costing fixed); *taken the groups taken, *groups the groups (taken 0, and a's length, when the two do not
-// differ, nothing is shorter, or the child would need more than m routes).
+// differ, nothing is shorter, or the child would need more than m routes). pz (route_prize.c) or NULL: per customer a
+// prize; the route holding customer nc - 1 is then the unvisited customers, its cost the sum of their prizes.
 static double route_gfold(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b, int *child,
-                       int *taken, int *groups, const double *arcs, double fixed, const int *cdep) {
+                       int *taken, int *groups, const double *arcs, double fixed, const int *cdep, const double *pz) {
     GSet A, B;
     gf_read(&A, nc, m, x, y, round_mode, dist, a, arcs, cdep != NULL); gf_read(&B, nc, m, x, y, round_mode, dist, b, arcs, cdep != NULL);
     if (fixed > 0) { for (int r = 0; r < A.nr; r++) A.cost[r] += fixed; for (int r = 0; r < B.nr; r++) B.cost[r] += fixed; }
+    if (pz) for (GSet *G = &A; G; G = G == &A ? &B : NULL) {
+        const int r = G->rof[nc - 1];
+        G->cost[r] = 0.0;
+        for (int q = 0; q < G->len[r]; q++) G->cost[r] += pz[G->seq[G->start[r] + q]];
+    }
     double total = 0.0, *gain = calloc(nc, sizeof(double));
     int32_t *dv = malloc(sizeof(int32_t) * nc), nd = 0;
     for (int r = 0; r < A.nr; r++) total += A.cost[r];
@@ -477,7 +483,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
                 for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
                     int tk, gr; const double pl = plen[i];
-                    double c = route_gfold(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr, arcs, 0.0, cdep);
+                    double c = route_gfold(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr, arcs, 0.0, cdep, NULL);
                     if (tk && c < fmin(pl, len) - 1e-9) { used[i] = 1; offer(P, nc, m, pool, plen, child, c, cnt); }
                 }
         }

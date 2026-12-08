@@ -504,6 +504,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route duration.
   Each route carries its depot, so moving a customer between depots is priced like any move; Split picks each
   route's cheapest depot with a free vehicle; the loop, pool and fold are `route()`'s.
+- `pfa.top(points, scores, vehicles, limit, num_steps, seed, end, cpu_limit)`: the team orienteering problem's best
+  total score and its routes: customers may stay unvisited; insert, remove and swap a visited for an unvisited one
+  beside the route moves, the length limit a penalty steered by the loop; the pool and fold are `route()`'s.
 - `pfa.pdptw(points, demands, capacity, pairs, windows, num_steps, seed)`: routes for pickup and delivery with time
   windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then distance. Pairs
   move to their best two places by time-window and load segments; route elimination and `route()`'s loop and pool.

@@ -1,0 +1,214 @@
+// Prizes, the team orienteering problem on route()'s kernel and loop (included by pfa.c after route_fold.c): nc
+// customers, each with a prize, m vehicles, each route from the start to the end within a time limit; the visited
+// customers of greatest total prize. A customer may be unvisited (rof -1 in the kernel; in a cycle, the route holding
+// the marker nc). The descent's cost: the unvisited customers' prizes (pz, each prize times a weight that puts one
+// unit of prize above any length), plus the routes' length, plus mu per unit of time over the limit: the time warp of
+// a depot window [0, limit], read by Vidal's segments. The depot's row of D is from the start, its column to the end
+// (they may differ; route.c reads D from, to). Moves: route()'s (relocate, swap, 2-opt, 2-opt*, SWAP*) on the visited customers; an unvisited customer
+// inserted at its best place in any route, or in place of a visited candidate; a visited one
+// removed. The descent alternates route()'s descent and a pass of these until neither improves.
+
+// One pass of the prize moves over the customers; returns those applied.
+static int pz_pass(LS *S) {
+    int applied = 0;
+    const double mu = S->mu;
+    for (int c = 1; c <= S->nc; c++) {
+        if (S->rof[c] >= 0) {   // c removed
+            const int r = S->rof[c], i = S->pof[c];
+            Route *R = &S->R[r];
+            double g = S->pz[c] + ls_d(S, ls_city(R, i - 1), ls_city(R, i + 1)) - R->e[i] - R->e[i + 1];
+            if (g - mu * R->warp >= -S->eps) continue;   // the time warp falls at most to zero
+            g += mu * (sg_movein(S, R, i, 0, 0) - R->warp);
+            if (g < -S->eps) { ls_remove(R, i, 1); ls_update(S, r); S->rof[c] = -1; S->moves++; applied++; }
+            continue;
+        }
+        double best = -S->eps;
+        int br = -1, bp = -2, bv = 0, empty = 0;
+        for (int r = 0; r < S->m; r++) {   // c inserted after index p (-1 the start; one empty route, as any)
+            Route *R = &S->R[r];
+            if (R->len == 0 && empty++) continue;
+            for (int p = -1; p < R->len; p++) {
+                double g = -S->pz[c] + ls_d(S, ls_city(R, p), c) + ls_d(S, c, ls_city(R, p + 1)) - R->e[p + 1];
+                if (g >= best) continue;   // an insertion adds no less than zero time warp
+                g += mu * (sg_movein(S, R, -1, p, c) - R->warp);
+                if (g < best) { best = g; br = r; bp = p; bv = 0; }
+            }
+        }
+        for (int k = 0; k < S->K; k++) {   // c in place of a visited candidate v
+            const int v = S->nn[(c - 1) * S->K + k], r = S->rof[v];
+            if (r < 0) continue;
+            Route *R = &S->R[r];
+            const int j = S->pof[v], P = ls_city(R, j - 1), N = ls_city(R, j + 1);
+            double g = S->pz[v] - S->pz[c] + ls_d(S, P, c) + ls_d(S, c, N) - R->e[j] - R->e[j + 1];
+            if (g - mu * R->warp >= best) continue;
+            g += mu * (sg_cat(S, sg_add(S, R->fw[j], c), R->bw[j + 1]).warp - R->warp);
+            if (g < best) { best = g; br = r; bp = j; bv = v; }
+        }
+        if (br < 0) continue;
+        Route *R = &S->R[br];
+        if (bv) R->seq[bp] = c; else ls_insert(R, bp + 1, &c, 1);
+        ls_update(S, br);
+        if (bv) S->rof[bv] = -1;
+        S->moves++; applied++;
+    }
+    return applied;
+}
+
+// The descent of the cycle t (customers 0 .. nc - 1, the marker nc, copies nc + 1 .. nc + m + 1) at mu per unit of time
+// warp; t rewritten (the routes, then the last copy, the marker and the unvisited ascending). Returns the cost
+// (unvisited prizes plus length), the time warp in *warp.
+static double pz_descend(int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D,
+                         const double *tw, const double *pzl, const int *dem, double mu, int *t, double *warp) {
+    const int n = nc + m + 2;
+    LS S;
+    ls_open(&S, nc, m, x, y, 0, dem, 1 << 30, 0.0, K, nn, D, NULL, 1, tw, mu, NULL, 0);
+    S.pz = pzl;
+    int p0 = 0, nr = 0, L = 0, marked = 0, *b = S.buf;
+    while (t[p0] <= nc) p0++;
+    for (int q = 1; q <= n; q++) {   // the segments between copies; the marker's is the unvisited
+        const int c = t[(p0 + q) % n];
+        if (c == nc) { marked = 1; continue; }
+        if (c < nc) { b[L++] = c + 1; continue; }
+        if (L && !marked) {
+            if (nr == m) abort();   // more routes than vehicles: a cycle the loop cannot make
+            memcpy(S.R[nr].seq, b, sizeof(int) * L); S.R[nr++].len = L;
+        }
+        L = marked = 0;
+    }
+    for (int c = 0; c <= nc; c++) S.rof[c] = -1;
+    for (int r = 0; r < m; r++) ls_update(&S, r);
+    S.clock = 1;
+    for (int r = 0; r < m; r++) S.R[r].stamp = 1;
+    do ls_run(&S); while (pz_pass(&S));
+    int k = 0;
+    double cost = 0.0, Wp = 0.0;
+    for (int r = 0; r < m; r++) {
+        t[k++] = nc + 1 + r;
+        for (int i = 0; i < S.R[r].len; i++) t[k++] = S.R[r].seq[i] - 1;
+        cost += S.R[r].dist; Wp += S.R[r].warp;
+    }
+    t[k++] = nc + 1 + m; t[k++] = nc;
+    for (int c = 1; c <= nc; c++) if (S.rof[c] < 0) { t[k++] = c - 1; cost += pzl[c]; }
+    *warp = Wp < 1e-9 ? 0.0 : Wp;
+    ls_close(&S);
+    return cost;
+}
+
+// Split for prizes (Bouly, Dang and Moukrim's optimal split of a giant tour; an import): from each position of the
+// order the longest run of customers that fits in the limit, then at most m disjoint runs of greatest total prize
+// (by position, f[k][i]: the best from position i with k vehicles left). Writes the cycle as pz_descend reads it.
+static void pz_split(int nc, int m, const int *order, const double *D, double limit, const double *pzc, int *t,
+                     int *pos, int *jend, double *sc, double *f, unsigned char *take) {
+    const long N1 = nc + 1;
+#define DT(a, b) D[(long)(a) * N1 + (b)]   // a, b: 0 the depot, a customer c at c + 1
+    int L = 0;
+    for (int q = 0; q <= nc; q++) if (order[q] < nc) pos[L++] = order[q];
+    for (int i = 0; i < L; i++) {
+        double len = DT(0, pos[i] + 1), s = pzc[pos[i]];
+        int j = i;
+        while (j + 1 < L && len + DT(pos[j] + 1, pos[j + 1] + 1) + DT(pos[j + 1] + 1, 0) <= limit) { len += DT(pos[j] + 1, pos[j + 1] + 1); j++; s += pzc[pos[j]]; }
+        jend[i] = j; sc[i] = s;
+    }
+#undef DT
+    for (int k = 0; k <= m; k++) f[(long)k * (L + 1) + L] = 0.0;
+    for (int i = 0; i < L; i++) f[i] = 0.0;
+    for (int k = 1; k <= m; k++)
+        for (int i = L - 1; i >= 0; i--) {
+            const double skip = f[(long)k * (L + 1) + i + 1], use = sc[i] + f[(long)(k - 1) * (L + 1) + jend[i] + 1];
+            take[(long)k * (L + 1) + i] = use > skip;
+            f[(long)k * (L + 1) + i] = use > skip ? use : skip;
+        }
+    int k = 0, r = 0;
+    unsigned char *in = take;   // reused below as the visited marks, the table read first
+    int *runs = malloc(sizeof(int) * 2 * (m + 1)), nr = 0;
+    for (int i = 0, left = m; i < L && left > 0;) {
+        if (take[(long)left * (L + 1) + i]) { runs[2 * nr] = i; runs[2 * nr + 1] = jend[i]; nr++; i = jend[i] + 1; left--; }
+        else i++;
+    }
+    memset(in, 0, nc);
+    for (r = 0; r < nr; r++) {
+        t[k++] = nc + 1 + r;
+        for (int i = runs[2 * r]; i <= runs[2 * r + 1]; i++) { t[k++] = pos[i]; in[pos[i]] = 1; }
+    }
+    for (; r < m; r++) t[k++] = nc + 1 + r;
+    t[k++] = nc + 1 + m; t[k++] = nc;
+    for (int c = 0; c < nc; c++) if (!in[c]) t[k++] = c;
+    free(runs);
+}
+
+// `restarts` restarts of the loop for prizes, route()'s loop: a pool of P solutions (pool, plen, cnt persist; route
+// cycles of nc + 1 customers with the marker and m + 1 copies) by cost and diversity (par[2] > 0); a restart is a child
+// of two members (each the better of two drawn) by order crossover and the split above, or every fourth a walk biased
+// to a member's route edges, then descended; a result over the limit is descended again at ten, a hundred, ... times
+// mu (par[1] more), and a result within it offered to the pool and group-folded with every member (the unvisited as
+// one route costed by its prizes). mu is the loop's, st[0], raised by a fifth every 20 descents when fewer than par[0]
+// - 0.05 of them ended within the limit and lowered by 15 per cent when more than par[0] + 0.05 did (st[1], st[2]).
+// x, y: nc + 1 (the customers, then the depot); nn: nc x K candidates, nnw: the same with a row for the marker (the
+// walk's); D: (nc + 1)^2, the depot first (its row from the start, its column to the end); Dg: D with the marker last;
+// tw: (nc + 1) x 3, (0, limit, 0) each; pzc: nc + 1 weighted prizes, the marker's 0. Returns the restarts after which
+// the best fell.
+int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const int *nn, const int *nnw, int restarts, uint64_t seed,
+                 double share, int P, int *pool, double *plen, int *cnt, const double *D, const double *Dg,
+                 const double *tw, const double *pzc, const double *par, double *st) {
+    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1], diverse = par[2] > 0;
+    const double target = par[0], limit = tw[1];
+    double *pzl = malloc(sizeof(double) * (nc + 1));
+    pzl[0] = 0.0;
+    for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
+    int *dem = calloc(nc, sizeof(int)), *order = malloc(sizeof(int) * nc1), *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n);
+    int *bn = malloc(sizeof(int) * 2 * nc1), *pos = malloc(sizeof(int) * nc), *jend = malloc(sizeof(int) * nc);
+    double *sc = malloc(sizeof(double) * nc), *f = malloc(sizeof(double) * (m + 1) * (nc + 1)), *was = malloc(sizeof(double) * P);
+    unsigned char *take = malloc((size_t)(m + 1) * (nc + 1) + nc1), *taken = malloc(nc1), *used = malloc(P);
+    DivPool V;
+    if (diverse) div_open(&V, P, nc1, m1, pool, plen);
+#define offer(t_, l_) (diverse ? pool_offer_div(&V, P, nc1, m1, pool, plen, t_, l_, cnt) : pool_offer(P, nc1, m1, pool, plen, t_, l_, cnt))
+    uint64_t rng = seed | 1;
+    int improved = 0;
+    for (int r = 0; r < restarts; r++) {
+        int filled = 0;
+        for (int i = 0; i < P; i++) filled += plen[i] < INFINITY;
+        const double best0 = plen[pool_best(P, plen)];
+        int j = -1, j2 = -1;
+        for (int i = 0; i < P; i++) { was[i] = plen[i]; used[i] = 0; }
+#define PICK(out) { int pick = (int)((rng_next(&rng) >> 33) % (uint64_t)filled); for (int i = 0; i < P; i++) if (plen[i] < INFINITY && pick-- == 0) { out = i; break; } }
+        if (filled) {
+            PICK(j); { int alt = j; PICK(alt); if (plen[alt] < plen[j]) j = alt; }
+            if (filled >= 2) { do { PICK(j2); int alt = j2; PICK(alt); if (plen[alt] < plen[j2]) j2 = alt; } while (j2 == j); }
+            pool_edges(nc1, m1, pool + (long)j * n, bn);
+        }
+#undef PICK
+        const int crossed = j2 >= 0 && r % 4 != 3;
+        if (crossed) pool_ox(nc1, m1, pool + (long)j * n, pool + (long)j2 * n, order, &rng, taken);
+        else pfa_route_walk(nc1, x, y, K, nnw, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
+        pz_split(nc, m, order, D, limit, pzc, t, pos, jend, sc, f, take);
+        double wp, len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
+        if (target > 0) {
+            st[1] += wp == 0; st[2] += 1;
+            if (st[2] >= 20) {
+                const double fr = st[1] / st[2];
+                if (fr < target - 0.05) st[0] *= 1.2;
+                else if (fr > target + 0.05) st[0] *= 0.85;
+                st[1] = st[2] = 0;
+            }
+        }
+        for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
+        if (wp == 0) {
+            offer(t, len);
+            if (filled)
+                for (int i = 0; i < P; i++) if (plen[i] < INFINITY) {
+                    int tk, gr; const double pl = plen[i];
+                    const double c = route_gfold(nc1, m1, x, y, 0, Dg, pool + (long)i * n, t, child, &tk, &gr, NULL, 0.0, NULL, pzc);
+                    if (tk && c < fmin(pl, len) - 1e-9) { used[i] = 1; offer(child, c); }
+                }
+        }
+        const int fell = plen[pool_best(P, plen)] < best0 - 1e-9;
+        improved += fell;
+        if (j >= 0) used[j] = 1;
+        if (j2 >= 0) used[j2] = 1;
+        for (int i = 0; i < P; i++) if (used[i] && plen[i] == was[i]) { cnt[2 * i]++; cnt[2 * i + 1] += fell; }
+    }
+#undef offer
+    if (diverse) div_close(&V);
+    free(pzl); free(dem); free(order); free(t); free(child); free(bn); free(pos); free(jend); free(sc); free(f); free(was); free(take); free(taken); free(used);
+    return improved;
+}
