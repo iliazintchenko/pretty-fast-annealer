@@ -579,6 +579,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   exact-assignment fold lane; multi-source: an open-set walk with the transportation problem solved exactly.
 - `pfa.pmedian(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the least cost and the open set of exactly
   `p` facilities, 1 ≤ `p` ≤ n − 1; the keywords are `locate()`'s.
+- `pfa.pcenter(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the p-center, the least largest distance from
+  a user to its nearest of exactly `p` open facilities, and the open set; distances read as ranks. Decision versions:
+  at a radius, setcover()'s exchange (weighted rows, Root's joint pair move) at exactly `p` columns, every uncovered
+  row bumped, the radius lowered at each cover; lanes as `locate()`'s.
 
 Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAIL = 0`. The switches:
 

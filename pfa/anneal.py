@@ -463,6 +463,17 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
 # the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
 _bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure
       ("slice", [_V, _L], _L), ("swap", [_V, _I, _I, ctypes.POINTER(_L)], _I), ("state", [_V, _u8n, _i64, _i64]))
+# the p-center (pcenter.c): setcover_swap.c's exchange at p columns on the decision version, the radius lowered at each cover
+_lib.pfa_pcen_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_uint64]   # n, m, R, ordU, ordF, p, lb, seed
+_lib.pfa_pcen_new.restype = ctypes.c_void_p
+_lib.pfa_pcen_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_pcen_slice.restype = ctypes.c_long
+_lib.pfa_pcen_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_pcen_work.restype = ctypes.c_long
+_lib.pfa_pcen_best.argtypes = [ctypes.c_void_p, _u8]
+_lib.pfa_pcen_best.restype = ctypes.c_long
+_lib.pfa_pcen_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_pcen_free.argtypes = [ctypes.c_void_p]
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
@@ -5941,6 +5952,103 @@ class _Locate:
         if fold:
             out.update(folds=fb[0], hybrids=fb[1], fbest=fb[2])
         return cost, x.astype(np.int64), out
+
+
+PCEN_UNIT = 10   # the loop's nominal second: PCEN_UNIT x n x m counted work
+
+
+def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+            target: float | None = None, books: dict | None = None):
+    """
+    The p-center: n facilities, m users; costs an n x m array, costs[i, j] >= 0 the distance from facility i to user j (any
+    real values; the vertex p-center gives the n x n shortest-path distances). Exactly p facilities are open (1 <= p <= n),
+    each user is served by its nearest open one, and the largest such distance (the radius) is minimised.
+    Only the order of the distances matters: integers are their own ranks, other values are read as ranks of their
+    distinct values. The problem is solved as a sequence of decision versions: at radius r, a set cover whose rows are the
+    users and whose columns are the facilities within r, with exactly p columns. setcover()'s exchange (setcover_swap.c:
+    weighted rows, Root's joint pair move) runs on it at p columns, a step that leaves as many rows uncovered bumping every
+    uncovered row's weight; at a cover the radius drops to one rank below the cover's own, the rows rebuilt, weights and
+    columns kept. A walk starts from the farthest-first traversal (Gonzalez's 2-approximation) from a random facility and
+    ends when the radius is below the largest of the users' least distances, which proves its best optimal.
+    It runs under the one loop in lanes, as locate: a fresh walk (own seed) opens when the newest has gone as long without
+    a fall as it took to reach its last one, while the table has room. num_steps: the budget in counted work over all
+    lanes; a run is a function of the seed and the budget. The loop's nominal second is PCEN_UNIT x n x m of it. cpu_limit
+    > 0 also ends the run after that many seconds of process CPU. target: ends the run at the end of the slice in which
+    the radius is at most it.
+    Returns (radius, open): open one 0/1 per facility, p of them 1, the radius recomputed from costs. books, a dict when
+    given, gets "spent", "log" ((work, rank or integer radius) at each fall), "lanes", "walks" (steps, covers, bumps, fallback steps per
+    walk) and "optimal" (the radius is the lower bound).
+    """
+    c = np.asarray(costs)
+    if c.ndim != 2 or c.shape[0] < 1 or c.shape[1] < 1:
+        raise ValueError("costs must be an n x m array, n > 0 and m > 0")
+    if c.dtype.kind not in "iuf" or not np.isfinite(c).all() or (c < 0).any():
+        raise ValueError("costs must be finite non-negative numbers")
+    n, m = c.shape
+    if not isinstance(p, (int, np.integer)) or isinstance(p, bool) or not 1 <= p <= n:
+        raise ValueError(f"p must be an integer in 1 .. n = {n}")
+    if num_steps < 1:
+        raise ValueError("num_steps must be at least 1")
+    if not 0 <= int(seed) < 2**32:
+        raise ValueError("seed must be in 0 .. 2^32 - 1")
+    t0 = time.process_time()
+    if c.dtype.kind in "iu" and c.max() < 2**31:   # integers are their own ranks
+        vals, R2 = None, np.ascontiguousarray(c, dtype=np.int32)
+    else:
+        vals, inv = np.unique(c, return_inverse=True)
+        R2 = np.ascontiguousarray(inv.reshape(n, m), dtype=np.int32)
+    R = R2.ravel()
+    ordU = np.ascontiguousarray(np.argsort(R2, axis=0, kind="stable").T.ravel(), dtype=np.int32)
+    if n == m and np.array_equal(R2, R2.T):   # symmetric: each facility's users in its own column's order
+        ordF = ordU
+    else:
+        ordF = np.ascontiguousarray(np.argsort(R2, axis=1, kind="stable").ravel(), dtype=np.int32)
+    lb = int(R2.min(axis=0).max())
+    if target is None:
+        stop = lb
+    else:
+        stop = max(lb, int(np.floor(target)) if vals is None else int(np.searchsorted(vals, float(target), side="right")) - 1)
+    hs = []
+
+    def lanes(k):
+        h = _lib.pfa_pcen_new(n, m, R, ordU, ordF, int(p), lb, int(seed) + (int(k) << 32))
+        hs.append(h)
+        own = [np.inf]
+
+        def go(e, x, rng, left):
+            w0 = _lib.pfa_pcen_work(h)
+            b = float(_lib.pfa_pcen_slice(h, max(1, int(left))))
+            own[0] = min(own[0], b)
+            work = max(1, int(_lib.pfa_pcen_work(h) - w0))
+            if b < e:
+                x = np.zeros(n, dtype=np.uint8); _lib.pfa_pcen_best(h, x)
+                return b, x, work
+            return e, x, work
+
+        return [_Move(go, cut=True, own=lambda: own[0])]
+
+    out = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lanes(0), int(num_steps), None, target=float(stop), unit=float(PCEN_UNIT * n * m), books=out,
+                      end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit, lanes=lanes,
+                      piece=PCEN_UNIT * n * m / 16 if cpu_limit > 0 else 0)
+        walks = []
+        for h in hs:
+            b6 = np.zeros(6, dtype=np.int64); _lib.pfa_pcen_books(h, b6)
+            walks.append(dict(steps=int(b6[0]), covers=int(b6[1]), bumps=int(b6[2]), fallback=int(b6[3]), work=int(b6[5])))
+    finally:
+        for h in hs:
+            _lib.pfa_pcen_free(h)
+    x = x.astype(np.int64)
+    if int(x.sum()) != int(p):
+        raise RuntimeError(f"the best set has {int(x.sum())} open, not p = {p}")
+    radius = c[np.flatnonzero(x)].min(axis=0).max()
+    found = int(e) if vals is None else vals[int(e)]
+    if radius != found:
+        raise RuntimeError(f"the best set's radius is {radius}, the search's {found}")
+    if books is not None:
+        books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"), walks=walks, optimal=int(e) == lb)
+    return radius.item(), x
 
 
 CFLP_NEAR, CFLP_SWAPK = 20, 5    # single source: a customer's shifts go to its CFLP_NEAR cheapest facilities, its swaps to its CFLP_SWAPK cheapest
