@@ -629,7 +629,7 @@ K = 2       # slices per doubling of beta in the scan
 W = 8       # sweeps per slice: a slice is W moves per variable, one kernel call
 STILL = 2   # doublings with under a tenth of the weight moving that end the scan
 PARTIAL = ((1, 3), (2, 3))   # added restart moves, on the sparse spin kernel only: (k, d) melts the best to edge k * len(grid) // d of the grid
-RUN_TAIL = 0      # 0 (the default): the scan as before, bit for bit; 1: a scan the budget cuts may end with a cold tail (_profile)
+RUN_TAIL = 1      # 1 (the default): a scan the budget cuts may end with a cold tail (_profile); 0: the scan as before, bit for bit
 TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge (256 times it), over its K slices
 TAIL_FIRED = [0]  # cold tails run, for the tests and harnesses (a count; it changes no run)
 TAIL_HEAT = 0.6   # the tail also needs c = b dE / (n ln 2) at most this: b the scan's edge, dE its lowest's fall over the last doubling (a heat capacity a variable); fitted on two classes (maximum diversity 0.32-0.38, partitioning 0.88-1.03)
@@ -651,7 +651,8 @@ def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
     wherever the lowest state has nearly stopped falling: while the scan is still hot as well as once it has ordered.
     On the runs read, a forced tail lost on most of the scans whose c was above TAIL_HEAT. A scan that had
     cooled past its ordering can still lose to its own last doubling. Every scan that ends by STILL, or still could,
-    or whose c is above TAIL_HEAT, is the old scan. The tail runs only where RUN_TAIL is set; by default it is not."""
+    or whose c is above TAIL_HEAT, is the old scan. The tail runs only where RUN_TAIL is set, as it is by default;
+    RUN_TAIL = 0 gives the old scan everywhere."""
     walk = walk_from(x0)
     w = walk.w
     g = 2.0 ** (1.0 / K)

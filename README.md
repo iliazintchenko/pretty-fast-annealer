@@ -122,10 +122,10 @@ one that favours the hot end spends it on the heavy, easy decisions that one swe
 does not read the end, since the walk's energy settles within one slice at every β, and nor does the agreement of two
 restarts on what froze, which tells structured landscapes from unstructured ones but not where the decisions stop.
 
-**The cold tail, off by default.** `run()` can end a scan the budget is about to cut with a cold tail. It is off by
-default (`RUN_TAIL = 0` in `pfa/anneal.py`); setting `pfa.anneal.RUN_TAIL = 1` before calling `run()` turns it on. When
-it is on and the budget is about to end the scan while its variables are still moving, so that the run ends inside its
-scan before any restart, the last doubling the budget fits can be spent instead on a cold tail: a walk from the lowest
+**The cold tail, on by default.** `run()` can end a scan the budget is about to cut with a cold tail. It is on by
+default (`RUN_TAIL = 1` in `pfa/anneal.py`); setting `pfa.anneal.RUN_TAIL = 0` before calling `run()` turns it off.
+When the budget is about to end the scan while its variables are still moving, so that the run ends inside its scan
+before any restart, the last doubling the budget fits can be spent instead on a cold tail: a walk from the lowest
 state the scan has found, in the same slices, that takes β from the scan's coldest edge to far colder than the scan
 reached, cooling much faster than the scan does. It runs only when all of these hold: the doubling before it moved more
 of the weight than the share at which the scan stops on its own, so the scan could end only by the budget; the doubling
@@ -134,12 +134,14 @@ variables, never to spins or to the variables that run as spins; and the scan's 
 last doubling is at or under a set bound, `TAIL_HEAT`. That heat capacity is the scan's coldest β times the energy its
 lowest state gave up over the doubling, per variable and per unit of log β. It reads low whenever the scan's lowest
 state has nearly stopped falling, which can happen while the scan is still hot as well as once its order has formed, so
-the bound does not tell how far a scan has ordered. That is why the tail is off: on one kind of problem, given a larger
-budget than before, the bound admitted scans that had already cooled through their ordering, and there the tail made
-most runs a little worse. A run in which the tail fires can also take more time than the same run without it, at the
-same number of steps. The bound was fitted on a small set of runs. Nothing is claimed for `run()` in general or for any
-kind of problem with the tail on. Every run in which no tail runs is the run without the tail, step for step, and with
-`RUN_TAIL` off, as by default, every run is.
+the bound does not tell how far a scan has ordered. That is where the tail can hurt: on one kind of problem, at a
+budget larger than those the tail was read at, the bound admitted scans that had already cooled through their
+ordering, and there the tail made most runs a little worse. It is on because, at the budgets read on the two classes
+that run on `run()` alone (below), the runs in which it ran ended nearer each class's specialist than runs
+without it. A run in which the tail fires can also take more time than the same run without it, at the same number of
+steps. The bound was fitted on a small set of runs. Nothing is claimed for the tail in general, for `run()`
+in general or for any kind of problem. Every run in which no tail runs is the run without the tail, step for step,
+and with `RUN_TAIL = 0` every run is.
 
 **Restarts.** The first anneal is the scan itself. Each later one, a restart, starts from the best state so far,
 melts it in one slice from β = 0 to the hot edge of the range, and anneals on the schedule. As the one restart,
@@ -346,10 +348,11 @@ with diving, on facility location the conditional Markov chain search, and on th
 hybrid heuristic, the strongest public code found for it. The sections below say
 what is mapped how and what is whose; the measurements live with the problem sets.
 
-Two classes run on `run()` itself, with no section of their own, and on both the library as shipped is behind its
-specialist. Balanced graph partitioning (`counts` the part sizes, `table` one minus the identity) was read against
+Two classes run on `run()` itself, with no section of their own, and on both the library, with the cold tail on or
+off, is behind its specialist on most of what was read. Balanced graph partitioning (`counts` the part sizes,
+`table` one minus the identity) was read against
 kaffpa, KaHIP's partitioner in its strong preconfiguration, with both held to exact balance and to about the same CPU
-on each run: with the cold tail off, as by default, the library's cut was larger on every graph and every run read,
+on each run: with the cold tail off, the library's cut was larger on every graph and every run read,
 many times larger on the larger graphs and somewhat larger on the smallest. On the two larger graphs read, the same
 library with the cold tail on came nearer kaffpa's cut but stayed behind it; on the smallest the tail did not run.
 Maximum diversity (`counts` the items left out and chosen, `table` one between two chosen items, the distances

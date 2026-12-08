@@ -3,6 +3,7 @@ READ_tail81b, READ_tailp81; R80.39). When the budget cuts run()'s scan (the last
 tenth of the weight), the scan's heat capacity a variable over that doubling, c = b dE / (n ln 2), is at most TAIL_HEAT, and the entry has no
 cold move beside it, that last doubling is spent instead on a cold tail from the scan's lowest state, beta from the scan's edge to
 2^TAIL_SPAN times it. Every other run is the old run bit for bit.
+(T0) the shipped default is RUN_TAIL = 1 (restored in round 82, R82.14), read before any test here sets the switch.
 (T1) RUN_TAIL = 0 is the old library: run()'s result on six problems (spins on the array and the sparse kernels, counts cut and not cut, counts
      at the 16 n floor, a categorical problem) has the same sha256 as the tree before the patch (--old FILE, written by --dump on that tree).
 (T2) a counts problem whose scan freezes (ends by STILL long before its budget): RUN_TAIL = 1 gives RUN_TAIL = 0's result and no tail fires;
@@ -183,6 +184,8 @@ def main(a):
     P = problems()
     SHIPPED = anneal.TAIL_HEAT
     res = []   # (name, {term: bool}, text)
+    # (T0) the shipped default (the society's R82.14): RUN_TAIL 1, read before any test here sets it
+    res.append(("T0 default", {"RUN_TAIL 1 by default": anneal.RUN_TAIL == 1}, f"RUN_TAIL as imported {anneal.RUN_TAIL} (1)"))
     # (T1) the switch off is the old library
     anneal.RUN_TAIL = 0
     off = {}
