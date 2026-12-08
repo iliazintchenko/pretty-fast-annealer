@@ -1,0 +1,59 @@
+"""lop()'s tests: optima by enumeration on small random instances (non-negative and signed weights), a hidden order
+recovered when every weight agrees with it, determinism for a seed and a budget, the target, validation. Every returned
+order's score is recomputed here.
+Usage: PYTHONPATH=. python tests/test_lop.py"""
+import itertools
+
+import numpy as np
+
+import pfa
+
+
+def score(a, order):
+    return int(sum(a[order[i], order[j]] for i in range(len(order)) for j in range(i + 1, len(order))))
+
+
+def check(a, s, order):
+    assert sorted(order.tolist()) == list(range(a.shape[0])), "not a permutation"
+    assert score(a, order) == s, "the score returned is not the order's"
+
+
+rng = np.random.default_rng(7)
+# optimum by enumeration: n = 4 .. 8
+for n in (4, 5, 6, 7, 8):
+    for k in range(3):
+        a = rng.integers(0, 100, size=(n, n)) if k < 2 else rng.integers(-50, 50, size=(n, n))
+        best = max(score(a, o) for o in itertools.permutations(range(n)))
+        s, order = pfa.lop(a, num_steps=2_000_000, seed=k)
+        check(a, s, order)
+        assert s == best, f"n {n}: {s}, the optimum {best}"
+    print(f"n {n}: the optimum on 3 of 3")
+
+# every weight agrees with a hidden order: the score is the sum of all weights, the order the hidden one
+for k in range(4):
+    n = 60
+    hidden = rng.permutation(n)
+    rank = np.empty(n, dtype=int); rank[hidden] = np.arange(n)
+    a = rng.integers(1, 1000, size=(n, n)) * (rank[:, None] < rank[None, :])
+    s, order = pfa.lop(a, num_steps=50_000_000, seed=k)
+    check(a, s, order)
+    assert s == int(a.sum()) and (order == hidden).all(), "the hidden order not recovered"
+print("hidden order: recovered on 4 of 4")
+
+# the same seed and budget twice; the target; the diagonal is not read
+a = rng.integers(0, 100, size=(50, 50))
+x, y = pfa.lop(a, num_steps=30_000_000, seed=3), pfa.lop(a, num_steps=30_000_000, seed=3)
+assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
+check(a, *x)
+s, order = pfa.lop(a, num_steps=10**12, seed=3, target=0)
+check(a, s, order)
+b = a.copy(); np.fill_diagonal(b, 10**6)
+z = pfa.lop(b, num_steps=30_000_000, seed=3)
+assert z[0] == x[0] and (z[1] == x[1]).all(), "the diagonal changed the run"
+for bad in (np.zeros((3, 4), dtype=int), np.zeros((1, 1), dtype=int), np.ones((3, 3)), np.full((3, 3), 2**30)):
+    try:
+        pfa.lop(bad, num_steps=100)
+        raise AssertionError("accepted an invalid a")
+    except ValueError:
+        pass
+print("determinism, target, diagonal, validation: ok")

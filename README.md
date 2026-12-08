@@ -526,6 +526,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.flowshop(p, *, num_steps, seed, cpu_limit, target, books)`: the makespan and job order of a permutation flow
   shop, `p` n × m processing times. Insertion with Taillard's acceleration is the move and iterated greedy's
   destruction and construction the kick (an import); lanes and the fold of two orders run in the loop.
+- `pfa.lop(a, *, num_steps, seed, cpu_limit, target, books)`: the linear ordering problem's best score and order, `a`
+  an n × n integer array scoring `a[i, j]` for each pair with i before j. Insertion by running sums (Schiavinotto
+  and Stuetzle) on `flowshop()`'s permutation kernel, MA-LOP's pair-exchange kick (an import); lanes and the fold of
+  two orders run in the loop.
 - `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit)`: the least Steiner tree's weight and
   edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node moves, in
   lanes under the loop with a fold that joins two trees.

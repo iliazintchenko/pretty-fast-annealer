@@ -422,6 +422,21 @@ _lib.pfa_flow_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
 _lib.pfa_flow_take.restype = ctypes.c_int
 _lib.pfa_flow_makespan.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.pfa_flow_makespan.restype = ctypes.c_int
+# the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
+_lib.pfa_lop_new.argtypes = [ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_int]
+_lib.pfa_lop_new.restype = ctypes.c_void_p
+_lib.pfa_lop_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_lop_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_lop_work.restype = ctypes.c_long
+_lib.pfa_lop_books.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_lop_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_lop_best.restype = ctypes.c_long
+_lib.pfa_lop_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
+_lib.pfa_lop_slice.restype = ctypes.c_long
+_lib.pfa_lop_fold.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_lop_fold.restype = ctypes.c_int
+_lib.pfa_lop_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_long]
+_lib.pfa_lop_take.restype = ctypes.c_int
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _u8, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(ctypes.c_int)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
@@ -5031,6 +5046,112 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return mk, order.astype(np.int64)
+
+
+LOP_D = 7               # the kick's size: pairs exchanged (LOP_SWAP 1) or items reinserted (LOP_SWAP 0)
+LOP_SWAP = 1            # 1: the kick exchanges LOP_D drawn pairs (an import: MA-LOP's mutation); 0: LOP_D items reinserted at their best
+LOP_TP = 1.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
+LOP_FOLD = 1            # 1: each lane holds the fold of its order with the run's best (by predecessors) as a move; 0: none
+LOP_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
+LOP_UNIT = 3e7          # counted work (entries of the weight rows read) in the loop's nominal second, about 20 ms
+
+
+def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+        books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    The linear ordering problem: a an n x n integer array; an order of the n items scores the sum of a[i, j] over every
+    pair with i before j (the diagonal is not read), which is maximised. Equivalently, the weight of the pairs against
+    the order (a feedback arc set) is minimised; the search works on that cost.
+    The state is a permutation. The native move is insertion, every position of one item in O(n) by a running sum
+    (Schiavinotto and Stuetzle): the descent takes each item out and puts it back at its best position, in a random order,
+    until a pass gains nothing. The kick exchanges LOP_D drawn pairs of items (LOP_SWAP, MA-LOP's mutation: an import;
+    0: perm.c's destruction and construction, LOP_D items out and put back at their best positions), then the descent,
+    accepted at a constant temperature (LOP_TP). A walk starts from the items put one by one at their best positions, by
+    decreasing a[x, :] - a[:, x] (fresh lanes: a random order), and its descent. With LOP_FOLD each lane also holds the
+    fold of its order with the run's best: the items whose predecessor differs between the two come out and go back one by
+    one at their best positions, then the descent and the acceptance. With LOP_LANES fresh walks open as lanes of the
+    loop when the newest has gone as long without a fall as it took to reach its last one.
+    num_steps is the budget in counted work (entries of the weight rows read) over all lanes; cpu_limit > 0 also ends the
+    run after that many seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the
+    slice in which the best score reaches it. Returns (score, order): order the items in sequence, its score recomputed.
+    books, a dict when given, gets "spent", "log" ((work, score) at each fall), "lanes" and "walks" (kicks, folds, folds
+    that lowered their walk, work per walk).
+    """
+    A = np.asarray(a)
+    if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] < 2:
+        raise ValueError("a must be an n x n array with n >= 2")
+    if A.dtype.kind not in "iu" or np.abs(A).max() >= 2**30 or float(np.abs(A).max()) * A.shape[0] ** 2 >= 2**62:
+        raise ValueError("a must hold integers below 2^30 in magnitude whose sums stay below 2^62")
+    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
+        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    n = A.shape[0]
+    A = A.astype(np.int64)
+    np.fill_diagonal(A, 0)
+    D = np.ascontiguousarray((A - A.T).ravel(), dtype=np.int32)
+    AT = np.ascontiguousarray(A.T.ravel(), dtype=np.int32)
+    total = int(A.sum())
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def lane(k):   # a walk of seed + k * 2^32: the kick move, and the fold move with LOP_FOLD
+        h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP)
+        hs.append(h); owns.append(np.inf)
+        i = len(hs) - 1
+
+        def out(e, x, w0):
+            bx = np.empty(n, dtype=np.int32); b = _lib.pfa_lop_best(h, bx)
+            owns[i] = min(owns[i], float(b))
+            work = int(_lib.pfa_lop_work(h) - w0)
+            return (float(b), bx, work) if b < e else (e, x, work)
+
+        def kick(e, x, rng, left):
+            w0 = _lib.pfa_lop_work(h)
+            _lib.pfa_lop_slice(h, max(1, int(left)))
+            return out(e, x, w0)
+
+        def fold(e, x, rng, left):   # folds with the run's best until the slice is spent; kicks once they take nothing out
+            w0, left = _lib.pfa_lop_work(h), max(1, int(left))
+            while _lib.pfa_lop_work(h) - w0 < left:
+                if x is None or not _lib.pfa_lop_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
+                    _lib.pfa_lop_slice(h, left - (_lib.pfa_lop_work(h) - w0))
+            return out(e, x, w0)
+
+        def take(e, x, rng):
+            if x is None:
+                return False, 0
+            t = _lib.pfa_lop_take(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
+            if t:
+                owns[i] = min(owns[i], float(e))
+            return bool(t), 0
+
+        mv = [_Move(kick, take=take if k == 0 else None, cut=True, own=lambda: owns[i])]
+        if LOP_FOLD:
+            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
+        return mv
+
+    log = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
+                      target=None if target is None else float(total - int(target)),
+                      unit=float(LOP_UNIT), books=log, end=lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit,
+                      piece=LOP_UNIT / 16 if cpu_limit > 0 else 0,
+                      lanes=lane if LOP_LANES else None)
+        walks = []
+        for g in hs:
+            b4 = np.zeros(4, dtype=np.int64); _lib.pfa_lop_books(g, b4)
+            walks.append(dict(kicks=int(b4[0]), folds=int(b4[1]), fold_falls=int(b4[2]), work=int(b4[3])))
+    finally:
+        for g in hs:
+            _lib.pfa_lop_free(g)
+    order = np.ascontiguousarray(x, dtype=np.int64)
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the best order is not a permutation of the items")
+    score = int(np.triu(A[np.ix_(order, order)], 1).sum())
+    if total - score != int(e):
+        raise RuntimeError(f"the best order's cost is {total - score}, the search's best {int(e)}")
+    if books is not None:
+        books.update(spent=log["spent"], log=[(w, total - c) for w, c in log["log"]], lanes=log.get("lanes"), walks=walks)
+    return score, order
 
 
 BIN_TMIN = 10           # the tabu tenure: BIN_TMIN + U[0, BIN_TRANGE + the items scanned) iterations

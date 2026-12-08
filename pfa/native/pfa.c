@@ -44,7 +44,9 @@
 //   eliminate.c            categorical variables: pfa_eliminate()
 //   fold.c                 pfa_fold_spin/sparse_spin/categorical/swap(): one state takes every lower part of another
 //   project.c              resource-constrained project scheduling: serial SGS, FBI and a genetic algorithm, pfa_project_*()
-//   flowshop.c             permutation flow shop: Taillard's insertion, the destruction-construction kick, the fold, pfa_flow_*()
+//   perm.c                 permutations under insertion: the descent, the destruction-construction kick, the fold
+//   flowshop.c             permutation flow shop: Taillard's insertion on perm.c, NEH, pfa_flow_*()
+//   lop.c                  linear ordering: insertion by running sums on perm.c, pfa_lop_*()
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
 //   exams.c                examination timetabling (ITC2007 track 1): annealing over group moves, room moves and Kempe chains, pfa_ex_*()
 //   timetable.c            course timetabling (ITC2007 CB-CTT): annealing over moves, swaps and Kempe chains, the fold, pfa_tt_*()
@@ -213,6 +215,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "fold.c"
 #include "project.c"
 #include "flowshop.c"
+#include "lop.c"
 #include "binpack.c"
 #include "timetable.c"
 #include "exams.c"
