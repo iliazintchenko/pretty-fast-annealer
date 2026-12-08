@@ -221,6 +221,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "project.c"
 #include "flowshop.c"
 #include "lop.c"
+#include "pmsetup.c"
 #include "hypart.c"
 #include "binpack.c"
 #include "timetable.c"

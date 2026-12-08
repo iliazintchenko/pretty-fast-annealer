@@ -24,6 +24,7 @@ from .anneal import (
     pcenter,
     pdptw,
     pmedian,
+    pmsetup,
     project,
     roster,
     route,

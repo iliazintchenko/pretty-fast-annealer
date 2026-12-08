@@ -4,7 +4,9 @@
 // its acceptance at a constant temperature, and the fold of two permutations (the items whose predecessor differs are
 // taken out of the first and put back one by one at their best positions). A class gives three functions: the best
 // position of an item in a partial sequence, the cost of a partial sequence without one of its items, and the cost of
-// a partial sequence; each adds its own work. Costs are minimised.
+// a partial sequence; each adds its own work. Costs are minimised. Items from mov on are fixed: never taken out, kept in
+// their order (separators of a sequence cut into parts). A class may give a second neighbourhood, tried when an insertion
+// pass gains nothing; the descent goes on while either gains.
 #ifndef PFA_PERM_C
 #define PFA_PERM_C
 #include <math.h>
@@ -22,6 +24,10 @@ typedef long (*perm_cost_fn)(Perm *P, const int *seq, int k);
 // optional, in the descent: the best change of cost (below 0, else 0) moving seq[at] of a whole sequence, its new
 // position in *to
 typedef long (*perm_move_fn)(Perm *P, const int *seq, int at, int *to);
+// optional, in the descent: a second neighbourhood on a whole sequence of cost *c, applied in place; returns whether it gained
+typedef int (*perm_more_fn)(Perm *P, int *seq, long *c);
+// optional, in the kick: the position of the next item taken out of seq[0 .. k) (a movable one)
+typedef int (*perm_pick_fn)(Perm *P, const int *seq, int k);
 
 struct Perm {
     int n;
@@ -29,6 +35,9 @@ struct Perm {
     perm_out_fn out;
     perm_cost_fn cost;
     perm_move_fn move;
+    perm_more_fn more;
+    perm_pick_fn pick;
+    int mov;                 // items 0 .. mov - 1 move; the rest are fixed
     int *cur, *best, *tmp, *rem, *ord, *pa, *pb;
     long cc, bc;             // the costs of cur and best
     int d;                   // items taken out by the kick
@@ -39,7 +48,7 @@ struct Perm {
 };
 
 static void perm_init(Perm *P, int n, int d, uint64_t seed) {
-    P->n = n; P->d = d < n ? d : n - 1; P->rng = seed * 2 + 1;
+    P->n = n; P->mov = n; P->d = d < n ? d : n - 1; P->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&P->rng);
     P->cur = malloc(sizeof(int) * n); P->best = malloc(sizeof(int) * n); P->tmp = malloc(sizeof(int) * n);
     P->rem = malloc(sizeof(int) * n); P->ord = malloc(sizeof(int) * n);
@@ -66,12 +75,12 @@ static void perm_build(Perm *P, int *seq, int k, const int *add, int r, long *c)
 
 // the insertion descent on seq (n items) of cost *c: passes in a random order of items until one gains nothing
 static void perm_descend(Perm *P, int *seq, long *c) {
-    int n = P->n, *ord = P->ord;
+    int n = P->n, *ord = P->ord, mov = P->mov;
     for (int gain = 1; gain;) {
         gain = 0;
-        for (int i = 0; i < n; i++) ord[i] = i;
-        rng_shuffle(&P->rng, ord, n);
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < mov; i++) ord[i] = i;
+        rng_shuffle(&P->rng, ord, mov);
+        for (int i = 0; i < mov; i++) {
             int x = ord[i], at = 0;
             while (seq[at] != x) at++;
             if (P->move) {
@@ -90,6 +99,7 @@ static void perm_descend(Perm *P, int *seq, long *c) {
             perm_put(seq, n - 1, pos, x);
             if (s < *c) { *c = s; gain = 1; }
         }
+        if (!gain && P->more) gain = P->more(P, seq, c);
     }
 }
 
@@ -133,7 +143,8 @@ static long perm_slice(Perm *P, long left) {
         int k = n;
         long s = P->cc;
         for (int r = 0; r < P->d; r++) {
-            int at = rng_below(&P->rng, k);
+            int at = P->pick ? P->pick(P, P->tmp, k) : rng_below(&P->rng, k);
+            while (P->tmp[at] >= P->mov) at = rng_below(&P->rng, k);
             s = P->out(P, P->tmp, k, at, s);
             P->rem[r] = P->tmp[at];
             memmove(P->tmp + at, P->tmp + at + 1, sizeof(int) * (k - 1 - at));
@@ -156,7 +167,7 @@ static int perm_fold(Perm *P, const int *other) {
     int k = 0, r = 0;
     for (int j = 0; j < n; j++) {
         int x = P->cur[j];
-        if (pa[x] == pb[x]) P->tmp[k++] = x; else P->rem[r++] = x;
+        if (pa[x] == pb[x] || x >= P->mov) P->tmp[k++] = x; else P->rem[r++] = x;
     }
     if (!r) return 0;
     rng_shuffle(&P->rng, P->rem, r);
