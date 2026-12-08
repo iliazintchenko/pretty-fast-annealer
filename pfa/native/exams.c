@@ -16,6 +16,8 @@
 #include "common.c"
 
 #define EX_W 1000000L   // the weight of an unassigned exam
+static int ex_weigh = 0;   // insert-and-eject prices an ejection at the exam's weight, raised while it stays out (1), else 1
+void pfa_ex_weigh(int on) { ex_weigh = on; }
 
 typedef struct {
     int E, P, R, ND, G;
@@ -35,6 +37,7 @@ typedef struct {
     int *fp, *fr, fpend, fcyc; long fb0;
     double T0, T1, TR, kempe, scale, temp;
     long over; double wc;   // seats over capacity (zero: rooms are never overfilled), their weight
+    long *wt;                            // per exam: its price in insert-and-eject (1 + the rounds it stayed unassigned)
     long cyc_len, cyc_at;
     uint64_t rng;
     long work, moves, accepted, folds, fold_falls, cycles;
@@ -263,14 +266,20 @@ static void ex_eject(EX *S, long iters) {
             for (int k = S->g_off[g]; k < S->g_off[g + 1] && ok; k++) {
                 int x = S->g_mem[k];
                 if (S->dur[x] > S->pdur[p] || S->tabu[(long)x * S->P + p] > S->moves) { ok = 0; break; }
-                for (int j = S->adj_off[x]; j < S->adj_off[x + 1]; j++) { int f = S->adj[j]; c += S->ep[f] == p && S->g_of[f] != g; }
+                for (int j = S->adj_off[x]; j < S->adj_off[x + 1]; j++) { int f = S->adj[j]; if (S->ep[f] == p && S->g_of[f] != g) c += S->wt[f]; }
                 for (int j = S->hc_off[x]; j < S->hc_off[x + 1]; j++) {
-                    int q = S->ep[S->hc_oth[j]], t = S->hc_typ[j];
-                    if (q >= 0) c += (t == 0 && p <= q) || (t == 1 && p >= q) || (t == 2 && p == q) || (t == 3 && p != q);
+                    int f = S->hc_oth[j], q = S->ep[f], t = S->hc_typ[j];
+                    if (q >= 0 && ((t == 0 && p <= q) || (t == 1 && p >= q) || (t == 2 && p == q) || (t == 3 && p != q))) c += S->wt[f];
                 }
                 S->work += 1 + S->adj_off[x + 1] - S->adj_off[x];
-                int rb = -1;   // the room that asks fewest exams to leave
-                for (int r = 0; r < S->R; r++) { int k2 = ex_room_out(S, x, p, r, NULL); if (k2 >= 0 && (rb < 0 || k2 < rb)) rb = k2; }
+                long rb = -1;   // the room whose leavers weigh least
+                for (int r = 0; r < S->R; r++) {
+                    int k2 = ex_room_out(S, x, p, r, S->A);
+                    if (k2 < 0) continue;
+                    long wsum = 0;
+                    for (int i = 0; i < k2; i++) wsum += S->wt[S->A[i]];
+                    if (rb < 0 || wsum < rb) rb = wsum;
+                }
                 if (rb < 0) { ok = 0; break; }
                 c += rb;
             }
@@ -305,6 +314,7 @@ static void ex_eject(EX *S, long iters) {
             int x = S->g_mem[k];
             if (S->ep[x] < 0) { for (int j = S->g_off[g]; j < S->g_off[g + 1]; j++) if (S->ep[S->g_mem[j]] >= 0) ex_lift(S, S->g_mem[j]); break; }
         }
+        if (ex_weigh) for (int i = 0; i < S->nun; i++) S->wt[S->un[i]]++;   // what stays out weighs more
     }
 }
 
@@ -395,6 +405,8 @@ void *pfa_ex_new(int E, int P, int R, int ND, int G, const int *size, const int 
     S->ol = malloc(sizeof(int) * S->logcap); S->op = malloc(sizeof(int) * S->logcap); S->or_ = malloc(sizeof(int) * S->logcap);
     S->A = malloc(sizeof(int) * E); S->B = malloc(sizeof(int) * E); S->inA = calloc(E, sizeof(int)); S->inB = calloc(E, sizeof(int));
     S->tabu = calloc((long)E * P, sizeof(long));
+    S->wt = malloc(sizeof(long) * E);
+    for (int e = 0; e < E; e++) S->wt[e] = 1;
     for (int e = 0; e < E; e++) { S->ep[e] = S->er[e] = S->bp[e] = S->br[e] = -1; ex_list(S, e); }
     // the greedy start: groups by falling degree (exams sharing a student, period constraints, their share of the
     // largest room), each at its period of least cost
@@ -448,7 +460,7 @@ void pfa_ex_free(void *h) {
     EX *S = h;
     free(S->pc); free(S->ep); free(S->er); free(S->load); free(S->cnt); free(S->dcnt); free(S->exc); free(S->plist);
     free(S->pn); free(S->ppos); free(S->un); free(S->unpos); free(S->bp); free(S->br); free(S->fp); free(S->fr);
-    free(S->ol); free(S->op); free(S->or_); free(S->A); free(S->B); free(S->inA); free(S->inB); free(S->tabu); free(S);
+    free(S->ol); free(S->op); free(S->or_); free(S->A); free(S->B); free(S->inA); free(S->inB); free(S->tabu); free(S->wt); free(S);
 }
 
 long pfa_ex_work(void *h) { return ((EX *)h)->work; }

@@ -456,6 +456,7 @@ _u8n = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")   # any shap
 for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i32] * 17 + [_u8n, _u8n, _i32])):
     _bind(_p, ("new", _data + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
           ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", _data + [_i32, _i32], _L))
+_bind("ex", ("weigh", [_I]))
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.pfa_uflp_new.argtypes = [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I]   # n, m, f, c, ord, seed, tenure
 _lib.pfa_uflp_new.restype = _V
@@ -5547,6 +5548,7 @@ EX_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_s
 EX_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
 EX_FOLD = 1             # 1: each lane also holds the fold with the run's best; 0: the annealing alone
 EX_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
+EX_WEIGH = 1            # 1: insert-and-eject prices an ejected exam at 1 plus the rounds it has stayed unassigned; 0: at 1
 EX_UNIT = 1e8           # counted work in the loop's nominal second
 
 
@@ -5653,6 +5655,8 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     horizon = min(int(num_steps), int(cpu_limit * EX_UNIT)) if cpu_limit > 0 else int(num_steps)
     t0 = time.process_time()
     hs, owns = [], []
+
+    _lib.pfa_ex_weigh(int(EX_WEIGH))
 
     def lane(k):   # a walk of seed + k * 2^32: the annealing, and with EX_FOLD the fold
         h = _lib.pfa_ex_new(*data, int(seed) + (int(k) << 32), EX_T0, EX_T1, EX_TR, EX_KEMPE, max(1, int(EX_CYCLE * horizon)))
