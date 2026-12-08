@@ -54,6 +54,9 @@
 //   setcover_swap.c        set covering's second half on a unit-cost kernel: cover.c's two-stage exchange with its items
 //                          rows of any length, weighted from 16 and bumped as Root's hitting-set search bumps them, from
 //                          the first half's cover, counted in the work clocks' unit, pfa_setcover_swap()
+//   swap_cold.c            exchanges of two values: the cold move, one trajectory at zero temperature, the lowest
+//                          exchange found exactly over a window of the single moves, a drawn tabu with aspiration,
+//                          pfa_swap_cold()
 //   maxsat.c               (weighted partial) Max-SAT: noSAT-MaxSATv3's local search at zero temperature with the
 //                          clause weights as the memory, one trajectory that stops and continues, pfa_maxsat_run()
 //   cd.c                   conflict-driven search over clauses: learning, restarts, target values, chronological
@@ -241,3 +244,4 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "mip01.c"
 #include "presolve.c"
 #include "setcover_swap.c"
+#include "swap_cold.c"

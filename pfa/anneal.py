@@ -146,6 +146,13 @@ _lib.pfa_anneal_sparse_swap.restype = None
 # couplings, table, fields, n, q, two states as the value of each variable
 _lib.pfa_fold_swap.argtypes = [_f64_2d, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.pfa_fold_swap.restype = ctypes.c_double
+# the cold move for exchanges of two values (swap_cold.c): couplings (dense, n x n), table (2 x 2), n, M, F (n x 2, in
+# place), x (in place), the tabu's ends (in place), the step count (in place), energy, the trajectory's lowest, its
+# state (out), steps, seed, the tenure's least and span, scratch (n doubles, 2 n ints), the entries read (added to)
+_lib.pfa_swap_cold.argtypes = [_f64_2d, _f64_2d, ctypes.c_int, ctypes.c_double, _f64_2d, _i32, _i64, _i64,
+                               ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), _i32, ctypes.c_int64,
+                               ctypes.c_uint64, ctypes.c_int, ctypes.c_int, _f64, _i32, _u64]
+_lib.pfa_swap_cold.restype = None
 # n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K); returns the Held-Karp bound
 _lib.pfa_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64]
 _lib.pfa_tour_alpha.restype = ctypes.c_double
@@ -634,6 +641,7 @@ RUN_TAIL = 1      # 1 (the default): a scan the budget cuts may end with a cold 
 TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge (256 times it), over its K slices
 TAIL_FIRED = [0]  # cold tails run, for the tests and harnesses (a count; it changes no run)
 TAIL_HEAT = 0.6   # the tail also needs c = b dE / (n ln 2) at most this: b the scan's edge, dE its lowest's fall over the last doubling (a heat capacity a variable); fitted on two classes (maximum diversity 0.32-0.38, partitioning 0.88-1.03)
+SWAP_COLD = 0     # 1: on exchanges of two values, the cold move for exchanges (_swap_cold_move) runs first beside the scan and restarts; 0 (the default): as before, bit for bit
 TAIL_HEAT_SEEN = [None]   # c at the last doubling that fits, as the last scan to reach one read it (a record for the tests and harnesses; it changes no run)
 
 
@@ -926,7 +934,7 @@ def _pool_step(problem, restarts):
     return go
 
 
-def _solve(problem, budget, rng, more=None, partial=(), start=None):
+def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=False):
     """run()'s move, for the loop (_drive), on a problem object (_Spins, _Cats, _Swap): the scan from a random start,
     a doubling of beta at a time (the move is cut, so the loop can stop it between doublings), then restarts of the
     scan's length, each melted from the best state and annealed on the scan's schedule, its lowest states folded into
@@ -990,7 +998,7 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None):
             spent[0] += w
             return taken, w
 
-        moves.append(_Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
+        moves.insert(0 if more_first else 1, _Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
     moves += [_Move(lambda e, x, r, left, d=d: go(e, x, r, left, d), cut=True) for d in partial]   # partial restarts, if given
     return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if len(moves) > 1 else 0)[1]
 
@@ -1627,8 +1635,69 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
     A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
-    return _solve(problem, num_steps, np.random.default_rng(seed),
+    more = _swap_cold_move if SWAP_COLD and problem.q == 2 and counts.min() > 0 else None
+    return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
                   start=None if start is None else start.astype(np.int32)).astype(np.int64)
+
+
+def _swap_cold_move(problem, rng):
+    """The cold move for exchanges of two values, spins' cold move (_cold_move) on exchanges, a move of the loop beside
+    the scan and restarts, and the first move of the loop: one trajectory at zero temperature, every step the exchange
+    of lowest dE (found exactly, swap_cold.c) but for a tabu on the two variables exchanged, each for a tenure drawn at
+    the exchange, n/100 + 1 to n/100 + 10 steps (spins' cold move's), lifted for an exchange that takes the trajectory
+    below its own lowest (the aspiration), continued slice after slice (cut), the best state it passes through. Its work
+    is the entries its steps read, in steps of the scan's kernel (a step of which reads the pairs at different values
+    and the fields: problem.pairs + 7 n entries). Its take and start are spins' cold move's. Where spins' cold move
+    stalls (the record law: its own work since its own last new lowest at least its work to that lowest) this one
+    starts again from a fresh random state."""
+    n, A, T = problem.n, problem.A_arr, np.ascontiguousarray(problem.table, dtype=np.float64)
+    M = abs(2.0 * T[0, 1] - T[0, 0] - T[1, 1]) * float(np.abs(A).max())
+    tmin, tspan = n // 100 + 1, 10
+    per_step = problem.pairs + 7 * n                     # the entries a step of the scan's kernel reads
+    d, cand, ops = np.empty(n), np.empty(2 * n, dtype=np.int32), np.zeros(1, dtype=np.uint64)
+    w = {}
+
+    def reset(x):
+        F, e = problem.fields_of(x)
+        w.update(x=x.astype(np.int32), F=F, until=np.zeros(n, dtype=np.int64), it=np.zeros(1, dtype=np.int64),
+                 e=ctypes.c_double(e), xb=x.astype(np.int32))
+
+    reset(problem.start(rng))
+    own = [np.inf]   # the lowest energy the trajectory has found itself
+    age, low_at, carry = [0], [0], [0]   # its own work since its start or its last take, at its last new lowest; entries not yet charged
+    rate = [7.0 * n]   # entries a step of the walk read, the last chunk's
+
+    def go(energy, state, rng, left):
+        done = 0
+        while done < max(left, 1):
+            k = max(1, min(10 * n, int((max(left, 1) - done) * per_step / rate[0])))   # the record law read every 10 n steps at most
+            lo = ctypes.c_double(own[0])
+            o0, i0 = int(ops[0]), int(w["it"][0])
+            _lib.pfa_swap_cold(A, T, n, M, w["F"], w["x"], w["until"], w["it"], ctypes.byref(w["e"]), ctypes.byref(lo), w["xb"], k,
+                               int(rng.integers(1, 2**63)), tmin, tspan, d, cand, ops)
+            got = int(ops[0]) - o0 + carry[0]
+            rate[0] = max(1.0, (int(ops[0]) - o0) / max(1, int(w["it"][0]) - i0))
+            c, carry[0] = divmod(got, per_step)
+            done += c
+            age[0] += c
+            if lo.value < own[0]:
+                own[0], low_at[0] = lo.value, age[0]
+                if lo.value < energy:
+                    energy, state = lo.value, w["xb"].copy()
+            elif low_at[0] > 0 and age[0] - low_at[0] >= low_at[0]:   # the record law: a fresh random start
+                reset(problem.start(rng))
+                own[0], age[0], low_at[0] = np.inf, 0, 0
+        return energy, state, done
+
+    def take(energy, state, rng):
+        if own[0] == np.inf or not energy < own[0]:   # before its first slice it keeps its own start
+            return False, 0
+        reset(state)
+        own[0] = energy
+        age[0] = low_at[0] = 0
+        return True, max(1, n * n // per_step)   # the fields read again: n x n entries
+
+    return _Move(go, take=take, cut=True)
 
 
 class _Swap:
@@ -1638,7 +1707,7 @@ class _Swap:
         self.n = n = len(fields)
         self.q = len(counts)
         self.A, self.table, self.fields, self.counts = A, table, fields, counts
-        A_fold = _array(A, n)                                   # the fold reads the array
+        A_fold = self.A_arr = _array(A, n)                      # the fold reads the array (and the cold move for exchanges)
         self.fold = lambda a, b: _lib.pfa_fold_swap(A_fold, table, fields, n, self.q, a, b)
         row_sums = np.asarray(np.abs(A).sum(axis=1)).ravel()
         self.weight = row_sums + np.abs(fields).mean(axis=1)   # a variable's weight: its |couplings| plus its mean |field|
