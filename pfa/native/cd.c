@@ -633,7 +633,8 @@ int pfa_cd_lucky(CD *S, int *which) { return cd_lucky_until(S, which, UINT64_MAX
 // there refutes, and the assumptions that made it false are the call's core (pfa_cd_core). Ends at level 0; the
 // learned clauses, activities and phases stay for the next call.
 // The run's end (S->run_end, set by the class): the call ends, as at its limit, once its count plus the undoing of
-// the trail (CD_UNDO0) would pass it; checked at the limit's check and after each conflict. work_end is checked
+// the trail (CD_UNDO0) would pass it; checked at the limit's check and after each conflict. work_end and the deadline
+// are checked there too (a run of conflicts with no decision between them can be long on a large formula), work_end
 // without the undo.
 #define CD_PAST(S) loop_past((S)->work, (S)->run_end, CD_UNDO0(S))
 int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflicts, uint64_t work_end, double deadline) {
@@ -642,7 +643,8 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
     int64_t stop = max_conflicts < 0 ? INT64_MAX : S->conflicts + max_conflicts;
     double t_end = deadline;
     if (!work_end) work_end = UINT64_MAX;
-    uint64_t ticks = 0; int64_t timed = S->props;   // the clock is read every 256 decisions or 2^18 propagations, whichever comes first
+    uint64_t ticks = 0; int64_t timed = S->props;   // the clock is read every 256 decisions and conflicts or 2^18 propagations, whichever comes first
+#define CD_LATE() (S->work >= work_end || CD_PAST(S) || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, wall_now() > t_end)))
     S->nassume = nassume; CD_WORK(S, VAR, nassume); S->ncore = 0;
     for (;;) {
         uint32_t confl = cd_propagate(S);
@@ -687,11 +689,10 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             S->inc /= S->decay; S->cinc /= 0.999f;
             if (S->lqn == CD_LQ) S->lqsum -= S->lq[S->lqi]; else S->lqn++;
             S->lq[S->lqi] = lbd; S->lqsum += lbd; S->lqi = (S->lqi + 1) % CD_LQ; S->lbdsum += lbd;
-            if (CD_PAST(S)) return cd_home(S) ? -1 : 0;
+            if (CD_LATE()) return cd_home(S) ? -1 : 0;
             continue;
         }
-        if (S->conflicts >= stop || S->work >= work_end || CD_PAST(S) || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, wall_now() > t_end)))
-            return cd_home(S) ? -1 : 0;
+        if (S->conflicts >= stop || CD_LATE()) return cd_home(S) ? -1 : 0;
         int due = (uint64_t)S->conflicts >= S->next_reduce;
         if (due || (S->lqn == CD_LQ && (double)S->lqsum / CD_LQ * S->restart_k > (double)S->lbdsum / (double)S->conflicts)) {
             S->lqn = S->lqi = 0; S->lqsum = 0;
@@ -730,6 +731,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
         cd_newlevel(S);
         cd_enqueue(S, next, CD_NONE, S->nlim);
     }
+#undef CD_LATE
 }
 void pfa_cd_model(CD *S, uint8_t *val) { memcpy(val, S->model, (size_t)S->n); }
 
