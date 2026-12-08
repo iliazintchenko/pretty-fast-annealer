@@ -20,6 +20,7 @@
 //   route.c                vehicle routes: local search pfa_route_ls(), Split pfa_route_split(), pfa_route_walk()
 //   route_arcs.c           (included by route.c) customers with two orientations, arc routing's required edges
 //   route_fold.c           the pool loop for routes and its group fold, pfa_route_loop()
+//   route_pairs.c          pickup and delivery pairs on routes: their descent and loop, pfa_pair_loop()
 //   shop.c                 job shop: Giffler-Thompson start pfa_shop_gt(); N7 tabu search pfa_shop_tabu()
 //   shop_loop.c            path relinking over a pool of schedules: pfa_shop_loop(), pfa_shop_relink_*()
 //   colour.c               graph colouring: TabuCol, pfa_colour_tabu(); partition crossover, pfa_colour_gpx()
@@ -185,6 +186,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "tour_ipt.c"
 #include "route.c"
 #include "route_fold.c"
+#include "route_pairs.c"
 #include "shop.c"
 #include "shop_loop.c"
 #include "colour.c"

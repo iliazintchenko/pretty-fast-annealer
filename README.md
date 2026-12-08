@@ -491,6 +491,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   `points` (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes is free. `num_steps`
   is restarts; `rounding` also takes `"floor"` (truncated, as DIMACS's); `windows` (n × 3: ready, due, service) adds
   time windows.
+- `pfa.pdptw(points, demands, capacity, pairs, windows, num_steps, seed)`: routes for pickup and delivery with time
+  windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then distance. Pairs
+  move to their best two places by time-window and load segments; route elimination and `route()`'s loop and pool.
 - `pfa.carp(edges, demands, capacity, depot, num_steps, seed)`: routes as lists of (from, to) node pairs, the required
   edges in service order and direction, for `edges` (E × 3: end, end, cost) and a demand per edge (> 0: required);
   the number of routes is free. `num_steps` is restarts.

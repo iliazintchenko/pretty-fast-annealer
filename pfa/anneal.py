@@ -184,6 +184,10 @@ _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_loop.restype = ctypes.c_int
+_lib.pfa_pair_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, _i32, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
+                               ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, ctypes.c_int,
+                               _f64, _f64, _i32, _f64, _f64, _f64, _f64, ctypes.c_double]
+_lib.pfa_pair_loop.restype = ctypes.c_int
 # the relink restart, resumable at a count of its clock (shop_loop.c): n, m, the operations' machines and durations,
 # the long search's cutoff, the pool's size, the pool, its makespans, its distances
 _lib.pfa_shop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, _i64]
@@ -2827,12 +2831,14 @@ class _Routes:
     """A routing problem as the kernel sees it: customers 0 .. nc - 1, m depot copies after them, the distance matrix
     with the depot first, the candidates, the pool."""
 
-    def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None):
+    def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0):
         self.nc = nc = len(points) - 1
         self.Q, self.round_mode = capacity, round_mode
         self.m = m = int(np.ceil(ROUTE_FLEET * demands.sum() / capacity)) + 3
         if windows is not None:
             self.m = m = max(m, int(np.ceil(nc / ROUTE_PER)) + 3)
+        if fleet:
+            self.m = m = max(m, fleet)
         self.tw = windows   # (nc + 1) x 3 or None
         self.x = np.ascontiguousarray(np.concatenate([points[1:, 0], np.full(m, points[0, 0])]))
         self.y = np.ascontiguousarray(np.concatenate([points[1:, 1], np.full(m, points[0, 1])]))
@@ -2898,6 +2904,78 @@ class _Routes:
                 cur.append(int(c) + 1)
         if cur: routes.append(cur)
         return routes
+
+
+PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3
+PAIR_SREX = 0.5         # pdptw(): the share of route exchanges among the children of two members (the rest a member's ruin)
+PAIR_RUIN = (0.1, 0.3)  # pdptw(): the least and most share of the pairs a ruin takes out and puts back
+PAIR_FRESH = 1          # pdptw(): 1: a pair put back opens a new route only where every place in the others adds penalty
+PAIR_SHUT = 1           # pdptw(): 1: route elimination's descent moves no pair to an empty route
+PAIR_KEEP = 1           # pdptw(): 1: the ruin of a member of the infeasible pool opens no route (its fleet kept)
+PAIR_VC = 5.0           # pdptw(): the descent's cost of a route in use, in units of the longest distance
+
+
+def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndarray, windows: np.ndarray | None = None,
+          num_steps: int = 1000, seed: int = 42) -> list[list[int]]:
+    """
+    Pickup and delivery with time windows: points (n x 2, the depot first), demands (n: a pickup's positive, its
+    delivery's the negative of it, zero at the depot), the capacity, pairs (P x 2: pickup, delivery, indices into
+    points; every customer in one pair) and windows (n x 3 as route()'s, or None). Each pair is served by one route,
+    the pickup first; the load along a route stays within the capacity at every point. The objective is hierarchical:
+    fewest routes first, then the least total length (Euclidean; the travel time the distance). route()'s machinery
+    (route_pairs.c): a descent that moves a pair to its best two places in a route and exchanges route tails at cuts
+    no pair spans, priced in O(1) per place by time-window and load segments; the loop's pool, penalties and group fold;
+    children by route exchange and by a member's ruin, missing pairs put back at their best places, and route
+    elimination as the second move; the descent charges a route in use (PAIR_VC). num_steps is the budget in restarts.
+    Returns the routes as lists of indices into points.
+    """
+    points = np.ascontiguousarray(points, dtype=np.float64)
+    demands = np.asarray(demands, dtype=np.int64)
+    pairs = np.asarray(pairs, dtype=np.int64)
+    n = len(points)
+    if points.ndim != 2 or points.shape[1] != 2 or not 5 <= n <= 3001 or len(demands) != n or demands[0] != 0:
+        raise ValueError("points must be n x 2 coordinates (5 to 3001) with a demand each, the depot first with demand zero")
+    if pairs.ndim != 2 or pairs.shape[1] != 2 or sorted(pairs.reshape(-1).tolist()) != list(range(1, n)):
+        raise ValueError("pairs must be P x 2 (pickup, delivery), every customer 1 .. n - 1 in exactly one")
+    if (demands[pairs[:, 0]] != -demands[pairs[:, 1]]).any() or (demands[pairs[:, 0]] < 0).any() or (demands[pairs[:, 0]] > capacity).any():
+        raise ValueError("a pickup's demand must be between zero and the capacity, its delivery's the negative of it")
+    if windows is None:
+        windows = np.zeros((n, 3)); windows[:, 1] = 1e15
+    windows = np.ascontiguousarray(windows, dtype=np.float64)
+    if windows.shape != (n, 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
+        raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
+    problem = _Pairs(points, demands, int(capacity), pairs, windows)
+    rng = np.random.default_rng(seed)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
+    return problem.best_routes()
+
+
+class _Pairs(_Routes):
+    """pdptw()'s problem: route()'s, with each customer's sibling (0-based: a pickup's delivery, or minus one minus a
+    delivery's pickup) and the pool's cost per route, above any solution's length."""
+
+    def __init__(self, points, demands, capacity, pairs, windows):
+        nc = len(points) - 1
+        super().__init__(points, np.maximum(demands, 0), capacity, 0, windows, fleet=int(np.ceil(nc / PAIR_FLEET)) + 3)
+        self.demand[:nc] = demands[1:]
+        self.sib = np.zeros(nc, dtype=np.int32)
+        self.sib[pairs[:, 0] - 1] = pairs[:, 1] - 1
+        self.sib[pairs[:, 1] - 1] = -pairs[:, 0]
+        self.fixed = float(2 * (nc + 1) * self.D.max() + 1.0)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, self.par[2], ROUTE_DIVERSE, PAIR_SREX, 0, PAIR_RUIN[0], PAIR_RUIN[1],
+                             PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max()], dtype=np.float64)
+
+    def loop(self, restarts, rng, elim=False):
+        self.par[5] = float(elim)
+        return _lib.pfa_pair_loop(self.nc, self.m, self.x, self.y, self.demand, self.sib, self.Q, self.lam, self.K, self.nn,
+                                  restarts, int(rng.integers(1, 2**63)), self.P, self.pool, self.plen, self.cnt, self.D.reshape(-1),
+                                  ROUTE_REPAIR, self.par, self.st, self.ipool, self.ilen, self.iex, self.tw.reshape(-1), self.itw, self.fixed)
+
+    def best_cost(self):
+        """(routes, length) of the best"""
+        b = float(np.min(self.plen))
+        k = int(b // self.fixed)
+        return k, b - k * self.fixed
 
 
 def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, num_steps: int = 1000,

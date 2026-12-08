@@ -188,12 +188,13 @@ static void gf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // u
 static const PfaFoldClass gf_class = {gf_terms, gf_charge, NULL};
 
 // a, b: two sets of routes within the capacity. Writes to child a with every group of routes b has shorter and
-// returns its length; *taken the groups taken, *groups the groups (taken 0, and a's length, when the two do not
+// returns its length (each route also costing fixed); *taken the groups taken, *groups the groups (taken 0, and a's length, when the two do not
 // differ, nothing is shorter, or the child would need more than m routes).
 static double route_gfold(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b, int *child,
-                       int *taken, int *groups, const double *arcs) {
+                       int *taken, int *groups, const double *arcs, double fixed) {
     GSet A, B;
     gf_read(&A, nc, m, x, y, round_mode, dist, a, arcs); gf_read(&B, nc, m, x, y, round_mode, dist, b, arcs);
+    if (fixed > 0) { for (int r = 0; r < A.nr; r++) A.cost[r] += fixed; for (int r = 0; r < B.nr; r++) B.cost[r] += fixed; }
     double total = 0.0, *gain = calloc(nc, sizeof(double));
     int32_t *dv = malloc(sizeof(int32_t) * nc), nd = 0;
     for (int r = 0; r < A.nr; r++) total += A.cost[r];
@@ -456,7 +457,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
                 for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
                     int tk, gr; const double pl = plen[i];
-                    double c = route_gfold(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr, arcs);
+                    double c = route_gfold(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr, arcs, 0.0);
                     if (tk && c < fmin(pl, len) - 1e-9) { used[i] = 1; offer(P, nc, m, pool, plen, child, c, cnt); }
                 }
         }
