@@ -195,6 +195,9 @@ _lib.pfa_gtsp_insert.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _
 _lib.pfa_gtsp_insert.restype = ctypes.c_double
 _lib.pfa_gtsp_kick.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.c_int, ctypes.c_uint64]
 _lib.pfa_gtsp_kick.restype = ctypes.c_double
+_lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int,
+                             ctypes.c_uint64, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_sop_ils.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
@@ -3207,6 +3210,97 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     t = _tour_loop(problem, num_steps, seed, (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None,
                    [_Move(or3)], rate)
     return _atsp_order(t, n).astype(np.int64)
+
+
+SOP_KICKS = 200   # sop()'s kicks per pull of its iterated segment-swap descent
+SOP_WALK = 0.8    # a walk takes the best path's next city, when it may come next, with this probability
+
+
+def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
+    """
+    The sequential ordering problem: the shortest path from city 0 to city n - 1 through all n cities on an asymmetric
+    matrix, with precedences in TSPLIB's form (matrix[i, j] = -1: city j must come before city i). Kernel: atsp()'s
+    native move on the path, two adjacent segments swapped (never reversed) priced in O(1), taken only when no city
+    of the second segment has an immediate predecessor in the first (checked over the shorter segment), with an
+    exhaustive or-opt pass (up to three cities moved either way, each city passed over checked once).
+    Loop, two moves shared by falls: kicks of the best (a feasible double bridge, descended, kept when not longer;
+    SOP_KICKS a pull) and tour()'s walk restart (each next city the best path's when it may come next, with
+    probability SOP_WALK, else one of the three nearest that may), descended. num_steps is the budget in pulls;
+    cpu_limit > 0 also ends the run after the pull that passes that many seconds of process CPU. Returns the path (int64).
+    """
+    t0 = time.process_time()
+    C = np.array(matrix, dtype=np.float64)
+    n = len(C)
+    if C.ndim != 2 or C.shape != (n, n) or n < 4:
+        raise ValueError("matrix must be n x n with n at least 4")
+    A = (C == -1)   # A[i, j]: j before i
+    np.fill_diagonal(A, False)
+    A[1:, 0] = True; A[n - 1, :n - 1] = True
+    while True:   # the transitive closure
+        A2 = A | ((A.astype(np.float32) @ A.astype(np.float32)) > 0)
+        if (A2 == A).all():
+            break
+        A = A2
+    if A.diagonal().any():
+        raise ValueError("the precedences have a cycle")
+    imm = A & ~((A.astype(np.float32) @ A.astype(np.float32)) > 0)   # immediate predecessors
+    ps = np.concatenate([[0], np.cumsum(imm.sum(axis=1))]).astype(np.int32)
+    pv = np.ascontiguousarray(np.nonzero(imm)[1], dtype=np.int32)
+    ss = np.concatenate([[0], np.cumsum(imm.sum(axis=0))]).astype(np.int32)   # immediate successors
+    sv = np.ascontiguousarray(np.nonzero(imm.T)[1], dtype=np.int32)
+    big = float(np.abs(C).max()) * n + 1.0
+    W = np.where(C == -1, big, C)
+    np.fill_diagonal(W, big)
+    W = np.ascontiguousarray(W)
+    K = min(ATSP_OR3_K, n - 1)
+    rng = np.random.default_rng(seed)
+    r = rng.random((n, n))
+    out = np.lexsort((r, W), axis=1)[:, :K].astype(np.int32).ravel()
+    inn = np.lexsort((r.T, W.T), axis=1)[:, :K].astype(np.int32).ravel()
+    npred = imm.sum(axis=1)
+    work = ctypes.c_long(0)
+
+    def walk(rng, best=None):   # a feasible path: from city 0, the best's next city or one of the three nearest ready
+        nxt = None
+        if best is not None:
+            nxt = np.empty(n, dtype=np.int64); nxt[best[:-1]] = best[1:]
+        left = npred.copy(); placed = np.zeros(n, dtype=bool)
+        t = np.empty(n, dtype=np.int32); t[0] = 0; placed[0] = True
+        left[imm[:, 0]] -= 1
+        for p in range(1, n):
+            cur = t[p - 1]
+            if nxt is not None and not placed[nxt[cur]] and left[nxt[cur]] == 0 and rng.random() < SOP_WALK:
+                v = int(nxt[cur])
+            else:
+                ready = np.flatnonzero((left == 0) & ~placed)
+                near = ready[np.argsort(W[cur, ready], kind="stable")[:3]]
+                v = int(near[rng.integers(len(near))])
+            t[p] = v; placed[v] = True
+            left[imm[:, v]] -= 1
+        return t
+
+    def length(t):
+        return float(W[t[:-1], t[1:]].sum())
+
+    def descend(t, kicks, rng):
+        return _lib.pfa_sop_ils(n, W.ravel(), K, out, inn, ps, pv, ss, sv, t, length(t), kicks, int(rng.integers(1, 2**63)),
+                                ctypes.byref(work))
+
+    best = walk(rng)
+    energy = descend(best, 0, rng)
+
+    def kicked(energy, best, rng):
+        t = best.copy()
+        e = descend(t, SOP_KICKS, rng)
+        return (e, t, 1) if e < energy else (energy, best, 1)
+
+    def walked(energy, best, rng):
+        t = walk(rng, best)
+        e = descend(t, 0, rng)
+        return (e, t, 1) if e < energy else (energy, best, 1)
+
+    end = (lambda: time.process_time() - t0 >= cpu_limit) if cpu_limit > 0 else None
+    return _drive((energy, best, 1), [_Move(kicked), _Move(walked)], num_steps, rng, end=end)[1].astype(np.int64)
 
 
 def _atsp_order(t, n):

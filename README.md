@@ -502,6 +502,8 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   transform into `tour()`'s kernel, loop and fold.
 - `pfa.gtsp(points, clusters, num_steps, seed, rounding, cpu_limit)`: the generalised TSP, one city per cluster:
   cluster reinsertion, `tour()`'s kernel on the chosen cities and a shortest-path choice of city per cluster, in turn.
+- `pfa.sop(matrix, num_steps, seed, cpu_limit)`: the sequential ordering problem (an asymmetric path with precedences,
+  TSPLIB's -1 entries): precedence-feasible segment swaps and or-opt, feasible kicks and `tour()`'s walk restart.
 - `pfa.route(points, demands, capacity, num_steps, seed, rounding, windows)`: routes as lists of customer indices, for
   `points` (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes is free. `num_steps`
   is restarts; `rounding` also takes `"floor"` (truncated, as DIMACS's); `windows` (n × 3: ready, due, service) adds
