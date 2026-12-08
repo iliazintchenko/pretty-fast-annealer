@@ -279,7 +279,7 @@ def swap_energy(J, T, x):
 
 # the shipped switches, read before any section sets one
 assert anneal.PARTIAL == ((1, 3), (2, 3)), anneal.PARTIAL
-assert anneal.RUN_FIT == 1 and anneal.RUN_TAIL == 1 and anneal.SWAP_COLD == 0, (anneal.RUN_FIT, anneal.RUN_TAIL, anneal.SWAP_COLD)
+assert anneal.RUN_FIT == 1 and anneal.RUN_TAIL == 1 and anneal.SWAP_COLD == 2, (anneal.RUN_FIT, anneal.RUN_TAIL, anneal.SWAP_COLD)
 
 # ---- partial restarts: the table of moves _solve hands _drive on each path of run(), and the partial restarts' edges
 rng = np.random.default_rng(5)
@@ -448,6 +448,7 @@ assert elim > 0, "start: _presolve eliminated nothing: the test does not reach i
 print(f"start: through _presolve ({elim} spins eliminated over 20 graphs): never above the start, 40 of 40: ok", flush=True)
 
 # ---- the budget-fitted scan (RUN_FIT): equal to RUN_FIT 0 at and above its gate and on spins; under it, the fit runs within budget
+anneal.SWAP_COLD = 0   # the fit and the tail are read on the scan's own run; the cold move's section is below
 P = budget_problems()
 orig_profile = record_scans()
 FIT_SAME = ("spin_dense", "spin_sparse", "counts_frozen", "partition_gate", "partition_large")
@@ -569,6 +570,7 @@ for dE, fire in ((0.129, True), (0.131, False)):
 anneal._profile = orig_profile
 anneal.RUN_FIT = 1
 
+anneal.SWAP_COLD = 2
 # ---- the cold move for exchanges (SWAP_COLD): each step the lowest exchange the tabu allows, its fields and energy kept exactly
 for seed in range(5):
     J, counts, T = swap_problem(24, 9, seed, table=((0.3, -1.0), (-1.0, 0.5)))
@@ -607,7 +609,7 @@ for seed in range(3):
     x = pfa.run(J, counts=counts, table=T, num_steps=4000, seed=seed)
     assert np.bincount(x, minlength=2).tolist() == counts.tolist(), seed
     assert abs(swap_energy(J, T, x) - best) < 1e-9, seed
-anneal.SWAP_COLD = 0
+anneal.SWAP_COLD = 2
 print("swap cold: run() with SWAP_COLD 1 keeps the counts and reaches the optimum (3 problems): ok", flush=True)
 # at the least budget the cold move can spend it all before the scan's first doubling: run() still returns its state
 anneal.SWAP_COLD = 1
@@ -616,16 +618,35 @@ A = rng.standard_normal((200, 200)); A = (A + A.T) / 2; np.fill_diagonal(A, 0)
 for steps in (3200, 4000):
     x = pfa.run(A, counts=[100, 100], table=1.0 - np.eye(2), num_steps=steps, seed=1)
     assert np.bincount(x, minlength=2).tolist() == [100, 100], steps
-anneal.SWAP_COLD = 0
+anneal.SWAP_COLD = 2
 print("swap cold: at the least budget run() ends without a schedule and keeps the counts: ok", flush=True)
 # a run with SWAP_COLD 1 in between leaves the default run unchanged
 J, counts, T = swap_problem(30, 10, 4)
 a = pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5)
 anneal.SWAP_COLD = 1
 pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5)
-anneal.SWAP_COLD = 0
+anneal.SWAP_COLD = 2
 assert np.array_equal(a, pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5))
-print("swap cold: off is the default and a run with it on in between leaves the default run unchanged: ok", flush=True)
+print("swap cold: a run with it on everywhere in between leaves the default run unchanged: ok", flush=True)
+# the default (2) runs the cold move on a dense table that is not a cut's, and not on a cut table nor on a sparse scan
+anneal.SWAP_COLD = 2
+calls, move = [0], anneal._swap_cold_move
+def counted(*a):
+    calls[0] += 1
+    return move(*a)
+anneal._swap_cold_move = counted
+rng = np.random.default_rng(3)
+Jd = np.triu(rng.integers(0, 10, (300, 300)).astype(float), 1); Jd = Jd + Jd.T
+Js = sp.random(3000, 3000, density=0.001, random_state=3, format="csr"); Js = sp.triu(Js, 1); Js = (Js + Js.T).tocsr()
+for J_, T_, want in ((-Jd, TABLE, 1), (Jd, 1.0 - np.eye(2), 0), (-Js, TABLE, 0)):
+    c0 = calls[0]
+    n_ = J_.shape[0]
+    x = pfa.run(J_, counts=[n_ - n_ // 10, n_ // 10], table=T_, num_steps=40 * n_, seed=1)
+    assert np.bincount(x, minlength=2).tolist() == [n_ - n_ // 10, n_ // 10]
+    assert (calls[0] > c0) == bool(want), (n_, T_.tolist(), want)
+anneal._swap_cold_move = move
+anneal.SWAP_COLD = 2
+print("swap cold: the default runs it on a dense table not a cut's only: ok", flush=True)
 # ---- run() by levels (RUN_LEVELS): each coarse level exact up to a constant, the pairing a cover, the runs held to their counts
 def levels_problems():
     rng = np.random.default_rng(8401)

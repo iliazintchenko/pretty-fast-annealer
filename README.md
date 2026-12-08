@@ -165,10 +165,12 @@ No penalty holds the counts. The tabu is on the value a variable left, for `tabu
 steps between two moves of a variable at that value. Recombination also joins the differing variables along the cycles
 of their exchanges, so every cluster keeps the counts. Elimination does not apply.
 
-**The cold move for exchanges** (`SWAP_COLD`, off by default). With `pfa.anneal.SWAP_COLD = 1`, on exchanges of two
-values the loop runs first, beside the scan and restarts, spins' cold move carried to exchanges: every step the
-exchange of lowest ΔE, a drawn tabu tenure on the two variables, aspiration below its own lowest, and a fresh random
-start when it stalls. With 0 the run is the run without it, bit for bit.
+**The cold move for exchanges** (`SWAP_COLD`, 2 by default). On exchanges of two values the loop runs first, beside
+the scan and restarts, spins' cold move carried to exchanges: every step the exchange of lowest ΔE, a drawn tabu tenure
+on the two variables, aspiration below its own lowest, and a fresh random start when it stalls. With 2 it runs where
+the table is not a cut's (cut tables go to levels) and the scan reads the array (its work is counted in array steps;
+on a sparse scan it would take many times the CPU of the steps it is charged). With 1 it runs on every exchange of two
+values; with 0 the run is the run without it, bit for bit.
 
 ### One loop
 
@@ -216,9 +218,9 @@ run read, many times larger on the larger graphs; with it on, nearer on the two 
 of them at exact balance only against kaffpa's separate runs). **Maximum diversity** (`counts` the items left out and
 chosen, `table` one between two chosen items, distances negated), against OBMA at about equal CPU: with the tail off a
 little less diverse on every run read, and slower; with it on much nearer, level on one instance and behind on the
-rest. With `SWAP_COLD = 1` (off by default) it reached OBMA's value on every run read, in less time than OBMA. The
-budget-fitted scan (`RUN_FIT`, on) brought both classes nearer at small budgets: on the smaller partitioning graphs
-level with kaffpa on most seeds. With levels (`RUN_LEVELS`) partitioning came within a few per cent of kaffpa on
+rest. With the cold move for exchanges (`SWAP_COLD`, on) it reached OBMA's value on every run read, in less time than
+OBMA. The budget-fitted scan (`RUN_FIT`, on) brought both classes nearer at small budgets: on the smaller partitioning
+graphs level with kaffpa on most seeds. With levels (`RUN_LEVELS`) partitioning came within a few per cent of kaffpa on
 most graphs read, and below its mean cut on a few. Nothing is claimed beyond what was read.
 
 ### Spins: the step against Metropolis
@@ -509,7 +511,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `RUN_TAIL` | 1 | `run()`'s cold tail (`TAIL_SPAN`, `TAIL_HEAT`) |
 | `RUN_FIT` | 1 | `run()`'s budget-fitted scan (`FIT_W`, `FIT_UNDER`) |
 | `RUN_LEVELS` | 1 | `run()`'s multilevel solve on cut tables (`LEVEL_*`) |
-| `SWAP_COLD` | 0 | the cold move for exchanges of two values |
+| `SWAP_COLD` | 2 | the cold move for exchanges of two values (2: dense tables not a cut's; 1: all) |
 | `COLOUR_HALF` | 1 | `colour()`'s restart length halved |
 | `COVER_PRESOLVE` | 1 | the cover presolve |
 | `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |

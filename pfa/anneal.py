@@ -602,7 +602,8 @@ RUN_TAIL = 1      # 1: a scan the budget cuts may end with a cold tail (_profile
 TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge, over its K slices
 TAIL_FIRED = [0]  # count of cold tails run, for tests
 TAIL_HEAT = 0.6   # the tail runs only if c = b dE / (n ln 2) is at most this: b the scan's edge, dE the lowest's fall over the last doubling
-SWAP_COLD = 0     # 1: on exchanges of two values, the cold move (_swap_cold_move) runs first in the loop, beside the scan and restarts; 0: off
+SWAP_COLD = 2     # 2: on exchanges of two values whose table is not a cut's and whose scan reads the array, the cold move (_swap_cold_move)
+                  # runs first in the loop, beside the scan and restarts; 1: on every exchange of two values; 0: off
 RUN_FIT = 1       # 1: a budget under FIT_UNDER doublings of the scan runs a scan of FIT_W sweeps a slice, then restarts (_solve); 0: off
 FIT_W = 2         # sweeps per slice of the fitted scan
 FIT_UNDER = 16    # RUN_FIT's gate: a budget under FIT_UNDER * K * W steps per variable
@@ -1591,7 +1592,9 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
     A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
-    more = _swap_cold_move if SWAP_COLD and problem.q == 2 and counts.min() > 0 else None
+    cold = problem.q == 2 and counts.min() > 0 and (SWAP_COLD == 1 or SWAP_COLD == 2 and not _cut_table(table) and
+                                                    not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs))   # its work: array steps
+    more = _swap_cold_move if cold else None
     if RUN_LEVELS and more is None and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
         return _levels(problem, num_steps, np.random.default_rng(seed)).astype(np.int64)
     return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
