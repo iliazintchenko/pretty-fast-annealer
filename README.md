@@ -588,6 +588,11 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.dfvs(n, arcs, *, num_steps, seed, cpu_limit, target, books)`: directed feedback vertex set: reductions
   (self-loops, degree 0 and 1, arcs between strong components, dominated arcs), then Galinier et al.'s annealing over
   a topological order with a reordering insertion, lanes and the loop.
+- `pfa.treewidth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the treewidth and an elimination
+  order of that width. Iterated greedy on the order under the decision form (the vertices whose elimination clique
+  exceeds a target one below the best width): a kick replays the order up to a step before a vertex over the target
+  and rebuilds from there by min fill; lanes under the loop. The run ends at the degeneracy bound; both budgets are
+  read inside every pass.
 - `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per vertex, for
   an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
 - `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run

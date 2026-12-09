@@ -227,6 +227,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "lop.c"
 #include "binpack2d.c"
 #include "pmsetup.c"
+#include "treewidth.c"
 #include "wt.c"
 #include "hypart.c"
 #include "binpack.c"

@@ -483,6 +483,9 @@ _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, ctypes.c_uint64, _I, 
       ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
       ("cost", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32], _L))
+# treewidth (treewidth.c): a walk of iterated greedy on an elimination order under the decision form
+_bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
@@ -5852,6 +5855,74 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return mk, machines
+
+TW_C = 32               # the greedy prices the fill of this many lowest-degree vertices a step and takes the least
+TW_BACK = 64            # a kick steps back 1 .. TW_BACK positions before the vertex over the target it drew
+TW_WIN = 0.5            # the share of kicks rebuilding a window (twice the step back) by the greedy; the rest rebuild the suffix
+TW_TP = 0.3             # the acceptance's temperature, in vertices over the target
+TW_LANES = 1            # 1: fresh walks (other seeds) open as lanes of the loop; 0: one walk
+TW_UNIT = 5e7           # counted work (adjacency entries read) in the loop's nominal second
+
+
+def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+              books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Treewidth upper bound of a simple undirected graph on vertices 0 .. n - 1 (edges a k x 2 array; loops and repeats are
+    dropped), by an elimination order: eliminating a vertex makes its remaining neighbours a clique; the width is the
+    largest such neighbourhood, the order's tree decomposition having bags of a vertex and those neighbours. The cost is the
+    decision form (pmsetup's, p-center's): the count of vertices over a target one below the best width, then their excess;
+    at count zero the width is a new best and the target drops. A walk of iterated greedy: a kick draws a vertex over the
+    target, steps back 1 .. TW_BACK positions, keeps the order before, rebuilds a window (TW_WIN) or the suffix by the
+    greedy (the least fill of the TW_C lowest-degree vertices, the first pick at random among them), keeps the rest in their
+    relative order, and is accepted at a constant temperature (TW_TP) on the count. With TW_LANES fresh walks open as lanes.
+    The degeneracy is a lower bound; a walk reaching it ends the run. num_steps is the budget in counted work; cpu_limit > 0
+    also ends the run after that many seconds of process CPU (from the call), read inside every pass: a pass cut by either
+    leaves the vertices it has not eliminated as one bag, each counted at their number less one. Returns (width, order): the
+    width of the order's decomposition (each vertex's bag at elimination; a cut pass's rest as one bag), at least the order's
+    elimination width and equal to it when no pass was cut.
+    books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks" and "lower".
+    """
+    t0 = time.process_time()
+    n = int(n)
+    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if n < 1 or (E.size and (E.min() < 0 or E.max() >= n)):
+        raise ValueError("n must be at least 1 and the edges' ends in 0 .. n - 1")
+    _check_budget(num_steps, seed, cpu_limit)
+    E = E[E[:, 0] != E[:, 1]]
+    E = np.unique(np.sort(E, axis=1), axis=0)
+    a = np.concatenate([E[:, 0], E[:, 1]]); b = np.concatenate([E[:, 1], E[:, 0]])
+    o = np.argsort(a, kind="stable")
+    adj = np.ascontiguousarray(b[o], dtype=np.int32)
+    off = np.zeros(n + 1, dtype=np.int32)
+    np.cumsum(np.bincount(a, minlength=n), out=off[1:])
+    hs, owns = [], []
+
+    def best(h):
+        bx = np.empty(n, dtype=np.int32); return _lib.pfa_tw_best(h, bx), bx
+
+    def lane(k):   # a walk of seed + k * 2^32
+        h = _lib.pfa_tw_new(n, off, adj, int(seed) + (int(k) << 32), TW_C, TW_BACK, TW_WIN, TW_TP,
+                            t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
+        return _lane("tw", hs, owns, h, best, None, _lib.pfa_tw_take if k == 0 else None)
+
+    log = {}
+    first = lane(0)
+    lb = np.empty(5, dtype=np.int64); _lib.pfa_tw_books(hs[0], lb); lower = int(lb[4])
+    w0, x0 = best(hs[0])
+    try:
+        e, x = _drive((float(w0), x0, int(_lib.pfa_tw_work(hs[0]))), first, int(num_steps), None, target=float(lower), books=log,
+                      lanes=lane if TW_LANES else None, **_clock(TW_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_tw_books, ("kicks", "accepted", "bests", "work", "lower"))
+    finally:
+        for g in hs:
+            _lib.pfa_tw_free(g)
+    order = np.ascontiguousarray(x, dtype=np.int32)
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the best order is not a permutation of the vertices")
+    w = int(e)
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, lower=lower)
+    return w, order.astype(np.int64)
 
 
 DFVS_T0 = 0.6           # the annealing's first temperature (Galinier et al.'s)
