@@ -44,7 +44,9 @@ static inline uint64_t pre_bit(int k) { return 1ULL << (((uint64_t)(uint32_t)k *
 
 #define PRE_MARKC(P, q) do { (P)->cd[q] = 1; (P)->fd[q] = 1; } while (0)
 
+// The marks feed only the tests, so once the tests' work cap is reached they are skipped (their reads counted until then).
 static void pre_row_gone(Pre *P, int i) {   // row i leaves (before its columns' degrees fall): R2 one hop, R3 two hops
+    if (P->wcap && P->work >= P->wcap) return;
     for (int t = P->roff[i]; t < P->roff[i + 1]; t++) {
         int k = P->rcol[t];
         if (P->cst[k] != 1) continue;
@@ -54,11 +56,13 @@ static void pre_row_gone(Pre *P, int i) {   // row i leaves (before its columns'
             if (r == i || !P->rlive[r]) continue;
             P->rd[r] = 1;                                     // R2: k's degree (a pivot) and i as a candidate, for the rows on k
             for (int v = P->roff[r]; v < P->roff[r + 1]; v++) { int q = P->rcol[v]; if (P->cst[q] == 1) PRE_MARKC(P, q); }   // R3: k as a candidate of the columns sharing r
+            if (P->wcap) P->work += (uint64_t)(P->roff[r + 1] - P->roff[r]) * MEM_SEQ;
         }
     }
 }
 
 static void pre_col_gone(Pre *P, int j) {   // column j leaves (before its rows' degrees fall): R2 two hops, R3 one hop
+    if (P->wcap && P->work >= P->wcap) return;
     for (int t = P->cb[j]; t < P->ce[j]; t++) {
         int r = P->crow[t];
         if (!P->rlive[r]) continue;
@@ -68,6 +72,7 @@ static void pre_col_gone(Pre *P, int j) {   // column j leaves (before its rows'
             if (q == j || P->cst[q] != 1) continue;
             PRE_MARKC(P, q);                                  // R3: r's degree (a pivot) and j as a candidate, for the columns on r
             for (int u = P->cb[q]; u < P->ce[q]; u++) { int s = P->crow[u]; if (P->rlive[s]) P->rd[s] = 1; }   // R2: r as a candidate of the rows sharing q
+            if (P->wcap) P->work += (uint64_t)(P->ce[q] - P->cb[q]) * MEM_SEQ;
         }
     }
 }

@@ -42,6 +42,8 @@ typedef struct {
     int *rlist;                 // the relieved columns of the current a
     int *cand;                  // the candidate adds of the current step
     int *fr;                    // the best-first frontier over heap positions
+    int *rpart, *cpart;         // NULL, or each row's and column's part (dom.c), whose
+    long *punc, *pcnt;          // uncovered rows and columns in C are counted per part
 } Scs;
 
 static inline int scs_better(const Scs *S, int a, int b) {   // a before b in the heap's order
@@ -71,9 +73,10 @@ static void scs_down(Scs *S, int p) {
     }
     S->heap[p] = j; S->hpos[j] = p;
 }
-static void scs_insert(Scs *S, int j) { S->heap[S->nc] = j; S->hpos[j] = S->nc; S->nc++; S->work += 2 * MEM_LINE; scs_up(S, S->nc - 1); }
+static void scs_insert(Scs *S, int j) { if (S->pcnt) S->pcnt[S->cpart[j]]++; S->heap[S->nc] = j; S->hpos[j] = S->nc; S->nc++; S->work += 2 * MEM_LINE; scs_up(S, S->nc - 1); }
 static void scs_delete(Scs *S, int j) {
     int p = S->hpos[j], last = S->heap[--S->nc];
+    if (S->pcnt) S->pcnt[S->cpart[j]]--;
     S->hpos[j] = -1; S->work += 3 * MEM_LINE;
     if (p == S->nc) return;
     S->heap[p] = last; S->hpos[last] = p;
@@ -87,8 +90,9 @@ static void scs_build(Scs *S) {
     for (int p = S->nc / 2 - 1; p >= 0; p--) scs_down(S, p);
 }
 
-static inline void scs_uncover(Scs *S, int i) { S->upos[i] = S->nu; S->ulist[S->nu++] = i; S->work += 2 * MEM_LINE; }
+static inline void scs_uncover(Scs *S, int i) { if (S->punc) S->punc[S->rpart[i]]++; S->upos[i] = S->nu; S->ulist[S->nu++] = i; S->work += 2 * MEM_LINE; }
 static inline void scs_covered(Scs *S, int i) {
+    if (S->punc) S->punc[S->rpart[i]]--;
     int p = S->upos[i], f = S->ulist[--S->nu]; S->ulist[p] = f; S->upos[f] = p; S->upos[i] = -1; S->work += 5 * MEM_LINE;
 }
 

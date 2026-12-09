@@ -632,6 +632,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   optimality ends the run; cost −1 means no assignment met the hard clauses.
 - `pfa.setpartition(rows, costs, *, columns, num_steps, seed, cpu_limit, books)`: the least cost of a set of columns
   covering every row exactly once and the set (0/1 per column); (-1, None) when none was found.
+- `pfa.dom(edges, vertices, *, num_steps, seed, cpu_limit, books)`: the minimum dominating set's size and vertices:
+  `setcover()`'s presolve and exchange (its pair move and row weights are Root's, an import) on closed neighbourhoods,
+  the best kept per connected part of the kernel, the decision form per part, the fold with the run's best part by
+  part, and lanes of the loop.
 - `pfa.setcover(rows, costs, num_steps, seed, columns, target)`: the least cost and the cover (0/1 per column), for
   `rows` as lists of column ids from 0 (`columns` sets their number), `costs` positive ints (default ones).
   `num_steps` is counted work, as in `maxsat()`; `target` returns at a cover that cheap; cost −1 means no cover of the

@@ -14,6 +14,7 @@ from .anneal import (
     colour,
     cover,
     dfvs,
+    dom,
     exams,
     fjsp,
     flowshop,

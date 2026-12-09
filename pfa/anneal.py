@@ -503,6 +503,9 @@ _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_W
 # one-sided crossing minimisation (ocm.c on perm.c): a walk of the windowed insertion descent, local kicks and folds
 _bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _D, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("count", [_I, _I, _i32, _i32, _i32], _L))
+# minimum dominating set (dom.c): the exchange on setcover()'s kernel as a walk of the loop, its fold and take
+_bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
 # maximum k-plex (kplex.c): the clique walk with missing counts, the reductions
 _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
@@ -5749,6 +5752,72 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         x[cols[best[:kn].astype(bool)]] = True
     x = _setcover_unfold(x, folds)
     return int(c[x].sum()), x.astype(np.int32)
+
+
+DOM_UNIT = 10**8        # the loop's nominal second, in dom.c's counted work
+DOM_PRESOLVE = 3 * 10**9   # the presolve's tests and their marks stop at this much of presolve.c's work (about 3 s; in cpu_limit, not in num_steps)
+DOM_LANES = 1           # lanes of the loop: fresh walks from their own greedy starts and seeds; 0 one walk
+DOM_FOLD = 1            # a lane's second move: the fold with the run's best (kept columns of both, greedy under the walk's weights)
+
+
+def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float = 0.0,
+        books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Minimum dominating set: edges an (m, 2) integer array of undirected edges over vertices 0 .. vertices - 1 (default
+    the largest named plus one; loops and repeats are read once). Seeks the fewest vertices such that every vertex is
+    one of them or adjacent to one.
+    Read as unit set cover (a row and a column per vertex, the row its closed neighbourhood) and reduced by setcover()'s
+    exact presolve (DOM_PRESOLVE). The kernel is searched by setcover()'s exchange (setcover_swap.c: Root's joint pair
+    move and row weights, an import) as walks of the loop (dom.c). A walk keeps its best per connected part of the kernel
+    and takes the decision form per part (when a step lowers a part's record, a column of that part leaves; at a cover of
+    every row, any column); lanes of fresh walks (DOM_LANES), a fold with the run's best as each lane's second move
+    (DOM_FOLD), the run's best taken by the first lane. num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many
+    seconds of process CPU from the call, read at slice ends. Returns (size, x), x one 0/1 per vertex, checked dominating.
+    books, a dict when given, gets the kernel's size ("kernel": rows, columns, entries), "spent", "log" and "walks".
+    """
+    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if len(E) and E.min() < 0:
+        raise ValueError("vertex ids start at 0")
+    n = (int(E.max()) + 1 if len(E) else 0) if vertices is None else int(vertices)
+    if len(E) and n <= int(E.max()):
+        raise ValueError("vertices must cover every id")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    if n == 0:
+        return 0, np.zeros(0, dtype=np.int32)
+    E = E[E[:, 0] != E[:, 1]]
+    pairs = np.unique(np.concatenate([E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0], np.arange(n, dtype=np.int64) * (n + 1)]))
+    ri, cj = pairs // n, pairs % n
+    km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(n, n, np.ones(n, dtype=np.int64), ri, cj, cap=DOM_PRESOLVE)
+    x, log, walks = fixed.copy(), {"spent": 0, "log": []}, None
+    if km > 0:
+        kri32, kcj32 = np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
+        hs, owns = [], []
+
+        def best(h):
+            bx = np.empty(kn, dtype=np.int32); return _lib.pfa_dom_best(h, bx), bx
+
+        def lane(k):   # a walk of seed + k * 2^32 from its own greedy start
+            h = _lib.pfa_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed) + (int(k) << 32))
+            return _lane("dom", hs, owns, h, best, _perm_fold("dom") if DOM_FOLD else None, _lib.pfa_dom_take if k == 0 else None)
+
+        try:
+            e, bx = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log, lanes=lane if DOM_LANES else None,
+                           **_clock(DOM_UNIT, cpu_limit, t0))
+            if bx is None:   # the clock ran out before a slice: the first walk's greedy start
+                e, bx = best(hs[0])
+            walks = _walk_books(hs, _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "folds", "fold_falls", "takes", "work", "pdrops"))
+        finally:
+            for g in hs:
+                _lib.pfa_dom_free(g)
+        x[cols[np.asarray(bx).astype(bool)]] = True
+    x = _setcover_unfold(x, folds)
+    cnt = np.bincount(ri[x[cj]], minlength=n)   # each vertex's dominators
+    if (cnt == 0).any():
+        raise RuntimeError("the best set leaves a vertex undominated")
+    if books is not None:
+        books.update(kernel=(km, kn, len(kri)), spent=log["spent"], log=log["log"], walks=walks)
+    return int(x.sum()), x.astype(np.int32)
 
 
 PROJECT_POP = 100       # the GA's population at PROJECT_FIT schedules and above

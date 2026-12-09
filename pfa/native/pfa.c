@@ -251,6 +251,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "presolve.c"
 #include "setcover_swap.c"
 #include "pcenter.c"
+#include "dom.c"
 #include "swap_cold.c"
 #include "labels.c"
 #include "dfvs.c"
