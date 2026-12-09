@@ -10218,8 +10218,10 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     continues from that best with their pairs, moving students too: a student's class to a sibling (same subpart and
     parent; a full one in exchange with one of its students), at a share the walk adapts; a phase's sections are its best lane's. The walk (courses.c on
     timetabling.c) keeps rooms free of overlaps, leaves an unplaceable class unassigned at a large weight and places it
-    by insert-and-eject, weighs a hard distribution's violation at a large weight, and anneals over a class's time or
-    room and, with share CS_SWAP, a time taken from the one class in its way in the room, which takes the old time;
+    by insert-and-eject, weighs a hard distribution's violation at a large weight (priced at a weight that grows while
+    it stays broken; a walk whose first cycle ends infeasible prices the hard terms alone until feasible), and anneals
+    over a class's time or room (the classes in its way moved to free rooms at their times, or the one in its way to its
+    old place) and, with share CS_SWAP, a time taken from the one class in its way in the room, which takes the old time;
     cycles, the fold and lanes as timetable()'s. Returns (cost, time, room, sections): the option chosen per class (room -1: none), the classes of
     each student; raises when no feasible timetable is found. books as timetable()'s.
     """
