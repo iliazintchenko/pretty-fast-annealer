@@ -460,6 +460,52 @@ void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trang
     return B;
 }
 
+// the LP's dictionary (rows x cols, row-major; row r: its basic variable = T[r][0] + T[r][1:] . the nonbasic ones): the
+// basic variable of row r leaves, the nonbasic one of column c enters
+void pfa_lp_pivot(double *T, int rows, int cols, int r, int c) {
+    double *R = T + (long)r * cols, p = R[c];
+    for (int j = 0; j < cols; j++) R[j] = -R[j] / p;
+    R[c] = 1.0 / p;
+    for (int i = 0; i < rows; i++) {
+        double *X = T + (long)i * cols, f = X[c];
+        if (i == r || f == 0.0) continue;
+        X[c] = 0.0;
+        for (int j = 0; j < cols; j++) X[j] += f * R[j];
+    }
+}
+
+// the bounded knapsack: values v, sizes s, at most cap[j] of size j, capacity C, by binary splitting (one bit row of
+// takes per part); the best pattern's counts into a; returns its value
+double pfa_lp_knap(int m, const int64_t *s, const double *v, const int64_t *cap, int C, int64_t *a) {
+    int parts = 0, words = C / 64 + 1;
+    for (int j = 0; j < m; j++) if (v[j] > 1e-12) for (long k = 1, left = cap[j]; left > 0; left -= k, k *= 2) parts++;
+    double *V = calloc(C + 1, sizeof(double));
+    uint64_t *take = calloc((size_t)(parts ? parts : 1) * words, sizeof(uint64_t));
+    int *pj = malloc(sizeof(int) * (parts ? parts : 1)); long *pq = malloc(sizeof(long) * (parts ? parts : 1));
+    int x = 0;
+    for (int j = 0; j < m; j++) {
+        if (v[j] <= 1e-12) continue;
+        for (long k = 1, left = cap[j]; left > 0; left -= k, k *= 2) {
+            long q = k < left ? k : left, wk = q * s[j];
+            double vk = q * v[j];
+            uint64_t *t = take + (long)x * words;
+            for (long c = C; c >= wk; c--)
+                if (V[c - wk] + vk > V[c] + 1e-12) { V[c] = V[c - wk] + vk; t[c >> 6] |= 1ULL << (c & 63); }
+            pj[x] = j; pq[x] = q; x++;
+            if (q < k) break;
+        }
+    }
+    memset(a, 0, sizeof(int64_t) * m);
+    long c = C;
+    for (x = parts - 1; x >= 0; x--) {
+        uint64_t *t = take + (long)x * words;
+        if (t[c >> 6] >> (c & 63) & 1) { a[pj[x]] += pq[x]; c -= pq[x] * s[pj[x]]; }
+    }
+    double best = V[C];
+    free(V); free(take); free(pj); free(pq);
+    return best;
+}
+
 void pfa_bin_free(void *h) {
     Bin *B = h;
     free(B->bin); free(B->load); free(B->best); free(B->keep); free(B->ov_items); free(B->tabu); free(B->tmp);

@@ -599,11 +599,13 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit)`: the least Steiner tree's weight and
   edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node moves, in
   lanes under the loop with a fold that joins two trees.
-- `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin.
-  k bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack);
-  at zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the
-  loop; odd lanes search CNS's partial packing instead (bins within capacity, a trash minimised by swaps and exact
-  packs). The run ends at Martello and Toth's L2 bound or `target`.
+- `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin. k
+  bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack); at
+  zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;
+  odd lanes search CNS's partial packing instead (bins within capacity, a trash minimised by swaps and exact packs).
+  First the bin-packing LP by column generation (a simplex on the item prices, a knapsack pricing new patterns) and
+  dives from it (patterns of the LP fixed whole, re-solved), the best dive the run's first best; the run ends at the
+  larger of L2 and the LP bound, or `target`.
 - `pfa.clique(edges, weights=None, num_steps, seed, vertices, books)`: the largest (or heaviest) clique's size or
   weight and the clique (0/1 per vertex). One loop runs `cover()`'s moves on the complement beside a clique walk
   (add, swap, drop; LSCC's move set, an import); a peeling bound (FastWClq's, an import) reduces the graph first.
