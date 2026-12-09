@@ -2935,7 +2935,7 @@ def _mended(problem, x):
     none is kept. Returns the state."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import connected_components
-    A = csr_matrix(problem.A)
+    A = csr_matrix(problem.A, copy=True)   # its own index arrays: eliminate_zeros() below compacts them in place
     A.data = np.where(A.data > 0, A.data, 0.0)
     A.eliminate_zeros()
     ptr, col, w = A.indptr, A.indices, A.data

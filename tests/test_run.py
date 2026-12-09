@@ -739,4 +739,14 @@ check("levels mend", {"counts held": np.array_equal(np.bincount(y, minlength=2),
                       "below the fragments' state": problem.fields_of(y)[1] < problem.fields_of(x)[1],
                       "no fragments: unchanged": np.array_equal(anneal._mended(problem, clean), clean)},
       f"energy {problem.fields_of(x)[1]} -> {problem.fields_of(y)[1]} (clean split {problem.fields_of(clean)[1]})")
+# signed sparse couplings: the mend leaves the problem's couplings as they were, and a run of several cycles holds its counts
+rng = np.random.default_rng(0)
+A = sp.triu(sp.random(600, 600, density=0.01, random_state=0, data_rvs=lambda k: rng.normal(size=k)), 1)
+A = (A + A.T).tocsr()
+problem = anneal._Swap(A, 1.0 - np.eye(4), np.zeros((600, 4)), np.full(4, 150), 3.0, 0.25)
+before = (A.indptr.copy(), A.indices.copy(), A.data.copy())
+anneal._mended(problem, problem.start(rng))
+x = pfa.run(A, counts=np.full(4, 150), table=1.0 - np.eye(4), num_steps=200 * 600, seed=0)
+check("levels signed sparse", {"couplings unchanged by the mend": all(np.array_equal(a, b) for a, b in zip(before, (A.indptr, A.indices, A.data))),
+                               "counts held": np.array_equal(np.bincount(x, minlength=4), np.full(4, 150))}, f"nnz {A.nnz}")
 print("ok: every test passed")
