@@ -546,10 +546,11 @@ _bind("fvs", ("new", [_I, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I], _V), *_W
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _i32, _i32, _i32], _I),
       ("forest", [_I, _I, _i32, _i32, _i32], _I))
 # single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent, dynasearch, kicks and folds
-_bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK,
+_bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I, _I],
+              _V), *_WALK,
       ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
-      ("cost", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32], _L))
+      ("cost", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, _i32], _L))
 # treewidth (treewidth.c): a walk of iterated greedy on an elimination order under the decision form
 _bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
@@ -7313,26 +7314,32 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     return int(chosen.size), chosen.astype(np.int64)
 
 
-WT_D = (4, 8)           # the kick's size, without and with setups: items reinserted at their best positions
-WT_TP = (0.1, 0.003)    # the acceptance's temperature, without and with setups: WT_TP x the mean weight x the mean processing time
+WT_D = (4, 8, 8)        # the kick's size (plain, with setups, with release dates only): items put back at best places
+WT_TP = (0.1, 0.003, 0.1)   # the acceptance's temperature (as WT_D's): WT_TP x the mean weight x the mean time
 WT_DYNA = 1             # the dynasearch (perm_dyna over exchanges and insertions in blocks) in the descent: 1 when an insertion pass
                         # gains nothing; 2 to its end before each insertion pass; 0 none
-WT_SEG = (1, 4)         # without and with setups: the dynasearch's block moves carry a segment of 1 .. WT_SEG jobs from one end of
-                        # the block to the other (1: Grosso, Della Croce and Tadei's insertions; at most 8)
-WT_SPAN = 0             # the dynasearch's blocks span at most this many positions (0: any)
+WT_SEG = (1, 4, 2)      # plain, with setups, with release dates only: the dynasearch's block moves carry a segment of
+                        # 1 .. WT_SEG jobs from one end of the block to the other (1: Grosso, Della Croce and Tadei's
+                        # insertions; at most 8)
+WT_SPAN = (0, 0, 20)    # as WT_SEG's: the dynasearch's blocks span at most this many positions (0: any)
 WT_FOLD = 1             # 1: each lane holds the fold of its order with the run's best (by predecessors) as a move; 0: none
 WT_LANES = 1            # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
+WT_REACH = 10           # with release dates: the descent's moves keep don't-look bits, a move clearing those within
+                        # this many positions
+WT_WIN = 50             # with release dates: a descent move's positions within this many of its own (0: any)
 WT_UNIT = 2e7           # counted work (jobs timed) in the loop's nominal second
 
 
-def wtardiness(p, w, d, *, setups=None, first=None, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
-               target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int = 10**12, seed: int = 42,
+               cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
-    Single-machine total weighted tardiness (1||sum wT), with optional sequence-dependent setups (1|sij|sum wT): p, w, d
-    length-n integer arrays (processing time, weight, due date of each job); setups, optional, an n x n array, setups[a, b]
-    the setup when job b follows job a (the diagonal is not read); first, optional with setups, first[b] the setup when b
-    runs first (default none). The jobs run one at a time from time 0 in one order; job j completing at C costs
-    w[j] max(0, C - d[j]); the sum is minimised.
+    Single-machine total weighted tardiness (1||sum wT), with optional sequence-dependent setups (1|sij|sum wT) and
+    release dates (1|r_j|sum wT; with d all 0, the total weighted completion time 1|r_j|sum wC): p, w, d length-n
+    integer arrays (processing time, weight, due date of each job); setups, optional, an n x n array, setups[a, b] the
+    setup when job b follows job a (the diagonal is not read); first, optional with setups, first[b] the setup when b
+    runs first (default none); release, optional, release[j] the earliest start of job j (a setup may run before it).
+    The jobs run one at a time from time 0 in one order, each as early as its release and the previous job allow; job j
+    completing at C costs w[j] max(0, C - d[j]); the sum is minimised.
     The state is a permutation on perm.c's kernel. The descent takes each job out and puts it back at its best position
     (every position priced in O(n) by shifted suffix sums), and when a pass gains nothing (WT_DYNA) runs the dynasearch:
     for every block of positions i .. j the best of exchanging its ends or carrying a segment of 1 .. WT_SEG jobs from one
@@ -7341,8 +7348,12 @@ def wtardiness(p, w, d, *, setups=None, first=None, num_steps: int = 10**12, see
     changes add, so the compound is exact; with setups it is priced whole, else the best single block move (a shifted
     suffix is summed only when a bound by its tardy jobs' weight leaves room for a gain). The kick takes WT_D jobs out at
     random and puts them back at their best positions, then the descent, accepted at a constant temperature (WT_TP);
-    WT_D, WT_TP and WT_SEG hold one value without setups and one with. A walk starts
-    from the jobs by earliest due date put one by one at their best positions (fresh lanes: a random order). With
+    WT_D, WT_TP, WT_SEG and WT_SPAN hold one value without setups, one with, and one with release dates only. With
+    release dates a delay shrinks by each idle gap it meets: a position's later jobs are re-timed by runs (a run of jobs
+    tardy at their old ends with no gap changes by the delay times its weight) until a job keeps its old end; the
+    dynasearch's moves are priced whole by the same re-timing; the descent moves a job within WT_WIN positions of its
+    own, with don't-look bits (WT_REACH). A walk starts from the jobs by earliest due date (then release) put one by
+    one at their best positions (fresh lanes: a random order). With
     WT_FOLD each lane also holds the fold of its order with the run's best; with WT_LANES fresh walks open as lanes of
     the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
@@ -7357,19 +7368,21 @@ def wtardiness(p, w, d, *, setups=None, first=None, num_steps: int = 10**12, see
     n = P.shape[0]
     S = np.zeros((n, n), dtype=np.int64) if setups is None else np.asarray(setups)
     F = np.zeros(n, dtype=np.int64) if first is None else np.asarray(first)
+    Rl = np.zeros(n, dtype=np.int64) if release is None else np.asarray(release)
     if first is not None and setups is None:
         raise ValueError("first is read only with setups")
-    if S.shape != (n, n) or F.shape != (n,):
-        raise ValueError("setups must be an n x n array and first a length-n array")
-    for a in (P, Wg, D, S, F):
+    if S.shape != (n, n) or F.shape != (n,) or Rl.shape != (n,):
+        raise ValueError("setups must be an n x n array, first and release length-n arrays")
+    for a in (P, Wg, D, S, F, Rl):
         if a.dtype.kind not in "iu" or (a < 0).any():
-            raise ValueError("p, w, d, setups and first must hold non-negative integers")
-    span = int(P.sum()) + n * int(max(S.max(), F.max()))
+            raise ValueError("p, w, d, setups, first and release must hold non-negative integers")
+    span = int(P.sum()) + n * int(max(S.max(), F.max())) + int(Rl.max())
     if span >= 2**31 or float(Wg.max()) * (span + 1) * n >= 2**62:
         raise ValueError("the times or weights are too large")
     _check_budget(num_steps, seed, cpu_limit)
-    pf, wf, df, sf, ff = (np.ascontiguousarray(a.ravel(), dtype=np.int32) for a in (P, Wg, D, S, F))
-    has = int(setups is not None)
+    pf, wf, df, sf, ff, rf = (np.ascontiguousarray(a.ravel(), dtype=np.int32) for a in (P, Wg, D, S, F, Rl))
+    has, rel = int(setups is not None), int(release is not None)
+    mode = 2 if rel and not has else has
     t0 = time.process_time()
     hs, owns = [], []
 
@@ -7377,8 +7390,9 @@ def wtardiness(p, w, d, *, setups=None, first=None, num_steps: int = 10**12, see
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_wt_best(h, bx), bx
 
     def lane(k):   # a walk of seed + k * 2^32: the kick move, and the fold move with WT_FOLD
-        h = _lib.pfa_wt_new(n, pf, wf, df, sf, ff, has, int(seed) + (int(k) << 32), WT_D[has], WT_TP[has], int(k > 0),
-                            WT_DYNA, WT_SEG[has], WT_SPAN)
+        h = _lib.pfa_wt_new(n, pf, wf, df, sf, ff, has, rf, rel, int(seed) + (int(k) << 32), WT_D[mode], WT_TP[mode],
+                            int(k > 0),
+                            WT_DYNA, WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN)
         return _lane("wt", hs, owns, h, best, _perm_fold("wt") if WT_FOLD else None, _lib.pfa_wt_take if k == 0 else None)
 
     log = {}
@@ -7392,7 +7406,7 @@ def wtardiness(p, w, d, *, setups=None, first=None, num_steps: int = 10**12, see
     order = np.ascontiguousarray(x, dtype=np.int32)
     if sorted(order.tolist()) != list(range(n)):
         raise RuntimeError("the best order is not a permutation of the jobs")
-    c = int(_lib.pfa_wt_cost(n, pf, wf, df, sf, ff, has, order))
+    c = int(_lib.pfa_wt_cost(n, pf, wf, df, sf, ff, has, rf, rel, order))
     if c != int(e):
         raise RuntimeError(f"the best order's cost is {c}, the search's best {e}")
     if books is not None:

@@ -185,7 +185,10 @@ static void perm_descend(Perm *P, int *seq, long *c) {
             perm_put(seq, n - 1, pos, x);
             if (s < *c) { *c = s; gain = 1; }
         }
-        if (!gain && P->more && !P->more_first) gain = P->more(P, seq, c);
+        if (!gain && P->more && !P->more_first) {
+            gain = P->more(P, seq, c);
+            if (gain && P->dl) memset(P->dl, 0, n);   // the second neighbourhood moved: every item looked at again
+        }
     }
 }
 

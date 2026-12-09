@@ -5,7 +5,11 @@
 // best so far, and until the partial cost reaches it. Block moves (the ends of positions i .. j exchanged, or a segment of
 // 1 .. seg jobs carried from one end to the other; seg 1 is Grosso, Della Croce and Tadei's insertions) feed perm_dyna,
 // the dynasearch of Congram, Potts and van de Velde; without setups a block move leaves every other job's completion
-// unchanged, so the changes of disjoint blocks add. pfa_wt_*().
+// unchanged, so the changes of disjoint blocks add. With release dates (1|r_j|sum wT; d = 0 gives sum wC) a job starts
+// at max(the previous end + its setup, its release); a delay shrinks by each idle gap it meets, so a position's later
+// jobs are re-timed by runs: within a run of jobs tardy at their old ends with no gap the change is the delay times the
+// run's weight, and the re-timing stops where a job keeps its old end. pfa_wt_*().
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"
@@ -14,6 +18,12 @@ typedef struct {
     Perm P;                  // first: a Perm * is a Wt *
     const int *p, *w, *d;    // per job: processing time, weight, due date
     const int *s, *s0;       // with setups: s[a n + b] when b follows a, s0[b] when b is first; else NULL
+    const int *r;            // with release dates: the earliest start per job; else NULL
+    long *TW;                // with release dates, per position: the weight of the earlier jobs ending at or after due
+    int *nx;                 // with release dates, per position: the first position from it with an idle gap before
+                             // it or ending before its due date
+    int *rs;                 // with release dates: the order without the job moved
+    int win, plo, phi;       // with release dates: a move's positions within win of its own (0: any); wt_pos's range
     long *C, *pc, *G;        // per position: completion, cost of the prefix before it, shifted suffix cost from it
     long *Ws;                // per position: the weight of the tardy jobs from it on (bounds a shifted suffix's change)
     int seg;                 // block moves carry segments of 1 .. seg jobs from one end to the other
@@ -33,6 +43,28 @@ static inline long wt_tard(const Wt *W, int x, long C) {
 static long wt_scan(Wt *W, const int *seq, int k) {
     long C = 0, c = 0;
     int prev = -1;
+    if (W->r) {
+        long *TW = W->TW;
+        int *nx = W->nx;
+        TW[0] = 0;
+        for (int t = 0; t < k; t++) {
+            int x = seq[t];
+            long a = C + wt_set(W, prev, x);
+            W->pc[t] = c;
+            nx[t] = a < W->r[x];   // an idle gap before t
+            C = (a < W->r[x] ? W->r[x] : a) + W->p[x];
+            W->C[t] = C;
+            c += wt_tard(W, x, C);
+            TW[t + 1] = TW[t] + (C >= W->d[x] ? W->w[x] : 0);
+            nx[t] |= C < W->d[x];
+            prev = x;
+        }
+        nx[k] = k;
+        for (int t = k - 1; t >= 0; t--) nx[t] = nx[t] ? t : nx[t + 1];
+        W->pc[k] = c;
+        W->P.work += 2L * k;
+        return c;
+    }
     for (int t = 0; t < k; t++) {
         int x = seq[t];
         W->pc[t] = c;
@@ -44,6 +76,42 @@ static long wt_scan(Wt *W, const int *seq, int k) {
     W->pc[k] = c;
     W->P.work += k;
     return c;
+}
+
+// with release dates: the end of x after a job a (a < 0: x first) ending at Cp
+static inline long wt_end(const Wt *W, int a, int x, long Cp) {
+    long t = Cp + wt_set(W, a, x);
+    return (t < W->r[x] ? W->r[x] : t) + W->p[x];
+}
+
+// with release dates, after wt_scan of seq: the change of the cost of seq[lo .. hi) re-timed after job a ending at Cp,
+// seq[hi - 1]'s new end into *Ce. A delay is carried through the runs from nx at the run's weight; once a job keeps its
+// old end the rest keep theirs. When the jobs are delayed (a delay never turns into an advance), stops once the change
+// reaches cap (*Ce then not set).
+static long wt_ripple(Wt *W, const int *seq, int lo, int hi, int a, long Cp, long cap, long *Ce) {
+    const long *C = W->C, *pc = W->pc, *TW = W->TW;
+    long v = 0, e = Cp;
+    if (lo >= hi) { *Ce = Cp; return 0; }
+    for (int u = lo; u < hi;) {
+        int x = seq[u];
+        e = wt_end(W, u > lo ? seq[u - 1] : a, x, e);
+        v += wt_tard(W, x, e) - (pc[u + 1] - pc[u]);
+        W->P.work++;
+        long dl = e - C[u];
+        if (!dl) { *Ce = C[hi - 1]; return v; }
+        u++;
+        if (dl > 0) {
+            if (v >= cap) return v;
+            int j = W->nx[u] < hi ? W->nx[u] : hi;   // u .. j - 1 tardy, no gap: each delayed by dl
+            v += dl * (TW[j] - TW[u]);
+            W->P.work++;
+            if (j > u) e = C[j - 1] + dl;
+            u = j;
+            if (v >= cap) return v;
+        }
+    }
+    *Ce = e;
+    return v;
 }
 
 // after wt_scan of seq[0 .. k): Ws[t], the weight of the tardy jobs in seq[t .. k)
@@ -69,7 +137,16 @@ static int wt_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
     wt_scan(W, seq, k);
     long *C = W->C, *pc = W->pc, bv = 0;
     int bp = -1;
-    if (!W->s) {
+    if (W->r) {
+        int lo = W->plo, hi = W->phi < k ? W->phi : k;
+        for (int pos = lo; pos <= hi; pos++) {
+            long cx = wt_end(W, pos ? seq[pos - 1] : -1, x, pos ? C[pos - 1] : 0), Ce;
+            long v = pc[k] + wt_tard(W, x, cx);
+            v += wt_ripple(W, seq, pos, k, x, cx, bp < 0 ? LONG_MAX : bv - v, &Ce);
+            if (bp < 0 || v < bv) { bv = v; bp = pos; }
+        }
+        P->work += hi - lo + 1;
+    } else if (!W->s) {
         long px = W->p[x], *G = W->G;
         G[k] = 0;
         for (int t = k - 1; t >= 0; t--) G[t] = G[t + 1] + wt_tard(W, seq[t], C[t] + px);
@@ -98,6 +175,18 @@ static int wt_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
     return bp;
 }
 
+// with release dates, the descent's move: the best change moving seq[at] of a whole order, its new position in *to
+static long wt_move(Perm *P, const int *seq, int at, int *to) {
+    Wt *W = (Wt *)P;
+    int n = P->n, x = seq[at];
+    long c = wt_scan(W, seq, n), v;
+    memcpy(W->rs, seq, sizeof(int) * at); memcpy(W->rs + at, seq + at + 1, sizeof(int) * (n - 1 - at));
+    if (W->win) { W->plo = at > W->win ? at - W->win : 0; W->phi = at + W->win; }
+    *to = wt_pos(P, W->rs, n - 1, x, 0, &v);
+    W->plo = 0; W->phi = n;
+    return v - c;
+}
+
 static long wt_out(Perm *P, const int *seq, int k, int at, long base) {
     Wt *W = (Wt *)P;
     (void)base;
@@ -106,7 +195,7 @@ static long wt_out(Perm *P, const int *seq, int k, int at, long base) {
     for (int t = 0; t < k; t++) {
         if (t == at) continue;
         int x = seq[t];
-        C += wt_set(W, prev, x) + W->p[x];
+        C = W->r ? wt_end(W, prev, x, C) : C + wt_set(W, prev, x) + W->p[x];
         c += wt_tard(W, x, C);
         prev = x;
     }
@@ -175,18 +264,63 @@ static void wt_blocks(Perm *P, const int *seq, long *delta, unsigned char *kind)
     }
 }
 
+// with release dates, every block's best move (wt_blocks' kinds) up to span positions: the head re-timed, the middle and
+// the later jobs re-timed by wt_ripple (the later jobs only while the change may stay below the block's best so far)
+static void wt_blocks_r(Perm *P, const int *seq, long *delta, unsigned char *kind) {
+    Wt *W = (Wt *)P;
+    int n = P->n;
+    long *C = W->C, *pc = W->pc;
+    wt_scan(W, seq, n);
+    for (int i = 0; i < n; i++) {
+        long C0 = i ? C[i - 1] : 0;
+        int a = i ? seq[i - 1] : -1;
+        for (int j = i + 1; j < n; j++) {
+            long best = 0;
+            int bk = 0;
+            delta[(long)i * n + j] = 0; kind[(long)i * n + j] = 0;
+            if (W->span && j - i >= W->span) continue;
+            int len = j - i + 1, kinds = j == i + 1 ? 1 : 1 + 2 * (len - 1 < W->seg ? len - 1 : W->seg);
+            for (int k = 0; k < kinds; k++) {
+                int l = (k + 1) / 2, h0, h1, lo, hi, t0, t1;
+                if (k == 0) { h0 = j; h1 = j + 1; lo = i + 1; hi = j; t0 = i; t1 = i + 1; }
+                else if (k & 1) { h0 = h1 = 0; lo = i + l; hi = j + 1; t0 = i; t1 = i + l; }
+                else { h0 = j + 1 - l; h1 = j + 1; lo = i; hi = j + 1 - l; t0 = t1 = 0; }
+                long Ct = C0, v = 0;
+                int prev = a;
+                for (int u = h0; u < h1; u++) { Ct = wt_end(W, prev, seq[u], Ct); v += wt_tard(W, seq[u], Ct); prev = seq[u]; }
+                if (lo < hi) { v += wt_ripple(W, seq, lo, hi, prev, Ct, LONG_MAX, &Ct); prev = seq[hi - 1]; }
+                for (int u = t0; u < t1; u++) { Ct = wt_end(W, prev, seq[u], Ct); v += wt_tard(W, seq[u], Ct); prev = seq[u]; }
+                v -= (pc[h1] - pc[h0]) + (pc[t1] - pc[t0]);
+                P->work += h1 - h0 + t1 - t0 + 1;
+                if (j + 1 < n) {
+                    long Ce;
+                    v += wt_ripple(W, seq, j + 1, n, prev, Ct, best - v, &Ce);
+                }
+                if (v < best) { best = v; bk = k; }
+            }
+            delta[(long)i * n + j] = best; kind[(long)i * n + j] = (unsigned char)bk;
+        }
+    }
+}
+
 // a walk: the jobs by earliest due date (or in a random order when shuffle), each put at its best position, then the
 // descent. dyna: the dynasearch as the descent's second neighbourhood (1: after an insertion pass gains nothing; 2: to
 // its end before each insertion pass).
-void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, uint64_t seed,
-                 int d_kick, double Tp, int shuffle, int dyna, int seg, int span) {
+void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, const int *r,
+                 int release, uint64_t seed, int d_kick, double Tp, int shuffle, int dyna, int seg, int span, int reach,
+                 int win) {
     Wt *W = calloc(1, sizeof(Wt));
     Perm *P = &W->P;
     perm_init(P, n, d_kick, seed);
     P->pos = wt_pos; P->out = wt_out; P->cost = wt_cost;
-    P->blocks = wt_blocks; P->more = dyna ? perm_dyna : NULL; P->more_first = dyna == 2;
-    P->additive = !setups;
+    P->blocks = release ? wt_blocks_r : wt_blocks; P->more = dyna ? perm_dyna : NULL; P->more_first = dyna == 2;
+    P->additive = !setups && !release;   // with release dates a block's end moves the later jobs
     W->p = p; W->w = w; W->d = d; W->s = setups ? s : NULL; W->s0 = setups ? s0 : NULL;
+    if (release) {   // the descent by moves with don't-look bits
+        W->r = r; W->TW = malloc(sizeof(long) * (n + 1)); W->nx = malloc(sizeof(int) * (n + 1));
+        W->rs = malloc(sizeof(int) * n);
+        P->move = wt_move; P->dl = calloc(n, 1); P->dl_reach = reach; W->win = win; W->phi = n;
+    }
     W->C = malloc(sizeof(long) * (n + 1)); W->pc = malloc(sizeof(long) * (n + 1)); W->G = malloc(sizeof(long) * (n + 1));
     W->Ws = malloc(sizeof(long) * (n + 1));
     W->seg = seg < 1 ? 1 : seg > 8 ? 8 : seg; W->span = span;
@@ -198,7 +332,11 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
     } else {
         for (int a = 1; a < n; a++) {   // insertion sort: earliest due date, stable
             int x = P->ord[a], b = a;
-            while (b > 0 && d[P->ord[b - 1]] > d[x]) { P->ord[b] = P->ord[b - 1]; b--; }
+            while (b > 0) {   // then by release date
+                int y = P->ord[b - 1];
+                if (d[y] < d[x] || (d[y] == d[x] && (!release || r[y] <= r[x]))) break;
+                P->ord[b] = y; b--;
+            }
             P->ord[b] = x;
         }
     }
@@ -209,7 +347,7 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
 
 void pfa_wt_free(void *h) {
     Wt *W = h;
-    free(W->C); free(W->pc); free(W->G); free(W->Ws); perm_release(&W->P);
+    free(W->C); free(W->pc); free(W->G); free(W->Ws); free(W->TW); free(W->nx); free(W->rs); perm_release(&W->P);
     free(W);
 }
 
@@ -234,12 +372,14 @@ int pfa_wt_fold(void *h, const int *other) { return perm_fold(&((Wt *)h)->P, oth
 
 int pfa_wt_take(void *h, const int *x, long s) { return perm_take(&((Wt *)h)->P, x, s); }
 
-// the total weighted tardiness of an order (setups: 0 none)
-long pfa_wt_cost(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, const int *seq) {
+// the total weighted tardiness of an order (setups, release: 0 none)
+long pfa_wt_cost(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, const int *r,
+                 int release, const int *seq) {
     Wt W = {0};
-    W.P.n = n; W.p = p; W.w = w; W.d = d; W.s = setups ? s : NULL; W.s0 = setups ? s0 : NULL;
+    W.P.n = n; W.p = p; W.w = w; W.d = d; W.s = setups ? s : NULL; W.s0 = setups ? s0 : NULL; W.r = release ? r : NULL;
     W.C = malloc(sizeof(long) * (n + 1)); W.pc = malloc(sizeof(long) * (n + 1));
+    W.TW = malloc(sizeof(long) * (n + 1)); W.nx = malloc(sizeof(int) * (n + 1));
     long c = wt_scan(&W, seq, n);
-    free(W.C); free(W.pc);
+    free(W.C); free(W.pc); free(W.TW); free(W.nx);
     return c;
 }

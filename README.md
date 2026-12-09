@@ -606,10 +606,13 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   `lop()`'s insertion kernel with each pair's cost read from the sorted neighbour lists; twins merged, the barycentre
   start, random tie-breaking, the scan cut-off and the block-shuffle kick are imports from the PACE solvers; lanes and
   the fold run in the loop.
-- `pfa.wtardiness(p, w, d, *, setups, first, num_steps, seed, cpu_limit, target, books)`: single-machine total
-  weighted tardiness, optionally with sequence-dependent setups: the least cost and job order. Insertion on
-  `flowshop()`'s permutation kernel, then the dynasearch (disjoint block moves combined by a dynamic programme over
-  positions, a compound move of the kernel); lanes and the fold of two orders run in the loop.
+- `pfa.wtardiness(p, w, d, *, setups, first, release, num_steps, seed, cpu_limit, target, books)`: single-machine
+  total weighted tardiness, optionally with sequence-dependent setups and release dates (all due dates 0: the total
+  weighted completion time, 1|r_j|ΣwC): the least cost and job order. Insertion on `flowshop()`'s permutation kernel,
+  then the dynasearch (disjoint block moves combined by a dynamic programme over positions, a compound move of the
+  kernel); with release dates a delay shrinks at each idle gap, so later jobs are re-timed by runs of tardy jobs
+  between gaps, and the descent moves a job within a window of positions under don't-look bits. Lanes and the fold of
+  two orders run in the loop.
 - `pfa.hypart(pins, offsets, k, epsilon, *, vertex_weights, net_weights, num_steps, seed, cpu_limit, target, books)`:
   hypergraph partitioning under the connectivity metric (λ − 1), k ≤ 64, every block within (1 + ε)⌈W/k⌉. A counter of
   pins per block on each net gives a move's gain in O(degree); levels by heavy-net clustering, the coarsest by
