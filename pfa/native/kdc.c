@@ -1,19 +1,26 @@
-// Maximum k-defective clique: the largest vertex set S missing at most k of its |S| (|S| - 1) / 2 edges. clique()'s
-// walk with the missing edges priced (kplex.c's form with one total in place of per-member bounds): cnt[v] counts v's
-// neighbours in S, a member u misses |S| - 1 - cnt[u] others, `miss` sums the missing edges, and v outside S enters
-// when miss + |S| - cnt[v] <= k. Every vertex that may enter is a neighbour of one of any k + 1 members, so the
-// candidates are read from the neighbours of S's k + 1 members of least degree, or from every vertex when that is less
-// (drawn vertices while |S| <= k). A step adds the addable vertex of most neighbours in S; else swaps a vertex in for
-// the member whose leaving frees most misses, the pair that leaves the fewest missing edges (a plateau move priced by
-// its misses); else drops the member of most misses. A vertex taken out may not re-enter for KD_TABU steps plus a draw
-// below the candidates' number, unless the result would beat the best; after KD_STALL steps times the graph's density
-// (at least a tenth of it: plateaus are long on dense graphs, starts matter on sparse ones) without a new best the
-// walk restarts, every other time from a random half of the best (restarts from the best, covers' and colouring's),
-// else from the best connected of KD_DRAWS drawn live vertices. Each new best peels the vertices of fewer than
-// best - k live neighbours from the walk (the reductions' rule at the walk's size). Reductions (pfa_kd_reduce): the
-// vertices left when min-degree peeling first misses at most k edges, the same within each vertex's later neighbours
-// (kDC's start), and greedy sets give a size L; a vertex of degree below L - k lies in no larger set and is peeled.
-// pfa_kd_*().
+// Maximum k-defective clique: the largest vertex set S missing at most k of its |S| (|S| - 1) / 2 edges; with the
+// budget a function of the size, kb[s] = C(s,2) - ceil(gamma C(s,2)), the maximum gamma-quasi-clique (qclique()); a
+// fixed k is kb[s] = k. clique()'s walk with the missing edges priced (kplex.c's form with one total in place of
+// per-member bounds): cnt[v] counts v's neighbours in S, a member u misses |S| - 1 - cnt[u] others, `miss` sums the
+// missing edges, and v outside S enters when miss + |S| - cnt[v] <= kb[|S| + 1]; a swap must leave at most kb[|S|]
+// (every move is read at the size it leaves). Every vertex that may enter or swap in misses at most kb[|S| + 1]
+// members, so it neighbours one of any kb[|S| + 1] + 1 members: the candidates are read from the neighbours of S's
+// kb[|S| + 1] + 1 (at most 64) members of least degree, or from every vertex when that is less (drawn vertices while
+// S is smaller). A step adds the addable vertex of most neighbours in S; at the record's size with none, the decision
+// form one above it (OBMA's fixed-size search, colouring's fixed k): the candidate of most neighbours in S enters
+// anyway, and above the record a swap may leave any number of misses, the fewest taken, a new best recorded once the
+// misses are within the budget. Else a swap: every candidate priced against the members whose leaving frees most (a
+// non-neighbour of v frees one more), the pair that leaves the fewest missing edges (a plateau move priced by its
+// misses); else drops the member of most misses. A vertex taken out may not re-enter for KD_TABU steps plus a draw up
+// to KD_TABU (a tabu swap aspires only to a new best); one swapped in may not leave for KD_TABU steps unless every
+// member is held. After KD_STALL steps times the graph's density (at least a tenth of it: plateaus are long on dense
+// graphs, starts matter on sparse ones) without a new best the walk restarts, every other time from a random half of
+// the best (restarts from the best, covers' and colouring's), else from the best connected of KD_DRAWS drawn live
+// vertices. A member of a set of size s misses at most kb[s] others, so
+// each new best peels the vertices of fewer than min over s > best of s - 1 - kb[s] live neighbours (best - k at a
+// fixed k; no bound once it reaches 0). Reductions (pfa_kd_reduce): the vertices left when min-degree peeling first
+// meets the budget, the same within each vertex's later neighbours (kDC's start), and greedy sets give a size L; a
+// vertex below the bound for L lies in no larger set and is peeled. pfa_kd_*().
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +32,8 @@
 #define KD_DRAWS 4
 
 typedef struct {
-    int V, k, nc, na, ns, nbest;
+    int V, nc, na, ns, nbest;
+    const int64_t *kb;   // the missing edges allowed at each size 0 .. V + 1 (nondecreasing)
     int64_t miss;
     const int64_t *off;
     const int32_t *adj;
@@ -66,10 +74,11 @@ static void kd_drop(KDC *R, int v) {
     R->miss -= R->nc - R->cnt[v];
 }
 
-// the candidates (outside S, missing at most k members): addable ones in addl, the rest in swl
+// the candidates (outside S, missing at most kb[|S| + 1] members): addable ones in addl, the rest in swl
 static void kd_sets(KDC *R) {
     R->na = R->ns = 0;
-    int nca = 0, kk = R->k + 1 < 64 ? R->k + 1 : 64;
+    int64_t kmax = R->kb[R->nc + 1];
+    int nca = 0, kk = kmax + 1 < 64 ? (int)kmax + 1 : 64;
     R->stamp++;
     if (R->nc < kk) {   // the members' neighbours and drawn vertices
         for (int i = 0; i < R->nc; i++) { int c = R->S[i];
@@ -99,14 +108,27 @@ static void kd_sets(KDC *R) {
     }
     for (int i = 0; i < nca; i++) {
         int v = R->cand[i], mv = R->nc - R->cnt[v];
-        if (mv > R->k || R->adeg[v] < 0) continue;
-        if (R->miss + mv <= R->k) R->addl[R->na++] = v; else R->swl[R->ns++] = v;
+        if (mv > kmax || R->adeg[v] < 0) continue;
+        if (R->miss + mv <= kmax) R->addl[R->na++] = v; else R->swl[R->ns++] = v;
     }
 }
 
-// peels every live vertex of fewer than nbest - k live neighbours (in no larger set), iteratively
+// the fewest neighbours a member of a set larger than b has: min over s > b of s - 1 - kb[s] (b - k at a fixed k)
+static int64_t kd_need(const int64_t *kb, int b, int V) {
+    if (b >= V) return b - kb[V];
+    int64_t need = INT64_MAX;
+    for (int s = b + 1; s <= V && need > 0; s++) {
+        if (s - 1 - kb[s] < need) need = s - 1 - kb[s];
+        if (kb[s] == kb[V]) break;   // a budget fixed from here on: the bound only grows
+    }
+    return need;
+}
+
+// peels every live vertex of fewer than kd_need live neighbours (in no larger set), iteratively
 static void kd_peel_live(KDC *R) {
-    int need = R->nbest - R->k, nq = 0, *q = R->cand;
+    int64_t need = kd_need(R->kb, R->nbest, R->V);
+    int nq = 0, *q = R->cand;
+    if (need <= 0) return;
     for (int i = 0; i < R->nlive; i++) if (R->adeg[R->live[i]] < need) { q[nq++] = R->live[i]; R->adeg[R->live[i]] = -1; }
     R->work += R->nlive;
     for (int i = 0; i < nq; i++) { int v = q[i];
@@ -119,7 +141,9 @@ static void kd_peel_live(KDC *R) {
 }
 
 static void kd_record(KDC *R) {
-    if (R->nc > R->nbest) { R->nbest = R->nc; memcpy(R->best, R->S, sizeof(int) * R->nc); R->last = R->step; kd_peel_live(R); }
+    if (R->nc > R->nbest && R->miss <= R->kb[R->nc]) {   // a larger set within its budget
+        R->nbest = R->nc; memcpy(R->best, R->S, sizeof(int) * R->nc); R->last = R->step; kd_peel_live(R);
+    }
 }
 
 // a fresh start, every other one from a random half of the best's live members, else from the live vertex of most
@@ -139,10 +163,10 @@ static void kd_restart(KDC *R) {
     R->last = R->step;
 }
 
-// V vertices, CSR adjacency (off, adj; each list sorted), k >= 0
-void *pfa_kd_open(int V, int k, const int64_t *off, const int32_t *adj, uint64_t seed) {
+// V vertices, CSR adjacency (off, adj; each list sorted), kb the budget by size (V + 2 entries)
+void *pfa_kd_open(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, uint64_t seed) {
     KDC *R = calloc(1, sizeof(KDC));
-    R->V = V; R->k = k; R->off = off; R->adj = adj; R->rng = seed;
+    R->V = V; R->kb = kb; R->off = off; R->adj = adj; R->rng = seed;
     double dens = V > 1 ? (double)off[V] / ((double)V * (V - 1)) : 1.0;
     R->stall = (uint64_t)(KD_STALL * (dens > 0.1 ? dens : 0.1));
     if (V <= KD_BITS) {
@@ -185,31 +209,48 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
             if (R->cnt[v] > pc) { pick = v; pc = R->cnt[v]; }
         }
         if (pick >= 0) { kd_add(R, pick); kd_record(R); continue; }
+        if (R->nc == R->nbest && R->ns > 0) {   // one above the record: the candidate of most neighbours in S enters,
+            for (int i = 0; i < R->ns; i++) { int v = R->swl[i];   // the swaps then price the excess away
+                if (R->tabu[v] <= st && R->cnt[v] > pc) { pick = v; pc = R->cnt[v]; } }
+            R->work += R->ns;
+            if (pick >= 0) { kd_add(R, pick); continue; }
+        }
         // a swap: v in for the member u whose leaving frees most, misses after = miss - m(u) - [u, v apart] + m(v)
-        int mu = -1;
-        for (int i = 0; i < R->nc; i++) { int m = R->nc - 1 - R->cnt[R->S[i]]; if (m > mu) mu = m; }
+        int mu = -1, free_tabu = 0;   // a member swapped in may not leave for KD_TABU steps, unless all did
+        for (int i = 0; i < R->nc; i++) {
+            int m = R->nc - 1 - R->cnt[R->S[i]];
+            if (R->tabu[R->S[i]] <= st && m > mu) mu = m;
+        }
+        if (mu < 0) {
+            free_tabu = 1;
+            for (int i = 0; i < R->nc; i++) { int m = R->nc - 1 - R->cnt[R->S[i]]; if (m > mu) mu = m; }
+        }
         R->work += R->nc;
-        int sv = -1, su = -1;
+        int sv = -1, su = -1, nt = 0, *top = R->cand, r = R->nc > 0 ? (int)(kd_rand(&R->rng) % (uint64_t)R->nc) : 0;
         int64_t sm = INT64_MAX;
-        draws = R->ns <= KD_SAMPLE ? R->ns : KD_SAMPLE; o = R->ns > 0 ? (int)(kd_rand(&R->rng) % (uint64_t)R->ns) : 0;
-        for (int d = 0; d < draws; d++) {
-            int v = R->ns <= KD_SAMPLE ? R->swl[(o + d) % R->ns] : R->swl[kd_rand(&R->rng) % (uint64_t)R->ns];
-            if (R->tabu[v] > st) continue;
-            int mv = R->nc - R->cnt[v], u = -1, free_ = -1, r = (int)(kd_rand(&R->rng) % (uint64_t)R->nc);
-            for (int i = 0; i < R->nc; i++) {   // the member freeing most, ties to a drawn first
-                int w = R->S[(r + i) % R->nc], f = R->nc - 1 - R->cnt[w];
-                if (f < mu - 1) continue;
-                f += !kd_adj(R, w, v);
+        for (int i = 0; i < R->nc; i++) {
+            int w = R->S[(r + i) % R->nc];
+            if (R->nc - 1 - R->cnt[w] >= mu - 1 && (free_tabu || R->tabu[w] <= st)) top[nt++] = w;
+        }
+        R->work += R->nc;
+        o = R->ns > 0 ? (int)(kd_rand(&R->rng) % (uint64_t)R->ns) : 0;
+        for (int d = 0; d < R->ns; d++) {   // every candidate, priced against the members freeing at least mu - 1
+            int v = R->swl[(o + d) % R->ns];
+            int mv = R->nc - R->cnt[v], u = -1, free_ = -1, i = 0;
+            for (; i < nt && free_ <= mu; i++) {   // a non-neighbour of v among those freeing mu is the most
+                int w = top[i], f = R->nc - 1 - R->cnt[w] + !kd_adj(R, w, v);
                 if (f > free_) { free_ = f; u = w; }
             }
-            R->work += R->nc;
+            R->work += i;
             int64_t after = R->miss - free_ + mv;
-            if (after <= R->k && after < sm) { sm = after; sv = v; su = u; }
+            int ok = after <= R->kb[R->nc];   // above the record any swap goes, a tabu one only to a new best
+            if ((R->tabu[v] > st && !(ok && R->nc > R->nbest)) || (!ok && R->nc <= R->nbest)) continue;
+            if (after < sm) { sm = after; sv = v; su = u; }
         }
-        int64_t tt = KD_TABU + (R->ns > 0 ? (int64_t)(kd_rand(&R->rng) % (uint64_t)R->ns) : 0);
+        int64_t tt = KD_TABU + (int64_t)(kd_rand(&R->rng) % (KD_TABU + 1));
         if (sv >= 0) {
             kd_drop(R, su); kd_add(R, sv);
-            R->tabu[su] = st + tt;
+            R->tabu[su] = st + tt; R->tabu[sv] = st + KD_TABU;
             kd_record(R);
             continue;
         }
@@ -231,9 +272,9 @@ void pfa_kd_best(void *p, int32_t *x) {
 }
 
 // Exact min-degree peeling of n vertices (CSR o, a) by a bucket queue: the removal order in order (whole when floor
-// is 0), and the vertices left at the first point they miss at most k edges in suf (their number returned; 0 when
+// is 0), and the vertices left at the first point they miss at most kb[their number] edges in suf (their number returned; 0 when
 // fewer than floor would be left).
-static int kd_peel(int n, const int64_t *o, const int32_t *a, int k, int *order, int *suf, int floor) {
+static int kd_peel(int n, const int64_t *o, const int32_t *a, const int64_t *kb, int *order, int *suf, int floor) {
     int *d = malloc(sizeof(int) * n), *nx = malloc(sizeof(int) * n), *pv = malloc(sizeof(int) * n), maxd = 0, r = 0;
     char *gone = calloc(n, 1);
     int64_t m = 0;
@@ -246,7 +287,7 @@ static int kd_peel(int n, const int64_t *o, const int32_t *a, int k, int *order,
     for (int i = 0; i < n; i++) {
         int64_t left = n - i;
         if (left < floor) break;   // no suffix reaches floor
-        if (!r && left * (left - 1) / 2 - m <= k) {
+        if (!r && left * (left - 1) / 2 - m <= kb[left]) {
             r = (int)left;
             for (int v = 0, j = 0; v < n; v++) if (!gone[v]) suf[j++] = v;
             if (floor) break;
@@ -267,11 +308,11 @@ static int kd_peel(int n, const int64_t *o, const int32_t *a, int k, int *order,
 
 // Reductions: the peeling's last vertices and each vertex's later neighbours peeled (kDC's start), greedy sets from the
 // `starts` vertices peeled last (each grown by the addable vertex of most neighbours in S), then peeling to the
-// (L - k)-core. keep out (0/1), the best greedy set in best (its size returned).
-int pfa_kd_reduce(int V, int k, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, int32_t *keep, int32_t *best) {
+// core of kd_need(L) (the (L - k)-core at a fixed k). keep out (0/1), the best greedy set in best (its size returned).
+int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, int32_t *keep, int32_t *best) {
     int *deg = malloc(sizeof(int) * V), *ord = malloc(sizeof(int) * V);
     for (int v = 0; v < V; v++) deg[v] = (int)(off[v + 1] - off[v]);
-    int L = kd_peel(V, off, adj, k, ord, best, 0);   // ord: the peeling order, best: the suffix
+    int L = kd_peel(V, off, adj, kb, ord, best, 0);   // ord: the peeling order, best: the suffix
     for (int i = 0; i < V / 2; i++) { int t = ord[i]; ord[i] = ord[V - 1 - i]; ord[V - 1 - i] = t; }   // last peeled first
     {   // the same on each vertex's later neighbours, the vertex joined to the suffix (kDC's ego degeneracy, an import)
         int *at = malloc(sizeof(int) * V), *loc = malloc(sizeof(int) * V), *vs = malloc(sizeof(int) * V);
@@ -299,14 +340,14 @@ int pfa_kd_reduce(int V, int k, const int64_t *off, const int32_t *adj, int star
                 for (int j = 0; j < s; j++) lo[j] = (int)eo[j];   // fill pointers
                 for (int j = 0; j < s; j++) { int w = vs[j];
                     for (int64_t q = oo[w]; q < oo[w + 1]; q++) if (loc[oa[q]] >= 0) { int x = loc[oa[q]]; ea[lo[j]++] = x; ea[lo[x]++] = j; } }
-                int r = kd_peel(s, eo, ea, k, lo, lb, L);
+                int r = kd_peel(s, eo, ea, kb + 1, lo, lb, L);   // the vertex joins: the budget at r + 1
                 if (r + 1 > L) { L = r + 1; best[0] = u; for (int j = 0; j < r; j++) best[j + 1] = vs[lb[j]]; }
             }
             for (int j = 0; j < s; j++) loc[vs[j]] = -1;
         }
         free(at); free(loc); free(vs); free(lo); free(lb); free(eo); free(ea); free(oo); free(oa);
     }
-    KDC *R = pfa_kd_open(V, k, off, adj, seed);
+    KDC *R = pfa_kd_open(V, kb, off, adj, seed);
     for (int s = 0; s < starts && s < V; s++) {
         while (R->nc > 0) kd_drop(R, R->S[R->nc - 1]);
         kd_add(R, ord[s]);
@@ -320,7 +361,8 @@ int pfa_kd_reduce(int V, int k, const int64_t *off, const int32_t *adj, int star
         if (R->nc > L) { L = R->nc; memcpy(best, R->S, sizeof(int) * L); }
     }
     pfa_kd_close(R);
-    int need = L - k, *queue = malloc(sizeof(int) * V), nq = 0;   // the (L - k)-core
+    int64_t need = kd_need(kb, L, V);
+    int *queue = malloc(sizeof(int) * V), nq = 0;
     for (int v = 0; v < V; v++) { keep[v] = 1; if (deg[v] < need) { keep[v] = 0; queue[nq++] = v; } }
     for (int i = 0; i < nq; i++) {
         int v = queue[i];

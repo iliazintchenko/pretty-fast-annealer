@@ -736,6 +736,11 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   missing at most k of its edges): kDC's degeneracy and ego-degeneracy starts peel the graph to the matching core,
   then `clique()`'s add/swap/drop walk with the missing edges priced (swaps by the misses they leave), each new best
   peeling the walk's graph again, restarts from half the best, fresh walks as lanes.
+- `pfa.qclique(edges, gamma, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum gamma-quasi-clique (a vertex
+  set with at least gamma s (s - 1) / 2 edges among its s members): `kdc()`'s reductions and walk with the missing
+  edges allowed at each size, every move read against the budget at the size it leaves; one above the record both
+  walk in the decision form (a vertex enters anyway, swaps take the fewest misses until the budget holds); a new best
+  peels the walk's graph to the fewest neighbours a member of any larger set has; fresh walks as lanes.
 - `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per vertex, for
   an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
 - `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run

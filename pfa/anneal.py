@@ -542,11 +542,12 @@ _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], 
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32], ctypes.c_int),
       ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
-# maximum k-defective clique (kdc.c): the clique walk with the missing edges priced, the reductions
-_bind("kd", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
+# maximum k-defective clique, gamma-quasi-clique (kdc.c): the clique walk with the missing edges priced against a budget
+# by size, the reductions
+_bind("kd", ("open", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]),
-      ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
+      ("reduce", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
 # set partitioning (setpart.c): the partial form, rows left out weighted, insertion with ejection
 _bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
                       ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
@@ -6497,7 +6498,8 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     off, adj = _kp_csr(V, e[:, 0], e[:, 1])
     g = np.random.default_rng(seed)
     keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
-    L = int(_lib.pfa_kd_reduce(V, int(k), off, adj, KDC_STARTS, int(g.integers(1, 2**63)), keep, best))
+    kb = np.full(V + 2, int(k), dtype=np.int64)   # the missing edges allowed at each size
+    L = int(_lib.pfa_kd_reduce(V, kb, off, adj, KDC_STARTS, int(g.integers(1, 2**63)), keep, best))
     x = np.zeros(V, dtype=np.int32)
     x[best[:L]] = 1
     K = np.flatnonzero(keep)
@@ -6518,7 +6520,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
             return -int(bx.sum()), bx
 
         def lane(i):   # a walk of its own seed
-            h = _lib.pfa_kd_open(nk, int(k), koff, kadj, int(g.integers(1, 2**63)))
+            h = _lib.pfa_kd_open(nk, kb, koff, kadj, int(g.integers(1, 2**63)))
             return _lane("kd", hs, owns, h, kbest)
 
         log = {}
@@ -6539,6 +6541,80 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     inner_edges = sum(int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m) // 2
     if len(m) != L or len(m) * (len(m) - 1) // 2 - inner_edges > k:
         raise RuntimeError("the best set misses more than k edges")
+    return L, x
+
+
+def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
+            cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Maximum gamma-quasi-clique: the largest vertex set with at least gamma s (s - 1) / 2 edges among its s members
+    (0 < gamma <= 1; gamma 1: a maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the
+    largest index). The missing edges allowed at size s, s (s - 1) / 2 - ceil(gamma s (s - 1) / 2), drive kdc()'s
+    machinery (kdc.c): its reductions (degeneracy, ego-degeneracy and greedy sets, size L; a vertex too poor in
+    neighbours for any set above L peeled) and its walk with the missing edges priced, each move read against the
+    budget at the size it leaves, under the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit
+    seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex, checked against gamma.
+    books gets "qclique" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
+    """
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
+        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
+    if not 0.0 < float(gamma) <= 1.0:
+        raise ValueError("gamma must lie in (0, 1]")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()):
+        raise ValueError("vertices must exceed every index")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    e = _edges(edges)
+    off, adj = _kp_csr(V, e[:, 0], e[:, 1])
+    pairs = np.arange(V + 2, dtype=np.int64) * np.arange(-1, V + 1, dtype=np.int64) // 2
+    kb = pairs - np.ceil(float(gamma) * pairs - 1e-9).astype(np.int64)   # missing edges allowed at each size
+    g = np.random.default_rng(seed)
+    keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
+    L = int(_lib.pfa_kd_reduce(V, kb, off, adj, KDC_STARTS, int(g.integers(1, 2**63)), keep, best))
+    x = np.zeros(V, dtype=np.int32)
+    x[best[:L]] = 1
+    K = np.flatnonzero(keep)
+    nk = len(K)
+    if books is not None:
+        books["qclique"] = (V, nk, L)
+    if nk > L:
+        pos = np.full(V, -1, dtype=np.int64)
+        pos[K] = np.arange(nk)
+        pu, pv = pos[e[:, 0]], pos[e[:, 1]]
+        inner = (pu >= 0) & (pv >= 0)
+        koff, kadj = _kp_csr(nk, pu[inner], pv[inner])
+        kk = np.ascontiguousarray(kb[:nk + 2])
+        hs, owns = [], []
+
+        def kbest(h):
+            bx = np.empty(nk, dtype=np.int32)
+            _lib.pfa_kd_best(h, bx)
+            return -int(bx.sum()), bx
+
+        def lane(i):   # a walk of its own seed
+            h = _lib.pfa_kd_open(nk, kk, koff, kadj, int(g.integers(1, 2**63)))
+            return _lane("kd", hs, owns, h, kbest)
+
+        log = {}
+        try:
+            eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
+                            lanes=lane, **_clock(KDC_UNIT, cpu_limit, t0))
+        finally:
+            for h in hs:
+                _lib.pfa_kd_close(h)
+        if xb is not None and -int(eb) > L:
+            x[:] = 0
+            x[K[np.asarray(xb) != 0]] = 1
+            L = int(x.sum())
+        if books is not None:
+            books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+    m = np.flatnonzero(x)   # the check: at most kb[L] edges missing among the members
+    inS = x.astype(bool)
+    inner_edges = sum(int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m) // 2
+    if len(m) != L or len(m) * (len(m) - 1) // 2 - inner_edges > kb[L]:
+        raise RuntimeError("the best set is below gamma")
     return L, x
 
 

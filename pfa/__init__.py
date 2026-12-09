@@ -32,6 +32,7 @@ from .anneal import (
     hypart,
     kdc,
     kplex,
+    qclique,
     mcs,
     locate,
     lop,
