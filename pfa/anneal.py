@@ -8492,7 +8492,10 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     Treedepth upper bound of a simple undirected graph on vertices 0 .. n - 1 (edges a k x 2 array; loops and repeats are
     dropped): a rooted forest on the vertices in which every edge joins a vertex and one of its ancestors, of the fewest
     vertices on a root-to-leaf path. Built by nested dissection: each connected part of at most TD_EXACT vertices is solved
-    exactly (over its vertex subsets); a larger one puts a separator as a chain and the rest below it. Separator candidates,
+    exactly (over its vertex subsets); a larger one first sets aside its pendant pieces (the subtrees of a DFS from a vertex
+    of most degree that a cut vertex cuts off, of at most 1/8 of the part), built after the rest so that each hangs under
+    its cut vertex (in the first build and in half the region moves, drawn); with none, it puts a separator as a chain
+    and the rest below it. Separator candidates,
     priced by their size over the drop from the part's size to its largest remaining part's, each to the power TD_GAMMA
     (a depth model): the cut vertex leaving the smallest largest part; the prefix of the vertices by degree in the part
     whose removal prices least; per round (TD_ROUNDS; BFS levels from a far vertex of a random start) a level kept to its

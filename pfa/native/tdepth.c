@@ -16,6 +16,10 @@
 #include <time.h>
 #include "common.c"
 
+#ifndef TDP_PIECE
+#define TDP_PIECE 0.125   // pendant pieces of at most this share of a part are built after the rest
+#endif
+
 typedef struct {
     int n;
     const int *off, *adj;
@@ -31,6 +35,7 @@ typedef struct {
     double *sc;                        // a level's price
     int *rk, *uf, *co, *ch, *in2, ist2;   // the elimination tree's ranks, union-find, children; the region's stamps
     int exact, *loc;                   // parts of at most this many vertices solved exactly; their local indices
+    int piece;                         // 1: a build sets pendant pieces aside (the first build; half the region moves)
     uint32_t enb[32];                  // a small part's neighbourhoods as bits
     unsigned char *ex, *ea;            // its depths per vertex subset and the best top vertex
     int rounds, bands, big;            // BFS rounds per separator, minimum cuts per round (one past big vertices)
@@ -399,8 +404,50 @@ static int dp_liu(Dp *D, int k, int p, int pl) {
     return deepest;
 }
 
+// pendant pieces of a connected part v[0 .. c): of a DFS from a vertex of most degree, the maximal subtrees a cut vertex
+// cuts off of at most TDP_PIECE of the part. v <- the rest, then the pieces (each contiguous); the pieces' roots in lc,
+// their sizes in as, their cut vertices in am; returns the count, *core the rest's size
+static int dp_pieces(Dp *D, int *v, int c, int *core) {
+    int r = 0;
+    for (int i = 1; i < c; i++) if (D->off[v[i] + 1] - D->off[v[i]] > D->off[v[r] + 1] - D->off[v[r]]) r = i;
+    int st = ++D->sst, sp = 0, t = 0, *disc = D->dist, *low = D->ad, *sub = D->as, *pa = D->am, *it = D->ait;
+    int *stk = D->q, *ord = D->kc, *mark = D->sd, *roots = D->lc;
+    r = v[r];
+    D->seen[r] = st; disc[r] = low[r] = t; ord[t++] = r; sub[r] = 1; pa[r] = -1; it[r] = D->off[r]; stk[sp++] = r;
+    while (sp) {
+        int u = stk[sp - 1];
+        if (it[u] < D->off[u + 1]) {
+            int w = D->adj[it[u]++];
+            if (D->in[w] != D->ist) continue;
+            if (D->seen[w] != st) {
+                D->seen[w] = st; disc[w] = low[w] = t; ord[t++] = w; sub[w] = 1; pa[w] = u; it[w] = D->off[w]; stk[sp++] = w;
+            } else if (disc[w] < low[u]) low[u] = disc[w];
+            continue;
+        }
+        D->work += D->off[u + 1] - D->off[u];
+        if (--sp == 0) break;
+        int p = stk[sp - 1];
+        sub[p] += sub[u];
+        if (low[u] < low[p]) low[p] = low[u];
+    }
+    int lim = (int)(TDP_PIECE * c), np = 0, k = 0;
+    mark[r] = -1;
+    for (int i = 1; i < c; i++) {   // in preorder: a piece's vertices follow its root
+        int u = ord[i], p = pa[u];
+        if (mark[p] >= 0) mark[u] = mark[p];
+        else if (low[u] >= disc[p] && sub[u] <= lim) { mark[u] = np; roots[np++] = u; }
+        else mark[u] = -1;
+    }
+    if (!np) return 0;
+    for (int i = 0; i < c; i++) if (mark[ord[i]] < 0) v[k++] = ord[i];
+    *core = k;
+    for (int i = 0; i < c; i++) if (mark[ord[i]] >= 0) v[k++] = ord[i];
+    return np;
+}
+
 // a forest on set[0 .. k) under parent p of depth pl, by nested dissection: tpar, tsz, tlev per vertex, tpre its
-// preorder; returns its deepest level
+// preorder; returns its deepest level. A connected part's pendant pieces are built after the rest, so the elimination
+// tree hangs each under its cut vertex rather than putting the cut vertex above the rest
 static int dp_build(Dp *D, const int *set, int k, int p, int pl) {
     int *buf = D->buf, *job = D->job, nj = 0, np = 0, deepest = pl;
     memcpy(buf, set, sizeof(int) * k);
@@ -429,6 +476,16 @@ static int dp_build(Dp *D, const int *set, int k, int p, int pl) {
         }
         if (c <= D->exact) { D->tpar[v[0]] = jp; np = dp_exact(D, v, c, np); continue; }
         if (dp_late(D)) { np = dp_dfs(D, v[0], jp, np); continue; }
+        int core, pn = D->piece ? dp_pieces(D, v, c, &core) : 0;
+        if (pn) {   // the pieces' jobs below the rest's, so they come off after the rest's whole build
+            for (int j = 0, at = s + core; j < pn; j++) {
+                int u = D->lc[j];
+                job[5 * nj] = at; job[5 * nj + 1] = D->as[u]; job[5 * nj + 2] = D->am[u]; job[5 * nj + 3] = jl; job[5 * nj + 4] = 1; nj++;
+                at += D->as[u];
+            }
+            job[5 * nj] = s; job[5 * nj + 1] = core; job[5 * nj + 2] = jp; job[5 * nj + 3] = jl; job[5 * nj + 4] = 1; nj++;
+            continue;
+        }
         int m = dp_separator(D, v, c), last = jp;
         for (int i = 0; i < m; i++) {
             int u = v[i];
@@ -556,6 +613,7 @@ void *pfa_tdp_new(int n, const int *off, const int *adj, uint64_t seed, int rmin
     int *all = D->deep;
     for (int v = 0; v < n; v++) all[v] = v;
     rng_shuffle(&D->rng, all, n);
+    D->piece = 1;
     dp_build(D, all, n, -1, 0);
     memset(D->cnt, 0, sizeof(int) * (n + 2));
     for (int i = 0; i < n; i++) {
@@ -614,6 +672,7 @@ long pfa_tdp_slice(void *h, long left) {
         D->kicks++;
         if (D->sz[a] < 2) continue;
         int p = D->par[a], pl = p >= 0 ? D->lev[p] : 0, p0 = D->pos[a], k = D->sz[a];
+        D->piece = (int)rng_below(&D->rng, 2);
         int d = dp_build(D, D->pre + p0, k, p, pl);
         if (d <= D->h) {
             dp_splice(D, p0, k);
