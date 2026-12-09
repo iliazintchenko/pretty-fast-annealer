@@ -2368,6 +2368,7 @@ LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform d
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
 LABEL_KICK_ROUND = 4096 # kicks between two reads of the budget
+LABEL_SPLIT_SWEEPS = 1   # the split anneals its clusters this many sweeps (LABEL_FROM to LABEL_TO) before its zero-temperature pass; 0: not
 LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
 
 
@@ -2478,6 +2479,8 @@ class _Labels:
         y = np.arange(self.n, dtype=np.int32)
         if LABEL_JOINS & 4 and self.chained:
             inner.joins(y, rng)
+        if LABEL_SPLIT_SWEEPS and self.n > LABEL_ALL:   # at most LABEL_ALL every value is a candidate: a draw would join values
+            inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO)
         inner.move(y, rng, 0)
         return y
 

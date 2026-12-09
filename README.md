@@ -123,7 +123,8 @@ couplings between variables at the same value plus half the squared norm, per va
 dense term is held as running sums, never as a matrix: modularity's null model is rank one, and Potts colouring and
 soft-balanced cuts are other cases; with `q` above n any move may open an empty label, which is correlation clustering
 (minimum-cost multicut) with signed couplings and no factors. Solved by levels (clusters within a value coarsened, an
-import of Leiden's refinement idea), the coarse level annealed, and lanes.
+import of Leiden's refinement idea; the clusters drawn by a one-sweep anneal, `LABEL_SPLIT_SWEEPS`, so each cycle's
+coarse levels move different pieces), the coarse level annealed, and lanes.
 
 **Restarts.** The first anneal is the scan. Each later one melts the best state in one slice from β = 0 to the hot
 edge of the range and anneals on the schedule. A restart costs what the scan cost; the rest of the budget buys their
