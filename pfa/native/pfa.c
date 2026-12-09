@@ -210,6 +210,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "route.c"
 #include "route_fold.c"
 #define ROUTE_SP   // the route kernel and loop again, with load segments for pickups (names suffixed _sp)
+#define ROUTE_SUFFIX _sp
 #include "route_sp.h"
 #include "route.c"
 #include "route_fold.c"
@@ -217,6 +218,17 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "route_sp.h"
 #undef ROUTE_SP_UNDO
 #undef ROUTE_SP
+#undef ROUTE_SUFFIX
+#define ROUTE_MT   // and again with trips: reload cities inside a vehicle's route (names suffixed _mt)
+#define ROUTE_SUFFIX _mt
+#include "route_sp.h"
+#include "route.c"
+#include "route_fold.c"
+#define ROUTE_SP_UNDO
+#include "route_sp.h"
+#undef ROUTE_SP_UNDO
+#undef ROUTE_MT
+#undef ROUTE_SUFFIX
 #include "route_pairs.c"
 #include "route_prize.c"
 #include "tsptw.c"

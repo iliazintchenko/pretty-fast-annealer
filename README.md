@@ -557,6 +557,11 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   (customer, amount): a customer may be served by several routes and a demand may exceed the capacity. Each demand is
   cut into pieces at the customer's place, sizes doubling from a base unit, and `route()` solves the pieces as its
   customers, so all its moves, Split, the fold, the region move and the iterated local search move parts of a demand.
+- `pfa.mtvrp(points, demands, capacity, vehicles, duration, num_steps, seed, cpu_limit, service)`: multi-trip routes,
+  per vehicle its trips (each a list of customers): every trip within the capacity, a vehicle's trips within
+  `duration` in all. A vehicle's day is one of `route()`'s routes with reloads as cities at the depot inside it; each
+  time-window segment also carries the loads of its first and last trip and the excess of the trips it closes, read
+  as time warp beside the duration's, so every move, Split, the fold and the iterated local search price both.
 - `pfa.mdvrp(points, demands, capacity, depots, fleet, num_steps, seed, duration, service)`: routes as (depot,
   customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route duration.
   Each route carries its depot, so moving a customer between depots is priced like any move; Split picks each

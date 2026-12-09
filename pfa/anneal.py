@@ -255,8 +255,12 @@ _lib.pfa_route_types.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void
 _lib.pfa_route_types.restype = None
 _lib.pfa_route_pickups.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_pickups.restype = None
-for _n in ("pfa_route_loop", "pfa_route_ils_open", "pfa_route_ils_close", "pfa_route_ils"):   # the kernel's copy with load segments
-    getattr(_lib, _n + "_sp").argtypes, getattr(_lib, _n + "_sp").restype = getattr(_lib, _n).argtypes, getattr(_lib, _n).restype
+_lib.pfa_route_trips.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_void_p]
+_lib.pfa_route_trips.restype = None
+for _n in ("pfa_route_loop", "pfa_route_ils_open", "pfa_route_ils_close", "pfa_route_ils"):   # the copies with loads
+    for _s in ("_sp", "_mt"):
+        getattr(_lib, _n + _s).argtypes = getattr(_lib, _n).argtypes
+        getattr(_lib, _n + _s).restype = getattr(_lib, _n).restype
 _lib.pfa_top_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_double,
                               ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64]
 _lib.pfa_top_loop.restype = ctypes.c_int
@@ -4188,6 +4192,79 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     return problem.best_routes()
 
 
+def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, duration: float,
+          num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0,
+          service: np.ndarray | None = None) -> list[list[list[int]]]:
+    """
+    Multi-trip vehicle routes: points (n x 2, the depot first), demands (n, zero at the depot), the capacity of a
+    trip, vehicles (the fleet) and duration, the longest a vehicle may work: each vehicle runs trips from the depot
+    and back, each with load at most the capacity, their travel (Euclidean) plus service (per point, zero at the
+    depot; None: none) at most the duration in all; every customer on one trip; the least total length. route()'s
+    machinery with a vehicle's day as one route and reloads as cities at the depot inside it (MTVRP_RELOADS: enough
+    for the trips, the unused ones beside the depot at no cost): each segment of the time-window machinery also
+    carries the loads of its first and last trip and the excess of the trips it closes (concatenated in O(1)), read
+    as time warp beside the duration's (a window [0, duration] at the depot), so every move, Split, the fold and the
+    iterated local search price both.
+    num_steps is the budget in restarts; cpu_limit > 0: the run also ends after that many seconds of process CPU.
+    Returns per vehicle its trips, each a list of customer indices into points (1 .. n - 1); an idle vehicle has none.
+    """
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    points = np.ascontiguousarray(points, dtype=np.float64)
+    demands = np.asarray(demands)
+    n = len(points)
+    if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or int(vehicles) < 1 \
+            or not duration > 0:
+        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, three customers or "
+                         "more; vehicles and duration positive")
+    if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any() or demands.sum() >= 2**28:
+        raise ValueError("the depot's demand must be zero, every customer's between one and the capacity, the total "
+                         "below 2^28")
+    s = np.zeros(n) if service is None else np.asarray(service, dtype=np.float64)
+    if s.shape != (n,) or (s < 0).any() or s[0] != 0:
+        raise ValueError("service must be n values at least zero, zero at the depot")
+    m = int(vehicles)
+    k = max(int(np.ceil(MTVRP_RELOADS * demands.sum() / capacity)) - m, 0) + m   # reloads
+    pts = np.concatenate([points, np.repeat(points[:1], k, 0)])
+    dem = np.concatenate([demands, np.zeros(k, dtype=demands.dtype)]).astype(np.int64)
+    tw = np.zeros((n + k, 3)); tw[:, 1] = float(duration); tw[:n, 2] = s
+    problem = _Routes(pts, dem, int(demands.sum()) + 1, 0, tw, restarts=num_steps, copies=m, ils=True,
+                      trips=(n - 1, int(capacity)))
+    rng = np.random.default_rng(seed)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=_end(cpu_limit, t0))
+    if not np.isfinite(problem.plen).any():
+        raise RuntimeError("no trips within the capacity and the duration were found in num_steps restarts")
+    out = [[] for _ in range(m)]
+    for v, r in enumerate(problem.best_routes()):
+        trips, cur = [], []
+        for c in r + [n]:
+            if c >= n:
+                if cur: trips.append(cur); cur = []
+            else:
+                cur.append(c)
+        out[v] = trips
+    return out
+
+
+MTVRP_RELOADS = 1.5   # reloads: this times the trips the total demand needs (at least one per vehicle)
+
+
+def _trip_candidates(points, nc, K):
+    """mtvrp()'s candidates: for a customer its K nearest of the customers and one reload (each customer its own of
+    them), the reload taken when the depot is that near; for a reload the K customers nearest the depot."""
+    from scipy.spatial import cKDTree
+    pts, nr = points[1:], len(points) - 1 - nc
+    d0 = np.sqrt(((pts[:nc] - points[0]) ** 2).sum(1))
+    dd, q = cKDTree(pts[:nc]).query(pts[:nc], k=min(K + 1, nc))
+    nn = np.empty((nc + nr, K), dtype=np.int32)
+    for i in range(nc):
+        row = [(d, c) for d, c in zip(dd[i], q[i]) if c != i][:K] + [(d0[i], nc + i % nr)]
+        row.sort()
+        nn[i] = [c for _, c in row[:K]]
+    nn[nc:] = np.argsort(d0, kind="stable")[:K]
+    return np.ascontiguousarray(nn.reshape(-1))
+
+
 SDVRP_GRAIN = 64   # a customer's smallest piece is at least capacity / SDVRP_GRAIN (in units of the demands' gcd)
 
 
@@ -4390,9 +4467,10 @@ class _Routes:
     """A routing problem as the kernel sees it: customers 0 .. nc - 1, m depot copies after them, the distance matrix
     with the depot first, the candidates, the pool."""
     pick = None   # with pickups: per city (the depot first) its delivery and its pickup
+    trip = None   # with trips: (customers, a trip's capacity, their demands, the depot first); later cities reloads
 
     def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0, ils=False, greedy=False,
-                 pickups=None):
+                 pickups=None, trips=None):
         self.nc = nc = len(points) - 1
         self.Q, self.round_mode = capacity, round_mode
         size = demands
@@ -4447,6 +4525,10 @@ class _Routes:
             near = np.take_along_axis(near, np.argsort(np.take_along_axis(prox, near, 1), axis=1, kind="stable"), 1)
             self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / size[1:].max(), 0.1), 1000.0))   # the penalty per unit of excess load
+        if trips is not None:   # a trip's excess load priced at lam as time warp
+            self.trip = (trips[0], trips[1], np.ascontiguousarray(demands[:trips[0] + 1].astype(np.int32)))
+            self.K = min(self.K, trips[0])
+            self.nn = _trip_candidates(points, trips[0], self.K)
         self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
         if ROUTE_FIT and windows is None and restarts is not None:   # the pool fitted to the budget
             self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
@@ -4539,11 +4621,13 @@ class _Routes:
         return float(np.floor(d + 0.5)) if self.round_mode == 1 else float(np.ceil(d)) if self.round_mode == 2 else float(np.floor(d)) if self.round_mode == 3 else d
 
     def _k(self, name):
-        """the kernel's function: with pickups, its copy with load segments"""
-        return getattr(_lib, name if self.pick is None else name + "_sp")
+        """the kernel's function: with pickups or trips, its copy with their load segments"""
+        return getattr(_lib, name + ("_sp" if self.pick is not None else "_mt" if self.trip is not None else ""))
 
     def pickups(self, on):
-        """the kernel's pickups (pfa_route_pickups) set for the next calls, or cleared"""
+        """the kernel's pickups (pfa_route_pickups) or trips (pfa_route_trips) set for the next calls, or cleared"""
+        if self.trip is not None:
+            _lib.pfa_route_trips(self.trip[0], self.trip[1], self.lam, self.trip[2].ctypes.data if on else None)
         if self.pick is not None:
             _lib.pfa_route_pickups(self.nc, self.Q, self.pick[0].ctypes.data if on else None, self.pick[1].ctypes.data if on else None)
 

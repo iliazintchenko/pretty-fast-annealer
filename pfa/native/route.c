@@ -23,6 +23,9 @@
 #ifdef ROUTE_SP   // the copy for pickups (pfa.c): a segment also holds its deliveries, pickups and peak load (the load
 // on board at its fullest, all its deliveries loaded at its start)
 typedef struct { double dur, warp, e, l; int a, b, dl, pk, pl; } Seg;
+#elif defined(ROUTE_MT)   // the copy for trips: also the loads of its first and last trip (to its first and from
+// its last reload), whether it holds a reload, and the excess of its closed trips (in warp too, priced in length)
+typedef struct { double dur, warp, e, l, x; int a, b, h, t, r; } Seg;
 #else
 typedef struct { double dur, warp, e, l; int a, b; } Seg;   // a segment: duration, time warp, earliest, latest start; first and last city
 #endif
@@ -109,6 +112,27 @@ static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel 
     Seg C = {A.dur + B.dur + d + wait, A.warp + B.warp + warp, fmax(B.e - delta, A.e) - wait, fmin(B.l - delta, A.l) + warp, A.a, B.b, A.dl + B.dl, A.pk + B.pk, pl};
     if (pl > sp_top) C.warp += pl - sp_top;   // a whole route: its load over the capacity
     return C;
+}
+#elif defined(ROUTE_MT)
+// trips, set by pfa_route_trips() for the next calls: customers 1 .. mt_n with their demands (the depot first), every
+// city above them a reload (at the depot); a trip's load over the capacity q is read as time warp at w per unit
+static const int *mt_dem;
+static int mt_n, mt_q;
+static double mt_w;
+void pfa_route_trips(int n, int q, double w, const int *dem) { mt_n = n; mt_q = q; mt_w = w; mt_dem = dem; }
+static inline Seg sg_city(const double *tw, int c, int id) {
+    const double *w = tw + 3 * c;
+    const int r = c == 0 || c > mt_n, h = r ? 0 : mt_dem[c];
+    return (Seg){w[2], 0.0, w[0], w[1], 0.0, id, id, h, h, r};
+}
+static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel from A's last city to B's first
+    const double delta = A.dur - (A.warp - A.x) + d;   // A's time warp without its load excess
+    const double wait = fmax(B.e - delta - A.l, 0.0), warp = fmax(A.e + delta - B.l, 0.0);
+    const int l = A.t + B.h;   // the trip that closes between them
+    const double x = A.r && B.r && l > mt_q ? mt_w * (l - mt_q) : 0.0;
+    return (Seg){A.dur + B.dur + d + wait, A.warp + B.warp + warp + x, fmax(B.e - delta, A.e) - wait,
+                 fmin(B.l - delta, A.l) + warp, A.x + B.x + x, A.a, B.b,
+                 A.r ? A.h : l, B.r ? B.t : A.t + B.t, A.r | B.r};
 }
 #else
 static inline Seg sg_city(const double *tw, int c, int id) { const double *w = tw + 3 * c; return (Seg){w[2], 0.0, w[0], w[1], id, id}; }
