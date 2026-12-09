@@ -582,6 +582,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.cluster_edit(edges, n, *, num_steps, seed, cpu_limit)`: cluster editing, the fewest edge edits to disjoint
   cliques: the labels kernel with edges at -2 and one unit factor per vertex (non-edges never stored), the critical-
   clique kernel and a kick-and-repair move (both imports from the PACE solvers), greedy joins and the loop.
+- `pfa.binpack2d(widths, heights, W, H, *, rotation, num_steps, seed, cpu_limit, books)`: 2D bin packing: bin
+  packing's partial form on an item order decoded bottom-left on each bin's maximal free rectangles, left-out items
+  weighed by area and rising weights, a bin dropped whenever nothing is left out.
 - `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per vertex, for
   an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
 - `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run

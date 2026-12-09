@@ -6,6 +6,7 @@ from .anneal import (
     atsp,
     binary_program,
     binpack,
+    binpack2d,
     carp,
     cflp,
     clique,

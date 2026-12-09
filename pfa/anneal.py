@@ -468,6 +468,9 @@ _bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D], _V), *_WALK, ("be
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
 _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
+# two-dimensional bin packing (binpack2d.c on perm.c): a walk of skyline decodes of an order in K bins, items left out weighted
+_bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("place", [_V, _i32, _I, _i32], _I))
 # unrelated parallel machines with setups (pmsetup.c on perm.c): a walk of the insertion descent, swaps, kicks and folds
 _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _i32, _i32], _L))
@@ -548,6 +551,8 @@ _lib.pfa_mip01_new.restype = ctypes.c_void_p
 _lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_first.restype = ctypes.c_uint64
 _lib.pfa_mip01_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_mip01_deadline.argtypes = [ctypes.c_void_p, ctypes.c_double]
+_lib.pfa_mip01_deadline.restype = None
 _lib.pfa_mip01_slice.restype = ctypes.c_uint64
 _lib.pfa_mip01_best.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_mip01_best.restype = ctypes.c_double
@@ -5612,6 +5617,85 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
     return mk, order.astype(np.int64)
 
 
+BP2_D = 3               # the kick: items taken out and put back at their best of drawn positions
+BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
+BP2_RULE = 1            # the decode's placement: 1 the lowest corner of a bin's maximal free rectangles, 0 its skyline
+BP2_FOLD = 0            # 1: each lane holds the fold of its order with the run's best order as a move
+BP2_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop
+BP2_UNIT = 3e7          # counted work (skyline segments read, items decoded) in the loop's nominal second
+
+
+def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int = 10_000_000_000, seed: int = 42,
+              cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Two-dimensional bin packing: n rectangles widths[i] x heights[i] (positive integers) into the fewest W x H bins,
+    no overlap, sides parallel to the bin's; with rotation an item may be turned by 90 degrees.
+    Bin packing's partial form on an order: K bins, the items placed in the order each at the lowest, then leftmost,
+    position of the first bin whose skyline holds it (bottom-left), the ones that fit nowhere left out at their weight
+    times their area, a weight rising by one after each kick that leaves its item out. perm.c's insertion kernel carries
+    the order (descent at drawn positions, kicks of BP2_D items, the fold with the run's best); an order that leaves
+    nothing out is a packing, kept, and K drops by one. The first packing decodes the items by decreasing height in as
+    many bins as needed. The run ends at the area bound ceil(sum of areas / (W H)), num_steps of counted work over all
+    lanes, or cpu_limit seconds of process CPU. Returns (bins, placement): placement one row per item (bin, x, y,
+    turned), (x, y) its lower left corner, checked for overlap and bounds. books gets "spent", "log", "lanes", "walks".
+    """
+    w, h = np.asarray(widths), np.asarray(heights)
+    if w.ndim != 1 or w.shape != h.shape or len(w) < 1 or w.dtype.kind not in "iu" or h.dtype.kind not in "iu":
+        raise ValueError("widths and heights: one positive integer each per item")
+    if not (int(W) > 0 and int(H) > 0) or (w <= 0).any() or (h <= 0).any() or int(W) * int(H) >= 2**31:
+        raise ValueError("sizes must be positive and W H below 2^31")
+    fits = ((w <= W) & (h <= H)) | (bool(rotation) & (h <= W) & (w <= H))
+    if not fits.all():
+        raise ValueError(f"item {int(np.flatnonzero(~fits)[0])} fits in no bin")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    n = len(w)
+    wi, hi = np.ascontiguousarray(w, dtype=np.int32), np.ascontiguousarray(h, dtype=np.int32)
+    lb = max(1, -(-int((w.astype(np.int64) * h).sum()) // (int(W) * int(H))))
+    hs, owns = [], []
+
+    def best(hd):
+        bx = np.empty(n, dtype=np.int32); return _lib.pfa_bp2_best(hd, bx), bx
+
+    def lane(k):   # a walk of seed + k * 2^32 (lanes after the first from a random order)
+        hd = _lib.pfa_bp2_new(n, wi, hi, int(W), int(H), int(bool(rotation)), lb, int(seed) + (int(k) << 32), BP2_D, BP2_TP, int(k > 0), BP2_RULE)
+        return _lane("bp2", hs, owns, hd, best, _perm_fold("bp2") if BP2_FOLD else None)
+
+    log = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(lb), books=log,
+                      lanes=lane if BP2_LANES else None, **_clock(BP2_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_bp2_books, ("kicks", "folds", "fold_falls", "work"))
+        out = np.empty(4 * n, dtype=np.int32)
+        left = _lib.pfa_bp2_place(hs[0], np.ascontiguousarray(x, dtype=np.int32), int(e), out)
+    finally:
+        for g in hs:
+            _lib.pfa_bp2_free(g)
+    pl = out.reshape(n, 4).astype(np.int64)
+    if left or pl[:, 0].max() + 1 != int(e):
+        raise RuntimeError("the best order does not decode into its bins")
+    _bp2_check(pl, w.astype(np.int64), h.astype(np.int64), int(W), int(H), bool(rotation))
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
+    return int(e), pl
+
+
+def _bp2_check(pl, w, h, W, H, rotation):
+    """every item inside its bin and no two items of a bin overlapping"""
+    if pl[:, 3].any() and not rotation:
+        raise RuntimeError("an item turned without rotation")
+    ww, hh = np.where(pl[:, 3] == 1, h, w), np.where(pl[:, 3] == 1, w, h)
+    x0, y0, x1, y1 = pl[:, 1], pl[:, 2], pl[:, 1] + ww, pl[:, 2] + hh
+    if (x0 < 0).any() or (y0 < 0).any() or (x1 > W).any() or (y1 > H).any():
+        raise RuntimeError("an item outside its bin")
+    for b in np.unique(pl[:, 0]):
+        i = np.flatnonzero(pl[:, 0] == b)
+        ov = (x0[i, None] < x1[None, i]) & (x0[None, i] < x1[i, None]) & (y0[i, None] < y1[None, i]) & (y0[None, i] < y1[i, None])
+        np.fill_diagonal(ov, False)
+        if ov.any():
+            raise RuntimeError(f"two items overlap in bin {int(b)}")
+
+
 LOP_D = 7               # the kick's size: pairs exchanged (LOP_SWAP 1) or items reinserted (LOP_SWAP 0)
 LOP_SWAP = 1            # 1: the kick exchanges LOP_D drawn pairs (an import: MA-LOP's mutation); 0: LOP_D items reinserted at their best
 LOP_TP = 1.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
@@ -6614,7 +6698,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     With BINARY_SCALE, off assignment structure, the objective's term in the score is the cost change in units of the mean
     |cost| (Local-MIP's counts only its sign).
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
-    seed and the budget; cpu_limit > 0 also ends it after that many seconds of process CPU. The dives run between a tenth and a half of num_steps: the first at the first descent's end
+    seed and the budget; cpu_limit > 0 also ends it after that many seconds of process CPU, counted from the call and read inside the kernel's slices. The dives run between a tenth and a half of num_steps: the first at the first descent's end
     past a tenth, none past half, each one's subgradients fitted to the room left to half. seed: 0 to 2^32 - 1.
     target: None stops at the bound rounded up (assignment structure only); an integer lower bound the caller
     guarantees stops there (or at the bound, if higher). A target that is not a lower bound stops the run early.
@@ -6629,8 +6713,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
     "lanes" (searches opened); "steps", "over" and "dives" are the best lane's.
     """
+    t0 = time.process_time()   # cpu_limit counts the whole call
     problem = _Binary(c, rows, bounds, continuous, Q)
-    cost, x, bound, info = problem.run(int(num_steps), seed, target, cpu_limit)
+    cost, x, bound, info = problem.run(int(num_steps), seed, target, cpu_limit, t0)
     if books is not None:
         books.update(info, path="assignment" if problem.scope else "general")
     return cost, x, bound
@@ -6726,7 +6811,7 @@ class _Binary:
         pairs = {(int(j), int(g)) for j, g in zip(job, agent)}
         return len(pairs) == self.n == len(np.unique(job)) * len(ag)
 
-    def run(self, num_steps, seed, target, cpu_limit=0.0):
+    def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None):
         """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books)"""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1")
@@ -6734,7 +6819,7 @@ class _Binary:
             raise ValueError("seed must be in 0 .. 2^32 - 1")
         if not 0 <= cpu_limit < np.inf:
             raise ValueError("cpu_limit must be finite and >= 0")
-        t0 = time.process_time()
+        t0 = time.process_time() if t0 is None else t0
         kv, ks, kr, kc = self.kernel
         stop, sw = -np.inf if target is None else float(int(target)), _binary_switches()
         hs, clocks = [], []   # the lanes' searches and their clocks
@@ -6744,6 +6829,8 @@ class _Binary:
             sd = (int(seed) + k * 0x9E3779B1) % 2**32
             hs.append(_lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, kv, ks, kr, kc, self.lo, self.up, self.cont, sd,
                                          int(self.scope), num_steps, stop, sw, *self.quad))
+            if cpu_limit > 0:   # the kernel reads the limit inside its slices and long moves
+                _lib.pfa_mip01_deadline(hs[-1], t0 + cpu_limit)
             clocks.append(int(_lib.pfa_mip01_first(hs[-1])))
             i, h = len(hs) - 1, hs[-1]
 
@@ -6785,11 +6872,12 @@ class _Binary:
 
     def check(self, x):
         """every row of the model at x, within Local-MIP's feasibility tolerance 1e-6"""
-        for r in range(self.m):
-            s = slice(self.rb[r], self.rb[r + 1])
-            a = float(self.rv[s] @ x[self.rc[s]]) - self.rhs[r]
-            if (a > 1e-6 and self.sense[r] != 1) or (a < -1e-6 and self.sense[r] != 0):
-                raise RuntimeError(f"row {r} is violated by {a:g} at the best point")
+        if self.m == 0:
+            return
+        a = np.add.reduceat(self.rv * x[self.rc], self.rb[:-1]) - self.rhs   # every row has two terms or more
+        bad = np.flatnonzero(((a > 1e-6) & (self.sense != 1)) | ((a < -1e-6) & (self.sense != 0)))
+        if len(bad):
+            raise RuntimeError(f"row {bad[0]} is violated by {a[bad[0]]:g} at the best point")
 
 
 UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, UFLP_TMAX] steps

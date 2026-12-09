@@ -47,6 +47,7 @@
 //   perm.c                 permutations under insertion: the descent, the destruction-construction kick, the fold
 //   flowshop.c             permutation flow shop: Taillard's insertion on perm.c, NEH, pfa_flow_*()
 //   lop.c                  linear ordering: insertion by running sums on perm.c, pfa_lop_*()
+//   binpack2d.c            two-dimensional bin packing: decodes of an order in K bins on perm.c, pfa_bp2_*()
 //   wt.c                   single-machine weighted tardiness (with setups): insertion and dynasearch on perm.c, pfa_wt_*()
 //   hypart.c               hypergraph partitioning (connectivity metric): levels over per-net block counters, pfa_hp_*()
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
@@ -223,6 +224,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "project.c"
 #include "flowshop.c"
 #include "lop.c"
+#include "binpack2d.c"
 #include "pmsetup.c"
 #include "wt.c"
 #include "hypart.c"

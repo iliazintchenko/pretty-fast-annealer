@@ -50,7 +50,7 @@
 // Arithmetic: Local-MIP computes a non-integral model's activities in long double; here they are double on every
 // platform, which is Local-MIP's arithmetic where long double is 64 bits (Apple arm64) and on integral models (exact
 // below 2^53) the same on any machine.
-// Entry points: pfa_mip01_new(), pfa_mip01_first() (the zero start), pfa_mip01_slice() (steps until the clock reads
+// Entry points: pfa_mip01_new(), pfa_mip01_deadline(), pfa_mip01_first() (the zero start), pfa_mip01_slice() (steps until the clock reads
 // `until`), pfa_mip01_best(), pfa_mip01_bound(), pfa_mip01_info(), pfa_mip01_free(). The clock is counted work: row
 // and column terms touched, the knapsacks' cells, the dives' own array passes. The generator is the handle's own. The
 // run stops when its best reaches `stop_at` (a caller's lower bound, or the bound rounded up on assignment structure).
@@ -148,9 +148,18 @@ typedef struct {
     int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
     size_t ndep, nodep, *odep, norow, *orow, m1, *db, *dv, *cdl, ncl, *cy, ny; unsigned char *dep, *hasdep; double *cdd, *cyd; uint32_t *cdm, *cym, cdtok;   // the dependent variables (par[12])
     int quad; size_t *qb, *qc; double *qv, *c0, *gg;   // a quadratic objective: the couplings' CSR, the linear costs, mp_gkick's own field
+    double cpu_end; unsigned tick; int late;   // the caller's CPU deadline (process CPU seconds; 0: none), read every 16 calls; past it
     size_t *tb; unsigned char *tbx; uint64_t until;   // pg_tabu: each variable's tabu end, the walk's best; the slice's end
 } MpS;
 
+// the CPU deadline: read every `every` calls (1: each); once past it the slice and the long moves end
+static int mp_late(MpS *s, unsigned every) {
+    if (s->cpu_end == 0 || s->late) return s->late;
+    if (++s->tick % every) return 0;
+    struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    s->late = t.tv_sec + 1e-9 * t.tv_nsec >= s->cpu_end;
+    return s->late;
+}
 static void mp_ins(size_t *list, size_t *pos, size_t *n, size_t c) { pos[c] = *n; list[(*n)++] = c; }
 static void mp_del(size_t *list, size_t *pos, size_t *n, size_t c) { size_t p = pos[c], last = list[*n - 1]; list[p] = last; pos[last] = p; (*n)--; pos[c] = SIZE_MAX; }
 static int mp_sat(const MpS *s, size_t c, double a) { return a - s->cst[c] <= MP_FEAS; }   // every row is an inequality after the split
@@ -785,11 +794,11 @@ static void pg_apply(MpS *s, unsigned char *xb, double *act, size_t v) {
 }
 static void pg_descent(MpS *s, unsigned char *xb, double *act, double lam) {
     size_t n = s->nv;
-    for (;;) {
+    while (!mp_late(s, 1)) {
         double bd = -1e-9; size_t bu = SIZE_MAX, bv = SIZE_MAX;
         for (size_t v = 0; v < n; v++) { double d = pg_flip(s, xb, act, v, lam); if (d < bd) { bd = d; bv = v; } }
         if (bv != SIZE_MAX) { pg_apply(s, xb, act, bv); continue; }
-        for (size_t u = 0; u < n; u++) { if (!xb[u]) continue;   // swaps: u out (applied), then each v in
+        for (size_t u = 0; u < n && !mp_late(s, 16); u++) { if (!xb[u]) continue;   // swaps: u out (applied), then each v in
             double du = pg_flip(s, xb, act, u, lam); pg_apply(s, xb, act, u);
             for (size_t v = 0; v < n; v++) { if (xb[v] || v == u) continue;
                 double d = du + pg_flip(s, xb, act, v, lam);
@@ -824,7 +833,7 @@ static int pg_tabu(MpS *s, unsigned char *xb, double *act, double lam) {
     s->work += n + s->nc;
     if (ex <= MP_FEAS) { best = obj; memcpy(s->tbx, xb, n); found = 1; }
     memset(s->tb, 0, n * sizeof *s->tb);
-    while (it - last < idle && s->work < s->until) {
+    while (it - last < idle && s->work < s->until && !mp_late(s, 1)) {
         it++; ni = no = 0;
         double bd = HUGE_VAL; size_t bu = SIZE_MAX, bv = SIZE_MAX;
         for (size_t v = 0; v < n; v++) {
@@ -1285,9 +1294,11 @@ uint64_t pfa_mip01_first(void *h) {
 // steps until the clock reads `until` or the run is over; the clock after
 uint64_t pfa_mip01_slice(void *h, uint64_t until) {
     MpS *s = h; s->until = until;
-    while (!s->done && s->work < until) if (!mp_iterate(s)) s->done = 1;
+    while (!s->done && s->work < until && !mp_late(s, 16)) if (!mp_iterate(s)) s->done = 1;
     return s->work;
 }
+// the caller's CPU deadline, in process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
+void pfa_mip01_deadline(void *h, double cpu_end) { MpS *s = h; s->cpu_end = cpu_end; s->late = 0; }
 // the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
 // registered best counts as the best (a dive's point not yet registered). Read only.
 double pfa_mip01_best(void *h, double *x) {
