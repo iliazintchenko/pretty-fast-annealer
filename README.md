@@ -671,6 +671,11 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
 - `pfa.dfvs(n, arcs, *, num_steps, seed, cpu_limit, target, books)`: directed feedback vertex set: reductions
   (self-loops, degree 0 and 1, arcs between strong components, dominated arcs), then Galinier et al.'s annealing over
   a topological order with a reordering insertion, lanes and the loop.
+- `pfa.fas(n, arcs, weights, *, num_steps, seed, cpu_limit, target, books)`: minimum (weighted) feedback arc set as a
+  linear ordering: reductions (self-loops, parallel arcs, 2-cycles, sources and sinks, vertices glued to their only
+  predecessor or successor, arcs between strong components), then lop()'s insertion priced from the arc lists over a
+  keyed order, neighbour-pair kicks, windows of the order solved as dense orderings by lop()'s kernel, lanes and
+  the loop.
 - `pfa.fvs(n, edges, *, num_steps, seed, cpu_limit, target, books)`: undirected feedback vertex set on a multigraph:
   reductions (self-loops, degree at most 2, multiplicities capped at 2), then annealing over rooted trees: a vertex
   goes in as a root, keeping one forest neighbour per tree re-rooted below it and sending the rest out; lanes and the

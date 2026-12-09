@@ -513,6 +513,10 @@ _bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], _V), 
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
 _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
+# feedback arc set (fas.c): a walk of the sparse insertion descent, kicks and window region moves; components
+_bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK,
+      ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("region", [_V, _L, _D], _L),
+      ("take", [_V, _i32, _L], _I), ("scc", [_I, _i32, _i32, _i32], _I))
 # one-sided crossing minimisation (ocm.c on perm.c): a walk of the windowed insertion descent, local kicks and folds
 _bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _D, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("count", [_I, _I, _i32, _i32, _i32], _L))
@@ -7747,6 +7751,215 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
         books.update(spent=log["spent"], log=[(w, c + forced.size) for w, c in log["log"]], lanes=log.get("lanes"),
                      walks=walks, reduced=(int(keep.size), k), forced=int(forced.size))
     return int(chosen.size), chosen.astype(np.int64)
+
+
+FAS_D = 8               # the kick: 1 .. FAS_D drawn items put at drawn places (an import: flywire-mfas ILS's kick)
+FAS_TP = 0.5            # the region move's acceptance temperature (lop()'s kernel): FAS_TP x the mean arc weight
+FAS_W = 60              # the region move's window: consecutive items of the order solved as a dense linear ordering
+FAS_REPS = 20.0         # the region move's work on a window, in W^2
+FAS_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
+FAS_UNIT = 2e7          # counted work (arcs read) in the loop's nominal second
+
+
+def _fas_reduce(n, out, inn, const):
+    """Reductions on the dict graph out[u][v] = w (no 2-cycles, no self-loops): a vertex of in- or out-degree 0 leaves
+    (put first or last); one whose only in-arc (u, v) weighs at least its out-arcs together is glued right after u
+    (its out-arcs become u's), and symmetrically before its only successor; arcs between strongly connected
+    components are dropped. Returns (alive vertices, the events to undo, const)."""
+    alive = np.ones(n, dtype=bool)
+    ev = []
+
+    def add(a, b, w):   # w more on a -> b, cancelled against b -> a
+        nonlocal const
+        r = out[b].get(a, 0)
+        if r:
+            m = min(r, w); const += m; r -= m; w -= m
+            if r:
+                out[b][a] = inn[a][b] = r
+            else:
+                del out[b][a], inn[a][b]
+        if w:
+            out[a][b] = inn[b][a] = out[a].get(b, 0) + w
+
+    work = list(range(n))
+    while True:
+        while work:
+            v = work.pop()
+            if not alive[v]:
+                continue
+            if not inn[v] or not out[v]:
+                ev.append((0 if not inn[v] else 1, v, -1))
+            elif len(inn[v]) == 1 and next(iter(inn[v].values())) >= sum(out[v].values()):
+                ev.append((2, v, next(iter(inn[v]))))
+            elif len(out[v]) == 1 and next(iter(out[v].values())) >= sum(inn[v].values()):
+                ev.append((3, v, next(iter(out[v]))))
+            else:
+                continue
+            kind, _, a = ev[-1]
+            alive[v] = False
+            ins, outs = list(inn[v].items()), list(out[v].items())
+            for u, _w in ins:
+                del out[u][v]
+            for x, _w in outs:
+                del inn[x][v]
+            inn[v], out[v] = {}, {}
+            if kind == 2:     # v right after a: v's arcs to x become a's
+                for x, w in outs:
+                    add(a, x, w)
+            elif kind == 3:   # v right before a: arcs from u to v become arcs to a
+                for u, w in ins:
+                    add(u, a, w)
+            work.extend(u for u, _w in ins)
+            work.extend(x for x, _w in outs)
+        keep = np.flatnonzero(alive)
+        if not keep.size:
+            return keep, ev, const
+        idx = np.full(n, -1, dtype=np.int64); idx[keep] = np.arange(keep.size)
+        u = np.array([a for a in keep for _b in out[a]], dtype=np.int64)
+        v = np.array([b for a in keep for b in out[a]], dtype=np.int64)
+        off, adj = _csr(keep.size, idx[u], idx[v])
+        comp = np.empty(keep.size, dtype=np.int32)
+        nc = _lib.pfa_fas_scc(keep.size, off, adj, comp)
+        cut = comp[idx[u]] != comp[idx[v]]
+        if nc == keep.size or not cut.any():
+            if nc == keep.size:   # acyclic: every vertex in a topological order
+                ev.append((4, keep, comp.astype(np.int64)))
+                alive[:] = False
+                return keep[:0], ev, const
+            return keep, ev, const
+        ev.append((4, keep, comp.astype(np.int64)))
+        for a, b in zip(u[cut].tolist(), v[cut].tolist()):
+            del out[a][b], inn[b][a]
+            work += (a, b)
+
+
+def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+        target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Minimum (weighted) feedback arc set: the arcs of least total weight whose removal leaves the directed graph on
+    vertices 0 .. n - 1 (arcs an m x 2 integer array, arcs[i] = (u, v) for u -> v; weights positive integers,
+    default 1) without a cycle. It is exactly the linear ordering problem: an order of the vertices, the arcs
+    against it removed. Reductions first: self-loops are in the set; parallel arcs add; a 2-cycle keeps the lighter
+    weight as a constant and the difference on the heavier arc; a vertex of in- or out-degree 0 leaves; a vertex
+    whose only in-arc weighs at least its out-arcs together is glued right after its predecessor (and symmetrically
+    before its only successor); arcs between strongly connected components are dropped, and the reductions repeat on
+    what is left.
+    The search keeps the rest as one order on the arcs' lists: an item's best insertion priced in O(deg log deg)
+    from its neighbours' keys (lop()'s running sum, read sparsely), a queue descent, a kick of 1 .. FAS_D drawn
+    items put at drawn places and held there through the descent that follows, then freed for a second (an import:
+    the flywire-mfas ILS's kick), kept when not worse, else undone; and the region move: FAS_W consecutive items
+    solved as a dense linear ordering by lop()'s kernel at the temperature FAS_TP (their arcs to the rest keep their
+    direction), spliced back when lower. With FAS_LANES fresh walks open as lanes of the loop. num_steps is the
+    budget in counted work (arcs read) over all lanes; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best
+    weight reaches it. Returns (weight, arcs): the indices of the arcs removed, sorted, checked to leave the graph
+    acyclic. books, a dict when given, gets "spent", "log", "lanes", "walks" (kicks, accepted, region moves, region
+    moves that lowered the order, work per walk) and "reduced" (vertices and arcs left for the search).
+    """
+    A = np.asarray(arcs)
+    if A.size == 0:
+        A = np.zeros((0, 2), dtype=np.int64)
+    if A.ndim != 2 or A.shape[1] != 2 or A.dtype.kind not in "iu":
+        raise ValueError("arcs must be an m x 2 integer array")
+    n, m = int(n), len(A)
+    if n < 1 or n >= 2**30 or m >= 2**31 or (m and (A.min() < 0 or A.max() >= n)):
+        raise ValueError("n must be in 1 .. 2^30 - 1 and every arc's ends in 0 .. n - 1")
+    Wt = np.ones(m, dtype=np.int64) if weights is None else np.asarray(weights)
+    if Wt.shape != (m,) or (m and (Wt.dtype.kind not in "iu" or Wt.min() < 1 or int(Wt.sum()) >= 2**31)):
+        raise ValueError("weights: one positive integer per arc, their sum below 2^31")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    A, Wt = A.astype(np.int64), Wt.astype(np.int64)
+    loop = A[:, 0] == A[:, 1]
+    lo, hi = np.minimum(A[:, 0], A[:, 1])[~loop], np.maximum(A[:, 0], A[:, 1])[~loop]
+    fw = np.where(A[~loop, 0] == lo, Wt[~loop], 0)   # weight lo -> hi, and hi -> lo, per arc
+    key, inv = np.unique(lo * n + hi, return_inverse=True)
+    f = np.bincount(inv, fw, len(key)).astype(np.int64)
+    b = np.bincount(inv, Wt[~loop] - fw, len(key)).astype(np.int64)
+    const = int(np.minimum(f, b).sum())
+    out, inn = [{} for _ in range(n)], [{} for _ in range(n)]
+    for k, a, c in zip(key.tolist(), f.tolist(), b.tolist()):
+        x, y = divmod(k, n)
+        if a != c:
+            s, t = (x, y) if a > c else (y, x)
+            out[s][t] = inn[t][s] = abs(a - c)
+    keep, ev, const = _fas_reduce(n, out, inn, const)
+    N = keep.size
+    base = const + int(Wt[loop].sum())
+    log, walks, seq = {"spent": 0, "log": [], "lanes": None}, [], keep
+    if N:
+        idx = np.full(n, -1, dtype=np.int64); idx[keep] = np.arange(N)
+        u = np.array([a for a in keep for _b in out[a]] + [b for a in keep for b in out[a]], dtype=np.int64)
+        v = np.array([b for a in keep for b in out[a]] + [a for a in keep for _b in out[a]], dtype=np.int64)
+        w = np.array([c for a in keep for c in out[a].values()], dtype=np.int64)
+        off, adj = _csr(N, idx[u], idx[v])
+        o = np.argsort(idx[u], kind="stable")
+        wd = np.ascontiguousarray(np.concatenate([w, -w])[o], dtype=np.int32)
+        hs, owns = [], []
+
+        def best(h):
+            bx = np.empty(N, dtype=np.int32); return _lib.pfa_fas_best(h, bx), bx
+
+        def region(h, e, x, left):
+            _lib.pfa_fas_region(h, max(1, int(left)), FAS_REPS)
+
+        def lane(j):   # a walk of seed + j * 2^32: the kick move and the region move
+            h = _lib.pfa_fas_new(N, off, adj, wd, int(seed) + (int(j) << 32), FAS_D, FAS_TP, FAS_W, int(j > 0))
+            return _lane("fas", hs, owns, h, best, region, _lib.pfa_fas_take if j == 0 else None)
+
+        try:
+            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
+                          target=None if target is None else float(int(target) - base),
+                          books=log, lanes=lane if FAS_LANES else None, **_clock(FAS_UNIT, cpu_limit, t0))
+            walks = _walk_books(hs, _lib.pfa_fas_books, ("kicks", "accepted", "regions", "region_falls", "work"))
+        finally:
+            for g in hs:
+                _lib.pfa_fas_free(g)
+        seq = keep[np.asarray(x, dtype=np.int64)]
+    nxt, prv = np.full(n + 1, -1, dtype=np.int64), np.full(n + 1, -1, dtype=np.int64)   # n: the list's sentinel
+
+    def chain(s):
+        nxt[n] = s[0] if len(s) else n; prv[n] = s[-1] if len(s) else n
+        nxt[s[:-1]] = s[1:]; prv[s[1:]] = s[:-1]
+        if len(s):
+            prv[s[0]] = n; nxt[s[-1]] = n
+
+    def after(v, a):
+        s = nxt[a]; nxt[a] = v; prv[v] = a; nxt[v] = s; prv[s] = v
+
+    def listed():
+        s, x = [], nxt[n]
+        while x != n:
+            s.append(x); x = nxt[x]
+        return np.array(s, dtype=np.int64)
+
+    chain(np.asarray(seq, dtype=np.int64))
+    for kind, v, a in reversed(ev):   # the reductions undone, last first
+        if kind == 4:   # the order stably sorted by the components of that pass
+            s = listed()
+            pos = np.full(n, -1, dtype=np.int64); pos[v] = a
+            chain(s[np.argsort(pos[s], kind="stable")])
+        elif kind == 0:
+            after(v, n)
+        elif kind == 1:
+            after(v, prv[n])
+        elif kind == 2:
+            after(v, a)
+        else:
+            after(v, prv[a])
+    order = listed()
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the order is not a permutation of the vertices")
+    rank = np.empty(n, dtype=np.int64); rank[order] = np.arange(n)
+    removed = np.flatnonzero(rank[A[:, 0]] >= rank[A[:, 1]])
+    weight = int(Wt[removed].sum())
+    found = (int(e) if N else 0) + base
+    if weight != found:
+        raise RuntimeError(f"the order's feedback weight is {weight}, the search's best {found}")
+    if books is not None:
+        books.update(spent=log["spent"], log=[(wk, c + base) for wk, c in log["log"]], lanes=log.get("lanes"),
+                     walks=walks, reduced=(N, int(off[-1]) // 2 if N else 0))
+    return weight, removed.astype(np.int64)
 
 
 FVS_T0 = 0.6            # the annealing's first temperature

@@ -65,6 +65,7 @@
 //   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
 //   dfvs.c                 directed feedback vertex set: reductions, annealing over a topological order, pfa_dfvs_*()
+//   fas.c                  feedback arc set: sparse insertion over a keyed order, windows on lop.c, pfa_fas_*()
 //   fvs.c                  undirected feedback vertex set: reductions, annealing over a rooted forest, pfa_fvs_*()
 //   twinwidth.c            twin-width: greedy contraction sequences under the decision form, pfa_twin_*()
 // The first three kernels include their pass over memory for the chosen path, spin_<path>.c, categorical_<path>.c or
@@ -279,6 +280,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "swap_cold.c"
 #include "labels.c"
 #include "dfvs.c"
+#include "fas.c"           // after lop.c: its kernel
 #include "fvs.c"
 #include "tdepth.c"
 #include "treewidth.c"      // after tdepth.c: its separators

@@ -17,6 +17,7 @@ from .anneal import (
     colour,
     cover,
     dfvs,
+    fas,
     fvs,
     dom,
     courses,
