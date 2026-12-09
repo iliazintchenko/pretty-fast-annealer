@@ -2741,14 +2741,18 @@ def _refine(problem, x, budget, rng):
     return _folded(problem.fold, states)[1]
 
 
-def _levels(problem, budget, rng):
+def _levels(problem, budget, rng, regions=True):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
     until a level would hold under LEVEL_MIN variables at some value, solves the coarsest as run() solves a problem
     (_solve) on LEVEL_SHARE of the cycle's budget, then level by level projects the state (a pair's members at the
     pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
-    sizes. The cycles are independent; each cycle's state is folded into the best. Returns the best state."""
-    cycles = max(1, budget // (LEVEL_CYCLE * problem.n))
-    cycle = budget // cycles
+    sizes. The cycles are independent; each cycle's state is folded into the best. With regions, the cycles take all but
+    REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). Returns the best
+    state."""
+    regions = regions and REGION_SHARE > 0
+    work = int(budget * (1.0 - REGION_SHARE)) if regions else budget
+    cycles = max(1, work // (LEVEL_CYCLE * problem.n))
+    cycle = work // cycles
     first = int(cycle * LEVEL_SHARE)
     best = None
     root = _slacked(problem, LEVEL_SLACK) if LEVEL_SLACK > 0 else problem
@@ -2780,7 +2784,74 @@ def _levels(problem, budget, rng):
             best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
             if LEVEL_RING:
                 best = _cycled_seq(problem, best) if LEVEL_RING == 2 else _cycled(problem, best)
+    if regions:
+        best = _regioned(problem, best, budget - cycles * cycle, rng)
     return best
+
+
+REGION_SHARE = 0.25  # the levels' share of the budget spent re-solving regions of the best (_regioned); 0: none
+REGION_STEPS = 70    # steps a variable of one region's solve
+REGION_BAND = 0.25   # a region: this share of its values' variables, those nearest the cuts among them
+REGION_VALUES = 8    # the most values in a region
+
+
+def _regioned(problem, x, budget, rng):
+    """x lowered by regions solved as problems of their own: a value drawn by the weight of its couplings to other
+    values, with the REGION_VALUES - 1 values it couples to most; the REGION_BAND share of their variables nearest
+    the cuts among them (breadth first) solved by levels on REGION_STEPS steps a variable, the others fixed into the
+    fields, the region's counts kept. The solve's state is spliced into x when its energy is no higher. Returns the
+    state."""
+    from scipy.sparse import csr_matrix
+    A = csr_matrix(problem.A)
+    W = abs(A)   # the coupling weights: values are drawn and regions grown by them
+    q, T = problem.q, problem.table
+    row = np.repeat(np.arange(problem.n), np.diff(W.indptr))
+    F = problem.fields_of(x)[0]
+    while budget > 0:
+        C = np.zeros((q, q))
+        np.add.at(C, (x[row], x[W.indices]), W.data)
+        np.fill_diagonal(C, 0.0)
+        if not C.any():
+            break
+        a = rng.choice(q, p=C.sum(axis=1) / C.sum())
+        near = np.argsort(-C[a], kind="stable")
+        vals = np.concatenate(([a], near[C[a, near] > 0][:REGION_VALUES - 1]))
+        index = np.full(q, -1)
+        index[vals] = np.arange(len(vals))
+        inside = index[x] >= 0
+        R = np.flatnonzero(inside)
+        cap = int(REGION_BAND * len(R))
+        if cap < len(R):   # breadth first from the variables coupled to another of the region's values
+            other = np.zeros(problem.n)
+            np.add.at(other, row, (inside[W.indices] & (x[W.indices] != x[row])).astype(float))
+            front = np.flatnonzero(inside & (other > 0))
+            seen = np.zeros(problem.n, dtype=bool)
+            seen[front] = True
+            order = []
+            while len(front) and sum(map(len, order)) < cap:
+                order.append(rng.permutation(front))
+                nxt = np.unique(W[front].indices)
+                front = nxt[inside[nxt] & ~seen[nxt]]
+                seen[front] = True
+            R = np.sort(np.concatenate(order)[:cap])
+        steps = REGION_STEPS * len(R)
+        if len(R) < 4 or steps > budget:
+            break
+        budget -= steps
+        A_R = _sub(A, R, R).tocsr()
+        F_R = np.ascontiguousarray(F[np.ix_(R, vals)] - A_R @ T[x[R]][:, vals])
+        y0 = index[x[R]].astype(np.int32)
+        sub = _Swap(A_R, np.ascontiguousarray(T[np.ix_(vals, vals)]), F_R, np.bincount(y0, minlength=len(vals)),
+                    problem.lam, problem.tabu_tenure)
+        held = sub.counts[sub.counts > 0]
+        if len(held) < 2:
+            continue
+        y = _levels(sub, steps, rng, regions=False) if held.min() >= 2 * LEVEL_MIN else _solve(sub, steps, rng)
+        if sub.fields_of(y)[1] <= sub.fields_of(y0)[1]:
+            x = x.copy()
+            x[R] = vals[y]
+            F = problem.fields_of(x)[0]
+    return x
 
 
 def _slacked(problem, share):
