@@ -538,6 +538,10 @@ _bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _
 _bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _I, _I, _i32, _i32, _i32], _I),
       ("acyclic", [_I, _i32, _i32, _i32], _I))
+# undirected feedback vertex set (fvs.c): reductions, a forest check, walks of annealing over a rooted forest
+_bind("fvs", ("new", [_I, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _i32, _i32, _i32], _I),
+      ("forest", [_I, _I, _i32, _i32, _i32], _I))
 # single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent, dynasearch, kicks and folds
 _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK,
       ("best", [_V, _i32], _L),
@@ -6956,6 +6960,91 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     removed[chosen] = 1
     o_off, o_adj = _csr(n, src.astype(np.int64), dst)
     if not _lib.pfa_dfvs_acyclic(n, o_off, o_adj, removed):
+        raise RuntimeError("the set found leaves a cycle")
+    if books is not None:
+        books.update(spent=log["spent"], log=[(w, c + forced.size) for w, c in log["log"]], lanes=log.get("lanes"),
+                     walks=walks, reduced=(int(keep.size), k), forced=int(forced.size))
+    return int(chosen.size), chosen.astype(np.int64)
+
+
+FVS_T0 = 0.6            # the annealing's first temperature
+FVS_ALPHA = 0.99        # the temperature's factor after each stage
+FVS_STAGE = 5.0         # moves in a stage, per vertex
+FVS_FAIL = 50           # stages without a smaller best, then the walk goes back to its best and reheats
+FVS_LANES = 1           # 1: fresh walks open as lanes of the loop; 0: one walk
+FVS_UNIT = 2e7          # counted work (edges read, parents walked) in the loop's nominal second
+
+
+def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+        books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Undirected feedback vertex set: the fewest of the vertices 0 .. n - 1 whose removal leaves the graph of edges
+    (an m x 2 integer array; self-loops and repeated edges allowed, a repeated edge a cycle of two) a forest.
+    Reductions first: a self-loop puts its vertex in the set; a vertex of degree at most 1 leaves the graph; one of
+    degree 2 is bypassed by an edge between its two neighbours (a self-loop when they are one vertex); multiplicities
+    are capped at 2. The search on what is left keeps the vertices outside the set as rooted trees: a move takes a
+    vertex of the set into the forest as a new root, keeps one of its forest neighbours per tree (re-rooted below it)
+    and sends the others, and any joined to it by two edges, to the set; the change of size is their count less one,
+    accepted at a temperature (FVS_T0, lowered by FVS_ALPHA after each stage of FVS_STAGE moves a vertex). After
+    FVS_FAIL stages without a smaller best the walk goes back to its best and reheats. With FVS_LANES fresh walks (own
+    seeds) open as lanes of the loop.
+    num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best size
+    reaches it. Returns (size, vertices): the set, sorted, checked to leave a forest.
+    books, a dict when given, gets "spent", "log" ((work, size) at each fall), "lanes", "walks" (moves, accepted,
+    restarts, work per walk), "reduced" (vertices and edges left for the search) and "forced" (vertices put in the
+    set by reductions).
+    """
+    A = np.asarray(edges)
+    if A.size == 0:
+        A = np.zeros((0, 2), dtype=np.int64)
+    if A.ndim != 2 or A.shape[1] != 2 or A.dtype.kind not in "iu":
+        raise ValueError("edges must be an m x 2 integer array")
+    n = int(n)
+    if n < 1 or n >= 2**30 or len(A) >= 2**30 or (len(A) and (A.min() < 0 or A.max() >= n)):
+        raise ValueError("n must be in 1 .. 2^30 - 1 and every edge's ends in 0 .. n - 1")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    eu = np.ascontiguousarray(A[:, 0], dtype=np.int32)
+    ev = np.ascontiguousarray(A[:, 1], dtype=np.int32)
+    m = len(A)
+    mark = np.empty(n, dtype=np.int32)
+    ru, rv = np.empty(max(m, 1), dtype=np.int32), np.empty(max(m, 1), dtype=np.int32)
+    k = int(_lib.pfa_fvs_reduce(n, m, eu, ev, mark, ru, rv))
+    forced = np.flatnonzero(mark == 1)
+    keep = np.flatnonzero(mark == 2)
+    log, walks = {"spent": 0, "log": [], "lanes": None}, []
+    chosen = forced
+    if keep.size:
+        N = keep.size
+        idx = np.full(n, -1, dtype=np.int64)
+        idx[keep] = np.arange(N)
+        u, v = idx[ru[:k]], idx[rv[:k]]
+        off, adj = _csr(N, np.concatenate([u, v]), np.concatenate([v, u]))
+        hs, owns = [], []
+
+        def best(h):
+            bx = np.empty(N, dtype=np.int32); return _lib.pfa_fvs_best(h, bx), bx
+
+        def lane(j):   # a walk of seed + j * 2^32
+            h = _lib.pfa_fvs_new(N, off, adj, int(seed) + (int(j) << 32), FVS_T0, FVS_ALPHA, FVS_STAGE, FVS_FAIL)
+            return _lane("fvs", hs, owns, h, best, None, _lib.pfa_fvs_take if j == 0 else None)
+
+        try:
+            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
+                          target=None if target is None else float(max(0, int(target) - forced.size)),
+                          books=log, lanes=lane if FVS_LANES else None, **_clock(FVS_UNIT, cpu_limit, t0))
+            walks = _walk_books(hs, _lib.pfa_fvs_books, ("moves", "accepted", "restarts", "work"))
+        finally:
+            for g in hs:
+                _lib.pfa_fvs_free(g)
+        x = np.asarray(x)
+        if int(x.sum()) != int(e):
+            raise RuntimeError(f"the best set has {int(x.sum())} vertices, the search's best {e}")
+        chosen = np.sort(np.concatenate([forced, keep[x == 1]]))
+    removed = np.zeros(n, dtype=np.int32)
+    removed[chosen] = 1
+    if not _lib.pfa_fvs_forest(n, m, eu, ev, removed):
         raise RuntimeError("the set found leaves a cycle")
     if books is not None:
         books.update(spent=log["spent"], log=[(w, c + forced.size) for w, c in log["log"]], lanes=log.get("lanes"),

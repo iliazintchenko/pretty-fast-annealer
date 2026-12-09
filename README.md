@@ -631,6 +631,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.dfvs(n, arcs, *, num_steps, seed, cpu_limit, target, books)`: directed feedback vertex set: reductions
   (self-loops, degree 0 and 1, arcs between strong components, dominated arcs), then Galinier et al.'s annealing over
   a topological order with a reordering insertion, lanes and the loop.
+- `pfa.fvs(n, edges, *, num_steps, seed, cpu_limit, target, books)`: undirected feedback vertex set on a multigraph:
+  reductions (self-loops, degree at most 2, multiplicities capped at 2), then annealing over rooted trees: a vertex
+  goes in as a root, keeping one forest neighbour per tree re-rooted below it and sending the rest out; lanes and the
+  loop.
 - `pfa.treewidth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the treewidth and an elimination
   order of that width. Iterated greedy on the order under the decision form (the vertices whose elimination clique
   exceeds a target one below the best width): a kick replays the order up to a step before a vertex over the target
