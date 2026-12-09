@@ -684,7 +684,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `COLOUR_HALF` | 1 | `colour()`'s restart length halved |
 | `COLOUR_ELIM` | 1 | a stalled duet's elite copy has its smallest colour class emptied and reinserted |
 | `COVER_PRESOLVE` | 1 | the cover presolve |
-| `ROUTE_REGION` | 200 | from 300 customers (90 with windows): adjacent routes re-solved by `route()` as their own instance |
+| `ROUTE_REGION` | 200 | from 300 customers (90 with windows): adjacent routes re-solved by `route()` itself |
 | `LOOP_YIELD` | 2 | a move that has never lowered the best, while another has, yields its share |
 | `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
