@@ -597,3 +597,143 @@ int pfa_openshop_schedule(int n, int m, const int *p, const int *state, int *sta
     osp_free(O);
     return c;
 }
+
+// The decision form for small instances by lazy clause generation on cd.c: is there a schedule of makespan at most T?
+// One Boolean per pair of operations sharing a job or a machine, true when the first (lower index) goes first. At every
+// unit fixed point the theory reads the decided orders as arcs: a cycle is a conflict, its arcs the clause; else heads
+// and tails are longest paths over them, and an operation whose head, duration and tail exceed T is a conflict whose
+// clause is that path's arcs; an undecided pair whose one order would close a path longer than T is decided the other
+// way, its reason the first's head path and the second's tail path. A clause learned at T holds at every lower T, so one
+// solver serves the whole run; each call starts from the incumbent's orders as the phases. The clock: cd.c's count,
+// OSP_LCG_UNIT shop.c units each.
+#define OSP_LCG_UNIT 6
+typedef struct {
+    CD *S; int n, m, N, D, np, T;
+    const int *p;
+    int *pa, *pb, *adj;          // pair v: operations pa[v] < pb[v]; adj[o D + i]: o's pairs
+    int *indeg, *topo, *head, *tail, *cyc;
+    int32_t *hv, *tv, *walk, *cl;   // hv[o] (tv[o]): the arc into (out of) o that attains its head (tail), -1 none
+    uint32_t *mark, stamp;
+    uint8_t *ph;
+} OspLcg;
+
+static inline int lcg_from(const OspLcg *G, int32_t L) { return L & 1 ? G->pb[L >> 1] : G->pa[L >> 1]; }
+static inline int lcg_to(const OspLcg *G, int32_t L) { return L & 1 ? G->pa[L >> 1] : G->pb[L >> 1]; }
+static inline int32_t lcg_out(const OspLcg *G, const uint8_t *val, int o, int v) {   // pair v's arc out of o if decided so, else -1
+    return G->pa[v] == o ? (val[2 * v] == 1 ? 2 * v : -1) : (val[2 * v + 1] == 1 ? 2 * v + 1 : -1);
+}
+static inline void lcg_add(OspLcg *G, int *k, int32_t lit) { if (G->mark[lit >> 1] != G->stamp) { G->mark[lit >> 1] = G->stamp; G->cl[(*k)++] = lit; } }
+static void lcg_head(OspLcg *G, int o, int *k) { while (G->hv[o] >= 0) { int32_t L = G->hv[o]; lcg_add(G, k, L ^ 1); o = lcg_from(G, L); } }
+static void lcg_tail(OspLcg *G, int o, int *k) { while (G->tv[o] >= 0) { int32_t L = G->tv[o]; lcg_add(G, k, L ^ 1); o = lcg_to(G, L); } }
+
+static uint32_t osp_lcg_theory(CD *S, void *ctx) {
+    OspLcg *G = ctx;
+    const uint8_t *val = S->val; const int N = G->N, D = G->D, *p = G->p, T = G->T;
+    int *indeg = G->indeg, *topo = G->topo, *head = G->head, *tail = G->tail, nt = 0, k = 0;
+    S->work += 2 * (uint64_t)G->np + 6 * (uint64_t)N * D;
+    memset(indeg, 0, sizeof(int) * N);
+    for (int v = 0; v < G->np; v++) { if (val[2 * v] == 1) indeg[G->pb[v]]++; else if (val[2 * v + 1] == 1) indeg[G->pa[v]]++; }
+    for (int o = 0; o < N; o++) { head[o] = tail[o] = 0; G->hv[o] = G->tv[o] = -1; if (!indeg[o]) topo[nt++] = o; }
+    for (int i = 0; i < nt; i++) {
+        const int o = topo[i], e = head[o] + p[o];
+        for (int d = 0; d < D; d++) {
+            const int32_t L = lcg_out(G, val, o, G->adj[o * D + d]);
+            if (L < 0) continue;
+            const int t = lcg_to(G, L);
+            if (e > head[t]) { head[t] = e; G->hv[t] = L; }
+            if (--indeg[t] == 0) topo[nt++] = t;
+        }
+    }
+    G->stamp++;
+    if (nt < N) {   // a cycle among the operations left: walked back along decided arcs between them
+        int x = 0, len = 0;
+        while (!indeg[x]) x++;
+        for (int o = 0; o < N; o++) G->cyc[o] = -1;
+        while (G->cyc[x] < 0) {
+            G->cyc[x] = len;
+            int32_t L = -1;
+            for (int d = 0; d < D && L < 0; d++) {
+                const int v = G->adj[x * D + d], u = G->pa[v] == x ? G->pb[v] : G->pa[v];
+                if (indeg[u] > 0) L = lcg_out(G, val, u, v);
+            }
+            G->walk[len++] = L; x = lcg_from(G, L);
+        }
+        for (int i = G->cyc[x]; i < len; i++) lcg_add(G, &k, G->walk[i] ^ 1);
+        return cd_explain(S, G->cl, k);
+    }
+    for (int i = N - 1; i >= 0; i--) {
+        const int o = topo[i];
+        for (int d = 0; d < D; d++) {
+            const int32_t L = lcg_out(G, val, o, G->adj[o * D + d]);
+            if (L < 0) continue;
+            const int t = lcg_to(G, L), q = p[t] + tail[t];
+            if (q > tail[o]) { tail[o] = q; G->tv[o] = L; }
+        }
+    }
+    int worst = -1, wl = T;
+    for (int o = 0; o < N; o++) if (head[o] + p[o] + tail[o] > wl) { wl = head[o] + p[o] + tail[o]; worst = o; }
+    if (worst >= 0) { lcg_head(G, worst, &k); lcg_tail(G, worst, &k); return cd_explain(S, G->cl, k); }
+    for (int v = 0; v < G->np; v++) {
+        if (val[2 * v] != 2) continue;
+        const int a = G->pa[v], b = G->pb[v], ab = head[a] + p[a] + p[b] + tail[b] > T;
+        if (!ab && head[b] + p[b] + p[a] + tail[a] <= T) continue;
+        G->stamp++; k = 0;
+        lcg_add(G, &k, 2 * v + ab);
+        lcg_head(G, ab ? a : b, &k); lcg_tail(G, ab ? b : a, &k);
+        cd_implied(S, G->cl, k);
+    }
+    return CD_NONE;
+}
+
+OspLcg *pfa_openshop_lcg_new(int n, int m, const int *p) {
+    OspLcg *G = calloc(1, sizeof(OspLcg));
+    const int N = n * m, D = n + m - 2, np = N * D / 2;
+    G->n = n; G->m = m; G->N = N; G->D = D; G->np = np; G->p = p;
+    G->pa = malloc(sizeof(int) * np); G->pb = malloc(sizeof(int) * np); G->adj = malloc(sizeof(int) * N * D);
+    int *fill = calloc(N, sizeof(int)), v = 0;
+    for (int a = 0; a < N; a++) for (int b = a + 1; b < N; b++) if (a / m == b / m || a % m == b % m) {
+        G->pa[v] = a; G->pb[v] = b; G->adj[a * D + fill[a]++] = v; G->adj[b * D + fill[b]++] = v; v++;
+    }
+    free(fill);
+    G->indeg = malloc(sizeof(int) * N); G->topo = malloc(sizeof(int) * N); G->head = malloc(sizeof(int) * N); G->tail = malloc(sizeof(int) * N);
+    G->cyc = malloc(sizeof(int) * N); G->hv = malloc(sizeof(int32_t) * N); G->tv = malloc(sizeof(int32_t) * N); G->walk = malloc(sizeof(int32_t) * N);
+    G->cl = malloc(sizeof(int32_t) * (2 * N + 1)); G->mark = calloc(np, sizeof(uint32_t)); G->ph = malloc(np);
+    G->S = pfa_cd_new(np);
+    pfa_cd_theory(G->S, osp_lcg_theory, G);
+    return G;
+}
+void pfa_openshop_lcg_free(OspLcg *G) {
+    pfa_cd_free(G->S);
+    free(G->pa); free(G->pb); free(G->adj); free(G->indeg); free(G->topo); free(G->head); free(G->tail); free(G->cyc);
+    free(G->hv); free(G->tv); free(G->walk); free(G->cl); free(G->mark); free(G->ph); free(G);
+}
+uint64_t pfa_openshop_lcg_work(const OspLcg *G) { return OSP_LCG_UNIT * G->S->work; }
+
+// A schedule of makespan at most T searched from state's orders for about work of shop.c's units: its orders into out
+// and its makespan returned; -2 when there is none (the search is complete: no schedule below T + 1), -1 when the work
+// ran out first.
+int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int *out) {
+    const int n = G->n, m = G->m, N = G->N;
+    int *pos = G->topo;
+    for (int k = 0; k < m; k++) for (int i = 0; i < n; i++) pos[state[k * n + i]] = i;
+    for (int v = 0; v < G->np; v++) if (G->pa[v] % m == G->pb[v] % m) G->ph[v] = pos[G->pa[v]] < pos[G->pb[v]];
+    for (int j = 0; j < n; j++) for (int i = 0; i < m; i++) pos[state[N + j * m + i]] = i;
+    for (int v = 0; v < G->np; v++) if (G->pa[v] / m == G->pb[v] / m) G->ph[v] = pos[G->pa[v]] < pos[G->pb[v]];
+    pfa_cd_rephase(G->S, G->ph, G->np);
+    G->T = T;
+    const int r = pfa_cd_solve(G->S, NULL, 0, -1, G->S->work + work / OSP_LCG_UNIT + 1, 0);
+    if (r != 1) return r ? -1 : -2;
+    pfa_cd_model(G->S, G->ph);
+    memset(pos, 0, sizeof(int) * N);   // an acyclic tournament is an order: a place is the count of those before
+    int *posJ = G->indeg;
+    memset(posJ, 0, sizeof(int) * N);
+    for (int v = 0; v < G->np; v++) {
+        const int later = G->ph[v] ? G->pb[v] : G->pa[v];
+        if (G->pa[v] % m == G->pb[v] % m) pos[later]++; else posJ[later]++;
+    }
+    for (int o = 0; o < N; o++) { out[(o % m) * n + pos[o]] = o; out[N + (o / m) * m + posJ[o]] = o; }
+    int *start = malloc(sizeof(int) * N);
+    const int c = pfa_openshop_schedule(n, m, G->p, out, start);
+    free(start);
+    return c;
+}

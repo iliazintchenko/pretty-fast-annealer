@@ -19,6 +19,8 @@
 // level 0 can lie anywhere on the trail and are counted, not read off its start.
 // Target phases (Biere and Fleury): the values of the longest trail that propagated without conflict are kept and
 // tried first; the target is forgotten at growing intervals.
+// Lazy clause generation (Ohrimenko, Stuckey and Codish): a theory propagator (pfa_cd_theory) runs at every unit fixed
+// point, each literal it implies and each conflict it finds explained by a clause that learning reads like any other.
 // The search's clock is the work it counts (CD_W_*); the wall clock is read for the deadline alone.
 #include <assert.h>
 #include <stdint.h>
@@ -38,6 +40,7 @@
 #define CD_CHRONO 100              // levels between the conflict and the jump's target past which the search goes back one level only,
 #define CD_CHRONO_C 4000           // once this many conflicts have been met (Nadel and Ryvchin's C),
 #define CD_CHRONO_BIG 100000       // or before them when the jump would undo more literals than this
+#define CD_DEADW (1u << 20)        // a restart rebuilds the arena once its dead words pass its live ones by this many
 // The work counted (S->work), the search's clock: a literal propagated, a watch visited, a clause read (in
 // propagation, as a reason, in a reduction), a literal scanned in one, a literal of the derivation, a literal
 // unassigned, a decision, a word of the arena copied, a variable of a pass over all of them. The unit is about a
@@ -99,6 +102,8 @@ typedef struct CD {
     int rp_on, rp_ok, rp_i;        // cd_propagate_keep: a probe cut with its assumptions on the trail, its ok, its next assumption
     void *pc;                      // cd_probe_counts' state between calls (CDProbe; NULL: none)
     int most;                      // the longest trail that propagated without conflict, never forgotten
+    uint32_t (*theory)(struct CD *, void *); void *tctx;   // pfa_cd_theory's propagator and its context (NULL: none)
+    uint64_t deadw;                // arena words of dead clauses (the theory's reasons) since the last rebuild
 } CD;
 
 #define CD_FIT(p, cap, need) do { if ((uint64_t)(need) > (uint64_t)(cap)) { (cap) = 2 * (need) + 2; \
@@ -242,6 +247,33 @@ static uint32_t cd_alloc(CD *S, const int32_t *lits, uint32_t n, int learnt, uin
     }
     S->na = need;
     return c;
+}
+
+// A theory (pfa_cd_theory) is a propagator called whenever unit propagation ends without conflict, the trail's values
+// in S->val and their levels in S->level. It returns a clause of false literals made by cd_explain, the conflict, or
+// enqueues each literal it implies by cd_implied and returns CD_NONE; propagation resumes until neither adds a literal.
+// Its clauses are dead in the arena, never watched: read only as reasons and conflicts by learning, dropped by the next
+// rebuild. The theory counts its own work into S->work.
+static uint32_t cd_explain(CD *S, const int32_t *lits, int n) {
+    uint32_t c = cd_alloc(S, lits, (uint32_t)n, 0, 0);
+    S->arena[c] |= CD_DEAD; S->deadw += 1 + (uint64_t)n;
+    CD_WORK(S, LIT, n);
+    return c;
+}
+// lits[0] implied by the clause lits, the others false: at the highest level among them.
+static void cd_implied(CD *S, const int32_t *lits, int n) {
+    int lv = 0;
+    for (int i = 1; i < n; i++) { int u = S->level[lits[i] >> 1]; if (u > lv) lv = u; }
+    cd_enqueue(S, lits[0], cd_explain(S, lits, n), lv);
+}
+static uint32_t cd_propagate(CD *S);
+static uint32_t cd_settle(CD *S) {
+    for (;;) {
+        uint32_t c = cd_propagate(S);
+        if (c != CD_NONE || !S->theory) return c;
+        int had = S->ntrail;
+        if ((c = S->theory(S, S->tctx)) != CD_NONE || S->ntrail == had) return c;
+    }
 }
 
 // Unit propagation of the trail from qhead. Returns the clause found false, CD_NONE if none. An implied literal's
@@ -444,7 +476,7 @@ static void cd_collect(CD *S) {
     }
     free(old);
     for (int i = 0; i < S->ntrail; i++) S->reason[S->trail[i] >> 1] = CD_NONE;
-    S->fixed = S->ntrail; S->simp_at = (uint64_t)S->props + S->na;
+    S->fixed = S->ntrail; S->simp_at = (uint64_t)S->props + S->na; S->deadw = 0;
 }
 
 // ---- the interface ----------------------------------------------------------------------------------------------
@@ -515,6 +547,8 @@ int pfa_cd_add(CD *S, const int32_t *lits, int n) {
     cd_attach(S, cd_alloc(S, buf, (uint32_t)k, 0, 0));
     return 1;
 }
+// The propagator called at every unit fixed point of pfa_cd_solve (see cd_explain); NULL: none.
+void pfa_cd_theory(CD *S, uint32_t (*theory)(CD *, void *), void *ctx) { S->theory = theory; S->tctx = ctx; }
 // The value each of the first n variables is first tried at, on every decision until changed; 2: the last value it had.
 void pfa_cd_prefer(CD *S, const uint8_t *val, int n) { assert(n <= S->n); memcpy(S->pref, val, (size_t)n); }
 // The saved values of the first n variables set from val, the target forgotten: the next decisions start there.
@@ -653,7 +687,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
 #define CD_LATE() (S->work >= work_end || CD_PAST(S) || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, wall_now() > t_end)))
     S->nassume = nassume; CD_WORK(S, VAR, nassume); S->ncore = 0;
     for (;;) {
-        uint32_t confl = cd_propagate(S);
+        uint32_t confl = cd_settle(S);
         if (confl != CD_NONE) {
             // the conflict's level cl: the highest among the false clause's literals; how many are at it (when one:
             // `late`), the highest level below it
@@ -700,10 +734,10 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             continue;
         }
         if (S->conflicts >= stop || CD_LATE()) return cd_home(S) ? -1 : 0;
-        int due = (uint64_t)S->conflicts >= S->next_reduce;
-        if (due || (S->lqn == CD_LQ && (double)S->lqsum / CD_LQ * S->restart_k > (double)S->lbdsum / (double)S->conflicts)) {
+        int due = (uint64_t)S->conflicts >= S->next_reduce, swept = S->deadw > S->na - S->deadw + CD_DEADW;
+        if (due || swept || (S->lqn == CD_LQ && (double)S->lqsum / CD_LQ * S->restart_k > (double)S->lbdsum / (double)S->conflicts)) {
             S->lqn = S->lqi = 0; S->lqsum = 0;
-            int full = due || (S->nzero > S->fixed && (uint64_t)S->props >= S->simp_at);
+            int full = due || swept || (S->nzero > S->fixed && (uint64_t)S->props >= S->simp_at);
             cd_cancel(S, full || !S->keep ? 0 : S->nassume, 1);   // with keep the assumptions are not placed again after a restart
             if (full) {
                 if (cd_propagate(S) != CD_NONE) return S->ok = 0;

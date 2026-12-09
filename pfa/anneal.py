@@ -327,6 +327,14 @@ _lib.pfa_openshop_relink_busy.restype = ctypes.c_int
 _lib.pfa_openshop_relink_stats.argtypes = [ctypes.c_void_p, _i64]
 _lib.pfa_openshop_schedule.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 _lib.pfa_openshop_schedule.restype = ctypes.c_int
+# its decision form by lazy clause generation: n, m, durations; run(T, the orders to start from, work, orders found) -> makespan, -1 cut, -2 none
+_lib.pfa_openshop_lcg_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32]
+_lib.pfa_openshop_lcg_new.restype = ctypes.c_void_p
+_lib.pfa_openshop_lcg_run.argtypes = [ctypes.c_void_p, ctypes.c_int, _i32, ctypes.c_uint64, _i32]
+_lib.pfa_openshop_lcg_run.restype = ctypes.c_int
+_lib.pfa_openshop_lcg_work.argtypes = [ctypes.c_void_p]
+_lib.pfa_openshop_lcg_work.restype = ctypes.c_uint64
+_lib.pfa_openshop_lcg_free.argtypes = [ctypes.c_void_p]
 # the colouring loop's first state and its move, one generation: vertices, colours, neighbour ranges and neighbours, then (start) the seed,
 # (both) the pool of four colourings, their conflicts, the loop's five words of state, (move) the best conflicts so far, (both) the best
 # colouring, (move) the counts added to: kernel iterations, elite swaps, kicks. Each returns the best conflicts.
@@ -6089,6 +6097,8 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     return mk, orders
 
 OSP_CUTOFF = SHOP_CUTOFF   # the relink's long search's cutoff, iterations without a new best; the short one a 25th of it
+OSP_LCG = 100              # instances of at most this many operations share every slice with the decision form,
+OSP_LCG_SHARE = 0.5        # this much of it
 
 
 def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None):
@@ -6103,9 +6113,14 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     by a branch and bound over insertions, bounded by heads, tails and each one's shortest path, to a different schedule
     of no greater makespan) and goes on from there; the loop is shop()'s path relinking
     over a pool (SHOP_FIT), its step an adjacent pair inverted toward the other member on a machine or in a job; fresh
-    relinks as lanes. The run ends at target or the lower bound (the largest job or machine total), after num_steps
-    restarts over all lanes, or (cpu_limit > 0) after that many seconds of process CPU. Returns (makespan, start):
-    start[j, k] the start of job j on machine k. books, a dict when given, gets "restarts", "iterations", "steps", "lanes".
+    relinks as lanes. Up to OSP_LCG operations, OSP_LCG_SHARE of each lane's slice goes to the decision form at one below
+    the best of all lanes, searched from its orders by lazy clause generation (openshop.c on cd.c: a Boolean per pair of
+    operations on a job or a machine, conflicts and propagations from longest paths over the decided orders explained by
+    their arcs, clauses learned): a schedule it finds joins the lane's pool, and a search that finds none proves the
+    best optimal. The run ends at target, the lower bound (the largest job or machine total) or that proof, after
+    num_steps restarts over all lanes, or (cpu_limit > 0) after that many seconds of process CPU. Returns (makespan,
+    start): start[j, k] the start of job j on machine k. books, a dict when given, gets "restarts", "iterations",
+    "steps", "lanes", "proven".
     """
     p = np.asarray(p)
     if p.ndim != 2 or p.shape[0] < 2 or p.shape[1] < 2:
@@ -6119,6 +6134,8 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     lb = int(max(p.sum(1).max(), p.sum(0).max()))
     P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
     rls = []
+    lcg = _lib.pfa_openshop_lcg_new(n, m, pp) if N <= OSP_LCG else None
+    proven, found = [False], np.zeros(2 * N, dtype=np.int32)
 
     def lane(k):   # lane k: a fresh relink over its own pool
         rl = _Relink()
@@ -6128,7 +6145,18 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
         rls.append(rl)
 
         def go(e, x, rng, left):
-            c, _, w = rl.relink_go(e, x, rng, left)
+            c, _, w = rl.relink_go(e, x, rng, left if lcg is None else int(left * (1 - OSP_LCG_SHARE)))
+            top = min(rls, key=lambda r: int(r.cost.min()))
+            b = int(top.cost.min())
+            if lcg is not None and b < 0x7fffffff and w < left:
+                i = int(np.argmin(top.cost))
+                w0 = _lib.pfa_openshop_lcg_work(lcg)
+                mk = _lib.pfa_openshop_lcg_run(lcg, b - 1, np.ascontiguousarray(top.pool[i * 2 * N:(i + 1) * 2 * N]), left - w, found)
+                w += int(_lib.pfa_openshop_lcg_work(lcg) - w0)
+                if mk >= 0:
+                    _lib.pfa_openshop_relink_offer(rl.R, found, mk)
+                    c = float(rl.cost.min())
+                proven[0] = mk == -2
             return (c, None, w) if c < e else (e, x, w)
 
         own = lambda: float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
@@ -6138,7 +6166,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     try:
         clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
         _drive((np.inf, None, 0), [lane(0)], 2**63, np.random.default_rng(seed), target=float(lb if target is None else max(lb, int(target))),
-               end=lambda: sum(r.restarts for r in rls) >= num_steps or cpu(), lanes=lambda k: [lane(k)], **clk)
+               end=lambda: proven[0] or sum(r.restarts for r in rls) >= num_steps or cpu(), lanes=lambda k: [lane(k)], **clk)
         st = np.zeros(4, dtype=np.int64); tot = np.zeros(4, dtype=np.int64)
         for r in rls:
             _lib.pfa_openshop_relink_flush(r.R)
@@ -6150,11 +6178,13 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     finally:
         for r in rls:
             _lib.pfa_openshop_relink_free(r.R)
+        if lcg is not None:
+            _lib.pfa_openshop_lcg_free(lcg)
     start = np.zeros(N, dtype=np.int32)
     mk = _lib.pfa_openshop_schedule(n, m, pp, state, start)
     assert mk == c, "the pool's makespan is not its state's"
     if books is not None:
-        books.update(restarts=int(tot[0]), iterations=int(tot[1]), steps=int(tot[2]), lanes=len(rls))
+        books.update(restarts=int(tot[0]), iterations=int(tot[1]), steps=int(tot[2]), lanes=len(rls), proven=proven[0])
     return mk, start.reshape(n, m)
 
 COLOUR_HALF = 1         # 1: the restart's length halved, min(E/16, V^2/64) (colour_loop.c); 0: min(E/8, V^2/32)

@@ -590,7 +590,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.openshop(p, *, num_steps, seed, cpu_limit, target, books)`: the open shop's makespan and start times, `p` n ×
   m processing times, each job's order free as well as each machine's. `fjsp()`'s search on machine and job blocks,
   its reassignment carried to both orders (an operation out of its machine and its job, back at the best pair of
-  places); the relink over a pool and lanes run in the loop.
+  places); the relink over a pool and lanes run in the loop. Up to 100 operations, half of each slice goes to the
+  decision form one below the best by lazy clause generation on `cd.c` (a Boolean per pair of operations on a job or
+  a machine, longest paths over the decided orders as the theory, their arcs as the reasons); its refutation proves
+  the best optimal and ends the run.
 - `pfa.pmsetup(p, s, *, first, num_steps, seed, cpu_limit, target, books)`: unrelated parallel machines with sequence-
   dependent setups, makespan: all jobs and machine separators in one sequence, so `flowshop()`'s insertion kernel
   moves a job within or between machines; total load over a target below the best makespan is the cost.

@@ -1,6 +1,7 @@
 """openshop()'s tests: optima by enumeration on small random instances (every machine order and every job order, each
-pair scheduled semi-actively, cyclic pairs skipped), determinism for a seed and a budget, the lower bound reached on a
-larger instance, validation. Every returned schedule is checked here (no overlap on a machine or in a job).
+pair scheduled semi-actively, cyclic pairs skipped; one above the lower bound proven by the decision form), determinism
+for a seed and a budget, the lower bound reached on a larger instance, validation. Every returned schedule is checked
+here (no overlap on a machine or in a job).
 Usage: PYTHONPATH=. python tests/test_openshop.py"""
 import itertools
 
@@ -57,9 +58,11 @@ for n, m in ((2, 2), (2, 3), (3, 2), (3, 3), (3, 3)):
         p = rng.integers(1, 20, (n, m))
         p[rng.integers(n), :] += 15   # a heavy job: the lower bound is often not reached
         best = optimum(p)
-        mk, start = pfa.openshop(p, num_steps=40, seed=s)
+        books = {}
+        mk, start = pfa.openshop(p, num_steps=40, seed=s, books=books)
         check(p, mk, start)
         assert mk == best, (p.tolist(), mk, best)
+        assert books["proven"] or mk == max(p.sum(0).max(), p.sum(1).max()), "an optimum above the lower bound not proven"
         solved += 1
 print("optimum by enumeration on", solved, "of", solved)
 
