@@ -548,6 +548,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.fjsp(jobs, num_steps, seed, cpu_limit, books)`: the flexible job shop's makespan and schedule, `jobs` a list
   of jobs, each a list of operations, each a list of (machine, time) choices. `shop()`'s critical-block tabu search
   with a machine reassignment move at Mastrolilli and Gambardella's insertion range, under the same loop.
+- `pfa.openshop(p, *, num_steps, seed, cpu_limit, target, books)`: the open shop's makespan and start times, `p` n × m
+  processing times, each job's order free as well as each machine's. `fjsp()`'s search on machine and job blocks, its
+  reassignment carried to both orders (an operation out of its machine and its job, back at the best pair of places);
+  the relink over a pool and lanes run in the loop.
 - `pfa.pmsetup(p, s, *, first, num_steps, seed, cpu_limit, target, books)`: unrelated parallel machines with sequence-
   dependent setups, makespan: all jobs and machine separators in one sequence, so `flowshop()`'s insertion kernel
   moves a job within or between machines; total load over a target below the best makespan is the cost.

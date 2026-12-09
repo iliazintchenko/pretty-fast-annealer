@@ -25,6 +25,7 @@
 //   shop.c                 job shop: Giffler-Thompson start pfa_shop_gt(); N7 tabu search pfa_shop_tabu()
 //   shop_loop.c            path relinking over a pool of schedules: pfa_shop_loop(), pfa_shop_relink_*()
 //   fjsp.c                 flexible job shop: N7 and reassignment tabu search, the relink over machines and orders, pfa_fjsp_*()
+//   openshop.c             open shop: fjsp.c's kernel on machine and job orders both free, its relink, pfa_openshop_*()
 //   colour.c               graph colouring: TabuCol, pfa_colour_tabu(); partition crossover, pfa_colour_gpx()
 //   loop.c                 the shared loop of moves under one work clock: pfa_loop()
 //   colour_loop.c          colouring's duet of parents and elites: pfa_colour_start/gen/fresh(), pfa_colour_run()
@@ -209,6 +210,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "shop.c"
 #include "shop_loop.c"
 #include "fjsp.c"
+#include "openshop.c"
 #include "colour.c"
 #include "colour_loop.c"
 #include "cover.c"

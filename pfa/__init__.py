@@ -24,6 +24,7 @@ from .anneal import (
     kplex,
     locate,
     lop,
+    openshop,
     maxsat,
     mdvrp,
     pcenter,
