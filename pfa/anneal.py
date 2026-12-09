@@ -3948,6 +3948,10 @@ ROUTE_REGION = 200      # > 0: a further loop move: a region of the best (routes
 ROUTE_REGION_MIN = 100  # the region move from a third of the customers this many
 ROUTE_REGION_MIN_TW = 30   # ... with time windows
 ROUTE_REGION_STEPS = 300  # the region's restarts a pull
+ROUTE_CILS = 400        # > 0: without windows a further loop move, the iterated local search (ROUTE_ILS's) kept
+                        # between pulls, this many iterations a pull, reopened from the pool's best when another
+                        # move lowers the best
+ROUTE_CILS_WORK = 0.025 # its iteration's work in restarts (measured: 0.02-0.03 of a restart)
 ROUTE_NEAR_TW = 1       # 1: with time windows (and a matrix) the candidates are the nearest by distance plus 0.2 times the
                         # least wait and the least time warp between the pair (Vidal et al.'s correlation; an import)
 
@@ -3972,9 +3976,10 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     wait and time warp (ROUTE_NEAR_TW), a share of the children are route exchanges (ROUTE_SREX), and a second move
     empties short routes (ROUTE_ELIM). When routes can be long (ROUTE_ILS_LONG: by the horizon and by the load) the
     loop's move is instead an iterated local search from the pool's best (few customers out and back, a descent from
-    those it touched, late acceptance). A further move solves a region of the best's routes as an instance of its own
-    (ROUTE_REGION). With time windows the fleet is at least a time-oriented greedy's routes. pickups (n, zero at the
-    depot): simultaneous pickup and delivery, demands then being each customer's delivery (loaded at the depot) and
+    those it touched, late acceptance); without windows that search is a move beside the restarts (ROUTE_CILS). A
+    further move solves a region of the best's routes as an instance of its own (ROUTE_REGION). With time windows the
+    fleet is at least a time-oriented greedy's routes. pickups (n, zero at the depot): simultaneous pickup and
+    delivery, demands then being each customer's delivery (loaded at the depot) and
     pickups what it sends back; a route's load at every point (deliveries still aboard plus pickups so far) is at most
     the capacity. Each segment of the time-window machinery also carries its deliveries, pickups and peak load
     (concatenated in O(1)), and a whole route's peak over the capacity is read as time warp, so every move, Split and
@@ -4011,8 +4016,9 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
 
 def _route_moves(problem, restarts, region=False):
     """route()'s moves for the loop: the pool's restarts (on long routes the iterated local search) and, with time
-    windows (ROUTE_ELIM), route elimination; with region (route()) on a large enough instance (ROUTE_REGION), the region
-    move. With the region move each move's energy is the pool's best."""
+    windows (ROUTE_ELIM), route elimination; with region (route()): without windows the iterated local search
+    (ROUTE_CILS), and on a large enough instance (ROUTE_REGION) the region move. Then each move's energy is the
+    pool's best."""
     tw = problem.tw is not None
     if region and ROUTE_REGION and getattr(problem, "long", False) and problem.nc // 3 >= ROUTE_REGION_MIN_TW:
         def out(energy, state, work):
@@ -4020,14 +4026,30 @@ def _route_moves(problem, restarts, region=False):
             return (b, state, work) if b < energy else (energy, state, work)
         return [_Move(lambda energy, state, rng: out(energy, state, (problem.ils(ROUTE_ILS, rng) if np.isfinite(problem.plen).any() else problem.loop(restarts, rng), restarts)[1])),
                 _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
-    if region and ROUTE_REGION and not getattr(problem, "long", False) and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN):
+    big = problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
+    cils = region and ROUTE_CILS and not tw and problem.nc > 5
+    if region and (ROUTE_REGION and big or cils) and not getattr(problem, "long", False):
         def out(energy, state, work):
             b = float(problem.plen.min())
             return (b, state, work) if b < energy else (energy, state, work)
         moves = [_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng), restarts)[1]))]
         if tw and ROUTE_ELIM:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng, elim=True), restarts)[1])))
-        return moves + [_Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
+        if cils:
+            def ils(energy, state, rng):
+                if not np.isfinite(problem.plen).any():
+                    return out(energy, state, (problem.loop(restarts, rng), restarts)[1])
+                problem.ils(ROUTE_CILS, rng)
+                return out(energy, state, max(1, int(round(ROUTE_CILS * ROUTE_CILS_WORK))))
+
+            def take(energy, state, rng):   # reopened from the pool's best at its next pull
+                if getattr(problem, "ih", None) is not None:
+                    problem._k("pfa_route_ils_close")(problem.ih); problem.ih = None; del problem.ih
+                return True, 0
+            moves.append(_Move(ils, take=take))
+        if ROUTE_REGION and big:
+            moves.append(_Move(lambda energy, state, rng: out(energy, state, problem.region(rng))))
+        return moves
     moves = [_Move(_pool_step(problem, restarts))]
     if problem.tw is not None and ROUTE_ELIM:
         moves.append(_Move(lambda energy, state, rng: (problem.loop(restarts, rng, elim=True), state, restarts)))
