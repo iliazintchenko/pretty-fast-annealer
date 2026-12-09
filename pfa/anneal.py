@@ -218,7 +218,7 @@ _lib.pfa_gtsp_ils_close.restype = None
 _lib.pfa_gtsp_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_gtsp_ils.restype = ctypes.c_double
 _lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int,
-                             ctypes.c_uint64, ctypes.POINTER(ctypes.c_long)]
+                             ctypes.c_double, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_sop_ils.restype = ctypes.c_double
 _lib.pfa_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, _f64, ctypes.c_int, ctypes.c_uint64,
                                _f64, ctypes.POINTER(ctypes.c_long)]
@@ -3651,7 +3651,8 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region):
     return _atsp_order(t, n).astype(np.int64)
 
 
-SOP_KICKS = 200   # sop()'s kicks per pull of its iterated segment-swap descent
+SOP_KICKS = 2000  # sop()'s kicks per pull of its iterated segment-swap descent
+SOP_TEMP = 0.1    # a kick that lengthens the path by d is kept with probability exp(-d / T), T this times the mean edge
 
 
 def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
@@ -3661,10 +3662,11 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     native move on the path, two adjacent segments swapped (never reversed) priced in O(1), taken only when no city
     of the second segment has an immediate predecessor in the first (checked over the shorter segment), with an
     exhaustive or-opt pass (up to three cities moved either way, each city passed over checked once).
-    Loop, two moves shared by falls: kicks of the best (a feasible double bridge, descended, kept when not longer;
-    SOP_KICKS a pull) and tour()'s walk restart (each next city the best path's when it may come next, with
-    probability WALK_SHARE, else one of the three nearest that may), descended. num_steps is the budget in pulls;
-    cpu_limit > 0 also ends the run after the pull that passes that many seconds of process CPU. Returns the path (int64).
+    Loop, two moves shared by falls: kicks of the best (a feasible double bridge, descended, kept when not longer or
+    else at a constant temperature, SOP_TEMP; SOP_KICKS a pull, the walk's best returned) and tour()'s walk restart
+    (each next city the best path's when it may come next, with probability WALK_SHARE, else one of the three nearest
+    that may), descended. num_steps is the budget in pulls; cpu_limit > 0 also ends the run after the pull that passes
+    that many seconds of process CPU. Returns the path (int64).
     """
     t0 = time.process_time()
     C = np.array(matrix, dtype=np.float64)
@@ -3721,8 +3723,9 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
         return float(W[t[:-1], t[1:]].sum())
 
     def descend(t, kicks, rng):
-        return _lib.pfa_sop_ils(n, W.ravel(), K, out, inn, ps, pv, ss, sv, t, length(t), kicks, int(rng.integers(1, 2**63)),
-                                ctypes.byref(work))
+        L = length(t)
+        return _lib.pfa_sop_ils(n, W.ravel(), K, out, inn, ps, pv, ss, sv, t, L, kicks, SOP_TEMP * L / n,
+                                int(rng.integers(1, 2**63)), ctypes.byref(work))
 
     best = walk(rng)
     energy = descend(best, 0, rng)

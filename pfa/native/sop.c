@@ -45,18 +45,21 @@ static double sop_local(int n, const double *C, int K, const int *out, const int
 }
 
 // kicks iterations from the path t_io (length L on C): a feasible double bridge (two adjacent segments drawn at random
-// and swapped, redrawn up to 100 times while infeasible), descended, kept when not longer; kicks = 0: one descent of
+// and swapped, redrawn up to 100 times while infeasible), descended, kept when not longer or else with probability
+// exp(-rise / temp) (temp > 0), the walk's best returned in t_io; kicks = 0: one descent of
 // t_io. ps, pv: immediate predecessors; ss, sv: immediate successors. out, in: n x K by C ascending. work: added to.
 double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in, const int *ps, const int *pv,
-                   const int *ss, const int *sv, int *t_io, double L, int kicks, uint64_t seed, long *work) {
+                   const int *ss, const int *sv, int *t_io, double L, int kicks, double temp, uint64_t seed, long *work) {
     SopFeas F = {ps, pv, ss, sv};
     int *t = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n), *queue = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
-    int *pos0 = malloc(sizeof(int) * n);
+    int *pos0 = malloc(sizeof(int) * n), *bt = malloc(sizeof(int) * n);
     unsigned char *active = malloc(n);
     uint64_t rng = seed | 1;
     for (int i = 0; i < n; i++) pos[t_io[i]] = i;
     if (kicks == 0) L += sop_local(n, C, K, out, in, t_io, pos, &F, queue, active, buf, work);
     for (int i = 0; i < n; i++) pos0[t_io[i]] = i;
+    double Lb = L;
+    memcpy(bt, t_io, sizeof(int) * n);
     for (int it = 0; it < kicks && n >= 5; it++) {
         memcpy(t, t_io, sizeof(int) * n); memcpy(pos, pos0, sizeof(int) * n);
         int ok = 0;
@@ -73,8 +76,13 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
         double Lt = 0.0;
         for (int i = 0; i + 1 < n; i++) Lt += C[(long)t[i] * n + t[i + 1]];
         Lt += sop_local(n, C, K, out, in, t, pos, &F, queue, active, buf, work);
-        if (Lt <= L + 1e-9) { L = Lt; memcpy(t_io, t, sizeof(int) * n); memcpy(pos0, pos, sizeof(int) * n); }
+        if (Lt <= L + 1e-9 || (double)(rng_next(&rng) >> 11) * 0x1.0p-53 < exp((L - Lt) / temp)) {
+            L = Lt; memcpy(t_io, t, sizeof(int) * n); memcpy(pos0, pos, sizeof(int) * n);
+            if (L < Lb - 1e-9) { Lb = L; memcpy(bt, t, sizeof(int) * n); }
+        }
     }
-    free(t); free(pos); free(queue); free(buf); free(pos0); free(active);
+    memcpy(t_io, bt, sizeof(int) * n);   // the best path of the walk
+    L = Lb;
+    free(t); free(pos); free(queue); free(buf); free(pos0); free(active); free(bt);
     return L;
 }
