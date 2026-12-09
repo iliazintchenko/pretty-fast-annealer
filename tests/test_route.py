@@ -112,4 +112,13 @@ for n, seed, width, rounding in ((80, 7, 200.0, "nint"), (150, 8, 120.0, "floor"
     free = anneal.route(pts, dem, cap, num_steps=40, seed=3, rounding=rounding)
     print(f"  n {n}: {len(routes)} routes, length {L:.0f} (recounted = pool's); without windows {len(free)} routes")
 print("C4 ok: routes with time windows feasible when recounted, lengths the pool's, deterministic")
+# a budget too small to reach routes within the capacity (demands near it): a RuntimeError naming the cause
+rng = np.random.default_rng(5)
+pts = rng.uniform(0, 100, (30, 2)); dem = rng.integers(25, 31, 30); dem[0] = 0
+try:
+    anneal.route(pts, dem, 30, num_steps=3, seed=1)
+    raise AssertionError("route() returned routes over the capacity")
+except RuntimeError as e:
+    assert "no routes within the capacity" in str(e), e
+print("C5 ok: no routes within the capacity in the budget raises RuntimeError")
 print("ok")

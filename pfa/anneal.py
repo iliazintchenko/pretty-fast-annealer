@@ -4183,6 +4183,8 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
                       restarts=num_steps, ils=True, greedy=True, pickups=pickups)
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng, end=_end(cpu_limit, t0))
+    if not np.isfinite(problem.plen).any():   # the pool holds no route set within the capacity (and windows)
+        raise RuntimeError("no routes within the capacity (and the windows, if given) were found in num_steps restarts")
     return problem.best_routes()
 
 
@@ -4217,7 +4219,9 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     exceed the capacity. Each demand is cut into pieces at the customer's place (_split_pieces: sizes doubling from a
     base unit, so a route may take any part to within the base) and route() solves the pieces as customers of their
     own, with all its moves, Split, the fold, the region move and the iterated local search: a piece moves between
-    routes like a customer, and pieces of one customer on one route are merged. Returns the routes, each a list of
+    routes like a customer, and pieces of one customer on one route are merged. The result is then descended over
+    whole visits (_sd_descent: a customer's part leaves a route when the spare capacity of its other routes, or an
+    insertion in one or two routes, absorbs it for less than the detour). Returns the routes, each a list of
     (customer, amount) in visiting order.
     """
     _check_budget(num_steps, seed, cpu_limit)
@@ -4235,14 +4239,83 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         if len(owner) < 4:
             raise ValueError("sdvrp() needs a total demand of three units (the gcd of the demands and the capacity)")
     routes = route(points[owner], size, int(capacity), num_steps=num_steps, seed=seed, rounding=rounding,
-                   cpu_limit=cpu_limit)
+                   cpu_limit=cpu_limit * (1.0 - SDVRP_RESERVE))
     out = []
     for r in routes:
         amount = {}
         for p in r:   # dicts keep the first visit's order
             amount[int(owner[p])] = amount.get(int(owner[p]), 0) + int(size[p])
-        out.append(list(amount.items()))
-    return out
+        out.append(amount)
+    d = np.hypot(*(points[:, None, :] - points[None, :, :]).transpose(2, 0, 1))
+    d = {None: d, "nint": np.floor(d + 0.5), "ceil": np.ceil(d), "floor": np.floor(d)}[rounding]
+    return [list(a.items()) for a in _sd_descent(d, out, int(capacity))]
+
+
+SDVRP_RESERVE = 0.03   # the share of cpu_limit left to _sd_descent
+
+
+def _sd_descent(d, routes, Q):
+    """A descent over whole visits (routes: dicts customer -> amount in visiting order, d the distances, 0 the depot):
+    a visit leaves its route when the saving beats the cheapest way to absorb its amount elsewhere: first the spare
+    capacity of the customer's other routes (free), the rest by inserting the customer at its cheapest place in one
+    route, or in two, of enough spare capacity. Each route is then 2-opted. Until no visit leaves."""
+    R = [list(a) for a in routes]
+    amt = [dict(a) for a in routes]
+    load = [sum(a.values()) for a in amt]
+    where = {}
+    for k, r in enumerate(R):
+        for c in r:
+            where.setdefault(c, set()).add(k)
+
+    def ins(k, c):   # the cheapest insertion of c in route k: (cost, position)
+        s = np.array([0] + R[k] + [0])
+        cost = d[s[:-1], c] + d[c, s[1:]] - d[s[:-1], s[1:]]
+        j = int(np.argmin(cost))
+        return float(cost[j]), j
+
+    moved = True
+    while moved:
+        moved = False
+        for k in range(len(R)):
+            i = 0
+            while i < len(R[k]):
+                c = R[k][i]
+                a, prev, nxt = amt[k][c], (R[k][i - 1] if i else 0), (R[k][i + 1] if i + 1 < len(R[k]) else 0)
+                save = d[prev, c] + d[c, nxt] - d[prev, nxt]
+                need = a - sum(Q - load[s] for s in where[c] if s != k)
+                plan, cost = [], 0.0
+                if save > 1e-9 and need > 0:
+                    cand = sorted((*ins(s, c), Q - load[s], s) for s in range(len(R)) if s != k and s not in where[c] and load[s] < Q)
+                    one = [x for x in cand if x[2] >= need][:1]
+                    two = [(x[0] + y[0], x, y) for p, x in enumerate(cand) for y in cand[p + 1:] if x[2] + y[2] >= need]
+                    best = min([(x[0], [x]) for x in one] + [(t[0], [t[1], t[2]]) for t in two], default=None,
+                               key=lambda t: t[0])
+                    if best is None:
+                        i += 1
+                        continue
+                    cost, plan = best
+                if save - cost <= 1e-9:
+                    i += 1
+                    continue
+                del R[k][i]; del amt[k][c]; load[k] -= a; where[c].discard(k)
+                for s in sorted(where[c]):   # the customer's other routes first, then the new visits
+                    t = min(a, Q - load[s]); amt[s][c] += t; load[s] += t; a -= t
+                for _, j, _, s in plan:
+                    if a == 0:
+                        break
+                    t = min(a, Q - load[s]); R[s].insert(j, c); amt[s][c] = t; load[s] += t; a -= t; where[c].add(s)
+                moved = True
+        for k in range(len(R)):   # 2-opt each route
+            better = True
+            while better and len(R[k]) > 2:
+                better = False
+                s = [0] + R[k] + [0]
+                for i in range(len(s) - 3):
+                    for j in range(i + 2, len(s) - 1):
+                        if d[s[i], s[j]] + d[s[i + 1], s[j + 1]] < d[s[i], s[i + 1]] + d[s[j], s[j + 1]] - 1e-9:
+                            s[i + 1:j + 1] = s[i + 1:j + 1][::-1]; better = True
+                R[k] = s[1:-1]
+    return [{c: amt[k][c] for c in R[k]} for k in range(len(R)) if R[k]]
 
 
 def _route_moves(problem, restarts, region=False):
@@ -4534,6 +4607,8 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     problem = _Depots(points, demands, capacity, depots, fleet, duration, service, restarts=num_steps)
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
+    if not np.isfinite(problem.plen).any():
+        raise RuntimeError("no routes within the capacity were found in num_steps restarts")
     return problem.best_routes()
 
 
@@ -4814,6 +4889,8 @@ def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, 
     problem = _Arcs(edges, demands, capacity, depot)
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
+    if not np.isfinite(problem.plen).any():
+        raise RuntimeError("no routes within the capacity were found in num_steps restarts")
     return problem.best_routes()
 
 
