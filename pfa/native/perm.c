@@ -6,7 +6,9 @@
 // position of an item in a partial sequence, the cost of a partial sequence without one of its items, and the cost of
 // a partial sequence; each adds its own work. Costs are minimised. Items from mov on are fixed: never taken out, kept in
 // their order (separators of a sequence cut into parts). A class may give a second neighbourhood, tried when an insertion
-// pass gains nothing; the descent goes on while either gains.
+// pass gains nothing; the descent goes on while either gains. A class may give the change of a move confined to each block
+// of positions i .. j; perm_dyna then combines block moves on disjoint blocks by a dynamic programme over positions
+// (dynasearch), a compound move for any permutation class, exact where the class's block changes add.
 #ifndef PFA_PERM_C
 #define PFA_PERM_C
 #include <math.h>
@@ -28,6 +30,11 @@ typedef long (*perm_move_fn)(Perm *P, const int *seq, int at, int *to);
 typedef int (*perm_more_fn)(Perm *P, int *seq, long *c);
 // optional, in the kick: the position of the next item taken out of seq[0 .. k) (a movable one)
 typedef int (*perm_pick_fn)(Perm *P, const int *seq, int k);
+// optional, for perm_dyna: for every block i < j of a whole sequence the least change of cost of a move confined to
+// positions i .. j into delta[i n + j] (0 or above: none), the move into kind[i n + j]: 0 the ends exchanged; 2 l - 1 the
+// first l items put after seq[j]; 2 l the last l items put before seq[i] (l < j - i + 1, l <= 8). A move that would carry
+// a fixed item is reported as none.
+typedef void (*perm_blocks_fn)(Perm *P, const int *seq, long *delta, unsigned char *kind);
 
 struct Perm {
     int n;
@@ -37,6 +44,13 @@ struct Perm {
     perm_move_fn move;
     perm_more_fn more;
     perm_pick_fn pick;
+    perm_blocks_fn blocks;
+    int additive;            // with blocks: the changes of moves on disjoint blocks add
+    int more_first;          // 1: the descent runs the second neighbourhood to its end before each insertion pass
+    long *bd, *F;            // perm_dyna's block changes and programme (allocated on first use)
+    unsigned char *bk;
+    int *arg, *dseq;
+    long dynas, dyna_moves;  // compound moves that lowered the cost; block moves in them
     int mov;                 // items 0 .. mov - 1 move; the rest are fixed
     int *cur, *best, *tmp, *rem, *ord, *pa, *pb;
     long cc, bc;             // the costs of cur and best
@@ -57,6 +71,62 @@ static void perm_init(Perm *P, int n, int d, uint64_t seed) {
 
 static void perm_release(Perm *P) {
     free(P->cur); free(P->best); free(P->tmp); free(P->rem); free(P->ord); free(P->pa); free(P->pb);
+    free(P->bd); free(P->F); free(P->bk); free(P->arg); free(P->dseq);
+}
+
+static void perm_block(int *a, int i, int j, int kind) {   // a block move on a[i .. j] (kinds as perm_blocks_fn's)
+    if (kind == 0) { int x = a[i]; a[i] = a[j]; a[j] = x; return; }
+    int l = (kind + 1) / 2, t[8];
+    size_t r = sizeof(int) * (j - i + 1 - l), b = sizeof(int) * l;
+    if (kind & 1) { memcpy(t, a + i, b); memmove(a + i, a + i + l, r); memcpy(a + j + 1 - l, t, b); }
+    else { memcpy(t, a + j + 1 - l, b); memmove(a + i + l, a + i, r); memcpy(a + i, t, b); }
+}
+
+// the compound move on seq (cost *c): block moves on disjoint blocks chosen together by F(j + 1) = min(F(j), min over i of
+// F(i) + delta(i, j)) (Congram, Potts and van de Velde's dynasearch over the class's block moves). Where the changes add,
+// the compound's change is F(n); otherwise the compound is priced whole and, when it does not lower the cost, the best
+// single block move is tried. Applied when it lowers the cost; returns whether it did.
+static int perm_dyna(Perm *P, int *seq, long *c) {
+    int n = P->n;
+    if (!P->bd) {
+        P->bd = malloc(sizeof(long) * n * n); P->bk = malloc((size_t)n * n); P->F = malloc(sizeof(long) * (n + 1));
+        P->arg = malloc(sizeof(int) * (n + 1)); P->dseq = malloc(sizeof(int) * n);
+    }
+    long *bd = P->bd, *F = P->F;
+    int *arg = P->arg, *a = P->dseq, bi = -1, bj = -1;
+    P->blocks(P, seq, bd, P->bk);
+    F[0] = 0;
+    long b1 = 0;
+    for (int j = 0; j < n; j++) {
+        F[j + 1] = F[j]; arg[j + 1] = -1;
+        for (int i = 0; i < j; i++) {
+            long v = bd[(long)i * n + j];
+            if (v >= 0) continue;
+            if (v < b1) { b1 = v; bi = i; bj = j; }
+            if (F[i] + v < F[j + 1]) { F[j + 1] = F[i] + v; arg[j + 1] = i; }
+        }
+    }
+    P->work += (long)n * n / 2;
+    if (F[n] >= 0) return 0;
+    memcpy(a, seq, sizeof(int) * n);
+    int moves = 0;
+    for (int j = n; j > 0;) {
+        if (arg[j] < 0) { j--; continue; }
+        perm_block(a, arg[j], j - 1, P->bk[(long)arg[j] * n + j - 1]);
+        moves++;
+        j = arg[j];
+    }
+    long s = P->additive ? *c + F[n] : P->cost(P, a, n);
+    if (s >= *c) {
+        memcpy(a, seq, sizeof(int) * n);
+        perm_block(a, bi, bj, P->bk[(long)bi * n + bj]);
+        s = P->cost(P, a, n); moves = 1;
+        if (s >= *c) return 0;
+    }
+    memcpy(seq, a, sizeof(int) * n);
+    *c = s;
+    P->dynas++; P->dyna_moves += moves;
+    return 1;
 }
 
 static void perm_put(int *seq, int k, int pos, int x) {   // x into seq[0 .. k) at pos
@@ -78,6 +148,7 @@ static void perm_descend(Perm *P, int *seq, long *c) {
     int n = P->n, *ord = P->ord, mov = P->mov;
     for (int gain = 1; gain;) {
         gain = 0;
+        if (P->more_first) while (P->more(P, seq, c)) {}
         for (int i = 0; i < mov; i++) ord[i] = i;
         rng_shuffle(&P->rng, ord, mov);
         for (int i = 0; i < mov; i++) {
@@ -99,7 +170,7 @@ static void perm_descend(Perm *P, int *seq, long *c) {
             perm_put(seq, n - 1, pos, x);
             if (s < *c) { *c = s; gain = 1; }
         }
-        if (!gain && P->more) gain = P->more(P, seq, c);
+        if (!gain && P->more && !P->more_first) gain = P->more(P, seq, c);
     }
 }
 

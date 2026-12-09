@@ -471,6 +471,11 @@ _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_W
 # unrelated parallel machines with setups (pmsetup.c on perm.c): a walk of the insertion descent, swaps, kicks and folds
 _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _i32, _i32], _L))
+# single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent, dynasearch, kicks and folds
+_bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I], _V), *_WALK,
+      ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
+      ("cost", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32], _L))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
@@ -5759,6 +5764,94 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return mk, machines
+
+WT_D = (4, 8)           # the kick's size, without and with setups: items reinserted at their best positions (WT_SWAP 0) or pairs
+                        # exchanged (WT_SWAP 1)
+WT_SWAP = 0             # 1: the kick exchanges WT_D drawn pairs; 0: WT_D items out, put back at their best positions
+WT_TP = (0.1, 0.003)    # the acceptance's temperature, without and with setups: WT_TP x the mean weight x the mean processing time
+WT_DYNA = 1             # the dynasearch (perm_dyna over exchanges and insertions in blocks) in the descent: 1 when an insertion pass
+                        # gains nothing; 2 to its end before each insertion pass; 0 none
+WT_SEG = (1, 4)         # without and with setups: the dynasearch's block moves carry a segment of 1 .. WT_SEG jobs from one end of
+                        # the block to the other (1: Grosso, Della Croce and Tadei's insertions; at most 8)
+WT_SPAN = 0             # the dynasearch's blocks span at most this many positions (0: any)
+WT_FOLD = 1             # 1: each lane holds the fold of its order with the run's best (by predecessors) as a move; 0: none
+WT_LANES = 1            # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
+WT_UNIT = 2e7           # counted work (jobs timed) in the loop's nominal second
+
+
+def wtardiness(p, w, d, *, setups=None, first=None, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+               target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Single-machine total weighted tardiness (1||sum wT), with optional sequence-dependent setups (1|sij|sum wT): p, w, d
+    length-n integer arrays (processing time, weight, due date of each job); setups, optional, an n x n array, setups[a, b]
+    the setup when job b follows job a (the diagonal is not read); first, optional with setups, first[b] the setup when b
+    runs first (default none). The jobs run one at a time from time 0 in one order; job j completing at C costs
+    w[j] max(0, C - d[j]); the sum is minimised.
+    The state is a permutation on perm.c's kernel. The descent takes each job out and puts it back at its best position
+    (every position priced in O(n) by shifted suffix sums), and when a pass gains nothing (WT_DYNA) runs the dynasearch:
+    for every block of positions i .. j the best of exchanging its ends or carrying a segment of 1 .. WT_SEG jobs from one
+    end to the other, then the set of disjoint blocks of least total change by a dynamic programme over positions
+    (Congram, Potts and van de Velde; the insertions after Grosso, Della Croce and Tadei). Without setups the blocks'
+    changes add, so the compound is exact; with setups it is priced whole, else the best single block move (a shifted
+    suffix is summed only when a bound by its tardy jobs' weight leaves room for a gain). The kick takes WT_D jobs out at
+    random and puts them back at their best positions (WT_SWAP: exchanges WT_D drawn pairs), then the descent, accepted
+    at a constant temperature (WT_TP); WT_D, WT_TP and WT_SEG hold one value without setups and one with. A walk starts
+    from the jobs by earliest due date put one by one at their best positions (fresh lanes: a random order). With
+    WT_FOLD each lane also holds the fold of its order with the run's best; with WT_LANES fresh walks open as lanes of
+    the loop.
+    num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best reaches it.
+    Returns (cost, order): order the jobs in sequence, its cost recomputed. books, a dict when given, gets "spent", "log"
+    ((work, cost) at each fall), "lanes" and "walks" (kicks, folds, folds that lowered their walk, compound moves, block
+    moves in them, work per walk).
+    """
+    P, Wg, D = (np.asarray(a) for a in (p, w, d))
+    if P.ndim != 1 or P.shape[0] < 2 or Wg.shape != P.shape or D.shape != P.shape:
+        raise ValueError("p, w and d must be arrays of one length n >= 2")
+    n = P.shape[0]
+    S = np.zeros((n, n), dtype=np.int64) if setups is None else np.asarray(setups)
+    F = np.zeros(n, dtype=np.int64) if first is None else np.asarray(first)
+    if first is not None and setups is None:
+        raise ValueError("first is read only with setups")
+    if S.shape != (n, n) or F.shape != (n,):
+        raise ValueError("setups must be an n x n array and first a length-n array")
+    for a in (P, Wg, D, S, F):
+        if a.dtype.kind not in "iu" or (a < 0).any():
+            raise ValueError("p, w, d, setups and first must hold non-negative integers")
+    span = int(P.sum()) + n * int(max(S.max(), F.max()))
+    if span >= 2**31 or float(Wg.max()) * (span + 1) * n >= 2**62:
+        raise ValueError("the times or weights are too large")
+    _check_budget(num_steps, seed, cpu_limit)
+    pf, wf, df, sf, ff = (np.ascontiguousarray(a.ravel(), dtype=np.int32) for a in (P, Wg, D, S, F))
+    has = int(setups is not None)
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def best(h):
+        bx = np.empty(n, dtype=np.int32); return _lib.pfa_wt_best(h, bx), bx
+
+    def lane(k):   # a walk of seed + k * 2^32: the kick move, and the fold move with WT_FOLD
+        h = _lib.pfa_wt_new(n, pf, wf, df, sf, ff, has, int(seed) + (int(k) << 32), WT_D[has], WT_TP[has], int(k > 0),
+                            WT_DYNA, WT_SWAP, WT_SEG[has], WT_SPAN)
+        return _lane("wt", hs, owns, h, best, _perm_fold("wt") if WT_FOLD else None, _lib.pfa_wt_take if k == 0 else None)
+
+    log = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
+                      books=log, lanes=lane if WT_LANES else None, **_clock(WT_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_wt_books, ("kicks", "folds", "fold_falls", "dynas", "dyna_moves", "work"))
+    finally:
+        for g in hs:
+            _lib.pfa_wt_free(g)
+    order = np.ascontiguousarray(x, dtype=np.int32)
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the best order is not a permutation of the jobs")
+    c = int(_lib.pfa_wt_cost(n, pf, wf, df, sf, ff, has, order))
+    if c != int(e):
+        raise RuntimeError(f"the best order's cost is {c}, the search's best {e}")
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
+    return c, order.astype(np.int64)
 
 HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
 HP_T = 40               # coarsening stops at about max(HP_CMIN, HP_T k) vertices; a cluster weighs at most lmax k over that

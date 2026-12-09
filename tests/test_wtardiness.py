@@ -1,0 +1,84 @@
+"""wtardiness()'s tests: optima on small random instances (by a shortest path over job subsets without setups, by
+enumeration with setups and first setups), the dynasearch's modes, determinism for a seed and a budget, the target, validation. Every returned
+order's cost is recomputed here.
+Usage: PYTHONPATH=. python tests/test_wtardiness.py"""
+import numpy as np
+
+import pfa
+
+
+def cost(p, w, d, s, f, order):
+    C, c, prev = 0, 0, None
+    for j in order:
+        C += int(p[j]) + (0 if s is None else int(f[j]) if prev is None else int(s[prev, j]))
+        c += int(w[j]) * max(0, C - int(d[j]))
+        prev = j
+    return c
+
+
+def optimum(p, w, d):
+    """Without setups: the least cost over orders by a shortest path over job subsets (a set's jobs end at its time sum)."""
+    n = len(p)
+    g = np.full(1 << n, 1 << 60, dtype=np.int64)
+    g[0] = 0
+    for S in range(1 << n):
+        T = sum(int(p[k]) for k in range(n) if S >> k & 1)
+        for k in range(n):
+            if not S >> k & 1:
+                v = int(g[S]) + int(w[k]) * max(0, T + int(p[k]) - int(d[k]))
+                g[S | 1 << k] = min(g[S | 1 << k], v)
+    return int(g[-1])
+
+
+def brute(p, w, d, s, f):
+    import itertools
+    return min(cost(p, w, d, s, f, o) for o in itertools.permutations(range(len(p))))
+
+
+rng = np.random.default_rng(3)
+cases = 0
+for n in (4, 6, 8):
+    for k in range(4):
+        p = rng.integers(1, 30, n)
+        w = rng.integers(1, 10, n)
+        d = rng.integers(0, int(p.sum()), n)
+        s = rng.integers(0, 15, (n, n)) if k >= 2 else None
+        f = rng.integers(0, 15, n) if k == 3 else (np.zeros(n, dtype=np.int64) if s is not None else None)
+        opt = brute(p, w, d, s, f) if s is not None else optimum(p, w, d)
+        for dyna in (0, 1, 2):
+            pfa.anneal.WT_DYNA = dyna
+            c, order = pfa.wtardiness(p, w, d, setups=s, first=f if k == 3 else None, num_steps=2_000_000, seed=k)
+            assert sorted(order.tolist()) == list(range(n))
+            assert c == cost(p, w, d, s, f, order), "the cost returned is not the order's"
+            assert c == opt, (n, k, dyna, c, opt)
+            cases += 1
+pfa.anneal.WT_DYNA = 1
+print(f"optimum on {cases} of {cases} small instances")
+
+# larger instances: the returned cost is the order's, determinism for a seed and a budget, the target
+p = rng.integers(1, 100, 40); w = rng.integers(1, 10, 40); d = rng.integers(0, int(p.sum()) // 2, 40)
+s = rng.integers(0, 30, (40, 40))
+for st in (None, s):
+    b = {}
+    c1, o1 = pfa.wtardiness(p, w, d, setups=st, num_steps=3_000_000, seed=5, books=b)
+    c2, o2 = pfa.wtardiness(p, w, d, setups=st, num_steps=3_000_000, seed=5)
+    assert c1 == c2 and (o1 == o2).all(), "not deterministic"
+    assert c1 == cost(p, w, d, st, np.zeros(40, dtype=np.int64), o1)
+    assert b["walks"][0]["dynas"] > 0, "the dynasearch never lowered the cost"
+    c3, _ = pfa.wtardiness(p, w, d, setups=st, num_steps=10**12, seed=5, target=c1 + 10**6)
+    assert c3 <= c1 + 10**6
+print("determinism, books and the target")
+
+for bad in (dict(p=[1], w=[1], d=[1]), dict(p=[1, -1], w=[1, 1], d=[1, 1]), dict(p=[1, 2], w=[1], d=[1, 1]),
+            dict(p=[1.5, 2], w=[1, 1], d=[1, 1])):
+    try:
+        pfa.wtardiness(bad["p"], np.array(bad["w"]), np.array(bad["d"]), num_steps=10)
+    except ValueError:
+        continue
+    raise AssertionError(f"accepted {bad}")
+try:
+    pfa.wtardiness([1, 2], [1, 1], [1, 1], first=[0, 0], num_steps=10)
+    raise AssertionError("accepted first without setups")
+except ValueError:
+    pass
+print("validation")

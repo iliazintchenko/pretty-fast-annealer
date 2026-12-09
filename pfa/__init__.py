@@ -41,6 +41,7 @@ from .anneal import (
     top,
     tour,
     tsptw,
+    wtardiness,
     ttp,
     vrpb,
 )
