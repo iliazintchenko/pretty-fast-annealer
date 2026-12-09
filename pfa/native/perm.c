@@ -8,7 +8,9 @@
 // their order (separators of a sequence cut into parts). A class may give a second neighbourhood, tried when an insertion
 // pass gains nothing; the descent goes on while either gains. A class may give the change of a move confined to each block
 // of positions i .. j; perm_dyna then combines block moves on disjoint blocks by a dynamic programme over positions
-// (dynasearch), a compound move for any permutation class, exact where the class's block changes add.
+// (dynasearch), a compound move for any permutation class, exact where the class's block changes add. A class with a move
+// may keep don't-look bits: the descent skips an item that gained nothing until a move lands near it; after a kick it
+// looks first near the items put back.
 #ifndef PFA_PERM_C
 #define PFA_PERM_C
 #include <math.h>
@@ -52,6 +54,8 @@ struct Perm {
     int *arg, *dseq;
     long dynas, dyna_moves;  // compound moves that lowered the cost; block moves in them
     int mov;                 // items 0 .. mov - 1 move; the rest are fixed
+    unsigned char *dl;       // with move: don't-look bits (set: the item gained nothing since a move near it); NULL: none
+    int dl_reach;            // a move clears the bits of the items within this many positions of its ends
     int *cur, *best, *tmp, *rem, *ord, *pa, *pb;
     long cc, bc;             // the costs of cur and best
     int d;                   // items taken out by the kick
@@ -70,6 +74,7 @@ static void perm_init(Perm *P, int n, int d, uint64_t seed) {
 }
 
 static void perm_release(Perm *P) {
+    free(P->dl);
     free(P->cur); free(P->best); free(P->tmp); free(P->rem); free(P->ord); free(P->pa); free(P->pb);
     free(P->bd); free(P->F); free(P->bk); free(P->arg); free(P->dseq);
 }
@@ -143,6 +148,12 @@ static void perm_build(Perm *P, int *seq, int k, const int *add, int r, long *c)
     }
 }
 
+// the don't-look bits of the items at positions lo - dl_reach .. hi + dl_reach of seq cleared
+static void perm_look(Perm *P, const int *seq, int lo, int hi) {
+    lo = lo > P->dl_reach ? lo - P->dl_reach : 0; hi = hi + P->dl_reach < P->n - 1 ? hi + P->dl_reach : P->n - 1;
+    for (int t = lo; t <= hi; t++) P->dl[seq[t]] = 0;
+}
+
 // the insertion descent on seq (n items) of cost *c: passes in a random order of items until one gains nothing
 static void perm_descend(Perm *P, int *seq, long *c) {
     int n = P->n, *ord = P->ord, mov = P->mov;
@@ -153,6 +164,7 @@ static void perm_descend(Perm *P, int *seq, long *c) {
         rng_shuffle(&P->rng, ord, mov);
         for (int i = 0; i < mov; i++) {
             int x = ord[i], at = 0;
+            if (P->move && P->dl && P->dl[x]) continue;
             while (seq[at] != x) at++;
             if (P->move) {
                 int to;
@@ -161,6 +173,9 @@ static void perm_descend(Perm *P, int *seq, long *c) {
                     if (to > at) memmove(seq + at, seq + at + 1, sizeof(int) * (to - at));
                     else memmove(seq + to + 1, seq + to, sizeof(int) * (at - to));
                     seq[to] = x; *c += dl; gain = 1;
+                    if (P->dl) perm_look(P, seq, at < to ? at : to, at < to ? to : at);
+                } else if (P->dl) {
+                    P->dl[x] = 1;
                 }
                 continue;
             }
@@ -188,6 +203,7 @@ static void perm_accept(Perm *P, long s) {
 static void perm_start(Perm *P, const int *order) {
     long s = P->cost(P, P->cur, 0);
     perm_build(P, P->cur, 0, order, P->n, &s);
+    if (P->dl) memset(P->dl, 0, P->n);
     perm_descend(P, P->cur, &s);
     P->cc = P->bc = s;
     memcpy(P->best, P->cur, sizeof(int) * P->n);
@@ -206,6 +222,7 @@ static long perm_slice(Perm *P, long left) {
                 P->tmp[i] = P->tmp[j]; P->tmp[j] = t;
             }
             long s = P->cost(P, P->tmp, n);
+            if (P->dl) memset(P->dl, 0, P->n);
             perm_descend(P, P->tmp, &s);
             P->kicks++;
             perm_accept(P, s);
@@ -222,6 +239,11 @@ static long perm_slice(Perm *P, long left) {
             k--;
         }
         perm_build(P, P->tmp, k, P->rem, P->d, &s);
+        if (P->dl) {   // the descent looks first near the items put back
+            memset(P->dl, 1, P->n);
+            for (int t = 0; t < n; t++)
+                for (int r = 0; r < P->d; r++) if (P->tmp[t] == P->rem[r]) perm_look(P, P->tmp, t, t);
+        }
         perm_descend(P, P->tmp, &s);
         P->kicks++;
         perm_accept(P, s);
@@ -244,6 +266,7 @@ static int perm_fold(Perm *P, const int *other) {
     rng_shuffle(&P->rng, P->rem, r);
     long s = P->cost(P, P->tmp, k);
     perm_build(P, P->tmp, k, P->rem, r, &s);
+    if (P->dl) memset(P->dl, 0, P->n);
     perm_descend(P, P->tmp, &s);
     P->folds++;
     if (s < P->cc) P->fold_falls++;

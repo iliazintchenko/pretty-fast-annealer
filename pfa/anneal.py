@@ -519,6 +519,9 @@ _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _
 # unrelated parallel machines with setups (pmsetup.c on perm.c): a walk of the insertion descent, swaps, kicks and folds
 _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _i32, _i32], _L))
+# the hybrid flow shop (hfs.c on perm.c): a walk of list-schedule decodes, the insertion descent, kicks and folds
+_bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("schedule", [_I, _I, _i32, _i32, _i32, _i32, _i32], _L))
 # directed feedback vertex set (dfvs.c): reductions, an acyclicity check, walks of annealing over a topological order
 _bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _I, _I, _i32, _i32, _i32], _I),
@@ -6325,6 +6328,126 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return mk, machines
+
+HFS_D = 4               # the kick's size: jobs taken out and put back at their best positions
+HFS_TP = 0.4            # the acceptance's temperature: HFS_TP x the mean processing time / 10 in the makespan
+HFS_WIN = 10            # > 0: the descent prices a job at the positions within HFS_WIN of its own (all when 2 HFS_WIN >= n)
+HFS_LOOK = 1            # 1: with HFS_WIN, don't-look bits: after a kick the descent looks only near the jobs put back and moved
+HFS_BOTH = 1            # 1: each lane holds a second walk on the shop read backwards (stages in reverse; its schedule turned in time)
+HFS_FOLD = 1            # 1: each lane holds the fold of its order with the run's best (by predecessors) as a move; 0: none
+HFS_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
+HFS_UNIT = 3e6          # counted work (job-stages decoded) in the loop's nominal second
+
+
+def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+        books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
+    """
+    The hybrid flow shop, makespan: p an n x s array, p[j, g] >= 0 the integer time of job j at stage g; machines[g] >= 1
+    identical machines at stage g. Every job passes the stages 0 .. s - 1 in turn, one machine of each; a machine runs one
+    job at a time. The makespan is minimised.
+    The state is the jobs' order at the first stage, decoded by list scheduling: at each stage the jobs in order of arrival
+    (the first stage's order, then the previous stage's completions, ties in order), each on the machine free first.
+    perm.c's insertion kernel carries the order, every position of a job priced by a decode that stops once a bound (each
+    job's arrival plus its time to go) reaches the best price so far: the descent takes each job out and puts it back at
+    its best position within HFS_WIN of its own until a pass gains nothing, with HFS_LOOK skipping a job that gained nothing
+    until a move lands within HFS_WIN of it (don't-look bits); the kick takes HFS_D jobs out and puts them back one by one
+    at their best positions, then the descent, looking first near them, accepted at a constant temperature (HFS_TP). The
+    cost is the makespan, then the sum of completions. A walk starts from the jobs by decreasing total time, each at its
+    best position (NEH's). With HFS_BOTH each lane holds a second walk, on the shop read backwards (stages in reverse), whose schedules
+    turned in time are the shop's with the same makespan; the loop shares the lane's slices between the walks' moves by
+    falls. With HFS_FOLD each walk also holds the fold of its order with the run's best when that is of its direction; with
+    HFS_LANES fresh lanes (random first orders) open in the loop. The run ends at the lower bound (the largest of every
+    job's total and, per stage, the least time before it plus its work over its machines plus the least time after it), at
+    target, after num_steps of counted work (job-stages decoded) over all lanes, or after cpu_limit seconds of process CPU,
+    read at slice ends.
+    Returns (makespan, start, machine): start[j, g] and machine[j, g] the schedule, checked, its makespan recomputed.
+    books, a dict when given, gets "spent", "log" ((work, makespan) at each fall), "lanes" and "walks".
+    """
+    P = np.asarray(p)
+    mc = np.asarray(machines)
+    if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1 or mc.shape != (P.shape[1],):
+        raise ValueError("p must be an n x s array with at least two jobs and machines one count per stage")
+    if P.dtype.kind not in "iu" or (P < 0).any() or mc.dtype.kind not in "iu" or (mc < 1).any():
+        raise ValueError("p must hold non-negative integers and machines positive integers")
+    n, s = P.shape
+    if n * int(P.sum()) ** 2 >= 2**62 or int(P.sum()) >= 2**31:
+        raise ValueError("the times are too large")
+    _check_budget(num_steps, seed, cpu_limit)
+    pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
+    mf = np.ascontiguousarray(mc, dtype=np.int32)
+    tot = P.sum(axis=1)
+    cum = np.cumsum(P, axis=1)
+    head, tail = cum - P, tot[:, None] - cum
+    lb = max(int(tot.max()), max(int(head[:, g].min()) - (-int(P[:, g].sum()) // int(mc[g])) + int(tail[:, g].min()) for g in range(s)))
+    if target is not None:
+        lb = max(lb, int(target))
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def best(h):   # the order, then its walk's direction (1: the shop read backwards)
+        bx = np.empty(n + 1, dtype=np.int32); e = _lib.pfa_hfs_best(h, bx); bx[n] = dirs[h]; return e, bx
+
+    def same(h, x):
+        return x is not None and int(x[n]) == dirs[h]
+
+    def take(h, x, e):   # an order of the walk's own direction
+        return _lib.pfa_hfs_take(h, x, e) if same(h, x) else 0
+
+    def fold(h, e, x, left):   # perm.c's fold with the run's best of the walk's own direction, else the walk's slice
+        w0 = _lib.pfa_hfs_work(h)
+        while _lib.pfa_hfs_work(h) - w0 < left:
+            if not same(h, x) or not _lib.pfa_hfs_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
+                _lib.pfa_hfs_slice(h, left - (_lib.pfa_hfs_work(h) - w0))
+
+    def walk(k, rev):   # a walk of seed + k * 2^32 (+ 2^31 backwards): the kick move, and the fold move with HFS_FOLD
+        h = _lib.pfa_hfs_new(n, s, pf, mf, int(seed) + (int(k) << 32) + (rev << 31), HFS_D, HFS_TP, int(k > 0), HFS_WIN, HFS_LOOK, rev)
+        dirs[h] = rev
+        return _lane("hfs", hs, owns, h, best, fold if HFS_FOLD else None, take if k == 0 else None)
+
+    def lane(k):   # with HFS_BOTH a walk each way, their moves sharing the lane's slices by falls
+        return walk(k, 0) + (walk(k, 1) if HFS_BOTH else [])
+
+    dirs = {}
+
+    log = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(lb), books=log,
+                      lanes=lane if HFS_LANES else None, **_clock(HFS_UNIT, cpu_limit, t0))
+        if x is None:   # the budget spent in the first walk's start
+            e, x = best(hs[0])
+        walks = _walk_books(hs, _lib.pfa_hfs_books, ("kicks", "folds", "fold_falls", "bests", "cuts", "work"))
+    finally:
+        for g in hs:
+            _lib.pfa_hfs_free(g)
+    order, rev = np.ascontiguousarray(x[:n], dtype=np.int32), int(x[n])
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the best order is not a permutation of the jobs")
+    st, ma = np.empty(n * s, dtype=np.int32), np.empty(n * s, dtype=np.int32)
+    Q = P[:, ::-1] if rev else P
+    mk = int(_lib.pfa_hfs_schedule(n, s, np.ascontiguousarray(Q.ravel(), dtype=np.int32), np.ascontiguousarray(mc[::-1] if rev else mc, dtype=np.int32), order, st, ma))
+    st, ma = st.reshape(n, s).astype(np.int64), ma.reshape(n, s).astype(np.int64)
+    if rev:   # the backward schedule turned in time
+        st, ma = mk - (st + Q)[:, ::-1], ma[:, ::-1]
+    _hfs_check(P.astype(np.int64), mc, st, ma, mk)
+    if mk != int(e):
+        raise RuntimeError(f"the best order's makespan is {mk}, the search's best {e}")
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
+    return mk, st, ma
+
+
+def _hfs_check(P, mc, st, ma, mk):
+    """stages in turn, each job on a machine of its stage, no two jobs at once on a machine, the makespan the last end"""
+    end = st + P
+    if (st < 0).any() or (st[:, 1:] < end[:, :-1]).any() or (ma < 0).any() or (ma >= mc[None, :]).any() or int(end[:, -1].max()) != mk:
+        raise RuntimeError("the schedule breaks the stage order or the machine counts")
+    for g in range(P.shape[1]):
+        for i in range(int(mc[g])):
+            j = np.flatnonzero(ma[:, g] == i)
+            o = np.lexsort((end[j, g], st[j, g]))   # by start, a zero time first
+            if (st[j[o[1:]], g] < end[j[o[:-1]], g]).any():
+                raise RuntimeError(f"two jobs overlap on machine {i} of stage {g}")
+
 
 TW_C = 32               # the greedy prices the fill of this many lowest-degree vertices a step and takes the least
 TW_BACK = 64            # a kick steps back 1 .. TW_BACK positions before the vertex over the target it drew

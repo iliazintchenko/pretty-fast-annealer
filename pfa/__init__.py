@@ -19,6 +19,7 @@ from .anneal import (
     flowshop,
     from_one_hot,
     gtsp,
+    hfs,
     hfvrp,
     hypart,
     kplex,
