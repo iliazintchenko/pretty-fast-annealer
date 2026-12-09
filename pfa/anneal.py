@@ -8367,10 +8367,10 @@ CS_EXPECT = 10          # the first phase weighs student pairs at their expected
 _CS_KINDS = ("SameStart", "SameTime", "DifferentTime", "SameDays", "DifferentDays", "SameWeeks", "DifferentWeeks", "Overlap",
              "NotOverlap", "SameRoom", "DifferentRoom", "SameAttendees", "Precedence", "WorkDay", "MinGap", "MaxDays",
              "MaxDayLoad", "MaxBreaks", "MaxBlock")
-_CS_DATA = [_I] * 4 + [_i32, _u64] + [_i32] * 8 + [_u64] + [_i32] * 4 + [_I] + [_i32] * 7 + [_i32] * 4
+_CS_DATA = [_I] * 4 + [_i32, _u64] + [_i32] * 8 + [_u64] + [_i32] * 4 + [_I] + [_i32] * 7 + [_i32] * 4 + [_I] + [_i32] * 7
 _bind("cs", ("new", _CS_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", [_V, _i32, _i32, _i64], None),
-      ("load", [_V, _i32, _i32], None))
+      ("load", [_V, _i32, _i32], None), ("sections", [_V, _i32], _L))
 
 
 def _cs_section(courses, parent, limit, enrol, rng, conf=None, prev=None):
@@ -8495,7 +8495,8 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     The walk's first phase weighs student pairs at their expected counts (_cs_expected: each student of a course in a
     configuration and classes in proportion to the seats), so parallel sections spread; at each share CS_PHASES of the
     budget the students are sectioned against the best (seats permitting, CS_PASSES passes, _cs_section) and the walk
-    continues from that best with their pairs. The walk (courses.c on
+    continues from that best with their pairs, moving students too: a student's class to a sibling (same subpart and
+    parent; a full one in exchange with one of its students), at a share the walk adapts; a phase's sections are its best lane's. The walk (courses.c on
     timetabling.c) keeps rooms free of overlaps, leaves an unplaceable class unassigned at a large weight and places it
     by insert-and-eject, weighs a hard distribution's violation at a large weight, and anneals over a class's time or
     room and, with share CS_SWAP, a time taken from the one class in its way in the room, which takes the old time;
@@ -8503,14 +8504,28 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     each student; raises when no feasible timetable is found. books as timetable()'s.
     """
     n, R = len(times), int(np.asarray(travel).shape[0])
-    rng = np.random.default_rng(seed)
-    par = np.asarray(parent, dtype=np.int64)
-    secs = _cs_section(courses_, par, limit, enrolment, rng)
     T = [np.asarray(t, dtype=np.int64).reshape(-1, 5) for t in times]
     Rm = [np.asarray(r, dtype=np.int64).reshape(-1, 2) for r in rooms]
     U = [np.asarray(u, dtype=np.int64).reshape(-1, 4) for u in unavailable]
     if any(t.shape[0] == 0 for t in T):
         raise ValueError("every class needs a time")
+    if len(rooms) != n or len(parent) != n or len(limit) != n or np.asarray(travel).shape != (R, R) or len(U) != R:
+        raise ValueError("rooms, parent and limit one per class; travel rooms x rooms; unavailable one per room")
+    if any(((r[:, 0] < 0) | (r[:, 0] >= R)).any() for r in Rm) or any(x < -1 or x >= n for x in parent):
+        raise ValueError("rooms in 0 .. rooms - 1, parents in -1 .. classes - 1")
+    if any(((np.asarray(e, dtype=np.int64) < 0) | (np.asarray(e, dtype=np.int64) >= len(courses_))).any() for e in enrolment if len(e)):
+        raise ValueError("enrolments name courses in 0 .. courses - 1")
+    if any(d[0] not in _CS_KINDS for d in distributions):
+        raise ValueError(f"distribution kinds are {_CS_KINDS}")
+    rng = np.random.default_rng(seed)
+    par = np.asarray(parent, dtype=np.int64)
+    secs = _cs_section(courses_, par, limit, enrolment, rng)
+    gid, grp = np.zeros(n, dtype=np.int64), []   # sibling groups: the classes of a subpart under one parent
+    for cfgs in courses_:
+        for cf in cfgs:
+            for sp in cf:
+                for p_ in sorted({int(par[x]) for x in sp}):
+                    g = [int(x) for x in sp if par[x] == p_]; gid[g] = len(grp); grp.append(np.array(g, dtype=np.int64))
     off = lambda parts: np.ascontiguousarray(np.concatenate(([0], np.cumsum([len(p) for p in parts]))), dtype=np.int32)
     cat = lambda parts, col, dt=np.int32: np.ascontiguousarray(np.concatenate([p[:, col] for p in parts] + [np.zeros(0, np.int64)]).astype(dt))
     kinds = {k: i for i, k in enumerate(_CS_KINDS)}
@@ -8526,10 +8541,13 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     Tall, Rall = np.concatenate(T), np.concatenate(Rm + [np.zeros((0, 2), np.int64)])
     trav = np.asarray(travel, dtype=np.int64)
 
+    tail = (i32(gid), off(grp), i32(np.concatenate(grp + [np.zeros(0, np.int64)])), i32(par), i32(limit))
+    none = (0, np.zeros(1, np.int32), np.zeros(1, np.int32))
+
     def expected():   # the first phase's student pairs at their expected counts, the other weights in that unit
         S = _cs_expected(courses_, par, limit, enrolment, CS_EXPECT)
         w = np.asarray(weights, dtype=np.int64) * np.array([CS_EXPECT] * 3 + [1])
-        return fixed + (off(S), cat(S, 0), cat(S, 1), i32(w))
+        return fixed + (off(S), cat(S, 0), cat(S, 1), i32(w)) + none + tail
 
     def students(secs):   # the student pairs' CSR and counts, then the weights
         pairs = {}
@@ -8541,7 +8559,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
         for (a, b), w in pairs.items():
             adj[a].append((b, w)); adj[b].append((a, w))
         S = [np.array(sorted(x), dtype=np.int64).reshape(-1, 2) for x in adj]
-        return fixed + (off(S), cat(S, 0), cat(S, 1), i32(weights))
+        return fixed + (off(S), cat(S, 0), cat(S, 1), i32(weights), len(secs), off(secs), i32(np.concatenate(list(secs) + [np.zeros(0, np.int64)]))) + tail
 
     _check_budget(num_steps, seed, cpu_limit)
     horizon = min(int(num_steps), int(cpu_limit * CS_UNIT)) if cpu_limit > 0 else int(num_steps)
@@ -8562,6 +8580,12 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             e, x = _drive((float(e), x, int(_lib.pfa_cs_work(hs[0]))), h0, max(1, int(num_steps * (frac - done))), None,
                           target=0.0, books=log, lanes=lane if CS_LANES else None, **_clock(CS_UNIT, cpu_limit * frac, t0))
             walks += _walk_books(hs, _lib.pfa_cs_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
+            if data[-8]:   # the sections of the lane with the lowest best
+                so, got = data[-7], []
+                for g in hs:
+                    buf = np.zeros(max(1, int(so[-1])), dtype=np.int32); got.append((int(_lib.pfa_cs_sections(g, buf)), buf))
+                buf = min(got, key=lambda t: t[0])[1]
+                secs = [np.sort(buf[so[s]:so[s + 1]]).astype(np.int64) for s in range(len(secs))]
         finally:
             for g in hs:
                 _lib.pfa_cs_free(g)
@@ -8570,7 +8594,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
         for _ in range(CS_PASSES):
             secs = _cs_section(courses_, par, limit, enrolment, rng, conf, secs)
     bt, br = x
-    data = students(secs)   # held while the walk reads it
+    data = students(secs)[:-8] + none + tail   # held while the walk reads it
     h = _lib.pfa_cs_new(*data, 1, 1.0, 1.0, 1.0, 0.0, 1)
     chk = np.zeros(4, dtype=np.int64)
     _lib.pfa_cs_check(h, bt, br, chk)

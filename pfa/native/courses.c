@@ -5,7 +5,10 @@
 // constraints, hard or soft, are weighted penalties: the pairwise kinds count their violating pairs, the others
 // (MaxDays, MaxDayLoad, MaxBreaks, MaxBlock) are recomputed on the classes they hold; a hard one weighs CS_H a
 // violation. Students (sectioned before the walk) give each pair of classes a count; the pair costs it when the two
-// overlap or their gap is shorter than the travel between their rooms. Placing and lifting a class update every term,
+// overlap or their gap is shorter than the travel between their rooms. With the students given, a student also moves
+// from a class to a sibling (same subpart and parent, none of his classes its child; a full one in exchange with one
+// of its students), priced by their pairs;
+// the share of these moves follows their energy fall per work against the class moves'. Placing and lifting a class update every term,
 // so a move is applied, priced by the energy it leaves and undone when refused. The walk anneals over a class's time
 // (its room kept when free, else its free room of least penalty) or its room; insert-and-eject places the unassigned
 // (the place with the fewest classes in the way, which leave, tabu there for a while). The walk, its cycles and fold
@@ -17,6 +20,7 @@
 
 #define CS_U 1000000L   // the weight of an unassigned class
 #define CS_H 10000L     // the weight of a hard distribution's violation
+#define CS_NOMOVE (-(1L << 40))   // a student move refused: a class of his is the moved one's child
 
 enum { D_SAMESTART, D_SAMETIME, D_DIFFTIME, D_SAMEDAYS, D_DIFFDAYS, D_SAMEWEEKS, D_DIFFWEEKS, D_OVERLAP, D_NOTOVERLAP,
        D_SAMEROOM, D_DIFFROOM, D_SAMEATT, D_PREC, D_WORKDAY, D_MINGAP, D_MAXDAYS, D_MAXDAYLOAD, D_MAXBREAKS, D_MAXBLOCK };
@@ -27,7 +31,11 @@ typedef struct {
     const int *toff, *td, *ts, *tl, *tpen, *roff, *rid, *rpen, *uoff, *ud, *us, *ul, *trav;
     const uint64_t *tw, *uw;
     int m; const int *dtype, *dreq, *dpen, *dp1, *dp2, *doff, *dmem;
-    const int *soff, *sj, *sw;           // student pairs: CSR over classes, counts
+    int **aj, **aw, *an, *acap;          // student pairs: per class the other classes and their counts
+    int ns, *scl, *bscl, *cnt;           // students: the class of each slot (stoff: CSR), at the best; students per class
+    int **sl, *sln, *slcap, *spos, *sst; // the slots of each class, a slot's place there, its student
+    const int *stoff, *gid, *goff, *gmem, *par, *lim;   // a class's sibling group, the groups' classes, parents, seats
+    double smix; long sgain, swork, cgain, cwork;       // the student moves' share; energy falls and work per kind
     long wt, wr, wd, ws;
     int *cdoff, *cd, *cdpos;             // constraints of each class and its place in them
     int *ct, *cr;                        // time and room option of each class, -1 unassigned
@@ -142,11 +150,11 @@ static inline void cs_gcost(const CS *S, int c, long v, long *obj, long *hard) {
 static void cs_terms(CS *S, int i, int sg) {
     int a = S->ct[i], ra = cs_room(S, i);
     long o = S->wt * S->tpen[a] + (S->cr[i] >= 0 ? S->wr * S->rpen[S->cr[i]] : 0), h = 0;
-    for (int k = S->soff[i]; k < S->soff[i + 1]; k++) {
-        int j = S->sj[k], b = S->ct[j];
-        if (b >= 0 && cs_viol(S, D_SAMEATT, a, ra, b, cs_room(S, j), 0, 0, 0)) o += S->ws * S->sw[k];
+    for (int k = 0; k < S->an[i]; k++) {
+        int j = S->aj[i][k], b = S->ct[j];
+        if (b >= 0 && cs_viol(S, D_SAMEATT, a, ra, b, cs_room(S, j), 0, 0, 0)) o += S->ws * S->aw[i][k];
     }
-    S->c.work += 2 + S->soff[i + 1] - S->soff[i];
+    S->c.work += 2 + S->an[i];
     for (int k = S->cdoff[i]; k < S->cdoff[i + 1]; k++) {
         int c = S->cd[k], pi = S->cdpos[k];
         if (S->dtype[c] >= D_MAXDAYS) continue;
@@ -209,7 +217,110 @@ static int cs_fits(CS *S, int i, int t, int r, int skip) {
     return 1;
 }
 
-static void cs_keep(void *h) { CS *S = h; tc_keep(&S->c, 1, cs_energy(S)); }
+static void cs_keep(void *h) {
+    CS *S = h; long b0 = S->c.beste;
+    tc_keep(&S->c, 1, cs_energy(S));
+    if (S->ns && S->c.beste < b0) { memcpy(S->bscl, S->scl, sizeof(int) * S->stoff[S->ns]); S->c.work += S->stoff[S->ns] / 64; }
+}
+
+static void cs_half(CS *S, int a, int b, int d) {   // the count of pair (a, b) on a's side changed by d
+    int *J = S->aj[a], *Wt = S->aw[a], k = 0;
+    while (k < S->an[a] && J[k] != b) k++;
+    if (k == S->an[a]) {
+        if (S->an[a] == S->acap[a]) {
+            S->acap[a] = 2 * S->acap[a] + 4;
+            S->aj[a] = J = realloc(J, sizeof(int) * S->acap[a]); S->aw[a] = Wt = realloc(Wt, sizeof(int) * S->acap[a]);
+        }
+        J[k] = b; Wt[k] = 0; S->an[a]++;
+    }
+    if ((Wt[k] += d) == 0) { S->an[a]--; J[k] = J[S->an[a]]; Wt[k] = Wt[S->an[a]]; }
+    S->c.work += 1 + k;
+}
+
+static void cs_slot(CS *S, int b, int k) {   // slot k into class b's slots
+    if (S->sln[b] == S->slcap[b]) { S->slcap[b] = 2 * S->slcap[b] + 4; S->sl[b] = realloc(S->sl[b], sizeof(int) * S->slcap[b]); }
+    S->spos[k] = S->sln[b]; S->sl[b][S->sln[b]++] = k;
+}
+
+// slot k of student s from its class to b: the pair counts with his other classes follow (the energy is not updated)
+static void cs_reslot(CS *S, int s, int k, int b) {
+    int a = S->scl[k];
+    for (int x = S->stoff[s]; x < S->stoff[s + 1]; x++) {
+        if (x == k) continue;
+        int j = S->scl[x];
+        cs_half(S, a, j, -1); cs_half(S, j, a, -1); cs_half(S, b, j, 1); cs_half(S, j, b, 1);
+    }
+    S->cnt[a]--; S->cnt[b]++; S->scl[k] = b;
+    int *L = S->sl[a], p = S->spos[k], last = L[--S->sln[a]];   // k leaves a's slots for b's
+    L[p] = last; S->spos[last] = p;
+    cs_slot(S, b, k);
+}
+
+// a drawn student's class to a drawn sibling, priced by the student's conflicts there against those it leaves
+// student s's conflicts with slot k in b less those in its present class; CS_NOMOVE when a class of his is its child
+static long cs_sdelta(CS *S, int s, int k, int b) {
+    int a = S->scl[k], ta = S->ct[a], tb = S->ct[b], ra = cs_room(S, a), rb = cs_room(S, b);
+    long d = 0;
+    for (int x = S->stoff[s]; x < S->stoff[s + 1]; x++) {
+        int j = S->scl[x], tj = S->ct[j];
+        if (x == k) continue;
+        if (S->par[j] == a) return CS_NOMOVE;
+        if (tj < 0) continue;
+        int rj = cs_room(S, j);
+        if (ta >= 0) d -= cs_viol(S, D_SAMEATT, ta, ra, tj, rj, 0, 0, 0);
+        if (tb >= 0) d += cs_viol(S, D_SAMEATT, tb, rb, tj, rj, 0, 0, 0);
+    }
+    S->c.work += S->stoff[s + 1] - S->stoff[s];
+    return d;
+}
+
+// a drawn student's class to a drawn sibling with a seat left, or, the sibling full, in exchange with a drawn student
+// of it; priced by their conflicts there against those they leave
+static void cs_student(CS *S) {
+    int s = rng_below(&S->c.rng, S->ns), k0 = S->stoff[s], k1 = S->stoff[s + 1];
+    if (k1 == k0) return;
+    int k = k0 + rng_below(&S->c.rng, k1 - k0), a = S->scl[k], g = S->gid[a], gn = S->goff[g + 1] - S->goff[g];
+    if (gn < 2) return;
+    int b = S->gmem[S->goff[g] + rng_below(&S->c.rng, gn)], k2 = -1, t = -1;
+    if (b == a) return;
+    long d = cs_sdelta(S, s, k, b);
+    if (d == CS_NOMOVE) return;
+    if (S->cnt[b] >= S->lim[b]) {
+        if (S->sln[b] == 0) return;
+        k2 = S->sl[b][rng_below(&S->c.rng, S->sln[b])]; t = S->sst[k2];
+        long d2 = cs_sdelta(S, t, k2, a);
+        if (d2 == CS_NOMOVE) return;
+        d += d2;
+    }
+    d *= S->ws;
+    if (!tc_accept(&S->c, d)) return;
+    cs_reslot(S, s, k, b);
+    if (k2 >= 0) cs_reslot(S, t, k2, a);
+    S->obj += d; S->c.accepted++;
+    if (d < 0) S->sgain -= d;
+    cs_keep(S);
+}
+
+static void cs_move(void *h);
+
+// a student move at its share when no hard constraint is broken, else a class move; every 4096 moves the share follows the two kinds' falls per work
+static void cs_step(void *h) {
+    CS *S = h;
+    long w0 = S->c.work;
+    if (S->ns && !S->hard && rng_unit(&S->c.rng) < S->smix) { cs_student(S); S->swork += S->c.work - w0 + 1; }
+    else {
+        long e0 = cs_energy(S);
+        cs_move(h);
+        long e1 = cs_energy(S);
+        if (e1 < e0) S->cgain += e0 - e1;
+        S->cwork += S->c.work - w0 + 1;
+    }
+    if (S->ns && (S->c.moves & 4095) == 0) {
+        double rs = (double)S->sgain / S->swork, rc = (double)S->cgain / S->cwork;
+        S->smix = rs > rc ? fmin(0.5, S->smix * 1.25) : fmax(0.02, S->smix / 1.25);
+        S->sgain = S->cgain = 0; S->swork = S->cwork = 1;
+    }
+}
 
 // the free room of i at time t of least penalty, from a random start; -1 when none (or i lists no room: -2)
 static int cs_freeroom(CS *S, int i, int t) {
@@ -344,7 +455,13 @@ static void cs_set(CS *S, const int *T, const int *Rm) {   // the timetable beco
     for (int i = 0; i < S->n; i++) if (T[i] >= 0 && cs_fits(S, i, T[i], Rm[i], -1)) cs_put(S, i, T[i], Rm[i]);
 }
 
-static void cs_restore(void *h) { CS *S = h; cs_set(S, S->c.bp, S->c.br); }
+static void cs_restore(void *h) {   // the best timetable and sections
+    CS *S = h;
+    for (int i = 0; i < S->n; i++) if (S->ct[i] >= 0) cs_lift(S, i);
+    for (int s = 0; s < S->ns; s++)
+        for (int k = S->stoff[s]; k < S->stoff[s + 1]; k++) if (S->scl[k] != S->bscl[k]) cs_reslot(S, s, k, S->bscl[k]);
+    cs_set(S, S->c.bp, S->c.br);
+}
 static double cs_search(void *h) { return cs_energy(h); }
 static long cs_book(void *h) { return cs_energy(h); }
 
@@ -372,21 +489,36 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
                  const int *tl, const int *tpen, const int *roff, const int *rid, const int *rpen, const int *uoff,
                  const uint64_t *uw, const int *ud, const int *us, const int *ul, const int *trav, int m, const int *dtype,
                  const int *dreq, const int *dpen, const int *dp1, const int *dp2, const int *doff, const int *dmem,
-                 const int *soff, const int *sj, const int *sw, const int *wts, uint64_t seed, double T0, double T1,
-                 double TR, double mix, long cycle) {
+                 const int *soff, const int *sj, const int *sw, const int *wts, int ns, const int *stoff, const int *scl,
+                 const int *gid, const int *goff, const int *gmem, const int *par, const int *lim, uint64_t seed,
+                 double T0, double T1, double TR, double mix, long cycle) {
     CS *S = calloc(1, sizeof(CS));
     S->n = n; S->R = R; S->W = W; S->D = D;
     S->toff = toff; S->tw = tw; S->td = td; S->ts = ts; S->tl = tl; S->tpen = tpen; S->roff = roff; S->rid = rid; S->rpen = rpen;
     S->uoff = uoff; S->uw = uw; S->ud = ud; S->us = us; S->ul = ul; S->trav = trav;
     S->m = m; S->dtype = dtype; S->dreq = dreq; S->dpen = dpen; S->dp1 = dp1; S->dp2 = dp2; S->doff = doff; S->dmem = dmem;
-    S->soff = soff; S->sj = sj; S->sw = sw;
+    S->aj = malloc(sizeof(int *) * n); S->aw = malloc(sizeof(int *) * n); S->an = malloc(sizeof(int) * n); S->acap = malloc(sizeof(int) * n);
+    for (int i = 0; i < n; i++) {
+        int d = soff[i + 1] - soff[i];
+        S->an[i] = d; S->acap[i] = d + 4;
+        S->aj[i] = malloc(sizeof(int) * S->acap[i]); S->aw[i] = malloc(sizeof(int) * S->acap[i]);
+        memcpy(S->aj[i], sj + soff[i], sizeof(int) * d); memcpy(S->aw[i], sw + soff[i], sizeof(int) * d);
+    }
+    S->ns = ns; S->stoff = stoff; S->gid = gid; S->goff = goff; S->gmem = gmem; S->par = par; S->lim = lim;
+    S->scl = malloc(sizeof(int) * (stoff[ns] + 1)); S->bscl = malloc(sizeof(int) * (stoff[ns] + 1)); S->cnt = calloc(n, sizeof(int));
+    memcpy(S->scl, scl, sizeof(int) * stoff[ns]); memcpy(S->bscl, scl, sizeof(int) * stoff[ns]);
+    for (int k = 0; k < stoff[ns]; k++) S->cnt[scl[k]]++;
+    S->sl = calloc(n, sizeof(int *)); S->sln = calloc(n, sizeof(int)); S->slcap = calloc(n, sizeof(int));
+    S->spos = malloc(sizeof(int) * (stoff[ns] + 1)); S->sst = malloc(sizeof(int) * (stoff[ns] + 1));
+    for (int s = 0; s < ns; s++) for (int k = stoff[s]; k < stoff[s + 1]; k++) { S->sst[k] = s; cs_slot(S, scl[k], k); }
+    S->smix = 0.3; S->swork = S->cwork = 1;
     S->wt = wts[0]; S->wr = wts[1]; S->wd = wts[2]; S->ws = wts[3];
     S->maxt = 1;
     for (int i = 0; i < n; i++) if (toff[i + 1] - toff[i] > S->maxt) S->maxt = toff[i + 1] - toff[i];
     long ws = S->wt + S->wr + S->wd + S->ws;
     tc_init(&S->c, n, 1, seed, T0 * ws, T1 * ws, TR * ws, mix, cycle);
     S->c.put = cs_put; S->c.lift = cs_lift; S->c.keep = cs_keep; S->c.restore = cs_restore; S->c.cross = cs_cross;
-    S->c.eject = cs_eject; S->c.move = cs_move; S->c.move2 = cs_swap; S->c.search = cs_search; S->c.book = cs_book;
+    S->c.eject = cs_eject; S->c.move = cs_step; S->c.move2 = cs_swap; S->c.search = cs_search; S->c.book = cs_book;
     S->cdoff = calloc(n + 1, sizeof(int));
     for (int k = 0; k < doff[m]; k++) S->cdoff[dmem[k] + 1]++;
     for (int i = 0; i < n; i++) S->cdoff[i + 1] += S->cdoff[i];
@@ -425,6 +557,10 @@ void pfa_cs_free(void *h) {
     CS *S = h;
     free(S->cdoff); free(S->cd); free(S->cdpos); free(S->rmoff); free(S->rm); free(S->rmn); free(S->rmpos); free(S->dval);
     free(S->ct); free(S->cr); free(S->buf);
+    for (int i = 0; i < S->n; i++) { free(S->aj[i]); free(S->aw[i]); }
+    free(S->aj); free(S->aw); free(S->an); free(S->acap); free(S->scl); free(S->bscl); free(S->cnt);
+    for (int i = 0; i < S->n; i++) free(S->sl[i]);
+    free(S->sl); free(S->sln); free(S->slcap); free(S->spos); free(S->sst);
     tc_free(&S->c); free(S);
 }
 
@@ -440,6 +576,7 @@ void pfa_cs_load(void *h, const int *T, const int *Rm) {
 long pfa_cs_work(void *h) { return ((Tc *)h)->work; }
 void pfa_cs_books(void *h, int64_t *out) { tc_books(h, out); }
 long pfa_cs_best(void *h, int *T, int *Rm) { return tc_best(h, T, Rm); }
+long pfa_cs_sections(void *h, int *out) { CS *S = h; memcpy(out, S->bscl, sizeof(int) * S->stoff[S->ns]); return S->c.beste; }
 long pfa_cs_slice(void *h, long left) { return tc_slice(h, left); }
 int pfa_cs_fold(void *h, const int *T, const int *Rm, long left) { return tc_fold(h, T, Rm, left); }
 
