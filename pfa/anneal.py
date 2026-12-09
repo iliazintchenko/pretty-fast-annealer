@@ -499,7 +499,7 @@ _lib.pfa_shop_tabu_win.restype = ctypes.c_int
 # the resource-constrained project (project.c): the bidirectional GA as one move of the loop
 _PJ = [ctypes.c_int, ctypes.c_int] + [_i32] * 7   # activities, resources, durations, requests, capacities, the CSR arcs
 _lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_double,
-                                       ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p,   # ..., alternatives (CSR)
+                                       ctypes.c_double, ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p,   # ..., alternatives (CSR)
                                        *[ctypes.c_void_p] * 3, ctypes.c_int, *[ctypes.c_void_p] * 3,
                                        ctypes.c_void_p]   # modes (CSR, tables), stock, first modes; time lags (n x n)
 _lib.pfa_project_new.restype = ctypes.c_void_p
@@ -7426,6 +7426,7 @@ PROJECT_PEAK = 50       # percent of children by the peak crossover (an import, 
 PROJECT_PMUT = 0.05     # the adjacent swap's probability at each position of a child
 PROJECT_SLACK = 0.5     # children first decoded relaxed (overload at a steered penalty), repaired by FBI: the target feasible share; 0 off
 PROJECT_BIAS = 1.0      # the initial lists by regret-based biased random sampling on the latest finish times, this exponent; 0 uniform
+PROJECT_DROP = 0.02     # a child whose first decode is above the population's worst by this share is dropped before FBI
 PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second; another value gives other results
 
 
@@ -7438,10 +7439,11 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     Activities may come in any order (relabelled topologically inside); a zero-duration source and sink are added where
     needed.
     The move is a genetic algorithm on precedence-feasible activity lists decoded by the serial schedule-generation
-    scheme, alternating forward and backward generations, with forward-backward improvement on every child (see the
-    README). A share of children (PROJECT_PEAK percent) come by the peak crossover instead (Valls et al. 2008, an
+    scheme, alternating forward and backward generations, with forward-backward improvement on every child kept (see
+    the README). A share of children (PROJECT_PEAK percent) come by the peak crossover instead (Valls et al. 2008, an
     import). The initial lists come by regret-based biased random sampling on the latest finish times (exponent
-    PROJECT_BIAS); survival keeps lists of distinct schedules. With PROJECT_SLACK > 0 a child's first decode is relaxed:
+    PROJECT_BIAS); survival keeps lists of distinct schedules. A child whose first decode is above the population's
+    worst by more than a share PROJECT_DROP is dropped before FBI. With PROJECT_SLACK > 0 a child's first decode is relaxed:
     an activity may start early by overloading a
     resource at a penalty steered toward that share of overload-free decodes, and FBI restores a feasible schedule. Below
     PROJECT_FIT schedules the population is fitted to the budget. It runs under the one loop in lanes,
@@ -7761,7 +7763,7 @@ class _Project:
 
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32
             h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), pop, PROJECT_PMUT, PROJECT_PEAK, slack,
-                                     PROJECT_BIAS, *av, *mv, lv)
+                                     PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 

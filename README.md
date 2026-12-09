@@ -399,12 +399,13 @@ left, the exchange reads the clock every 1024 steps.
 `pfa.project()` schedules a resource-constrained project, the makespan minimised, at the field's measure: a count of
 generated schedules. The state is an activity list decoded by the serial scheme; the move Hartmann's genetic algorithm
 (`project.c`, population `PROJECT_POP`, adjacent swaps at `PROJECT_PMUT`) with forward-backward improvement on every
-child and generations alternating direction. Below `PROJECT_FIT` schedules the population shrinks with the square root
-of the budget. `PROJECT_PEAK` percent of children come by Valls et al.'s peak crossover, an import: the father's
-window of highest resource use kept in his order, the rest in the mother's. The GA runs in lanes and ends at
-`num_steps` schedules, the critical-path bound or `target`. A new lane starts fresh, without the best, its lists drawn
-by regret-based biased sampling on the latest finish times (`PROJECT_BIAS`); survival keeps lists of distinct
-schedules. `PROJECT_UNIT` decodes are the nominal second, and the result depends on it.
+child kept and generations alternating direction. Below `PROJECT_FIT` schedules the population shrinks with the square
+root of the budget. `PROJECT_PEAK` percent of children come by Valls et al.'s peak crossover, an import: the father's
+window of highest resource use kept in his order, the rest in the mother's. The GA runs in lanes and ends at `num_steps`
+schedules, the critical-path bound or `target`. A new lane starts fresh, without the best, its lists drawn by
+regret-based biased sampling on the latest finish times (`PROJECT_BIAS`); survival keeps lists of distinct schedules. A
+child whose first decode is above the population's worst by more than a share `PROJECT_DROP` is dropped before its
+forward-backward improvement. `PROJECT_UNIT` decodes are the nominal second, and the result depends on it.
 
 ### 0-1 programs
 
@@ -829,6 +830,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
 | `BINARY_TARGET` | 0.2 | `binary_program()`'s penalty steered to this feasible share, with an infeasible pool |
 | `PROJECT_SLACK` | 0.5 | children decoded with resource overload at a steered penalty, then repaired |
+| `PROJECT_DROP` | 0.02 | a child first decoded above the population's worst by this share is dropped before FBI |
 | `PROJECT_FIT`, `PROJECT_PEAK` | 50,000, 50 | population fitted below this budget; peak crossover share (import) |
 
 The other settings, each described with its mechanism above: `K`, `W`, `STILL`, `PARTIAL`, `LOOP_TABLE`, `CANDIDATES`,

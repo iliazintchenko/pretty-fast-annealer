@@ -14,6 +14,8 @@
 //     start early by overloading a resource at a penalty (pj_rssgs); FBI, or the forward justification, then restores a
 //     feasible schedule; the penalty steered at each generation's end toward a share `slack` of relaxed decodes with
 //     no overload;
+//   - with drop > 0 (the plain project), a child whose first decode (forward, or backward and justified forward)
+//     exceeds the population's worst makespan by more than a share `drop` is dropped before FBI, its decodes counted;
 //   - survival: the best `pop` of parents and children with distinct schedules, children winning ties, at each
 //     generation's end and at each slice's end (on a partial generation: the result depends on where the loop cuts the
 //     slices);
@@ -346,6 +348,7 @@ typedef struct {
     int *L, *mk, *st, *fi, *pos, *idx, *tmp, *bestL; unsigned char *used;
     int *S, *S2, *lf; double *ru, alpha;          // each list's forward starts (S2 survival's copy), the utilisation profile
     double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
+    double drop;                                // a child's first decode above the worst by this share: dropped before FBI
     int *M, *D, *R, *tM, *tD, *tR, *bestM, *multi, *last, nmulti; long *nu;   // modes: each list's, its durations and requests
 } PjGA;
 
@@ -442,7 +445,7 @@ static void pj_lag_on(PjP *p, const int *lag) {
 }
 
 void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
-                      const int *sl, uint64_t seed, int pop, double pmut, int peak, double slack, double alpha,
+                      const int *sl, uint64_t seed, int pop, double pmut, int peak, double slack, double alpha, double drop,
                       const int *as, const int *al, const int *ms, const int *mdur, const int *mreq, int Kn, const int *mnr,
                       const int *stock, const int *m0, const int *lag) {
     PjGA *g = calloc(1, sizeof(PjGA));
@@ -475,6 +478,7 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
         for (int a = n - 1; a >= 0; a--) { g->lf[a] = T; for (int e = ss[a]; e < ss[a + 1]; e++) if (g->lf[sl[e]] - dur[sl[e]] < g->lf[a]) g->lf[a] = g->lf[sl[e]] - dur[sl[e]]; }
         free(ef);
     }
+    g->drop = as || ms || lag ? 0 : drop;
     g->slack = slack; g->lam = 2.0; g->cw = malloc(sizeof(double) * (g->p.H + 1));
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
     return g;
@@ -607,6 +611,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                     if (rng_unit(p->rs) < g->pmut && !pj_related(&pr, rc[q], rc[q + 1])) { int x = rc[q]; rc[q] = rc[q + 1]; rc[q + 1] = x; }
                 v = pj_back_child(g, rc, ch, g->slack > 0);
             }
+            if (g->drop > 0 && g->np == g->pop && v > g->mk[g->np - 1] * (1 + g->drop)) continue;
             if (p->count < cap) v = pj_fbi(p, ch, g->st, g->fi, v);
             memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
             g->mk[g->np + nc] = v; nc++;
