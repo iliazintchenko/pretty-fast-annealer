@@ -21,6 +21,7 @@ from .anneal import (
     gtsp,
     hfvrp,
     hypart,
+    kplex,
     locate,
     lop,
     maxsat,

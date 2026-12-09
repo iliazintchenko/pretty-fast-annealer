@@ -34,6 +34,7 @@
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, pfa_region_*()
 //   wcover.c               weighted vertex cover: exchange by score per weight, presolve, crossover by minimum cut
 //   clique.c               maximum weight clique: greedy bound and peeling, pfa_clique_reduce()
+//   kplex.c                maximum k-plex: the clique walk with missing counts, greedy bound and core peeling, pfa_kp_*()
 //   setcover_swap.c        unit-cost set cover: cover.c's two-stage exchange on rows, pfa_setcover_swap()
 //   swap_cold.c            exchanges: zero-temperature best-exchange tabu trajectory, pfa_swap_cold()
 //   maxsat.c               weighted partial Max-SAT: noSAT-MaxSATv3 local search, pfa_maxsat_run()
@@ -215,6 +216,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "cover_region.c"
 #include "wcover.c"
 #include "clique.c"
+#include "kplex.c"
 #include "maxsat.c"
 #include "cd.c"
 #include "cd_xor.c"

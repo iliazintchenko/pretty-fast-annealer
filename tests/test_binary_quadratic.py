@@ -61,4 +61,19 @@ for label, kw in (("shape", dict(Q=Q[:5, :5])), ("bounds", dict(Q=Q, bounds=(np.
     except ValueError:
         pass
 print("refusals: Q of the wrong shape, Q with integer bounds")
+rng = np.random.default_rng(12)   # cpu_limit spent by the setup: the first descent is returned, flagged
+n = 400
+P = np.triu(rng.integers(1, 101, (n, n)) * (rng.random((n, n)) < 0.5))
+w = rng.integers(1, 51, n)
+rows = [(np.arange(n), w, "<=", int(w.sum() // 3))]
+b = {}
+cost, x, _ = pfa.binary_program(np.zeros(n), rows, Q=-P, cpu_limit=1e-9, books=b)
+assert b["late_setup"] and cost is not None and cost < 0 and int(w @ x) <= rows[0][3], (b.get("late_setup"), cost)
+b2 = {}
+pfa.binary_program(np.zeros(n), rows, Q=-P, cpu_limit=5.0, num_steps=2_000_000, books=b2)
+assert "late_setup" not in b2
+c = -rng.integers(1, 50, 30).astype(float)   # a linear program whose zero start is infeasible: a cover row
+cost, x, _ = pfa.binary_program(c, [(np.arange(30), np.ones(30), ">=", 5), (np.arange(30), rng.integers(1, 9, 30), "<=", 60)], cpu_limit=1e-9, books=b)
+assert b["late_setup"] and cost is not None and x.sum() >= 5, cost
+print("cpu_limit spent in the setup: the first descent returned, feasible, flagged late_setup; a normal limit not flagged")
 print("ok: every test passed")

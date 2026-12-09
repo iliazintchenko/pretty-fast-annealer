@@ -475,6 +475,11 @@ _bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D], _V), *_WALK, ("be
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
 _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
+# maximum k-plex (kplex.c): the clique walk with missing counts, the reductions
+_bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
+      ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
+      ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32], ctypes.c_int),
+      ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
 # two-dimensional bin packing (binpack2d.c on perm.c): a walk of skyline decodes of an order in K bins, items left out weighted
 _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("place", [_V, _i32, _I, _i32], _I))
@@ -4886,6 +4891,92 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
     return L, x
 
 
+KPLEX_STARTS = 32     # greedy k-plexes grown for the reductions' bound, from the vertices of highest core number
+KPLEX_LANES = 1       # 1: fresh walks open as lanes of the loop
+KPLEX_UNIT = 1.2e9    # counted work (adjacency entries and members read) in the loop's nominal second, about one CPU second
+
+
+def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
+          cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Maximum k-plex: the largest vertex set in which every member is adjacent to all but at most k - 1 other members
+    (k = 1: a maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the largest index).
+    The reductions grow greedy k-plexes from the KPLEX_STARTS vertices of highest core number (size L) and peel every
+    vertex of degree below L + 1 - k, which lies in no larger k-plex; on the kernel left, clique()'s walk with the
+    missing counts priced in (kplex.c: adds, swaps and drops, a vertex addable when it misses at most k - 1 members and
+    meets every member already missing k - 1) runs under the loop, fresh walks as lanes (KPLEX_LANES), until num_steps
+    of counted work, cpu_limit seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
+    checked to be a k-plex. books gets "kplex" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
+    """
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
+        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
+    if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 1:
+        raise ValueError("k must be an integer >= 1")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()):
+        raise ValueError("vertices must exceed every index")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    e = _edges(edges)
+    off, adj = _kp_csr(V, e[:, 0], e[:, 1])
+    g = np.random.default_rng(seed)
+    keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
+    L = int(_lib.pfa_kp_reduce(V, int(k), off, adj, KPLEX_STARTS, int(g.integers(1, 2**63)), keep, best))
+    x = np.zeros(V, dtype=np.int32)
+    x[best[:L]] = 1
+    K = np.flatnonzero(keep)
+    nk = len(K)
+    if books is not None:
+        books["kplex"] = (V, nk, L)
+    if nk > L:
+        pos = np.full(V, -1, dtype=np.int64)
+        pos[K] = np.arange(nk)
+        pu, pv = pos[e[:, 0]], pos[e[:, 1]]
+        inner = (pu >= 0) & (pv >= 0)
+        koff, kadj = _kp_csr(nk, pu[inner], pv[inner])
+        hs, owns = [], []
+
+        def kbest(h):
+            bx = np.empty(nk, dtype=np.int32)
+            _lib.pfa_kp_best(h, bx)
+            return -int(bx.sum()), bx
+
+        def lane(i):   # a walk of its own seed
+            h = _lib.pfa_kp_open(nk, int(k), koff, kadj, int(g.integers(1, 2**63)))
+            return _lane("kp", hs, owns, h, kbest)
+
+        log = {}
+        try:
+            eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
+                            lanes=lane if KPLEX_LANES else None, **_clock(KPLEX_UNIT, cpu_limit, t0))
+        finally:
+            for h in hs:
+                _lib.pfa_kp_close(h)
+        if xb is not None and -int(eb) > L:
+            x[:] = 0
+            x[K[np.asarray(xb) != 0]] = 1
+            L = int(x.sum())
+        if books is not None:
+            books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+    m = np.flatnonzero(x)   # the check: every member misses at most k - 1 others
+    inS = x.astype(bool)
+    deg_in = np.array([int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m], dtype=np.int64)
+    if len(m) != L or (len(m) - 1 - deg_in > k - 1).any():
+        raise RuntimeError("the best set is not a k-plex")
+    return L, x
+
+
+def _kp_csr(V, u, v):
+    """Both directions of the edges (u[i], v[i]) as CSR over V vertices, each list sorted: (offsets, neighbours)."""
+    a = np.concatenate([np.asarray(u, dtype=np.int64), np.asarray(v, dtype=np.int64)])
+    b = np.concatenate([np.asarray(v, dtype=np.int64), np.asarray(u, dtype=np.int64)])
+    o = np.lexsort((b, a))
+    off = np.zeros(V + 1, dtype=np.int64)
+    np.add.at(off, a + 1, 1)
+    return np.cumsum(off), np.ascontiguousarray(b[o], dtype=np.int32)
+
+
 def _clique_csr(V, u, v):
     """Both directions of the edges (u[i], v[i]) as CSR over V vertices: (offsets, neighbours)."""
     off, adj = np.empty(V + 1, dtype=np.int64), np.empty(2 * len(u), dtype=np.int32)
@@ -6846,6 +6937,7 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     return pen, x.reshape(N, D).astype(np.int64)
 
 
+BINARY_GRACE = 17_587_500   # counted work run past cpu_limit when the setup alone outlasts it (a sixteenth of BINARY_UNIT)
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)
 BINARY_SENSES = {"<=": 0, ">=": 1, "=": 2}
 BINARY_TARGET = 0.2     # > 0: on assignment structure the kick is a descent under an excess-load penalty adapted towards this share of feasible results
@@ -6927,7 +7019,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
     or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
-    "lanes" (searches opened); "steps", "over" and "dives" are the best lane's.
+    "lanes" (searches opened), and "late_setup" True only when cpu_limit passed before the search began (the first lane then
+    runs BINARY_GRACE counted work past it, so its first descent is returned, and no loop); "steps", "over" and "dives" are the best lane's.
     """
     t0 = time.process_time()   # cpu_limit counts the whole call
     problem = _Binary(c, rows, bounds, continuous, Q)
@@ -7061,8 +7154,14 @@ class _Binary:
             first = lane(0)
             books, lanes = {}, BINARY_LANES and not self.scope
             clk = _clock(BINARY_UNIT, cpu_limit, t0); cpu = clk.pop("end")
-            _, j = _drive((np.inf, 0, clocks[0]), [first], num_steps, None, books=books, **clk,
-                          end=lambda: cpu() or any(_lib.pfa_mip01_info(g, None) != 0 for g in hs), lanes=(lambda k: [lane(k)]) if lanes else None)
+            late = bool(cpu_limit > 0 and cpu())   # the limit passed in the setup: one short slice past it, no loop
+            if late:
+                _lib.pfa_mip01_deadline(hs[0], 0.0)
+                clocks[0] = int(_lib.pfa_mip01_slice(hs[0], clocks[0] + min(int(num_steps), BINARY_GRACE)))
+                books["log"], j = [], 0
+            else:
+                _, j = _drive((np.inf, 0, clocks[0]), [first], num_steps, None, books=books, **clk,
+                              end=lambda: cpu() or any(_lib.pfa_mip01_info(g, None) != 0 for g in hs), lanes=(lambda k: [lane(k)]) if lanes else None)
             h = hs[j]
             best = _lib.pfa_mip01_best(h, x.ctypes.data)
             raw = _lib.pfa_mip01_bound(h)
@@ -7074,6 +7173,8 @@ class _Binary:
         info = dict(over=bool(out[0]), steps=int(out[1]), work=int(out[2]) if len(hs) == 1 else sum(clocks), falls=len(books["log"]),
                     lanes=len(hs), bound_raw=raw, dive_used=bool(out[4]),
                     dives=[(int(out[7 + 3 * k]), int(out[8 + 3 * k]), int(out[9 + 3 * k])) for k in range(dives)])
+        if late:
+            info["late_setup"] = True
         bound = None if raw == -np.inf else int(np.ceil(raw - 1e-6))
         if best == np.inf:
             return None, None, bound, info

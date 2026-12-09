@@ -593,6 +593,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   exceeds a target one below the best width): a kick replays the order up to a step before a vertex over the target
   and rebuilds from there by min fill; lanes under the loop. The run ends at the degeneracy bound; both budgets are
   read inside every pass.
+- `pfa.kplex(edges, k, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum k-plex (each member may miss up to
+  k-1 others): greedy k-plexes from the highest-core vertices peel the graph to the matching core, then `clique()`'s
+  add/swap/drop walk with each vertex's missing count priced in, fresh walks as lanes.
 - `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per vertex, for
   an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
 - `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run
