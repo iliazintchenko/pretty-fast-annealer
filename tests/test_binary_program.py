@@ -149,7 +149,9 @@ k2, x2, b2 = pfa.binary_program(-v, knap, num_steps=20_000_000, seed=1)
 cols = [sorted(r.choice(15, int(r.integers(2, 5)), replace=False).tolist()) for _ in range(80)] + [[i] for i in range(15)]
 part = [([j for j, s in enumerate(cols) if i in s], [1] * sum(i in s for s in cols), "=", 1) for i in range(15)]
 cp = np.array([len(s) * 10 + int(r.integers(0, 9)) for s in cols])
-k3, x3, b3 = pfa.binary_program(cp, part, num_steps=20_000_000, seed=1)
+bk = {}
+k3, x3, b3 = pfa.binary_program(cp, part, num_steps=20_000_000, seed=1, books=bk)
+assert bk["path"] == "partition" and anneal._Binary(cp, part).partition() and not anneal._Binary(cc, cover).partition()
 for lab, (cst, xx, bb, C, R) in {"cover": (k1, x1, b1, cc, cover), "knapsack": (k2, x2, b2, -v, knap), "set partitioning": (k3, x3, b3, cp, part)}.items():
     assert bb is None and xx is not None and feasible(C, R, xx) == cst, lab
     assert not anneal._Binary(C, R).scope, lab
@@ -231,7 +233,7 @@ pool = [[0, 1], [1, 2], [0, 2, 3], [1, 3]]   # elements 0-3: no exact cover
 part = [([j for j, s_ in enumerate(pool) if i in s_], [1] * sum(i in s_ for s_ in pool), "=", 1) for i in range(4)]
 bk2 = {}
 r2 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=bk2)
-assert r2 == (None, None, None) and bk2["work"] >= 2_000_000
+assert r2 == (None, None, None) and bk2["work"] >= 2_000_000 and bk2["path"] == "partition"
 print(f"nothing feasible: (None, None, None) and the work spent, {bk['work']} and {bk2['work']} counts (a pool with no exact cover)")
 
 # small budgets: the dives fitted to the room left to half the run, so the run ends within 1 % of its budget (a step

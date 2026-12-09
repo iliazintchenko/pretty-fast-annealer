@@ -12,7 +12,8 @@
 //     feasible), tight moves over one random violated row (250);
 //   - the score: per row of the variable, +2w for a row it satisfies, -2w for one it breaks, +-w for a violated row's
 //     gap, +-2w on the objective once feasible (with par[6], off assignment structure, PFA's: +-2w times the cost change
-//     in units of the mean |cost|, rounded up); ties by a bonus (w where the move beats the best) and then by age;
+//     in units of the mean |cost|, rounded up; with par[14] on 0-1 programs, PFA's: each row's term times the violation the move
+//     ends, makes or moves, in units of the row's mean |coefficient|, rounded up); ties by a bonus (w where the move beats the best) and then by age;
 //   - tabu: a variable moved up may not move down for 4 + rng() % 7 steps, and the reverse;
 //   - restart from the best (weights back to 1) after 1e6 steps without a new best.
 //   PFA's, for integer variables (bounds lo, up per variable; 0-1 everywhere is the 0-1 program, unchanged): every move
@@ -142,7 +143,7 @@ typedef struct {
     int *lcap, dk_done, dk_n, ndive; double lbest; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
                                             // non-integral model) the rows touched recomputed every `period` moves
-    double par[14]; double omag; size_t rs;   // rs: the step of the last restart   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
+    double par[15]; double omag, *rmag; size_t rs;   // rs: the step of the last restart   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
     int *pc, *pw, *pa, *pl, *ip, ipn; double lam, lam0, *ipv;   // costs, weights (job by agent), assignment, loads, the infeasible pool
     double *lo, *up; unsigned char *cont; int gen; double *jq;   // the variables' bounds; gen: some variable not 0-1 (the general moves on); the jump's scratch
     int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
@@ -449,7 +450,11 @@ static void mp_score(MpS *s, size_t v, double d) {
         } else {
             double na = s->act[c] + co * d, pg = s->act[c] - s->cst[c], ng = na - s->cst[c];
             int ps = pg <= MP_FEAS, ns = ng <= MP_FEAS;
-            if (!ps && ns) sc += w2; else if (ps && !ns) sc -= w2;
+            if (s->rmag) {   // par[14]: each term times the violation it ends, makes or moves, in units of the row's mean |coefficient|
+                double r = s->rmag[c];
+                if (!ps && ns) sc += w2 * (long)ceil(pg / r - 1e-9); else if (ps && !ns) sc -= w2 * (long)ceil(ng / r - 1e-9);
+                else if (!ps && !ns) sc += (ng < pg ? w : -w) * (long)ceil(fabs(ng - pg) / r - 1e-9);
+            } else if (!ps && ns) sc += w2; else if (ps && !ns) sc -= w2;
             else if (!ps && !ns) sc += ng < pg ? w : -w;
         }
     }
@@ -1163,7 +1168,7 @@ static int mp_iterate(MpS *s) {
 // (coefficients, none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a
 // row (anneal.py checks it all). par: the steered penalty's target share (0: off), infeasible pool, repaired share,
 // crossover share, rate (mp_pkick, mp_gkick), the share of KICKs kept, the objective's scale, the jump (1: in the easy and tight moves, 2: the easy only, 0: none),
-// the stall, the kick, the restart on 0-1 programs, the weights at the restart, the dependent variables' row limit. lo, up: the
+// the stall, the kick, the restart on 0-1 programs, the weights at the restart, the dependent variables' row limit, the tabu walk, the rows' scale. lo, up: the
 // variables' bounds (+-inf allowed; 0-1 everywhere: the 0-1 program). quad: a quadratic objective, cost x + x P x / 2, P's row v
 // qb[v]..qb[v+1) of qc (variables) and qv (couplings), symmetric, no diagonal (0-1 variables only). scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
 // whose tenth and half bound the dives. stop_at: the run stops when its best is at or below it (-inf: never, until a
@@ -1172,7 +1177,7 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
                     const double *cost, const double *lo, const double *up, const unsigned char *cont, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par,
                     int quad, const int *qb, const int *qc, const double *qv) {
     MpS *s = calloc(1, sizeof(MpS));
-    for (int i = 0; i < 14; i++) s->par[i] = par[i];
+    for (int i = 0; i < 15; i++) s->par[i] = par[i];
 #define MP_INOBJ(v) (cost[v] != 0 || (quad && qb[(v) + 1] > qb[v]))   // a variable of row 0: a cost, or a coupling
     size_t nobj = 0, neq = 0; for (int v = 0; v < n; v++) nobj += MP_INOBJ(v);
     for (int r = 0; r < m; r++) neq += sense[r] == 2;
@@ -1242,6 +1247,11 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     if (!scope && s->par[6] > 0 && nobj) { double t = 0; for (size_t q = 0; q < nobj; q++) t += fabs(s->cc[q]);
         if (quad) for (int q = 0; q < qb[n]; q++) t += fabs(qv[q]) / 4;   // a coupling at half its weight, half the variables at 1
         s->omag = t / (double)nobj; }
+    if (!scope && !s->gen && s->par[14] > 0) {   // 0-1 programs: each row's mean |coefficient|, rounded, at least 1 (the violation's unit in the score)
+        s->rmag = malloc(nc * sizeof(double)); s->rmag[0] = 1;
+        for (c = 1; c < nc; c++) { double t = 0; for (size_t q = s->cb[c]; q < s->cb[c + 1]; q++) t += fabs(s->cc[q]);
+            t = round(t / (double)(s->cb[c + 1] - s->cb[c])); s->rmag[c] = t < 1 ? 1 : t; }
+    }
     s->m1 = 1 + (size_t)m;
     if (s->par[12] > 0) {   // the dependent variables: continuous, in 1 .. par[12] rows
         s->dep = calloc(n, 1); s->hasdep = calloc(n, 1); s->db = calloc(nc + 1, sizeof(size_t));
@@ -1327,7 +1337,7 @@ void pfa_mip01_free(void *h) {
                  s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
                  s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
                  s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact, s->lo, s->up, s->jq, s->cont,
-                 s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->qb, s->qc, s->qv, s->c0, s->gg, s->tb, s->tbx};
+                 s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->qb, s->qc, s->qv, s->c0, s->gg, s->tb, s->tbx, s->rmag};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(s);
 }

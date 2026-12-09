@@ -8134,6 +8134,8 @@ BINARY_SIGNS = 1        # 1: off assignment structure, a "<=" or ">=" row of neg
 BINARY_LANES = 1        # 1: off assignment structure the search runs in lanes, each a fresh search of its own seed, opened by the loop; 0: one
 BINARY_SCALE = 1        # 1: off assignment structure the objective's term in Local-MIP's score is scaled by the cost change in units of the
                         # mean |cost| (rounded up); 0: its sign alone, as Local-MIP
+BINARY_ROWS = 1         # 1: on 0-1 programs off assignment structure a row's term in the score is scaled by the violation the move ends, makes or moves,
+                        # in units of the row's mean |coefficient| (rounded up); 0: Local-MIP's counts alone
 BINARY_STALL = -2       # with a variable outside 0-1, once feasible: steps without a new best before the walk restarts from the best,
                         # > 0 that many, < 0 -this times the steps the last restart took to its last best (at least 1000); 0: Local-MIP's 1e6
 BINARY_KICKS = 103      # at such a restart, k random moves (a variable of a random row flipped or moved one unit); 100 + k: k ejections
@@ -8146,6 +8148,10 @@ BINARY_DEPEND = 4       # > 0: a continuous variable in at most this many of the
                         # best response after every move of a variable sharing a row with it, the move scored with the responses; 0: off
 
 
+BINARY_PARTITION = 1    # 1: a 0-1 program whose every row is "=" 1 over unit coefficients, costs non-negative integers, is set partitioning:
+                        # solved by setpartition() (the partial form, rows left out weighted); 0: Local-MIP's search
+
+
 BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, the descent of the steered penalty is a tabu walk over
                         # flips and swaps of candidates, ended this many steps after its last new best (mip01.c's pg_tabu); 0: the descent
 
@@ -8153,7 +8159,7 @@ BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, 
 def _binary_switches():
     """the kernel's switches, in mip01.c's order"""
     return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP, BINARY_STALL, BINARY_KICKS,
-                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND, BINARY_TABU], dtype=np.float64)
+                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND, BINARY_TABU, BINARY_ROWS], dtype=np.float64)
 
 
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
@@ -8186,7 +8192,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     With BINARY_LANES, off assignment structure, the loop opens lanes, each a fresh search of its own seed from the zero
     start, when the newest has gone as long without a fall of its own as it took to reach its last; the best of all is returned.
     With BINARY_SCALE, off assignment structure, the objective's term in the score is the cost change in units of the mean
-    |cost| (Local-MIP's counts only its sign).
+    |cost| (Local-MIP's counts only its sign). With BINARY_PARTITION a program whose every row is "=" 1 over unit coefficients,
+    costs non-negative integers, is solved by setpartition() (books "path" "partition", "work" its counted work; no bound).
+    With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
+    makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
     seed and the budget; cpu_limit > 0 also ends it after that many seconds of process CPU, counted from the call and read inside the kernel's slices. The dives run between a tenth and a half of num_steps: the first at the first descent's end
     past a tenth, none past half, each one's subgradients fitted to the room left to half. seed: 0 to 2^32 - 1.
@@ -8206,6 +8215,16 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     """
     t0 = time.process_time()   # cpu_limit counts the whole call
     problem = _Binary(c, rows, bounds, continuous, Q)
+    if BINARY_PARTITION and problem.partition():
+        b = {}
+        cost, x = setpartition([problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)], problem.cost.astype(np.int64),
+                               columns=problem.n, num_steps=int(num_steps), seed=seed, cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0, books=b)
+        if books is not None:
+            books.update(b, path="partition", work=b.get("spent", 0))   # no spent when a row has no column
+        if x is None:
+            return None, None, None
+        problem.check(x)
+        return cost, x.astype(np.int64), None
     cost, x, bound, info = problem.run(int(num_steps), seed, target, cpu_limit, t0)
     if books is not None:
         books.update(info, path="assignment" if problem.scope else "general")
@@ -8275,6 +8294,11 @@ class _Binary:
             neg = (np.bincount(row, weights=self.rv > 0, minlength=self.m) == 0) & (self.sense != 2)   # every coefficient below 0
             self.kernel = (np.where(neg[row], -self.rv, self.rv), np.where(neg, 1 - self.sense, self.sense).astype(np.int32),
                            np.where(neg, -self.rhs, self.rhs), cost)
+
+    def partition(self):
+        """set partitioning: every variable 0-1, no Q, every row "=" 1 over unit coefficients, every cost a non-negative integer"""
+        return bool(self.binary and self.Q is None and self.m and np.all(self.sense == 2) and np.all(self.rhs == 1) and np.all(self.rv == 1)
+                    and np.all(self.cost >= 0) and np.all(self.cost == np.floor(self.cost)) and np.all(self.cost < 2**53))
 
     def _assignment(self):
         """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1
