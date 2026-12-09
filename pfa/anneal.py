@@ -10530,9 +10530,9 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     judged on its maximum, and on its minimum when end_min); per assignment outside [min_total, max_total] (history
     included); per working weekend over max_weekends; per weekend worked on one day only when complete_weekends; per
     shift-off request met (requests: k x 3 (nurse, day, shift or -1 for any)). A walk starts greedily (each minimum filled
-    by the free nurses with the fewest assignments) and anneals over one nurse's day to a drawn (shift, skill) or off and,
-    with share RO_SWAP, the swap of a block of 1-7 days between two nurses; a missing minimum cover is the partial form
-    (a large weight; the best has none). Cycles, lanes and the fold as timetable()'s. num_steps is the budget in counted
+    by the free nurses with the fewest assignments) and anneals over one nurse's run of 1-4 days (one day half the time)
+    to a drawn (shift, skill) or off and, with share RO_SWAP, the swap of a block of 1-7 days between two nurses; a
+    missing minimum cover is the partial form (a large weight; the best has none). Cycles, lanes and the fold as timetable()'s. num_steps is the budget in counted
     work; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the penalty
     reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1 off; the penalty recomputed.
     """

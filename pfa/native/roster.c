@@ -5,9 +5,9 @@
 // each nurse's runs of working days, days off and one shift type against their bounds (history before day 0, runs
 // that reach the last day judged on their maximum only unless asked), total assignments and working weekends against
 // the contract, incomplete weekends and shift-off requests. A nurse's own terms are recomputed over her row (days are
-// few), the cover terms per (day, shift, skill). Moves: one nurse's day to a drawn (shift, skill) or off; the swap of
-// a block of days between two nurses (cover unchanged), annealed in cycles (timetabling.c's walk); the fold copies a
-// drawn half of the rows of another roster at the start of a cycle. pfa_ro_*().
+// few), the cover terms per (day, shift, skill). Moves: one nurse's run of 1-4 days to a drawn (shift, skill) or off;
+// the swap of a block of days between two nurses (cover unchanged), annealed in cycles (timetabling.c's walk); the fold
+// copies a drawn half of the rows of another roster at the start of a cycle. pfa_ro_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -114,23 +114,23 @@ static void ro_set_row(RO *S, int n, const int *row) {   // the row becomes `row
 
 static void ro_keep(void *h) { RO *S = h; tc_keep(&S->c, S->miss == 0, S->soft); }
 
-// one nurse's day to a drawn (shift, skill) of hers or off
+// one nurse's run of 1-4 consecutive days (one day half the time) to a drawn (shift, skill) of hers or off
 static void ro_change(void *h) {
     RO *S = h;
-    int n = rng_below(&S->c.rng, S->N), d = rng_below(&S->c.rng, S->D), *x = S->x + (long)n * S->D;
-    int k = rng_below(&S->c.rng, S->nopt[n] + 1), v = k == S->nopt[n] ? -1 : S->opts[(long)n * S->S * S->K + k], old = x[d];
-    if (v == old || !ro_ok(S, n, d, v)) return;
+    int n = rng_below(&S->c.rng, S->N), d0 = rng_below(&S->c.rng, S->D), *x = S->x + (long)n * S->D;
+    int L = rng_below(&S->c.rng, 2) ? 1 : 1 + rng_below(&S->c.rng, 4), d1 = d0 + L > S->D ? S->D : d0 + L;
+    int k = rng_below(&S->c.rng, S->nopt[n] + 1), v = k == S->nopt[n] ? -1 : S->opts[(long)n * S->S * S->K + k], same = 1, *old = S->tmp;
+    for (int d = d0; d < d1; d++) { old[d] = x[d]; same &= x[d] == v; }
+    if (same) return;
+    for (int d = d0; d < d1; d++) x[d] = v;
+    if (!ro_ok(S, n, d0, v) || !ro_ok(S, n, d1 - 1, v)) { for (int d = d0; d < d1; d++) x[d] = old[d]; return; }
     double e0 = ro_energy(S);
     long r0 = S->rc[n];
-    if (old >= 0) ro_cov(S, d, old, -1);
-    x[d] = v;
-    if (v >= 0) ro_cov(S, d, v, 1);
+    for (int d = d0; d < d1; d++) if (old[d] != v) { if (old[d] >= 0) ro_cov(S, d, old[d], -1); if (v >= 0) ro_cov(S, d, v, 1); }
     long r = ro_row(S, n);
     S->soft += r - r0; S->rc[n] = r;
     if (tc_accept(&S->c, ro_energy(S) - e0)) { S->c.accepted++; ro_keep(S); return; }
-    if (v >= 0) ro_cov(S, d, v, -1);
-    x[d] = old;
-    if (old >= 0) ro_cov(S, d, old, 1);
+    for (int d = d0; d < d1; d++) if (old[d] != v) { if (v >= 0) ro_cov(S, d, v, -1); x[d] = old[d]; if (old[d] >= 0) ro_cov(S, d, old[d], 1); }
     S->soft += r0 - r; S->rc[n] = r0;
 }
 
