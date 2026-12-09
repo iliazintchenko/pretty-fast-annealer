@@ -25,6 +25,10 @@
 // handle's own (xorshift), so two runs in one process share nothing. The activities must be labelled in a
 // topological order (anneal.py relabels them) and the first and the last of every list must be fixed: a unique
 // source and a unique sink (anneal.py adds them where the project has none), at least three activities.
+// Alternatives (as, al: CSR, NULL none): an activity with a list holds one unit of one listed resource over its run
+// (the multi-skill project: workers of capacity 1, each able to do some activities); the SGS gives it the listed
+// resource free earliest, ties to the one left least idle just before, then the first listed; the decoder clears only
+// the cells it wrote; no relaxed decodes (slack 0).
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -38,21 +42,27 @@ typedef struct {
     long count;                       // schedules generated
     long work;                        // counted work
     uint64_t *rs;                     // the generator's state (the handle's; shared by the reversed project's copy)
+    const int *as, *al;               // alternatives, CSR (NULL: none)
+    int *res;                         // n: the resource each activity with alternatives holds
 } PjP;
 
 static inline uint64_t pj_rnd(PjP *p) { uint64_t r = *p->rs; r ^= r >> 12; r ^= r << 25; r ^= r >> 27; *p->rs = r; return r * 2685821657736338717ULL; }
 static inline int pj_below(PjP *p, int m) { return (int)((pj_rnd(p) >> 33) % (uint64_t)m); }
 
 // The serial SGS over `list` on the graph whose "before" sets are (bs, bl); start[] and finish[] out; the makespan.
+static int pj_alt(PjP *p, int a, int es, int d);
+
 static int pj_ssgs(PjP *p, const int *list, const int *bs, const int *bl, int *start, int *finish) {
     int n = p->n, K = p->K, H = p->H, mk = 0;
-    memset(p->use, 0, sizeof(int) * K * (H + 1));
+    if (!p->as) memset(p->use, 0, sizeof(int) * K * (H + 1));
     for (int i = 0; i < n; i++) {
         int a = list[i], es = 0, d = p->dur[a];
         for (int e = bs[a]; e < bs[a + 1]; e++) if (finish[bl[e]] > es) es = finish[bl[e]];
         p->work += 1 + (bs[a + 1] - bs[a]);
         int t = es;
-        if (d > 0) {
+        if (p->as && p->as[a + 1] > p->as[a]) {
+            t = pj_alt(p, a, es, d);
+        } else if (d > 0) {
             for (;;) {
                 int bad = -1;
                 for (int tau = t; tau < t + d && bad < 0; tau++)
@@ -67,8 +77,38 @@ static int pj_ssgs(PjP *p, const int *list, const int *bs, const int *bl, int *s
         }
         start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
     }
-    p->count++; p->work += K * (H + 1);   // the profile cleared
+    p->count++;
+    if (!p->as) p->work += K * (H + 1);   // the profile cleared
+    else for (int a = 0; a < n; a++) {   // the cells written cleared
+        for (int k = 0; k < K; k++)
+            if (p->as[a + 1] > p->as[a] ? k == p->res[a] : p->req[a * K + k] != 0) {
+                memset(p->use + k * (H + 1) + start[a], 0, sizeof(int) * p->dur[a]); p->work += 1 + p->dur[a];
+            }
+    }
     return mk;
+}
+
+// An activity with alternatives at its earliest start from es at which one listed resource has a free unit over
+// [t, t + d); that resource (on a tie the least idle before t, then the first listed) into res[a], the unit taken;
+// the start returned.
+static int pj_alt(PjP *p, int a, int es, int d) {
+    int H = p->H, bt = 1 << 30, bk = -1, bg = 0;
+    for (int e = p->as[a]; e < p->as[a + 1]; e++) {
+        int k = p->al[e], c = p->cap[k], *u = p->use + k * (H + 1), t = es;
+        for (int tau = t; tau < t + d && t <= bt; tau++) {
+            p->work++;
+            if (u[tau] >= c) t = tau + 1;
+        }
+        if (t > bt) continue;
+        int g = 0;   // the idle time it leaves before t, the least kept on a tie
+        while (t - g - 1 >= 0 && u[t - g - 1] < c && (t < bt || g < bg)) g++;
+        p->work += g;
+        if (t < bt || g < bg) { bt = t; bk = k; bg = g; }
+    }
+    int *u = p->use + bk * (H + 1);
+    for (int tau = bt; tau < bt + d; tau++) u[tau]++;
+    p->work += d; p->res[a] = bk;
+    return bt;
 }
 
 // The relaxed serial SGS: as pj_ssgs, but an activity may start before its earliest resource-feasible start t* at the
@@ -235,7 +275,8 @@ static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, 
     if (fm < 2) { memcpy(child, m, sizeof(int) * n); return; }
     for (int t = 0; t < fm; t++) ru[t] = 0;
     for (int a = 0; a < n; a++) {
-        double r = 0; for (int k = 0; k < K; k++) r += (double)p->req[a * K + k] / p->cap[k];
+        double r = p->as && p->as[a + 1] > p->as[a];   // an activity with alternatives holds one unit
+        for (int k = 0; k < K; k++) r += (double)p->req[a * K + k] / p->cap[k];
         for (int t = fs[a]; t < fs[a] + p->dur[a]; t++) ru[t] += r;
         p->work += 1 + p->dur[a] + K;
     }
@@ -250,11 +291,12 @@ static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, 
 }
 
 void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
-                      const int *sl, uint64_t seed, int pop, double pmut, int peak, double slack, double alpha) {
+                      const int *sl, uint64_t seed, int pop, double pmut, int peak, double slack, double alpha,
+                      const int *as, const int *al) {
     PjGA *g = calloc(1, sizeof(PjGA));
-    g->p = (PjP){n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &g->rs};
+    g->p = (PjP){n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &g->rs, as, al, malloc(sizeof(int) * n)};
     for (int a = 0; a < n; a++) g->p.H += dur[a];
-    g->p.use = malloc(sizeof(int) * K * (g->p.H + 1));
+    g->p.use = calloc((size_t)K * (g->p.H + 1), sizeof(int));
     g->pop = pop; g->pmut = pmut; g->peak = peak; g->best = 1 << 30;
     g->L = malloc(sizeof(int) * n * pop * 2); g->mk = malloc(sizeof(int) * pop * 2); g->st = malloc(sizeof(int) * n); g->fi = malloc(sizeof(int) * n);
     g->pos = malloc(sizeof(int) * n); g->idx = malloc(sizeof(int) * pop * 2); g->tmp = malloc(sizeof(int) * n * pop); g->bestL = malloc(sizeof(int) * n);
@@ -271,7 +313,11 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
     return g;
 }
-void pfa_project_free(void *h) { PjGA *g = h; free(g->p.use); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos); free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw); free(g->lf); free(g); }
+void pfa_project_free(void *h) {
+    PjGA *g = h; free(g->p.use); free(g->p.res); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos);
+    free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw);
+    free(g->lf); free(g);
+}
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
 
@@ -392,7 +438,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
 // critical path backward, is least) into list, decoded once into start; the makespan returned, the decode's counted
 // work into *work (one schedule, counted by the caller).
 int pfa_project_first(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
-                      const int *sl, int *list, int *start, long *work) {
+                      const int *sl, const int *as, const int *al, int *list, int *start, long *work) {
     int *ef = malloc(sizeof(int) * n), *lf = malloc(sizeof(int) * n), *np = malloc(sizeof(int) * n), *done = calloc(n, sizeof(int)), T = 0;
     for (int a = 0; a < n; a++) { ef[a] = 0; for (int e = ps[a]; e < ps[a + 1]; e++) if (ef[pl[e]] > ef[a]) ef[a] = ef[pl[e]]; ef[a] += dur[a]; if (ef[a] > T) T = ef[a]; }
     for (int a = n - 1; a >= 0; a--) { lf[a] = T; for (int e = ss[a]; e < ss[a + 1]; e++) if (lf[sl[e]] - dur[sl[e]] < lf[a]) lf[a] = lf[sl[e]] - dur[sl[e]]; }
@@ -405,21 +451,22 @@ int pfa_project_first(int n, int K, const int *dur, const int *req, const int *c
     }
     free(ef); free(lf); free(np); free(done);
     uint64_t r = 1;
-    PjP p = {n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &r};
+    PjP p = {n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &r, as, al, malloc(sizeof(int) * n)};
     for (int a = 0; a < n; a++) p.H += dur[a];
-    p.use = malloc(sizeof(int) * K * (p.H + 1));
+    p.use = calloc((size_t)K * (p.H + 1), sizeof(int));
     int *fi = malloc(sizeof(int) * n);
     int mk = pj_ssgs(&p, list, ps, pl, start, fi);
-    *work = p.work; free(p.use); free(fi);
+    *work = p.work; free(p.use); free(fi); free(p.res);
     return mk;
 }
 
-// One list's schedule: start times into start; the makespan.
-int pfa_project_decode(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *list, int *start) {
+// One list's schedule: start times into start, with alternatives each one's resource into res; the makespan.
+int pfa_project_decode(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl,
+                       const int *as, const int *al, const int *list, int *start, int *res) {
     uint64_t r = 1;
-    PjP p = {n, K, 0, dur, req, cap, ps, pl, NULL, NULL, NULL, 0, 0, &r};
+    PjP p = {n, K, 0, dur, req, cap, ps, pl, NULL, NULL, NULL, 0, 0, &r, as, al, res};
     for (int a = 0; a < n; a++) p.H += dur[a];
-    p.use = malloc(sizeof(int) * K * (p.H + 1)); int *fi = malloc(sizeof(int) * n);
+    p.use = calloc((size_t)K * (p.H + 1), sizeof(int)); int *fi = malloc(sizeof(int) * n);
     int m = pj_ssgs(&p, list, ps, pl, start, fi);
     free(p.use); free(fi); return m;
 }

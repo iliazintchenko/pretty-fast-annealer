@@ -475,7 +475,8 @@ _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
 _lib.pfa_shop_tabu_win.restype = ctypes.c_int
 # the resource-constrained project (project.c): the bidirectional GA as one move of the loop
 _PJ = [ctypes.c_int, ctypes.c_int] + [_i32] * 7   # activities, resources, durations, requests, capacities, the CSR arcs
-_lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_double]
+_lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_double,
+                                       ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p]   # ..., alternatives (CSR)
 _lib.pfa_project_new.restype = ctypes.c_void_p
 _lib.pfa_project_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_project_work.argtypes = [ctypes.c_void_p]
@@ -486,9 +487,9 @@ _lib.pfa_project_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_long
 _lib.pfa_project_slice.restype = ctypes.c_int
 _lib.pfa_project_take.argtypes = [ctypes.c_void_p, _i32]
 _lib.pfa_project_take.restype = ctypes.c_int
-_lib.pfa_project_first.argtypes = _PJ + [_i32, _i32, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_project_first.argtypes = _PJ + [ctypes.c_void_p, ctypes.c_void_p, _i32, _i32, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_project_first.restype = ctypes.c_int
-_lib.pfa_project_decode.argtypes = _PJ[:7] + [_i32, _i32]
+_lib.pfa_project_decode.argtypes = _PJ[:7] + [ctypes.c_void_p, ctypes.c_void_p, _i32, _i32, ctypes.c_void_p]
 _lib.pfa_project_decode.restype = ctypes.c_int
 _V, _L, _I, _D = ctypes.c_void_p, ctypes.c_long, ctypes.c_int, ctypes.c_double
 
@@ -6428,6 +6429,62 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     return mk, problem.starts(starts)
 
 
+def msproject(durations, needs, levels, successors, *, num_steps: int = 50_000, seed: int = 42,
+              cpu_limit: float = 0.0, target: int | None = None) -> tuple[int, np.ndarray, np.ndarray]:
+    """
+    The multi-skill project (MS-RCPSP): minimise the makespan. n activities, durations[a] >= 0; W workers, levels a
+    W x Q array, levels[w, q] worker w's level in skill q (negative: none); needs an n x 2 array, needs[a] = (q, l):
+    activity a needs one worker whose level in skill q is at least l over its whole run; a worker runs one activity at
+    a time; successors as project(). Every value an integer.
+    project()'s search (the bidirectional GA on activity lists, FBI on every child, the peak crossover, biased initial
+    lists, lanes of the loop) with each worker a resource of capacity 1 and each activity's request one unit of any
+    worker able to do it: the serial SGS puts an activity at its earliest start at which one of them is free over its
+    run, ties to the worker left least idle just before that start, then to the one able to do the fewest
+    activities, so FBI reassigns workers on every pass. No relaxed decodes.
+    num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds
+    of process CPU, read within slices. target: None stops at the lower bound (the critical path, and for each
+    activity the work of the activities only its workers can do over their number); an integer lower bound the
+    caller guarantees stops at the larger of the two.
+    Returns (makespan, starts, workers): one start and one worker per activity, checked against every arc, every
+    skill and every worker's overlaps.
+    """
+    dur, nd, lv = np.asarray(durations), np.asarray(needs), np.asarray(levels)
+    n = len(dur)
+    if dur.ndim != 1 or n == 0 or nd.shape != (n, 2) or lv.ndim != 2 or lv.shape[0] == 0:
+        raise ValueError("durations must be n values, needs n x 2 and levels W x Q with W > 0")
+    if any(x.dtype.kind not in "iu" for x in (dur, nd, lv)):
+        raise ValueError("durations, needs and levels must be integers")
+    if (dur < 0).any() or (nd[:, 0] < 0).any() or (nd[:, 0] >= lv.shape[1]).any():
+        raise ValueError("durations must be non-negative and every needed skill a column of levels")
+    W = lv.shape[0]
+    able = lv[:, nd[:, 0]].T >= nd[:, 1][:, None]   # n x W: who can do what
+    if not able.any(axis=1).all():
+        a = int(np.flatnonzero(~able.any(axis=1))[0])
+        raise ValueError(f"activity {a} has no able worker: no schedule exists")
+    problem = _Project(dur, np.zeros((n, W), dtype=np.int64), np.ones(W, dtype=np.int64), successors)
+    rank = np.argsort(able.sum(axis=0), kind="stable")   # workers by the activities they can do, fewest first
+    inner = problem.lab[problem.o:problem.o + n]
+    alt = [[] for _ in range(problem.n)]
+    for a in range(n):
+        alt[inner[a]] = [int(w) for w in rank if able[a, w]]
+    as_ = np.cumsum([0] + [len(x) for x in alt])
+    al = np.array([w for x in alt for w in x], dtype=np.int32)
+    d = dur.astype(np.int64)
+    sub = (able[None, :, :] <= able[:, None, :]).all(axis=2)   # sub[a, b]: b's workers are among a's
+    lb = max(problem.cp, int(max(-(-int(d[sub[a]].sum()) // int(able[a].sum())) for a in range(n))))
+    t = lb if target is None else max(lb, int(target))
+    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, alt=(as_, al), slack=0)
+    starts, workers = problem.starts(start), info["res"][inner].astype(np.int64)
+    if not able[np.arange(n), workers].all():
+        raise RuntimeError("an activity given a worker without its skill")
+    for w in range(W):
+        on = np.flatnonzero(workers == w)
+        o = on[np.argsort(starts[on], kind="stable")]
+        if (starts[o][1:] < starts[o][:-1] + d[o][:-1]).any():
+            raise RuntimeError(f"worker {w} runs two activities at once")
+    return mk, starts, workers
+
+
 class _Project:
     """A project as the kernel sees it: the activities relabelled in a topological order, a source and a sink added
     where needed, the arcs in CSR (predecessors ps into pl, successors ss into sl), the critical-path bound cp."""
@@ -6497,14 +6554,18 @@ class _Project:
             ef[a] = max([ef[p] for p in pl[a]] or [0]) + int(self.dur[a])
         self.cp = max(ef)
 
-    def run(self, num_steps, seed, target):
-        """The GA under the one loop in lanes, until num_steps schedules over all lanes or the best at target (None: no
-        target). Returns (makespan, starts in inner labels, {schedules, falls, lanes})."""
+    def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK):
+        """The GA under the one loop in lanes, until num_steps schedules over all lanes, cpu_limit > 0 seconds of
+        process CPU, or the best at target (None: no target). alt: (as, al), the alternatives' CSR in inner labels.
+        Returns (makespan, starts in inner labels, {schedules, falls, lanes, res}), res each activity's resource."""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1, the first state's decode")
+        t0 = time.process_time()
         n, a = self.n, (self.n, self.K, self.dur, self.req, self.cap, self.ps, self.pl, self.ss, self.sl)
+        alt = tuple(np.ascontiguousarray(v, dtype=np.int32) for v in alt) if alt is not None else None
+        av = (alt[0].ctypes.data, alt[1].ctypes.data) if alt is not None else (None, None)
         first, st, w = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int32), ctypes.c_long(0)
-        mk0 = _lib.pfa_project_first(*a, first, st, ctypes.byref(w))
+        mk0 = _lib.pfa_project_first(*a, *av, first, st, ctypes.byref(w))
         hs, owns = [], []   # the lanes' GA handles, and each lane's own best
         pop = PROJECT_POP if not PROJECT_FIT or num_steps >= PROJECT_FIT else max(2, round(PROJECT_POP * (num_steps / PROJECT_FIT) ** 0.5))
 
@@ -6512,7 +6573,8 @@ class _Project:
             return sum(int(_lib.pfa_project_count(g)) for g in hs)
 
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32
-            h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), pop, PROJECT_PMUT, PROJECT_PEAK, PROJECT_SLACK, PROJECT_BIAS)
+            h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), pop, PROJECT_PMUT, PROJECT_PEAK, slack,
+                                     PROJECT_BIAS, *av)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 
@@ -6540,14 +6602,16 @@ class _Project:
         try:
             e, x = _drive((float(mk0), first, w.value), [lane(0)], 10**18, np.random.default_rng(seed),
                           target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
-                          end=lambda: total() >= num_steps - 1, lanes=lambda k: [lane(k)])
+                          end=lambda: total() >= num_steps - 1 or _end(cpu_limit, t0)(), lanes=lambda k: [lane(k)],
+                          piece=PROJECT_UNIT * w.value / 16 if cpu_limit > 0 else 0)
             info = dict(schedules=total() + 1, falls=len(books["log"]),
                         lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o)) for g, o in zip(hs, owns)])
         finally:
             for g in hs:
                 _lib.pfa_project_free(g)
-        start = np.zeros(n, dtype=np.int32)
-        mk = _lib.pfa_project_decode(*a[:7], np.ascontiguousarray(x, dtype=np.int32), start)
+        start, res = np.zeros(n, dtype=np.int32), np.full(n, -1, dtype=np.int32)
+        mk = _lib.pfa_project_decode(*a[:7], *av, np.ascontiguousarray(x, dtype=np.int32), start, res.ctypes.data)
+        info["res"] = res
         if mk != int(e) or self.check(start) != mk:
             raise RuntimeError(f"the best list decodes to {mk}, its check to {self.check(start)}, the loop's best {e}")
         return mk, start, info

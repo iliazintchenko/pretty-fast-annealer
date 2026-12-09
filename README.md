@@ -722,6 +722,11 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   for integer `durations` (n), `requests` (n × K), `capacities` (K) and `successors` (n lists). `num_steps` is
   schedules generated; the run returns at `target`, a lower bound the caller guarantees, or at the critical-path
   bound.
+- `pfa.msproject(durations, needs, levels, successors, *, num_steps, seed, cpu_limit, target)`: the multi-skill
+  project (MS-RCPSP): the makespan, each start and each worker, `needs` (n × 2) a skill and least level per activity,
+  `levels` (W × Q) each worker's level per skill (negative: none), one activity at a time per worker. `project()`'s
+  GA with each worker a resource of capacity 1: the serial scheme gives an activity the able worker free earliest
+  (ties to the one left least idle before it), so forward-backward improvement reassigns workers on every pass.
 - `pfa.binary_program(c, rows, *, num_steps, seed, target, books, bounds, cpu_limit)`: the least cost, the point
   (checked) and the bound (on assignment structure; else `None`), for costs `c` and `rows` as (indices, coefficients,
   `"<="`/`">="`/`"="`, right-hand side), each of two terms or more. `num_steps` is counted work; `target` is a lower
