@@ -233,6 +233,14 @@ _lib.pfa_ttp_books.argtypes = [ctypes.c_void_p, _i64]
 _lib.pfa_ttp_books.restype = None
 _lib.pfa_ttp_anneal.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_double, ctypes.c_double]
 _lib.pfa_ttp_anneal.restype = ctypes.c_long
+_lib.pfa_ttp_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_double]
+_lib.pfa_ttp_take.restype = ctypes.c_int
+_lib.pfa_ttp_beam_new.argtypes = [ctypes.c_int, _f64]
+_lib.pfa_ttp_beam_new.restype = ctypes.c_void_p
+_lib.pfa_ttp_beam_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_ttp_beam_free.restype = None
+_lib.pfa_ttp_beam.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_ttp_beam.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
@@ -3810,6 +3818,27 @@ TTP_P = (0.1, 0.1, 0.1, 0.35, 0.35)   # shares of swap homes, swap rounds, swap 
 TTP_UNIT = 1e8       # counted work (row entries priced) in the loop's nominal second
 TTP_FIT_T0 = 0.3
 TTP_FIT_T1 = 0.002
+TTP_BEAM = 0.7       # the share of the budget for the beam construction's widening
+TTP_BEAM_WORK = 8    # counted work of a beam's child or node
+BEAM_FIRST = 16      # the first beam's width
+BEAM_MAX = 1 << 19   # the widest beam
+
+
+def _beam_widen(run, left, first=BEAM_FIRST, most=BEAM_MAX):
+    """Iterative widening of a beam construction: run(width) -> (cost, x, the run's cost in budget units) from width
+    `first`, doubled while twice the last run's cost fits in left(spent) (the budget's share left after `spent`) and
+    the width stays at most `most`. Returns the best (cost, x) met ((inf, None) when no beam completed) and the
+    beams' cost summed."""
+    best, spent, w = (np.inf, None), 0, first
+    while w <= most:
+        c, x, u = run(w)
+        spent += u
+        if c < best[0]:
+            best = (c, x)
+        if 2 * u > left(spent):
+            break
+        w *= 2
+    return best, spent
 
 
 def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
@@ -3821,9 +3850,13 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     The state is the schedule. The moves are TTSA's (swap homes, swap rounds, swap teams, partial swap rounds, partial
     swap teams; shares TTP_P), each re-pricing only the rows of the teams it touches; the two constraints are counted
     (a run of L home or away games counts L - 3, a repeater one for each team) under a penalty that each walk steers
-    towards TTP_TARGET of its states keeping them all. One walk anneals once over the whole
-    budget (TTP_FIT_T0 to TTP_FIT_T1 times a sampled mean rise, by the share of the budget spent: CPU time against
-    cpu_limit when it is given, else counted work against num_steps).
+    towards TTP_TARGET of its states keeping them all. With n <= 16 a beam construction (beam.c) first builds schedules
+    round by round, team by team, keyed by the travel so far plus each team's bound on its travel left (the trips of
+    at most three venues covering the venues it has still to visit, a capacitated VRP over their subsets), its width
+    doubled from BEAM_FIRST while TTP_BEAM of the budget lasts (_beam_widen); its best is the walk's start and the
+    run's first best. One walk anneals once over the whole budget (TTP_FIT_T0 to TTP_FIT_T1 times a sampled mean rise,
+    by the share of the budget spent: CPU time against cpu_limit when it is given, else counted work against
+    num_steps), from where the beam left it.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU.
     Returns (travel, schedule): schedule[t, r] = o + 1 when t hosts o in round r, -(o + 1) when t plays at o; it breaks
     a constraint only when the run met no schedule without (books["violations"]). books, a dict when given, also gets
@@ -3841,6 +3874,20 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     p = np.ascontiguousarray(np.asarray(TTP_P, dtype=np.float64) / sum(TTP_P))
     t0 = time.process_time()
     hs = []
+    first = (np.inf, None, 0)
+    bh = _lib.pfa_ttp_beam_new(n, Df)
+    if bh:   # the beam construction's best is the walk's start and the run's first best
+        def beam(width):
+            out, wk, c0 = np.empty(n * R, dtype=np.int32), ctypes.c_long(0), time.process_time()
+            c = _lib.pfa_ttp_beam(bh, width, int(seed) * 1000003 + width, out, ctypes.byref(wk))
+            return c, out, (time.process_time() - c0 if cpu_limit > 0 else wk.value * TTP_BEAM_WORK)
+        try:
+            (c, bx), spent = _beam_widen(beam, (lambda u: t0 + TTP_BEAM * cpu_limit - time.process_time()) if cpu_limit > 0
+                                         else (lambda u: TTP_BEAM * num_steps - u))
+        finally:
+            _lib.pfa_ttp_beam_free(bh)
+        if bx is not None:
+            first = (float(c), bx, int(spent * TTP_UNIT) if cpu_limit > 0 else int(spent))
 
     def best(h):
         bx = np.empty(n * R, dtype=np.int32); return _lib.pfa_ttp_best(h, bx), bx
@@ -3848,7 +3895,9 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     def fitted():   # one walk annealed once over the budget: its share spent read from CPU time, else from work
         h = _lib.pfa_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_CYC, TTP_TARGET, p)
         hs.append(h)
-        spent = [0]
+        if first[1] is not None:
+            _lib.pfa_ttp_take(h, first[1], first[0])
+        spent = [first[2]]
 
         def share(w):
             return (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else w / num_steps
@@ -3863,7 +3912,7 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
 
     log = {}
     try:
-        e, x = _drive((np.inf, None, 0), fitted(), int(num_steps), None, books=log, **_clock(TTP_UNIT, cpu_limit, t0))
+        e, x = _drive(first, fitted(), int(num_steps), None, books=log, **_clock(TTP_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_ttp_books, ("moves", "accepted", "cycles", "folds", "fold_falls", "work", "lam"))
     finally:
         for g in hs:
