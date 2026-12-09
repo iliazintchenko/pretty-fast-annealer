@@ -1,6 +1,8 @@
 import copy
 import ctypes
+import functools
 import heapq
+import inspect
 import os
 import time
 
@@ -1206,6 +1208,22 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
 def _check_budget(num_steps, seed, cpu_limit):
     if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
         raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+
+
+UNBOUNDED = 10**15   # num_steps when cpu_limit > 0 is given and num_steps is not: the clock alone ends the run
+
+
+def _clocked(f):
+    """f, an entry point with num_steps and cpu_limit, where cpu_limit > 0 given without num_steps runs num_steps UNBOUNDED"""
+    sig = inspect.signature(f)
+
+    @functools.wraps(f)
+    def g(*args, **kwargs):
+        a = sig.bind(*args, **kwargs).arguments
+        if "num_steps" not in a and a.get("cpu_limit", 0) > 0:
+            kwargs["num_steps"] = UNBOUNDED
+        return f(*args, **kwargs)
+    return g
 
 
 def _end(cpu_limit, t0):
@@ -9136,7 +9154,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
-    seed and the budget; cpu_limit > 0 also ends it after that many seconds of process CPU, counted from the call and read inside the kernel's slices. The dives run between a tenth and a half of num_steps: the first at the first descent's end
+    seed and the budget; cpu_limit > 0 also ends it after that many seconds of process CPU, counted from the call and read inside the kernel's slices. The dives run between a tenth and a half of the run (num_steps, or cpu_limit's CPU when it ends the run first): the first at the first descent's end
     past a tenth, none past half, each one's subgradients fitted to the room left to half. seed: 0 to 2^32 - 1.
     target: None stops at the bound rounded up (assignment structure only); an integer lower bound the caller
     guarantees stops there (or at the bound, if higher). A target that is not a lower bound stops the run early.
@@ -10439,3 +10457,11 @@ def to_one_hot(x, groups):
     one_hot = np.zeros(len(order), dtype=np.int8)
     one_hot[order[starts + np.asarray(x)]] = 1
     return one_hot
+
+
+# every public entry point with a cpu_limit: given alone, the limit is the run's length (_clocked)
+for _name, _f in list(globals().items()):
+    if not _name.startswith("_") and inspect.isfunction(_f) and _f.__module__ == __name__ \
+            and {"num_steps", "cpu_limit"} <= inspect.signature(_f).parameters.keys():
+        globals()[_name] = _clocked(_f)
+del _name, _f

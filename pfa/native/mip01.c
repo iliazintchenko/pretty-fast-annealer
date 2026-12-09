@@ -149,7 +149,7 @@ typedef struct {
     int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
     size_t ndep, nodep, *odep, norow, *orow, m1, *db, *dv, *cdl, ncl, *cy, ny; unsigned char *dep, *hasdep; double *cdd, *cyd; uint32_t *cdm, *cym, cdtok;   // the dependent variables (par[12])
     int quad; size_t *qb, *qc; double *qv, *c0, *gg;   // a quadratic objective: the couplings' CSR, the linear costs, mp_gkick's own field
-    double cpu_end; unsigned tick; int late;   // the caller's CPU deadline (process CPU seconds; 0: none), read every 16 calls; past it
+    double cpu_end, cpu_start, now; unsigned tick; int late;   // the caller's CPU deadline (process CPU seconds; 0: none), the clock when it was set and at the last read; read every 16 calls; past it
     size_t *tb; unsigned char *tbx; uint64_t until;   // pg_tabu: each variable's tabu end, the walk's best; the slice's end
 } MpS;
 
@@ -158,8 +158,15 @@ static int mp_late(MpS *s, unsigned every) {
     if (s->cpu_end == 0 || s->late) return s->late;
     if (++s->tick % every) return 0;
     struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
-    s->late = t.tv_sec + 1e-9 * t.tv_nsec >= s->cpu_end;
+    s->now = t.tv_sec + 1e-9 * t.tv_nsec;
+    s->late = s->now >= s->cpu_end;
     return s->late;
+}
+// the run's end in counted work: end, or under a CPU deadline, when less, the work so far at the clock's rate up to it
+static uint64_t mp_end(const MpS *s) {
+    if (s->cpu_end == 0 || s->now <= s->cpu_start) return s->end;
+    double e = (double)s->work * (s->cpu_end - s->cpu_start) / (s->now - s->cpu_start);
+    return e < (double)s->end ? (uint64_t)e : s->end;
 }
 static void mp_ins(size_t *list, size_t *pos, size_t *n, size_t c) { pos[c] = *n; list[(*n)++] = c; }
 static void mp_del(size_t *list, size_t *pos, size_t *n, size_t c) { size_t p = pos[c], last = list[*n - 1]; list[p] = last; pos[last] = p; (*n)--; pos[c] = SIZE_MAX; }
@@ -1092,7 +1099,7 @@ static void mp_dives(MpS *s) {
     for (size_t i = 0; i < na; i++) if (D.b[i] > D.cmax) D.cmax = D.b[i];
     D.dp = malloc(sizeof(double) * (D.cmax + 1)); D.r = malloc(sizeof(double) * nj); D.w = malloc(sizeof(int) * nj); D.idx = malloc(sizeof(int) * nj);
     D.x = malloc(sizeof(int) * nj); D.take = malloc(nj * (size_t)(D.cmax + 1)); D.ring = malloc((size_t)200 * na * nj);
-    double U0 = s->best_obj; uint64_t last = 0, half = s->end / 2; long best = -1; int k;
+    double U0 = s->best_obj; uint64_t last = 0, half = mp_end(s) / 2; long best = -1; int k;
     for (k = 0; k < 32; k++) {
         if (s->work >= half || (k > 0 && s->work + last > half)) break;
         int feas = 0; double bound = 0; double U = U0 * (1 + k * 2e-4);
@@ -1150,7 +1157,7 @@ static int mp_iterate(MpS *s) {
         if (s->pack && mp_gkick(s)) { s->step++; return 1; }
         if (s->scope) {
             if (mp_swap_lift(s)) { s->step++; return 1; }
-            if (!s->dk_done && s->work >= s->end / 10) {   // the dives, at the first descent's end past a tenth of the run
+            if (!s->dk_done && s->work >= mp_end(s) / 10) {   // the dives, at the first descent's end past a tenth of the run
                 s->dk_done = 1; mp_dives(s);
                 if (s->best_obj <= s->stop_at) return 0;
                 if (s->ndive) { s->step++; return 1; }
@@ -1171,7 +1178,7 @@ static int mp_iterate(MpS *s) {
 // the stall, the kick, the restart on 0-1 programs, the weights at the restart, the dependent variables' row limit, the tabu walk, the rows' scale. lo, up: the
 // variables' bounds (+-inf allowed; 0-1 everywhere: the 0-1 program). quad: a quadratic objective, cost x + x P x / 2, P's row v
 // qb[v]..qb[v+1) of qc (variables) and qv (couplings), symmetric, no diagonal (0-1 variables only). scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
-// whose tenth and half bound the dives. stop_at: the run stops when its best is at or below it (-inf: never, until a
+// whose tenth and half bound the dives (under a deadline, mp_end: the count the clock's rate reaches by it, when less). stop_at: the run stops when its best is at or below it (-inf: never, until a
 // bound is proven).
 void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv, const int *sense, const double *rhs,
                     const double *cost, const double *lo, const double *up, const unsigned char *cont, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par,
@@ -1308,7 +1315,10 @@ uint64_t pfa_mip01_slice(void *h, uint64_t until) {
     return s->work;
 }
 // the caller's CPU deadline, in process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
-void pfa_mip01_deadline(void *h, double cpu_end) { MpS *s = h; s->cpu_end = cpu_end; s->late = 0; }
+void pfa_mip01_deadline(void *h, double cpu_end) {
+    MpS *s = h; struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    s->cpu_end = cpu_end; s->late = 0; s->cpu_start = s->now = t.tv_sec + 1e-9 * t.tv_nsec;
+}
 // the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
 // registered best counts as the best (a dive's point not yet registered). Read only.
 double pfa_mip01_best(void *h, double *x) {

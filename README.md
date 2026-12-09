@@ -514,7 +514,9 @@ lowest state found: ±1 spins (int8), or with `sizes` or `counts` the value of e
 `pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the variable
 of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(values, groups)` converts back.
 `pfa.from_binary(couplings, fields, offset)` converts 0/1 variables to spins, and
-`pfa.energy(state, couplings, fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. The other functions:
+`pfa.energy(state, couplings, fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In every
+function below that takes `cpu_limit`, a `cpu_limit` > 0 given without `num_steps` is the run's length: `num_steps`
+is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. The other functions:
 
 - `pfa.courses(nr_days, nr_weeks, weights, times, rooms, travel, unavailable, distributions, courses_, parent, limit,
   enrolment, *, num_steps, seed, cpu_limit, books)`: university course timetabling with time patterns (ITC2019): each
