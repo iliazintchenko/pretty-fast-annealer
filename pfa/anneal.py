@@ -8147,6 +8147,128 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     return radius.item(), x
 
 
+def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float = 0.0, target: float | None = None,
+           books: dict | None = None):
+    """
+    Max-min diversity: dist an n x n symmetric array (the diagonal not read); exactly m of the n items are chosen
+    (2 <= m <= n) and the least distance between two chosen items is maximised. Only the order of the distances
+    matters: integers are their own ranks, other values are read as ranks of their distinct values.
+    Solved as a sequence of decision versions, as pcenter(): at rank r (the best set's least), the pairs at rank r or
+    below are the edges of a conflict graph, and m items with none of its edges between them are an independent set,
+    the complement of a vertex cover of n - m vertices. cover()'s two-stage exchange (cover.c, NuMVC's, at a fixed
+    size, failure weights on the edges) runs at n - m from the best set's complement; at a cover the rank rises to the
+    new set's least, the graph grows by the pairs up to it (the pairs sorted by rank once, so the graph is a prefix
+    and the edges' weights carry over), the state kept. A walk starts from the farthest-first set from a random item;
+    it ends at the bound (the m-th largest over the items of each one's (m-1)-th largest rank), which proves its best.
+    Lanes, the loop's clock and cpu_limit as pcenter(); MAXMIN_UNIT counted work is the loop's nominal second.
+    target: ends the run at the end of the slice in which the least distance is at least it.
+    Returns (least distance, chosen): chosen one 0/1 per item, m of them 1, the distance recomputed from dist. books, a
+    dict when given, gets "spent", "log" ((work, -rank) at each rise), "lanes", "walks" (covers found, steps per walk)
+    and "optimal" (the bound reached).
+    """
+    d = np.asarray(dist)
+    if d.ndim != 2 or d.shape[0] != d.shape[1] or d.shape[0] < 2:
+        raise ValueError("dist must be an n x n array, n >= 2")
+    if d.dtype.kind not in "iuf" or not np.isfinite(d).all():
+        raise ValueError("dist must hold finite numbers")
+    if not np.array_equal(d, d.T):
+        raise ValueError("dist must be symmetric")
+    n = d.shape[0]
+    if not isinstance(m, (int, np.integer)) or isinstance(m, bool) or not 2 <= m <= n:
+        raise ValueError(f"m must be an integer in 2 .. n = {n}")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    iu, ju = np.triu_indices(n, 1)
+    if d.dtype.kind in "iu" and np.abs(d).max() < 2**31:   # integers are their own ranks
+        vals, rk = None, d[iu, ju].astype(np.int64)
+    else:
+        vals, rk = np.unique(d[iu, ju], return_inverse=True)
+        rk = rk.astype(np.int64)
+    low = np.iinfo(np.int64).min
+    R2 = np.full((n, n), low, dtype=np.int64)   # the diagonal below every rank
+    R2[iu, ju] = rk; R2[ju, iu] = rk
+    order = np.argsort(rk, kind="stable")
+    eu, ev, rs = np.ascontiguousarray(iu[order], dtype=np.int32), np.ascontiguousarray(ju[order], dtype=np.int32), rk[order]
+    del iu, ju, order
+    kth = np.partition(R2, n - m + 1, axis=1)[:, n - m + 1]   # each item's (m-1)-th largest rank
+    ub = int(np.partition(kth, n - m)[n - m])                 # the m-th largest: no m items all reach above it
+    if target is None:
+        stop = ub
+    else:
+        stop = min(ub, int(np.ceil(target)) if vals is None else int(np.searchsorted(vals, float(target), side="left")))
+    del kth
+    least = lambda S: int(R2[np.ix_(S, S)][np.triu_indices(len(S), 1)].min())
+    hs, walks = [], []
+
+    def lanes(k):
+        g = np.random.default_rng([int(seed), int(k)])
+        S = [int(g.integers(n))]
+        near = R2[S[0]].copy()
+        for _ in range(m - 1):   # farthest-first: the item whose least rank to the set is greatest
+            v = int(np.argmax(near)); S.append(v)
+            near = np.minimum(near, R2[v])   # the chosen stay at the diagonal's low
+        S = np.array(S)
+        st = dict(r=least(S), inc=np.ones(n, dtype=np.int32), w=np.ones(0, dtype=np.uint64), best=np.empty(n, dtype=np.int32),
+                  low=np.empty(n, dtype=np.int32), h=None, told=0, covers=0, steps=0, seed=int(g.integers(1, 2**63)), done=False)
+        st["inc"][S] = 0; st["x"] = (st["inc"] == 0).astype(np.uint8)
+        own, first = [-st["r"]], [True]
+        walks.append(st)
+
+        def go(e, x, rng, left):
+            work, out = 0, np.zeros(10)
+            if first[0]:   # the walk's start is a state of its own
+                first[0] = False
+                if -st["r"] < e:
+                    return -st["r"], st["x"], n * m
+            while not st["done"] and work < left:
+                if st["h"] is None:   # the exchange at the walk's rank: the prefix of pairs at it or below
+                    if st["r"] >= stop:
+                        st["done"] = True; break
+                    E = int(np.searchsorted(rs, st["r"], side="right"))
+                    st["w"] = np.concatenate([st["w"], np.ones(E - len(st["w"]), dtype=np.uint64)])   # new pairs at weight 1
+                    st["h"] = _lib.pfa_cover_open(n, E, eu, ev, st["inc"], st["w"], n - m, st["seed"] + st["covers"], st["best"], st["low"])
+                    hs.append(st["h"]); st["told"] = 0   # its opening is counted with its first slice
+                b = int(_lib.pfa_cover_slice(st["h"], 1 << 62, max(1, int(left) - work), out))
+                c = int(_lib.pfa_cover_counted(st["h"]))
+                work += c - st["told"]; st["told"] = c
+                if b > n - m:   # no cover yet: the slice spent its share
+                    break
+                st["steps"] += int(out[0]); st["covers"] += 1
+                st["inc"][:] = st["best"]; st["x"] = (st["best"] == 0).astype(np.uint8)
+                st["r"] = least(np.flatnonzero(st["x"]))
+                work += m * m
+                _lib.pfa_cover_close(st["h"]); hs.remove(st["h"]); st["h"] = None
+                own[0] = -st["r"]
+            if own[0] < e:
+                return own[0], st["x"], max(1, work)
+            return e, x, max(1, work)
+
+        return [_Move(go, cut=True, own=lambda: own[0])]
+
+    out = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lanes(0), int(num_steps), None, target=float(-stop), books=out, lanes=lanes,
+                      **_clock(MAXMIN_UNIT, cpu_limit, t0))
+    finally:
+        for h in hs:
+            _lib.pfa_cover_close(h)
+    S = np.flatnonzero(x)
+    if len(S) != m:
+        raise RuntimeError(f"the best set has {len(S)} items, not m = {m}")
+    found = d[np.ix_(S, S)][np.triu_indices(m, 1)].min()
+    r = -int(e)
+    if found != (r if vals is None else vals[r]):
+        raise RuntimeError(f"the best set's least distance is {found}, the search's rank {r}")
+    if books is not None:
+        books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"),
+                     walks=[dict(covers=w["covers"], steps=w["steps"]) for w in walks], optimal=r >= ub)
+    x = np.zeros(n, dtype=np.int64); x[S] = 1
+    return found.item(), x
+
+
+MAXMIN_UNIT = 2e9   # the loop's nominal second in the cover kernel's counted work (COVER_UNIT)
+
+
 CFLP_NEAR, CFLP_SWAPK = 20, 5    # single source: a customer's shifts go to its CFLP_NEAR cheapest facilities, its swaps to its CFLP_SWAPK cheapest
 CFLP_TMIN, CFLP_TMAX = 5, 15    # the tabu tenure, uniform in [CFLP_TMIN, CFLP_TMAX] steps
 CFLP_TARGET = 0.2               # the overflow penalty steered towards this share of feasible steps

@@ -660,6 +660,11 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   a user to its nearest of exactly `p` open facilities, and the open set; distances read as ranks. Decision versions:
   at a radius, setcover()'s exchange (weighted rows, Root's joint pair move) at exactly `p` columns, every uncovered
   row bumped, the radius lowered at each cover; lanes as `locate()`'s.
+- `pfa.maxmin(dist, m, *, num_steps, seed, cpu_limit, target, books)`: max-min diversity, the greatest least distance
+  between `m` chosen of n items, and the chosen set; distances read as ranks. Decision versions as `pcenter()`'s: the
+  pairs at or below the best's least rank form a conflict graph, `cover()`'s exchange (NuMVC's, weighted edges) seeks
+  a vertex cover of n − `m`, and each cover raises the rank and grows the graph (a prefix of the sorted pairs, the
+  weights kept); lanes, and a bound that ends a walk.
 
 Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAIL = 0`. The switches:
 

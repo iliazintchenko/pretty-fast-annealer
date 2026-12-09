@@ -26,6 +26,7 @@ from .anneal import (
     locate,
     lop,
     openshop,
+    maxmin,
     maxsat,
     mdvrp,
     ocm,
