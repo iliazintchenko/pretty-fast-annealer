@@ -9,12 +9,17 @@
 // the target drops below it. Form 0 is lexicographic: the makespan times W plus the sum of loads. pfa_pms_*().
 // Without setups (s NULL: R||Cmax) a job's place within a machine is immaterial, so it is priced at each
 // machine's first place only. When the swap gains nothing, the jobs of a machine over the target and one other
-// machine are split between the two exactly (a dynamic program over the first one's load).
+// machine are split between the two exactly (a dynamic program over the first one's load); a split that gained
+// nothing is remembered by the two machines' job sets, weights and the target and not tried again. Without setups
+// each machine's overflow is weighted: a kick's descent that ends over the target raises the weights of the machines
+// over it (a breakout from the overflow's plateaus), all back to 1 at each new best.
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"
 
 #define PMS_PAIR_CELLS (1L << 24)   // the pair move's largest table (jobs x loads)
+#define PMS_WMAX 64                 // the overflow weights' mean before they are halved
+#define PMS_MEMO (1 << 14)          // the pair move's remembered failures (direct-mapped keys)
 
 typedef struct {
     Perm P;                  // first: a Perm * is a Pms *
@@ -22,11 +27,13 @@ typedef struct {
     const int *p, *s, *s0;   // p[i n + j]; s[(i n + a) n + b] after a; s0[i n + b] first on machine i; s NULL: none
     long W, T;               // the overflow's weight; the target
     long *L;                 // m loads
+    long *w, wsum;           // per machine its overflow's weight (1 with setups); their sum
     int *mach, *bseq;        // per position its machine; the best sequence
     int *pj, *tq;            // without setups: the pair's jobs; a sequence rebuilt
     long *f, fcap, chcap;    // without setups: the pair's least second load per first load; capacities
     unsigned char *ch;       // without setups: per job and first load, whether the job is on the first machine
     int *jm, *spos, fresh;   // without setups: per job its machine, the separators' places; fresh: they and L hold
+    uint64_t *hm, *memo;     // without setups: per machine its job set's hash; the pair splits that gained nothing
     long bestC;              // the best makespan
     long improved;
 } Pms;
@@ -53,7 +60,7 @@ static void pms_loads(Pms *M, const int *seq, int k) {
 
 static long pms_eval(Pms *M) {   // the cost of the loads M->L
     long sum = 0, mx = 0, ex = 0;
-    for (int i = 0; i < M->m; i++) { sum += M->L[i]; if (M->L[i] > mx) mx = M->L[i]; if (M->L[i] > M->T) ex += M->L[i] - M->T; }
+    for (int i = 0; i < M->m; i++) { sum += M->L[i]; if (M->L[i] > mx) mx = M->L[i]; if (M->L[i] > M->T) ex += (M->L[i] - M->T) * M->w[i]; }
     return (M->lex ? mx : ex) * M->W + sum;
 }
 
@@ -79,7 +86,7 @@ static inline long pms_delta(Pms *M, int i, long d, long o) {
         return (b - a) * M->W + d;
     }
     long ea = l > M->T ? l - M->T : 0, eb = v > M->T ? v - M->T : 0;
-    return (eb - ea) * M->W + d;
+    return (eb - ea) * M->w[i] * M->W + d;
 }
 
 static int pms_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
@@ -194,10 +201,19 @@ static int pms_swap(Perm *P, int *seq, long *c) {
 
 // without setups: the jobs of machine i (over the target) and machine k split between them exactly: f[a] the least
 // load of k with load a on i, over loads up to the larger of the two; the split of least cost applied if it gains
+static inline uint64_t pms_mix(uint64_t x) {   // splitmix64's finaliser
+    x += 0x9e3779b97f4a7c15ULL; x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL; x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
 static int pms_pair(Pms *M, int *seq, long *c, int i, int k) {
     Perm *P = &M->P;
     int n = P->n, nj = M->nj, cnt = 0;
     long cap = M->L[i] > M->L[k] ? M->L[i] : M->L[k];
+    uint64_t key = pms_mix(M->hm[i] ^ pms_mix(M->hm[k] + (uint64_t)(i * M->m + k)) ^ pms_mix((uint64_t)M->T)
+                           ^ pms_mix((uint64_t)M->w[i] << 32 ^ (uint64_t)M->w[k])) | 1;
+    uint64_t *slot = M->memo + (key & (PMS_MEMO - 1));
+    if (*slot == key) return 0;
     for (int t = 0; t < n; t++) if (seq[t] < nj && (M->mach[t] == i || M->mach[t] == k)) M->pj[cnt++] = seq[t];
     if ((long)cnt * (cap + 1) > PMS_PAIR_CELLS) return 0;
     if (cap + 1 > M->fcap) { M->fcap = 2 * (cap + 1); M->f = realloc(M->f, sizeof(long) * M->fcap); }
@@ -218,14 +234,14 @@ static int pms_pair(Pms *M, int *seq, long *c, int i, int k) {
     }
     P->work += (long)cnt * (cap + 1);
     long ba = -1, bd = 0, now;   // the pair's cost: its overflows times W plus its loads
-    now = (M->L[i] > M->T ? M->L[i] - M->T : 0) + (M->L[k] > M->T ? M->L[k] - M->T : 0);
+    now = (M->L[i] > M->T ? M->L[i] - M->T : 0) * M->w[i] + (M->L[k] > M->T ? M->L[k] - M->T : 0) * M->w[k];
     now = now * M->W + M->L[i] + M->L[k];
     for (long a = 0; a <= cap; a++) {
         if (f[a] >= inf) continue;
-        long v = ((a > M->T ? a - M->T : 0) + (f[a] > M->T ? f[a] - M->T : 0)) * M->W + a + f[a];
+        long v = ((a > M->T ? a - M->T : 0) * M->w[i] + (f[a] > M->T ? f[a] - M->T : 0) * M->w[k]) * M->W + a + f[a];
         if (v - now < bd) { bd = v - now; ba = a; }
     }
-    if (ba < 0) return 0;
+    if (ba < 0) { *slot = key; return 0; }
     for (int q = cnt - 1; q >= 0; q--) {   // the split: a job's machine i coded as -1 - x in pj
         int x = M->pj[q];
         if (M->ch[(long)q * (cap + 1) + ba]) { ba -= M->p[(long)i * nj + x]; M->pj[q] = -1 - x; }
@@ -249,6 +265,8 @@ static int pms_pair(Pms *M, int *seq, long *c, int i, int k) {
 static int pms_pairs(Pms *M, int *seq, long *c) {
     int m = M->m;
     pms_loads(M, seq, M->P.n);
+    memset(M->hm, 0, sizeof(uint64_t) * m);
+    for (int t = 0; t < M->P.n; t++) if (seq[t] < M->nj) M->hm[M->mach[t]] += pms_mix((uint64_t)seq[t]);
     for (int i = 0; i < m; i++) {
         if (M->L[i] <= M->T) continue;
         int k0 = rng_below(&M->P.rng, m);
@@ -294,10 +312,29 @@ static void pms_check(Pms *M) {
     memcpy(M->bseq, P->cur, sizeof(int) * P->n);
     if (M->form == 1) {
         M->T = c - 1;
+        for (int i = 0; i < M->m; i++) M->w[i] = 1;
+        M->wsum = M->m;
         P->cc = pms_cost(P, P->cur, P->n);
         P->bc = pms_cost(P, P->best, P->n);
         if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
     }
+}
+
+// without setups, after a kick: the machines over the target in the kick's local optimum gain weight 1 each (all
+// halved when the sum passes PMS_WMAX per machine); the costs of cur and best are read again
+static void pms_weigh(Pms *M) {
+    Perm *P = &M->P;
+    pms_loads(M, P->tmp, P->n);
+    int up = 0;
+    for (int i = 0; i < M->m; i++) if (M->L[i] > M->T) { M->w[i]++; M->wsum++; up = 1; }
+    if (!up) return;
+    if (M->wsum > PMS_WMAX * M->m) {
+        M->wsum = 0;
+        for (int i = 0; i < M->m; i++) { M->w[i] = (M->w[i] + 1) / 2; M->wsum += M->w[i]; }
+    }
+    P->cc = pms_cost(P, P->cur, P->n);
+    P->bc = pms_cost(P, P->best, P->n);
+    if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
 }
 
 // a walk: jobs in a random order (shuffle) or by decreasing least processing time, each at its best position (read
@@ -311,8 +348,13 @@ void *pfa_pms_new(int nj, int m, const int *p, const int *s, const int *s0, uint
     P->mov = nj;
     P->pos = pms_pos; P->out = pms_out; P->cost = pms_cost; P->more = swap ? pms_swap : NULL; P->pick = pick ? pms_pick : NULL;
     M->nj = nj; M->m = m; M->p = p; M->s = s; M->s0 = s0; M->form = form; M->lex = 1;
+    M->w = malloc(sizeof(long) * m); M->wsum = m;
+    for (int i = 0; i < m; i++) M->w[i] = 1;
     M->L = malloc(sizeof(long) * m); M->mach = malloc(sizeof(int) * (n + 1)); M->bseq = malloc(sizeof(int) * n);
-    if (!s) { M->pj = malloc(sizeof(int) * n); M->tq = malloc(sizeof(int) * n); }
+    if (!s) {
+        M->pj = malloc(sizeof(int) * n); M->tq = malloc(sizeof(int) * n);
+        M->hm = malloc(sizeof(uint64_t) * m); M->memo = calloc(PMS_MEMO, sizeof(uint64_t));
+    }
     long W = 1, sp = 0;
     int *least = malloc(sizeof(int) * nj);
     for (int j = 0; j < nj; j++) {
@@ -364,8 +406,8 @@ void *pfa_pms_flat(int nj, int m, const int *p, uint64_t seed, int d, double Tp,
 
 void pfa_pms_free(void *h) {
     Pms *M = h;
-    free(M->L); free(M->mach); free(M->bseq); free(M->pj); free(M->tq); free(M->f); free(M->ch); free(M->jm);
-    free(M->spos); perm_release(&M->P);
+    free(M->L); free(M->w); free(M->mach); free(M->bseq); free(M->pj); free(M->tq); free(M->f); free(M->ch); free(M->jm);
+    free(M->spos); free(M->hm); free(M->memo); perm_release(&M->P);
     free(M);
 }
 
@@ -388,7 +430,11 @@ long pfa_pms_best(void *h, int *out) {
 long pfa_pms_slice(void *h, long left) {
     Pms *M = h;
     long until = M->P.work + (left > 0 ? left : 1);
-    while (M->P.work < until) { perm_slice(&M->P, 1); pms_check(M); }
+    while (M->P.work < until) {
+        perm_slice(&M->P, 1);
+        pms_check(M);
+        if (!M->s && M->form == 1) pms_weigh(M);
+    }
     return M->bestC;
 }
 
