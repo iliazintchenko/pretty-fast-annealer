@@ -380,11 +380,12 @@ long pfa_labels_joins(int n, const int *ptr, const int *idx, const double *w, co
 // of its neighbours at its value to one value (a neighbour's, or an unused one), then descends at zero temperature from
 // a queue of the moved variables and their neighbours (each takes its lowest move among its neighbours' values and one
 // unused value while that lowers the energy; at most cap variables queued a kick; a kicked variable may not return to its
-// old value, so the repair cannot undo the kick); the kick is undone unless the energy is not higher. The call ends after
-// the kick whose couplings read pass work (0: none). x, cnt (Sig) in place; E_io the energy, updated; done the kicks
-// made. Returns the steps (variables priced).
+// old value, so the repair cannot undo the kick); the kick is undone unless the energy is not higher. A variable with more
+// than big couplings is neither kicked with another nor re-priced (pricing a hub reads more than the rest of the kick).
+// The call ends after the kick whose couplings read pass work (0: none). x, cnt (Sig) in place; E_io the energy,
+// updated; done the kicks made. Returns the steps (variables priced).
 long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
-                      double *Sig, long kicks, int width, long cap, uint64_t seed, double *E_io, long work, long *done) {
+                      double *Sig, long kicks, int width, long cap, int big, uint64_t seed, double *E_io, long work, long *done) {
     uint64_t rng = seed | 1;
     double *acc = calloc(q, sizeof(double));
     long *seen = malloc(sizeof(long) * q), stamp = 0;
@@ -422,7 +423,7 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
         const int off = deg > 0 ? (int)(rng_next(&rng) % (uint64_t)deg) : 0;
         for (int i = -1; i < deg && moved < many; i++) {   // r, then neighbours at a from a random offset
             const int s = i < 0 ? r : idx[ptr[r] + (off + i) % deg];
-            if (x[s] != a || (i >= 0 && s == r)) continue;
+            if (x[s] != a || (i >= 0 && (s == r || ptr[s + 1] - ptr[s] > big))) continue;
             if (cnt[x[s]] == 1 && cnt[b] == 0) continue;
             LK_SCAN(s)
             d += LK_DE(s, b);
@@ -434,7 +435,9 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
         }
         while (qh < qt) {
             const int s = queue[qh++];
-            queued[s] = 0; steps++;
+            queued[s] = 0;
+            if (ptr[s + 1] - ptr[s] > big) continue;
+            steps++;
             LK_SCAN(s)
             const int sa = x[s];
             int pick = -1;

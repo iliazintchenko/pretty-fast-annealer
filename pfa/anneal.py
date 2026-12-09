@@ -125,7 +125,8 @@ _lib.pfa_labels_joins.restype = ctypes.c_long
 _lib.pfa_labels_kicks.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
-    ctypes.c_long, ctypes.c_int, ctypes.c_long, ctypes.c_uint64,  # kicks; variables a kick moves at most; queued a repair; seed
+    ctypes.c_long, ctypes.c_int, ctypes.c_long, ctypes.c_int,  # kicks; variables a kick moves at most; queued a repair; couplings of one
+    ctypes.c_uint64,  # it moves at most; seed
     ctypes.POINTER(ctypes.c_double), ctypes.c_long, ctypes.POINTER(ctypes.c_long),  # energy (in place); couplings read at most; kicks made
 ]
 _lib.pfa_labels_kicks.restype = ctypes.c_long
@@ -2384,6 +2385,7 @@ LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowe
 LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
+LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
 LABEL_KICK_ROUND = 4096 # kicks between two reads of the budget, fewer once their couplings read pass LABEL_KICK_WORK
 LABEL_KICK_WORK = 2e7   # couplings a round of kicks reads (about 20-40 ms)
 LABEL_SPLIT_SWEEPS = 1   # the split anneals its clusters this many sweeps (LABEL_FROM to LABEL_TO) before its zero-temperature pass; 0: not
@@ -2449,7 +2451,7 @@ class _Labels:
         while left > 0:
             steps += _lib.pfa_labels_kicks(self.n, self.ptr, self.idx, self.w, None if u is None else u.ctypes.data, self.q, x,
                                            cnt, None if sig is None else sig.ctypes.data, min(left, LABEL_KICK_ROUND),
-                                           LABEL_KICK_WIDTH, LABEL_KICK_CAP, int(rng.integers(1, 2**63)), ctypes.byref(energy),
+                                           LABEL_KICK_WIDTH, LABEL_KICK_CAP, LABEL_KICK_BIG, int(rng.integers(1, 2**63)), ctypes.byref(energy),
                                            int(LABEL_KICK_WORK), ctypes.byref(done))
             left -= done.value
             if stop(steps):
