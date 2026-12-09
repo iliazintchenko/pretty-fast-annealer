@@ -522,6 +522,9 @@ _bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64
                       ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32, ctypes.c_int64], ctypes.c_int))
+_bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64], ctypes.c_void_p),
+      ("close", [ctypes.c_void_p]), ("root", [ctypes.c_void_p, _i64, _D, _f64], _D),
+      ("dive", [ctypes.c_void_p, _I, ctypes.c_uint64, _D, _i32], _I), ("prices", [ctypes.c_void_p, _f64]))
 # two-dimensional bin packing (binpack2d.c on perm.c): a walk of skyline decodes of an order in K bins, items left out weighted
 _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("place", [_V, _i32, _I, _i32], _I))
@@ -7945,6 +7948,10 @@ SETPART_TARGET = 0.05   # the scaling only when at least this share of the perio
 SETPART_STALL = 10     # steps without a new best, times the rows, before the walk restarts from its best
 SETPART_TABU = (10, 10)   # an ejected column may not re-enter for the first plus a draw below the second steps
 SETPART_LANES = 1      # 1: fresh walks open as lanes of the loop
+SETPART_DIVES = 100    # the most dives from the LP's optimum: the first fixes its largest column, the later draw one
+SETPART_DIVE_TOP = 3   # among this many largest
+SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives end by this share of it
+SETPART_LP_ROWS = 2000   # the LP (a dense basis inverse) up to this many rows
 SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop's nominal second, about one CPU second
 
 
@@ -7959,9 +7966,14 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     row left out and ejects the columns it meets, and the rows left out rise in weight each step (SETPART_W0,
     SETPART_INC, SETPART_SMOOTH); an ejected column is tabu for a while (SETPART_TABU); a walk restarts from its best
     after SETPART_STALL steps a row without a new one. Fresh walks open as lanes of the loop (SETPART_LANES), until
-    num_steps of counted work or cpu_limit seconds of process CPU. Returns (cost, x), x one 0/1 per column, checked to
-    partition the rows; (-1, None) if no partition was found. books gets "setpart" (rows, columns, columns kept),
-    "spent", "log", "lanes".
+    num_steps of counted work or cpu_limit seconds of process CPU. Before the walks (up to SETPART_LP_ROWS rows),
+    the LP by a revised simplex (setpart.c: the dual simplex from logicals fixed at 0, then the primal over a working
+    set a scan of all columns grows) and up to SETPART_DIVES dives from its optimum (columns at 1 fixed, else one of
+    the SETPART_DIVE_TOP largest; the LP solved again from its basis), within SETPART_LP_CPU of cpu_limit: the best
+    dive is the first best, the walks keep only the columns whose reduced cost leaves room below it, and the run ends
+    at the LP's Lagrangian bound rounded up. Returns (cost, x), x one 0/1 per
+    column, checked to partition the rows; (-1, None) if no partition was found. books gets "setpart" (rows, columns,
+    columns kept), "lp" (bound, pivots, columns kept), "dive" (the best dive's cost), "spent", "log", "lanes".
     """
     from itertools import chain
     rows = [list(r) for r in rows]
@@ -8017,6 +8029,32 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         books["setpart"] = (m, n, kn)
     if (np.diff(roff) == 0).any():
         return -1, None
+    goal, dive, lpv = None, None, None
+    if m <= SETPART_LP_ROWS:   # the LP and its dives (setpart.c): the best dive the first best, the bound the target
+        stop = t0 + SETPART_LP_CPU * cpu_limit if cpu_limit > 0 else None
+        left = (lambda: max(stop - time.process_time(), 1e-3)) if stop else (lambda: 0.0)
+        hl = _lib.pfa_splp_open(m, kn, roff, rcol, coff, crow, kc, int(seed))
+        out, xd = np.zeros(1), np.empty(kn, dtype=np.int32)
+        try:
+            lb = _lib.pfa_splp_root(hl, kc, left(), out)
+            lpv = (float(lb), int(out[0]))
+            y = np.empty(m); _lib.pfa_splp_prices(hl, y)
+            if np.isfinite(lb): goal = float(np.ceil(lb - 1e-6 * max(1.0, abs(lb))))
+            for q in range(SETPART_DIVES if goal is not None else 0):
+                if stop and time.process_time() >= stop: break
+                if _lib.pfa_splp_dive(hl, 1 if q == 0 else SETPART_DIVE_TOP, int(seed) * 7919 + q, left(), xd):
+                    e = int(kc[xd != 0].sum())
+                    if dive is None or e < dive[0]: dive = (e, xd.copy())
+                    if e <= goal: break
+        finally:
+            _lib.pfa_splp_close(hl)
+    if dive is not None and dive[0] > goal:   # a partition holding column j costs at least the bound plus its reduced
+        d = kc - np.add.reduceat(y[crow], coff[:-1])   # cost: the columns that cannot beat the best dive dropped
+        keep = (d <= dive[0] - lb + 1e-6 * max(1.0, abs(lb))) | (dive[1] != 0)
+        K, dive = K[keep], (dive[0], np.ascontiguousarray(dive[1][keep]))
+        coff, crow, roff, rcol, kc = csr(K)
+        kn = len(K)
+        lpv += (kn,)
     ks = kc * S   # held while the walks run
     g = np.random.default_rng(seed)
     hs, owns = [], []
@@ -8033,13 +8071,17 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
 
     log = {}
     try:
-        eb, xb = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log,
-                        lanes=lane if SETPART_LANES else None, **_clock(SETPART_UNIT, cpu_limit, t0))
+        first = lane(0)
+        eb, xb = (float(dive[0]), dive[1]) if dive is not None else (np.inf, None)
+        if goal is None or eb > goal:
+            eb, xb = _drive((eb, xb, 0), first, int(num_steps), None, target=goal, books=log,
+                            lanes=lane if SETPART_LANES else None, **_clock(SETPART_UNIT, cpu_limit, t0))
     finally:
         for h in hs:
             _lib.pfa_sp_close(h)
     if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+        books.update(lp=lpv, dive=None if dive is None else dive[0], spent=log.get("spent", 0),
+                     log=log.get("log", []), lanes=log.get("lanes"))
     if xb is None:
         return -1, None
     x = np.zeros(n, dtype=np.int32)

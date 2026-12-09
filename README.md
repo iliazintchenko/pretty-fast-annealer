@@ -390,7 +390,13 @@ least change through a row left out, ejecting the chosen columns it meets. Each 
 weights, so a move is priced from the column and the ones it ejects. The weights start at Lagrangian multipliers from
 a short subgradient run (`SETPART_DUALS`), rise for each step a row stays out (`SETPART_INC`), and are scaled down
 when enough steps end with no row out (`SETPART_SMOOTH`, `SETPART_RHO`, `SETPART_TARGET`). Fresh walks run as lanes of
-the loop.
+the loop. Before them, the LP (every row = 1) by a revised simplex in `setpart.c`: logicals fixed at 0 make a basis
+whose prices start dual feasible, a dual simplex over all columns drives them out, and a primal simplex prices in the
+rest over a working set that a scan of all columns grows. Dives from its optimum fix the columns at 1 (else one of the
+largest), ban the columns meeting them and solve again from the basis (`SETPART_DIVES`); the best dive is the walks'
+first best, the walks drop every column whose reduced cost puts it above that dive (exact), and the LP's bound rounded
+up ends the run when reached.
+
 
 ### Set covers
 
