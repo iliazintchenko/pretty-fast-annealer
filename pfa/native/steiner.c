@@ -7,12 +7,18 @@
 //   key-vertex elimination  a Steiner node of degree 3 or more and its key paths are removed and the parts joined again
 //                        by shortest paths, one at a time from the first part, when the sum is shorter
 //   Steiner-node insertion  a vertex outside with two or more tree neighbours is added, when the new spanning tree is
-//                        shorter (Kruskal over the tree's edges and its own)
+//                        shorter (Kruskal over the tree's edges and its own); with prizes, with one or more, its
+//                        outside neighbours whose prize exceeds their edge coming along, priced in
 // A walk descends with the three until none gains, then kicks from its best: a local kick (key paths replaced, then a
 // descent reading only candidates near a change), or a descent under weights drawn with noise (each edge times
 // 1 + U(0, sigma)) and again under the true weights. A descent cut at a slice's end goes on at the next. The first state is
 // Mehlhorn's distance-network tree (one Dijkstra from every terminal), with noise on every lane but the first.
 // The fold: the union of two vertex sets, its spanning tree, pruned, then the descent.
+// With prizes (pz; the prize-collecting tree): a vertex left out costs its prize. The tree is Prim's forest over
+// the state, then the subtree of most prize less weight in it (strong pruning); key vertices are also leaves and
+// the root; a removed path's prizes are its loss, a new path's vertices pay their prizes back (an edge into one
+// costs its weight less the prize, at least 0); a vertex with one tree neighbour may go in; the first state is
+// Mehlhorn's tree over the prized vertices (on noisy lanes those above a random share of the largest prize).
 // The work clock counts heap operations and edges scanned.
 #include <math.h>
 #include <stdint.h>
@@ -46,6 +52,9 @@ typedef struct {
     double *tw; int *ord;
     double sigma;
     uint8_t *dirty; int *dq, ndq, dl, force;   // don't-look bits: vertices near a change; the passes read only candidates touching one (dl)
+    double *pz, *pzt, *pzn;               // prizes (NULL: plain Steiner); those read now (pz, or pzn: noisy)
+    double ptot, ecost, *sub, *tot;       // the prizes' sum, the tree's weight under wt; the pruning's scratch
+    uint8_t *kp; int root, pbest;
     int local, moves, phase;
     int pkind, ppos, pn, pany; // the descent under way: the move of its pass, the next candidate, their count, a gain in this round   // phase: 0 a kick (or the first state) next; 1 the descent under noise; 2 under the true weights; 3 after a local kick          // the share of local kicks in 1/1000; the moves on (bit 0 key paths, 1 key vertices, 2 insertion)
     long steps, kicks, gains[3];
@@ -68,9 +77,12 @@ static StH st_pop(StW *W) {
     return top;
 }
 
+static void st_shape(StW *W, int r);
+static void st_rebuild_pc(StW *W);
 // The tree of the state: Prim over the subgraph `in` induces, from terms[0]; vertices it cannot reach leave the
 // state; non-terminal leaves are pruned; then the tree's adjacency and its rooting.
 static void st_rebuild(StW *W) {
+    if (W->pz) { st_rebuild_pc(W); return; }
     int n = W->n, r = W->terms[0];
     int s = ++W->stamp; W->hn = 0;
     W->dist[r] = 0; W->st[r] = s; W->pred[r] = -1; st_push(W, 0, r);
@@ -106,7 +118,13 @@ static void st_rebuild(StW *W) {
         }
     }
     for (int i = 0; i < k; i++) if (W->in[W->vl[i]]) W->vl[kk++] = W->vl[i];
-    W->k = k = kk;
+    W->k = kk;
+    st_shape(W, r);
+}
+
+// The tree's edges (each kept vertex's pred whose other end is kept), its adjacency and its rooting at r.
+static void st_shape(StW *W, int r) {
+    int k = W->k;
     for (int i = 0; i < k; i++) W->loc[W->vl[i]] = i;
     // tree edges: each kept vertex's pred whose other end is kept
     W->nte = 0; W->cost = 0;
@@ -114,7 +132,7 @@ static void st_rebuild(StW *W) {
     for (int i = 0; i <= k; i++) W->toff[i] = 0;
     for (int i = 0; i < k; i++) {
         int v = W->vl[i], e = W->pred[v];
-        if (e < 0) continue;
+        if (e < 0 || !W->in[W->eu[e] ^ W->ev[e] ^ v]) continue;
         W->te[W->nte++] = e; W->cost += W->wt[e];
         W->toff[W->loc[W->eu[e]] + 1]++; W->toff[W->loc[W->ev[e]] + 1]++;
     }
@@ -135,11 +153,82 @@ static void st_rebuild(StW *W) {
     for (int p = k - 1; p >= 0; p--) { int i = W->pre[p]; W->tout[i] = W->tin[i]; }
     for (int p = k - 1; p >= 0; p--) { int i = W->pre[p], j = W->par[i]; if (j >= 0 && W->tout[i] > W->tout[j]) W->tout[j] = W->tout[i]; }
     W->work += 4 * (uint64_t)k;
+    W->ecost = W->cost;
+    if (W->pz) { W->cost += W->ptot; for (int i = 0; i < k; i++) W->cost -= W->pzt[W->vl[i]]; }
+}
+
+// With prizes: Prim's forest over `in` (the root's part first), each vertex's best subtree below it (sub: its prize
+// and its children's gains above their edges), then through its parent (tot); the subtree about the vertex of the
+// greatest tot kept, rooted at its top.
+static void st_rebuild_pc(StW *W) {
+    int n = W->n, s = ++W->stamp, k = 0, r = W->root;
+    if (r < 0 || !W->in[r]) {
+        r = -1;
+        for (int v = 0; v < n; v++) if (W->in[v] && (r < 0 || W->pzt[v] > W->pzt[r])) r = v;
+    }
+    if (r < 0) { r = W->pbest; W->in[r] = 1; }
+    for (int v0 = r, scan = 0; ; ) {
+        W->hn = 0; W->dist[v0] = 0; W->st[v0] = s; W->pred[v0] = -1; st_push(W, 0, v0);
+        while (W->hn) {
+            StH h = st_pop(W); int v = h.v;
+            if (W->st[v] != s || h.d > W->dist[v]) continue;
+            W->st[v] = -s; W->vl[k++] = v;
+            for (int a = W->off[v]; a < W->off[v + 1]; a++) {
+                int u = W->to[a]; W->work++;
+                if (!W->in[u] || W->st[u] == -s) continue;
+                double c = W->wt[W->eid[a]];
+                if (W->st[u] != s || c < W->dist[u]) {
+                    W->st[u] = s; W->dist[u] = c; W->pred[u] = W->eid[a]; st_push(W, c, u);
+                }
+            }
+        }
+        while (scan < n && !(W->in[scan] && W->st[scan] != -s)) scan++;
+        if (scan == n) break;
+        v0 = scan;
+    }
+    W->work += n;
+    double *sub = W->sub, *tot = W->tot; uint8_t *kp = W->kp;
+    for (int i = 0; i < k; i++) { int v = W->vl[i]; sub[v] = W->pzt[v]; kp[v] = 0; }
+    for (int i = k - 1; i >= 0; i--) {
+        int v = W->vl[i], e = W->pred[v]; if (e < 0) continue;
+        double g = sub[v] - W->wt[e]; if (g > 0) sub[W->eu[e] ^ W->ev[e] ^ v] += g;
+    }
+    int b = W->vl[0];
+    for (int i = 0; i < k; i++) {
+        int v = W->vl[i], e = W->pred[v];
+        if (e < 0) tot[v] = sub[v];
+        else {
+            double g = sub[v] - W->wt[e], up = tot[W->eu[e] ^ W->ev[e] ^ v] - (g > 0 ? g : 0) - W->wt[e];
+            tot[v] = sub[v] + (up > 0 ? up : 0);
+        }
+        if (tot[v] > tot[b]) b = v;
+    }
+    int top = b; kp[b] = 2;   // 2: b and the ancestors kept for what lies above them
+    for (int u = b; W->pred[u] >= 0; ) {
+        int e = W->pred[u], p = W->eu[e] ^ W->ev[e] ^ u; double g = sub[u] - W->wt[e];
+        if (!(tot[p] - (g > 0 ? g : 0) - W->wt[e] > 0)) break;
+        kp[p] = 2; top = p; u = p;
+    }
+    int kk = 0;
+    for (int i = 0; i < k; i++) {
+        int v = W->vl[i], e = W->pred[v];
+        if (!kp[v] && e >= 0 && kp[W->eu[e] ^ W->ev[e] ^ v] && sub[v] - W->wt[e] > 0) kp[v] = 1;
+        if (kp[v]) W->vl[kk++] = v; else W->in[v] = 0;
+    }
+    W->work += 3 * (uint64_t)k;
+    W->k = kk; W->root = top;
+    st_shape(W, top);
 }
 
 static inline int st_tdeg(StW *W, int i) { return W->toff[i + 1] - W->toff[i]; }
-static inline int st_key(StW *W, int i) { return W->term[W->vl[i]] || st_tdeg(W, i) >= 3; }
-static double st_true_cost(StW *W) { double c = 0; for (int j = 0; j < W->nte; j++) c += W->w[W->te[j]]; return c; }
+static inline int st_key(StW *W, int i) {
+    return W->term[W->vl[i]] || st_tdeg(W, i) >= 3 || (W->pz && (st_tdeg(W, i) <= 1 || W->par[i] < 0));
+}
+static double st_true_cost(StW *W) {
+    double c = 0; for (int j = 0; j < W->nte; j++) c += W->w[W->te[j]];
+    if (W->pz) { c += W->ptot; for (int i = 0; i < W->k; i++) c -= W->pz[W->vl[i]]; }
+    return c;
+}
 
 // Dijkstra from the vertices marked source (mk == s) to the first vertex `target` accepts, under bound; returns the
 // distance (INFINITY: none below bound) and the vertex in *hit; pred holds the path.
@@ -154,6 +243,7 @@ static double st_dijkstra(StW *W, const int *src, int ns, int (*target)(StW *, i
         W->st[v] = s; W->dist[v] = h.d;
         for (int a = W->off[v]; a < W->off[v + 1]; a++) {
             int u = W->to[a]; double d = h.d + W->wt[W->eid[a]]; W->work++;
+            if (W->pz && !target(W, u)) { d -= W->pzt[u]; if (d < h.d) d = h.d; }
             if (d >= bound || (W->force && W->mk[u] == W->mks - 1)) continue;
             if (W->st[u] != s || d < W->dist[u]) { W->st[u] = s; W->dist[u] = d; W->pred[u] = v; st_push(W, d, u); }
         }
@@ -184,6 +274,7 @@ static int st_try_keypath(StW *W, int v) {
     if (W->par[b] < 0 || !st_key(W, b)) return 0;
     int j = b, ni = 0; double c = W->wt[W->pe[j]]; j = W->par[j];
     while (!st_key(W, j)) { W->cand[ni++] = j; c += W->wt[W->pe[j]]; j = W->par[j]; }
+    if (W->pz) for (int q = 0; q < ni; q++) c -= W->pzt[W->vl[W->cand[q]]];   // the interior's prizes are lost
     int sizeB = W->tout[b] - W->tin[b] + 1, sizeA = k - sizeB - ni;
     int s = st_newmark(W, 64), ns = 0;
     for (int q = 0; q < ni; q++) W->mk[W->vl[W->cand[q]]] = s - 1;
@@ -208,7 +299,7 @@ static int st_try_keypath(StW *W, int v) {
 static int st_try_keyvertex(StW *W, int v) {
     if (!W->in[v] || W->term[v]) return 0;
     int x = W->loc[v], k = W->k;
-    if (st_tdeg(W, x) < 3) return 0;
+    if (st_tdeg(W, x) < 3 || W->par[x] < 0) return 0;
     int s = st_newmark(W, 64), nb = 0, ni = 0; double c = 0;
     // removed: x, the interior of its paths up and down; parts: above, and each subtree at a down path's bottom
     W->cand[ni++] = x;
@@ -224,6 +315,7 @@ static int st_try_keyvertex(StW *W, int v) {
         bot[nb++] = y;
     }
     if (nb + 1 > 60) return 0;
+    if (W->pz) for (int q = 0; q < ni; q++) c -= W->pzt[W->vl[W->cand[q]]];
     for (int q = 0; q < ni; q++) W->mk[W->vl[W->cand[q]]] = s - 1;
     int ns = 0;
     for (int p = 0; p < k; p++) {
@@ -273,14 +365,19 @@ static void st_sort_tree(StW *W) {
 // Steiner-node insertion of vertex u outside the tree (ord holds the tree's edges by weight); 1 if made.
 static int st_try_insert(StW *W, int u) {
     if (W->in[u]) return 0;
-    int k = W->k, d = 0;
-    for (int a = W->off[u]; a < W->off[u + 1]; a++) if (W->in[W->to[a]]) { W->comp[d] = W->loc[W->to[a]]; W->tw[d++] = W->wt[W->eid[a]]; }
+    int k = W->k, d = 0; double pu = W->pz ? W->pzt[u] : 0;
+    for (int a = W->off[u]; a < W->off[u + 1]; a++) {
+        int y = W->to[a]; double x = W->wt[W->eid[a]];
+        if (W->in[y]) { W->comp[d] = W->loc[y]; W->tw[d++] = x; }
+        else if (W->pz && W->pzt[y] > x) pu += W->pzt[y] - x;   // an outside neighbour worth its edge comes along
+    }
     W->work += W->off[u + 1] - W->off[u];
-    if (d < 2) return 0;
+    if (d < 1 + !W->pz) return 0;
     for (int i = 1; i < d; i++) { double x = W->tw[i]; int y = W->comp[i], j = i - 1; while (j >= 0 && W->tw[j] > x) { W->tw[j + 1] = W->tw[j]; W->comp[j + 1] = W->comp[j]; j--; } W->tw[j + 1] = x; W->comp[j + 1] = y; }
     // a gain needs some r >= 2 with the r lightest own edges under r - 1 times the heaviest tree edge
-    double maxw = W->wt[W->ord[W->nte - 1]], sum = W->tw[0]; int hope = 0;
-    for (int r = 2; r <= d; r++) { sum += W->tw[r - 1]; if (sum < (r - 1) * maxw) { hope = 1; break; } }
+    double maxw = W->nte ? W->wt[W->ord[W->nte - 1]] : 0, sum = W->tw[0];
+    int hope = W->tw[0] < pu;
+    for (int r = 2; r <= d && !hope; r++) { sum += W->tw[r - 1]; if (sum - pu < (r - 1) * maxw) { hope = 1; break; } }
     if (!hope) return 0;
     int *uf = W->uf;   // Kruskal over the tree's edges and u's (u is local index k)
     for (int i = 0; i <= k; i++) uf[i] = i;
@@ -293,11 +390,15 @@ static int st_try_insert(StW *W, int u) {
         int ra = uf_find(uf, a), rb = uf_find(uf, b);
         if (ra == rb) continue;
         uf[ra] = rb; c += x; joined++;
-        if (c >= W->cost - st_eps(W->cost)) break;
+        if (c >= W->ecost + pu - st_eps(W->cost)) break;
     }
     W->work += (uint64_t)(ia + ib) * 2 + k;
-    if (joined < k || !(c < W->cost - st_eps(W->cost))) return 0;
+    if (joined < k || !(c < W->ecost + pu - st_eps(W->cost))) return 0;
     W->in[u] = 1; st_touch(W, u);
+    if (W->pz) for (int a = W->off[u]; a < W->off[u + 1]; a++) {
+        int y = W->to[a];
+        if (!W->in[y] && W->pzt[y] > W->wt[W->eid[a]]) { W->in[y] = 1; st_touch(W, y); }
+    }
     double c0 = W->cost; st_rebuild(W);
     if (!(W->cost < c0 - st_eps(c0))) abort();
     W->gains[2]++;
@@ -310,7 +411,10 @@ static int st_try_insert(StW *W, int u) {
 static int st_collect(StW *W, int kind) {
     int nc = 0, k = W->k;
     if (kind == 0) { for (int i = 0; i < k; i++) if (W->par[i] >= 0 && st_key(W, i)) W->lst[nc++] = W->vl[i]; }
-    else if (kind == 1) { for (int i = 0; i < k; i++) if (!W->term[W->vl[i]] && st_tdeg(W, i) >= 3) W->lst[nc++] = W->vl[i]; }
+    else if (kind == 1) {
+        for (int i = 0; i < k; i++)
+            if (!W->term[W->vl[i]] && st_tdeg(W, i) >= 3 && W->par[i] >= 0) W->lst[nc++] = W->vl[i];
+    }
     else {
         int s = ++W->stamp;
         for (int i = 0; i < k; i++) {
@@ -319,7 +423,7 @@ static int st_collect(StW *W, int kind) {
                 int u = W->to[a];
                 if (W->in[u]) continue;
                 if (W->st[u] != s) { W->st[u] = s; W->pred[u] = 0; }
-                if (++W->pred[u] == 2) W->lst[nc++] = u;
+                if (++W->pred[u] == 2 - !!W->pz) W->lst[nc++] = u;
             }
             W->work += W->off[v + 1] - W->off[v];
         }
@@ -403,14 +507,29 @@ static void st_mehlhorn(StW *W) {
         for (int y = u; y >= 0; y = W->pred[y]) W->in[y] = 1;
         for (int y = v; y >= 0; y = W->pred[y]) W->in[y] = 1;
     }
-    if (joined != W->nt - 1) abort();
+    if (joined != W->nt - 1 && !W->pz) abort();
+}
+
+// With prizes, the first state's terminals: the prized vertices, on noisy lanes those above a random share of the
+// largest prize (never none); the root the most prized.
+static void st_seeds(StW *W, int noise) {
+    double thr = 0; if (noise) { double u = rng_unit(&W->rng); thr = u * u * W->pz[W->pbest]; }
+    W->nt = 0;
+    for (int v = 0; v < W->n; v++) if (W->pz[v] > thr) W->terms[W->nt++] = v;
+    if (!W->nt) W->terms[W->nt++] = W->pbest;
+    W->root = W->pbest; W->work += W->n;
 }
 
 static void st_noise(StW *W, double sigma) {
     for (int e = 0; e < W->m; e++) W->noisy[e] = W->w[e] * (1.0 + sigma * rng_unit(&W->rng));
     W->work += W->m;
     W->wt = W->noisy;
+    if (W->pz) {   // the prizes too
+        for (int v = 0; v < W->n; v++) W->pzn[v] = W->pz[v] * (1.0 + sigma * rng_unit(&W->rng));
+        W->work += W->n; W->pzt = W->pzn;
+    }
 }
+static inline void st_true(StW *W) { W->wt = W->w; W->pzt = W->pz; }
 
 static void st_keep(StW *W) {   // the state, under the true weights, to the walk's best if lower
     double c = st_true_cost(W);
@@ -420,7 +539,7 @@ static void st_keep(StW *W) {   // the state, under the true weights, to the wal
 // The local kick: from the walk's best, 1 to 3 key paths drawn at random are each replaced by the shortest path
 // that avoids their interior, longer or not; the descent that follows reads only candidates near the changes.
 static void st_kick_local(StW *W) {
-    memcpy(W->in, W->bin, W->n); W->wt = W->w; st_rebuild(W); st_clean(W);
+    memcpy(W->in, W->bin, W->n); st_true(W); st_rebuild(W); st_clean(W);
     int r = 1 + rng_below(&W->rng, 3);
     for (int t = 0; t < r && W->k > 1; t++) {
         int i = rng_below(&W->rng, W->k), tries = 0;
@@ -433,7 +552,8 @@ static void st_kick_local(StW *W) {
     }
 }
 
-StW *pfa_steiner_new(int n, int m, const int *eu, const int *ev, const double *w, const uint8_t *term, uint64_t seed, double sigma) {
+static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, const uint8_t *term, const double *pz,
+                   uint64_t seed, double sigma) {
     StW *W = calloc(1, sizeof *W); if (!W) abort();
     W->n = n; W->m = m; W->rng = seed * 0x9E3779B97F4A7C15ULL + 0x2545F4914F6CDD1DULL; if (!W->rng) W->rng = 1;
     W->sigma = sigma;
@@ -448,7 +568,7 @@ StW *pfa_steiner_new(int n, int m, const int *eu, const int *ev, const double *w
     for (int e = 0; e < m; e++) { W->to[f[eu[e]]] = ev[e]; W->eid[f[eu[e]]++] = e; W->to[f[ev[e]]] = eu[e]; W->eid[f[ev[e]]++] = e; }
     free(f);
     for (int v = 0; v < n; v++) if (term[v]) W->terms[W->nt++] = v;
-    if (W->nt < 2) abort();
+    if (W->nt < 2 && !pz) abort();
     size_t N = (size_t)n + 1, M = (size_t)(m > n ? m : n) + 1;
     W->in = calloc(N, 1); W->bin = calloc(N, 1);
     W->vl = malloc(sizeof(int) * N); W->loc = malloc(sizeof(int) * N); W->te = malloc(sizeof(int) * N);
@@ -460,13 +580,32 @@ StW *pfa_steiner_new(int n, int m, const int *eu, const int *ev, const double *w
     W->hcap = 1024; W->heap = malloc(sizeof(StH) * W->hcap);
     if (!W->heap || !W->tw || !W->ord || !W->lst || !W->comp) abort();
     W->dirty = calloc(N, 1); W->dq = malloc(sizeof(int) * N);
-    W->wt = W->w; W->mks = 64; W->local = 0; W->moves = 7;
+    W->wt = W->w; W->mks = 64; W->local = 0; W->moves = 7; W->root = -1;
+    if (pz) {
+        W->pz = malloc(sizeof(double) * N); W->pzn = malloc(sizeof(double) * N); W->pzt = W->pz;
+        W->sub = malloc(sizeof(double) * N); W->tot = malloc(sizeof(double) * N); W->kp = calloc(N, 1);
+        memcpy(W->pz, pz, sizeof(double) * n);
+        for (int v = 0; v < n; v++) { W->ptot += pz[v]; if (pz[v] > pz[W->pbest]) W->pbest = v; }
+    }
+    return W;
+}
+
+StW *pfa_steiner_new(int n, int m, const int *eu, const int *ev, const double *w, const uint8_t *term, uint64_t seed,
+                     double sigma) {
+    return st_new(n, m, eu, ev, w, term, NULL, seed, sigma);
+}
+// The prize-collecting tree: no terminals, each vertex's prize pz.
+StW *pfa_steiner_new_pc(int n, int m, const int *eu, const int *ev, const double *w, const double *pz, uint64_t seed,
+                        double sigma) {
+    uint8_t *term = calloc(n + 1, 1); StW *W = st_new(n, m, eu, ev, w, term, pz, seed, sigma); free(term);
     return W;
 }
 
 void pfa_steiner_free(StW *W) {
     void *p[] = {W->off, W->to, W->eid, W->eu, W->ev, W->w, W->noisy, W->term, W->terms, W->in, W->bin, W->vl, W->loc, W->te, W->toff, W->tnb,
-                 W->ted, W->par, W->pe, W->tin, W->tout, W->pre, W->dist, W->pred, W->st, W->mk, W->uf, W->cand, W->comp, W->lst, W->lst2, W->ord, W->tw, W->heap, W->dirty, W->dq};
+                 W->ted, W->par, W->pe, W->tin, W->tout, W->pre, W->dist, W->pred, W->st, W->mk, W->uf, W->cand,
+                 W->comp, W->lst, W->lst2, W->ord, W->tw, W->heap, W->dirty, W->dq, W->pz, W->pzn, W->sub,
+                 W->tot, W->kp};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(W);
 }
@@ -479,8 +618,9 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
         switch (W->phase) {
         case 0:
             if (!W->has) {
-                W->wt = W->w;
+                st_true(W);
                 if (noise) st_noise(W, W->sigma);
+                if (W->pz) st_seeds(W, noise);
                 st_mehlhorn(W); st_rebuild(W); W->phase = noise ? 1 : 2;
             } else if (rng_below(&W->rng, 1000) < W->local) {
                 st_kick_local(W); W->phase = 3;
@@ -493,7 +633,7 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
             break;
         case 1:
             if (!st_descend(W)) break;
-            W->wt = W->w; st_rebuild(W); W->phase = 2; st_descent_new(W);
+            st_true(W); st_rebuild(W); W->phase = 2; st_descent_new(W);
             break;
         default: {
             W->dl = W->phase == 3; int done = st_descend(W); W->dl = 0;
@@ -507,7 +647,7 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
         }
     }
     if (!W->has) {   // a slice too short for the first descent still leaves a state: the tree under the true weights
-        W->wt = W->w; st_rebuild(W); st_keep(W); W->phase = 2; st_descent_new(W);
+        st_true(W); st_rebuild(W); st_keep(W); W->phase = 2; st_descent_new(W);
     }
     return W->bcost;
 }
@@ -517,7 +657,7 @@ double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
     W->stop = W->work + (uint64_t)(left > 0 ? left : 1);
     W->phase = 0; st_clean(W);
     for (int v = 0; v < W->n; v++) W->in[v] = a[v] | b[v] | W->term[v];
-    W->wt = W->w; st_rebuild(W);
+    st_true(W); st_rebuild(W);
     st_descent_new(W); st_descend(W);
     double c = st_true_cost(W);
     st_keep(W);
@@ -533,7 +673,7 @@ void pfa_steiner_books(StW *W, int64_t *out) { out[0] = W->kicks; out[1] = W->ga
 // The tree of a vertex set under the true weights: its edges into out (at most n - 1); returns their count.
 int pfa_steiner_tree(StW *W, const uint8_t *mask, int *out) {
     for (int v = 0; v < W->n; v++) W->in[v] = mask[v] | W->term[v];
-    W->wt = W->w; st_rebuild(W);
+    st_true(W); st_rebuild(W);
     memcpy(out, W->te, sizeof(int) * W->nte);
     return W->nte;
 }
@@ -543,16 +683,30 @@ int pfa_steiner_tree(StW *W, const uint8_t *mask, int *out) {
 // replaced by an edge joining its neighbours (the lighter of it and an edge already there is kept); an edge with a
 // path no longer than it between its ends that avoids it (a bounded Dijkstra of at most `probe` settled vertices) is
 // deleted. Rounds until nothing changes. Each edge left keeps the list of input edges it stands for.
+// With prizes (pz0, the terminals the prized vertices): a prized vertex of degree 1 whose edge is lighter than its
+// prize joins its neighbour, which takes the prize less the edge and keeps the edge's list (a vertex's list: the
+// input edges that come with it); a prized vertex of degree 0 stays. A tree within a joined part, without the
+// vertex it joined, is then out of reach: the best of those (a part whole, of value its prize when it joined) is
+// kept aside.
 // Out: vmap (n: the new index, -1 deleted), the edges left (ru, rv, rw) and their lists (coff, m + 1; cids); returns
-// the number of vertices left and puts the number of edges left in *mout.
-int pfa_steiner_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term, int probe, int rounds,
-                       int *vmap, int *ru, int *rv, int64_t *rw, int *coff, int *cids, int *mout) {
+// the number of vertices left and puts the number of edges left in *mout. With prizes also each vertex's prize (rpz)
+// and list (aoff, n + 1; aids), and the part kept aside: lost = (its value, its vertex, its list's length), its list
+// lids.
+static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term0,
+                     const int64_t *pz0, int probe, int rounds, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
+                     int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost, int *lids) {
     // edges: a pool of m + merges; each with ends, weight, alive, its list as a linked list of input ids
     int cap = m + n + 2;
     int *eu = malloc(sizeof(int) * cap), *ev = malloc(sizeof(int) * cap), *hd = malloc(sizeof(int) * cap), *tl = malloc(sizeof(int) * cap);
     int64_t *w = malloc(sizeof(int64_t) * cap); uint8_t *al = calloc(cap, 1);
     int *nx = malloc(sizeof(int) * (m + 1));
     int ne = m;
+    uint8_t *term = malloc(n + 1); memcpy(term, term0, n);
+    int64_t *pz = NULL, lbest = -1; int *ah = NULL, *at = NULL, lv = -1, lh = -1, lt = -1;
+    if (pz0) { pz = malloc(sizeof(int64_t) * n); ah = malloc(sizeof(int) * n); at = malloc(sizeof(int) * n);
+               for (int v = 0; v < n; v++) { pz[v] = pz0[v]; ah[v] = at[v] = -1; } }
+    #define ATTACH(u, h, t) do { if (ah[u] < 0) ah[u] = (h); else nx[at[u]] = (h); at[u] = (t); } while (0)
+    #define RQ(v) ((!term[v] && dg[v] <= 2) || (pz && term[v] && dg[v] == 1))
     for (int e = 0; e < m; e++) { eu[e] = eu0[e]; ev[e] = ev0[e]; w[e] = w0[e]; al[e] = 1; hd[e] = tl[e] = e; nx[e] = -1; }
     // adjacency as growable lists of edge ids (dead ones skipped lazily)
     int *dg = calloc(n, sizeof(int)), *ac = calloc(n, sizeof(int)), *an = calloc(n, sizeof(int)); int **al_ = calloc(n, sizeof(int *));
@@ -568,21 +722,35 @@ int pfa_steiner_reduce(int n, int m, const int *eu0, const int *ev0, const int64
     for (int round = 0; round < rounds; round++) {
         int changed = 0;
         // degree tests to a fixed point
-        qn = 0; for (int v = 0; v < n; v++) if (va[v] && !term[v] && dg[v] <= 2) q[qn++] = v;
+        qn = 0; for (int v = 0; v < n; v++) if (va[v] && RQ(v)) q[qn++] = v;
         while (qn) {
             int v = q[--qn];
-            if (!va[v] || term[v] || dg[v] > 2) continue;
+            if (!va[v] || !RQ(v)) continue;
             int es[2], ne2 = 0;
             for (int i = 0; i < an[v]; i++) { int e = al_[v][i]; if (al[e]) es[ne2++] = e; }
             if (ne2 != dg[v]) abort();
+            if (term[v]) {   // a prized leaf: joins its neighbour when its edge is lighter than its prize
+                int e = es[0], u = eu[e] == v ? ev[e] : eu[e];
+                if (w[e] >= pz[v]) continue;
+                if (pz[v] > lbest) { lbest = pz[v]; lv = v; lh = ah[v]; lt = at[v]; }
+                al[e] = 0; dg[u]--; dg[v] = 0; va[v] = 0; changed = 1;
+                pz[u] += pz[v] - w[e]; term[u] = 1;
+                ATTACH(u, hd[e], tl[e]);
+                if (ah[v] >= 0) ATTACH(u, ah[v], at[v]);
+                if (RQ(u)) q[qn++] = u;
+                continue;
+            }
             if (ne2 <= 1) {
                 va[v] = 0; changed = 1;
-                if (ne2 == 1) { int e = es[0], u = eu[e] == v ? ev[e] : eu[e]; al[e] = 0; dg[u]--; dg[v]--; if (!term[u] && dg[u] <= 2) q[qn++] = u; }
+                if (ne2 == 1) {
+                    int e = es[0], u = eu[e] == v ? ev[e] : eu[e];
+                    al[e] = 0; dg[u]--; dg[v]--; if (RQ(u)) q[qn++] = u;
+                }
                 continue;
             }
             int e1 = es[0], e2 = es[1], a = eu[e1] == v ? ev[e1] : eu[e1], b = eu[e2] == v ? ev[e2] : eu[e2];
             al[e1] = al[e2] = 0; dg[a]--; dg[b]--; dg[v] = 0; va[v] = 0; changed = 1;
-            if (a == b) { if (!term[a] && dg[a] <= 2) q[qn++] = a; continue; }
+            if (a == b) { if (RQ(a)) q[qn++] = a; continue; }
             int64_t nw = w[e1] + w[e2];
             // an edge a-b already there: keep the lighter
             int x = dg[a] <= dg[b] ? a : b, y = x == a ? b : a, old = -1;
@@ -596,8 +764,8 @@ int pfa_steiner_reduce(int n, int m, const int *eu0, const int *ev0, const int64
                 hd[e] = hd[e1]; nx[tl[e1]] = hd[e2]; tl[e] = tl[e2];
                 ADDE(a, e); ADDE(b, e);
             }
-            if (!term[a] && dg[a] <= 2) q[qn++] = a;
-            if (!term[b] && dg[b] <= 2) q[qn++] = b;
+            if (RQ(a)) q[qn++] = a;
+            if (RQ(b)) q[qn++] = b;
             // compact a list grown long with dead entries
             for (int z = 0; z < 2; z++) { int u = z ? b : a; if (an[u] > 2 * dg[u] + 8) { int c = 0; for (int i = 0; i < an[u]; i++) if (al[al_[u][i]]) al_[u][c++] = al_[u][i]; an[u] = c; } }
         }
@@ -645,9 +813,42 @@ int pfa_steiner_reduce(int n, int m, const int *eu0, const int *ev0, const int64
         coff[++mm] = nc;
     }
     *mout = mm;
+    if (pz) {
+        int na = 0; aoff[0] = 0;
+        for (int v = 0; v < n; v++) {
+            if (vmap[v] < 0) continue;
+            rpz[vmap[v]] = pz[v];
+            if (ah[v] >= 0) for (int i = ah[v]; ; i = nx[i]) { aids[na++] = i; if (i == at[v]) break; }
+            aoff[vmap[v] + 1] = na;
+        }
+        int nl = 0;
+        if (lh >= 0) for (int i = lh; ; i = nx[i]) { lids[nl++] = i; if (i == lt) break; }
+        lost[0] = lbest; lost[1] = lv; lost[2] = nl;
+        free(pz); free(ah); free(at);
+    }
+    free(term);
     for (int v = 0; v < n; v++) free(al_[v]);
     free(al_); free(dg); free(ac); free(an); free(va); free(q); free(dist); free(st); free(hp);
     free(eu); free(ev); free(hd); free(tl); free(w); free(al); free(nx);
     #undef ADDE
+    #undef ATTACH
+    #undef RQ
+    return nn;
+}
+
+int pfa_steiner_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term,
+                       int probe, int rounds, int *vmap, int *ru, int *rv, int64_t *rw, int *coff, int *cids,
+                       int *mout) {
+    return st_reduce(n, m, eu0, ev0, w0, term, NULL, probe, rounds, vmap, ru, rv, rw, coff, cids, mout, NULL, NULL,
+                     NULL, NULL, NULL);
+}
+// The presolve with prizes: terminals are the prized vertices.
+int pfa_steiner_reduce_pc(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const int64_t *pz,
+                          int probe, int rounds, int *vmap, int *ru, int *rv, int64_t *rw, int *coff, int *cids,
+                          int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost, int *lids) {
+    uint8_t *term = malloc(n + 1); for (int v = 0; v < n; v++) term[v] = pz[v] > 0;
+    int nn = st_reduce(n, m, eu0, ev0, w0, term, pz, probe, rounds, vmap, ru, rv, rw, coff, cids, mout, rpz, aoff,
+                       aids, lost, lids);
+    free(term);
     return nn;
 }

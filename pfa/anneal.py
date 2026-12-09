@@ -570,11 +570,17 @@ _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
 _lib.pfa_steiner_reduce.restype = _I
+# as above with prizes for terminals; out also: prizes, each vertex's lists' offsets and lists, the part kept aside
+_a = _lib.pfa_steiner_reduce.argtypes
+_lib.pfa_steiner_reduce_pc.argtypes = _a[:5] + [_i64] + _a[6:] + [_i64, _i32, _i32, _i64, _i32]
+_lib.pfa_steiner_reduce_pc.restype = _I
+del _a
 _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _V),   # n, m, u, v, w, terminal, seed, sigma
       ("free", [_V]), ("slice", [_V, _L, _I], _D),   # work, noise on the first state
       ("fold", [_V, _u8, _u8, _L], _D), ("state", [_V, _u8], _D), ("best", [_V, _u8], _D),
       ("mode", [_V, _I, _I]),   # local kicks in 1/1000, moves on (bits)
-      ("work", [_V], ctypes.c_uint64), ("books", [_V, _i64]), ("tree", [_V, _u8, _i32], _I))
+      ("work", [_V], ctypes.c_uint64), ("books", [_V, _i64]), ("tree", [_V, _u8, _i32], _I),
+      ("new_pc", [_I, _I, _i32, _i32, _f64, _f64, ctypes.c_uint64, _D], _V))   # n, m, u, v, w, prizes, seed, sigma
 # bin packing (binpack.c): the overflow tabu search at k bins, drops at zero overflow, the fold of two packings
 _bind("bin", ("new", [_I, _i32, _I, ctypes.c_uint64] + [_I] * 5, _V), *_WALK, ("best", [_V, _i32], _I), ("slice", [_V, _L], _I),
       ("fold", [_V, _i32, _I, _L], _I), ("check", [_I, _i32, _I, _i32], _I))
@@ -10308,12 +10314,7 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     if len(T) <= 1:
         return 0, np.zeros(0, dtype=np.int64)
     t0 = time.process_time()
-    u0, v0 = np.minimum(E[:, 0], E[:, 1]).astype(np.int64), np.maximum(E[:, 0], E[:, 1]).astype(np.int64)
-    order = np.lexsort((W, v0, u0))
-    order = order[u0[order] != v0[order]]
-    first = np.ones(len(order), dtype=bool)
-    first[1:] = (u0[order][1:] != u0[order][:-1]) | (v0[order][1:] != v0[order][:-1])
-    kept = order[first]   # input index of each simple edge
+    u0, v0, kept = _simple_edges(E, W)
     m = len(kept)
     term = np.zeros(n, dtype=np.uint8); term[T] = 1
     from scipy.sparse import coo_matrix
@@ -10329,11 +10330,52 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     mm = mm.value
     ru, rv, rw = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].astype(np.float64)
     rterm = np.zeros(nn, dtype=np.uint8); rterm[vmap[T]] = 1
+    new = lambda s: _lib.pfa_steiner_new(nn, mm, ru, rv, rw, rterm, s, float(STEINER_SIGMA))
+    e, out, _, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0)
+    ids = np.concatenate([cids[coff[r]:coff[r + 1]] for r in out]) if len(out) else np.zeros(0, np.int64)
+    chosen = np.sort(kept[ids])
+    cost = int(W[chosen].astype(np.int64).sum())
+    if cost != int(round(e)):
+        raise RuntimeError(f"the best tree costs {cost}, the search's best {e}")
+    # a tree joining every terminal: edges one fewer than its vertices, one component
+    vs = np.unique(E[chosen].ravel())
+    if len(chosen) != len(vs) - 1 or not np.isin(T, vs).all():
+        raise RuntimeError("the best edge set is not a tree over the terminals")
+    if not _one_tree(E[chosen], vs):
+        raise RuntimeError("the best edge set is not connected")
+    if books is not None:
+        books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks)
+    return cost, chosen.astype(np.int64)
+
+
+def _simple_edges(E, W):
+    """Both ends of each edge (smaller first) and the input index of each simple edge: loops dropped, of parallel
+    edges the lightest."""
+    u0, v0 = np.minimum(E[:, 0], E[:, 1]).astype(np.int64), np.maximum(E[:, 0], E[:, 1]).astype(np.int64)
+    order = np.lexsort((W, v0, u0))
+    order = order[u0[order] != v0[order]]
+    first = np.ones(len(order), dtype=bool)
+    first[1:] = (u0[order][1:] != u0[order][:-1]) | (v0[order][1:] != v0[order][:-1])
+    return u0, v0, order[first]
+
+
+def _one_tree(Ec, vs):   # the edges Ec over the vertices vs (sorted) form one component
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    loc = np.searchsorted(vs, Ec)
+    G = coo_matrix((np.ones(len(Ec)), (loc[:, 0], loc[:, 1])), shape=(len(vs), len(vs)))
+    return connected_components(G, directed=False)[0] == 1
+
+
+def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0):
+    """steiner()'s and pcstp()'s search on the reduced graph: walks and the fold in lanes under the loop; new(s) a
+    walk's handle for seed s. Returns the best's cost, its tree's edges and vertex mask, the loop's books, the
+    walks'."""
     hs, owns, elite = [], [], []
     rr = np.random.default_rng([int(seed), 7])
 
     def handle(k):
-        h = _lib.pfa_steiner_new(nn, mm, ru, rv, rw, rterm, int(seed) + (int(k) << 32), float(STEINER_SIGMA))
+        h = new(int(seed) + (int(k) << 32))
         _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES))
         hs.append(h); owns.append(np.inf)
         return h, len(hs) - 1
@@ -10392,24 +10434,84 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
                       **_clock(STEINER_UNIT, cpu_limit, t0))
         out = np.zeros(max(nn, 1), dtype=np.int32)
         nte = _lib.pfa_steiner_tree(hs[0], x, out)
+        mask = np.zeros(max(nn, 1), dtype=np.uint8); _lib.pfa_steiner_state(hs[0], mask)
         walks = _walk_books(hs, _lib.pfa_steiner_books, ("kicks", "keypath", "keyvertex", "insert", "work"))
     finally:
         for g in hs:
             _lib.pfa_steiner_free(g)
-    chosen = np.sort(kept[np.concatenate([cids[coff[r]:coff[r + 1]] for r in out[:nte]]) if nte else np.zeros(0, dtype=np.int64)])
-    cost = int(W[chosen].astype(np.int64).sum())
-    if cost != int(round(e)):
-        raise RuntimeError(f"the best tree costs {cost}, the search's best {e}")
-    # a tree joining every terminal: edges one fewer than its vertices, one component
-    vs = np.unique(E[chosen].ravel())
-    if len(chosen) != len(vs) - 1 or not np.isin(T, vs).all():
-        raise RuntimeError("the best edge set is not a tree over the terminals")
-    loc = np.searchsorted(vs, E[chosen])
-    if connected_components(coo_matrix((np.ones(len(chosen)), (loc[:, 0], loc[:, 1])), shape=(len(vs), len(vs))), directed=False)[0] != 1:
-        raise RuntimeError("the best edge set is not connected")
+    return e, out[:nte], mask[:nn], info, walks
+
+
+def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+          target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
+    """
+    The prize-collecting Steiner tree problem (unrooted, as DIMACS 11's PCSPG): n vertices; edges an m x 2 array of
+    vertex pairs, weights m non-negative integers below 2^40; prizes n non-negative integers below 2^40. Finds a
+    tree (one vertex at least) of least weight of its edges plus the prizes of the vertices it leaves out. Loops are
+    dropped and of parallel edges the lightest is kept.
+    steiner()'s machinery with prizes: the presolve also joins a prized vertex of degree 1 to its neighbour when its
+    edge is lighter than its prize (the neighbour takes the prize less the edge). Each state's tree is Prim's forest
+    over its vertices strongly pruned (the subtree of most prize less weight kept); key-path exchange and key-vertex
+    elimination lose the prizes of what they remove, and their new paths' vertices pay theirs back (an edge into one
+    costs its weight less the prize, at least 0); a vertex with one tree neighbour may be inserted. The first state is
+    Mehlhorn's tree over the prized vertices (on later lanes those above a random share of the largest prize). Kicks,
+    the fold, lanes and the budget as in steiner().
+    Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
+    and its cost are checked. books as in steiner().
+    """
+    E = np.asarray(edges)
+    W = np.asarray(weights)
+    P = np.asarray(prizes)
+    if not isinstance(n, (int, np.integer)) or isinstance(n, bool) or n < 1 or n >= 2**31:
+        raise ValueError("n must be a positive integer")
+    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
+        raise ValueError("edges must be an m x 2 integer array of vertices in 0 .. n - 1")
+    if W.shape != (len(E),) or W.dtype.kind not in "iu" or (len(W) and (W.min() < 0 or W.max() >= 2**40)):
+        raise ValueError("weights must be m non-negative integers below 2^40")
+    if P.shape != (n,) or P.dtype.kind not in "iu" or P.min() < 0 or P.max() >= 2**40:
+        raise ValueError("prizes must be n non-negative integers below 2^40")
+    _check_budget(num_steps, seed, cpu_limit)
+    P = P.astype(np.int64)
+    total, top = int(P.sum()), int(np.argmax(P))
+    single = (total - int(P[top]), np.zeros(0, dtype=np.int64), np.array([top], dtype=np.int64))   # one vertex alone
+    if total == 0:
+        return single
+    t0 = time.process_time()
+    u0, v0, kept = _simple_edges(E, W)
+    m = len(kept)
+    m1, i32, mm = max(m, 1), np.int32, ctypes.c_int()
+    vmap, ru, rv, rw = np.zeros(n, i32), np.zeros(m1, i32), np.zeros(m1, i32), np.zeros(m1, np.int64)
+    coff, cids, aoff, aids = np.zeros(m + 1, i32), np.zeros(m1, i32), np.zeros(n + 1, i32), np.zeros(m1, i32)
+    rpz, lost, lids = np.zeros(n, np.int64), np.zeros(3, np.int64), np.zeros(m1, i32)
+    nn = _lib.pfa_steiner_reduce_pc(n, m, np.ascontiguousarray(u0[kept], dtype=i32),
+                                    np.ascontiguousarray(v0[kept], dtype=i32),
+                                    np.ascontiguousarray(W[kept], dtype=np.int64), P, int(STEINER_PROBE),
+                                    int(STEINER_ROUNDS), vmap, ru, rv, rw, coff, cids, ctypes.byref(mm), rpz, aoff,
+                                    aids, lost, lids)
+    mm = mm.value
+    if lost[0] > P[top]:   # a part the presolve joined, alone
+        ch = np.sort(kept[lids[:lost[2]]]).astype(np.int64)
+        vs = np.unique(E[ch].ravel()).astype(np.int64) if len(ch) else np.array([lost[1]], dtype=np.int64)
+        single = (total - int(lost[0]), ch, vs)
+    ru, rv, rw, rpz = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].astype(np.float64), rpz[:nn].astype(np.float64)
+    offset = total - int(rpz.sum())   # the edges the presolve joined, always taken with their vertex
+    tg = None if target is None else int(target) - offset
+    new = lambda s: _lib.pfa_steiner_new_pc(nn, mm, ru, rv, rw, rpz, s, float(STEINER_SIGMA))
+    e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0)
+    inside = np.flatnonzero(mask)
+    parts = [cids[coff[r]:coff[r + 1]] for r in out] + [aids[aoff[r]:aoff[r + 1]] for r in inside]
+    chosen = np.sort(kept[np.concatenate(parts)] if parts else np.zeros(0, dtype=np.int64)).astype(np.int64)
+    vs = np.unique(E[chosen].ravel()) if len(chosen) else np.flatnonzero(np.isin(vmap, inside)).astype(np.int64)
+    cost = int(W[chosen].astype(np.int64).sum()) + total - int(P[vs].sum())
+    if cost > int(round(e)) + offset:
+        raise RuntimeError(f"the best tree costs {cost}, the search's best {e + offset}")
+    if len(vs) < 1 or len(chosen) != len(vs) - 1 or (len(chosen) and not _one_tree(E[chosen], vs)):
+        raise RuntimeError("the best edge set is not a tree")
     if books is not None:
         books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks)
-    return cost, chosen.astype(np.int64)
+    if single[0] < cost:
+        return single
+    return cost, chosen, vs.astype(np.int64)
 
 
 def _one_hot_layout(groups):

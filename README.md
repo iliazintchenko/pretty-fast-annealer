@@ -634,6 +634,12 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
 - `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit)`: the least Steiner tree's weight and
   edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node moves, in
   lanes under the loop with a fold that joins two trees.
+- `pfa.pcstp(n, edges, weights, prizes, *, num_steps, seed, cpu_limit, target, books)`: the prize-collecting Steiner
+  tree (unrooted): the least weight of a tree's edges plus the prizes of the vertices it leaves out; its edges and
+  vertices. steiner()'s machinery with prizes: the presolve joins a prized leaf to its neighbour when its edge is
+  lighter than its prize; each tree is strongly pruned (the subtree of most prize less weight kept); key-path exchange
+  and key-vertex elimination price the prizes they drop and the prizes their new paths collect; a vertex with one tree
+  neighbour may be inserted; Mehlhorn's start over the prized vertices, kicks, the fold and lanes as in steiner().
 - `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin. k
   bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack); at
   zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;
