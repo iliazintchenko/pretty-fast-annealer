@@ -161,6 +161,8 @@ static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, in
     G->seq = malloc(sizeof(int) * nc); G->rof = malloc(sizeof(int) * nc); G->nb = malloc(sizeof(int) * 2 * nc);
     G->diff = calloc(m + 1, 1); G->nr = 0; G->cp = malloc(sizeof(int) * (m + 1));
     int first = 0, k = 0, cp = 0;
+    double at = 0.0;
+    (void)at;
     while (t[first] < nc) first++;
     cp = t[first];
 #define GF_D(i, j) (md ? tour_dist(x, y, round_mode, (i) < 0 ? cp : (i), (j) < 0 ? cp : (j)) : gf_d(nc, x, y, round_mode, dist, i, j))
@@ -174,14 +176,21 @@ static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, in
                     for (int q2 = 0; q2 < G->len[G->nr]; q2++) s[q2] = G->seq[G->start[G->nr] + q2] + 1;
                     G->cost[G->nr] = arc_orient(arcs, nc, s, G->len[G->nr], NULL, s + G->len[G->nr]);
                     free(s);
-                } else G->cost[G->nr] += GF_D(prev, -1);
+                }
+#ifndef ROUTE_CC
+                else G->cost[G->nr] += GF_D(prev, -1);
+#endif
                 G->nr++; open = 0;
             }
             prev = -1; cp = c;
             continue;
         }
-        if (!open) { G->start[G->nr] = k; G->cost[G->nr] = 0.0; G->cp[G->nr] = cp; open = 1; }
+        if (!open) { G->start[G->nr] = k; G->cost[G->nr] = 0.0; G->cp[G->nr] = cp; open = 1; at = 0.0; }
+#ifdef ROUTE_CC
+        at += GF_D(prev, c); G->cost[G->nr] += at;   // the sum of the arrival times
+#else
         if (!arcs) G->cost[G->nr] += GF_D(prev, c);
+#endif
         G->nb[2 * c] = prev; if (prev >= 0) G->nb[2 * prev + 1] = c;
         G->seq[k++] = c; G->rof[c] = G->nr; prev = c;
     }
@@ -434,6 +443,9 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     const int elim = tw && par[5] > 0;
     const double *arcs = par[6] > 0 ? dist : NULL;   // par[6] = 1: customers with two orientations, dist their distances (route_arcs.c)   // with time windows, par[5] = 1: every restart a route elimination of a member (a move of its own)
     double lam = target > 0 ? st[0] : lambda, mu = tw ? st[3] : 0.0, wp = 0.0;
+#ifdef ROUTE_CC
+    mu = 1.0;
+#endif
     const int diverse = par[3] > 0;
     DivPool V;
     if (diverse) div_open(&V, P, nc, m, pool, plen);
@@ -487,8 +499,11 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
                 else if (f > target + 0.05) { st[0] *= 0.85; if (st[0] < 0.1) st[0] = 0.1; }
                 if (tw) {
                     const double fw = st[4] / st[2];
+#ifndef ROUTE_CC
                     if (fw < target - 0.05) { st[3] *= 1.2; if (st[3] > 1e5) st[3] = 1e5; }
                     else if (fw > target + 0.05) { st[3] *= 0.85; if (st[3] < 0.01) st[3] = 0.01; }
+#endif
+                    (void)fw;
                     st[4] = 0;
                 }
                 st[1] = st[2] = 0;
@@ -543,6 +558,10 @@ void pfa_route_ils_close(void *h) {
 static double ils_cost(const LS *S, double *ex, double *wp) {
     double L = 0.0, X = 0.0, W = 0.0;
     for (int r = 0; r < S->m; r++) { L += S->R[r].dist; X += S->R[r].load > S->Q ? S->R[r].load - S->Q : 0; W += S->R[r].warp; }
+#ifdef ROUTE_CC
+    *ex = X; *wp = 0.0;   // the cumulative cost (mu 1)
+    return W + S->lambda * X;
+#endif
     *ex = X; *wp = W < 1e-9 ? 0.0 : W;
     return L + S->lambda * X + (S->tw ? S->mu * W : 0.0);
 }
@@ -602,8 +621,11 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
                 else if (f > par[0] + 0.05) { st[0] *= 0.85; if (st[0] < 0.1) st[0] = 0.1; }
                 if (S->tw) {
                     const double fw = st[4] / st[2];
+#ifndef ROUTE_CC
                     if (fw < par[0] - 0.05) { st[3] *= 1.2; if (st[3] > 1e5) st[3] = 1e5; }
                     else if (fw > par[0] + 0.05) { st[3] *= 0.85; if (st[3] < 0.01) st[3] = 0.01; }
+#endif
+                    (void)fw;
                     st[4] = 0;
                 }
                 st[1] = st[2] = 0;
@@ -613,6 +635,9 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
             int q = 0;
             double len = 0.0;
             for (int r = 0; r < m; r++) { I->t[q++] = nc + r; for (int i = 0; i < S->R[r].len; i++) I->t[q++] = S->R[r].seq[i] - 1; len += S->R[r].dist; }
+#ifdef ROUTE_CC
+            for (int r = 0; r < m; r++) len += S->R[r].warp;
+#endif
             if (diverse) pool_offer_div(&V, P, nc, m, pool, plen, I->t, len, cnt); else pool_offer(P, nc, m, pool, plen, I->t, len, cnt);
         }
         const int hh = (int)(I->it % I->H), take = cost < I->hist[hh] || cost < cur;

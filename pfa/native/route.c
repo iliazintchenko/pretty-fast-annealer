@@ -27,6 +27,9 @@ typedef struct { double dur, warp, e, l; int a, b, dl, pk, pl; } Seg;
 // its last reload), whether it holds a reload, and the excess of its closed trips (in warp too, priced in length);
 // with charge: whether its first and last city are reloads, and z (1: holds a customer, 2: a hop between reloads)
 typedef struct { double dur, warp, e, l, x, h, t; int a, b, r, f, g, z; } Seg;
+#elif defined(ROUTE_CC)   // the copy for the cumulative objective: warp is the sum of the arrival times at its
+// customers (n of them) from its start, the route's cost; no windows (e, l unread)
+typedef struct { double dur, warp, e, l; int a, b, n; } Seg;
 #else
 typedef struct { double dur, warp, e, l; int a, b; } Seg;   // a segment: duration, time warp, earliest, latest start; first and last city
 #endif
@@ -83,7 +86,20 @@ static int dc_nd;
 void pfa_route_depots(const int *dep, const int *cap, int nd, const int *dem) { dc_dep = dep; dc_cap = cap; dc_nd = nd; dc_dem = dem; }
 static inline double arc_e(const LS *S, int a, int b);
 
-static inline double ls_d(const LS *S, int i, int j) {
+#ifdef ROUTE_CC
+static inline double ls_t(const LS *S, int i, int j) {   // the travel time (ls_d, the length, is 0)
+    if (S->D16) return S->D16[(long)i * (S->nc + 1) + j];
+    if (S->Dm) return S->Dm[(long)i * (S->nc + 1) + j];
+    return tour_dist(S->x, S->y, S->round_mode, i, j);
+}
+#define SG_D ls_t
+#else
+#define SG_D ls_d   // the segments' travel
+#endif
+static inline __attribute__((always_inline)) double ls_d(const LS *S, int i, int j) {   // (else a call per lookup)
+#ifdef ROUTE_CC
+    (void)S; (void)i; (void)j; return 0.0;   // no length: the cost is the segments' (warp at mu 1)
+#endif
     if (S->D16) return S->D16[(long)i * (S->nc + 1) + j];
     if (S->Dm) return S->Dm[(long)i * (S->nc + 1) + j];
     return tour_dist(S->x, S->y, S->round_mode, i, j);
@@ -150,6 +166,14 @@ static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel 
                  fmin(B.l - delta, A.l) + warp, A.x + B.x + x, A.r ? A.h : l, B.r ? B.t : l, A.a, B.b,
                  A.r | B.r, A.f, B.g, z};
 }
+#elif defined(ROUTE_CC)
+static inline Seg sg_city(const double *tw, int c, int id) {
+    const double *w = tw + 3 * c;
+    return (Seg){w[2], 0.0, w[0], w[1], id, id, c > 0};
+}
+static inline Seg sg_join(Seg A, Seg B, double d) {   // B's customers arrive A's duration and the travel later
+    return (Seg){A.dur + B.dur + d, A.warp + B.warp + B.n * (A.dur + d), A.e, A.l, A.a, B.b, A.n + B.n};
+}
 #else
 static inline Seg sg_city(const double *tw, int c, int id) { const double *w = tw + 3 * c; return (Seg){w[2], 0.0, w[0], w[1], id, id}; }
 static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel from A's last city to B's first
@@ -158,7 +182,8 @@ static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel 
 }
 #endif
 static inline Seg sg_c(const LS *S, int c) { return sg_city(S->tw, c, c); }
-static inline Seg sg_cat(const LS *S, Seg A, Seg B) { return sg_join(A, B, ls_d(S, A.b, B.a)); }
+static inline Seg sg_cat(const LS *S, Seg A, Seg B) { return sg_join(A, B, SG_D(S, A.b, B.a)); }
+#undef SG_D
 static inline Seg sg_add(const LS *S, Seg A, int c) { return sg_cat(S, A, sg_c(S, c)); }
 // the time warp of the route R with positions lo .. hi read as mid[0 .. hi - lo] (a permutation within the route)
 static double sg_mid(const LS *S, const Route *R, int lo, int hi, const int *mid) {
@@ -461,7 +486,11 @@ static void ls_ins3(const LS *S, int u, const Route *R, Ins3 *I) {
     for (int q = 0; q < 3; q++) { I->p[q] = -2; I->c[q] = INFINITY; }
     for (int p = -1; p < R->len; p++) {
         int a = ls_city(R, p), b = ls_city(R, p + 1);
+#ifdef ROUTE_CC
+        double c = sg_cat(S, sg_add(S, R->fw[p + 1], u), R->bw[p + 1]).warp - R->warp; (void)a; (void)b;
+#else
         double c = ls_d(S, a, u) + ls_d(S, u, b) - R->e[p + 1];
+#endif
         if (S->ra) c += (S->ra[R - S->R] - 1.0) * (ls_d(S, a, u) + ls_d(S, u, b));
         if (c < I->c[2]) {
             int q = 2;
@@ -476,7 +505,11 @@ static inline double ls_best_ins(const LS *S, int u, const Route *R, const Ins3 
     double best = INFINITY;
     for (int q = 0; q < 3; q++) if (I->p[q] != -2 && I->p[q] != j && I->p[q] != j - 1 && I->c[q] < best) { best = I->c[q]; *pos = I->p[q]; }
     int Pv = ls_city(R, j - 1), Nv = ls_city(R, j + 1);
+#ifdef ROUTE_CC   // dpn: v's removal saving
+    double inplace = sg_cat(S, sg_add(S, R->fw[j], u), R->bw[j + 1]).warp - R->warp + dpn;
+#else
     double inplace = ls_d(S, Pv, u) + ls_d(S, u, Nv) - dpn;
+#endif
     if (S->ra) inplace += (S->ra[R - S->R] - 1.0) * (ls_d(S, Pv, u) + ls_d(S, u, Nv));
     if (inplace < best) { best = inplace; *pos = j - 1; }   // after Pv, which is index j - 1 once v is gone
     return best;
@@ -499,16 +532,31 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     double best = -S->eps, *remB = S->sw, *pnB = S->sw + S->nc + 1;   // per customer of B: its removal's saving, its neighbours' distance
     int bi = -1, bj = -1, bpu = 0, bpv = 0;
     const double aA = S->ra ? S->ra[r1] : 1.0, aB = S->ra ? S->ra[r2] : 1.0;   // rates: pn and the in-place costs scaled
+#ifdef ROUTE_CC   // removal savings from the segments; pn then the saving (ls_best_ins's dpn)
+#define CC_REM(R, i) ((R)->warp - sg_cat(S, (R)->fw[i], (R)->bw[(i) + 1]).warp)
+#define CC_SWAP(R, i, c) (sg_cat(S, sg_add(S, (R)->fw[i], c), (R)->bw[(i) + 1]).warp - (R)->warp)
+    for (int j = 0; j < B->len; j++) pnB[j] = remB[j] = CC_REM(B, j);
+#else
     for (int j = 0; j < B->len; j++) { pnB[j] = ls_d(S, ls_city(B, j - 1), ls_city(B, j + 1)); if (S->ra) pnB[j] *= aB; remB[j] = B->e[j] + B->e[j + 1] - pnB[j]; }
+#endif
     for (int i = 0; i < A->len; i++) {
         int u = A->seq[i], Pu = ls_city(A, i - 1), Nu = ls_city(A, i + 1);
+#ifdef ROUTE_CC
+        const double rem_u = CC_REM(A, i), pnA = rem_u;
+#else
         const double pnA = S->ra ? aA * ls_d(S, Pu, Nu) : ls_d(S, Pu, Nu), rem_u = A->e[i] + A->e[i + 1] - pnA;
+#endif
         for (int j = 0; j < B->len; j++) {
             int v = B->seq[j], Pv = ls_city(B, j - 1), Nv = ls_city(B, j + 1);
             double rem_v = remB[j];
             double pen = ls_penr(S, r1, A->load - S->dem[u] + S->dem[v]) + ls_penr(S, r2, B->load - S->dem[v] + S->dem[u]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load) + ls_ddep(S, r1, r2, S->dem[u] - S->dem[v]);
             // the cheapest conceivable: the best insertion with the other still present, or in the other's place, which can be cheaper
+#ifdef ROUTE_CC
+            double inpl_u = CC_SWAP(B, j, u) + rem_v, inpl_v = CC_SWAP(A, i, v) + rem_u;
+            (void)Pv; (void)Nv; (void)Pu; (void)Nu;
+#else
             double inpl_u = ls_d(S, Pv, u) + ls_d(S, u, Nv) - pnB[j], inpl_v = ls_d(S, Pu, v) + ls_d(S, v, Nu) - pnA;
+#endif
             if (S->ra) { inpl_u += (aB - 1.0) * (ls_d(S, Pv, u) + ls_d(S, u, Nv)); inpl_v += (aA - 1.0) * (ls_d(S, Pu, v) + ls_d(S, v, Nu)); }
             double bound = -rem_u - rem_v + pen + (inpl_u < I1[i].c[0] ? inpl_u : I1[i].c[0]) + (inpl_v < I2[j].c[0] ? inpl_v : I2[j].c[0]);
             if (bound >= best) continue;
@@ -522,7 +570,11 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     int reloc = 0;   // 1: u from A into B after bpu; 2: v from B into A after bpv
     for (int i = 0; i < A->len; i++) {
         int u = A->seq[i], Pu = ls_city(A, i - 1), Nu = ls_city(A, i + 1);
+#ifdef ROUTE_CC
+        double g = -CC_REM(A, i) + I1[i].c[0]
+#else
         double g = ls_d(S, Pu, Nu) - A->e[i] - A->e[i + 1] + I1[i].c[0]
+#endif
                    + ls_penr(S, r1, A->load - S->dem[u]) + ls_penr(S, r2, B->load + S->dem[u]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load) + ls_ddep(S, r1, r2, S->dem[u]);
         if (S->rf) g += ls_fx(S, r1, A->len, A->len - 1);
         if (S->ra) g += (aA - 1.0) * ls_d(S, Pu, Nu);
@@ -530,12 +582,20 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     }
     for (int j = 0; j < B->len; j++) {
         int v = B->seq[j];
+#ifdef ROUTE_CC
+        double g = -remB[j] + I2[j].c[0]
+#else
         double g = pnB[j] - B->e[j] - B->e[j + 1] + I2[j].c[0]
+#endif
                    + ls_penr(S, r2, B->load - S->dem[v]) + ls_penr(S, r1, A->load + S->dem[v]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load) + ls_ddep(S, r2, r1, S->dem[v]);
         if (S->rf) g += ls_fx(S, r2, B->len, B->len - 1);
         if (g < best) { best = g; bj = j; bi = -1; bpv = I2[j].p[0]; reloc = 2; }
     }
     if (bi < 0 && bj < 0) return 0;
+#ifdef ROUTE_CC
+#undef CC_REM
+#undef CC_SWAP
+#endif
     if (S->tw) {   // the best move by length and load, priced again with the routes' time warp (PyVRP's order); kept only if it still gains
         const double w0 = A->warp + B->warp;
         if (best - S->mu * w0 >= -S->eps) return 0;
@@ -764,6 +824,9 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     if (md && hf_cq) { S->rq = hf_cq; S->rf = hf_cf; S->ra = hf_ca; if (dc_dep) { S->dd = dc_dep; S->dk = dc_cap; S->dl = calloc(dc_nd, sizeof(int)); } }
     S->second = second;
     S->Dm = dist; S->D16 = d16; S->tw = tw; S->mu = mu;
+#ifdef ROUTE_CC
+    S->mu = 1.0;   // the cumulative cost, read as time warp, at its own price
+#endif
     S->eps = tw ? fmax(1e-9, 1e-11 * mu * fabs(tw[1])) : 1e-9;
     S->DA = arcs; S->ori = arcs ? calloc(nc + 1, sizeof(int)) : NULL;
     const int ncity = md ? nc + 1 + m : nc + 1;   // with depots the copies are cities nc + 1 ..
@@ -865,6 +928,9 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
         L += S.R[r].dist; X += S.R[r].load > Q ? S.R[r].load - Q : 0; Wp += S.R[r].warp;
     }
     if (S.dl) for (int d = 0; d < dc_nd; d++) X += S.dl[d] > S.dk[d] ? S.dl[d] - S.dk[d] : 0;   // the depots' excess
+#ifdef ROUTE_CC
+    L += Wp; Wp = 0.0; mu = 1.0;   // the cumulative cost is the length
+#endif
     *length = L; *excess = X; *moves = S.moves;
     if (warp) *warp = Wp < 1e-9 ? 0.0 : Wp;   // (a sum of rounded segment reads: below this it is none)
     free(aback);
@@ -885,6 +951,11 @@ static inline double arc_reach(const double *DA, int nc, const int *order, int i
     const int b = order[j - 2] + 1;
     return fmin(fa[0] + arc_d(DA, nc, b, 0, c, o), fa[1] + arc_d(DA, nc, b, 1, c, o));
 }
+#ifdef ROUTE_CC
+#define CC_L(x) 0.0   // (the cost is the segments')
+#else
+#define CC_L(x) (x)
+#endif
 int pfa_route_split(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                     const int *order, int *tour_out, const double *tw, double mu, const double *arcs) {
     Tour T = {nc + m, 0, round_mode, x, y};   // for tour_d only
@@ -912,7 +983,7 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
             }
             const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
             len += dc;
-            double cost = best[i] + len + tour_d(&T, c, depot) + lambda * (load > Q ? load - Q : 0);
+            double cost = best[i] + CC_L(len) + CC_L(tour_d(&T, c, depot)) + lambda * (load > Q ? load - Q : 0);
             if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); cost += mu * sg_join(A, sg_city(tw, 0, depot), tour_d(&T, c, depot)).warp; }
             if (cost < best[j]) { best[j] = cost; prev[j] = i; cnt[j] = cnt[i] + 1; }
         }
@@ -944,7 +1015,7 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
                     }
                     const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
                     len += dc;
-                    double cost = bi + len + tour_d(&T, c, depot) + lambda * (load > Q ? load - Q : 0);
+                    double cost = bi + CC_L(len) + CC_L(tour_d(&T, c, depot)) + lambda * (load > Q ? load - Q : 0);
                     if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); cost += mu * sg_join(A, sg_city(tw, 0, depot), tour_d(&T, c, depot)).warp; }
                     if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
                 }
@@ -967,6 +1038,7 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
     free(best); free(prev); free(cnt); free(starts);
     return R;
 }
+#undef CC_L
 
 // Split with depots: the customer order cut into routes as pfa_route_split's, each route served from the depot that
 // costs it least (its ends' distances to the depot, and with tw its time warp, the depots sharing row 0's window).

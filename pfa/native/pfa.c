@@ -233,6 +233,16 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #undef ROUTE_SP_UNDO
 #undef ROUTE_MT
 #undef ROUTE_SUFFIX
+#define ROUTE_CC   // and again with the cumulative objective: the sum of the arrival times (names suffixed _cc)
+#define ROUTE_SUFFIX _cc
+#include "route_sp.h"
+#include "route.c"
+#include "route_fold.c"
+#define ROUTE_SP_UNDO
+#include "route_sp.h"
+#undef ROUTE_SP_UNDO
+#undef ROUTE_CC
+#undef ROUTE_SUFFIX
 #include "route_pairs.c"
 #include "route_prize.c"
 #include "tsptw.c"

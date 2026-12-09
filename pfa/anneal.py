@@ -262,7 +262,7 @@ _lib.pfa_route_pickups.restype = None
 _lib.pfa_route_trips.argtypes = [ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_void_p, ctypes.c_double]
 _lib.pfa_route_trips.restype = None
 for _n in ("pfa_route_loop", "pfa_route_ils_open", "pfa_route_ils_close", "pfa_route_ils"):   # the copies with loads
-    for _s in ("_sp", "_mt"):
+    for _s in ("_sp", "_mt", "_cc"):
         getattr(_lib, _n + _s).argtypes = getattr(_lib, _n).argtypes
         getattr(_lib, _n + _s).restype = getattr(_lib, _n).restype
 _lib.pfa_top_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_double,
@@ -4284,6 +4284,44 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
 MTVRP_RELOADS = 1.5   # reloads: this times the trips the total demand needs (at least one per vehicle)
 
 
+def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, num_steps: int = 1000,
+          seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
+    """
+    Cumulative capacitated vehicle routes: points (n x 2, the depot first), demands (n, zero at the depot), the
+    capacity of a vehicle and vehicles, the most routes; each route from the depot with load at most the capacity,
+    every customer on one route; the least sum over the customers of their arrival times (travel times Euclidean,
+    every route leaving at 0, the return uncounted). route()'s machinery in a copy of its kernel (names suffixed
+    _cc) whose time-window segment carries its customers and the sum of their arrival times from its start (joined
+    in O(1): the second's sum plus its customers times the first's duration and the travel), a route's sum read as
+    its time warp at a price of one and no length: every move, SWAP*'s insertion points, Split, the group fold and
+    the iterated local search price it. The loop's moves are route()'s without windows: the restarts (children by
+    order crossover and Split) and the iterated local search beside them. num_steps is the budget in restarts;
+    cpu_limit > 0: the run also ends after that many seconds of process CPU. Returns the routes as lists of customer
+    indices into points (1 .. n - 1).
+    """
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    points = np.ascontiguousarray(points, dtype=np.float64)
+    demands = np.asarray(demands)
+    n = len(points)
+    if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or int(vehicles) < 1:
+        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, three customers or "
+                         "more; vehicles positive")
+    if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any():
+        raise ValueError("the depot's demand must be zero and every customer's between one and the capacity")
+    span = float(np.sqrt(((points.max(0) - points.min(0)) ** 2).sum()))
+    tw = np.zeros((n, 3)); tw[:, 1] = 2.0 * n * (span + 1.0)   # no windows: the rows carry the (zero) service
+    problem = _Routes(points, demands.astype(np.int64), int(capacity), 0, tw, restarts=num_steps,
+                      copies=int(vehicles), ils=True, cum=True)
+    problem.par[4], problem.long = 0.0, False   # no route exchange; the iterated local search a move of its own
+    rng = np.random.default_rng(seed)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng,
+           end=_end(cpu_limit, t0))
+    if not np.isfinite(problem.plen).any():
+        raise RuntimeError("no routes within the capacity and the vehicles were found in num_steps restarts")
+    return problem.best_routes()
+
+
 def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.ndarray, battery: float,
          consumption: float = 1.0, num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
@@ -4531,23 +4569,24 @@ def _sd_descent(d, routes, Q):
 def _route_moves(problem, restarts, region=False):
     """route()'s moves for the loop: the pool's restarts (on long routes the iterated local search) and, with time
     windows (ROUTE_ELIM), route elimination; with region (route()): without windows the iterated local search
-    (ROUTE_CILS), and on a large enough instance (ROUTE_REGION) the region move. Then each move's energy is the
-    pool's best."""
-    tw = problem.tw is not None
-    if region and ROUTE_REGION and getattr(problem, "long", False) and problem.nc // 3 >= ROUTE_REGION_MIN_TW:
+    (ROUTE_CILS), and on a large enough instance (ROUTE_REGION) the region move; with the cumulative objective
+    (ccvrp()) the restarts and that search alone. Then each move's energy is the pool's best."""
+    tw, cum = problem.tw is not None, getattr(problem, "cum", False)   # cum: route()'s moves but the region's
+    if region and ROUTE_REGION and not cum and getattr(problem, "long", False) \
+            and problem.nc // 3 >= ROUTE_REGION_MIN_TW:
         def out(energy, state, work):
             b = float(problem.plen.min())
             return (b, state, work) if b < energy else (energy, state, work)
         return [_Move(lambda energy, state, rng: out(energy, state, (problem.ils(ROUTE_ILS, rng) if np.isfinite(problem.plen).any() else problem.loop(restarts, rng), restarts)[1])),
                 _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
-    big = problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
-    cils = region and ROUTE_CILS and not tw and problem.nc > 5
+    big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
+    cils = region and ROUTE_CILS and (not tw or cum) and problem.nc > 5
     if region and (ROUTE_REGION and big or cils) and not getattr(problem, "long", False):
         def out(energy, state, work):
             b = float(problem.plen.min())
             return (b, state, work) if b < energy else (energy, state, work)
         moves = [_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng), restarts)[1]))]
-        if tw and ROUTE_ELIM:
+        if tw and ROUTE_ELIM and not cum:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng, elim=True), restarts)[1])))
         if cils:
             def ils(energy, state, rng):
@@ -4604,8 +4643,9 @@ class _Routes:
     cpu_end = 0.0   # the loop's and the local search's process-CPU deadline (pfa_route_deadline); 0: none
 
     def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0, ils=False, greedy=False,
-                 pickups=None, trips=None):
+                 pickups=None, trips=None, cum=False):
         self.nc = nc = len(points) - 1
+        self.cum = cum   # the cumulative objective (the kernel's _cc copy)
         self.Q, self.round_mode = capacity, round_mode
         size = demands
         if pickups is not None:
@@ -4758,7 +4798,8 @@ class _Routes:
 
     def _k(self, name):
         """the kernel's function: with pickups or trips, its copy with their load segments"""
-        return getattr(_lib, name + ("_sp" if self.pick is not None else "_mt" if self.trip is not None else ""))
+        return getattr(_lib, name + ("_sp" if self.pick is not None else "_mt" if self.trip is not None else
+                                     "_cc" if getattr(self, "cum", False) else ""))
 
     def pickups(self, on):
         """the kernel's pickups (pfa_route_pickups) or trips (pfa_route_trips) set for the next calls, or cleared"""

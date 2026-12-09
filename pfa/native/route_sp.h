@@ -1,5 +1,6 @@
 // route.c and route_fold.c included again (pfa.c) with other load segments: their names suffixed ROUTE_SUFFIX (_sp
-// for pickups, _mt for trips); included again with ROUTE_SP_UNDO to restore the names
+// for pickups, _mt for trips, _cc for the cumulative objective); included again with ROUTE_SP_UNDO to restore the
+// names
 #ifndef ROUTE_SP_UNDO
 #define RS_(x) RS__(x, ROUTE_SUFFIX)
 #define RS__(x, s) RS___(x, s)
@@ -78,6 +79,7 @@
 #define ls_swapstar_pair RS_(ls_swapstar_pair)
 #define ls_swapstar_pair_ RS_(ls_swapstar_pair_)
 #define ls_tail RS_(ls_tail)
+#define ls_t RS_(ls_t)
 #define ls_total RS_(ls_total)
 #define ls_try RS_(ls_try)
 #define ls_try_ RS_(ls_try_)
@@ -187,6 +189,7 @@
 #undef ls_swapstar_pair
 #undef ls_swapstar_pair_
 #undef ls_tail
+#undef ls_t
 #undef ls_total
 #undef ls_try
 #undef ls_try_

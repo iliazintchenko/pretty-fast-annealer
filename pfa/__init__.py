@@ -46,6 +46,7 @@ from .anneal import (
     mmproject,
     lagproject,
     mtvrp,
+    ccvrp,
     nwfsp,
     ocm,
     pcenter,

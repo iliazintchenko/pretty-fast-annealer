@@ -574,6 +574,11 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   copies of the stations are reload cities at their places and a trip's load is its travel; the copies and two of
   the depot's sit at distance zero from each other, so unused ones park free in a route of their own, and a hop
   between two of them in a route with a customer is priced as a trip one battery over.
+- `pfa.ccvrp(points, demands, capacity, vehicles, num_steps, seed, cpu_limit)`: cumulative routes, at most
+  `vehicles` of them, each within the capacity, of the least sum of the customers' arrival times (the return to the
+  depot uncounted). `route()`'s kernel compiled once more: each time-window segment carries its customers and the
+  sum of their arrival times from its start (joined in O(1)), and a route's sum is its cost in place of its length,
+  so every move, SWAP*, Split, the fold and the iterated local search price it.
 - `pfa.mdvrp(points, demands, capacity, depots, fleet, num_steps, seed, duration, service)`: routes as (depot,
   customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route duration.
   Each route carries its depot, so moving a customer between depots is priced like any move; Split picks each
