@@ -13,6 +13,7 @@ from .anneal import (
     cflp,
     clique,
     cluster_edit,
+    cutstock,
     colour,
     cover,
     dfvs,

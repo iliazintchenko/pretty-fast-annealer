@@ -648,6 +648,12 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   dives from it (patterns of the LP fixed whole, re-solved), the best dive the run's first best; beside the first
   walk, as a loop move, a tree over the dives' choices (limited discrepancy, nodes pruned by the fixed bins plus the
   rest's LP rounded up). The run ends at the larger of L2 and the LP bound, or `target`.
+- `pfa.cutstock(sizes, demands, capacity, *, num_steps, seed, cpu_limit, target, books)`: one-dimensional cutting
+  stock, the fewest rolls cutting each size's demand; returns the rolls, the distinct patterns and the rolls cut by
+  each. Held by item type throughout: `binpack()`'s LP and knapsack pricing over the types, first fit decreasing a
+  type at a time with bins of equal content one pattern and count, dives fixing the LP's patterns with their
+  multiplicity. Few pieces go to `binpack()`'s walks; many stay on the types: the dive's bins of most waste are
+  released and their pieces repacked by `binpack()` aiming at the bound, then the tree over the dives runs.
 - `pfa.clique(edges, weights=None, num_steps, seed, vertices, books)`: the largest (or heaviest) clique's size or
   weight and the clique (0/1 per vertex). One loop runs `cover()`'s moves on the complement beside a clique walk
   (add, swap, drop; LSCC's move set, an import); a peeling bound (FastWClq's, an import) reduces the graph first.
