@@ -9439,7 +9439,8 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
 
 
 EX_T0 = 1.0             # the first annealing cycle's temperature at its start and end, in units of the mean rise of a sample
-EX_T1 = 0.01            # of refused moves from the start
+EX_T1 = 0.001           # of refused moves from the start; cold enough that the light terms (room and period
+                        # penalties) settle under the heavy ones (two in a row) that set the unit
 EX_TR = 0.1             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
 EX_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
 EX_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
