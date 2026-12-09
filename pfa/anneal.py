@@ -532,7 +532,7 @@ _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _
 _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
       ("makespan", [_I, _I, _i32, _i32, _i32, _i32], _L),
-      ("flat", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V))
+      ("flat", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), ("load", [_V, _i32], _L))
 # the hybrid flow shop (hfs.c on perm.c): a walk of list-schedule decodes, the insertion descent, kicks and folds
 _bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("schedule", [_I, _I, _i32, _i32, _i32, _i32, _i32], _L))
@@ -6550,6 +6550,89 @@ PMS_PICK = 1            # 1: the kick takes each job, with probability one half,
 PMS_FOLD = 1            # 1: each lane holds the fold of its sequence with the run's best (by predecessors) as a move; 0: none
 PMS_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
 PMS_UNIT = 2e7          # counted work (positions and pairs priced) in the loop's nominal second
+RCMAX_LP_ITERS = 300    # rcmax's LP: volume steps per target of the bisection
+RCMAX_DIVES = 4         # assignments from the LP's prices, each descended by a walk
+RCMAX_DIVE_NOISE = 0.05  # after the first, the prices perturbed by exp(N(0, this)) each
+
+
+def _rcmax_vol(W, F, lam, iters, goal):
+    """The load rows' Lagrangian dual of R||Cmax's LP: L(lam) = lam . F + sum_j min_i lam_i W[j, i], lam on the simplex
+    (W inf on pairs left out; F the fixed loads). Volume steps from lam: the direction the averaged primal's loads less
+    their mean, the step toward goal (1 per cent above the best L when not above it), its scale up 1.1 on a rise, down
+    0.66 after 20 steps without. Returns (best L, its prices, x-bar)."""
+    nf, m = W.shape
+    r, Wz = np.arange(nf), np.where(np.isfinite(W), W, 0.0)
+    best, lb, xb, sc, red, lc = -np.inf, lam, None, 0.1, 0, lam
+    for _ in range(iters):
+        V = W * lc
+        a = V.argmin(axis=1)
+        val = float(V[r, a].sum() + F @ lc)
+        x = np.zeros((nf, m)); x[r, a] = 1.0
+        xb = x if xb is None else 0.1 * x + 0.9 * xb
+        if val > best:
+            best, lb, sc, red = val, lc, min(2.0, sc * 1.1), 0
+        elif (red := red + 1) >= 20:
+            sc, red = sc * 0.66, 0
+        g = F + (xb * Wz).sum(axis=0)
+        d = g - g.mean()
+        gg = float(d @ d)
+        if gg < 1e-12:
+            break
+        u = lb + sc * ((goal - best) if goal > best else 0.01 * abs(best) + 1e-9) / gg * d
+        s = np.sort(u)[::-1]; cs = np.cumsum(s) - 1.0   # the projection on the simplex, kept positive
+        k = np.flatnonzero(s - cs / np.arange(1, m + 1) > 0)[-1]
+        lc = np.maximum(u - cs[k] / (k + 1), 1e-12); lc /= lc.sum()
+    return best, lb, xb
+
+
+def _rcmax_lp(P, lo, hi, seed, load, best):
+    """R||Cmax's LP with the pairs p_ij > T left out (the Lenstra-Shmoys-Tardos LP): a T whose dual value exceeds T is
+    below the optimum, so a bisection on T in [lo, hi] lifts lo. At the least T not refuted, the jobs by regret (the
+    second least lam_i p_ij less the least), each at its machine of least lam_i p_ij with room under T, else of least
+    load (the LP's integral part by complementary slackness, made to fit); the prices perturbed after the first; each
+    assignment given to load (a walk's descent). Then a pair whose reduced cost lifts the dual above the best less one
+    is left out. Returns (lo, the pairs left out, n x m)."""
+    n, m = P.shape
+    Pf = P.astype(np.float64)
+    lam = np.full(m, 1.0 / m)
+    at = None
+    while lo < hi:
+        T = (lo + hi) // 2
+        A = P <= T
+        if not A.any(axis=1).all():
+            lo = T + 1; continue
+        v, lam, xb = _rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam, RCMAX_LP_ITERS, T + 1.0)
+        if v > T + 1e-7 * T:
+            lo = T + 1
+        else:
+            hi, at = T, (T, lam, xb)
+    if at is None:
+        A = P <= hi
+        at = (hi, *_rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam, RCMAX_LP_ITERS, hi + 1.0)[1:])
+    T, lam0, _ = at
+    W = np.where(P <= T, Pf, np.inf)
+    rr = np.random.default_rng([int(seed), 17])
+    for k in range(RCMAX_DIVES):   # by regret, each job at its least priced machine with room under T, else its least load
+        lam = lam0 if k == 0 else lam0 * np.exp(rr.normal(0.0, RCMAX_DIVE_NOISE, m))
+        V = W * lam
+        o = np.sort(V, axis=1)
+        a, ld = np.full(n, -1), np.zeros(m)
+        o1 = o[:, min(1, m - 1)]   # the second least (one machine: no regret)
+        for j in np.argsort(-(np.where(np.isfinite(o1), o1, 1e300) - o[:, 0]), kind="stable"):
+            ok = np.flatnonzero(ld + Pf[j] <= T)
+            i = ok[V[j, ok].argmin()] if len(ok) else int((ld + Pf[j]).argmin())
+            a[j] = i; ld[i] += Pf[j, i]
+        load(a)
+    ub = best()
+    if lo >= ub:
+        return lo, np.zeros((n, m), dtype=bool)
+    A = P <= ub - 1
+    v, lam, _ = _rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam0, RCMAX_LP_ITERS, float(ub))
+    if v > ub - 1 + 1e-7 * ub:   # the best is optimal
+        return ub, np.zeros((n, m), dtype=bool)
+    V = np.where(A, Pf * lam, np.inf)
+    out = ~A | (v + V - V.min(axis=1, keepdims=True) > ub - 1 + 1e-7 * ub)
+    return lo, out
 
 
 def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
@@ -6631,8 +6714,11 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     machinery (insertion between machines, the bottleneck swap, the decision form, kicks, folds, lanes); a job's
     place within a machine is immaterial, so the kernel prices it at each machine's first place only, and when the
     swap gains nothing the jobs of a machine over the target and one other machine are split between the two exactly
-    (a dynamic program over the first one's load; bin packing's exact two-bin region move). The run also ends when
-    the best reaches the bound max(the largest least time of a job, the least times summed over m, rounded up).
+    (a dynamic program over the first one's load; bin packing's exact two-bin region move). Before the walks, the LP
+    with the pairs p_ij > T left out, as its Lagrangian dual on the load rows (_rcmax_lp: cflp()'s volume algorithm,
+    dives and reduced-cost fixing): a bisection on T lifts the bound; RCMAX_DIVES assignments from its prices (jobs by
+    regret, each at its least priced machine with room) are descended by a walk, the best walk 0's start; a pair whose
+    reduced cost lifts the dual above that start less one is priced at the start's makespan or more. The run ends when the best reaches the bound.
     num_steps, seed, cpu_limit, target and books as in pmsetup(). Returns (makespan, jobs): jobs[i] machine i's jobs.
     """
     P = np.asarray(p)
@@ -6651,18 +6737,38 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     t0 = time.process_time()
     hs, owns = [], []
 
+    def seq_of(a):   # an assignment as the kernel's sequence
+        return np.ascontiguousarray(np.concatenate([np.append(np.flatnonzero(a == i), n + i) for i in range(m)])[:L],
+                                    dtype=np.int32)
+
+    hr = _lib.pfa_pms_flat(n, m, pf, int(seed), PMS_D, PMS_TP, PMS_FORM, 0, PMS_SWAP, PMS_PICK)   # the dives' repair
+    try:
+        ub = int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32)))
+        bound, out = _rcmax_lp(P, bound, ub, seed, lambda a: _lib.pfa_pms_load(hr, seq_of(a)),
+                               lambda: int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32))))
+        x0 = np.empty(L, dtype=np.int32); ub = int(_lib.pfa_pms_best(hr, x0))
+    finally:
+        _lib.pfa_pms_free(hr)
+    a0 = np.full(n, -1); c = [-1] + [int(i) for i in np.flatnonzero(x0 >= n)] + [L]
+    for i in range(m):
+        a0[x0[c[i] + 1:c[i + 1]]] = i
+    out[np.arange(n), a0] = False   # the start's pairs kept
+    pk = np.ascontiguousarray(np.where(out, np.maximum(P, ub), P).T.ravel(), dtype=np.int32)   # pairs left out cost >= the start's makespan
+
     def best(h):
         bx = np.empty(L, dtype=np.int32); return _lib.pfa_pms_best(h, bx), bx
 
-    def lane(k):   # pmsetup()'s walk of seed + k * 2^32, no setups
-        h = _lib.pfa_pms_flat(n, m, pf, int(seed) + (int(k) << 32), PMS_D, PMS_TP, PMS_FORM, int(k > 0), PMS_SWAP,
+    def lane(k):   # pmsetup()'s walk of seed + k * 2^32, no setups; walk 0 from the dives' best
+        h = _lib.pfa_pms_flat(n, m, pk, int(seed) + (int(k) << 32), PMS_D, PMS_TP, PMS_FORM, int(k > 0), PMS_SWAP,
                               PMS_PICK)
+        if k == 0:
+            _lib.pfa_pms_load(h, x0)
         return _lane("pms", hs, owns, h, best, _perm_fold("pms") if PMS_FOLD else None,
                      _lib.pfa_pms_take if k == 0 else None)
 
     log = {}
     try:
-        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
+        e, x = _drive((float(ub), x0, 0), lane(0), int(num_steps), None,
                       target=float(max(bound, -1 if target is None else int(target))), books=log,
                       lanes=lane if PMS_LANES else None, **_clock(PMS_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_pms_books, ("kicks", "folds", "fold_falls", "bests", "work"))
@@ -6675,10 +6781,11 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     cuts = [-1] + [int(i) for i in np.flatnonzero(seq >= n)] + [L]
     machines = [np.sort(seq[cuts[i] + 1:cuts[i + 1]]) for i in range(m)]
     mk = max(int(P[j, i].sum()) for i, j in enumerate(machines))
-    if mk != int(e):
+    if mk > int(e):   # a pair left out raises the search's makespan, never lowers it
         raise RuntimeError(f"the best assignment's makespan is {mk}, the search's best {e}")
     if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, bound=bound)
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, bound=bound,
+                     lp=dict(start=ub, out=int(out.sum())))
     return mk, machines
 
 HFS_D = 4               # the kick's size: jobs taken out and put back at their best positions

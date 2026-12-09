@@ -411,6 +411,22 @@ int pfa_pms_take(void *h, const int *x, long s) {
     return 1;
 }
 
+// cur <- x, recorded when below the best (in the decision form the target then drops below it), descended in the
+// walk's form and recorded again; returns its makespan after the descent
+long pfa_pms_load(void *h, const int *x) {
+    Pms *M = h;
+    Perm *P = &M->P;
+    memcpy(P->cur, x, sizeof(int) * P->n);
+    pms_check(M);
+    long c = pms_cost(P, P->cur, P->n);
+    perm_descend(P, P->cur, &c);
+    P->cc = c;
+    pms_check(M);
+    P->cc = pms_cost(P, P->cur, P->n);
+    if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
+    return pms_span(M, P->cur);
+}
+
 // the makespan of a sequence of jobs and separators
 long pfa_pms_makespan(int nj, int m, const int *p, const int *s, const int *s0, const int *seq) {
     Pms M = {0};
