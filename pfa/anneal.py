@@ -1340,8 +1340,9 @@ def _lp_tree(node, ub, found):
     reaches ub()), the choices of the next step in the dive's order (its own first), and leaf (cost, state) when the
     LP's optimum is a solution (handed to found). Pass d visits depth first the nodes reached with at most d
     discrepancies (a choice of rank r counts r); nodes are kept, so a later pass solves no LP twice. A generator:
-    yields after each LP solve; returns True once a pass skipped nothing (the tree searched whole)."""
-    seen, d = {}, -1
+    yields after each LP solve; returns once a pass left out no node by its discrepancy, True when no node's LP failed
+    either (the tree searched whole)."""
+    seen, d, failed = {}, -1, False
     while True:
         d += 1
         skipped, stack = False, [((), 0)]
@@ -1352,7 +1353,7 @@ def _lp_tree(node, ub, found):
                 yield
             r = seen[path]
             if r is None:
-                skipped = True
+                failed = True
                 continue
             bound, kids, leaf = r
             if bound >= ub():
@@ -1366,13 +1367,13 @@ def _lp_tree(node, ub, found):
                 else:
                     skipped = True
         if not skipped:
-            return True
+            return not failed
 
 
 def _tree_move(node, ub, work, scale, own, done=None):
     """_lp_tree as a loop move (cut): each slice resumes the search until its LP work times scale reaches the slice;
-    ub(best) gives the pruning bound from the run's best. done() is called when the tree is searched whole; the move
-    then idles."""
+    ub(best) gives the pruning bound from the run's best. done() is called when the tree is searched whole; once the
+    search ends the move idles."""
     st = {"be": np.inf, "bx": None, "gen": None}
 
     def found(e, x):
@@ -1388,9 +1389,9 @@ def _tree_move(node, ub, work, scale, own, done=None):
         while not st.get("end") and (work() - w0) * scale < left:
             try:
                 next(st["gen"])
-            except StopIteration:
+            except StopIteration as whole:
                 st["end"] = True
-                if done is not None:
+                if done is not None and whole.value:
                     done()
         w = max(1, int((work() - w0) * scale))
         return (st["be"], st["bx"], w) if st["be"] < e else (e, x, w)
@@ -9440,7 +9441,8 @@ BIN_DIVE_TRY = 3        # the dive: patterns tried in turn at a step, the LP's m
 BIN_DIVES = 50          # the most dives from the LP's optimum
 BIN_CG = 20000          # the most pricing rounds of the LP's column generation and dive
 BIN_LP_CPU = 0.5        # with cpu_limit: the LP and its dive end by this share of it
-BIN_LP_UNIT = 1e9       # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second
+BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second: about
+                        # ten CPU seconds (2e9 a second), so the tree's slices run ten times their nominal length
 BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
 
@@ -10638,7 +10640,8 @@ SETPART_DIVE_TOP = 3   # among this many largest
 SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives end by this share of it
 SETPART_LP_ROWS = 2000   # the LP (a dense basis inverse) up to this many rows
 SETPART_TREE = 1       # 1: the tree over the dives (_lp_tree, row branching) as a move beside the first walk; 0: none
-SETPART_LP_UNIT = 8e9  # the LP's counted work (setpart.c) in a nominal second (about one CPU second)
+SETPART_LP_UNIT = 8e10  # the LP's counted work (setpart.c) in a nominal second: about ten CPU seconds, so the
+                        # tree's slices run ten times their nominal length
 SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop's nominal second, about one CPU second
 
 
