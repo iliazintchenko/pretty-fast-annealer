@@ -689,7 +689,9 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   weighted by the times it went over; a kick re-solves a window of the sequence or its suffix from a
   step before the first one over the target; lanes under the loop.
 - `pfa.treedepth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the treedepth and a rooted forest
-  of that depth. Nested dissection: the cheapest separator by its size over the drop of a depth model of the largest
+  of that depth. A kernel first (ExTREEm's): leaves peeled, chains of degree-2 vertices replaced by an edge; the kernel
+  solved on 3/4 of the budget, the pieces built alone and hung under their deepest neighbour, the whole graph's walk
+  from that forest. Nested dissection: the cheapest separator by its size over the drop of a depth model of the largest
   part, of a cut vertex, a BFS level, minimum vertex cuts between narrow to wide BFS ends and a prefix of the vertices
   by degree; parts of at most 12 vertices exact; each rebuild replaced by its elimination tree. The walk rebuilds the
   subtree of a deepest vertex's ancestor under fresh draws (the region move); lanes under the loop; the run ends at
