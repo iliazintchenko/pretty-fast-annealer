@@ -3,9 +3,10 @@
 // fixed k is kb[s] = k. clique()'s walk with the missing edges priced (kplex.c's form with one total in place of
 // per-member bounds): cnt[v] counts v's neighbours in S, a member u misses |S| - 1 - cnt[u] others, `miss` sums the
 // missing edges, and v outside S enters when miss + |S| - cnt[v] <= kb[|S| + 1]; a swap must leave at most kb[|S|]
-// (every move is read at the size it leaves). Every vertex that may enter or swap in misses at most kb[|S| + 1]
-// members, so it neighbours one of any kb[|S| + 1] + 1 members: the candidates are read from the neighbours of S's
-// kb[|S| + 1] + 1 (at most 64) members of least degree, or from every vertex when that is less (drawn vertices while
+// (every move is read at the size it leaves). The candidates miss at most kmax = max(kb[|S| + 1], kb[|S|] + 1)
+// members (a vertex entering, or swapped in for a member it misses: clique()'s 1-swap where the budget does not grow
+// with the size), so each neighbours one of any kmax + 1 members: they are read from the neighbours of S's
+// kmax + 1 (at most 64) members of least degree, or from every vertex when that is less (drawn vertices while
 // S is smaller). A step adds the addable vertex of most neighbours in S; at the record's size with none, the decision
 // form one above it (OBMA's fixed-size search, colouring's fixed k): the candidate of most neighbours in S enters
 // anyway, and above the record a swap may leave any number of misses, the fewest taken, a new best recorded once the
@@ -67,10 +68,10 @@ static void kd_drop(KDC *R, int v) {
     R->miss -= R->nc - R->cnt[v];
 }
 
-// the candidates (outside S, missing at most kb[|S| + 1] members): addable ones in addl, the rest in swl
+// the candidates (outside S, missing at most max(kb[|S| + 1], kb[|S|] + 1) members): addable ones in addl, the rest in swl
 static void kd_sets(KDC *R) {
     R->na = R->ns = 0;
-    int64_t kmax = R->kb[R->nc + 1];
+    int64_t kadd = R->kb[R->nc + 1], kmax = kadd > R->kb[R->nc] + 1 ? kadd : R->kb[R->nc] + 1;
     int nca = 0, kk = kmax + 1 < 64 ? (int)kmax + 1 : 64;
     R->stamp++;
     if (R->nc < kk) {   // the members' neighbours and drawn vertices
@@ -102,7 +103,7 @@ static void kd_sets(KDC *R) {
     for (int i = 0; i < nca; i++) {
         int v = R->cand[i], mv = R->nc - R->cnt[v];
         if (mv > kmax || R->adeg[v] < 0) continue;
-        if (R->miss + mv <= kmax) R->addl[R->na++] = v; else R->swl[R->ns++] = v;
+        if (R->miss + mv <= kadd) R->addl[R->na++] = v; else R->swl[R->ns++] = v;
     }
 }
 
