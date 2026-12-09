@@ -51,6 +51,7 @@
 //   lop.c                  linear ordering: insertion by running sums on perm.c, pfa_lop_*()
 //   binpack2d.c            two-dimensional bin packing: decodes of an order in K bins on perm.c, pfa_bp2_*()
 //   wt.c                   single-machine weighted tardiness (with setups): insertion and dynasearch on perm.c, pfa_wt_*()
+//   ocm.c                  one-sided crossing minimisation: windowed insertion with costs read from neighbour lists on perm.c, pfa_ocm_*()
 //   hypart.c               hypergraph partitioning (connectivity metric): levels over per-net block counters, pfa_hp_*()
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
 //   roster.c               nurse rostering (INRC-II, static): annealing over day changes and block swaps, pfa_ro_*()
@@ -233,6 +234,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "pmsetup.c"
 #include "treewidth.c"
 #include "wt.c"
+#include "ocm.c"
 #include "hypart.c"
 #include "binpack.c"
 #include "timetable.c"

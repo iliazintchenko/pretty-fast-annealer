@@ -562,6 +562,11 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   an n × n integer array scoring `a[i, j]` for each pair with i before j. Insertion by running sums (Schiavinotto
   and Stuetzle) on `flowshop()`'s permutation kernel, MA-LOP's pair-exchange kick (an import); lanes and the fold of
   two orders run in the loop.
+- `pfa.ocm(n_fixed, n_free, edges, *, num_steps, seed, cpu_limit, books)`: one-sided crossing minimisation: the fewest
+  crossings and an order of the free side of a bipartite graph whose other side is fixed. A linear ordering problem on
+  `lop()`'s insertion kernel with each pair's cost read from the sorted neighbour lists; twins merged, the barycentre
+  start, random tie-breaking, the scan cut-off and the block-shuffle kick are imports from the PACE solvers; lanes and
+  the fold run in the loop.
 - `pfa.wtardiness(p, w, d, *, setups, first, num_steps, seed, cpu_limit, target, books)`: single-machine total
   weighted tardiness, optionally with sequence-dependent setups: the least cost and job order. Insertion on
   `flowshop()`'s permutation kernel, then the dynasearch (disjoint block moves combined by a dynamic programme over

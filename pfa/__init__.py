@@ -27,6 +27,7 @@ from .anneal import (
     openshop,
     maxsat,
     mdvrp,
+    ocm,
     pcenter,
     pdptw,
     pmedian,
