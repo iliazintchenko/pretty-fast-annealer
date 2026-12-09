@@ -37,6 +37,7 @@
 //   clique.c               maximum weight clique: greedy bound and peeling, pfa_clique_reduce()
 //   setpart.c              set partitioning: the partial form with weighted rows and ejection, pfa_sp_*()
 //   kplex.c                maximum k-plex: the clique walk with missing counts, greedy bound and core peeling, pfa_kp_*()
+//   mcs.c                  maximum common induced subgraph: the modular product's clique walk on a conflict table
 //   setcover_swap.c        unit-cost set cover: cover.c's two-stage exchange on rows, pfa_setcover_swap()
 //   swap_cold.c            exchanges: zero-temperature best-exchange tabu trajectory, pfa_swap_cold()
 //   maxsat.c               weighted partial Max-SAT: noSAT-MaxSATv3 local search, pfa_maxsat_run()
@@ -246,6 +247,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "wcover.c"
 #include "clique.c"
 #include "kplex.c"
+#include "mcs.c"
 #include "setpart.c"
 #include "maxsat.c"
 #include "cd.c"

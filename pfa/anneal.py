@@ -519,6 +519,9 @@ _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_W
 _bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK,
       ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("region", [_V, _L, _D], _L),
       ("take", [_V, _i32, _L], _I), ("scc", [_I, _i32, _i32, _i32], _I))
+# maximum common induced subgraph (mcs.c): the modular product's clique walk on an n1 x n2 table of conflict counts
+_bind("mcs", ("new", [_I, _I, ctypes.c_void_p, ctypes.c_void_p, _i32, _i32, ctypes.c_uint64], _V), *_WALK,
+      ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # one-sided crossing minimisation (ocm.c on perm.c): a walk of the windowed insertion descent, local kicks and folds
 _bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _D, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("count", [_I, _I, _i32, _i32, _i32], _L))
@@ -11420,6 +11423,100 @@ def to_one_hot(x, groups):
 
 
 # every public entry point with a cpu_limit: given alone, the limit is the run's length (_clocked)
+MCS_LANES = 1           # 1: fresh walks open as lanes of the loop; 0: one walk
+MCS_UNIT = 3e9          # counted work (cells of the conflict table read or changed) in the loop's nominal second
+
+
+def _mcs_adj(n, edges, name):
+    """An n x n 0/1 uint8 adjacency matrix of the undirected edges (an m x 2 integer array), self-loops refused."""
+    E = np.asarray(edges)
+    if E.size == 0:
+        E = np.zeros((0, 2), dtype=np.int64)
+    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
+        raise ValueError(f"{name} must be an m x 2 integer array of vertices in 0 .. n - 1")
+    if (E[:, 0] == E[:, 1]).any():
+        raise ValueError(f"{name} has a self-loop")
+    A = np.zeros((n, n), dtype=np.uint8)
+    A[E[:, 0], E[:, 1]] = 1
+    A[E[:, 1], E[:, 0]] = 1
+    return A
+
+
+def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_steps: int = 10**14, seed: int = 42,
+        cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Maximum common induced subgraph of two undirected graphs, G on vertices 0 .. n1 - 1 and H on 0 .. n2 - 1 (edges1,
+    edges2: m x 2 integer arrays): the largest injective map f from vertices of G to vertices of H with u ~ u' in G
+    exactly when f(u) ~ f(u') in H; with labels1 and labels2 (one integer per vertex) a vertex maps only to one of its
+    label. It is a maximum clique of the modular product (pairs (u, v), two pairs adjacent when they agree on both
+    graphs), walked without building it (mcs.c): an n1 x n2 table counts each pair's conflicts with the mapped
+    pairs, so the add and swap sets of clique()'s walk are its zeros and ones; an add or drop updates the table in
+    n1 n2 cells. An add takes, of drawn addable pairs, the one leaving McSplit's bound (free vertices in classes by
+    their adjacency to the mapped ones, the smaller side summed per class) largest after it. Fresh walks open as
+    lanes of the loop
+    (MCS_LANES). Ends at num_steps of counted work (cells), cpu_limit seconds of process CPU, or the labels' bound
+    (the smaller count summed per label). Returns (size, f): f[u] the vertex of H for u, -1 when unmapped, checked.
+    books, a dict when given, gets "spent", "log", "lanes", "walks" (steps, best, work per walk).
+    """
+    n1, n2 = int(n1), int(n2)
+    if n1 < 1 or n2 < 1:
+        raise ValueError("n1 and n2 must be at least 1")
+    if min(n1, n2) > 16000 or n1 * n2 > 2**25:
+        raise ValueError("the graphs are too large: min(n1, n2) at most 16000 and n1 n2 at most 2^25")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    A1, A2 = _mcs_adj(n1, edges1, "edges1"), _mcs_adj(n2, edges2, "edges2")
+    if (labels1 is None) != (labels2 is None):
+        raise ValueError("labels1 and labels2 come together")
+    l1 = np.zeros(n1, dtype=np.int64) if labels1 is None else np.asarray(labels1, dtype=np.int64)
+    l2 = np.zeros(n2, dtype=np.int64) if labels2 is None else np.asarray(labels2, dtype=np.int64)
+    if l1.shape != (n1,) or l2.shape != (n2,):
+        raise ValueError("labels1 and labels2 must give one integer per vertex")
+    _, li = np.unique(np.concatenate([l1, l2]), return_inverse=True)
+    l1, l2 = li[:n1], li[n1:]
+    flip = n1 > n2   # the smaller graph as the table's rows
+    if flip:
+        n1, n2, A1, A2, l1, l2 = n2, n1, A2, A1, l2, l1
+    c1, c2 = np.bincount(l1, minlength=li.max() + 1), np.bincount(l2, minlength=li.max() + 1)
+    top = int(np.minimum(c1, c2).sum())
+    a1, a2 = np.ascontiguousarray(A1), np.ascontiguousarray(A2)
+    i1, i2 = np.ascontiguousarray(l1, dtype=np.int32), np.ascontiguousarray(l2, dtype=np.int32)
+    hs, owns = [], []
+
+    def best(h):
+        bx = np.empty(n1, dtype=np.int32); return _lib.pfa_mcs_best(h, bx), bx
+
+    def lane(j):   # a walk of seed + j * 2^32
+        h = _lib.pfa_mcs_new(n1, n2, a1.ctypes.data, a2.ctypes.data, i1, i2, int(seed) + (int(j) << 32))
+        return _lane("mcs", hs, owns, h, best, None, _lib.pfa_mcs_take if j == 0 else None)
+
+    log = {}
+    try:
+        e, x = _drive((float(n1), np.full(n1, -1, dtype=np.int32), 0), lane(0), int(num_steps), None,
+                      target=float(n1 - top), books=log, lanes=lane if MCS_LANES else None,
+                      **_clock(MCS_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_mcs_books, ("steps", "best", "work"))
+    finally:
+        for g in hs:
+            _lib.pfa_mcs_free(g)
+    f = np.asarray(x, dtype=np.int64)
+    u = np.flatnonzero(f >= 0)
+    v = f[u]
+    same = np.array_equal(A1[np.ix_(u, u)], A2[np.ix_(v, v)])
+    if len(np.unique(v)) != len(v) or (l1[u] != l2[v]).any() or not same:
+        raise RuntimeError("the best map is not a common induced subgraph")
+    if len(u) != n1 - int(e):
+        raise RuntimeError(f"the best map has {len(u)} pairs, the search's best {n1 - int(e)}")
+    if flip:
+        g = np.full(n2, -1, dtype=np.int64)
+        g[v] = u
+        f = g
+    if books is not None:
+        books.update(spent=log["spent"], log=[(w, n1 - c) for w, c in log["log"]], lanes=log.get("lanes"),
+                     walks=walks)
+    return len(u), f
+
+
 for _name, _f in list(globals().items()):
     if not _name.startswith("_") and inspect.isfunction(_f) and _f.__module__ == __name__ \
             and {"num_steps", "cpu_limit"} <= inspect.signature(_f).parameters.keys():

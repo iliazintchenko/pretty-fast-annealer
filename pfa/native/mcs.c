@@ -1,0 +1,240 @@
+// Maximum common induced subgraph of G (n1 vertices) and H (n2): the largest injective map f from G into H with
+// u ~ u' in G exactly when f(u) ~ f(u') in H, a clique of the modular product walked without building it.
+// cnt[u n2 + v] counts the mapped pairs (a, b) in conflict with (u, v) (u = a, v = b, or a ~ u in G but b !~ v in H
+// or the converse), so (u, v) may be added at 0 and swapped in for its one conflict at 1; an add or drop changes
+// every row of G by one of two byte rows of H (n1 n2 counts). A pair with different vertex labels starts at MCS_OFF.
+// A step adds, of up to MCS_SAMPLE drawn addable pairs, the one leaving the largest bound: free vertices of G and H
+// fall into classes by their adjacency to the mapped vertices (a 64-bit key per mapped vertex XORed into its
+// neighbours' hashes; (u, v) is addable exactly when its hashes match), and the bound sums, over classes split by
+// adjacency to u and to v, the smaller side (McSplit's bound, read one step ahead). Else it swaps a drawn pair for
+// its one conflict, else drops a drawn mapped pair. A pair taken out may not re-enter for MCS_TABU steps plus a draw
+// below the swap set's size, unless the result would beat the best; after MCS_STALL steps without a new best the
+// walk empties and grows anew. pfa_mcs_*().
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MCS_TABU 7
+#define MCS_SAMPLE 16
+#define MCS_STALL 4000
+#define MCS_OFF 16384
+
+typedef struct {
+    int n1, n2, k, na, ns, nbest, nfu, nfv;
+    uint8_t *A1, *A2, *r0, *r1;
+    int16_t *cnt;
+    int *f, *g, *mu, *pos, *best, *addl, *swl, *fu, *fv, *cu, *cv, *tl, *tr;
+    uint64_t *key, *h1, *h2, *srt;
+    int64_t *tabu;
+    uint64_t rng, work, step, last;
+} Mcs;
+
+static inline uint64_t mcs_rand(uint64_t *s) {
+    uint64_t z = (*s += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s (+1 add, -1 drop) for the pair (a, b)
+    int n1 = R->n1, n2 = R->n2;
+    const uint8_t *hb = R->A2 + (int64_t)b * n2;
+    for (int v = 0; v < n2; v++) { R->r1[v] = (uint8_t)(1 - hb[v]); R->r0[v] = hb[v]; }
+    R->r1[b] = R->r0[b] = 1;
+    const uint8_t *ga = R->A1 + (int64_t)a * n1;
+    for (int u = 0; u < n1; u++) {
+        int16_t *row = R->cnt + (int64_t)u * n2;
+        if (u == a) { for (int v = 0; v < n2; v++) row[v] += (int16_t)s; continue; }
+        const uint8_t *r = ga[u] ? R->r1 : R->r0;
+        if (s > 0) for (int v = 0; v < n2; v++) row[v] += r[v];
+        else for (int v = 0; v < n2; v++) row[v] -= r[v];
+    }
+    uint64_t z = R->key[a];
+    for (int u = 0; u < n1; u++) if (ga[u]) R->h1[u] ^= z;
+    for (int v = 0; v < n2; v++) if (hb[v]) R->h2[v] ^= z;
+    R->work += (uint64_t)n1 * n2;
+}
+
+static void mcs_add(Mcs *R, int a, int b) {
+    R->key[a] = mcs_rand(&R->rng);
+    mcs_rows(R, a, b, 1);
+    R->f[a] = b; R->g[b] = a; R->pos[a] = R->k; R->mu[R->k++] = a;
+}
+
+static void mcs_drop(Mcs *R, int a) {
+    mcs_rows(R, a, R->f[a], -1);
+    int p = R->pos[a], last = R->mu[--R->k];
+    R->mu[p] = last; R->pos[last] = p; R->pos[a] = -1; R->g[R->f[a]] = -1; R->f[a] = -1;
+}
+
+static void mcs_record(Mcs *R) {
+    if (R->k > R->nbest) {
+        R->nbest = R->k;
+        for (int u = 0; u < R->n1; u++) R->best[u] = R->f[u];
+        R->last = R->step;
+    }
+}
+
+static void mcs_sets(Mcs *R) {   // pairs at 0 (addable) and 1 (swappable, not a mapped pair)
+    int n1 = R->n1, n2 = R->n2;
+    R->na = R->ns = 0;
+    for (int u = 0; u < n1; u++) {
+        const int16_t *row = R->cnt + (int64_t)u * n2;
+        for (int v = 0; v < n2; v++) {
+            int c = row[v];
+            if (c > 1) continue;
+            if (c == 0) R->addl[R->na++] = u * n2 + v;
+            else if (R->f[u] != v) R->swl[R->ns++] = u * n2 + v;
+        }
+    }
+    R->work += (uint64_t)n1 * n2;
+}
+
+static int mcs_by_hash(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int mcs_classes(Mcs *R) {   // class ids of the free vertices (cu[u], cv[v]) by hash; returns their count
+    int m = 0;
+    R->nfu = R->nfv = 0;
+    for (int u = 0; u < R->n1; u++) if (R->f[u] < 0) { R->fu[R->nfu++] = u; R->srt[m++] = R->h1[u]; }
+    for (int v = 0; v < R->n2; v++) if (R->g[v] < 0) { R->fv[R->nfv++] = v; R->srt[m++] = R->h2[v]; }
+    qsort(R->srt, m, sizeof(uint64_t), mcs_by_hash);
+    int c = 0;
+    for (int i = 0; i < m; i++) if (i == 0 || R->srt[i] != R->srt[i - 1]) R->srt[c++] = R->srt[i];
+    for (int i = 0; i < R->nfu; i++) {
+        uint64_t h = R->h1[R->fu[i]];
+        int lo = 0, hi = c - 1;
+        while (lo < hi) { int md = (lo + hi) / 2; if (R->srt[md] < h) lo = md + 1; else hi = md; }
+        R->cu[R->fu[i]] = lo;
+    }
+    for (int i = 0; i < R->nfv; i++) {
+        uint64_t h = R->h2[R->fv[i]];
+        int lo = 0, hi = c - 1;
+        while (lo < hi) { int md = (lo + hi) / 2; if (R->srt[md] < h) lo = md + 1; else hi = md; }
+        R->cv[R->fv[i]] = lo;
+    }
+    R->work += (uint64_t)(R->nfu + R->nfv) * 8;
+    return c;
+}
+
+static int mcs_bound(Mcs *R, int u, int v, int C) {   // the bound after adding (u, v): classes split by adjacency
+    memset(R->tl, 0, sizeof(int) * 2 * C); memset(R->tr, 0, sizeof(int) * 2 * C);
+    const uint8_t *gu = R->A1 + (int64_t)u * R->n1, *hv = R->A2 + (int64_t)v * R->n2;
+    for (int i = 0; i < R->nfu; i++) { int x = R->fu[i]; if (x != u) R->tl[2 * R->cu[x] + gu[x]]++; }
+    for (int i = 0; i < R->nfv; i++) { int y = R->fv[i]; if (y != v) R->tr[2 * R->cv[y] + hv[y]]++; }
+    int b = 0;
+    for (int j = 0; j < 2 * C; j++) b += R->tl[j] < R->tr[j] ? R->tl[j] : R->tr[j];
+    R->work += (uint64_t)(R->nfu + R->nfv + 2 * C);
+    return b;
+}
+
+void *pfa_mcs_new(int n1, int n2, const uint8_t *A1, const uint8_t *A2, const int32_t *l1, const int32_t *l2,
+                  uint64_t seed) {
+    Mcs *R = calloc(1, sizeof(Mcs));
+    int64_t P = (int64_t)n1 * n2;
+    R->n1 = n1; R->n2 = n2; R->rng = seed;
+    R->A1 = malloc((size_t)n1 * n1); memcpy(R->A1, A1, (size_t)n1 * n1);
+    R->A2 = malloc((size_t)n2 * n2); memcpy(R->A2, A2, (size_t)n2 * n2);
+    R->r0 = malloc(n2); R->r1 = malloc(n2);
+    R->cnt = malloc(sizeof(int16_t) * P);
+    for (int u = 0; u < n1; u++)
+        for (int v = 0; v < n2; v++) R->cnt[(int64_t)u * n2 + v] = l1[u] == l2[v] ? 0 : MCS_OFF;
+    R->f = malloc(sizeof(int) * n1); R->g = malloc(sizeof(int) * n2); R->mu = malloc(sizeof(int) * n1);
+    R->pos = malloc(sizeof(int) * n1); R->best = malloc(sizeof(int) * n1);
+    R->addl = malloc(sizeof(int) * P); R->swl = malloc(sizeof(int) * P);
+    R->fu = malloc(sizeof(int) * n1); R->fv = malloc(sizeof(int) * n2);
+    R->cu = malloc(sizeof(int) * n1); R->cv = malloc(sizeof(int) * n2);
+    R->tl = malloc(sizeof(int) * 2 * (n1 + n2)); R->tr = malloc(sizeof(int) * 2 * (n1 + n2));
+    R->key = calloc(n1, sizeof(uint64_t)); R->h1 = calloc(n1, sizeof(uint64_t)); R->h2 = calloc(n2, sizeof(uint64_t));
+    R->srt = malloc(sizeof(uint64_t) * (n1 + n2));
+    R->tabu = calloc(P, sizeof(int64_t));
+    for (int u = 0; u < n1; u++) { R->f[u] = R->best[u] = -1; R->pos[u] = -1; }
+    for (int v = 0; v < n2; v++) R->g[v] = -1;
+    return R;
+}
+
+void pfa_mcs_free(void *p) {
+    Mcs *R = p;
+    free(R->A1); free(R->A2); free(R->r0); free(R->r1); free(R->cnt); free(R->f); free(R->g);
+    free(R->mu); free(R->pos); free(R->best); free(R->addl); free(R->swl); free(R->fu); free(R->fv); free(R->cu);
+    free(R->cv); free(R->tl); free(R->tr); free(R->key); free(R->h1); free(R->h2); free(R->srt); free(R->tabu);
+    free(R);
+}
+
+int64_t pfa_mcs_work(void *p) { return (int64_t)((Mcs *)p)->work; }
+
+// steps until `left` more work is counted (cells of the counts read or changed); returns n1 less the best size
+int64_t pfa_mcs_slice(void *p, int64_t left) {
+    Mcs *R = p;
+    int n2 = R->n2;
+    uint64_t end = R->work + (uint64_t)left;
+    while (R->work < end) {
+        R->step++;
+        if (R->step - R->last > MCS_STALL) { while (R->k > 0) mcs_drop(R, R->mu[R->k - 1]); R->last = R->step; }
+        mcs_sets(R);
+        int64_t st = (int64_t)R->step;
+        int na = R->na, ns = R->ns, pick = -1, pb = -1;
+        if (na > 0) {
+            int C = mcs_classes(R);
+            int draws = na <= MCS_SAMPLE ? na : MCS_SAMPLE, o = (int)(mcs_rand(&R->rng) % (uint64_t)na);
+            for (int d = 0; d < draws; d++) {
+                int q = na <= MCS_SAMPLE ? R->addl[(o + d) % na] : R->addl[mcs_rand(&R->rng) % (uint64_t)na];
+                if (R->tabu[q] > st && R->k + 1 <= R->nbest) continue;
+                int b = mcs_bound(R, q / n2, q % n2, C);
+                if (b > pb) { pb = b; pick = q; }
+            }
+        }
+        if (pick >= 0) { mcs_add(R, pick / n2, pick % n2); mcs_record(R); continue; }
+        int64_t tt = MCS_TABU + (ns > 0 ? (int64_t)(mcs_rand(&R->rng) % (uint64_t)ns) : 0);
+        int sq = -1;
+        int draws = ns <= MCS_SAMPLE ? ns : MCS_SAMPLE, o = ns > 0 ? (int)(mcs_rand(&R->rng) % (uint64_t)ns) : 0;
+        for (int d = 0; d < draws && sq < 0; d++) {
+            int q = ns <= MCS_SAMPLE ? R->swl[(o + d) % ns] : R->swl[mcs_rand(&R->rng) % (uint64_t)ns];
+            if (R->tabu[q] <= st) sq = q;
+        }
+        if (sq >= 0) {   // the one mapped pair in conflict leaves, (u, v) enters
+            int u = sq / n2, v = sq % n2, out = -1;
+            const uint8_t *gu = R->A1 + (int64_t)u * R->n1, *hv = R->A2 + (int64_t)v * n2;
+            for (int i = 0; i < R->k && out < 0; i++) {
+                int a = R->mu[i], b = R->f[a];
+                if (a == u || b == v || gu[a] != hv[b]) out = a;
+            }
+            R->work += R->k;
+            R->tabu[(int64_t)out * n2 + R->f[out]] = st + tt;
+            mcs_drop(R, out); mcs_add(R, u, v);
+            mcs_record(R);
+            continue;
+        }
+        if (R->k > 0) {
+            int a = R->mu[mcs_rand(&R->rng) % (uint64_t)R->k];
+            R->tabu[(int64_t)a * n2 + R->f[a]] = st + tt;
+            mcs_drop(R, a);
+        } else R->last = R->step;   // nothing addable from the empty map (labels apart): the walk waits
+    }
+    return (int64_t)R->n1 - R->nbest;
+}
+
+// the best map: x[u] = f(u), -1 when unmapped
+int64_t pfa_mcs_best(void *p, int32_t *x) {
+    Mcs *R = p;
+    for (int u = 0; u < R->n1; u++) x[u] = R->best[u];
+    return (int64_t)R->n1 - R->nbest;
+}
+
+// moves the walk to the map x (a common induced subgraph); returns 1
+int pfa_mcs_take(void *p, const int32_t *x, int64_t e) {
+    Mcs *R = p;
+    (void)e;
+    while (R->k > 0) mcs_drop(R, R->mu[R->k - 1]);
+    for (int u = 0; u < R->n1; u++) if (x[u] >= 0) mcs_add(R, u, x[u]);
+    mcs_record(R);
+    R->last = R->step;
+    return 1;
+}
+
+void pfa_mcs_books(void *p, int64_t *b) {
+    Mcs *R = p;
+    b[0] = (int64_t)R->step; b[1] = R->nbest; b[2] = (int64_t)R->work;
+}

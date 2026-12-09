@@ -704,6 +704,11 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
 - `pfa.kplex(edges, k, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum k-plex (each member may miss up to
   k-1 others): greedy k-plexes from the highest-core vertices peel the graph to the matching core, then `clique()`'s
   add/swap/drop walk with each vertex's missing count priced in, fresh walks as lanes.
+- `pfa.mcs(n1, edges1, n2, edges2, *, labels1, labels2, num_steps, seed, cpu_limit, books)`: a maximum common
+  induced subgraph, as `(size, f)` with `f[u]` the vertex of the second graph for `u` (-1 unmapped); vertex labels
+  optional. The modular product's clique walk without the product: an n1 x n2 table counts each pair's conflicts
+  with the mapped pairs (adds at 0, swaps at 1), an add chosen by McSplit's bound one step ahead; fresh walks as
+  lanes.
 - `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per vertex, for
   an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
 - `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run
