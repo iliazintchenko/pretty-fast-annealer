@@ -257,7 +257,7 @@ _lib.pfa_route_depots.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int
 _lib.pfa_route_depots.restype = None
 _lib.pfa_route_pickups.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_pickups.restype = None
-_lib.pfa_route_trips.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_void_p]
+_lib.pfa_route_trips.argtypes = [ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_void_p, ctypes.c_double]
 _lib.pfa_route_trips.restype = None
 for _n in ("pfa_route_loop", "pfa_route_ils_open", "pfa_route_ils_close", "pfa_route_ils"):   # the copies with loads
     for _s in ("_sp", "_mt"):
@@ -4266,6 +4266,104 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
 MTVRP_RELOADS = 1.5   # reloads: this times the trips the total demand needs (at least one per vehicle)
 
 
+def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.ndarray, battery: float,
+         consumption: float = 1.0, num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
+    """
+    Electric vehicle routes: points (n x 2, the depot first), demands (n, zero at the depot), the capacity of a
+    vehicle, stations (s x 2, charging stations) and the battery, its energy, used at consumption per unit of travel
+    (Euclidean). Each route starts and ends at the depot with load at most the capacity; the battery is full at the
+    depot and after each station visited (a route may visit stations, each any number of times); between two charges
+    the travel uses at most the battery; every customer on one route; the fleet free; the least total length.
+    mtvrp()'s machinery with charge as its trips' resource: the stations' copies (EVRP_COPIES) as reload cities at
+    their coordinates, a trip's load its travel, so every move, Split, the fold and the iterated local search price a
+    trip over the battery as time warp; the copies and two of the depot's are at zero distance from each other, so
+    the unused ones park in a route of their own at no cost, and a hop between two of them in a route with a customer
+    is priced as a trip one battery over (none is in an answer: no two stations in a row).
+    num_steps is the budget in restarts; cpu_limit > 0: the run also ends after that many seconds of process CPU.
+    Returns the routes, each the points it visits in order without the depot: a customer as its index (1 .. n - 1),
+    station j as n + j.
+    """
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    points = np.ascontiguousarray(points, dtype=np.float64)
+    stations = np.ascontiguousarray(stations, dtype=np.float64).reshape(-1, 2)
+    demands = np.asarray(demands)
+    n, ns = len(points), len(stations)
+    if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or ns < 1:
+        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, three customers or "
+                         "more; one station at least")
+    if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any() or demands.sum() >= 2**28:
+        raise ValueError("the depot's demand must be zero, every customer's between one and the capacity, the total "
+                         "below 2^28")
+    reach = float(battery) / float(consumption)   # the travel between two charges
+    hubs = np.concatenate([points[:1], stations])
+    dh = np.sqrt(((points[1:, None, :] - hubs[None, :, :]) ** 2).sum(-1)).min(1)
+    if not reach > 0 or (2 * dh > reach * (1 + 1e-9)).any():
+        raise ValueError("every customer must lie within half the battery's travel of the depot or a station")
+    k = int(np.ceil(EVRP_COPIES * demands.sum() / capacity / ns)) + 1   # copies per station
+    if n + ns * k > 3001:
+        raise ValueError("at most 3000 customers and station copies")
+    pts = np.concatenate([points, np.repeat(stations, k, 0), points[[0, 0]]])   # and two of the depot, last
+    N = len(pts)
+    dem = np.concatenate([demands, np.zeros(N - n, dtype=demands.dtype)]).astype(np.int64)
+    ext = pts.max(0) - pts.min(0)
+    tw = np.zeros((N, 3)); tw[:, 1] = (N + 1) * float(np.hypot(ext[0], ext[1]) + 1.0)   # longer than any route
+    problem = _Routes(pts, dem, int(capacity), 0, tw, restarts=num_steps, ils=True)
+    lam = problem.lam   # travel in units of excess load: a unit over the battery costs about a unit of length
+    problem.trip = (n - 1, reach / lam, np.zeros(n, dtype=np.int32), 1.0 / lam)   # no load in a trip but its travel
+    problem.D[n:, n:] = 0.0
+    problem.D16 = None
+    problem.K = min(ROUTE_CANDIDATES, N - 2)
+    near = np.argsort(problem.D[0, 1:n])[:problem.K]   # the depot's copies: the customers nearest the depot
+    near = np.concatenate([near, np.repeat(near[-1:], problem.K - len(near))])
+    problem.nn = np.concatenate([_charge_candidates(pts[:-2], n - 1, k, problem.K), near, near]).astype(np.int32)
+    rng = np.random.default_rng(seed)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=_end(cpu_limit, t0))
+    if not np.isfinite(problem.plen).any():
+        raise RuntimeError("no routes within the capacity and the battery were found in num_steps restarts")
+    out = []
+    for r in problem.best_routes():
+        cur = []
+        for c in r + [N]:   # a depot's copy inside a route: the route returns there
+            if c >= N - 2:
+                if any(x < n for x in cur): out.append(cur)
+                cur = []
+            else:
+                cur.append(c if c < n else n + (c - n) // k)
+    return out
+
+
+EVRP_COPIES = 1.0   # copies of each station: this times the routes the total demand needs over the stations, plus one
+
+
+def _charge_candidates(points, nc, k, K):
+    """evrp()'s candidates: for a customer its two nearest stations, two copies of each (drawn by the customer's
+    index), and its nearest customers, in order of distance; for a station's copy the customers that list it, nearest
+    first, then its nearest customers."""
+    from scipy.spatial import cKDTree
+    pts, ns = points[1:], (len(points) - 1 - nc) // k
+    st = pts[nc::k]
+    dd, q = cKDTree(pts[:nc]).query(pts[:nc], k=min(K + 1, nc))
+    sd, sq = cKDTree(st).query(pts[:nc], k=min(2, ns))
+    sd, sq = sd.reshape(nc, -1), sq.reshape(nc, -1)
+    nn = np.empty((len(pts), K), dtype=np.int32)
+    seen = [[] for _ in range(len(pts) - nc)]   # per copy: (distance, customer) listing it
+    for i in range(nc):
+        cps = [(d, nc + j * k + t) for d, j in zip(sd[i], sq[i]) for t in sorted({i % k, (i + k // 2) % k})]
+        for d, c in cps:
+            seen[c - nc].append((d, i))
+        row = [(d, c) for d, c in zip(dd[i], q[i]) if c != i][:K - len(cps)] + cps
+        row.sort()
+        row = [c for _, c in row]
+        nn[i] = row + [row[-1]] * (K - len(row))
+    near = cKDTree(pts[:nc]).query(pts[nc:], k=min(K, nc))[1].reshape(len(pts) - nc, -1)
+    for u in range(len(pts) - nc):
+        row = [c for _, c in sorted(seen[u])][:K]
+        row += [int(c) for c in near[u] if c not in row][:K - len(row)]
+        nn[nc + u] = row + [row[-1]] * (K - len(row))
+    return np.ascontiguousarray(nn.reshape(-1))
+
+
 def _trip_candidates(points, nc, K):
     """mtvrp()'s candidates: for a customer its K nearest of the customers and one reload (each customer its own of
     them), the reload taken when the depot is that near; for a reload the K customers nearest the depot."""
@@ -4542,8 +4640,9 @@ class _Routes:
             near = np.take_along_axis(near, np.argsort(np.take_along_axis(prox, near, 1), axis=1, kind="stable"), 1)
             self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / size[1:].max(), 0.1), 1000.0))   # the penalty per unit of excess load
-        if trips is not None:   # a trip's excess load priced at lam as time warp
-            self.trip = (trips[0], trips[1], np.ascontiguousarray(demands[:trips[0] + 1].astype(np.int32)))
+        if trips is not None:   # a trip's excess load priced at lam as time warp; (charge: per unit of travel)
+            self.trip = (trips[0], trips[1], np.ascontiguousarray(demands[:trips[0] + 1].astype(np.int32)),
+                         float(trips[2]) if len(trips) > 2 else 0.0)
             self.K = min(self.K, trips[0])
             self.nn = _trip_candidates(points, trips[0], self.K)
         self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
@@ -4644,7 +4743,8 @@ class _Routes:
     def pickups(self, on):
         """the kernel's pickups (pfa_route_pickups) or trips (pfa_route_trips) set for the next calls, or cleared"""
         if self.trip is not None:
-            _lib.pfa_route_trips(self.trip[0], self.trip[1], self.lam, self.trip[2].ctypes.data if on else None)
+            _lib.pfa_route_trips(self.trip[0], self.trip[1], self.lam, self.trip[2].ctypes.data if on else None,
+                                 self.trip[3])
         if self.pick is not None:
             _lib.pfa_route_pickups(self.nc, self.Q, self.pick[0].ctypes.data if on else None, self.pick[1].ctypes.data if on else None)
 

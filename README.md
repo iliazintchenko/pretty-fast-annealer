@@ -563,6 +563,12 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   `duration` in all. A vehicle's day is one of `route()`'s routes with reloads as cities at the depot inside it; each
   time-window segment also carries the loads of its first and last trip and the excess of the trips it closes, read
   as time warp beside the duration's, so every move, Split, the fold and the iterated local search price both.
+- `pfa.evrp(points, demands, capacity, stations, battery, consumption, num_steps, seed, cpu_limit)`: electric
+  vehicle routes, each the customers and stations it visits in order: load within the capacity, the travel between
+  two charges (the depot, a station) within the battery. `mtvrp()`'s machinery with charge as the trips' resource:
+  copies of the stations are reload cities at their places and a trip's load is its travel; the copies and two of
+  the depot's sit at distance zero from each other, so unused ones park free in a route of their own, and a hop
+  between two of them in a route with a customer is priced as a trip one battery over.
 - `pfa.mdvrp(points, demands, capacity, depots, fleet, num_steps, seed, duration, service)`: routes as (depot,
   customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route duration.
   Each route carries its depot, so moving a customer between depots is priced like any move; Split picks each

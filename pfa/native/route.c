@@ -24,8 +24,9 @@
 // on board at its fullest, all its deliveries loaded at its start)
 typedef struct { double dur, warp, e, l; int a, b, dl, pk, pl; } Seg;
 #elif defined(ROUTE_MT)   // the copy for trips: also the loads of its first and last trip (to its first and from
-// its last reload), whether it holds a reload, and the excess of its closed trips (in warp too, priced in length)
-typedef struct { double dur, warp, e, l, x; int a, b, h, t, r; } Seg;
+// its last reload), whether it holds a reload, and the excess of its closed trips (in warp too, priced in length);
+// with charge: whether its first and last city are reloads, and z (1: holds a customer, 2: a hop between reloads)
+typedef struct { double dur, warp, e, l, x, h, t; int a, b, r, f, g, z; } Seg;
 #else
 typedef struct { double dur, warp, e, l; int a, b; } Seg;   // a segment: duration, time warp, earliest, latest start; first and last city
 #endif
@@ -122,24 +123,32 @@ static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel 
 }
 #elif defined(ROUTE_MT)
 // trips, set by pfa_route_trips() for the next calls: customers 1 .. mt_n with their demands (the depot first), every
-// city above them a reload (at the depot); a trip's load over the capacity q is read as time warp at w per unit
+// city above them a reload; a trip's load over the capacity q is read as time warp at w per unit. With charge k > 0 a
+// trip's load also gains k per unit of travel (the reloads charging stations, at distance zero from each other, so
+// unused ones park in a route of their own): a hop between two reloads in a route holding a customer costs one trip
+// q over
 static const int *mt_dem;
-static int mt_n, mt_q;
-static double mt_w;
-void pfa_route_trips(int n, int q, double w, const int *dem) { mt_n = n; mt_q = q; mt_w = w; mt_dem = dem; }
+static int mt_n;
+static double mt_q, mt_w, mt_k;
+void pfa_route_trips(int n, double q, double w, const int *dem, double k) {
+    mt_n = n; mt_q = q; mt_w = w; mt_dem = dem; mt_k = k;
+}
 static inline Seg sg_city(const double *tw, int c, int id) {
     const double *w = tw + 3 * c;
-    const int r = c == 0 || c > mt_n, h = r ? 0 : mt_dem[c];
-    return (Seg){w[2], 0.0, w[0], w[1], 0.0, id, id, h, h, r};
+    const int r = c == 0 || c > mt_n;
+    const double h = r ? 0.0 : mt_dem[c];
+    return (Seg){w[2], 0.0, w[0], w[1], 0.0, h, h, id, id, r, c > 0 && r, c > 0 && r, !r};
 }
 static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel from A's last city to B's first
     const double delta = A.dur - (A.warp - A.x) + d;   // A's time warp without its load excess
     const double wait = fmax(B.e - delta - A.l, 0.0), warp = fmax(A.e + delta - B.l, 0.0);
-    const int l = A.t + B.h;   // the trip that closes between them
-    const double x = A.r && B.r && l > mt_q ? mt_w * (l - mt_q) : 0.0;
+    const double l = A.t + B.h + mt_k * d;   // the trip that closes between them
+    double x = A.r && B.r && l > mt_q ? mt_w * (l - mt_q) : 0.0;
+    int z = A.z | B.z;
+    if (mt_k > 0.0) { z |= (A.g & B.f) << 1; if (z == 3 && A.z != 3 && B.z != 3) x += mt_w * mt_q; }
     return (Seg){A.dur + B.dur + d + wait, A.warp + B.warp + warp + x, fmax(B.e - delta, A.e) - wait,
-                 fmin(B.l - delta, A.l) + warp, A.x + B.x + x, A.a, B.b,
-                 A.r ? A.h : l, B.r ? B.t : A.t + B.t, A.r | B.r};
+                 fmin(B.l - delta, A.l) + warp, A.x + B.x + x, A.r ? A.h : l, B.r ? B.t : l, A.a, B.b,
+                 A.r | B.r, A.f, B.g, z};
 }
 #else
 static inline Seg sg_city(const double *tw, int c, int id) { const double *w = tw + 3 * c; return (Seg){w[2], 0.0, w[0], w[1], id, id}; }

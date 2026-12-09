@@ -36,6 +36,7 @@ from .anneal import (
     lop,
     irp,
     lrp,
+    evrp,
     openshop,
     maxmin,
     maxsat,
