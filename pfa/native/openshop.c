@@ -4,9 +4,10 @@
 // on two views of one graph: F, machines as fjsp's machines and the job orders as its (now changing) job links, and T,
 // the transpose, jobs as machines, sharing F's heads, tails and durations with its links crossed. A critical path's
 // blocks are runs on one machine (F) or on one job (T); N7's moves and estimates and Balas and Vazacopoulos's test
-// apply to both unchanged, the job orders priced inside the same moves. The loop is fjsp.c's path relinking, its step an
-// adjacent pair inverted relative to the other member on a machine or in a job. A state is 2N ints: the machines'
-// orders (n each), then the jobs' orders (m each). The clock is shop.c's (SHOP_C_*).
+// apply to both unchanged, the job orders priced inside the same moves. A stalled search escapes by a region move
+// (osp_region: the critical operations near a time re-solved by branch and bound). The loop is fjsp.c's path
+// relinking, its step an adjacent pair inverted relative to the other member on a machine or in a job. A state is 2N
+// ints: the machines' orders (n each), then the jobs' orders (m each). The clock is shop.c's (SHOP_C_*).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +17,7 @@ static int osp_ins = 1;     // 1: every critical operation also reinserted in bo
 void pfa_openshop_knob(int draw, int ins) { osp_draw = draw; osp_ins = ins; }
 
 typedef struct {
-    int n, m, N;
+    int n, m, N, lb;   // lb: the largest job or machine total
     Fj *F, *T;
     int *jfirst;
 } Osp;
@@ -41,6 +42,8 @@ static Osp *osp_new(int n, int m, const int *p, uint64_t *clock) {
     T->pos = malloc(sizeof(int) * N);
     for (int o = 0; o < N; o++) T->mach[o] = o / m;
     for (int j = 0; j < n; j++) T->cnt[j] = m;
+    for (int j = 0; j < n; j++) { int s = 0; for (int k = 0; k < m; k++) s += p[j * m + k]; if (s > O->lb) O->lb = s; }
+    for (int k = 0; k < m; k++) { int s = 0; for (int j = 0; j < n; j++) s += p[j * m + k]; if (s > O->lb) O->lb = s; }
     return O;
 }
 static void osp_free(Osp *O) {
@@ -132,12 +135,21 @@ static int osp_relink_step(Osp *O, const int *posM, const int *posJ, uint64_t *r
     return 1;
 }
 
+typedef struct OspBB OspBB;
+#define OSP_RK 16          // a region: up to OSP_RK critical operations nearest a drawn time, then half as many of any slack
+#define OSP_RNODES 2000    // a region's tree: nodes at most
+#define OSP_RTRIES 20      // regions tried at a stall before the search ends
+#define OSP_RJUMPS 10      // escapes per search (a region of lower makespan resets the count)
+static OspBB *osp_bb_new(const Osp *O, int kmax);
+static void osp_bb_free(OspBB *B);
+
 // The tabu search, fjsp.c's rules over both views' moves. The tabu attribute: x leaving its place after a (on its
 // machine or in its job) forbids x to stand right after a again; first place: entry N + k (machine k) or N + m + j.
 typedef struct {
     Osp *O; long *tab; int L;
     int *path, *work, *best; FjMove *moves, *two; unsigned char *vw;
     int bestc; long since, it, cutoff, *itg; uint64_t rng;
+    OspBB *B; int esc;
 } OspSearch;
 
 static OspSearch *osp_search_new(Osp *O, long *tab, long *itg, long cutoff, uint64_t seed, int *best_state) {
@@ -148,9 +160,10 @@ static OspSearch *osp_search_new(Osp *O, long *tab, long *itg, long cutoff, uint
     X->path = malloc(sizeof(int) * O->N); X->work = malloc(sizeof(int) * 3 * O->N);
     X->moves = malloc(sizeof(FjMove) * (size_t)12 * O->N); X->two = malloc(sizeof(FjMove) * (size_t)12 * O->N); X->vw = malloc((size_t)12 * O->N);
     X->best = best_state; X->bestc = O->F->cmax; osp_store(O, best_state);
+    X->B = osp_bb_new(O, OSP_RK);
     return X;
 }
-static void osp_search_free(OspSearch *X) { free(X->two); free(X->vw); free(X->path); free(X->work); free(X->moves); free(X); }
+static void osp_search_free(OspSearch *X) { osp_bb_free(X->B); free(X->two); free(X->vw); free(X->path); free(X->work); free(X->moves); free(X); }
 
 static inline long *osp_tab(const OspSearch *X, int t, int x, int a, int k) {
     const Osp *O = X->O;
@@ -218,6 +231,155 @@ static int osp_reinsert(Osp *O, const int *path, int plen, FjMove *moves, FjMove
     return nm;
 }
 
+// One operation taken out of both its orders (its links cut), or put back at position a on its machine, b in its job.
+static void osp_take(Osp *O, int x) {
+    Fj *F = O->F, *T = O->T;
+    const int N = O->N, k = F->mach[x], j = T->mach[x], pm = F->pos[x], pj = T->pos[x];
+    int *sm = F->seq + (size_t)k * N, *sj = T->seq + (size_t)j * N;
+    memmove(sm + pm, sm + pm + 1, sizeof(int) * (F->cnt[k] - pm - 1)); F->cnt[k]--;
+    memmove(sj + pj, sj + pj + 1, sizeof(int) * (T->cnt[j] - pj - 1)); T->cnt[j]--;
+    fj_reindex(F, k); fj_reindex(T, j); F->mp[x] = F->ms[x] = F->jp[x] = F->js[x] = -1;
+}
+static void osp_put(Osp *O, int x, int a, int b) {
+    Fj *F = O->F, *T = O->T;
+    const int N = O->N, k = F->mach[x], j = T->mach[x];
+    int *sm = F->seq + (size_t)k * N, *sj = T->seq + (size_t)j * N;
+    memmove(sm + a + 1, sm + a, sizeof(int) * (F->cnt[k] - a)); sm[a] = x; F->cnt[k]++;
+    memmove(sj + b + 1, sj + b, sizeof(int) * (T->cnt[j] - b)); sj[b] = x; T->cnt[j]++;
+    fj_reindex(F, k); fj_reindex(T, j);
+}
+
+// The region move: k operations taken out of both their orders and put back by a depth-first branch and bound over
+// insertions. At a node (heads and tails of the partial schedule by one pass) each operation left is priced at every
+// acyclic pair of places (machine, job), the path through it from heads and tails; the bound is the partial makespan
+// and each left operation's shortest such path (inserting never shortens a path). The operation whose shortest path
+// is longest is branched on, its places in increasing length, those not below the incumbent cut. A leaf equal to the
+// schedule the region was cut from (orig) is not kept.
+struct OspBB {
+    int *rem, nr, *cand, stride, U, found, *best, *orig, *path, *mk, *jb, *tmp;
+    long nodes;
+};
+
+static OspBB *osp_bb_new(const Osp *O, int kmax) {
+    OspBB *B = calloc(1, sizeof(OspBB));
+    B->stride = 3 * (O->n + 1) * (O->m + 1);
+    B->rem = malloc(sizeof(int) * 2 * kmax); B->cand = malloc(sizeof(int) * (size_t)B->stride * 2 * kmax);
+    B->best = malloc(sizeof(int) * 2 * O->N); B->orig = malloc(sizeof(int) * 2 * O->N); B->path = malloc(sizeof(int) * O->N);
+    B->mk = malloc(sizeof(int) * O->N); B->jb = malloc(sizeof(int) * O->N); B->tmp = malloc(sizeof(int) * 2 * O->N);
+    return B;
+}
+static void osp_bb_free(OspBB *B) { free(B->rem); free(B->cand); free(B->best); free(B->orig); free(B->path); free(B->mk); free(B->jb); free(B->tmp); free(B); }
+
+// x's places below U on the partial schedule as (length, a, b) triples into c (c NULL: none listed); returns the
+// shortest length (0x7fffffff: none below U) and the count in *nc. Acyclicity exact: by one backward pass over the
+// topological order, mk[o] the first place on x's machine and jb[o] the first in x's job that o reaches; a pair
+// closes a cycle when the new job successor reaches the new machine predecessor, or the new machine successor the
+// new job predecessor (heads drop as operations leave, so the heads' test refuses too much here). Operations out of
+// the orders reach nothing and are reached by none.
+static int osp_places(const Osp *O, OspBB *B, int x, int U, int *c, int *nc) {
+    const Fj *F = O->F, *T = O->T;
+    const int N = O->N, k = F->mach[x], j = T->mach[x], ck = F->cnt[k], cj = T->cnt[j];
+    const int *sm = F->seq + (size_t)k * N, *sj = T->seq + (size_t)j * N;
+    int best = 0x7fffffff, cnt = 0, *mk = B->mk, *jb = B->jb;
+    *F->work += SHOP_C_OK * (uint64_t)(ck + 1) * (cj + 1) / 4 + SHOP_C_PASS * (uint64_t)N;
+    for (int i = N - 1; i >= 0; i--) {
+        const int o = F->topo[i], s1 = F->js[o], s2 = F->ms[o];
+        int u = F->mach[o] == k ? F->pos[o] : N, v = T->mach[o] == j ? T->pos[o] : N;
+        if (s1 >= 0) { if (mk[s1] < u) u = mk[s1]; if (jb[s1] < v) v = jb[s1]; }
+        if (s2 >= 0) { if (mk[s2] < u) u = mk[s2]; if (jb[s2] < v) v = jb[s2]; }
+        mk[o] = u; jb[o] = v;
+    }
+    for (int a = 0; a <= ck; a++) {
+        const int am = a ? sm[a - 1] : -1, bmo = a < ck ? sm[a] : -1, h1 = fj_end(F, am), q1 = fj_tail(F, bmo);
+        if (h1 + F->dur[x] + q1 >= U) continue;
+        for (int b = 0; b <= cj; b++) {
+            const int aj = b ? sj[b - 1] : -1, bjo = b < cj ? sj[b] : -1;
+            if (am >= 0 && bjo >= 0 && mk[bjo] <= a - 1) continue;
+            if (aj >= 0 && bmo >= 0 && jb[bmo] <= b - 1) continue;
+            const int h2 = fj_end(F, aj), q2 = fj_tail(F, bjo);
+            const int len = (h1 > h2 ? h1 : h2) + F->dur[x] + (q1 > q2 ? q1 : q2);
+            if (len >= U) continue;
+            if (len < best) best = len;
+            if (c) { c[3 * cnt] = len; c[3 * cnt + 1] = a; c[3 * cnt + 2] = b; }
+            cnt++;
+        }
+    }
+    *nc = cnt;
+    return best;
+}
+
+static void osp_bb(Osp *O, OspBB *B, int depth) {
+    Fj *F = O->F;
+    if (B->nodes <= 0) return;
+    B->nodes--;
+    if (!fj_eval(F) || F->cmax >= B->U) return;
+    if (B->nr == 0) {   // a leaf: kept unless it is the schedule the region was cut from
+        osp_store(O, B->tmp);
+        if (memcmp(B->tmp, B->orig, sizeof(int) * 2 * O->N)) { B->U = F->cmax; memcpy(B->best, B->tmp, sizeof(int) * 2 * O->N); B->found = 1; }
+        return;
+    }
+    int pick = -1, pv = -1, nc;
+    for (int i = 0; i < B->nr; i++) {
+        const int v = osp_places(O, B, B->rem[i], B->U, NULL, &nc);
+        if (v == 0x7fffffff) return;
+        if (v > pv) { pv = v; pick = i; }
+    }
+    const int x = B->rem[pick];
+    int *c = B->cand + (size_t)B->stride * depth;
+    osp_places(O, B, x, B->U, c, &nc);
+    for (int i = 1; i < nc; i++) {   // increasing length
+        int t0 = c[3 * i], t1 = c[3 * i + 1], t2 = c[3 * i + 2], h = i - 1;
+        while (h >= 0 && c[3 * h] > t0) { c[3 * h + 3] = c[3 * h]; c[3 * h + 4] = c[3 * h + 1]; c[3 * h + 5] = c[3 * h + 2]; h--; }
+        c[3 * h + 3] = t0; c[3 * h + 4] = t1; c[3 * h + 5] = t2;
+    }
+    *F->work += SHOP_C_STEP * (uint64_t)nc;
+    B->rem[pick] = B->rem[--B->nr];
+    for (int i = 0; i < nc && c[3 * i] < B->U && B->nodes > 0; i++) {
+        osp_put(O, x, c[3 * i + 1], c[3 * i + 2]);
+        osp_bb(O, B, depth + 1);
+        osp_take(O, x);
+    }
+    B->rem[B->nr++] = B->rem[pick]; B->rem[pick] = x;
+}
+
+// One region move on the current schedule (heads and tails current): a time drawn, the k critical operations nearest
+// it (every critical path runs through it) and k / 2 more of any slack nearest it, re-solved by osp_bb with the
+// incumbent at the makespan plus one: the schedule left is the first different one of no greater makespan, improved
+// while nodes last, or the current one. Returns 1 when the schedule changed.
+static inline int osp_near(const Fj *F, int o, int t) { const int e = F->r[o] + F->dur[o]; return F->r[o] > t ? F->r[o] - t : e < t ? t - e : 0; }
+static int osp_region(Osp *O, OspBB *B, uint64_t *rng) {
+    Fj *F = O->F;
+    const int N = O->N;
+    if (F->cmax <= 0) return 0;
+    const int t = rng_below(rng, F->cmax);
+    int *d = B->path, k = 2 + rng_below(rng, OSP_RK - 1), cand = 0, nr = 0;
+    for (int o = 0; o < N; o++) { d[o] = F->r[o] + F->dur[o] + F->q[o] < F->cmax ? -1 : osp_near(F, o, t); cand += d[o] >= 0; }
+    if (k > cand) k = cand;
+    for (int pass = 0; pass < 2; pass++) {
+        const int want = pass ? k + k / 2 : k;
+        if (pass) for (int o = 0; o < N; o++) if (d[o] == -1) d[o] = osp_near(F, o, t);
+        for (; nr < want; nr++) {
+            int bo = -1, ties = 0;
+            for (int o = 0; o < N; o++) {
+                if (d[o] < 0) continue;
+                if (bo < 0 || d[o] < d[bo]) { bo = o; ties = 1; } else if (d[o] == d[bo] && rng_below(rng, ++ties) == 0) bo = o;
+            }
+            if (bo < 0) break;
+            B->rem[nr] = bo; d[bo] = -2;
+        }
+    }
+    *F->work += SHOP_C_STEP * (uint64_t)N * (nr + 2);
+    osp_store(O, B->orig);
+    B->U = F->cmax + 1; B->found = 0; B->nodes = OSP_RNODES; B->nr = nr;
+    for (int i = 0; i < nr; i++) osp_take(O, B->rem[i]);
+    osp_bb(O, B, 0);
+    for (int kk = 0; kk < O->m; kk++) F->cnt[kk] = O->n;
+    for (int j = 0; j < O->n; j++) O->T->cnt[j] = O->m;
+    osp_load(O, B->found ? B->best : B->orig);
+    fj_eval(F);
+    return B->found;
+}
+
 // A move of either kind applied (undo: its old places, *u) or undone.
 static void osp_do(Osp *O, const FjMove *M, const FjMove *two, int t, int *u) {
     if (t < 2) { u[0] = osp_apply(O, t, M); return; }
@@ -229,10 +391,28 @@ static void osp_undo(Osp *O, const FjMove *M, const FjMove *two, int t, int k0, 
     osp_apply(O, 1, &bj); osp_apply(O, 0, &bm);
 }
 
+// The stalled search's escape: its best schedule re-solved over regions (OSP_RTRIES at most) until one changes it; the
+// search goes on from there (a lower makespan its new best and the escapes counted afresh).
+static int osp_escape(OspSearch *X) {
+    Osp *O = X->O;
+    if (X->esc >= OSP_RJUMPS || X->bestc <= O->lb) return 0;
+    osp_load(O, X->best);
+    fj_eval(O->F);
+    for (int t = 0; t < OSP_RTRIES; t++)
+        if (osp_region(O, X->B, &X->rng)) {
+            X->esc++; X->since = 0;
+            if (O->F->cmax < X->bestc) { X->bestc = O->F->cmax; osp_store(O, X->best); X->esc = 0; }
+            return 1;
+        }
+    return 0;
+}
+
 static int osp_search_run(OspSearch *X, uint64_t until) {
     Osp *O = X->O; Fj *F = O->F;
-    for (; X->since < X->cutoff; X->it++) {
+    for (;; X->it++) {
+        if (X->since >= X->cutoff && !osp_escape(X)) break;
         if (*F->work >= until) return 0;
+
         int plen = osp_draw ? osp_critical(F, X->path, &X->rng) : fj_critical(F, X->path);
         int n1 = fj_moves(F, X->path, plen, X->moves, X->work, 0);
         int nm = n1 + fj_moves(O->T, X->path, plen, X->moves + n1, X->work, 0), nt = nm;
@@ -394,11 +574,9 @@ long pfa_openshop_relink_run(OspRelink *R, long restarts, uint64_t until) {
     return ended;
 }
 
-// A run cut before its first restart ended: the search's best offered to the empty pool.
+// A run cut inside a search (escapes make searches long): the search's best offered to the pool.
 void pfa_openshop_relink_flush(OspRelink *R) {
-    int filled = 0;
-    for (int i = 0; i < R->P; i++) filled += R->pcost[i] < 0x7fffffff;
-    if (!filled && R->X) osp_pool_offer(R->F, R->P, R->pool, R->pcost, R->dm, R->best, R->X->bestc, R->work, &R->clock);
+    if (R->X) osp_pool_offer(R->F, R->P, R->pool, R->pcost, R->dm, R->best, R->X->bestc, R->work, &R->clock);
 }
 
 int pfa_openshop_relink_offer(OspRelink *R, const int *state, int cost) {

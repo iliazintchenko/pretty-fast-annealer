@@ -5182,7 +5182,10 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     minimised. fjsp()'s machinery with the job orders free too: the tabu search on the critical path (drawn among tied
     ones), N7's moves within its machine blocks and within its job blocks, both priced by the same estimates, and
     fjsp()'s reassignment carried to both orders (a critical operation taken out of its machine's and its job's order
-    and put back at the pair of places whose path through it is shortest, the makespan exact); the loop is shop()'s path relinking
+    and put back at the pair of places whose path through it is shortest, the makespan exact); a stalled search escapes by
+    a region move (the critical operations nearest a drawn time, and half as many more of any slack, taken out and put back
+    by a branch and bound over insertions, bounded by heads, tails and each one's shortest path, to a different schedule
+    of no greater makespan) and goes on from there; the loop is shop()'s path relinking
     over a pool (SHOP_FIT), its step an adjacent pair inverted toward the other member on a machine or in a job; fresh
     relinks as lanes (OSP_LANES). The run ends at target or the lower bound (the largest job or machine total), after num_steps
     restarts over all lanes, or (cpu_limit > 0) after that many seconds of process CPU. Returns (makespan, start):
