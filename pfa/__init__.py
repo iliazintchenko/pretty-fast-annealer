@@ -41,6 +41,7 @@ from .anneal import (
     pmedian,
     pmsetup,
     project,
+    rcmax,
     roster,
     route,
     run,

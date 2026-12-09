@@ -530,7 +530,9 @@ _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("place", [_V, _i32, _I, _i32], _I))
 # unrelated parallel machines with setups (pmsetup.c on perm.c): a walk of the insertion descent, swaps, kicks and folds
 _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _i32, _i32], _L))
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
+      ("makespan", [_I, _I, _i32, _i32, _i32, _i32], _L),
+      ("flat", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V))
 # the hybrid flow shop (hfs.c on perm.c): a walk of list-schedule decodes, the insertion descent, kicks and folds
 _bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("schedule", [_I, _I, _i32, _i32, _i32, _i32, _i32], _L))
@@ -6618,6 +6620,65 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     machines = [seq[cuts[i] + 1:cuts[i + 1]].astype(np.int64) for i in range(m)]
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
+    return mk, machines
+
+
+def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+          books: dict | None = None) -> tuple[int, list[np.ndarray]]:
+    """
+    Unrelated parallel machines, makespan (R||Cmax): p an n x m array, p[j, i] the integer processing time of job j on
+    machine i; every job runs on one machine and the largest load is minimised. pmsetup() without setups, on its
+    machinery (insertion between machines, the bottleneck swap, the decision form, kicks, folds, lanes); a job's
+    place within a machine is immaterial, so the kernel prices it at each machine's first place only, and when the
+    swap gains nothing the jobs of a machine over the target and one other machine are split between the two exactly
+    (a dynamic program over the first one's load; bin packing's exact two-bin region move). The run also ends when
+    the best reaches the bound max(the largest least time of a job, the least times summed over m, rounded up).
+    num_steps, seed, cpu_limit, target and books as in pmsetup(). Returns (makespan, jobs): jobs[i] machine i's jobs.
+    """
+    P = np.asarray(p)
+    if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
+        raise ValueError("p must be an n x m array with at least two jobs and one machine")
+    if P.dtype.kind not in "iu" or (P < 0).any():
+        raise ValueError("p must hold non-negative integers")
+    n, m = P.shape
+    if int(P.max(axis=1).sum()) >= 2**31 // max(1, m):
+        raise ValueError("the times are too large")
+    _check_budget(num_steps, seed, cpu_limit)
+    pf = np.ascontiguousarray(P.T.ravel(), dtype=np.int32)
+    least = P.min(axis=1).astype(np.int64)
+    bound = max(int(least.max()), -(-int(least.sum()) // m))
+    L = n + m - 1
+    t0 = time.process_time()
+    hs, owns = [], []
+
+    def best(h):
+        bx = np.empty(L, dtype=np.int32); return _lib.pfa_pms_best(h, bx), bx
+
+    def lane(k):   # pmsetup()'s walk of seed + k * 2^32, no setups
+        h = _lib.pfa_pms_flat(n, m, pf, int(seed) + (int(k) << 32), PMS_D, PMS_TP, PMS_FORM, int(k > 0), PMS_SWAP,
+                              PMS_PICK)
+        return _lane("pms", hs, owns, h, best, _perm_fold("pms") if PMS_FOLD else None,
+                     _lib.pfa_pms_take if k == 0 else None)
+
+    log = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
+                      target=float(max(bound, -1 if target is None else int(target))), books=log,
+                      lanes=lane if PMS_LANES else None, **_clock(PMS_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_pms_books, ("kicks", "folds", "fold_falls", "bests", "work"))
+    finally:
+        for g in hs:
+            _lib.pfa_pms_free(g)
+    seq = np.asarray(x, dtype=np.int64)
+    if sorted(seq.tolist()) != list(range(L)) or (m > 1 and not (np.diff(seq[seq >= n]) > 0).all()):
+        raise RuntimeError("the best sequence is not the jobs and the separators in order")
+    cuts = [-1] + [int(i) for i in np.flatnonzero(seq >= n)] + [L]
+    machines = [np.sort(seq[cuts[i] + 1:cuts[i + 1]]) for i in range(m)]
+    mk = max(int(P[j, i].sum()) for i, j in enumerate(machines))
+    if mk != int(e):
+        raise RuntimeError(f"the best assignment's makespan is {mk}, the search's best {e}")
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, bound=bound)
     return mk, machines
 
 HFS_D = 4               # the kick's size: jobs taken out and put back at their best positions
