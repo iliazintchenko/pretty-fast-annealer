@@ -13,6 +13,7 @@ from .anneal import (
     cluster_edit,
     colour,
     cover,
+    dfvs,
     exams,
     fjsp,
     flowshop,

@@ -474,6 +474,10 @@ _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _
 # unrelated parallel machines with setups (pmsetup.c on perm.c): a walk of the insertion descent, swaps, kicks and folds
 _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _i32, _i32], _L))
+# directed feedback vertex set (dfvs.c): reductions, an acyclicity check, walks of annealing over a topological order
+_bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _I, _I, _i32, _i32, _i32], _I),
+      ("acyclic", [_I, _i32, _i32, _i32], _I))
 # single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent, dynasearch, kicks and folds
 _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I], _V), *_WALK,
       ("best", [_V, _i32], _L),
@@ -5848,6 +5852,113 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return mk, machines
+
+
+DFVS_T0 = 0.6           # the annealing's first temperature (Galinier et al.'s)
+DFVS_ALPHA = 0.99       # the temperature's factor after each stage
+DFVS_STAGE = 5.0        # moves in a stage, per vertex
+DFVS_FAIL = 50          # stages without a smaller best, then the walk goes back to its best and reheats
+DFVS_BEST = 0           # 1: a vertex goes in at its best position; 0: at one of Galinier's two (after its predecessors, before its successors)
+DFVS_LANES = 1          # 1: fresh walks open as lanes of the loop; 0: one walk
+DFVS_UNIT = 2e7         # counted work (arcs read) in the loop's nominal second
+DFVS_FREE = 30          # > 0: a vertex that would push neighbours out goes in free when the order can change so (searching at most this many)
+DFVS_CORE = 16          # CORE on vertices of at most this many neighbours; 0 off
+DFVS_DOME = 4000        # DOME on arcs whose ends have at most this many arcs; 0 off
+
+
+def _csr(n, u, v):
+    """Arcs u[i] -> v[i] as (offsets, targets), int32."""
+    o = np.argsort(u, kind="stable")
+    off = np.zeros(n + 1, dtype=np.int32)
+    np.cumsum(np.bincount(u, minlength=n), out=off[1:])
+    return off, np.ascontiguousarray(v[o], dtype=np.int32)
+
+
+def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+         books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Directed feedback vertex set: the fewest of the vertices 0 .. n - 1 whose removal leaves the directed graph of arcs
+    (an m x 2 integer array, arcs[i] = (u, v) for u -> v) without a cycle.
+    Reductions first: a self-loop puts its vertex in the set; a vertex of in- or out-degree 0 leaves the graph; one of
+    in-degree 1 (out-degree 1) is contracted into its only predecessor (successor); arcs between strongly connected
+    components are dropped, and so are arcs on no 2-cycle between the components of the graph without its 2-cycles,
+    and dominated arcs (DOME, DFVS_DOME); a vertex whose arcs are all on 2-cycles, with neighbours pairwise on 2-cycles,
+    leaves and puts its neighbours in the set (CORE, DFVS_CORE). (Levy and Low; Lin and Jou.)
+    The search on what is left keeps the vertices outside the set in a topological order, every vertex first in the set:
+    a move takes a vertex of the set into the order right after its last predecessor or right before its first successor
+    (Galinier, Lemamou and Bouzidi's two positions; DFVS_BEST 1: at the position with the fewest neighbours against the
+    order), the neighbours against the order leave for the set; the change of size is their count less one, accepted at a
+    temperature (their annealing: DFVS_T0, lowered by DFVS_ALPHA after each stage of DFVS_STAGE moves a vertex). With
+    DFVS_FREE, a vertex that would push neighbours out first tries to go in free by changing the order: the vertices
+    reached from its successors through labels below its last predecessor's (at most DFVS_FREE of them, none a
+    predecessor) move, in their order, to right after it, placed after its last predecessor (a dynamic topological order's
+    reordering, as in Pearce and Kelly). After DFVS_FAIL stages without a smaller best the walk goes back to its best and
+    reheats. With DFVS_LANES fresh walks (own seeds) open as lanes of the loop.
+    num_steps is the budget in counted work (arcs read) over all lanes; cpu_limit > 0 also ends the run after that many
+    seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best
+    size reaches it. Returns (size, vertices): the set, sorted, checked to leave the graph acyclic.
+    books, a dict when given, gets "spent", "log" ((work, size) at each fall), "lanes", "walks" (moves, accepted, restarts,
+    work per walk), "reduced" (vertices and arcs left for the search) and "forced" (vertices put in the set by reductions).
+    """
+    A = np.asarray(arcs)
+    if A.size == 0:
+        A = np.zeros((0, 2), dtype=np.int64)
+    if A.ndim != 2 or A.shape[1] != 2 or A.dtype.kind not in "iu":
+        raise ValueError("arcs must be an m x 2 integer array")
+    n = int(n)
+    if n < 1 or n >= 2**30 or len(A) >= 2**31 or (len(A) and (A.min() < 0 or A.max() >= n)):
+        raise ValueError("n must be in 1 .. 2^30 - 1 and every arc's ends in 0 .. n - 1")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    src = np.ascontiguousarray(A[:, 0], dtype=np.int32)
+    dst = np.ascontiguousarray(A[:, 1], dtype=np.int32)
+    m = len(A)
+    mark = np.empty(n, dtype=np.int32)
+    rs, rd = np.empty(max(m, 1), dtype=np.int32), np.empty(max(m, 1), dtype=np.int32)
+    k = int(_lib.pfa_dfvs_reduce(n, m, src, dst, DFVS_CORE, DFVS_DOME, mark, rs, rd))
+    forced = np.flatnonzero(mark == 1)
+    keep = np.flatnonzero(mark == 2)
+    log, walks = {"spent": 0, "log": [], "lanes": None}, []
+    chosen = forced
+    if keep.size:
+        N = keep.size
+        idx = np.full(n, -1, dtype=np.int64)
+        idx[keep] = np.arange(N)
+        u, v = idx[rs[:k]], idx[rd[:k]]
+        off, adj = _csr(N, u, v)
+        ioff, iadj = _csr(N, v, u)
+        hs, owns = [], []
+
+        def best(h):
+            bx = np.empty(N, dtype=np.int32); return _lib.pfa_dfvs_best(h, bx), bx
+
+        def lane(j):   # a walk of seed + j * 2^32
+            h = _lib.pfa_dfvs_new(N, off, adj, ioff, iadj, int(seed) + (int(j) << 32), DFVS_T0, DFVS_ALPHA, DFVS_STAGE,
+                                  DFVS_FAIL, DFVS_BEST, DFVS_FREE)
+            return _lane("dfvs", hs, owns, h, best, None, _lib.pfa_dfvs_take if j == 0 else None)
+
+        try:
+            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
+                          target=None if target is None else float(max(0, int(target) - forced.size)),
+                          books=log, lanes=lane if DFVS_LANES else None, **_clock(DFVS_UNIT, cpu_limit, t0))
+            walks = _walk_books(hs, _lib.pfa_dfvs_books, ("moves", "accepted", "restarts", "work", "frees"))
+        finally:
+            for g in hs:
+                _lib.pfa_dfvs_free(g)
+        x = np.asarray(x)
+        if int(x.sum()) != int(e):
+            raise RuntimeError(f"the best set has {int(x.sum())} vertices, the search's best {e}")
+        chosen = np.sort(np.concatenate([forced, keep[x == 1]]))
+    removed = np.zeros(n, dtype=np.int32)
+    removed[chosen] = 1
+    o_off, o_adj = _csr(n, src.astype(np.int64), dst)
+    if not _lib.pfa_dfvs_acyclic(n, o_off, o_adj, removed):
+        raise RuntimeError("the set found leaves a cycle")
+    if books is not None:
+        books.update(spent=log["spent"], log=[(w, c + forced.size) for w, c in log["log"]], lanes=log.get("lanes"),
+                     walks=walks, reduced=(int(keep.size), k), forced=int(forced.size))
+    return int(chosen.size), chosen.astype(np.int64)
+
 
 WT_D = (4, 8)           # the kick's size, without and with setups: items reinserted at their best positions (WT_SWAP 0) or pairs
                         # exchanged (WT_SWAP 1)

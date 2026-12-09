@@ -58,6 +58,7 @@
 //   cflp.c                 capacitated facility location: single-source assignment tabu search, pfa_cflp_*(); multi-source open-set search over exact transportation, pfa_cflms_*()
 //   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
+//   dfvs.c                 directed feedback vertex set: reductions, annealing over a topological order, pfa_dfvs_*()
 // The first three kernels include their pass over memory for the chosen path, spin_<path>.c, categorical_<path>.c or
 // swap_<path>.c:
 //   sve      vector-length agnostic, predicated   ARM with SVE (Graviton3 and 4, NVIDIA Grace, A64FX, ...)
@@ -241,3 +242,4 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "pcenter.c"
 #include "swap_cold.c"
 #include "labels.c"
+#include "dfvs.c"
