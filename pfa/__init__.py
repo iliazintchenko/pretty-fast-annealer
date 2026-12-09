@@ -34,6 +34,7 @@ from .anneal import (
     mcs,
     locate,
     lop,
+    irp,
     lrp,
     openshop,
     maxmin,

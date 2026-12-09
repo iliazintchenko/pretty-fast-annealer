@@ -5035,6 +5035,384 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
     return broutes
 
 
+IRP_PHASE = 20000   # irp(): the outer search's moves between two route polishes of its best
+IRP_DAY = 20        # irp(): route()'s restarts per day in a polish
+IRP_WORK = 100      # irp(): a restart's work in outer moves
+IRP_LP = 100        # irp(): moves between two reads of a state over the capacity by the linear program
+IRP_TEMPS = (0.05, 0.2, 0.5)   # irp(): the walk's first temperature in turn by phase, times the mean distance
+                               # from the supplier
+IRP_GROUP = 0.02    # irp(): the share of moves that open a day to a customer and its nearest, IRP_GROUP_SIZE in all
+IRP_GROUP_SIZE = 6
+IRP_BEST = 0.1      # irp(): the share of moves that give a customer its cheapest option at its cheapest places
+
+
+def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.ndarray, holding: np.ndarray,
+        production: float, capacity: int, vehicles: int, days: int, rounding: str | None = None,
+        num_steps: int = 200_000, seed: int = 42, cpu_limit: float = 0.0) -> list[list[list[tuple[int, float]]]]:
+    """
+    Inventory routing (vendor-managed, maximum-level policy): points (n x 2, the supplier first), each customer's
+    daily demand (demands, zero at the supplier), starting inventory (start; the supplier's first), maximum inventory
+    (maximum; the supplier's unused) and holding cost per unit and day (holding; the supplier's first); the supplier
+    makes `production` a day. Over `days` days, each day up to `vehicles` routes from the supplier, each with load at
+    most the capacity, deliver to customers; a delivery may not lift a customer's inventory above its maximum, and no
+    inventory (supplier's included) may fall below zero at a day's end. The least routing length (Euclidean; rounding
+    "nint" or "ceil" rounds each distance) plus holding cost of every inventory at each day's end. Each customer's
+    option is the outer search's state (annealed): a set of visit days and per visit its quantity, the need until
+    the next visit or up to the maximum (sets that run the customer short are never taken). A move gives a customer
+    another option, priced by removal and cheapest insertion into each day's routes, with load over the capacity and
+    supply over the supplier's stock penalised (steered towards half the states feasible); others give a customer its
+    cheapest option over all (IRP_BEST), put its visits back at their cheapest places, or open a day to a customer
+    and its nearest not visited then, each at its cheapest option with that day (IRP_GROUP). Every IRP_PHASE moves
+    the best's days are each routed by route()'s machinery (a fixed fleet of `vehicles`), the walk resumed from it.
+    The quantities of the best's visits, and of states over the capacity read every IRP_LP moves, are set by a linear
+    program over their routes (a visit left empty is dropped). num_steps is the budget in moves; cpu_limit > 0: the
+    run also ends after that many seconds of process CPU. Returns per day its routes, each a list of (customer,
+    quantity) in visiting order.
+    """
+    t0 = time.process_time()
+    _check_budget(num_steps, seed, cpu_limit)
+    from scipy.optimize import linprog
+    pts = np.ascontiguousarray(points, dtype=np.float64)
+    n, H, K, Q = len(pts), int(days), int(vehicles), float(capacity)
+    r, I0, U, h = (np.asarray(a, dtype=np.float64) for a in (demands, start, maximum, holding))
+    if pts.ndim != 2 or pts.shape[1] != 2 or n < 2 or any(a.shape != (n,) for a in (r, I0, U, h)) or H < 1 or K < 1 \
+            or Q <= 0 or H > 12:
+        raise ValueError("points must be n x 2, the supplier first, with a demand, start, maximum and holding each; "
+                         "1 to 12 days, vehicles and capacity positive")
+    if (r < 0).any() or (I0 < 0).any() or (h < 0).any() or (I0[1:] > U[1:]).any() or production < 0:
+        raise ValueError("demands, inventories, holding costs and production must be non-negative, each start at "
+                         "most the maximum")
+    rm = {None: 0, "nint": 1, "ceil": 2}[rounding]
+    D = np.sqrt(((pts[:, None] - pts[None]) ** 2).sum(-1))
+    D = np.floor(D + 0.5) if rm == 1 else np.ceil(D) if rm == 2 else D
+    d = D.tolist()
+    rng = np.random.default_rng(seed)
+    supply = [float(I0[0] + production * (t + 1)) for t in range(H)]   # cumulative stock to day t's end
+    const = float(sum(h[i] * (H * I0[i] - r[i] * H * (H + 1) / 2) for i in range(1, n)) + h[0] * sum(supply))
+    wt = [H - t for t in range(H)]   # days a unit delivered on day t is held at the customer, not the supplier
+
+    # per customer its options: a set of days (the low H bits) and per visit (bits above, in visiting order) whether
+    # it fills the customer to its maximum, else delivers its need until the next visit: (quantities, holding change)
+    sets, by_mask, near, arr = [None], [None], [None], [None]
+    full = (1 << H) - 1
+    for i in range(1, n):
+        tab, seen, bm = {}, set(), {}
+        for m in range(1, 1 << H):
+            v = bin(m).count("1")
+            dflt = (1 << v) - 1 if h[i] < h[0] else 0
+            flags = range(1 << v) if v <= 3 else {0, (1 << v) - 1, dflt} | {dflt ^ (1 << j) for j in range(v)}
+            for f in flags:
+                inv, q, ok, j = I0[i], [0.0] * H, True, 0
+                for t in range(H):
+                    if m >> t & 1:
+                        nx = next((s for s in range(t + 1, H) if m >> s & 1), H)
+                        need, room = r[i] * (nx - t) - inv, U[i] - inv
+                        q[t] = room if f >> j & 1 else need
+                        j += 1
+                        if need > room + 1e-9 or q[t] <= 1e-9:
+                            ok = False
+                            break
+                    inv += q[t] - r[i]
+                    if inv < -1e-9:
+                        ok = False
+                        break
+                if ok and tuple(q) not in seen:
+                    seen.add(tuple(q))
+                    tab[m | f << H] = (q, sum(q[t] * wt[t] for t in range(H)) * (h[i] - h[0]))
+                    bm.setdefault(m, []).append(m | f << H)
+        if all(r[i] * (t + 1) <= I0[i] for t in range(H)):   # no visit needed
+            tab[0] = ([0.0] * H, 0.0)
+            bm[0] = [0]
+        if not tab:
+            raise ValueError(f"customer {i} runs short whatever its visit days (its maximum below its need)")
+        sets.append(tab)
+        by_mask.append(bm)
+        near.append({m: [x for x in bm if bin(m ^ x).count("1") <= 2] for m in bm})
+        ids = list(tab)   # the options as arrays: ids, quantities, visit days, holding
+        arr.append((ids, np.array([tab[o][0] for o in ids]),
+                    np.array([[o >> t & 1 for t in range(H)] for o in ids], bool),
+                    np.array([tab[o][1] for o in ids])))
+
+    def fresh():   # each customer its fewest visits (cheapest holding among them), cheapest insertion
+        mask = [0] + [min(sets[i], key=lambda o: (bin(o & full).count("1"), sets[i][o][1])) for i in range(1, n)]
+        R = [[[] for _ in range(K)] for _ in range(H)]
+        load = [[0.0] * K for _ in range(H)]
+        for i in rng.permutation(np.arange(1, n)).tolist():
+            q = sets[i][mask[i]][0]
+            for t in range(H):
+                if mask[i] >> t & 1:
+                    best = None
+                    for k in range(K):
+                        c, p = ins(R[t][k], i)
+                        c += 1e9 * max(load[t][k] + q[t] - Q, 0)
+                        if best is None or c < best[0]:
+                            best = (c, k, p)
+                    R[t][best[1]].insert(best[2], i)
+                    load[t][best[1]] += q[t]
+        return mask, R
+
+    def ins(rt, i):   # cheapest insertion of i in route rt: (cost, position)
+        prev, bc, bp = 0, None, 0
+        for p, c in enumerate(rt + [0]):
+            v = d[prev][i] + d[i][c] - d[prev][c]
+            if bc is None or v < bc:
+                bc, bp = v, p
+            prev = c
+        return bc, bp
+
+    def length(rt):
+        return sum(d[a][b] for a, b in zip([0] + rt, rt + [0]))
+
+    def two_opt(rt):
+        s, better = [0] + rt + [0], True
+        while better:
+            better = False
+            for a in range(len(s) - 3):
+                for b in range(a + 2, len(s) - 1):
+                    if d[s[a]][s[b]] + d[s[a + 1]][s[b + 1]] < d[s[a]][s[a + 1]] + d[s[b]][s[b + 1]] - 1e-9:
+                        s[a + 1:b + 1] = s[a + 1:b + 1][::-1]
+                        better = True
+        return s[1:-1]
+
+    def total(mask, R):   # (routing + holding + const, overload, supply excess)
+        L = sum(length(rt) for Rt in R for rt in Rt)
+        hold = sum(sets[i][mask[i]][1] for i in range(1, n))
+        over = sum(max(sum(sets[i][mask[i]][0][t] for i in rt) - Q, 0) for t in range(H) for rt in R[t])
+        cum, ex = 0.0, 0.0
+        for t in range(H):
+            cum += sum(sets[i][mask[i]][0][t] for i in range(1, n))
+            ex += max(cum - supply[t], 0)
+        return L + hold + const, over, ex
+
+    def polish(mask, R):   # each day's visits routed by route()'s machinery with the fixed fleet; kept when shorter
+        R = [[two_opt(rt) for rt in Rt] for Rt in R]
+        for t in range(H):
+            cs = [i for rt in R[t] for i in rt]
+            if len(cs) < 3:
+                continue
+            q = np.array([0] + [sets[i][mask[i]][0][t] for i in cs])
+            if q.sum() > K * Q or (q != np.round(q)).any() or (q > Q).any():
+                continue
+            p = _Routes(pts[[0] + cs], q.astype(np.int64), int(Q), rm, None, restarts=IRP_DAY, copies=K, ils=True)
+            _drive((np.inf, None, 0), _route_moves(p, min(10, IRP_DAY)), IRP_DAY, rng)
+            if np.isfinite(p.plen).any():
+                new = [[cs[c - 1] for c in rt] for rt in p.best_routes()]
+                if len(new) <= K and sum(length(rt) for rt in new) < sum(length(rt) for rt in R[t]) - 1e-9:
+                    R[t] = new + [[] for _ in range(K - len(new))]
+        return R
+
+    def lp_plan(R):   # the quantities of R's visits by a linear program: (cost, plan) or None when none fits
+        vis = [(i, t) for t in range(H) for rt in R[t] for i in rt]
+        col = {v: j for j, v in enumerate(vis)}
+        c = np.array([wt[t] * (h[i] - h[0]) for i, t in vis])
+        A, b = [], []
+        for i in range(1, n):
+            for t in range(H):
+                row = np.zeros(len(vis))   # inventory at day t's end at least zero: -sum q <= start - (t+1) r
+                for s in range(t + 1):
+                    if (i, s) in col:
+                        row[col[i, s]] = -1
+                A.append(row); b.append(I0[i] - (t + 1) * r[i])
+                if (i, t) in col:   # before day t's delivery plus it at most the maximum
+                    row = np.zeros(len(vis))
+                    for s in range(t + 1):
+                        if (i, s) in col:
+                            row[col[i, s]] = 1
+                    A.append(row); b.append(U[i] - I0[i] + t * r[i])
+        for t in range(H):
+            for rt in R[t]:
+                if rt:
+                    row = np.zeros(len(vis))
+                    row[[col[i, t] for i in rt]] = 1
+                    A.append(row); b.append(Q)
+            row = np.zeros(len(vis))
+            for (i, s), j in col.items():
+                if s <= t:
+                    row[j] = 1
+            A.append(row); b.append(supply[t])
+        lp = linprog(c, A_ub=np.array(A), b_ub=np.array(b), bounds=(0, None), method="highs")
+        if lp.status != 0:
+            return None
+        out = [[[(i, float(lp.x[col[i, t]])) for i in rt if lp.x[col[i, t]] > 1e-9] for rt in R[t]] for t in range(H)]
+        out = [[rt for rt in o if rt] for o in out]
+        return sum(length([i for i, _ in rt]) for o in out for rt in o) + float(c @ lp.x) + const, out
+
+    near_c = [None] + [[int(j) for j in np.argsort(D[i]) if j != 0] for i in range(1, n)]   # i itself first
+    alpha = [float(D[0, 1:].mean() / max(r[1:].mean(), 1e-9))]
+    T0 = float(D[0, 1:].mean())
+    phase = 0
+    best = [np.inf, None, None]
+    best_lp = [np.inf, None]   # a state over the capacity or the supply that the linear program's quantities fit
+    spent = [0]
+
+    def left():
+        return spent[0] < num_steps and not (cpu_limit > 0 and time.process_time() - t0 >= cpu_limit)
+
+    mask, R = fresh()
+    while left():
+        # state: where[i][t] route of i on day t; loads; cumulative deliveries
+        where = [[-1] * H for _ in range(n)]
+        load = [[0.0] * K for _ in range(H)]
+        for t in range(H):
+            for k, rt in enumerate(R[t]):
+                for i in rt:
+                    where[i][t] = k
+                    load[t][k] += sets[i][mask[i]][0][t]
+        day = [sum(sets[i][mask[i]][0][t] for i in range(1, n)) for t in range(H)]
+        cost, over, ex = total(mask, R)
+        steps = min(IRP_PHASE, num_steps - spent[0])
+        T1 = T0 * IRP_TEMPS[phase % len(IRP_TEMPS)]
+        phase += 1
+        a = alpha[0]
+        feas_n = s = 0
+
+        def cheapest(i, old, only=None):   # the option of least holding plus cheapest insertions (with day `only`)
+            ins_t = []
+            for t in range(H):
+                row = []
+                for k in range(K):
+                    rt, base = R[t][k], load[t][k]
+                    if old >> t & 1 and k == where[i][t]:
+                        rt, base = [c for c in rt if c != i], base - sets[i][old][0][t]
+                    row.append((ins(rt, i)[0], base))
+                ins_t.append(row)
+            ids, qm, vm, v = arr[i]
+            v = v.copy()
+            for t in range(H):
+                c, b0 = np.array(ins_t[t]).T
+                ct = (c + a * (np.maximum(b0 + qm[:, t:t + 1] - Q, 0) - np.maximum(b0 - Q, 0))).min(1)
+                v += np.where(vm[:, t], ct, 0.0)
+            if only is not None:
+                v[~vm[:, only]] = np.inf
+            return ids[int(np.argmin(v))]
+
+        def price(i, old, new, whole):   # (cost change, overload change, supply excess after, insertions)
+            qo, qn = sets[i][old][0], sets[i][new][0]
+            delta = sets[i][new][1] - sets[i][old][1]
+            plan = []   # (day, route, position) of each insertion
+            dover = 0.0
+            for t in range(H):
+                o, w = old >> t & 1, new >> t & 1
+                if o:
+                    k = where[i][t]
+                    rt = R[t][k]
+                    p = rt.index(i)
+                    a1, b1 = (rt[p - 1] if p else 0), (rt[p + 1] if p + 1 < len(rt) else 0)
+                    if w and not whole:   # stays: its load changes
+                        dover += max(load[t][k] - qo[t] + qn[t] - Q, 0) - max(load[t][k] - Q, 0)
+                        continue
+                    delta -= d[a1][i] + d[i][b1] - d[a1][b1]
+                    dover -= max(load[t][k] - Q, 0) - max(load[t][k] - qo[t] - Q, 0)
+                if w:
+                    bc = None
+                    for k in range(K):
+                        rt, base = R[t][k], load[t][k]
+                        if o and k == where[i][t]:
+                            rt, base = [c for c in rt if c != i], base - qo[t]
+                        c, p = ins(rt, i)
+                        dov = max(base + qn[t] - Q, 0) - max(base - Q, 0)
+                        if bc is None or c + a * dov < bc[0]:
+                            bc = (c + a * dov, c, dov, k, p)
+                    delta += bc[1]
+                    dover += bc[2]
+                    plan.append((t, bc[3], bc[4]))
+            cum, ex2 = 0.0, 0.0
+            for t in range(H):
+                cum += day[t] - qo[t] + qn[t]
+                ex2 += max(cum - supply[t], 0)
+            return delta, dover, ex2, plan
+
+        def commit(i, old, new, whole, plan):
+            qo, qn = sets[i][old][0], sets[i][new][0]
+            stay = [t for t in range(H) if old >> t & 1 and new >> t & 1 and not whole]
+            for t in range(H):
+                if old >> t & 1 and t not in stay:
+                    k = where[i][t]
+                    R[t][k].remove(i)
+                    load[t][k] -= qo[t]
+                    where[i][t] = -1
+            for t in stay:
+                load[t][where[i][t]] += qn[t] - qo[t]
+            for t, k, p in plan:
+                R[t][k].insert(p, i)
+                where[i][t] = k
+                load[t][k] += qn[t]
+            for t in range(H):
+                day[t] += qn[t] - qo[t]
+            mask[i] = new
+
+        for s in range(steps):
+            T = T1 * (0.01 ** (s / steps))
+            i = int(rng.integers(1, n))
+            old = mask[i]
+            u = rng.random()
+            if u < IRP_GROUP:   # a day opened to a customer and its nearest not visited then, each at its cheapest
+                t = int(rng.integers(H))
+                group = [j for j in near_c[i] if not mask[j] >> t & 1
+                         and any(o >> t & 1 for o in sets[j])][:IRP_GROUP_SIZE]
+                if not group:
+                    continue
+                keep = (list(mask), [[list(rt) for rt in Rt] for Rt in R], [list(x) for x in load],
+                        [list(x) for x in where], list(day), cost, over, ex)
+                for j in group:
+                    new = cheapest(j, mask[j], t)
+                    dl, do, ex2, plan = price(j, mask[j], new, True)
+                    commit(j, mask[j], new, True, plan)
+                    cost, over, ex = cost + dl, over + do, ex2
+                v = cost - keep[5] + a * (over - keep[6] + ex - keep[7])
+                if not (v <= 0 or rng.random() < np.exp(-v / T)):
+                    mask, R, load, where, day, cost, over, ex = keep
+            else:
+                whole = u >= 0.7   # every visit put back at its cheapest place
+                if u < IRP_BEST:   # the customer's cheapest option at its cheapest places, from every option
+                    new, whole = cheapest(i, old), True
+                elif u < 0.7 and len(sets[i]) > 1:   # another option: days within two of its own
+                    nm = near[i][old & full]
+                    bm = list(by_mask[i])
+                    m = nm[int(rng.integers(len(nm)))] if rng.random() < 0.8 else bm[int(rng.integers(len(bm)))]
+                    ops = by_mask[i][m]
+                    new = ops[int(rng.integers(len(ops)))]
+                else:
+                    new, whole = old, True
+                delta, dover, ex2, plan = price(i, old, new, whole)
+                v = delta + a * (dover + ex2 - ex)
+                if v <= 0 or rng.random() < np.exp(-v / T):
+                    commit(i, old, new, whole, plan)
+                    cost += delta
+                    over += dover
+                    ex = ex2
+            if s % IRP_LP == 0 and (over > 1e-9 or ex > 1e-9) and cost < min(best[0], best_lp[0]) - 1e-9:
+                p = lp_plan(R)
+                if p is not None and p[0] < best_lp[0] - 1e-9:
+                    best_lp[:] = [p[0], p]
+            if over < 1e-9 and ex < 1e-9:
+                feas_n += 1
+                if cost < best[0] - 1e-9:
+                    best[:] = [cost, list(mask), [[list(rt) for rt in Rt] for Rt in R]]
+            if s % 500 == 499:   # the penalty steered towards half the states feasible; the clock read
+                a = a * 1.2 if feas_n < 250 else a / 1.2
+                feas_n = 0
+                if cpu_limit > 0 and time.process_time() - t0 >= cpu_limit:
+                    break
+        alpha[0] = a
+        spent[0] += s + 1
+        if best[1] is None:
+            mask, R = fresh() if rng.random() < 0.5 else (mask, R)
+            continue
+        if not left():
+            break
+        R = polish(best[1], best[2])
+        mask = list(best[1])
+        c = total(mask, R)[0]
+        if c < best[0] - 1e-9:
+            best[:] = [c, list(mask), [[list(rt) for rt in Rt] for Rt in R]]
+        spent[0] += IRP_WORK * IRP_DAY * H
+    plans = [p for p in (lp_plan(best[2]) if best[1] is not None else None, best_lp[1]) if p is not None]
+    if not plans:
+        raise RuntimeError("no plan within the capacity and the supply was found in num_steps moves")
+    return min(plans, key=lambda p: p[0])[1]
+
+
 PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3
 PAIR_SREX = 0.5         # pdptw(): the share of route exchanges among the children of two members (the rest a member's ruin)
 PAIR_RUIN = (0.1, 0.3)  # pdptw(): the least and most share of the pairs a ruin takes out and puts back

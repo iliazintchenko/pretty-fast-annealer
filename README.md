@@ -574,6 +574,14 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   penalised like a route's; a location phase hands the routes to `cflp()` as customers (each route's cost at a depot
   its cycle opened at the cheapest edge), and sets near the best one (a depot closed, opened or swapped, or two
   closed for one opened) are tried.
+- `pfa.irp(points, demands, start, maximum, holding, production, capacity, vehicles, days, rounding, num_steps,
+  seed, cpu_limit)`: inventory routing over `days` days (maximum-level policy): per day up to `vehicles` routes from
+  the supplier (the first point), each within the capacity, delivering so that no customer exceeds its maximum and no
+  inventory ends a day below zero; routing plus holding at every day's end. Each customer's visit days and
+  quantities (its need until the next visit or up to its maximum, per visit) are an outer annealed state, priced by
+  removal and cheapest insertion into the days' routes, load over the capacity penalised and steered; moves give a
+  customer another option, its cheapest option, or open a day to a customer and its nearest. The best's days are
+  routed by `route()`'s machinery with a fixed fleet, and a linear program sets the final quantities.
 - `pfa.vrpb(points, demands, capacity, backhauls, vehicles, num_steps, seed, rounding, end)`: routes with backhauls
   (every linehaul before every backhaul, each load within the capacity, a linehaul on every route, `vehicles` routes
   exactly or a free fleet), read as `route()`'s time windows: the order and the backhaul load are time warp, so the
