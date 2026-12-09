@@ -494,9 +494,9 @@ def _bind(pre, *entries):
 
 # the walks of a class under the loop's lanes: new -> a handle; free, work, books (int64s out), best (the state out)
 _WALK = (("free", [_V]), ("work", [_V], _L), ("books", [_V, _i64]))
-# the permutation flow shop (flowshop.c): a walk of NEH, the insertion descent, kicks and folds
-_bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D], _V), *_WALK, ("best", [_V, _i32], _I), ("slice", [_V, _L], _I),
-      ("fold", [_V, _i32], _I), ("take", [_V, _i32, _I], _I), ("makespan", [_I, _I, _i32, _i32], _I))
+# the permutation flow shop (flowshop.c), with or without blocking: a walk of NEH, the insertion descent, kicks and folds
+_bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _I), ("slice", [_V, _L], _I),
+      ("fold", [_V, _i32], _I), ("take", [_V, _i32, _I], _I), ("makespan", [_I, _I, _i32, _i32, _I], _I))
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
 _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
@@ -6052,6 +6052,9 @@ FLOW_TP = 0.4           # the acceptance's temperature: FLOW_TP x the mean proce
 FLOW_FOLD = 1           # 1: each lane holds a second move, the fold of its permutation with the run's best; 0 kicks alone
 FLOW_LANES = 1          # 1: fresh walks open as lanes of the loop; 0: one walk
 FLOW_UNIT = 2e7         # counted work (cells of Taillard's tables) in the loop's nominal second, about 20 ms
+BFSP_D = 8              # bfsp(): jobs taken out by the kick
+BFSP_TP = 0.5           # bfsp(): the acceptance's temperature, as FLOW_TP's
+BFSP_REACH = 10         # bfsp(): the descent with don't-look bits, a move clearing them within this many positions; 0 none
 
 
 def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
@@ -6073,6 +6076,26 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
     books, a dict when given, gets "spent", "log" ((work, makespan) at each fall), "lanes" and "walks" (kicks, folds,
     folds that lowered their walk, work per walk).
     """
+    return _flow(p, 0, num_steps, seed, cpu_limit, target, books)
+
+
+def bfsp(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+         books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    The blocking flow shop: flowshop() without buffers between machines, a job finished on machine i stays there,
+    blocking it, until machine i + 1 is free; the makespan is minimised. The same search as flowshop(), its tables of
+    departure times: a job's departure from machine i is max(its departure from i - 1 plus p[j, i], the previous job's
+    departure from i + 1); the schedule is a max-plus linear function of the machines' free times, so the tails (the
+    longest path from each machine's free time to the end) price every insertion position of a job exactly in O(n m).
+    The kick takes BFSP_D jobs out, accepted at BFSP_TP; the descent moves a job to its best position with don't-look
+    bits (a job that gained nothing skipped until a move lands within BFSP_REACH positions; after a kick it looks first
+    near the jobs put back). Same arguments, books and return as flowshop(): (makespan, order), the makespan recomputed
+    with blocking.
+    """
+    return _flow(p, 1, num_steps, seed, cpu_limit, target, books)
+
+
+def _flow(p, blocking, num_steps, seed, cpu_limit, target, books):
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
         raise ValueError("p must be an n x m array with at least two jobs and one machine")
@@ -6088,7 +6111,7 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_flow_best(h, bx), bx
 
     def lane(k):   # a walk of seed + k * 2^32: the kick move, and with FLOW_FOLD the fold move
-        h = _lib.pfa_flow_new(n, m, pf, int(seed) + (int(k) << 32), FLOW_D, FLOW_TP)
+        h = _lib.pfa_flow_new(n, m, pf, int(seed) + (int(k) << 32), *((BFSP_D, BFSP_TP, 1, BFSP_REACH) if blocking else (FLOW_D, FLOW_TP, 0, 0)))
         return _lane("flow", hs, owns, h, best, _perm_fold("flow") if FLOW_FOLD else None, _lib.pfa_flow_take if k == 0 else None)
 
     log = {}
@@ -6102,7 +6125,7 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
     order = np.ascontiguousarray(x, dtype=np.int32)
     if sorted(order.tolist()) != list(range(n)):
         raise RuntimeError("the best order is not a permutation of the jobs")
-    mk = int(_lib.pfa_flow_makespan(n, m, pf, order))
+    mk = int(_lib.pfa_flow_makespan(n, m, pf, order, blocking))
     if mk != int(e):
         raise RuntimeError(f"the best order's makespan is {mk}, the search's best {e}")
     if books is not None:

@@ -1,7 +1,10 @@
 // The permutation flow shop, makespan: Taillard's acceleration (every insertion position of one job in O(k m)) as the
 // best position of perm.c's insertion kernel (its descent, destruction-construction kick with acceptance at a constant
 // temperature as in Ruiz and Stuetzle's iterated greedy, and fold of two permutations), and NEH's construction.
-// pfa_flow_*().
+// Blocking (no buffers: a job leaves a machine only when the next one is free) on the same kernel: heads are departure
+// times, D_i = max(D_(i-1) + p_i, a_(i+1)) from the machines' free times a (D_(-1) = a_0); the schedule is max-plus linear
+// in a, so the tails are the longest paths from each machine's free time to the end and an insertion's makespan is
+// max_i (D_i + tail_i), exact, every position in O(k m). pfa_flow_*().
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,69 +12,95 @@
 
 typedef struct {
     Perm P;                  // first: a Perm * is a Flow *
-    int m;
+    int m, blocking;
     const int *p;            // p[j m + i]: job j on machine i
-    int *e, *q;              // heads (row 0 zeros) and tails (row k zeros) of a partial sequence, (n + 1) m each
+    int *e, *q, *d, *w;      // heads (row 0 zeros) and tails (row k zeros) of a partial sequence, (n + 1) m each; scratch
 } Flow;
 
+// a job of times pj after machine free times a (departures under blocking) into d: completions, or departures
+static inline void flow_row(int m, int blocking, const int *pj, const int *a, int *d) {
+    int t = blocking ? a[0] : 0;
+    if (blocking)
+        for (int i = 0; i < m; i++) { t += pj[i]; if (i + 1 < m && a[i + 1] > t) t = a[i + 1]; d[i] = t; }
+    else
+        for (int i = 0; i < m; i++) { t = (t > a[i] ? t : a[i]) + pj[i]; d[i] = t; }
+}
+
+// a job of times pj before tails r (from each machine's free time to the end) into q: the tails with the job first
+static inline void flow_tail(int m, int blocking, const int *pj, const int *r, int *q) {
+    int t = 0;
+    if (blocking)
+        for (int i = m - 1; i >= 0; i--) {
+            t = (i == m - 1 || r[i] > t ? r[i] : t) + pj[i];
+            q[i] = i && r[i - 1] > t ? r[i - 1] : t;
+        }
+    else
+        for (int i = m - 1; i >= 0; i--) { t = (t > r[i] ? t : r[i]) + pj[i]; q[i] = t; }
+}
+
 // the makespan of seq[0 .. k), O(k m); c is m ints of scratch
-static int flow_span(int m, const int *p, const int *seq, int k, int *c) {
+static int flow_span(int m, int blocking, const int *p, const int *seq, int k, int *c) {
     memset(c, 0, sizeof(int) * m);
-    for (int j = 0; j < k; j++) {
-        const int *pj = p + (long)seq[j] * m;
-        int t = 0;
-        for (int i = 0; i < m; i++) { t = (t > c[i] ? t : c[i]) + pj[i]; c[i] = t; }
-    }
+    for (int j = 0; j < k; j++) flow_row(m, blocking, p + (long)seq[j] * m, c, c);
     return m ? c[m - 1] : 0;
 }
 
-// Taillard: the best position (0 .. k) of job x in seq[0 .. k), first of the ties; its makespan in *span (the
-// makespan is recomputed, base is not read)
-static int flow_best_pos(Perm *P, const int *seq, int k, int x, long base, long *span) {
-    Flow *F = (Flow *)P;
-    int m = F->m;
-    int *e = F->e, *q = F->q;
-    (void)base;
+// Taillard: the best position (0 .. k) of job x in seq[0 .. k), first of the ties; its makespan in *span, the makespan
+// with x at position keep in *kept (keep < 0: none)
+static int flow_scan(Flow *F, const int *seq, int k, int x, int keep, long *span, long *kept) {
+    Perm *P = &F->P;
+    int m = F->m, *e = F->e, *q = F->q, b = F->blocking, *d = F->d;
     memset(e, 0, sizeof(int) * m);
-    for (int j = 0; j < k; j++) {
-        const int *pj = F->p + (long)seq[j] * m;
-        int *prev = e + (long)j * m, *row = e + (long)(j + 1) * m, t = 0;
-        for (int i = 0; i < m; i++) { t = (t > prev[i] ? t : prev[i]) + pj[i]; row[i] = t; }
-    }
+    for (int j = 0; j < k; j++) flow_row(m, b, F->p + (long)seq[j] * m, e + (long)j * m, e + (long)(j + 1) * m);
     memset(q + (long)k * m, 0, sizeof(int) * m);
-    for (int j = k - 1; j >= 0; j--) {
-        const int *pj = F->p + (long)seq[j] * m;
-        int *next = q + (long)(j + 1) * m, *row = q + (long)j * m, t = 0;
-        for (int i = m - 1; i >= 0; i--) { t = (t > next[i] ? t : next[i]) + pj[i]; row[i] = t; }
-    }
+    for (int j = k - 1; j >= 0; j--) flow_tail(m, b, F->p + (long)seq[j] * m, q + (long)(j + 1) * m, q + (long)j * m);
     const int *px = F->p + (long)x * m;
     int bp = 0, bs = 0x7fffffff;
     for (int pos = 0; pos <= k; pos++) {
-        const int *h = e + (long)pos * m, *tl = q + (long)pos * m;
-        int t = 0, s = 0;
-        for (int i = 0; i < m; i++) {
-            t = (t > h[i] ? t : h[i]) + px[i];
-            if (t + tl[i] > s) s = t + tl[i];
-        }
+        const int *tl = q + (long)pos * m;
+        int s = 0;
+        flow_row(m, b, px, e + (long)pos * m, d);
+        for (int i = 0; i < m; i++) if (d[i] + tl[i] > s) s = d[i] + tl[i];
         if (s < bs) { bs = s; bp = pos; }
+        if (pos == keep) *kept = s;
     }
     P->work += 3L * (k + 1) * m;
     *span = bs;
     return bp;
 }
 
+// the best position recomputes the makespan, base is not read
+static int flow_best_pos(Perm *P, const int *seq, int k, int x, long base, long *span) {
+    (void)base;
+    return flow_scan((Flow *)P, seq, k, x, -1, span, NULL);
+}
+
+// the descent's move with don't-look bits: seq[at] to its best position in the whole sequence, the change in makespan
+static long flow_move(Perm *P, const int *seq, int at, int *to) {
+    Flow *F = (Flow *)P;
+    int n = P->n, x = seq[at];
+    long bs, now = 0;
+    memcpy(F->w, seq, sizeof(int) * at);
+    memcpy(F->w + at, seq + at + 1, sizeof(int) * (n - 1 - at));
+    *to = flow_scan(F, F->w, n - 1, x, at, &bs, &now);
+    return bs < now ? bs - now : 0;
+}
+
 // the best position recomputes the makespan: a partial sequence's cost is not kept
 static long flow_out(Perm *P, const int *seq, int k, int at, long base) { (void)P; (void)seq; (void)k; (void)at; return base; }
 static long flow_cost(Perm *P, const int *seq, int k) { (void)P; (void)seq; (void)k; return 0; }
 
-// NEH: jobs by decreasing total time (ties by index), each put at its best position; then the descent
-void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp) {
+// NEH: jobs by decreasing total time (ties by index), each put at its best position; then the descent. reach > 0: the
+// descent by moves with don't-look bits, a move clearing the bits within reach positions of its ends
+void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, int blocking, int reach) {
     Flow *F = calloc(1, sizeof(Flow));
     Perm *P = &F->P;
     perm_init(P, n, d, seed);
     P->pos = flow_best_pos; P->out = flow_out; P->cost = flow_cost;
-    F->m = m; F->p = p;
-    F->e = malloc(sizeof(int) * (n + 1) * m); F->q = malloc(sizeof(int) * (n + 1) * m);
+    F->m = m; F->p = p; F->blocking = blocking;
+    F->e = malloc(sizeof(int) * (n + 1) * m); F->q = malloc(sizeof(int) * (n + 1) * m); F->d = malloc(sizeof(int) * m);
+    F->w = malloc(sizeof(int) * n);
+    if (reach > 0) { P->move = flow_move; P->dl = calloc(n, 1); P->dl_reach = reach; }
     long tot = 0;
     long *sum = malloc(sizeof(long) * n);
     for (int j = 0; j < n; j++) { sum[j] = 0; for (int i = 0; i < m; i++) sum[j] += p[(long)j * m + i]; tot += sum[j]; }
@@ -90,7 +119,7 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp) 
 
 void pfa_flow_free(void *h) {
     Flow *F = h;
-    free(F->e); free(F->q); perm_release(&F->P);
+    free(F->e); free(F->q); free(F->d); free(F->w); perm_release(&F->P);
     free(F);
 }
 
@@ -118,9 +147,9 @@ int pfa_flow_fold(void *h, const int *other) { return perm_fold(&((Flow *)h)->P,
 // cur <- x (makespan s) when s is below cur's; returns whether taken
 int pfa_flow_take(void *h, const int *x, int s) { return perm_take(&((Flow *)h)->P, x, s); }
 
-// the makespan of seq (n jobs)
-int pfa_flow_makespan(int n, int m, const int *p, const int *seq) {
-    int *c = malloc(sizeof(int) * m), s = flow_span(m, p, seq, n, c);
+// the makespan of seq (n jobs), blocking or not
+int pfa_flow_makespan(int n, int m, const int *p, const int *seq, int blocking) {
+    int *c = malloc(sizeof(int) * m), s = flow_span(m, blocking, p, seq, n, c);
     free(c);
     return s;
 }
