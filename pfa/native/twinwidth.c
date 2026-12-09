@@ -1,0 +1,487 @@
+// Twin-width by contraction sequences: contracting v into u leaves u adjacent to N(u) | N(v), black to a vertex black
+// to both, red to the rest (red edges stay red); the width of a sequence is the largest red degree met. The trigraph
+// keeps an edge's colour in a hash on its two ends (linear probing, deletion by backward shift), each vertex's
+// neighbours in a list read lazily (an entry is live while its vertex is: an edge leaves only with an end, so no
+// entry repeats) and its black neighbours in the input's list, also read lazily (an edge never turns black), so a
+// contraction reads the removed vertex's list and the survivor's black list, not the survivor's whole list. The
+// cost is the decision form (pmsetup's, treewidth()'s): with the target one below the best width, the vertices over
+// it summed over the steps. A pass replays a prefix of the walk's sequence and builds on by the greedy: S drawn
+// vertices (each the lower degree of two draws), C partners each (a neighbour, of two neighbours' neighbours the one
+// nearer in degree, or a near twin: the nearest other on either side in an order by min-hashes), priced in O(degree) by the weighted excess over the target the contraction adds (cover()'s
+// weights: a vertex's weight rises each time it goes over the target), then the merged red degree; the least is
+// contracted. A kick steps back from the first step over the target and
+// re-solves a window of the sequence (the rest replayed through the merges made, as the region move) or the whole
+// suffix, accepted at a temperature on the cost. Twins (equal open or closed neighbourhoods) are contracted first.
+// pfa_twin_*().
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "common.c"
+
+#define TWIN_EMPTY UINT64_MAX
+#define TWIN_WMAX 1000000
+#define TWIN_K 4   // near-twin orders: each sorts the vertices by two min-hashes of the open (even) or closed (odd) list
+
+typedef struct {
+    int n, m;
+    const int *off, *adj;
+    uint64_t *hk; uint8_t *hc; uint64_t hmask; int hshift;   // edge -> colour (1 black, 2 red)
+    int **nb, *len, *cap, *own, *pool;                       // neighbour lists; own: grown out of the pool
+    int *bl, *blen, *dg;                                     // black lists (the input's, read lazily); live degrees
+    int *rd, *alive, *par, *pv, *pi, np, *iso, ni;           // red degrees; drawable vertices; isolated ones
+    int *mark, st;
+    long *w;
+    int k, width, first;                                     // target; the pass's width; its first step over it
+    long over, cost;
+    int *seq, ns;                                            // the pass's steps (survivor, removed)
+    int *cur, curw, curp; long curc;
+    int *best, bw;
+    int *twin, ntwin;
+    int *ord, *pos, nord; uint32_t *sk; uint64_t *key, hs[2 * TWIN_K];   // near-twin orders (min-hash signatures)
+    int S, C, back; double win, Tp, cpu_end;
+    uint64_t rng;
+    long work, kicks, accepted, improved, aborted;
+} Twn;
+
+static inline uint64_t twn_key(int a, int b) {
+    return a < b ? ((uint64_t)a << 32) | (uint32_t)b : ((uint64_t)b << 32) | (uint32_t)a;
+}
+static inline uint64_t twn_home(Twn *T, uint64_t k) { return (k * 0x9E3779B97F4A7C15ULL) >> T->hshift; }
+
+static int twn_get(Twn *T, int a, int b) {
+    uint64_t k = twn_key(a, b), i = twn_home(T, k);
+    while (T->hk[i] != TWIN_EMPTY) { if (T->hk[i] == k) return T->hc[i]; i = (i + 1) & T->hmask; }
+    return 0;
+}
+
+static void twn_put(Twn *T, int a, int b, int c) {
+    uint64_t k = twn_key(a, b), i = twn_home(T, k);
+    while (T->hk[i] != TWIN_EMPTY && T->hk[i] != k) i = (i + 1) & T->hmask;
+    T->hk[i] = k; T->hc[i] = (uint8_t)c;
+}
+
+static int twn_del(Twn *T, int a, int b) {
+    uint64_t k = twn_key(a, b), i = twn_home(T, k);
+    while (T->hk[i] != k) { if (T->hk[i] == TWIN_EMPTY) return 0; i = (i + 1) & T->hmask; }
+    int c = T->hc[i];
+    for (uint64_t j = i;;) {   // backward shift: an entry moves into the hole unless its home lies after the hole
+        j = (j + 1) & T->hmask;
+        if (T->hk[j] == TWIN_EMPTY) break;
+        uint64_t h = twn_home(T, T->hk[j]);
+        int stay = i <= j ? (i < h && h <= j) : (h > i || h <= j);
+        if (!stay) { T->hk[i] = T->hk[j]; T->hc[i] = T->hc[j]; i = j; }
+    }
+    T->hk[i] = TWIN_EMPTY;
+    return c;
+}
+
+static int twn_live(Twn *T, int x) {   // x's list without dead entries; its length
+    int *a = T->nb[x], l = T->len[x], j = 0;
+    for (int i = 0; i < l; i++) if (T->alive[a[i]]) a[j++] = a[i];
+    T->work += l;
+    return T->len[x] = j;
+}
+
+static void twn_push(Twn *T, int x, int y) {
+    if (T->len[x] == T->cap[x]) {
+        int c = 2 * T->cap[x] + 4, *a = malloc(sizeof(int) * c);
+        memcpy(a, T->nb[x], sizeof(int) * T->len[x]);
+        if (T->own[x]) free(T->nb[x]);
+        T->nb[x] = a; T->cap[x] = c; T->own[x] = 1;
+    }
+    T->nb[x][T->len[x]++] = y;
+}
+
+static inline void twn_rd(Twn *T, int x, int d) {
+    int o = T->rd[x], r = o + d;
+    if (o <= T->k && r > T->k) { T->over++; if (T->w[x] < TWIN_WMAX) T->w[x]++; }
+    else if (o > T->k && r <= T->k) T->over--;
+    T->rd[x] = r;
+    if (r > T->width) T->width = r;
+}
+
+static void twn_out(Twn *T, int v) {   // v leaves the drawable vertices
+    int i = T->pi[v];
+    if (i < 0) return;
+    int f = T->pv[--T->np]; T->pv[i] = f; T->pi[f] = i; T->pi[v] = -1;
+}
+
+static void twn_reset(Twn *T) {
+    int n = T->n;
+    memset(T->hk, 0xFF, sizeof(uint64_t) * (T->hmask + 1));
+    for (int v = 0; v < n; v++) {
+        if (T->own[v]) free(T->nb[v]);
+        T->own[v] = 0; T->nb[v] = T->pool + T->off[v]; T->len[v] = T->cap[v] = T->off[v + 1] - T->off[v];
+        memcpy(T->nb[v], T->adj + T->off[v], sizeof(int) * T->len[v]);
+        memcpy(T->bl + T->off[v], T->adj + T->off[v], sizeof(int) * T->len[v]);
+        T->blen[v] = T->dg[v] = T->len[v];
+        for (int i = T->off[v]; i < T->off[v + 1]; i++) if (v < T->adj[i]) twn_put(T, v, T->adj[i], 1);
+        T->rd[v] = 0; T->alive[v] = 1; T->par[v] = v;
+    }
+    T->np = T->ni = 0;
+    for (int v = 0; v < n; v++) {
+        if (T->len[v]) { T->pi[v] = T->np; T->pv[T->np++] = v; } else { T->pi[v] = -1; T->iso[T->ni++] = v; }
+    }
+    T->width = 0; T->over = 0; T->cost = 0; T->ns = 0; T->first = -1;
+    T->work += n + T->off[n];
+}
+
+// v contracted into u: v's list read, then u's black list (its black edges to vertices not beside v turn red)
+static void twn_contract(Twn *T, int u, int v) {
+    int S = (T->st += 2), c = twn_del(T, u, v);
+    if (c) { T->dg[u]--; T->dg[v]--; }
+    if (c == 2) { twn_rd(T, u, -1); twn_rd(T, v, -1); }
+    int lv = twn_live(T, v);
+    for (int i = 0; i < lv; i++) {
+        int x = T->nb[v][i];
+        if (x == u) continue;
+        T->mark[x] = S;
+        c = twn_del(T, v, x);
+        if (c == 2) { twn_rd(T, v, -1); twn_rd(T, x, -1); }
+        int cx = twn_get(T, u, x);
+        if (cx == 0) {
+            twn_put(T, u, x, 2); twn_push(T, u, x); twn_push(T, x, u); T->dg[u]++;
+            twn_rd(T, u, 1); twn_rd(T, x, 1);
+        } else {
+            T->dg[x]--;
+            if (c == 2 && cx == 1) { twn_put(T, u, x, 2); twn_rd(T, u, 1); twn_rd(T, x, 1); }
+        }
+    }
+    T->alive[v] = 0; T->par[v] = u; T->dg[v] = 0;
+    int *b = T->bl + T->off[u], l = T->blen[u], j = 0;
+    for (int i = 0; i < l; i++) {
+        int y = b[i];
+        if (!T->alive[y] || twn_get(T, u, y) != 1) continue;
+        if (T->mark[y] == S) { b[j++] = y; continue; }
+        twn_put(T, u, y, 2); twn_rd(T, u, 1); twn_rd(T, y, 1);
+    }
+    T->blen[u] = j;
+    T->work += lv + l;
+    twn_out(T, v);
+    if (T->dg[u] == 0 && T->pi[u] >= 0) { twn_out(T, u); T->iso[T->ni++] = u; }
+    T->cost += T->over;
+    if (T->over > 0 && T->first < 0) T->first = T->ns;
+    T->seq[2 * T->ns] = u; T->seq[2 * T->ns + 1] = v; T->ns++;
+}
+
+static inline double twn_ex(Twn *T, int x, int r) { return r > T->k ? (double)T->w[x] * (r - T->k) : 0; }
+
+// the weighted excess the contraction of u and v adds, then the merged red degree; the list read is the shorter one's
+static double twn_price(Twn *T, int u, int v, int *R) {
+    if (T->dg[v] > T->dg[u]) { int t = u; u = v; v = t; }
+    int S = (T->st += 2), lv = twn_live(T, v), r = 0, common = 0, a = twn_get(T, u, v) != 0;
+    double d = 0;
+    for (int i = 0; i < lv; i++) {
+        int x = T->nb[v][i];
+        if (x == u) continue;
+        T->mark[x] = S;
+        int c = twn_get(T, v, x), cx = twn_get(T, u, x), old, nw;
+        if (cx) { common++; old = (c == 2) + (cx == 2); nw = c == 2 || cx == 2; } else { old = c == 2; nw = 1; }
+        r += nw;
+        if (nw != old) d += twn_ex(T, x, T->rd[x] + nw - old) - twn_ex(T, x, T->rd[x]);
+    }
+    r += T->dg[u] - a - common;   // u's other neighbours: red after
+    int *b = T->bl + T->off[u], l = T->blen[u], j = 0;
+    for (int i = 0; i < l; i++) {   // u's black neighbours not beside v turn red
+        int y = b[i];
+        if (!T->alive[y] || twn_get(T, u, y) != 1) continue;
+        b[j++] = y;
+        if (T->mark[y] != S && y != v) d += twn_ex(T, y, T->rd[y] + 1) - twn_ex(T, y, T->rd[y]);
+    }
+    T->blen[u] = j;
+    d += twn_ex(T, u, r) - twn_ex(T, u, T->rd[u]) - twn_ex(T, v, T->rd[v]);
+    T->work += lv + l;
+    *R = r;
+    return d;
+}
+
+static int twn_nbr(Twn *T, int x, int avoid) {   // a random live neighbour of x other than avoid, or -1
+    for (int t = 0; t < 4 && T->len[x] > 0; t++) {
+        int i = rng_below(&T->rng, T->len[x]), y = T->nb[x][i];
+        if (!T->alive[y]) { T->nb[x][i] = T->nb[x][--T->len[x]]; continue; }
+        if (y != avoid) return y;
+    }
+    return -1;
+}
+
+static inline uint64_t twn_mix(uint64_t x) {
+    x ^= x >> 31; x *= 0x7FB5D329728EA185ULL; x ^= x >> 27; x *= 0x81DADEF4BC2DD44DULL; return x ^ (x >> 33);
+}
+
+static int twn_cmp(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+// the near-twin orders over the drawable vertices, from their current lists: vertices with similar neighbourhoods
+// share min-hashes and sit side by side (GUTHM's candidate idea, an import); built once on the input, an entry read
+// as its vertex's survivor
+static void twn_sig(Twn *T) {
+    int m = T->np;
+    uint64_t *kv = (uint64_t *)T->key;
+    for (int k = 0; k < TWIN_K; k++) {
+        uint64_t h0 = T->hs[2 * k], h1 = T->hs[2 * k + 1];
+        for (int i = 0; i < m; i++) {
+            int v = T->pv[i], l = k ? T->len[v] : twn_live(T, v);
+            uint64_t a = (k & 1) ? twn_mix(v ^ h0) : UINT64_MAX, b = (k & 1) ? twn_mix(v ^ h1) : UINT64_MAX;
+            for (int j = 0; j < l; j++) {
+                uint64_t x = (uint64_t)T->nb[v][j], p = twn_mix(x ^ h0), q = twn_mix(x ^ h1);
+                if (p < a) a = p;
+                if (q < b) b = q;
+            }
+            T->work += l;
+            kv[i] = (twn_mix(a + 3 * b) & ~0xFFFFFFFFULL) | (uint32_t)v;   // the key's high half, then the vertex
+        }
+        qsort(kv, m, sizeof(uint64_t), twn_cmp);
+        int *o = T->ord + (long)k * T->n, *ps = T->pos + (long)k * T->n;
+        for (int i = 0; i < m; i++) { o[i] = (int)(uint32_t)kv[i]; ps[o[i]] = i; T->sk[(long)k * T->n + o[i]] = kv[i] >> 32; }
+        T->work += m;
+    }
+    T->nord = m;
+}
+
+static int twn_find(Twn *T, int x);
+
+static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable vertex is left
+    int bu = -1, bv = -1, bR = 0;
+    double bs = INFINITY;
+    for (int s = 0; s < T->S && T->np > 0; s++) {
+        int u = T->pv[rng_below(&T->rng, T->np)], u2 = T->pv[rng_below(&T->rng, T->np)];
+        if (T->dg[u2] < T->dg[u]) u = u2;   // the lower degree of two draws
+        if (T->dg[u] == 0) { twn_out(T, u); T->iso[T->ni++] = u; continue; }
+        for (int c = 0; c < T->C; c++) {
+            int v = -1;
+            if (c & 2) {   // u's nearest live other on one side in a drawn near-twin order, of the same signature
+                long k = (long)rng_below(&T->rng, TWIN_K) * T->n;
+                int d = (c & 1) ? 1 : -1, *o = T->ord + k;
+                for (int j = T->pos[k + u] + d, t = 0; t < 3 && j >= 0 && j < T->nord; j += d, t++) {
+                    if (T->sk[k + o[j]] != T->sk[k + u]) break;
+                    int y = twn_find(T, o[j]);
+                    if (y != u && T->dg[y] > 0) { v = y; break; }
+                }
+            }
+            if (v < 0) {   // else a neighbour (odd c) or the nearer in degree of two neighbours' neighbours
+                int x = twn_nbr(T, u, -1);
+                if (x < 0) break;
+                v = (c & 1) ? x : twn_nbr(T, x, u);
+                if (v >= 0 && !(c & 1)) {
+                    int v2 = twn_nbr(T, x, u);
+                    if (v2 >= 0 && abs(T->dg[v2] - T->dg[u]) < abs(T->dg[v] - T->dg[u])) v = v2;
+                }
+            }
+            if (v < 0) continue;
+            if (bu >= 0 && abs(T->dg[v] - T->dg[u]) - 2 > bR) continue;   // the merged red degree is at least this
+            int R;
+            double sc = twn_price(T, u, v, &R);
+            if (sc < bs || (sc == bs && R < bR)) { bs = sc; bR = R; bu = u; bv = v; }
+        }
+    }
+    if (bu < 0) return T->np > 0;
+    if (T->dg[bv] > T->dg[bu]) { int t = bu; bu = bv; bv = t; }
+    twn_contract(T, bu, bv);
+    return 1;
+}
+
+static int twn_find(Twn *T, int x) {
+    int r = x;
+    while (T->par[r] != r) r = T->par[r];
+    while (T->par[x] != r) { int y = T->par[x]; T->par[x] = r; x = y; }
+    return r;
+}
+
+static int twn_late(Twn *T) {
+    if (T->cpu_end == 0) return 0;
+    struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    return t.tv_sec + 1e-9 * t.tv_nsec >= T->cpu_end;
+}
+
+// a pass: src's steps [0, s) replayed, len greedy steps, src's later steps through the merges made, the greedy to the
+// end, the isolated merged; returns 0 when cut by the deadline (cut: whether it may be)
+static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut) {
+    twn_reset(T);
+    for (int i = 0; i < s; i++) twn_contract(T, src[2 * i], src[2 * i + 1]);
+    for (int i = 0; i < len && twn_greedy(T); i++)
+        if ((i & 4095) == 4095 && cut && twn_late(T)) return 0;
+    for (int i = s + len; i < ns; i++) {
+        int a = twn_find(T, src[2 * i]), b = twn_find(T, src[2 * i + 1]);
+        if (a != b) twn_contract(T, a, b);
+        if ((i & 4095) == 4095 && cut && twn_late(T)) return 0;
+    }
+    for (long i = 0; twn_greedy(T); i++)
+        if ((i & 4095) == 4095 && cut && twn_late(T)) return 0;
+    int j = 0;
+    for (int i = 0; i < T->ni; i++) if (T->alive[T->iso[i]]) T->iso[j++] = T->iso[i];
+    for (T->ni = j; j > 1; j--) twn_contract(T, T->iso[j - 2], T->iso[j - 1]);
+    return 1;
+}
+
+static void twn_keep(Twn *T) {   // cur <- the pass; a new best when its width is below
+    memcpy(T->cur, T->seq, sizeof(int) * 2 * T->ns);
+    T->curw = T->width; T->curc = T->cost; T->curp = T->first;
+    if (T->width < T->bw) {
+        T->bw = T->width; T->improved++;
+        memcpy(T->best, T->seq, sizeof(int) * 2 * T->ns);
+    }
+}
+
+static void twn_retarget(Twn *T) {   // the target one below the best; cur re-read at it
+    T->k = T->bw - 1;
+    twn_pass(T, T->cur, T->n - 1, T->n - 1, 0, 0);
+    T->curc = T->cost; T->curp = T->first; T->curw = T->width;
+}
+
+static void twn_twins(Twn *T) {   // pairs of equal open, then closed, neighbourhoods (hashed)
+    int n = T->n;
+    uint64_t *h = malloc(sizeof(uint64_t) * n), *z = malloc(sizeof(uint64_t) * n);
+    int *o = malloc(sizeof(int) * n);
+    for (int v = 0; v < n; v++) z[v] = rng_next(&T->rng) | 1;
+    T->twin = malloc(sizeof(int) * 2 * n); T->ntwin = 0;
+    int *par = T->par;
+    for (int v = 0; v < n; v++) par[v] = v;
+    for (int closed = 0; closed < 2; closed++) {
+        for (int v = 0; v < n; v++) {
+            uint64_t s = closed ? z[v] : 0;
+            for (int i = T->off[v]; i < T->off[v + 1]; i++) s += z[T->adj[i]];
+            h[v] = s * 0x9E3779B97F4A7C15ULL + (uint64_t)(T->off[v + 1] - T->off[v]); o[v] = v;
+        }
+        int *tmp = malloc(sizeof(int) * n);
+        for (int width = 1; width < n; width *= 2) {   // bottom-up merge sort on h
+            for (int lo = 0; lo < n; lo += 2 * width) {
+                int mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+                int a = lo, b = mid, t = lo;
+                while (a < mid && b < hi) tmp[t++] = h[o[a]] <= h[o[b]] ? o[a++] : o[b++];
+                while (a < mid) tmp[t++] = o[a++];
+                while (b < hi) tmp[t++] = o[b++];
+            }
+            int *q = o; o = tmp; tmp = q;
+        }
+        free(tmp);
+        for (int i = 1; i < n; i++) {
+            if (h[o[i]] != h[o[i - 1]]) continue;
+            int a = twn_find(T, o[i - 1]), b = twn_find(T, o[i]);
+            if (a == b) continue;
+            par[b] = a;
+            T->twin[2 * T->ntwin] = a; T->twin[2 * T->ntwin + 1] = b; T->ntwin++;
+        }
+        T->work += 2L * (n + T->off[n]);
+    }
+    free(h); free(z); free(o);
+}
+
+static Twn *twn_alloc(int n, const int *off, const int *adj) {
+    Twn *T = calloc(1, sizeof(Twn));
+    T->n = n; T->m = off[n] / 2; T->off = off; T->adj = adj;
+    int b = 4; while ((1L << b) < 2L * T->m + 2) b++;
+    T->hmask = (1UL << b) - 1; T->hshift = 64 - b;
+    T->hk = malloc(sizeof(uint64_t) << b); T->hc = malloc((size_t)1 << b);
+    T->nb = calloc(n, sizeof(int *)); T->len = calloc(n, sizeof(int)); T->cap = calloc(n, sizeof(int));
+    T->own = calloc(n, sizeof(int)); T->pool = malloc(sizeof(int) * (off[n] + 1));
+    T->bl = malloc(sizeof(int) * (off[n] + 1)); T->blen = calloc(n, sizeof(int)); T->dg = calloc(n, sizeof(int));
+    T->rd = calloc(n, sizeof(int)); T->alive = calloc(n, sizeof(int)); T->par = calloc(n, sizeof(int));
+    T->pv = malloc(sizeof(int) * n); T->pi = malloc(sizeof(int) * n); T->iso = malloc(sizeof(int) * n);
+    T->mark = calloc(n, sizeof(int));
+    T->w = malloc(sizeof(long) * n);
+    for (int v = 0; v < n; v++) T->w[v] = 1;
+    T->ord = malloc(sizeof(int) * TWIN_K * (long)n); T->pos = malloc(sizeof(int) * TWIN_K * (long)n);
+    T->key = malloc(sizeof(uint64_t) * n); T->sk = malloc(sizeof(uint32_t) * TWIN_K * (long)n);
+    T->seq = malloc(sizeof(int) * 2 * n); T->cur = malloc(sizeof(int) * 2 * n); T->best = malloc(sizeof(int) * 2 * n);
+    return T;
+}
+
+void *pfa_twin_new(int n, const int *off, const int *adj, uint64_t seed, int S, int C, double win, double Tp,
+                   double cpu_end) {
+    Twn *T = twn_alloc(n, off, adj);
+    T->S = S < 1 ? 1 : S; T->C = C < 2 ? 2 : C; T->win = win; T->Tp = Tp; T->cpu_end = cpu_end;
+    T->rng = seed * 2 + 1;
+    for (int i = 0; i < 4; i++) rng_next(&T->rng);
+    for (int i = 0; i < 2 * TWIN_K; i++) T->hs[i] = rng_next(&T->rng);
+    twn_twins(T);
+    T->k = 0; T->bw = n + 1;
+    twn_reset(T);
+    twn_sig(T);
+    for (int i = 0; i < T->ntwin; i++) twn_contract(T, T->twin[2 * i], T->twin[2 * i + 1]);
+    int s = T->ns;
+    memcpy(T->cur, T->seq, sizeof(int) * 2 * s);
+    twn_pass(T, T->cur, s, s, 0, 0);
+    twn_keep(T);
+    twn_retarget(T);
+    return T;
+}
+
+void pfa_twin_free(void *h) {
+    Twn *T = h;
+    for (int v = 0; v < T->n; v++) if (T->own[v]) free(T->nb[v]);
+    free(T->bl); free(T->blen); free(T->dg);
+    free(T->hk); free(T->hc); free(T->nb); free(T->len); free(T->cap); free(T->own); free(T->pool);
+    free(T->rd); free(T->alive); free(T->par); free(T->pv); free(T->pi); free(T->iso); free(T->mark);
+    free(T->w); free(T->ord); free(T->pos); free(T->key); free(T->sk); free(T->seq); free(T->cur); free(T->best); free(T->twin);
+    free(T);
+}
+
+long pfa_twin_work(void *h) { return ((Twn *)h)->work; }
+
+// books: kicks, accepted, new bests, work, passes cut by the deadline, twin pairs
+void pfa_twin_books(void *h, int64_t *out) {
+    Twn *T = h;
+    out[0] = T->kicks; out[1] = T->accepted; out[2] = T->improved; out[3] = T->work; out[4] = T->aborted;
+    out[5] = T->ntwin;
+}
+
+long pfa_twin_best(void *h, int *out) {
+    Twn *T = h;
+    memcpy(out, T->best, sizeof(int) * 2 * (T->n - 1));
+    return T->bw;
+}
+
+// kicks until `left` more counted work, width 0 or the deadline; returns the best width
+long pfa_twin_slice(void *h, long left) {
+    Twn *T = h;
+    int n = T->n, N = n - 1;
+    long until = T->work + (left > 0 ? left : 1);
+    while (T->work < until && T->bw > 0 && !twn_late(T)) {
+        int p = T->curp < 0 ? N : T->curp, lo = T->ntwin;
+        double r = rng_unit(&T->rng);
+        int b = 1 + (int)exp(r * log((double)(p - lo) + 1.0));   // log-uniform step back
+        int s = p - b < lo ? lo : p - b;
+        int len = rng_unit(&T->rng) < T->win ? 2 * (p - s) + 1 : N - s;
+        if (!twn_pass(T, T->cur, N, s, len, 1)) { T->aborted++; break; }
+        T->kicks++;
+        if (T->width < T->bw) { twn_keep(T); T->accepted++; twn_retarget(T); continue; }
+        double dv = (double)(T->cost - T->curc) / (T->Tp * (double)(T->curc + 1));
+        if (dv <= 0 || exp(-dv) > rng_unit(&T->rng)) {
+            memcpy(T->cur, T->seq, sizeof(int) * 2 * T->ns);
+            T->curw = T->width; T->curc = T->cost; T->curp = T->first; T->accepted++;
+        }
+    }
+    return T->bw;
+}
+
+// cur <- x when its width w is below the walk's best; returns whether taken
+int pfa_twin_take(void *h, const int *x, long w) {
+    Twn *T = h;
+    if (w >= T->bw) return 0;
+    twn_pass(T, x, T->n - 1, T->n - 1, 0, 0);
+    twn_keep(T);
+    twn_retarget(T);
+    return 1;
+}
+
+// the width of the sequence x (ns steps, survivor then removed), or -1 when it is not a contraction to one vertex;
+// the replay stops once the width exceeds cap, returning it
+long pfa_twin_eval(int n, const int *off, const int *adj, const int *x, int ns, long cap) {
+    if (ns != n - 1) return -1;
+    Twn *T = twn_alloc(n, off, adj);
+    T->k = n;
+    twn_reset(T);
+    long r = 0;
+    for (int i = 0; i < ns; i++) {
+        int a = x[2 * i], b = x[2 * i + 1];
+        if (a < 0 || b < 0 || a >= n || b >= n || a == b || !T->alive[a] || !T->alive[b]) { r = -1; break; }
+        twn_contract(T, a, b);
+        if (T->width > cap) break;
+    }
+    if (r == 0) r = T->width;
+    pfa_twin_free(T);
+    return r;
+}

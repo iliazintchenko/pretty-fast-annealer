@@ -65,6 +65,7 @@
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
 //   dfvs.c                 directed feedback vertex set: reductions, annealing over a topological order, pfa_dfvs_*()
 //   fvs.c                  undirected feedback vertex set: reductions, annealing over a rooted forest, pfa_fvs_*()
+//   twinwidth.c            twin-width: greedy contraction sequences under the decision form, pfa_twin_*()
 // The first three kernels include their pass over memory for the chosen path, spin_<path>.c, categorical_<path>.c or
 // swap_<path>.c:
 //   sve      vector-length agnostic, predicated   ARM with SVE (Graviton3 and 4, NVIDIA Grace, A64FX, ...)
@@ -267,3 +268,4 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "dfvs.c"
 #include "fvs.c"
 #include "tdepth.c"
+#include "twinwidth.c"

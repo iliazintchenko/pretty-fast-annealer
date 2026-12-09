@@ -58,6 +58,8 @@ from .anneal import (
     treedepth,
     treewidth,
     tsptw,
+    twinwidth,
+    twinwidth_of,
     wtardiness,
     ttp,
     vrpb,

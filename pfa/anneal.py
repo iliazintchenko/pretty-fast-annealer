@@ -554,6 +554,9 @@ _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_ui
 # treewidth (treewidth.c): a walk of iterated greedy on an elimination order under the decision form
 _bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
+# twin-width (twinwidth.c): a walk of greedy contraction sequences under the decision form
+_bind("twin", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("eval", [_I, _i32, _i32, _i32, _I, _L], _L))
 # treedepth (tdepth.c): a walk of region moves on a nested-dissection forest under the decision form
 _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("check", [_I, _i32, _i32, _i32], _L))
@@ -7046,6 +7049,88 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, lower=lower)
     return w, order.astype(np.int64)
 
+
+
+TWIN_S = 16             # vertices drawn per greedy step, each the lower degree of two draws
+TWIN_C = 4              # partners priced per drawn vertex (in turn: neighbours' neighbour, neighbour, two near twins)
+TWIN_WIN = 0.5          # the share of kicks re-solving a window (twice the step back); the rest re-solve the suffix
+TWIN_TP = 0.05          # the acceptance's temperature, a share of the walk's cost
+TWIN_LANES = 1          # 1: fresh walks (other seeds) open as lanes of the loop; 0: one walk
+TWIN_UNIT = 5e7         # counted work (list entries read) in the loop's nominal second
+
+
+def _twin_graph(n, edges):
+    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if n < 1 or n >= 2**30 or (E.size and (E.min() < 0 or E.max() >= n)):
+        raise ValueError("n must be in 1 .. 2^30 - 1 and the edges' ends in 0 .. n - 1")
+    E = E[E[:, 0] != E[:, 1]]
+    E = np.unique(np.sort(E, axis=1), axis=0)
+    return _csr(n, np.concatenate([E[:, 0], E[:, 1]]), np.concatenate([E[:, 1], E[:, 0]]))
+
+
+def twinwidth_of(n: int, edges, sequence, bound: int | None = None) -> int:
+    """The width of a contraction sequence ((n - 1) x 2: survivor, removed) of the graph; ValueError when it does not
+    contract the graph to one vertex. bound: the replay stops once the width exceeds it, returning the width then."""
+    off, adj = _twin_graph(int(n), edges)
+    x = np.ascontiguousarray(np.asarray(sequence, dtype=np.int64).reshape(-1, 2), dtype=np.int32)
+    w = int(_lib.pfa_twin_eval(int(n), off, adj, x.reshape(-1), len(x), n if bound is None else int(bound)))
+    if w < 0:
+        raise ValueError("the sequence does not contract the graph to one vertex")
+    return w
+
+
+def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+              books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Twin-width upper bound of a simple undirected graph on vertices 0 .. n - 1 (edges a k x 2 array; loops and repeats
+    are dropped), by a contraction sequence: contracting v into u leaves u adjacent to every neighbour of either, the
+    edge black to a vertex black to both and red otherwise; the width is the largest red degree met. Twins (equal open
+    or closed neighbourhoods) are contracted first. The cost is the decision form (treewidth()'s): the vertices over a
+    target one below the best width, summed over the steps. A greedy step draws TWIN_S vertices (each the lower degree
+    of two draws) and TWIN_C partners each (a neighbour, of two neighbours' neighbours the nearer in degree, or a near
+    twin: the nearest other on either side in an order by min-hashes of the neighbourhoods, GUTHM's idea, an import) and
+    contracts the pair adding the least excess over the target, each vertex's excess weighted by the times it went
+    over (cover()'s weights), then the least merged red degree. A kick steps back a log-uniform number of steps
+    from the first step over the target and re-solves a window (TWIN_WIN of kicks; the later steps replayed through
+    the merges made) or the suffix, accepted at a temperature (TWIN_TP of the cost). With TWIN_LANES fresh walks open
+    as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU (from the call), read inside every pass after the first. Returns (width, sequence): the sequence
+    (n - 1) x 2 (survivor, removed), its width checked by replay.
+    books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks".
+    """
+    t0 = time.process_time()
+    n = int(n)
+    _check_budget(num_steps, seed, cpu_limit)
+    off, adj = _twin_graph(n, edges)
+    if n == 1:
+        return 0, np.zeros((0, 2), dtype=np.int64)
+    hs, owns = [], []
+
+    def best(h):
+        bx = np.empty(2 * (n - 1), dtype=np.int32); return _lib.pfa_twin_best(h, bx), bx
+
+    def lane(k):   # a walk of seed + k * 2^32
+        h = _lib.pfa_twin_new(n, off, adj, int(seed) + (int(k) << 32), TWIN_S, TWIN_C, TWIN_WIN, TWIN_TP,
+                              t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        return _lane("twin", hs, owns, h, best, None, _lib.pfa_twin_take if k == 0 else None)
+
+    log = {}
+    first = lane(0)
+    w0, x0 = best(hs[0])
+    try:
+        e, x = _drive((float(w0), x0, int(_lib.pfa_twin_work(hs[0]))), first, int(num_steps), None, target=0.0,
+                      books=log, lanes=lane if TWIN_LANES else None, **_clock(TWIN_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_twin_books, ("kicks", "accepted", "bests", "work", "cut", "twins"))
+    finally:
+        for g in hs:
+            _lib.pfa_twin_free(g)
+    seq = np.ascontiguousarray(x, dtype=np.int32).reshape(-1, 2)
+    w = int(_lib.pfa_twin_eval(n, off, adj, seq.reshape(-1), len(seq), n))
+    if w != int(e):
+        raise RuntimeError(f"the best sequence has width {w}, the search's best {int(e)}")
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
+    return w, seq.astype(np.int64)
 
 
 TD_RMIN = 16            # the region move's least subtree; its size is drawn log-uniform from here to n
