@@ -1,0 +1,458 @@
+// University course timetabling with time patterns (ITC2019): each class takes one of its times (weeks and days as
+// bitsets, a start slot and a length, with a penalty) and one of its rooms (with a penalty), or no room when it lists
+// none. Two classes in one room never overlap and a room's unavailable times are never taken: these hold in every
+// state, and a class that cannot be placed stays unassigned at a large weight (the partial form). Distribution
+// constraints, hard or soft, are weighted penalties: the pairwise kinds count their violating pairs, the others
+// (MaxDays, MaxDayLoad, MaxBreaks, MaxBlock) are recomputed on the classes they hold; a hard one weighs CS_H a
+// violation. Students (sectioned before the walk) give each pair of classes a count; the pair costs it when the two
+// overlap or their gap is shorter than the travel between their rooms. Placing and lifting a class update every term,
+// so a move is applied, priced by the energy it leaves and undone when refused. The walk anneals over a class's time
+// (its room kept when free, else its free room of least penalty) or its room; insert-and-eject places the unassigned
+// (the place with the fewest classes in the way, which leave, tabu there for a while). The walk, its cycles and fold
+// are timetabling.c's. pfa_cs_*().
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "timetabling.c"
+
+#define CS_U 1000000L   // the weight of an unassigned class
+#define CS_H 10000L     // the weight of a hard distribution's violation
+
+enum { D_SAMESTART, D_SAMETIME, D_DIFFTIME, D_SAMEDAYS, D_DIFFDAYS, D_SAMEWEEKS, D_DIFFWEEKS, D_OVERLAP, D_NOTOVERLAP,
+       D_SAMEROOM, D_DIFFROOM, D_SAMEATT, D_PREC, D_WORKDAY, D_MINGAP, D_MAXDAYS, D_MAXDAYLOAD, D_MAXBREAKS, D_MAXBLOCK };
+
+typedef struct {
+    Tc c;
+    int n, R, W, D, maxt;                // classes, rooms, weeks, days, most times of a class
+    const int *toff, *td, *ts, *tl, *tpen, *roff, *rid, *rpen, *uoff, *ud, *us, *ul, *trav;
+    const uint64_t *tw, *uw;
+    int m; const int *dtype, *dreq, *dpen, *dp1, *dp2, *doff, *dmem;
+    const int *soff, *sj, *sw;           // student pairs: CSR over classes, counts
+    long wt, wr, wd, ws;
+    int *cdoff, *cd, *cdpos;             // constraints of each class and its place in them
+    int *ct, *cr;                        // time and room option of each class, -1 unassigned
+    int *rmoff, *rm, *rmn;               // classes in each room (capacity: the classes that list it)
+    int *rmpos;                          // a class's place in its room's list
+    long *dval;                          // a non-pairwise constraint's present violation count
+    long obj, hard;                      // the objective, hard violations
+    int *buf; int bufn;                  // intervals for blocks
+} CS;
+
+static inline long cs_energy(const CS *S) { return S->obj + CS_H * S->hard + CS_U * S->c.nun; }
+
+// option index -> its data
+#define TW(S, t) ((S)->tw[t])
+static inline int cs_end(const CS *S, int t) { return S->ts[t] + S->tl[t]; }
+static inline int cs_room(const CS *S, int i) { return S->cr[i] < 0 ? -1 : S->rid[S->cr[i]]; }
+static inline int cs_travel(const CS *S, int a, int b) { return a < 0 || b < 0 ? 0 : S->trav[a * S->R + b]; }
+static inline int cs_meet(const CS *S, int a, int b) { return (S->tw[a] & S->tw[b]) && (S->td[a] & S->td[b]); }
+static inline int cs_ovl(const CS *S, int a, int b) { return cs_meet(S, a, b) && S->ts[b] < cs_end(S, a) && S->ts[a] < cs_end(S, b); }
+static inline int lowbit64(uint64_t x) { return x ? __builtin_ctzll(x) : 64; }
+
+// the pair (i at time a, room ra; j at b, rb) violates constraint kind k; pi, pj: their places in its list
+static int cs_viol(const CS *S, int k, int a, int ra, int b, int rb, int pi, int pj, int p1) {
+    int ea = cs_end(S, a), eb = cs_end(S, b), sa = S->ts[a], sb = S->ts[b];
+    switch (k) {
+    case D_SAMESTART: return sa != sb;
+    case D_SAMETIME: return !((sa <= sb && eb <= ea) || (sb <= sa && ea <= eb));
+    case D_DIFFTIME: return !(ea <= sb || eb <= sa);
+    case D_SAMEDAYS: { int o = S->td[a] | S->td[b]; return !(o == S->td[a] || o == S->td[b]); }
+    case D_DIFFDAYS: return (S->td[a] & S->td[b]) != 0;
+    case D_SAMEWEEKS: { uint64_t o = S->tw[a] | S->tw[b]; return !(o == S->tw[a] || o == S->tw[b]); }
+    case D_DIFFWEEKS: return (S->tw[a] & S->tw[b]) != 0;
+    case D_OVERLAP: return !cs_ovl(S, a, b);
+    case D_NOTOVERLAP: return cs_ovl(S, a, b);
+    case D_SAMEROOM: return ra != rb;
+    case D_DIFFROOM: return ra == rb;
+    case D_SAMEATT: return cs_meet(S, a, b) && !(ea + cs_travel(S, ra, rb) <= sb || eb + cs_travel(S, rb, ra) <= sa);
+    case D_PREC: {
+        if (pi > pj) { int t = a; a = b; b = t; t = ea; ea = eb; eb = t; }
+        int wa = lowbit64(S->tw[a]), wb = lowbit64(S->tw[b]);
+        if (wa != wb) return wa > wb;
+        int da = __builtin_ctz(S->td[a] | 256), db = __builtin_ctz(S->td[b] | 256);
+        if (da != db) return da > db;
+        return ea > S->ts[b];
+    }
+    case D_WORKDAY: return cs_meet(S, a, b) && (ea > eb ? ea : eb) - (sa < sb ? sa : sb) > p1;
+    case D_MINGAP: return cs_meet(S, a, b) && !(ea + p1 <= sb || eb + p1 <= sa);
+    }
+    return 0;
+}
+
+static int cs_icmp(const void *x, const void *y) { const int *a = x, *b = y; return a[0] != b[0] ? a[0] - b[0] : a[1] - b[1]; }
+
+// a non-pairwise constraint's violations on its assigned classes
+static long cs_group(CS *S, int c) {
+    int k = S->dtype[c], p1 = S->dp1[c], p2 = S->dp2[c];
+    const int *M = S->dmem + S->doff[c]; int nm = S->doff[c + 1] - S->doff[c];
+    S->c.work += nm;
+    if (k == D_MAXDAYS) {
+        int o = 0;
+        for (int x = 0; x < nm; x++) if (S->ct[M[x]] >= 0) o |= S->td[S->ct[M[x]]];
+        int d = __builtin_popcount(o) - p1;
+        return d > 0 ? d : 0;
+    }
+    long v = 0;
+    if (S->bufn < 2 * nm) { S->bufn = 2 * nm + 8; S->buf = realloc(S->buf, sizeof(int) * S->bufn); }
+    for (int w = 0; w < S->W; w++)
+        for (int d = 0; d < S->D; d++) {
+            int q = 0;
+            for (int x = 0; x < nm; x++) {
+                int t = S->ct[M[x]];
+                if (t < 0 || !((S->tw[t] >> w) & 1) || !((S->td[t] >> d) & 1)) continue;
+                S->buf[2 * q] = S->ts[t]; S->buf[2 * q + 1] = cs_end(S, t); q++;
+            }
+            if (q == 0) continue;
+            S->c.work += q;
+            if (k == D_MAXDAYLOAD) {
+                long load = 0;
+                for (int x = 0; x < q; x++) load += S->buf[2 * x + 1] - S->buf[2 * x];
+                if (load > p1) v += load - p1;
+                continue;
+            }
+            qsort(S->buf, q, 2 * sizeof(int), cs_icmp);
+            int blocks = 0, bs = 0, be = -1, cnt = 0, same = 1;
+            for (int x = 0; x <= q; x++) {
+                if (x < q && cnt > 0 && S->buf[2 * x] <= be + p2) {   // gap of at most S: the same block
+                    if (S->buf[2 * x + 1] > be) be = S->buf[2 * x + 1];
+                    if (S->buf[2 * x] != bs) same = 0;
+                    cnt++; continue;
+                }
+                if (cnt > 0) {
+                    blocks++;
+                    if (k == D_MAXBLOCK && cnt > 1 && !same && be - bs > p1) v++;
+                }
+                if (x < q) { bs = S->buf[2 * x]; be = S->buf[2 * x + 1]; cnt = 1; same = 1; }
+            }
+            if (k == D_MAXBREAKS && blocks > p1 + 1) v += blocks - p1 - 1;
+        }
+    return v;
+}
+
+// the cost of a non-pairwise constraint at v violations: hard ones v x CS_H, soft ones the penalty x v over the weeks
+// for the per-day kinds
+static inline void cs_gcost(const CS *S, int c, long v, long *obj, long *hard) {
+    if (S->dreq[c]) { *hard += v; return; }
+    long p = (long)S->dpen[c] * v;
+    if (S->dtype[c] != D_MAXDAYS) p /= S->W;
+    *obj += S->wd * p;
+}
+
+// the terms of class i at its present place with the other assigned classes, added with sign sg
+static void cs_terms(CS *S, int i, int sg) {
+    int a = S->ct[i], ra = cs_room(S, i);
+    long o = S->wt * S->tpen[a] + (S->cr[i] >= 0 ? S->wr * S->rpen[S->cr[i]] : 0), h = 0;
+    for (int k = S->soff[i]; k < S->soff[i + 1]; k++) {
+        int j = S->sj[k], b = S->ct[j];
+        if (b >= 0 && cs_viol(S, D_SAMEATT, a, ra, b, cs_room(S, j), 0, 0, 0)) o += S->ws * S->sw[k];
+    }
+    S->c.work += 2 + S->soff[i + 1] - S->soff[i];
+    for (int k = S->cdoff[i]; k < S->cdoff[i + 1]; k++) {
+        int c = S->cd[k], pi = S->cdpos[k];
+        if (S->dtype[c] >= D_MAXDAYS) continue;
+        const int *M = S->dmem + S->doff[c]; int nm = S->doff[c + 1] - S->doff[c], v = 0;
+        for (int x = 0; x < nm; x++) {
+            int j = M[x], b = S->ct[j];
+            if (j == i || b < 0) continue;
+            v += cs_viol(S, S->dtype[c], a, ra, b, cs_room(S, j), pi, x, S->dp1[c]);
+        }
+        S->c.work += nm;
+        if (S->dreq[c]) h += v; else o += S->wd * S->dpen[c] * (long)v;
+    }
+    S->obj += sg * o; S->hard += sg * h;
+}
+
+static void cs_groups(CS *S, int i) {   // every non-pairwise constraint of i recomputed
+    for (int k = S->cdoff[i]; k < S->cdoff[i + 1]; k++) {
+        int c = S->cd[k];
+        if (S->dtype[c] < D_MAXDAYS) continue;
+        long v = cs_group(S, c), o = 0, h = 0;
+        cs_gcost(S, c, S->dval[c], &o, &h);
+        S->obj -= o; S->hard -= h; o = h = 0;
+        cs_gcost(S, c, v, &o, &h);
+        S->obj += o; S->hard += h;
+        S->dval[c] = v;
+    }
+}
+
+static void cs_put(void *h, int i, int t, int r) {
+    CS *S = h;
+    S->ct[i] = t; S->cr[i] = r;
+    if (r >= 0) { int q = S->rid[r]; S->rmpos[i] = S->rmn[q]; S->rm[S->rmoff[q] + S->rmn[q]++] = i; }
+    cs_terms(S, i, 1);
+    cs_groups(S, i);
+    tc_unlist(&S->c, i);
+}
+
+static void cs_lift(void *h, int i) {
+    CS *S = h;
+    cs_terms(S, i, -1);
+    int r = S->cr[i];
+    if (r >= 0) {
+        int q = S->rid[r], *L = S->rm + S->rmoff[q], k = S->rmpos[i], last = L[--S->rmn[q]];
+        L[k] = last; S->rmpos[last] = k;
+    }
+    S->ct[i] = -1; S->cr[i] = -1;
+    cs_groups(S, i);
+    tc_list(&S->c, i);
+}
+
+// time t in room option r is free of the room's unavailability and of the other classes there (skip: one to ignore)
+static int cs_fits(CS *S, int i, int t, int r, int skip) {
+    if (r < 0) return 1;
+    int q = S->rid[r];
+    for (int k = S->uoff[q]; k < S->uoff[q + 1]; k++)
+        if ((S->uw[k] & S->tw[t]) && (S->ud[k] & S->td[t]) && S->us[k] < cs_end(S, t) && S->ts[t] < S->us[k] + S->ul[k]) return 0;
+    const int *L = S->rm + S->rmoff[q];
+    S->c.work += 1 + S->rmn[q];
+    for (int k = 0; k < S->rmn[q]; k++) if (L[k] != i && L[k] != skip && cs_ovl(S, S->ct[L[k]], t)) return 0;
+    return 1;
+}
+
+static void cs_keep(void *h) { CS *S = h; tc_keep(&S->c, 1, cs_energy(S)); }
+
+// the free room of i at time t of least penalty, from a random start; -1 when none (or i lists no room: -2)
+static int cs_freeroom(CS *S, int i, int t) {
+    int n = S->roff[i + 1] - S->roff[i];
+    if (n == 0) return -2;
+    int best = -1, r0 = rng_below(&S->c.rng, n);
+    for (int k = 0; k < n; k++) {
+        int r = S->roff[i] + (r0 + k) % n;
+        if ((best < 0 || S->rpen[r] < S->rpen[best]) && cs_fits(S, i, t, r, -1)) best = r;
+    }
+    return best;
+}
+
+// a class to a drawn time (its room kept when free, else the free room of least penalty) or a drawn room
+static void cs_move(void *h) {
+    CS *S = h;
+    int i = rng_below(&S->c.rng, S->n);
+    if (S->ct[i] < 0) return;
+    int nt = S->toff[i + 1] - S->toff[i], nr = S->roff[i + 1] - S->roff[i], t = S->ct[i], r = S->cr[i];
+    int t2 = t, r2 = r;
+    if (nr < 2 || (nt > 1 && rng_below(&S->c.rng, 2))) {
+        if (nt < 2) return;
+        t2 = S->toff[i] + rng_below(&S->c.rng, nt);
+        if (t2 == t) return;
+    } else {
+        r2 = S->roff[i] + rng_below(&S->c.rng, nr);
+        if (r2 == r) return;
+    }
+    long e0 = cs_energy(S);
+    S->c.nlog = 0;
+    tc_lift_log(&S->c, i);
+    if (r2 >= 0 && !cs_fits(S, i, t2, r2, -1)) {
+        if (r2 != r) { tc_undo(&S->c); return; }
+        r2 = cs_freeroom(S, i, t2);
+        if (r2 < 0) { tc_undo(&S->c); return; }
+    }
+    tc_put_log(&S->c, i, t2, r2);
+    if (tc_accept(&S->c, cs_energy(S) - e0)) { S->c.accepted++; cs_keep(S); }
+    else tc_undo(&S->c);
+}
+
+// a class takes a drawn time in its room; the one class in its way there takes the class's old time when it has it
+static void cs_swap(void *h) {
+    CS *S = h;
+    int i = rng_below(&S->c.rng, S->n);
+    if (S->ct[i] < 0 || S->cr[i] < 0) { cs_move(h); return; }
+    int nt = S->toff[i + 1] - S->toff[i], t = S->ct[i], r = S->cr[i], q = S->rid[r];
+    if (nt < 2) return;
+    int t2 = S->toff[i] + rng_below(&S->c.rng, nt);
+    if (t2 == t) return;
+    const int *L = S->rm + S->rmoff[q];
+    int j = -1, nj = 0;
+    for (int k = 0; k < S->rmn[q]; k++) if (L[k] != i && cs_ovl(S, S->ct[L[k]], t2)) { j = L[k]; nj++; }
+    S->c.work += S->rmn[q];
+    if (nj != 1) return;
+    // j's time nearest i's old one in start among those meeting the same days and weeks
+    int tj = -1;
+    for (int b = S->toff[j]; b < S->toff[j + 1]; b++)
+        if (S->td[b] == S->td[t] && S->tw[b] == S->tw[t] && S->ts[b] == S->ts[t]) { tj = b; break; }
+    if (tj < 0) return;
+    int rj = S->cr[j];
+    long e0 = cs_energy(S);
+    S->c.nlog = 0;
+    tc_lift_log(&S->c, i); tc_lift_log(&S->c, j);
+    if (!cs_fits(S, i, t2, r, -1)) { tc_undo(&S->c); return; }
+    tc_put_log(&S->c, i, t2, r);
+    if (!cs_fits(S, j, tj, rj, -1)) { tc_undo(&S->c); return; }
+    tc_put_log(&S->c, j, tj, rj);
+    if (tc_accept(&S->c, cs_energy(S) - e0)) { S->c.accepted++; cs_keep(S); }
+    else tc_undo(&S->c);
+}
+
+// the place of i (unassigned) of least energy among those that fit, of a drawn sample of its times; 0 when none
+static int cs_place(CS *S, int i) {
+    int nt = S->toff[i + 1] - S->toff[i], bt = -1, br = -1; long be = 0;
+    int samp = nt < 32 ? nt : 32;
+    for (int s = 0; s < samp; s++) {
+        int t = S->toff[i] + (samp == nt ? s : rng_below(&S->c.rng, nt));
+        int r = cs_freeroom(S, i, t);
+        if (r == -1) continue;
+        if (r == -2) r = -1;
+        cs_put(S, i, t, r);
+        long e = cs_energy(S) * 64 + rng_below(&S->c.rng, 64);
+        cs_lift(S, i);
+        if (bt < 0 || e < be) { bt = t; br = r; be = e; }
+    }
+    if (bt < 0) return 0;
+    cs_put(S, i, bt, br);
+    return 1;
+}
+
+// insert-and-eject: an unassigned class into the (time, room) with the fewest classes in the way, which leave, tabu
+// at their times for a while; `iters` rounds or none left
+static void cs_eject(void *h, long iters) {
+    CS *S = h;
+    for (long it = 0; it < iters && S->c.nun > 0; it++) {
+        int i = S->c.un[rng_below(&S->c.rng, S->c.nun)];
+        if (cs_place(S, i)) continue;
+        int bt = -1, br = -1; long bd = 0;
+        for (int t = S->toff[i]; t < S->toff[i + 1]; t++) {
+            if (S->c.tabu[(long)i * S->maxt + t - S->toff[i]] > S->c.moves) continue;
+            for (int r = S->roff[i]; r < S->roff[i + 1]; r++) {
+                int q = S->rid[r], bad = 0, nc = 0;
+                for (int k = S->uoff[q]; k < S->uoff[q + 1] && !bad; k++)
+                    bad = (S->uw[k] & S->tw[t]) && (S->ud[k] & S->td[t]) && S->us[k] < cs_end(S, t) && S->ts[t] < S->us[k] + S->ul[k];
+                if (bad) continue;
+                const int *L = S->rm + S->rmoff[q];
+                for (int k = 0; k < S->rmn[q]; k++) nc += cs_ovl(S, S->ct[L[k]], t);
+                S->c.work += 1 + S->rmn[q];
+                long d = nc * 64L + rng_below(&S->c.rng, 64);
+                if (bt < 0 || d < bd) { bt = t; br = r; bd = d; }
+            }
+        }
+        S->c.moves++;
+        if (bt < 0) continue;
+        int q = S->rid[br];
+        for (int k = S->rmn[q] - 1; k >= 0; k--) {
+            int o = S->rm[S->rmoff[q] + k];
+            if (o < S->n && cs_ovl(S, S->ct[o], bt)) {
+                int to = S->ct[o] - S->toff[o];
+                cs_lift(S, o);
+                S->c.tabu[(long)o * S->maxt + to] = S->c.moves + 10 + rng_below(&S->c.rng, 10);
+                if (k > S->rmn[q]) k = S->rmn[q];
+            }
+        }
+        cs_put(S, i, bt, br);
+    }
+}
+
+static void cs_set(CS *S, const int *T, const int *Rm) {   // the timetable becomes (T, Rm); places that do not fit stay unassigned
+    for (int i = 0; i < S->n; i++) if (S->ct[i] >= 0) cs_lift(S, i);
+    for (int i = 0; i < S->n; i++) if (T[i] >= 0 && cs_fits(S, i, T[i], Rm[i], -1)) cs_put(S, i, T[i], Rm[i]);
+}
+
+static void cs_restore(void *h) { CS *S = h; cs_set(S, S->c.bp, S->c.br); }
+static double cs_search(void *h) { return cs_energy(h); }
+static long cs_book(void *h) { return cs_energy(h); }
+
+// the fold: a drawn half of the classes placed differently in (fp, fr) take those places (classes in the way lifted),
+// the lifted placed again by insert-and-eject
+static void cs_cross(void *h) {
+    CS *S = h;
+    const int *T = S->c.fp, *Rm = S->c.fr;
+    for (int i = 0; i < S->n; i++) {
+        if (T[i] < 0 || (T[i] == S->ct[i] && Rm[i] == S->cr[i]) || !rng_below(&S->c.rng, 2)) continue;
+        if (S->ct[i] >= 0) cs_lift(S, i);
+        if (Rm[i] >= 0) {
+            int q = S->rid[Rm[i]];
+            for (int k = S->rmn[q] - 1; k >= 0; k--) {
+                int o = S->rm[S->rmoff[q] + k];
+                if (cs_ovl(S, S->ct[o], T[i])) { cs_lift(S, o); if (k > S->rmn[q]) k = S->rmn[q]; }
+            }
+        }
+        if (cs_fits(S, i, T[i], Rm[i], -1)) cs_put(S, i, T[i], Rm[i]);
+    }
+    S->c.work += S->n;
+}
+
+void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw, const int *td, const int *ts,
+                 const int *tl, const int *tpen, const int *roff, const int *rid, const int *rpen, const int *uoff,
+                 const uint64_t *uw, const int *ud, const int *us, const int *ul, const int *trav, int m, const int *dtype,
+                 const int *dreq, const int *dpen, const int *dp1, const int *dp2, const int *doff, const int *dmem,
+                 const int *soff, const int *sj, const int *sw, const int *wts, uint64_t seed, double T0, double T1,
+                 double TR, double mix, long cycle) {
+    CS *S = calloc(1, sizeof(CS));
+    S->n = n; S->R = R; S->W = W; S->D = D;
+    S->toff = toff; S->tw = tw; S->td = td; S->ts = ts; S->tl = tl; S->tpen = tpen; S->roff = roff; S->rid = rid; S->rpen = rpen;
+    S->uoff = uoff; S->uw = uw; S->ud = ud; S->us = us; S->ul = ul; S->trav = trav;
+    S->m = m; S->dtype = dtype; S->dreq = dreq; S->dpen = dpen; S->dp1 = dp1; S->dp2 = dp2; S->doff = doff; S->dmem = dmem;
+    S->soff = soff; S->sj = sj; S->sw = sw;
+    S->wt = wts[0]; S->wr = wts[1]; S->wd = wts[2]; S->ws = wts[3];
+    S->maxt = 1;
+    for (int i = 0; i < n; i++) if (toff[i + 1] - toff[i] > S->maxt) S->maxt = toff[i + 1] - toff[i];
+    long ws = S->wt + S->wr + S->wd + S->ws;
+    tc_init(&S->c, n, 1, seed, T0 * ws, T1 * ws, TR * ws, mix, cycle);
+    S->c.put = cs_put; S->c.lift = cs_lift; S->c.keep = cs_keep; S->c.restore = cs_restore; S->c.cross = cs_cross;
+    S->c.eject = cs_eject; S->c.move = cs_move; S->c.move2 = cs_swap; S->c.search = cs_search; S->c.book = cs_book;
+    S->cdoff = calloc(n + 1, sizeof(int));
+    for (int k = 0; k < doff[m]; k++) S->cdoff[dmem[k] + 1]++;
+    for (int i = 0; i < n; i++) S->cdoff[i + 1] += S->cdoff[i];
+    S->cd = malloc(sizeof(int) * (doff[m] + 1)); S->cdpos = malloc(sizeof(int) * (doff[m] + 1));
+    int *fill = calloc(n, sizeof(int));
+    for (int c = 0; c < m; c++)
+        for (int k = doff[c]; k < doff[c + 1]; k++) { int i = dmem[k], at = S->cdoff[i] + fill[i]++; S->cd[at] = c; S->cdpos[at] = k - doff[c]; }
+    S->rmoff = calloc(R + 1, sizeof(int)); S->rmn = calloc(R, sizeof(int));
+    for (int i = 0; i < n; i++) {   // a room's list holds at most the classes that list it
+        for (int r = roff[i]; r < roff[i + 1]; r++) fill[rid[r]] = 0;
+        for (int r = roff[i]; r < roff[i + 1]; r++) if (!fill[rid[r]]) { fill[rid[r]] = 1; S->rmoff[rid[r] + 1]++; }
+    }
+    free(fill);
+    for (int q = 0; q < R; q++) S->rmoff[q + 1] += S->rmoff[q];
+    S->rm = malloc(sizeof(int) * (S->rmoff[R] + 1)); S->rmpos = malloc(sizeof(int) * n);
+    S->dval = calloc(m + 1, sizeof(long));
+    S->ct = malloc(sizeof(int) * n); S->cr = malloc(sizeof(int) * n);
+    tc_items(&S->c, n, S->ct, S->cr, S->maxt);
+    // the greedy start: classes with the fewest times first, each at its place of least energy
+    int *ord = malloc(sizeof(int) * n);
+    for (int i = 0; i < n; i++) ord[i] = i;
+    for (int i = 1; i < n; i++) {   // insertion by (times x rooms), random ties by the drawn key
+        int x = ord[i], j = i; long kx = (long)(toff[x + 1] - toff[x]) * (roff[x + 1] - roff[x] + 1);
+        while (j > 0 && (long)(toff[ord[j - 1] + 1] - toff[ord[j - 1]]) * (roff[ord[j - 1] + 1] - roff[ord[j - 1]] + 1) > kx) { ord[j] = ord[j - 1]; j--; }
+        ord[j] = x;
+    }
+    for (int k = 0; k < n; k++) cs_place(S, ord[k]);
+    free(ord);
+    S->c.beste = CS_U * (n + 1);
+    cs_eject(S, 200L * n);
+    cs_keep(S);
+    return S;
+}
+
+void pfa_cs_free(void *h) {
+    CS *S = h;
+    free(S->cdoff); free(S->cd); free(S->cdpos); free(S->rmoff); free(S->rm); free(S->rmn); free(S->rmpos); free(S->dval);
+    free(S->ct); free(S->cr); free(S->buf);
+    tc_free(&S->c); free(S);
+}
+
+// the walk restarted from the timetable (T, Rm): places that do not fit unassigned, then insert-and-eject; it is the best
+void pfa_cs_load(void *h, const int *T, const int *Rm) {
+    CS *S = h;
+    cs_set(S, T, Rm);
+    cs_eject(S, 200L * S->n);
+    S->c.beste = CS_U * (S->n + 2);
+    cs_keep(S);
+}
+
+long pfa_cs_work(void *h) { return ((Tc *)h)->work; }
+void pfa_cs_books(void *h, int64_t *out) { tc_books(h, out); }
+long pfa_cs_best(void *h, int *T, int *Rm) { return tc_best(h, T, Rm); }
+long pfa_cs_slice(void *h, long left) { return tc_slice(h, left); }
+int pfa_cs_fold(void *h, const int *T, const int *Rm, long left) { return tc_fold(h, T, Rm, left); }
+
+// a timetable's terms recomputed from empty: out = objective, hard violations, unassigned, room clashes; and the parts
+// (time, room, distribution, student) unweighted
+void pfa_cs_check(void *h, const int *T, const int *Rm, int64_t *out) {
+    CS *S = h;
+    for (int i = 0; i < S->n; i++) if (S->ct[i] >= 0) cs_lift(S, i);
+    long clash = 0;
+    for (int i = 0; i < S->n; i++) {
+        if (T[i] < 0) continue;
+        if (!cs_fits(S, i, T[i], Rm[i], -1)) clash++;
+        cs_put(S, i, T[i], Rm[i]);
+    }
+    out[0] = S->obj; out[1] = S->hard; out[2] = S->c.nun; out[3] = clash;
+}

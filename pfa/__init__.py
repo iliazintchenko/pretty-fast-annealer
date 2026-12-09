@@ -18,6 +18,7 @@ from .anneal import (
     dfvs,
     fvs,
     dom,
+    courses,
     exams,
     fjsp,
     flowshop,

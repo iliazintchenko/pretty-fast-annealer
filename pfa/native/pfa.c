@@ -59,6 +59,7 @@
 //   roster.c               nurse rostering (INRC-II, static): annealing over day changes and block swaps, pfa_ro_*()
 //   exams.c                examination timetabling (ITC2007 track 1): annealing over group moves, room moves and Kempe chains, pfa_ex_*()
 //   timetable.c            course timetabling (ITC2007 CB-CTT): annealing over moves, swaps and Kempe chains, the fold, pfa_tt_*()
+//   courses.c              course timetabling with time patterns (ITC2019): annealing over time and room moves, pfa_cs_*()
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
 //   cflp.c                 capacitated facility location: single-source assignment tabu search, pfa_cflp_*(); multi-source open-set search over exact transportation, pfa_cflms_*()
 //   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
@@ -253,6 +254,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "timetable.c"
 #include "exams.c"
 #include "roster.c"
+#include "courses.c"
 #include "uflp.c"
 #include "cflp.c"
 #include "steiner.c"

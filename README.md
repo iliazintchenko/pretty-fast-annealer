@@ -516,6 +516,12 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 `pfa.from_binary(couplings, fields, offset)` converts 0/1 variables to spins, and
 `pfa.energy(state, couplings, fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. The other functions:
 
+- `pfa.courses(nr_days, nr_weeks, weights, times, rooms, travel, unavailable, distributions, courses_, parent, limit,
+  enrolment, *, num_steps, seed, cpu_limit, books)`: university course timetabling with time patterns (ITC2019): each
+  class takes one of its times (week and day bitsets, start, length) and rooms; rooms never double-booked, an
+  unplaceable class unassigned and placed by insert-and-eject; hard and soft distributions as weighted penalties in
+  the move pricing; student pairs first at their expected counts (sections spread), then the students sectioned
+  against the walk's best and their pairs priced; `timetable()`'s walk and loop.
 - `pfa.exams(students, durations, period_days, period_durations, room_capacities, *, ...)`: examination timetabling
   (ITC2007 track 1): `timetable()`'s machinery with period constraints (after, exclusion, coincidence), room-exclusive
   exams and the track's soft terms; coinciding exams move together.

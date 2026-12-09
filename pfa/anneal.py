@@ -8326,6 +8326,237 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     return pen, bp.astype(np.int64), br.astype(np.int64)
 
 
+CS_T0 = 0.5             # the first annealing cycle's temperature at its start and end (units of the four weights' sum)
+CS_T1 = 0.005
+CS_TR = 0.05            # a later cycle's start, from the walk's best; each cycle twice as long as the one before
+CS_CYCLE = 0.2          # the first cycle's length, a share of the budget (as TT_CYCLE)
+CS_SWAP = 0.2           # the share of moves taking a time held in the class's room, its holder to the old time
+CS_FOLD = 1             # 1: each lane also holds the fold with the run's best; 0: the annealing alone
+CS_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
+CS_UNIT = 2e7           # counted work in the loop's nominal second
+CS_PASSES = 3           # passes over the students at each sectioning against the best
+CS_PHASES = (0.4, 0.7, 1.0)   # the budget's shares at which the students are sectioned again against the best
+CS_EXPECT = 10          # the first phase weighs student pairs at their expected counts in this unit
+_CS_KINDS = ("SameStart", "SameTime", "DifferentTime", "SameDays", "DifferentDays", "SameWeeks", "DifferentWeeks", "Overlap",
+             "NotOverlap", "SameRoom", "DifferentRoom", "SameAttendees", "Precedence", "WorkDay", "MinGap", "MaxDays",
+             "MaxDayLoad", "MaxBreaks", "MaxBlock")
+_CS_DATA = [_I] * 4 + [_i32, _u64] + [_i32] * 8 + [_u64] + [_i32] * 4 + [_I] + [_i32] * 7 + [_i32] * 4
+_bind("cs", ("new", _CS_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", [_V, _i32, _i32, _i64], None),
+      ("load", [_V, _i32, _i32], None))
+
+
+def _cs_section(courses, parent, limit, enrol, rng, conf=None, prev=None):
+    """Each student's courses sectioned in a random order of students: per course the configuration, then subpart by
+    subpart (parents first) the class whose parent is taken, of fewest conflicts (conf, a class x class table) with the
+    student's other classes, then most seats left. With prev (the sections before) each student's seats are freed and
+    the new sections kept only when they conflict less."""
+    n = len(parent)
+    depth = np.zeros(n, dtype=np.int64)
+    for i in range(n):
+        j = parent[i]
+        while j >= 0:
+            depth[i] += 1; j = parent[j]
+    owner = np.zeros(n, dtype=np.int64)
+    for c, cfgs in enumerate(courses):
+        for cf in cfgs:
+            for sp in cf: owner[sp] = c
+    left = np.asarray(limit, dtype=np.int64).copy()
+    out = [np.zeros(0, dtype=np.int64)] * len(enrol) if prev is None else list(prev)
+    for cl in out: left[cl] -= 1
+    cost = (lambda X: 0) if conf is None else (lambda X: int(conf[np.ix_(X, X)].sum()) // 2)
+    for s in rng.permutation(len(enrol)):
+        old = out[s]
+        left[old] += 1
+        base = list(old)
+        for c in enrol[s]:
+            base = [x for x in base if owner[x] != c]
+            best = None
+            for cf in courses[c]:
+                chosen, sc = [], 0
+                for sp in sorted(cf, key=lambda sp: int(depth[sp].min())):
+                    ok = np.array([x for x in sp if parent[x] < 0 or parent[x] in chosen] or list(sp), dtype=np.int64)
+                    on = np.array(base + chosen, dtype=np.int64)
+                    hit = conf[np.ix_(ok, on)].sum(1) if conf is not None and on.size else np.zeros(len(ok))
+                    key = np.lexsort((rng.random(len(ok)), -left[ok], hit, left[ok] <= 0))
+                    x = int(ok[key[0]]); chosen.append(x); sc += int(hit[key[0]]) + 1000 * int(left[x] <= 0)
+                if best is None or sc < best[0]: best = (sc, chosen)
+            base += best[1]
+        new = np.array(sorted(base), dtype=np.int64)
+        out[s] = new if prev is None or cost(new) < cost(old) else old
+        left[out[s]] -= 1
+    return out
+
+
+def _cs_conflicts(T, Rm, travel, t, r):
+    """The class x class table of student conflicts at times t, rooms r (option rows; r -1: no room)."""
+    w, d, s = T[t, 0].astype(np.uint64), T[t, 1], T[t, 2]
+    e = s + T[t, 3]
+    R = travel.shape[0]
+    q = np.where(r >= 0, Rm[np.maximum(r, 0), 0], R)
+    tp = np.zeros((R + 1, R + 1), dtype=np.int64); tp[:R, :R] = travel
+    tr = tp[np.ix_(q, q)]
+    c = ((w[:, None] & w[None, :]) != 0) & ((d[:, None] & d[None, :]) != 0)
+    c &= ~((e[:, None] + tr <= s[None, :]) | (e[None, :] + tr.T <= s[:, None]))
+    np.fill_diagonal(c, False)
+    return c
+
+
+def _cs_expected(courses, parent, limit, enrol, K):
+    """Student pairs at their expected counts times K (rounded, zeros dropped) when each student of a course takes a
+    configuration and a class of each subpart in proportion to the seats: a pair of classes of two courses N p_i p_j
+    for N students taking both, a class and its ancestor N p_i, other classes of one configuration N p_i p_j / q."""
+    n = len(parent)
+    lim = np.maximum(np.asarray(limit, dtype=np.float64), 1e-9)
+    p, cls, qs = np.zeros(n), [], []
+    for cfgs in courses:
+        cap = np.array([min(lim[sp].sum() for sp in cf) for cf in cfgs])
+        q = cap / cap.sum()
+        for k, cf in enumerate(cfgs):
+            for sp in cf: p[sp] = q[k] * lim[sp] / lim[sp].sum()
+        cls.append(np.concatenate([np.concatenate(cf) for cf in cfgs]).astype(np.int64)); qs.append(q)
+    anc = [set() for _ in range(n)]
+    for i in range(n):
+        j = parent[i]
+        while j >= 0:
+            anc[i].add(j); j = parent[j]
+    both, one = {}, {}
+    for cs in enrol:
+        cs = sorted(set(cs))
+        for a in range(len(cs)):
+            one[cs[a]] = one.get(cs[a], 0) + 1
+            for b in range(a + 1, len(cs)): both[(cs[a], cs[b])] = both.get((cs[a], cs[b]), 0) + 1
+    I, J, Wt = [], [], []
+    for (a, b), N in both.items():
+        x, y = cls[a], cls[b]
+        I.append(np.repeat(x, len(y))); J.append(np.tile(y, len(x))); Wt.append(N * np.outer(p[x], p[y]).ravel())
+    for c, N in one.items():
+        for k, cf in enumerate(courses[c]):
+            for s1 in range(len(cf)):
+                for s2 in range(s1 + 1, len(cf)):
+                    for i in cf[s1]:
+                        for j in cf[s2]:
+                            w = p[i] if j in anc[i] else p[j] if i in anc[j] else p[i] * p[j] / qs[c][k]
+                            I.append(np.array([i])); J.append(np.array([j])); Wt.append(np.array([N * w]))
+    I, J, Wt = (np.concatenate(v) if v else np.zeros(0) for v in (I, J, Wt))
+    w = np.rint(Wt * K).astype(np.int64)
+    keep = w > 0
+    I, J, w = np.concatenate((I[keep], J[keep])), np.concatenate((J[keep], I[keep])), np.concatenate((w[keep], w[keep]))
+    o = np.lexsort((J, I))
+    I, J, w = I[o].astype(np.int64), J[o].astype(np.int64), w[o]
+    k = np.ones(len(I), dtype=bool); k[1:] = (I[1:] != I[:-1]) | (J[1:] != J[:-1])
+    g = np.cumsum(k) - 1
+    s = np.zeros(int(k.sum()), dtype=np.int64); np.add.at(s, g, w)
+    I, J = I[k], J[k]
+    return [np.stack((J[I == i], s[I == i]), axis=1) for i in range(n)]
+
+
+def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavailable, distributions, courses_, parent, limit,
+            enrolment, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
+    """
+    University course timetabling with time patterns (ITC2019). Class i takes one of times[i], rows (weeks, days, start,
+    length, penalty) with weeks and days as bitsets (bit k: week or day k), start and length in slots, and one of
+    rooms[i], rows (room, penalty), or no room when rooms[i] is empty. travel: rooms x rooms slots; unavailable[q]: rows
+    (weeks, days, start, length) room q cannot be used. distributions: (kind, required, penalty, classes, params) with
+    kind one of the ITC2019 names (WorkDay, MinGap: params (S,) / (G,); MaxDays (D,); MaxDayLoad (S,); MaxBreaks (R, S);
+    MaxBlock (M, S)). courses_[c]: configurations, each a list of subparts, each an array of classes; parent[i] a class
+    or -1; limit[i] its seats; enrolment[s] the courses of student s. Hard: one class a room and time (overlap: shared
+    week and day, intersecting slots), no room at an unavailable time, every required distribution. Minimised: weights
+    (time, room, distribution, student) times the penalties of the times and rooms taken, the soft distributions'
+    penalties (pairwise kinds per violating pair; MaxDayLoad, MaxBreaks, MaxBlock per violation over the weeks, rounded
+    down) and the students' conflicts (pairs of their classes that overlap or are closer than the travel between rooms).
+    The walk's first phase weighs student pairs at their expected counts (_cs_expected: each student of a course in a
+    configuration and classes in proportion to the seats), so parallel sections spread; at each share CS_PHASES of the
+    budget the students are sectioned against the best (seats permitting, CS_PASSES passes, _cs_section) and the walk
+    continues from that best with their pairs. The walk (courses.c on
+    timetabling.c) keeps rooms free of overlaps, leaves an unplaceable class unassigned at a large weight and places it
+    by insert-and-eject, weighs a hard distribution's violation at a large weight, and anneals over a class's time or
+    room and, with share CS_SWAP, a time taken from the one class in its way in the room, which takes the old time;
+    cycles, the fold and lanes as timetable()'s. Returns (cost, time, room, sections): the option chosen per class (room -1: none), the classes of
+    each student; raises when no feasible timetable is found. books as timetable()'s.
+    """
+    n, R = len(times), int(np.asarray(travel).shape[0])
+    rng = np.random.default_rng(seed)
+    par = np.asarray(parent, dtype=np.int64)
+    secs = _cs_section(courses_, par, limit, enrolment, rng)
+    T = [np.asarray(t, dtype=np.int64).reshape(-1, 5) for t in times]
+    Rm = [np.asarray(r, dtype=np.int64).reshape(-1, 2) for r in rooms]
+    U = [np.asarray(u, dtype=np.int64).reshape(-1, 4) for u in unavailable]
+    if any(t.shape[0] == 0 for t in T):
+        raise ValueError("every class needs a time")
+    off = lambda parts: np.ascontiguousarray(np.concatenate(([0], np.cumsum([len(p) for p in parts]))), dtype=np.int32)
+    cat = lambda parts, col, dt=np.int32: np.ascontiguousarray(np.concatenate([p[:, col] for p in parts] + [np.zeros(0, np.int64)]).astype(dt))
+    kinds = {k: i for i, k in enumerate(_CS_KINDS)}
+    dist = [d for d in distributions if len(d[3]) > 1 or kinds[d[0]] >= kinds["MaxDays"]]
+    p1 = [int(d[4][0]) if len(d[4]) else 0 for d in dist]
+    p2 = [int(d[4][1]) if d[0] in ("MaxBreaks", "MaxBlock") else 0 for d in dist]
+    i32 = lambda v: np.ascontiguousarray(np.asarray(v, dtype=np.int64).astype(np.int32).reshape(-1))
+    fixed = (n, R, int(nr_weeks), int(nr_days), off(T), cat(T, 0, np.uint64), cat(T, 1), cat(T, 2), cat(T, 3), cat(T, 4),
+             off(Rm), cat(Rm, 0), cat(Rm, 1), off(U), cat(U, 0, np.uint64), cat(U, 1), cat(U, 2), cat(U, 3),
+             i32(travel), len(dist), i32([kinds[d[0]] for d in dist]), i32([bool(d[1]) for d in dist]),
+             i32([d[2] or 0 for d in dist]), i32(p1), i32(p2), off([d[3] for d in dist]),
+             i32(np.concatenate([np.asarray(d[3], dtype=np.int64) for d in dist] + [np.zeros(0, np.int64)])))
+    Tall, Rall = np.concatenate(T), np.concatenate(Rm + [np.zeros((0, 2), np.int64)])
+    trav = np.asarray(travel, dtype=np.int64)
+
+    def expected():   # the first phase's student pairs at their expected counts, the other weights in that unit
+        S = _cs_expected(courses_, par, limit, enrolment, CS_EXPECT)
+        w = np.asarray(weights, dtype=np.int64) * np.array([CS_EXPECT] * 3 + [1])
+        return fixed + (off(S), cat(S, 0), cat(S, 1), i32(w))
+
+    def students(secs):   # the student pairs' CSR and counts, then the weights
+        pairs = {}
+        for cl in secs:
+            for a in range(len(cl)):
+                for b in range(a + 1, len(cl)):
+                    k = (int(cl[a]), int(cl[b])); pairs[k] = pairs.get(k, 0) + 1
+        adj = [[] for _ in range(n)]
+        for (a, b), w in pairs.items():
+            adj[a].append((b, w)); adj[b].append((a, w))
+        S = [np.array(sorted(x), dtype=np.int64).reshape(-1, 2) for x in adj]
+        return fixed + (off(S), cat(S, 0), cat(S, 1), i32(weights))
+
+    _check_budget(num_steps, seed, cpu_limit)
+    horizon = min(int(num_steps), int(cpu_limit * CS_UNIT)) if cpu_limit > 0 else int(num_steps)
+    t0 = time.process_time()
+    x, log, walks, done = None, {}, [], 0.0
+    for frac in CS_PHASES:   # walks on fixed sections, the students sectioned again against each phase's best
+        data, hs, owns = students(secs) if x is not None else expected(), [], []
+
+        def lane(k, data=data, hs=hs, owns=owns, x0=x):
+            h = _lib.pfa_cs_new(*data, int(seed) + (int(k) << 32), CS_T0, CS_T1, CS_TR, CS_SWAP, max(1, int(CS_CYCLE * horizon)))
+            if k == 0 and x0 is not None:
+                _lib.pfa_cs_load(h, x0[0], x0[1])
+            return _lane("cs", hs, owns, h, _tt_best("cs", n), _tt_fold("cs") if CS_FOLD else None)
+
+        try:
+            h0 = lane(0)
+            e, x = _tt_best("cs", n)(hs[0])
+            e, x = _drive((float(e), x, int(_lib.pfa_cs_work(hs[0]))), h0, max(1, int(num_steps * (frac - done))), None,
+                          target=0.0, books=log, lanes=lane if CS_LANES else None, **_clock(CS_UNIT, cpu_limit * frac, t0))
+            walks += _walk_books(hs, _lib.pfa_cs_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
+        finally:
+            for g in hs:
+                _lib.pfa_cs_free(g)
+        done = frac
+        conf = _cs_conflicts(Tall, Rall, trav, x[0], x[1])
+        for _ in range(CS_PASSES):
+            secs = _cs_section(courses_, par, limit, enrolment, rng, conf, secs)
+    bt, br = x
+    data = students(secs)   # held while the walk reads it
+    h = _lib.pfa_cs_new(*data, 1, 1.0, 1.0, 1.0, 0.0, 1)
+    chk = np.zeros(4, dtype=np.int64)
+    _lib.pfa_cs_check(h, bt, br, chk)
+    _lib.pfa_cs_free(h)
+    if chk[1] or chk[2] or chk[3]:
+        raise RuntimeError(f"no feasible timetable found: {chk[2]} classes unplaced, {chk[1]} hard violations, {chk[3]} clashes")
+    tidx = bt.astype(np.int64) - off(T)[:-1]
+    ridx = np.where(br >= 0, br.astype(np.int64) - off(Rm)[:-1], -1)
+    if books is not None:
+        books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
+    return int(chk[0]), tidx, ridx, secs
+
+
 EX_T0 = 1.0             # the first annealing cycle's temperature at its start and end, in units of the mean rise of a sample
 EX_T1 = 0.01            # of refused moves from the start
 EX_TR = 0.1             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
