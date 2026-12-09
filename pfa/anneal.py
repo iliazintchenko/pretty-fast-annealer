@@ -11598,17 +11598,15 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     distinct values. The problem is solved as a sequence of decision versions: at radius r, a set cover whose rows are the
     users and whose columns are the facilities within r, with exactly p columns. setcover()'s exchange (setcover_swap.c:
     weighted rows, Root's joint pair move) runs on it at p columns, a step that leaves as many rows uncovered bumping every
-    uncovered row's weight; at a cover the radius drops to one rank below the cover's own, the rows rebuilt, weights and
-    columns kept. A walk starts from the farthest-first traversal (Gonzalez's 2-approximation) from a random facility and
-    ends when the radius is below the largest of the users' least distances, which proves its best optimal.
-    It runs under the one loop in lanes, as locate: a fresh walk (own seed) opens when the newest has gone as long without
-    a fall as it took to reach its last one, while the table has room. num_steps: the budget in counted work over all
-    lanes; a run is a function of the seed and the budget. The loop's nominal second is PCEN_UNIT x n x m of it. cpu_limit
-    > 0 also ends the run after that many seconds of process CPU. target: ends the run at the end of the slice in which
-    the radius is at most it.
+    uncovered row's weight; at a cover the radius drops to one rank below the cover's own, the rows rebuilt, every
+    weight back to its first, the columns kept. One walk, from the farthest-first traversal (Gonzalez's 2-approximation)
+    from a random facility, under the one loop; it ends when the radius is below the largest of the users' least
+    distances, which proves its best optimal. num_steps: the budget in counted work; a run is a function of the seed and
+    the budget. The loop's nominal second is PCEN_UNIT x n x m of it. cpu_limit > 0 also ends the run after that many
+    seconds of process CPU. target: ends the run at the end of the slice in which the radius is at most it.
     Returns (radius, open): open one 0/1 per facility, p of them 1, the radius recomputed from costs. books, a dict when
-    given, gets "spent", "log" ((work, rank or integer radius) at each fall), "lanes", "walks" (steps, covers, bumps, fallback steps per
-    walk) and "optimal" (the radius is the lower bound).
+    given, gets "spent", "log" ((work, rank or integer radius) at each fall), "walk" (steps, covers, bumps, fallback
+    steps, work) and "optimal" (the radius is the lower bound).
     """
     c = np.asarray(costs)
     if c.ndim != 2 or c.shape[0] < 1 or c.shape[1] < 1:
@@ -11639,36 +11637,25 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
         stop = lb
     else:
         stop = max(lb, int(np.floor(target)) if vals is None else int(np.searchsorted(vals, float(target), side="right")) - 1)
-    hs = []
+    h = _lib.pfa_pcen_new(n, m, R, ordU, ordF, int(p), lb, int(seed))
 
-    def lanes(k):
-        h = _lib.pfa_pcen_new(n, m, R, ordU, ordF, int(p), lb, int(seed) + (int(k) << 32))
-        hs.append(h)
-        own = [np.inf]
-
-        def go(e, x, rng, left):
-            w0 = _lib.pfa_pcen_work(h)
-            b = float(_lib.pfa_pcen_slice(h, max(1, int(left))))
-            own[0] = min(own[0], b)
-            work = max(1, int(_lib.pfa_pcen_work(h) - w0))
-            if b < e:
-                x = np.zeros(n, dtype=np.uint8); _lib.pfa_pcen_best(h, x)
-                return b, x, work
-            return e, x, work
-
-        return [_Move(go, cut=True, own=lambda: own[0])]
+    def go(e, x, rng, left):
+        w0 = _lib.pfa_pcen_work(h)
+        b = float(_lib.pfa_pcen_slice(h, max(1, int(left))))
+        work = max(1, int(_lib.pfa_pcen_work(h) - w0))
+        if b < e:
+            x = np.zeros(n, dtype=np.uint8); _lib.pfa_pcen_best(h, x)
+            return b, x, work
+        return e, x, work
 
     out = {}
     try:
-        e, x = _drive((np.inf, None, 0), lanes(0), int(num_steps), None, target=float(stop), books=out, lanes=lanes,
+        e, x = _drive((np.inf, None, 0), [_Move(go, cut=True)], int(num_steps), None, target=float(stop), books=out,
                       **_clock(PCEN_UNIT * n * m, cpu_limit, t0))
-        walks = []
-        for h in hs:
-            b6 = np.zeros(6, dtype=np.int64); _lib.pfa_pcen_books(h, b6)
-            walks.append(dict(steps=int(b6[0]), covers=int(b6[1]), bumps=int(b6[2]), fallback=int(b6[3]), work=int(b6[5])))
+        b6 = np.zeros(6, dtype=np.int64); _lib.pfa_pcen_books(h, b6)
+        walk = dict(steps=int(b6[0]), covers=int(b6[1]), bumps=int(b6[2]), fallback=int(b6[3]), work=int(b6[5]))
     finally:
-        for h in hs:
-            _lib.pfa_pcen_free(h)
+        _lib.pfa_pcen_free(h)
     x = x.astype(np.int64)
     if int(x.sum()) != int(p):
         raise RuntimeError(f"the best set has {int(x.sum())} open, not p = {p}")
@@ -11677,7 +11664,7 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     if radius != found:
         raise RuntimeError(f"the best set's radius is {radius}, the search's {found}")
     if books is not None:
-        books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"), walks=walks, optimal=int(e) == lb)
+        books.update(spent=out["spent"], log=out["log"], walk=walk, optimal=int(e) == lb)
     return radius.item(), x
 
 
@@ -11694,7 +11681,8 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
     new set's least, the graph grows by the pairs up to it (the pairs sorted by rank once, so the graph is a prefix
     and the edges' weights carry over), the state kept. A walk starts from the farthest-first set from a random item;
     it ends at the bound (the m-th largest over the items of each one's (m-1)-th largest rank), which proves its best.
-    Lanes, the loop's clock and cpu_limit as pcenter(); MAXMIN_UNIT counted work is the loop's nominal second.
+    Lanes as locate()'s, the loop's clock and cpu_limit as pcenter()'s; MAXMIN_UNIT counted work is the loop's nominal
+    second.
     target: ends the run at the end of the slice in which the least distance is at least it.
     Returns (least distance, chosen): chosen one 0/1 per item, m of them 1, the distance recomputed from dist. books, a
     dict when given, gets "spent", "log" ((work, -rank) at each rise), "lanes", "walks" (covers found, steps per walk)

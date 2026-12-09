@@ -2,7 +2,8 @@
 // a facility a column, and the column covers the row when their rank is at most r. setcover_swap.c's exchange (weighted rows,
 // Root's joint pair move) runs on it with exactly p columns in C, a step that leaves as many rows uncovered bumping every
 // uncovered row (setcover's bumps one); when no row is uncovered, the state's own radius is read, recorded, and r drops to one
-// rank below it, the rows and columns rebuilt as prefixes of each one's list sorted by rank, the weights and the columns kept.
+// rank below it, the rows and columns rebuilt as prefixes of each one's list sorted by rank, every weight back to SCS_W0, the
+// columns kept.
 // The start is the farthest-first traversal (Gonzalez): from a random facility, the facility nearest to the user farthest from
 // the open ones, p times. A walk ends at r below lb (the largest of the users' least ranks), which proves its best optimal. Work is counted in common.c's units (scs_* count their own), so a walk is a function of its seed and its budget.
 #include <stdint.h>
@@ -64,6 +65,7 @@ static void pc_down(Pcen *P) {   // C covers at r: record it, one rank below its
     P->r = obj - 1;
     if (P->r < P->lb) { P->done = 1; return; }
     pc_build(P);
+    for (int j = 0; j < P->m; j++) S->w[j] = SCS_W0;
     scs_rescore(S);
 }
 

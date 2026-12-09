@@ -794,7 +794,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.pcenter(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the p-center, the least largest distance from
   a user to its nearest of exactly `p` open facilities, and the open set; distances read as ranks. Decision versions:
   at a radius, setcover()'s exchange (weighted rows, Root's joint pair move) at exactly `p` columns, every uncovered
-  row bumped, the radius lowered at each cover; lanes as `locate()`'s.
+  row bumped, the radius lowered at each cover, the weights reset; one walk (lanes of fresh walks split the time a
+  critical radius needs).
 - `pfa.maxmin(dist, m, *, num_steps, seed, cpu_limit, target, books)`: max-min diversity, the greatest least distance
   between `m` chosen of n items, and the chosen set; distances read as ranks. Decision versions as `pcenter()`'s: the
   pairs at or below the best's least rank form a conflict graph, `cover()`'s exchange (NuMVC's, weighted edges) seeks
