@@ -601,9 +601,12 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   `fleet` one row per type (capacity, fixed cost, number available or 0 for unlimited, optional cost per unit of
   length). Each route carries its vehicle as `mdvrp()`'s routes carry depots; the moves price its capacity, its fixed
   cost and its rate, a move exchanges two routes' vehicles, Split picks each route's cheapest type.
-- `pfa.top(points, scores, vehicles, limit, num_steps, seed, end, cpu_limit)`: the team orienteering problem's best
-  total score and its routes: customers may stay unvisited; insert, remove and swap a visited for an unvisited one
-  beside the route moves, the length limit a penalty steered by the loop; the pool and fold are `route()`'s.
+- `pfa.top(points, scores, vehicles, limit, num_steps, seed, end, cpu_limit, windows, service)`: the team
+  orienteering problem's best total score and its routes: customers may stay unvisited; insert, remove and swap a
+  visited for an unvisited one beside the route moves, the length limit a penalty steered by the loop; the pool and
+  fold are `route()`'s. With `windows` (n × 2 ready and due times) and `service` (n service times), team orienteering
+  with time windows: travel times are the distances, a route leaves the start at its ready time and returns by
+  `limit`; lateness is time warp under the same penalty, and the split of a giant tour keeps the windows.
 - `pfa.pdptw(points, demands, capacity, pairs, windows, num_steps, seed)`: routes for pickup and delivery with time
   windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then distance. Pairs
   move to their best two places by time-window and load segments; route elimination and `route()`'s loop and pool.

@@ -1,12 +1,13 @@
 // Prizes, the team orienteering problem on route()'s kernel and loop (included by pfa.c after route_fold.c): nc
-// customers, each with a prize, m vehicles, each route from the start to the end within a time limit; the visited
-// customers of greatest total prize. A customer may be unvisited (rof -1 in the kernel; in a cycle, the route holding
-// the marker nc). The descent's cost: the unvisited customers' prizes (pz, each prize times a weight that puts one
-// unit of prize above any length), plus the routes' length, plus mu per unit of time over the limit: the time warp of
-// a depot window [0, limit], read by Vidal's segments. The depot's row of D is from the start, its column to the end
-// (they may differ; route.c reads D from, to). Moves: route()'s (relocate, swap, 2-opt, 2-opt*, SWAP*) on the visited customers; an unvisited customer
-// inserted at its best place in any route, or in place of a visited candidate; a visited one
-// removed. The descent alternates route()'s descent and a pass of these until neither improves.
+// customers, each with a prize, m vehicles, each route from the start to the end within a time limit, each customer
+// served within its window if it has one; the visited customers of greatest total prize. A customer may be unvisited
+// (rof -1 in the kernel; in a cycle, the route holding the marker nc). The descent's cost: the unvisited customers'
+// prizes (pz, each prize times a weight that puts one unit of prize above any length), plus the routes' length, plus
+// mu per unit of time warp: of a depot window [ready, limit] and the customers' windows, read by Vidal's segments.
+// The depot's row of D is from the start, its column to the end (they may differ; route.c reads D from, to). Moves:
+// route()'s (relocate, swap, 2-opt, 2-opt*, SWAP*) on the visited customers; an unvisited customer inserted at its
+// best place in any route, or in place of a visited candidate; a visited one removed. The descent alternates
+// route()'s descent and a pass of these until neither improves.
 
 // One pass of the prize moves over the customers; returns those applied.
 static int pz_pass(LS *S) {
@@ -96,18 +97,25 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
 }
 
 // Split for prizes (Bouly, Dang and Moukrim's optimal split of a giant tour; an import): from each position of the
-// order the longest run of customers that fits in the limit, then at most m disjoint runs of greatest total prize
+// order the longest run of customers that fits in the limit and their windows (tw, from the depot's ready time),
+// then at most m disjoint runs of greatest total prize
 // (by position, f[k][i]: the best from position i with k vehicles left). Writes the cycle as pz_descend reads it.
-static void pz_split(int nc, int m, const int *order, const double *D, double limit, const double *pzc, int *t,
+static void pz_split(int nc, int m, const int *order, const double *D, const double *tw, const double *pzc, int *t,
                      int *pos, int *jend, double *sc, double *f, unsigned char *take) {
+    const double limit = tw[1];
     const long N1 = nc + 1;
 #define DT(a, b) D[(long)(a) * N1 + (b)]   // a, b: 0 the depot, a customer c at c + 1
     int L = 0;
     for (int q = 0; q <= nc; q++) if (order[q] < nc) pos[L++] = order[q];
-    for (int i = 0; i < L; i++) {
-        double len = DT(0, pos[i] + 1), s = pzc[pos[i]];
+    for (int i = 0; i < L; i++) {   // T: the time service starts at pos[j]
+        double T = fmax(tw[3 * (pos[i] + 1)], tw[0] + DT(0, pos[i] + 1)), s = pzc[pos[i]];
         int j = i;
-        while (j + 1 < L && len + DT(pos[j] + 1, pos[j + 1] + 1) + DT(pos[j + 1] + 1, 0) <= limit) { len += DT(pos[j] + 1, pos[j + 1] + 1); j++; s += pzc[pos[j]]; }
+        while (j + 1 < L) {
+            const int a = pos[j] + 1, b = pos[j + 1] + 1;
+            const double Tb = fmax(tw[3 * b], T + tw[3 * a + 2] + DT(a, b));
+            if (Tb > tw[3 * b + 1] || Tb + tw[3 * b + 2] + DT(b, 0) > limit) break;
+            T = Tb; j++; s += pzc[pos[j]];
+        }
         jend[i] = j; sc[i] = s;
     }
 #undef DT
@@ -147,13 +155,14 @@ static void pz_split(int nc, int m, const int *order, const double *D, double li
 // - 0.05 of them ended within the limit and lowered by 15 per cent when more than par[0] + 0.05 did (st[1], st[2]).
 // x, y: nc + 1 (the customers, then the depot); nn: nc x K candidates, nnw: the same with a row for the marker (the
 // walk's); D: (nc + 1)^2, the depot first (its row from the start, its column to the end); Dg: D with the marker last;
-// tw: (nc + 1) x 3, (0, limit, 0) each; pzc: nc + 1 weighted prizes, the marker's 0. Returns the restarts after which
+// tw: (nc + 1) x 3, ready, due and service times, the depot first (its due time the limit); pzc: nc + 1 weighted
+// prizes, the marker's 0. Returns the restarts after which
 // the best fell.
 int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const int *nn, const int *nnw, int restarts, uint64_t seed,
                  double share, int P, int *pool, double *plen, int *cnt, const double *D, const double *Dg,
                  const double *tw, const double *pzc, const double *par, double *st) {
     const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1], diverse = par[2] > 0;
-    const double target = par[0], limit = tw[1];
+    const double target = par[0];
     double *pzl = malloc(sizeof(double) * (nc + 1));
     pzl[0] = 0.0;
     for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
@@ -182,7 +191,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
         const int crossed = j2 >= 0 && (r + (int)par[3]) % 4 != 3;
         if (crossed) pool_ox(nc1, m1, pool + (long)j * n, pool + (long)j2 * n, order, &rng, taken);
         else pfa_route_walk(nc1, x, y, K, nnw, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
-        pz_split(nc, m, order, D, limit, pzc, t, pos, jend, sc, f, take);
+        pz_split(nc, m, order, D, tw, pzc, t, pos, jend, sc, f, take);
         double wp, len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
         if (target > 0) {
             st[1] += wp == 0; st[2] += 1;

@@ -5752,17 +5752,21 @@ class _Arcs(_Routes):
 
 
 def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num_steps: int = 1000, seed: int = 42,
-        end: int = 0, cpu_limit: float = 0.0) -> tuple[float, list[list[int]]]:
+        end: int = 0, cpu_limit: float = 0.0, windows: np.ndarray | None = None,
+        service: np.ndarray | None = None) -> tuple[float, list[list[int]]]:
     """
     Team orienteering: points (n x 2 coordinates, the start first), a score per point and `vehicles` routes, each from
     the start to the end point (index `end`, 0: the start) of Euclidean length at most `limit`; the routes visiting
-    customers (each at most once) of greatest total score. route()'s machinery (route_prize.c): a customer may be
-    unvisited; the descent's moves are route()'s on the visited customers plus insert, remove and replace-in-place of
-    an unvisited customer; a route's length over the limit is penalised as time warp under a penalty steered by the
-    loop (ROUTE_TARGET); the loop, its pool by cost and diversity and its group fold are route()'s (the unvisited one
-    more route, costed by their scores); children by order crossover and the split of a giant tour into saturated
-    routes (Bouly et al.'s; an import). num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that
-    many CPU seconds. Returns (the total score, the routes as lists of point indices in visiting order).
+    customers (each at most once) of greatest total score. With time windows (windows: n x 2 ready and due times,
+    service: n service times; travel times the distances): a route leaves the start no earlier than its ready time and
+    reaches the end by `limit`, waiting at a customer until its ready time, serving it by its due time.
+    route()'s machinery (route_prize.c): a customer may be unvisited; the descent's moves are route()'s on the visited
+    customers plus insert, remove and replace-in-place of an unvisited customer; a route's length over the limit (and
+    lateness at a window) is penalised as time warp under a penalty steered by the loop (ROUTE_TARGET); the loop, its
+    pool by cost and diversity and its group fold are route()'s (the unvisited one more route, costed by their
+    scores); children by order crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an
+    import). num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many CPU seconds.
+    Returns (the total score, the routes as lists of point indices in visiting order).
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
     scores = np.asarray(scores, dtype=np.float64)
@@ -5770,7 +5774,20 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
         raise ValueError("points must be n x 2 coordinates with a score each, end an index into them, vehicles >= 1")
     if (scores < 0).any() or limit < 0:
         raise ValueError("scores and the limit must be nonnegative")
-    problem = _Top(points, scores, int(vehicles), float(limit), end, restarts=num_steps)
+    n = len(points)
+    tw = np.zeros((n, 3))
+    tw[:, 1] = limit
+    if windows is not None or service is not None:
+        if windows is not None:
+            tw[:, :2] = np.asarray(windows, dtype=np.float64).reshape(n, 2)
+        if service is not None:
+            tw[:, 2] = np.asarray(service, dtype=np.float64).reshape(n)
+        if end:
+            tw[end, 0] = 0.0   # the start's ready time is the departure; the end only closes
+        tw[[0, end], 1], tw[[0, end], 2] = limit, 0.0
+        if (tw[:, 2] < 0).any() or (tw[:, 0] > tw[:, 1]).any():
+            raise ValueError("service times must be nonnegative, each ready time at most its due time and the limit")
+    problem = _Top(points, scores, int(vehicles), float(limit), end, restarts=num_steps, tw=tw)
     if problem.nc == 0:
         return 0.0, [[] for _ in range(vehicles)]
     rng = np.random.default_rng(seed)
@@ -5787,12 +5804,14 @@ class _Top:
     the marker nc, the depot last in x and y; D the distances, the depot first (its row from the start, its column to the
     end), Dg D with the marker last."""
 
-    def __init__(self, points, scores, m, limit, end, restarts):
+    def __init__(self, points, scores, m, limit, end, restarts, tw):
         d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
         others = np.array([i for i in range(1, len(points)) if i != end], dtype=np.int64)
         ds, de = d[0, others], d[others, end]
-        self.cust = cust = others[(ds + de <= limit) & (scores[others] > 0)]   # the customers some route can visit alone
-        self.points, self.scores, self.m, self.limit, self.end, self.d = points, scores, m, limit, end, d
+        a = np.maximum(tw[others, 0], tw[0, 0] + ds)   # service starts alone
+        fit = (a <= tw[others, 1]) & (a + tw[others, 2] + de <= limit)
+        self.cust = cust = others[fit & (scores[others] > 0)]   # the customers some route can visit alone
+        self.points, self.scores, self.m, self.limit, self.end, self.d, self.T = points, scores, m, limit, end, d, tw
         self.nc = nc = len(cust)
         if nc == 0:
             return
@@ -5804,7 +5823,7 @@ class _Top:
         D = np.zeros((nc + 1, nc + 1)); D[1:, 1:] = dd; D[0, 1:] = ds; D[1:, 0] = de
         Dg = np.zeros((nc + 2, nc + 2)); Dg[:nc + 1, :nc + 1] = D
         self.D, self.Dg = (np.ascontiguousarray(a.reshape(-1)) for a in (D, Dg))
-        self.tw = np.ascontiguousarray(np.tile([0.0, limit, 0.0], nc + 1))
+        self.tw = np.ascontiguousarray(np.concatenate([[tw[0, 0], limit, 0.0], tw[cust].reshape(-1)]))
         self.pz = np.ascontiguousarray(np.concatenate([W * p, [0.0]]))
         self.x = np.ascontiguousarray(np.concatenate([points[cust, 0], [points[0, 0]]]))
         self.y = np.ascontiguousarray(np.concatenate([points[cust, 1], [points[0, 1]]]))
@@ -5849,8 +5868,10 @@ class _Top:
         routes += [[] for _ in range(self.m - len(routes))]
         assert len(routes) == self.m and len({c for r in routes for c in r}) == sum(map(len, routes))
         for r in routes:   # recounted from the coordinates
-            L = sum(self.d[a, b] for a, b in zip([0] + r, r + [self.end])) if r else 0.0
-            assert L <= self.limit * (1 + 1e-9) + 1e-9, ("a route over the limit", L, self.limit)
+            t, tol = self.T[0, 0], self.limit * 1e-9 + 1e-9
+            for a, b in zip([0] + r, r + [self.end]):
+                t = max(self.T[b, 0], t + self.T[a, 2] + self.d[a, b])
+                assert t <= self.T[b, 1] + tol, ("a route over the limit or a window", t, self.T[b, 1])
         return float(sum(self.scores[c] for r in routes for c in r)), routes
 
 SHOP_POOL = 30          # the loop's pool of schedules
