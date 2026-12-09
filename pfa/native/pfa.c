@@ -261,6 +261,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "kplex.c"
 #include "mcs.c"
 #include "kdc.c"
+#include "cds.c"
 #include "setpart.c"
 #include "maxsat.c"
 #include "cd.c"

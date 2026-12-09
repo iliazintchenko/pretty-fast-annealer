@@ -548,6 +548,10 @@ _bind("kd", ("open", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_uint64], ctypes.c
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]),
       ("reduce", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
+# minimum (weighted) connected dominating set (cds.c): the walk holding D connected, the graph's cut vertices
+_bind("cds", ("open", [_I, _i64, _i32, _f64, _i32, ctypes.c_uint64], _V), ("close", [_V]),
+      ("work", [_V], ctypes.c_uint64), ("slice", [_V, ctypes.c_uint64], _D), ("best", [_V, _i32]),
+      ("books", [_V, _i64]), ("cuts", [_I, _i64, _i32, _i32], _I))
 # set partitioning (setpart.c): the partial form, rows left out weighted, insertion with ejection
 _bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
                       ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
@@ -6657,6 +6661,79 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     if len(m) != L or len(m) * (len(m) - 1) // 2 - inner_edges > kb[L]:
         raise RuntimeError("the best set is below gamma")
     return L, x
+
+
+CDS_UNIT = 2e8   # counted work (adjacency entries read) in the loop's nominal second
+
+
+def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int | None = None, num_steps: int = 10**14,
+        seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
+    """
+    Minimum (weighted) connected dominating set: the lightest vertex set D with every vertex in D or next to a member
+    and the members' subgraph connected. edges is E x 2 (0-based; vertices defaults to one more than the largest
+    index), the graph connected; weights one positive weight per vertex (default 1: the fewest vertices). The graph's
+    cut vertices lie in every such set and stay in; cds.c's walk keeps D connected at every step (a member leaves only
+    when no cut vertex of D, a vertex enters only next to D), undominated vertices weighted by failure, D held lighter
+    than the record (the decision form), swaps (a neighbour of D in first, then members out priced with it in, by
+    weighted gain and loss per unit of weight), restarts from the best; under the loop, fresh walks as lanes, until
+    num_steps of counted work, cpu_limit seconds of process CPU, or the cut vertices' weight. Returns (weight, x), x
+    one 0/1 per vertex, checked connected and dominating. books gets "cds" (vertices, cut vertices, the greedy
+    weight), "spent", "log", "lanes".
+    """
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or (edges < 0).any() or edges.dtype.kind not in "iu":
+        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
+    V = (int(edges.max()) + 1 if len(edges) else 1) if vertices is None else int(vertices)
+    if V < 1 or (len(edges) and V <= int(edges.max())):
+        raise ValueError("vertices must exceed every index")
+    w = np.ones(V) if weights is None else np.ascontiguousarray(weights, dtype=np.float64)
+    if w.shape != (V,) or not (np.isfinite(w) & (w > 0)).all():
+        raise ValueError("weights must be one finite positive weight per vertex")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    e = _edges(edges) if len(edges) else edges.astype(np.int64).reshape(0, 2)
+    off, adj = _kp_csr(V, e[:, 0], e[:, 1])
+    fix = np.zeros(V, dtype=np.int32)
+    if _lib.pfa_cds_cuts(V, off, adj, fix) != V:
+        raise ValueError("the graph must be connected")
+    g = np.random.default_rng(seed)
+    hs, owns = [], []
+
+    def cbest(h):
+        bx = np.empty(V, dtype=np.int32)
+        _lib.pfa_cds_best(h, bx)
+        return float(w[bx != 0].sum()), bx
+
+    def lane(i):   # a walk of its own seed
+        h = _lib.pfa_cds_open(V, off, adj, w, fix, int(g.integers(1, 2**63)))
+        return _lane("cds", hs, owns, h, cbest)
+
+    log = {}
+    try:
+        first = lane(0)
+        e0, x0 = cbest(hs[0])
+        if books is not None:
+            books["cds"] = (V, int(fix.sum()), e0)
+        eb, xb = _drive((e0, x0, 0), first, int(num_steps), None, target=float(w[fix != 0].sum()) * (1 + 1e-12),
+                        books=log, lanes=lane, **_clock(CDS_UNIT, cpu_limit, t0))
+    finally:
+        for h in hs:
+            _lib.pfa_cds_close(h)
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+    x = np.asarray(xb, dtype=np.int32)
+    m = np.flatnonzero(x)   # the check: every vertex dominated, the members' subgraph connected
+    dom_ = x.copy()
+    np.add.at(dom_, e[:, 0], x[e[:, 1]])
+    np.add.at(dom_, e[:, 1], x[e[:, 0]])
+    inner = (x[e[:, 0]] != 0) & (x[e[:, 1]] != 0)
+    sub = np.zeros(len(m), dtype=np.int32)
+    pos = np.full(V, -1, dtype=np.int64)
+    pos[m] = np.arange(len(m))
+    so, sa = _kp_csr(len(m), pos[e[inner, 0]], pos[e[inner, 1]])
+    if not len(m) or (dom_ == 0).any() or _lib.pfa_cds_cuts(len(m), so, sa, sub) != len(m):
+        raise RuntimeError("the best set is not a connected dominating set")
+    return float(w[m].sum()), x
 
 
 def _kp_csr(V, u, v):

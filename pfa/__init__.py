@@ -10,6 +10,7 @@ from .anneal import (
     binpack2d,
     bfsp,
     carp,
+    cds,
     cflp,
     clique,
     cluster_edit,
