@@ -6284,15 +6284,58 @@ DOM_LANES = 1           # lanes of the loop: fresh walks from their own greedy s
 DOM_FOLD = 1            # a lane's second move: the fold with the run's best (kept columns of both, greedy under the walk's weights)
 
 
+def _dom_twins(n, ri, cj):
+    """The twin rule on the closed neighbourhoods (ri, cj: unique pairs ascending by (row, column)). A class T of
+    vertices with one open neighbourhood N (|N| >= 1) and |T| >= |N|: some optimal set meets N (a set missing N holds T,
+    and N in place of T is no larger), so T's rows are replaced by one row N. Classes are applied only when no member
+    lies in an applied class's N, so the swaps never undo one another. Returns (rows, ri, cj) of the reduced cover."""
+    o = ri != cj
+    ro, co = ri[o], cj[o]
+    deg = np.bincount(ro, minlength=n)
+    off = np.zeros(n + 1, dtype=np.int64); off[1:] = np.cumsum(deg)
+    at = lambda u: np.repeat(off[u] - np.cumsum(deg[u]) + deg[u], deg[u]) + np.arange(deg[u].sum())   # u's neighbours in co
+    v = np.flatnonzero(deg > 0)
+    if len(v) == 0:
+        return n, ri, cj
+    g = np.random.default_rng(0x7D0)
+    h1, h2 = (np.add.reduceat(g.integers(0, 2**63, n, dtype=np.uint64)[co], off[v]) for _ in range(2))
+    s = np.lexsort((h2, h1, deg[v]))
+    v, h1, h2 = v[s], h1[s], h2[s]
+    new = np.ones(len(v), dtype=bool)
+    new[1:] = (h1[1:] != h1[:-1]) | (h2[1:] != h2[:-1]) | (deg[v[1:]] != deg[v[:-1]])
+    run = np.cumsum(new) - 1
+    rep = v[np.flatnonzero(new)][run]   # each vertex's first in its run
+    k = deg[v]
+    same = np.bincount(np.repeat(np.arange(len(v)), k), weights=co[at(v)] != co[at(rep)], minlength=len(v)) == 0
+    run = np.where(same, run, -1)   # a hash collision: not a twin
+    size = np.bincount(run[run >= 0], minlength=run.max() + 1)
+    cand = (run >= 0) & (size[np.maximum(run, 0)] >= k) & (k >= 1)
+    if not cand.any():
+        return n, ri, cj
+    inN = np.zeros(n, dtype=bool); inN[co[at(rep[cand & new])]] = True
+    bad = np.bincount(run[cand], weights=inN[v[cand]], minlength=len(size)) > 0
+    cand &= ~bad[np.maximum(run, 0)]
+    if not cand.any():
+        return n, ri, cj
+    tw = np.zeros(n, dtype=bool); tw[v[cand]] = True
+    keep = ~tw[ri]
+    rows = np.flatnonzero(~tw)
+    rmap = -np.ones(n, dtype=np.int64); rmap[rows] = np.arange(len(rows))
+    r = rep[cand & new]   # one row per applied class: its N
+    cr = np.repeat(len(rows) + np.arange(len(r)), deg[r])
+    return len(rows) + len(r), np.concatenate([rmap[ri[keep]], cr]), np.concatenate([cj[keep], co[at(r)]])
+
+
 def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float = 0.0,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Minimum dominating set: edges an (m, 2) integer array of undirected edges over vertices 0 .. vertices - 1 (default
     the largest named plus one; loops and repeats are read once). Seeks the fewest vertices such that every vertex is
     one of them or adjacent to one.
-    Read as unit set cover (a row and a column per vertex, the row its closed neighbourhood) and reduced by setcover()'s
-    exact presolve (DOM_PRESOLVE). The kernel is searched by setcover()'s exchange (setcover_swap.c: Root's joint pair
-    move and row weights, an import) as walks of the loop (dom.c). A walk keeps its best per connected part of the kernel
+    Read as unit set cover (a row and a column per vertex, the row its closed neighbourhood); the rows of open twins
+    replaced by one row of their neighbourhood where the twins are at least as many (_dom_twins), then reduced by
+    setcover()'s exact presolve (DOM_PRESOLVE). The kernel is searched by setcover()'s exchange (setcover_swap.c: Root's
+    joint pair move and row weights, an import) as walks of the loop (dom.c). A walk keeps its best per connected part of the kernel
     and takes the decision form per part (when a step lowers a part's record, a column of that part leaves; at a cover of
     every row, any column); lanes of fresh walks (DOM_LANES), a fold with the run's best as each lane's second move
     (DOM_FOLD), the run's best taken by the first lane. num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many
@@ -6310,9 +6353,11 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     if n == 0:
         return 0, np.zeros(0, dtype=np.int32)
     E = E[E[:, 0] != E[:, 1]]
-    pairs = np.unique(np.concatenate([E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0], np.arange(n, dtype=np.int64) * (n + 1)]))
+    pairs = np.sort(np.concatenate([E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0], np.arange(n, dtype=np.int64) * (n + 1)]))
+    pairs = pairs[np.concatenate(([True], pairs[1:] != pairs[:-1]))]   # repeats dropped (np.unique took 25x longer on 5M keys)
     ri, cj = pairs // n, pairs % n
-    km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(n, n, np.ones(n, dtype=np.int64), ri, cj, cap=DOM_PRESOLVE)
+    tm, tri, tcj = _dom_twins(n, ri, cj)
+    km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(tm, n, np.ones(n, dtype=np.int64), tri, tcj, cap=DOM_PRESOLVE)
     x, log, walks = fixed.copy(), {"spent": 0, "log": []}, None
     if km > 0:
         kri32, kcj32 = np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)

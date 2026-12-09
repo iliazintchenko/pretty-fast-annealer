@@ -1,5 +1,6 @@
-"""dom(): minimum dominating set against brute-force optima on small random graphs, domination of the returned set on
-larger ones (lanes and folds entered), determinism for a seed and a budget, and the trivial cases."""
+"""dom(): minimum dominating set against brute-force optima on small random graphs (on graphs rich in open twins, the
+twin rule's reduced cover too), domination of the returned set on larger ones (lanes and folds entered), determinism for
+a seed and a budget, and the trivial cases."""
 import itertools
 
 import numpy as np
@@ -31,6 +32,23 @@ def test_brute_force_optima():
         s, x = pfa.dom(E, n, num_steps=2_000_000, seed=t)
         assert x.shape == (n,) and s == int(x.sum()) and dominating(n, E, x)
         assert s == brute(n, E), (t, s)
+
+
+def test_twins():   # hubs and low vertices on 1-2 hubs, so open twins abound: the reduced cover keeps the optimum
+    r = np.random.default_rng(8)
+    fired = 0
+    for t in range(40):
+        h = int(r.integers(2, 5)); n = h + int(r.integers(2, 9))
+        E = [(v, int(u)) for v in range(h, n) for u in r.choice(h, int(r.integers(1, 3)), replace=False)]
+        E = np.array(E + [tuple(r.choice(n, 2, replace=False)) for _ in range(int(r.integers(0, 3)))])
+        pairs = np.unique(np.concatenate([E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0], np.arange(n) * (n + 1)]))
+        m, ri, cj = anneal._dom_twins(n, pairs // n, pairs % n)
+        fired += len(ri) < len(pairs)
+        rows = [set(cj[ri == i].tolist()) for i in range(m)]
+        k = next(k for k in range(n + 1) for S in itertools.combinations(range(n), k) if all(q & set(S) for q in rows))
+        s, x = pfa.dom(E, n, num_steps=2_000_000, seed=t)
+        assert k == s == brute(n, E) and dominating(n, E, x), (t, k, s)
+    assert fired >= 20
 
 
 def test_larger_lanes_and_folds():
@@ -83,6 +101,7 @@ def test_trivial():
 
 if __name__ == "__main__":
     test_brute_force_optima()
+    test_twins()
     test_larger_lanes_and_folds()
     test_deterministic()
     test_switches()
