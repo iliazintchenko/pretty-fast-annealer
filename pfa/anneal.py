@@ -1297,6 +1297,24 @@ def _kick_walk(kick, walk=None, keep=None):
     return [_Move(lambda energy, best, rng, f=f: keep(energy, best, *f(best, rng), rng) + (1,)) for f in (kick, walk) if f]
 
 
+def _kick_lanes(energy, best, kick, walk):
+    """_kick_walk's two moves in the loop's lanes (_drive's lanes(k)): lane 0 from (energy, best), a later lane from
+    walk(None, rng), an unbiased walk; each lane kicks and walks from a best of its own, a pull each, and its new best
+    is the run's when lower."""
+    def lane(k):
+        own = {"e": energy, "x": best} if k == 0 else {"e": np.inf, "x": None}
+
+        def go(f):
+            def g(e, x, rng):
+                le, lx = f(own["x"], rng) if own["x"] is not None else walk(None, rng)
+                if le < own["e"]:
+                    own["e"], own["x"] = le, lx
+                return (le, lx, 1) if le < e else (e, x, 1)
+            return _Move(g, own=lambda: own["e"])
+        return [go(kick), go(walk)]
+    return lane
+
+
 def _walk_books(hs, books, keys, size=0):
     """Each native walk's books (int64s, `size` of them, default one per key) as a dict."""
     out = []
@@ -3697,12 +3715,15 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     matrix, with precedences in TSPLIB's form (matrix[i, j] = -1: city j must come before city i). Kernel: atsp()'s
     native move on the path, two adjacent segments swapped (never reversed) priced in O(1), taken only when no city
     of the second segment has an immediate predecessor in the first (checked over the shorter segment), with an
-    exhaustive or-opt pass (up to three cities moved either way, each city passed over checked once).
+    exhaustive or-opt pass (up to three cities moved either way, each city passed over checked once); a new best is
+    deepened by chains of two such swaps, the first allowed to lengthen the path, the pair to shorten it.
     Loop, two moves shared by falls: kicks of the best (a feasible double bridge, descended, kept when not longer or
     else at a constant temperature, SOP_TEMP; SOP_KICKS a pull, the walk's best returned) and tour()'s walk restart
     (each next city the best path's when it may come next, with probability WALK_SHARE, else one of the three nearest
-    that may), descended. num_steps is the budget in pulls; cpu_limit > 0 also ends the run after the pull that passes
-    that many seconds of process CPU. Returns the path (int64).
+    that may), descended. Both run in the loop's lanes: a new lane, opened when the newest stalls, works from a best of
+    its own (from an unbiased walk), and its new best is the run's when lower. num_steps is the budget in pulls;
+    cpu_limit > 0 also ends the run after the pull that passes that many seconds of process CPU. Returns the path
+    (int64).
     """
     t0 = time.process_time()
     C = np.array(matrix, dtype=np.float64)
@@ -3774,7 +3795,8 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
         t = walk(rng, best)
         return descend(t, 0, rng), t
 
-    return _drive((energy, best, 1), _kick_walk(kick, walked), num_steps, rng, end=_end(cpu_limit, t0))[1].astype(np.int64)
+    lane = _kick_lanes(energy, best, kick, walked)
+    return _drive((energy, best, 1), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1].astype(np.int64)
 
 
 TSPTW_KICKS = 200    # tsptw()'s kicks per pull of its iterated descent
@@ -3794,8 +3816,10 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     rearranges; the time warp is a soft constraint under a penalty that the loop steers towards TSPTW_TARGET of descents ending without warp. Loop, two
     moves shared by falls: kicks of the best (even odds: 2 .. TSPTW_SPAN cities near a random one in space and time taken
     out and each put back where the penalised length is least, or two adjacent segments of 1 .. TSPTW_SPAN cities
-    swapped; TSPTW_KICKS a pull, descended, kept when the penalised length is not higher) and tour()'s walk restart (the best's next city with probability
-    WALK_SHARE, else one of the three that can start soonest), descended. The best is the least time warp, then the
+    swapped; TSPTW_KICKS a pull, descended from the cities the kick touched (don't-look bits), kept when the penalised
+    length is not higher) and tour()'s walk restart (the best's next city with probability WALK_SHARE, else one of the
+    three that can start soonest), descended. Both run in the loop's lanes, as sop()'s (a new lane from an unbiased
+    walk). The best is the least time warp, then the
     least length. num_steps is the budget in pulls; cpu_limit > 0 also ends the run at that many seconds of process CPU
     (read inside the descent). Returns the cities' order from city 0 (int64); it keeps time warp only when the run met no
     tour without.
@@ -3821,14 +3845,16 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
                            t0 + cpu_limit if cpu_limit > 0 else 0.0, res, ctypes.byref(work))
         return res[0] + big * res[1]
 
-    def walk(rng, best):   # from city 0: the best's next city, or one of the three unplaced that can start soonest
-        nxt = np.empty(n, dtype=np.int64); nxt[best] = np.roll(best, -1)
+    def walk(rng, best):   # from city 0: the best's next city (when given), or one of the three unplaced that can start soonest
+        nxt = None
+        if best is not None:
+            nxt = np.empty(n, dtype=np.int64); nxt[best] = np.roll(best, -1)
         placed = np.zeros(n, dtype=bool); placed[0] = True
         t = np.empty(n, dtype=np.int32); t[0] = 0
         now = W[0, 0]
         for p in range(1, n):
             cur = t[p - 1]
-            if not placed[nxt[cur]] and rng.random() < WALK_SHARE:
+            if nxt is not None and not placed[nxt[cur]] and rng.random() < WALK_SHARE:
                 v = int(nxt[cur])
             else:
                 left = np.flatnonzero(~placed)
@@ -3850,7 +3876,8 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
         t = walk(rng, best)
         return ils(t, 0, rng), t
 
-    return _drive((energy, first, 1), _kick_walk(kick, walked), num_steps, rng, end=_end(cpu_limit, t0))[1].astype(np.int64)
+    lane = _kick_lanes(energy, first, kick, walked)
+    return _drive((energy, first, 1), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1].astype(np.int64)
 
 
 TTP_CYC = 200000     # a walk's first cycle in moves; a cycle without a lower best doubles the next

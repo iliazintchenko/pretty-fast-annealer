@@ -3,7 +3,8 @@
 // path, priced in O(1). The swap keeps the path feasible exactly when no city of the second segment has an immediate
 // predecessor in the first (tour_or3.c's sop_feasible). The exhaustive or-opt pass (tour_or3.c's seg_oropt: a segment
 // of up to three cities moved forward or back, the other segment grown one city at a time) checks each city once as it
-// joins, and stops at the first violation, after which every longer move violates.
+// joins, and stops at the first violation, after which every longer move violates. Each new best of the kick walk is
+// deepened by a chain of two swaps (an LK step of depth two: the first may lengthen the path, the pair must shorten it).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,77 @@ static double sop_oropt(int n, const double *C, int *t, int *pos, const SopFeas 
     return total;
 }
 
+// From the city a, the first of seg_descend's moves (two adjacent segments swapped, feasible) that changes the length
+// by less than bound: applied (pos following) and its change returned; 0 when none.
+static double sop_step(int n, const double *C, int K, const int *out, const int *in, const SopFeas *F, int *t, int *pos,
+                       int *buf, int a, double bound, long *work) {
+    const int pa = pos[a];
+    if (pa > n - 4) return 0.0;
+    const int a1 = t[pa + 1];
+    for (int k1 = 0; k1 < K; k1++) {
+        const int b1 = out[a * K + k1];
+        const double g1 = C[(long)a * n + a1] - C[(long)a * n + b1];
+        if (g1 <= 0.0) break;
+        const int rb1 = pos[b1] - pa;
+        if (rb1 < 2 || pos[b1] > n - 2) continue;
+        const int b = t[pos[b1] - 1];
+        const double g2 = g1 + C[(long)b * n + b1];
+        (*work)++;
+        for (int k2 = 0; k2 < K; k2++) {
+            const int c = in[a1 * K + k2];
+            const int rc = pos[c] - pa;
+            if (rc < rb1 || pos[c] > n - 2) continue;
+            const int c1 = t[pos[c] + 1];
+            const double d = C[(long)c * n + a1] + C[(long)b * n + c1] - C[(long)c * n + c1] - g2;
+            if (d < bound && sop_feasible(F, t, pos, pa + 1, rb1 - 1, rc - rb1 + 1)) {
+                seg_swap(n, t, pos, buf, pa + 1, rb1 - 1, rc - rb1 + 1);
+                *work += rc;
+                return d;
+            }
+        }
+    }
+    return 0.0;
+}
+
+// The chain of two moves (an LK step of depth two over the segment swap): from each city a, each of its feasible moves
+// applied whatever it costs (d1 < 0 would have been taken by the descent), then from one of the six cities it touched
+// a second with d1 + d2 < 0; else the first undone. One pass, first improvement. Returns the change of length.
+static double sop_chain(int n, const double *C, int K, const int *out, const int *in, const SopFeas *F, int *t, int *pos,
+                        int *buf, long *work) {
+    double total = 0.0;
+    int touch[6];
+    for (int p = 1; p <= n - 4; p++) {
+        const int a = t[p], a1 = t[p + 1];
+        for (int k1 = 0; k1 < K; k1++) {
+            const int b1 = out[a * K + k1];
+            const double g1 = C[(long)a * n + a1] - C[(long)a * n + b1];
+            if (g1 <= 0.0) break;
+            const int rb1 = pos[b1] - p;
+            if (rb1 < 2 || pos[b1] > n - 2) continue;
+            const int b = t[pos[b1] - 1];
+            for (int k2 = 0; k2 < K; k2++) {
+                const int c = in[a1 * K + k2];
+                const int rc = pos[c] - p;
+                if (rc < rb1 || pos[c] > n - 2) continue;
+                const int c1 = t[pos[c] + 1];
+                const double d1 = C[(long)a * n + b1] + C[(long)c * n + a1] + C[(long)b * n + c1]
+                                - C[(long)a * n + a1] - C[(long)b * n + b1] - C[(long)c * n + c1];
+                if (!sop_feasible(F, t, pos, p + 1, rb1 - 1, rc - rb1 + 1)) continue;
+                const int l1 = rb1 - 1, l2 = rc - rb1 + 1;
+                seg_swap(n, t, pos, buf, p + 1, l1, l2);
+                *work += rc;
+                touch[0] = a; touch[1] = a1; touch[2] = b; touch[3] = b1; touch[4] = c; touch[5] = c1;
+                double d2 = 0.0;
+                for (int q = 0; q < 6 && d2 == 0.0; q++) d2 = sop_step(n, C, K, out, in, F, t, pos, buf, touch[q], -d1 - 1e-9, work);
+                if (d2 != 0.0) { total += d1 + d2; goto next; }
+                seg_swap(n, t, pos, buf, p + 1, l2, l1);   // undone
+            }
+        }
+        next:;
+    }
+    return total;
+}
+
 // The two descents in turn (the candidates' swaps, then the or-opt pass) until neither shortens the path.
 static double sop_local(int n, const double *C, int K, const int *out, const int *in, int *t, int *pos, SopFeas *F,
                         int *queue, unsigned char *active, int *buf, long *work) {
@@ -44,10 +116,22 @@ static double sop_local(int n, const double *C, int K, const int *out, const int
     }
 }
 
+// sop_local, then the chain of two moves, until neither shortens the path.
+static double sop_deep(int n, const double *C, int K, const int *out, const int *in, int *t, int *pos, SopFeas *F,
+                       int *queue, unsigned char *active, int *buf, long *work) {
+    double total = sop_local(n, C, K, out, in, t, pos, F, queue, active, buf, work);
+    for (;;) {
+        const double d = sop_chain(n, C, K, out, in, F, t, pos, buf, work);
+        if (d > -1e-9) return total;
+        total += d + sop_local(n, C, K, out, in, t, pos, F, queue, active, buf, work);
+    }
+}
+
 // kicks iterations from the path t_io (length L on C): a feasible double bridge (two adjacent segments drawn at random
 // and swapped, redrawn up to 100 times while infeasible), descended, kept when not longer or else with probability
-// exp(-rise / temp) (temp > 0), the walk's best returned in t_io; kicks = 0: one descent of
-// t_io. ps, pv: immediate predecessors; ss, sv: immediate successors. out, in: n x K by C ascending. work: added to.
+// exp(-rise / temp) (temp > 0), each new best of the walk deepened (sop_deep), the walk's best returned in t_io;
+// kicks = 0: one deep descent of t_io. ps, pv: immediate predecessors; ss, sv: immediate successors. out, in: n x K
+// by C ascending. work: added to.
 double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in, const int *ps, const int *pv,
                    const int *ss, const int *sv, int *t_io, double L, int kicks, double temp, uint64_t seed, long *work) {
     SopFeas F = {ps, pv, ss, sv};
@@ -56,7 +140,7 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
     unsigned char *active = malloc(n);
     uint64_t rng = seed | 1;
     for (int i = 0; i < n; i++) pos[t_io[i]] = i;
-    if (kicks == 0) L += sop_local(n, C, K, out, in, t_io, pos, &F, queue, active, buf, work);
+    if (kicks == 0) L += sop_deep(n, C, K, out, in, t_io, pos, &F, queue, active, buf, work);
     for (int i = 0; i < n; i++) pos0[t_io[i]] = i;
     double Lb = L;
     memcpy(bt, t_io, sizeof(int) * n);
@@ -78,7 +162,11 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
         Lt += sop_local(n, C, K, out, in, t, pos, &F, queue, active, buf, work);
         if (Lt <= L + 1e-9 || (double)(rng_next(&rng) >> 11) * 0x1.0p-53 < exp((L - Lt) / temp)) {
             L = Lt; memcpy(t_io, t, sizeof(int) * n); memcpy(pos0, pos, sizeof(int) * n);
-            if (L < Lb - 1e-9) { Lb = L; memcpy(bt, t, sizeof(int) * n); }
+            if (L < Lb - 1e-9) {   // a new best of the walk: deepened by the chain
+                L += sop_deep(n, C, K, out, in, t, pos, &F, queue, active, buf, work);
+                memcpy(t_io, t, sizeof(int) * n); memcpy(pos0, pos, sizeof(int) * n);
+                Lb = L; memcpy(bt, t, sizeof(int) * n);
+            }
         }
     }
     memcpy(t_io, bt, sizeof(int) * n);   // the best path of the walk

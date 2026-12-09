@@ -506,9 +506,11 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.gtsp(points, clusters, num_steps, seed, rounding, cpu_limit)`: the generalised TSP, one city per cluster:
   cluster reinsertion, `tour()`'s kernel on the chosen cities and a shortest-path choice of city per cluster, in turn.
 - `pfa.sop(matrix, num_steps, seed, cpu_limit)`: the sequential ordering problem (an asymmetric path with precedences,
-  TSPLIB's -1 entries): precedence-feasible segment swaps and or-opt, feasible kicks and `tour()`'s walk restart.
+  TSPLIB's -1 entries): precedence-feasible segment swaps and or-opt, a new best deepened by chains of two swaps,
+  feasible kicks and `tour()`'s walk restart, in the loop's lanes (each lane from a best of its own).
 - `pfa.tsptw(matrix, windows, num_steps, seed, cpu_limit)`: the TSP with time windows: `sop()`'s path moves and a city
-  exchange priced by `route()`'s time-window segments, time warp under a penalty the loop steers.
+  exchange priced by `route()`'s time-window segments, a kick descended from the cities it touched (don't-look bits),
+  time warp under a penalty the loop steers, in the loop's lanes as `sop()`.
 - `pfa.ttp(dist, *, num_steps, seed, cpu_limit, books)`: the traveling tournament problem (a double round robin of n
   teams minimising travel, at most three consecutive home or away games, no repeaters): TTSA's five moves re-pricing
   only the teams they touch, the two constraints under a penalty each walk steers, one walk annealed over the whole
