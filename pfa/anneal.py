@@ -9570,7 +9570,6 @@ BIN_PACK = 10           # the partial packing (odd lanes): tabu iterations betwe
 BIN_WEIGH = 1           # the partial search's item weights: 0 the sizes; 1 raised by BIN_RISE as an item enters the trash;
 BIN_RISE = 100          # 2 raised by BIN_RISE each iteration it stays there
 BIN_DIVE_TRY = 3        # the dive: patterns tried in turn at a step, the LP's most used first
-BIN_DIVES = 50          # the most dives from the LP's optimum
 BIN_CG = 20000          # the most pricing rounds of the LP's column generation and dive
 BIN_LP_CPU = 0.5        # with cpu_limit: the LP and its dive end by this share of it
 BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second: about
@@ -9702,15 +9701,14 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False):
     by 1e-7, Bland's rule after 2m pivots of a call; after 8m the dictionary is built afresh). The pricing oracle is the
     bounded knapsack of the prices (pfa_lp_knap); its best pattern is added while it prices above 1 and Farley's bound and
     the LP round up to different bin counts. Then the dive: the patterns the LP uses at least once are fixed, their items'
-    demand taken off, and the LP solved again from its basis on the rest, until every item has a bin; when the LP uses
-    none whole, its BIN_DIVE_TRY most used are tried in turn, one bin each, the first kept whose rest's LP still rounds up
-    to the first LP's bins (else the last). Later dives (BIN_DIVES) start from the first LP's optimum again and fix one
-    pattern a step, drawn among the whole ones, else trying the most used in a random order; they end at the first
-    dive that reaches the LP's bins. At most `rounds` pricing rounds in all and, with stop, until that process
-    time. Bins are kept as (pattern, count); out(bins) -> (bins used, the state) completes a dive's bins (the rest by
-    first fit decreasing). once: first fit decreasing's distinct patterns enter the dictionary once each (else one row a
-    bin). Returns (Farley's lower bound, the best dive's (bins, state), the tree's node, the LP's work; None for the last
-    three when the knapsack table would be too large)."""
+    demand taken off, and the LP solved again from its basis on the rest, until first fit decreasing packs the rest
+    within the first LP's bins rounded up or every item has a bin; when the LP uses none whole, its BIN_DIVE_TRY most
+    used are tried in turn, one bin each, the first kept whose rest's LP still rounds up to the first LP's bins (else
+    the last); the tree (_lp_tree over node) searches from there. At most `rounds` pricing rounds in all and, with stop,
+    until that process time. Bins are kept as (pattern, count); out(bins) -> (bins used, the state) completes a dive's
+    bins (the rest by first fit decreasing). once: first fit decreasing's distinct patterns enter the dictionary once
+    each (else one row a bin). Returns (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work;
+    None for the last three when the knapsack table would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
     if (C + 1) * m > 5e7: return float(sz @ d) / C, None, None, None
@@ -9844,8 +9842,11 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False):
             ok = build(res, [a for a in seeds if a.any()])
             more, ok = solve(res) if ok else (0.0, False)
             if not ok: return None
-        x = used()
         bound = nb(fixed) + int(np.ceil(more - 1e-6))
+        g = _ffd_types(sz, res, C)
+        if nb(fixed) + nb(g) <= bound:   # first fit decreasing packs the rest at the bound
+            return bound, None, out(fixed + g)
+        x = used()
         on = np.flatnonzero(x > 1e-6)
         if (np.abs(x[on] - np.round(x[on])) < 1e-6).all():   # an integral optimum: a packing
             f2, r2 = list(fixed), res
@@ -9866,44 +9867,32 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False):
     ok = build(d, [])
     lb, ok = solve(d) if ok else (0.0, False)
     aim = int(np.ceil(lb - 1e-6))
-    root = {k: v.copy() for k, v in st.items() if k != "R"} | {"R": st["R"]}
-    best = None
-    for q in range(BIN_DIVES):   # the first dive as above; the later from the LP's optimum again, one pattern a step
-        if q:                    # drawn among the whole ones, else among the most used in a random order
-            if not ok0 or left[0] <= 0 or late(): break
-            st.update({k: v.copy() for k, v in root.items() if k != "R"}, R=root["R"])
-            ok = True
-        else: ok0 = ok
-        res, fixed = d.copy(), []
-        while res.any() and left[0] > 0 and not late():
-            if not ok:   # the dictionary afresh on the rest, the patterns the LP used as seeds
-                x = used()
-                seeds = [np.minimum(st["pats"][r], res) for r in np.flatnonzero(x > 1e-6)]
-                ok = build(res, [a for a in seeds if a.any()]) and solve(res)[1]
-                if not ok: break
+    res, fixed = d.copy(), []
+    dive_ok = ok
+    while res.any() and left[0] > 0 and not late():
+        if not dive_ok:   # the dictionary afresh on the rest, the patterns the LP used as seeds
             x = used()
-            whole = [(r, int(np.floor(x[r] + 1e-6))) for r in np.flatnonzero(x >= 1 - 1e-6)]
-            if q and whole: whole = [(whole[rng.integers(len(whole))][0], 1)]
-            top = np.argsort(-x, kind="stable")[:BIN_DIVE_TRY]
-            if q: top = rng.permutation(top)
-            cands = [whole] if whole else [[(int(r), 1)] for r in top if x[r] > 1e-6]
-            took = False
-            for t, cand in enumerate(cands):   # the first whose rest still rounds up to the LP's bins, else the last
-                put, rest = [], res.copy()
-                for r, c in cand:
-                    rest = _take(st["pats"][r], c, rest, put)
-                if not put: continue
-                objective(rest.astype(float))
-                ok = primal()
-                more_lb, ok = solve(rest) if ok and rest.any() else (0.0, ok)
-                if not ok or nb(fixed) + nb(put) + np.ceil(more_lb - 1e-6) <= aim or t == len(cands) - 1:
-                    fixed += put; res = rest; took = True
-                    break
-            if not took: break
-        got = out(fixed)
-        if best is None or got[0] < best[0]: best = got
-        if best[0] <= aim: break
-    return lb, best, (node if ok0 else None), (lambda: work[0])
+            seeds = [np.minimum(st["pats"][r], res) for r in np.flatnonzero(x > 1e-6)]
+            dive_ok = build(res, [a for a in seeds if a.any()]) and solve(res)[1]
+            if not dive_ok: break
+        x = used()
+        whole = [(r, int(np.floor(x[r] + 1e-6))) for r in np.flatnonzero(x >= 1 - 1e-6)]
+        top = np.argsort(-x, kind="stable")[:BIN_DIVE_TRY]
+        cands = [whole] if whole else [[(int(r), 1)] for r in top if x[r] > 1e-6]
+        took = False
+        for t, cand in enumerate(cands):   # the first whose rest still rounds up to the LP's bins, else the last
+            put, rest = [], res.copy()
+            for r, c in cand:
+                rest = _take(st["pats"][r], c, rest, put)
+            if not put: continue
+            objective(rest.astype(float))
+            dive_ok = primal()
+            more_lb, dive_ok = solve(rest) if dive_ok and rest.any() else (0.0, dive_ok)
+            if not dive_ok or nb(fixed) + nb(put) + np.ceil(more_lb - 1e-6) <= aim or t == len(cands) - 1:
+                fixed += put; res = rest; took = True
+                break
+        if not took or nb(fixed) + nb(_ffd_types(sz, res, C)) <= aim: break   # first fit decreasing ends it
+    return lb, out(fixed), (node if ok else None), (lambda: work[0])
 
 
 def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
@@ -9930,15 +9919,15 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations; an item weighs
     its size plus BIN_RISE for each time it entered the trash, BIN_WEIGH), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
-    Before the walks, Gilmore and Gomory's LP by column generation and its dives (_bin_lp; with cpu_limit, within
-    BIN_LP_CPU of it): the best dive's packing is the run's first best, which the walks' folds take. The
+    Before the walks, Gilmore and Gomory's LP by column generation and its dive (_bin_lp; with cpu_limit, within
+    BIN_LP_CPU of it): the dive's packing is the run's first best, which the walks' folds take. The
     first lane also holds a tree over the dives (_lp_tree): a node's children fix the LP's whole patterns together,
-    else one bin of one of its BIN_DIVE_TRY most used; a node is pruned once its fixed bins plus its rest's LP bound
-    rounded up reach the run's best.
+    else one bin of one of its BIN_DIVE_TRY most used; a node whose rest first fit decreasing packs at its bound is a
+    leaf; a node is pruned once its fixed bins plus its rest's LP bound rounded up reach the run's best.
     num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default the
     larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each item in
-    0 .. bins - 1). books, a dict when given, gets "bound", "lp" (Farley's bound), "dive" (the best dive's bins),
+    0 .. bins - 1). books, a dict when given, gets "bound", "lp" (Farley's bound), "dive" (the dive's bins),
     "spent", "log" ((work, bins) at each fall), "lanes" and "walks" (iterations, drops, folds, kept folds, work, bins
     and overflow now per walk).
     """
@@ -10030,7 +10019,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
 
 CUT_ITEMS = 5000         # cutstock(): demands summing to at most this many items run binpack()'s walks on the items
 CUT_FREE = 2             # on types: the bins released to binpack() hold this many times the waste of the rolls above the bound
-CUT_REPACK = 0.3         # on types: binpack()'s share of the budget left after the dives (the tree's the rest)
+CUT_REPACK = 0.3         # on types: binpack()'s share of the budget left after the dive (the tree's the rest)
 
 
 def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0,
@@ -10039,9 +10028,9 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
     One-dimensional cutting stock: demands[j] pieces of length sizes[j] (distinct integers 1 .. capacity) cut from the
     fewest rolls of length capacity. The problem is held by item type throughout: Gilmore and Gomory's LP over the
     types, its knapsack pricing bounded by the demands, first fit decreasing a type at a time with bins of equal content
-    kept as one pattern and count, and dives that fix the LP's patterns with their multiplicity (_bin_lp). When the
+    kept as one pattern and count, and a dive that fixes the LP's patterns with their multiplicity (_bin_lp). When the
     demands sum to at most CUT_ITEMS, the pieces are packed by binpack() (its LP the same, its walks on the pieces);
-    above that, the best dive is the start; its bins of most waste (fullest last, holding CUT_FREE times the waste of the
+    above that, the dive is the start; its bins of most waste (fullest last, holding CUT_FREE times the waste of the
     rolls above the bound, at most CUT_ITEMS pieces) are released and their pieces packed by binpack() with the share
     CUT_REPACK of the budget left, aiming at the bound; then the tree over the dives (_lp_tree, as in binpack()) runs on
     the types until the budget ends, the bins reach the bound or the tree is searched whole. num_steps and cpu_limit as in
