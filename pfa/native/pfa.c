@@ -317,3 +317,4 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "tdepth.c"
 #include "treewidth.c"      // after tdepth.c: its separators
 #include "twinwidth.c"
+#include "sdvrp.c"

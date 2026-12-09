@@ -220,6 +220,10 @@ _lib.pfa_gtsp_ils.restype = ctypes.c_double
 _lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int,
                              ctypes.c_double, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_sop_ils.restype = ctypes.c_double
+_lib.pfa_sdvrp_rr.argtypes = [ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
+                               ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_uint64, _i32, _i32, _i32,
+                               ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_sdvrp_rr.restype = ctypes.c_int
 _lib.pfa_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, _f64, ctypes.c_int, ctypes.c_uint64,
                                ctypes.c_double, _f64, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_tsptw_ils.restype = None
@@ -4447,134 +4451,67 @@ def _trip_candidates(points, nc, K):
     return np.ascontiguousarray(nn.reshape(-1))
 
 
-SDVRP_GRAIN = 64   # a customer's smallest piece is at least capacity / SDVRP_GRAIN (in units of the demands' gcd)
-
-
-def _split_pieces(demands, capacity):
-    """Each customer's demand cut into pieces: sizes doubling from a base unit (the gcd of the demands and the
-    capacity, doubled while below capacity / SDVRP_GRAIN), each at most the capacity, the last the remainder. The part
-    a route may take from a customer is a sum of its pieces, so any part to within the base."""
-    g = int(np.gcd.reduce(np.append(demands[1:], capacity).astype(np.int64)))
-    base = g
-    while 2 * base <= capacity / SDVRP_GRAIN:
-        base *= 2
-    top = base
-    while 2 * top <= capacity:
-        top *= 2
-    owner, size = [0], [0]
-    for c in range(1, len(demands)):
-        rem, p = int(demands[c]), base
-        while rem > 0:
-            owner.append(c); size.append(min(p, rem))
-            rem -= size[-1]; p = min(2 * p, top)
-    return np.array(owner), np.array(size, dtype=np.int64)
-
-
 def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
           rounding: str | None = None, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
     """
     Split-delivery vehicle routes: as route() (points with the depot first, demands zero at the depot, the capacity
     of a vehicle), but a customer may be served by several routes, each taking part of its demand, and a demand may
-    exceed the capacity. Each demand is cut into pieces at the customer's place (_split_pieces: sizes doubling from a
-    base unit, so a route may take any part to within the base) and route() solves the pieces as customers of their
-    own, with all its moves, Split, the fold, the region move and the iterated local search: a piece moves between
-    routes like a customer, and pieces of one customer on one route are merged. The result is then descended over
-    whole visits (_sd_descent: a customer's part leaves a route when the spare capacity of its other routes, or an
-    insertion in one or two routes, absorbs it for less than the detour). Returns the routes, each a list of
-    (customer, amount) in visiting order.
+    exceed the capacity. A search over whole visits, the amounts free (_sd_visits): ruin and recreate, each demand
+    re-delivered by its cheapest cover by routes, visits dropped when the customer's other routes absorb their
+    amount, annealed. num_steps is the budget in SDVRP_ITERS iterations a step; cpu_limit > 0 ends the run at that
+    many seconds of process CPU instead. Returns the routes, each a list of (customer, amount) in visiting order.
     """
     _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = np.asarray(demands)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 2 or len(demands) != len(points) or capacity < 1:
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first; capacity positive")
     if demands[0] != 0 or (demands[1:] <= 0).any() or (demands != np.round(demands)).any() or demands.sum() >= 2**28:
         raise ValueError("the depot's demand must be zero, every customer's a positive integer, the total below 2^28")
-    owner, size = _split_pieces(demands, int(capacity))
-    if len(owner) < 4:   # route() needs three cities: pieces of the gcd
-        g = int(np.gcd.reduce(np.append(demands[1:], capacity).astype(np.int64)))
-        owner = np.repeat(np.arange(len(demands)), np.concatenate([[1], demands[1:] // g]).astype(np.int64))
-        size = np.where(owner > 0, g, 0).astype(np.int64)
-        if len(owner) < 4:
-            raise ValueError("sdvrp() needs a total demand of three units (the gcd of the demands and the capacity)")
-    routes = route(points[owner], size, int(capacity), num_steps=num_steps, seed=seed, rounding=rounding,
-                   cpu_limit=cpu_limit * (1.0 - SDVRP_RESERVE))
-    out = []
-    for r in routes:
-        amount = {}
-        for p in r:   # dicts keep the first visit's order
-            amount[int(owner[p])] = amount.get(int(owner[p]), 0) + int(size[p])
-        out.append(amount)
     d = np.hypot(*(points[:, None, :] - points[None, :, :]).transpose(2, 0, 1))
     d = {None: d, "nint": np.floor(d + 0.5), "ceil": np.ceil(d), "floor": np.floor(d)}[rounding]
-    return [list(a.items()) for a in _sd_descent(d, out, int(capacity))]
+    out = _sd_visits(d, demands.astype(np.int64), int(capacity), [], seed, t0 + cpu_limit if cpu_limit > 0 else 0.0,
+                     10**15 if cpu_limit > 0 else int(num_steps) * SDVRP_ITERS)
+    return [list(a.items()) for a in out]
 
 
-SDVRP_RESERVE = 0.03   # the share of cpu_limit left to _sd_descent
+SDVRP_ITERS = 20   # _sd_visits' iterations a step when the run is counted in num_steps
+SDVRP_RUIN = 20   # at most this many customers (or visits, by strings) removed an iteration
+SDVRP_T0 = 0.3   # the first temperature, in mean distance of an edge of the start
+SDVRP_STRINGS = 0.5   # the share of ruins that cut strings of visits through a region (else whole customers)
 
 
-def _sd_descent(d, routes, Q):
-    """A descent over whole visits (routes: dicts customer -> amount in visiting order, d the distances, 0 the depot):
-    a visit leaves its route when the saving beats the cheapest way to absorb its amount elsewhere: first the spare
-    capacity of the customer's other routes (free), the rest by inserting the customer at its cheapest place in one
-    route, or in two, of enough spare capacity. Each route is then 2-opted. Until no visit leaves."""
-    R = [list(a) for a in routes]
-    amt = [dict(a) for a in routes]
-    load = [sum(a.values()) for a in amt]
-    where = {}
-    for k, r in enumerate(R):
-        for c in r:
-            where.setdefault(c, set()).add(k)
+def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
+    """The search over whole visits (pfa_sdvrp_rr) from routes (dicts customer -> amount in visiting order; any
+    demand not delivered is recreated first). An iteration removes a customer and its nearest with all their visits,
+    or strings of visits on the routes through them, and re-delivers each amount by its cheapest cover (one route, or
+    routes by distance per unit; a route already visiting the customer adds to its visit), then drops a visit whose
+    amount the customer's other routes absorb, directly or after one move of another split customer's amount, and
+    2-opts the routes it touched; kept by annealing on the clock. Returns the best routes as dicts."""
+    N = len(d)
+    D = np.ascontiguousarray(d, dtype=np.float64).ravel()
+    dem = np.ascontiguousarray(demands, dtype=np.int32)
+    K = min(N - 2, 40)
+    far = d[:, 1:] + np.where(np.eye(N, dtype=bool)[:, 1:], np.inf, 0.0)
+    nn = np.ascontiguousarray(1 + np.argsort(far, axis=1, kind="stable")[:, :K], dtype=np.int32).ravel()
+    M = len(routes) + int(np.ceil(demands.sum() / Q)) + N
+    start = np.zeros(len(routes) + 1, dtype=np.int32)
+    start[1:] = np.cumsum([len(a) for a in routes])
+    cu = np.array([c for a in routes for c in a] + [0], dtype=np.int32)
+    am = np.array([x for a in routes for x in a.values()] + [0], dtype=np.int32)
+    os_, oc, oa = np.zeros(M + 1, dtype=np.int32), np.zeros(M * N, dtype=np.int32), np.zeros(M * N, dtype=np.int32)
+    best, done = ctypes.c_double(0.0), ctypes.c_long(0)
+    nr = _lib.pfa_sdvrp_rr(N, D, dem, Q, K, nn, M, len(routes), start, cu, am, int(min(iters, 2**62)), float(cpu_end),
+                           SDVRP_T0, SDVRP_RUIN, SDVRP_STRINGS, seed & (2**64 - 1), os_, oc, oa, ctypes.byref(best),
+                           ctypes.byref(done))
+    if nr == 0:
+        raise RuntimeError("sdvrp(): no delivery of every demand found")
+    return [{int(oc[k]): int(oa[k]) for k in range(os_[r], os_[r + 1])} for r in range(nr)]
 
-    def ins(k, c):   # the cheapest insertion of c in route k: (cost, position)
-        s = np.array([0] + R[k] + [0])
-        cost = d[s[:-1], c] + d[c, s[1:]] - d[s[:-1], s[1:]]
-        j = int(np.argmin(cost))
-        return float(cost[j]), j
 
-    moved = True
-    while moved:
-        moved = False
-        for k in range(len(R)):
-            i = 0
-            while i < len(R[k]):
-                c = R[k][i]
-                a, prev, nxt = amt[k][c], (R[k][i - 1] if i else 0), (R[k][i + 1] if i + 1 < len(R[k]) else 0)
-                save = d[prev, c] + d[c, nxt] - d[prev, nxt]
-                need = a - sum(Q - load[s] for s in where[c] if s != k)
-                plan, cost = [], 0.0
-                if save > 1e-9 and need > 0:
-                    cand = sorted((*ins(s, c), Q - load[s], s) for s in range(len(R)) if s != k and s not in where[c] and load[s] < Q)
-                    one = [x for x in cand if x[2] >= need][:1]
-                    two = [(x[0] + y[0], x, y) for p, x in enumerate(cand) for y in cand[p + 1:] if x[2] + y[2] >= need]
-                    best = min([(x[0], [x]) for x in one] + [(t[0], [t[1], t[2]]) for t in two], default=None,
-                               key=lambda t: t[0])
-                    if best is None:
-                        i += 1
-                        continue
-                    cost, plan = best
-                if save - cost <= 1e-9:
-                    i += 1
-                    continue
-                del R[k][i]; del amt[k][c]; load[k] -= a; where[c].discard(k)
-                for s in sorted(where[c]):   # the customer's other routes first, then the new visits
-                    t = min(a, Q - load[s]); amt[s][c] += t; load[s] += t; a -= t
-                for _, j, _, s in plan:
-                    if a == 0:
-                        break
-                    t = min(a, Q - load[s]); R[s].insert(j, c); amt[s][c] = t; load[s] += t; a -= t; where[c].add(s)
-                moved = True
-        for k in range(len(R)):   # 2-opt each route
-            better = True
-            while better and len(R[k]) > 2:
-                better = False
-                s = [0] + R[k] + [0]
-                for i in range(len(s) - 3):
-                    for j in range(i + 2, len(s) - 1):
-                        if d[s[i], s[j]] + d[s[i + 1], s[j + 1]] < d[s[i], s[i + 1]] + d[s[j], s[j + 1]] - 1e-9:
-                            s[i + 1:j + 1] = s[i + 1:j + 1][::-1]; better = True
-                R[k] = s[1:-1]
-    return [{c: amt[k][c] for c in R[k]} for k in range(len(R)) if R[k]]
+def _sd_cost(d, routes):   # the length of routes given as dicts customer -> amount in visiting order
+    return sum(float(d[0, s[0]] + d[s[-1], 0] + d[s[:-1], s[1:]].sum()) for s in (np.array(list(a)) for a in routes) if len(s))
 
 
 def _route_moves(problem, restarts, region=False):

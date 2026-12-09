@@ -516,9 +516,11 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   deliveries, pickups and peak load, and a whole route's peak over the capacity is read as time warp, so every move,
   Split and the fold price it.
 - `pfa.sdvrp(points, demands, capacity, num_steps, seed, rounding, cpu_limit)`: split-delivery routes as lists of
-  (customer, amount): a customer may be served by several routes and a demand may exceed the capacity. Each demand is
-  cut into pieces at the customer's place, sizes doubling from a base unit, and `route()` solves the pieces as its
-  customers, so all its moves, Split, the fold, the region move and the iterated local search move parts of a demand.
+  (customer, amount): a customer may be served by several routes and a demand may exceed the capacity. A search over
+  whole visits with the amounts free: ruin (a customer and its nearest with all their visits, or strings of visits on
+  the routes through them) and recreate (each amount by its cheapest cover by routes, a route already visiting the
+  customer adding to its visit), a visit dropped when the customer's other routes absorb its amount, directly or
+  after one move of another split customer's amount (a one-step augmenting path), 2-opt, annealing on the clock.
 - `pfa.mtvrp(points, demands, capacity, vehicles, duration, num_steps, seed, cpu_limit, service)`: multi-trip routes,
   per vehicle its trips (each a list of customers): every trip within the capacity, a vehicle's trips within
   `duration` in all. A vehicle's day is one of `route()`'s routes with reloads as cities at the depot inside it; each
