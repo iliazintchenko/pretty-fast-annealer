@@ -10,6 +10,8 @@
 // oldest; then every uncovered edge's weight rises by one, and when the mean weight reaches half the vertex count every
 // weight is scaled by 0.3 (forgetting): the failure weights of fw.c, the cover's edges their items. Zero temperature;
 // the weights are the search's memory in place of a tabu.
+// On a large sparse graph C is a heap (cov_heap_on): the same pick in O(degree log V) a step, ties past the oldest to
+// the lowest index.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +31,7 @@ typedef struct {
     int *clist, *cpos, nc;       // C, a list with positions
     int *dsc; long *tsc;         // scores and time stamps of C by position: all the removal scan reads
     int tabu;                    // the vertex just added, or -1
+    int *hp, *hpos, nh;          // with a heap (cov_heap_on): C as a binary heap, greatest score first, then oldest, then lowest index
     FW fw;                       // the weights' rule (fw.c): +1 on every uncovered edge after a step, all scaled by 0.3 at a mean of V/2
     long step;
     uint64_t rng;
@@ -38,7 +41,43 @@ typedef struct {
 
 static inline void cov_uncover(Cov *S, int e) { S->upos[e] = S->nu; S->ulist[S->nu++] = e; }
 static inline void cov_cover(Cov *S, int e) { int p = S->upos[e], f = S->ulist[--S->nu]; S->ulist[p] = f; S->upos[f] = p; S->upos[e] = -1; }
-static inline void cov_cadd(Cov *S, int v) { S->cpos[v] = S->nc; S->dsc[S->nc] = S->ds[v]; S->tsc[S->nc] = S->ts[v]; S->clist[S->nc++] = v; }
+// The heap's order and moves; each level a sift passes is counted as three lines (hp, hpos, the compared key).
+static inline int hp_above(const Cov *S, int a, int b) {
+    return S->ds[a] > S->ds[b] || (S->ds[a] == S->ds[b] && (S->ts[a] < S->ts[b] || (S->ts[a] == S->ts[b] && a < b)));
+}
+static void hp_up(Cov *S, int i) {
+    int v = S->hp[i];
+    while (i > 0 && hp_above(S, v, S->hp[(i - 1) / 2])) { int p = (i - 1) / 2; S->hp[i] = S->hp[p]; S->hpos[S->hp[i]] = i; i = p; S->touch += 3 * MEM_LINE; }
+    S->hp[i] = v; S->hpos[v] = i;
+}
+static void hp_down(Cov *S, int i) {
+    int v = S->hp[i];
+    for (;;) {
+        int c = 2 * i + 1;
+        if (c >= S->nh) break;
+        if (c + 1 < S->nh && hp_above(S, S->hp[c + 1], S->hp[c])) c++;
+        S->touch += 4 * MEM_LINE;
+        if (!hp_above(S, S->hp[c], v)) break;
+        S->hp[i] = S->hp[c]; S->hpos[S->hp[i]] = i; i = c;
+    }
+    S->hp[i] = v; S->hpos[v] = i;
+}
+static inline void hp_fix(Cov *S, int v) { int i = S->hpos[v]; hp_up(S, i); if (S->hpos[v] == i) hp_down(S, i); }
+static void hp_del(Cov *S, int v) {
+    int i = S->hpos[v], u = S->hp[--S->nh];
+    S->hpos[v] = -1;
+    if (u != v) { S->hp[i] = u; S->hpos[u] = i; hp_fix(S, u); }
+}
+static void hp_build(Cov *S) {   // C's members in heap order
+    S->nh = S->nc;
+    for (int i = 0; i < S->nc; i++) { S->hp[i] = S->clist[i]; S->hpos[S->hp[i]] = i; }
+    for (int i = S->nh / 2 - 1; i >= 0; i--) hp_down(S, i);
+}
+
+static inline void cov_cadd(Cov *S, int v) {
+    S->cpos[v] = S->nc; S->dsc[S->nc] = S->ds[v]; S->tsc[S->nc] = S->ts[v]; S->clist[S->nc++] = v;
+    if (S->hp) { S->hp[S->nh] = v; S->hpos[v] = S->nh++; hp_up(S, S->nh - 1); }
+}
 static inline void cov_cdel(Cov *S, int v) {
     int p = S->cpos[v], u = S->clist[--S->nc];
     S->clist[p] = u; S->cpos[u] = p; S->dsc[p] = S->dsc[S->nc]; S->tsc[p] = S->tsc[S->nc]; S->cpos[v] = -1;
@@ -51,19 +90,20 @@ static void cov_add(Cov *S, int v) {
         int n = S->nbr[i], e = S->ned[i];
         S->touch += 2 * MEM_SEQ + 2 * MEM_LINE;                             // nbr, ned; inc, w
         if (!S->inc[n]) { S->ds[n] -= (int)S->w[e]; S->conf[n] = 1; cov_cover(S, e); S->touch += 2 * MEM_LINE + 5 * MEM_LINE; }   // ds, conf; upos, ulist twice, upos twice
-        else { S->ds[n] += (int)S->w[e]; S->dsc[S->cpos[n]] += (int)S->w[e]; S->touch += 3 * MEM_LINE; }
+        else { S->ds[n] += (int)S->w[e]; S->dsc[S->cpos[n]] += (int)S->w[e]; S->touch += 3 * MEM_LINE; if (S->hp) hp_up(S, S->hpos[n]); }
     }
     cov_cadd(S, v);
 }
 
 static void cov_remove(Cov *S, int v) {
+    if (S->hp) hp_del(S, v);
     S->inc[v] = 0; S->ds[v] = -S->ds[v]; S->conf[v] = 0;
     S->touch += 5 * MEM_LINE + 8 * MEM_LINE;                                  // inc, ds, conf, off twice; cpos twice, clist twice, dsc twice, tsc twice
     for (int i = S->off[v]; i < S->off[v + 1]; i++) {
         int n = S->nbr[i], e = S->ned[i];
         S->touch += 2 * MEM_SEQ + 2 * MEM_LINE;
         if (!S->inc[n]) { S->ds[n] += (int)S->w[e]; S->conf[n] = 1; cov_uncover(S, e); S->touch += 2 * MEM_LINE + 2 * MEM_LINE; }   // ds, conf; upos, ulist
-        else { S->ds[n] -= (int)S->w[e]; S->dsc[S->cpos[n]] -= (int)S->w[e]; S->touch += 3 * MEM_LINE; }
+        else { S->ds[n] -= (int)S->w[e]; S->dsc[S->cpos[n]] -= (int)S->w[e]; S->touch += 3 * MEM_LINE; if (S->hp) hp_down(S, S->hpos[n]); }
     }
     cov_cdel(S, v);
 }
@@ -71,7 +111,7 @@ static void cov_remove(Cov *S, int v) {
 // Scores, the uncovered list and the C list from inc and w.
 static void cov_rescore(Cov *S) {
     for (int v = 0; v < S->V; v++) S->ds[v] = 0;
-    S->nu = 0; S->nc = 0;
+    S->nu = 0; S->nc = 0; S->nh = 0;
     for (int e = 0; e < S->E; e++) {
         int a = S->eu[e], b = S->ev[e], c = S->inc[a] + S->inc[b];
         S->upos[e] = -1;
@@ -90,6 +130,7 @@ static void cov_resum(Cov *S) {
         else if (c == 1) S->ds[S->inc[a] ? a : b] -= (int)S->w[e];
     }
     for (int i = 0; i < S->nc; i++) S->dsc[i] = S->ds[S->clist[i]];
+    if (S->hp) hp_build(S);
 }
 
 static void cov_risen(void *ctx, uint32_t e, uint64_t d) { Cov *S = ctx; S->ds[S->eu[e]] += (int)d; S->ds[S->ev[e]] += (int)d; }   // both ends outside C: no mirror
@@ -116,7 +157,7 @@ static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *in
     S->clist = malloc(V * sizeof(int)); S->cpos = malloc(V * sizeof(int));
     S->dsc = malloc(V * sizeof(int)); S->tsc = malloc(V * sizeof(long));
     for (int v = 0; v < V; v++) S->conf[v] = 1;
-    S->tabu = -1; S->step = 0;
+    S->tabu = -1; S->step = 0; S->hp = S->hpos = NULL; S->nh = 0;
     fw_open(&S->fw, E, w, V / 2, 0.3f, 0);   // the mean weight carried with the weights
     S->rng = (seed << 1) | 1;
     cov_rescore(S);
@@ -124,12 +165,30 @@ static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *in
 
 static void cov_free(Cov *S) {
     free(S->off); free(S->nbr); free(S->ned); free(S->ds); free(S->conf); free(S->ts);
-    free(S->ulist); free(S->upos); free(S->clist); free(S->cpos); free(S->dsc); free(S->tsc);
+    free(S->ulist); free(S->upos); free(S->clist); free(S->cpos); free(S->dsc); free(S->tsc); free(S->hp); free(S->hpos);
+}
+
+// The heap on C when a step's sifts (the moved vertices' neighbours at the mean degree, two lines a level) cost less
+// than the scan of C at half the vertices: on large sparse graphs the removal is then O(degree log V), not O(V).
+static void cov_heap_on(Cov *S) {
+    uint64_t deg = S->V ? (2 * (uint64_t)S->E + S->V - 1) / S->V : 0, lg = 1;
+    while ((1ULL << lg) <= (uint64_t)S->V) lg++;
+    if (64 * (deg + 1) * lg >= 2 * (uint64_t)S->V) return;
+    S->hp = malloc(S->V * sizeof(int)); S->hpos = malloc(S->V * sizeof(int));
+    for (int v = 0; v < S->V; v++) S->hpos[v] = -1;
+    hp_build(S);
 }
 
 // The vertex of C with the greatest score, the one just added excepted, ties to the oldest (the first in C's order
-// among equals). Two passes over C's contiguous scores and stamps: the maximum, then the oldest at it.
+// among equals). Two passes over C's contiguous scores and stamps: the maximum, then the oldest at it. With the heap,
+// its top, or with the tabu on top the better of its children.
 static int cov_best_remove(Cov *S) {
+    if (S->hp) {
+        int t = S->hp[0];
+        if (t != S->tabu || S->nh == 1) return t;
+        if (S->nh == 2) return S->hp[1];
+        return hp_above(S, S->hp[1], S->hp[2]) ? S->hp[1] : S->hp[2];
+    }
     int nc = S->nc, tp = S->tabu >= 0 ? S->cpos[S->tabu] : -1;
     int saved = 0, m = -(1 << 30);
     const int *d = S->dsc;
@@ -143,6 +202,7 @@ static int cov_best_remove(Cov *S) {
 
 // The position in C of the greatest score (the first among equals), for the drop to the next level.
 static int cov_argmax_c(Cov *S) {
+    if (S->hp) return S->hp[0];
     int m = -(1 << 30), b = 0;
     for (int i = 0; i < S->nc; i++) if (S->dsc[i] > m) { m = S->dsc[i]; b = i; }
     return S->clist[b];
@@ -226,6 +286,7 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
                        int *best_out, int *low_out) {
     CovRun *R = calloc(1, sizeof *R);
     cov_init(&R->S, V, E, eu, ev, inc, w, seed);
+    cov_heap_on(&R->S);
     R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out;
     R->work = 6 * MEM_SEQ * (uint64_t)E + 8 * MEM_SEQ * (uint64_t)V + (uint64_t)E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);   // the adjacency built; the scores from the weights
     // from the empty set (nothing to remove), the greedy cover by the run's own weights first; counted: the adds, and
@@ -256,7 +317,7 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
             // a cover of one vertex is a minimum; dropping to the empty set would leave the next step nothing to remove
             if (S->nc <= R->target || S->nc == 1) { R->done = 1; break; }
             int v = cov_argmax_c(S);                              // one level down: drop the vertex of least loss
-            R->work += (uint64_t)S->nc * MEM_SEQ;
+            R->work += S->hp ? MEM_LINE : (uint64_t)S->nc * MEM_SEQ;
             S->touch = 0; cov_remove(S, v); R->work += S->touch;
             R->min_nu = S->nu; if (R->low_out) memcpy(R->low_out, S->inc, V * sizeof(int));
             continue;
@@ -264,7 +325,7 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
         if (S->step >= max_steps) { R->done = 1; break; }
         if (R->work - w0 >= work && R->work > w0) break;          // the cut: before a step, and after one at least
         int rv = cov_best_remove(S);
-        R->work += (uint64_t)S->nc * (2 * MEM_SEQ + MEM_SEQ8) + 2 * MEM_LINE;   // the scan: dsc, then dsc and tsc; the tabu's place
+        R->work += S->hp ? 4 * MEM_LINE : (uint64_t)S->nc * (2 * MEM_SEQ + MEM_SEQ8) + 2 * MEM_LINE;   // the heap's top and children, or the scan: dsc, then dsc and tsc; the tabu's place
         S->touch = 0; cov_remove(S, rv); R->work += S->touch;
         int e = S->ulist[rng_below(&S->rng, S->nu)], a = S->eu[e], b = S->ev[e], av;
         if (!S->conf[a]) av = b;
@@ -273,10 +334,11 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
         R->work += 9 * MEM_LINE + 4 * MEM_LINE + (uint64_t)S->nu * (MEM_SEQ + 5 * MEM_LINE);   // the edge drawn: ulist, ends, conf, ds, ts; the stamps; the rise: w, the ends, their ds
         S->touch = 0; cov_add(S, av); R->work += S->touch;
         S->ts[av] = S->ts[rv] = S->step; S->tsc[S->cpos[av]] = S->step;
+        if (S->hp) { S->touch = 0; hp_down(S, S->hpos[av]); R->work += S->touch; }   // the newest sinks
         S->tabu = av;
         long forgets = S->fw.forgets;
-        cov_weights(S);
-        if (S->fw.forgets != forgets) R->work += (uint64_t)S->E * (2 * MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)V * MEM_SEQ + (uint64_t)S->nc * (MEM_SEQ + MEM_LINE);   // the scaling and the scores again
+        S->touch = 0; cov_weights(S);
+        if (S->fw.forgets != forgets) R->work += (uint64_t)S->E * (2 * MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)V * MEM_SEQ + (uint64_t)S->nc * (MEM_SEQ + MEM_LINE) + S->touch;   // the scaling and the scores again, the heap rebuilt
         S->step++;
     }
     if (stats) {
@@ -310,8 +372,8 @@ int pfa_cover_take(CovRun *R, const int *cover) {
 // The work counted so far, the opening's included (the loop's clock is the sum of the moves' counts).
 uint64_t pfa_cover_counted(const CovRun *R) { return R->work; }
 
-// The work of one exchange step as the slice counts it, at the run's set as it stands (cover() reads it at the greedy
-// start to scale num_steps): the removal scan of C, the edge drawn and the stamps, and the two neighbour passes at the
+// The work of one exchange step as the slice counts it with the scan (the budget's unit; with the heap a step counts
+// less), at the run's set as it stands (cover() reads it at the greedy start to scale num_steps): the removal scan of C, the edge drawn and the stamps, and the two neighbour passes at the
 // mean degree, each neighbour charged its fixed reads and the larger of its two branches; no uncovered edge to raise.
 uint64_t pfa_cover_step_work(const CovRun *R) {
     const Cov *S = &R->S;
