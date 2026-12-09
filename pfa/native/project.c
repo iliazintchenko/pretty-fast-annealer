@@ -14,8 +14,10 @@
 //     start early by overloading a resource at a penalty (pj_rssgs); FBI, or the forward justification, then restores a
 //     feasible schedule; the penalty steered at each generation's end toward a share `slack` of relaxed decodes with
 //     no overload;
-//   - survival: the best `pop` distinct lists of parents and children, children winning ties, at each generation's
-//     end and at each slice's end (on a partial generation: the result depends on where the loop cuts the slices).
+//   - survival: the best `pop` of parents and children with distinct schedules, children winning ties, at each
+//     generation's end and at each slice's end (on a partial generation: the result depends on where the loop cuts the
+//     slices);
+//   - the initial population by regret-based biased random sampling on the latest finish times (alpha > 0; uniform at 0).
 // Driven from anneal.py as one move of loop.c's loop: pfa_project_new(), pfa_project_slice() (a slice of counted work,
 // capped at a count of schedules), pfa_project_take() (the hand-over), pfa_project_free(); the first state, the
 // latest-finish-time priority list and its decode, pfa_project_first(); a list's schedule, pfa_project_decode().
@@ -23,6 +25,7 @@
 // handle's own (xorshift), so two runs in one process share nothing. The activities must be labelled in a
 // topological order (anneal.py relabels them) and the first and the last of every list must be fixed: a unique
 // source and a unique sink (anneal.py adds them where the project has none), at least three activities.
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,6 +172,25 @@ static void pj_random_list(PjP *p, int *list) {
     free(np); free(el);
 }
 
+// A biased random list: each next activity drawn among the eligible ones with probability proportional to
+// (1 + the largest latest finish among them less its own)^alpha (regret-based biased random sampling on the latest
+// finish times lf).
+static void pj_biased_list(PjP *p, int *list, const int *lf, double alpha) {
+    int n = p->n; int *np = malloc(sizeof(int) * n), *el = malloc(sizeof(int) * n), ne = 0; double *w = malloc(sizeof(double) * n);
+    for (int a = 0; a < n; a++) { np[a] = p->ps[a + 1] - p->ps[a]; if (!np[a]) el[ne++] = a; }
+    for (int i = 0; i < n; i++) {
+        int mx = 0; double tot = 0;
+        for (int j = 0; j < ne; j++) if (lf[el[j]] > mx) mx = lf[el[j]];
+        for (int j = 0; j < ne; j++) { w[j] = alpha == 1 ? 1.0 + mx - lf[el[j]] : pow(1.0 + mx - lf[el[j]], alpha); tot += w[j]; }
+        double u = (double)(pj_rnd(p) >> 11) / 9007199254740992.0 * tot; int j = 0;
+        while (j < ne - 1 && (u -= w[j]) >= 0) j++;
+        int a = el[j]; el[j] = el[--ne]; list[i] = a;
+        for (int e = p->ss[a]; e < p->ss[a + 1]; e++) if (--np[p->sl[e]] == 0) el[ne++] = p->sl[e];
+        p->work += 1 + 2 * ne;
+    }
+    free(np); free(el); free(w);
+}
+
 // shift: the activity at a random inner position to a random position in its precedence window
 static void pj_shift(PjP *p, int *list, int *pos) {
     int n = p->n, i = 1 + pj_below(p, n - 2), a = list[i], lo = 0, hi = n - 1;
@@ -200,7 +222,7 @@ static void pj_crossover(PjP *p, const int *m, const int *f, int *child, unsigne
 typedef struct {
     PjP p; uint64_t rs; int pop, np, best, started, peak; long gen; double pmut;
     int *L, *mk, *st, *fi, *pos, *idx, *tmp, *bestL; unsigned char *used;
-    int *S, *S2; double *ru;          // each list's forward starts (S2 survival's copy), the utilisation profile
+    int *S, *S2, *lf; double *ru, alpha;          // each list's forward starts (S2 survival's copy), the utilisation profile
     double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
 } PjGA;
 
@@ -228,7 +250,7 @@ static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, 
 }
 
 void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
-                      const int *sl, uint64_t seed, int pop, double pmut, int peak, double slack) {
+                      const int *sl, uint64_t seed, int pop, double pmut, int peak, double slack, double alpha) {
     PjGA *g = calloc(1, sizeof(PjGA));
     g->p = (PjP){n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &g->rs};
     for (int a = 0; a < n; a++) g->p.H += dur[a];
@@ -238,22 +260,30 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
     g->pos = malloc(sizeof(int) * n); g->idx = malloc(sizeof(int) * pop * 2); g->tmp = malloc(sizeof(int) * n * pop); g->bestL = malloc(sizeof(int) * n);
     g->used = malloc(n);
     g->S = malloc(sizeof(int) * n * pop * 2); g->S2 = malloc(sizeof(int) * n * pop); g->ru = malloc(sizeof(double) * (g->p.H + 1));
+    g->alpha = alpha; g->lf = malloc(sizeof(int) * n);
+    if (alpha > 0) {   // latest finish times from the critical path backward
+        int *ef = malloc(sizeof(int) * n), T = 0;
+        for (int a = 0; a < n; a++) { ef[a] = 0; for (int e = ps[a]; e < ps[a + 1]; e++) if (ef[pl[e]] > ef[a]) ef[a] = ef[pl[e]]; ef[a] += dur[a]; if (ef[a] > T) T = ef[a]; }
+        for (int a = n - 1; a >= 0; a--) { g->lf[a] = T; for (int e = ss[a]; e < ss[a + 1]; e++) if (g->lf[sl[e]] - dur[sl[e]] < g->lf[a]) g->lf[a] = g->lf[sl[e]] - dur[sl[e]]; }
+        free(ef);
+    }
     g->slack = slack; g->lam = 2.0; g->cw = malloc(sizeof(double) * (g->p.H + 1));
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
     return g;
 }
-void pfa_project_free(void *h) { PjGA *g = h; free(g->p.use); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos); free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw); free(g); }
+void pfa_project_free(void *h) { PjGA *g = h; free(g->p.use); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos); free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw); free(g->lf); free(g); }
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
 
-static void pj_survive(PjGA *g, int tot) {   // the best `pop` distinct lists of tot kept (a stable rank: children win ties)
+static void pj_survive(PjGA *g, int tot) {   // the best `pop` lists of distinct schedules of tot kept (a stable rank: children win ties)
     int n = g->p.n, pop = g->pop, np = g->np;
     for (int i = 0; i < tot; i++) g->idx[i] = i;
     for (int i = 1; i < tot; i++) { int x = g->idx[i], j = i; while (j > 0 && (g->mk[g->idx[j - 1]] > g->mk[x] || (g->mk[g->idx[j - 1]] == g->mk[x] && g->idx[j - 1] < np && x >= np))) { g->idx[j] = g->idx[j - 1]; j--; } g->idx[j] = x; }
     int keep = 0, *mk2 = malloc(sizeof(int) * pop);
     for (int i = 0; i < tot && keep < pop; i++) {   // no list kept twice
         const int *c = g->L + (long)g->idx[i] * n; int dup = 0;
-        for (int j = 0; j < keep && !dup; j++) dup = mk2[j] == g->mk[g->idx[i]] && !memcmp(g->tmp + (long)j * n, c, sizeof(int) * n);
+        const int *cs = g->S + (long)g->idx[i] * n;
+        for (int j = 0; j < keep && !dup; j++) dup = mk2[j] == g->mk[g->idx[i]] && !memcmp(g->S2 + (long)j * n, cs, sizeof(int) * n);
         if (dup) continue;
         memcpy(g->tmp + (long)keep * n, c, sizeof(int) * n); memcpy(g->S2 + (long)keep * n, g->S + (long)g->idx[i] * n, sizeof(int) * n);
         mk2[keep++] = g->mk[g->idx[i]];
@@ -299,7 +329,8 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
     if (!g->started) {
         g->started = 1;
         for (int i = 0; i < g->pop && p->count < cap; i++) {
-            int *l = g->L + (long)i * n; pj_random_list(p, l);
+            int *l = g->L + (long)i * n;
+            if (g->alpha > 0) pj_biased_list(p, l, g->lf, g->alpha); else pj_random_list(p, l);
             g->mk[i] = pj_ssgs(p, l, p->ps, p->pl, g->st, g->fi);
             if (p->count < cap) g->mk[i] = pj_fbi(p, l, g->st, g->fi);
             memcpy(g->S + (long)i * n, g->st, sizeof(int) * n);

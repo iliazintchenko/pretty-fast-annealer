@@ -422,12 +422,14 @@ beyond what was read.
 generated schedules. The state is an activity list decoded by the serial scheme; the move Hartmann's genetic algorithm
 (`project.c`, population `PROJECT_POP`, adjacent swaps at `PROJECT_PMUT`) with forward-backward improvement on every
 child and generations alternating direction. Below `PROJECT_FIT` schedules the population shrinks with the square root
-of the budget. `PROJECT_PEAK` percent of children come by Valls et al.'s peak crossover, an import: the
-father's window of highest resource use kept in his order, the rest in the mother's. The GA runs in lanes and ends at
-`num_steps` schedules, the critical-path bound or `target`. A new lane starts fresh, without the best.
-`PROJECT_UNIT` decodes are the nominal second, and the result depends on it. At the field's count on its largest set
-the class stands about level with the median published GA, several methods ahead; lanes lowered its deviation at the
-largest count, and the leaders there remain ahead. Those are the authors' figures at equal count, not timed alike.
+of the budget. `PROJECT_PEAK` percent of children come by Valls et al.'s peak crossover, an import: the father's
+window of highest resource use kept in his order, the rest in the mother's. The GA runs in lanes and ends at
+`num_steps` schedules, the critical-path bound or `target`. A new lane starts fresh, without the best, its lists drawn
+by regret-based biased sampling on the latest finish times (`PROJECT_BIAS`); survival keeps lists of distinct
+schedules. `PROJECT_UNIT` decodes are the nominal second, and the result depends on it. At the field's count on its
+largest set the class stands about level with the median published GA, several methods ahead; lanes lowered its
+deviation at the largest count, and the leaders there remain ahead. Those are the authors' figures at equal count, not
+timed alike.
 
 ### 0-1 programs
 
