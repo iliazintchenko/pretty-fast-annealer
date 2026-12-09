@@ -98,6 +98,7 @@ typedef struct CD {
     uint64_t probe_need;           // then, the count its next part must be able to make (cd_probe_counts' read or lists; the read-out)
     int rp_on, rp_ok, rp_i;        // cd_propagate_keep: a probe cut with its assumptions on the trail, its ok, its next assumption
     void *pc;                      // cd_probe_counts' state between calls (CDProbe; NULL: none)
+    int most;                      // the longest trail that propagated without conflict, never forgotten
 } CD;
 
 #define CD_FIT(p, cap, need) do { if ((uint64_t)(need) > (uint64_t)(cap)) { (cap) = 2 * (need) + 2; \
@@ -516,6 +517,12 @@ int pfa_cd_add(CD *S, const int32_t *lits, int n) {
 }
 // The value each of the first n variables is first tried at, on every decision until changed; 2: the last value it had.
 void pfa_cd_prefer(CD *S, const uint8_t *val, int n) { assert(n <= S->n); memcpy(S->pref, val, (size_t)n); }
+// The saved values of the first n variables set from val, the target forgotten: the next decisions start there.
+void pfa_cd_rephase(CD *S, const uint8_t *val, int n) {
+    assert(n <= S->n);
+    for (int v = 0; v < n; v++) S->phase[v] = val[v], S->target[v] = 2;
+    S->target_len = 0; CD_WORK(S, VAR, n);
+}
 
 // The level to go back to from a conflict at the current level whose clause is unit at level jump: one level only
 // when the jump is longer than CD_CHRONO levels and does not end among the assumptions' levels. Not in the first
@@ -661,6 +668,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             // the target: the values of the longest trail that propagated without conflict (the levels below this one);
             // a variable without a forced value is first tried at its target value. Forgotten at growing intervals.
             int len = S->lim[S->nlim - 1];
+            if (len > S->most) S->most = len;
             if (len > S->target_len) { for (int i = 0; i < len; i++) S->target[S->trail[i] >> 1] = !(S->trail[i] & 1); S->target_len = len; CD_WORK(S, VAR, len); }
             if (cnt == 1) {   // not a conflict: the clause implied its one literal of level cl at the level `below`
                 cd_cancel(S, cl - 1, 1);

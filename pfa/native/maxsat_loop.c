@@ -574,7 +574,7 @@ static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && wall_no
 // LP_FIRST_SLICE and doubles after each slice of the search up to the main loop's (so the wait for a model either side
 // would find alone is at most a few times that), and the yield is off (the search has no fall before the model that
 // ends the stage); without it, one slice each, uncut.
-typedef struct { LP *P; uint64_t end; double until; int r, found, refuted, flips; uint64_t cdw; Loop *L; double cmax; uint32_t mark; int dry; } LPFirst;   // cdw: the search's work; the stage's loop and its longest cycle; the flip move's least at its last fall, its slices since
+typedef struct { LP *P; uint64_t end; double until; int r, found, refuted, flips; uint64_t cdw; Loop *L; double cmax; uint32_t mark; int dry, smark; } LPFirst;   // cdw: the search's work; the stage's loop and its longest cycle; the flip move's least at its last fall, its slices since
 static double lpf_search(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd;
     if (lp_over(P)) { F->r = -1; return 0; }
@@ -587,7 +587,12 @@ static double lpf_search(void *ctx, uint64_t until) {
     F->cdw += S->work - w0;
     if (F->flips && 2 * F->L->cycle <= F->cmax) F->L->cycle *= 2;
     if (F->r == 0) { F->refuted = 1; return 0; }
-    if (F->r != 1) return 0;
+    if (F->r != 1) {   // a fall: the variables its longest conflict-free trail leaves open halved (the flips' measure on its side)
+        int open = S->n - S->most;
+        if (2 * open > F->smark) return 0;
+        double fell = F->smark - open; F->smark = open;
+        return fell;
+    }
     pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0);
     F->found = 1;
     return 1;
@@ -606,6 +611,11 @@ static double lpf_flips(void *ctx, uint64_t until) {
     if (l0 != MS_NONE && 2 * (uint64_t)S->fh_least > F->mark) { F->dry++; return 0; }
     double fell = l0 == MS_NONE ? INFINITY : (double)(F->mark - S->fh_least);   // a first count, or the least at most half the last fall's
     F->mark = S->fh_least; F->dry = 0;
+    // a fall: the trajectory's assignment the search's saved values (Kissat's walk rephasing, here at the loop's falls)
+    int kn = P->kn;
+    for (int v = 0; v < kn; v++) P->x[v] = S->val[P->el ? P->el->k2o[v] : v];
+    pfa_cd_rephase(P->cd, P->x, kn);
+    P->lwork += LP_W_VAR * (uint64_t)kn;
     return fell;
 }
 static int lpf_flips_stalled(void *ctx) { return ((LPFirst *)ctx)->dry >= LP_FIRST_PATIENCE; }
@@ -765,7 +775,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     int done = 0, refuted = 0;
     if (P->best < 0) {
         int fl = !(flags & LP_F_CD);   // the flip move, where the flip side runs
-        LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0, fl, 0, .mark = MS_NONE};
+        LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0, fl, 0, .mark = MS_NONE, .smark = S->n};
         F.cmax = P->wend == UINT64_MAX ? LP_CYCLE : fmin(LP_CYCLE, (double)lp_left(P) / LP_SEC / LOOP_CYCLES);
         LoopMove st[4] = {{"search", &F, lpf_search, NULL, lpf_search_stalled, 0, fl ? fmin((double)LP_LUCKY / LP_SEC, F.cmax) : (double)LP_LUCKY / LP_SEC},
                           {"flips", &F, lpf_flips, lpf_flips_take, lpf_flips_stalled, LP_FLIP_LEAST, LP_FIRST_SLICE, .ready = lpf_flips_ready, .opening = lpf_flips_opening},

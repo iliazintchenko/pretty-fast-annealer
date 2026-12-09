@@ -104,6 +104,7 @@ typedef struct {
 #define MS_W_PICK 4
 #define MS_W_SOFT 4
 #define MS_W_PASS 16
+#define MS_CACHED 131072          // clauses whose state (8 bytes each) fits a 1 MB cache
 #define MS_WORK(S, K, cnt) ((S)->work += MS_W_##K * (uint64_t)(cnt))
 
 #ifdef PFA_MAXSAT_LIBC_RAND   // the certificate build: the C library's generator in the reference's call order
@@ -514,7 +515,8 @@ static uint32_t ms_prob(MS *S) {
         scan += (uint64_t)(S->voff[v + 1] - S->voff[v]);
         sum += w[i] = S->ptab[k][b < 64 ? b : 64];
     }
-    MS_WORK(S, PICK, n); MS_WORK(S, SCAN, scan);
+    // each occurrence read is two reads of a clause's state: past a cache's worth of clauses, priced as a flip's
+    MS_WORK(S, PICK, n); S->work += (S->m > MS_CACHED ? MS_W_OCC : MS_W_SCAN) * scan;
     double r = (double)(rng_next(&S->rng) >> 11) * 0x1.0p-53 * sum;
     uint32_t i = 0;
     while (i + 1 < n && (r -= w[i]) >= 0) i++;
