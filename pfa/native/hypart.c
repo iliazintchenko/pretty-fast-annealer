@@ -3,7 +3,8 @@
 // a 64-bit set of the blocks it touches, so a vertex's gain to every block is read in O(its degree): leaving its block
 // saves a net where it is the last pin there, entering a block costs a net that does not touch it. By levels: clusters
 // of vertices joined by heavy nets (rating w(e) / (|e| - 1) over the weights' product), contracted with parallel nets
-// merged, until about max(cmin, t k) vertices; the coarsest partitioned by annealed tries, each finer level annealed from its
+// merged, until about max(cmin, t k) vertices; the coarsest partitioned by recursive bisection, each bisection by the
+// same levels on to about cmin vertices and annealed tries there (or by tries at k); each finer level annealed from its
 // projection, the move log rolled back to the lowest feasible cost seen, or n-level: clusters split one at a time,
 // a local search around each split. The levels run with slack in lmax; the finest
 // state is brought back under lmax by the cheapest moves out of each overloaded block, then quenched. A cycle may be
@@ -440,6 +441,43 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
     free(ord); free(cur);
 }
 
+static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound);
+
+// two blocks under lm by the partitioner's own levels: g coarsened to about cmin vertices (a cluster at most 2 lm / cmin),
+// the coarsest by tries, then uncoarsened (split by split with nlevel, else each level annealed) and descended by the
+// cold move
+static void halve(Hyp *H, HG *g, long lm, int *part) {
+    HG *lv[64]; int *maps[64], L = 0;
+    lv[0] = g;
+    long cmax = (long)ceil(2.0 * lm / H->cmin);
+    if (H->cap > 0 && cmax > (long)ceil(lm / H->cap)) cmax = (long)ceil(lm / H->cap);
+    if (cmax < 1) cmax = 1;
+    while (L < 63 && lv[L]->n > H->cmin) {
+        HG *c = calloc(1, sizeof(HG));
+        int *map = malloc(sizeof(int) * lv[L]->n);
+        if (!coarsen(H, lv[L], NULL, NULL, cmax, map, c)) { free(c); free(map); break; }
+        maps[L] = map; lv[++L] = c;
+    }
+    int *p = malloc(sizeof(int) * lv[L]->n);
+    tries(H, lv[L], 2, lm, p);
+    St s; st_init(&s, lv[L], 2, p, lm);
+    free(p);
+    if (H->nlevel && L > 0) nlevel(H, lv, maps, L, &s, 2, lm);
+    else for (int l = L - 1; l >= 0; l--) {
+        int *fp = malloc(sizeof(int) * lv[l]->n);
+        for (int v = 0; v < lv[l]->n; v++) fp[v] = s.part[maps[l][v]];
+        st_free(&s);
+        st_init(&s, lv[l], 2, fp, lm);
+        free(fp);
+        anneal(H, &s, H->sweeps, H->b0, H->b1);
+    }
+    if (H->idle) cold(H, &s, H->idle);
+    memcpy(part, s.part, sizeof(int) * g->n);
+    st_free(&s);
+    for (int l = 1; l <= L; l++) { hg_free(lv[l]); free(lv[l]); }
+    for (int l = 0; l < L; l++) free(maps[l]);
+}
+
 // k (a power of two) blocks by recursive bisection: each half's nets keep their pins on that half (cut nets split),
 // every bisection under (1 + eps1) times half its weight
 static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
@@ -450,7 +488,7 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
     long lm = (long)((1 + eps1) * ceil(W / 2.0));
     if (lm < mw) lm = mw;
     int *p2 = malloc(sizeof(int) * n);
-    tries(H, g, 2, lm, p2);
+    halve(H, g, lm, p2);
     if (k == 2) { memcpy(part, p2, sizeof(int) * n); free(p2); return; }
     int *loc = malloc(sizeof(int) * n), *cnt = malloc(sizeof(int) * (g->m + 1));
     for (int side = 0; side < 2; side++) {
@@ -806,8 +844,9 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         while (H->logn > 0) { H->logn--; nl_move(H, s, X, H->logv[H->logn], H->logf[H->logn]); }
 }
 
-// from the coarsest level's state in *s (on lv[L]), level by level down to the finest state in *s, split by split
-static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s) {
+// from the coarsest level's state in *s (on lv[L]), level by level down to the finest state in *s (k blocks under
+// bound), split by split
+static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound) {
     int n0 = lv[0]->n;
     NL X; X.stamp = 0;
     X.cnt = calloc(lv[0]->m + 1, sizeof(int)); X.tch = malloc(sizeof(int) * (lv[0]->m + 1));
@@ -827,7 +866,7 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s) {
         for (int v = 0; v < g->n; v++) { X.idx[v] = at[map[v]] - X.coff[map[v]]; X.ch[at[map[v]]++] = v; }
         for (int v = 0; v < g->n; v++) fp[v] = s->part[map[v]];
         st_free(s);
-        st_init(s, g, H->k, fp, H->lslack);
+        st_init(s, g, k, fp, bound);
         for (int v = 0; v < g->n; v++) X.seen[v] = X.bar[v] = 0;
         X.stamp = 0;
         int no = 0;
@@ -896,7 +935,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         st_init(&s, lv[L], k, part, H->lslack);
     }
     if (H->nlevel && L > 0) {   // split by split, then the finest level as below
-        nlevel(H, lv, maps, L, &s);
+        nlevel(H, lv, maps, L, &s, k, H->lslack);
         L = -L;
     }
     for (int l = L - 1; l >= 0; l--) {

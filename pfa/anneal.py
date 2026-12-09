@@ -9439,10 +9439,10 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
 
 HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
 HP_T = 40               # coarsening stops at about max(HP_CMIN, HP_T k) vertices; a cluster weighs at most lmax k over that
-HP_CMIN = 320
+HP_CMIN = 320           # (and a bisection of the coarsest coarsens on to about HP_CMIN vertices)
 HP_SWEEPS = 6           # annealing sweeps per level (then greedy sweeps until one gains nothing)
-HP_ISWEEPS = 40         # annealing sweeps per try at the coarsest level
-HP_TRIES = 8            # tries at the coarsest level of a fresh cycle (per bisection with HP_RB)
+HP_ISWEEPS = 100        # annealing sweeps per try at the coarsest level
+HP_TRIES = 16           # tries at the coarsest level of a fresh cycle (per bisection with HP_RB)
 HP_PAIR = 1             # a coarsening pass joins a vertex to: 1, the best neighbour not yet clustered (a level halves at most); 2, that, else the best cluster; 0, the best of all
 HP_RB = 1               # 1: the coarsest by recursive bisection when k is a power of two; 0: tries at k
 HP_ISLACK = 0.1         # a try anneals with lmax raised by this share more, then is brought back under the levels' bound and descends by the cold move
@@ -9474,14 +9474,14 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
     pairs with the not yet clustered neighbour of the highest rating (HP_PAIR), the sum over shared nets of
     w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices, partitions
-    the coarsest by recursive bisection (HP_RB; HP_TRIES annealed tries per bisection, each brought back under its bound
-    and descended by the cold move), then uncoarsens: with HP_NLEVEL the clusters of each level split one at a time, a
-    local search from the two halves after each split (best moves even at a loss, each unit once, ending after HP_NIDLE
-    moves without a lower cost, undone after the lowest); without, each finer level anneals the projection (HP_SWEEPS
-    sweeps, every vertex offered its best move, then greedy sweeps), undoing the moves after the lowest feasible cost
-    seen, and descends by the cold move (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the
-    lowest). The levels run with
-    slack (HP_SLACK, at least the heaviest vertex); the finest state is brought under the bound by the cheapest moves out
+    the coarsest by recursive bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_TRIES
+    annealed tries there, each brought back under its bound and descended by the cold move, then uncoarsened as below),
+    then uncoarsens: with HP_NLEVEL the clusters of each level split one at a time, a local search from the two halves
+    after each split (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost, undone
+    after the lowest); without, each finer level anneals the projection (HP_SWEEPS sweeps, every vertex offered its best
+    move, then greedy sweeps), undoing the moves after the lowest feasible cost seen, and descends by the cold move
+    (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the lowest). The levels run with slack
+    (HP_SLACK, at least the heaviest vertex); the finest state is brought under the bound by the cheapest moves out
     of each overloaded block (a moved vertex's neighbours re-priced), then quenched. A walk's later cycles are V-cycles
     from its best (clusters within its blocks, the coarsest annealed from beta HP_KICK); a lane's second
     move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); fresh
