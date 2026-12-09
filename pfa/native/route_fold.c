@@ -500,3 +500,113 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     free(order); free(t); free(child); free(bn); free(taken); free(used); free(was);
     return improved;
 }
+
+// An iterated local search beside the pool (long windows: few long routes, where a restart's whole descent is costly).
+// Its kernel state persists across calls (pfa_route_ils_open): a current solution held as the descent's routes, from
+// the pool's best. An iteration takes k customers (1 .. kmax) near a random one out and puts each after a random
+// candidate of its own, then descends: only the customers of changed routes are tested again (the kernel's stamps),
+// SWAP* only on pairs with a changed route. Late acceptance over H penalised costs; a rejected result's changed routes
+// are put back. A feasible result is offered to the pool. The penalties are the loop's (st), steered as there.
+typedef struct { LS S; int *pair, *mark, *save, *slen, *t, H, kmax; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
+void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
+                         const double *dist, const short *d16, int second, const double *tw, int H, int kmax) {
+    RIls *I = calloc(1, sizeof(RIls));
+    ls_open(&I->S, nc, m, x, y, round_mode, demand, Q, 1.0, K, nn, dist, d16, second, tw, 1.0, NULL, 0);
+    I->S.prom = calloc(nc + 1, 1);
+    I->pair = calloc((size_t)m * m, sizeof(int)); I->mark = malloc(sizeof(int) * m);
+    I->save = malloc(sizeof(int) * (size_t)m * (nc + 1)); I->slen = malloc(sizeof(int) * m); I->t = malloc(sizeof(int) * (nc + m));
+    I->I1 = malloc(sizeof(Ins3) * (nc + 1)); I->I2 = malloc(sizeof(Ins3) * (nc + 1));
+    I->H = H; I->kmax = kmax; I->hist = malloc(sizeof(double) * H); I->cur = INFINITY;
+    return I;
+}
+void pfa_route_ils_close(void *h) {
+    RIls *I = h;
+    free(I->S.prom); ls_close(&I->S); free(I->pair); free(I->mark); free(I->save); free(I->slen); free(I->t); free(I->I1); free(I->I2); free(I->hist); free(I);
+}
+static double ils_cost(const LS *S, double *ex, double *wp) {
+    double L = 0.0, X = 0.0, W = 0.0;
+    for (int r = 0; r < S->m; r++) { L += S->R[r].dist; X += S->R[r].load > S->Q ? S->R[r].load - S->Q : 0; W += S->R[r].warp; }
+    *ex = X; *wp = W < 1e-9 ? 0.0 : W;
+    return L + S->lambda * X + (S->tw ? S->mu * W : 0.0);
+}
+int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *par, double *st) {
+    RIls *I = h;
+    LS *S = &I->S;
+    const int nc = S->nc, m = S->m, n = nc + m, K = S->K;
+    if (!(plen[pool_best(P, plen)] < INFINITY)) return 0;
+    if (!(I->cur < INFINITY)) {   // the pool's best, read into the routes
+        const int *t = pool + (long)pool_best(P, plen) * n;
+        int p0 = 0; while (t[p0] < nc) p0++;
+        for (int r = 0; r < m; r++) S->R[r].len = 0;
+        for (int q = 0, r = -1; q < n; q++) { const int c = t[(p0 + q) % n]; if (c >= nc) r++; else S->R[r].seq[S->R[r].len++] = c + 1; }
+        for (int r = 0; r < m; r++) ls_update(S, r);
+        memset(S->prom, 1, nc + 1);
+        S->lambda = st[0]; S->mu = S->tw ? st[3] : 0.0;
+        double ex, wp;
+        ls_run_(S, I->pair, I->mark, I->I1, I->I2);
+        I->cur = ils_cost(S, &ex, &wp);
+        for (int q = 0; q < I->H; q++) I->hist[q] = I->cur;
+    }
+    const int diverse = par[3] > 0;
+    DivPool V;
+    if (diverse) div_open(&V, P, nc, m, pool, plen);
+    uint64_t rng = seed | 1;
+    int improved = 0, *out = malloc(sizeof(int) * (I->kmax + 1));
+    for (int it = 0; it < iters; it++) {
+        const double best0 = plen[pool_best(P, plen)];
+        S->lambda = st[0]; S->mu = S->tw ? st[3] : 0.0;
+        S->eps = S->tw ? fmax(1e-9, 1e-11 * S->mu * fabs(S->tw[1])) : 1e-9;
+        const double cur = ils_cost(S, &(double){0}, &(double){0});   // under this iteration's penalties
+        for (int r = 0; r < m; r++) { memcpy(I->save + (long)r * (nc + 1), S->R[r].seq, sizeof(int) * S->R[r].len); I->slen[r] = S->R[r].len; }
+        const int c0 = S->clock;
+        const int k = 1 + (int)((rng_next(&rng) >> 33) % (uint64_t)I->kmax), s = 1 + (int)((rng_next(&rng) >> 33) % (uint64_t)nc);
+        int no = 0;
+        out[no++] = s;
+        for (int q = 0; q < K && no < k; q++) { const int c = S->nn[(s - 1) * K + q]; int dup = 0; for (int z = 0; z < no; z++) dup |= out[z] == c; if (!dup) out[no++] = c; }
+        for (int q = 0; q < no; q++) { const int c = out[q], r = S->rof[c]; ls_promote(S, c); ls_remove(&S->R[r], S->pof[c], 1); ls_update(S, r); S->rof[c] = -1; }
+        for (int q = no - 1; q > 0; q--) { const int r = (int)((rng_next(&rng) >> 33) % (uint64_t)(q + 1)), w = out[q]; out[q] = out[r]; out[r] = w; }
+        for (int q = 0; q < no; q++) {   // after a random candidate already back on a route, else at the start of a random route
+            const int c = out[q];
+            int d = -1;
+            for (int tries = 0; tries < 4 && d < 0; tries++) { const int e = S->nn[(c - 1) * K + (int)((rng_next(&rng) >> 33) % (uint64_t)K)]; if (S->rof[e] >= 0) d = e; }
+            const int r = d >= 0 ? S->rof[d] : (int)((rng_next(&rng) >> 33) % (uint64_t)m), j = d >= 0 ? S->pof[d] + 1 : 0;
+            ls_insert(&S->R[r], j, &c, 1); ls_update(S, r);
+        }
+        for (int q = 0; q < no; q++) ls_promote(S, out[q]);
+        ls_run_(S, I->pair, I->mark, I->I1, I->I2);
+        double ex, wp;
+        const double cost = ils_cost(S, &ex, &wp);
+        if (par[0] > 0) {   // the loop's steering, as pfa_route_loop's
+            st[1] += ex == 0; st[2] += 1;
+            if (S->tw) st[4] += wp == 0;
+            if (st[2] >= (S->tw ? TW_UPDATE : 100)) {
+                const double f = st[1] / st[2];
+                if (f < par[0] - 0.05) { st[0] *= 1.2; if (st[0] > 1e5) st[0] = 1e5; }
+                else if (f > par[0] + 0.05) { st[0] *= 0.85; if (st[0] < 0.1) st[0] = 0.1; }
+                if (S->tw) {
+                    const double fw = st[4] / st[2];
+                    if (fw < par[0] - 0.05) { st[3] *= 1.2; if (st[3] > 1e5) st[3] = 1e5; }
+                    else if (fw > par[0] + 0.05) { st[3] *= 0.85; if (st[3] < 0.01) st[3] = 0.01; }
+                    st[4] = 0;
+                }
+                st[1] = st[2] = 0;
+            }
+        }
+        if (ex == 0 && wp == 0) {
+            int q = 0;
+            double len = 0.0;
+            for (int r = 0; r < m; r++) { I->t[q++] = nc + r; for (int i = 0; i < S->R[r].len; i++) I->t[q++] = S->R[r].seq[i] - 1; len += S->R[r].dist; }
+            if (diverse) pool_offer_div(&V, P, nc, m, pool, plen, I->t, len, cnt); else pool_offer(P, nc, m, pool, plen, I->t, len, cnt);
+        }
+        const int hh = (int)(I->it % I->H), take = cost < I->hist[hh] || cost < cur;
+        if (!take) {   // rejected: the changed routes put back
+            for (int r = 0; r < m; r++) if (S->R[r].stamp > c0) { memcpy(S->R[r].seq, I->save + (long)r * (nc + 1), sizeof(int) * I->slen[r]); S->R[r].len = I->slen[r]; S->R[r].stamp = -1; }
+            for (int r = 0; r < m; r++) if (S->R[r].stamp == -1) ls_update(S, r);
+        }
+        I->cur = take ? cost : cur; I->hist[hh] = I->cur; I->it++;
+        improved += plen[pool_best(P, plen)] < best0 - 1e-9;
+    }
+    if (diverse) div_close(&V);
+    free(out);
+    return improved;
+}

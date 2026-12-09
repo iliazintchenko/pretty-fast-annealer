@@ -235,6 +235,13 @@ _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
                                 ctypes.c_void_p, ctypes.c_int]
 _lib.pfa_route_loop.restype = ctypes.c_int
+_lib.pfa_route_ils_open.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32,
+                                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+_lib.pfa_route_ils_open.restype = ctypes.c_void_p
+_lib.pfa_route_ils_close.argtypes = [ctypes.c_void_p]
+_lib.pfa_route_ils_close.restype = None
+_lib.pfa_route_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, _f64]
+_lib.pfa_route_ils.restype = ctypes.c_int
 _lib.pfa_route_types.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_types.restype = None
 _lib.pfa_top_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_double,
@@ -3805,6 +3812,12 @@ ROUTE_DIVERSE = 1       # 1: a full pool keeps its members by cost and diversity
 ROUTE_PER = 8           # with time windows the fleet is also at least customers / ROUTE_PER + 3 (windows shorten routes)
 ROUTE_ELIM = 1          # 1: with time windows a second move beside the restarts, route elimination (one of a member's
                         # shortest routes emptied, its customers reinserted with time warp penalised, then descended)
+ROUTE_ILS = 300         # with time windows and long routes (ROUTE_ILS_LONG) the loop's move is an iterated local search from
+ROUTE_ILS_K = 3         # the pool's best, this many iterations a slice: k <= ROUTE_ILS_K customers near a random one out and
+ROUTE_ILS_H = 300       # back after random candidates, a descent from the customers it touched, late acceptance over
+ROUTE_ILS_TARGET = 0.65 # ROUTE_ILS_H costs, the penalties steered towards this feasible share; 0: off
+ROUTE_ILS_LONG = 45     # long routes: the least of the depot's horizon over (service + mean distance to the 5 nearest) and the
+ROUTE_ILS_NEAR = 40     # capacity over the mean demand at least this; then ROUTE_ILS_NEAR candidates per customer
 ROUTE_SREX = 0.5        # with time windows the share of children made by route exchange of the parents (SREX; an
                         # import), the rest by order crossover and Split
 ROUTE_NEAR_TW = 1       # 1: with time windows (and a matrix) the candidates are the nearest by distance plus 0.2 times the
@@ -3828,7 +3841,9 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     within its window (waiting allowed). Time warp (lateness) is penalised in the descent like excess load, under a
     second penalty adapted by the loop; the pool takes only routes without it; the candidates weigh the pair's least
     wait and time warp (ROUTE_NEAR_TW), a share of the children are route exchanges (ROUTE_SREX), and a second move
-    empties short routes (ROUTE_ELIM). Returns the routes as lists of customer indices into points (1 .. n - 1).
+    empties short routes (ROUTE_ELIM). When routes can be long (ROUTE_ILS_LONG: by the horizon and by the load) the
+    loop's move is instead an iterated local search from the pool's best (few customers out and back, a descent from
+    those it touched, late acceptance). Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = np.asarray(demands)
@@ -3841,7 +3856,7 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         if windows.shape != (len(points), 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
     problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
-                      restarts=num_steps)
+                      restarts=num_steps, ils=True)
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
     return problem.best_routes()
@@ -3852,6 +3867,9 @@ def _route_moves(problem, restarts):
     moves = [_Move(_pool_step(problem, restarts))]
     if problem.tw is not None and ROUTE_ELIM:
         moves.append(_Move(lambda energy, state, rng: (problem.loop(restarts, rng, elim=True), state, restarts)))
+    if getattr(problem, "long", False):   # until the pool holds a solution, its restarts
+        return [_Move(lambda energy, state, rng: (problem.ils(ROUTE_ILS, rng) if np.isfinite(problem.plen).any() else problem.loop(restarts, rng),
+                                                  state, restarts))]
     return moves
 
 
@@ -3859,7 +3877,7 @@ class _Routes:
     """A routing problem as the kernel sees it: customers 0 .. nc - 1, m depot copies after them, the distance matrix
     with the depot first, the candidates, the pool."""
 
-    def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0):
+    def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0, ils=False):
         self.nc = nc = len(points) - 1
         self.Q, self.round_mode = capacity, round_mode
         self.m = m = int(np.ceil(ROUTE_FLEET * demands.sum() / capacity)) + 3
@@ -3883,7 +3901,13 @@ class _Routes:
         else:
             self.D = None
             maxd = float(np.sqrt(((points.max(0) - points.min(0)) ** 2).sum()))
-        self.K = min(ROUTE_CANDIDATES, nc - 1)
+        self.long = False
+        if ils and windows is not None and ROUTE_ILS and nc > 5:   # (route()'s) long routes possible: by time and by load
+            from scipy.spatial import cKDTree
+            near = cKDTree(points[1:]).query(points[1:], k=6)[0][:, 1:].mean()
+            by_time = (windows[0, 1] - windows[0, 0]) / (windows[1:, 2].mean() + near)
+            self.long = min(by_time, capacity / demands[1:].mean()) >= ROUTE_ILS_LONG
+        self.K = min(ROUTE_ILS_NEAR if self.long else ROUTE_CANDIDATES, nc - 1)
         from scipy.spatial import cKDTree
         q = cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
         self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
@@ -3921,6 +3945,19 @@ class _Routes:
                                    ROUTE_REPAIR, None if self.D16 is None else self.D16.ctypes.data, ROUTE_SECOND,
                                    self.par, self.st, self.ipool, self.ilen, self.iex,
                                    None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data, None, 0)
+
+    def ils(self, iters, rng):
+        """iters iterations of the iterated local search beside the pool (pfa_route_ils), its kernel state kept in C."""
+        if not hasattr(self, "ih"):
+            self.ih = ctypes.c_void_p(_lib.pfa_route_ils_open(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.K, self.nn,
+                                                                None if self.D is None else self.D.ctypes.data, None if self.D16 is None else self.D16.ctypes.data,
+                                                                ROUTE_SECOND, None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K))
+        ipar = self.par.copy(); ipar[0] = ROUTE_ILS_TARGET
+        return _lib.pfa_route_ils(self.ih, iters, int(rng.integers(1, 2**63)), self.P, self.pool, self.plen, self.cnt, ipar, self.st)
+
+    def __del__(self):
+        if getattr(self, "ih", None) is not None:
+            _lib.pfa_route_ils_close(self.ih); self.ih = None
 
     def best_routes(self):
         n = self.nc + self.m

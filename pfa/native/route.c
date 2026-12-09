@@ -56,6 +56,7 @@ typedef struct {
     const int *rq;         // vehicle types (with depots): per route its capacity, or NULL (Q for every route)
     const double *rf;      // and its fixed cost, paid while it serves a customer
     const double *ra;      // and its cost per unit of length, or NULL (1): e and dist are then scaled by it
+    unsigned char *prom;   // or NULL: the customers the descent tests (the iterated local search's; a move marks its ends)
 } LS;
 // vehicle types, set by pfa_route_types() for the next calls (with depots): per copy its capacity, fixed cost and cost per
 // unit of length (NULL: 1), or NULL
@@ -587,13 +588,29 @@ static int ls_swapstar(LS *S, int *pair_tested, Ins3 *I1, Ins3 *I2, int *mark) {
     return any;
 }
 
+// marks c and its route neighbours for the descent (prom)
+static void ls_promote(LS *S, int c) {
+    const Route *R = &S->R[S->rof[c]];
+    const int i = S->pof[c];
+    S->prom[c] = 1;
+    if (i > 0) S->prom[R->seq[i - 1]] = 1;
+    if (i + 1 < R->len) S->prom[R->seq[i + 1]] = 1;
+}
+
 // The descent: the moves over the candidates until none improves, then SWAP* over the route pairs, again while SWAP*
 // improves. Returns the moves applied.
+static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2);
 static long ls_run(LS *S) {
+    int *pair_tested = calloc((size_t)S->m * S->m, sizeof(int)), *mark = malloc(sizeof(int) * S->m);
+    Ins3 *I1 = malloc(sizeof(Ins3) * (S->nc + 1)), *I2 = malloc(sizeof(Ins3) * (S->nc + 1));
+    const long mv = ls_run_(S, pair_tested, mark, I1, I2);
+    free(pair_tested); free(mark); free(I1); free(I2);
+    return mv;
+}
+// the descent with its pair stamps and scratch given (kept across calls by the iterated local search)
+static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
     const int nc = S->nc, K = S->K;
     long moves0 = S->moves;
-    int *pair_tested = calloc((size_t)S->m * S->m, sizeof(int)), *mark = malloc(sizeof(int) * S->m);
-    Ins3 *I1 = malloc(sizeof(Ins3) * (nc + 1)), *I2 = malloc(sizeof(Ins3) * (nc + 1));
     S->pass = 0;
     for (;;) {
         int improved = 1;
@@ -601,6 +618,7 @@ static long ls_run(LS *S) {
             improved = 0;
             for (int u = 1; u <= nc; u++) {
                 if (S->pz && S->rof[u] < 0) continue;   // unvisited
+                if (S->prom && !S->prom[u]) continue;
                 int moved = 0, last = S->tested[u];
                 for (int k = 0; k < K && !moved; k++) {
                     int v = S->nn[(u - 1) * K + k], rv = S->rof[v];
@@ -610,6 +628,7 @@ static long ls_run(LS *S) {
                     const int a = (u - 1) * K + k, b = S->back[a];   // u at v; v at u, the same test as v's own at slot b
                     if (S->seen[a] < since) { S->seen[a] = S->clock; if (ls_try(S, u, rv, S->pof[v])) moved = 1; }
                     if (!moved && (b < 0 || S->seen[b] < since)) { if (b >= 0) S->seen[b] = S->clock; if (ls_try(S, v, ru, S->pof[u])) moved = 1; }
+                    if (moved && S->prom) { ls_promote(S, u); ls_promote(S, v); }
                     if (!moved && rv != ru) {   // u at the start of v's route, unless tested there since both routes changed
                         const int *dr = S->drt + (u - 1) * K, *dc = S->dck + (u - 1) * K;
                         int done = 0;
@@ -632,14 +651,13 @@ static long ls_run(LS *S) {
                         }
                 }
                 if (moved) improved = 1;
-                else S->tested[u] = S->clock;
+                else { S->tested[u] = S->clock; if (S->prom) S->prom[u] = 0; }
             }
             if (!S->pass && S->second) improved = 1;
             S->pass = 1;
         }
         if (!ls_swapstar(S, pair_tested, I1, I2, mark) && !(S->rq && ls_retype(S))) break;
     }
-    free(pair_tested); free(mark); free(I1); free(I2);
     return S->moves - moves0;
 }
 
