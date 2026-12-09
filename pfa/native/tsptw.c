@@ -7,7 +7,9 @@
 // Moves (sop.c's on the path, first improvement): or-opt (tour_or3.c's seg_oropt: up to three cities moved forward or
 // back), the 2-opt reversal and, when asked, the exchange of two cities. Each scan stops once the part it grows alone
 // has lam times its warp above the current objective (warp only grows under concatenation and lengths are not
-// negative, so no longer move can gain).
+// negative, so no longer move can gain). Half the kicks take out a few cities near a random one in space and time and
+// put each back where it costs least, half swap two adjacent segments. A CPU deadline, read every TW_TICK positions of
+// a descent, cuts descents and kicks.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +25,18 @@ typedef struct {
     int swap;               // 1: the exchange of two cities beside or-opt and reversal
     Seg X, PM, MS;          // the or-opt scan's: its segment, the prefix and the suffix grown with the stretch crossed
     double f0;              // the objective before the scan
+    double cpu_end;         // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
+    long tick;
+    int late;
 } Tw;
+
+#define TW_TICK 16
+static int tw_late(Tw *T) {   // past the deadline (sticky); the clock read once every TW_TICK calls
+    if (T->late) return 1;
+    if (T->cpu_end <= 0.0 || ++T->tick % TW_TICK) return 0;
+    struct timespec ts; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return T->late = ts.tv_sec + 1e-9 * ts.tv_nsec >= T->cpu_end;
+}
 
 #define TW_D(i, j) T->C[(long)(i) * T->n + (j)]
 static inline Seg tw_city(const Tw *T, int c) { return sg_city(T->tw, c, c); }
@@ -64,6 +77,7 @@ static void tw_descend(Tw *T, long *work) {
     for (int improved = 1; improved;) {
         improved = 0;
         for (int i = 1; i <= n - 1; i++) {
+            if (tw_late(T)) return;
             int done = 0;
             for (int L = 1; L <= 3 && i + L - 1 <= n - 1 && !done; L++) {   // or-opt
                 double dd = 0.0;
@@ -109,35 +123,81 @@ static void tw_descend(Tw *T, long *work) {
     }
 }
 
+// The kick: k cities, a random one and the k - 1 nearest it (travel both ways plus the gap between the windows), taken
+// out of the path and put back one at a time in random order, each where length + lam x warp is least (priced by the
+// shortened path's prefix and suffix segments). mark, key: n scratch.
+static void tw_ruin(Tw *T, int k, uint64_t *rng, int *mark, double *key) {
+    const int n = T->n;
+    const double *w = T->tw;
+    int *t = T->t, *out = T->buf;
+    const int c = 1 + rng_below(rng, n - 1);
+    for (int j = 0; j < n; j++) {
+        mark[j] = 0;
+        key[j] = TW_D(c, j) + TW_D(j, c) + fmax(w[3 * j] - w[3 * c + 1], 0.0) + fmax(w[3 * c] - w[3 * j + 1], 0.0);
+    }
+    out[0] = c; mark[c] = 1;
+    for (int q = 1; q < k; q++) {   // the k - 1 nearest, by selection
+        int b = -1;
+        for (int j = 1; j < n; j++) if (!mark[j] && (b < 0 || key[j] < key[b])) b = j;
+        out[q] = b; mark[b] = 1;
+    }
+    int m = 0;
+    for (int p = 0; p <= n; p++) if (!mark[t[p]]) t[m++] = t[p];   // t[0 .. m - 1], t[m - 1] = 0 (the return)
+    rng_shuffle(rng, out, k);
+    for (int q = 0; q < k; q++) {
+        const int v = out[q], L = m - 1;   // the path t[0 .. L]
+        T->P[0] = tw_city(T, t[0]);
+        for (int i = 1; i <= L; i++) T->P[i] = sg_join(T->P[i - 1], tw_city(T, t[i]), TW_D(t[i - 1], t[i]));
+        T->S[L] = tw_city(T, t[L]);
+        for (int i = L - 1; i >= 0; i--) T->S[i] = sg_join(tw_city(T, t[i]), T->S[i + 1], TW_D(t[i], t[i + 1]));
+        const Seg V = tw_city(T, v);
+        int bp = 1; double bf = 0.0;
+        for (int p = 1; p <= L; p++) {   // v between t[p - 1] and t[p]
+            const double dc = TW_D(t[p - 1], v) + TW_D(v, t[p]) - TW_D(t[p - 1], t[p]);
+            const double f = dc + T->lam * sg_join(sg_join(T->P[p - 1], V, TW_D(t[p - 1], v)), T->S[p], TW_D(v, t[p])).warp;
+            if (p == 1 || f < bf) { bf = f; bp = p; }
+        }
+        memmove(t + bp + 1, t + bp, sizeof(int) * (m - bp));
+        t[bp] = v; m++;
+    }
+}
+
 static inline int tw_better(double c1, double w1, double c0, double w0) {   // by time warp, then by length
     return w1 < w0 - 1e-9 || (w1 <= w0 + 1e-9 && c1 < c0 - 1e-9);
 }
 
-// kicks iterations from the path t_io (n cities from city 0): a double bridge (two adjacent segments of 1 .. span cities
-// swapped), descended, kept when length + lam x warp is not higher; kicks = 0: one descent of t_io. st: lam, then
-// descents and descents without warp since lam last moved (both kept across calls); every 50 descents lam x 1.2 when
-// that share is below target - 0.05, x 0.85 when above target + 0.05. Writes the best path met (by warp, then length)
+// kicks iterations from the path t_io (n cities from city 0): tw_ruin of 2 .. span cities or two adjacent segments of
+// 1 .. span cities swapped (even odds), descended, kept when length + lam x warp is not higher; kicks = 0: one descent
+// of t_io. cpu_end > 0: no descent or kick past it. st: lam, then descents and descents without warp since lam last
+// moved (both kept across calls); every 10 descents lam x 1.2 when that share is below target - 0.05, x 0.85 when
+// above target + 0.05. Writes the best path met (by warp, then length)
 // to t_io, its length and warp to res. work: added to.
 void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kicks, int span, double target, double *st,
-                   int swap, uint64_t seed, double *res, long *work) {
+                   int swap, uint64_t seed, double cpu_end, double *res, long *work) {
     Tw T = {n, C, tw, st[0]};
-    T.swap = swap;
+    T.swap = swap; T.cpu_end = cpu_end;
     T.t = malloc(sizeof(int) * (n + 1)); T.buf = malloc(sizeof(int) * (n + 1));
     T.P = malloc(sizeof(Seg) * (n + 1)); T.S = malloc(sizeof(Seg) * (n + 1)); T.pc = malloc(sizeof(double) * (n + 1));
-    int *cur = malloc(sizeof(int) * (n + 1));
+    int *cur = malloc(sizeof(int) * (n + 1)), *mark = malloc(sizeof(int) * n);
+    double *key = malloc(sizeof(double) * n);
     uint64_t rng = seed | 1;
     memcpy(T.t, t_io, sizeof(int) * n); T.t[n] = 0;
     tw_descend(&T, work);
     double bc = T.cost, bw = T.warp, cc = T.cost, cw = T.warp;
     memcpy(cur, T.t, sizeof(int) * (n + 1)); memcpy(t_io, T.t, sizeof(int) * n);
-    for (int it = 0; it < kicks && n >= 4; it++) {
+    for (int it = 0; it < kicks && n >= 4 && !tw_late(&T); it++) {
         memcpy(T.t, cur, sizeof(int) * (n + 1));
-        const int s = span < (n - 1) / 2 ? span : (n - 1) / 2;
-        const int l1 = 1 + rng_below(&rng, s), l2 = 1 + rng_below(&rng, s), p0 = 1 + rng_below(&rng, n - l1 - l2);
-        seg_swap(n + 1, T.t, NULL, T.buf, p0, l1, l2);
+        if (rng_below(&rng, 2)) {   // half the kicks the ruin, half two adjacent segments of 1 .. span cities swapped
+            const int s = span < n - 1 ? span : n - 1;
+            tw_ruin(&T, 2 + rng_below(&rng, s - 1), &rng, mark, key);
+        } else {
+            const int s = span < (n - 1) / 2 ? span : (n - 1) / 2;
+            const int l1 = 1 + rng_below(&rng, s), l2 = 1 + rng_below(&rng, s), p0 = 1 + rng_below(&rng, n - l1 - l2);
+            seg_swap(n + 1, T.t, NULL, T.buf, p0, l1, l2);
+        }
         tw_descend(&T, work);
         st[1] += 1.0; if (T.warp <= 1e-9) st[2] += 1.0;
-        if (st[1] >= 50) {
+        if (st[1] >= 10) {
             const double fr = st[2] / st[1];
             if (fr < target - 0.05) { T.lam *= 1.2; if (T.lam > 1e5) T.lam = 1e5; }
             else if (fr > target + 0.05) { T.lam *= 0.85; if (T.lam < 1e-3) T.lam = 1e-3; }
@@ -148,5 +208,5 @@ void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kick
     }
     st[0] = T.lam;
     res[0] = bc; res[1] = bw;
-    free(T.t); free(T.buf); free(T.P); free(T.S); free(T.pc); free(cur);
+    free(T.t); free(T.buf); free(T.P); free(T.S); free(T.pc); free(cur); free(mark); free(key);
 }

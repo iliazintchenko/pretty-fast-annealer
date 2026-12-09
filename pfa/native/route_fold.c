@@ -9,6 +9,16 @@
 // through Split; every fourth restart is instead a walk along the candidate edges biased to a member's route edges. The
 // result is descended from its departures and repaired at ten times the penalty when infeasible; every feasible result
 // and group-fold child is offered to the pool. The counts persist in cnt (2 per member: uses, falls).
+#ifndef ROUTE_CPU_END   // one deadline for every compiled copy
+#define ROUTE_CPU_END
+static double route_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
+void pfa_route_deadline(double t) { route_cpu_end = t; }
+static int route_late(void) {   // read before each restart and each iteration of the local search
+    if (route_cpu_end <= 0.0) return 0;
+    struct timespec ts; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return ts.tv_sec + 1e-9 * ts.tv_nsec >= route_cpu_end;
+}
+#endif
 static void pool_offer(int P, int nc, int m, int *pool, double *plen, const int *t, double len, int *cnt) {
     const int n = nc + m;
     int slot = -1;
@@ -437,7 +447,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     for (int q = 0; q < repair; q++) fmax *= 10;
     double len, ex;
     long mv;
-    for (int r = 0; r < restarts; r++) {
+    for (int r = 0; r < restarts && !route_late(); r++) {
         int filled = 0, ifilled = 0;
         for (int i = 0; i < PT; i++) filled += plen[i] < INFINITY;
         for (int i = 0; i < PI; i++) ifilled += ilen[i] < INFINITY;
@@ -559,7 +569,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
     if (diverse) div_open(&V, P, nc, m, pool, plen);
     uint64_t rng = seed | 1;
     int improved = 0, *out = malloc(sizeof(int) * (I->kmax + 1));
-    for (int it = 0; it < iters; it++) {
+    for (int it = 0; it < iters && !route_late(); it++) {
         const double best0 = plen[pool_best(P, plen)];
         S->lambda = st[0]; S->mu = S->tw ? st[3] : 0.0;
         S->eps = S->tw ? fmax(1e-9, 1e-11 * S->mu * fabs(S->tw[1])) : 1e-9;

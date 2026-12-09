@@ -221,7 +221,7 @@ _lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32,
                              ctypes.c_double, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_sop_ils.restype = ctypes.c_double
 _lib.pfa_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, _f64, ctypes.c_int, ctypes.c_uint64,
-                               _f64, ctypes.POINTER(ctypes.c_long)]
+                               ctypes.c_double, _f64, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_tsptw_ils.restype = None
 _lib.pfa_ttp_new.argtypes = [ctypes.c_int, _f64, ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_long, ctypes.c_double, _f64]
 _lib.pfa_ttp_new.restype = ctypes.c_void_p
@@ -251,6 +251,8 @@ _lib.pfa_route_ils_close.argtypes = [ctypes.c_void_p]
 _lib.pfa_route_ils_close.restype = None
 _lib.pfa_route_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, _f64]
 _lib.pfa_route_ils.restype = ctypes.c_int
+_lib.pfa_route_deadline.argtypes = [ctypes.c_double]
+_lib.pfa_route_deadline.restype = None
 _lib.pfa_route_types.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_types.restype = None
 _lib.pfa_route_depots.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
@@ -3749,7 +3751,7 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
 
 
 TSPTW_KICKS = 200    # tsptw()'s kicks per pull of its iterated descent
-TSPTW_SPAN = 20      # a kick swaps two adjacent segments of 1 .. TSPTW_SPAN cities
+TSPTW_SPAN = 10      # a kick takes out and puts back 2 .. TSPTW_SPAN cities, or swaps two segments of 1 .. TSPTW_SPAN
 TSPTW_TARGET = 0.3   # the time-warp penalty steered towards this share of descents ending without warp
 TSPTW_SWAP = 1       # 1: the exchange of two cities as a third move of the descent
 
@@ -3763,11 +3765,12 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     or-opt (up to three cities moved either way), the 2-opt reversal and the exchange of two cities (TSPTW_SWAP),
     priced in O(1) by route()'s time-window segments of the path's prefixes and suffixes and of the stretch a move
     rearranges; the time warp is a soft constraint under a penalty that the loop steers towards TSPTW_TARGET of descents ending without warp. Loop, two
-    moves shared by falls: kicks of the best (a double bridge of short segments, TSPTW_KICKS a pull, descended, kept
-    when the penalised length is not higher) and tour()'s walk restart (the best's next city with probability
+    moves shared by falls: kicks of the best (even odds: 2 .. TSPTW_SPAN cities near a random one in space and time taken
+    out and each put back where the penalised length is least, or two adjacent segments of 1 .. TSPTW_SPAN cities
+    swapped; TSPTW_KICKS a pull, descended, kept when the penalised length is not higher) and tour()'s walk restart (the best's next city with probability
     WALK_SHARE, else one of the three that can start soonest), descended. The best is the least time warp, then the
-    least length. num_steps is the budget in pulls; cpu_limit > 0 also ends the run after the pull that passes that many
-    seconds of process CPU. Returns the cities' order from city 0 (int64); it keeps time warp only when the run met no
+    least length. num_steps is the budget in pulls; cpu_limit > 0 also ends the run at that many seconds of process CPU
+    (read inside the descent). Returns the cities' order from city 0 (int64); it keeps time warp only when the run met no
     tour without.
     """
     t0 = time.process_time()
@@ -3787,8 +3790,8 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     rng = np.random.default_rng(seed)
 
     def ils(t, kicks, rng):
-        _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, st, TSPTW_SWAP, int(rng.integers(1, 2**63)), res,
-                           ctypes.byref(work))
+        _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, st, TSPTW_SWAP, int(rng.integers(1, 2**63)),
+                           t0 + cpu_limit if cpu_limit > 0 else 0.0, res, ctypes.byref(work))
         return res[0] + big * res[1]
 
     def walk(rng, best):   # from city 0: the best's next city, or one of the three unplaced that can start soonest
@@ -4177,7 +4180,8 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     the capacity. Each segment of the time-window machinery also carries its deliveries, pickups and peak load
     (concatenated in O(1)), and a whole route's peak over the capacity is read as time warp, so every move, Split and
     the fold price it (windows open when not given). cpu_limit > 0: the run
-    also ends after that many seconds of process CPU, read at slice ends. Returns the routes as lists of customer indices into points (1 .. n - 1).
+    also ends after that many seconds of process CPU, read at slice ends and before each restart and each iteration of
+    the local search. Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
@@ -4202,6 +4206,7 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
     problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
                       restarts=num_steps, ils=True, greedy=True, pickups=pickups)
+    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():   # the pool holds no route set within the capacity (and windows)
@@ -4583,6 +4588,7 @@ class _Routes:
     with the depot first, the candidates, the pool."""
     pick = None   # with pickups: per city (the depot first) its delivery and its pickup
     trip = None   # with trips: (customers, a trip's capacity, their demands, the depot first); later cities reloads
+    cpu_end = 0.0   # the loop's and the local search's process-CPU deadline (pfa_route_deadline); 0: none
 
     def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0, ils=False, greedy=False,
                  pickups=None, trips=None):
@@ -4698,6 +4704,7 @@ class _Routes:
                       None if self.tw is None else np.ascontiguousarray(self.tw[np.concatenate([[0], cust + 1])]),
                       restarts=ROUTE_REGION_STEPS, fleet=len(take) + 3, greedy=True,
                       pickups=None if self.pick is None else self.pick[1, np.concatenate([[0], cust + 1])])
+        sub.cpu_end = self.cpu_end
         local = {int(c): i for i, c in enumerate(cust)}
         seed, cost = [], 0.0
         for k, r in enumerate(take):   # the present routes as the sub-pool's first member, a copy before each
@@ -4751,6 +4758,7 @@ class _Routes:
     def loop(self, restarts, rng, elim=False):
         self.par[5] = float(elim)   # the route elimination's restarts (with time windows)
         self.pickups(True)
+        _lib.pfa_route_deadline(self.cpu_end)
         try:
             return self._k("pfa_route_loop")(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.lam, self.K, self.nn,
                                        restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None if self.D is None else self.D.ctypes.data,
@@ -4759,6 +4767,7 @@ class _Routes:
                                        None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data, None, 0)
         finally:
             self.pickups(False)
+            _lib.pfa_route_deadline(0.0)
 
     def ils(self, iters, rng):
         """iters iterations of the iterated local search beside the pool (pfa_route_ils), its kernel state kept in C."""
@@ -4768,10 +4777,12 @@ class _Routes:
                                                                 None if self.D is None else self.D.ctypes.data, None if self.D16 is None else self.D16.ctypes.data,
                                                                 ROUTE_SECOND, None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K))
         ipar = self.par.copy(); ipar[0] = ROUTE_ILS_TARGET
+        _lib.pfa_route_deadline(self.cpu_end)
         try:
             return self._k("pfa_route_ils")(self.ih, iters, int(rng.integers(1, 2**63)), self.P, self.pool, self.plen, self.cnt, ipar, self.st)
         finally:
             self.pickups(False)
+            _lib.pfa_route_deadline(0.0)
 
     def __del__(self):
         if getattr(self, "ih", None) is not None:
