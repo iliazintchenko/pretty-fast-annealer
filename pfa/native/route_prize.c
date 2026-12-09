@@ -181,7 +181,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
         const double best0 = plen[pool_best(P, plen)];
         int j = -1, j2 = -1;
         for (int i = 0; i < P; i++) { was[i] = plen[i]; used[i] = 0; }
-#define PICK(out) { int pick = (int)((rng_next(&rng) >> 33) % (uint64_t)filled); for (int i = 0; i < P; i++) if (plen[i] < INFINITY && pick-- == 0) { out = i; break; } }
+#define PICK(out) { int pick = rng_mod(&rng, filled); for (int i = 0; i < P; i++) if (plen[i] < INFINITY && pick-- == 0) { out = i; break; } }
         if (filled) {
             PICK(j); { int alt = j; PICK(alt); if (plen[alt] < plen[j]) j = alt; }
             if (filled >= 2) { do { PICK(j2); int alt = j2; PICK(alt); if (plen[alt] < plen[j2]) j2 = alt; } while (j2 == j); }

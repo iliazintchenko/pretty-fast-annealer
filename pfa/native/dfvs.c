@@ -1,15 +1,15 @@
 // Directed feedback vertex set: the fewest vertices whose removal leaves a directed graph acyclic. pfa_dfvs_*().
-// Reductions (Levy and Low, Lin and Jou): a self-loop puts its vertex in the set; a vertex of in- or out-degree 0 leaves;
-// one of in-degree 1 (out-degree 1) is contracted into its only predecessor (successor); arcs between strongly connected
-// components, and arcs on no 2-cycle between the components of the graph without its 2-cycles (PIE), are dropped, as are
-// dominated arcs (DOME); a vertex all of whose arcs are on 2-cycles with a clique of 2-cycles leaves, its neighbours in (CORE).
-// The search (Galinier, Lemamou and Bouzidi's simulated annealing) keeps the other vertices in a topological order: a
-// move inserts a vertex of the set into the order at one of Galinier's two positions (after its last predecessor or
-// before its first successor), the neighbours against the order leave for the set; the change of size is their count
-// less one, accepted at a temperature lowered by a factor after each stage of moves. With free_cap, a vertex that would
-// push neighbours out first tries to go in free by moving the vertices its successors reach below its last predecessor to right after it. After `fails` stages
-// without a smaller best, the walk goes back to its best and reheats. The order is a linked list with integer labels,
-// relabelled locally when a gap closes.
+// Reductions (Levy and Low, Lin and Jou): a self-loop puts its vertex in the set; a vertex of in- or out-degree 0
+// leaves; one of in-degree 1 (out-degree 1) is contracted into its only predecessor (successor); arcs between strongly
+// connected components, and arcs on no 2-cycle between the components of the graph without its 2-cycles (PIE), are
+// dropped, as are dominated arcs (DOME); a vertex all of whose arcs are on 2-cycles with a clique of 2-cycles leaves,
+// its neighbours in (CORE). The search (Galinier, Lemamou and Bouzidi's simulated annealing) keeps the other vertices
+// in a topological order: a move inserts a vertex of the set into the order at one of Galinier's two positions (after
+// its last predecessor or before its first successor), the neighbours against the order leave for the set; the change
+// of size is their count less one, accepted at a temperature lowered by a factor after each stage of moves. With
+// free_cap, a vertex that would push neighbours out first tries to go in free by moving the vertices its successors
+// reach below its last predecessor to right after it. After `fails` stages without a smaller best, the walk goes back
+// to its best and reheats. The order is a linked list with integer labels, relabelled locally when a gap closes.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -267,7 +267,7 @@ typedef struct {
     char *bk, *dirty;         // the best's set; vertices flipped since the best was written
     int *dl, nd;
     long bc;
-    long *sl; int *sv, *stp;  // scratch: kept neighbours' labels, vertices, kinds (+1 predecessor, -1 successor)
+    long *sl; int *sv;        // scratch: kept neighbours' labels, vertices
     int *ord, *deg;
     double T0, T, alpha;
     long stage, in_stage;

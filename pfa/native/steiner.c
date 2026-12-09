@@ -55,8 +55,9 @@ typedef struct {
     double *pz, *pzt, *pzn;               // prizes (NULL: plain Steiner); those read now (pz, or pzn: noisy)
     double ptot, ecost, *sub, *tot;       // the prizes' sum, the tree's weight under wt; the pruning's scratch
     uint8_t *kp; int root, pbest;
-    int local, moves, phase;
-    int pkind, ppos, pn, pany; // the descent under way: the move of its pass, the next candidate, their count, a gain in this round   // phase: 0 a kick (or the first state) next; 1 the descent under noise; 2 under the true weights; 3 after a local kick          // the share of local kicks in 1/1000; the moves on (bit 0 key paths, 1 key vertices, 2 insertion)
+    int local, moves, phase;   // the share of local kicks in 1/1000; the moves on (bit 0 key paths, 1 key vertices, 2 insertion);
+                               // phase: 0 a kick (or the first state) next, 1 the descent under noise, 2 under the true weights, 3 after a local kick
+    int pkind, ppos, pn, pany; // the descent under way: the move of its pass, the next candidate, their count, a gain in this round
     long steps, kicks, gains[3];
 } StW;
 

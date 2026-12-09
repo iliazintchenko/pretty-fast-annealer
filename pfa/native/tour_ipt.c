@@ -16,7 +16,7 @@ static double ipt_sum(const double *c, int m, int from, int count) {
 // length between position p and p + 1, zero for a collapsed common path; cost1, cost2 their lengths. The search's
 // state: the smallest block size found at the last level (best_min), and the block of this level.
 typedef struct {
-    int m, best_min, min_i, min_count, min_dir;
+    int m, best_min, min_count, min_dir;
     int *s1, *s2, *r1, *r2;
     double *c1, *c2, cost1, cost2, min_gain;
 } IptCtx;
@@ -57,7 +57,7 @@ static int32_t ipt_regions(void *ctx, int64_t *out, int32_t cap) {
         if (min_i >= 0 && min_size == X->best_min) break;
     }
     if (min_i < 0) return 0;
-    X->best_min = min_size; X->min_i = min_i; X->min_count = min_count; X->min_dir = min_dir; X->min_gain = min_gain;
+    X->best_min = min_size; X->min_count = min_count; X->min_dir = min_dir; X->min_gain = min_gain;
     out[0] = min_i;
     return 1;
 }

@@ -11,7 +11,7 @@
 
 typedef struct {
     Perm P;                  // first: a Perm * is a Hfs *
-    int nj, s;               // jobs, stages
+    int s;                   // stages
     int win;                 // the descent's window (positions each way)
     const int *p, *mc;       // p[j s + g]; mc[g] machines at stage g
     long W;                  // the makespan's weight
@@ -140,7 +140,7 @@ void *pfa_hfs_new(int nj, int s, const int *p, const int *mc, uint64_t seed, int
     P->pos = hfs_pos; P->out = hfs_out; P->cost = hfs_cost;
     H->win = win; P->move = win > 0 && 2 * win < nj ? hfs_move : NULL;
     if (P->move && look) { P->dl = calloc(nj, 1); P->dl_reach = win; }
-    H->nj = nj; H->s = s; H->p = p; H->mc = mc;
+    H->s = s; H->p = p; H->mc = mc;
     int mm = 1;
     for (int g = 0; g < s; g++) if (mc[g] > mm) mm = mc[g];
     H->rel = malloc(sizeof(long) * nj); H->mf = malloc(sizeof(long) * mm);
@@ -227,7 +227,7 @@ long pfa_hfs_schedule(int nj, int s, const int *p, const int *mc, const int *seq
     Hfs H = {0};
     int mm = 1;
     for (int g = 0; g < s; g++) if (mc[g] > mm) mm = mc[g];
-    H.nj = nj; H.s = s; H.p = p; H.mc = mc; H.cut = 0x7fffffffffffffffL;
+    H.s = s; H.p = p; H.mc = mc; H.cut = 0x7fffffffffffffffL;
     H.rel = malloc(sizeof(long) * nj); H.mf = malloc(sizeof(long) * mm); H.ord = malloc(sizeof(int) * nj);
     long c;
     hfs_decode(&H, seq, nj, &c, st, mach);

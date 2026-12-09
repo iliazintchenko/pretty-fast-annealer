@@ -227,18 +227,12 @@ _lib.pfa_ttp_new.argtypes = [ctypes.c_int, _f64, ctypes.c_uint64, ctypes.c_doubl
 _lib.pfa_ttp_new.restype = ctypes.c_void_p
 _lib.pfa_ttp_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_ttp_free.restype = None
-_lib.pfa_ttp_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_ttp_work.restype = ctypes.c_long
 _lib.pfa_ttp_best.argtypes = [ctypes.c_void_p, _i32]
 _lib.pfa_ttp_best.restype = ctypes.c_double
 _lib.pfa_ttp_books.argtypes = [ctypes.c_void_p, _i64]
 _lib.pfa_ttp_books.restype = None
-_lib.pfa_ttp_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_ttp_slice.restype = ctypes.c_long
 _lib.pfa_ttp_anneal.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_double, ctypes.c_double]
 _lib.pfa_ttp_anneal.restype = ctypes.c_long
-_lib.pfa_ttp_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_double]
-_lib.pfa_ttp_take.restype = ctypes.c_int
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
@@ -540,7 +534,7 @@ _bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64], _V), *_WALK, ("b
 # maximum k-plex (kplex.c): the clique walk with missing counts, the reductions
 _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
-      ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32], ctypes.c_int),
+      ("best", [ctypes.c_void_p, _i32]),
       ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
 # maximum k-defective clique, gamma-quasi-clique (kdc.c): the clique walk with the missing edges priced against a budget
 # by size, the reductions
@@ -563,7 +557,7 @@ _bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64], 
       ("dive", [ctypes.c_void_p, _I, ctypes.c_uint64, _D, _i32], _I), ("prices", [ctypes.c_void_p, _f64]))
 # two-dimensional bin packing (binpack2d.c on perm.c): a walk of skyline decodes of an order in K bins, items left out weighted
 _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("place", [_V, _i32, _I, _i32], _I))
+      ("slice", [_V, _L], _L), ("place", [_V, _i32, _I, _i32], _I))
 # unrelated parallel machines with setups (pmsetup.c on perm.c): a walk of the insertion descent, swaps, kicks and folds
 _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
@@ -664,12 +658,12 @@ _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WAL
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
       # n, m, f, s, d, c, near, K, Ks, rnear CSR, byf, seed, tenure, target
-      ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _L), ("books", [_V, _V], None), ("stop", [_V, _L], None),
+      ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _L), ("stop", [_V, _L], None),
       ("load", [_V, _i32], None), ("random", [_V], None), ("slice", [_V, _L], _L), ("descend", [_V, _I, _I], _L),
       ("kick", [_V, _I, _I], _I), ("fold", [_V, _i32, _V, _V], _D))
 _bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, tenure, exact solves a step
       ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _D), ("load", [_V, _u8n], None), ("random", [_V], None),
-      ("flows", [_V, _u8n, _i64], _D), ("stop", [_V, _L], None), ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
+      ("flows", [_V, _u8n, _i64], _D), ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
       ("kick", [_V, _I, _I], _I))
 _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None), ("solve", [_V, _I, _D], _D),   # the LP's Lagrangian
       ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L))
@@ -1729,8 +1723,7 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
                                  start=None if start is None else start.astype(np.float32)))
 
 
-SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin solves by levels (_spin_levels); 0: as
-                        # before, bit for bit
+SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin solves by levels (_spin_levels); 0: off
 SPIN_LEVEL_MIN = 64     # coarsening stops before a level would hold under this many spins
 SPIN_LEVEL_SHARE = 0.25 # the coarsest level's share of the budget; the refinements share the rest by their sizes
 SPIN_LEVEL_ROUNDS = 4   # rounds of mutual strongest-coupling proposals per coarsening
@@ -2016,7 +2009,7 @@ def _reduced(form, fields, alive):
     k_of = np.repeat(k, width)                           # per row: k of its variable
     n = int(keep.sum())
     out_fields = np.empty(n)
-    _, _, vptr, adj, _, rows, line, vals = form.lines
+    _, _, _, adj, _, rows, line, vals = form.lines
     if form.sparse:
         wide = width[adj]
         to_row = np.arange(int(wide.sum())) - np.repeat(np.cumsum(wide) - wide - starts[adj], wide)   # row of each column
@@ -2087,10 +2080,10 @@ def _anneal_categorical(form, fields, num_steps, seed, tabu_lambda, tabu_tenure,
     return values(_solve(problem, num_steps, np.random.default_rng(seed)))
 
 
-CAT_LEVELS = 1          # 1: run() with sizes solves by levels (_cat_levels) on the same-value form (_same_value_form); 0: as before, bit for bit
+CAT_LEVELS = 1          # 1: run() with sizes solves by levels (_cat_levels) on the same-value form (_same_value_form); 0: off
 CAT_LEVEL_MIN = 64      # coarsening stops before a level would hold under this many variables
 CAT_LEVEL_CYCLE = 200   # steps a variable of one cycle (_cat_levels): the budget buys their number, one at least
-CAT_LEVEL_FROM = 1.0    # a refinement anneals from beta CAT_LEVEL_FROM to LEVEL_TO times the scale of a random state (_cat_refine)
+CAT_LEVEL_FROM = 1.0    # a refinement anneals from beta CAT_LEVEL_FROM to LEVEL_TO times the scale of a random state (_refine)
 
 
 def _same_value_form(problem, kinds):
@@ -2180,24 +2173,10 @@ def _cat_coarse(problem, C, rng):
     return coarse, Cc, to
 
 
-def _cat_refine(problem, x, budget, rng):
-    """_refine for a _Cats problem: x annealed from beta CAT_LEVEL_FROM to LEVEL_TO times the scale of a random state."""
-    slices = budget // (LEVEL_SWEEPS * problem.n)
-    if slices < 2:
-        return x
-    betas = problem.scale(problem.start(rng)) * CAT_LEVEL_FROM * (LEVEL_TO / CAT_LEVEL_FROM) ** (np.arange(slices + 1) / slices)
-    walk = problem.walk(x, rng, LEVEL_SWEEPS)
-    lows = [walk.step(b0, b1) for b0, b1 in zip(betas[:-1], betas[1:])]
-    k = len(lows)
-    states = [(e, st.copy()) for e, st in (min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0]))]
-    states.append((problem.fields_of(x)[1], x))
-    return _folded(problem.fold, states)[1]
-
-
 def _cat_levels(problem, budget, rng):
     """_levels for a categorical problem: cycles of CAT_LEVEL_CYCLE steps a variable (one at least), each coarsening by
     attracting pairs (_cat_coarse) until no level pairs enough, solving the coarsest as run() does on LEVEL_SHARE of
-    the cycle, then projecting and refining (_cat_refine) level by level on the rest in proportion to their sizes; the
+    the cycle, then projecting and refining (_refine) level by level on the rest in proportion to their sizes; the
     cycles' states folded into the best. Returns None when the first cycle does not coarsen."""
     cycles = max(1, budget // (CAT_LEVEL_CYCLE * problem.n))
     cycle = budget // cycles
@@ -2219,7 +2198,7 @@ def _cat_levels(problem, budget, rng):
         for p, pc, to in zip(levels[-2::-1], levels[:0:-1], maps[::-1]):
             v = np.where(x >= 0, x - pc.starts[:-1], -1)[to]
             y = np.where(v >= 0, p.starts[:-1] + v, -1).astype(np.int32)
-            x = _cat_refine(p, y, int((cycle - first) * p.n / total), rng)
+            x = _refine(p, y, int((cycle - first) * p.n / total), rng, lambda q, r: q.scale(q.start(r)), CAT_LEVEL_FROM)
         if best is None:
             best = x
         else:
@@ -2378,14 +2357,9 @@ LABEL_LEVEL = 1     # the anneal runs on the levels from this one (0: the finest
 LABEL_FROM = 4.0    # that anneal runs from beta LABEL_FROM to LABEL_TO times the level's scale
 LABEL_TO = 64.0
 LABEL_ALL = 16      # with at most this many values, every value is a candidate of every move
-LABEL_SPLIT = 1     # 1: a level is coarsened by clusters within its values (_Labels.split), the coarse state at their values; 0: by its values
 LABEL_STALL = 3     # a lane ends after this many cycles in a row that do not lower its best; 0: one lane
 LABEL_PAIRS = 4     # without factors, a cycle ends in chains on every two coupled values, at most this many a pair; 0: not
 LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowest energy
-LABEL_JOINS = 17    # without factors, greedy joins of values (pfa_labels_joins): 1: a lane starts from the joins of
-                    # every variable at a value of its own (q >= n); 2: a cycle ends in joins and chains again; 4: a level
-                    # is coarsened by joins within its values; 8: a cycle ends in splits (_Labels.splits) and chains again;
-                    # 16: with 1, only every other lane (the others from singletons); 0: none
 LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
@@ -2500,8 +2474,6 @@ class _Labels:
                         self.chained)
         inner.scale, inner.all = self.scale, False   # a cluster takes a coupled cluster's value or an unused one, never another value's
         y = np.arange(self.n, dtype=np.int32)
-        if LABEL_JOINS & 4 and self.chained:
-            inner.joins(y, rng)
         if LABEL_SPLIT_SWEEPS:
             inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO)
         inner.move(y, rng, 0)
@@ -2526,8 +2498,8 @@ class _Labels:
 
 def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
-    then coarsened by clusters within its values (_Labels.split; without LABEL_SPLIT by its values) until nothing
-    merges; then level by level the state projected and moved again.
+    then coarsened by clusters within its values (_Labels.split) until nothing merges; then level by level the state
+    projected and moved again.
     With top.kick the cycle ends in kicks, in rounds of one per variable until stop(the cycle's steps) holds.
     Returns the state and the steps, at every level."""
     levels, maps, steps = [top], [], 0
@@ -2536,31 +2508,19 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
         if sweeps and len(levels) > LABEL_LEVEL:
             steps += p.move(x, rng, sweeps, LABEL_FROM, LABEL_TO)
         steps += p.move(x, rng, 0)
-        if LABEL_SPLIT:
-            c, y = p.coarse(p.split(x, rng))
-            if c.n == p.n or c.n == 1:
-                break
-            z = np.empty(c.n, dtype=np.int32)
-            z[y] = np.unique(x, return_inverse=True)[1]
-            levels.append(c)
-            maps.append(y)
-            x = z
-            continue
-        c, x = p.coarse(x)
+        c, y = p.coarse(p.split(x, rng))
         if c.n == p.n or c.n == 1:
             break
+        z = np.empty(c.n, dtype=np.int32)
+        z[y] = np.unique(x, return_inverse=True)[1]
         levels.append(c)
-        maps.append(x)
-        x = np.arange(c.n, dtype=np.int32)
+        maps.append(y)
+        x = z
     for p, m in zip(levels[-2::-1], maps[::-1]):
         x = np.ascontiguousarray(x[m])
         steps += p.move(x, rng, 0)
     if LABEL_PAIRS and top.chained:
         if top.u is None:
-            steps += top.pairs(x)
-        if LABEL_JOINS & 2 and top.joins(x, rng):
-            steps += top.pairs(x)
-        if LABEL_JOINS & 8 and top.q >= top.n and top.splits(x, rng):
             steps += top.pairs(x)
         if top.kick:
             steps += top.kicks(x, rng, lambda s: stop(steps + s))
@@ -2585,7 +2545,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False, kick=0.0
         begun = time.process_time()
         if lane is None:
             x = np.arange(n, dtype=np.int32) if q >= n else rng.integers(0, q, n).astype(np.int32)
-            if LABEL_JOINS & 1 and q >= n and top.chained and not (LABEL_JOINS & 16 and lanes % 2):
+            if q >= n and top.chained and not lanes % 2:   # every other lane starts from greedy joins
                 top.joins(x, rng)
             lanes += 1
         else:
@@ -2630,7 +2590,7 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
                   start=None if start is None else start.astype(np.int32)).astype(np.int64)
 
 
-RUN_LEVELS = 1       # 1 (the default): run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: as before, bit for bit
+RUN_LEVELS = 1       # 1: run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: off
 LEVEL_MIN = 32       # coarsening stops before a level would hold under this many variables at some value
 LEVEL_SHARE = 0.25   # the coarsest level's share of a cycle's budget; the refinements share the rest in proportion to their sizes
 LEVEL_FROM = 4.0     # a refinement anneals from beta LEVEL_FROM to LEVEL_TO times its level's scale
@@ -2646,7 +2606,7 @@ LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenti
 
 def _cut_table(table):
     """Whether the table is a cut's, c (1 - I) + d for some c > 0: every two different values cost the same, more than two
-    equal ones. Levels run only there; on other tables (k of n) they lost to the plain run at the same budget."""
+    equal ones. Levels run only there."""
     q = len(table)
     off = table[~np.eye(q, dtype=bool)]
     return q > 1 and np.all(off == off[0]) and np.all(np.diag(table) == table[0, 0]) and off[0] > table[0, 0]
@@ -2786,14 +2746,15 @@ def _level_scale(problem, rng, samples=1 << 16):
     return 1.0 / de.mean() if len(de) else 1.0
 
 
-def _refine(problem, x, budget, rng):
-    """x annealed from beta LEVEL_FROM to LEVEL_TO times the level's scale, geometric over slices of LEVEL_SWEEPS
-    sweeps, within the budget; the slices' lowest states folded into x. Returns the state."""
+def _refine(problem, x, budget, rng, scale, beta_from):
+    """x annealed from beta beta_from to LEVEL_TO times scale(problem, rng) (the level's scale, or a random state's),
+    geometric over slices of LEVEL_SWEEPS sweeps, within the budget; the halves' lowest states folded into x. Returns
+    the state."""
     n = problem.n
     slices = budget // (LEVEL_SWEEPS * n)
     if slices < 2:
         return x
-    betas = _level_scale(problem, rng) * LEVEL_FROM * (LEVEL_TO / LEVEL_FROM) ** (np.arange(slices + 1) / slices)
+    betas = scale(problem, rng) * beta_from * (LEVEL_TO / beta_from) ** (np.arange(slices + 1) / slices)
     walk = problem.walk(x, rng, LEVEL_SWEEPS)
     lows = [walk.step(b0, b1) for b0, b1 in zip(betas[:-1], betas[1:])]
     k = len(lows)
@@ -2830,7 +2791,7 @@ def _levels(problem, budget, rng, regions=True):
             y[pairs[:, 0]] = x
             y[pairs[:, 1]] = x
             y[singles] = values
-            x = _refine(p, y, int((cycle - first) * p.n / total), rng)
+            x = _refine(p, y, int((cycle - first) * p.n / total), rng, _level_scale, LEVEL_FROM)
             if LEVEL_MEND:
                 x = _mended(p, x)
             if LEVEL_RING and root is problem:   # with slack, single moves are made already
@@ -3879,7 +3840,7 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     Df = D.ravel()
     p = np.ascontiguousarray(np.asarray(TTP_P, dtype=np.float64) / sum(TTP_P))
     t0 = time.process_time()
-    hs, owns = [], []
+    hs = []
 
     def best(h):
         bx = np.empty(n * R, dtype=np.int32); return _lib.pfa_ttp_best(h, bx), bx
@@ -3950,7 +3911,6 @@ def _atsp_order(t, n):
 
 
 GTSP_KICK = 0.1   # a restart's kick: this share of the clusters (at least 2) taken out and put back at their best places
-GTSP_WALK = 1     # 1: beside the kicks, tour()'s walk restarts on the clusters as a second move
 GTSP_NEAR = 8     # candidates per city for the tour kernel on a tour's cities: the nearest among them
 GTSP_ILS = 1000         # the iterated local search's iterations a slice (kept between slices, from the best)
 GTSP_ILS_MIN = 150      # from this many clusters the loop's move is the iterated local search
@@ -4050,12 +4010,12 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     def walked(best, rng):   # tour()'s restart on the clusters: a walk biased to the best's order, descended
         return from_order(clusters_tour.walk(rng, np.ascontiguousarray(cl[best])))
 
-    moves = _kick_walk(kick, walked if clusters_tour and GTSP_WALK else None, fold)
+    moves = _kick_walk(kick, walked if clusters_tour else None, fold)
     if GTSP_ILS and m >= GTSP_ILS_MIN:
         R = min(GTSP_ILS_NEAR, m - 1)
         rn = np.ascontiguousarray(np.argsort(Dc + np.diag(np.full(m, np.inf)), axis=1, kind="stable")[:, :R], dtype=np.int32).ravel()
         h = _lib.pfa_gtsp_ils_open(m, n, x, y, rm, cs, cv, cl, GTSP_ILS_CAND, R, rn, GTSP_ILS_H, GTSP_ILS_K,
-                                     GTSP_ILS_STALL, max(2, int(round(GTSP_KICK * m))), best)
+                                     GTSP_ILS_STALL, k, best)
 
         def ils(energy, state, rng):
             t = np.ascontiguousarray(state, dtype=np.int32)
@@ -4164,9 +4124,7 @@ ROUTE_REGION_STEPS = 300  # the region's restarts a pull
 ROUTE_CILS = 400        # > 0: without windows a further loop move, the iterated local search (ROUTE_ILS's) kept
                         # between pulls, this many iterations a pull, reopened from the pool's best when another
                         # move lowers the best
-ROUTE_CILS_WORK = 0.025 # its iteration's work in restarts (measured: 0.02-0.03 of a restart)
-ROUTE_NEAR_TW = 1       # 1: with time windows (and a matrix) the candidates are the nearest by distance plus 0.2 times the
-                        # least wait and the least time warp between the pair (Vidal et al.'s correlation; an import)
+ROUTE_CILS_WORK = 0.025 # its iteration's work in restarts
 
 
 def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
@@ -4186,7 +4144,7 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     route leaves the depot no earlier than its ready time and is back by its due time, service at a customer starts
     within its window (waiting allowed). Time warp (lateness) is penalised in the descent like excess load, under a
     second penalty adapted by the loop; the pool takes only routes without it; the candidates weigh the pair's least
-    wait and time warp (ROUTE_NEAR_TW), a share of the children are route exchanges (ROUTE_SREX), and a second move
+    wait and time warp, a share of the children are route exchanges (ROUTE_SREX), and a second move
     empties short routes (ROUTE_ELIM). When routes can be long (ROUTE_ILS_LONG: by the horizon and by the load) the
     loop's move is instead an iterated local search from the pool's best (few customers out and back, a descent from
     those it touched, late acceptance); without windows that search is a move beside the restarts (ROUTE_CILS). A
@@ -4691,7 +4649,7 @@ class _Routes:
         from scipy.spatial import cKDTree
         q = cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
         self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
-        if windows is not None and self.D is not None and ROUTE_NEAR_TW:   # i then j: the least wait at j, the least time warp at j
+        if windows is not None and self.D is not None:   # i then j: the least wait at j, the least time warp at j (Vidal et al.'s correlation; an import)
             e, l, s = windows[1:, 0], windows[1:, 1], windows[1:, 2]
             d = self.D[1:, 1:]
             wait = np.maximum(e[None, :] - d - s[:, None] - l[:, None], 0.0)
@@ -6107,7 +6065,6 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
         s += c
     return mk, orders
 
-OSP_LANES = 1           # 1: fresh relinks, each over its own pool, open as the loop's lanes; 0: one relink
 OSP_CUTOFF = SHOP_CUTOFF   # the relink's long search's cutoff, iterations without a new best; the short one a 25th of it
 
 
@@ -6123,7 +6080,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     by a branch and bound over insertions, bounded by heads, tails and each one's shortest path, to a different schedule
     of no greater makespan) and goes on from there; the loop is shop()'s path relinking
     over a pool (SHOP_FIT), its step an adjacent pair inverted toward the other member on a machine or in a job; fresh
-    relinks as lanes (OSP_LANES). The run ends at target or the lower bound (the largest job or machine total), after num_steps
+    relinks as lanes. The run ends at target or the lower bound (the largest job or machine total), after num_steps
     restarts over all lanes, or (cpu_limit > 0) after that many seconds of process CPU. Returns (makespan, start):
     start[j, k] the start of job j on machine k. books, a dict when given, gets "restarts", "iterations", "steps", "lanes".
     """
@@ -6152,13 +6109,13 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
             return (c, None, w) if c < e else (e, x, w)
 
         own = lambda: float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
-        return _Move(go, cut=True, own=own) if OSP_LANES else _Move(go, take=rl.relink_take, cut=True)
+        return _Move(go, cut=True, own=own)
 
     t0 = time.process_time()
     try:
         clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
         _drive((np.inf, None, 0), [lane(0)], 2**63, np.random.default_rng(seed), target=float(lb if target is None else max(lb, int(target))),
-               end=lambda: sum(r.restarts for r in rls) >= num_steps or cpu(), lanes=(lambda k: [lane(k)]) if OSP_LANES else None, **clk)
+               end=lambda: sum(r.restarts for r in rls) >= num_steps or cpu(), lanes=lambda k: [lane(k)], **clk)
         st = np.zeros(4, dtype=np.int64); tot = np.zeros(4, dtype=np.int64)
         for r in rls:
             _lib.pfa_openshop_relink_flush(r.R)
@@ -6437,7 +6394,6 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
 
 
 KPLEX_STARTS = 32     # greedy k-plexes grown for the reductions' bound, from the vertices of highest core number
-KPLEX_LANES = 1       # 1: fresh walks open as lanes of the loop
 KPLEX_UNIT = 1.2e9    # counted work (adjacency entries and members read) in the loop's nominal second, about one CPU second
 
 
@@ -6449,7 +6405,7 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     The reductions grow greedy k-plexes from the KPLEX_STARTS vertices of highest core number (size L) and peel every
     vertex of degree below L + 1 - k, which lies in no larger k-plex; on the kernel left, clique()'s walk with the
     missing counts priced in (kplex.c: adds, swaps and drops, a vertex addable when it misses at most k - 1 members and
-    meets every member already missing k - 1) runs under the loop, fresh walks as lanes (KPLEX_LANES), until num_steps
+    meets every member already missing k - 1) runs under the loop, fresh walks as lanes, until num_steps
     of counted work, cpu_limit seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
     checked to be a k-plex. books gets "kplex" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
@@ -6494,7 +6450,7 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
         log = {}
         try:
             eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
-                            lanes=lane if KPLEX_LANES else None, **_clock(KPLEX_UNIT, cpu_limit, t0))
+                            lanes=lane, **_clock(KPLEX_UNIT, cpu_limit, t0))
         finally:
             for h in hs:
                 _lib.pfa_kp_close(h)
@@ -6788,7 +6744,6 @@ def _cwalk_move(run):
     return _Move(step, take=taken, cut=True)
 
 
-WCOVER_REGION = 1   # with weights: the weighted region move beside the weighted exchange in the loop; 0: the exchange alone
 WCOVER_ALT = 1      # the weighted region's sides: 1, I and the rest (a vertex outside I enters with its neighbours in I);
                     # 0, any two-colouring grown by breadth-first search
 WCOVER_RKMIN, WCOVER_RKMAX = 1, 4   # the weighted region's scales 2^k, k uniform in [RKMIN, RKMAX]
@@ -6867,7 +6822,7 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
 
 
 def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=()):
-    """_cover with vertex weights vw: the loop over the weighted exchange and, with WCOVER_REGION, the weighted region
+    """_cover with vertex weights vw: the loop over the weighted exchange and the weighted region
     move (wcover.c), from the weighted greedy cover or start; the size is the cover's weight. Returns (weight, cover)."""
     E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
@@ -6892,24 +6847,22 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
         return _Move(step, take=taken, cut=True)
     moves = [kernel(lambda: _lib.pfa_wcover_counted(run), lambda left: _lib.pfa_wcover_slice(run, 1 << 62, left, st),
                     lambda x: _lib.pfa_wcover_take(run, x), best.copy)]
-    region, rbest = None, np.empty(V, dtype=np.int32)
-    if WCOVER_REGION:
-        region = _lib.pfa_wregion_open(V, E, eu, ev, vw, first, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
-                                       int(WCOVER_ALT), int(WCOVER_QUEUE), int(WCOVER_KICK))
+    rbest = np.empty(V, dtype=np.int32)
+    region = _lib.pfa_wregion_open(V, E, eu, ev, vw, first, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
+                                   int(WCOVER_ALT), int(WCOVER_QUEUE), int(WCOVER_KICK))
 
-        def region_best():
-            _lib.pfa_wregion_best(region, rbest)
-            return rbest.copy()
-        moves.append(kernel(lambda: _lib.pfa_wregion_counted(region), lambda left: _lib.pfa_wregion_slice(region, left),
-                            lambda x: _lib.pfa_wregion_take(region, x), region_best))
+    def region_best():
+        _lib.pfa_wregion_best(region, rbest)
+        return rbest.copy()
+    moves.append(kernel(lambda: _lib.pfa_wregion_counted(region), lambda left: _lib.pfa_wregion_slice(region, left),
+                        lambda x: _lib.pfa_wregion_take(region, x), region_best))
     try:
         moves += list(extra)
-        size, x = _drive((int(vw[first != 0].sum()), first, _lib.pfa_wcover_counted(run) + (_lib.pfa_wregion_counted(region) if region else 0)),
+        size, x = _drive((int(vw[first != 0].sum()), first, _lib.pfa_wcover_counted(run) + _lib.pfa_wregion_counted(region)),
                          moves, budget, None, target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
     finally:
         _lib.pfa_wcover_close(run)
-        if region:
-            _lib.pfa_wregion_close(region)
+        _lib.pfa_wregion_close(region)
     return int(size), np.asarray(x, dtype=np.int32)
 
 
@@ -7379,7 +7332,7 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
         return 0, np.zeros(0, dtype=np.int32)
     E = E[E[:, 0] != E[:, 1]]
     pairs = np.sort(np.concatenate([E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0], np.arange(n, dtype=np.int64) * (n + 1)]))
-    pairs = pairs[np.concatenate(([True], pairs[1:] != pairs[:-1]))]   # repeats dropped (np.unique took 25x longer on 5M keys)
+    pairs = pairs[np.concatenate(([True], pairs[1:] != pairs[:-1]))]   # repeats dropped
     ri, cj = pairs // n, pairs % n
     tm, tri, tcj = _dom_twins(n, ri, cj)
     km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(tm, n, np.ones(n, dtype=np.int64), tri, tcj, cap=DOM_PRESOLVE)
@@ -7396,10 +7349,10 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
             return _lane("dom", hs, owns, h, best, _perm_fold("dom") if DOM_FOLD else None, _lib.pfa_dom_take if k == 0 else None)
 
         try:
-            e, bx = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log, lanes=lane if DOM_LANES else None,
+            _, bx = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log, lanes=lane if DOM_LANES else None,
                            **_clock(DOM_UNIT, cpu_limit, t0))
             if bx is None:   # the clock ran out before a slice: the first walk's greedy start
-                e, bx = best(hs[0])
+                _, bx = best(hs[0])
             walks = _walk_books(hs, _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "folds", "fold_falls", "takes", "work", "pdrops"))
         finally:
             for g in hs:
@@ -7827,8 +7780,6 @@ class _Project:
 
 FLOW_D = 4              # jobs taken out by the destruction-construction kick (Ruiz and Stuetzle's d)
 FLOW_TP = 0.4           # the acceptance's temperature: FLOW_TP x the mean processing time / 10 (their T)
-FLOW_FOLD = 1           # 1: each lane holds a second move, the fold of its permutation with the run's best; 0 kicks alone
-FLOW_LANES = 1          # 1: fresh walks open as lanes of the loop; 0: one walk
 FLOW_UNIT = 2e7         # counted work (cells of Taillard's tables) in the loop's nominal second, about 20 ms
 BFSP_D = 8              # bfsp(): jobs taken out by the kick
 BFSP_TP = 0.5           # bfsp(): the acceptance's temperature, as FLOW_TP's
@@ -7847,9 +7798,9 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
     O(n m)): the descent takes each job out and puts it back at its best position, in a random order, until a pass
     gains nothing. The kick is iterated greedy's destruction and construction (Ruiz and Stuetzle 2007): FLOW_D jobs out
     at random, put back one by one at their best positions, then the descent, accepted at the constant temperature
-    FLOW_TP. A walk starts from NEH and its descent. With FLOW_FOLD each lane also holds the fold of its current
+    FLOW_TP. A walk starts from NEH and its descent. Each lane also holds the fold of its current
     permutation with the run's best: the jobs whose predecessor differs between the two come out and go back one by one
-    at their best positions, then the descent and the same acceptance. With FLOW_LANES fresh walks (own seeds) open
+    at their best positions, then the descent and the same acceptance. Fresh walks (own seeds) open
     as lanes of the loop when the newest has gone as long without a fall as it took to reach its last one.
     num_steps is the budget in counted work (cells of Taillard's tables) over all lanes; cpu_limit > 0 also ends the run
     after that many seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the slice
@@ -7950,17 +7901,17 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
     def best(h):
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_flow_best(h, bx), bx
 
-    def lane(k):   # a walk of seed + k * 2^32: the kick move, and with FLOW_FOLD the fold move
+    def lane(k):   # a walk of seed + k * 2^32: the kick move, and for flowshop() the fold move
         cf = ((BFSP_D, BFSP_TP, 1, BFSP_REACH) if blocking else (FT_D, FT_TP, 0, FT_REACH) if sum_ else
               (FLOW_D, FLOW_TP, 0, 0))
         h = _lib.pfa_flow_new(n, m, pf, int(seed) + (int(k) << 32), *cf, sum_)
-        return _lane("flow", hs, owns, h, best, _perm_fold("flow") if (FLOW_FOLD and plain) else None,
+        return _lane("flow", hs, owns, h, best, _perm_fold("flow") if plain else None,
                      _lib.pfa_flow_take if k == 0 else None)
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
-                      books=log, lanes=lane if (FLOW_LANES and plain) else None, **_clock(FLOW_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane if plain else None, **_clock(FLOW_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_flow_books, ("kicks", "folds", "fold_falls", "work"))
     finally:
         for g in hs:
@@ -7979,8 +7930,6 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
 BP2_D = 3               # the kick: items taken out and put back at their best of drawn positions
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
 BP2_RULE = 1            # the decode's placement: 1 the lowest corner of a bin's maximal free rectangles, 0 its skyline
-BP2_FOLD = 0            # 1: each lane holds the fold of its order with the run's best order as a move
-BP2_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop
 BP2_UNIT = 3e7          # counted work (skyline segments read, items decoded) in the loop's nominal second
 
 
@@ -7992,7 +7941,7 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     Bin packing's partial form on an order: K bins, the items placed in the order each at the lowest, then leftmost,
     position of the first bin whose skyline holds it (bottom-left), the ones that fit nowhere left out at their weight
     times their area, a weight rising by one after each kick that leaves its item out. perm.c's insertion kernel carries
-    the order (descent at drawn positions, kicks of BP2_D items, the fold with the run's best); an order that leaves
+    the order (descent at drawn positions, kicks of BP2_D items, fresh walks as lanes); an order that leaves
     nothing out is a packing, kept, and K drops by one. The first packing decodes the items by decreasing height in as
     many bins as needed. The run ends at the area bound ceil(sum of areas / (W H)), num_steps of counted work over all
     lanes, or cpu_limit seconds of process CPU. Returns (bins, placement): placement one row per item (bin, x, y,
@@ -8018,12 +7967,12 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
 
     def lane(k):   # a walk of seed + k * 2^32 (lanes after the first from a random order)
         hd = _lib.pfa_bp2_new(n, wi, hi, int(W), int(H), int(bool(rotation)), lb, int(seed) + (int(k) << 32), BP2_D, BP2_TP, int(k > 0), BP2_RULE)
-        return _lane("bp2", hs, owns, hd, best, _perm_fold("bp2") if BP2_FOLD else None)
+        return _lane("bp2", hs, owns, hd, best, None)
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(lb), books=log,
-                      lanes=lane if BP2_LANES else None, **_clock(BP2_UNIT, cpu_limit, t0))
+                      lanes=lane, **_clock(BP2_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_bp2_books, ("kicks", "folds", "fold_falls", "work"))
         out = np.empty(4 * n, dtype=np.int32)
         left = _lib.pfa_bp2_place(hs[0], np.ascontiguousarray(x, dtype=np.int32), int(e), out)
@@ -8058,8 +8007,6 @@ def _bp2_check(pl, w, h, W, H, rotation):
 LOP_D = 7               # the kick's size: pairs exchanged (LOP_SWAP 1) or items reinserted (LOP_SWAP 0)
 LOP_SWAP = 1            # 1: the kick exchanges LOP_D drawn pairs (an import: MA-LOP's mutation); 0: LOP_D items reinserted at their best
 LOP_TP = 1.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
-LOP_FOLD = 1            # 1: each lane holds the fold of its order with the run's best (by predecessors) as a move; 0: none
-LOP_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
 LOP_UNIT = 3e7          # counted work (entries of the weight rows read) in the loop's nominal second, about 20 ms
 
 
@@ -8074,9 +8021,9 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     until a pass gains nothing. The kick exchanges LOP_D drawn pairs of items (LOP_SWAP, MA-LOP's mutation: an import;
     0: perm.c's destruction and construction, LOP_D items out and put back at their best positions), then the descent,
     accepted at a constant temperature (LOP_TP). A walk starts from the items put one by one at their best positions, by
-    decreasing a[x, :] - a[:, x] (fresh lanes: a random order), and its descent. With LOP_FOLD each lane also holds the
+    decreasing a[x, :] - a[:, x] (fresh lanes: a random order), and its descent. Each lane also holds the
     fold of its order with the run's best: the items whose predecessor differs between the two come out and go back one by
-    one at their best positions, then the descent and the acceptance. With LOP_LANES fresh walks open as lanes of the
+    one at their best positions, then the descent and the acceptance. Fresh walks open as lanes of the
     loop when the newest has gone as long without a fall as it took to reach its last one.
     num_steps is the budget in counted work (entries of the weight rows read) over all lanes; cpu_limit > 0 also ends the
     run after that many seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the
@@ -8102,15 +8049,15 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     def best(h):
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_lop_best(h, bx), bx
 
-    def lane(k):   # a walk of seed + k * 2^32: the kick move, and the fold move with LOP_FOLD
+    def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move
         h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP)
-        return _lane("lop", hs, owns, h, best, _perm_fold("lop") if LOP_FOLD else None, _lib.pfa_lop_take if k == 0 else None)
+        return _lane("lop", hs, owns, h, best, _perm_fold("lop"), _lib.pfa_lop_take if k == 0 else None)
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
                       target=None if target is None else float(total - int(target)),
-                      books=log, lanes=lane if LOP_LANES else None, **_clock(LOP_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane, **_clock(LOP_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_lop_books, ("kicks", "folds", "fold_falls", "work"))
     finally:
         for g in hs:
@@ -8134,11 +8081,8 @@ OCM_TP = 0.5            # the acceptance's temperature: OCM_TP x the mean |c(x, 
 OCM_TIES = 1            # 1: the move draws among its best positions at random and crosses plateaus (CIMAT's descent, an import); 0: the first best
 OCM_CUT = 45.0          # > 0: a move's scan stops once it is OCM_CUT x the median |c(x, v) - c(v, x)| above its best (CIMAT's limit, an import)
 OCM_WIN = 1000          # > 0: a move scans at most OCM_WIN positions each way
-OCM_TWINS = 1           # 1: free vertices with the same neighbours merged into one of their count's weight (an import); 0: none
 OCM_DENSE_N = 5000      # up to this many vertices every pair's crossings are held in an n x n table, else read from the lists
 OCM_FOLD_N = 5000       # each lane holds the fold of its order with the run's best as a move up to this many vertices
-OCM_START = 1           # the first walk's start: 0 the median order (ties by barycentre), 1 the barycentre order (ties by median)
-OCM_LANES = 1           # 1: fresh walks (a barycentre start, ties at random) open as lanes of the loop; 0: one walk
 OCM_UNIT = 3e7          # counted work (neighbour-list entries read) in the loop's nominal second
 
 
@@ -8150,9 +8094,9 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     order of the free vertices is sought with the fewest crossings: pairs of edges (a, x), (b, v) with x before v and
     a > b. A linear ordering problem whose cost c(x, v) is read from the two sorted neighbour lists, or held in an
     n x n table up to OCM_DENSE_N vertices after the reductions.
-    Reductions (imports, PACE solvers'): vertices without edges go last; with OCM_TWINS free vertices with the same
+    Reductions (imports, PACE solvers'): vertices without edges go last; free vertices with the same
     neighbours become one vertex of their count's weight (their crossings among themselves fixed). The first walk starts
-    from the barycentre order (ties by median; OCM_START 0: the median order, ties by barycentre; an import), fresh
+    from the barycentre order (ties by median; an import), fresh
     lanes from the barycentre order with ties at random.
     The move is insertion: an item's every position by a running sum, each way until a vertex v with c(x, v) = 0 <
     c(v, x) on that side (some optimal order keeps that pair so), at most OCM_WIN positions, or with OCM_CUT once the change is that many median
@@ -8160,7 +8104,7 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     among the ties, staying put included, a move at no change queueing nothing. The kick shuffles OCM_BLOCK consecutive
     items (CIMAT's perturbation, an import; OCM_BLOCK <= 1: OCM_D items moved each at most OCM_R positions), the
     descent runs from the items whose neighbours changed, accepted at a constant temperature (OCM_TP);
-    perm.c's fold with the run's best up to OCM_FOLD_N vertices; lanes of the loop (OCM_LANES).
+    perm.c's fold with the run's best up to OCM_FOLD_N vertices; lanes of the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read at slice ends. Returns (crossings, order): order the free vertices in sequence, its crossings
     recounted. books, a dict when given, gets "spent", "log" ((work, crossings) at each fall), "lanes" and "walks".
@@ -8176,8 +8120,8 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     st32, adj32 = np.ascontiguousarray(st, dtype=np.int32), np.ascontiguousarray(fx, dtype=np.int32)
     deg = np.diff(st)
     keys = {}
-    for v in np.flatnonzero(deg):   # groups of free vertices with the same neighbours (one each without OCM_TWINS)
-        keys.setdefault(adj32[st[v]:st[v + 1]].tobytes() if OCM_TWINS else int(v), []).append(int(v))
+    for v in np.flatnonzero(deg):   # groups of free vertices with the same neighbours
+        keys.setdefault(adj32[st[v]:st[v + 1]].tobytes(), []).append(int(v))
     groups = list(keys.values())
     n = len(groups)
     rep = np.array([g[0] for g in groups], dtype=np.int64)
@@ -8200,16 +8144,16 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
         def best(h):
             bx = np.empty(n, dtype=np.int32); return _lib.pfa_ocm_best(h, bx), bx
 
-        def lane(k):   # a walk of seed + k * 2^32 from the median order (k = 0) or the barycentre order, ties at random
+        def lane(k):   # a walk of seed + k * 2^32 from the barycentre order, ties by median (k = 0) or at random
             r = np.random.default_rng(int(seed) + (int(k) << 32))
-            start = (np.lexsort((bar, med)) if OCM_START == 0 else np.lexsort((med, bar))) if k == 0 else np.lexsort((r.random(n), bar))
+            start = np.lexsort((med, bar)) if k == 0 else np.lexsort((r.random(n), bar))
             h = _lib.pfa_ocm_new(n, int(n_fixed), sub_st, sub_adj, w, None if cx is None else cx.ctypes.data,
                                  np.ascontiguousarray(start, dtype=np.int32),
                                  int(seed) + (int(k) << 32), OCM_D, OCM_R, OCM_BLOCK, OCM_TP, OCM_TIES, OCM_CUT, OCM_WIN)
             return _lane("ocm", hs, owns, h, best, _perm_fold("ocm") if n <= OCM_FOLD_N else None, _lib.pfa_ocm_take if k == 0 else None)
 
         try:
-            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log, lanes=lane if OCM_LANES else None,
+            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log, lanes=lane,
                           **_clock(OCM_UNIT, cpu_limit, t0))
             walks = _walk_books(hs, _lib.pfa_ocm_books, ("kicks", "folds", "fold_falls", "work"))
         finally:
@@ -8235,8 +8179,6 @@ PMS_FORM = 1            # 1: the decision form (the load over a target one below
                         # new best); 0: the makespan, then the sum of loads
 PMS_SWAP = 1            # 1: the descent also exchanges a job of a machine at the bottleneck with a job of another machine
 PMS_PICK = 1            # 1: the kick takes each job, with probability one half, from a machine at the bottleneck
-PMS_FOLD = 1            # 1: each lane holds the fold of its sequence with the run's best (by predecessors) as a move; 0: none
-PMS_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
 PMS_UNIT = 2e7          # counted work (positions and pairs priced) in the loop's nominal second
 RCMAX_LP_ITERS = 300    # rcmax's LP: volume steps per target of the bisection
 RCMAX_DIVES = 4         # assignments from the LP's prices, each descended by a walk
@@ -8337,9 +8279,9 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     one below the best makespan, summed over the machines, then the sum of loads; a state at zero overflow is a new best and
     the target drops (p-center's decision versions, bin packing's overflow). The kick takes PMS_D jobs out (with PMS_PICK
     each, with probability one half, from a machine over the target) and puts them back at their best positions, then the
-    descent, accepted at a constant temperature (PMS_TP). With PMS_FOLD each lane
+    descent, accepted at a constant temperature (PMS_TP). Each lane
     also holds the fold of its sequence with the run's best: the jobs whose predecessor differs come out and go back at their
-    best positions. With PMS_LANES fresh walks open as lanes of the loop.
+    best positions. Fresh walks open as lanes of the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best makespan
     reaches it. Returns (makespan, sequences): sequences[i] machine i's jobs in order, the makespan recomputed.
@@ -8369,14 +8311,14 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     def best(h):
         bx = np.empty(L, dtype=np.int32); return _lib.pfa_pms_best(h, bx), bx
 
-    def lane(k):   # a walk of seed + k * 2^32: the kick move, and the fold move with PMS_FOLD
+    def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move
         h = _lib.pfa_pms_new(n, m, pf, sf, ff, int(seed) + (int(k) << 32), PMS_D, PMS_TP, PMS_FORM, int(k > 0), PMS_SWAP, PMS_PICK)
-        return _lane("pms", hs, owns, h, best, _perm_fold("pms") if PMS_FOLD else None, _lib.pfa_pms_take if k == 0 else None)
+        return _lane("pms", hs, owns, h, best, _perm_fold("pms"), _lib.pfa_pms_take if k == 0 else None)
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
-                      books=log, lanes=lane if PMS_LANES else None, **_clock(PMS_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane, **_clock(PMS_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_pms_books, ("kicks", "folds", "fold_falls", "bests", "work"))
     finally:
         for g in hs:
@@ -8454,14 +8396,14 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
                               PMS_PICK)
         if k == 0:
             _lib.pfa_pms_load(h, x0)
-        return _lane("pms", hs, owns, h, best, _perm_fold("pms") if PMS_FOLD else None,
+        return _lane("pms", hs, owns, h, best, _perm_fold("pms"),
                      _lib.pfa_pms_take if k == 0 else None)
 
     log = {}
     try:
         e, x = _drive((float(ub), x0, 0), lane(0), int(num_steps), None,
                       target=float(max(bound, -1 if target is None else int(target))), books=log,
-                      lanes=lane if PMS_LANES else None, **_clock(PMS_UNIT, cpu_limit, t0))
+                      lanes=lane, **_clock(PMS_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_pms_books, ("kicks", "folds", "fold_falls", "bests", "work"))
     finally:
         for g in hs:
@@ -8483,9 +8425,6 @@ HFS_D = 4               # the kick's size: jobs taken out and put back at their 
 HFS_TP = 0.4            # the acceptance's temperature: HFS_TP x the mean processing time / 10 in the makespan
 HFS_WIN = 10            # > 0: the descent prices a job at the positions within HFS_WIN of its own (all when 2 HFS_WIN >= n)
 HFS_LOOK = 1            # 1: with HFS_WIN, don't-look bits: after a kick the descent looks only near the jobs put back and moved
-HFS_BOTH = 1            # 1: each lane holds a second walk on the shop read backwards (stages in reverse; its schedule turned in time)
-HFS_FOLD = 1            # 1: each lane holds the fold of its order with the run's best (by predecessors) as a move; 0: none
-HFS_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
 HFS_UNIT = 3e6          # counted work (job-stages decoded) in the loop's nominal second
 
 
@@ -8503,10 +8442,10 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     until a move lands within HFS_WIN of it (don't-look bits); the kick takes HFS_D jobs out and puts them back one by one
     at their best positions, then the descent, looking first near them, accepted at a constant temperature (HFS_TP). The
     cost is the makespan, then the sum of completions. A walk starts from the jobs by decreasing total time, each at its
-    best position (NEH's). With HFS_BOTH each lane holds a second walk, on the shop read backwards (stages in reverse), whose schedules
+    best position (NEH's). Each lane holds a second walk, on the shop read backwards (stages in reverse), whose schedules
     turned in time are the shop's with the same makespan; the loop shares the lane's slices between the walks' moves by
-    falls. With HFS_FOLD each walk also holds the fold of its order with the run's best when that is of its direction; with
-    HFS_LANES fresh lanes (random first orders) open in the loop. The run ends at the lower bound (the largest of every
+    falls. Each walk also holds the fold of its order with the run's best when that is of its direction; fresh lanes
+    (random first orders) open in the loop. The run ends at the lower bound (the largest of every
     job's total and, per stage, the least time before it plus its work over its machines plus the least time after it), at
     target, after num_steps of counted work (job-stages decoded) over all lanes, or after cpu_limit seconds of process CPU,
     read at slice ends.
@@ -8549,20 +8488,20 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
             if not same(h, x) or not _lib.pfa_hfs_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
                 _lib.pfa_hfs_slice(h, left - (_lib.pfa_hfs_work(h) - w0))
 
-    def walk(k, rev):   # a walk of seed + k * 2^32 (+ 2^31 backwards): the kick move, and the fold move with HFS_FOLD
+    def walk(k, rev):   # a walk of seed + k * 2^32 (+ 2^31 backwards): the kick move and the fold move
         h = _lib.pfa_hfs_new(n, s, pf, mf, int(seed) + (int(k) << 32) + (rev << 31), HFS_D, HFS_TP, int(k > 0), HFS_WIN, HFS_LOOK, rev)
         dirs[h] = rev
-        return _lane("hfs", hs, owns, h, best, fold if HFS_FOLD else None, take if k == 0 else None)
+        return _lane("hfs", hs, owns, h, best, fold, take if k == 0 else None)
 
-    def lane(k):   # with HFS_BOTH a walk each way, their moves sharing the lane's slices by falls
-        return walk(k, 0) + (walk(k, 1) if HFS_BOTH else [])
+    def lane(k):   # a walk each way, their moves sharing the lane's slices by falls
+        return walk(k, 0) + walk(k, 1)
 
     dirs = {}
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(lb), books=log,
-                      lanes=lane if HFS_LANES else None, **_clock(HFS_UNIT, cpu_limit, t0))
+                      lanes=lane, **_clock(HFS_UNIT, cpu_limit, t0))
         if x is None:   # the budget spent in the first walk's start
             e, x = best(hs[0])
         walks = _walk_books(hs, _lib.pfa_hfs_books, ("kicks", "folds", "fold_falls", "bests", "cuts", "work"))
@@ -8606,7 +8545,6 @@ TW_TP = 0.3             # the acceptance's temperature, in vertices over the tar
 TW_ND = 0.3             # the share of kicks made region moves: a ball of the elimination graph by nested dissection
 TW_LEAF = 16            # the dissection leaves parts of at most this many vertices to the greedy
 TW_RMIN = 32            # the region's least size; drawn log-uniform from here to the vertices left
-TW_LANES = 1            # 1: fresh walks (other seeds) open as lanes of the loop; 0: one walk
 TW_UNIT = 5e7           # counted work (adjacency entries read) in the loop's nominal second
 
 
@@ -8624,7 +8562,7 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     moves: the elimination graph's ball (TW_RMIN to all vertices left) about the drawn vertex is ordered by nested dissection
     (treedepth()'s minimum vertex cuts; separators after their parts, parts of at most TW_LEAF vertices and each separator
     by the greedy) into its own positions, kept when the count does not rise. The whole graph's dissection is a second
-    start. With TW_LANES fresh walks open as lanes.
+    start. Fresh walks (other seeds) open as lanes.
     The degeneracy is a lower bound; a walk reaching it ends the run. num_steps is the budget in counted work; cpu_limit > 0
     also ends the run after that many seconds of process CPU (from the call), read inside every pass: a pass cut by either
     leaves the vertices it has not eliminated as one bag, each counted at their number less one. Returns (width, order): the
@@ -8640,11 +8578,7 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     _check_budget(num_steps, seed, cpu_limit)
     E = E[E[:, 0] != E[:, 1]]
     E = np.unique(np.sort(E, axis=1), axis=0)
-    a = np.concatenate([E[:, 0], E[:, 1]]); b = np.concatenate([E[:, 1], E[:, 0]])
-    o = np.argsort(a, kind="stable")
-    adj = np.ascontiguousarray(b[o], dtype=np.int32)
-    off = np.zeros(n + 1, dtype=np.int32)
-    np.cumsum(np.bincount(a, minlength=n), out=off[1:])
+    off, adj = _csr(n, np.concatenate([E[:, 0], E[:, 1]]), np.concatenate([E[:, 1], E[:, 0]]))
     hs, owns = [], []
 
     def best(h):
@@ -8661,7 +8595,7 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     w0, x0 = best(hs[0])
     try:
         e, x = _drive((float(w0), x0, int(_lib.pfa_tw_work(hs[0]))), first, int(num_steps), None, target=float(lower), books=log,
-                      lanes=lane if TW_LANES else None, **_clock(TW_UNIT, cpu_limit, t0))
+                      lanes=lane, **_clock(TW_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_tw_books, ("kicks", "accepted", "bests", "work", "lower", "regions",
                                                              "kept"))
     finally:
@@ -8681,7 +8615,6 @@ TWIN_S = 16             # vertices drawn per greedy step, each the lower degree 
 TWIN_C = 4              # partners priced per drawn vertex (in turn: neighbours' neighbour, neighbour, two near twins)
 TWIN_WIN = 0.5          # the share of kicks re-solving a window (twice the step back); the rest re-solve the suffix
 TWIN_TP = 0.05          # the acceptance's temperature, a share of the walk's cost
-TWIN_LANES = 1          # 1: fresh walks (other seeds) open as lanes of the loop; 0: one walk
 TWIN_UNIT = 5e7         # counted work (list entries read) in the loop's nominal second
 
 
@@ -8719,7 +8652,7 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     contracts the pair adding the least excess over the target, each vertex's excess weighted by the times it went
     over (cover()'s weights), then the least merged red degree. A kick steps back a log-uniform number of steps
     from the first step over the target and re-solves a window (TWIN_WIN of kicks; the later steps replayed through
-    the merges made) or the suffix, accepted at a temperature (TWIN_TP of the cost). With TWIN_LANES fresh walks open
+    the merges made) or the suffix, accepted at a temperature (TWIN_TP of the cost). Fresh walks open
     as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
     process CPU (from the call), read inside every pass after the first. Returns (width, sequence): the sequence
     (n - 1) x 2 (survivor, removed), its width checked by replay.
@@ -8746,7 +8679,7 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     w0, x0 = best(hs[0])
     try:
         e, x = _drive((float(w0), x0, int(_lib.pfa_twin_work(hs[0]))), first, int(num_steps), None, target=0.0,
-                      books=log, lanes=lane if TWIN_LANES else None, **_clock(TWIN_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane, **_clock(TWIN_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_twin_books, ("kicks", "accepted", "bests", "work", "cut", "twins"))
     finally:
         for g in hs:
@@ -8767,7 +8700,6 @@ TD_NOISE = 0.1          # separator levels within this share of the best level's
 TD_BANDS = 4            # minimum cuts per BFS round, their ends' shares spread from 0.02 to 0.4 of the part
 TD_BIG = 16384          # parts of more vertices get one cut per round
 TD_GAMMA = 0.5          # a separator's price: its size over the drop of the part size's power gamma (0: its log)
-TD_LANES = 1            # 1: fresh walks (other seeds) open as lanes of the loop; 0: one walk
 TD_UNIT = 2e8           # counted work (adjacency entries read) in the loop's nominal second
 
 
@@ -8791,7 +8723,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     path). The walk is the region move:
     a vertex at the deepest level (the decision form, the target one below the depth), the subtree of its highest ancestor
     of at most a drawn size (log-uniform from TD_RMIN to n) rebuilt by the same construction under fresh draws and spliced
-    back when no deeper. With TD_LANES fresh walks open as lanes. The degeneracy plus one is a lower bound; a walk at it
+    back when no deeper. Fresh walks open as lanes. The degeneracy plus one is a lower bound; a walk at it
     ends the run. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
     process CPU (from the call), read between region moves and between the construction's parts (past it, a part's rest
     is its DFS tree). Returns (depth, parent): parent[v] the parent of v, -1 for a root.
@@ -8805,11 +8737,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     _check_budget(num_steps, seed, cpu_limit)
     E = E[E[:, 0] != E[:, 1]]
     E = np.unique(np.sort(E, axis=1), axis=0)
-    a = np.concatenate([E[:, 0], E[:, 1]]); b = np.concatenate([E[:, 1], E[:, 0]])
-    o = np.argsort(a, kind="stable")
-    adj = np.ascontiguousarray(b[o], dtype=np.int32)
-    off = np.zeros(n + 1, dtype=np.int32)
-    np.cumsum(np.bincount(a, minlength=n), out=off[1:])
+    off, adj = _csr(n, np.concatenate([E[:, 0], E[:, 1]]), np.concatenate([E[:, 1], E[:, 0]]))
     hs, owns = [], []
 
     def best(h):
@@ -8826,7 +8754,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     d0, x0 = best(hs[0])
     try:
         e, x = _drive((float(d0), x0, int(_lib.pfa_tdp_work(hs[0]))), first, int(num_steps), None, target=float(lower),
-                      books=log, lanes=lane if TD_LANES else None, **_clock(TD_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane, **_clock(TD_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_tdp_books, ("kicks", "accepted", "bests", "work", "lower"))
     finally:
         for g in hs:
@@ -8843,7 +8771,6 @@ DFVS_T0 = 0.6           # the annealing's first temperature (Galinier et al.'s)
 DFVS_ALPHA = 0.99       # the temperature's factor after each stage
 DFVS_STAGE = 5.0        # moves in a stage, per vertex
 DFVS_FAIL = 50          # stages without a smaller best, then the walk goes back to its best and reheats
-DFVS_LANES = 1          # 1: fresh walks open as lanes of the loop; 0: one walk
 DFVS_UNIT = 2e7         # counted work (arcs read) in the loop's nominal second
 DFVS_FREE = 30          # > 0: a vertex that would push neighbours out goes in free when the order can change so (searching at most this many)
 DFVS_CORE = 16          # CORE on vertices of at most this many neighbours; 0 off
@@ -8877,7 +8804,7 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     reached from its successors through labels below its last predecessor's (at most DFVS_FREE of them, none a
     predecessor) move, in their order, to right after it, placed after its last predecessor (a dynamic topological order's
     reordering, as in Pearce and Kelly). After DFVS_FAIL stages without a smaller best the walk goes back to its best and
-    reheats. With DFVS_LANES fresh walks (own seeds) open as lanes of the loop.
+    reheats. Fresh walks (own seeds) open as lanes of the loop.
     num_steps is the budget in counted work (arcs read) over all lanes; cpu_limit > 0 also ends the run after that many
     seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best
     size reaches it. Returns (size, vertices): the set, sorted, checked to leave the graph acyclic.
@@ -8924,7 +8851,7 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
         try:
             e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
                           target=None if target is None else float(max(0, int(target) - forced.size)),
-                          books=log, lanes=lane if DFVS_LANES else None, **_clock(DFVS_UNIT, cpu_limit, t0))
+                          books=log, lanes=lane, **_clock(DFVS_UNIT, cpu_limit, t0))
             walks = _walk_books(hs, _lib.pfa_dfvs_books, ("moves", "accepted", "restarts", "work", "frees"))
         finally:
             for g in hs:
@@ -8948,7 +8875,6 @@ FAS_D = 8               # the kick: 1 .. FAS_D drawn items put at drawn places (
 FAS_TP = 0.5            # the region move's acceptance temperature (lop()'s kernel): FAS_TP x the mean arc weight
 FAS_W = 60              # the region move's window: consecutive items of the order solved as a dense linear ordering
 FAS_REPS = 20.0         # the region move's work on a window, in W^2
-FAS_LANES = 1           # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
 FAS_UNIT = 2e7          # counted work (arcs read) in the loop's nominal second
 
 
@@ -9040,7 +8966,7 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
     items put at drawn places and held there through the descent that follows, then freed for a second (an import:
     the flywire-mfas ILS's kick), kept when not worse, else undone; and the region move: FAS_W consecutive items
     solved as a dense linear ordering by lop()'s kernel at the temperature FAS_TP (their arcs to the rest keep their
-    direction), spliced back when lower. With FAS_LANES fresh walks open as lanes of the loop. num_steps is the
+    direction), spliced back when lower. Fresh walks (a random first order) open as lanes of the loop. num_steps is the
     budget in counted work (arcs read) over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best
     weight reaches it. Returns (weight, arcs): the indices of the arcs removed, sorted, checked to leave the graph
@@ -9101,7 +9027,7 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
         try:
             e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
                           target=None if target is None else float(int(target) - base),
-                          books=log, lanes=lane if FAS_LANES else None, **_clock(FAS_UNIT, cpu_limit, t0))
+                          books=log, lanes=lane, **_clock(FAS_UNIT, cpu_limit, t0))
             walks = _walk_books(hs, _lib.pfa_fas_books, ("kicks", "accepted", "regions", "region_falls", "work"))
         finally:
             for g in hs:
@@ -9157,7 +9083,6 @@ FVS_T0 = 0.6            # the annealing's first temperature
 FVS_ALPHA = 0.99        # the temperature's factor after each stage
 FVS_STAGE = 5.0         # moves in a stage, per vertex
 FVS_FAIL = 50           # stages without a smaller best, then the walk goes back to its best and reheats
-FVS_LANES = 1           # 1: fresh walks open as lanes of the loop; 0: one walk
 FVS_UNIT = 2e7          # counted work (edges read, parents walked) in the loop's nominal second
 
 
@@ -9172,7 +9097,7 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     vertex of the set into the forest as a new root, keeps one of its forest neighbours per tree (re-rooted below it)
     and sends the others, and any joined to it by two edges, to the set; the change of size is their count less one,
     accepted at a temperature (FVS_T0, lowered by FVS_ALPHA after each stage of FVS_STAGE moves a vertex). After
-    FVS_FAIL stages without a smaller best the walk goes back to its best and reheats. With FVS_LANES fresh walks (own
+    FVS_FAIL stages without a smaller best the walk goes back to its best and reheats. Fresh walks (own
     seeds) open as lanes of the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best size
@@ -9219,7 +9144,7 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
         try:
             e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
                           target=None if target is None else float(max(0, int(target) - forced.size)),
-                          books=log, lanes=lane if FVS_LANES else None, **_clock(FVS_UNIT, cpu_limit, t0))
+                          books=log, lanes=lane, **_clock(FVS_UNIT, cpu_limit, t0))
             walks = _walk_books(hs, _lib.pfa_fvs_books, ("moves", "accepted", "restarts", "work"))
         finally:
             for g in hs:
@@ -9246,8 +9171,6 @@ WT_SEG = (1, 4, 2)      # plain, with setups, with release dates only: the dynas
                         # 1 .. WT_SEG jobs from one end of the block to the other (1: Grosso, Della Croce and Tadei's
                         # insertions; at most 8)
 WT_SPAN = (0, 0, 20)    # as WT_SEG's: the dynasearch's blocks span at most this many positions (0: any)
-WT_FOLD = 1             # 1: each lane holds the fold of its order with the run's best (by predecessors) as a move; 0: none
-WT_LANES = 1            # 1: fresh walks (a random first order) open as lanes of the loop; 0: one walk
 WT_REACH = 10           # with release dates: the descent's moves keep don't-look bits, a move clearing those within
                         # this many positions
 WT_WIN = 50             # with release dates: a descent move's positions within this many of its own (0: any)
@@ -9277,9 +9200,8 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     tardy at their old ends with no gap changes by the delay times its weight) until a job keeps its old end; the
     dynasearch's moves are priced whole by the same re-timing; the descent moves a job within WT_WIN positions of its
     own, with don't-look bits (WT_REACH). A walk starts from the jobs by earliest due date (then release) put one by
-    one at their best positions (fresh lanes: a random order). With
-    WT_FOLD each lane also holds the fold of its order with the run's best; with WT_LANES fresh walks open as lanes of
-    the loop.
+    one at their best positions (fresh lanes: a random order). Each
+    lane also holds the fold of its order with the run's best (by predecessors); fresh walks open as lanes of the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best reaches it.
     Returns (cost, order): order the jobs in sequence, its cost recomputed. books, a dict when given, gets "spent", "log"
@@ -9313,16 +9235,16 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     def best(h):
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_wt_best(h, bx), bx
 
-    def lane(k):   # a walk of seed + k * 2^32: the kick move, and the fold move with WT_FOLD
+    def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move
         h = _lib.pfa_wt_new(n, pf, wf, df, sf, ff, has, rf, rel, int(seed) + (int(k) << 32), WT_D[mode], WT_TP[mode],
                             int(k > 0),
                             WT_DYNA, WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN)
-        return _lane("wt", hs, owns, h, best, _perm_fold("wt") if WT_FOLD else None, _lib.pfa_wt_take if k == 0 else None)
+        return _lane("wt", hs, owns, h, best, _perm_fold("wt"), _lib.pfa_wt_take if k == 0 else None)
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
-                      books=log, lanes=lane if WT_LANES else None, **_clock(WT_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane, **_clock(WT_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_wt_books, ("kicks", "folds", "fold_falls", "dynas", "dyna_moves", "work"))
     finally:
         for g in hs:
@@ -9349,8 +9271,6 @@ HP_ISLACK = 0.1         # a try anneals with lmax raised by this share more, the
 HP_B0 = 0.5             # a level's anneal runs from beta HP_B0 to HP_B1, in units of the level's mean net weight
 HP_B1 = 8.0
 HP_KICK = 1.0           # a V-cycle's (or a fold's) coarsest state is annealed from this beta
-HP_FOLD = 1             # 1: each lane holds the fold of its best with the run's best as a move; 0: none
-HP_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
 HP_IDLE = 200           # each level's annealed state then descends by the cold move (best moves even at a loss, each vertex once a pass, undone after the lowest), a pass ending after this many moves without a lower cost; 0: not
 HP_UNIT = 2e9           # counted work in the loop's nominal second
 HP_RATE = 200           # nets above this many pins are not read when rating pairs, pricing neighbours or growing flow regions;
@@ -9385,9 +9305,9 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     lowest). The levels run with
     slack (HP_SLACK, at least the heaviest vertex); the finest state is brought under the bound by the cheapest moves out
     of each overloaded block (a moved vertex's neighbours re-priced), then quenched. A walk's later cycles are V-cycles
-    from its best (clusters within its blocks, the coarsest annealed from beta HP_KICK); with HP_FOLD a lane's second
-    move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); with
-    HP_LANES fresh walks open as lanes of the loop.
+    from its best (clusters within its blocks, the coarsest annealed from beta HP_KICK); a lane's second
+    move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); fresh
+    walks open as lanes of the loop.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU, read
     at slice ends. target: the run ends at the end of the slice in which the cost reaches it. Returns (cost, part).
     books, a dict when given, gets "spent", "log", "lanes" and "walks".
@@ -9425,7 +9345,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     t0 = time.process_time()
     hs, owns = [], []
 
-    def lane(j):   # a walk of seed + j * 2^32: its cycles, and the fold with HP_FOLD
+    def lane(j):   # a walk of seed + j * 2^32: its cycles and the fold
         h = _lib.pfa_hp_new(n, m, eptr, pin32, vw, ew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
                             HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK,
                             HP_RB, HP_PAIR, HP_CMIN)
@@ -9461,15 +9381,13 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
                 owns[i] = min(owns[i], float(e))
             return bool(t), 0
 
-        mv = [_Move(walk, take=take if j == 0 else None, cut=True, own=lambda: owns[i])]
-        if HP_FOLD:
-            mv.append(_Move(fold, cut=True, own=lambda: owns[i]))
-        return mv
+        return [_Move(walk, take=take if j == 0 else None, cut=True, own=lambda: owns[i]),
+                _Move(fold, cut=True, own=lambda: owns[i])]
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(target),
-                      books=log, lanes=lane if HP_LANES else None, **_clock(HP_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane, **_clock(HP_UNIT, cpu_limit, t0))
         walks = []
         for g in hs:
             b6 = np.zeros(8, dtype=np.int64); _lib.pfa_hp_books(g, b6)
@@ -9500,15 +9418,12 @@ BIN_TRANGE = 20
 BIN_MOVES = 63          # 1 shift an item, 2 swap two items, 4 swap a pair of an overflowing bin for one item; 8 ties broken by the
                         # largest gain in squared fills; 16 one overflowing bin drawn per iteration; 32 the two-bin region move
 BIN_PACK = 10           # the partial packing (odd lanes): tabu iterations between packs of every bin against the trash
-BIN_FOLD = 1            # 1: each lane holds a second move, the fold of its packing with the run's best; 0: the tabu search alone
-BIN_LANES = 1           # 1: fresh walks open as lanes of the loop; 0: one walk
 BIN_WEIGH = 1           # the partial search's item weights: 0 the sizes; 1 raised by BIN_RISE as an item enters the trash;
 BIN_RISE = 100          # 2 raised by BIN_RISE each iteration it stays there
 BIN_DIVE_TRY = 3        # the dive: patterns tried in turn at a step, the LP's most used first
 BIN_DIVES = 50          # the most dives from the LP's optimum
 BIN_CG = 20000          # the most pricing rounds of the LP's column generation and dive
 BIN_LP_CPU = 0.5        # with cpu_limit: the LP and its dive end by this share of it
-BIN_TREE = 1            # 1: the tree over the dives (_lp_tree) as a loop move beside the first walk; 0: none
 BIN_LP_UNIT = 1e9       # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second
 BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
@@ -9854,10 +9769,10 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     split exactly by enumeration so that neither overflows, the first such bin from a random start. At zero overflow the packing is kept and the
     lightest bin dropped (its items put back largest first where they fit fullest, else in the lightest bin), k one
     less. This is the soft-constraint form: every item always has a bin, the capacity is the penalised constraint.
-    With BIN_FOLD each lane also holds the fold of its packing with the run's best: the bins without overflow of both,
+    Each lane also holds the fold of its packing with the run's best: the bins without overflow of both,
     fullest first, taken whole while disjoint, up to k = min(k, best - 1), the rest put back by best fit, then the
     tabu search; the packing before the fold comes back if the fold reached neither fewer bins nor a lower overflow.
-    With BIN_LANES fresh walks (own seeds) open as lanes of the loop; the odd lanes search the partial packing instead
+    Fresh walks (own seeds) open as lanes of the loop; the odd lanes search the partial packing instead
     (CNS's form, Buljubasic and Vasquez): every bin within capacity, the other items in a trash whose weight is
     minimised, the trash counting as packed when it splits exactly into two bins (so k is three below the fewest bins
     found). Its tabu search swaps up to two items of a bin for one or two trash items not tabu (the best by the trash's
@@ -9865,7 +9780,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     its size plus BIN_RISE for each time it entered the trash, BIN_WEIGH), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     Before the walks, Gilmore and Gomory's LP by column generation and its dives (_bin_lp; with cpu_limit, within
-    BIN_LP_CPU of it): the best dive's packing is the run's first best, which the walks' folds take. With BIN_TREE the
+    BIN_LP_CPU of it): the best dive's packing is the run's first best, which the walks' folds take. The
     first lane also holds a tree over the dives (_lp_tree): a node's children fix the LP's whole patterns together,
     else one bin of one of its BIN_DIVE_TRY most used; a node is pruned once its fixed bins plus its rest's LP bound
     rounded up reach the run's best.
@@ -9924,7 +9839,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed), pack)
     if dive is not None: dive = dive[1]
     if target is None: goal = float(max(bound, int(np.ceil(lp - 1e-6))))
-    tree = BIN_TREE and node is not None
+    tree = node is not None
     tree_own = [np.inf]
 
     def lane(k):   # the walk; beside lane 0's the tree over the dives (_lp_tree), an idle move in the others
@@ -9933,9 +9848,9 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         if k: return mv + [_idle(mv[0])]
         return mv + [_tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, tree_own)]
 
-    def walk(k):   # a walk of seed + k * 2^32: the tabu search, and with BIN_FOLD the fold
+    def walk(k):   # a walk of seed + k * 2^32: the tabu search and the fold
         h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0), int(goal), BIN_PACK)
-        return _lane("bin", hs, owns, h, best, fold if BIN_FOLD else None)
+        return _lane("bin", hs, owns, h, best, fold)
 
     log = {}
     try:
@@ -9945,7 +9860,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         if dive is not None and dive.max() + 1 < e: e, x = float(dive.max() + 1), dive.astype(np.int32)   # the LP's dive
         if e > goal:
             e, x = _drive((e, x, int(_lib.pfa_bin_work(hs[0]))), h0, int(num_steps), None, target=goal, books=log,
-                          lanes=lane if BIN_LANES else None, **_clock(BIN_UNIT, cpu_limit, t0))
+                          lanes=lane, **_clock(BIN_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_bin_books, ("iterations", "drops", "folds", "fold_kept", "work", "bins", "overflow"))
     finally:
         for g in hs:
@@ -10088,8 +10003,6 @@ TT_T1 = 0.2
 TT_TR = 1.0             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
 TT_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
 TT_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
-TT_FOLD = 1             # 1: each lane also holds the fold of its timetable with the run's best; 0: the annealing alone
-TT_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
 TT_UNIT = 1e8           # counted work (moves and the count updates they make) in the loop's nominal second
 
 
@@ -10111,8 +10024,8 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     the lecture's period and another (the lectures of the two linked by conflicts change periods); the first cycle cools
     TT_T0 -> TT_T1 over the share TT_CYCLE of the budget, each later one starts from the walk's best at TT_TR and is twice
     as long.
-    With TT_FOLD each lane also holds the fold with the run's best: the walk's next cycle starts from its best with the
-    run's best places for a drawn half of the courses whose periods differ, then insert-and-eject. With TT_LANES fresh walks (own seeds) open as
+    Each lane also holds the fold with the run's best: the walk's next cycle starts from its best with the
+    run's best places for a drawn half of the courses whose periods differ, then insert-and-eject. Fresh walks (own seeds) open as
     lanes of the loop. num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU. target: the run ends once the penalty reaches it. Returns (penalty, period, room) per
     lecture, the lectures course by course; the penalty recomputed. books, a dict when given, gets "spent", "log" ((work,
@@ -10149,9 +10062,9 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     t0 = time.process_time()
     hs, owns = [], []
 
-    def lane(k):   # a walk of seed + k * 2^32: the annealing, and with TT_FOLD the fold
+    def lane(k):   # a walk of seed + k * 2^32: the annealing and the fold
         h = _lib.pfa_tt_new(*data, int(seed) + (int(k) << 32), TT_T0, TT_T1, TT_TR, TT_KEMPE, max(1, int(TT_CYCLE * horizon)))
-        return _lane("tt", hs, owns, h, _tt_best("tt", L), _tt_fold("tt") if TT_FOLD else None)
+        return _lane("tt", hs, owns, h, _tt_best("tt", L), _tt_fold("tt"))
 
     log = {}
     try:
@@ -10160,7 +10073,7 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
         e = float(e)
         if e > goal:
             e, x = _drive((e, x, int(_lib.pfa_tt_work(hs[0]))), h0, int(num_steps), None, target=float(goal), books=log,
-                          lanes=lane if TT_LANES else None, **_clock(TT_UNIT, cpu_limit, t0))
+                          lanes=lane, **_clock(TT_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_tt_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
     finally:
         for g in hs:
@@ -10181,8 +10094,6 @@ CS_T1 = 0.005
 CS_TR = 0.05            # a later cycle's start, from the walk's best; each cycle twice as long as the one before
 CS_CYCLE = 0.2          # the first cycle's length, a share of the budget (as TT_CYCLE)
 CS_SWAP = 0.2           # the share of moves taking a time held in the class's room, its holder to the old time
-CS_FOLD = 1             # 1: each lane also holds the fold with the run's best; 0: the annealing alone
-CS_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
 CS_UNIT = 2e7           # counted work in the loop's nominal second
 CS_PASSES = 3           # passes over the students at each sectioning against the best
 CS_PHASES = (0.4, 0.7, 1.0)   # the budget's shares at which the students are sectioned again against the best
@@ -10395,13 +10306,13 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             h = _lib.pfa_cs_new(*data, int(seed) + (int(k) << 32), CS_T0, CS_T1, CS_TR, CS_SWAP, max(1, int(CS_CYCLE * horizon)))
             if k == 0 and x0 is not None:
                 _lib.pfa_cs_load(h, x0[0], x0[1])
-            return _lane("cs", hs, owns, h, _tt_best("cs", n), _tt_fold("cs") if CS_FOLD else None)
+            return _lane("cs", hs, owns, h, _tt_best("cs", n), _tt_fold("cs"))
 
         try:
             h0 = lane(0)
             e, x = _tt_best("cs", n)(hs[0])
             e, x = _drive((float(e), x, int(_lib.pfa_cs_work(hs[0]))), h0, max(1, int(num_steps * (frac - done))), None,
-                          target=0.0, books=log, lanes=lane if CS_LANES else None, **_clock(CS_UNIT, cpu_limit * frac, t0))
+                          target=0.0, books=log, lanes=lane, **_clock(CS_UNIT, cpu_limit * frac, t0))
             walks += _walk_books(hs, _lib.pfa_cs_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
             if data[-8]:   # the sections of the lane with the lowest best
                 so, got = data[-7], []
@@ -10437,8 +10348,6 @@ EX_T1 = 0.001           # of refused moves from the start; cold enough that the 
 EX_TR = 0.1             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
 EX_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
 EX_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
-EX_FOLD = 1             # 1: each lane also holds the fold with the run's best; 0: the annealing alone
-EX_LANES = 1            # 1: fresh walks open as lanes of the loop; 0: one walk
 EX_WEIGH = 1            # 1: insert-and-eject prices an ejected exam at 1 plus the rounds it has stayed unassigned; 0: at 1
 EX_UNIT = 1e8           # counted work in the loop's nominal second
 
@@ -10461,7 +10370,7 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     cannot be placed stays unassigned at a large weight and insert-and-eject places it. It anneals over a group to a
     drawn period, an exam to a drawn room of its period and, with share EX_KEMPE, the Kempe chain between two periods (the
     exams linked by a shared student or an exclusion change periods); temperatures in units of the mean rise of a
-    sample of moves; cycles, lanes and the fold as timetable()'s (EX_CYCLE, EX_LANES, EX_FOLD). num_steps is the budget in
+    sample of moves; cycles, lanes and the fold as timetable()'s (EX_CYCLE). num_steps is the budget in
     counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run
     ends once the penalty reaches it. Returns (penalty, period, room) per exam, the penalty recomputed. books, a dict
     when given, gets "spent", "log", "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
@@ -10549,9 +10458,9 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
 
     _lib.pfa_ex_weigh(int(EX_WEIGH))
 
-    def lane(k):   # a walk of seed + k * 2^32: the annealing, and with EX_FOLD the fold
+    def lane(k):   # a walk of seed + k * 2^32: the annealing and the fold
         h = _lib.pfa_ex_new(*data, int(seed) + (int(k) << 32), EX_T0, EX_T1, EX_TR, EX_KEMPE, max(1, int(EX_CYCLE * horizon)))
-        return _lane("ex", hs, owns, h, _tt_best("ex", E), _tt_fold("ex") if EX_FOLD else None)
+        return _lane("ex", hs, owns, h, _tt_best("ex", E), _tt_fold("ex"))
 
     log = {}
     try:
@@ -10560,7 +10469,7 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
         e = float(e)
         if e > goal:
             e, x = _drive((e, x, int(_lib.pfa_ex_work(hs[0]))), h0, int(num_steps), None, target=float(goal), books=log,
-                          lanes=lane if EX_LANES else None, **_clock(EX_UNIT, cpu_limit, t0))
+                          lanes=lane, **_clock(EX_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_ex_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
     finally:
         for g in hs:
@@ -10705,7 +10614,6 @@ SETPART_RHO = 0.8
 SETPART_TARGET = 0.05   # the scaling only when at least this share of the period's steps ended with no row left out
 SETPART_STALL = 10     # steps without a new best, times the rows, before the walk restarts from its best
 SETPART_TABU = (10, 10)   # an ejected column may not re-enter for the first plus a draw below the second steps
-SETPART_LANES = 1      # 1: fresh walks open as lanes of the loop
 SETPART_DIVES = 100    # the most dives from the LP's optimum: the first fixes its largest column, the later draw one
 SETPART_DIVE_TOP = 3   # among this many largest
 SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives end by this share of it
@@ -10725,7 +10633,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     columns are always disjoint, a row left out costs its weight, a step inserts the column of least change through a
     row left out and ejects the columns it meets, and the rows left out rise in weight each step (SETPART_W0,
     SETPART_INC, SETPART_SMOOTH); an ejected column is tabu for a while (SETPART_TABU); a walk restarts from its best
-    after SETPART_STALL steps a row without a new one. Fresh walks open as lanes of the loop (SETPART_LANES), until
+    after SETPART_STALL steps a row without a new one. Fresh walks open as lanes of the loop, until
     num_steps of counted work or cpu_limit seconds of process CPU. Before the walks (up to SETPART_LP_ROWS rows),
     the LP by a revised simplex (setpart.c: the dual simplex from logicals fixed at 0, then the primal over a working
     set a scan of all columns grows) and up to SETPART_DIVES dives from its optimum (columns at 1 fixed, else one of
@@ -10888,7 +10796,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         eb, xb = (float(dive[0]), dive[1]) if dive is not None else (np.inf, None)
         if goal is None or eb > goal:
             eb, xb = _drive((eb, xb, 0), first, int(num_steps), None, target=goal, books=log,
-                            lanes=lane if SETPART_LANES else None, **clock)
+                            lanes=lane, **clock)
     finally:
         for h in hs:
             _lib.pfa_sp_close(h)
@@ -12456,8 +12364,6 @@ def to_one_hot(x, groups):
     return one_hot
 
 
-# every public entry point with a cpu_limit: given alone, the limit is the run's length (_clocked)
-MCS_LANES = 1           # 1: fresh walks open as lanes of the loop; 0: one walk
 MCS_UNIT = 3e9          # counted work (cells of the conflict table read or changed) in the loop's nominal second
 
 
@@ -12487,8 +12393,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     pairs, so the add and swap sets of clique()'s walk are its zeros and ones; an add or drop updates the table in
     n1 n2 cells. An add takes, of drawn addable pairs, the one leaving McSplit's bound (free vertices in classes by
     their adjacency to the mapped ones, the smaller side summed per class) largest after it. Fresh walks open as
-    lanes of the loop
-    (MCS_LANES). Ends at num_steps of counted work (cells), cpu_limit seconds of process CPU, or the labels' bound
+    lanes of the loop. Ends at num_steps of counted work (cells), cpu_limit seconds of process CPU, or the labels' bound
     (the smaller count summed per label). Returns (size, f): f[u] the vertex of H for u, -1 when unmapped, checked.
     books, a dict when given, gets "spent", "log", "lanes", "walks" (steps, best, work per walk).
     """
@@ -12527,7 +12432,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     log = {}
     try:
         e, x = _drive((float(n1), np.full(n1, -1, dtype=np.int32), 0), lane(0), int(num_steps), None,
-                      target=float(n1 - top), books=log, lanes=lane if MCS_LANES else None,
+                      target=float(n1 - top), books=log, lanes=lane,
                       **_clock(MCS_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_mcs_books, ("steps", "best", "work"))
     finally:
@@ -12551,6 +12456,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     return len(u), f
 
 
+# every public entry point with a cpu_limit: given alone, the limit is the run's length (_clocked)
 for _name, _f in list(globals().items()):
     if not _name.startswith("_") and inspect.isfunction(_f) and _f.__module__ == __name__ \
             and {"num_steps", "cpu_limit"} <= inspect.signature(_f).parameters.keys():

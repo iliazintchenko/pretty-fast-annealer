@@ -23,7 +23,7 @@ typedef struct {
     int *bin, *load;          // bin of each item; load of each bin (n entries)
     int *best, kb;            // the packing with the fewest bins found (kb bins, zero overflow)
     int goal;                 // a slice ends once kb reaches it
-    int *keep, kk;            // scratch: a packing to return to (the fold)
+    int *keep;                // scratch: a packing to return to (the fold)
     int *ov_items, *tmp, *used, *ord;
     long *tabu;
     long F, Fb;               // the overflow now; its lowest at k
@@ -209,9 +209,10 @@ static int bin_pair(Bin *B, int a) {
 
 static inline long bin_fill(const Bin *B, long l) { long f = l < B->C ? l : B->C; return f * f; }
 
-// one tabu iteration: with moves & 32 and no move lowering the overflow, the region move on two bins; else the best move (lowest overflow change; with moves & 8 then the largest gain in the sum of squared
-// fills; ties at random) taking items out of an overflowing bin (with moves & 16 one drawn at random, else any), a tabu
-// item moved only when the move lowers the overflow below its lowest at this k
+// one tabu iteration: with moves & 32 and no move lowering the overflow, the region move on two bins; else the best
+// move (lowest overflow change; with moves & 8 then the largest gain in the sum of squared fills; ties at random)
+// taking items out of an overflowing bin (with moves & 16 one drawn at random, else any), a tabu item moved only when
+// the move lowers the overflow below its lowest at this k
 static void bin_pstep(Bin *B);
 static void bin_step(Bin *B) {
     if (B->partial) { bin_pstep(B); return; }

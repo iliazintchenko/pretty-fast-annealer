@@ -17,7 +17,7 @@
 
 typedef struct {
     Tc c;                          // the walk over the N x D cells (c.mix: the swap's share)
-    int N, D, S, K, NR;
+    int N, D, S, K;
     const int *smin, *smax, *con, *cmin, *copt, *hist, *w;
     const unsigned char *forb, *nsk;
     int *rq_off, *rq;              // shift-off requests per nurse: day * (S + 1) + shift + 1 (0: any)
@@ -171,7 +171,7 @@ void *pfa_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const int
                  const unsigned char *nsk, const int *con, const int *cmin, const int *copt, const int *req, const int *hist,
                  const int *w, uint64_t seed, double T0, double T1, double TR, double swapshare, long cycle) {
     RO *S = calloc(1, sizeof(RO));
-    S->N = N; S->D = D; S->S = Sn; S->K = K; S->NR = NR;
+    S->N = N; S->D = D; S->S = Sn; S->K = K;
     S->smin = smin; S->smax = smax; S->forb = forb; S->nsk = nsk; S->con = con; S->cmin = cmin; S->copt = copt; S->hist = hist; S->w = w;
     long ND = (long)N * D;
     tc_init(&S->c, ND, 0, seed, T0, T1, TR, swapshare, cycle);

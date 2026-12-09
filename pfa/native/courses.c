@@ -6,13 +6,12 @@
 // (MaxDays, MaxDayLoad, MaxBreaks, MaxBlock) are recomputed on the classes they hold; a hard one weighs CS_H a
 // violation. Students (sectioned before the walk) give each pair of classes a count; the pair costs it when the two
 // overlap or their gap is shorter than the travel between their rooms. With the students given, a student also moves
-// from a class to a sibling (same subpart and parent, none of his classes its child; a full one in exchange with one
-// of its students), priced by their pairs;
-// the share of these moves follows their energy fall per work against the class moves'. Placing and lifting a class update every term,
-// so a move is applied, priced by the energy it leaves and undone when refused. The walk anneals over a class's time
-// (its room kept when free, else its free room of least penalty) or its room; insert-and-eject places the unassigned
-// (the place with the fewest classes in the way, which leave, tabu there for a while). The walk, its cycles and fold
-// are timetabling.c's. pfa_cs_*().
+// from a class to a sibling (same subpart and parent, none of his classes its child; a full one in exchange with one of
+// its students), priced by their pairs; the share of these moves follows their energy fall per work against the class
+// moves'. Placing and lifting a class update every term, so a move is applied, priced by the energy it leaves and
+// undone when refused. The walk anneals over a class's time (its room kept when free, else its free room of least
+// penalty) or its room; insert-and-eject places the unassigned (the place with the fewest classes in the way, which
+// leave, tabu there for a while). The walk, its cycles and fold are timetabling.c's. pfa_cs_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -303,7 +302,8 @@ static void cs_student(CS *S) {
 
 static void cs_move(void *h);
 
-// a student move at its share when no hard constraint is broken, else a class move; every 4096 moves the share follows the two kinds' falls per work
+// a student move at its share when no hard constraint is broken, else a class move; every 4096 moves the share follows
+// the two kinds' falls per work
 static void cs_step(void *h) {
     CS *S = h;
     long w0 = S->c.work;

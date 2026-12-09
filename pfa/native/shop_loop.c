@@ -46,7 +46,7 @@ static int shop_relink_step(Shop *S, const int *B, int *posB, uint64_t *rng) {
             if (posB[a[p]] <= posB[a[p + 1]]) continue;
             int u = S->opof[k * n + a[p]], v = S->opof[k * n + a[p + 1]], js = shop_js(S, u), jp = shop_jp(S, v);
             if (!(js < 0 || jp < 0 || S->r[jp] < S->r[js] + S->dur[js])) continue;
-            if ((int)((rng_next(rng) >> 33) % (uint64_t)++seen) == 0) { cand_k = k; cand_p = p; }
+            if (rng_mod(rng, ++seen) == 0) { cand_k = k; cand_p = p; }
         }
     }
     if (seen == 0) return 0;
@@ -104,7 +104,7 @@ ShopRelink *pfa_shop_relink_new(int n, int m, const int *mach, const int *dur, l
     R->phase = RL_START;
     return R;
 }
-void pfa_shop_relink_seed(ShopRelink *R, uint64_t seed) { R->rng = shop_seed(seed); }   // the generator, as pfa_shop_loop's seed sets it
+void pfa_shop_relink_seed(ShopRelink *R, uint64_t seed) { R->rng = shop_seed(seed); }
 uint64_t pfa_shop_relink_work(const ShopRelink *R) { return R->clock; }
 int pfa_shop_relink_busy(const ShopRelink *R) { return R->phase != RL_START; }   // a restart is in progress
 void pfa_shop_relink_free(ShopRelink *R) {
@@ -136,8 +136,8 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
                 R->X = rl_search(R, R->cutoff); R->phase = RL_LONG;
                 break;
             }
-            int ia = (int)((rng_next(&R->rng) >> 33) % (uint64_t)filled), ib;
-            do { ib = (int)((rng_next(&R->rng) >> 33) % (uint64_t)filled); } while (ib == ia);
+            int ia = rng_mod(&R->rng, filled), ib;
+            do { ib = rng_mod(&R->rng, filled); } while (ib == ia);
             R->si = R->cutoff / 25 > 50 ? R->cutoff / 25 : 50;
             memcpy(R->A, R->pool + (long)ia * N, sizeof(int) * N); memcpy(R->B, R->pool + (long)ib * N, sizeof(int) * N);
             R->d = shop_arc_dist(n, m, R->A, R->B, R->work, &R->clock);
@@ -193,18 +193,4 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
 // took it.
 int pfa_shop_relink_offer(ShopRelink *R, const int *seq, int cost) {
     return shop_pool_offer_worst(R->P, R->N, R->n, R->m, R->pool, R->pcost, R->dm, seq, cost, R->work, &R->clock);
-}
-
-// `restarts` restarts of the loop, each to its end. pool (P x n*m), pcost (P, 0x7fffffff where empty) and dm (P*P)
-// persist across calls. Returns the best makespan in the pool. stats: restarts, tabu iterations, relink steps, offers taken.
-int pfa_shop_loop(int n, int m, const int *mach, const int *dur, long restarts, long cutoff, uint64_t seed,
-                  int P, int *pool, int *pcost, long *dm, long *stats) {
-    ShopRelink *R = pfa_shop_relink_new(n, m, mach, dur, cutoff, P, pool, pcost, dm);
-    pfa_shop_relink_seed(R, seed);
-    pfa_shop_relink_run(R, restarts, UINT64_MAX);
-    if (stats) memcpy(stats, R->st, sizeof(R->st));
-    pfa_shop_relink_free(R);
-    int bc = 0x7fffffff;
-    for (int i = 0; i < P; i++) if (pcost[i] < bc) bc = pcost[i];
-    return bc;
 }

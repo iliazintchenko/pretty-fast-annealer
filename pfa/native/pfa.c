@@ -1,6 +1,6 @@
 // PFA engine, native single-core version, compiled as one unit. This file picks the SIMD path at compile time from
-// the target flags (see the Makefile) and includes the rest; common.c, alternating.c, fold_one.c, loop.c and fw.c are
-// included by the first file that uses each.
+// the target flags (see the Makefile) and includes the rest; common.c, alternating.c, fold_one.c, loop.c, fw.c and perm.c
+// are included by the first file that uses each.
 //   huge.c                 large arrays on huge pages (Linux); first, so the kernels' malloc/calloc/realloc use it
 //   spin.c                 spins: pfa_anneal_spin()
 //   categorical.c          categorical variables: pfa_anneal_categorical(), pfa_from_one_hot()
@@ -17,18 +17,24 @@
 //   tour_fold.c            edge assembly crossover between two tours: pfa_tour_fold()
 //   fold_one.c             the fold: groups of differing variables decided one by one, and the nested region driver
 //   tour_ipt.c             iterative partial transcription between two tours: pfa_tour_ipt()
+//   tour_or3.c             asymmetric tours and paths: orientation-preserving 3-opt, pfa_tour_or3()
+//   tour_gtsp.c            generalized tours (one city per cluster), pfa_gtsp_*()
+//   sop.c                  sequential ordering: tour_or3.c's move on a path under precedences, pfa_sop_ils()
 //   route.c                vehicle routes: local search pfa_route_ls(), Split pfa_route_split(), pfa_route_walk()
 //   route_arcs.c           (included by route.c) customers with two orientations, arc routing's required edges
 //   route_fold.c           the pool loop for routes and its group fold, pfa_route_loop()
+//   route_sp.h             renames route.c and route_fold.c for their copies: _sp pickups, _mt trips, _cc cumulative
 //   route_pairs.c          pickup and delivery pairs on routes: their descent and loop, pfa_pair_loop()
 //   route_prize.c          prizes (team orienteering): unvisited customers, their moves, split and loop, pfa_top_loop()
-//   shop.c                 job shop: Giffler-Thompson start pfa_shop_gt(); N7 tabu search pfa_shop_tabu()
-//   shop_loop.c            path relinking over a pool of schedules: pfa_shop_loop(), pfa_shop_relink_*()
+//   tsptw.c                the TSP with time windows on route.c's segments, pfa_tsptw_ils()
+//   ttp.c                  the traveling tournament problem: annealing over double round robins, pfa_ttp_*()
+//   shop.c                 job shop: Giffler-Thompson start pfa_shop_gt(); N7 tabu search
+//   shop_loop.c            path relinking over a pool of schedules: pfa_shop_relink_*()
 //   fjsp.c                 flexible job shop: N7 and reassignment tabu search, the relink over machines and orders, pfa_fjsp_*()
 //   openshop.c             open shop: fjsp.c's kernel on machine and job orders both free, its relink, pfa_openshop_*()
 //   colour.c               graph colouring: TabuCol, pfa_colour_tabu(); partition crossover, pfa_colour_gpx()
 //   loop.c                 the shared loop of moves under one work clock: pfa_loop()
-//   colour_loop.c          colouring's duet of parents and elites: pfa_colour_start/gen/fresh(), pfa_colour_run()
+//   colour_loop.c          colouring's duet of parents and elites: pfa_colour_start/gen/fresh()
 //   fw.c                   failure weights with NuMVC's forgetting (cover and Max-SAT hard clauses)
 //   cover.c                minimum vertex cover: two-stage exchange with edge weights, pfa_cover_*()
 //   arw.c                  vertex cover: Andrade-Resende-Werneck iterated local search, pfa_arw_*()
@@ -41,8 +47,12 @@
 //   kdc.c                  maximum k-defective clique, gamma-quasi-clique: the clique walk with the missing edges
 //                          priced against a budget by size, pfa_kd_*()
 //   setcover_swap.c        unit-cost set cover: cover.c's two-stage exchange on rows, pfa_setcover_swap()
+//   pcenter.c              p-center: decision versions on setcover_swap.c's exchange, pfa_pcen_*()
+//   bandwidth.c            graph bandwidth: decision versions over position swaps, pfa_bw_*()
+//   dom.c                  minimum dominating set on setcover_swap.c's exchange, pfa_dom_*()
 //   swap_cold.c            exchanges: zero-temperature best-exchange tabu trajectory, pfa_swap_cold()
-//   maxsat.c               weighted partial Max-SAT: noSAT-MaxSATv3 local search, pfa_maxsat_run()
+//   labels.c               label variables with sparse and low-rank couplings, pfa_labels*()
+//   maxsat.c               weighted partial Max-SAT: noSAT-MaxSATv3 local search
 //   cd.c                   conflict-driven clause learning with assumptions and cores: pfa_cd_solve()
 //   cd_xor.c               preprocessing: parity constraints solved by Gaussian elimination
 //   cd_elim.c              preprocessing: bounded variable elimination and subsumption, with reconstruction
@@ -54,10 +64,12 @@
 //   flowshop.c             permutation flow shop, with or without blocking: Taillard's insertion on perm.c, NEH, pfa_flow_*()
 //   lop.c                  linear ordering: insertion by running sums on perm.c, pfa_lop_*()
 //   binpack2d.c            two-dimensional bin packing: decodes of an order in K bins on perm.c, pfa_bp2_*()
+//   pmsetup.c              unrelated parallel machines with setups (makespan) on perm.c, pfa_pms_*()
 //   wt.c                   single-machine weighted tardiness (with setups): insertion and dynasearch on perm.c, pfa_wt_*()
 //   hfs.c                  hybrid flow shop: list-schedule decodes of an order on perm.c, pmsetup.c's decision form, pfa_hfs_*()
 //   ocm.c                  one-sided crossing minimisation: windowed insertion with costs read from neighbour lists on perm.c, pfa_ocm_*()
 //   hypart.c               hypergraph partitioning (connectivity metric): levels over per-net block counters, pfa_hp_*()
+//   timetabling.c          (included by timetable.c, exams.c, roster.c) the shared annealing walk in cycles
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
 //   roster.c               nurse rostering (INRC-II, static): annealing over day changes and block swaps, pfa_ro_*()
 //   exams.c                examination timetabling (ITC2007 track 1): annealing over group moves, room moves and Kempe chains, pfa_ex_*()
@@ -66,10 +78,13 @@
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
 //   cflp.c                 capacitated facility location: single-source assignment tabu search, pfa_cflp_*(); multi-source open-set search over exact transportation, pfa_cflms_*()
 //   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
+//   presolve.c             exact set-cover reductions, pfa_scp_presolve()
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
 //   dfvs.c                 directed feedback vertex set: reductions, annealing over a topological order, pfa_dfvs_*()
 //   fas.c                  feedback arc set: sparse insertion over a keyed order, windows on lop.c, pfa_fas_*()
 //   fvs.c                  undirected feedback vertex set: reductions, annealing over a rooted forest, pfa_fvs_*()
+//   tdepth.c               treedepth: nested dissection with exact small parts, pfa_tdp_*()
+//   treewidth.c            treewidth: elimination orderings under the decision form, pfa_tw_*()
 //   twinwidth.c            twin-width: greedy contraction sequences under the decision form, pfa_twin_*()
 // The first three kernels include their pass over memory for the chosen path, spin_<path>.c, categorical_<path>.c or
 // swap_<path>.c:

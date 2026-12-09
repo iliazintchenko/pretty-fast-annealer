@@ -43,6 +43,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "common.c"
 
 typedef struct {
     int n, K, H;                      // activities, resources, horizon (the sum of durations)
@@ -60,8 +61,7 @@ typedef struct {
 
 #define PJ_NOLAG (-(1 << 29))
 
-static inline uint64_t pj_rnd(PjP *p) { uint64_t r = *p->rs; r ^= r >> 12; r ^= r << 25; r ^= r >> 27; *p->rs = r; return r * 2685821657736338717ULL; }
-static inline int pj_below(PjP *p, int m) { return (int)((pj_rnd(p) >> 33) % (uint64_t)m); }
+static inline int pj_below(PjP *p, int m) { return rng_mod(p->rs, m); }
 
 // The serial SGS over `list` on the graph whose "before" sets are (bs, bl); start[] and finish[] out; the makespan.
 static int pj_alt(PjP *p, int a, int es, int d);
@@ -304,7 +304,7 @@ static void pj_biased_list(PjP *p, int *list, const int *lf, double alpha) {
         int mx = 0; double tot = 0;
         for (int j = 0; j < ne; j++) if (lf[el[j]] > mx) mx = lf[el[j]];
         for (int j = 0; j < ne; j++) { w[j] = alpha == 1 ? 1.0 + mx - lf[el[j]] : pow(1.0 + mx - lf[el[j]], alpha); tot += w[j]; }
-        double u = (double)(pj_rnd(p) >> 11) / 9007199254740992.0 * tot; int j = 0;
+        double u = rng_unit(p->rs) * tot; int j = 0;
         while (j < ne - 1 && (u -= w[j]) >= 0) j++;
         int a = el[j]; el[j] = el[--ne]; list[i] = a;
         for (int e = p->ss[a]; e < p->ss[a + 1]; e++) if (--np[p->sl[e]] == 0) el[ne++] = p->sl[e];
@@ -401,7 +401,7 @@ static void pj_child_modes(PjGA *g, int jm, int jf, int c) {
     const int *mm = g->M + (long)jm * n, *mf = g->M + (long)jf * n;
     for (int a = 0; a < n; a++) m[a] = a < q ? mm[a] : mf[a];
     for (int i = 0; i < g->nmulti; i++)
-        if ((double)(pj_rnd(p) >> 11) / 9007199254740992.0 < g->pmut) { int a = g->multi[i]; m[a] = p->ms[a] + pj_below(p, p->ms[a + 1] - p->ms[a]); }
+        if (rng_unit(p->rs) < g->pmut) { int a = g->multi[i]; m[a] = p->ms[a] + pj_below(p, p->ms[a + 1] - p->ms[a]); }
     if (!pj_repair(g, m)) memcpy(m, mm, sizeof(int) * n);
 }
 
@@ -590,7 +590,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 for (int k = 0; k < n; k++) g->pos[ch[k]] = k;
                 pj_shift(p, ch, g->pos);
                 for (int q = 1; q < n - 2; q++)
-                    if ((double)(pj_rnd(p) >> 11) / 9007199254740992.0 < g->pmut && !pj_related(p, ch[q], ch[q + 1])) { int x = ch[q]; ch[q] = ch[q + 1]; ch[q + 1] = x; }
+                    if (rng_unit(p->rs) < g->pmut && !pj_related(p, ch[q], ch[q + 1])) { int x = ch[q]; ch[q] = ch[q + 1]; ch[q + 1] = x; }
                 if (g->slack > 0) {   // relaxed; an overloaded schedule the budget cannot repair is no child
                     double ov; v = pj_rssgs(p, ch, p->ps, p->pl, g->st, g->fi, g->lam, g->cw, &ov);
                     g->nrel++; g->nfeas += ov == 0;
@@ -604,7 +604,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 for (int k = 0; k < n; k++) pos[rc[k]] = k;
                 pj_shift(&pr, rc, pos);
                 for (int q = 1; q < n - 2; q++)
-                    if ((double)(pj_rnd(p) >> 11) / 9007199254740992.0 < g->pmut && !pj_related(&pr, rc[q], rc[q + 1])) { int x = rc[q]; rc[q] = rc[q + 1]; rc[q + 1] = x; }
+                    if (rng_unit(p->rs) < g->pmut && !pj_related(&pr, rc[q], rc[q + 1])) { int x = rc[q]; rc[q] = rc[q + 1]; rc[q + 1] = x; }
                 v = pj_back_child(g, rc, ch, g->slack > 0);
             }
             if (p->count < cap) v = pj_fbi(p, ch, g->st, g->fi, v);

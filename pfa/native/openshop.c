@@ -12,10 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int osp_draw = 1;   // 1: the critical path drawn among the tied ones (osp_critical); 0: fjsp.c's fixed choice
-static int osp_ins = 1;     // 1: every critical operation also reinserted in both its orders at once (osp_reinsert); 0: N7 only
-void pfa_openshop_knob(int draw, int ins) { osp_draw = draw; osp_ins = ins; }
-
 typedef struct {
     int n, m, N, lb;   // lb: the largest job or machine total
     Fj *F, *T;
@@ -413,11 +409,11 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
         if (X->since >= X->cutoff && !osp_escape(X)) break;
         if (*F->work >= until) return 0;
 
-        int plen = osp_draw ? osp_critical(F, X->path, &X->rng) : fj_critical(F, X->path);
+        int plen = osp_critical(F, X->path, &X->rng);
         int n1 = fj_moves(F, X->path, plen, X->moves, X->work, 0);
         int nm = n1 + fj_moves(O->T, X->path, plen, X->moves + n1, X->work, 0), nt = nm;
         memset(X->vw, 0, n1); memset(X->vw + n1, 1, nt - n1);
-        if (osp_ins) nm += osp_reinsert(O, X->path, plen, X->moves + nm, X->two + nm, X->vw + nm, &X->rng);
+        nm += osp_reinsert(O, X->path, plen, X->moves + nm, X->two + nm, X->vw + nm, &X->rng);
         if (nm == 0) return 1;   // no move: the path is one operation, or alternates with no block of two
         const long now = *X->itg;
         for (;;) {
@@ -432,7 +428,7 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
                 if (pick < 0 || M->est < bestest) { pick = i; bestest = M->est; ties = 1; }
                 else if (M->est == bestest && rng_below(&X->rng, ++ties) == 0) pick = i;
             }
-            if (!admissible || (shop_kick && X->since > 0 && X->since % shop_kick == 0)) {
+            if (!admissible || (X->since > 0 && X->since % SHOP_KICK == 0)) {
                 int live = 0;
                 for (int i = 0; i < nm; i++) if (X->moves[i].est != 0x7fffffff && rng_below(&X->rng, ++live) == 0) pick = i;
                 if (!live) return 1;

@@ -1,12 +1,12 @@
 // Two-dimensional bin packing (rectangles in W x H bins, the items oriented or turned by 90 degrees): bin packing's
 // partial form on an order. The state is an order of the items; a decode places them one by one, each at the lowest
 // (then leftmost) position of the first of K bins that holds it (bottom-left on a skyline, or with rule 1 on the bin's
-// maximal free rectangles; both orientations with rotation), and an item that fits nowhere is left out. The cost is the weight times the area of the items left
-// out; an item's weight rises by one after each kick that leaves it out (bin packing's weighted ejection). perm.c's
-// insertion kernel carries the order (its best position of an item read at a few drawn positions, the acceptance, the
-// fold with its descent); the walk's move reinserts one item, half the time one left out. When an
-// order leaves nothing out, its K bins are a packing: it is kept and K drops by one, down to the area bound.
-// pfa_bp2_*().
+// maximal free rectangles; both orientations with rotation), and an item that fits nowhere is left out. The cost is the
+// weight times the area of the items left out; an item's weight rises by one after each kick that leaves it out (bin
+// packing's weighted ejection). perm.c's insertion kernel carries the order (its best position of an item read at a few
+// drawn positions, the acceptance, the fold with its descent); the walk's move reinserts one item, half the time one
+// left out. When an order leaves nothing out, its K bins are a packing: it is kept and K drops by one, down to the area
+// bound. pfa_bp2_*().
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"
@@ -27,7 +27,7 @@ typedef struct {
 
 // the lowest, then leftmost, position of a w x h item on bin b's skyline; 0 if none
 static int bp2_fit(Bp2 *B, int b, int w, int h, int *ox, int *oy) {
-    int n2 = B->P.n + 2, *sx = B->sx + b * n2, *sy = B->sy + b * n2, *sw = B->sw + b * n2, ns = B->ns[b];
+    int n2 = B->P.n + 2, *sx = B->sx + b * n2, *sy = B->sy + b * n2, ns = B->ns[b];
     int by = B->H + 1, bx = 0;
     for (int i = 0; i < ns && sx[i] + w <= B->W; i++) {
         int y = 0, j = i, end = sx[i] + w;
@@ -256,13 +256,6 @@ long pfa_bp2_slice(void *h, long left) {
         if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * n); }
     }
     return B->kbest;
-}
-
-int pfa_bp2_fold(void *h, const int *other) {
-    Bp2 *B = h;
-    int r = perm_fold(&B->P, other);
-    if (B->P.bc == 0) bp2_kept(B);
-    return r;
 }
 
 // the placement of order in K bins: per item (bin or -1, x, y, turned) in out; returns the items left out

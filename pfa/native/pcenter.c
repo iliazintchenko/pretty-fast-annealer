@@ -11,7 +11,7 @@
 
 typedef struct {
     Scs S;
-    int n, m, p, r, lb, best_r, done;
+    int n, m, r, lb, best_r, done;
     const int *R;            // n x m ranks, facility-major
     const int *ordU;         // m x n: each user's facilities by rank
     const int *ordF;         // n x m: each facility's users by rank
@@ -69,7 +69,7 @@ static void pc_down(Pcen *P) {   // C covers at r: record it, one rank below its
 
 void *pfa_pcen_new(int n, int m, const int *R, const int *ordU, const int *ordF, int p, int lb, uint64_t seed) {
     Pcen *P = calloc(1, sizeof(Pcen)); Scs *S = &P->S;
-    P->n = n; P->m = m; P->p = p; P->R = R; P->ordU = ordU; P->ordF = ordF; P->lb = lb;
+    P->n = n; P->m = m; P->R = R; P->ordU = ordU; P->ordF = ordF; P->lb = lb;
     S->m = m; S->n = n;
     S->roff = calloc(m + 1, sizeof(long)); S->coff = calloc(n + 1, sizeof(long));
     S->inc = calloc(n, sizeof(int)); S->cnt = calloc(m, sizeof(int)); S->csum = calloc(m, sizeof(int64_t));

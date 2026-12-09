@@ -1,12 +1,11 @@
 // Graph colouring with k colours: every vertex one colour, the energy the number of edges whose ends share one. The
 // state keeps, per vertex and colour, the number of neighbours in that colour (gamma), so a move's delta is one
 // subtraction and its update one pass over the moved vertex's neighbours. The kernel is TabuCol in Galinier and Hao's
-// form (as in HEAD): one
-// conflicting vertex recoloured per iteration, the best non-tabu move over the conflicting vertices (each vertex's
-// best colours cached and maintained), ties broken uniformly, aspiration when a move beats the call's best, the colour
-// left tabu for 0.6 |C| + rand(10) iterations, C the conflicting set; zero temperature. The fold is Galinier and Hao's
-// partition crossover (GPX): the largest remaining colour class taken from the parents in turn, the rest coloured at
-// random.
+// form, as in HEAD: one conflicting vertex recoloured per iteration, the best non-tabu move over the conflicting
+// vertices (each vertex's best colours cached and maintained), ties broken uniformly, aspiration when a move beats the
+// call's best, the colour left tabu for 0.6 |C| + rand(10) iterations, C the conflicting set; zero temperature. The
+// fold is Galinier and Hao's partition crossover (GPX): the largest remaining colour class taken from the parents in
+// turn, the rest coloured at random.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +21,6 @@ typedef struct {
     long it, best_it;
     double csum;                       // |C| summed over iterations
     uint64_t rng;
-    const int *fixed;                  // vertices never moved (the pair test's fold arm), or NULL
 } Col;
 
 #define CG(S, v, c) (S)->gamma[(size_t)(v) * (S)->k + (c)]
@@ -53,7 +51,6 @@ static void col_init(Col *S, int V, int k, const int *off, const int *nbr, int *
     S->bcnt = malloc(V * sizeof(int));
     S->blist = malloc((size_t)V * k * sizeof(int));
     S->rng = (seed << 1) | 1;
-    S->fixed = NULL;
     for (int v = 0; v < V; v++)
         for (int i = off[v]; i < off[v + 1]; i++) CG(S, v, col[nbr[i]])++;
     S->nc = 0; S->total = 0;
@@ -117,7 +114,7 @@ static int col_step(Col *S) {
     for (int i = 0; i < S->nc; i++) {
         int v = S->clist[i], cv = S->col[v], gc = S->conf[v];
         int d = S->bval[v] - gc;
-        if (d > best || (S->fixed && S->fixed[v])) continue;
+        if (d > best) continue;
         const int *l = S->blist + (size_t)v * k;
         int any = 0;
         for (int j = 0; j < S->bcnt[v]; j++) {
@@ -142,24 +139,6 @@ static int col_step(Col *S) {
     return 1;
 }
 
-// TabuCol with the vertices marked in fixed never moved (the rest searched under them).
-long pfa_colour_tabu_fixed(int V, int k, const int *off, const int *nbr, int *col_io, const int *fixed, long iters,
-                           uint64_t seed, int *best_out, double *stats) {
-    Col S;
-    col_init(&S, V, k, off, nbr, col_io, seed);
-    S.fixed = fixed;
-    memcpy(best_out, col_io, V * sizeof(int));
-    while (S.it < iters && col_step(&S)) {
-        if (S.total <= S.best) { S.best = S.total; S.best_it = S.it; memcpy(best_out, col_io, V * sizeof(int)); }
-    }
-    if (stats) {
-        stats[0] = (double)S.it; stats[1] = (double)S.best; stats[2] = (double)S.best_it;
-        stats[3] = S.it ? S.csum / S.it : 0; stats[4] = (double)S.total;
-    }
-    long best = S.best;
-    col_free(&S);
-    return best;
-}
 
 // Conflicting edges of a colouring.
 long pfa_colour_conflicts(int V, const int *off, const int *nbr, const int *col) {
@@ -169,13 +148,7 @@ long pfa_colour_conflicts(int V, const int *off, const int *nbr, const int *col)
     return t / 2;
 }
 
-// The call log: per call a row of 8: the target (the parents' level, set by the loop),
-// the first iteration at or under it (-1 if never), the first and the last iteration at the call's best, the best,
-// the iterations run, the start conflicts, the end conflicts.
-static double *col_log = NULL;
-static long col_log_n = 0, col_log_cap = 0, col_target = -1;
-void pfa_colour_log(double *buf, long cap) { col_log = buf; col_log_cap = cap; col_log_n = 0; }
-long pfa_colour_log_count(void) { return col_log_n; }
+static long col_target = -1;   // the parents' level (set by the duet), for the stats
 
 // TabuCol from col_io for at most iters iterations or until no edge conflicts; col_io ends as the last state, best_out
 // as the best state (the most recent of the best when the search ends on one). stats: iterations run, best
@@ -196,11 +169,6 @@ long pfa_colour_tabu(int V, int k, const int *off, const int *nbr, int *col_io, 
         stats[0] = (double)S.it; stats[1] = (double)S.best; stats[2] = (double)S.best_it;
         stats[3] = S.it ? S.csum / S.it : 0; stats[4] = (double)S.total;
         stats[5] = (double)t_level; stats[6] = (double)start; stats[7] = (double)first_best;
-    }
-    if (col_log && col_log_n < col_log_cap) {
-        double *r = col_log + 8 * col_log_n++;
-        r[0] = (double)col_target; r[1] = (double)t_level; r[2] = (double)first_best; r[3] = (double)S.best_it;
-        r[4] = (double)S.best; r[5] = (double)S.it; r[6] = (double)start; r[7] = (double)S.total;
     }
     long best = S.best;
     col_free(&S);

@@ -2,8 +2,8 @@
 // left out at a weight w_r, and the walk minimises the chosen costs plus the weights left out. Each column keeps
 // v_j = c_j - (weights of its rows), so inserting j and ejecting the chosen columns E it meets changes the sum by
 // v_j - sum over E of v_e. A step draws a row left out (any row once none is) and inserts the column through it of
-// least change, ejecting what it meets; an ejected column may not re-enter for SP_TABU steps plus a draw below
-// SP_TABU_DRAW, unless the move reaches a partition below the best. After each step every row left out gains inc in
+// least change, ejecting what it meets; an ejected column may not re-enter for tt steps plus a draw below
+// ttd, unless the move reaches a partition below the best. After each step every row left out gains inc in
 // weight; every `smooth` steps all weights are scaled by rho / 1024 (at least 1) when at least target / 1024 of
 // those steps ended with no row left out. A partition is kept as the best when no row is
 // left out. After `stall` steps without a new best the walk restarts from the best, its weights kept.
@@ -23,13 +23,6 @@ typedef struct {
     uint32_t stamp;
     uint64_t rng, work, step, last;
 } SetPart;
-
-static inline uint64_t sp_rand(uint64_t *s) {
-    uint64_t z = (*s += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-}
 
 static void sp_out(SetPart *P, int r) { P->cov[r] = -1; P->upos[r] = P->nu; P->U[P->nu++] = r; }
 
@@ -62,7 +55,7 @@ static void sp_drop(SetPart *P, int j) {
 static void sp_add(SetPart *P, int j) {   // the chosen columns j meets are ejected first
     for (int64_t q = P->coff[j]; q < P->coff[j + 1]; q++) {
         int e = P->cov[P->crow[q]];
-        if (e >= 0) { sp_drop(P, e); P->tabu[e] = (int64_t)P->step + P->tt + (P->ttd > 0 ? (int64_t)(sp_rand(&P->rng) % (uint64_t)P->ttd) : 0); }
+        if (e >= 0) { sp_drop(P, e); P->tabu[e] = (int64_t)P->step + P->tt + (P->ttd > 0 ? (int64_t)(split_next(&P->rng) % (uint64_t)P->ttd) : 0); }
     }
     P->x[j] = 1; P->cost += P->c[j];
     for (int64_t q = P->coff[j]; q < P->coff[j + 1]; q++) sp_in(P, P->crow[q], j);
@@ -122,7 +115,7 @@ int64_t pfa_sp_slice(void *p, uint64_t left) {
     while (P->work < end) {
         P->step++;
         if (P->nbest > 0 && P->step - P->last > (uint64_t)P->stall) sp_restore(P);
-        int r = P->nu > 0 ? P->U[sp_rand(&P->rng) % (uint64_t)P->nu] : (int)(sp_rand(&P->rng) % (uint64_t)P->m);
+        int r = P->nu > 0 ? P->U[split_next(&P->rng) % (uint64_t)P->nu] : (int)(split_next(&P->rng) % (uint64_t)P->m);
         int pick = -1, ties = 0;
         int64_t bd = INT64_MAX, st = (int64_t)P->step;
         for (int64_t q = P->roff[r]; q < P->roff[r + 1]; q++) {
@@ -140,7 +133,7 @@ int64_t pfa_sp_slice(void *p, uint64_t left) {
             P->work += P->coff[j + 1] - P->coff[j];
             if (P->tabu[j] > st && !(nu == 0 && P->cost + dc < P->best)) continue;
             if (d < bd) { bd = d; pick = j; ties = 1; }
-            else if (d == bd && sp_rand(&P->rng) % (uint64_t)(++ties) == 0) pick = j;
+            else if (d == bd && split_next(&P->rng) % (uint64_t)(++ties) == 0) pick = j;
         }
         P->work += P->roff[r + 1] - P->roff[r];
         if (pick >= 0) { sp_add(P, pick); sp_record(P); }
@@ -410,7 +403,7 @@ void *pfa_splp_open(int m, int n, const int64_t *roff, const int32_t *rcol, cons
     L->ban = calloc(n, 1); L->inW = calloc(n, 1); L->fixr = calloc(m, 1); L->fix = calloc(n, 1);
     uint64_t s = seed;
     double cm = 1; for (int j = 0; j < n; j++) if ((double)c[j] > cm) cm = (double)c[j];
-    for (int j = 0; j < n; j++) L->c[j] = (double)c[j] + 1e-7 * cm * (double)(sp_rand(&s) >> 11) / 9007199254740992.0;
+    for (int j = 0; j < n; j++) L->c[j] = (double)c[j] + 1e-7 * cm * (double)(split_next(&s) >> 11) / 9007199254740992.0;
     for (int i = 0; i < m; i++) L->head[i] = n + i;
     for (int k = 0; k < n + m; k++) L->pos[k] = -1;
     for (int i = 0; i < m; i++) { L->pos[n + i] = i; L->Binv[(int64_t)i * m + i] = 1; }
@@ -502,7 +495,7 @@ int pfa_splp_dive(void *p, int top, uint64_t seed, double secs, int32_t *x) {
             }
             if (nf == 0) break;
             int lim = top < nf ? top : nf;
-            spl_fix(L, L->cand[lim > 1 ? sp_rand(&s) % (uint64_t)lim : 0]);
+            spl_fix(L, L->cand[lim > 1 ? split_next(&s) % (uint64_t)lim : 0]);
         }
         int open = 0;
         for (int r = 0; r < m; r++) open += !L->fixr[r];

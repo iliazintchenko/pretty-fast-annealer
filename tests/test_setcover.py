@@ -261,7 +261,6 @@ class Spy:
 assert anneal.SETCOVER_PRESOLVE == 1
 assert anneal.SETCOVER_SWAP_RHO == 2.75 and anneal.SETCOVER_SWAP_FLOOR == 2 and anneal.SETCOVER_LOOPLESS_RHO == 4.0
 assert tuple(anneal.SETCOVER_SPLIT) == (1, 4) and tuple(anneal.SETCOVER_RATE) == (130, 10)
-assert not hasattr(anneal, "SETCOVER_SWAP_UNIT"), "a fitted unit in the library"
 assert nl_of(10) == 2 and hx_of(10) == 104 and nl_of(2_000_000) == 500_000 and hx_of(2_000_000) == 19_500_000, "the default shares"
 print("the defaults: presolve on; split (1, 4), rate (130, 10), band (2.75, 4.0]")
 

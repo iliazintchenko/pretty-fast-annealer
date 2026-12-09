@@ -17,18 +17,18 @@ energy by
 ```
 
 F(k), the field of value k, is the energy that value k adds given the current values of the other variables. A
-variable with two values is a spin, and its one move a flip. Spins are given as s ∈ {−1, +1}ⁿ with couplings J and
-fields h,
+variable with two values is a spin, and its one move a flip. Spins are given as s ∈ {−1, +1}ⁿ with couplings J
+and fields h,
 
 ```
 E(s) = ½ sᵀ J s + hᵀ s,        ΔE_j = −2 s_j (h_j + Σ_l J_jl s_l)
 ```
 
-the case T_rs(s_r, s_s) = J_rs s_r s_s and f_r(s_r) = h_r s_r. A problem over 0/1 variables x is the same problem in
-s = 2x − 1 (`pfa.from_binary`), and constraints enter as penalties (see Spins: the step against Metropolis). When the
-number of variables at each value is fixed (k of n chosen, parts of given sizes, a permutation), a step exchanges the
-values of two variables instead (see Exchanges). PFA is an annealer that never rejects: every step makes one move,
-chosen among all moves of all variables by its Boltzmann weight.
+the case T_rs(s_r, s_s) = J_rs s_r s_s and f_r(s_r) = h_r s_r. A problem over 0/1 variables x is the same problem
+in s = 2x − 1 (`pfa.from_binary`), and constraints enter as penalties (see Spins: the step against Metropolis).
+When the number of variables at each value is fixed (k of n chosen, parts of given sizes, a permutation), a step
+exchanges the values of two variables instead (see Exchanges). PFA is an annealer that never rejects: every step makes
+one move, chosen among all moves of all variables by its Boltzmann weight.
 
 ```python
 import pfa
@@ -72,21 +72,21 @@ they freeze, both read from the problem. Every state has one value per variable,
 several values is not a one-hot group of spins held by a penalty: there is no penalty to set and no barrier between
 the values.
 
-**Equilibrium.** Read as a continuous-time process, each move fires at rate e^(−β ΔE) and its reverse at e^(+β ΔE):
-detailed balance for e^(−2β E), so at β PFA samples the Boltzmann distribution at 2β, each state also weighted by its
-exit rate. An optimizer does not care: it keeps the best state it has seen.
+**Equilibrium.** Read as a continuous-time process, each move fires at rate e^(−β ΔE) and its reverse at e^(+β
+ΔE): detailed balance for e^(−2β E), so at β PFA samples the Boltzmann distribution at 2β, each state also
+weighted by its exit rate. An optimizer does not care: it keeps the best state it has seen.
 
 **Tabu.** When variable r moves at inverse temperature β_r, the ΔE of each of its moves is raised by λ/β_r for the
-next `tabu_tenure` · V steps (V the number of variables, λ = `tabu_lambda`), so p(r→k) ∝ e^(−β (ΔE(r→k) + λ/β_r)). A
-move worth more than the penalty still happens; among moves of similar cost, the anneal picks variables it has not
-just moved. The rule is unchanged when the energy is rescaled or V grows. Both constants are tuned, not derived. The
-tabu breaks detailed balance, which an optimizer does not need.
+next `tabu_tenure` · V steps (V the number of variables, λ = `tabu_lambda`), so p(r→k) ∝ e^(−β (ΔE(r→k) +
+λ/β_r)). A move worth more than the penalty still happens; among moves of similar cost, the anneal picks variables
+it has not just moved. The rule is unchanged when the energy is rescaled or V grows. Both constants are tuned, not
+derived. The tabu breaks detailed balance, which an optimizer does not need.
 
-**The budget.** `num_steps` is the total number of steps. Where in β the variables freeze, and how much time each part
-of that range deserves, are read by a scan before the restarts. The scan starts from a random state at a tenth of the
-β scale (one over the mean |ΔE| of a move) and cools in slices of `W` sweeps, doubling β every `K` slices. After every
-slice it records which variables differ from the previous slice's lowest state, each weighted by the energy it can
-move,
+**The budget.** `num_steps` is the total number of steps. Where in β the variables freeze, and how much time each
+part of that range deserves, are read by a scan before the restarts. The scan starts from a random state at a tenth of
+the β scale (one over the mean |ΔE| of a move) and cools in slices of `W` sweeps, doubling β every `K` slices.
+After every slice it records which variables differ from the previous slice's lowest state, each weighted by the
+energy it can move,
 
 ```
 W_r = Σ_s |T_rs| + |f_r|        (spins: Σ_s |J_rs| + |h_r|; exchanges: Σ_s |A_rs| plus the mean |f_r(k)|)
@@ -102,11 +102,8 @@ doubling in which any weight froze; there is no `beta_max`.
 **The cold tail** (`RUN_TAIL`, on by default). When the budget is about to end the scan while its variables still
 move, `run()` may spend the last doubling it fits on a walk from the scan's lowest state that takes β `TAIL_SPAN`
 doublings colder. It runs only when the budget alone would end the scan, never on spins, and when the scan's heat
-capacity per variable over its last doubling is at most `TAIL_HEAT`, a bound fitted on few runs. That bound can admit
-scans that have already cooled through their ordering; there, at budgets larger than those read, the tail made most
-runs a little worse, and a run with the tail can take more time at the same steps. It is on because on the two classes
-that run on `run()` alone (below), the runs in which it ran ended nearer the specialist. Nothing is claimed for it in
-general. `pfa.anneal.RUN_TAIL = 0` turns it off; a run in which no tail fires is the same either way.
+capacity per variable over its last doubling is at most `TAIL_HEAT`. `pfa.anneal.RUN_TAIL = 0` turns it off; a run in
+which no tail fires is the same either way.
 
 **The fitted scan** (`RUN_FIT`, on by default). On counts and categorical problems whose budget is under `FIT_UNDER`
 doublings of the scan, `run()` scans at `FIT_W` sweeps a slice with no cold tail, then gives what is left to restarts.
@@ -132,8 +129,7 @@ number and the re-anneals after them. Their length is the scan's: nothing read f
 want short restarts from those that want long ones.
 
 **Partial restarts.** On the sparse spin kernel, two partial restarts run beside the full one, annealing the best
-state from part of the way down (`PARTIAL`). They helped on planar max-cut graphs and were not shown to lose on
-toroidal and random ones; other sparse problems have not been read.
+state from part of the way down (`PARTIAL`).
 
 **Elimination.** Before the anneal, value a of variable r is removed when another value b of r has
 
@@ -221,37 +217,24 @@ move the class demands, usually the one its best solver uses (the measurements l
 | facility location | flip and swap tabu search | the conditional Markov chain search |
 | p-median | swap tabu search | Resende and Werneck's hybrid heuristic |
 
-Two classes run on `run()` alone, and on both the library is behind its specialist on most of what was read.
-**Balanced graph partitioning** (`counts` the part sizes, `table` one minus the identity), against KaHIP's kaffpa
-(strong configuration, exact balance, about equal CPU): with the cold tail off the cut was larger on every graph and
-run read, many times larger on the larger graphs; with it on, nearer on the two larger graphs but still behind (on one
-of them at exact balance only against kaffpa's separate runs). **Maximum diversity** (`counts` the items left out and
-chosen, `table` one between two chosen items, distances negated), against OBMA at about equal CPU: with the tail off a
-little less diverse on every run read, and slower; with it on much nearer, level on one instance and behind on the
-rest. With the cold move for exchanges (`SWAP_COLD`, on) it reached OBMA's value on every run read, in less time than
-OBMA. The budget-fitted scan (`RUN_FIT`, on) brought both classes nearer at small budgets: on the smaller partitioning
-graphs level with kaffpa on most seeds. With levels (`RUN_LEVELS`) partitioning came within a few per cent of kaffpa
-on most graphs read, and below its mean cut on a few. Nothing is claimed beyond what was read.
+Two classes run on `run()` alone: **balanced graph partitioning** (`counts` the part sizes, `table` one minus the
+identity) and **maximum diversity** (`counts` the items left out and chosen, `table` one between two chosen items,
+distances negated).
 
 ### Spins: the step against Metropolis
 
 The reference is simulated annealing as Isakov et al. optimised it ([Optimised simulated annealing for Ising spin
-glasses](https://arxiv.org/abs/1401.1084)), built like PFA: full float64 coupling rows, one replica, one core. With
-each method's final β tuned for every anneal length and rejected proposals counted, PFA reaches the same energy in
-less work: by a constant factor on spin glasses, and by orders of magnitude, or where SA never gets there, on
-constrained problems with large penalties. A PFA flip moves 4/3 the bytes of an accepted SA flip and is never
-rejected, while cold SA rejects almost every proposal; PFA takes the biggest downhill flip first, where Metropolis
-takes them in sweep order; and held at the same low temperature it sits lower and still drifts further. With
-constraints as penalties, E(s) = P · C(s) + O(s) with P far above the objective's scale ε, SA moves between feasible
-states only while β ≲ 1/P but needs β ≳ 1/ε to resolve O; PFA is blind to a common shift of all ΔE, so the flips that
-break one constraint are chosen by p_i ∝ e^(−β ΔO_i) whatever P is.
+glasses](https://arxiv.org/abs/1401.1084)), built like PFA: full float64 coupling rows, one replica, one core. A PFA
+flip moves 4/3 the bytes of an accepted SA flip and is never rejected, while cold SA rejects almost every proposal;
+PFA takes the biggest downhill flip first, where Metropolis takes them in sweep order. With constraints as penalties,
+E(s) = P · C(s) + O(s) with P far above the objective's scale ε, SA moves between feasible states only while
+β ≲ 1/P but needs β ≳ 1/ε to resolve O; PFA is blind to a common shift of all ΔE, so the flips that break one
+constraint are chosen by p_i ∝ e^(−β ΔO_i) whatever P is.
 
 **The cold move.** On spins the loop runs a second move beside the scan and restarts: one trajectory cold enough that
 every flip is the best one, held off its recent flips by a hard tabu of drawn tenure, from its own random start. It
 takes the best only when the other move has lowered it below anything it found, and stalls when its work since its
-last new lowest reaches its work up to it. On dense problems whose fields weigh at least a coupling, as a QUBO's do,
-it reaches the best states in fewer flips; on sparse problems the pair was not shown different from the scan and
-restarts alone at equal time.
+last new lowest reaches its work up to it.
 
 **Spins with few neighbours.** Every spin with two neighbours or fewer, or three and no field, is eliminated exactly
 into a constant, fields on its neighbours and couplings between them, until none qualifies. The moves run on the rest
@@ -261,15 +244,15 @@ path.
 ## Implementation
 
 The annealer runs in compiled C with SIMD on one core, with six kernels: spins, variables with more values and
-exchanges, each with the couplings as an n × n array or as lists of the nonzero ones. Value 0 of every variable has no
-field and no couplings (any problem can be shifted so), so every other value has a row. On the array kernels one pass
-over the n rows updates every field and selects the next move:
+exchanges, each with the couplings as an n × n array or as lists of the nonzero ones. Value 0 of every variable has
+no field and no couplings (any problem can be shifted so), so every other value has a row. On the array kernels one
+pass over the n rows updates every field and selects the next move:
 
-- **Gumbel-max sampling.** With g_k standard Gumbel noise, argmax_k (−β ΔE_k + g_k) is drawn with probability p_k: one
-  multiply, add and comparison per row. The noise vector is drawn once per slice and read at a fresh random offset
-  each step.
-- **Scores** are float32; spins store φ_j = (h_j + Σ_l J_jl s_l) / 2 in float64 and score s_j φ_j + g_j / (4β), so a
-  flip adds or subtracts one row. The tabu penalty is folded into the stored field.
+- **Gumbel-max sampling.** With g_k standard Gumbel noise, argmax_k (−β ΔE_k + g_k) is drawn with probability
+  p_k: one multiply, add and comparison per row. The noise vector is drawn once per slice and read at a fresh random
+  offset each step.
+- **Scores** are float32; spins store φ_j = (h_j + Σ_l J_jl s_l) / 2 in float64 and score s_j φ_j + g_j / (4β),
+  so a flip adds or subtracts one row. The tabu penalty is folded into the stored field.
 - **Argmax without indices.** The pass keeps only maxima and the chunk of 64 rows that won, then rescores that chunk
   with identical float operations (the build forbids fused multiply-adds).
 - **Energy tracked**, E += ΔE; the lowest state is copied only when the anneal steps up from a new low.
@@ -277,12 +260,12 @@ over the n rows updates every field and selects the next move:
   small heap too).
 
 **Sparse couplings.** With few neighbours, a move updates only its neighbours' fields, and is drawn from a tree of
-sums of the weights e^(−β ΔE_k) with fan-out 8. The tree keeps the weights of an earlier β₀ and a draw is accepted
-with probability e^(−(β − β₀)(ΔE_k − ΔE_min)), exactly this step's distribution; weights are recomputed when
-rejections have cost as much. `run()` picks the kernel by the cheaper step (`d < n/30 − 7` for spins, d the mean
-neighbours; `v < n/9 − 20` for more values, v the rows a move changes), fitted on one machine; the input format plays
-no part. A seed gives a different result on the sparse kernels. If the array's 8n² bytes exceed half the machine's
-memory, the kernel needing less runs.
+sums of the weights e^(−β ΔE_k) with fan-out 8. The tree keeps the weights of an earlier β₀ and a draw is
+accepted with probability e^(−(β − β₀)(ΔE_k − ΔE_min)), exactly this step's distribution; weights are
+recomputed when rejections have cost as much. `run()` picks the kernel by the cheaper step (`d < n/30 − 7` for
+spins, d the mean neighbours; `v < n/9 − 20` for more values, v the rows a move changes), fitted on one machine; the
+input format plays no part. A seed gives a different result on the sparse kernels. If the array's 8n² bytes exceed
+half the machine's memory, the kernel needing less runs.
 
 **Elimination and recombination.** `eliminate.c` reads both layouts and re-tests only what changed. The fold is
 written once (`fold_one.c`): clusters by union-find, each taken when it lowers the cost by more than its own rounding;
@@ -302,7 +285,7 @@ zero temperature: sequential exchanges of up to five edges (`BASIS`) enumerated 
 distances, the first that shortens the tour applied, an exchange that splits the tour bridged into one. Restarts walk
 the candidate edges keeping the best tour's with probability `WALK_SHARE` and are folded into the best by
 transcription (`tour_ipt.c`) and edge assembly (`tour_fold.c`). The kernel is Lin and Kernighan's and the folds
-Möbius's and Nagata's; PFA's is the loop under one number.
+Möbius's and Nagata's.
 
 ### Routes
 
@@ -311,8 +294,7 @@ reversals, tail exchanges and SWAP*, each in constant time, over each customer's
 capacity penalised, the penalty adapted by the loop. The fold is the group fold of routes (`route_fold.c`). The loop
 keeps a pool of `ROUTE_POOL` solutions by cost and diversity and a pool of infeasible ones. A restart is an ordered
 crossover of two members cut into routes by Prins's Split, or a walk biased to a member, then descended and folded.
-The fleet is `ROUTE_FLEET` times the demand over the capacity, plus a few. The reference's local search still descends
-faster, which is where it keeps an edge on the smallest instances. PFA's is the fold, the pool's rule and the loop.
+The fleet is `ROUTE_FLEET` times the demand over the capacity, plus a few.
 
 With `windows=` (ready time, due time, service time per city) the same kernel prices every move with Vidal's
 time-window segments (duration, time warp, earliest and latest start, joined in constant time); time warp has its own
@@ -333,17 +315,15 @@ temperature, moves kept acyclic by Balas and Vazacopoulos's condition: the objec
 the memory directs. The loop (`shop_loop.c`) is Peng, Lü and Cheng's path relinking over a pool of `SHOP_POOL`, the
 long search cut off after `SHOP_CUTOFF` iterations without a new best. From `SHOP_WINDOWS` operations the search runs
 as one trajectory in time windows of `SHOP_WIDTH` mean durations, swept backward from the makespan and recomputed only
-where a move changes something. `SHOP_UNIT` is the loop's nominal second. PFA's is the budget as one number.
+where a move changes something. `SHOP_UNIT` is the loop's nominal second.
 
 ### Colourings
 
 `pfa.colour()` colours a graph with k colours, minimising the edges whose ends share one. The kernel (`colour.c`) is
-TabuCol in Galinier and Hao's form at zero temperature (a Boltzmann draw did worse at every temperature tried), each
-vertex's best colours cached and kept exact only where the scan reads. The loop (`colour_loop.c`) is HEAD's duet of
-two parents with Galinier and Hao's partition crossover and elites swapped in when it stalls. The restart's length is
-read from the graph, the smaller of a sixteenth of the edges and a sixty-fourth of the vertex pairs (`COLOUR_HALF`;
-0 gives twice that, the previous length). PFA's is the
-cache, that length and the one budget.
+TabuCol in Galinier and Hao's form at zero temperature, each vertex's best colours cached and kept exact only where
+the scan reads. The loop (`colour_loop.c`) is HEAD's duet of two parents with Galinier and Hao's partition crossover
+and elites swapped in when it stalls. The restart's length is read from the graph, the smaller of a sixteenth of the
+edges and a sixty-fourth of the vertex pairs (`COLOUR_HALF`; 0 gives twice that).
 
 ### Covers
 
@@ -351,19 +331,14 @@ cache, that length and the one budget.
 (`COVER_PRESOLVE`) first applies KaMIS's cheap exact reductions, unconfined vertices among them.
 
 - **The exchange** (`cover.c`) is NuMVC's two-stage exchange at a fixed size, with configuration checking and edge
-  weights (`fw.c`). A restart or fold of its own states added nothing on this class.
-- **The second move** is Andrade, Resende and Werneck's iterated local search on the complement (`arw.c`): better than
-  the exchange alone on sparse graphs, slightly worse on dense planted ones at short budgets.
+  weights (`fw.c`).
+- **The second move** is Andrade, Resende and Werneck's iterated local search on the complement (`arw.c`).
 - **The region move** (`cover_region.c`) re-solves a bipartite region exactly by maximum matching (König's theorem).
   Its **phase step** takes out an odd cycle transversal X and re-solves the rest, drawn only where X is at most a
   `COVER_PHASE_XMAX` share of the graph.
 - **The tree of merges** (`COVER_POOL` leaf runs): short searches merged pairwise by an exact crossover, then one
   sweep of the best against the others; only on graphs of at least `COVER_POOL_MIN` vertices whose
   openings (`COVER_POOL_OPEN` each) fit a `COVER_POOL_SHARE` of the budget.
-
-On a large mesh where the reductions leave little, the search reaches the proven optimum, level with KaMIS and not
-separated from it in time; where nothing reduces, the region move brought it level with KaMIS and the phase step
-rescued the runs that stalled. PFA's is the layout and the three moves under one loop and budget.
 
 ### Max-SAT
 
@@ -379,9 +354,6 @@ published algorithms with no SAT solver linked, as moves of the loop on one assi
 - **Around them**, CaDiCaL's lucky assignments and an ordered search look for a first model; tries of flips restart
   from the best with growing lengths; an exact fold of good assignments is a third group. With unequal weights the
   bound is a totalizer where weights are small and of varying resolution where they are large.
-
-The class is open: on the weighted track's sample PFA scores above the Glucose-based hybrids and below Aperture's two
-Kissat-based configurations.
 
 ### Set partitioning
 
@@ -420,12 +392,6 @@ configuration checking, then removes columns of least loss per cost while the co
 uncovered row gains 1 in weight). `cpu_limit` ends a run by process CPU: the loop's deadline is its share of the time
 left, the exchange reads the clock every 1024 steps.
 
-On the hitting-set instances read, at matched counts and CPU, the covers were cheaper than team Root's solver's on one
-instance and not shown behind on the others; the search behind them is Root's move. On the dominating-set instances
-read they were never cheaper than Root's and dearer on most runs; with both ported reductions on, the kernels come
-much nearer the field's, and with set folding on the exchange stood level with Root at matched CPU. Nothing is claimed
-beyond what was read.
-
 ### Projects
 
 `pfa.project()` schedules a resource-constrained project, the makespan minimised, at the field's measure: a count of
@@ -436,10 +402,7 @@ of the budget. `PROJECT_PEAK` percent of children come by Valls et al.'s peak cr
 window of highest resource use kept in his order, the rest in the mother's. The GA runs in lanes and ends at
 `num_steps` schedules, the critical-path bound or `target`. A new lane starts fresh, without the best, its lists drawn
 by regret-based biased sampling on the latest finish times (`PROJECT_BIAS`); survival keeps lists of distinct
-schedules. `PROJECT_UNIT` decodes are the nominal second, and the result depends on it. At the field's count on its
-largest set the class stands about level with the median published GA, several methods ahead; lanes lowered its
-deviation at the largest count, and the leaders there remain ahead. Those are the authors' figures at equal count, not
-timed alike.
+schedules. `PROJECT_UNIT` decodes are the nominal second, and the result depends on it.
 
 ### 0-1 programs
 
@@ -447,9 +410,8 @@ timed alike.
 search transcribed into C (`mip01.c`), checked against it move for move, with a pair lift under equality rows. On
 assignment structure (each variable in one job row and one agent row, as in generalized assignment) three moves of
 PFA's own join it: an exchange of two jobs' agents, a kick from the best, and dives that fix packings by Lagrangian
-prices, whose bound ends the run when reached. All of it is one move of the loop (`BINARY_UNIT` a nominal second). On
-generalized assignment's hardest type, column generation with diving remains ahead where it finds a point, at equal
-CPU. With `bounds`, the variables are integers in their bounds: a variable outside 0-1 also moves one unit, to a
+prices, whose bound ends the run when reached. All of it is one move of the loop (`BINARY_UNIT` a nominal second).
+With `bounds`, the variables are integers in their bounds: a variable outside 0-1 also moves one unit, to a
 bound, or by Feasibility Jump's jump (its value of least violated row weight). With `Q` (sparse, symmetric) the
 objective is quadratic: each variable keeps a field (its cost plus its couplings to the variables at 1) so every move
 scores its exact change; on packing structure a tabu walk over flips and swaps replaces the steered descent
@@ -467,20 +429,10 @@ tenure from `UFLP_TMIN` to `UFLP_TMAX`; `UFLP_SWAP = 0` gives flips alone. Walks
 `UFLP_KMIN` to `UFLP_KMAX` random moves from the best, then a descent until `UFLP_STALL` steps without a new best or
 `UFLP_CAP` steps.
 
-On the field's open symmetric instances the class reaches every published best-known within less CPU than the
-conditional Markov chain search's shortest published budget (one seed, not timed alike); since those values are that
-search's own, this shows it level, not ahead. Against Resende and Werneck's public code at equal CPU, it reaches the
-proven optimum where that code does on the hardest families, stays behind it on one family, and is ahead on the main
-benchmark's open instances. The kick gains at short budgets on K-median instances and matches the walks elsewhere,
-slower on some runs.
-
 ### p-median
 
 `pfa.pmedian()` opens exactly p facilities with no opening costs: facility location's state with the swap term, a swap
-tabu search (tenure from `PMED_TMIN` to `PMED_TMAX`) from p random facilities, in lanes. On the larger of Resende and
-Werneck's random matrices, on one machine and core each, the class is ahead of their hybrid heuristic at equal budget
-and at their CPU; a plain swap descent multistart on the same state is behind it. The best published values, from a
-hybrid whose code is not public, are reached on most open cases and beaten on none.
+tabu search (tenure from `PMED_TMIN` to `PMED_TMAX`) from p random facilities, in lanes.
 
 ## Usage
 
@@ -498,15 +450,16 @@ hybrid whose code is not public, are reached on most open cases and beaten on no
 `pfa.simd_path()` reports which one was built; `make -B ARCH_FLAGS="-mavx2 -mfma"` rebuilds for another target.
 Third-party notices are in `THIRD_PARTY.md`.
 
-`pfa.run(couplings, fields, sizes, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start)` returns the
-lowest state found: ±1 spins (int8), or with `sizes` or `counts` the value of each variable (int64).
+`pfa.run(couplings, fields, sizes, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start, labels, factors)`
+returns the lowest state found: ±1 spins (int8), or with `sizes`, `counts` or `labels` the value of each variable
+(int64).
 
 - `couplings`: n × n symmetric, zero diagonal: J for spins, between the values with `sizes`, A between the variables
   with `counts`; an array or a `scipy.sparse` matrix, the format not changing the result.
 - `fields` (zeros): length n, h for spins or one per value with `sizes`; n × q with `counts`.
-- `sizes` (`None`, spins): variable r takes 0 … `sizes[r]` − 1; each value other than 0 has a row of `couplings` and
-  an entry of `fields`, ordered by variable, so n = Σ (`sizes[r]` − 1). The energy is ½ xᵀ C x + fᵀ x with x_k = 1 for
-  the values taken; couplings within a variable must be zero.
+- `sizes` (`None`, spins): variable r takes 0 … `sizes[r]` − 1; each value other than 0 has a row of `couplings`
+  and an entry of `fields`, ordered by variable, so n = Σ (`sizes[r]` − 1). The energy is ½ xᵀ C x + fᵀ x with
+  x_k = 1 for the values taken; couplings within a variable must be zero.
 - `counts` (`None`) and `table`: the number of variables at each of q values, summing to n, fixed throughout, and the
   q × q symmetric table between values, required with `counts`; the energy is
   Σ_r `fields[r, x_r]` + Σ_{r<s} `couplings[r, s]` · `table[x_r, x_s]`. k of n: `counts` (n − k, k), `table`
@@ -516,13 +469,14 @@ lowest state found: ±1 spins (int8), or with `sizes` or `counts` the value of e
 - `tabu_lambda` (3.0), `tabu_tenure` (0.25): the tabu penalty in temperatures and its tenure as a fraction of V; 0
   turns the tabu off. Rarely worth changing.
 - `start` (`None`): a state to begin from, in `run()`'s output form, not with `sizes`; the result is never above it.
+- `labels` (`None`) and `factors` (`None`): labels with low-rank terms (see Algorithm).
 
-`pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the variable
-of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(values, groups)` converts back.
-`pfa.from_binary(couplings, fields, offset)` converts 0/1 variables to spins, and
-`pfa.energy(state, couplings, fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In every
-function below that takes `cpu_limit`, a `cpu_limit` > 0 given without `num_steps` is the run's length: `num_steps`
-is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. The other functions:
+`pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the
+variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(x, groups)` converts back.
+`pfa.from_binary(couplings, fields, offset)` converts 0/1 variables to spins, and `pfa.energy(state, couplings,
+fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In every function below that takes
+`cpu_limit`, a `cpu_limit` > 0 given without `num_steps` is the run's length: `num_steps` is then
+`pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. The other functions:
 
 - `pfa.courses(nr_days, nr_weeks, weights, times, rooms, travel, unavailable, distributions, courses_, parent, limit,
   enrolment, *, num_steps, seed, cpu_limit, books)`: university course timetabling with time patterns (ITC2019): each
@@ -550,15 +504,17 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   TSPLIB's -1 entries): precedence-feasible segment swaps and or-opt, feasible kicks and `tour()`'s walk restart.
 - `pfa.tsptw(matrix, windows, num_steps, seed, cpu_limit)`: the TSP with time windows: `sop()`'s path moves and a city
   exchange priced by `route()`'s time-window segments, time warp under a penalty the loop steers.
-- `pfa.ttp(dist, num_steps, seed, cpu_limit)`: the traveling tournament problem (a double round robin of n teams
-  minimising travel, at most three consecutive home or away games, no repeaters): TTSA's five moves re-pricing only
-  the teams they touch, the two constraints under a penalty each walk steers, one walk annealed over the whole budget.
-- `pfa.route(points, demands, capacity, num_steps, seed, rounding, windows)`: routes as lists of customer indices, for
-  `points` (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes is free. `num_steps`
-  is restarts; `rounding` also takes `"floor"` (truncated, as DIMACS's); `windows` (n × 3: ready, due, service) adds
-  time windows; `pickups` (n, zero at the depot) makes `demands` deliveries and adds simultaneous pickups, the load
-  at every point within the capacity: each time-window segment also carries its deliveries, pickups and peak load,
-  and a whole route's peak over the capacity is read as time warp, so every move, Split and the fold price it.
+- `pfa.ttp(dist, *, num_steps, seed, cpu_limit, books)`: the traveling tournament problem (a double round robin of n
+  teams minimising travel, at most three consecutive home or away games, no repeaters): TTSA's five moves re-pricing
+  only the teams they touch, the two constraints under a penalty each walk steers, one walk annealed over the whole
+  budget.
+- `pfa.route(points, demands, capacity, num_steps, seed, rounding, windows, cpu_limit, pickups)`: routes as lists of
+  customer indices, for `points` (the depot first), `demands` (zero at the depot) and `capacity`; the number of routes
+  is free. `num_steps` is restarts; `rounding` also takes `"floor"` (truncated, as DIMACS's); `windows` (n × 3:
+  ready, due, service) adds time windows; `pickups` (n, zero at the depot) makes `demands` deliveries and adds
+  simultaneous pickups, the load at every point within the capacity: each time-window segment also carries its
+  deliveries, pickups and peak load, and a whole route's peak over the capacity is read as time warp, so every move,
+  Split and the fold price it.
 - `pfa.sdvrp(points, demands, capacity, num_steps, seed, rounding, cpu_limit)`: split-delivery routes as lists of
   (customer, amount): a customer may be served by several routes and a demand may exceed the capacity. Each demand is
   cut into pieces at the customer's place, sizes doubling from a base unit, and `route()` solves the pieces as its
@@ -624,10 +580,10 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
 - `pfa.fjsp(jobs, num_steps, seed, cpu_limit, books)`: the flexible job shop's makespan and schedule, `jobs` a list
   of jobs, each a list of operations, each a list of (machine, time) choices. `shop()`'s critical-block tabu search
   with a machine reassignment move at Mastrolilli and Gambardella's insertion range, under the same loop.
-- `pfa.openshop(p, *, num_steps, seed, cpu_limit, target, books)`: the open shop's makespan and start times, `p` n × m
-  processing times, each job's order free as well as each machine's. `fjsp()`'s search on machine and job blocks, its
-  reassignment carried to both orders (an operation out of its machine and its job, back at the best pair of places);
-  the relink over a pool and lanes run in the loop.
+- `pfa.openshop(p, *, num_steps, seed, cpu_limit, target, books)`: the open shop's makespan and start times, `p` n ×
+  m processing times, each job's order free as well as each machine's. `fjsp()`'s search on machine and job blocks,
+  its reassignment carried to both orders (an operation out of its machine and its job, back at the best pair of
+  places); the relink over a pool and lanes run in the loop.
 - `pfa.pmsetup(p, s, *, first, num_steps, seed, cpu_limit, target, books)`: unrelated parallel machines with sequence-
   dependent setups, makespan: all jobs and machine separators in one sequence, so `flowshop()`'s insertion kernel
   moves a job within or between machines; total load over a target below the best makespan is the cost.
@@ -666,14 +622,14 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   between gaps, and the descent moves a job within a window of positions under don't-look bits. Lanes and the fold of
   two orders run in the loop.
 - `pfa.hypart(pins, offsets, k, epsilon, *, vertex_weights, net_weights, num_steps, seed, cpu_limit, target, books)`:
-  hypergraph partitioning under the connectivity metric (λ − 1), k ≤ 64, every block within (1 + ε)⌈W/k⌉. A counter of
-  pins per block on each net gives a move's gain in O(degree); levels by heavy-net clustering, the coarsest by
-  recursive bisection, each level annealed then descended by the cold move; slack through the levels, restored at the
-  finest, then a minimum cut per pair of blocks on a region around their cut nets (weighted cover's Dinic); V-cycles,
-  the fold of two partitions and lanes run in the loop.
-- `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit)`: the least Steiner tree's weight and
-  edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node moves, in
-  lanes under the loop with a fold that joins two trees.
+  hypergraph partitioning under the connectivity metric (λ − 1), k ≤ 64, every block within (1 + ε)⌈W/k⌉. A
+  counter of pins per block on each net gives a move's gain in O(degree); levels by heavy-net clustering, the coarsest
+  by recursive bisection, each level annealed then descended by the cold move; slack through the levels, restored at
+  the finest, then a minimum cut per pair of blocks on a region around their cut nets (weighted cover's Dinic);
+  V-cycles, the fold of two partitions and lanes run in the loop.
+- `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit, target, books)`: the least Steiner tree's
+  weight and edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node
+  moves, in lanes under the loop with a fold that joins two trees.
 - `pfa.pcstp(n, edges, weights, prizes, *, num_steps, seed, cpu_limit, target, books)`: the prize-collecting Steiner
   tree (unrooted): the least weight of a tree's edges plus the prizes of the vertices it leaves out; its edges and
   vertices. steiner()'s machinery with prizes: the presolve joins a prized leaf to its neighbour when its edge is
@@ -706,6 +662,11 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
 - `pfa.dfvs(n, arcs, *, num_steps, seed, cpu_limit, target, books)`: directed feedback vertex set: reductions
   (self-loops, degree 0 and 1, arcs between strong components, dominated arcs), then Galinier et al.'s annealing over
   a topological order with a reordering insertion, lanes and the loop.
+- `pfa.fas(n, arcs, weights, *, num_steps, seed, cpu_limit, target, books)`: minimum (weighted) feedback arc set, the
+  removed arcs' weight and indices: reductions (self-loops, parallel arcs, 2-cycles, in- or out-degree 0, glued
+  vertices, arcs between strong components), then one order on `lop()`'s insertion read sparsely, a kick of up to
+  `FAS_D` items (an import: the flywire-mfas ILS's kick) and a region move solving `FAS_W` consecutive items by
+  `lop()`'s kernel; lanes and the loop.
 - `pfa.fvs(n, edges, *, num_steps, seed, cpu_limit, target, books)`: undirected feedback vertex set on a multigraph:
   reductions (self-loops, degree at most 2, multiplicities capped at 2), then annealing over rooted trees: a vertex
   goes in as a root, keeping one forest neighbour per tree re-rooted below it and sending the rest out; lanes and the
@@ -743,7 +704,7 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   peeling the walk's graph again, restarts from half the best, fresh walks as lanes.
 - `pfa.qclique(edges, gamma, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum gamma-quasi-clique (a vertex
   set with at least gamma s (s - 1) / 2 edges among its s members): `kdc()`'s reductions and walk with the missing
-  edges allowed at each size, every move read against the budget at the size it leaves; one above the record both
+  edges allowed at each size, every move read against the budget at the size it leaves; one above the best size both
   walk in the decision form (a vertex enters anyway, swaps take the fewest misses until the budget holds); a new best
   peels the walk's graph to the fewest neighbours a member of any larger set has; fresh walks as lanes.
 - `pfa.cds(edges, weights, *, vertices, num_steps, seed, cpu_limit, books)`: a minimum (weighted) connected dominating
@@ -751,14 +712,14 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   when no cut vertex of the set, a vertex enters only next to it), undominated vertices weighted by failure, the set
   held lighter than the record, swaps (a vertex in first, then members out priced with it in, so a cut vertex it
   bypasses may leave) per unit of weight, restarts from the best; fresh walks as lanes.
-- `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per vertex, for
-  an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
-- `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run
-  ends at `num_steps` exchange steps' worth of counted work at the greedy cover (`COVER_UNIT` a nominal second);
-  `target` returns at a cover that small; `books`, a dict, gets the loop's books. With `weights=w` (one positive
-  integer per vertex) it returns the least cover weight (the complement is a maximum weight independent set): a
-  weighted exchange, a region move solved by minimum cut, KaMIS's weighted reductions (imports) and a tree of merges
-  whose crossover is a minimum cut.
+- `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per
+  vertex, for an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
+- `pfa.cover(edges, num_steps, seed, vertices, target, books, weights)`: the cover size and the cover (0/1 per
+  vertex). The run ends at `num_steps` exchange steps' worth of counted work at the greedy cover (`COVER_UNIT` a
+  nominal second); `target` returns at a cover that small; `books`, a dict, gets the loop's books. With `weights=w`
+  (one positive integer per vertex) it returns the least cover weight (the complement is a maximum weight independent
+  set): a weighted exchange, a region move solved by minimum cut, KaMIS's weighted reductions (imports) and a tree of
+  merges whose crossover is a minimum cut.
 - `pfa.maxsat(hard, soft, weights, num_steps, seed, variables, target)`: the least falsified soft weight and a 0/1
   assignment, for DIMACS-style clauses (nonzero ints, variables from 1; `variables` sets their number), `weights`
   positive ints (default ones). `num_steps` is counted work; `target` returns at a feasible cost that low; a proof of
@@ -771,8 +732,8 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   part, and lanes of the loop.
 - `pfa.setcover(rows, costs, num_steps, seed, columns, target, cpu_limit)`: the least cost and the cover (0/1 per
   column), for `rows` as lists of column ids from 0 (`columns` sets their number), `costs` positive ints (default
-  ones). `num_steps` is counted work, as in `maxsat()`; `target` returns at a cover that cheap; cost −1 means no cover
-  of the kernel was found.
+  ones). `num_steps` is counted work, as in `maxsat()`; `target` returns at a cover that cheap; cost −1 means no
+  cover of the kernel was found.
 - `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)`: the makespan and each start,
   for integer `durations` (n), `requests` (n × K), `capacities` (K) and `successors` (n lists). `num_steps` is
   schedules generated; the run returns at `target`, a lower bound the caller guarantees, or at the critical-path
@@ -794,11 +755,11 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   past its latest start gives the scheduled ones that bind later lower bounds and the decode restarts (a capped
   unscheduling step), then the violation is the penalty; backward decodes read the lags through finish times.
   The run returns at the longest-path bound or at `target`; RuntimeError when no schedule within the lags is found.
-- `pfa.binary_program(c, rows, *, num_steps, seed, target, books, bounds, cpu_limit)`: the least cost, the point
-  (checked) and the bound (on assignment structure; else `None`), for costs `c` and `rows` as (indices, coefficients,
-  `"<="`/`">="`/`"="`, right-hand side), each of two terms or more. `num_steps` is counted work; `target` is a lower
-  bound the caller guarantees; cost and point are `None` when nothing feasible was found; `books` gets the work and
-  the run's path.
+- `pfa.binary_program(c, rows, *, num_steps, seed, target, books, bounds, cpu_limit, continuous, Q)`: the least cost,
+  the point (checked) and the bound (on assignment structure; else `None`), for costs `c` and `rows` as (indices,
+  coefficients, `"<="`/`">="`/`"="`, right-hand side), each of two terms or more. `num_steps` is counted work;
+  `target` is a lower bound the caller guarantees; cost and point are `None` when nothing feasible was found; `books`
+  gets the work and the run's path.
 - `pfa.locate(open_costs, costs, *, num_steps, seed, cpu_limit, target, books)`: the least cost and the open set (0/1
   per facility) for non-negative integer `open_costs` (n) and `costs` (n × m, row i facility i's costs). `num_steps`
   is counted work over all lanes; `cpu_limit` > 0 also ends the run after that many seconds of process CPU

@@ -24,8 +24,7 @@ static double scs_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, P
 void pfa_setcover_deadline(double t) { scs_cpu_end = t; }
 static int scs_late(void) {   // read every 1024 steps
     if (scs_cpu_end <= 0.0) return 0;
-    struct timespec ts; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-    return ts.tv_sec + 1e-9 * ts.tv_nsec >= scs_cpu_end;
+    return cpu_now() >= scs_cpu_end;
 }
 
 typedef struct {

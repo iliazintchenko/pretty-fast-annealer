@@ -11,13 +11,6 @@
 
 #define CLQ_DRAW 8
 
-static inline uint64_t clq_rand(uint64_t *s) {
-    uint64_t z = (*s += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-}
-
 // both directions of E edges (eu[i], ev[i]) as CSR over V vertices, by counting: off[V + 1], adj[2 E]
 void pfa_clique_csr(int V, int64_t E, const int32_t *eu, const int32_t *ev, int64_t *off, int32_t *adj) {
     memset(off, 0, sizeof(int64_t) * (V + 1));
@@ -78,7 +71,7 @@ int64_t pfa_clique_reduce(int V, const int64_t *off, const int32_t *adj, const i
                 stamp++;
                 for (int j = 0; j < nc; j++) mark[cand[j]] = stamp;
                 for (int d = 0; d < draws; d++) {
-                    int u = nc <= CLQ_DRAW ? cand[d] : cand[clq_rand(&seed) % (uint64_t)nc];
+                    int u = nc <= CLQ_DRAW ? cand[d] : cand[split_next(&seed) % (uint64_t)nc];
                     int64_t s = w[u];
                     for (int64_t k = off[u]; k < off[u + 1]; k++) if (mark[adj[k]] == stamp) s += w[adj[k]];
                     spent += off[u + 1] - off[u];
@@ -196,7 +189,7 @@ static void cw_record(CWalk *R) {
 
 static void cw_restart(CWalk *R) {
     while (R->nc > 0) cw_drop(R, R->C[R->nc - 1]);
-    cw_add(R, (int)(clq_rand(&R->rng) % (uint64_t)R->V));
+    cw_add(R, (int)(split_next(&R->rng) % (uint64_t)R->V));
     R->last = R->step;
 }
 
@@ -208,7 +201,7 @@ void *pfa_cwalk_open(int V, const int64_t *off, const int32_t *adj, const int64_
     R->sum = calloc(V, sizeof(int64_t)); R->tabu = calloc(V, sizeof(int64_t)); R->mark = calloc(V, sizeof(uint32_t));
     for (int v = 0; v < V; v++) { R->pos[v] = -1; R->total += w[v]; }
     R->bw = -1;
-    cw_add(R, (int)(clq_rand(&R->rng) % (uint64_t)V));
+    cw_add(R, (int)(split_next(&R->rng) % (uint64_t)V));
     cw_record(R);
     return R;
 }
@@ -234,9 +227,9 @@ int64_t pfa_cwalk_slice(void *p, uint64_t left) {
         int pick = -1;
         int64_t pv = 0;
         int draws = R->na <= CLQ_SAMPLE ? R->na : CLQ_SAMPLE;
-        int o = R->na > 0 ? (int)(clq_rand(&R->rng) % (uint64_t)R->na) : 0;   // ties go to a drawn first
+        int o = R->na > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->na) : 0;   // ties go to a drawn first
         for (int d = 0; d < draws; d++) {
-            int v = R->na <= CLQ_SAMPLE ? R->addl[(o + d) % R->na] : R->addl[clq_rand(&R->rng) % (uint64_t)R->na];
+            int v = R->na <= CLQ_SAMPLE ? R->addl[(o + d) % R->na] : R->addl[split_next(&R->rng) % (uint64_t)R->na];
             if (R->tabu[v] > st && R->cw + R->w[v] <= R->bw) continue;
             if (pick < 0 || R->w[v] > pv) { pick = v; pv = R->w[v]; }
         }
@@ -244,9 +237,9 @@ int64_t pfa_cwalk_slice(void *p, uint64_t left) {
         int sv = -1, su = -1;
         int64_t sg = INT64_MIN;
         draws = R->ns <= CLQ_SAMPLE ? R->ns : CLQ_SAMPLE;
-        o = R->ns > 0 ? (int)(clq_rand(&R->rng) % (uint64_t)R->ns) : 0;
+        o = R->ns > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->ns) : 0;
         for (int d = 0; d < draws; d++) {
-            int v = R->ns <= CLQ_SAMPLE ? R->swl[(o + d) % R->ns] : R->swl[clq_rand(&R->rng) % (uint64_t)R->ns];
+            int v = R->ns <= CLQ_SAMPLE ? R->swl[(o + d) % R->ns] : R->swl[split_next(&R->rng) % (uint64_t)R->ns];
             int u = (int)(R->csum - R->sum[v]);
             int64_t g = R->w[v] - R->w[u];
             if (R->tabu[v] > st && R->cw + g <= R->bw) continue;
@@ -255,7 +248,7 @@ int64_t pfa_cwalk_slice(void *p, uint64_t left) {
         int du = -1;
         for (int i = 0; i < R->nc; i++) if (du < 0 || R->w[R->C[i]] < R->w[du]) du = R->C[i];
         R->work += R->nc;
-        int64_t tt = CLQ_TABU + (R->ns > 0 ? (int64_t)(clq_rand(&R->rng) % (uint64_t)R->ns) : 0);
+        int64_t tt = CLQ_TABU + (R->ns > 0 ? (int64_t)(split_next(&R->rng) % (uint64_t)R->ns) : 0);
         if (sv >= 0 && (du < 0 || sg > -R->w[du])) {
             cw_drop(R, su); cw_add(R, sv);
             R->tabu[su] = st + tt;
@@ -282,7 +275,7 @@ int pfa_cwalk_take(void *p, const int32_t *x) {
     while (R->nc > 0) cw_drop(R, R->C[R->nc - 1]);
     for (int v = 0; v < R->V; v++) if (!x[v]) cw_add(R, v);
     R->work += R->V;
-    if (R->nc == 0) cw_add(R, (int)(clq_rand(&R->rng) % (uint64_t)R->V));
+    if (R->nc == 0) cw_add(R, (int)(split_next(&R->rng) % (uint64_t)R->V));
     cw_record(R);
     R->last = R->step;
     return 1;

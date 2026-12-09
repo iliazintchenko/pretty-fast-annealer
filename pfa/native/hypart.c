@@ -496,14 +496,6 @@ static void initial(Hyp *H, HG *g, int *part) {
     } else tries(H, g, k, H->lslack, part);
 }
 
-static long cost_of(Hyp *H, const int *part) {
-    HG *g = &H->g0;
-    St s; st_init(&s, g, H->k, part, H->lmax);
-    long c = s.over ? LONG_MAX : s.cost;
-    st_free(&s);
-    return c;
-}
-
 // flow refinement of one pair of blocks (a, b) whose nets cut: a region of a's and b's vertices grown by breadth-first
 // search from the pair's cut nets, each side at most what the other block may take under (1 + alpha eps) ceil(W / k);
 // the rest of a is the source, the rest of b the sink. The nets with pins in the region are Lawler's two nodes and an
@@ -1030,8 +1022,6 @@ int pfa_hp_take(void *h, const int *x, long c) {
     memcpy(H->best, x, sizeof(int) * H->g0.n); H->bc = c;
     return 1;
 }
-
-long pfa_hp_cost(void *h, const int *part) { return cost_of(h, part); }
 
 // the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
 // (flow: 0 none, 1 the finest level, 2 every level but the coarsest; alpha the largest region's scale; at most rounds

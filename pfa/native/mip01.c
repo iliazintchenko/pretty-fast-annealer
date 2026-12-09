@@ -160,8 +160,7 @@ typedef struct {
 static int mp_late(MpS *s, unsigned every) {
     if (s->cpu_end == 0 || s->late) return s->late;
     if (++s->tick % every) return 0;
-    struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
-    s->now = t.tv_sec + 1e-9 * t.tv_nsec;
+    s->now = cpu_now();
     s->late = s->now >= s->cpu_end;
     return s->late;
 }
@@ -1449,8 +1448,8 @@ uint64_t pfa_mip01_slice(void *h, uint64_t until) {
 }
 // the caller's CPU deadline, in process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
 void pfa_mip01_deadline(void *h, double cpu_end) {
-    MpS *s = h; struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
-    s->cpu_end = cpu_end; s->late = 0; s->cpu_start = s->now = t.tv_sec + 1e-9 * t.tv_nsec;
+    MpS *s = h;
+    s->cpu_end = cpu_end; s->late = 0; s->cpu_start = s->now = cpu_now();
 }
 // the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
 // registered best counts as the best (a dive's point not yet registered). Read only.

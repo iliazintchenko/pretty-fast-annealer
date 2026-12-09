@@ -1,7 +1,6 @@
 """cover()'s tests: the search, its greedy starts, the presolve, the region move and phase step, the edge normalisation,
 the exact crossover and the pool, checked against brute force where small. No data. Run: PYTHONPATH=. python3 tests/test_cover.py"""
 import contextlib
-import inspect
 import os
 import random
 
@@ -1013,8 +1012,7 @@ with switched(COVER_POOL_SHARE=float("inf")):
 assert "pool" in c[2], "the upper gate's control: COVER_POOL_SHARE infinite does not make the tree at N* - 1"
 print(f"12i. the upper gate: N* = {N_star}; the single run below, the tree at N*")
 
-# 12j. anneal._pool_step (route()'s and shop()'s) keeps its signature, and both run
-assert list(inspect.signature(anneal._pool_step).parameters) == ["problem", "restarts"], "anneal._pool_step is not route()'s and shop()'s"
+# 12j. route() and shop() (anneal._pool_step's other callers) run
 r = np.random.default_rng(11)
 pts, dem = r.random((26, 2)), np.r_[0, r.integers(1, 4, 25)]
 routes = pfa.route(pts, dem, 6, num_steps=20, seed=3)
@@ -1024,5 +1022,5 @@ mach = np.array([r.permutation(3) for _ in range(4)])
 dur = r.integers(1, 10, (4, 3))
 span, orders = pfa.shop(mach, dur, num_steps=5, seed=3)
 assert span >= int(dur.sum(axis=1).max()) and all(sorted(o) == list(range(4)) for o in orders), f"shop() on 4 x 3: {span}, {orders}"
-print("12j. anneal._pool_step keeps its signature; route() and shop() run")
+print("12j. route() and shop() run")
 print("ok: every test passed")

@@ -107,11 +107,7 @@ typedef struct {
 #define MS_CACHED 131072          // clauses whose state (8 bytes each) fits a 1 MB cache
 #define MS_WORK(S, K, cnt) ((S)->work += MS_W_##K * (uint64_t)(cnt))
 
-#ifdef PFA_MAXSAT_LIBC_RAND   // the certificate build: the C library's generator in the reference's call order
-static inline uint32_t ms_rnd(MS *S, uint32_t n) { (void)S; return (uint32_t)(rand() % n); }
-#else
 static inline uint32_t ms_rnd(MS *S, uint32_t n) { return (uint32_t)(((rng_next(&S->rng) >> 32) * (uint64_t)n) >> 32); }
-#endif
 static inline int ms_coin(MS *S, uint64_t bias) { return ms_rnd(S, 100000000u) < bias; }   // bias in 1e-8
 
 static inline uint32_t ms_var(int32_t lit) { return (uint32_t)lit >> 1; }
@@ -571,9 +567,6 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     S->t0 = wall_now(); S->trace = trace; S->ntrace = ntrace; S->max_flips = (uint64_t)max_flips;
     S->cap_flips = S->max_flips;
     S->rng = (seed << 1) | 1;
-#ifdef PFA_MAXSAT_LIBC_RAND
-    srand((unsigned)seed);
-#endif
     int32_t L = off[m];
     S->pcl = malloc(L * sizeof(int32_t));
     for (int c = 0; c < m; c++) for (int32_t p = off[c]; p < off[c + 1]; p++) S->pcl[p] = c;
@@ -778,34 +771,5 @@ static void ms_close(MS *S) {
     free(S);
 }
 
-// One call: the state built, run and freed. The search runs max_flips flips per try until budget flips in all,
-// `work` units of work after the building (0: no limit), the deadline seconds from the call (0: none), or a feasible
-// assignment of cost at most target. Writes the best assignment to best_out and the first ntrace flipped variables to
-// trace, returns the best cost (-1 if no feasible assignment). stats[8]: flips, tries, the flip of the best, seconds,
-// status, seconds at the best, the work counted, the work at the best. init as in ms_open.
-static int64_t ms_run(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w, const int32_t *occ_order,
-                      long max_flips, long budget, uint64_t work, double seconds, int64_t target, uint64_t seed,
-                      uint8_t *best_out, int32_t *trace, long ntrace, double *stats, const uint8_t *init) {
-    MS *S = ms_open(n, m, nh, off, lits, w, occ_order, max_flips, seed, best_out, trace, ntrace, init, 0, NULL, NULL);
-    ms_go(S, (uint64_t)budget, work > 0 ? S->work + work : UINT64_MAX, seconds > 0 ? S->t0 + seconds : 0, target);
-    if (stats) {   // a try the limit cut counts as a try
-        stats[0] = (double)S->total_flips; stats[1] = (double)(S->tries + ((S->in_try || S->hard) && !ms_hit(S, target))); stats[2] = (double)S->best_flip;
-        stats[3] = wall_now() - S->t0; stats[4] = S->status; stats[5] = S->best_time; stats[6] = (double)S->work; stats[7] = (double)S->best_work;
-    }
-    int64_t best = S->status == 3 ? -1 : (int64_t)S->best_cost;
-    ms_close(S);
-    return best;
-}
 
-int64_t pfa_maxsat_run(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w, const int32_t *occ_order,
-                       long max_flips, long budget, uint64_t work, double seconds, int64_t target, uint64_t seed,
-                       uint8_t *best_out, int32_t *trace, long ntrace, double *stats) {
-    return ms_run(n, m, nh, off, lits, w, occ_order, max_flips, budget, work, seconds, target, seed, best_out, trace, ntrace, stats, NULL);
-}
 
-// The same from a given assignment (init, 0/1 per variable).
-int64_t pfa_maxsat_run_from(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w, const int32_t *occ_order,
-                            long max_flips, long budget, uint64_t work, double seconds, int64_t target, uint64_t seed,
-                            uint8_t *best_out, int32_t *trace, long ntrace, double *stats, const uint8_t *init) {
-    return ms_run(n, m, nh, off, lits, w, occ_order, max_flips, budget, work, seconds, target, seed, best_out, trace, ntrace, stats, init);
-}

@@ -26,7 +26,7 @@ typedef struct {
 } Tour;
 
 // The distance between cities i and j, with TSPLIB's rounding on request: for tours, their fold and alpha-nearness,
-// and for routes; always inlined (inline alone loses it in the route kernel once that is compiled three times)
+// and for routes; always inlined (plain inline is not kept in the route kernel's compiled copies)
 static inline __attribute__((always_inline)) double tour_dist(const double *x, const double *y, int round_mode,
                                                              int i, int j) {
     if (round_mode == 4) return x[(long)i * (y - x) + j];

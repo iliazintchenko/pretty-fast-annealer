@@ -20,7 +20,7 @@ typedef struct {
     Cov S;
     const int64_t *vw;
     int64_t wc, best;                // the weight of C; the best cover's weight
-    int target_done, done;
+    int done;
     int64_t target;
     long best_step;
     int *best_out, *added, na;       // the additions of the current step
@@ -219,7 +219,7 @@ uint64_t pfa_wcover_step_work(const WCovRun *R) { return pfa_cover_step_work((co
 #define WRED_SIMP 16
 #define WRED_DOM 64
 typedef struct {
-    int V, n, nmax, *pool; int64_t np, pcap, *st; int *ln, *cp;
+    int V, n, *pool; int64_t np, pcap, *st; int *ln, *cp;
     int *deg, *q, nq, *fold, nf, *taken, nt, k, *ids, *at, *mark, stamp, *buf; int64_t ke, *w, *wn;
     char *alive, *inq; int *ku, *kv, *aux; int64_t naux, caux;   // aux: the transfers' neighbours
 } WRed;
@@ -267,7 +267,7 @@ static int c_ok_clique(WRed *M, int v, const int *nb, int j, int s) {
 void *pfa_wmis_reduce(int V, int E, const int *eu, const int *ev, const int64_t *vw, int64_t *counts) {
     WRed *M = calloc(1, sizeof *M);
     int nmax = V + V / 2 + 2;
-    M->V = V; M->n = V; M->nmax = nmax;
+    M->V = V; M->n = V;
     M->st = malloc(nmax * sizeof(int64_t)); M->ln = calloc(nmax, sizeof(int)); M->cp = calloc(nmax, sizeof(int));
     M->deg = calloc(nmax, sizeof(int)); M->w = calloc(nmax, sizeof(int64_t)); M->wn = calloc(nmax, sizeof(int64_t));
     M->alive = calloc(nmax, 1); M->inq = calloc(nmax, 1); M->q = malloc(nmax * sizeof(int));

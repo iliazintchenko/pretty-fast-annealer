@@ -147,35 +147,3 @@ long pfa_colour_fresh(int V, int k, const int *off, const int *nbr, int *pop_, l
 #define COL_PATIENCE 10
 int pfa_colour_patience(void) { return COL_PATIENCE; }
 
-// The loop with a wall limit: the duet's generations under loop.c until it stalls, the fresh start, again, until a
-// legal colouring, the budget of kernel iterations or the seconds. stats: kernel iterations, generations, best
-// conflicts, seconds, elite swaps, generation of the best, kicks, the length, 0, the length again.
-typedef struct { int V, k; const int *off, *nbr; int *pop; long fit[4]; uint64_t st[6]; long best; int *best_out; double count[3], t0, seconds; } ColRun;
-static uint64_t colrun_clock(void *c) { return (uint64_t)((ColRun *)c)->count[0]; }
-static int colrun_stop(void *c) { ColRun *R = c; return R->best <= 0 || (R->seconds > 0 && wall_now() - R->t0 >= R->seconds); }
-static int colrun_stalled(void *c) { return (int)((ColRun *)c)->st[5]; }
-static double colrun_slice(void *c, uint64_t until) {
-    ColRun *R = c; long b0 = R->best; (void)until;
-    R->best = pfa_colour_gen(R->V, R->k, R->off, R->nbr, R->pop, R->fit, R->st, R->best, R->best_out, R->count);
-    return (double)(b0 - R->best);
-}
-long pfa_colour_run(int V, int k, const int *off, const int *nbr, long budget, double seconds, uint64_t seed,
-                    int *best_out, double *stats) {
-    ColRun R = {V, k, off, nbr, malloc((size_t)4 * V * sizeof(int)), {0}, {0}, 0, best_out, {0, 0, 0}, wall_now(), seconds};
-    R.best = pfa_colour_start(V, k, off, nbr, seed, R.pop, R.fit, R.st, best_out);
-    while (R.best > 0 && R.count[0] < (double)budget && !(seconds > 0 && wall_now() - R.t0 >= seconds)) {
-        LoopMove m; Loop Lp;
-        memset(&m, 0, sizeof m);
-        m.name = "duet"; m.ctx = &R; m.slice = colrun_slice; m.stalled = colrun_stalled;
-        loop_init(&Lp, colrun_clock, colrun_stop, &R, 1.0, (uint64_t)budget, &m, 1);
-        Lp.patience = COL_PATIENCE; Lp.giveup = 1; Lp.midstop = 1;
-        if (loop_run(&Lp) != LOOP_STALLED || R.best <= 0 || R.count[0] >= (double)budget) break;
-        R.best = pfa_colour_fresh(V, k, off, nbr, R.pop, R.fit, R.st, R.best, best_out, R.count);
-    }
-    if (stats) {
-        stats[0] = R.count[0]; stats[1] = (double)R.st[1]; stats[2] = (double)R.best; stats[3] = wall_now() - R.t0; stats[4] = R.count[1];
-        stats[5] = (double)R.st[4]; stats[6] = R.count[2]; stats[7] = (double)R.st[3]; stats[8] = 0; stats[9] = R.st[1] ? (double)R.st[3] : 0;
-    }
-    free(R.pop);
-    return R.best;
-}

@@ -270,8 +270,6 @@ void pfa_ttp_free(void *h) {
     free(P->mark); free(P->list); free(P);
 }
 
-long pfa_ttp_work(void *h) { return ((Ttp *)h)->work; }
-
 double pfa_ttp_best(void *h, int *out) {
     Ttp *P = h;
     memcpy(out, P->bS, sizeof(int) * P->n * P->R);
@@ -283,26 +281,6 @@ void pfa_ttp_books(void *h, int64_t *out) {
     Ttp *P = h;
     out[0] = P->moves; out[1] = P->acc; out[2] = P->cycles; out[3] = P->folds; out[4] = P->fold_falls; out[5] = P->work;
     out[6] = (int64_t)P->lam;
-}
-
-// anneal for about `left` work: cycles of cyc moves from T0 to T1, each from the walk's best; a cycle without a lower
-// best doubles the next one's length
-long pfa_ttp_slice(void *h, long left) {
-    Ttp *P = h;
-    const long w0 = P->work;
-    const double lr = log(P->T1 / P->T0);
-    while (P->work - w0 < left) {
-        if (P->at >= P->cyc) {
-            const double b = P->bt + P->big * P->bv;
-            if (b >= P->cb - 1e-9 && P->cyc < (1L << 30)) P->cyc *= 2;
-            P->cb = b;
-            P->cycles++; P->at = 0;
-            memcpy(P->S, P->bS, sizeof(int) * P->n * P->R); ttp_sums(P);
-        }
-        const long end = P->at + 64 < P->cyc ? P->at + 64 : P->cyc;
-        for (; P->at < end; P->at++) ttp_step(P, P->T0 * exp(lr * (double)P->at / (double)P->cyc));
-    }
-    return P->work - w0;
 }
 
 // anneal for about `left` work on the budget's schedule: the temperature T0 (T1 / T0)^f, f running from f0 to f1 (the
@@ -321,50 +299,3 @@ long pfa_ttp_anneal(void *h, long left, double f0, double f1) {
     return P->work - w0;
 }
 
-// the fold of the walk's best with another schedule (the run's best): each pair whose first meeting the other holds at
-// the other team's venue is offered swap homes in a random order, kept when the penalised travel does not rise. The
-// walk goes on from the folded schedule when it is below the walk's best, else from where it was. Returns 1 then.
-int pfa_ttp_fold(void *h, const int *other) {
-    Ttp *P = h;
-    const int n = P->n, R = P->R;
-    const long NR = (long)n * R;
-    int *pairs = malloc(sizeof(int) * n * n), *keep = malloc(sizeof(int) * NR), np = 0;
-    memcpy(keep, P->S, sizeof(int) * NR);
-    memcpy(P->S, P->bS, sizeof(int) * NR); ttp_sums(P);
-    for (int i = 0; i < n; i++) {
-        const int *s = P->S + (long)i * R, *o = other + (long)i * R;
-        for (int j = i + 1; j < n; j++) {
-            int fs = 0, fo = 0;
-            for (int r = 0; r < R; r++) if (TP_ABS(s[r]) == j + 1) { fs = s[r] > 0; break; }
-            for (int r = 0; r < R; r++) if (TP_ABS(o[r]) == j + 1) { fo = o[r] > 0; break; }
-            if (fs != fo) pairs[np++] = i * n + j;
-        }
-    }
-    P->work += NR * n;
-    rng_shuffle(&P->rng, pairs, np);
-    const double b0 = P->bt + P->big * P->bv;
-    for (int q = 0; q < np; q++) {
-        int a[5] = {0, pairs[q] / n, pairs[q] % n, 0, 0};
-        ttp_apply(P, a);
-        double dt; int dv;
-        ttp_price(P, &dt, &dv);
-        if (dt + P->lam * dv <= 1e-9) { ttp_untouch(P, 0); P->travel += dt; P->viol += dv; ttp_keep(P); }
-        else { ttp_untouch(P, 1); ttp_apply(P, a); ttp_untouch(P, 0); }
-    }
-    P->folds++;
-    const int fell = P->bt + P->big * P->bv < b0;
-    if (fell) P->fold_falls++;
-    else { memcpy(P->S, keep, sizeof(int) * NR); ttp_sums(P); }
-    free(pairs); free(keep);
-    return fell;
-}
-
-// cur <- x when x's best-order energy s is below the walk's best
-int pfa_ttp_take(void *h, const int *x, double s) {
-    Ttp *P = h;
-    if (s >= P->bt + P->big * P->bv) return 0;
-    memcpy(P->S, x, sizeof(int) * P->n * P->R); ttp_sums(P);
-    P->bv = P->viol; P->bt = P->travel; memcpy(P->bS, P->S, sizeof(int) * P->n * P->R);
-    P->at = 0;
-    return 1;
-}

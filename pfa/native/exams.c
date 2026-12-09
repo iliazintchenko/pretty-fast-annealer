@@ -23,7 +23,7 @@ void pfa_ex_weigh(int on) { ex_weigh = on; }
 typedef struct {
     Tc c;                                // the walk (c.mix: the Kempe chain's share)
     int E, P, R, ND, G;
-    const int *size, *dur, *dcl, *pday, *pdur, *ppen, *rcap, *rpen;
+    const int *size, *dur, *dcl, *pdur, *ppen, *rcap, *rpen;
     const int *adj_off, *adj, *adjw, *hc_off, *hc_oth, *hc_typ, *g_of, *g_off, *g_mem;
     const unsigned char *excl, *large;
     int wfl, nlast, wnmd;
@@ -321,7 +321,7 @@ static EX *ex_make(int E, int P, int R, int ND, int G, const int *size, const in
                    const int *g_mem, const unsigned char *excl, const unsigned char *large, const int *w) {
     EX *S = calloc(1, sizeof(EX));
     S->E = E; S->P = P; S->R = R; S->ND = ND; S->G = G;
-    S->size = size; S->dur = dur; S->dcl = dcl; S->pday = pday; S->pdur = pdur; S->ppen = ppen; S->rcap = rcap; S->rpen = rpen;
+    S->size = size; S->dur = dur; S->dcl = dcl; S->pdur = pdur; S->ppen = ppen; S->rcap = rcap; S->rpen = rpen;
     S->adj_off = adj_off; S->adj = adj; S->adjw = adjw; S->hc_off = hc_off; S->hc_oth = hc_oth; S->hc_typ = hc_typ;
     S->g_of = g_of; S->g_off = g_off; S->g_mem = g_mem; S->excl = excl; S->large = large;
     S->wnmd = w[3]; S->wfl = w[4]; S->nlast = w[5];

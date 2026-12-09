@@ -31,13 +31,6 @@ typedef struct {
 
 #define KP_BITS 30000
 
-static inline uint64_t kp_rand(uint64_t *s) {
-    uint64_t z = (*s += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-}
-
 static int kp_adj(KPlex *R, int u, int v) {
     if (R->bits) return (R->bits[(int64_t)u * R->words + (v >> 6)] >> (v & 63)) & 1;
     int64_t lo = R->off[u], hi = R->off[u + 1] - 1;   // the lists are sorted
@@ -83,7 +76,7 @@ static void kp_sets(KPlex *R) {
         for (int i = 0; i < R->nc; i++) { int c = R->S[i];
             for (int64_t q = R->off[c]; q < R->off[c + 1]; q++) { int v = R->adj[q]; if (R->pos[v] < 0 && R->mark[v] != R->stamp) { R->mark[v] = R->stamp; R->cand[nca++] = v; } }
             R->work += R->off[c + 1] - R->off[c]; }
-        for (int d = 0; d < KP_SAMPLE; d++) { int v = (int)(kp_rand(&R->rng) % (uint64_t)R->V); if (R->pos[v] < 0 && R->mark[v] != R->stamp) { R->mark[v] = R->stamp; R->cand[nca++] = v; } }
+        for (int d = 0; d < KP_SAMPLE; d++) { int v = (int)(split_next(&R->rng) % (uint64_t)R->V); if (R->pos[v] < 0 && R->mark[v] != R->stamp) { R->mark[v] = R->stamp; R->cand[nca++] = v; } }
     } else {
         int low[64], nl = 0, kk = R->k < 64 ? R->k : 64;
         for (int i = 0; i < R->nc; i++) {   // the kk members of least degree
@@ -113,7 +106,7 @@ static void kp_record(KPlex *R) {
 
 static void kp_restart(KPlex *R) {
     while (R->nc > 0) kp_drop(R, R->S[R->nc - 1]);
-    kp_add(R, (int)(kp_rand(&R->rng) % (uint64_t)R->V));
+    kp_add(R, (int)(split_next(&R->rng) % (uint64_t)R->V));
     R->last = R->step;
 }
 
@@ -130,7 +123,7 @@ void *pfa_kp_open(int V, int k, const int64_t *off, const int32_t *adj, uint64_t
     R->sat = malloc(sizeof(int) * V); R->cand = malloc(sizeof(int) * (V + KP_SAMPLE));
     R->tabu = calloc(V, sizeof(int64_t)); R->mark = calloc(V, sizeof(uint32_t));
     for (int v = 0; v < V; v++) R->pos[v] = -1;
-    kp_add(R, (int)(kp_rand(&R->rng) % (uint64_t)V));
+    kp_add(R, (int)(split_next(&R->rng) % (uint64_t)V));
     kp_record(R);
     return R;
 }
@@ -154,17 +147,17 @@ int64_t pfa_kp_slice(void *p, uint64_t left) {
         kp_sets(R);
         int64_t st = (int64_t)R->step;
         int pick = -1, pc = -1;
-        int draws = R->na <= KP_SAMPLE ? R->na : KP_SAMPLE, o = R->na > 0 ? (int)(kp_rand(&R->rng) % (uint64_t)R->na) : 0;
+        int draws = R->na <= KP_SAMPLE ? R->na : KP_SAMPLE, o = R->na > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->na) : 0;
         for (int d = 0; d < draws; d++) {
-            int v = R->na <= KP_SAMPLE ? R->addl[(o + d) % R->na] : R->addl[kp_rand(&R->rng) % (uint64_t)R->na];
+            int v = R->na <= KP_SAMPLE ? R->addl[(o + d) % R->na] : R->addl[split_next(&R->rng) % (uint64_t)R->na];
             if (R->tabu[v] > st && R->nc + 1 <= R->nbest) continue;
             if (R->cnt[v] > pc) { pick = v; pc = R->cnt[v]; }
         }
         if (pick >= 0) { kp_add(R, pick); kp_record(R); continue; }
         int sv = -1, su = -1, sc = -1;   // a swap: v in for one member it misses, kept when S stays a k-plex
-        draws = R->ns <= KP_SAMPLE ? R->ns : KP_SAMPLE; o = R->ns > 0 ? (int)(kp_rand(&R->rng) % (uint64_t)R->ns) : 0;
+        draws = R->ns <= KP_SAMPLE ? R->ns : KP_SAMPLE; o = R->ns > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->ns) : 0;
         for (int d = 0; d < draws && sv < 0; d++) {
-            int v = R->ns <= KP_SAMPLE ? R->swl[(o + d) % R->ns] : R->swl[kp_rand(&R->rng) % (uint64_t)R->ns];
+            int v = R->ns <= KP_SAMPLE ? R->swl[(o + d) % R->ns] : R->swl[split_next(&R->rng) % (uint64_t)R->ns];
             if (R->tabu[v] > st) continue;
             int nm = 0;
             for (int i = 0; i < R->nc && nm <= R->k; i++) if (!kp_adj(R, R->S[i], v)) miss[nm++] = R->S[i];
@@ -177,7 +170,7 @@ int64_t pfa_kp_slice(void *p, uint64_t left) {
                 if (ok && R->cnt[v] > sc) { sc = R->cnt[v]; sv = v; su = u; }
             }
         }
-        int64_t tt = KP_TABU + (R->ns > 0 ? (int64_t)(kp_rand(&R->rng) % (uint64_t)R->ns) : 0);
+        int64_t tt = KP_TABU + (R->ns > 0 ? (int64_t)(split_next(&R->rng) % (uint64_t)R->ns) : 0);
         if (sv >= 0) {
             kp_drop(R, su); kp_add(R, sv);
             R->tabu[su] = st + tt;
@@ -185,7 +178,7 @@ int64_t pfa_kp_slice(void *p, uint64_t left) {
             continue;
         }
         int du = -1, dm = -1;   // a drop: the member of most misses, ties to a drawn first
-        o = R->nc > 0 ? (int)(kp_rand(&R->rng) % (uint64_t)R->nc) : 0;
+        o = R->nc > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->nc) : 0;
         for (int i = 0; i < R->nc; i++) { int u = R->S[(o + i) % R->nc], m = R->nc - 1 - R->cnt[u]; if (m > dm) { dm = m; du = u; } }
         R->work += R->nc;
         if (du >= 0) { kp_drop(R, du); R->tabu[du] = st + tt; }
@@ -200,18 +193,6 @@ void pfa_kp_best(void *p, int32_t *x) {
     KPlex *R = p;
     memset(x, 0, sizeof(int32_t) * R->V);
     for (int i = 0; i < R->nbest; i++) x[R->best[i]] = 1;
-}
-
-// moves the walk to the k-plex {v : x[v] = 1}; returns 1
-int pfa_kp_take(void *p, const int32_t *x) {
-    KPlex *R = p;
-    while (R->nc > 0) kp_drop(R, R->S[R->nc - 1]);
-    for (int v = 0; v < R->V; v++) if (x[v]) kp_add(R, v);
-    R->work += R->V;
-    if (R->nc == 0) kp_add(R, (int)(kp_rand(&R->rng) % (uint64_t)R->V));
-    kp_record(R);
-    R->last = R->step;
-    return 1;
 }
 
 // Reductions: greedy k-plexes from the `starts` vertices of highest core number (each grown by the addable vertex of

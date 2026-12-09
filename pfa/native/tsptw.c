@@ -34,8 +34,7 @@ typedef struct {
 static int tw_late(Tw *T) {   // past the deadline (sticky); the clock read once every TW_TICK calls
     if (T->late) return 1;
     if (T->cpu_end <= 0.0 || ++T->tick % TW_TICK) return 0;
-    struct timespec ts; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-    return T->late = ts.tv_sec + 1e-9 * ts.tv_nsec >= T->cpu_end;
+    return T->late = cpu_now() >= T->cpu_end;
 }
 
 #define TW_D(i, j) T->C[(long)(i) * T->n + (j)]

@@ -217,7 +217,7 @@ static int fj_new_pred(const Fj *F, const FjMove *M) {
 }
 
 // The tabu search (shop_search's rules): the best non-tabu move by its estimate, ties drawn, aspiration below the best,
-// a random move every shop_kick iterations without a new best or when every move is tabu, tenure in [L, 1.5 L]. The
+// a random move every SHOP_KICK iterations without a new best or when every move is tabu, tenure in [L, 1.5 L]. The
 // tabu attribute: x leaving machine k after operation a forbids x to stand on k right after a again (tab[x, a], or
 // tab[x, N + k] for first place), until an iteration of the relink's count, kept across searches. Resumable between
 // iterations at a clock count.
@@ -260,7 +260,7 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
                 if (pick < 0 || M->est < bestest) { pick = i; bestest = M->est; ties = 1; }
                 else if (M->est == bestest && rng_below(&X->rng, ++ties) == 0) pick = i;
             }
-            if (!admissible || (shop_kick && X->since > 0 && X->since % shop_kick == 0)) {
+            if (!admissible || (X->since > 0 && X->since % SHOP_KICK == 0)) {
                 int live = 0;
                 for (int i = 0; i < nm; i++) if (X->moves[i].est != 0x7fffffff && rng_below(&X->rng, ++live) == 0) pick = i;
                 if (!live) return 1;

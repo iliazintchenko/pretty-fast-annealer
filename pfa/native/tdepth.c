@@ -16,9 +16,7 @@
 #include <time.h>
 #include "common.c"
 
-#ifndef TDP_PIECE
 #define TDP_PIECE 0.125   // pendant pieces of at most this share of a part are built after the rest
-#endif
 
 typedef struct {
     int n;
@@ -52,8 +50,7 @@ static int dp_late(Dp *D) {
     if (D->late) return 1;
     if (D->work >= D->wcap) return D->late = 1;
     if (D->cpu_end == 0) return 0;
-    struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
-    return D->late = t.tv_sec + 1e-9 * t.tv_nsec >= D->cpu_end;
+    return D->late = cpu_now() >= D->cpu_end;
 }
 
 // BFS within the vertices stamped `in`, skipping x, from s: q gets the order, dist the levels; returns the count

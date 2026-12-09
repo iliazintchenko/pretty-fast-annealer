@@ -88,8 +88,7 @@ static int td_late(Td *W) {
     if (W->late) return 1;
     if (W->work >= W->wcap) return W->late = 1;
     if (W->cpu_end == 0) return 0;
-    struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
-    return W->late = t.tv_sec + 1e-9 * t.tv_nsec >= W->cpu_end;
+    return W->late = cpu_now() >= W->cpu_end;
 }
 
 // v eliminated: its live neighbours made a clique; returns its degree then

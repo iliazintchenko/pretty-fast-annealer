@@ -864,4 +864,3 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
     cd_probe_free(S);
     return ok;
 }
-int pfa_cd_propagate(CD *S, const int32_t *assume, int nassume, uint8_t *val_out) { return cd_propagate_until(S, assume, nassume, val_out, UINT64_MAX); }

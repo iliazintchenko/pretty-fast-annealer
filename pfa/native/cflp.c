@@ -80,7 +80,8 @@ static void cf_pick(Cf *u, unsigned char *op, long tot) {
     while (capo < tot) { int i = rng_mod(&u->rs, n); if (!op[i]) { op[i] = 1; capo += u->s[i]; } }   // the capacity made to cover the demand
     free(as);
 }
-// A start: cf_pick's open set; the customers, largest demand first, each to its cheapest open facility with room, else its cheapest open one.
+// A start: cf_pick's open set; the customers, largest demand first, each to its cheapest open facility with room, else
+// its cheapest open one.
 static void cf_random(Cf *u) {
     int n = u->n, m = u->m; unsigned char *op = calloc(n, 1); long tot = 0; int *ix = malloc(sizeof(int) * m), *a = malloc(sizeof(int) * m);
     long *L = calloc(n, sizeof(long));
@@ -119,7 +120,6 @@ void *pfa_cflp_new(int n, int m, const long *f, const long *s, const long *d, co
 void pfa_cflp_free(void *h) { Cf *u = h; free(u->a); free(u->ba); free(u->nx); free(u->pv); free(u->cnt); free(u->hd); free(u->load); free(u->ftabu); free(u->tabu); free(u->lj); free(u->li); free(u->sj); free(u->si); free(u); }
 long pfa_cflp_work(void *h) { return ((Cf *)h)->work; }
 long pfa_cflp_best(void *h, int *out) { Cf *u = h; if (out && u->best < CF_BIG) memcpy(out, u->ba, sizeof(int) * u->m); return u->best; }
-void pfa_cflp_books(void *h, double *out) { Cf *u = h; out[0] = (double)u->step; out[1] = (double)u->work; out[2] = u->P; out[3] = (double)u->O; }
 void pfa_cflp_stop(void *h, long until) { ((Cf *)h)->stop = until; }
 void pfa_cflp_load(void *h, const int *a) {   // an assignment loaded and made the walk's best if feasible; tabu cleared
     Cf *u = h; cf_load(u, a); u->best = CF_BIG; cf_keep(u);
@@ -365,8 +365,8 @@ void pfa_cflms_load(void *h, const unsigned char *open) {   // an open set (capa
     M->cost = M->best = ms_eval(M, M->open); memcpy(M->bopen, M->open, n); memset(M->ftabu, 0, sizeof(int) * n); M->step = 0;
 }
 void pfa_cflms_random(void *h) {   // cf_pick's open set
-    Ms *M = h; Cf *u = M->u; int n = u->n; unsigned char *o = calloc(n, 1); long capo = 0;
-    (void)capo; cf_pick(u, o, M->tot); pfa_cflms_load(h, o); free(o);
+    Ms *M = h; Cf *u = M->u; int n = u->n; unsigned char *o = calloc(n, 1);
+    cf_pick(u, o, M->tot); pfa_cflms_load(h, o); free(o);
 }
 long pfa_cflms_work(void *h) { return ((Ms *)h)->u->work; }
 double pfa_cflms_best(void *h, unsigned char *out) { Ms *M = h; if (out) memcpy(out, M->bopen, M->u->n); return M->best; }
@@ -419,19 +419,18 @@ double pfa_cflms_descend(void *h, int stall, int cap) {
     while (M->step - last < stall && M->step - s0 < cap && !CF_STOPPED(M->u)) { ms_step(M); if (M->best < b - 1e-9) { b = M->best; last = M->step; } }
     return b;
 }
-void pfa_cflms_stop(void *h, long until) { ((Ms *)h)->u->stop = until; }
 int pfa_cflms_kick(void *h, int kmin, int kmax) {   // L random flips that keep the capacity, then the walk's best reset to the result
     Ms *M = h; Cf *u = M->u; int n = u->n, len = kmin + rng_mod(&u->rs, kmax - kmin + 1);
     for (int t = 0; t < len; t++) { int i = rng_mod(&u->rs, n); if (M->open[i] && M->capo - u->s[i] < M->tot) continue; M->open[i] ^= 1; M->capo += M->open[i] ? u->s[i] : -u->s[i]; }
     M->cost = M->best = ms_eval(M, M->open); memcpy(M->bopen, M->open, n); memset(M->ftabu, 0, sizeof(int) * n); M->step = 0; return len;
 }
-// The LP (y_i in [0, 1], x_ij <= y_i, sum_j d_j x_ij <= s_i y_i, sum_i x_ij = 1) as its Lagrangian dual: the
-// assignment rows relaxed at prices u_j, each facility is a continuous knapsack (customers with c_ij - u_j < 0 by that
-// over d_j, filled to s_i), v_i = f_i + its value, L(u) = sum u + sum over free facilities of min(0, v_i) + sum over
-// facilities fixed open of v_i; its maximum is the LP bound. The volume algorithm: from the best prices a step along
-// the subgradient of the averaged primal (x-bar, y-bar: each solution weighted 0.1 into them) toward 1 per cent above
-// the best L (or toward a cost reached), its scale up 1.1 on a rise, down 0.66 after 20 steps without. The dive fixes facilities open or closed
-// by y-bar and solves again from the best prices. pfa_cflg_*().
+// The LP (y_i in [0, 1], x_ij <= y_i, sum_j d_j x_ij <= s_i y_i, sum_i x_ij = 1) as its Lagrangian dual: the assignment
+// rows relaxed at prices u_j, each facility is a continuous knapsack (customers with c_ij - u_j < 0 by that over d_j,
+// filled to s_i), v_i = f_i + its value, L(u) = sum u + sum over free facilities of min(0, v_i) + sum over facilities
+// fixed open of v_i; its maximum is the LP bound. The volume algorithm: from the best prices a step along the
+// subgradient of the averaged primal (x-bar, y-bar: each solution weighted 0.1 into them) toward 1 per cent above the
+// best L (or toward a cost reached), its scale up 1.1 on a rise, down 0.66 after 20 steps without. The dive fixes
+// facilities open or closed by y-bar and solves again from the best prices. pfa_cflg_*().
 typedef struct {
     int n, m; const long *f, *s, *d, *c;
     double *u, *ub, *x, *xb, *yb, *v, *vb, *g, *it; int *ix; unsigned char *fix; double best, D, cap; long work;
@@ -524,7 +523,8 @@ void pfa_cflg_read(void *h, double *out) { Lg *L = h; int n = L->n; memcpy(out, 
 // A dive from the current prices: each round, `iters` volume steps, then the free facilities with y-bar >= hi fixed
 // open, those <= lo closed while the capacity not closed covers the demand; when none is, one drawn among the `top`
 // free ones of largest y-bar opened. Until every facility is fixed or the open capacity covers the demand and every
-// free y-bar is below lo. open: 1 on the facilities fixed open (then by y-bar while the capacity is short). Returns the rounds.
+// free y-bar is below lo. open: 1 on the facilities fixed open (then by y-bar while the capacity is short). Returns the
+// rounds.
 int pfa_cflg_dive(void *h, int iters, double ub, double lo, double hi, int top, uint64_t seed, unsigned char *open) {
     Lg *L = h; size_t n = (size_t)L->n; int rounds = 0; uint64_t rs = seed * 0x9E3779B97F4A7C15ULL + 3; if (!rs) rs = 1;
     double *u0 = malloc(sizeof(double) * L->m); memcpy(u0, L->ub, sizeof(double) * L->m);

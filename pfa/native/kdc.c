@@ -44,13 +44,6 @@ typedef struct {
     uint64_t rng, work, step, last, restarts, stall;
 } KDC;
 
-static inline uint64_t kd_rand(uint64_t *s) {
-    uint64_t z = (*s += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-}
-
 static int kd_adj(KDC *R, int u, int v) {
     if (R->bits) return (R->bits[(int64_t)u * R->words + (v >> 6)] >> (v & 63)) & 1;
     int64_t lo = R->off[u], hi = R->off[u + 1] - 1;   // the lists are sorted
@@ -84,7 +77,7 @@ static void kd_sets(KDC *R) {
         for (int i = 0; i < R->nc; i++) { int c = R->S[i];
             for (int64_t q = R->off[c]; q < R->off[c + 1]; q++) { int v = R->adj[q]; if (R->pos[v] < 0 && R->mark[v] != R->stamp) { R->mark[v] = R->stamp; R->cand[nca++] = v; } }
             R->work += R->off[c + 1] - R->off[c]; }
-        for (int d = 0; d < KD_SAMPLE; d++) { int v = (int)(kd_rand(&R->rng) % (uint64_t)R->V); if (R->pos[v] < 0 && R->mark[v] != R->stamp) { R->mark[v] = R->stamp; R->cand[nca++] = v; } }
+        for (int d = 0; d < KD_SAMPLE; d++) { int v = (int)(split_next(&R->rng) % (uint64_t)R->V); if (R->pos[v] < 0 && R->mark[v] != R->stamp) { R->mark[v] = R->stamp; R->cand[nca++] = v; } }
     } else {
         int low[64], nl = 0;
         int64_t sum = 0;
@@ -151,13 +144,13 @@ static void kd_record(KDC *R) {
 static void kd_restart(KDC *R) {
     while (R->nc > 0) kd_drop(R, R->S[R->nc - 1]);
     if (++R->restarts & 1) {
-        for (int i = 0; i < R->nbest; i++) { int v = R->best[i]; if (R->adeg[v] >= 0 && (kd_rand(&R->rng) & 1)) kd_add(R, v); }
+        for (int i = 0; i < R->nbest; i++) { int v = R->best[i]; if (R->adeg[v] >= 0 && (split_next(&R->rng) & 1)) kd_add(R, v); }
         if (R->nc > 0) { R->last = R->step; return; }
     }
-    int v = (int)(kd_rand(&R->rng) % (uint64_t)R->V);
+    int v = (int)(split_next(&R->rng) % (uint64_t)R->V);
     if (R->nlive > 0) {
-        v = R->live[kd_rand(&R->rng) % (uint64_t)R->nlive];
-        for (int d = 1; d < KD_DRAWS; d++) { int u = R->live[kd_rand(&R->rng) % (uint64_t)R->nlive]; if (R->adeg[u] > R->adeg[v]) v = u; }
+        v = R->live[split_next(&R->rng) % (uint64_t)R->nlive];
+        for (int d = 1; d < KD_DRAWS; d++) { int u = R->live[split_next(&R->rng) % (uint64_t)R->nlive]; if (R->adeg[u] > R->adeg[v]) v = u; }
     }
     kd_add(R, v);
     R->last = R->step;
@@ -179,7 +172,7 @@ void *pfa_kd_open(int V, const int64_t *kb, const int64_t *off, const int32_t *a
     R->tabu = calloc(V, sizeof(int64_t)); R->mark = calloc(V, sizeof(uint32_t));
     R->live = malloc(sizeof(int) * V); R->adeg = malloc(sizeof(int) * V); R->nlive = V;
     for (int v = 0; v < V; v++) { R->pos[v] = -1; R->live[v] = v; R->adeg[v] = (int)(off[v + 1] - off[v]); }
-    kd_add(R, (int)(kd_rand(&R->rng) % (uint64_t)V));
+    kd_add(R, (int)(split_next(&R->rng) % (uint64_t)V));
     kd_record(R);
     return R;
 }
@@ -202,9 +195,9 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
         kd_sets(R);
         int64_t st = (int64_t)R->step;
         int pick = -1, pc = -1;
-        int draws = R->na <= KD_SAMPLE ? R->na : KD_SAMPLE, o = R->na > 0 ? (int)(kd_rand(&R->rng) % (uint64_t)R->na) : 0;
+        int draws = R->na <= KD_SAMPLE ? R->na : KD_SAMPLE, o = R->na > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->na) : 0;
         for (int d = 0; d < draws; d++) {
-            int v = R->na <= KD_SAMPLE ? R->addl[(o + d) % R->na] : R->addl[kd_rand(&R->rng) % (uint64_t)R->na];
+            int v = R->na <= KD_SAMPLE ? R->addl[(o + d) % R->na] : R->addl[split_next(&R->rng) % (uint64_t)R->na];
             if (R->tabu[v] > st && R->nc + 1 <= R->nbest) continue;
             if (R->cnt[v] > pc) { pick = v; pc = R->cnt[v]; }
         }
@@ -226,14 +219,14 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
             for (int i = 0; i < R->nc; i++) { int m = R->nc - 1 - R->cnt[R->S[i]]; if (m > mu) mu = m; }
         }
         R->work += R->nc;
-        int sv = -1, su = -1, nt = 0, *top = R->cand, r = R->nc > 0 ? (int)(kd_rand(&R->rng) % (uint64_t)R->nc) : 0;
+        int sv = -1, su = -1, nt = 0, *top = R->cand, r = R->nc > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->nc) : 0;
         int64_t sm = INT64_MAX;
         for (int i = 0; i < R->nc; i++) {
             int w = R->S[(r + i) % R->nc];
             if (R->nc - 1 - R->cnt[w] >= mu - 1 && (free_tabu || R->tabu[w] <= st)) top[nt++] = w;
         }
         R->work += R->nc;
-        o = R->ns > 0 ? (int)(kd_rand(&R->rng) % (uint64_t)R->ns) : 0;
+        o = R->ns > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->ns) : 0;
         for (int d = 0; d < R->ns; d++) {   // every candidate, priced against the members freeing at least mu - 1
             int v = R->swl[(o + d) % R->ns];
             int mv = R->nc - R->cnt[v], u = -1, free_ = -1, i = 0;
@@ -247,7 +240,7 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
             if ((R->tabu[v] > st && !(ok && R->nc > R->nbest)) || (!ok && R->nc <= R->nbest)) continue;
             if (after < sm) { sm = after; sv = v; su = u; }
         }
-        int64_t tt = KD_TABU + (int64_t)(kd_rand(&R->rng) % (KD_TABU + 1));
+        int64_t tt = KD_TABU + (int64_t)(split_next(&R->rng) % (KD_TABU + 1));
         if (sv >= 0) {
             kd_drop(R, su); kd_add(R, sv);
             R->tabu[su] = st + tt; R->tabu[sv] = st + KD_TABU;
@@ -255,7 +248,7 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
             continue;
         }
         int du = -1, dm = -1;   // a drop: the member of most misses, ties to a drawn first
-        o = R->nc > 0 ? (int)(kd_rand(&R->rng) % (uint64_t)R->nc) : 0;
+        o = R->nc > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->nc) : 0;
         for (int i = 0; i < R->nc; i++) { int u = R->S[(o + i) % R->nc], m = R->nc - 1 - R->cnt[u]; if (m > dm) { dm = m; du = u; } }
         R->work += R->nc;
         if (du >= 0) { kd_drop(R, du); R->tabu[du] = st + tt; }

@@ -300,7 +300,7 @@ static void pr_drop(PS *S, const unsigned char *out) {
     }
 }
 
-static void pr_shuffle(int *a, int n, uint64_t *rng) { for (int i = n - 1; i > 0; i--) { int j = (int)((rng_next(rng) >> 33) % (uint64_t)(i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; } }
+static void pr_shuffle(int *a, int n, uint64_t *rng) { for (int i = n - 1; i > 0; i--) { int j = rng_mod(rng, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }
 
 // `restarts` restarts of the loop (as pfa_route_loop's, whose arguments these follow). demand per customer (0-based,
 // signed); sib per customer (0-based: a pickup's delivery, or minus one minus a delivery's pickup). par: target share,
@@ -355,7 +355,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         for (int i = 0; i < PT; i++) { was[i] = plen[i]; used[i] = 0; }
 #define PCOST(i) ((i) < PT ? plen[i] : ilen[(i) - PT] + lam * iex[(i) - PT] + mu * itw[(i) - PT])
 #define PMEM(i) ((i) < PT ? pool + (long)(i) * n : ipool + (long)((i) - PT) * n)
-#define PICK(o) { int pick = (int)((rng_next(&rng) >> 33) % (uint64_t)all); for (int i = 0; i < PT + PI; i++) if (PCOST(i) < INFINITY && pick-- == 0) { o = i; break; } }
+#define PICK(o) { int pick = rng_mod(&rng, all); for (int i = 0; i < PT + PI; i++) if (PCOST(i) < INFINITY && pick-- == 0) { o = i; break; } }
         if (filled) {
             PICK(j); { int alt = j; PICK(alt); if (PCOST(alt) < PCOST(j)) j = alt; }
             if (all >= 2) { do { PICK(j2); int alt = j2; PICK(alt); if (PCOST(alt) < PCOST(j2)) j2 = alt; } while (j2 == j); }
@@ -378,7 +378,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
                 for (int z = 0; z < 3 && v >= 0; z++) if (sh[z] < 0 || S.R[v].len < S.R[sh[z]].len) { int tt = sh[z]; sh[z] = v; v = tt; }
             }
             int k = 0; while (k < 3 && sh[k] >= 0) k++;
-            const int rr = sh[(int)((rng_next(&rng) >> 33) % (uint64_t)k)];
+            const int rr = sh[rng_mod(&rng, k)];
             int nps = 0;
             for (int i = 0; i < S.R[rr].len; i++) if (sb[S.R[rr].seq[i]] > 0) ps[nps++] = S.R[rr].seq[i];
             S.R[rr].len = 0; pr_update(&S, &S.R[rr], rr);
@@ -395,8 +395,8 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             for (int q = 0; q < B.nr; q++) { ab[q] = ang_of(&B, q, x, y, nc); ob[q] = q; }
             for (int i = 1; i < A.nr; i++) for (int z = i; z > 0 && aa[oa[z]] < aa[oa[z - 1]]; z--) { int tt = oa[z]; oa[z] = oa[z - 1]; oa[z - 1] = tt; }
             for (int i = 1; i < B.nr; i++) for (int z = i; z > 0 && ab[ob[z]] < ab[ob[z - 1]]; z--) { int tt = ob[z]; ob[z] = ob[z - 1]; ob[z - 1] = tt; }
-            const int k = 1 + (int)((rng_next(&rng) >> 33) % (uint64_t)(lo / 2 > 1 ? lo / 2 : 1));
-            const int sa = (int)((rng_next(&rng) >> 33) % (uint64_t)A.nr);
+            const int k = 1 + rng_mod(&rng, lo / 2 > 1 ? lo / 2 : 1);
+            const int sa = rng_mod(&rng, A.nr);
             int sbb = 0;
             for (int q = 1; q < B.nr; q++) {
                 const double d1 = fabs(remainder(ab[ob[q]] - aa[oa[sa]], 6.283185307179586)), d0 = fabs(remainder(ab[ob[sbb]] - aa[oa[sa]], 6.283185307179586));

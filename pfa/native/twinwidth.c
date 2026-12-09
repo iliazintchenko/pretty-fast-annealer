@@ -35,7 +35,7 @@ typedef struct {
     int k, width, first;                                     // target; the pass's width; its first step over it
     long over, cost;
     int *seq, ns;                                            // the pass's steps (survivor, removed)
-    int *cur, curw, curp; long curc;
+    int *cur, curp; long curc;
     int *best, bw;
     int *twin, ntwin;
     int *ord, *pos, nord; uint32_t *sk; uint64_t *key, hs[2 * TWIN_K];   // near-twin orders (min-hash signatures)
@@ -297,8 +297,7 @@ static int twn_find(Twn *T, int x) {
 
 static int twn_late(Twn *T) {
     if (T->cpu_end == 0) return 0;
-    struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
-    return t.tv_sec + 1e-9 * t.tv_nsec >= T->cpu_end;
+    return cpu_now() >= T->cpu_end;
 }
 
 // a pass: src's steps [0, s) replayed, len greedy steps, src's later steps through the merges made, the greedy to the
@@ -326,7 +325,7 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut) {
 
 static void twn_keep(Twn *T) {   // cur <- the pass; a new best when its width is below
     memcpy(T->cur, T->seq, sizeof(int) * 2 * T->ns);
-    T->curw = T->width; T->curc = T->cost; T->curp = T->first;
+    T->curc = T->cost; T->curp = T->first;
     if (T->width < T->bw) {
         T->bw = T->width; T->improved++;
         memcpy(T->best, T->seq, sizeof(int) * 2 * T->ns);
@@ -336,7 +335,7 @@ static void twn_keep(Twn *T) {   // cur <- the pass; a new best when its width i
 static void twn_retarget(Twn *T) {   // the target one below the best; cur re-read at it
     T->k = T->bw - 1;
     twn_pass(T, T->cur, T->n - 1, T->n - 1, 0, 0);
-    T->curc = T->cost; T->curp = T->first; T->curw = T->width;
+    T->curc = T->cost; T->curp = T->first;
 }
 
 static void twn_twins(Twn *T) {   // pairs of equal open, then closed, neighbourhoods (hashed)
@@ -459,7 +458,7 @@ long pfa_twin_slice(void *h, long left) {
         double dv = (double)(T->cost - T->curc) / (T->Tp * (double)(T->curc + 1));
         if (dv <= 0 || exp(-dv) > rng_unit(&T->rng)) {
             memcpy(T->cur, T->seq, sizeof(int) * 2 * T->ns);
-            T->curw = T->width; T->curc = T->cost; T->curp = T->first; T->accepted++;
+            T->curc = T->cost; T->curp = T->first; T->accepted++;
         }
     }
     return T->bw;

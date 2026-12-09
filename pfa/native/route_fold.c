@@ -15,8 +15,7 @@ static double route_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID,
 void pfa_route_deadline(double t) { route_cpu_end = t; }
 static int route_late(void) {   // read before each restart and each iteration of the local search
     if (route_cpu_end <= 0.0) return 0;
-    struct timespec ts; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-    return ts.tv_sec + 1e-9 * ts.tv_nsec >= route_cpu_end;
+    return cpu_now() >= route_cpu_end;
 }
 #endif
 static void pool_offer(int P, int nc, int m, int *pool, double *plen, const int *t, double len, int *cnt) {
@@ -113,7 +112,7 @@ static void pool_ox(int nc, int m, const int *a, const int *b, int *order, uint6
     const int n = nc + m;
     int k = 0;
     for (int p = 0; p < n; p++) if (a[p] < nc) order[k++] = a[p];
-    int i = (int)((rng_next(rng) >> 33) % (uint64_t)nc), j = (int)((rng_next(rng) >> 33) % (uint64_t)nc);
+    int i = rng_mod(rng, nc), j = rng_mod(rng, nc);
     if (i > j) { int t = i; i = j; j = t; }
     memset(taken, 0, nc);
     for (int q = i; q <= j; q++) taken[order[q]] = 1;
@@ -342,8 +341,8 @@ static void route_srex(int nc, int m, const double *x, const double *y, int roun
     for (int r = 0; r < B.nr; r++) { ab[r] = ang_of(&B, r, x, y, nc); ob[r] = r; }
     for (int i = 1; i < A.nr; i++) for (int j = i; j > 0 && aa[oa[j]] < aa[oa[j - 1]]; j--) { int t = oa[j]; oa[j] = oa[j - 1]; oa[j - 1] = t; }
     for (int i = 1; i < B.nr; i++) for (int j = i; j > 0 && ab[ob[j]] < ab[ob[j - 1]]; j--) { int t = ob[j]; ob[j] = ob[j - 1]; ob[j - 1] = t; }
-    const int k = 1 + (int)((rng_next(rng) >> 33) % (uint64_t)(lo / 2 > 1 ? lo / 2 : 1));
-    const int sa = (int)((rng_next(rng) >> 33) % (uint64_t)A.nr);
+    const int k = 1 + rng_mod(rng, lo / 2 > 1 ? lo / 2 : 1);
+    const int sa = rng_mod(rng, A.nr);
     int sb = 0;
     for (int q = 1; q < B.nr; q++) {   // b's route nearest in angle to a's first
         double d1 = fabs(remainder(ab[ob[q]] - aa[oa[sa]], 6.283185307179586)), d0 = fabs(remainder(ab[ob[sb]] - aa[oa[sa]], 6.283185307179586));
@@ -387,7 +386,7 @@ static void route_elim(int nc, int m, const double *x, const double *y, int roun
         int v = r;
         for (int q = 0; q < 3; q++) if (sh[q] < 0 || A.len[v] < A.len[sh[q]]) { int t = sh[q]; sh[q] = v; v = t; if (v < 0) break; }
     }
-    const int k = A.nr < 3 ? A.nr : 3, out = sh[(int)((rng_next(rng) >> 33) % (uint64_t)k)];
+    const int k = A.nr < 3 ? A.nr : 3, out = sh[rng_mod(rng, k)];
     int *nx = malloc(sizeof(int) * nc), *pv = malloc(sizeof(int) * nc), *head = malloc(sizeof(int) * (m + 1)), *rt = malloc(sizeof(int) * nc), nr = 0;
     unsigned char *placed = calloc(nc, 1);
     for (int r = 0; r < A.nr; r++) if (r != out) {
@@ -440,8 +439,8 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     const int n = nc + m, PT = P, PI = (int)par[2], md = cdep != NULL;
     const double target = par[0], rshare = par[1];
     const double srex = tw ? par[4] : 0.0;   // with time windows: this share of the children by route exchange, not order crossover and Split
-    const int elim = tw && par[5] > 0;
-    const double *arcs = par[6] > 0 ? dist : NULL;   // par[6] = 1: customers with two orientations, dist their distances (route_arcs.c)   // with time windows, par[5] = 1: every restart a route elimination of a member (a move of its own)
+    const int elim = tw && par[5] > 0;   // with time windows, par[5] = 1: every restart a route elimination of a member (a move of its own)
+    const double *arcs = par[6] > 0 ? dist : NULL;   // par[6] = 1: customers with two orientations, dist their distances (route_arcs.c)
     double lam = target > 0 ? st[0] : lambda, mu = tw ? st[3] : 0.0, wp = 0.0;
 #ifdef ROUTE_CC
     mu = 1.0;
@@ -470,7 +469,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         // members 0 .. PT - 1 the pool's, PT .. PT + PI - 1 the infeasible pool's, at their penalised cost
 #define PCOST(i) ((i) < PT ? plen[i] : tw ? ilen[(i) - PT] + lam * iex[(i) - PT] + mu * itw[(i) - PT] : ilen[(i) - PT] + lam * iex[(i) - PT])
 #define PMEM(i) ((i) < PT ? pool + (long)(i) * n : ipool + (long)((i) - PT) * n)
-#define PICK(out) { int pick = (int)((rng_next(&rng) >> 33) % (uint64_t)all); for (int i = 0; i < PT + PI; i++) if (PCOST(i) < INFINITY && pick-- == 0) { out = i; break; } }
+#define PICK(out) { int pick = rng_mod(&rng, all); for (int i = 0; i < PT + PI; i++) if (PCOST(i) < INFINITY && pick-- == 0) { out = i; break; } }
         if (filled) {   // two parents, each the better of two drawn
             PICK(j); { int alt = j; PICK(alt); if (PCOST(alt) < PCOST(j)) j = alt; }
             if (all >= 2) { do { PICK(j2); int alt = j2; PICK(alt); if (PCOST(alt) < PCOST(j2)) j2 = alt; } while (j2 == j); }
@@ -595,17 +594,17 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         const double cur = ils_cost(S, &(double){0}, &(double){0});   // under this iteration's penalties
         for (int r = 0; r < m; r++) { memcpy(I->save + (long)r * (nc + 1), S->R[r].seq, sizeof(int) * S->R[r].len); I->slen[r] = S->R[r].len; }
         const int c0 = S->clock;
-        const int k = 1 + (int)((rng_next(&rng) >> 33) % (uint64_t)I->kmax), s = 1 + (int)((rng_next(&rng) >> 33) % (uint64_t)nc);
+        const int k = 1 + rng_mod(&rng, I->kmax), s = 1 + rng_mod(&rng, nc);
         int no = 0;
         out[no++] = s;
         for (int q = 0; q < K && no < k; q++) { const int c = S->nn[(s - 1) * K + q]; int dup = 0; for (int z = 0; z < no; z++) dup |= out[z] == c; if (!dup) out[no++] = c; }
         for (int q = 0; q < no; q++) { const int c = out[q], r = S->rof[c]; ls_promote(S, c); ls_remove(&S->R[r], S->pof[c], 1); ls_update(S, r); S->rof[c] = -1; }
-        for (int q = no - 1; q > 0; q--) { const int r = (int)((rng_next(&rng) >> 33) % (uint64_t)(q + 1)), w = out[q]; out[q] = out[r]; out[r] = w; }
+        for (int q = no - 1; q > 0; q--) { const int r = rng_mod(&rng, q + 1), w = out[q]; out[q] = out[r]; out[r] = w; }
         for (int q = 0; q < no; q++) {   // after a random candidate already back on a route, else at the start of a random route
             const int c = out[q];
             int d = -1;
-            for (int tries = 0; tries < 4 && d < 0; tries++) { const int e = S->nn[(c - 1) * K + (int)((rng_next(&rng) >> 33) % (uint64_t)K)]; if (S->rof[e] >= 0) d = e; }
-            const int r = d >= 0 ? S->rof[d] : (int)((rng_next(&rng) >> 33) % (uint64_t)m), j = d >= 0 ? S->pof[d] + 1 : 0;
+            for (int tries = 0; tries < 4 && d < 0; tries++) { const int e = S->nn[(c - 1) * K + rng_mod(&rng, K)]; if (S->rof[e] >= 0) d = e; }
+            const int r = d >= 0 ? S->rof[d] : rng_mod(&rng, m), j = d >= 0 ? S->pof[d] + 1 : 0;
             ls_insert(&S->R[r], j, &c, 1); ls_update(S, r);
         }
         for (int q = 0; q < no; q++) ls_promote(S, out[q]);

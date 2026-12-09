@@ -29,13 +29,6 @@ typedef struct {
     uint64_t rng, work, step, last;
 } Mcs;
 
-static inline uint64_t mcs_rand(uint64_t *s) {
-    uint64_t z = (*s += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-}
-
 static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s (+1 add, -1 drop) for the pair (a, b)
     int n1 = R->n1, n2 = R->n2;
     const uint8_t *hb = R->A2 + (int64_t)b * n2;
@@ -56,7 +49,7 @@ static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s
 }
 
 static void mcs_add(Mcs *R, int a, int b) {
-    R->key[a] = mcs_rand(&R->rng);
+    R->key[a] = split_next(&R->rng);
     mcs_rows(R, a, b, 1);
     R->f[a] = b; R->g[b] = a; R->pos[a] = R->k; R->mu[R->k++] = a;
 }
@@ -178,20 +171,20 @@ int64_t pfa_mcs_slice(void *p, int64_t left) {
         int na = R->na, ns = R->ns, pick = -1, pb = -1;
         if (na > 0) {
             int C = mcs_classes(R);
-            int draws = na <= MCS_SAMPLE ? na : MCS_SAMPLE, o = (int)(mcs_rand(&R->rng) % (uint64_t)na);
+            int draws = na <= MCS_SAMPLE ? na : MCS_SAMPLE, o = (int)(split_next(&R->rng) % (uint64_t)na);
             for (int d = 0; d < draws; d++) {
-                int q = na <= MCS_SAMPLE ? R->addl[(o + d) % na] : R->addl[mcs_rand(&R->rng) % (uint64_t)na];
+                int q = na <= MCS_SAMPLE ? R->addl[(o + d) % na] : R->addl[split_next(&R->rng) % (uint64_t)na];
                 if (R->tabu[q] > st && R->k + 1 <= R->nbest) continue;
                 int b = mcs_bound(R, q / n2, q % n2, C);
                 if (b > pb) { pb = b; pick = q; }
             }
         }
         if (pick >= 0) { mcs_add(R, pick / n2, pick % n2); mcs_record(R); continue; }
-        int64_t tt = MCS_TABU + (ns > 0 ? (int64_t)(mcs_rand(&R->rng) % (uint64_t)ns) : 0);
+        int64_t tt = MCS_TABU + (ns > 0 ? (int64_t)(split_next(&R->rng) % (uint64_t)ns) : 0);
         int sq = -1;
-        int draws = ns <= MCS_SAMPLE ? ns : MCS_SAMPLE, o = ns > 0 ? (int)(mcs_rand(&R->rng) % (uint64_t)ns) : 0;
+        int draws = ns <= MCS_SAMPLE ? ns : MCS_SAMPLE, o = ns > 0 ? (int)(split_next(&R->rng) % (uint64_t)ns) : 0;
         for (int d = 0; d < draws && sq < 0; d++) {
-            int q = ns <= MCS_SAMPLE ? R->swl[(o + d) % ns] : R->swl[mcs_rand(&R->rng) % (uint64_t)ns];
+            int q = ns <= MCS_SAMPLE ? R->swl[(o + d) % ns] : R->swl[split_next(&R->rng) % (uint64_t)ns];
             if (R->tabu[q] <= st) sq = q;
         }
         if (sq >= 0) {   // the one mapped pair in conflict leaves, (u, v) enters
@@ -208,7 +201,7 @@ int64_t pfa_mcs_slice(void *p, int64_t left) {
             continue;
         }
         if (R->k > 0) {
-            int a = R->mu[mcs_rand(&R->rng) % (uint64_t)R->k];
+            int a = R->mu[split_next(&R->rng) % (uint64_t)R->k];
             R->tabu[(int64_t)a * n2 + R->f[a]] = st + tt;
             mcs_drop(R, a);
         } else R->last = R->step;   // nothing addable from the empty map (labels apart): the walk waits

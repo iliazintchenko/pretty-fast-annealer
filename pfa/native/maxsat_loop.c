@@ -25,9 +25,7 @@
 #define LP_BOUND 20000             // of one call under the bound
 #define LP_CORE 5000               // of one call of the cores' stage after the first, which has LP_CALL
 #define LP_ORDERED 1000000000       // work of the ordered search tried when the first search and the lucky assignments have no model
-#ifndef LP_LUCKY
 #define LP_LUCKY 1000000000         // work of the first search after which, without a model, the lucky assignments are tried (0: never)
-#endif
 #define LP_SEC 1e9                 // work units of one nominal second
 #define LP_FLIP_LEAST 0.05         // nominal seconds: the flip move's shortest slice (loop.c's least)
 #define LP_FIRST_SLICE 0.1         // nominal seconds: the flip move's first slice in the first assignment's stage

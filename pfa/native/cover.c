@@ -208,12 +208,6 @@ static int cov_argmax_c(Cov *S) {
     return S->clist[b];
 }
 
-long pfa_cover_uncovered(int E, const int *eu, const int *ev, const int *inc) {
-    long n = 0;
-    for (int e = 0; e < E; e++) n += !inc[eu[e]] && !inc[ev[e]];
-    return n;
-}
-
 // The greedy's heap: a max-heap of keys (score, then the lower index first), one 64-bit word each.
 static inline uint64_t cov_hkey(int s, int v) { return (uint64_t)(uint32_t)s << 32 | (uint32_t)(0xFFFFFFFFu - (uint32_t)v); }
 static void cov_hpush(uint64_t *h, long *n, uint64_t k) {
@@ -373,8 +367,9 @@ int pfa_cover_take(CovRun *R, const int *cover) {
 uint64_t pfa_cover_counted(const CovRun *R) { return R->work; }
 
 // The work of one exchange step as the slice counts it with the scan (the budget's unit; with the heap a step counts
-// less), at the run's set as it stands (cover() reads it at the greedy start to scale num_steps): the removal scan of C, the edge drawn and the stamps, and the two neighbour passes at the
-// mean degree, each neighbour charged its fixed reads and the larger of its two branches; no uncovered edge to raise.
+// less), at the run's set as it stands (cover() reads it at the greedy start to scale num_steps): the removal scan of
+// C, the edge drawn and the stamps, and the two neighbour passes at the mean degree, each neighbour charged its fixed
+// reads and the larger of its two branches; no uncovered edge to raise.
 uint64_t pfa_cover_step_work(const CovRun *R) {
     const Cov *S = &R->S;
     uint64_t deg = S->V ? (2 * (uint64_t)S->E + S->V - 1) / S->V : 0;   // the mean degree, rounded up
@@ -384,47 +379,23 @@ uint64_t pfa_cover_step_work(const CovRun *R) {
            + 8 * MEM_LINE + deg * (2 * MEM_SEQ + 2 * MEM_LINE + 7 * MEM_LINE);   // the addition: its own reads, its neighbours
 }
 
-// The search in one call, for a harness with a wall limit: a run opened, sliced 128 steps at a time with the clock
-// read between slices, closed. The arguments as pfa_cover_open's and pfa_cover_slice's; stats (8): steps, best size,
-// step of the best, seconds, uncovered edges at the end, |C| at the end, scalings, the fewest uncovered edges at the
-// end level. With seconds 0 it is one slice.
-long pfa_cover_search(int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, int target, long max_steps,
-                      double seconds, uint64_t seed, int *best_out, int *low_out, double *stats) {
-    double t0 = wall_now(), st[10];
-    CovRun *R = pfa_cover_open(V, E, eu, ev, inc, w, target, seed, best_out, low_out);
-    if (seconds > 0)
-        while (!R->done && wall_now() - t0 < seconds) {
-            long until = (R->S.step / 128 + 1) * 128;
-            pfa_cover_slice(R, until < max_steps ? until : max_steps, UINT64_MAX, st);
-            if (until < max_steps) R->done = 0;                  // the 128-step stop is the harness's, not the run's end
-            if (R->S.step >= max_steps || R->best <= target) break;
-        }
-    else pfa_cover_slice(R, max_steps, UINT64_MAX, st);
-    long best = R->best;
-    if (stats) {
-        stats[0] = (double)R->S.step; stats[1] = (double)best; stats[2] = (double)R->best_step; stats[3] = wall_now() - t0;
-        stats[4] = (double)R->S.nu; stats[5] = (double)R->S.nc; stats[6] = (double)R->S.fw.forgets; stats[7] = (double)R->min_nu;
-    }
-    pfa_cover_close(R);
-    return best;
-}
 
 // cover()'s presolve: exact reductions for a maximum independent set (the complement of a minimum vertex cover) to a
 // fixed point, the cheap rules of the linear-time kernels of KaMIS (Lamm, Sanders, Schulz, Strash and Werneck) and of
 // Akiba and Iwata. A vertex of degree 0 or 1 enters the set (its neighbour leaves the graph); one of degree 2 enters it
-// when its two neighbours are adjacent, and otherwise it and its neighbours u, w are folded into one new vertex adjacent
-// to their other neighbours (a maximum set holds u and w, for the new vertex in, or v); a vertex u with a neighbour v
-// whose closed neighbourhood lies in u's leaves the graph (some maximum set avoids it). Each rule keeps the size of a
-// maximum set: MIS(G) = MIS(kernel) + taken + folds. The degree rules run from a stack (a vertex is pushed when its
-// degree falls to 2 or less), then one domination pass in index order, and one
-// pass of the unconfined rule (Xiao and Nagamochi; Akiba and Iwata): S = {v}; while some u in N(S) has exactly one
-// neighbour in S, take the first such u with the fewest neighbours outside N[S]; none outside: v is unconfined and
-// leaves the graph; exactly one, w: w joins S; more, or no such u: v is confined (|S| capped at 64); until a pass
-// removes nothing. Every removal is made on the graph as it stands. The rule's later passes check only a vertex whose
-// neighbourhood, or a neighbour's, changed since the previous pass began. The lists live in one pool: an entry of a
-// vertex that has left is skipped, and dropped when its list moves to grow; folded vertices are numbered from V.
+// when its two neighbours are adjacent, and otherwise it and its neighbours u, w are folded into one new vertex
+// adjacent to their other neighbours (a maximum set holds u and w, for the new vertex in, or v); a vertex u with a
+// neighbour v whose closed neighbourhood lies in u's leaves the graph (some maximum set avoids it). Each rule keeps the
+// size of a maximum set: MIS(G) = MIS(kernel) + taken + folds. The degree rules run from a stack (a vertex is pushed
+// when its degree falls to 2 or less), then one domination pass in index order, and one pass of the unconfined rule
+// (Xiao and Nagamochi; Akiba and Iwata): S = {v}; while some u in N(S) has exactly one neighbour in S, take the first
+// such u with the fewest neighbours outside N[S]; none outside: v is unconfined and leaves the graph; exactly one, w: w
+// joins S; more, or no such u: v is confined (|S| capped at 64); until a pass removes nothing. Every removal is made on
+// the graph as it stands. The rule's later passes check only a vertex whose neighbourhood, or a neighbour's, changed
+// since the previous pass began. The lists live in one pool: an entry of a vertex that has left is skipped, and dropped
+// when its list moves to grow; folded vertices are numbered from V.
 typedef struct {
-    int V, n, nmax;                    // original vertices; vertices made so far (V + folds); the most there can be
+    int V, n;                          // original vertices; vertices made so far (V + folds)
     int *pool; int64_t np, pcap;       // the adjacency lists
     int64_t *st; int *ln, *cp;         // each list's start, length (entries of departed vertices included), capacity
     int *deg; char *alive;             // the live degree; in the graph
@@ -572,7 +543,7 @@ static int mis_cmp(const void *a, const void *b) { int x = *(const int *)a, y = 
 void *pfa_mis_reduce(int V, int E, const int *eu, const int *ev, int64_t *counts) {
     Mis *M = calloc(1, sizeof *M);
     int nmax = V + V / 2 + 1;
-    M->V = V; M->n = V; M->nmax = nmax;
+    M->V = V; M->n = V;
     M->st = malloc(nmax * sizeof(int64_t)); M->ln = calloc(nmax, sizeof(int)); M->cp = calloc(nmax, sizeof(int));
     M->deg = calloc(nmax, sizeof(int)); M->alive = calloc(nmax, 1); M->ins = calloc(nmax, 1);
     M->stk = malloc(nmax * sizeof(int)); M->mark = calloc(nmax, sizeof(int)); M->buf = malloc(nmax * sizeof(int));
