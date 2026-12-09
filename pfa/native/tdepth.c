@@ -521,12 +521,12 @@ static int dp_degeneracy(Dp *D) {
     return lb;
 }
 
-void *pfa_tdp_new(int n, const int *off, const int *adj, uint64_t seed, int rmin, int rounds, int exact, double noise,
-                  double gamma, int bands, int big, double cpu_end, long wcap) {
+// a walk's room for n vertices (its separators also serve treewidth.c on smaller graphs)
+static Dp *dp_open(int n, const int *off, const int *adj, uint64_t seed, int rounds, int exact, double noise, double gamma,
+                   int bands, int big) {
     Dp *D = calloc(1, sizeof(Dp));
     D->gamma = gamma; D->bands = bands < 1 ? 1 : bands; D->big = big;
-    D->n = n; D->off = off; D->adj = adj; D->rmin = rmin < 2 ? 2 : rmin; D->rounds = rounds < 1 ? 1 : rounds; D->noise = noise;
-    D->cpu_end = cpu_end; D->wcap = wcap;
+    D->n = n; D->off = off; D->adj = adj; D->rounds = rounds < 1 ? 1 : rounds; D->noise = noise;
     D->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&D->rng);
     D->par = malloc(sizeof(int) * n); D->pre = malloc(sizeof(int) * n); D->pos = malloc(sizeof(int) * n);
@@ -543,6 +543,14 @@ void *pfa_tdp_new(int n, const int *off, const int *adj, uint64_t seed, int rmin
     D->ch = malloc(sizeof(int) * n); D->in2 = calloc(n, sizeof(int)); D->loc = malloc(sizeof(int) * n);
     D->exact = exact < 0 ? 0 : exact > 20 ? 20 : exact;
     D->ex = malloc((size_t)1 << D->exact); D->ea = malloc((size_t)1 << D->exact);
+    return D;
+}
+
+void *pfa_tdp_new(int n, const int *off, const int *adj, uint64_t seed, int rmin, int rounds, int exact, double noise,
+                  double gamma, int bands, int big, double cpu_end, long wcap) {
+    Dp *D = dp_open(n, off, adj, seed, rounds, exact, noise, gamma, bands, big);
+    D->rmin = rmin < 2 ? 2 : rmin;
+    D->cpu_end = cpu_end; D->wcap = wcap;
     D->lb = dp_degeneracy(D) + 1;
     if (n == 0) D->lb = 0;
     int *all = D->deep;
@@ -563,8 +571,7 @@ void *pfa_tdp_new(int n, const int *off, const int *adj, uint64_t seed, int rmin
     return D;
 }
 
-void pfa_tdp_free(void *h) {
-    Dp *D = h;
+static void dp_free(Dp *D) {
     free(D->par); free(D->pre); free(D->pos); free(D->sz); free(D->lev); free(D->cnt); free(D->bpar); free(D->tpar);
     free(D->tsz); free(D->tlev); free(D->tpre); free(D->buf); free(D->job); free(D->q); free(D->dist); free(D->in);
     free(D->seen); free(D->lc); free(D->kc); free(D->deep); free(D->mid); free(D->sepm); free(D->fsep); free(D->sd); wflow_free(&D->F);
@@ -572,6 +579,8 @@ void pfa_tdp_free(void *h) {
     free(D->rk); free(D->uf); free(D->co); free(D->ch); free(D->in2); free(D->loc); free(D->ex); free(D->ea);
     free(D);
 }
+
+void pfa_tdp_free(void *h) { dp_free(h); }
 
 long pfa_tdp_work(void *h) { return ((Dp *)h)->work; }
 

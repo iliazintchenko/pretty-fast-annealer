@@ -552,7 +552,7 @@ _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_ui
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
       ("cost", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, _i32], _L))
 # treewidth (treewidth.c): a walk of iterated greedy on an elimination order under the decision form
-_bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # twin-width (twinwidth.c): a walk of greedy contraction sequences under the decision form
 _bind("twin", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
@@ -7056,6 +7056,9 @@ TW_C = 32               # the greedy prices the fill of this many lowest-degree 
 TW_BACK = 64            # a kick steps back 1 .. TW_BACK positions before the vertex over the target it drew
 TW_WIN = 0.5            # the share of kicks rebuilding a window (twice the step back) by the greedy; the rest rebuild the suffix
 TW_TP = 0.3             # the acceptance's temperature, in vertices over the target
+TW_ND = 0.3             # the share of kicks made region moves: a ball of the elimination graph by nested dissection
+TW_LEAF = 16            # the dissection leaves parts of at most this many vertices to the greedy
+TW_RMIN = 32            # the region's least size; drawn log-uniform from here to the vertices left
 TW_LANES = 1            # 1: fresh walks (other seeds) open as lanes of the loop; 0: one walk
 TW_UNIT = 5e7           # counted work (adjacency entries read) in the loop's nominal second
 
@@ -7070,7 +7073,11 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     at count zero the width is a new best and the target drops. A walk of iterated greedy: a kick draws a vertex over the
     target, steps back 1 .. TW_BACK positions, keeps the order before, rebuilds a window (TW_WIN) or the suffix by the
     greedy (the least fill of the TW_C lowest-degree vertices, the first pick at random among them), keeps the rest in their
-    relative order, and is accepted at a constant temperature (TW_TP) on the count. With TW_LANES fresh walks open as lanes.
+    relative order, and is accepted at a constant temperature (TW_TP) on the count. A share TW_ND of the kicks are region
+    moves: the elimination graph's ball (TW_RMIN to all vertices left) about the drawn vertex is ordered by nested dissection
+    (treedepth()'s minimum vertex cuts; separators after their parts, parts of at most TW_LEAF vertices and each separator
+    by the greedy) into its own positions, kept when the count does not rise. The whole graph's dissection is a second
+    start. With TW_LANES fresh walks open as lanes.
     The degeneracy is a lower bound; a walk reaching it ends the run. num_steps is the budget in counted work; cpu_limit > 0
     also ends the run after that many seconds of process CPU (from the call), read inside every pass: a pass cut by either
     leaves the vertices it has not eliminated as one bag, each counted at their number less one. Returns (width, order): the
@@ -7098,17 +7105,18 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
 
     def lane(k):   # a walk of seed + k * 2^32
         h = _lib.pfa_tw_new(n, off, adj, int(seed) + (int(k) << 32), TW_C, TW_BACK, TW_WIN, TW_TP,
-                            t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
+                            TW_ND, TW_LEAF, TW_RMIN, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
         return _lane("tw", hs, owns, h, best, None, _lib.pfa_tw_take if k == 0 else None)
 
     log = {}
     first = lane(0)
-    lb = np.empty(5, dtype=np.int64); _lib.pfa_tw_books(hs[0], lb); lower = int(lb[4])
+    lb = np.empty(7, dtype=np.int64); _lib.pfa_tw_books(hs[0], lb); lower = int(lb[4])
     w0, x0 = best(hs[0])
     try:
         e, x = _drive((float(w0), x0, int(_lib.pfa_tw_work(hs[0]))), first, int(num_steps), None, target=float(lower), books=log,
                       lanes=lane if TW_LANES else None, **_clock(TW_UNIT, cpu_limit, t0))
-        walks = _walk_books(hs, _lib.pfa_tw_books, ("kicks", "accepted", "bests", "work", "lower"))
+        walks = _walk_books(hs, _lib.pfa_tw_books, ("kicks", "accepted", "bests", "work", "lower", "regions",
+                                                             "kept"))
     finally:
         for g in hs:
             _lib.pfa_tw_free(g)

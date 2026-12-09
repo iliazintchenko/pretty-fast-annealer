@@ -246,7 +246,6 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "binpack2d.c"
 #include "pmsetup.c"
 #include "hfs.c"
-#include "treewidth.c"
 #include "wt.c"
 #include "ocm.c"
 #include "hypart.c"
@@ -268,4 +267,5 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "dfvs.c"
 #include "fvs.c"
 #include "tdepth.c"
+#include "treewidth.c"      // after tdepth.c: its separators
 #include "twinwidth.c"
