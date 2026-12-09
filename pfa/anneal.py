@@ -4008,7 +4008,7 @@ ROUTE_PER = 8           # with time windows the fleet is also at least customers
 ROUTE_ELIM = 1          # 1: with time windows a second move beside the restarts, route elimination (one of a member's
                         # shortest routes emptied, its customers reinserted with time warp penalised, then descended)
 ROUTE_ILS = 300         # with time windows and long routes (ROUTE_ILS_LONG) the loop's move is an iterated local search from
-ROUTE_ILS_K = 3         # the pool's best, this many iterations a slice: k <= ROUTE_ILS_K customers near a random one out and
+ROUTE_ILS_K = 12        # the pool's best, this many iterations a slice: k <= ROUTE_ILS_K customers near a random one out and
 ROUTE_ILS_H = 300       # back after random candidates, a descent from the customers it touched, late acceptance over
 ROUTE_ILS_TARGET = 0.65 # ROUTE_ILS_H costs, the penalties steered towards this feasible share; 0: off
 ROUTE_ILS_LONG = 45     # long routes: the least of the depot's horizon over (service + mean distance to the 5 nearest) and the

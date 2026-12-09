@@ -26,7 +26,7 @@ typedef struct { double dur, warp, e, l; int a, b, dl, pk, pl; } Seg;
 #else
 typedef struct { double dur, warp, e, l; int a, b; } Seg;   // a segment: duration, time warp, earliest, latest start; first and last city
 #endif
-typedef struct { int *seq, *cum, len, load, stamp, dep; double dist, *e, warp, *dc; Seg *fw, *bw; } Route;   // dep: its depot's city (0 but with depots); dc: with rates, e's prefix sums
+typedef struct { int *seq, *cum, len, load, stamp, dep, sa, sw; double dist, *e, warp, *dc; Seg *fw, *bw; } Route;   // dep: its depot's city (0 but with depots); dc: with rates, e's prefix sums; sa, sw: its sector about the depot (start, width)
 typedef struct { int p[3]; double c[3]; } Ins3;   // a customer's three best insertion points in a route, and their costs
 
 typedef struct {
@@ -62,6 +62,8 @@ typedef struct {
     const double *rf;      // and its fixed cost, paid while it serves a customer
     const double *ra;      // and its cost per unit of length, or NULL (1): e and dist are then scaled by it
     unsigned char *prom;   // or NULL: the customers the descent tests (the iterated local search's; a move marks its ends)
+    int *ang;              // per city its angle about the depot in 2^16 units, or NULL (depots, orientations): SWAP* then
+                           // skips route pairs whose sectors do not overlap (Vidal's circle sectors; an import)
 } LS;
 // vehicle types, set by pfa_route_types() for the next calls (with depots): per copy its capacity, fixed cost and cost per
 // unit of length (NULL: 1), or NULL
@@ -155,6 +157,15 @@ static void ls_update(LS *S, int r) {
         for (int i = 0; i <= R->len; i++) { R->e[i] *= a; if (i < R->len || R->len) dist += R->e[i]; R->dc[i + 1] = dist; }
     }
     R->load = load; R->dist = dist; R->stamp = ++S->clock;
+    if (S->ang && R->len) {   // the least arc about the depot holding the route's customers, grown one at a time
+        R->sa = S->ang[R->seq[0]]; R->sw = 0;
+        for (int i = 1; i < R->len; i++) {
+            const int a = S->ang[R->seq[i]], in = (a - R->sa) & 0xFFFF;
+            if (in <= R->sw) continue;
+            const int after = in - R->sw, before = (R->sa - a) & 0xFFFF;
+            if (after <= before) R->sw = in; else { R->sa = a; R->sw += before; }
+        }
+    }
     if (S->tw) {
         R->fw[0] = R->bw[R->len] = sg_c(S, R->dep);
         for (int i = 0; i < R->len; i++) R->fw[i + 1] = sg_add(S, R->fw[i], R->seq[i]);
@@ -610,6 +621,10 @@ static int ls_swapstar(LS *S, int *pair_tested, Ins3 *I1, Ins3 *I2, int *mark) {
             const int near = mark[r2] == tag;
             *t = S->clock;   // stamped before the test: an exchange applied bumps the routes' stamps past it, so the pair is tried again
             if (!near) continue;
+            if (S->ang) {   // and their sectors must overlap
+                const Route *A = &S->R[r1], *B = &S->R[r2];
+                if (((B->sa - A->sa) & 0xFFFF) > A->sw && ((A->sa - B->sa) & 0xFFFF) > B->sw) continue;
+            }
             if (ls_swapstar_pair(S, r1, r2, I1, I2)) any = 1;
         }
     }
@@ -708,6 +723,8 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     for (int r = 0; md && r < m; r++) { xs[nc + 1 + r] = x[nc + r]; ys[nc + 1 + r] = y[nc + r]; dem[nc + 1 + r] = 0; }
     for (int i = 0; i < nc * K; i++) cnn[i] = nn[i] + 1;
     S->x = xs; S->y = ys; S->dem = dem; S->nn = cnn;
+    S->ang = md || arcs ? NULL : malloc(sizeof(int) * (nc + 1));
+    for (int c = 0; S->ang && c <= nc; c++) S->ang[c] = (int)lround(32768.0 / M_PI * atan2(ys[c] - ys[0], xs[c] - xs[0])) & 0xFFFF;
     S->R = malloc(sizeof(Route) * m);
     int *pool = malloc(sizeof(int) * 2 * m * (nc + 1));
     double *epool = malloc(sizeof(double) * m * (nc + 2));
@@ -744,7 +761,7 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
 static void ls_close(LS *S) {
     free(S->m ? S->R[0].fw : NULL); free(S->ori); free(S->m ? S->R[0].dc : NULL);
     free((void *)S->x); free((void *)S->y); free((void *)S->dem); free((void *)S->nn); free(S->m ? S->R[0].seq : NULL); free(S->m ? S->R[0].e : NULL); free(S->R);
-    free(S->sw); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
+    free(S->sw); free(S->ang); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
     free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins);
 }
 

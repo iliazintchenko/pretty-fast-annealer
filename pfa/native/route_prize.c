@@ -63,6 +63,7 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
     LS S;
     ls_open(&S, nc, m, x, y, 0, dem, 1 << 30, 0.0, K, nn, D, NULL, 1, tw, mu, NULL, 0);
     S.pz = pzl;
+    free(S.ang); S.ang = NULL;   // routes from a start to another end: no sectors about one point
     int p0 = 0, nr = 0, L = 0, marked = 0, *b = S.buf;
     while (t[p0] <= nc) p0++;
     for (int q = 1; q <= n; q++) {   // the segments between copies; the marker's is the unvisited
