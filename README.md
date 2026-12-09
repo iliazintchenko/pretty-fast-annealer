@@ -525,6 +525,14 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route duration.
   Each route carries its depot, so moving a customer between depots is priced like any move; Split picks each
   route's cheapest depot with a free vehicle; the loop, pool and fold are `route()`'s.
+- `pfa.vrpb(points, demands, capacity, backhauls, vehicles, num_steps, seed, rounding, end)`: routes with backhauls
+  (every linehaul before every backhaul, each load within the capacity, a linehaul on every route, `vehicles` routes
+  exactly or a free fleet), read as `route()`'s time windows: the order and the backhaul load are time warp, so the
+  existing moves price them in O(1).
+- `pfa.hfvrp(points, demands, fleet, num_steps, seed, end)`: routes as (type, customers) for a heterogeneous fleet,
+  `fleet` one row per type (capacity, fixed cost, number available or 0 for unlimited, optional cost per unit of
+  length). Each route carries its vehicle as `mdvrp()`'s routes carry depots; the moves price its capacity, its fixed
+  cost and its rate, a move exchanges two routes' vehicles, Split picks each route's cheapest type.
 - `pfa.top(points, scores, vehicles, limit, num_steps, seed, end, cpu_limit)`: the team orienteering problem's best
   total score and its routes: customers may stay unvisited; insert, remove and swap a visited for an unvisited one
   beside the route moves, the length limit a penalty steered by the loop; the pool and fold are `route()`'s.

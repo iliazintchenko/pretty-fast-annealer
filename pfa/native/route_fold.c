@@ -200,6 +200,8 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
     GSet A, B;
     gf_read(&A, nc, m, x, y, round_mode, dist, a, arcs, cdep != NULL); gf_read(&B, nc, m, x, y, round_mode, dist, b, arcs, cdep != NULL);
     if (fixed > 0) { for (int r = 0; r < A.nr; r++) A.cost[r] += fixed; for (int r = 0; r < B.nr; r++) B.cost[r] += fixed; }
+    if (cdep && hf_cf)   // vehicle types: each route's length at its rate, plus its fixed cost
+        for (GSet *G = &A; G; G = G == &A ? &B : NULL) for (int r = 0; r < G->nr; r++) G->cost[r] = G->cost[r] * (hf_ca ? hf_ca[G->cp[r] - nc] : 1.0) + hf_cf[G->cp[r] - nc];
     if (pz) for (GSet *G = &A; G; G = G == &A ? &B : NULL) {
         const int r = G->rof[nc - 1];
         G->cost[r] = 0.0;

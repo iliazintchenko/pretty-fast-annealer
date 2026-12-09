@@ -235,6 +235,8 @@ _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c
                                 ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
                                 ctypes.c_void_p, ctypes.c_int]
 _lib.pfa_route_loop.restype = ctypes.c_int
+_lib.pfa_route_types.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+_lib.pfa_route_types.restype = None
 _lib.pfa_top_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_double,
                               ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64]
 _lib.pfa_top_loop.restype = ctypes.c_int
@@ -3840,7 +3842,7 @@ class _Routes:
     """A routing problem as the kernel sees it: customers 0 .. nc - 1, m depot copies after them, the distance matrix
     with the depot first, the candidates, the pool."""
 
-    def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0):
+    def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0):
         self.nc = nc = len(points) - 1
         self.Q, self.round_mode = capacity, round_mode
         self.m = m = int(np.ceil(ROUTE_FLEET * demands.sum() / capacity)) + 3
@@ -3848,6 +3850,8 @@ class _Routes:
             self.m = m = max(m, int(np.ceil(nc / ROUTE_PER)) + 3)
         if fleet:
             self.m = m = max(m, fleet)
+        if copies:   # a fixed fleet: exactly this many copies, so at most this many routes
+            self.m = m = int(copies)
         self.tw = windows   # (nc + 1) x 3 or None
         self.x = np.ascontiguousarray(np.concatenate([points[1:, 0], np.full(m, points[0, 0])]))
         self.y = np.ascontiguousarray(np.concatenate([points[1:, 1], np.full(m, points[0, 1])]))
@@ -4005,6 +4009,69 @@ class _Depots(_Routes):
         return routes
 
 
+def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, num_steps: int = 1000, seed: int = 42, end=None) -> list[tuple[int, list[int]]]:
+    """
+    Vehicle routes with a heterogeneous fleet: points (n x 2, the depot first), demands (n, zero at the depot) and fleet,
+    one row per vehicle type (capacity, fixed cost, number available, and optionally its cost per unit of length,
+    default 1; 0 available: unlimited). Each route is served by a vehicle of one type, its load at most that type's
+    capacity; the cost is each route's length (Euclidean) times its type's rate plus each used vehicle's fixed cost.
+    route()'s machinery with the types as depots at one place (mdvrp()'s copies): each route carries its vehicle (a
+    copy), the moves price its capacity, its fixed cost when a route opens or empties, and with rates the new edges at
+    the route's rate and the edges a move carries to another route (tails, pairs) at the rates' difference (prefix sums
+    of the scaled edges); a move exchanges two routes' vehicles (priced by loads, fixed costs and rates); Split serves
+    each route by the type that costs it least with one free; the group fold keeps each route's type. num_steps is the budget
+    in restarts; end() (when given), read after each slice, ends the run when it returns true. Returns (type, customers)
+    per route, customers as indices into points.
+    """
+    problem = _Fleet(points, demands, fleet, restarts=num_steps)
+    rng = np.random.default_rng(seed)
+    _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng, end=end)
+    if not np.isfinite(problem.plen).any():
+        raise RuntimeError("no routes within the capacities were found in num_steps restarts")
+    return problem.best_routes()
+
+
+class _Fleet(_Depots):
+    """hfvrp()'s problem: _Depots's with one depot place, the copies grouped by vehicle type (cdep), per copy its
+    capacity and fixed cost (set in the kernel for each loop call); the kernel's Q the largest capacity."""
+
+    def __init__(self, points, demands, fleet, restarts=None):
+        points = np.ascontiguousarray(points, dtype=np.float64)
+        demands = np.asarray(demands, dtype=np.int64)
+        fleet = np.asarray(fleet, dtype=np.float64)
+        if fleet.ndim != 2 or fleet.shape[1] not in (3, 4):
+            raise ValueError("fleet must be one row per type: capacity, fixed cost, number available[, cost per unit of length]")
+        caps, fixed, avail = fleet[:, 0].astype(np.int64), fleet[:, 1], fleet[:, 2].astype(np.int64)
+        rate = fleet[:, 3] if fleet.shape[1] == 4 else np.ones(len(fleet))
+        if (rate <= 0).any():
+            raise ValueError("a type's cost per unit of length must be positive")
+        n = len(points)
+        if points.ndim != 2 or points.shape[1] != 2 or len(demands) != n or n < 4:
+            raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, at least three customers")
+        if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > caps.max()).any() or (caps <= 0).any() or (fixed < 0).any() or (avail < 0).any():
+            raise ValueError("the depot's demand must be zero, every customer's between one and the largest capacity")
+        if (avail > 0).all() and (caps * avail).sum() < demands.sum():
+            raise ValueError("the fleet cannot carry the total demand")
+        total = int(demands.sum())
+        count = np.where(avail > 0, avail, np.minimum(n - 1, np.ceil(ROUTE_FLEET * total / caps).astype(np.int64) + 2))
+        super().__init__(points, demands, int(caps.max()), 1, int(count.sum()), restarts=restarts)
+        self.cdep = np.ascontiguousarray(np.repeat(np.arange(len(caps)), count).astype(np.int32))   # each copy's type
+        self.cq = np.ascontiguousarray(caps[self.cdep].astype(np.int32))
+        self.cf = np.ascontiguousarray(fixed[self.cdep].astype(np.float64))
+        self.ca = None if (rate == 1.0).all() else np.ascontiguousarray(rate[self.cdep].astype(np.float64))
+        self.nt = len(caps)
+
+    def loop(self, restarts, rng, elim=False):
+        _lib.pfa_route_types(self.cq.ctypes.data, self.cf.ctypes.data, None if self.ca is None else self.ca.ctypes.data)
+        try:
+            return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, 0, self.demand, self.Q, self.lam, self.K, self.nn,
+                                       restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None,
+                                       ROUTE_REPAIR, None, ROUTE_SECOND, self.par, self.st, self.ipool, self.ilen, self.iex,
+                                       None, None, self.cdep.ctypes.data, self.nt)
+        finally:
+            _lib.pfa_route_types(None, None, None)
+
+
 PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3
 PAIR_SREX = 0.5         # pdptw(): the share of route exchanges among the children of two members (the rest a member's ruin)
 PAIR_RUIN = (0.1, 0.3)  # pdptw(): the least and most share of the pairs a ruin takes out and puts back
@@ -4077,6 +4144,59 @@ class _Pairs(_Routes):
         b = float(np.min(self.plen))
         k = int(b // self.fixed)
         return k, b - k * self.fixed
+
+
+def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.ndarray, vehicles: int | None = None,
+         num_steps: int = 1000, seed: int = 42, rounding: str | None = None, end=None) -> list[list[int]]:
+    """
+    Vehicle routes with backhauls: points (n x 2, the depot first), demands (n, zero at the depot), the capacity,
+    backhauls (n booleans, False at the depot: the customers whose load is picked up and brought back; the others are
+    linehauls, delivered from the depot) and the number of routes (vehicles, exactly; None: free). On each route every linehaul
+    precedes every backhaul, the linehaul load and the backhaul load are each at most the capacity, and a route serves
+    at least one linehaul; the least total length (rounding as route()'s). route()'s machinery with time windows, the
+    class read as a VRPTW priced inside its moves: the linehauls' window closes at H, the backhauls' opens at H (H above
+    any route's length), so a backhaul before a linehaul is time warp; a backhaul's service time is S times its demand
+    (S above any route's length) with the depot due back by H + S (Q + 1) - 1, so a backhaul load over Q is time warp;
+    the kernel's load is the linehaul load; the arc from the depot to a backhaul costs a route's length bound more,
+    so a route of backhauls alone is never the best. With vehicles, as many copies, and every arc between customers
+    costs 2 (longest arc + 1) more (n - 1 - routes such arcs), so a solution with fewer routes is never the best. The
+    time-warp penalty starts at the load penalty over S.
+    num_steps is the budget in restarts; end() (when given), read after each slice, ends the run when it returns true.
+    Returns the routes as lists of customer indices into points (1 .. n - 1).
+    """
+    points = np.ascontiguousarray(points, dtype=np.float64)
+    demands = np.asarray(demands, dtype=np.int64)
+    back = np.asarray(backhauls, dtype=bool)
+    n = len(points)
+    if points.ndim != 2 or points.shape[1] != 2 or not 4 <= n <= 3001 or len(demands) != n or len(back) != n:
+        raise ValueError("points must be n x 2 coordinates (4 to 3001) with a demand and a backhaul flag each, the depot first")
+    if demands[0] != 0 or back[0] or (demands[1:] <= 0).any() or (demands[1:] > capacity).any() or back[1:].all():
+        raise ValueError("the depot's demand must be zero, every customer's between one and the capacity, one linehaul at least")
+    line = np.where(back, 0, demands)
+    if vehicles is not None and vehicles < max(1, -(-int(line.sum()) // capacity), -(-int(demands[back].sum()) // capacity)):
+        raise ValueError("too few vehicles for the linehaul or the backhaul load")
+    d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
+    d = np.floor(d + 0.5) if rounding == "nint" else np.ceil(d) if rounding == "ceil" else np.floor(d) if rounding == "floor" else d
+    C = 2.0 * (float(d.max()) + 1.0) if vehicles else 0.0   # per arc between customers: every route more pays
+    H = float(n + 1) * (float(d.max()) + C) + 2.0   # above any route's length
+    S = H
+    windows = np.zeros((n, 3))
+    windows[:, 1] = H                          # linehauls: by H
+    windows[back, 0] = H                       # backhauls: from H, service S per unit of load
+    windows[back, 2] = S * demands[back]
+    windows[0, 1] = windows[back, 1] = H + S * (capacity + 1) - 1.0
+    problem = _Routes(points, line, int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
+                      restarts=num_steps, copies=vehicles or 0)
+    problem.D = np.ascontiguousarray(problem.D.copy())
+    problem.D[0, 1:][back[1:]] += H            # from the depot to a backhaul (the depot's row is read as from the start)
+    problem.D[1:, 1:] += C * (1.0 - np.eye(n - 1))
+    problem.D16 = None
+    problem.st[3] = problem.lam / S
+    rng = np.random.default_rng(seed)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=end)
+    if not np.isfinite(problem.plen).any():
+        raise RuntimeError("no routes within the capacity and the order were found in num_steps restarts")
+    return problem.best_routes()
 
 
 def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, num_steps: int = 1000,

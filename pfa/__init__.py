@@ -17,6 +17,7 @@ from .anneal import (
     flowshop,
     from_one_hot,
     gtsp,
+    hfvrp,
     hypart,
     locate,
     lop,
@@ -41,5 +42,6 @@ from .anneal import (
     tour,
     tsptw,
     ttp,
+    vrpb,
 )
 from .utils import energy, from_binary

@@ -21,7 +21,7 @@
 
 // cum[i]: the load of seq[0 .. i - 1]; e[i]: the length of the edge into index i (e[0] from the depot, e[len] back to it)
 typedef struct { double dur, warp, e, l; int a, b; } Seg;   // a segment: duration, time warp, earliest, latest start; first and last city
-typedef struct { int *seq, *cum, len, load, stamp, dep; double dist, *e, warp; Seg *fw, *bw; } Route;   // dep: its depot's city (0 but with depots)
+typedef struct { int *seq, *cum, len, load, stamp, dep; double dist, *e, warp, *dc; Seg *fw, *bw; } Route;   // dep: its depot's city (0 but with depots); dc: with rates, e's prefix sums
 typedef struct { int p[3]; double c[3]; } Ins3;   // a customer's three best insertion points in a route, and their costs
 
 typedef struct {
@@ -53,7 +53,15 @@ typedef struct {
     const double *DA;      // then the distances between oriented customers, 2 (nc + 1) square
     int md;                // depots: route r's depot is city nc + 1 + r (a copy, at its depot's coordinates); 0: city 0
     const double *pz;      // prizes (route_prize.c): per customer the cost of leaving it unvisited (rof -1), or NULL
+    const int *rq;         // vehicle types (with depots): per route its capacity, or NULL (Q for every route)
+    const double *rf;      // and its fixed cost, paid while it serves a customer
+    const double *ra;      // and its cost per unit of length, or NULL (1): e and dist are then scaled by it
 } LS;
+// vehicle types, set by pfa_route_types() for the next calls (with depots): per copy its capacity, fixed cost and cost per
+// unit of length (NULL: 1), or NULL
+static const int *hf_cq;
+static const double *hf_cf, *hf_ca;
+void pfa_route_types(const int *cq, const double *cf, const double *ca) { hf_cq = cq; hf_cf = cf; hf_ca = ca; }
 static inline double arc_e(const LS *S, int a, int b);
 
 static inline double ls_d(const LS *S, int i, int j) {
@@ -64,6 +72,11 @@ static inline double ls_d(const LS *S, int i, int j) {
 // (a lookup is written from, to: the depot's row may differ from its column, from the start and to the end (prizes);
 // the customers' distances are symmetric to the bit)
 static inline double ls_pen(const LS *S, int load) { return load > S->Q ? S->lambda * (load - S->Q) : 0.0; }
+// route r's penalty (its own capacity with vehicle types); the fixed cost's change when r goes from a to b customers
+static inline double ls_penr(const LS *S, int r, int load) { if (!S->rq) return ls_pen(S, load); return load > S->rq[r] ? S->lambda * (load - S->rq[r]) : 0.0; }
+static inline double ls_fx(const LS *S, int r, int a, int b) { return S->rf ? S->rf[r] * ((b > 0) - (a > 0)) : 0.0; }
+// with rates: the unscaled length of route r's edges from index k to its end (e[k ..], e[len] back to the depot)
+static inline double ls_tail(const LS *S, int r, int k) { const Route *R = &S->R[r]; return (R->dist - R->dc[k]) / S->ra[r]; }
 static inline int ls_city(const Route *R, int i) { return i < 0 || i >= R->len ? R->dep : R->seq[i]; }
 // two routes from the same depot (copies at one place)
 static inline int ls_samedep(const LS *S, const Route *A, const Route *B) { return A->dep == B->dep || (S->x[A->dep] == S->x[B->dep] && S->y[A->dep] == S->y[B->dep]); }
@@ -107,6 +120,11 @@ static void ls_update(LS *S, int r) {
     }
     R->e[R->len] = S->ori ? arc_e(S, R->len ? R->seq[R->len - 1] : 0, 0) : ls_d(S, R->len ? R->seq[R->len - 1] : R->dep, R->dep);
     dist += R->len ? R->e[R->len] : 0.0;
+    if (S->ra) {   // rates: the edges scaled by the route's, and their prefix sums
+        const double a = S->ra[r];
+        dist = 0.0; R->dc[0] = 0.0;
+        for (int i = 0; i <= R->len; i++) { R->e[i] *= a; if (i < R->len || R->len) dist += R->e[i]; R->dc[i + 1] = dist; }
+    }
     R->load = load; R->dist = dist; R->stamp = ++S->clock;
     if (S->tw) {
         R->fw[0] = R->bw[R->len] = sg_c(S, R->dep);
@@ -152,6 +170,7 @@ static void ls_swap_blocks(LS *S, int ru, int i, int a, int rv, int j, int b) {
 }
 
 static inline double ls_dpen2(const LS *S, int la, int lb, int d) { return ls_pen(S, la - d) - ls_pen(S, la) + ls_pen(S, lb + d) - ls_pen(S, lb); }
+static inline double ls_dpen2r(const LS *S, int ra, int rb, int la, int lb, int d) { if (!S->rq) return ls_dpen2(S, la, lb, d); return ls_penr(S, ra, la - d) - ls_penr(S, ra, la) + ls_penr(S, rb, lb + d) - ls_penr(S, rb, lb); }
 
 // u (route ru, index i) against the place after index j of route rv (j = -1 the start; v the city there, 0 at the
 // start). Returns 1 when a move was applied.
@@ -165,6 +184,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     const int du = S->dem[u], dv = j >= 0 ? S->dem[v] : 0;
     const int x = i + 1 < RU->len ? RU->seq[i + 1] : 0, dx = x ? S->dem[x] : 0;
     const double *EU = RU->e, *EV = RV->e;
+    const double aU = S->ra ? S->ra[ru] : 1.0, aV = S->ra ? S->ra[rv] : 1.0;   // rates: new edges cost (a - 1) more, moved ones the rates' difference
     double g;
     const int T = S->tw != NULL;   // time windows: mu times the change of the routes' time warp is added (W1, W2)
     const double mu = S->mu, w0 = T ? RU->warp + (inter ? RV->warp : 0.0) : 0.0;
@@ -175,7 +195,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     // relocate u after v
     if (!(ru == rv && (j == i || j == i - 1))) {
         g = ls_d(S, P, N) - EU[i] - EU[i + 1] + ls_d(S, v, u) + ls_d(S, u, Nv) - EV[j + 1];
-        if (inter) g += ls_dpen2(S, RU->load, RV->load, du);
+        if (inter) { g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du); if (S->rf) g += ls_fx(S, ru, RU->len, RU->len - 1) + ls_fx(S, rv, RV->len, RV->len + 1); }
+        if (S->ra) g += (aU - 1.0) * ls_d(S, P, N) + (aV - 1.0) * (ls_d(S, v, u) + ls_d(S, u, Nv));
         if (T) {
             if (!TWOK(g)) g = 0.0;
             else if (inter) g += W2(sg_movein(S, RU, i, 0, 0), sg_movein(S, RV, -1, j, u));
@@ -187,8 +208,12 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     // relocate (u, x) after v, as is or reversed
     if (x && !(ru == rv && (j == i || j == i + 1 || j == i - 1))) {
         double base = ls_d(S, P, N2) - EU[i] - EU[i + 2] - EV[j + 1];
-        if (inter) base += ls_dpen2(S, RU->load, RV->load, du + dx);
+        if (inter) { base += ls_dpen2r(S, ru, rv, RU->load, RV->load, du + dx); if (S->rf) base += ls_fx(S, ru, RU->len, RU->len - 2) + ls_fx(S, rv, RV->len, RV->len + 2); }
         double g1 = base + ls_d(S, v, u) + ls_d(S, x, Nv), g2 = base + ls_d(S, v, x) + ls_d(S, u, Nv);
+        if (S->ra) {
+            const double c = (aU - 1.0) * ls_d(S, P, N2) + (aV - aU) * ls_d(S, u, x);
+            g1 += c + (aV - 1.0) * (ls_d(S, v, u) + ls_d(S, x, Nv)); g2 += c + (aV - 1.0) * (ls_d(S, v, x) + ls_d(S, u, Nv));
+        }
         if (T) for (int o = 0; o < 2; o++) {   // o = 0 as is, 1 reversed
             const int b0 = o ? x : u, b1 = o ? u : x;
             double w;
@@ -206,7 +231,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (!inter || (S->md && !ls_samedep(S, RU, RV))) return 0;
         int tailU = RU->load - RU->cum[i + 1];
         g = ls_d(S, u, Nv) + ls_d(S, RV->dep, N) - EU[i + 1] - EV[0]
-            + ls_pen(S, RU->cum[i + 1] + RV->load) + ls_pen(S, tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
+            + ls_penr(S, ru, RU->cum[i + 1] + RV->load) + ls_penr(S, rv, tailU) - ls_penr(S, ru, RU->load) - ls_penr(S, rv, RV->load);
+        if (S->rf) g += ls_fx(S, rv, RV->len, RU->len - i - 1);
+        if (S->ra) g += (aU - 1.0) * ls_d(S, u, Nv) + (aV - 1.0) * ls_d(S, RV->dep, N) + (aU - aV) * ls_tail(S, rv, 1) + (aV - aU) * ls_tail(S, ru, i + 2);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[0]).warp, sg_cat(S, RV->fw[0], RU->bw[i + 1]).warp) : 0.0;
         if (g < -S->eps) { S->gchk = g;   // u's head takes v's route; v's route becomes u's tail
             int *b = S->buf, lenT = RU->len - i - 1;
@@ -217,8 +244,11 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         }
         const int lastU = RU->seq[RU->len - 1];   // (u's tail's last now first: from the start, not to the end)
         g = ls_d(S, u, RU->dep) + ls_d(S, N, Nv) - EU[i + 1] - EV[0]   // the other 2-opt*: u's route ends at u, u's tail reversed goes before v's route
-            + ls_pen(S, RU->cum[i + 1]) + ls_pen(S, tailU + RV->load) - ls_pen(S, RU->load) - ls_pen(S, RV->load)
+            + ls_penr(S, ru, RU->cum[i + 1]) + ls_penr(S, rv, tailU + RV->load) - ls_penr(S, ru, RU->load) - ls_penr(S, rv, RV->load)
             + (N != RU->dep ? ls_d(S, RU->dep, lastU) - ls_d(S, lastU, RU->dep) : 0.0);
+        if (S->rf) g += ls_fx(S, rv, RV->len, RV->len + RU->len - i - 1);
+        if (S->ra) g += (aU - 1.0) * ls_d(S, u, RU->dep) + (aV - 1.0) * (ls_d(S, N, Nv) + (N != RU->dep ? ls_d(S, RU->dep, lastU) - ls_d(S, lastU, RU->dep) : 0.0))
+                        + (aV - aU) * ls_tail(S, ru, i + 2);
         if (T && TWOK(g)) {
             Seg A = RV->fw[0];
             for (int q = RU->len - 1; q > i; q--) A = sg_add(S, A, RU->seq[q]);
@@ -236,7 +266,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     // swap u and v
     if (!(ru == rv && (j == i - 1 || j == i + 1 || j == i))) {
         g = ls_d(S, P, v) + ls_d(S, v, N) - EU[i] - EU[i + 1] + ls_d(S, Pv, u) + ls_d(S, u, Nv) - EV[j] - EV[j + 1];
-        if (inter) g += ls_dpen2(S, RU->load, RV->load, du - dv);
+        if (inter) g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du - dv);
+        if (S->ra) g += (aU - 1.0) * (ls_d(S, P, v) + ls_d(S, v, N)) + (aV - 1.0) * (ls_d(S, Pv, u) + ls_d(S, u, Nv));
         if (T) {
             if (!TWOK(g)) g = 0.0;
             else if (inter) g += W2(sg_cat(S, sg_add(S, RU->fw[i], v), RU->bw[i + 1]).warp, sg_cat(S, sg_add(S, RV->fw[j], u), RV->bw[j + 1]).warp);
@@ -251,7 +282,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     // swap (u, x) with v
     if (x && !(ru == rv && (j >= i - 1 && j <= i + 2))) {
         g = ls_d(S, P, v) + ls_d(S, v, N2) - EU[i] - EU[i + 2] + ls_d(S, Pv, u) + ls_d(S, x, Nv) - EV[j] - EV[j + 1];
-        if (inter) g += ls_dpen2(S, RU->load, RV->load, du + dx - dv);
+        if (inter) g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du + dx - dv);
+        if (S->ra) g += (aU - 1.0) * (ls_d(S, P, v) + ls_d(S, v, N2)) + (aV - 1.0) * (ls_d(S, Pv, u) + ls_d(S, x, Nv)) + (aV - aU) * ls_d(S, u, x);
         if (T) {
             if (!TWOK(g)) g = 0.0;
             else if (inter) g += W2(sg_cat(S, sg_add(S, RU->fw[i], v), RU->bw[i + 2]).warp, sg_cat(S, sg_add(S, sg_add(S, RV->fw[j], u), x), RV->bw[j + 1]).warp);
@@ -264,7 +296,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     const int y = j + 1 < RV->len ? RV->seq[j + 1] : 0, dy = y ? S->dem[y] : 0, Ny = ls_city(RV, j + 2);
     if (x && y && !(ru == rv && (j >= i - 2 && j <= i + 2))) {
         g = ls_d(S, P, v) + ls_d(S, y, N2) - EU[i] - EU[i + 2] + ls_d(S, Pv, u) + ls_d(S, x, Ny) - EV[j] - EV[j + 2];
-        if (inter) g += ls_dpen2(S, RU->load, RV->load, du + dx - dv - dy);
+        if (inter) g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du + dx - dv - dy);
+        if (S->ra) g += (aU - 1.0) * (ls_d(S, P, v) + ls_d(S, y, N2)) + (aV - 1.0) * (ls_d(S, Pv, u) + ls_d(S, x, Ny)) + (aV - aU) * (ls_d(S, u, x) - ls_d(S, v, y));
         if (T) {
             if (!TWOK(g)) g = 0.0;
             else if (inter) g += W2(sg_cat(S, sg_add(S, sg_add(S, RU->fw[i], v), y), RU->bw[i + 2]).warp, sg_cat(S, sg_add(S, sg_add(S, RV->fw[j], u), x), RV->bw[j + 2]).warp);
@@ -281,6 +314,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (b == a + 1) return 0;
         int ca = RU->seq[a], cb = RU->seq[b], na = RU->seq[a + 1], nb = ls_city(RU, b + 1);
         g = ls_d(S, ca, cb) + ls_d(S, na, nb) - EU[a + 1] - EU[b + 1];
+        if (S->ra) g += (aU - 1.0) * (ls_d(S, ca, cb) + ls_d(S, na, nb));
         if (T && TWOK(g)) { Seg A = RU->fw[a + 1]; for (int q = b; q > a; q--) A = sg_add(S, A, RU->seq[q]); g += W1(sg_cat(S, A, RU->bw[b + 1]).warp); }
         else if (T) g = 0.0;
         if (g < -S->eps) { S->gchk = g;
@@ -292,7 +326,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     // 2-opt* across routes (of one depot)
     if (!S->md || ls_samedep(S, RU, RV)) {
         int headU = RU->cum[i + 1], headV = RV->cum[j + 1], tailU = RU->load - headU, tailV = RV->load - headV;
-        g = ls_d(S, u, Nv) + ls_d(S, v, N) - EU[i + 1] - EV[j + 1] + ls_pen(S, headU + tailV) + ls_pen(S, headV + tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
+        g = ls_d(S, u, Nv) + ls_d(S, v, N) - EU[i + 1] - EV[j + 1] + ls_penr(S, ru, headU + tailV) + ls_penr(S, rv, headV + tailU) - ls_penr(S, ru, RU->load) - ls_penr(S, rv, RV->load);
+        if (S->ra) g += (aU - 1.0) * ls_d(S, u, Nv) + (aV - 1.0) * ls_d(S, v, N) + (aU - aV) * ls_tail(S, rv, j + 2) + (aV - aU) * ls_tail(S, ru, i + 2);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[j + 1]).warp, sg_cat(S, RV->fw[j + 1], RU->bw[i + 1]).warp) : 0.0;
         if (g < -S->eps) { S->gchk = g;   // the tails exchanged
             int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
@@ -301,8 +336,12 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             memcpy(RV->seq + j + 1, b, sizeof(int) * lenTU); RV->len = j + 1 + lenTU;
             ls_update(S, ru); ls_update(S, rv); S->moves++; return 1;
         }
-        g = ls_d(S, u, v) + ls_d(S, N, Nv) - EU[i + 1] - EV[j + 1] + ls_pen(S, headU + headV) + ls_pen(S, tailU + tailV) - ls_pen(S, RU->load) - ls_pen(S, RV->load)
+        g = ls_d(S, u, v) + ls_d(S, N, Nv) - EU[i + 1] - EV[j + 1] + ls_penr(S, ru, headU + headV) + ls_penr(S, rv, tailU + tailV) - ls_penr(S, ru, RU->load) - ls_penr(S, rv, RV->load)
             + ls_d(S, RV->seq[0], RV->dep) - ls_d(S, RV->dep, RV->seq[0]) + (N != RU->dep ? ls_d(S, RU->dep, RU->seq[RU->len - 1]) - ls_d(S, RU->seq[RU->len - 1], RU->dep) : 0.0);   // the reversed heads' and tails' depot ends
+        if (S->rf) g += ls_fx(S, rv, RV->len, RU->len - i - 1 + RV->len - j - 1);
+        if (S->ra) g += (aU - 1.0) * (ls_d(S, u, v) + ls_d(S, RV->seq[0], RV->dep) - ls_d(S, RV->dep, RV->seq[0]))
+                        + (aV - 1.0) * (ls_d(S, N, Nv) + (N != RU->dep ? ls_d(S, RU->dep, RU->seq[RU->len - 1]) - ls_d(S, RU->seq[RU->len - 1], RU->dep) : 0.0))
+                        + (aU - aV) * RV->dc[j + 1] / aV + (aV - aU) * ls_tail(S, ru, i + 2);
         if (T && TWOK(g)) {   // u's head, v's head reversed; the depot, u's tail reversed, v's tail
             Seg A = RU->fw[i + 1], B = RV->fw[0];
             for (int q = j; q >= 0; q--) A = sg_add(S, A, RV->seq[q]);
@@ -333,6 +372,7 @@ static void ls_ins3(const LS *S, int u, const Route *R, Ins3 *I) {
     for (int p = -1; p < R->len; p++) {
         int a = ls_city(R, p), b = ls_city(R, p + 1);
         double c = ls_d(S, a, u) + ls_d(S, u, b) - R->e[p + 1];
+        if (S->ra) c += (S->ra[R - S->R] - 1.0) * (ls_d(S, a, u) + ls_d(S, u, b));
         if (c < I->c[2]) {
             int q = 2;
             while (q > 0 && c < I->c[q - 1]) { I->p[q] = I->p[q - 1]; I->c[q] = I->c[q - 1]; q--; }
@@ -347,6 +387,7 @@ static inline double ls_best_ins(const LS *S, int u, const Route *R, const Ins3 
     for (int q = 0; q < 3; q++) if (I->p[q] != -2 && I->p[q] != j && I->p[q] != j - 1 && I->c[q] < best) { best = I->c[q]; *pos = I->p[q]; }
     int Pv = ls_city(R, j - 1), Nv = ls_city(R, j + 1);
     double inplace = ls_d(S, Pv, u) + ls_d(S, u, Nv) - dpn;
+    if (S->ra) inplace += (S->ra[R - S->R] - 1.0) * (ls_d(S, Pv, u) + ls_d(S, u, Nv));
     if (inplace < best) { best = inplace; *pos = j - 1; }   // after Pv, which is index j - 1 once v is gone
     return best;
 }
@@ -367,16 +408,18 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     for (int j = 0; j < B->len; j++) ls_ins3c(S, B->seq[j], r1, &I2[j]);
     double best = -S->eps, *remB = S->sw, *pnB = S->sw + S->nc + 1;   // per customer of B: its removal's saving, its neighbours' distance
     int bi = -1, bj = -1, bpu = 0, bpv = 0;
-    for (int j = 0; j < B->len; j++) { pnB[j] = ls_d(S, ls_city(B, j - 1), ls_city(B, j + 1)); remB[j] = B->e[j] + B->e[j + 1] - pnB[j]; }
+    const double aA = S->ra ? S->ra[r1] : 1.0, aB = S->ra ? S->ra[r2] : 1.0;   // rates: pn and the in-place costs scaled
+    for (int j = 0; j < B->len; j++) { pnB[j] = ls_d(S, ls_city(B, j - 1), ls_city(B, j + 1)); if (S->ra) pnB[j] *= aB; remB[j] = B->e[j] + B->e[j + 1] - pnB[j]; }
     for (int i = 0; i < A->len; i++) {
         int u = A->seq[i], Pu = ls_city(A, i - 1), Nu = ls_city(A, i + 1);
-        const double pnA = ls_d(S, Pu, Nu), rem_u = A->e[i] + A->e[i + 1] - pnA;
+        const double pnA = S->ra ? aA * ls_d(S, Pu, Nu) : ls_d(S, Pu, Nu), rem_u = A->e[i] + A->e[i + 1] - pnA;
         for (int j = 0; j < B->len; j++) {
             int v = B->seq[j], Pv = ls_city(B, j - 1), Nv = ls_city(B, j + 1);
             double rem_v = remB[j];
-            double pen = ls_pen(S, A->load - S->dem[u] + S->dem[v]) + ls_pen(S, B->load - S->dem[v] + S->dem[u]) - ls_pen(S, A->load) - ls_pen(S, B->load);
+            double pen = ls_penr(S, r1, A->load - S->dem[u] + S->dem[v]) + ls_penr(S, r2, B->load - S->dem[v] + S->dem[u]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load);
             // the cheapest conceivable: the best insertion with the other still present, or in the other's place, which can be cheaper
             double inpl_u = ls_d(S, Pv, u) + ls_d(S, u, Nv) - pnB[j], inpl_v = ls_d(S, Pu, v) + ls_d(S, v, Nu) - pnA;
+            if (S->ra) { inpl_u += (aB - 1.0) * (ls_d(S, Pv, u) + ls_d(S, u, Nv)); inpl_v += (aA - 1.0) * (ls_d(S, Pu, v) + ls_d(S, v, Nu)); }
             double bound = -rem_u - rem_v + pen + (inpl_u < I1[i].c[0] ? inpl_u : I1[i].c[0]) + (inpl_v < I2[j].c[0] ? inpl_v : I2[j].c[0]);
             if (bound >= best) continue;
             int pu, pv;
@@ -390,13 +433,16 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     for (int i = 0; i < A->len; i++) {
         int u = A->seq[i], Pu = ls_city(A, i - 1), Nu = ls_city(A, i + 1);
         double g = ls_d(S, Pu, Nu) - A->e[i] - A->e[i + 1] + I1[i].c[0]
-                   + ls_pen(S, A->load - S->dem[u]) + ls_pen(S, B->load + S->dem[u]) - ls_pen(S, A->load) - ls_pen(S, B->load);
+                   + ls_penr(S, r1, A->load - S->dem[u]) + ls_penr(S, r2, B->load + S->dem[u]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load);
+        if (S->rf) g += ls_fx(S, r1, A->len, A->len - 1);
+        if (S->ra) g += (aA - 1.0) * ls_d(S, Pu, Nu);
         if (g < best) { best = g; bi = i; bj = -1; bpu = I1[i].p[0]; reloc = 1; }
     }
     for (int j = 0; j < B->len; j++) {
         int v = B->seq[j];
         double g = pnB[j] - B->e[j] - B->e[j + 1] + I2[j].c[0]
-                   + ls_pen(S, B->load - S->dem[v]) + ls_pen(S, A->load + S->dem[v]) - ls_pen(S, A->load) - ls_pen(S, B->load);
+                   + ls_penr(S, r2, B->load - S->dem[v]) + ls_penr(S, r1, A->load + S->dem[v]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load);
+        if (S->rf) g += ls_fx(S, r2, B->len, B->len - 1);
         if (g < best) { best = g; bj = j; bi = -1; bpv = I2[j].p[0]; reloc = 2; }
     }
     if (bi < 0 && bj < 0) return 0;
@@ -435,7 +481,9 @@ static double ls_total(LS *S) {
         Seg A = S->tw ? sg_c(S, 0) : (Seg){0};
         for (int i = 0; i < R->len; i++) { d += S->ori ? arc_e(S, prev, R->seq[i]) : ls_d(S, prev, R->seq[i]); load += S->dem[R->seq[i]]; prev = R->seq[i]; if (S->tw) A = sg_add(S, A, prev); }
         d += S->ori ? arc_e(S, prev, 0) : ls_d(S, prev, 0);
-        t += d + ls_pen(S, load) + (S->tw ? S->mu * sg_add(S, A, 0).warp : 0.0);
+        if (S->md) d += R->len ? ls_d(S, R->dep, R->seq[0]) - ls_d(S, 0, R->seq[0]) + ls_d(S, prev, R->dep) - ls_d(S, prev, 0) : 0.0;
+        if (S->ra) d *= S->ra[r];
+        t += d + ls_penr(S, r, load) + (S->tw ? S->mu * sg_add(S, A, 0).warp : 0.0) + (S->rf && R->len ? S->rf[r] : 0.0);
     }
     return t;
 }
@@ -484,6 +532,32 @@ static void ls_oracle_check(LS *S) {
 #endif
 static int ls_try(LS *S, int u, int rv, int j) { LS_CHECKED(S->ori ? arc_try_(S, u, rv, j) : ls_try_(S, u, rv, j)) }
 static int ls_swapstar_pair(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) { LS_CHECKED(S->ori ? arc_swapstar_pair_(S, r1, r2, I1, I2) : ls_swapstar_pair_(S, r1, r2, I1, I2)) }
+
+// Vehicle types: two routes' customers exchanged whole (their ends the same depot), priced by their loads, fixed costs
+// and rates alone; the best such exchange per route applied. Returns 1 when one was.
+static int ls_retype(LS *S) {
+    int any = 0;
+    for (int r1 = 0; r1 < S->m; r1++) {
+        Route *A = &S->R[r1];
+        if (!A->len) continue;
+        double best = -S->eps; int b = -1;
+        for (int r2 = 0; r2 < S->m; r2++) {
+            const Route *B = &S->R[r2];
+            if (r2 == r1 || (S->rq[r2] == S->rq[r1] && S->rf[r2] == S->rf[r1] && (!S->ra || S->ra[r2] == S->ra[r1])) || !ls_samedep(S, A, B)) continue;
+            const double g = ls_penr(S, r1, B->load) + ls_penr(S, r2, A->load) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load)
+                             + ls_fx(S, r1, A->len, B->len) + ls_fx(S, r2, B->len, A->len)
+                             + (S->ra ? (S->ra[r2] - S->ra[r1]) * A->dist / S->ra[r1] + (S->ra[r1] - S->ra[r2]) * B->dist / S->ra[r2] : 0.0);
+            if (g < best) { best = g; b = r2; }
+        }
+        if (b < 0) continue;
+        Route *B = &S->R[b];
+        int *t = S->buf, la = A->len;
+        memcpy(t, A->seq, sizeof(int) * la); memcpy(A->seq, B->seq, sizeof(int) * B->len); A->len = B->len;
+        memcpy(B->seq, t, sizeof(int) * la); B->len = la;
+        S->gchk = best; ls_update(S, r1); ls_update(S, b); S->moves++; any = 1;
+    }
+    return any;
+}
 
 static int ls_swapstar(LS *S, int *pair_tested, Ins3 *I1, Ins3 *I2, int *mark) {
     int any = 0, tag = 0;
@@ -551,7 +625,7 @@ static long ls_run(LS *S) {
                     const int ru = S->rof[u];
                     if (!(S->ort[u] == ru && S->eck[u] >= S->R[ru].stamp))
                         for (int r = 0; r < S->m; r++) if (S->R[r].len == 0) {   // with depots: the first empty route of each depot
-                            if (S->md) { int seen = 0; for (int q = 0; q < r && !seen; q++) seen = S->R[q].len == 0 && ls_samedep(S, &S->R[q], &S->R[r]); if (seen) continue; }
+                            if (S->md) { int seen = 0; for (int q = 0; q < r && !seen; q++) seen = S->R[q].len == 0 && (S->rq ? S->rq[q] == S->rq[r] && S->rf[q] == S->rf[r] && (!S->ra || S->ra[q] == S->ra[r]) : ls_samedep(S, &S->R[q], &S->R[r])); if (seen) continue; }
                             S->eck[u] = S->clock;
                             if (ls_try(S, u, r, -1)) { moved = 1; break; }
                             if (!S->md) break;
@@ -563,7 +637,7 @@ static long ls_run(LS *S) {
             if (!S->pass && S->second) improved = 1;
             S->pass = 1;
         }
-        if (!ls_swapstar(S, pair_tested, I1, I2, mark)) break;
+        if (!ls_swapstar(S, pair_tested, I1, I2, mark) && !(S->rq && ls_retype(S))) break;
     }
     free(pair_tested); free(mark); free(I1); free(I2);
     return S->moves - moves0;
@@ -575,6 +649,7 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     *S = (LS){nc, m, K, Q, round_mode, lambda};
     S->md = md;
     if (md) dist = NULL, d16 = NULL;
+    if (md && hf_cq) { S->rq = hf_cq; S->rf = hf_cf; S->ra = hf_ca; }
     S->second = second;
     S->Dm = dist; S->D16 = d16; S->tw = tw; S->mu = mu;
     S->eps = tw ? fmax(1e-9, 1e-11 * mu * fabs(tw[1])) : 1e-9;
@@ -590,7 +665,8 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     S->R = malloc(sizeof(Route) * m);
     int *pool = malloc(sizeof(int) * 2 * m * (nc + 1));
     double *epool = malloc(sizeof(double) * m * (nc + 2));
-    for (int r = 0; r < m; r++) { S->R[r].seq = pool + (long)r * 2 * (nc + 1); S->R[r].cum = S->R[r].seq + nc + 1; S->R[r].e = epool + (long)r * (nc + 2); S->R[r].len = 0; }
+    double *dpool = S->ra ? malloc(sizeof(double) * m * (nc + 3)) : NULL;
+    for (int r = 0; r < m; r++) { S->R[r].seq = pool + (long)r * 2 * (nc + 1); S->R[r].cum = S->R[r].seq + nc + 1; S->R[r].e = epool + (long)r * (nc + 2); S->R[r].len = 0; S->R[r].dc = dpool ? dpool + (long)r * (nc + 3) : NULL; }
     Seg *spool = tw ? malloc(sizeof(Seg) * 2L * m * (nc + 2)) : NULL;
     for (int r = 0; r < m; r++) { S->R[r].fw = tw ? spool + 2L * r * (nc + 2) : NULL; S->R[r].bw = tw ? S->R[r].fw + nc + 2 : NULL; S->R[r].warp = 0.0; S->R[r].dep = md ? nc + 1 + r : 0; }
     S->sw = malloc(sizeof(double) * 2 * (nc + 1));
@@ -620,7 +696,7 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     S->ins = S->ick ? malloc(sizeof(Ins3) * nim) : NULL;
 }
 static void ls_close(LS *S) {
-    free(S->m ? S->R[0].fw : NULL); free(S->ori);
+    free(S->m ? S->R[0].fw : NULL); free(S->ori); free(S->m ? S->R[0].dc : NULL);
     free((void *)S->x); free((void *)S->y); free((void *)S->dem); free((void *)S->nn); free(S->m ? S->R[0].seq : NULL); free(S->m ? S->R[0].e : NULL); free(S->R);
     free(S->sw); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
     free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins);
@@ -663,7 +739,7 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
     }
     ls_run(&S);
 #ifdef ROUTE_CHECK
-    if (!arcs) ls_oracle_check(&S);
+    if (!arcs && !S.rq) ls_oracle_check(&S);
 #endif
     if (arcs) for (int r = 0; r < m; r++) S.R[r].dist = arc_orient(arcs, nc, S.R[r].seq, S.R[r].len, NULL, aback);
     int k = 0;
@@ -671,6 +747,7 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
     for (int r = 0; r < m; r++) {
         tour_io[k++] = nc + r;
         for (int i = 0; i < S.R[r].len; i++) tour_io[k++] = S.R[r].seq[i] - 1;
+        if (S.rq) { const int q = S.rq[r]; L += S.R[r].dist + (S.R[r].len ? S.rf[r] : 0.0); X += S.R[r].load > q ? S.R[r].load - q : 0; Wp += S.R[r].warp; continue; }
         L += S.R[r].dist; X += S.R[r].load > Q ? S.R[r].load - Q : 0; Wp += S.R[r].warp;
     }
     *length = L; *excess = X; *moves = S.moves;
@@ -807,6 +884,11 @@ int pfa_route_split_md(int nc, int m, const double *x, const double *y, int roun
             if (j > i + 1) { const double dc = tour_dist(x, y, round_mode, order[j - 2], c); inner += dc; if (tw) C = sg_join(C, sg_city(tw, c + 1, c), dc); }
             else if (tw) C = sg_city(tw, c + 1, c);
             double lo = INFINITY;
+            if (hf_cq) {   // vehicle types: each type's capacity, fixed cost and rate
+                for (int d = 0; d < nd; d++) if (rep[d] >= 0) { const int q = hf_cq[rep[d] - nc]; const double v = mds_cost(x, y, round_mode, rep[d], order[i], c, inner, C, tw, mu) * (hf_ca ? hf_ca[rep[d] - nc] : 1.0) + hf_cf[rep[d] - nc] + lambda * (load > q ? load - q : 0); if (v < lo) lo = v; }
+                if (best[i] + lo < best[j]) { best[j] = best[i] + lo; prev[j] = i; }
+                continue;
+            }
             for (int d = 0; d < nd; d++) if (rep[d] >= 0) { const double v = mds_cost(x, y, round_mode, rep[d], order[i], c, inner, C, tw, mu); if (v < lo) lo = v; }
             const double cost = best[i] + lo + lambda * (load > Q ? load - Q : 0);
             if (cost < best[j]) { best[j] = cost; prev[j] = i; }
@@ -822,8 +904,13 @@ int pfa_route_split_md(int nc, int m, const double *x, const double *y, int roun
         const int from = starts[q], to = q + 1 < R ? starts[q + 1] : nc;
         double inner = 0.0; Seg C = tw ? sg_city(tw, order[from] + 1, order[from]) : (Seg){0};
         for (int i = from + 1; i < to; i++) { const double dc = tour_dist(x, y, round_mode, order[i - 1], order[i]); inner += dc; if (tw) C = sg_join(C, sg_city(tw, order[i] + 1, order[i]), dc); }
-        int bd = -1; double bc = INFINITY;
-        for (int d = 0; d < nd; d++) if (left[d] > 0) { const double v = mds_cost(x, y, round_mode, rep[d], order[from], order[to - 1], inner, C, tw, mu); if (v < bc) { bc = v; bd = d; } }
+        int bd = -1; double bc = INFINITY, load = 0;
+        for (int i = from; i < to; i++) load += demand[order[i]];
+        for (int d = 0; d < nd; d++) if (left[d] > 0) {
+            double v = mds_cost(x, y, round_mode, rep[d], order[from], order[to - 1], inner, C, tw, mu);
+            if (hf_cq) { const int q = hf_cq[rep[d] - nc]; v = v * (hf_ca ? hf_ca[rep[d] - nc] : 1.0) + hf_cf[rep[d] - nc] + lambda * (load > q ? load - q : 0); }
+            if (v < bc) { bc = v; bd = d; }
+        }
         if (bd >= 0) {
             int cp = 0; while (used[cp] || cdep[cp] != bd) cp++;
             used[cp] = 1; left[bd]--; tour_out[k++] = nc + cp;
