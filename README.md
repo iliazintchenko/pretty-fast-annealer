@@ -773,6 +773,12 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   `stock`. `project()`'s GA with a mode per activity in every list: a child's modes one-point from its parents,
   redrawn at the mutation rate, walked to no excess over the stock (else the mother's); the decoders read each
   list's durations and requests. The run returns at the critical path of the shortest modes or at `target`.
+- `pfa.lagproject(durations, requests, capacities, lags, *, num_steps, seed, cpu_limit, target)`: the project with
+  generalized precedences (RCPSP/max): the makespan and each start, `lags` a list of (a, b, l), b starting at least l
+  after a (l < 0: a maximal lag). `project()`'s GA with the lags' longest paths in the serial scheme: an activity
+  past its latest start gives the scheduled ones that bind later lower bounds and the decode restarts (a capped
+  unscheduling step), then the violation is the penalty; backward decodes read the lags through finish times.
+  The run returns at the longest-path bound or at `target`; RuntimeError when no schedule within the lags is found.
 - `pfa.binary_program(c, rows, *, num_steps, seed, target, books, bounds, cpu_limit)`: the least cost, the point
   (checked) and the bound (on assignment structure; else `None`), for costs `c` and `rows` as (indices, coefficients,
   `"<="`/`">="`/`"="`, right-hand side), each of two terms or more. `num_steps` is counted work; `target` is a lower

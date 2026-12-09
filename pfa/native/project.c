@@ -33,6 +33,12 @@
 // the decoders reading its durations and requests; a child's modes one-point from its parents by activity, each
 // activity's mode redrawn with probability pmut, then walked to no nonrenewable excess (pj_repair), else the mother's.
 // The loop's state is then the list followed by the modes.
+// Time lags (lag: n x n, NULL none): lag[a * n + b] the least S_b - S_a over every path of the generalized
+// precedences (PJ_NOLAG: no path), the list's arcs those of positive lag. The SGS puts an activity at its earliest
+// resource-feasible start from the scheduled ones' lags; past its latest start the scheduled activities that bind
+// take later lower bounds (spread through the matrix) and the decode restarts (the unscheduling step of Franck,
+// Neumann and Schwindt, simplified), at most 2 + n / 5 restarts, then the violation is kept: a decode with one
+// returns 2 H plus it. Backward decodes read the lags through finish times (D'[b][a] = D[a][b] + d_b - d_a).
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -49,7 +55,10 @@ typedef struct {
     const int *as, *al;               // alternatives, CSR (NULL: none)
     int *res;                         // n: the resource each activity with alternatives holds
     const int *ms, *mdur, *mreq, *mnr, *stock; int Kn;   // modes (CSR, NULL: none): durations, requests, nonrenewable use
+    const int *lag; int *lb, *sch;    // time lags (NULL: none), scratch of n each
 } PjP;
+
+#define PJ_NOLAG (-(1 << 29))
 
 static inline uint64_t pj_rnd(PjP *p) { uint64_t r = *p->rs; r ^= r >> 12; r ^= r << 25; r ^= r >> 27; *p->rs = r; return r * 2685821657736338717ULL; }
 static inline int pj_below(PjP *p, int m) { return (int)((pj_rnd(p) >> 33) % (uint64_t)m); }
@@ -57,8 +66,73 @@ static inline int pj_below(PjP *p, int m) { return (int)((pj_rnd(p) >> 33) % (ui
 // The serial SGS over `list` on the graph whose "before" sets are (bs, bl); start[] and finish[] out; the makespan.
 static int pj_alt(PjP *p, int a, int es, int d);
 
+// the lag from a to b as the decode reads it (backward: through finish times)
+static inline int pj_lag(const PjP *p, int a, int b, int back) {
+    if (!back) return p->lag[(long)a * p->n + b];
+    int l = p->lag[(long)b * p->n + a];
+    return l == PJ_NOLAG ? l : l + p->dur[a] - p->dur[b];
+}
+
+// The serial SGS with time lags (see the head); back: on the reversed project.
+static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finish) {
+    int n = p->n, K = p->K, H = p->H, mk = 0, *lb = p->lb, *sch = p->sch, tries = 2 + n / 5; long viol = 0;
+    for (int a = 0; a < n; a++) lb[a] = 0;
+    for (int r = 0;; r++) {
+        int ns = 0, again = 0; mk = 0; viol = 0;
+        memset(p->use, 0, sizeof(int) * K * (H + 1)); p->work += K * (H + 1);
+        for (int i = 0; i < n && !again; i++) {
+            int a = list[i], es = lb[a], ls = 1 << 30, d = p->dur[a];
+            for (int j = 0; j < ns; j++) {
+                int b = sch[j], l = pj_lag(p, b, a, back);
+                if (l != PJ_NOLAG && start[b] + l > es) es = start[b] + l;
+                l = pj_lag(p, a, b, back);
+                if (l != PJ_NOLAG && start[b] - l < ls) ls = start[b] - l;
+            }
+            p->work += 1 + 2 * ns;
+            int t = es;
+            for (;;) {
+                if (t + d > H) break;
+                int bad = -1;
+                for (int tau = t; tau < t + d && bad < 0; tau++)
+                    for (int k = 0; k < K; k++) {
+                        p->work++;
+                        int r = p->req[a * K + k];
+                        if (r && p->use[k * (H + 1) + tau] + r > p->cap[k]) { bad = tau; break; }
+                    }
+                if (bad < 0) break;
+                t = bad + 1;
+            }
+            if (t > ls && r < tries) {   // the binding scheduled ones later by what a lacks, then a fresh decode
+                for (int j = 0; j < ns; j++) {
+                    int b = sch[j], l = pj_lag(p, a, b, back);
+                    if (l == PJ_NOLAG || start[b] - l >= t || t + l <= lb[b]) continue;
+                    lb[b] = t + l;
+                    for (int x = 0; x < n; x++) {
+                        int lx = pj_lag(p, b, x, back);
+                        if (lx != PJ_NOLAG && lb[b] + lx > lb[x]) lb[x] = lb[b] + lx;
+                    }
+                    p->work += n;
+                }
+                again = 1; break;
+            }
+            if (t > ls) viol += t - ls;
+            if (t + d > H) { viol += t + d - H; t = H - d; }
+            for (int k = 0; k < K; k++) {
+                int q = p->req[a * K + k];
+                if (q) { for (int tau = t; tau < t + d; tau++) p->use[k * (H + 1) + tau] += q; p->work += d; }
+            }
+            start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
+            sch[ns++] = a;
+        }
+        if (!again) break;
+    }
+    p->count++;
+    return viol ? 2 * H + (int)(viol < (1 << 28) ? viol : 1 << 28) : mk;
+}
+
 static int pj_ssgs(PjP *p, const int *list, const int *bs, const int *bl, int *start, int *finish) {
     int n = p->n, K = p->K, H = p->H, mk = 0;
+    if (p->lag) return pj_lag_ssgs(p, list, bs != p->ps, start, finish);
     if (!p->as) memset(p->use, 0, sizeof(int) * K * (H + 1));
     for (int i = 0; i < n; i++) {
         int a = list[i], es = 0, d = p->dur[a];
@@ -192,7 +266,7 @@ static int pj_back_key(const void *x, const void *y) {   // start asc, finish as
 // FBI on `list` (rewritten in place with the forward pass's order): a backward SSGS on the reversed project, the
 // activities in order of decreasing finish, then a forward SSGS in order of increasing backward start; two schedules,
 // the forward makespan returned (never longer than the schedule it started from).
-static int pj_fbi(PjP *p, int *list, int *start, int *finish) {
+static int pj_fbi(PjP *p, int *list, int *start, int *finish, int v0) {
     int n = p->n; int *pos = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *s2 = malloc(sizeof(int) * n), *f2 = malloc(sizeof(int) * n);
     for (int i = 0; i < n; i++) pos[list[i]] = i, order[i] = list[i];
     pj_k1 = finish; pj_k2 = start; pj_k3 = pos; qsort(order, n, sizeof(int), pj_desc);
@@ -200,8 +274,11 @@ static int pj_fbi(PjP *p, int *list, int *start, int *finish) {
     for (int i = 0; i < n; i++) { int b = s2[i]; s2[i] = mkb - f2[i]; f2[i] = mkb - b; }   // its real-time starts and finishes
     for (int i = 0; i < n; i++) pos[order[i]] = n - 1 - i;
     pj_k1 = s2; pj_k2 = f2; pj_k3 = pos; qsort(order, n, sizeof(int), pj_asc);
+    if (p->lag) memcpy(s2, start, sizeof(int) * n), memcpy(f2, finish, sizeof(int) * n);
     int mk = pj_ssgs(p, order, p->ps, p->pl, start, finish);
-    memcpy(list, order, sizeof(int) * n);
+    if (p->lag && mk > v0) {   // with lags no pass is sure to keep the schedule: the one it started from (v0) kept
+        memcpy(start, s2, sizeof(int) * n); memcpy(finish, f2, sizeof(int) * n); mk = v0;
+    } else memcpy(list, order, sizeof(int) * n);
     free(pos); free(order); free(s2); free(f2);
     return mk;
 }
@@ -334,7 +411,7 @@ static void pj_child_modes(PjGA *g, int jm, int jf, int c) {
 // order of the rest. Precedence-feasible: the father's starts never decrease along an arc, each group's order is.
 static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, int *child) {
     PjP *p = &g->p; int n = p->n, K = p->K; double *ru = g->ru;
-    if (fm < 2) { memcpy(child, m, sizeof(int) * n); return; }
+    if (fm < 2 || fm > p->H) { memcpy(child, m, sizeof(int) * n); return; }   // over H: a decode short of the lags
     for (int t = 0; t < fm; t++) ru[t] = 0;
     for (int a = 0; a < n; a++) {
         double r = p->as && p->as[a + 1] > p->as[a];   // an activity with alternatives holds one unit
@@ -352,10 +429,22 @@ static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, 
     for (int i = 0; i < n; i++) if (fs[m[i]] >= t1 + l) child[c++] = m[i];
 }
 
+// with lags the horizon: twice the sum over activities of the larger of its duration and its longest lag out
+static void pj_lag_on(PjP *p, const int *lag) {
+    int n = p->n; p->lag = lag; p->lb = malloc(sizeof(int) * n); p->sch = malloc(sizeof(int) * n);
+    long h = 0;
+    for (int a = 0; a < n; a++) {
+        int m = p->dur[a];
+        for (int b = 0; b < n; b++) if (lag[(long)a * n + b] > m) m = lag[(long)a * n + b];
+        h += m;
+    }
+    p->H = (int)(2 * h + 1);
+}
+
 void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
                       const int *sl, uint64_t seed, int pop, double pmut, int peak, double slack, double alpha,
                       const int *as, const int *al, const int *ms, const int *mdur, const int *mreq, int Kn, const int *mnr,
-                      const int *stock, const int *m0) {
+                      const int *stock, const int *m0, const int *lag) {
     PjGA *g = calloc(1, sizeof(PjGA));
     g->p = (PjP){n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &g->rs, as, al, malloc(sizeof(int) * n), ms, mdur, mreq, mnr, stock, Kn};
     for (int a = 0; a < n; a++) {   // the horizon: each activity at its longest mode
@@ -363,6 +452,7 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
         if (ms) for (int q = ms[a]; q < ms[a + 1]; q++) if (mdur[q] > d) d = mdur[q];
         g->p.H += d;
     }
+    if (lag) pj_lag_on(&g->p, lag);
     if (ms) {
         long P2 = (long)pop * 2;
         g->M = malloc(sizeof(int) * n * P2); g->D = malloc(sizeof(int) * n * P2); g->R = malloc(sizeof(int) * n * K * P2);
@@ -393,7 +483,7 @@ void pfa_project_free(void *h) {
     PjGA *g = h; free(g->p.use); free(g->p.res); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos);
     free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw);
     free(g->lf); free(g->M); free(g->D); free(g->R); free(g->tM); free(g->tD); free(g->tR); free(g->bestM); free(g->multi);
-    free(g->last); free(g->nu); free(g);
+    free(g->last); free(g->nu); free(g->p.lb); free(g->p.sch); free(g);
 }
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
@@ -478,7 +568,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             }
             if (g->alpha > 0) pj_biased_list(p, l, g->lf, g->alpha); else pj_random_list(p, l);
             g->mk[i] = pj_ssgs(p, l, p->ps, p->pl, g->st, g->fi);
-            if (p->count < cap) g->mk[i] = pj_fbi(p, l, g->st, g->fi);
+            if (p->count < cap) g->mk[i] = pj_fbi(p, l, g->st, g->fi, g->mk[i]);
             memcpy(g->S + (long)i * n, g->st, sizeof(int) * n);
             if (g->mk[i] < g->best) { g->best = g->mk[i]; memcpy(g->bestL, l, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)i * n, sizeof(int) * n); }
             g->np = i + 1;
@@ -517,7 +607,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                     if ((double)(pj_rnd(p) >> 11) / 9007199254740992.0 < g->pmut && !pj_related(&pr, rc[q], rc[q + 1])) { int x = rc[q]; rc[q] = rc[q + 1]; rc[q + 1] = x; }
                 v = pj_back_child(g, rc, ch, g->slack > 0);
             }
-            if (p->count < cap) v = pj_fbi(p, ch, g->st, g->fi);
+            if (p->count < cap) v = pj_fbi(p, ch, g->st, g->fi, v);
             memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
             g->mk[g->np + nc] = v; nc++;
             if (v < g->best) { g->best = v; memcpy(g->bestL, ch, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)(g->np + nc - 1) * n, sizeof(int) * n); }
@@ -541,7 +631,8 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
 // critical path backward, is least) into list, decoded once into start; the makespan returned, the decode's counted
 // work into *work (one schedule, counted by the caller).
 int pfa_project_first(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
-                      const int *sl, const int *as, const int *al, int *list, int *start, long *work) {
+                      const int *sl, const int *as, const int *al, const int *lag, int *list, int *start,
+                      long *work) {
     int *ef = malloc(sizeof(int) * n), *lf = malloc(sizeof(int) * n), *np = malloc(sizeof(int) * n), *done = calloc(n, sizeof(int)), T = 0;
     for (int a = 0; a < n; a++) { ef[a] = 0; for (int e = ps[a]; e < ps[a + 1]; e++) if (ef[pl[e]] > ef[a]) ef[a] = ef[pl[e]]; ef[a] += dur[a]; if (ef[a] > T) T = ef[a]; }
     for (int a = n - 1; a >= 0; a--) { lf[a] = T; for (int e = ss[a]; e < ss[a + 1]; e++) if (lf[sl[e]] - dur[sl[e]] < lf[a]) lf[a] = lf[sl[e]] - dur[sl[e]]; }
@@ -556,20 +647,22 @@ int pfa_project_first(int n, int K, const int *dur, const int *req, const int *c
     uint64_t r = 1;
     PjP p = {n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &r, as, al, malloc(sizeof(int) * n)};
     for (int a = 0; a < n; a++) p.H += dur[a];
+    if (lag) pj_lag_on(&p, lag);
     p.use = calloc((size_t)K * (p.H + 1), sizeof(int));
     int *fi = malloc(sizeof(int) * n);
     int mk = pj_ssgs(&p, list, ps, pl, start, fi);
-    *work = p.work; free(p.use); free(fi); free(p.res);
+    *work = p.work; free(p.use); free(fi); free(p.res); free(p.lb); free(p.sch);
     return mk;
 }
 
 // One list's schedule: start times into start, with alternatives each one's resource into res; the makespan.
 int pfa_project_decode(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl,
-                       const int *as, const int *al, const int *list, int *start, int *res) {
+                       const int *as, const int *al, const int *lag, const int *list, int *start, int *res) {
     uint64_t r = 1;
     PjP p = {n, K, 0, dur, req, cap, ps, pl, NULL, NULL, NULL, 0, 0, &r, as, al, res};
     for (int a = 0; a < n; a++) p.H += dur[a];
+    if (lag) pj_lag_on(&p, lag);
     p.use = calloc((size_t)K * (p.H + 1), sizeof(int)); int *fi = malloc(sizeof(int) * n);
     int m = pj_ssgs(&p, list, ps, pl, start, fi);
-    free(p.use); free(fi); return m;
+    free(p.use); free(fi); free(p.lb); free(p.sch); return m;
 }

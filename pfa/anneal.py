@@ -486,7 +486,8 @@ _lib.pfa_shop_tabu_win.restype = ctypes.c_int
 _PJ = [ctypes.c_int, ctypes.c_int] + [_i32] * 7   # activities, resources, durations, requests, capacities, the CSR arcs
 _lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_double,
                                        ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p,   # ..., alternatives (CSR)
-                                       *[ctypes.c_void_p] * 3, ctypes.c_int, *[ctypes.c_void_p] * 3]   # modes (CSR, tables), stock, first modes
+                                       *[ctypes.c_void_p] * 3, ctypes.c_int, *[ctypes.c_void_p] * 3,
+                                       ctypes.c_void_p]   # modes (CSR, tables), stock, first modes; time lags (n x n)
 _lib.pfa_project_new.restype = ctypes.c_void_p
 _lib.pfa_project_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_project_work.argtypes = [ctypes.c_void_p]
@@ -497,9 +498,9 @@ _lib.pfa_project_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_long
 _lib.pfa_project_slice.restype = ctypes.c_int
 _lib.pfa_project_take.argtypes = [ctypes.c_void_p, _i32]
 _lib.pfa_project_take.restype = ctypes.c_int
-_lib.pfa_project_first.argtypes = _PJ + [ctypes.c_void_p, ctypes.c_void_p, _i32, _i32, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_project_first.argtypes = _PJ + [ctypes.c_void_p] * 3 + [_i32, _i32, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_project_first.restype = ctypes.c_int
-_lib.pfa_project_decode.argtypes = _PJ[:7] + [ctypes.c_void_p, ctypes.c_void_p, _i32, _i32, ctypes.c_void_p]
+_lib.pfa_project_decode.argtypes = _PJ[:7] + [ctypes.c_void_p] * 3 + [_i32, _i32, ctypes.c_void_p]
 _lib.pfa_project_decode.restype = ctypes.c_int
 _V, _L, _I, _D = ctypes.c_void_p, ctypes.c_long, ctypes.c_int, ctypes.c_double
 
@@ -7396,6 +7397,68 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     return mk, problem.starts(start), modes
 
 
+
+def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12, seed: int = 42,
+               cpu_limit: float = 0.0, target: int | None = None) -> tuple[int, np.ndarray]:
+    """
+    The project with generalized precedences (RCPSP/max): minimise the makespan, the largest finish. n activities,
+    durations[a] >= 0, requests n x K and capacities K as project(); lags a list of (a, b, l): b starts at least l
+    after a starts (l may be negative: a maximal time lag of -l from b to a). Every value an integer.
+    project()'s search (the bidirectional GA on activity lists, FBI, the peak crossover, biased initial lists, lanes
+    of the loop) with the lags' longest paths (Floyd-Warshall) in the serial SGS: each activity at its earliest
+    resource-feasible start from the scheduled activities' lags; past its latest start, the scheduled activities that
+    bind take later lower bounds and the decode restarts (the unscheduling step of Franck, Neumann and Schwindt,
+    simplified), at most 2 + n / 5 times, then the violation is the decode's penalty. Lists keep the arcs of positive
+    longest path. No relaxed decodes.
+    num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds
+    of process CPU, read within slices. target: None stops at the longest-path bound; an integer lower bound the
+    caller guarantees stops at the larger of the two.
+    Returns (makespan, starts), checked against every lag and resource. Raises ValueError on a positive cycle of lags,
+    RuntimeError when no schedule within the lags is found.
+    """
+    dur, req, cap = np.asarray(durations), np.asarray(requests), np.asarray(capacities)
+    arcs = np.asarray(lags).reshape(-1, 3)
+    n = len(dur)
+    if arcs.dtype.kind not in "iu" or (arcs[:, :2] < 0).any() or (arcs[:, :2] >= n).any():
+        raise ValueError("lags must be integer (a, b, l) with a and b activity indices")
+    D = np.full((n, n), -np.inf); np.fill_diagonal(D, 0)
+    np.maximum.at(D, (arcs[:, 0], arcs[:, 1]), arcs[:, 2].astype(float))
+    for k in range(n):
+        np.maximum(D, D[:, k:k + 1] + D[k:k + 1, :], out=D)
+    if (np.diag(D) > 0).any():
+        raise ValueError("the lags hold a positive cycle: no schedule exists")
+    succ = [[] for _ in range(n)]
+    for a, b in {(int(a), int(b)) for a, b, _ in arcs if a != b and D[a, b] > 0}:
+        succ[a].append(b)
+    problem = _Project(dur, req, cap, [sorted(x) for x in succ])
+    N, inner = problem.n, problem.lab[problem.o:problem.o + n]
+    E = np.full((N, N), -np.inf); np.fill_diagonal(E, 0)   # in inner labels, with the added source and sink
+    E[np.ix_(inner, inner)] = D
+    if problem.src:
+        E[0, :] = np.maximum(E[0, :], 0)
+    if problem.sink:
+        E[:, N - 1] = np.maximum(E[:, N - 1], problem.dur)
+    for k in range(N):
+        np.maximum(E, E[:, k:k + 1] + E[k:k + 1, :], out=E)
+    es = np.maximum(E.max(axis=0), 0)
+    lb = int((es + problem.dur).max())
+    lag = np.where(np.isfinite(E), E, -(1 << 29)).astype(np.int32)
+    t = lb if target is None else max(lb, int(target))
+    mk, start, _ = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, slack=0, lag=lag)
+    st = problem.starts(start)
+    d = dur.astype(np.int64)
+    fin = st + d
+    T = int(fin.max())
+    use = np.zeros((T + 1, len(cap)), dtype=np.int64)
+    for a in range(n):
+        use[st[a]:fin[a]] += req[a]
+    if (st < 0).any() or (st[arcs[:, 1]] - st[arcs[:, 0]] < arcs[:, 2]).any() or (use > cap).any():
+        raise RuntimeError("no schedule within the lags and capacities found")
+    if mk != T:
+        raise RuntimeError(f"the best decodes to {mk}, its schedule ends at {T}")
+    return T, st
+
+
 class _Project:
     """A project as the kernel sees it: the activities relabelled in a topological order, a source and a sink added
     where needed, the arcs in CSR (predecessors ps into pl, successors ss into sl), the critical-path bound cp."""
@@ -7465,11 +7528,12 @@ class _Project:
             ef[a] = max([ef[p] for p in pl[a]] or [0]) + int(self.dur[a])
         self.cp = max(ef)
 
-    def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK, modes=None):
+    def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK, modes=None, lag=None):
         """The GA under the one loop in lanes, until num_steps schedules over all lanes, cpu_limit > 0 seconds of
         process CPU, or the best at target (None: no target). alt: (as, al), the alternatives' CSR in inner labels.
         modes: (ms, mdur, mreq, mnr, stock, m0) in inner labels, the modes' CSR and tables and the first modes, which
         self.dur and self.req hold; the loop's state is then the list followed by the modes.
+        lag: the n x n time lags in inner labels (project.c's head); the starts are then checked by the caller.
         Returns (makespan, starts in inner labels, {schedules, falls, lanes, res, modes}), res each activity's resource."""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1, the first state's decode")
@@ -7484,7 +7548,9 @@ class _Project:
         else:
             mv = (None, None, None, 0, None, None, None)
         first, st, w = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int32), ctypes.c_long(0)
-        mk0 = _lib.pfa_project_first(*a, *av, first, st, ctypes.byref(w))
+        lag = np.ascontiguousarray(lag, dtype=np.int32) if lag is not None else None
+        lv = lag.ctypes.data if lag is not None else None
+        mk0 = _lib.pfa_project_first(*a, *av, lv, first, st, ctypes.byref(w))
         if modes is not None:
             first = np.concatenate([first, md[5]])
         hs, owns = [], []   # the lanes' GA handles, and each lane's own best
@@ -7495,7 +7561,7 @@ class _Project:
 
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32
             h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), pop, PROJECT_PMUT, PROJECT_PEAK, slack,
-                                     PROJECT_BIAS, *av, *mv)
+                                     PROJECT_BIAS, *av, *mv, lv)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 
@@ -7537,9 +7603,10 @@ class _Project:
             self.req = np.ascontiguousarray(md[2].reshape(-1, self.K)[m].ravel(), dtype=np.int32)
             info["modes"] = m
             a = (self.n, self.K, self.dur, self.req) + a[4:]
-        mk = _lib.pfa_project_decode(*a[:7], *av, np.ascontiguousarray(x[:n], dtype=np.int32), start, res.ctypes.data)
+        mk = _lib.pfa_project_decode(*a[:7], *av, lv, np.ascontiguousarray(x[:n], dtype=np.int32), start,
+                                     res.ctypes.data)
         info["res"] = res
-        if mk != int(e) or self.check(start) != mk:
+        if mk != int(e) or (lag is None and self.check(start) != mk):
             raise RuntimeError(f"the best list decodes to {mk}, its check to {self.check(start)}, the loop's best {e}")
         return mk, start, info
 

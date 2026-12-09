@@ -43,6 +43,7 @@ from .anneal import (
     maxsat,
     mdvrp,
     mmproject,
+    lagproject,
     mtvrp,
     nwfsp,
     ocm,
