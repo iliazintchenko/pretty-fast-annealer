@@ -649,9 +649,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.treewidth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the treewidth and an elimination
   order of that width. Iterated greedy on the order under the decision form (the vertices whose elimination clique
   exceeds a target one below the best width): a kick replays the order up to a step before a vertex over the target
-  and rebuilds from there by min fill, or (the region move) orders a ball of the elimination graph about that vertex by
-  nested dissection on treedepth()'s minimum vertex cuts, back into the ball's positions; the whole graph's dissection
-  is a second start; lanes under the loop. The run ends at the degeneracy bound; both budgets are read inside every pass.
+  and rebuilds from there by min fill, or (the region move) orders a ball of the elimination graph about that vertex
+  by nested dissection on treedepth()'s minimum vertex cuts, back into the ball's positions; the whole graph's
+  dissection is a second start; lanes under the loop. The run ends at the degeneracy bound; both budgets are read
+  inside every pass.
 - `pfa.twinwidth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the twin-width and a contraction
   sequence of that width (`pfa.twinwidth_of(n, edges, sequence, bound)` replays one). Twins are contracted first;
   then a greedy contracts the drawn pair adding the least excess over a target one below the best width, each
