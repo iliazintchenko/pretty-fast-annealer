@@ -12,9 +12,11 @@ typedef struct {
     int *cu, *am;                    // slot r's visits: cu[r * N + i], am[r * N + i]
     int *un;                         // amount not delivered, per customer
     int *stamp, it, *tl, nt, *bl, *bload, *bcu, *bam; double *bdist;   // slots touched this iteration, as they were
+    int *tc, *ta, *pos;              // a tail in a 2-opt* move; per customer its position on a route (-1: none)
     double cost;
 } Sd;
 
+#define SD_INTER 64   // at most this many moves between routes an iteration
 #define SDD(s, a, b) ((s)->D[(size_t)(a) * (s)->N + (b)])
 
 static void sd_touch(Sd *s, int r) {
@@ -200,6 +202,76 @@ static void sd_two_opt(Sd *s, int r) {   // first improvement until none
     }
 }
 
+static void sd_redist(Sd *s, int r) {   // route r's length and load recomputed after a move between routes
+    const int *c = s->cu + (size_t)r * s->N, *a = s->am + (size_t)r * s->N;
+    double d = 0.0; int p = 0, l = 0;
+    for (int i = 0; i < s->len[r]; i++) { d += SDD(s, p, c[i]); p = c[i]; l += a[i]; }
+    if (s->len[r]) d += SDD(s, p, 0);
+    s->cost += d - s->dist[r]; s->dist[r] = d; s->load[r] = l;
+}
+
+// One improving move between two of the routes rs[0..n): a visit relocated whole (into the other route's visit of
+// the same customer at no distance, or at its cheapest place), or 2-opt* (tails exchanged), within capacity, no
+// customer twice on a route. Returns 1 if a move was made.
+static int sd_inter(Sd *s, const int *rs, int n) {
+    int N = s->N, Q = s->Q, *pos = s->pos;
+    for (int x = 0; x < n; x++) for (int y = 0; y < n; y++) {
+        int r = rs[x], q = rs[y];
+        if (r == q || !s->len[r] || !s->len[q]) continue;
+        int *c = s->cu + (size_t)r * N, *a = s->am + (size_t)r * N, *e = s->cu + (size_t)q * N, *b = s->am + (size_t)q * N;
+        int lr = s->len[r], lq = s->len[q];
+        for (int j = 0; j < lq; j++) pos[e[j]] = j;
+        for (int i = 0; i < lr; i++) {   // relocate visit i of r into q
+            int v = c[i], p = i ? c[i - 1] : 0, w = i + 1 < lr ? c[i + 1] : 0;
+            double g = SDD(s, p, v) + SDD(s, v, w) - SDD(s, p, w);
+            if (g <= 1e-9) continue;
+            if (pos[v] >= 0) {
+                if (Q - s->load[q] < a[i]) continue;
+                b[pos[v]] += a[i]; a[i] = 0;
+            } else {
+                if (s->load[q] + a[i] > Q) continue;
+                int ip; double ins = sd_place(s, q, v, &ip);
+                if (ins >= g - 1e-9) continue;
+                memmove(e + ip + 1, e + ip, (lq - ip) * sizeof(int)); memmove(b + ip + 1, b + ip, (lq - ip) * sizeof(int));
+                e[ip] = v; b[ip] = a[i]; s->len[q]++;
+            }
+            memmove(c + i, c + i + 1, (lr - i - 1) * sizeof(int)); memmove(a + i, a + i + 1, (lr - i - 1) * sizeof(int));
+            s->len[r]--;
+            for (int j = 0; j < s->len[q]; j++) pos[e[j]] = -1;
+            sd_redist(s, r); sd_redist(s, q);
+            return 1;
+        }
+        if (x < y) {   // 2-opt*: r = c[..i] + e[j+1..], q = e[..j] + c[i+1..]
+            int pr = 0;
+            for (int i = -1; i < lr; i++) {
+                if (i >= 0) pr += a[i];
+                int ci = i >= 0 ? c[i] : 0, cn = i + 1 < lr ? c[i + 1] : 0, pq = 0;
+                for (int j = -1; j < lq; j++) {
+                    if (j >= 0) pq += b[j];
+                    if ((i < 0 && j < 0) || (i == lr - 1 && j == lq - 1)) continue;
+                    int ej = j >= 0 ? e[j] : 0, en = j + 1 < lq ? e[j + 1] : 0;
+                    double dl = SDD(s, ci, en) + SDD(s, ej, cn) - SDD(s, ci, cn) - SDD(s, ej, en);
+                    if (dl >= -1e-9 || pr + s->load[q] - pq > Q || pq + s->load[r] - pr > Q) continue;
+                    int dup = 0;
+                    for (int k = 0; k < lr && !dup; k++) if (pos[c[k]] >= 0) dup = (k <= i) != (pos[c[k]] <= j);
+                    if (dup) continue;
+                    int *tc = s->tc, *ta = s->ta, tl = lr - i - 1;
+                    memcpy(tc, c + i + 1, tl * sizeof(int)); memcpy(ta, a + i + 1, tl * sizeof(int));
+                    memcpy(c + i + 1, e + j + 1, (lq - j - 1) * sizeof(int)); memcpy(a + i + 1, b + j + 1, (lq - j - 1) * sizeof(int));
+                    memcpy(e + j + 1, tc, tl * sizeof(int)); memcpy(b + j + 1, ta, tl * sizeof(int));
+                    s->len[r] = i + 1 + lq - j - 1; s->len[q] = j + 1 + tl;
+                    for (int k = 0; k < s->len[q]; k++) pos[e[k]] = -1;
+                    for (int k = 0; k < s->len[r]; k++) pos[c[k]] = -1;
+                    sd_redist(s, r); sd_redist(s, q);
+                    return 1;
+                }
+            }
+        }
+        for (int j = 0; j < lq; j++) pos[e[j]] = -1;
+    }
+    return 0;
+}
+
 // The search from the routes given (CSR: start, customers, amounts; none: everything recreated). D: N x N with the
 // depot 0; nn: per node its K nearest customers. Ends after iters iterations or at cpu_end (process CPU seconds, 0:
 // none). Temperature from t0 mean edges of the start to a hundredth of it, geometric in the budget's share spent.
@@ -216,6 +288,8 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
     s.stamp = calloc(M, sizeof(int)); s.tl = malloc(M * sizeof(int)); s.bl = malloc(M * sizeof(int));
     s.bload = malloc(M * sizeof(int)); s.bdist = malloc(M * sizeof(double));
     s.bcu = malloc(MN * sizeof(int)); s.bam = malloc(MN * sizeof(int));
+    s.tc = malloc(N * sizeof(int)); s.ta = malloc(N * sizeof(int)); s.pos = malloc(N * sizeof(int));
+    for (int v = 0; v < N; v++) s.pos[v] = -1;
     double *ca = malloc(2 * M * sizeof(double)); int *sp = malloc(2 * M * sizeof(int)), *ps = malloc(2 * M * sizeof(int));
     int *pick = malloc(M * sizeof(int)), *U = malloc(N * sizeof(int)), *inU = calloc(N, sizeof(int));
     int *rs = malloc(M * sizeof(int)); double *sv = malloc(M * sizeof(double)), *key = malloc(N * sizeof(double));
@@ -288,15 +362,22 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
         for (int k = 0; k < nu; k++) sd_drop(&s, U[k], rs, sv);
         int nt = s.nt;
         for (int t = 0; t < nt; t++) if (s.len[s.tl[t]]) sd_two_opt(&s, s.tl[t]);
+        int moved = 0;
+        while (moved < SD_INTER && sd_inter(&s, s.tl, nt)) moved++;
+        if (moved) for (int t = 0; t < nt; t++) if (s.len[s.tl[t]]) sd_two_opt(&s, s.tl[t]);
         int left = 0;
         for (int k = 0; k < nu; k++) { left += s.un[U[k]]; inU[U[k]] = 0; }
-        if (left || s.cost > c0 - T * log(1.0 - rng_unit(&rng))) { sd_undo(&s); s.cost = c0; continue; }
+        if (left || s.cost > c0 - T * log(1.0 - rng_unit(&rng))) {
+            sd_undo(&s); s.cost = c0;
+            for (int k = 0; k < nu; k++) s.un[U[k]] = 0;
+            continue;
+        }
         if (s.cost < bestc - 1e-9) { bestc = s.cost; SD_SAVE(); }
     }
     #undef SD_SAVE
     *best = bestc; *done = it;
     free(s.len); free(s.load); free(s.dist); free(s.cu); free(s.am); free(s.un); free(s.stamp); free(s.tl); free(s.bl);
-    free(s.bload); free(s.bdist); free(s.bcu); free(s.bam); free(ca); free(sp); free(ps); free(pick); free(U); free(inU);
+    free(s.bload); free(s.bdist); free(s.bcu); free(s.bam); free(s.tc); free(s.ta); free(s.pos); free(ca); free(sp); free(ps); free(pick); free(U); free(inU);
     free(rs); free(sv); free(key);
     return nr;
 }

@@ -497,7 +497,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.tour(points, num_steps, seed, rounding)`: the city order (int64) through `points` (n × 2). `num_steps` is
   chains in all; `rounding` is `None` (Euclidean), `"nint"` (TSPLIB's EUC_2D) or `"ceil"` (CEIL_2D).
 - `pfa.atsp(matrix, num_steps, seed, cpu_limit)`: the shortest tour under an asymmetric matrix, by the 2n symmetric
-  transform into `tour()`'s kernel, loop and fold.
+  transform into `tour()`'s kernel, restarts and fold, beside an or-3opt kick walk and a region move, in the loop's
+  lanes (each lane from a best of its own, its new bests folded into the run's).
 - `pfa.gtsp(points, clusters, num_steps, seed, rounding, cpu_limit)`: the generalised TSP, one city per cluster:
   cluster reinsertion, `tour()`'s kernel on the chosen cities and a shortest-path choice of city per cluster, in turn.
 - `pfa.sop(matrix, num_steps, seed, cpu_limit)`: the sequential ordering problem (an asymmetric path with precedences,
@@ -520,7 +521,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   whole visits with the amounts free: ruin (a customer and its nearest with all their visits, or strings of visits on
   the routes through them) and recreate (each amount by its cheapest cover by routes, a route already visiting the
   customer adding to its visit), a visit dropped when the customer's other routes absorb its amount, directly or
-  after one move of another split customer's amount (a one-step augmenting path), 2-opt, annealing on the clock.
+  after one move of another split customer's amount (a one-step augmenting path), 2-opt, then a descent by moves
+  between the routes touched (a visit relocated whole, 2-opt*), annealing on the clock.
 - `pfa.mtvrp(points, demands, capacity, vehicles, duration, num_steps, seed, cpu_limit, service)`: multi-trip routes,
   per vehicle its trips (each a list of customers): every trip within the capacity, a vehicle's trips within
   `duration` in all. A vehicle's day is one of `route()`'s routes with reloads as cities at the depot inside it; each

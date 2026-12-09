@@ -3578,13 +3578,15 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     i to j; the diagonal is not read). By the symmetric transform on 2n cities (Jonker and Volgenant): each city an
     entry and an exit joined by an edge of length -M, the exit of i to the entry of j at matrix[i, j] (less the least
     entry), two entries or two exits at M, M above any tour's length, so that a tour shorter than (1 - n) M joins
-    each entry to its exit. tour()'s candidates, kernel, loop and fold then run on the 2n cities unchanged; beside its
-    restarts the loop shares by falls a native move on the n cities, ATSP_OR3 kicks of an iterated local search from
-    the best (double bridge, then the orientation-preserving 3-opt: two adjacent segments swapped, priced in O(1) on
-    the matrix, never reversed), its counted work charged as chains at ATSP_OR3_WORK a chain, and a region move
-    (ATSP_REGION): the cities nearest a random one and the tour's stretches between them as a small instance. num_steps
-    is the budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many seconds of
-    process CPU. Returns the order of the cities (int64), each followed by the next.
+    each entry to its exit. tour()'s candidates, kernel, restarts and fold then run on the 2n cities unchanged; beside
+    the restarts the loop shares by falls a native move on the n cities, ATSP_OR3 kicks of an iterated local search
+    from the best (double bridge, then the orientation-preserving 3-opt: two adjacent segments swapped, priced in O(1)
+    on the matrix, never reversed), its counted work charged as chains at ATSP_OR3_WORK a chain, and a region move
+    (ATSP_REGION): the cities nearest a random one and the tour's stretches between them as a small instance. The three
+    run in the loop's lanes: a new lane, opened when the newest stalls, works from a best of its own (its first restart
+    an unbiased walk), and each new best of a lane is folded into the run's. num_steps is the budget in chains;
+    cpu_limit > 0 also ends the run after the move that passes that many seconds of process CPU. Returns the order of
+    the cities (int64), each followed by the next.
     """
     return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION)
 
@@ -3645,8 +3647,31 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region):
         o3 = np.concatenate([nodes[i] for i in q]).astype(np.int32)
         t = np.empty(2 * n, dtype=np.int32); t[0::2] = o3; t[1::2] = o3 + n
         return energy - old + new, t, ATSP_REGION_STEPS
-    extra = [_Move(or3)] + ([_Move(near)] if region and n // 3 >= 20 else [])
-    t = _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0), extra)
+    fs = [or3] + ([near] if region and n // 3 >= 20 else [])
+    rng = np.random.default_rng(seed)
+    best = problem.walk(rng)
+    energy, spent = problem.descend(best)
+
+    def restart(energy, best, rng):   # a walk biased to the lane's best (its first: unbiased), descended and folded in
+        t = problem.walk(rng, best)
+        e, used = problem.descend(t, best)
+        return problem.fold(energy, best, e, t, rng) + (used,) if best is not None else (e, t, used)
+
+    def lane(k):   # restarts and the native moves from a best of the lane's own, each new one folded into the run's
+        own = {"e": energy if k == 0 else np.inf, "x": best if k == 0 else None}
+
+        def go(f):
+            def g(e, x, rng):
+                le, lx, w = (f if own["x"] is not None else restart)(own["e"], own["x"], rng)
+                if le < own["e"]:
+                    own["e"], own["x"] = le, lx
+                    if le >= e:
+                        le, lx = problem.fold(e, x, le, lx, rng)
+                return (le, lx, w) if le < e else (e, x, w)
+            return _Move(g, own=lambda: own["e"])
+        return [go(restart)] + [go(f) for f in fs]
+
+    t = _drive((energy, best, spent), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1]
     return _atsp_order(t, n).astype(np.int64)
 
 
@@ -4083,9 +4108,9 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     return _drive((energy, best, 1), moves, num_steps, rng, end=_end(cpu_limit, t0))[1].astype(np.int64)
 
 
-def _tour_loop(problem, num_steps, seed, end=None, extra=()):
-    """tour()'s loop on a _Tour: the first walk descended whole, then restarts by walks biased to the best tour, beside
-    the extra moves, until num_steps chains or end() returns true."""
+def _tour_loop(problem, num_steps, seed):
+    """tour()'s loop on a _Tour: the first walk descended whole, then restarts by walks biased to the best tour, until
+    num_steps chains."""
     rng = np.random.default_rng(seed)
     best = problem.walk(rng)
     energy, spent = problem.descend(best)
@@ -4096,7 +4121,7 @@ def _tour_loop(problem, num_steps, seed, end=None, extra=()):
         energy, best = problem.fold(energy, best, e, t, rng)
         return energy, best, used
 
-    return _drive((energy, best, spent), [_Move(restart)] + list(extra), num_steps, rng, end=end)[1].astype(np.int64)
+    return _drive((energy, best, spent), [_Move(restart)], num_steps, rng)[1].astype(np.int64)
 
 
 class _Tour:
@@ -4458,7 +4483,7 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     of a vehicle), but a customer may be served by several routes, each taking part of its demand, and a demand may
     exceed the capacity. A search over whole visits, the amounts free (_sd_visits): ruin and recreate, each demand
     re-delivered by its cheapest cover by routes, visits dropped when the customer's other routes absorb their
-    amount, annealed. num_steps is the budget in SDVRP_ITERS iterations a step; cpu_limit > 0 ends the run at that
+    amount, a descent by moves between the routes touched, annealed. num_steps is the budget in SDVRP_ITERS iterations a step; cpu_limit > 0 ends the run at that
     many seconds of process CPU instead. Returns the routes, each a list of (customer, amount) in visiting order.
     """
     _check_budget(num_steps, seed, cpu_limit)
@@ -4488,7 +4513,8 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     or strings of visits on the routes through them, and re-delivers each amount by its cheapest cover (one route, or
     routes by distance per unit; a route already visiting the customer adds to its visit), then drops a visit whose
     amount the customer's other routes absorb, directly or after one move of another split customer's amount, and
-    2-opts the routes it touched; kept by annealing on the clock. Returns the best routes as dicts."""
+    2-opts the routes it touched, then descends over them by moves between two (a visit relocated whole, 2-opt*);
+    kept by annealing on the clock. Returns the best routes as dicts."""
     N = len(d)
     D = np.ascontiguousarray(d, dtype=np.float64).ravel()
     dem = np.ascontiguousarray(demands, dtype=np.int32)
