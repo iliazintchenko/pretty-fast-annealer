@@ -42,7 +42,7 @@ for t in range(3):   # exact fills: demands from five patterns that fill the rol
     q = mult @ np.array(pats)
     keep = q > 0
     s, q = s[keep], q[keep]
-    assert q.sum() > anneal.CS_ITEMS
+    assert q.sum() > anneal.CUT_ITEMS
     b = {}
     k, P, c = pfa.cutstock(s, q, C, seed=t, cpu_limit=20, books=b)
     check(k, P, c, s, q, C)
