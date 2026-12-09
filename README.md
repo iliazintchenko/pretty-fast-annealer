@@ -724,6 +724,10 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   optional. The modular product's clique walk without the product: an n1 x n2 table counts each pair's conflicts
   with the mapped pairs (adds at 0, swaps at 1), an add chosen by McSplit's bound one step ahead; fresh walks as
   lanes.
+- `pfa.kdc(edges, k, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum k-defective clique (a vertex set
+  missing at most k of its edges): kDC's degeneracy and ego-degeneracy starts peel the graph to the matching core,
+  then `clique()`'s add/swap/drop walk with the missing edges priced (swaps by the misses they leave), each new best
+  peeling the walk's graph again, restarts from half the best, fresh walks as lanes.
 - `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per vertex, for
   an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
 - `pfa.cover(edges, num_steps, seed, vertices, target, books)`: the cover size and the cover (0/1 per vertex). The run

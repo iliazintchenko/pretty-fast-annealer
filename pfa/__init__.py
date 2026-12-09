@@ -30,6 +30,7 @@ from .anneal import (
     hfs,
     hfvrp,
     hypart,
+    kdc,
     kplex,
     mcs,
     locate,

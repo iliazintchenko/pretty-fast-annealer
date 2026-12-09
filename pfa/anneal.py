@@ -535,6 +535,11 @@ _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], 
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32], ctypes.c_int),
       ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
+# maximum k-defective clique (kdc.c): the clique walk with the missing edges priced, the reductions
+_bind("kd", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
+      ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
+      ("best", [ctypes.c_void_p, _i32]),
+      ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
 # set partitioning (setpart.c): the partial form, rows left out weighted, insertion with ejection
 _bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
                       ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
@@ -6430,6 +6435,82 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     deg_in = np.array([int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m], dtype=np.int64)
     if len(m) != L or (len(m) - 1 - deg_in > k - 1).any():
         raise RuntimeError("the best set is not a k-plex")
+    return L, x
+
+
+KDC_STARTS = 32       # greedy sets grown for the reductions' bound, from the vertices peeled last
+KDC_UNIT = 1.2e9      # counted work (adjacency entries and members read) in the loop's nominal second
+
+
+def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
+        cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Maximum k-defective clique: the largest vertex set missing at most k of the edges among its members (k = 0: a
+    maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the largest index). The reductions
+    take the best of kDC's degeneracy and ego-degeneracy sets and greedy sets grown from the KDC_STARTS vertices peeled
+    last (size L) and peel every vertex of degree below L - k, which lies in no larger set; on the kernel left,
+    clique()'s walk with the missing edges priced (kdc.c: a vertex addable while the total stays within k, swaps priced
+    by the misses they leave, drops, each new best peeling the walk's graph again) runs under the loop, fresh walks as
+    lanes, until num_steps of counted work, cpu_limit seconds of process CPU, or the kernel's size.
+    Returns (size, x), x one 0/1 per vertex, checked to miss at most k edges. books gets "kdc" (vertices, kernel
+    vertices, the greedy size), "spent", "log", "lanes".
+    """
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
+        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
+    if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 0:
+        raise ValueError("k must be an integer >= 0")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()):
+        raise ValueError("vertices must exceed every index")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    e = _edges(edges)
+    off, adj = _kp_csr(V, e[:, 0], e[:, 1])
+    g = np.random.default_rng(seed)
+    keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
+    L = int(_lib.pfa_kd_reduce(V, int(k), off, adj, KDC_STARTS, int(g.integers(1, 2**63)), keep, best))
+    x = np.zeros(V, dtype=np.int32)
+    x[best[:L]] = 1
+    K = np.flatnonzero(keep)
+    nk = len(K)
+    if books is not None:
+        books["kdc"] = (V, nk, L)
+    if nk > L:
+        pos = np.full(V, -1, dtype=np.int64)
+        pos[K] = np.arange(nk)
+        pu, pv = pos[e[:, 0]], pos[e[:, 1]]
+        inner = (pu >= 0) & (pv >= 0)
+        koff, kadj = _kp_csr(nk, pu[inner], pv[inner])
+        hs, owns = [], []
+
+        def kbest(h):
+            bx = np.empty(nk, dtype=np.int32)
+            _lib.pfa_kd_best(h, bx)
+            return -int(bx.sum()), bx
+
+        def lane(i):   # a walk of its own seed
+            h = _lib.pfa_kd_open(nk, int(k), koff, kadj, int(g.integers(1, 2**63)))
+            return _lane("kd", hs, owns, h, kbest)
+
+        log = {}
+        try:
+            eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
+                            lanes=lane, **_clock(KDC_UNIT, cpu_limit, t0))
+        finally:
+            for h in hs:
+                _lib.pfa_kd_close(h)
+        if xb is not None and -int(eb) > L:
+            x[:] = 0
+            x[K[np.asarray(xb) != 0]] = 1
+            L = int(x.sum())
+        if books is not None:
+            books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+    m = np.flatnonzero(x)   # the check: at most k edges missing among the members
+    inS = x.astype(bool)
+    inner_edges = sum(int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m) // 2
+    if len(m) != L or len(m) * (len(m) - 1) // 2 - inner_edges > k:
+        raise RuntimeError("the best set misses more than k edges")
     return L, x
 
 
