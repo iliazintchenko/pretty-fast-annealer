@@ -2401,6 +2401,7 @@ LABEL_STALL = 3     # a lane ends after this many cycles in a row that do not lo
 LABEL_PAIRS = 4     # without factors, a cycle ends in chains on every two coupled values, at most this many a pair; 0: not
 LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowest energy
 LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
+LABEL_KICKS = 20.0      # kicks per variable after a cycle's chains (_Labels.kicks), at most the cycle's steps before them
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
 LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
@@ -2418,7 +2419,6 @@ class _Labels:
         self.A, self.U, self.q, self.n = A, np.ascontiguousarray(U, dtype=np.float64), q, A.shape[0]
         self.chained = self.U.shape[1] == 0 or (chained and self.U.shape[1] == 1)
         self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 and self.chained else None
-        self.kick = 0.0   # kicks per variable after a cycle's chains (_Labels.kicks), on the finest level
         self.ptr, self.idx = A.indptr.astype(np.int32), A.indices.astype(np.int32)
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.scale = 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
@@ -2459,13 +2459,13 @@ class _Labels:
                                      ctypes.byref(energy))
 
     def kicks(self, x, rng, stop):
-        """x moved in place by self.kick kicks per variable, each repaired at zero temperature and kept unless it raised the
-        energy (pfa_labels_kicks), in rounds of at most LABEL_KICK_ROUND kicks and LABEL_KICK_WORK couplings read until
-        stop(steps so far) holds. Returns the steps."""
+        """x moved in place by LABEL_KICKS kicks per variable, each repaired at zero temperature and kept unless it
+        raised the energy (pfa_labels_kicks), in rounds of at most LABEL_KICK_ROUND kicks and LABEL_KICK_WORK couplings
+        read until stop(steps so far) holds. Returns the steps."""
         cnt = np.bincount(x, minlength=self.q).astype(np.int32)
         energy, done = ctypes.c_double(0.0), ctypes.c_long(0)
         u, sig = self.u, None if self.u is None else np.bincount(x, weights=self.u, minlength=self.q)
-        steps, left = 0, int(self.kick * self.n)
+        steps, left = 0, int(LABEL_KICKS * self.n)
         while left > 0:
             steps += _lib.pfa_labels_kicks(self.n, self.ptr, self.idx, self.w, None if u is None else u.ctypes.data, self.q, x,
                                            cnt, None if sig is None else sig.ctypes.data, min(left, LABEL_KICK_ROUND),
@@ -2542,7 +2542,8 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
     then coarsened by clusters within its values (_Labels.split) until nothing merges; then level by level the state
     projected and moved again.
-    With top.kick the cycle ends in kicks, in rounds of one per variable until stop(the cycle's steps) holds.
+    With the chains the cycle ends in kicks, until they took as many steps as the cycle before them or stop(the cycle's
+    steps) holds.
     Returns the state and the steps, at every level."""
     levels, maps, steps = [top], [], 0
     while True:
@@ -2564,22 +2565,21 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
     if LABEL_PAIRS and top.chained:
         if top.u is None:
             steps += top.pairs(x)
-        if top.kick:
-            steps += top.kicks(x, rng, lambda s: stop(steps + s))
+        share = steps
+        steps += top.kicks(x, rng, lambda s: s >= share or stop(steps + s))
     return x, steps
 
 
-def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False, kick=0.0):
+def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False):
     """run() with labels, on validated input; cpu_limit > 0 also ends it before a cycle that would end past that many
-    seconds of process CPU, at the last cycle's length. chained: pair chains and joins with one factor (_Labels); kick: kicks per variable after a cycle's chains. Cycles run in lanes: a lane's first cycle starts from every
-    variable at a value of its own (q >= n) or at random values, each later one from the lane's best state with an
-    anneal on the levels from LABEL_LEVEL up; after LABEL_STALL cycles in a row that do not lower the lane's best, a new
-    lane starts.
+    seconds of process CPU, at the last cycle's length. chained: pair chains, joins and kicks with one factor
+    (_Labels). Cycles run in lanes: a lane's first cycle starts from every variable at a value of its own (q >= n) or
+    at random values, each later one from the lane's best state with an anneal on the levels from LABEL_LEVEL up;
+    after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane starts.
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time()
     top = _Labels(A, U, q, chained)
-    top.kick = kick
     n = top.n
     best, low, spent, last = None, np.inf, 0, 0.0
     lane, lane_low, stall, lanes = None, np.inf, 0, 0
@@ -9609,7 +9609,6 @@ BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal 
 
 CE_TWINS = 1    # 1: vertices with the same closed neighbourhood (critical cliques) are one variable, its size the factor; 0: not
 CE_CHAINS = 1   # 1: the pair chains and joins with the factor (_Labels chained); 0: the levels' moves alone
-CE_KICKS = 20.0  # kicks per variable after each cycle's chains (_Labels.kicks), cut by the budget
 
 
 def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
@@ -9621,10 +9620,10 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     factor of 1 each (0.5 sum over values of the count squared, held as a running sum), so the dense non-edges cost
     nothing to store. With CE_TWINS each critical clique (vertices with the same closed neighbourhood, which an optimal
     clustering keeps together) is first one variable whose factor is its size, the coupling between two -2 times the
-    product of their sizes. With CE_CHAINS the joins and pair chains run with the factor. Each cycle ends in CE_KICKS
+    product of their sizes. With CE_CHAINS the joins and pair chains run with the factor. Each cycle ends in LABEL_KICKS
     kicks per variable (a variable and up to 3 neighbours at its value moved to a neighbour's value or a new one, repaired
     at zero temperature from the moved and their neighbours, the moved held off their old values, undone if the energy
-    rose), cut by the budget.
+    rose), at most as many steps as the cycle took before them and cut by the budget.
     num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run before a cycle that would end
     past that many seconds of process CPU (and the kicks at it). Returns (edits, cluster of each vertex).
     """
@@ -9654,7 +9653,7 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     A.eliminate_zeros()
     A.data[:] = -2.0 * size[np.repeat(np.arange(k), np.diff(A.indptr))] * size[A.indices]
     A.sort_indices()
-    x, _ = _run_labels(A, size[:, None], k, max(num_steps, k), seed, cpu_limit, chained=bool(CE_CHAINS), kick=CE_KICKS)
+    x, _ = _run_labels(A, size[:, None], k, max(num_steps, k), seed, cpu_limit, chained=bool(CE_CHAINS))
     _, part = np.unique(np.asarray(x)[cls], return_inverse=True)
     part = part.ravel().astype(np.int64)
     within = int(np.count_nonzero(part[E[:, 0]] == part[E[:, 1]])) if len(E) else 0
