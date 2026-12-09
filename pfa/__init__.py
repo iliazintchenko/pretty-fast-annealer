@@ -4,6 +4,7 @@ the work; see its docstring and the README."""
 
 from .anneal import (
     atsp,
+    bandwidth,
     binary_program,
     binpack,
     binpack2d,

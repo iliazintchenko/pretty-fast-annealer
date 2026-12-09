@@ -589,6 +589,9 @@ _lib.pfa_pcen_best.argtypes = [ctypes.c_void_p, _u8]
 _lib.pfa_pcen_best.restype = ctypes.c_long
 _lib.pfa_pcen_books.argtypes = [ctypes.c_void_p, _i64]
 _lib.pfa_pcen_free.argtypes = [ctypes.c_void_p]
+# graph bandwidth (bandwidth.c): the decision versions' swap walk with edge weights
+_bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L, _I], _L))
 # nurse rostering (roster.c): the data, then the annealing's walk, its fold and the check
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
 _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
@@ -8649,6 +8652,112 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
 
 
 MAXMIN_UNIT = 2e9   # the loop's nominal second in the cover kernel's counted work (COVER_UNIT)
+
+
+BW_UNIT = 3e7   # the loop's nominal second in bandwidth.c's counted work (adjacency entries read)
+
+
+def _cuthill_mckee(st, adj, deg, root, n):
+    """Cuthill-McKee from root (each component from its least-degree vertex): breadth first, neighbours by degree."""
+    seen = np.zeros(n, dtype=bool)
+    order = []
+    for r in [root] + np.argsort(deg, kind="stable").tolist():
+        if seen[r]:
+            continue
+        seen[r] = True
+        head = len(order); order.append(r)
+        while head < len(order):
+            v = order[head]; head += 1
+            nb = adj[st[v]:st[v + 1]]
+            nb = nb[~seen[nb]]
+            nb = nb[np.argsort(deg[nb], kind="stable")]
+            seen[nb] = True
+            order.extend(nb.tolist())
+    return np.array(order, dtype=np.int32)
+
+
+def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+              target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Graph bandwidth: edges an (m, 2) integer array of vertex pairs (self-loops and repeats dropped), n vertices (default:
+    one past the largest index). A layout gives each vertex a distinct position 0 .. n - 1; its bandwidth, the longest
+    |pos(u) - pos(v)| over the edges, is minimised (a symmetric matrix's bandwidth: a row and column order).
+    Solved as a sequence of decision versions, as pcenter() and maxmin(): at k, the best layout's bandwidth less one,
+    the edges longer than k are violated and bandwidth.c's swap walk lowers their weight, an end of a violated edge
+    swapped into the window its neighbours allow, the weights rising at each step without a fall (cover()'s failure
+    weights); at a layout within k, k falls, the weights kept. Lane 0 starts from reverse Cuthill-McKee from a
+    pseudo-peripheral vertex (scipy), lane k from Cuthill-McKee from a random vertex; lanes and the loop's clock as
+    maxmin(); a walk ends at the bound max over vertices of ceil(degree / 2), which proves its best.
+    num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU, read at slice ends. target: ends the run at the end of the slice in which the bandwidth is at most it.
+    Returns (bandwidth, order): order the vertices by position, the bandwidth recomputed. books, a dict when given, gets
+    "spent", "log" ((work, bandwidth) at each fall), "lanes", "walks" (steps, weight rises, work per walk) and
+    "optimal" (the bound reached).
+    """
+    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if len(E) and E.min() < 0:
+        raise ValueError("vertices must be non-negative integers")
+    n = int(E.max()) + 1 if n is None and len(E) else int(n or 0)
+    if n < 1 or (len(E) and E.max() >= n):
+        raise ValueError("n must exceed every vertex index")
+    _check_budget(num_steps, seed, cpu_limit)
+    E = E[E[:, 0] != E[:, 1]]
+    E = np.unique(np.sort(E, axis=1), axis=0) if len(E) else E.reshape(0, 2)
+    m = len(E)
+    if m == 0:
+        return 0, np.arange(n, dtype=np.int64)
+    t0 = time.process_time()
+    eu, ev = np.ascontiguousarray(E[:, 0], dtype=np.int32), np.ascontiguousarray(E[:, 1], dtype=np.int32)
+    ends = np.concatenate([eu, ev]); other = np.concatenate([ev, eu]); ids = np.concatenate([np.arange(m)] * 2)
+    o = np.argsort(ends, kind="stable")
+    adj, eid = np.ascontiguousarray(other[o], dtype=np.int32), np.ascontiguousarray(ids[o], dtype=np.int32)
+    deg = np.bincount(ends, minlength=n)
+    st = np.ascontiguousarray(np.concatenate([[0], np.cumsum(deg)]), dtype=np.int32)
+    lb = int((deg.max() + 1) // 2)
+    stop = lb if target is None else max(lb, int(target))
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import reverse_cuthill_mckee
+    rcm = np.ascontiguousarray(reverse_cuthill_mckee(csr_matrix((np.ones(2 * m), adj, st), shape=(n, n)), symmetric_mode=True),
+                               dtype=np.int32)
+    hs, walks = [], []
+
+    def lane(k):
+        g = np.random.default_rng([int(seed), int(k)])
+        order = rcm if k == 0 else _cuthill_mckee(st, adj, deg, int(g.integers(n)), n)
+        h = _lib.pfa_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)))
+        hs.append(h); walks.append(h)
+        pos = np.empty(n, dtype=np.int32)
+        told = [0]
+
+        def go(e, x, rng, left):
+            b = int(_lib.pfa_bw_slice(h, max(1, int(left)), stop))
+            c = int(_lib.pfa_bw_work(h)); work = c - told[0]; told[0] = c
+            if b < e:
+                _lib.pfa_bw_best(h, pos)
+                return b, np.argsort(pos).astype(np.int64), max(1, work)
+            return e, x, max(1, work)
+
+        return [_Move(go, cut=True, own=lambda: int(_lib.pfa_bw_best(h, pos)))]
+
+    out = {}
+    try:
+        e, order = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(stop), books=out, lanes=lane,
+                          **_clock(BW_UNIT, cpu_limit, t0))
+        wb = []
+        for h in walks:
+            a = np.zeros(3, dtype=np.int64); _lib.pfa_bw_books(h, a); wb.append(dict(steps=int(a[0]), rises=int(a[1]), work=int(a[2])))
+    finally:
+        for h in hs:
+            _lib.pfa_bw_free(h)
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the best order is not a permutation of the vertices")
+    pos = np.empty(n, dtype=np.int64); pos[order] = np.arange(n)
+    b = int(np.abs(pos[E[:, 0]] - pos[E[:, 1]]).max())
+    if b != int(e):
+        raise RuntimeError(f"the best layout's bandwidth is {b}, the search's {int(e)}")
+    if books is not None:
+        books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"), walks=wb, optimal=b <= lb)
+    return b, order
 
 
 CFLP_NEAR, CFLP_SWAPK = 20, 5    # single source: a customer's shifts go to its CFLP_NEAR cheapest facilities, its swaps to its CFLP_SWAPK cheapest

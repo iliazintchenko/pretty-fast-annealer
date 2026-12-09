@@ -677,6 +677,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   pairs at or below the best's least rank form a conflict graph, `cover()`'s exchange (NuMVC's, weighted edges) seeks
   a vertex cover of n − `m`, and each cover raises the rank and grows the graph (a prefix of the sorted pairs, the
   weights kept); lanes, and a bound that ends a walk.
+- `pfa.bandwidth(edges, n, *, num_steps, seed, cpu_limit, target, books)`: the least bandwidth of a graph and a
+  labelling: `pcenter()`'s decision form (at k = best - 1 edges longer than k are violated), a swap walk moving an end
+  of a violated edge into the window its neighbours allow, with a tabu and `cover()`'s failure weights carried over as
+  k drops; lanes from Cuthill-McKee starts, a walk stopped at the degree bound.
 
 Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAIL = 0`. The switches:
 
