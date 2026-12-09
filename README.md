@@ -294,7 +294,9 @@ reversals, tail exchanges and SWAP*, each in constant time, over each customer's
 capacity penalised, the penalty adapted by the loop. The fold is the group fold of routes (`route_fold.c`). The loop
 keeps a pool of `ROUTE_POOL` solutions by cost and diversity and a pool of infeasible ones. A restart is an ordered
 crossover of two members cut into routes by Prins's Split, or a walk biased to a member, then descended and folded.
-The fleet is `ROUTE_FLEET` times the demand over the capacity, plus a few.
+The fleet is `ROUTE_FLEET` times the demand over the capacity, plus a few. The loop's moves run in its lanes: when the
+newest lane stalls, a new one starts on a pool of its own from no solution, and a lane's new best is the run's when
+lower (a run trapped early in one basin gets unbiased starts).
 
 With `windows=` (ready time, due time, service time per city) the same kernel prices every move with Vidal's
 time-window segments (duration, time warp, earliest and latest start, joined in constant time); time warp has its own
@@ -488,7 +490,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   (ITC2007 track 1): `timetable()`'s machinery with period constraints (after, exclusion, coincidence), room-exclusive
   exams and the track's soft terms; coinciding exams move together.
 - `pfa.roster(...)`: nurse rostering (INRC-II, static horizon): every state keeps the hard rules, missing minimum
-  cover is the partial form; one nurse's change of 1-4 days and block swaps between two nurses annealed under the loop.
+  cover is the partial form; one nurse's change of 1-4 days and block swaps between two nurses annealed under the
+  loop.
 - `pfa.timetable(days, periods_per_day, capacities, teachers, lectures, min_days, students, curricula, unavailable,
   *, num_steps, seed, cpu_limit, target, books)`: curriculum-based course timetabling (ITC2007 track 3): the soft
   penalty, each lecture's period and room. Every state keeps the hard constraints; a lecture that cannot be placed
@@ -689,13 +692,13 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   weighted by the times it went over; a kick re-solves a window of the sequence or its suffix from a
   step before the first one over the target; lanes under the loop.
 - `pfa.treedepth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the treedepth and a rooted forest
-  of that depth. A kernel first (ExTREEm's): leaves peeled, chains of degree-2 vertices replaced by an edge; the kernel
-  solved on 3/4 of the budget, the pieces built alone and hung under their deepest neighbour, the whole graph's walk
-  from that forest. Nested dissection: the cheapest separator by its size over the drop of a depth model of the largest
-  part, of a cut vertex, a BFS level, minimum vertex cuts between narrow to wide BFS ends and a prefix of the vertices
-  by degree; parts of at most 12 vertices exact; each rebuild replaced by its elimination tree. The walk rebuilds the
-  subtree of a deepest vertex's ancestor under fresh draws (the region move); lanes under the loop; the run ends at
-  the degeneracy bound.
+  of that depth. A kernel first (ExTREEm's): leaves peeled, chains of degree-2 vertices replaced by an edge; the
+  kernel solved on 3/4 of the budget, the pieces built alone and hung under their deepest neighbour, the whole graph's
+  walk from that forest. Nested dissection: the cheapest separator by its size over the drop of a depth model of the
+  largest part, of a cut vertex, a BFS level, minimum vertex cuts between narrow to wide BFS ends and a prefix of the
+  vertices by degree; parts of at most 12 vertices exact; each rebuild replaced by its elimination tree. The walk
+  rebuilds the subtree of a deepest vertex's ancestor under fresh draws (the region move); lanes under the loop; the
+  run ends at the degeneracy bound.
 - `pfa.kplex(edges, k, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum k-plex (each member may miss up to
   k-1 others): greedy k-plexes from the highest-core vertices peel the graph to the matching core, then `clique()`'s
   add/swap/drop walk with each vertex's missing count priced in, fresh walks as lanes.

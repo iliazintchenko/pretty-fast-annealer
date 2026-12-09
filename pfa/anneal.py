@@ -4228,15 +4228,16 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     empties short routes (ROUTE_ELIM). When routes can be long (ROUTE_ILS_LONG: by the horizon and by the load) the
     loop's move is instead an iterated local search from the pool's best (few customers out and back, a descent from
     those it touched, late acceptance); without windows that search is a move beside the restarts (ROUTE_CILS). A
-    further move solves a region of the best's routes as an instance of its own (ROUTE_REGION). With time windows the
-    fleet is at least a time-oriented greedy's routes. pickups (n, zero at the depot): simultaneous pickup and
-    delivery, demands then being each customer's delivery (loaded at the depot) and
-    pickups what it sends back; a route's load at every point (deliveries still aboard plus pickups so far) is at most
-    the capacity. Each segment of the time-window machinery also carries its deliveries, pickups and peak load
-    (concatenated in O(1)), and a whole route's peak over the capacity is read as time warp, so every move, Split and
-    the fold price it (windows open when not given). cpu_limit > 0: the run
-    also ends after that many seconds of process CPU, read at slice ends and before each restart and each iteration of
-    the local search. Returns the routes as lists of customer indices into points (1 .. n - 1).
+    further move solves a region of the best's routes as an instance of its own (ROUTE_REGION). These moves run in the
+    loop's lanes: a new lane, opened when the newest stalls, works on a pool of its own from no solution, and a lane's
+    new best is the run's when lower. With time windows the fleet is at least a time-oriented greedy's routes.
+    pickups (n, zero at the depot): simultaneous pickup and delivery, demands then being each customer's delivery
+    (loaded at the depot) and pickups what it sends back; a route's load at every point (deliveries still aboard plus
+    pickups so far) is at most the capacity. Each segment of the time-window machinery also carries its deliveries,
+    pickups and peak load (concatenated in O(1)), and a whole route's peak over the capacity is read as time warp, so
+    every move, Split and the fold price it (windows open when not given). cpu_limit > 0: the run also ends after that
+    many seconds of process CPU, read at slice ends and before each restart and each iteration of the local search.
+    Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
@@ -4259,14 +4260,24 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         windows = np.ascontiguousarray(windows, dtype=np.float64)
         if windows.shape != (len(points), 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
-    problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
-                      restarts=num_steps, ils=True, greedy=True, pickups=pickups)
-    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng, end=_end(cpu_limit, t0))
-    if not np.isfinite(problem.plen).any():   # the pool holds no route set within the capacity (and windows)
+
+    def lane(k):   # the moves on a pool of the lane's own, from no solution; a lane's new best is the run's when lower
+        p = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
+                    restarts=num_steps, ils=True, greedy=True, pickups=pickups)
+        p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+
+        def go(m):
+            def g(energy, state, rng):
+                work = m.go(energy, state, rng)[2]
+                own = float(p.plen.min())
+                return (own, p.best_routes(), work) if own < energy else (energy, state, work)
+            return _Move(g, take=m.take if k == 0 else None, own=lambda: float(p.plen.min()))
+        return [go(m) for m in _route_moves(p, min(10, num_steps), region=True)]
+    routes = _drive((np.inf, None, 0), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1]
+    if routes is None:   # no pool holds a route set within the capacity (and windows)
         raise RuntimeError("no routes within the capacity (and the windows, if given) were found in num_steps restarts")
-    return problem.best_routes()
+    return routes
 
 
 def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, duration: float,
@@ -4570,12 +4581,7 @@ def _route_moves(problem, restarts, region=False):
                     return out(energy, state, (problem.loop(restarts, rng), restarts)[1])
                 problem.ils(ROUTE_CILS, rng)
                 return out(energy, state, max(1, int(round(ROUTE_CILS * ROUTE_CILS_WORK))))
-
-            def take(energy, state, rng):   # reopened from the pool's best at its next pull
-                if getattr(problem, "ih", None) is not None:
-                    problem._k("pfa_route_ils_close")(problem.ih); problem.ih = None; del problem.ih
-                return True, 0
-            moves.append(_Move(ils, take=take))
+            moves.append(_Move(ils, take=lambda energy, state, rng: (True, 0)))   # the hand-over: ils() reopens itself
         if ROUTE_REGION and big:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, problem.region(rng))))
         return moves
@@ -4617,6 +4623,7 @@ class _Routes:
     pick = None   # with pickups: per city (the depot first) its delivery and its pickup
     trip = None   # with trips: (customers, a trip's capacity, their demands, the depot first); later cities reloads
     cpu_end = 0.0   # the loop's and the local search's process-CPU deadline (pfa_route_deadline); 0: none
+    ih = None   # the iterated local search's kernel state (pfa_route_ils_open), ils_low the pool's best after its last call
 
     def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0, ils=False, greedy=False,
                  pickups=None, trips=None, cum=False):
@@ -4760,8 +4767,6 @@ class _Routes:
         n = self.nc + self.m
         self.pool[b * n:(b + 1) * n] = t + list(range(self.nc + len(new), n))
         self.plen[b] += sub.plen[sb] - cost
-        if getattr(self, "ih", None) is not None:   # the iterated local search restarts from the new best
-            self._k("pfa_route_ils_close")(self.ih); self.ih = None; del self.ih
         return work
 
     def _dist(self, a, c):   # customers a, c (0-based) or -1 the depot, as the kernel reads them
@@ -4800,9 +4805,12 @@ class _Routes:
             _lib.pfa_route_deadline(0.0)
 
     def ils(self, iters, rng):
-        """iters iterations of the iterated local search beside the pool (pfa_route_ils), its kernel state kept in C."""
+        """iters iterations of the iterated local search beside the pool (pfa_route_ils), its kernel state kept in C,
+        reopened from the pool's best when another move has lowered it since the last call."""
+        if self.ih is not None and self.plen.min() < self.ils_low:
+            self._k("pfa_route_ils_close")(self.ih); self.ih = None
         self.pickups(True)
-        if not hasattr(self, "ih"):
+        if self.ih is None:
             self.ih = ctypes.c_void_p(self._k("pfa_route_ils_open")(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.K, self.nn,
                                                                 None if self.D is None else self.D.ctypes.data, None if self.D16 is None else self.D16.ctypes.data,
                                                                 ROUTE_SECOND, None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K))
@@ -4811,11 +4819,12 @@ class _Routes:
         try:
             return self._k("pfa_route_ils")(self.ih, iters, int(rng.integers(1, 2**63)), self.P, self.pool, self.plen, self.cnt, ipar, self.st)
         finally:
+            self.ils_low = float(self.plen.min())
             self.pickups(False)
             _lib.pfa_route_deadline(0.0)
 
     def __del__(self):
-        if getattr(self, "ih", None) is not None:
+        if self.ih is not None:
             self._k("pfa_route_ils_close")(self.ih); self.ih = None
 
     def best_routes(self):
