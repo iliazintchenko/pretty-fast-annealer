@@ -4,11 +4,10 @@
 // components, and arcs on no 2-cycle between the components of the graph without its 2-cycles (PIE), are dropped, as are
 // dominated arcs (DOME); a vertex all of whose arcs are on 2-cycles with a clique of 2-cycles leaves, its neighbours in (CORE).
 // The search (Galinier, Lemamou and Bouzidi's simulated annealing) keeps the other vertices in a topological order: a
-// move inserts a vertex of the set into the order at its best position (the fewest neighbours against the order; or
-// with best 0 at one of Galinier's two positions, after its last predecessor or before its first successor), the
-// neighbours against the order leave for the set; the change of size is their count less one, accepted at a temperature
-// lowered by a factor after each stage of moves. With free_cap, a vertex that would push neighbours out first tries to go
-// in free by moving the vertices its successors reach below its last predecessor to right after it. After `fails` stages
+// move inserts a vertex of the set into the order at one of Galinier's two positions (after its last predecessor or
+// before its first successor), the neighbours against the order leave for the set; the change of size is their count
+// less one, accepted at a temperature lowered by a factor after each stage of moves. With free_cap, a vertex that would
+// push neighbours out first tries to go in free by moving the vertices its successors reach below its last predecessor to right after it. After `fails` stages
 // without a smaller best, the walk goes back to its best and reheats. The order is a linked list with integer labels,
 // relabelled locally when a gap closes.
 #include <math.h>
@@ -272,7 +271,7 @@ typedef struct {
     int *ord, *deg;
     double T0, T, alpha;
     long stage, in_stage;
-    int fails, max_fail, best_pos, stage_fell;
+    int fails, max_fail, stage_fell;
     int free_cap, *vis, vst, *fs, *stk;
     long *fl;   // the free insertion: nodes searched at most; stamps; reached; stack
     uint64_t rng;
@@ -324,11 +323,11 @@ static int df_cmp(const void *a, const void *b) {
 
 // v's insertion: the neighbours against the order at the chosen position (returned) and the vertex to insert after
 static int df_price(Dfvs *D, int v, int *after) {
-    int n = D->n, k = 0, cin = 0;
+    int n = D->n, k = 0;
     long *sl = D->sl;
     for (int e = D->ioff[v]; e < D->ioff[v + 1]; e++) {
         int u = D->iadj[e];
-        if (D->ri[u] < 0) { sl[2 * k] = D->lab[u]; sl[2 * k + 1] = ((long)u << 1) | 1; k++; cin++; }
+        if (D->ri[u] < 0) { sl[2 * k] = D->lab[u]; sl[2 * k + 1] = ((long)u << 1) | 1; k++; }
     }
     for (int e = D->off[v]; e < D->off[v + 1]; e++) {
         int w = D->adj[e];
@@ -337,23 +336,17 @@ static int df_price(Dfvs *D, int v, int *after) {
     D->work += D->ioff[v + 1] - D->ioff[v] + D->off[v + 1] - D->off[v] + 1;
     if (!k) { *after = D->pv[n]; return 0; }
     if (k > 1) { qsort(sl, k, 2 * sizeof(long), df_cmp); D->work += k; }
-    // gap g (0 .. k): after the first g neighbours; conflicts there = predecessors after + successors before
-    int c = cin, best = c, bg = 0, ties = 1, lastin = 0, firstout = -1;
+    // gap g (0 .. k): after the first g neighbours; after the last predecessor, or before the first successor
+    int lastin = 0, firstout = -1;
     for (int g = 1; g <= k; g++) {
-        if (sl[2 * g - 1] & 1) { c--; lastin = g; } else { c++; if (firstout < 0) firstout = g - 1; }
-        if (g < k && sl[2 * g] == sl[2 * g - 2]) continue;
-        if (D->best_pos) {
-            if (c < best) { best = c; bg = g; ties = 1; }
-            else if (c == best && rng_below(&D->rng, ++ties) == 0) bg = g;
-        }
+        if (sl[2 * g - 1] & 1) lastin = g;
+        else if (firstout < 0) firstout = g - 1;
     }
-    if (!D->best_pos) {   // after the last predecessor, or before the first successor
-        if (firstout < 0) firstout = k;
-        bg = rng_below(&D->rng, 2) ? lastin : firstout;
-        while (bg > 0 && bg < k && sl[2 * bg] == sl[2 * bg - 2]) bg++;   // not between a 2-cycle's two arcs
-        best = 0;
-        for (int i = 0; i < k; i++) best += (sl[2 * i + 1] & 1) ? i >= bg : i < bg;
-    }
+    if (firstout < 0) firstout = k;
+    int bg = rng_below(&D->rng, 2) ? lastin : firstout;
+    while (bg > 0 && bg < k && sl[2 * bg] == sl[2 * bg - 2]) bg++;   // not between a 2-cycle's two arcs
+    int best = 0;   // conflicts: predecessors after the gap + successors before it
+    for (int i = 0; i < k; i++) best += (sl[2 * i + 1] & 1) ? i >= bg : i < bg;
     // within the gap: right after its left neighbour, or right before its right neighbour
     int left = bg ? (int)(sl[2 * bg - 1] >> 1) : -1, right = bg < k ? (int)(sl[2 * bg + 1] >> 1) : -1;
     if (left < 0) *after = rng_below(&D->rng, 2) || right < 0 ? n : D->pv[right];
@@ -448,7 +441,7 @@ static int df_load(Dfvs *D, const char *x) {
 }
 
 void *pfa_dfvs_new(int n, const int *off, const int *adj, const int *ioff, const int *iadj, uint64_t seed,
-                   double T0, double alpha, double stage, int max_fail, int best_pos, int free_cap) {
+                   double T0, double alpha, double stage, int max_fail, int free_cap) {
     Dfvs *D = calloc(1, sizeof(Dfvs));
     D->n = n; D->off = off; D->adj = adj; D->ioff = ioff; D->iadj = iadj;
     D->lab = malloc(sizeof(long) * (n + 1)); D->nx = malloc(sizeof(int) * (n + 1)); D->pv = malloc(sizeof(int) * (n + 1));
@@ -464,7 +457,7 @@ void *pfa_dfvs_new(int n, const int *off, const int *adj, const int *ioff, const
     D->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&D->rng);
     D->T0 = D->T = T0; D->alpha = alpha; D->stage = (long)(stage * n) > 1 ? (long)(stage * n) : 1;
-    D->max_fail = max_fail; D->best_pos = best_pos; D->free_cap = free_cap;
+    D->max_fail = max_fail; D->free_cap = free_cap;
     D->vis = calloc(n, sizeof(int)); D->fs = malloc(sizeof(int) * n); D->stk = malloc(sizeof(int) * n); D->fl = malloc(sizeof(long) * 2 * n);
     memset(D->bk, 1, n);
     df_load(D, D->bk);   // every vertex in the set

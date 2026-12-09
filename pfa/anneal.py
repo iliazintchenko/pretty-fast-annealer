@@ -482,11 +482,11 @@ _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _
 _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _i32, _i32], _L))
 # directed feedback vertex set (dfvs.c): reductions, an acyclicity check, walks of annealing over a topological order
-_bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _I, _I, _i32, _i32, _i32], _I),
       ("acyclic", [_I, _i32, _i32, _i32], _I))
 # single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent, dynasearch, kicks and folds
-_bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I], _V), *_WALK,
+_bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK,
       ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
       ("cost", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32], _L))
@@ -5966,7 +5966,6 @@ DFVS_T0 = 0.6           # the annealing's first temperature (Galinier et al.'s)
 DFVS_ALPHA = 0.99       # the temperature's factor after each stage
 DFVS_STAGE = 5.0        # moves in a stage, per vertex
 DFVS_FAIL = 50          # stages without a smaller best, then the walk goes back to its best and reheats
-DFVS_BEST = 0           # 1: a vertex goes in at its best position; 0: at one of Galinier's two (after its predecessors, before its successors)
 DFVS_LANES = 1          # 1: fresh walks open as lanes of the loop; 0: one walk
 DFVS_UNIT = 2e7         # counted work (arcs read) in the loop's nominal second
 DFVS_FREE = 30          # > 0: a vertex that would push neighbours out goes in free when the order can change so (searching at most this many)
@@ -5994,9 +5993,9 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     leaves and puts its neighbours in the set (CORE, DFVS_CORE). (Levy and Low; Lin and Jou.)
     The search on what is left keeps the vertices outside the set in a topological order, every vertex first in the set:
     a move takes a vertex of the set into the order right after its last predecessor or right before its first successor
-    (Galinier, Lemamou and Bouzidi's two positions; DFVS_BEST 1: at the position with the fewest neighbours against the
-    order), the neighbours against the order leave for the set; the change of size is their count less one, accepted at a
-    temperature (their annealing: DFVS_T0, lowered by DFVS_ALPHA after each stage of DFVS_STAGE moves a vertex). With
+    (Galinier, Lemamou and Bouzidi's two positions), the neighbours against the order leave for the set; the change of
+    size is their count less one, accepted at a temperature (their annealing: DFVS_T0, lowered by DFVS_ALPHA after each
+    stage of DFVS_STAGE moves a vertex). With
     DFVS_FREE, a vertex that would push neighbours out first tries to go in free by changing the order: the vertices
     reached from its successors through labels below its last predecessor's (at most DFVS_FREE of them, none a
     predecessor) move, in their order, to right after it, placed after its last predecessor (a dynamic topological order's
@@ -6042,7 +6041,7 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
 
         def lane(j):   # a walk of seed + j * 2^32
             h = _lib.pfa_dfvs_new(N, off, adj, ioff, iadj, int(seed) + (int(j) << 32), DFVS_T0, DFVS_ALPHA, DFVS_STAGE,
-                                  DFVS_FAIL, DFVS_BEST, DFVS_FREE)
+                                  DFVS_FAIL, DFVS_FREE)
             return _lane("dfvs", hs, owns, h, best, None, _lib.pfa_dfvs_take if j == 0 else None)
 
         try:
@@ -6068,9 +6067,7 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     return int(chosen.size), chosen.astype(np.int64)
 
 
-WT_D = (4, 8)           # the kick's size, without and with setups: items reinserted at their best positions (WT_SWAP 0) or pairs
-                        # exchanged (WT_SWAP 1)
-WT_SWAP = 0             # 1: the kick exchanges WT_D drawn pairs; 0: WT_D items out, put back at their best positions
+WT_D = (4, 8)           # the kick's size, without and with setups: items reinserted at their best positions
 WT_TP = (0.1, 0.003)    # the acceptance's temperature, without and with setups: WT_TP x the mean weight x the mean processing time
 WT_DYNA = 1             # the dynasearch (perm_dyna over exchanges and insertions in blocks) in the descent: 1 when an insertion pass
                         # gains nothing; 2 to its end before each insertion pass; 0 none
@@ -6097,8 +6094,8 @@ def wtardiness(p, w, d, *, setups=None, first=None, num_steps: int = 10**12, see
     (Congram, Potts and van de Velde; the insertions after Grosso, Della Croce and Tadei). Without setups the blocks'
     changes add, so the compound is exact; with setups it is priced whole, else the best single block move (a shifted
     suffix is summed only when a bound by its tardy jobs' weight leaves room for a gain). The kick takes WT_D jobs out at
-    random and puts them back at their best positions (WT_SWAP: exchanges WT_D drawn pairs), then the descent, accepted
-    at a constant temperature (WT_TP); WT_D, WT_TP and WT_SEG hold one value without setups and one with. A walk starts
+    random and puts them back at their best positions, then the descent, accepted at a constant temperature (WT_TP);
+    WT_D, WT_TP and WT_SEG hold one value without setups and one with. A walk starts
     from the jobs by earliest due date put one by one at their best positions (fresh lanes: a random order). With
     WT_FOLD each lane also holds the fold of its order with the run's best; with WT_LANES fresh walks open as lanes of
     the loop.
@@ -6135,7 +6132,7 @@ def wtardiness(p, w, d, *, setups=None, first=None, num_steps: int = 10**12, see
 
     def lane(k):   # a walk of seed + k * 2^32: the kick move, and the fold move with WT_FOLD
         h = _lib.pfa_wt_new(n, pf, wf, df, sf, ff, has, int(seed) + (int(k) << 32), WT_D[has], WT_TP[has], int(k > 0),
-                            WT_DYNA, WT_SWAP, WT_SEG[has], WT_SPAN)
+                            WT_DYNA, WT_SEG[has], WT_SPAN)
         return _lane("wt", hs, owns, h, best, _perm_fold("wt") if WT_FOLD else None, _lib.pfa_wt_take if k == 0 else None)
 
     log = {}

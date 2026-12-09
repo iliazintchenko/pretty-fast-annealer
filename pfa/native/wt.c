@@ -177,15 +177,15 @@ static void wt_blocks(Perm *P, const int *seq, long *delta, unsigned char *kind)
 
 // a walk: the jobs by earliest due date (or in a random order when shuffle), each put at its best position, then the
 // descent. dyna: the dynasearch as the descent's second neighbourhood (1: after an insertion pass gains nothing; 2: to
-// its end before each insertion pass). swap_kick: the kick exchanges d drawn pairs.
+// its end before each insertion pass).
 void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, uint64_t seed,
-                 int d_kick, double Tp, int shuffle, int dyna, int swap_kick, int seg, int span) {
+                 int d_kick, double Tp, int shuffle, int dyna, int seg, int span) {
     Wt *W = calloc(1, sizeof(Wt));
     Perm *P = &W->P;
     perm_init(P, n, d_kick, seed);
     P->pos = wt_pos; P->out = wt_out; P->cost = wt_cost;
     P->blocks = wt_blocks; P->more = dyna ? perm_dyna : NULL; P->more_first = dyna == 2;
-    P->additive = !setups; P->swap_kick = swap_kick;
+    P->additive = !setups;
     W->p = p; W->w = w; W->d = d; W->s = setups ? s : NULL; W->s0 = setups ? s0 : NULL;
     W->C = malloc(sizeof(long) * (n + 1)); W->pc = malloc(sizeof(long) * (n + 1)); W->G = malloc(sizeof(long) * (n + 1));
     W->Ws = malloc(sizeof(long) * (n + 1));
