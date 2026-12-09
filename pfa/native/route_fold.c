@@ -233,6 +233,13 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
                 int q = 0; while (q < m && (use[q] || cdep[q] != cdep[B.cp[r] - nc])) q++;
                 if (q == m) ok = 0; else { use[q] = 1; bcp[r] = nc + q; }
             }
+            if (ok && dc_dep) {   // depot capacities: the child's depots within them, else no child
+                int *ld = calloc(dc_nd, sizeof(int));
+                for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) for (int i = 0; i < A.len[r]; i++) ld[dc_dep[A.cp[r] - nc]] += dc_dem[A.seq[A.start[r] + i]];
+                for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) for (int i = 0; i < B.len[r]; i++) ld[dc_dep[bcp[r] - nc]] += dc_dem[B.seq[B.start[r] + i]];
+                for (int d = 0; d < dc_nd; d++) if (ld[d] > dc_cap[d]) ok = 0;
+                free(ld);
+            }
             if (ok) {
                 for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) { child[k++] = A.cp[r]; memcpy(child + k, A.seq + A.start[r], sizeof(int) * A.len[r]); k += A.len[r]; }
                 for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) { child[k++] = bcp[r]; memcpy(child + k, B.seq + B.start[r], sizeof(int) * B.len[r]); k += B.len[r]; }

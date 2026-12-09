@@ -33,6 +33,7 @@ from .anneal import (
     kplex,
     locate,
     lop,
+    lrp,
     openshop,
     maxmin,
     maxsat,

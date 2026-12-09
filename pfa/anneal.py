@@ -253,6 +253,8 @@ _lib.pfa_route_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, c
 _lib.pfa_route_ils.restype = ctypes.c_int
 _lib.pfa_route_types.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_types.restype = None
+_lib.pfa_route_depots.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+_lib.pfa_route_depots.restype = None
 _lib.pfa_route_pickups.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_pickups.restype = None
 _lib.pfa_route_trips.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_void_p]
@@ -4832,6 +4834,196 @@ class _Fleet(_Depots):
                                        None, None, self.cdep.ctypes.data, self.nt)
         finally:
             _lib.pfa_route_types(None, None, None)
+
+
+LRP_TRIAL = 40          # lrp(): restarts a depot set gets when tried
+LRP_SLICE = 20          # lrp(): restarts the best set gets between trials
+LRP_CFLP = 20000        # lrp(): cflp()'s budget for a location phase
+LRP_NEAR = 4            # lrp(): half the tried sets drawn from this many near the best of least estimate (opening plus radial cost)
+
+
+def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, depot_capacities, open_costs,
+        vehicle_cost: float = 0.0, rounding: str | None = None, num_steps: int = 1000, seed: int = 42,
+        cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
+    """
+    Capacitated location-routing: points (n x 2), the first `depots` rows the candidate depots, demands (n, zero at the
+    depots), the capacity of a vehicle; per depot its capacity and opening cost; vehicle_cost per route. Open depots,
+    and routes from them, each with load at most the capacity, the loads of a depot's routes at most its capacity,
+    every customer on one route; the least opening costs plus vehicle costs plus lengths (Euclidean; rounding "ceil"
+    or "nint" rounds each distance). The depot set is the outer search's state: for a set, mdvrp()'s machinery routes
+    from its depots (the vehicle cost as each copy's fixed cost, hfvrp()'s pricing; a depot's load over its capacity
+    penalised in the descent as a route's excess load, and the group fold takes no child over a depot's capacity); a
+    location phase takes the best routes as customers of cflp() over every depot (a route's cost at a depot its cycle
+    opened at the cheapest edge), its open set and routes seeding that set's pool; when no lower, a set near the best
+    one (a depot closed, opened or swapped, or two closed for one opened; half drawn from the LRP_NEAR of least
+    opening plus radial cost; the routes placed in it by cflp() when they fit) is tried for LRP_TRIAL restarts, the
+    best set getting LRP_SLICE between trials. Each set's pool is kept. num_steps is the budget in restarts;
+    cpu_limit > 0 also ends the run after that many seconds of process CPU. Returns (depot, customers) per route,
+    indices into points.
+    """
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    pts = np.ascontiguousarray(points, dtype=np.float64)
+    q = np.asarray(demands, dtype=np.int64)
+    k, n = int(depots), len(pts)
+    W, O = np.asarray(depot_capacities, dtype=np.int64), np.asarray(open_costs, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 2 or len(q) != n or not 1 <= k <= n - 3 or W.shape != (k,) or O.shape != (k,):
+        raise ValueError("points must be n x 2 with a demand each, the depots first, at least three customers; a capacity and opening cost per depot")
+    if (q[:k] != 0).any() or (q[k:] <= 0).any() or (q[k:] > capacity).any() or (W <= 0).any() or (O < 0).any() or vehicle_cost < 0:
+        raise ValueError("the depots' demands must be zero, every customer's between one and the capacity, capacities positive, costs non-negative")
+    if W.sum() < q.sum() or q[k:].max() > W.max():
+        raise ValueError("the depots cannot hold the demand")
+    rm = {None: 0, "nint": 1, "ceil": 2}[rounding]
+    Q, F = int(capacity), float(vehicle_cost)
+
+    def dist(a, b):
+        r = np.sqrt(((pts[a] - pts[b]) ** 2).sum(-1))
+        return np.floor(r + 0.5) if rm == 1 else np.ceil(r) if rm == 2 else r
+
+    rng = np.random.default_rng(seed)
+    sets, spent = {}, [0]
+
+    def site(S):   # the routing problem of open set S (sorted depot indices), kept
+        if S not in sets:   # per depot full vehicles to its capacity and two more; its capacity the kernel's penalty
+            fleet = [min(-(-int(W[d]) // Q) + 2, int(np.ceil(ROUTE_FLEET * q.sum() / Q)) + 3) for d in S]
+            p = _Depots(np.concatenate([pts[list(S)], pts[k:]]), np.concatenate([np.zeros(len(S), np.int64), q[k:]]), Q,
+                        len(S), fleet, restarts=max(LRP_TRIAL, num_steps // 4))
+            p.round_mode = rm
+            p.cq = np.ascontiguousarray(np.full(p.m, Q, dtype=np.int32))
+            p.cf = np.ascontiguousarray(np.full(p.m, F))
+            p.dk = np.ascontiguousarray(W[list(S)].astype(np.int32))
+            sets[S] = p
+        return sets[S]
+
+    def run(S, restarts):
+        p = site(S)
+        _lib.pfa_route_types(p.cq.ctypes.data, p.cf.ctypes.data, None)
+        _lib.pfa_route_depots(p.cdep.ctypes.data, p.dk.ctypes.data, len(S), p.demand.ctypes.data)
+        try:
+            _lib.pfa_route_loop(p.nc, p.m, p.x, p.y, rm, p.demand, p.Q, p.lam, p.K, p.nn, restarts, int(rng.integers(1, 2**63)),
+                                WALK_SHARE, p.P, p.pool, p.plen, p.cnt, None, ROUTE_REPAIR, None, ROUTE_SECOND, p.par, p.st,
+                                p.ipool, p.ilen, p.iex, None, None, p.cdep.ctypes.data, p.k)
+        finally:
+            _lib.pfa_route_types(None, None, None)
+            _lib.pfa_route_depots(None, None, 0, None)
+        spent[0] += restarts
+
+    def best_of(S):   # (cost, routes as (depot, customers)) of S's least pool member within the depots' capacities
+        p, D = sets[S], S
+        N = p.nc + p.m
+        for b in np.argsort(p.plen):
+            if not np.isfinite(p.plen[b]):
+                break
+            t = p.pool[b * N:(b + 1) * N]
+            first = int(np.flatnonzero(t >= p.nc)[0])
+            routes, cur, dep = [], [], -1
+            for c in list(np.roll(t, -first)) + [p.nc]:
+                if c >= p.nc:
+                    if cur: routes.append((D[dep], cur))
+                    cur, dep = [], int(p.cdep[c - p.nc])
+                else:
+                    cur.append(int(c) + k)
+            load = np.zeros(k, dtype=np.int64)
+            for d, r in routes:
+                load[d] += q[r].sum()
+            if (load <= W).all():
+                return float(p.plen[b]) + O[load > 0].sum(), routes
+        return np.inf, None
+
+    def locate(routes, forbid=(), force=()):   # cflp() over the routes as customers: (cost, set, routes)
+        cyc = [np.array(r) for _, r in routes]
+        load = np.array([q[r].sum() for r in cyc])
+        cost = np.zeros((k, len(cyc)))
+        at = []
+        for j, r in enumerate(cyc):
+            a, b = r, np.roll(r, -1)
+            add = dist(np.arange(k)[:, None], a[None, :]) + dist(np.arange(k)[:, None], b[None, :]) - dist(a, b)[None, :]
+            at.append(add.argmin(1))
+            cost[:, j] = add.min(1) + (dist(a, b).sum() if len(r) > 1 else 0.0) + F
+        o = O.copy(); o[list(force)] = 0.0
+        big = 1e9 / max(cost.max(), o.max(), 1.0)
+        oi = np.round(o * big).astype(np.int64); ci = np.round(cost * big).astype(np.int64)
+        cap = W.copy(); cap[list(forbid)] = 0
+        if cap.sum() < load.sum() or load.max() > cap.max():
+            return np.inf, None, None
+        oi[list(forbid)] = 2 ** 39
+        try:
+            _, assign = cflp(oi, cap, load, ci, num_steps=LRP_CFLP, seed=int(rng.integers(2**31)))
+        except RuntimeError:   # no packing of the routes into the depots found within the budget
+            return np.inf, None, None
+        if any(cap[assign] == 0):
+            return np.inf, None, None
+        out = []
+        for j, r in enumerate(cyc):
+            e = int(at[j][assign[j]])
+            out.append((int(assign[j]), [int(c) for c in np.roll(r, -(e + 1))]))
+        used = sorted({d for d, _ in out})
+        return cost[assign, np.arange(len(cyc))].sum() + O[used].sum(), tuple(used), out
+
+    def seed_pool(S, routes, cost):   # routes (depot, customers) into S's pool in place of its worst member
+        p = site(S)
+        pos = {d: i for i, d in enumerate(S)}
+        free = {i: list(np.flatnonzero(p.cdep == i)) for i in range(len(S))}
+        t = []
+        for d, r in sorted(routes, key=lambda dr: -q[dr[1]].sum()):
+            cs = free[pos[d]]
+            if not cs:
+                return
+            t += [p.nc + int(cs.pop(0))] + [c - k for c in r]
+        used = set(c for c in t if c >= p.nc)
+        t += [c for c in range(p.nc, p.nc + p.m) if c not in used]
+        b = int(np.argmax(p.plen))
+        L = cost - O[sorted({d for d, _ in routes})].sum()
+        if L < p.plen[b]:
+            N = p.nc + p.m
+            p.pool[b * N:(b + 1) * N] = t
+            p.plen[b] = L
+
+    def exact(routes):   # the routes' cost as the kernel prices it
+        L = sum(dist(np.array([d] + r), np.array(r + [d])).sum() for d, r in routes)
+        return L + F * len(routes) + O[sorted({d for d, _ in routes})].sum()
+
+    def left():
+        return spent[0] < num_steps and not (cpu_limit > 0 and time.process_time() - t0 >= cpu_limit)
+
+    radial = 2.0 * dist(np.arange(k)[:, None], np.arange(k, n)[None, :]) * q[k:] / Q   # a customer's share of its route's ends
+    big = 1e9 / max(radial.max(), O.max(), 1.0)
+    _, assign = cflp(np.round(O * big).astype(np.int64), W, q[k:], np.round(radial * big).astype(np.int64), num_steps=LRP_CFLP, seed=seed)
+    best = tuple(sorted(set(int(a) for a in assign)))
+    run(best, LRP_TRIAL)
+    bc, broutes = best_of(best)
+    while left():   # (bc, broutes) the least found; a loose layout's pool may later drop it
+        run(best, LRP_SLICE)
+        c, r = best_of(best)
+        if c < bc:
+            bc, broutes = c, r
+        if broutes is None:
+            continue
+        c, S, routes = locate(broutes)
+        if S == best and exact(routes) < bc - 1e-9:
+            seed_pool(best, routes, exact(routes))
+            continue
+        if not (S is not None and S != best and exact(routes) < bc - 1e-9):   # a set near the best one
+            near = [tuple(sorted(set(best) - {i})) for i in best if len(best) > 1]
+            near += [tuple(sorted(set(best) - {i} | {j})) for i in best + (None,) for j in range(k) if j not in best]
+            near += [tuple(sorted(set(best) - {i, h} | {j})) for i in best for h in best if h > i for j in range(k) if j not in best]
+            near = [S for S in near if W[list(S)].sum() >= q.sum()]
+            if not near:
+                continue
+            if rng.random() < 0.5:   # half the trials among the LRP_NEAR sets of least estimate
+                est = [O[list(S)].sum() + radial[list(S)].min(0).sum() for S in near]
+                near = [near[i] for i in np.argsort(est, kind="stable")[:LRP_NEAR]]
+            S = near[int(rng.integers(len(near)))]
+            c, _, routes = locate(broutes, forbid=[j for j in range(k) if j not in S])   # the routes placed in S, if they fit
+        if routes is not None:
+            seed_pool(S, routes, exact(routes))
+        run(S, LRP_TRIAL)
+        c, r = best_of(S)
+        if c < bc - 1e-9:
+            best, bc, broutes = S, c, r
+    if broutes is None:
+        raise RuntimeError("no routes within the capacities were found in num_steps restarts")
+    return broutes
 
 
 PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3

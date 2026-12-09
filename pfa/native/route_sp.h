@@ -40,6 +40,13 @@
 #define hf_ca RS_(hf_ca)
 #define hf_cf RS_(hf_cf)
 #define hf_cq RS_(hf_cq)
+#define dc_dep RS_(dc_dep)
+#define dc_cap RS_(dc_cap)
+#define dc_dem RS_(dc_dem)
+#define dc_nd RS_(dc_nd)
+#define ls_dk RS_(ls_dk)
+#define ls_ddep RS_(ls_ddep)
+#define pfa_route_depots RS_(pfa_route_depots)
 #define ils_cost RS_(ils_cost)
 #define ipool_offer RS_(ipool_offer)
 #define ls_best_ins RS_(ls_best_ins)
@@ -142,6 +149,13 @@
 #undef hf_ca
 #undef hf_cf
 #undef hf_cq
+#undef dc_dep
+#undef dc_cap
+#undef dc_dem
+#undef dc_nd
+#undef ls_dk
+#undef ls_ddep
+#undef pfa_route_depots
 #undef ils_cost
 #undef ipool_offer
 #undef ls_best_ins
