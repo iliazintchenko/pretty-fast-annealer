@@ -29,6 +29,10 @@
 // (the multi-skill project: workers of capacity 1, each able to do some activities); the SGS gives it the listed
 // resource free earliest, ties to the one left least idle just before, then the first listed; the decoder clears only
 // the cells it wrote; no relaxed decodes (slack 0).
+// Modes (ms: CSR into mdur, mreq, mnr; NULL: one each): every list carries a mode per activity (Hartmann's encoding),
+// the decoders reading its durations and requests; a child's modes one-point from its parents by activity, each
+// activity's mode redrawn with probability pmut, then walked to no nonrenewable excess (pj_repair), else the mother's.
+// The loop's state is then the list followed by the modes.
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -44,6 +48,7 @@ typedef struct {
     uint64_t *rs;                     // the generator's state (the handle's; shared by the reversed project's copy)
     const int *as, *al;               // alternatives, CSR (NULL: none)
     int *res;                         // n: the resource each activity with alternatives holds
+    const int *ms, *mdur, *mreq, *mnr, *stock; int Kn;   // modes (CSR, NULL: none): durations, requests, nonrenewable use
 } PjP;
 
 static inline uint64_t pj_rnd(PjP *p) { uint64_t r = *p->rs; r ^= r >> 12; r ^= r << 25; r ^= r >> 27; *p->rs = r; return r * 2685821657736338717ULL; }
@@ -264,7 +269,64 @@ typedef struct {
     int *L, *mk, *st, *fi, *pos, *idx, *tmp, *bestL; unsigned char *used;
     int *S, *S2, *lf; double *ru, alpha;          // each list's forward starts (S2 survival's copy), the utilisation profile
     double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
+    int *M, *D, *R, *tM, *tD, *tR, *bestM, *multi, *last, nmulti; long *nu;   // modes: each list's, its durations and requests
 } PjGA;
+
+// list i's durations and requests from its modes, made the decoders' own
+static void pj_on(PjGA *g, int i) {
+    PjP *p = &g->p; int n = p->n, K = p->K, *m = g->M + (long)i * n, *d = g->D + (long)i * n, *r = g->R + (long)i * n * K;
+    for (int a = 0; a < n; a++) { d[a] = p->mdur[m[a]]; memcpy(r + (long)a * K, p->mreq + (long)m[a] * K, sizeof(int) * K); }
+    p->work += n; p->dur = d; p->req = r;
+}
+
+static double pj_excess(PjP *p, const long *u) {   // nonrenewable use over the stock, each resource over its stock
+    double e = 0;
+    for (int k = 0; k < p->Kn; k++) if (u[k] > p->stock[k]) e += (double)(u[k] - p->stock[k]) / (p->stock[k] > 0 ? p->stock[k] : 1);
+    return e;
+}
+
+// modes m walked to no nonrenewable excess: each step the change of one activity's mode of least excess over all
+// activities not changed in the last 5 steps (ties drawn); 1 when none is left within 50 n steps
+static int pj_repair(PjGA *g, int *m) {
+    PjP *p = &g->p; int n = p->n, Kn = p->Kn, *last = g->last; long *u = g->nu;
+    for (int k = 0; k < Kn; k++) u[k] = 0;
+    for (int a = 0; a < n; a++) { last[a] = -6; for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)m[a] * Kn + k]; }
+    p->work += (long)n * Kn;
+    double ex = pj_excess(p, u);
+    for (int step = 0; step < 50 * n && ex > 0; step++) {
+        int ba = -1, bq = -1, cnt = 0; double be = 1e300;
+        for (int i = 0; i < g->nmulti; i++) {
+            int a = g->multi[i];
+            if (last[a] >= step - 5) continue;
+            for (int k = 0; k < Kn; k++) u[k] -= p->mnr[(long)m[a] * Kn + k];
+            for (int q = p->ms[a]; q < p->ms[a + 1]; q++) {
+                if (q == m[a]) continue;
+                for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)q * Kn + k];
+                double e = pj_excess(p, u);
+                for (int k = 0; k < Kn; k++) u[k] -= p->mnr[(long)q * Kn + k];
+                if (e < be - 1e-12) { be = e; ba = a; bq = q; cnt = 1; }
+                else if (e < be + 1e-12 && pj_below(p, ++cnt) == 0) { ba = a; bq = q; }
+            }
+            for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)m[a] * Kn + k];
+            p->work += (long)(p->ms[a + 1] - p->ms[a]) * Kn;
+        }
+        if (ba < 0) break;
+        for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)bq * Kn + k] - p->mnr[(long)m[ba] * Kn + k];
+        m[ba] = bq; last[ba] = step; ex = be;
+    }
+    return ex <= 0;
+}
+
+// child c's modes: one-point by activity from mother jm and father jf, each multi-mode activity redrawn with
+// probability pmut, repaired, else the mother's
+static void pj_child_modes(PjGA *g, int jm, int jf, int c) {
+    PjP *p = &g->p; int n = p->n, q = pj_below(p, n + 1), *m = g->M + (long)c * n;
+    const int *mm = g->M + (long)jm * n, *mf = g->M + (long)jf * n;
+    for (int a = 0; a < n; a++) m[a] = a < q ? mm[a] : mf[a];
+    for (int i = 0; i < g->nmulti; i++)
+        if ((double)(pj_rnd(p) >> 11) / 9007199254740992.0 < g->pmut) { int a = g->multi[i]; m[a] = p->ms[a] + pj_below(p, p->ms[a + 1] - p->ms[a]); }
+    if (!pj_repair(g, m)) memcpy(m, mm, sizeof(int) * n);
+}
 
 // The peak crossover: in the father's schedule fs (makespan fm), the window of length l in [fm/10, fm/2] with the
 // highest resource utilisation (the requests over the capacities, summed); the child is the mother's order of the
@@ -292,10 +354,24 @@ static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, 
 
 void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
                       const int *sl, uint64_t seed, int pop, double pmut, int peak, double slack, double alpha,
-                      const int *as, const int *al) {
+                      const int *as, const int *al, const int *ms, const int *mdur, const int *mreq, int Kn, const int *mnr,
+                      const int *stock, const int *m0) {
     PjGA *g = calloc(1, sizeof(PjGA));
-    g->p = (PjP){n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &g->rs, as, al, malloc(sizeof(int) * n)};
-    for (int a = 0; a < n; a++) g->p.H += dur[a];
+    g->p = (PjP){n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &g->rs, as, al, malloc(sizeof(int) * n), ms, mdur, mreq, mnr, stock, Kn};
+    for (int a = 0; a < n; a++) {   // the horizon: each activity at its longest mode
+        int d = dur[a];
+        if (ms) for (int q = ms[a]; q < ms[a + 1]; q++) if (mdur[q] > d) d = mdur[q];
+        g->p.H += d;
+    }
+    if (ms) {
+        long P2 = (long)pop * 2;
+        g->M = malloc(sizeof(int) * n * P2); g->D = malloc(sizeof(int) * n * P2); g->R = malloc(sizeof(int) * n * K * P2);
+        g->tM = malloc(sizeof(int) * n * pop); g->tD = malloc(sizeof(int) * n * pop); g->tR = malloc(sizeof(int) * n * K * pop);
+        g->bestM = malloc(sizeof(int) * n); g->multi = malloc(sizeof(int) * n);
+        g->last = malloc(sizeof(int) * n); g->nu = malloc(sizeof(long) * (Kn + 1));
+        for (int a = 0; a < n; a++) if (ms[a + 1] - ms[a] > 1) g->multi[g->nmulti++] = a;
+        memcpy(g->M, m0, sizeof(int) * n); memcpy(g->bestM, m0, sizeof(int) * n);
+    }
     g->p.use = calloc((size_t)K * (g->p.H + 1), sizeof(int));
     g->pop = pop; g->pmut = pmut; g->peak = peak; g->best = 1 << 30;
     g->L = malloc(sizeof(int) * n * pop * 2); g->mk = malloc(sizeof(int) * pop * 2); g->st = malloc(sizeof(int) * n); g->fi = malloc(sizeof(int) * n);
@@ -316,7 +392,8 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
 void pfa_project_free(void *h) {
     PjGA *g = h; free(g->p.use); free(g->p.res); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos);
     free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw);
-    free(g->lf); free(g);
+    free(g->lf); free(g->M); free(g->D); free(g->R); free(g->tM); free(g->tD); free(g->tR); free(g->bestM); free(g->multi);
+    free(g->last); free(g->nu); free(g);
 }
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
@@ -329,24 +406,39 @@ static void pj_survive(PjGA *g, int tot) {   // the best `pop` lists of distinct
     for (int i = 0; i < tot && keep < pop; i++) {   // no list kept twice
         const int *c = g->L + (long)g->idx[i] * n; int dup = 0;
         const int *cs = g->S + (long)g->idx[i] * n;
-        for (int j = 0; j < keep && !dup; j++) dup = mk2[j] == g->mk[g->idx[i]] && !memcmp(g->S2 + (long)j * n, cs, sizeof(int) * n);
+        for (int j = 0; j < keep && !dup; j++) dup = mk2[j] == g->mk[g->idx[i]] && !memcmp(g->S2 + (long)j * n, cs, sizeof(int) * n)
+                                                     && (!g->M || !memcmp(g->tM + (long)j * n, g->M + (long)g->idx[i] * n, sizeof(int) * n));
         if (dup) continue;
         memcpy(g->tmp + (long)keep * n, c, sizeof(int) * n); memcpy(g->S2 + (long)keep * n, g->S + (long)g->idx[i] * n, sizeof(int) * n);
+        if (g->M) {
+            long i0 = g->idx[i], K = g->p.K;
+            memcpy(g->tM + (long)keep * n, g->M + i0 * n, sizeof(int) * n); memcpy(g->tD + (long)keep * n, g->D + i0 * n, sizeof(int) * n);
+            memcpy(g->tR + (long)keep * n * K, g->R + i0 * n * K, sizeof(int) * n * K);
+        }
         mk2[keep++] = g->mk[g->idx[i]];
     }
-    memcpy(g->L, g->tmp, sizeof(int) * n * keep); memcpy(g->S, g->S2, sizeof(int) * n * keep); memcpy(g->mk, mk2, sizeof(int) * keep); free(mk2); g->np = keep;
+    memcpy(g->L, g->tmp, sizeof(int) * n * keep); memcpy(g->S, g->S2, sizeof(int) * n * keep);
+    if (g->M) {
+        memcpy(g->M, g->tM, sizeof(int) * n * keep); memcpy(g->D, g->tD, sizeof(int) * n * keep);
+        memcpy(g->R, g->tR, sizeof(int) * n * g->p.K * keep);
+    } memcpy(g->mk, mk2, sizeof(int) * keep); free(mk2); g->np = keep;
 }
 
 // The hand-over: `list` (the loop's best) in place of the population's worst, when lower; one schedule, counted.
-// Declined before the population exists.
+// Declined before the population exists. With modes the list is followed by its modes.
 int pfa_project_take(void *h, const int *list) {
-    PjGA *g = h; PjP *p = &g->p; int n = p->n;
+    PjGA *g = h; PjP *p = &g->p; int n = p->n, K = p->K;
     if (!g->started) return 0;
+    if (g->M) { memcpy(g->M + (long)g->np * n, list + n, sizeof(int) * n); pj_on(g, g->np); }   // a free slot's modes
     int v = pj_ssgs(p, list, p->ps, p->pl, g->st, g->fi), w = 0;
     for (int i = 1; i < g->np; i++) if (g->mk[i] > g->mk[w]) w = i;
     if (v >= g->mk[w]) return 0;
     memcpy(g->L + (long)w * n, list, sizeof(int) * n); memcpy(g->S + (long)w * n, g->st, sizeof(int) * n); g->mk[w] = v;
-    if (v < g->best) { g->best = v; memcpy(g->bestL, list, sizeof(int) * n); }
+    if (g->M) {
+        memcpy(g->M + (long)w * n, list + n, sizeof(int) * n); memcpy(g->D + (long)w * n, g->D + (long)g->np * n, sizeof(int) * n);
+        memcpy(g->R + (long)w * n * K, g->R + (long)g->np * n * K, sizeof(int) * n * K);
+    }
+    if (v < g->best) { g->best = v; memcpy(g->bestL, list, sizeof(int) * n); if (g->M) memcpy(g->bestM, list + n, sizeof(int) * n); }
     return 1;
 }
 
@@ -376,11 +468,19 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
         g->started = 1;
         for (int i = 0; i < g->pop && p->count < cap; i++) {
             int *l = g->L + (long)i * n;
+            if (g->M) {   // the first list keeps the given modes, the others draw theirs and are repaired
+                int *m = g->M + (long)i * n;
+                if (i > 0) {
+                    for (int a = 0; a < n; a++) m[a] = p->ms[a] + pj_below(p, p->ms[a + 1] - p->ms[a]);
+                    if (!pj_repair(g, m)) memcpy(m, g->M, sizeof(int) * n);
+                }
+                pj_on(g, i);
+            }
             if (g->alpha > 0) pj_biased_list(p, l, g->lf, g->alpha); else pj_random_list(p, l);
             g->mk[i] = pj_ssgs(p, l, p->ps, p->pl, g->st, g->fi);
             if (p->count < cap) g->mk[i] = pj_fbi(p, l, g->st, g->fi);
             memcpy(g->S + (long)i * n, g->st, sizeof(int) * n);
-            if (g->mk[i] < g->best) { g->best = g->mk[i]; memcpy(g->bestL, l, sizeof(int) * n); }
+            if (g->mk[i] < g->best) { g->best = g->mk[i]; memcpy(g->bestL, l, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)i * n, sizeof(int) * n); }
             g->np = i + 1;
         }
     }
@@ -389,10 +489,12 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
         for (int c = 0; c < g->pop && p->work < until && p->count < cap; c++) {
             int jm = pj_below(p, g->np), jf = pj_below(p, g->np), *m = g->L + (long)jm * n, *f = g->L + (long)jf * n, *ch = g->L + (long)(g->np + nc) * n, v;
             int peak = g->peak && pj_below(p, 100) < g->peak;
+            if (g->M) { pj_child_modes(g, jm, jf, g->np + nc); pj_on(g, jf); }   // the father's requests for the peak
             if (peak) {   // the child in forward order; on odd generations reversed, as the moves below take it
                 pj_peak(g, m, f, g->S + (long)jf * n, g->mk[jf], back ? rm : ch);
                 if (back) for (int i = 0; i < n; i++) rc[i] = rm[n - 1 - i];
             }
+            if (g->M) pj_on(g, g->np + nc);
             if (!back) {
                 if (!peak) pj_crossover(p, m, f, ch, g->used);
                 for (int k = 0; k < n; k++) g->pos[ch[k]] = k;
@@ -418,7 +520,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             if (p->count < cap) v = pj_fbi(p, ch, g->st, g->fi);
             memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
             g->mk[g->np + nc] = v; nc++;
-            if (v < g->best) { g->best = v; memcpy(g->bestL, ch, sizeof(int) * n); }
+            if (v < g->best) { g->best = v; memcpy(g->bestL, ch, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)(g->np + nc - 1) * n, sizeof(int) * n); }
         }
         pj_survive(g, g->np + nc);
         g->gen++;
@@ -431,6 +533,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
     }
     free(rm); free(rf); free(rc); free(pos);
     memcpy(best_list, g->bestL, sizeof(int) * n);
+    if (g->M) memcpy(best_list + n, g->bestM, sizeof(int) * n);
     return g->best;
 }
 

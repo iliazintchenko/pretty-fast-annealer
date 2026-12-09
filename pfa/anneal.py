@@ -480,7 +480,8 @@ _lib.pfa_shop_tabu_win.restype = ctypes.c_int
 # the resource-constrained project (project.c): the bidirectional GA as one move of the loop
 _PJ = [ctypes.c_int, ctypes.c_int] + [_i32] * 7   # activities, resources, durations, requests, capacities, the CSR arcs
 _lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_double,
-                                       ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p]   # ..., alternatives (CSR)
+                                       ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p,   # ..., alternatives (CSR)
+                                       *[ctypes.c_void_p] * 3, ctypes.c_int, *[ctypes.c_void_p] * 3]   # modes (CSR, tables), stock, first modes
 _lib.pfa_project_new.restype = ctypes.c_void_p
 _lib.pfa_project_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_project_work.argtypes = [ctypes.c_void_p]
@@ -7261,6 +7262,88 @@ def msproject(durations, needs, levels, successors, *, num_steps: int = 50_000, 
     return mk, starts, workers
 
 
+def mmproject(durations, requests, consumption, capacities, stock, successors, *, num_steps: int = 10**12, seed: int = 42,
+              cpu_limit: float = 0.0, target: int | None = None) -> tuple[int, np.ndarray, np.ndarray]:
+    """
+    The multi-mode project (MRCPSP): minimise the makespan. n activities, each in one of its modes: durations[a] its
+    modes' durations, requests[a] a modes x K array of renewable requests against capacities (K values), consumption[a]
+    a modes x N array of nonrenewable use, the whole schedule's total of each at most stock (N values; N may be 0);
+    successors as project(). Every value an integer.
+    project()'s search (the bidirectional GA on activity lists, FBI on every child, the peak crossover, biased initial
+    lists, lanes of the loop) with a mode per activity in every list: a child's modes one-point from its parents by
+    activity, each redrawn with probability PROJECT_PMUT, then walked to no nonrenewable excess (each step the one mode
+    change of least excess, an activity changed in the last 5 steps left out), else the mother's; the serial SGS and
+    FBI read each list's durations and requests.
+    Modes over a capacity, or whose nonrenewable use with every other activity at its least exceeds the stock, are left
+    out. The first modes: each activity's least nonrenewable use over the stock, then the same walk.
+    num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds of
+    process CPU, read within slices. target: None stops at the critical path of the shortest modes; an integer lower
+    bound the caller guarantees stops at the larger of the two.
+    Returns (makespan, starts, modes): one start and one mode (an index into the activity's modes) per activity,
+    checked against every arc, resource and stock.
+    """
+    cap, stk = np.asarray(capacities), np.asarray(stock).reshape(-1)
+    n, K, Kn = len(durations), len(cap), len(stk)
+    if n == 0 or len(requests) != n or len(consumption) != n or cap.ndim != 1 or K == 0:
+        raise ValueError("durations, requests and consumption must hold n activities, capacities K > 0 values")
+    D = [np.asarray(d).reshape(-1) for d in durations]
+    Q = [np.asarray(r).reshape(len(D[a]), K) for a, r in enumerate(requests)]
+    C = [np.asarray(c).reshape(len(D[a]), Kn) for a, c in enumerate(consumption)]
+    if any(x.dtype.kind not in "iu" for x in D + Q + C + [cap, stk] if x.size):
+        raise ValueError("durations, requests, consumption, capacities and stock must be integers")
+    if any(len(d) == 0 or (d < 0).any() for d in D) or any((q < 0).any() for q in Q) or any((c < 0).any() for c in C) \
+            or (cap <= 0).any() or (stk < 0).any():
+        raise ValueError("every activity needs a mode; values must be non-negative, capacities positive")
+    least = np.array([c.min(axis=0) for c in C]).reshape(n, Kn)
+    keep = [np.flatnonzero((Q[a] <= cap).all(axis=1) & (C[a] + least.sum(axis=0) - least[a] <= stk).all(axis=1))
+            for a in range(n)]
+    if any(len(k) == 0 for k in keep):
+        a = next(a for a in range(n) if len(keep[a]) == 0)
+        raise ValueError(f"activity {a} has no mode within the capacities and the stock: no schedule exists")
+    sc = np.maximum(stk, 1).astype(float)
+    m = [int(keep[a][np.argmin((C[a][keep[a]] / sc).sum(axis=1))]) for a in range(n)]
+    rng, use = np.random.default_rng(seed), sum(C[a][m[a]] for a in range(n)).astype(np.int64) if Kn else np.zeros(0)
+    A = np.array([a for a in range(n) for q in keep[a]]); M = np.array([q for a in range(n) for q in keep[a]])
+    CA, last = np.array([C[a][q] for a, q in zip(A, M)]).reshape(len(A), Kn), np.full(n, -6)
+    for it in range(50 * n):   # the walk: each step the change of least excess, an activity changed in the last 5 steps left
+        if not Kn or (use <= stk).all():
+            break
+        cur = np.array(m)[A]
+        ex = (np.maximum(use - np.array([C[a][q] for a, q in zip(A, cur)]).reshape(len(A), Kn) + CA - stk, 0) / sc).sum(axis=1)
+        ex[(M == cur) | (last[A] >= it - 5)] = np.inf
+        if not np.isfinite(ex.min()):
+            break
+        j = int(rng.choice(np.flatnonzero(ex == ex.min())))
+        use += CA[j] - C[A[j]][m[A[j]]]; m[A[j]] = int(M[j]); last[A[j]] = it
+    if Kn and (use > stk).any():
+        raise ValueError("no modes within the stock found")
+    problem = _Project(np.array([int(D[a][m[a]]) for a in range(n)]), np.array([Q[a][m[a]] for a in range(n)]).reshape(n, K),
+                       cap, successors)
+    inner = problem.lab[problem.o:problem.o + n]
+    tabs = [[(0, np.zeros(K, dtype=np.int64), np.zeros(Kn, dtype=np.int64))] for _ in range(problem.n)]   # added source, sink
+    for a in range(n):
+        tabs[inner[a]] = [(int(D[a][q]), Q[a][q], C[a][q]) for q in keep[a]]
+    ms = np.cumsum([0] + [len(t) for t in tabs])
+    mdur = np.array([d for t in tabs for d, _, _ in t])
+    mreq = np.array([r for t in tabs for _, r, _ in t]).reshape(-1, K)
+    mnr = np.array([c for t in tabs for _, _, c in t]).reshape(-1, Kn)
+    m0 = ms[:-1].copy()
+    for a in range(n):
+        m0[inner[a]] += int(np.flatnonzero(keep[a] == m[a])[0])
+    short = np.array([min(d for d, _, _ in t) for t in tabs])
+    ef = np.zeros(problem.n, dtype=np.int64)   # the critical path of the shortest modes
+    for b in range(problem.n):
+        ef[b] = max([ef[x] for x in problem.pl[problem.ps[b]:problem.ps[b + 1]]] if problem.ps[b + 1] > problem.ps[b] else [0]) + short[b]
+    lb = int(ef.max())
+    t = lb if target is None else max(lb, int(target))
+    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, modes=(ms, mdur, mreq, mnr, stk, m0))
+    gm = info["modes"][inner]
+    modes = np.array([int(keep[a][gm[a] - ms[inner[a]]]) for a in range(n)], dtype=np.int64)
+    if Kn and (sum(C[a][modes[a]] for a in range(n)) > stk).any():
+        raise RuntimeError("the modes exceed the stock")
+    return mk, problem.starts(start), modes
+
+
 class _Project:
     """A project as the kernel sees it: the activities relabelled in a topological order, a source and a sink added
     where needed, the arcs in CSR (predecessors ps into pl, successors ss into sl), the critical-path bound cp."""
@@ -7330,18 +7413,28 @@ class _Project:
             ef[a] = max([ef[p] for p in pl[a]] or [0]) + int(self.dur[a])
         self.cp = max(ef)
 
-    def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK):
+    def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK, modes=None):
         """The GA under the one loop in lanes, until num_steps schedules over all lanes, cpu_limit > 0 seconds of
         process CPU, or the best at target (None: no target). alt: (as, al), the alternatives' CSR in inner labels.
-        Returns (makespan, starts in inner labels, {schedules, falls, lanes, res}), res each activity's resource."""
+        modes: (ms, mdur, mreq, mnr, stock, m0) in inner labels, the modes' CSR and tables and the first modes, which
+        self.dur and self.req hold; the loop's state is then the list followed by the modes.
+        Returns (makespan, starts in inner labels, {schedules, falls, lanes, res, modes}), res each activity's resource."""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1, the first state's decode")
         t0 = time.process_time()
         n, a = self.n, (self.n, self.K, self.dur, self.req, self.cap, self.ps, self.pl, self.ss, self.sl)
         alt = tuple(np.ascontiguousarray(v, dtype=np.int32) for v in alt) if alt is not None else None
         av = (alt[0].ctypes.data, alt[1].ctypes.data) if alt is not None else (None, None)
+        if modes is not None:
+            md = [np.ascontiguousarray(v, dtype=np.int32).ravel() for v in modes]
+            Kn = len(md[4])
+            mv = (md[0].ctypes.data, md[1].ctypes.data, md[2].ctypes.data, Kn, md[3].ctypes.data, md[4].ctypes.data, md[5].ctypes.data)
+        else:
+            mv = (None, None, None, 0, None, None, None)
         first, st, w = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int32), ctypes.c_long(0)
         mk0 = _lib.pfa_project_first(*a, *av, first, st, ctypes.byref(w))
+        if modes is not None:
+            first = np.concatenate([first, md[5]])
         hs, owns = [], []   # the lanes' GA handles, and each lane's own best
         pop = PROJECT_POP if not PROJECT_FIT or num_steps >= PROJECT_FIT else max(2, round(PROJECT_POP * (num_steps / PROJECT_FIT) ** 0.5))
 
@@ -7350,12 +7443,12 @@ class _Project:
 
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32
             h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), pop, PROJECT_PMUT, PROJECT_PEAK, slack,
-                                     PROJECT_BIAS, *av)
+                                     PROJECT_BIAS, *av, *mv)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 
             def go(e, x, rng, left):   # a slice of this lane's GA, cut at `left` counted work or at the last schedule of the total
-                bl = np.zeros(n, dtype=np.int32); w0 = _lib.pfa_project_work(h)
+                bl = np.zeros(len(first), dtype=np.int32); w0 = _lib.pfa_project_work(h)
                 cap = int(_lib.pfa_project_count(h)) + max(0, num_steps - 1 - total())
                 m = _lib.pfa_project_slice(h, max(1, int(left)), cap, bl)
                 work = int(_lib.pfa_project_work(h) - w0)
@@ -7386,7 +7479,13 @@ class _Project:
             for g in hs:
                 _lib.pfa_project_free(g)
         start, res = np.zeros(n, dtype=np.int32), np.full(n, -1, dtype=np.int32)
-        mk = _lib.pfa_project_decode(*a[:7], *av, np.ascontiguousarray(x, dtype=np.int32), start, res.ctypes.data)
+        if modes is not None:   # the best's modes made the project's durations and requests
+            m = np.asarray(x[n:], dtype=np.int64)
+            self.dur = np.ascontiguousarray(md[1][m], dtype=np.int32)
+            self.req = np.ascontiguousarray(md[2].reshape(-1, self.K)[m].ravel(), dtype=np.int32)
+            info["modes"] = m
+            a = (self.n, self.K, self.dur, self.req) + a[4:]
+        mk = _lib.pfa_project_decode(*a[:7], *av, np.ascontiguousarray(x[:n], dtype=np.int32), start, res.ctypes.data)
         info["res"] = res
         if mk != int(e) or self.check(start) != mk:
             raise RuntimeError(f"the best list decodes to {mk}, its check to {self.check(start)}, the loop's best {e}")

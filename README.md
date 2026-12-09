@@ -759,6 +759,12 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   `levels` (W × Q) each worker's level per skill (negative: none), one activity at a time per worker. `project()`'s
   GA with each worker a resource of capacity 1: the serial scheme gives an activity the able worker free earliest
   (ties to the one left least idle before it), so forward-backward improvement reassigns workers on every pass.
+- `pfa.mmproject(durations, requests, consumption, capacities, stock, successors, *, num_steps, seed, cpu_limit,
+  target)`: the multi-mode project (MRCPSP): the makespan, each start and each mode, `durations[a]` the modes'
+  durations, `requests[a]` (modes × K) renewable, `consumption[a]` (modes × N) nonrenewable, its total at most
+  `stock`. `project()`'s GA with a mode per activity in every list: a child's modes one-point from its parents,
+  redrawn at the mutation rate, walked to no excess over the stock (else the mother's); the decoders read each
+  list's durations and requests. The run returns at the critical path of the shortest modes or at `target`.
 - `pfa.binary_program(c, rows, *, num_steps, seed, target, books, bounds, cpu_limit)`: the least cost, the point
   (checked) and the bound (on assignment structure; else `None`), for costs `c` and `rows` as (indices, coefficients,
   `"<="`/`">="`/`"="`, right-hand side), each of two terms or more. `num_steps` is counted work; `target` is a lower
