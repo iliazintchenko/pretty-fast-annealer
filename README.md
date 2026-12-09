@@ -576,6 +576,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.bfsp(p, *, num_steps, seed, cpu_limit, target, books)`: the blocking flow shop's makespan and job order (no
   buffers: a job holds its machine until the next one is free): `flowshop()`'s driver with departure-time tables,
   every insertion position priced exactly, the descent with don't-look bits.
+- `pfa.flowtime(p, *, num_steps, seed, cpu_limit, target, books)`: the permutation flow shop's total flowtime and
+  job order: `flowshop()`'s kernel, each insertion priced exactly by the delays it passes down the sequence (their
+  least bounds the rest, equal delays close it), the descent with don't-look bits.
 - `pfa.nwfsp(p, *, num_steps, seed, cpu_limit)`: the no-wait flow shop's makespan and job order, solved exactly as an
   asymmetric TSP over the jobs and a dummy job by `atsp()` (the delay of j after i the largest over machines of i's
   time to that machine's end less j's time to its start).

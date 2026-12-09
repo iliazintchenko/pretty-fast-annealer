@@ -4,7 +4,9 @@
 // Blocking (no buffers: a job leaves a machine only when the next one is free) on the same kernel: heads are departure
 // times, D_i = max(D_(i-1) + p_i, a_(i+1)) from the machines' free times a (D_(-1) = a_0); the schedule is max-plus linear
 // in a, so the tails are the longest paths from each machine's free time to the end and an insertion's makespan is
-// max_i (D_i + tail_i), exact, every position in O(k m). pfa_flow_*().
+// max_i (D_i + tail_i), exact, every position in O(k m). Total flowtime (the sum of the last machine's completions)
+// on the same kernel, priced exactly by the delays an insertion passes down the sequence (flow_tscan). pfa_flow_*().
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,8 +14,10 @@
 
 typedef struct {
     Perm P;                  // first: a Perm * is a Flow *
-    int m, blocking;
+    int m, blocking, sum;    // sum: the total flowtime, else the makespan
     const int *p;            // p[j m + i]: job j on machine i
+    int *w;                  // with sum: a whole sequence less the job moved
+    long tot;                // with sum: the flowtime of ts
     int *e, *q, *d;          // heads (row 0 zeros) and tails (row k zeros) of a partial sequence, (n + 1) m each; scratch
     int *E, *Q, *ts;         // the descent's moves: heads and tails of the whole sequence ts, (n + 1) m each
 } Flow;
@@ -70,10 +74,82 @@ static int flow_scan(Flow *F, const int *seq, int k, int x, int keep, long *span
     return bp;
 }
 
-// the best position recomputes the makespan, base is not read
+// the flowtime of x put into s[0 .. k) (heads e, rows 0 .. k; flowtime tot) at each position but skip, from the last:
+// the least below lim (lim: none) and, in *bp, its last position of the ties. x delays the jobs after it by a vector
+// over the machines; the row map is monotone and homogeneous (max-plus), so down the sequence the least delay never
+// falls and the greatest never rises: a position is left once its sum so far plus the rest at the least delay reaches
+// the best, and closed once the delays are equal (the rest shift by that delay). Exact.
+static long flow_tscan(Flow *F, const int *s, int k, int x, long tot, long lim, int skip, int *bp) {
+    int m = F->m, b = F->blocking, *e = F->e, *d = F->d;
+    const int *px = F->p + (long)x * m;
+    long bs = lim, rows = 0;
+    for (int pos = k; pos >= 0; pos--) {
+        if (pos == skip) continue;
+        flow_row(m, b, px, e + (long)pos * m, d);
+        rows++;
+        long c = tot + d[m - 1];
+        for (int j = pos; j < k && c < bs; j++) {
+            const int *o = e + (long)j * m;
+            int lo = d[0] - o[0], hi = lo;
+            for (int i = 1; i < m; i++) { int t = d[i] - o[i]; lo = t < lo ? t : lo; hi = t > hi ? t : hi; }
+            if (lo == hi) { c += (long)(k - j) * lo; break; }
+            if (c + (long)(k - j) * lo >= bs) { c = bs; break; }
+            flow_row(m, b, F->p + (long)s[j] * m, d, d);
+            rows++;
+            c += d[m - 1] - o[m + m - 1];
+        }
+        if (c < bs) { bs = c; *bp = pos; }
+    }
+    F->P.work += rows * m;
+    return bs;
+}
+
+// the best position recomputes the makespan (the flowtime), base is not read
 static int flow_best_pos(Perm *P, const int *seq, int k, int x, long base, long *span) {
     (void)base;
-    return flow_scan((Flow *)P, seq, k, x, -1, span, NULL);
+    Flow *F = (Flow *)P;
+    if (!F->sum) return flow_scan(F, seq, k, x, -1, span, NULL);
+    int m = F->m, bp = k;
+    long tot = 0;
+    memset(F->e, 0, sizeof(int) * m);
+    for (int j = 0; j < k; j++) {
+        flow_row(m, F->blocking, F->p + (long)seq[j] * m, F->e + (long)j * m, F->e + (long)(j + 1) * m);
+        tot += F->e[(long)(j + 1) * m + m - 1];
+    }
+    P->work += (long)k * m;
+    *span = flow_tscan(F, seq, k, x, tot, LONG_MAX, -1, &bp);
+    return bp;
+}
+
+// flow_move for the flowtime: the heads of the sequence without seq[at] (ts's to at, the rest recomputed), each other
+// position priced against the present flowtime by flow_tscan
+static long flow_tmove(Perm *P, const int *seq, int at, int *to) {
+    Flow *F = (Flow *)P;
+    int n = P->n, m = F->m, b = F->blocking, *E = F->E, *e = F->e, *w = F->w;
+    const int *p = F->p;
+    if (memcmp(F->ts, seq, sizeof(int) * n)) {
+        memset(E, 0, sizeof(int) * m);
+        F->tot = 0;
+        for (int j = 0; j < n; j++) {
+            flow_row(m, b, p + (long)seq[j] * m, E + (long)j * m, E + (long)(j + 1) * m);
+            F->tot += E[(long)(j + 1) * m + m - 1];
+        }
+        memcpy(F->ts, seq, sizeof(int) * n);
+        P->work += (long)n * m;
+    }
+    memcpy(w, seq, sizeof(int) * at); memcpy(w + at, seq + at + 1, sizeof(int) * (n - 1 - at));
+    memcpy(e, E, sizeof(int) * (at + 1) * m);
+    long tot = 0;
+    for (int j = 1; j <= at; j++) tot += E[(long)j * m + m - 1];
+    for (int j = at; j < n - 1; j++) {
+        flow_row(m, b, p + (long)w[j] * m, e + (long)j * m, e + (long)(j + 1) * m);
+        tot += e[(long)(j + 1) * m + m - 1];
+    }
+    P->work += (long)(n - 1 - at) * m;
+    int bp = at;
+    long bs = flow_tscan(F, w, n - 1, seq[at], tot, F->tot, at, &bp);
+    *to = bp;
+    return bs < F->tot ? bs - F->tot : 0;
 }
 
 // the descent's move with don't-look bits: seq[at] to its best position in the whole sequence, the change in makespan.
@@ -115,30 +191,35 @@ static long flow_move(Perm *P, const int *seq, int at, int *to) {
 static long flow_out(Perm *P, const int *seq, int k, int at, long base) { (void)P; (void)seq; (void)k; (void)at; return base; }
 static long flow_cost(Perm *P, const int *seq, int k) { (void)P; (void)seq; (void)k; return 0; }
 
-// NEH: jobs by decreasing total time (ties by index), each put at its best position; then the descent. reach > 0: the
-// descent by moves with don't-look bits, a move clearing the bits within reach positions of its ends
-void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, int blocking, int reach) {
+// NEH: jobs by decreasing total time (by increasing for the flowtime, sum), ties by index, each put at its best
+// position; then the descent. reach > 0: the descent by moves with don't-look bits, a move clearing the bits within
+// reach positions of its ends
+void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, int blocking, int reach, int sum) {
     Flow *F = calloc(1, sizeof(Flow));
     Perm *P = &F->P;
     perm_init(P, n, d, seed);
     P->pos = flow_best_pos; P->out = flow_out; P->cost = flow_cost;
-    F->m = m; F->p = p; F->blocking = blocking;
+    F->m = m; F->p = p; F->blocking = blocking; F->sum = sum;
     F->e = malloc(sizeof(int) * (n + 1) * m); F->q = malloc(sizeof(int) * (n + 1) * m); F->d = malloc(sizeof(int) * m);
-    if (reach > 0) {
-        P->move = flow_move; P->dl = calloc(n, 1); P->dl_reach = reach;
+    if (reach > 0 || sum) {
+        P->move = sum ? flow_tmove : flow_move;
+        if (reach > 0) { P->dl = calloc(n, 1); P->dl_reach = reach; }
+        F->w = sum ? malloc(sizeof(int) * n) : NULL;
         F->E = malloc(sizeof(int) * (n + 1) * m); F->Q = malloc(sizeof(int) * (n + 1) * m); F->ts = malloc(sizeof(int) * n);
         for (int j = 0; j < n; j++) F->ts[j] = -1;
     }
     long tot = 0;
-    long *sum = malloc(sizeof(long) * n);
-    for (int j = 0; j < n; j++) { sum[j] = 0; for (int i = 0; i < m; i++) sum[j] += p[(long)j * m + i]; tot += sum[j]; }
+    long *tj = malloc(sizeof(long) * n);
+    for (int j = 0; j < n; j++) { tj[j] = 0; for (int i = 0; i < m; i++) tj[j] += p[(long)j * m + i]; tot += tj[j]; }
     for (int j = 0; j < n; j++) P->ord[j] = j;
-    for (int a = 1; a < n; a++) {   // insertion sort: decreasing sum, stable
+    for (int a = 1; a < n; a++) {   // insertion sort: decreasing total (increasing with sum), stable
         int x = P->ord[a], b = a;
-        while (b > 0 && sum[P->ord[b - 1]] < sum[x]) { P->ord[b] = P->ord[b - 1]; b--; }
+        while (b > 0 && (sum ? tj[P->ord[b - 1]] > tj[x] : tj[P->ord[b - 1]] < tj[x])) {
+            P->ord[b] = P->ord[b - 1]; b--;
+        }
         P->ord[b] = x;
     }
-    free(sum);
+    free(tj);
     P->T = Tp * (double)tot / (10.0 * n * m);
     memcpy(P->rem, P->ord, sizeof(int) * n);
     perm_start(P, P->rem);
@@ -147,7 +228,7 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
 
 void pfa_flow_free(void *h) {
     Flow *F = h;
-    free(F->e); free(F->q); free(F->d); free(F->E); free(F->Q); free(F->ts); perm_release(&F->P);
+    free(F->e); free(F->q); free(F->d); free(F->E); free(F->Q); free(F->ts); free(F->w); perm_release(&F->P);
     free(F);
 }
 
@@ -159,25 +240,34 @@ void pfa_flow_books(void *h, int64_t *out) {
     out[0] = P->kicks; out[1] = P->folds; out[2] = P->fold_falls; out[3] = P->work;
 }
 
-// the best permutation into out; returns its makespan
-int pfa_flow_best(void *h, int *out) {
+// the best permutation into out; returns its makespan (flowtime)
+long pfa_flow_best(void *h, int *out) {
     Perm *P = &((Flow *)h)->P;
     memcpy(out, P->best, sizeof(int) * P->n);
-    return (int)P->bc;
+    return P->bc;
 }
 
-// kicks, each followed by the descent and the acceptance, until `left` more counted work; returns the best makespan
-int pfa_flow_slice(void *h, long left) { return (int)perm_slice(&((Flow *)h)->P, left); }
+// kicks, each followed by the descent and the acceptance, until `left` more counted work; returns the best cost
+long pfa_flow_slice(void *h, long left) { return perm_slice(&((Flow *)h)->P, left); }
 
 // the fold of the current permutation with other; returns the jobs taken out (0: nothing done)
 int pfa_flow_fold(void *h, const int *other) { return perm_fold(&((Flow *)h)->P, other); }
 
-// cur <- x (makespan s) when s is below cur's; returns whether taken
-int pfa_flow_take(void *h, const int *x, int s) { return perm_take(&((Flow *)h)->P, x, s); }
+// cur <- x (cost s) when s is below cur's; returns whether taken
+int pfa_flow_take(void *h, const int *x, long s) { return perm_take(&((Flow *)h)->P, x, s); }
 
 // the makespan of seq (n jobs), blocking or not
 int pfa_flow_makespan(int n, int m, const int *p, const int *seq, int blocking) {
     int *c = malloc(sizeof(int) * m), s = flow_span(m, blocking, p, seq, n, c);
+    free(c);
+    return s;
+}
+
+// the total flowtime of seq (n jobs), blocking or not
+long pfa_flow_flowtime(int n, int m, const int *p, const int *seq, int blocking) {
+    int *c = calloc(m, sizeof(int));
+    long s = 0;
+    for (int j = 0; j < n; j++) { flow_row(m, blocking, p + (long)seq[j] * m, c, c); s += c[m - 1]; }
     free(c);
     return s;
 }

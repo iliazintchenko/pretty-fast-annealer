@@ -498,9 +498,11 @@ def _bind(pre, *entries):
 
 # the walks of a class under the loop's lanes: new -> a handle; free, work, books (int64s out), best (the state out)
 _WALK = (("free", [_V]), ("work", [_V], _L), ("books", [_V, _i64]))
-# the permutation flow shop (flowshop.c), with or without blocking: a walk of NEH, the insertion descent, kicks and folds
-_bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _I), ("slice", [_V, _L], _I),
-      ("fold", [_V, _i32], _I), ("take", [_V, _i32, _I], _I), ("makespan", [_I, _I, _i32, _i32, _I], _I))
+# the permutation flow shop (flowshop.c), with or without blocking, makespan or flowtime: a walk of NEH, the insertion
+# descent, kicks and folds
+_bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _I], _I),
+      ("flowtime", [_I, _I, _i32, _i32, _I], _L))
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
 _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
@@ -6107,6 +6109,9 @@ FLOW_UNIT = 2e7         # counted work (cells of Taillard's tables) in the loop'
 BFSP_D = 8              # bfsp(): jobs taken out by the kick
 BFSP_TP = 0.5           # bfsp(): the acceptance's temperature, as FLOW_TP's
 BFSP_REACH = 10         # bfsp(): the descent with don't-look bits, a move clearing them within this many positions; 0 none
+FT_D = 12               # flowtime(): jobs taken out by the kick
+FT_TP = 0.1             # flowtime(): the acceptance's temperature, as FLOW_TP's
+FT_REACH = 10           # flowtime(): don't-look bits as BFSP_REACH's; 0 none
 
 
 def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
@@ -6145,6 +6150,21 @@ def bfsp(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, 
     (makespan, order), the makespan recomputed with blocking.
     """
     return _flow(p, 1, num_steps, seed, cpu_limit, target, books)
+
+
+def flowtime(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+             books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    The permutation flow shop with total flowtime: flowshop()'s jobs and machines, the sum of the jobs' completion
+    times on the last machine minimised. flowshop()'s search with an exact pricing of every insertion position: a
+    job put at a position delays each later job by a vector over the machines; the flow-shop row map is monotone and
+    homogeneous (max-plus), so down the sequence the least delay never falls and the greatest never rises. A
+    position's pricing stops once its partial sum plus the rest at the least delay reaches the best position so far,
+    and is exact at once when the delays are equal (the rest shift by it). NEH by increasing total time; the kick
+    takes FT_D jobs out, accepted at FT_TP; the descent with don't-look bits (FT_REACH). One walk, no fold. Same
+    arguments, books and return as flowshop(): (flowtime, order), the flowtime recomputed.
+    """
+    return _flow(p, 0, num_steps, seed, cpu_limit, target, books, sum_=1)
 
 
 def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
@@ -6190,7 +6210,7 @@ def _nwfsp_span(P, order):
     return mk
 
 
-def _flow(p, blocking, num_steps, seed, cpu_limit, target, books):
+def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
         raise ValueError("p must be an n x m array with at least two jobs and one machine")
@@ -6201,19 +6221,22 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books):
     pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
     t0 = time.process_time()
     hs, owns = [], []
+    plain = not blocking and not sum_   # flowshop(): lanes and the fold
 
     def best(h):
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_flow_best(h, bx), bx
 
     def lane(k):   # a walk of seed + k * 2^32: the kick move, and with FLOW_FOLD the fold move
-        h = _lib.pfa_flow_new(n, m, pf, int(seed) + (int(k) << 32), *((BFSP_D, BFSP_TP, 1, BFSP_REACH) if blocking else (FLOW_D, FLOW_TP, 0, 0)))
-        return _lane("flow", hs, owns, h, best, _perm_fold("flow") if (FLOW_FOLD and not blocking) else None,
+        cf = ((BFSP_D, BFSP_TP, 1, BFSP_REACH) if blocking else (FT_D, FT_TP, 0, FT_REACH) if sum_ else
+              (FLOW_D, FLOW_TP, 0, 0))
+        h = _lib.pfa_flow_new(n, m, pf, int(seed) + (int(k) << 32), *cf, sum_)
+        return _lane("flow", hs, owns, h, best, _perm_fold("flow") if (FLOW_FOLD and plain) else None,
                      _lib.pfa_flow_take if k == 0 else None)
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
-                      books=log, lanes=lane if (FLOW_LANES and not blocking) else None, **_clock(FLOW_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane if (FLOW_LANES and plain) else None, **_clock(FLOW_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_flow_books, ("kicks", "folds", "fold_falls", "work"))
     finally:
         for g in hs:
@@ -6221,9 +6244,9 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books):
     order = np.ascontiguousarray(x, dtype=np.int32)
     if sorted(order.tolist()) != list(range(n)):
         raise RuntimeError("the best order is not a permutation of the jobs")
-    mk = int(_lib.pfa_flow_makespan(n, m, pf, order, blocking))
+    mk = int((_lib.pfa_flow_flowtime if sum_ else _lib.pfa_flow_makespan)(n, m, pf, order, blocking))
     if mk != int(e):
-        raise RuntimeError(f"the best order's makespan is {mk}, the search's best {e}")
+        raise RuntimeError(f"the best order's cost is {mk}, the search's best {e}")
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return mk, order.astype(np.int64)

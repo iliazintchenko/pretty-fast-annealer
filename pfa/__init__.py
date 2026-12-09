@@ -20,6 +20,7 @@ from .anneal import (
     exams,
     fjsp,
     flowshop,
+    flowtime,
     from_one_hot,
     gtsp,
     hfs,
