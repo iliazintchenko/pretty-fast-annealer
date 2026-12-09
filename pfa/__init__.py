@@ -31,6 +31,7 @@ from .anneal import (
     maxmin,
     maxsat,
     mdvrp,
+    nwfsp,
     ocm,
     pcenter,
     pdptw,

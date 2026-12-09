@@ -6095,6 +6095,49 @@ def bfsp(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, 
     return _flow(p, 1, num_steps, seed, cpu_limit, target, books)
 
 
+def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
+    """
+    The no-wait flow shop: flowshop() with each job passing from machine to machine without waiting, so a job's
+    operations are fixed once its start is; the makespan is minimised. Job j may start d[i, j] after its predecessor
+    i started, d[i, j] = max over machines k of (p[i, 0..k] summed - p[j, 0..k-1] summed), and a dummy job of zero
+    times closes the sequence (d from it 0, to it a job's total), so the makespan is the length of a closed tour on
+    n + 1 cities and atsp() solves it exactly as given (its kernel, the iterated segment-swap 3-opt, the region move).
+    num_steps is atsp()'s budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many
+    seconds of process CPU. Returns (makespan, order): order the jobs in sequence, its makespan recomputed.
+    """
+    P = np.asarray(p)
+    if P.ndim != 2 or P.shape[0] < 3 or P.shape[1] < 1:
+        raise ValueError("p must be an n x m array with at least three jobs and one machine")
+    if P.dtype.kind not in "iu" or (P < 0).any() or int(P.sum()) >= 2**52:
+        raise ValueError("p must hold non-negative integers whose sum stays below 2^52")
+    P = P.astype(np.int64)
+    n = len(P)
+    done, before = np.cumsum(P, axis=1), np.cumsum(P, axis=1) - P   # a job's time to each machine's end, to its start
+    C = np.zeros((n + 1, n + 1), dtype=np.int64)
+    C[1:, 1:] = (done[:, None, :] - before[None, :, :]).max(axis=2)
+    C[1:, 0] = done[:, -1]
+    t = _atsp(C, num_steps, seed, cpu_limit, ATSP_REGION)
+    t = np.roll(t, -int(np.flatnonzero(t == 0)[0]))
+    order = t[1:] - 1
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the tour is not a permutation of the jobs")
+    mk = _nwfsp_span(P, order)
+    if mk != int(C[t, np.roll(t, -1)].sum()):
+        raise RuntimeError("the order's makespan is not its tour's length")
+    return mk, order.astype(np.int64)
+
+
+def _nwfsp_span(P, order):
+    """the no-wait makespan of an order, each job started as early as no machine overlaps"""
+    start, mk, prev = 0, 0, None
+    for j in order:
+        if prev is not None:
+            start += int((np.cumsum(P[prev]) - (np.cumsum(P[j]) - P[j])).max())
+        mk = max(mk, start + int(P[j].sum()))
+        prev = j
+    return mk
+
+
 def _flow(p, blocking, num_steps, seed, cpu_limit, target, books):
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
