@@ -1400,7 +1400,7 @@ def _lp_tree(node, ub, found):
 def _tree_move(node, ub, work, scale, own, done=None):
     """_lp_tree as a loop move (cut): each slice resumes the search until its LP work times scale reaches the slice;
     ub(best) gives the pruning bound from the run's best. done() is called when the tree is searched whole; once the
-    search ends the move idles."""
+    search ends the move is stalled and takes each slice whole at once."""
     st = {"be": np.inf, "bx": None, "gen": None}
 
     def found(e, x):
@@ -1420,14 +1420,15 @@ def _tree_move(node, ub, work, scale, own, done=None):
                 st["end"] = True
                 if done is not None and whole.value:
                     done()
-        w = max(1, int((work() - w0) * scale))
+        w = max(1, left if st.get("end") else int((work() - w0) * scale))
         return (st["be"], st["bx"], w) if st["be"] < e else (e, x, w)
-    return _Move(go, cut=True, own=lambda: own[0])
+    return _Move(go, cut=True, stalled=lambda: st.get("end", False), own=lambda: own[0])
 
 
 def _idle(m):
-    """A move that does nothing (its slot beside a tree in lanes other than the first), own() read from m."""
-    return _Move(lambda e, x, rng, left: (e, x, 1), cut=True, own=m.own)
+    """A move that does nothing (its slot beside a tree in lanes other than the first), stalled, each slice taken whole at
+    once; own() read from m."""
+    return _Move(lambda e, x, rng, left: (e, x, max(1, left)), cut=True, stalled=lambda: True, own=m.own)
 
 
 def _perm_fold(pre):
