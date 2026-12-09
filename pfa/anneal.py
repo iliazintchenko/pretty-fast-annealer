@@ -523,6 +523,7 @@ _bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32, ctypes.c_int64], ctypes.c_int))
 _bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64], ctypes.c_void_p),
+      ("work", [_V], ctypes.c_int64), ("node", [_V, _i64, _I, _i32, _I, _i32, _D, ctypes.c_int64, _f64], _D),
       ("close", [ctypes.c_void_p]), ("root", [ctypes.c_void_p, _i64, _D, _f64], _D),
       ("dive", [ctypes.c_void_p, _I, ctypes.c_uint64, _D, _i32], _I), ("prices", [ctypes.c_void_p, _f64]))
 # two-dimensional bin packing (binpack2d.c on perm.c): a walk of skyline decodes of an order in K bins, items left out weighted
@@ -1264,6 +1265,74 @@ def _lane(pre, hs, owns, h, best, fold=None, take=None):
     if fold:
         mv.append(_Move(folded, cut=True, own=lambda: owns[i]))
     return mv
+
+
+def _lp_tree(node, ub, found):
+    """A tree search over an LP's dives by limited discrepancy. node(path) -> None when its LP is not solved, else
+    (bound, choices, leaf): the bound of the root's problem with the choices of `path` made (the node pruned once it
+    reaches ub()), the choices of the next step in the dive's order (its own first), and leaf (cost, state) when the
+    LP's optimum is a solution (handed to found). Pass d visits depth first the nodes reached with at most d
+    discrepancies (a choice of rank r counts r); nodes are kept, so a later pass solves no LP twice. A generator:
+    yields after each LP solve; returns True once a pass skipped nothing (the tree searched whole)."""
+    seen, d = {}, -1
+    while True:
+        d += 1
+        skipped, stack = False, [((), 0)]
+        while stack:
+            path, disc = stack.pop()
+            if path not in seen:
+                seen[path] = node(path)
+                yield
+            r = seen[path]
+            if r is None:
+                skipped = True
+                continue
+            bound, kids, leaf = r
+            if bound >= ub():
+                continue
+            if leaf is not None:
+                found(*leaf)
+                continue
+            for i in range(len(kids) - 1, -1, -1):
+                if disc + i <= d:
+                    stack.append((path + (kids[i],), disc + i))
+                else:
+                    skipped = True
+        if not skipped:
+            return True
+
+
+def _tree_move(node, ub, work, scale, own, done=None):
+    """_lp_tree as a loop move (cut): each slice resumes the search until its LP work times scale reaches the slice;
+    ub(best) gives the pruning bound from the run's best. done() is called when the tree is searched whole; the move
+    then idles."""
+    st = {"be": np.inf, "bx": None, "gen": None}
+
+    def found(e, x):
+        if e < st["be"]:
+            st["be"], st["bx"] = e, x
+            own[0] = min(own[0], e)
+
+    def go(e, x, rng, left):
+        st["run"] = e
+        if st["gen"] is None:
+            st["gen"] = _lp_tree(node, lambda: ub(min(st["run"], st["be"])), found)
+        w0 = work()
+        while not st.get("end") and (work() - w0) * scale < left:
+            try:
+                next(st["gen"])
+            except StopIteration:
+                st["end"] = True
+                if done is not None:
+                    done()
+        w = max(1, int((work() - w0) * scale))
+        return (st["be"], st["bx"], w) if st["be"] < e else (e, x, w)
+    return _Move(go, cut=True, own=lambda: own[0])
+
+
+def _idle(m):
+    """A move that does nothing (its slot beside a tree in lanes other than the first), own() read from m."""
+    return _Move(lambda e, x, rng, left: (e, x, 1), cut=True, own=m.own)
 
 
 def _perm_fold(pre):
@@ -7501,6 +7570,9 @@ BIN_DIVE_TRY = 3        # the dive: patterns tried in turn at a step, the LP's m
 BIN_DIVES = 50          # the most dives from the LP's optimum
 BIN_CG = 20000          # the most pricing rounds of the LP's column generation and dive
 BIN_LP_CPU = 0.5        # with cpu_limit: the LP and its dive end by this share of it
+BIN_TREE = 1            # 1: the tree over the dives (_lp_tree) as a loop move beside the first walk; 0: none
+BIN_LP_UNIT = 1e9       # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second
+BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
 
 
@@ -7592,15 +7664,15 @@ def _bin_lp(w, C, rounds, stop, seed):
     n = len(w)
     sz, inv, d = np.unique(w, return_inverse=True, return_counts=True)
     m = len(sz)
-    if (C + 1) * m > 5e7: return float(w.sum()) / C, None
+    if (C + 1) * m > 5e7: return float(w.sum()) / C, None, None, None
     rng = np.random.default_rng(seed)
     st = {}   # buf (row 0 the objective; row r: its basic variable = T[r, 0] + T[r, 1:] . the nonbasic ones), R rows,
               # row_of / col_of (a price's row when basic, its column when not),
               # labels (j < m a price, m + p pattern p's slack)
-    left = [rounds]
+    left, work, lim = [rounds], [0], [stop]
 
     def late():
-        return stop is not None and time.process_time() > stop
+        return lim[0] is not None and time.process_time() > lim[0]
 
     def add(a):   # the row 1 - a . price >= 0 in the nonbasic variables
         buf, R = st["buf"], st["R"]
@@ -7622,6 +7694,7 @@ def _bin_lp(w, C, rounds, stop, seed):
 
     def pivot(r, c):
         _lib.pfa_lp_pivot(st["buf"], st["R"], m + 1, r, c)
+        work[0] += st["R"] * (m + 1) + BIN_LP_CALL
         lab_b, lab_n = st["lab_b"], st["lab_n"]
         out, enter = lab_b[r], lab_n[c - 1]
         lab_b[r], lab_n[c - 1] = enter, out
@@ -7690,6 +7763,7 @@ def _bin_lp(w, C, rounds, stop, seed):
             p[b] = np.maximum(st["buf"][st["row_of"][b], 0], 0.0)
             a = np.zeros(m, dtype=np.int64)
             K = _lib.pfa_lp_knap(m, sz, p, np.ascontiguousarray(cap, dtype=np.int64), C, a)
+            work[0] += m * (C + 1) + BIN_LP_CALL
             lb = max(lb, float(dem @ p) / max(K, 1.0))
             if K <= 1.0 + 1e-6 or np.ceil(lb - 1e-6) >= np.ceil(st["buf"][0, 0] - 1e-6): break
             add(a)
@@ -7701,6 +7775,62 @@ def _bin_lp(w, C, rounds, stop, seed):
         for c, lab in enumerate(st["lab_n"]):
             if lab >= m: x[lab - m] = max(-st["buf"][0, c + 1], 0.0)
         return x
+
+    def pack(fixed):   # the patterns' bins, the rest by first fit decreasing
+        bin_of = -np.ones(n, dtype=np.int64)
+        pool = [list(np.flatnonzero(inv == j)) for j in range(m)]
+        for b, a in enumerate(fixed):
+            for j in np.flatnonzero(a):
+                for _ in range(a[j]): bin_of[pool[j].pop()] = b
+        loads = [int(w[bin_of == b].sum()) for b in range(len(fixed))]
+        for i in order:
+            if bin_of[i] >= 0: continue
+            for b in range(len(loads)):
+                if loads[b] + w[i] <= C: loads[b] += w[i]; bin_of[i] = b; break
+            else: loads.append(int(w[i])); bin_of[i] = len(loads) - 1
+        return bin_of
+
+    pats = {}   # the tree's patterns by their bytes
+
+    def node(path):   # the tree's node (_lp_tree): the patterns of `path` fixed (a bin each, cut to what is left)
+        left[0], lim[0] = rounds, None
+        res, fixed = d.copy(), []
+        for ch in path:
+            for key, c in ch:
+                for _ in range(c):
+                    a = np.minimum(pats[key], res)
+                    if a.any(): fixed.append(a); res = res - a
+        if not res.any():
+            return len(fixed), None, (len(fixed), pack(fixed))
+        objective(res.astype(float))
+        ok = primal()
+        more, ok = solve(res) if ok else (0.0, False)
+        if not ok:   # the dictionary afresh on the rest, the patterns the LP used as seeds
+            x = used()
+            seeds = [np.minimum(st["pats"][r], res) for r in np.flatnonzero(x > 1e-6)]
+            ok = build(res, [a for a in seeds if a.any()])
+            more, ok = solve(res) if ok else (0.0, False)
+            if not ok: return None
+        x = used()
+        bound = len(fixed) + int(np.ceil(more - 1e-6))
+        on = np.flatnonzero(x > 1e-6)
+        if (np.abs(x[on] - np.round(x[on])) < 1e-6).all():   # an integral optimum: a packing
+            f2, r2 = list(fixed), res
+            for r in on:
+                for _ in range(int(round(x[r]))):
+                    a = np.minimum(st["pats"][r], r2)
+                    if a.any(): f2.append(a); r2 = r2 - a
+            if not r2.any(): return bound, None, (len(f2), pack(f2))
+
+        def key(r):
+            a = np.minimum(st["pats"][r], res); k = a.tobytes(); pats[k] = a
+            return k
+        kids = []
+        whole = [(key(r), int(np.floor(x[r] + 1e-6))) for r in on if x[r] >= 1 - 1e-6]
+        if whole: kids.append(tuple(whole))
+        for r in np.argsort(-x, kind="stable")[:BIN_DIVE_TRY]:
+            if x[r] > 1e-6 and ((key(r), 1),) not in kids: kids.append(((key(r), 1),))
+        return bound, kids, None
 
     ok = build(d, [])
     lb, ok = solve(d) if ok else (0.0, False)
@@ -7742,20 +7872,10 @@ def _bin_lp(w, C, rounds, stop, seed):
                     fixed += put; res = rest; took = True
                     break
             if not took: break
-        bin_of = -np.ones(n, dtype=np.int64)
-        pool = [list(np.flatnonzero(inv == j)) for j in range(m)]
-        for b, a in enumerate(fixed):
-            for j in np.flatnonzero(a):
-                for _ in range(a[j]): bin_of[pool[j].pop()] = b
-        loads = [int(w[bin_of == b].sum()) for b in range(len(fixed))]
-        for i in order:   # the rest by first fit decreasing
-            if bin_of[i] >= 0: continue
-            for b in range(len(loads)):
-                if loads[b] + w[i] <= C: loads[b] += w[i]; bin_of[i] = b; break
-            else: loads.append(int(w[i])); bin_of[i] = len(loads) - 1
+        bin_of = pack(fixed)
         if best is None or bin_of.max() < best.max(): best = bin_of
         if best.max() + 1 <= aim: break
-    return lb, best
+    return lb, best, (node if ok0 else None), (lambda: work[0])
 
 
 def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
@@ -7783,7 +7903,10 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     its size plus BIN_RISE for each time it entered the trash, BIN_WEIGH), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     Before the walks, Gilmore and Gomory's LP by column generation and its dives (_bin_lp; with cpu_limit, within
-    BIN_LP_CPU of it): the best dive's packing is the run's first best, which the walks' folds take.
+    BIN_LP_CPU of it): the best dive's packing is the run's first best, which the walks' folds take. With BIN_TREE the
+    first lane also holds a tree over the dives (_lp_tree): a node's children fix the LP's whole patterns together,
+    else one bin of one of its BIN_DIVE_TRY most used; a node is pruned once its fixed bins plus its rest's LP bound
+    rounded up reach the run's best.
     num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default the
     larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each item in
@@ -7817,10 +7940,18 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
             _lib.pfa_bin_slice(h, r)
 
     _lib.pfa_bin_weigh(int(BIN_WEIGH), int(BIN_RISE))
-    lp, dive = _bin_lp(wf, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed))
+    lp, dive, node, lpwork = _bin_lp(wf, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed))
     if target is None: goal = float(max(bound, int(np.ceil(lp - 1e-6))))
+    tree = BIN_TREE and node is not None
+    tree_own = [np.inf]
 
-    def lane(k):   # a walk of seed + k * 2^32: the tabu search, and with BIN_FOLD the fold
+    def lane(k):   # the walk; beside lane 0's the tree over the dives (_lp_tree), an idle move in the others
+        mv = walk(k)
+        if not tree: return mv
+        if k: return mv + [_idle(mv[0])]
+        return mv + [_tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, tree_own)]
+
+    def walk(k):   # a walk of seed + k * 2^32: the tabu search, and with BIN_FOLD the fold
         h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0), int(goal), BIN_PACK)
         return _lane("bin", hs, owns, h, best, fold if BIN_FOLD else None)
 
@@ -8236,6 +8367,8 @@ SETPART_DIVES = 100    # the most dives from the LP's optimum: the first fixes i
 SETPART_DIVE_TOP = 3   # among this many largest
 SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives end by this share of it
 SETPART_LP_ROWS = 2000   # the LP (a dense basis inverse) up to this many rows
+SETPART_TREE = 1       # 1: the tree over the dives (_lp_tree, row branching) as a move beside the first walk; 0: none
+SETPART_LP_UNIT = 8e9  # the LP's counted work (setpart.c) in a nominal second (about one CPU second)
 SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop's nominal second, about one CPU second
 
 
@@ -8255,7 +8388,11 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     set a scan of all columns grows) and up to SETPART_DIVES dives from its optimum (columns at 1 fixed, else one of
     the SETPART_DIVE_TOP largest; the LP solved again from its basis), within SETPART_LP_CPU of cpu_limit: the best
     dive is the first best, the walks keep only the columns whose reduced cost leaves room below it, and the run ends
-    at the LP's Lagrangian bound rounded up. Returns (cost, x), x one 0/1 per
+    at the LP's Lagrangian bound rounded up. With SETPART_TREE the first lane also holds a tree over the dives
+    (_lp_tree): the row of the largest fractional column with the fewest fractional columns branched on (each fixed
+    in turn, the earlier banned; last, all banned), nodes pruned by their Lagrangian bound rounded up against the
+    run's best b, columns whose bound plus reduced cost exceeds b - 1 banned; a tree searched whole ends the run (the
+    best is optimal). Returns (cost, x), x one 0/1 per
     column, checked to partition the rows; (-1, None) if no partition was found. books gets "setpart" (rows, columns,
     columns kept), "lp" (bound, pivots, columns kept), "dive" (the best dive's cost), "spent", "log", "lanes".
     """
@@ -8313,28 +8450,29 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         books["setpart"] = (m, n, kn)
     if (np.diff(roff) == 0).any():
         return -1, None
-    goal, dive, lpv = None, None, None
+    goal, dive, lpv, hl = None, None, None, None
+    K0, kc0, coff0, crow0, roff0, rcol0 = K, kc, coff, crow, roff, rcol
+    keep = np.ones(kn, dtype=bool)
     if m <= SETPART_LP_ROWS:   # the LP and its dives (setpart.c): the best dive the first best, the bound the target
         stop = t0 + SETPART_LP_CPU * cpu_limit if cpu_limit > 0 else None
         left = (lambda: max(stop - time.process_time(), 1e-3)) if stop else (lambda: 0.0)
         hl = _lib.pfa_splp_open(m, kn, roff, rcol, coff, crow, kc, int(seed))
         out, xd = np.zeros(1), np.empty(kn, dtype=np.int32)
-        try:
-            lb = _lib.pfa_splp_root(hl, kc, left(), out)
-            lpv = (float(lb), int(out[0]))
-            y = np.empty(m); _lib.pfa_splp_prices(hl, y)
-            if np.isfinite(lb): goal = float(np.ceil(lb - 1e-6 * max(1.0, abs(lb))))
-            for q in range(SETPART_DIVES if goal is not None else 0):
-                if stop and time.process_time() >= stop: break
-                if _lib.pfa_splp_dive(hl, 1 if q == 0 else SETPART_DIVE_TOP, int(seed) * 7919 + q, left(), xd):
-                    e = int(kc[xd != 0].sum())
-                    if dive is None or e < dive[0]: dive = (e, xd.copy())
-                    if e <= goal: break
-        finally:
-            _lib.pfa_splp_close(hl)
+        lb = _lib.pfa_splp_root(hl, kc, left(), out)
+        lpv = (float(lb), int(out[0]))
+        y = np.empty(m); _lib.pfa_splp_prices(hl, y)
+        if np.isfinite(lb): goal = float(np.ceil(lb - 1e-6 * max(1.0, abs(lb))))
+        for q in range(SETPART_DIVES if goal is not None else 0):
+            if stop and time.process_time() >= stop: break
+            if _lib.pfa_splp_dive(hl, 1 if q == 0 else SETPART_DIVE_TOP, int(seed) * 7919 + q, left(), xd):
+                e = int(kc[xd != 0].sum())
+                if dive is None or e < dive[0]: dive = (e, xd.copy())
+                if e <= goal: break
+        if goal is None or not SETPART_TREE:
+            _lib.pfa_splp_close(hl); hl = None
+    rc = kc0 - np.add.reduceat(y[crow0], coff0[:-1]) if goal is not None else None
     if dive is not None and dive[0] > goal:   # a partition holding column j costs at least the bound plus its reduced
-        d = kc - np.add.reduceat(y[crow], coff[:-1])   # cost: the columns that cannot beat the best dive dropped
-        keep = (d <= dive[0] - lb + 1e-6 * max(1.0, abs(lb))) | (dive[1] != 0)
+        keep = (rc <= dive[0] - lb + 1e-6 * max(1.0, abs(lb))) | (dive[1] != 0)   # cost: those above the dive dropped
         K, dive = K[keep], (dive[0], np.ascontiguousarray(dive[1][keep]))
         coff, crow, roff, rcol, kc = csr(K)
         kn = len(K)
@@ -8348,21 +8486,70 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         _lib.pfa_sp_best(h, bx)
         return int(kc[bx != 0].sum()) if bx.any() else np.inf, bx
 
-    def lane(i):   # a walk of its own seed
+    def walk(i):   # a walk of its own seed
         h = _lib.pfa_sp_open(m, kn, roff, rcol, coff, crow, ks, w0, inc, int(SETPART_SMOOTH * m), int(SETPART_RHO * 1024), int(SETPART_TARGET * 1024),
                              int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]), int(g.integers(1, 2**63)))
         return _lane("sp", hs, owns, h, kbest, take=None if i else (lambda h, x, e: _lib.pfa_sp_take(h, x, e)))
 
+    proven, tree_own = [False], [np.inf]
+
+    def tree():   # the LP-guided tree over the dives (_lp_tree): branching on a row of the largest fractional column
+        xv, ban, cut = np.zeros(len(K0)), [np.zeros(0, dtype=np.int32)], [np.inf]
+        tol = 1e-6 * max(1.0, abs(lb))
+
+        def node(path):
+            fx = np.array([f for _, f in path if f >= 0], dtype=np.int32)
+            bn = np.concatenate([ban[0]] + [np.asarray(b, dtype=np.int32) for b, _ in path])
+            v = _lib.pfa_splp_node(hl, kc0, len(fx), fx, len(bn), np.ascontiguousarray(bn, dtype=np.int32),
+                                   max(cpu_limit - (time.process_time() - t0), 1e-3) if cpu_limit > 0 else 0.0,
+                                   max(lpv[1], m), xv)
+            if v == -np.inf:
+                return None
+            if v == np.inf:
+                return np.inf, None, None
+            bound = float(np.ceil(v - tol))
+            frac = np.flatnonzero((xv > 1e-6) & (xv < 1 - 1e-6))
+            if not len(frac):
+                on = xv > 0.5
+                if (np.bincount(crow0[np.repeat(on, np.diff(coff0))], minlength=m) != 1).any() or (on & ~keep).any():
+                    return None
+                return bound, None, (int(kc0[on].sum()), np.ascontiguousarray(on[keep], dtype=np.int32))
+            j = frac[np.argmax(xv[frac])]
+            best = None
+            for r in crow0[coff0[j]:coff0[j + 1]]:   # its row with the fewest fractional columns
+                cs = rcol0[roff0[r]:roff0[r + 1]]
+                f = cs[xv[cs] > 1e-6]
+                if best is None or len(f) < len(best): best = f
+            f = [int(c) for c in best[np.argsort(-xv[best], kind="stable")]]
+            return bound, [(tuple(f[:i]), f[i]) for i in range(len(f))] + [(tuple(f), -1)], None
+
+        def ub(b):   # a partition below the best b costs at most b - 1: columns whose bound + reduced cost exceed it out
+            if b < cut[0]:
+                cut[0] = b
+                ban[0] = np.flatnonzero(rc > b - 1 - lb + tol).astype(np.int32)
+            return b
+        return [_tree_move(node, ub, lambda: _lib.pfa_splp_work(hl), SETPART_UNIT / SETPART_LP_UNIT, tree_own,
+                           done=lambda: proven.__setitem__(0, True))]
+
+    def lane(k):   # the walk; beside lane 0's the tree, an idle move in the others
+        mv = walk(k)
+        return mv + (tree() if k == 0 else [_idle(mv[0])]) if hl is not None else mv
+
     log = {}
+    clock = _clock(SETPART_UNIT, cpu_limit, t0)
+    end0 = clock["end"]
+    clock["end"] = lambda: proven[0] or end0()
     try:
         first = lane(0)
         eb, xb = (float(dive[0]), dive[1]) if dive is not None else (np.inf, None)
         if goal is None or eb > goal:
             eb, xb = _drive((eb, xb, 0), first, int(num_steps), None, target=goal, books=log,
-                            lanes=lane if SETPART_LANES else None, **_clock(SETPART_UNIT, cpu_limit, t0))
+                            lanes=lane if SETPART_LANES else None, **clock)
     finally:
         for h in hs:
             _lib.pfa_sp_close(h)
+        if hl is not None:
+            _lib.pfa_splp_close(hl)
     if books is not None:
         books.update(lp=lpv, dive=None if dive is None else dive[0], spent=log.get("spent", 0),
                      log=log.get("log", []), lanes=log.get("lanes"))

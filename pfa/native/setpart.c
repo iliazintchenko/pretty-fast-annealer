@@ -194,7 +194,8 @@ typedef struct {
     int32_t *head, *pos, *W, *rhead, *rpos, *cand;
     double *Binv, *rBinv, *xb, *y, *al, *dv, *B;
     uint8_t *ban, *inW, *fixr, *fix;
-    int64_t piv, since;
+    int64_t piv, since, work;   // work: entries read and written (the tree's clock)
+    int64_t plim;               // > 0: the solves stop (out of time) at this many pivots
 } SpLP;
 
 static inline int spl_zero(const SpLP *L, int k) { return k >= L->n || L->ban[k]; }   // fixed at 0
@@ -274,7 +275,7 @@ static int spl_pivot(SpLP *L, int r, int q, double dq) {
     for (int t = 0; t < m; t++) L->y[t] += dq * Rr[t];
     int out = L->head[r];
     L->pos[out] = -1; L->head[r] = q; L->pos[q] = r;
-    L->piv++;
+    L->piv++; L->work += 2 * (int64_t)m * m;
     return ++L->since < 4 * m || spl_refactor(L);
 }
 
@@ -284,11 +285,13 @@ static int spl_cmp(const void *a, const void *b) {
 }
 
 // the dual simplex over all columns until x_B is within its bounds: the row of the largest infeasibility squared over
-// its B^-1 row's norm squared leaves (dual steepest edge); 0 done, 1 out of time, 2 infeasible, -1 numerical trouble
+// its B^-1 row's norm squared leaves (dual steepest edge); 0 done, 1 out of time, 2 infeasible (its row a proof), -1
+// numerical trouble
 static int spl_dual(SpLP *L, clock_t end) {
     int m = L->m, n = L->n;
     for (;;) {
-        if (end && (L->piv & 63) == 0 && clock() > end) return 1;
+        if ((end && (L->piv & 63) == 0 && clock() > end) || (L->plim && L->piv >= L->plim)) return 1;
+        L->work += (int64_t)m * m + L->coff[n];
         int r = -1; double worst = 0;
         for (int i = 0; i < m; i++) {
             double v = L->xb[i], inf = v < 0 ? -v : spl_zero(L, L->head[i]) ? v : 0;
@@ -311,7 +314,17 @@ static int spl_dual(SpLP *L, clock_t end) {
             av[2 * j] = a; av[2 * j + 1] = d;
             if ((d + 1e-9) / a < tmax) tmax = (d + 1e-9) / a;
         }
-        if (tmax == INFINITY) return 2;
+        if (tmax == INFINITY) {   // infeasible when rho proves it (x within [0, 1]), else trouble
+            double v = 0, S = 0;
+            for (int i = 0; i < m; i++) v += rho[i];
+            for (int j = 0; j < n; j++) {
+                if (L->ban[j]) continue;
+                double a = 0; for (int64_t e = L->coff[j]; e < L->coff[j + 1]; e++) a += rho[L->crow[e]];
+                if (sg * a > 0) S += sg * a;
+            }
+            L->work += L->coff[n];
+            return sg * v > S + 1e-6 ? 2 : -1;
+        }
         int q = -1; double ba = 0;
         for (int j = 0; j < n; j++)   // Harris: the largest alpha within the bound
             if (av[2 * j] > ba && av[2 * j + 1] / av[2 * j] <= tmax) { ba = av[2 * j]; q = j; }
@@ -326,7 +339,7 @@ static int spl_dual(SpLP *L, clock_t end) {
 static int spl_primal(SpLP *L, clock_t end) {
     int m = L->m, n = L->n;
     for (;;) {
-        if (end && (L->piv & 63) == 0 && clock() > end) return 1;
+        if ((end && (L->piv & 63) == 0 && clock() > end) || (L->plim && L->piv >= L->plim)) return 1;
         int q = -1; double dq = -1e-9;
         for (int t = 0; t < L->nw; t++) {
             int j = L->W[t];
@@ -334,8 +347,9 @@ static int spl_primal(SpLP *L, clock_t end) {
             double d = spl_d(L, j);
             if (d < dq) { dq = d; q = j; }
         }
+        L->work += 4 * (int64_t)L->nw;
         if (q < 0) {   // the scan of all columns: the most negative join the working set
-            int nc = 0;
+            int nc = 0; L->work += L->coff[n];
             double *cd = L->dv;
             for (int j = 0; j < n; j++) {
                 if (L->ban[j] || L->inW[j]) continue;
@@ -505,4 +519,47 @@ int pfa_splp_dive(void *p, int top, uint64_t seed, double secs, int32_t *x) {
     for (int r = 0; r < m; r++) ok &= cov[r] == 1;
     free(cov);
     return ok;
+}
+
+// the LP's work so far (the tree's clock)
+int64_t pfa_splp_work(void *p) { return ((SpLP *)p)->work; }
+
+// a node of the tree: the columns fx[0 .. nf) at 1 (the others through their rows banned) and bn[0 .. nb) at 0, the
+// LP solved again from the present basis (the root's when that fails or passes `pivots`) within `secs` of CPU (0: no
+// limit) and `pivots` pivots a try. Returns the Lagrangian bound of its prices on the true costs over the columns not
+// banned (inf when infeasible, -inf when not solved); x: the LP's value of each column.
+double pfa_splp_node(void *p, const int64_t *cost, int nf, const int32_t *fx, int nb, const int32_t *bn, double secs,
+                     int64_t pivots, double *x) {
+    SpLP *L = p;
+    int m = L->m, n = L->n;
+    clock_t end = secs > 0 ? clock() + (clock_t)(secs * CLOCKS_PER_SEC) : 0;
+    memset(L->ban, 0, n); memset(L->fix, 0, n); memset(L->fixr, 0, m);
+    for (int t = 0; t < nf; t++) spl_fix(L, fx[t]);
+    for (int t = 0; t < nb; t++) L->ban[bn[t]] = 1;
+    for (int t = 0; t < nf; t++) if (L->ban[fx[t]]) return INFINITY;   // two fixed columns meet
+    L->work += L->coff[n];
+    spl_duals(L);
+    L->plim = L->piv + pivots;
+    int st = spl_solve(L, end);
+    if (st == -1 || (st == 1 && L->piv >= L->plim)) {   // trouble or too long: once more from the root's basis
+        memcpy(L->head, L->rhead, sizeof(int32_t) * m); memcpy(L->pos, L->rpos, sizeof(int32_t) * (n + m));
+        memcpy(L->Binv, L->rBinv, sizeof(double) * m * m);
+        L->since = 0; spl_duals(L);
+        L->plim = L->piv + pivots;
+        st = spl_solve(L, end);
+    }
+    L->plim = 0;
+    if (st == 2) return INFINITY;
+    if (st != 0) return -INFINITY;
+    memset(x, 0, sizeof(double) * n);
+    for (int r = 0; r < m; r++) if (L->head[r] < n) x[L->head[r]] = L->xb[r];
+    double lb = 0;
+    for (int r = 0; r < m; r++) lb += L->y[r];
+    for (int j = 0; j < n; j++) {
+        if (L->ban[j]) continue;
+        double d = (double)cost[j];
+        for (int64_t q = L->coff[j]; q < L->coff[j + 1]; q++) d -= L->y[L->crow[q]];
+        if (d < 0) lb += d;
+    }
+    return lb;
 }

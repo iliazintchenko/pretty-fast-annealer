@@ -395,7 +395,11 @@ whose prices start dual feasible, a dual simplex over all columns drives them ou
 rest over a working set that a scan of all columns grows. Dives from its optimum fix the columns at 1 (else one of the
 largest), ban the columns meeting them and solve again from the basis (`SETPART_DIVES`); the best dive is the walks'
 first best, the walks drop every column whose reduced cost puts it above that dive (exact), and the LP's bound rounded
-up ends the run when reached.
+up ends the run when reached. Beside the first walk, as a move of the loop, a tree search over the dives
+(`SETPART_TREE`): a row of the largest fractional column branched on (each of its fractional columns fixed in turn,
+the earlier banned, then all banned), passes of growing limited discrepancy, nodes re-solved from the last basis and
+pruned by their Lagrangian bound rounded up against the best, columns whose reduced cost forbids a better partition
+banned; a tree searched whole proves the best optimal and ends the run.
 
 
 ### Set covers
@@ -620,8 +624,9 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;
   odd lanes search CNS's partial packing instead (bins within capacity, a trash minimised by swaps and exact packs).
   First the bin-packing LP by column generation (a simplex on the item prices, a knapsack pricing new patterns) and
-  dives from it (patterns of the LP fixed whole, re-solved), the best dive the run's first best; the run ends at the
-  larger of L2 and the LP bound, or `target`.
+  dives from it (patterns of the LP fixed whole, re-solved), the best dive the run's first best; beside the first
+  walk, as a loop move, a tree over the dives' choices (limited discrepancy, nodes pruned by the fixed bins plus the
+  rest's LP rounded up). The run ends at the larger of L2 and the LP bound, or `target`.
 - `pfa.clique(edges, weights=None, num_steps, seed, vertices, books)`: the largest (or heaviest) clique's size or
   weight and the clique (0/1 per vertex). One loop runs `cover()`'s moves on the complement beside a clique walk
   (add, swap, drop; LSCC's move set, an import); a peeling bound (FastWClq's, an import) reduces the graph first.
