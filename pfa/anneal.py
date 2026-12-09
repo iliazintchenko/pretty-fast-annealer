@@ -473,6 +473,11 @@ _lib.pfa_scp_presolve.restype = ctypes.c_int
 _lib.pfa_setcover_swap.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32, ctypes.c_uint64, ctypes.c_uint64,
                                    ctypes.c_long, ctypes.c_void_p, _i32, _f64]
 _lib.pfa_setcover_swap.restype = ctypes.c_long
+_lib.pfa_setcover_wswap.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64,
+                                    ctypes.c_int64, ctypes.c_void_p, _i32, _f64]
+_lib.pfa_setcover_wswap.restype = ctypes.c_int64
+_lib.pfa_setcover_deadline.argtypes = [ctypes.c_double]   # the exchange's process-CPU deadline (0: none)
+_lib.pfa_setcover_deadline.restype = None
 _lib.pfa_shop_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, _i32]
 _lib.pfa_shop_start.restype = ctypes.c_int
 _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_long, _f64, _i64]
@@ -6871,6 +6876,8 @@ SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the exchange runs only if its bud
 SETCOVER_SWAP_SKIPPED = [0]   # count of gated-on runs whose exchange was skipped because the loop proved its cover optimal
 SETCOVER_SWAP_FLOORED = [0]   # count of runs the gate refused on the floor alone
 SETCOVER_SWAP_LAST = [None]   # the last exchange's 13 stats (setcover_swap.c)
+SETCOVER_WSWAP = 1      # on a kernel of unequal column costs the loop gets SETCOVER_SPLIT and the weighted exchange (decision form
+                        # on cost, gain and loss per cost) the rest from the loop's cover; 0: the loop alone
 SETCOVER_RATE = (130, 10)  # one loop unit is RATE[0] / RATE[1] exchange units (about equal CPU)
 SETCOVER_SPLIT = (1, 4)   # the loop's share of the budget when the exchange runs: num_steps * SPLIT[0] // SPLIT[1]
 SETCOVER_LOOPLESS_RHO = 4.0   # the no-loop band: on a kernel of equal column costs with entries per row above SETCOVER_SWAP_RHO and
@@ -6966,7 +6973,7 @@ def _setcover_clauses(km, kn, kri, kcj, kc, ordered=False):
 
 
 def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, columns: int | None = None,
-             target: int = 0) -> tuple[int, np.ndarray]:
+             target: int = 0, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Weighted set covering: rows a sequence of rows, each a non-empty sequence of column ids from 0 (columns defaults to
     the largest named plus one); costs one positive int per column, all ones if None. Minimises the total cost of a set
@@ -6978,10 +6985,15 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     converted by SETCOVER_RATE, goes to an exchange from the loop's cover (setcover_swap.c: Root's joint pair move with
     row weights bumped as in Root's hitting-set search); a loop that proves its cover optimal or meets target returns it.
     In the no-loop band (SETCOVER_LOOPLESS_RHO) the exchange alone runs from its own greedy start with the whole budget.
-    num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. Returns
+    num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. cpu_limit > 0
+    also ends the run after that many seconds from the call: the presolve's work is capped at its share of them (about
+    10^9 units a second), the loop reads what is left as its deadline (wall time, never short of a single thread's CPU)
+    and, when the exchange follows, takes SETCOVER_SPLIT of it; the exchange reads process CPU every 1024 steps. Returns
     early at a cover of cost <= target. Returns (cost, cover), one 0/1 per column; cost -1 if no cover was found.
     """
     from itertools import chain
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
     rows = [list(r) for r in rows]
     ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
     if not rows or (ln == 0).any():
@@ -7003,7 +7015,8 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     ri, cj = pairs // n, pairs % n
     folds = np.zeros((0, 3), dtype=np.int64)
     if SETCOVER_PRESOLVE:   # pairs are ascending and unique; folds are undone in the lift
-        cap = max(int(SETCOVER_PRESOLVE_LEAST), int(int(num_steps) * SETCOVER_PRESOLVE_SHARE)) if SETCOVER_PRESOLVE_SHARE else 0
+        work = min(int(num_steps), int(cpu_limit * 1e9)) if cpu_limit > 0 else int(num_steps)
+        cap = max(int(SETCOVER_PRESOLVE_LEAST), int(work * SETCOVER_PRESOLVE_SHARE)) if SETCOVER_PRESOLVE_SHARE else 0
         km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(m, n, c, ri, cj, cap=cap)
     else:
         km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
@@ -7020,7 +7033,11 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             swap = _setcover_floor(km, kn, len(kri), int(num_steps))
         else:
             swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)
-        ns = nl if swap else int(num_steps)
+        wswap = bool(SETCOVER_WSWAP) and not swap and not loopless and not np.all(kc == unit) \
+            and int(num_steps) - nl >= SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, len(kri))   # the weighted exchange follows
+        ns = nl if swap or wswap else int(num_steps)
+        left = max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0
+        sec = left * SETCOVER_SPLIT[0] / SETCOVER_SPLIT[1] if (swap or wswap) and not loopless else left   # the loop's deadline
         if swap and loopless:   # no loop runs, so no clauses are built; best is never read on this path
             nv = kn
         else:
@@ -7030,16 +7047,30 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             cost = -1
         elif np.all(kc == unit):
             _lib.pfa_loop_yield(LOOP_YIELD)
-            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, ns, 0.0, kt // unit, rng, 0, best, None, 0, st)
+            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, ns, sec, kt // unit, rng, 0, best, None, 0, st)
         else:
             sw = np.ascontiguousarray(kc, dtype=np.int64)
             _lib.pfa_loop_yield(LOOP_YIELD)
-            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, kt, rng, 0, best, None, 0, st)
+            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), ns, sec, kt, rng, 0, best, None, 0, st)
+        if wswap and not st[3] and not (kt > 0 and 0 <= cost <= kt):   # unless the loop proved optimality or met target
+            start = np.ascontiguousarray(best[:kn], dtype=np.int32) if cost >= 0 else None
+            kb, sst, k64 = np.zeros(kn, dtype=np.int32), np.zeros(13), np.ascontiguousarray(kc, dtype=np.int64)
+            _lib.pfa_setcover_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
+            got = _lib.pfa_setcover_wswap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
+                                          k64.ctypes.data_as(ctypes.c_void_p), rng, hx, kt,
+                                          None if start is None else start.ctypes.data_as(ctypes.c_void_p), kb, sst)
+            SETCOVER_SWAP_LAST[0] = [float(v) for v in sst]
+            if got < 0:
+                raise RuntimeError("setcover_wswap: a kernel row with no column")
+            x[cols[kb.astype(bool)]] = True
+            x = _setcover_unfold(x, folds)
+            return int(c[x].sum()), x.astype(np.int32)
         if swap and st[3]:
             SETCOVER_SWAP_SKIPPED[0] += 1
         if swap and not st[3] and not (kt > 0 and 0 <= cost <= kt // unit):   # unless the loop proved optimality (st[3]) or met target
             start = np.ascontiguousarray(best[:kn], dtype=np.int32) if cost >= 0 else None
             kb, sst = np.zeros(kn, dtype=np.int32), np.zeros(13)
+            _lib.pfa_setcover_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
             size = _lib.pfa_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
                                           rng, hx, kt // unit,
                                           None if start is None else start.ctypes.data_as(ctypes.c_void_p), kb, sst)
@@ -10645,6 +10676,8 @@ BINARY_DEPEND = 4       # > 0: a continuous variable in at most this many of the
 
 BINARY_PARTITION = 1    # 1: a 0-1 program whose every row is "=" 1 over unit coefficients, costs non-negative integers, is set partitioning:
                         # solved by setpartition() (the partial form, rows left out weighted); 0: Local-MIP's search
+BINARY_COVER = 1        # 1: a 0-1 program whose every row is ">=" 1 over unit coefficients (or its negation), integer costs, is set
+                        # covering: solved by setcover(); 0: Local-MIP's search
 
 
 BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, the descent of the steered penalty is a tabu walk over
@@ -10689,6 +10722,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     With BINARY_SCALE, off assignment structure, the objective's term in the score is the cost change in units of the mean
     |cost| (Local-MIP's counts only its sign). With BINARY_PARTITION a program whose every row is "=" 1 over unit coefficients,
     costs non-negative integers, is solved by setpartition() (books "path" "partition", "work" its counted work; no bound).
+    With BINARY_COVER a program whose every row is ">=" 1 over unit coefficients (">=" 0 or less: always met; a row of -1s
+    under "<=" read negated), integer costs, is set covering: variables of cost at most 0 at 1 and their rows met, the rest
+    solved by setcover() (books "path" "cover"; no bound).
     With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
@@ -10720,6 +10756,22 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             return None, None, None
         problem.check(x)
         return cost, x.astype(np.int64), None
+    cover = problem.cover() if BINARY_COVER else None
+    if cover is not None:
+        x, rows = cover
+        if books is not None:
+            books.update(path="cover")
+        if rows:
+            free = np.flatnonzero(x == 0)   # every variable of positive cost
+            at = np.full(problem.n, -1); at[free] = np.arange(len(free))
+            c, y = setcover([at[r] for r in rows], problem.cost[free].astype(np.int64), num_steps=int(num_steps), seed=seed, columns=len(free),
+                            cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0)
+            if c < 0:
+                return None, None, None
+            x[free] = y
+        problem.check(x)
+        cost = problem.cost @ x
+        return int(cost), x, None
     cost, x, bound, info = problem.run(int(num_steps), seed, target, cpu_limit, t0)
     if books is not None:
         books.update(info, path="assignment" if problem.scope else "general")
@@ -10794,6 +10846,23 @@ class _Binary:
         """set partitioning: every variable 0-1, no Q, every row "=" 1 over unit coefficients, every cost a non-negative integer"""
         return bool(self.binary and self.Q is None and self.m and np.all(self.sense == 2) and np.all(self.rhs == 1) and np.all(self.rv == 1)
                     and np.all(self.cost >= 0) and np.all(self.cost == np.floor(self.cost)) and np.all(self.cost < 2**53))
+
+    def cover(self):
+        """set covering: every variable 0-1, no Q, every row ">=" over coefficients 1 or "<=" over coefficients -1 with
+        |rhs| at most 1, integer costs under 2^53. Returns (x, rows): x 1 on the variables of cost at most 0, else 0;
+        rows, the rows of rhs 1 none of them meets (column ids ascending); None off that structure."""
+        if not (self.binary and self.Q is None and self.m and np.all(self.cost == np.floor(self.cost)) and np.all(np.abs(self.cost) < 2**53)):
+            return None
+        row = np.repeat(np.arange(self.m), np.diff(self.rb))
+        neg = self.sense == 0
+        if not (np.all(self.sense != 2) and np.all(self.rv == np.where(neg[row], -1.0, 1.0))):
+            return None
+        rhs = np.where(neg, -self.rhs, self.rhs)
+        if np.any(rhs > 1):
+            return None
+        x = (self.cost <= 0).astype(np.int64)
+        met = np.bincount(row, weights=x[self.rc], minlength=self.m) > 0
+        return x, [self.rc[self.rb[r]:self.rb[r + 1]] for r in np.flatnonzero((rhs > 0) & ~met)]
 
     def _assignment(self):
         """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1

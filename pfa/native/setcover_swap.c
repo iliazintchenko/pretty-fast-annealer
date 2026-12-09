@@ -20,6 +20,13 @@
 #include "common.c"
 #define SCS_W0 16   // every row's first weight (Root's ELEMENT_INITIAL_WEIGHT)
 #define JSCAN 16    // the most heap nodes step (iv) pops for one a before it stops looking for an unrelieved column
+static double scs_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
+void pfa_setcover_deadline(double t) { scs_cpu_end = t; }
+static int scs_late(void) {   // read every 1024 steps
+    if (scs_cpu_end <= 0.0) return 0;
+    struct timespec ts; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return ts.tv_sec + 1e-9 * ts.tv_nsec >= scs_cpu_end;
+}
 
 typedef struct {
     int m, n;
@@ -301,10 +308,9 @@ static int scs_joint_step(Scs *S) {
 // completed start's size, ccfall (fallback steps and their conf fallbacks), level drops, uncovered rows at the end, |C| at the end, the
 // work counted, the start's size (-1 with no start), whether the start covered every row (-1 with no start), the bumps, the work counted
 // at the end of set-up.
-long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, uint64_t budget, long target,
-                       const int *start, int *best_out, double *stats) {
+// The kernel's arrays, the weights and the stamps; returns -1 when a row has no column, else 0.
+static long scs_open(Scs *P, int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed) {
     Scs S; memset(&S, 0, sizeof S);
-    uint64_t setup = 0;
     S.m = m; S.n = n;
     S.roff = calloc(m + 1, sizeof(long)); S.coff = calloc(n + 1, sizeof(long));
     S.rcol = malloc((nnz ? nnz : 1) * sizeof(int)); S.crow = malloc((nnz ? nnz : 1) * sizeof(int));
@@ -332,6 +338,21 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
     for (int j = 0; j < n; j++) S.conf[j] = 1;
     S.tabu = -1;
     S.rng = (seed << 1) | 1;
+    *P = S;
+    return ret;
+}
+
+static void scs_close(Scs *S) {
+    free(S->roff); free(S->coff); free(S->rcol); free(S->crow); free(S->inc); free(S->cnt); free(S->csum); free(S->sc); free(S->w);
+    free(S->conf); free(S->ts); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
+    free(S->rmark); free(S->ramt); free(S->rlist); free(S->cand); free(S->fr);
+}
+
+long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, uint64_t budget, long target,
+                       const int *start, int *best_out, double *stats) {
+    Scs S;
+    uint64_t setup = 0;
+    long ret = scs_open(&S, m, n, nnz, ri, cj, seed);
     long best = n + 1, best_step = 0, greedy = 0, st_size = -1, st_covers = -1;
     if (ret == 0) {
         if (start) for (int j = 0; j < n; j++) S.inc[j] = start[j] != 0;
@@ -355,7 +376,7 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
                 S.drops++;
                 continue;
             }
-            if (S.work >= budget) break;
+            if (S.work >= budget || ((S.step & 1023) == 0 && scs_late())) break;
             int nu0 = S.nu;
             if (scs_joint_step(&S) < 0) {   // no column may leave: the two-stage step instead (counted as ccfall)
                 S.ccfall++;
@@ -378,8 +399,88 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
         stats[8] = (double)S.work; stats[9] = (double)st_size; stats[10] = (double)st_covers; stats[11] = (double)S.bumps;
         stats[12] = (double)setup;
     }
-    free(S.roff); free(S.coff); free(S.rcol); free(S.crow); free(S.inc); free(S.cnt); free(S.csum); free(S.sc); free(S.w);
-    free(S.conf); free(S.ts); free(S.ulist); free(S.upos); free(S.heap); free(S.hpos);
-    free(S.rmark); free(S.ramt); free(S.rlist); free(S.cand); free(S.fr);
+    scs_close(&S);
+    return ret;
+}
+
+// ------------------------------------------------------------------------------------------------- the weighted exchange
+// Columns of unequal costs: the decision form on cost. A step draws an uncovered row r and adds its column of most gain per
+// cost (configuration checking first, the column removed last excepted unless r has no other; ties to the older), then removes
+// the column of least loss per cost (the column just added excepted, ties to the older) while C's cost is at least the best
+// cover's; every row still uncovered gains 1 in weight. At a cover the run records it and removes the column of least loss
+// per cost until C's cost is below it.
+static inline int scs_ratio_better(const Scs *S, const int64_t *c, int a, int b) {   // sc[a]/c[a] above sc[b]/c[b]; ties to the older
+    __int128 l = (__int128)S->sc[a] * c[b], r = (__int128)S->sc[b] * c[a];
+    if (l != r) return l > r;
+    if (S->ts[a] != S->ts[b]) return S->ts[a] < S->ts[b];
+    return a < b;
+}
+static int scs_cheapest_loss(Scs *S, const int64_t *c, int keep) {   // the in-C column of least loss per cost, keep excepted
+    int b = -1;
+    S->work += (uint64_t)S->nc * (MEM_SEQ + 2 * MEM_LINE);
+    for (int p = 0; p < S->nc; p++) { int j = S->heap[p]; if (j != keep && (b < 0 || scs_ratio_better(S, c, j, b))) b = j; }
+    return b;
+}
+static void scs_bump_all(Scs *S) {   // +1 on every uncovered row; their columns are all outside C
+    for (int u = 0; u < S->nu; u++) {
+        int i = S->ulist[u];
+        S->w[i] += 1; S->bumps++;
+        for (long q = S->roff[i]; q < S->roff[i + 1]; q++) S->sc[S->rcol[q]] += 1;
+        S->work += 2 * MEM_LINE + (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
+    }
+}
+
+// The run on the kernel (as pfa_setcover_swap) with costs cost[n] > 0, from the cover start (n ints) or the greedy. Returns the
+// least cover cost found (best_out gets the cover), or -1 when a row has no column. stats (13) as pfa_setcover_swap's, sizes read as
+// costs.
+long pfa_setcover_wswap(int m, int n, long nnz, const int *ri, const int *cj, const int64_t *cost, uint64_t seed, uint64_t budget,
+                        int64_t target, const int *start, int *best_out, double *stats) {
+    Scs S;
+    long ret = scs_open(&S, m, n, nnz, ri, cj, seed);
+    int64_t best = INT64_MAX, K = 0, greedy = 0;
+    long best_step = 0, setup = 0;
+    if (ret == 0) {
+        if (start) for (int j = 0; j < n; j++) S.inc[j] = start[j] != 0;
+        scs_rescore(&S);
+        scs_greedy(&S);
+        for (int j = 0; j < n; j++) if (S.inc[j]) K += cost[j];
+        greedy = K;
+        setup = S.work;
+        int last_out = -1;
+        for (;;) {
+            if (S.nu == 0) {
+                if (K < best) { best = K; best_step = S.step; for (int j = 0; j < n; j++) best_out[j] = S.inc[j]; S.work += (uint64_t)n * (2 * MEM_SEQ); }
+                if (best <= target) break;
+                while (K >= best && S.nc > 0) { int v = scs_cheapest_loss(&S, cost, -1); scs_remove(&S, v); K -= cost[v]; S.ts[v] = S.step; S.drops++; last_out = v; }
+                continue;
+            }
+            if (S.work >= budget || ((S.step & 1023) == 0 && scs_late())) break;
+            int r = S.ulist[rng_below(&S.rng, S.nu)], a = -1, any = -1;
+            long ra = S.roff[r], rb = S.roff[r + 1];
+            S.work += 2 * MEM_LINE + (uint64_t)(rb - ra) * (MEM_SEQ + 2 * MEM_LINE);
+            for (long q = ra; q < rb; q++) {
+                int k = S.rcol[q];
+                if (k == last_out && rb - ra > 1) continue;
+                if (any < 0 || scs_ratio_better(&S, cost, k, any)) any = k;
+                if (S.conf[k] && (a < 0 || scs_ratio_better(&S, cost, k, a))) a = k;
+            }
+            if (a < 0) { a = any >= 0 ? any : S.rcol[ra]; S.ccfall++; }
+            scs_add(&S, a); K += cost[a]; S.ts[a] = S.step; scs_update(&S, a);
+            while (K >= best && S.nc > 1) {
+                int v = scs_cheapest_loss(&S, cost, a);
+                if (v < 0) break;
+                scs_remove(&S, v); K -= cost[v]; S.ts[v] = S.step; last_out = v;
+            }
+            S.step++;
+            scs_bump_all(&S);
+        }
+        ret = best == INT64_MAX ? -1 : best;
+    }
+    if (stats) {
+        stats[0] = (double)S.step; stats[1] = (double)best; stats[2] = (double)best_step; stats[3] = (double)greedy;
+        stats[4] = (double)S.ccfall; stats[5] = (double)S.drops; stats[6] = (double)S.nu; stats[7] = (double)K;
+        stats[8] = (double)S.work; stats[9] = -1; stats[10] = -1; stats[11] = (double)S.bumps; stats[12] = (double)setup;
+    }
+    scs_close(&S);
     return ret;
 }

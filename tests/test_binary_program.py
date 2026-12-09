@@ -157,6 +157,29 @@ for lab, (cst, xx, bb, C, R) in {"cover": (k1, x1, b1, cc, cover), "knapsack": (
     assert not anneal._Binary(C, R).scope, lab
 print(f"outside the structure, no bound, every point checked: cover {k1}, knapsack {k2}, set partitioning {k3}")
 
+# set covering goes to setcover(): the optimum by brute force on small covers, with a negated row, a row always met and
+# a variable of negative cost; Local-MIP's search the same cost with BINARY_COVER 0; cpu_limit kept
+import time
+met = lambda R, y: all((s == ">=" and np.dot(a, y[cols]) >= b) or (s == "<=" and np.dot(a, y[cols]) <= b) for cols, a, s, b in R)
+for t in range(20):
+    g = np.random.default_rng(100 + t); n = 10
+    R = [(sorted(g.choice(n, 3, replace=False).tolist()), [1] * 3, ">=", 1) for _ in range(8)]
+    R += [(sorted(g.choice(n, 2, replace=False).tolist()), [-1, -1], "<=", -1), ([0, 1], [1, 1], ">=", 0)]
+    C = g.integers(1, 9, n); C[t % n] = -2
+    bk = {}
+    k, xx, _ = pfa.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
+    opt = min(C @ y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y))
+    assert bk["path"] == "cover" and k == opt and feasible(C, R, xx) == k, (t, k, opt)
+    anneal.BINARY_COVER = 0
+    assert pfa.binary_program(C, R, num_steps=2_000_000, seed=t)[0] == opt
+    anneal.BINARY_COVER = 1
+assert anneal._Binary(cc, cover).cover() is not None and anneal._Binary(-v, knap).cover() is None and anneal._Binary(cp, part).cover() is None
+big = [(sorted(r.choice(3000, 8, replace=False).tolist()), [1] * 8, ">=", 1) for _ in range(4000)]
+t0 = time.process_time()
+k4, x4, _ = pfa.binary_program(r.integers(1, 50, 3000), big, seed=1, cpu_limit=1.0)
+assert k4 is not None and time.process_time() - t0 < 1.3
+print(f"set covering by setcover(): the optimum on 20 small covers; 3000 x 4000 at cpu_limit 1 in {time.process_time() - t0:.2f} s")
+
 # the MPS reader: a GAP written as MPS reads back as read_gap's layout; a RANGES entry and a general integer refused
 G = models.gap(np.random.default_rng(4), 6, 3, "D")
 m_, n_ = 3, 6

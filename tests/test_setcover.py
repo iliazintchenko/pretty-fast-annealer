@@ -4,6 +4,7 @@ import contextlib
 import ctypes
 import itertools
 import os
+import time
 
 import numpy as np
 
@@ -338,7 +339,8 @@ def basics():
         km, kn, kri, kcj, cols = kernel(rows, n, c)[:5]
         if km > 0 and anneal._setcover_gate(km, kn, len(kri), c[cols], 30_000_000 - 30_000_000 // 2):
             continue
-        got = pfa.setcover(rows, c, num_steps=30_000_000, seed=11 + t, columns=n)
+        with pinned(SETCOVER_WSWAP=0):
+            got = pfa.setcover(rows, c, num_steps=30_000_000, seed=11 + t, columns=n)
         assert same(got, *want), f"composition case {t}: refused by the gate and not the loop alone"
         refused += 1
     assert refused >= 3, f"composition: only {refused} cases refused by the gate"
@@ -346,12 +348,29 @@ def basics():
     # SETCOVER_PRESOLVE = 0: setcover() equals maxsat() on the same clauses
     for t, (m, n, d, wmax) in enumerate([(200, 300, 0.02, 1), (200, 300, 0.02, 9)]):
         rows, A, c = dense(g, m, n, d, wmax)
-        with pinned(SETCOVER_PRESOLVE=0):
+        with pinned(SETCOVER_PRESOLVE=0, SETCOVER_WSWAP=0):
             got = pfa.setcover(rows, c, num_steps=20_000_000, seed=3 + t, columns=n)
         hard = [[j + 1 for j in sorted(set(r))] for r in rows]
         soft = [[-(j + 1)] for j in range(n)]
         want = pfa.maxsat(hard, soft, weights=c.tolist(), num_steps=20_000_000, seed=3 + t, variables=n)
         assert got[0] == want[0] and np.array_equal(np.asarray(got[1]), np.asarray(want[1][:n]).astype(np.int32)), f"presolve off case {t}"
+
+    # unequal costs: the weighted exchange follows the loop from its cover, never above the loop's share alone; cpu_limit kept
+    ran = 0
+    for t, (m, n, d, wmax) in enumerate([(300, 600, 0.01, 9), (1000, 400, 0.01, 20), (2000, 3000, 0.002, 20)]):
+        rows, A, c = dense(g, m, n, d, wmax)
+        anneal.SETCOVER_SWAP_LAST[0] = None
+        got = pfa.setcover(rows, c, num_steps=40_000_000, seed=21 + t, columns=n)
+        ran += anneal.SETCOVER_SWAP_LAST[0] is not None
+        assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum())
+        with pinned(SETCOVER_WSWAP=0):
+            share = pfa.setcover(rows, c, num_steps=40_000_000 * anneal.SETCOVER_SPLIT[0] // anneal.SETCOVER_SPLIT[1], seed=21 + t, columns=n)
+        assert got[0] <= share[0], f"weighted exchange case {t}: {got[0]} above the loop's share alone {share[0]}"
+    assert ran > 0, "the weighted exchange never ran"
+    rows, A, c = dense(g, 3000, 6000, 0.003, 30)
+    t0 = time.process_time()
+    got = pfa.setcover(rows, c, seed=1, columns=6000, cpu_limit=1.0)
+    assert covers(A, got[1]) and time.process_time() - t0 < 1.3, "cpu_limit"
 
     # degenerate inputs right, bad ones refused
     assert pfa.setcover([[0]])[0] == 1
@@ -434,7 +453,7 @@ def folding():
 
 
 # the default split and rate, with no no-loop band
-@section(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO)
+@section(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO, SETCOVER_WSWAP=0)   # the unit exchange's composition
 def split():
     g = np.random.default_rng(8101)
 
@@ -506,7 +525,7 @@ def split():
 
 
 # the pre-search: pairs without np.unique, no clauses on the band
-@section()
+@section(SETCOVER_WSWAP=0)
 def presearch():
     g = np.random.default_rng(8204)
 
@@ -569,7 +588,7 @@ def presearch():
 
 
 # the no-loop band (entries per row in (SETCOVER_SWAP_RHO, SETCOVER_LOOPLESS_RHO], equal costs)
-@section()
+@section(SETCOVER_WSWAP=0)
 def loopless():
     g = np.random.default_rng(8201)
 
@@ -653,7 +672,7 @@ def loopless():
 
 
 # the exchange's gate, composition, floor and pfa_setcover_swap alone, with an even split at rate (16, 10), no band
-@section(SETCOVER_SPLIT=(1, 2), SETCOVER_RATE=(16, 10), SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO)
+@section(SETCOVER_SPLIT=(1, 2), SETCOVER_RATE=(16, 10), SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO, SETCOVER_WSWAP=0)
 def exchange():
     g = np.random.default_rng(7601)
 

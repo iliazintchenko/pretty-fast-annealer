@@ -413,7 +413,12 @@ When every kernel column costs the same and rows hold at most `SETCOVER_SWAP_RHO
 the `SETCOVER_SPLIT` share of the budget and the rest, converted by the fitted `SETCOVER_RATE`, goes to team Root's
 pair exchange from the loop's cover (`setcover_swap.c`). Above that, up to `SETCOVER_LOOPLESS_RHO`, no loop runs: the
 exchange starts from its own greedy cover with the whole budget. An exchange budget under `SETCOVER_SWAP_FLOOR` times
-its set-up leaves the run to the loop. `SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO` empties the band.
+its set-up leaves the run to the loop. `SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO` empties the band. When kernel
+columns cost differently (`SETCOVER_WSWAP`), the loop takes the same share and a weighted exchange the rest from its
+cover: the decision form on cost (each step adds the column of an uncovered row with the most gain per cost under
+configuration checking, then removes columns of least loss per cost while the cost is at least the best cover's; every
+uncovered row gains 1 in weight). `cpu_limit` ends a run by process CPU: the loop's deadline is its share of the time
+left, the exchange reads the clock every 1024 steps.
 
 On the hitting-set instances read, at matched counts and CPU, the covers were cheaper than team Root's solver's on one
 instance and not shown behind on the others; the search behind them is Root's move. On the dominating-set instances
@@ -746,10 +751,10 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   `setcover()`'s presolve and exchange (its pair move and row weights are Root's, an import) on closed neighbourhoods,
   the best kept per connected part of the kernel, the decision form per part, the fold with the run's best part by
   part, and lanes of the loop.
-- `pfa.setcover(rows, costs, num_steps, seed, columns, target)`: the least cost and the cover (0/1 per column), for
-  `rows` as lists of column ids from 0 (`columns` sets their number), `costs` positive ints (default ones).
-  `num_steps` is counted work, as in `maxsat()`; `target` returns at a cover that cheap; cost −1 means no cover of the
-  kernel was found.
+- `pfa.setcover(rows, costs, num_steps, seed, columns, target, cpu_limit)`: the least cost and the cover (0/1 per
+  column), for `rows` as lists of column ids from 0 (`columns` sets their number), `costs` positive ints (default
+  ones). `num_steps` is counted work, as in `maxsat()`; `target` returns at a cover that cheap; cost −1 means no cover
+  of the kernel was found.
 - `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)`: the makespan and each start,
   for integer `durations` (n), `requests` (n × K), `capacities` (K) and `successors` (n lists). `num_steps` is
   schedules generated; the run returns at `target`, a lower bound the caller guarantees, or at the critical-path
@@ -816,11 +821,13 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `LOOP_YIELD` | 2 | a move that has never lowered the best, while another has, yields its share |
 | `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
+| `SETCOVER_WSWAP` | 1 | the weighted exchange after the loop on kernels of unequal column costs |
 | `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |
 | `UFLP_SPARSE`, `UFLP_FOLD` | 1, 1 | the sparse swap scan; the fold lane (an elite of local optima folded) |
 | `BINARY_SIGNS`, `BINARY_LANES` | 1, 1 | negative rows negated; fresh searches in lanes (off assignment structure) |
 | `BINARY_SCALE` | 1 | the objective's move score scaled by its cost change (off assignment structure) |
 | `BINARY_PARTITION` | 1 | a 0-1 program of "=" 1 rows over unit coefficients solved by `setpartition()` |
+| `BINARY_COVER` | 1 | a 0-1 program of ">=" 1 rows over unit coefficients solved by `setcover()` |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
 | `BINARY_TARGET` | 0.2 | `binary_program()`'s penalty steered to this feasible share, with an infeasible pool |
 | `PROJECT_SLACK` | 0.5 | children decoded with resource overload at a steered penalty, then repaired |
