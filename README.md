@@ -625,6 +625,12 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   exceeds a target one below the best width): a kick replays the order up to a step before a vertex over the target
   and rebuilds from there by min fill; lanes under the loop. The run ends at the degeneracy bound; both budgets are
   read inside every pass.
+- `pfa.treedepth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the treedepth and a rooted forest
+  of that depth. Nested dissection: the cheapest separator by its size over the drop of a depth model of the largest
+  part, of a cut vertex, a BFS level, minimum vertex cuts between narrow to wide BFS ends and a prefix of the vertices
+  by degree; parts of at most 12 vertices exact; each rebuild replaced by its elimination tree. The walk rebuilds the
+  subtree of a deepest vertex's ancestor under fresh draws (the region move); lanes under the loop; the run ends at
+  the degeneracy bound.
 - `pfa.kplex(edges, k, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum k-plex (each member may miss up to
   k-1 others): greedy k-plexes from the highest-core vertices peel the graph to the matching core, then `clique()`'s
   add/swap/drop walk with each vertex's missing count priced in, fresh walks as lanes.

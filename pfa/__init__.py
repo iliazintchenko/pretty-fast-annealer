@@ -52,6 +52,7 @@ from .anneal import (
     to_one_hot,
     top,
     tour,
+    treedepth,
     treewidth,
     tsptw,
     wtardiness,

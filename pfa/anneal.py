@@ -541,6 +541,9 @@ _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, ctypes.c_uint64, _I, 
 # treewidth (treewidth.c): a walk of iterated greedy on an elimination order under the decision form
 _bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
+# treedepth (tdepth.c): a walk of region moves on a nested-dissection forest under the decision form
+_bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("check", [_I, _i32, _i32, _i32], _L))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
@@ -6748,6 +6751,83 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, lower=lower)
     return w, order.astype(np.int64)
 
+
+
+TD_RMIN = 16            # the region move's least subtree; its size is drawn log-uniform from here to n
+TD_ROUNDS = 1           # BFS rounds per separator, each a far vertex's levels and a band's minimum cut
+TD_EXACT = 12           # connected parts of at most this many vertices solved exactly (over their vertex subsets)
+TD_NOISE = 0.1          # separator levels within this share of the best level's price are drawn at random
+TD_BANDS = 4            # minimum cuts per BFS round, their ends' shares spread from 0.02 to 0.4 of the part
+TD_BIG = 16384          # parts of more vertices get one cut per round
+TD_GAMMA = 0.5          # a separator's price: its size over the drop of the part size's power gamma (0: its log)
+TD_LANES = 1            # 1: fresh walks (other seeds) open as lanes of the loop; 0: one walk
+TD_UNIT = 2e8           # counted work (adjacency entries read) in the loop's nominal second
+
+
+def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+              books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Treedepth upper bound of a simple undirected graph on vertices 0 .. n - 1 (edges a k x 2 array; loops and repeats are
+    dropped): a rooted forest on the vertices in which every edge joins a vertex and one of its ancestors, of the fewest
+    vertices on a root-to-leaf path. Built by nested dissection: each connected part of at most TD_EXACT vertices is solved
+    exactly (over its vertex subsets); a larger one puts a separator as a chain and the rest below it. Separator candidates,
+    priced by their size over the drop from the part's size to its largest remaining part's, each to the power TD_GAMMA
+    (a depth model): the cut vertex leaving the smallest largest part; the prefix of the vertices by degree in the part
+    whose removal prices least; per round (TD_ROUNDS; BFS levels from a far vertex of a random start) a level kept to its
+    vertices with a neighbour in the next (levels within TD_NOISE of the best drawn at random) and TD_BANDS (1 on parts
+    past TD_BIG vertices) least vertex separators by minimum cuts between the levels holding the first and the last
+    share of the vertices, the shares spread from narrow ends to wide ones. Each rebuilt forest is replaced by the
+    elimination tree of its reverse preorder (never deeper: a separator vertex no part below needs leaves that part's
+    path). The walk is the region move:
+    a vertex at the deepest level (the decision form, the target one below the depth), the subtree of its highest ancestor
+    of at most a drawn size (log-uniform from TD_RMIN to n) rebuilt by the same construction under fresh draws and spliced
+    back when no deeper. With TD_LANES fresh walks open as lanes. The degeneracy plus one is a lower bound; a walk at it
+    ends the run. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU (from the call), read between region moves and between the construction's parts (past it, a part's rest
+    is its DFS tree). Returns (depth, parent): parent[v] the parent of v, -1 for a root.
+    books, a dict when given, gets "spent", "log" ((work, depth) at each fall), "lanes", "walks" and "lower".
+    """
+    t0 = time.process_time()
+    n = int(n)
+    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if n < 1 or (E.size and (E.min() < 0 or E.max() >= n)):
+        raise ValueError("n must be at least 1 and the edges' ends in 0 .. n - 1")
+    _check_budget(num_steps, seed, cpu_limit)
+    E = E[E[:, 0] != E[:, 1]]
+    E = np.unique(np.sort(E, axis=1), axis=0)
+    a = np.concatenate([E[:, 0], E[:, 1]]); b = np.concatenate([E[:, 1], E[:, 0]])
+    o = np.argsort(a, kind="stable")
+    adj = np.ascontiguousarray(b[o], dtype=np.int32)
+    off = np.zeros(n + 1, dtype=np.int32)
+    np.cumsum(np.bincount(a, minlength=n), out=off[1:])
+    hs, owns = [], []
+
+    def best(h):
+        bx = np.empty(n, dtype=np.int32); return _lib.pfa_tdp_best(h, bx), bx
+
+    def lane(k):   # a walk of seed + k * 2^32
+        h = _lib.pfa_tdp_new(n, off, adj, int(seed) + (int(k) << 32), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA,
+                             TD_BANDS, TD_BIG, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
+        return _lane("tdp", hs, owns, h, best, None, _lib.pfa_tdp_take if k == 0 else None)
+
+    log = {}
+    first = lane(0)
+    lb = np.empty(5, dtype=np.int64); _lib.pfa_tdp_books(hs[0], lb); lower = int(lb[4])
+    d0, x0 = best(hs[0])
+    try:
+        e, x = _drive((float(d0), x0, int(_lib.pfa_tdp_work(hs[0]))), first, int(num_steps), None, target=float(lower),
+                      books=log, lanes=lane if TD_LANES else None, **_clock(TD_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_tdp_books, ("kicks", "accepted", "bests", "work", "lower"))
+    finally:
+        for g in hs:
+            _lib.pfa_tdp_free(g)
+    par = np.ascontiguousarray(x, dtype=np.int32)
+    d = int(_lib.pfa_tdp_check(n, off, adj, par))
+    if d != int(e):
+        raise RuntimeError(f"the best forest checks at {d}, not its depth {int(e)}")
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, lower=lower)
+    return d, par.astype(np.int64)
 
 DFVS_T0 = 0.6           # the annealing's first temperature (Galinier et al.'s)
 DFVS_ALPHA = 0.99       # the temperature's factor after each stage

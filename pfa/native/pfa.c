@@ -264,3 +264,4 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "swap_cold.c"
 #include "labels.c"
 #include "dfvs.c"
+#include "tdepth.c"
