@@ -4162,6 +4162,65 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     return problem.best_routes()
 
 
+SDVRP_GRAIN = 64   # a customer's smallest piece is at least capacity / SDVRP_GRAIN (in units of the demands' gcd)
+
+
+def _split_pieces(demands, capacity):
+    """Each customer's demand cut into pieces: sizes doubling from a base unit (the gcd of the demands and the
+    capacity, doubled while below capacity / SDVRP_GRAIN), each at most the capacity, the last the remainder. The part
+    a route may take from a customer is a sum of its pieces, so any part to within the base."""
+    g = int(np.gcd.reduce(np.append(demands[1:], capacity).astype(np.int64)))
+    base = g
+    while 2 * base <= capacity / SDVRP_GRAIN:
+        base *= 2
+    top = base
+    while 2 * top <= capacity:
+        top *= 2
+    owner, size = [0], [0]
+    for c in range(1, len(demands)):
+        rem, p = int(demands[c]), base
+        while rem > 0:
+            owner.append(c); size.append(min(p, rem))
+            rem -= size[-1]; p = min(2 * p, top)
+    return np.array(owner), np.array(size, dtype=np.int64)
+
+
+def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
+          rounding: str | None = None, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
+    """
+    Split-delivery vehicle routes: as route() (points with the depot first, demands zero at the depot, the capacity
+    of a vehicle), but a customer may be served by several routes, each taking part of its demand, and a demand may
+    exceed the capacity. Each demand is cut into pieces at the customer's place (_split_pieces: sizes doubling from a
+    base unit, so a route may take any part to within the base) and route() solves the pieces as customers of their
+    own, with all its moves, Split, the fold, the region move and the iterated local search: a piece moves between
+    routes like a customer, and pieces of one customer on one route are merged. Returns the routes, each a list of
+    (customer, amount) in visiting order.
+    """
+    _check_budget(num_steps, seed, cpu_limit)
+    points = np.ascontiguousarray(points, dtype=np.float64)
+    demands = np.asarray(demands)
+    if points.ndim != 2 or points.shape[1] != 2 or len(points) < 2 or len(demands) != len(points) or capacity < 1:
+        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first; capacity positive")
+    if demands[0] != 0 or (demands[1:] <= 0).any() or (demands != np.round(demands)).any() or demands.sum() >= 2**28:
+        raise ValueError("the depot's demand must be zero, every customer's a positive integer, the total below 2^28")
+    owner, size = _split_pieces(demands, int(capacity))
+    if len(owner) < 4:   # route() needs three cities: pieces of the gcd
+        g = int(np.gcd.reduce(np.append(demands[1:], capacity).astype(np.int64)))
+        owner = np.repeat(np.arange(len(demands)), np.concatenate([[1], demands[1:] // g]).astype(np.int64))
+        size = np.where(owner > 0, g, 0).astype(np.int64)
+        if len(owner) < 4:
+            raise ValueError("sdvrp() needs a total demand of three units (the gcd of the demands and the capacity)")
+    routes = route(points[owner], size, int(capacity), num_steps=num_steps, seed=seed, rounding=rounding,
+                   cpu_limit=cpu_limit)
+    out = []
+    for r in routes:
+        amount = {}
+        for p in r:   # dicts keep the first visit's order
+            amount[int(owner[p])] = amount.get(int(owner[p]), 0) + int(size[p])
+        out.append(list(amount.items()))
+    return out
+
+
 def _route_moves(problem, restarts, region=False):
     """route()'s moves for the loop: the pool's restarts (on long routes the iterated local search) and, with time
     windows (ROUTE_ELIM), route elimination; with region (route()): without windows the iterated local search

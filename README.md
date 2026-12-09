@@ -545,6 +545,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   time windows; `pickups` (n, zero at the depot) makes `demands` deliveries and adds simultaneous pickups, the load
   at every point within the capacity: each time-window segment also carries its deliveries, pickups and peak load,
   and a whole route's peak over the capacity is read as time warp, so every move, Split and the fold price it.
+- `pfa.sdvrp(points, demands, capacity, num_steps, seed, rounding, cpu_limit)`: split-delivery routes as lists of
+  (customer, amount): a customer may be served by several routes and a demand may exceed the capacity. Each demand is
+  cut into pieces at the customer's place, sizes doubling from a base unit, and `route()` solves the pieces as its
+  customers, so all its moves, Split, the fold, the region move and the iterated local search move parts of a demand.
 - `pfa.mdvrp(points, demands, capacity, depots, fleet, num_steps, seed, duration, service)`: routes as (depot,
   customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route duration.
   Each route carries its depot, so moving a customer between depots is priced like any move; Split picks each

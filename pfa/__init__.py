@@ -44,6 +44,7 @@ from .anneal import (
     rcmax,
     roster,
     route,
+    sdvrp,
     run,
     setcover,
     setpartition,
