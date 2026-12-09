@@ -37,6 +37,7 @@ from .anneal import (
     route,
     run,
     setcover,
+    setpartition,
     shop,
     simd_path,
     sop,

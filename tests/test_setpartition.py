@@ -1,0 +1,62 @@
+"""setpartition(): against brute force on small random instances with a planted partition, determinism, refusals."""
+import itertools
+
+import numpy as np
+
+import pfa
+
+rng = np.random.default_rng(3)
+
+
+def inst(m, n):   # a planted partition of the m rows among n random columns: (rows, costs, columns as sets)
+    cols, r, perm = [], 0, rng.permutation(m)
+    while r < m:
+        s = int(rng.integers(1, 4)); cols.append(set(perm[r:r + s].tolist())); r += s
+    while len(cols) < n:
+        cols.append(set(rng.choice(m, int(rng.integers(1, 4)), replace=False).tolist()))
+    rows = [[j for j, c in enumerate(cols) if i in c] for i in range(m)]
+    return rows, rng.integers(1, 30, n), cols
+
+
+def brute(m, cost, cols):
+    best = None
+    for k in range(1, m + 1):
+        for S in itertools.combinations(range(len(cols)), k):
+            if sum(len(cols[j]) for j in S) == m and len(set().union(*(cols[j] for j in S))) == m:
+                c = int(cost[list(S)].sum())
+                best = c if best is None else min(best, c)
+    return best
+
+
+cases = 0
+for t in range(20):
+    m, n = int(rng.integers(5, 9)), int(rng.integers(8, 15))
+    rows, cost, cols = inst(m, n)
+    c, x = pfa.setpartition(rows, cost, num_steps=2_000_000, seed=t)
+    cov = np.zeros(m, dtype=int)
+    for j in np.flatnonzero(x):
+        cov[list(cols[j])] += 1
+    assert (cov == 1).all() and c == int(cost[x != 0].sum()), t
+    assert c == brute(m, cost, cols), (t, c, brute(m, cost, cols))
+    cases += 1
+print(f"{cases} random instances (5-8 rows, 8-14 columns): the brute-force optimum, checked partitions")
+rows, cost, _ = inst(200, 3000)
+a = pfa.setpartition(rows, cost, num_steps=20_000_000, seed=9)
+b = pfa.setpartition(rows, cost, num_steps=20_000_000, seed=9)
+assert a[0] > 0 and a[0] == b[0] and np.array_equal(a[1], b[1])
+print("200 rows: a partition; a run is a function of the seed and the budget")
+assert pfa.setpartition([[0, 2], [0, 1], [1, 2]], [1, 1, 1], num_steps=100_000) == (-1, None)   # an odd cycle
+c, x = pfa.setpartition([[0], [0, 1], [2]], [4, 1, 2], num_steps=100_000)
+assert c == 6 and x.tolist() == [1, 0, 1]
+print("a forced partition; none where none exists")
+assert pfa.setpartition([[0, 1], [0]], [3, 2], num_steps=100_000)[0] == 3
+c, _ = pfa.setpartition([[1], [0]], [3, 2], num_steps=100_000)
+assert c == 5
+for label, args in (("empty row", ([[0], []], None)), ("negative cost", ([[0]], [-1])), ("negative id", ([[-1]], None))):
+    try:
+        pfa.setpartition(*args, num_steps=1000)
+        raise AssertionError(("not refused", label))
+    except ValueError:
+        pass
+print("refusals: an empty row, a negative cost, a negative id")
+print("ok: every test passed")

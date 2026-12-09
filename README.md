@@ -382,6 +382,16 @@ published algorithms with no SAT solver linked, as moves of the loop on one assi
 The class is open: on the weighted track's sample PFA scores above the Glucose-based hybrids and below Aperture's two
 Kissat-based configurations.
 
+### Set partitioning
+
+`pfa.setpartition()` covers every row exactly once at least cost (crew scheduling's core) in the partial form
+(`setpart.c`): the chosen columns stay disjoint, a row left out costs its weight, and a step inserts the column of
+least change through a row left out, ejecting the chosen columns it meets. Each column keeps its cost less its rows'
+weights, so a move is priced from the column and the ones it ejects. The weights start at Lagrangian multipliers from
+a short subgradient run (`SETPART_DUALS`), rise for each step a row stays out (`SETPART_INC`), and are scaled down
+when enough steps end with no row out (`SETPART_SMOOTH`, `SETPART_RHO`, `SETPART_TARGET`). Fresh walks run as lanes of
+the loop.
+
 ### Set covers
 
 `pfa.setcover()` solves weighted set covering. An exact presolve (`presolve.c`, `SETCOVER_PRESOLVE`) fixes the columns
@@ -617,6 +627,8 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
   assignment, for DIMACS-style clauses (nonzero ints, variables from 1; `variables` sets their number), `weights`
   positive ints (default ones). `num_steps` is counted work; `target` returns at a feasible cost that low; a proof of
   optimality ends the run; cost −1 means no assignment met the hard clauses.
+- `pfa.setpartition(rows, costs, *, columns, num_steps, seed, cpu_limit, books)`: the least cost of a set of columns
+  covering every row exactly once and the set (0/1 per column); (-1, None) when none was found.
 - `pfa.setcover(rows, costs, num_steps, seed, columns, target)`: the least cost and the cover (0/1 per column), for
   `rows` as lists of column ids from 0 (`columns` sets their number), `costs` positive ints (default ones).
   `num_steps` is counted work, as in `maxsat()`; `target` returns at a cover that cheap; cost −1 means no cover of the

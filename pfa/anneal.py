@@ -508,6 +508,11 @@ _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], 
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32], ctypes.c_int),
       ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
+# set partitioning (setpart.c): the partial form, rows left out weighted, insertion with ejection
+_bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+                      ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
+      ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
+      ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32, ctypes.c_int64], ctypes.c_int))
 # two-dimensional bin packing (binpack2d.c on perm.c): a walk of skyline decodes of an order in K bins, items left out weighted
 _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("place", [_V, _i32, _I, _i32], _I))
@@ -7272,6 +7277,150 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     if books is not None:
         books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
     return pen, x.reshape(N, D).astype(np.int64)
+
+
+SETPART_DUALS = 300   # > 0: the rows' starting weights are Lagrangian multipliers from this many subgradient steps (at least 1); 0: SETPART_W0
+SETPART_GRAIN = 64     # the kernel counts costs and weights in 1 / this of a cost unit
+SETPART_DUAL_WORK = 3e7   # the subgradient steps at most this many matrix entries read in all
+SETPART_DUAL_GAP = 1.0   # the subgradient's target, this share above the best bound
+SETPART_W0 = 1.0       # each row's starting weight, in units of the mean cost per row of a column (c_j / |j|)
+SETPART_INC = 0.002     # a row's weight rise for each step it is left out, in the same units
+SETPART_SMOOTH = 5     # > 0: every this many steps times the rows, all weights scaled by SETPART_RHO; 0: never
+SETPART_RHO = 0.8
+SETPART_TARGET = 0.05   # the scaling only when at least this share of the period's steps ended with no row left out
+SETPART_STALL = 10     # steps without a new best, times the rows, before the walk restarts from its best
+SETPART_TABU = (10, 10)   # an ejected column may not re-enter for the first plus a draw below the second steps
+SETPART_LANES = 1      # 1: fresh walks open as lanes of the loop
+SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop's nominal second, about one CPU second
+
+
+def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int = 10**14, seed: int = 42,
+                 cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray | None]:
+    """
+    Set partitioning: rows a sequence of rows, each a non-empty sequence of column ids from 0 (columns defaults to the
+    largest named plus one); costs one non-negative int per column, all ones if None. Minimises the total cost of a set
+    of columns covering every row exactly once.
+    Columns with the same rows are folded to the cheapest. The walk (setpart.c) runs the partial form: the chosen
+    columns are always disjoint, a row left out costs its weight, a step inserts the column of least change through a
+    row left out and ejects the columns it meets, and the rows left out rise in weight each step (SETPART_W0,
+    SETPART_INC, SETPART_SMOOTH); an ejected column is tabu for a while (SETPART_TABU); a walk restarts from its best
+    after SETPART_STALL steps a row without a new one. Fresh walks open as lanes of the loop (SETPART_LANES), until
+    num_steps of counted work or cpu_limit seconds of process CPU. Returns (cost, x), x one 0/1 per column, checked to
+    partition the rows; (-1, None) if no partition was found. books gets "setpart" (rows, columns, columns kept),
+    "spent", "log", "lanes".
+    """
+    from itertools import chain
+    rows = [list(r) for r in rows]
+    ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
+    if not rows or (ln == 0).any():
+        raise ValueError("every row needs at least one column")
+    cj = np.fromiter(chain.from_iterable(rows), dtype=np.int64, count=int(ln.sum()))
+    if cj.min() < 0:
+        raise ValueError("column ids start at 0")
+    n = int(cj.max()) + 1 if columns is None else int(columns)
+    if n <= int(cj.max()):
+        raise ValueError("columns must cover every id")
+    c = np.ones(n, dtype=np.int64) if costs is None else np.asarray(costs, dtype=np.int64)
+    if c.shape != (n,) or (c < 0).any():
+        raise ValueError("costs must give one non-negative int per column")
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
+    m = len(rows)
+    ri = np.repeat(np.arange(m, dtype=np.int64), ln)
+    pairs = np.unique(cj * m + ri)   # by column, then row
+    pc, pr = pairs // m, pairs % m
+    if len(pairs) != len(cj):
+        raise ValueError("a column named twice in one row")
+    cnt = np.bincount(pc, minlength=n)
+    used = np.flatnonzero(cnt)
+    sig = {}   # columns with the same rows folded to the cheapest
+    starts = np.concatenate([[0], np.cumsum(cnt)])
+    for j in used[np.argsort(c[used], kind="stable")]:
+        sig.setdefault(pr[starts[j]:starts[j + 1]].tobytes(), j)
+    K = np.sort(np.fromiter(sig.values(), dtype=np.int64, count=len(sig)))
+
+    def csr(K):   # the columns K: (column offsets, their rows, row offsets, their columns, costs)
+        pos = np.full(n, -1, dtype=np.int64)
+        pos[K] = np.arange(len(K))
+        keep = pos[pc] >= 0
+        kc_, kr = pos[pc[keep]], pr[keep]
+        coff = np.concatenate([[0], np.cumsum(np.bincount(kc_, minlength=len(K)))]).astype(np.int64)
+        o = np.lexsort((kc_, kr))
+        roff = np.concatenate([[0], np.cumsum(np.bincount(kr, minlength=m))]).astype(np.int64)
+        return coff, np.ascontiguousarray(kr, dtype=np.int32), roff, np.ascontiguousarray(kc_[o], dtype=np.int32), np.ascontiguousarray(c[K], dtype=np.int64)
+
+    coff, crow, roff, rcol, kc = csr(K)
+    unit = max(float(np.mean(kc / np.diff(coff))), 1.0)
+    S = SETPART_GRAIN   # the kernel's costs and weights in units of 1 / S
+    inc = max(int(round(SETPART_INC * unit * S)), 1)
+    if SETPART_DUALS:
+        u = _sp_duals(m, len(K), coff, crow, kc, max(1, min(int(SETPART_DUALS), int(SETPART_DUAL_WORK // len(crow)))))
+        w0 = np.maximum(np.round(u * S), 1).astype(np.int64)
+    else:
+        w0 = np.full(m, max(int(round(SETPART_W0 * unit * S)), 1), dtype=np.int64)
+    kn = len(K)
+    if books is not None:
+        books["setpart"] = (m, n, kn)
+    if (np.diff(roff) == 0).any():
+        return -1, None
+    ks = kc * S   # held while the walks run
+    g = np.random.default_rng(seed)
+    hs, owns = [], []
+
+    def kbest(h):
+        bx = np.empty(kn, dtype=np.int32)
+        _lib.pfa_sp_best(h, bx)
+        return int(kc[bx != 0].sum()) if bx.any() else np.inf, bx
+
+    def lane(i):   # a walk of its own seed
+        h = _lib.pfa_sp_open(m, kn, roff, rcol, coff, crow, ks, w0, inc, int(SETPART_SMOOTH * m), int(SETPART_RHO * 1024), int(SETPART_TARGET * 1024),
+                             int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]), int(g.integers(1, 2**63)))
+        return _lane("sp", hs, owns, h, kbest, take=None if i else (lambda h, x, e: _lib.pfa_sp_take(h, x, e)))
+
+    log = {}
+    try:
+        eb, xb = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log,
+                        lanes=lane if SETPART_LANES else None, **_clock(SETPART_UNIT, cpu_limit, t0))
+    finally:
+        for h in hs:
+            _lib.pfa_sp_close(h)
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+    if xb is None:
+        return -1, None
+    x = np.zeros(n, dtype=np.int32)
+    x[K[np.asarray(xb) != 0]] = 1
+    cov = np.bincount(pr[x[pc] != 0], minlength=m)   # the check: every row covered once
+    if (cov != 1).any() or int(c[x != 0].sum()) != int(eb):
+        raise RuntimeError("the best set is not a partition of its cost")
+    return int(eb), x
+
+
+def _sp_duals(m, n, coff, crow, c, iters):
+    """Lagrangian multipliers of the rows of a set partitioning (each row = 1): subgradient steps on
+    L(u) = sum u + sum_j min(0, c_j - u(rows of j)), from u_r the least c_j / |j| through r, the step toward 2 per cent
+    above the best L, halved after 20 steps without a higher L. Returns the best u found."""
+    size = np.diff(coff)
+    col = np.repeat(np.arange(n), size)
+    ratio = c / size
+    u = np.full(m, np.inf)
+    np.minimum.at(u, crow, ratio[col])
+    best, ub, lam, idle = -np.inf, u.copy(), 2.0, 0
+    for _ in range(iters):
+        rc = c - np.add.reduceat(u[crow], coff[:-1])
+        L = float(u.sum() + np.minimum(rc, 0).sum())
+        if L > best + 1e-9:
+            best, ub, idle = L, u.copy(), 0
+        else:
+            idle += 1
+            if idle >= 20:
+                lam, idle = lam / 2, 0
+        gr = 1.0 - np.bincount(crow, weights=(rc < 0)[col].astype(np.float64), minlength=m)
+        nn = float(gr @ gr)
+        if nn == 0 or lam < 1e-4:
+            break
+        u = u + lam * (abs(best) * SETPART_DUAL_GAP + 1e-9 + best - L) / nn * gr
+    return ub
 
 
 BINARY_GRACE = 17_587_500   # counted work run past cpu_limit when the setup alone outlasts it (a sixteenth of BINARY_UNIT)
