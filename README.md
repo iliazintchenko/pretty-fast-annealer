@@ -688,7 +688,10 @@ of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(value
 - `pfa.cflp(open_costs, capacities, demands, costs, *, single_source, num_steps, seed, cpu_limit, target, books)`:
   capacitated facility location, single- or multi-source: the least cost, the open set and the assignment. Single-
   source: shift, swap, close and open under tabu with the overflow penalty steered by the loop, a kick lane and an
-  exact-assignment fold lane; multi-source: an open-set walk with the transportation problem solved exactly.
+  exact-assignment fold lane; multi-source: an open-set walk with the transportation problem solved exactly. Both
+  start from the LP: its Lagrangian dual by a volume algorithm gives the bound (the run's target), dives fixing
+  facilities by the averaged openings give the start and a lane of their own, and facilities whose opening lifts the
+  bound above the start are dropped.
 - `pfa.pmedian(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the least cost and the open set of exactly
   `p` facilities, 1 ≤ `p` ≤ n − 1; the keywords are `locate()`'s.
 - `pfa.pcenter(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the p-center, the least largest distance from

@@ -623,6 +623,8 @@ _bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _
       ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _D), ("load", [_V, _u8n], None), ("random", [_V], None),
       ("flows", [_V, _u8n, _i64], _D), ("stop", [_V, _L], None), ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
       ("kick", [_V, _I, _I], _I))
+_bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None), ("solve", [_V, _I, _D], _D),   # the LP's Lagrangian
+      ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L))
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _u8, ctypes.c_uint64, ctypes.c_int,
@@ -9097,6 +9099,77 @@ CFLP_EXACT = 4                  # multi-source: the screened flips solved exactl
 CFLP_RELAX = 0.5                # single source: > 0, a lane spends this share of its slices on the multi-source walk and descends from its open sets
 CFLP_RELAX_LANE = 3             # that lane (1 to 3)
 CFLP_MSTALL = 10                # multi-source: a descent's stall in steps
+CFLP_LP_ITERS = 600             # the LP's Lagrangian dual: volume steps at the root
+CFLP_DIVES, CFLP_DIVE_TOP = 4, 3  # dives from the root prices; after the first, the facility opened drawn among the top
+CFLP_DIVE_ITERS = 60            # a dive's volume steps a round
+CFLP_DIVE_LO, CFLP_DIVE_HI = 0.05, 0.9  # a dive fixes a facility closed at y-bar <= lo, open at >= hi
+CFLP_LP_CPU = 0.3               # with cpu_limit, the dives stop at this share of it
+
+
+def _cflp_arrays(f, s, d, c):
+    """the single-source walk's lists: each customer's CFLP_NEAR cheapest facilities, their reverse CSR by facility then
+    cost, each facility's customers by cost a unit"""
+    n, m = c.shape
+    K, Ks = min(n, CFLP_NEAR), min(n, CFLP_SWAPK)
+    order = np.argsort(c, axis=0, kind="stable")[:K].T   # m x K: each customer's K cheapest
+    near = np.ascontiguousarray(order.ravel(), dtype=np.int32)
+    ii, jj = order.ravel(), np.repeat(np.arange(m), K)
+    o = np.lexsort((c[ii, jj], ii))   # by facility, then by cost
+    rn = np.ascontiguousarray(jj[o], dtype=np.int32)
+    rnp = np.ascontiguousarray(np.concatenate([[0], np.cumsum(np.bincount(ii, minlength=n))]), dtype=np.int32)
+    byf = np.ascontiguousarray(np.argsort(c / d[None, :], axis=1, kind="stable").ravel(), dtype=np.int32)   # each facility's customers by cost a unit
+    return near, K, Ks, rnp, rn, byf
+
+
+def _cflp_dive(hl, hm, hc, n, m, ub, top, seed):
+    """a dive (cflp.c) made a state: single source (hc given), the transportation's flows, each customer at its largest,
+    descended; multi-source, the open set descended. Returns (cost, state)."""
+    o = np.zeros(n, dtype=np.uint8)
+    _lib.pfa_cflg_dive(hl, CFLP_DIVE_ITERS, ub, CFLP_DIVE_LO, CFLP_DIVE_HI, top, seed, o)
+    if hc is not None:
+        fl = np.zeros(n * m, dtype=np.int64); _lib.pfa_cflms_flows(hm, o, fl)
+        _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
+        _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP)
+        y = np.zeros(m, dtype=np.int32); e = _lib.pfa_cflp_best(hc, y.ctypes.data)
+        return (float(e) if e < 1 << 60 else np.inf), y
+    _lib.pfa_cflms_load(hm, o); _lib.pfa_cflms_descend(hm, CFLP_MSTALL, CFLP_CAP)
+    y = np.zeros(n, dtype=np.uint8); return float(_lib.pfa_cflms_best(hm, y.ctypes.data)), y
+
+
+def _cflp_lp(f, s, d, c, ss, seed, stop):
+    """cflp's LP: its Lagrangian dual (cflp.c) for the bound, dives from its prices to open sets, each made a state
+    (single source: the transportation's flows, each customer at its largest, descended) and the best kept. A facility
+    whose opening raises the bound above the best (less one when single source) is dropped unless the best opens it.
+    Returns (bound, (cost, best state over all facilities), the facilities kept)."""
+    n, m = c.shape
+    C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
+    near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c)
+    hl = _lib.pfa_cflg_new(n, m, f, s, d, C)
+    hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (17 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
+    hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (19 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
+    best = (np.inf, None)
+    try:
+        lb = _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, np.inf)
+        for q in range(CFLP_DIVES):   # after the first dive the root solved again toward its cost
+            if q and stop is not None and time.process_time() >= stop:
+                break
+            if q == 1:
+                lb = _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, best[0])
+            e, y = _cflp_dive(hl, hm, hc, n, m, best[0], 1 if q == 0 else CFLP_DIVE_TOP, int(seed) * 7919 + q)
+            if e < best[0]:
+                best = (e, y)
+        if CFLP_DIVES == 1 and np.isfinite(best[0]):
+            lb = _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, best[0])
+        r = np.empty(3 * n); _lib.pfa_cflg_read(hl, r); v = r[n:2 * n].copy()
+    finally:
+        _lib.pfa_cflg_free(hl); _lib.pfa_cflms_free(hm)
+        if hc is not None:
+            _lib.pfa_cflp_free(hc)
+    keep = np.arange(n)
+    if best[1] is not None and np.isfinite(lb):
+        used = np.zeros(n, dtype=bool); used[best[1] if ss else best[1] != 0] = True
+        keep = np.flatnonzero(used | (lb + np.maximum(v, 0) <= best[0] - (1 if ss else 0) + 1e-9 * abs(best[0])))
+    return lb, best, keep
 
 
 def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, num_steps: int = 10_000_000_000, seed: int = 42,
@@ -9126,12 +9199,19 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     pushed along shortest residual paths). A walk is a flip tabu search: every flip screened by an estimate from the
     current flows, the CFLP_EXACT best admissible solved exactly, the best taken, from the greedy open set. Lane 1 is
     the kick (random flips from the run's best, a descent); no fold.
+    Before the walks, the LP (cflp.c's pfa_cflg_*): its Lagrangian dual (the assignment rows relaxed, each facility a
+    continuous knapsack) by a volume algorithm, its best value the bound; CFLP_DIVES dives from its prices (facilities
+    fixed open or closed by the averaged y, the dual solved again), each open set made a state (single source: the
+    transportation's flows, each customer at its largest, descended) and the best walk 0's start. A facility whose
+    opening lifts the bound above that start (less one, single source) is dropped unless the start opens it; the
+    bound, rounded up when single source, is the run's target. A dive lane keeps diving from the kept facilities' LP.
     Both run under the one loop in lanes (fresh walks open as in locate). num_steps: the budget in counted work; a run
     is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU.
     target: ends the run at the end of the slice in which the best reaches it.
     Returns, single source, (cost, assign): assign[j] customer j's facility; multi-source, (cost, open, flows): flows an
     n x m array of units of demand, cost a float (a unit's cost is fractional). Both are checked: loads within the
-    capacities, every demand met, the cost recomputed. books, a dict when given, gets "spent", "log", "lanes".
+    capacities, every demand met, the cost recomputed. books, a dict when given, gets "spent", "log", "lanes" and "lp"
+    (the bound, the start's cost, the facilities kept).
     """
     f, s, d, c = (np.asarray(v) for v in (open_costs, capacities, demands, costs))
     if f.ndim != 1 or s.shape != f.shape or d.ndim != 1 or c.shape != (len(f), len(d)) or len(f) < 1 or len(d) < 1:
@@ -9144,23 +9224,25 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     if int(s.sum()) < int(d.sum()) or (single_source and int(d.max()) > int(s.max())):
         raise ValueError("no feasible assignment: the capacities cannot hold the demand")
     _check_budget(num_steps, seed, cpu_limit)
-    n, m = c.shape
-    f, s, d = (np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d))
-    C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
     t0 = time.process_time()
-    hs, owns, elite, hms = [], [], [], []
+    f, s, d = (np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d))
+    c = np.ascontiguousarray(c, dtype=np.int64)
+    f0, s0, c0, n0 = f, s, c, len(f)
     ss = bool(single_source)
+    lb, start, keep = _cflp_lp(f, s, d, c, ss, seed, t0 + CFLP_LP_CPU * cpu_limit if cpu_limit > 0 else None)
+    f, s, c = (np.ascontiguousarray(v[keep]) for v in (f, s, c))
+    goal = (float(np.ceil(lb - 1e-9 * abs(lb))) if ss else lb + 1e-9 * abs(lb)) if np.isfinite(lb) else None
+    if goal is not None:
+        target = goal if target is None else max(float(target), goal)
+    if start[1] is not None:   # the start in the kept facilities' indices
+        inv = np.full(n0, -1); inv[keep] = np.arange(len(keep))
+        start = (start[0], np.ascontiguousarray(inv[start[1]], dtype=np.int32) if ss else np.ascontiguousarray(start[1][keep]))
+    n, m = c.shape
+    C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
+    hs, owns, elite, hms, gone = [], [], [], [], []
     pre = "pfa_cflp_" if ss else "pfa_cflms_"
     L = lambda nm: getattr(_lib, pre + nm)
-    if ss:
-        K, Ks = min(n, CFLP_NEAR), min(n, CFLP_SWAPK)
-        order = np.argsort(c, axis=0, kind="stable")[:K].T   # m x K: each customer's K cheapest
-        near = np.ascontiguousarray(order.ravel(), dtype=np.int32)
-        ii, jj = order.ravel(), np.repeat(np.arange(m), K)
-        o = np.lexsort((c[ii, jj], ii))   # by facility, then by cost
-        rn = np.ascontiguousarray(jj[o], dtype=np.int32)
-        rnp = np.ascontiguousarray(np.concatenate([[0], np.cumsum(np.bincount(ii, minlength=n))]), dtype=np.int32)
-    byf = np.ascontiguousarray(np.argsort(c / d[None, :], axis=1, kind="stable").ravel(), dtype=np.int32)   # each facility's customers by cost a unit
+    near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c)
     new = (lambda k: _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET)) if ss \
         else (lambda k: _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT))
 
@@ -9175,9 +9257,11 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             _lib.pfa_cflms_random(h)
         hs.append(h); owns.append(np.inf); return h, len(hs) - 1
 
-    def walk(k):
+    def walk(k):   # walk 0 from the LP's start
         h = new(k)
-        if not ss:
+        if k == 0 and start[1] is not None:
+            (_lib.pfa_cflp_load if ss else _lib.pfa_cflms_load)(h, start[1])
+        elif not ss:
             _lib.pfa_cflms_random(h)
         return _lane(pre[4:-1], hs, owns, h, state)
 
@@ -9260,12 +9344,36 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             return be, bx, int(work() - w0)
         return [_Move(go, cut=True, own=lambda: owns[i])]
 
+    def diver():   # dives from the kept facilities' LP prices, each made a state; its cost the next dives' target
+        hl = _lib.pfa_cflg_new(n, m, f, s, d, C)
+        hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (23 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
+        hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (29 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
+        gone.append(lambda: (_lib.pfa_cflg_free(hl), _lib.pfa_cflms_free(hm), hc is not None and _lib.pfa_cflp_free(hc)))
+        st = dict(q=0, root=False)
+        own = [np.inf]
+        work = lambda: _lib.pfa_cflg_work(hl) + _lib.pfa_cflms_work(hm) + (_lib.pfa_cflp_work(hc) if ss else 0)
+
+        def go(e, x, rng, left):
+            w0, bx, be = work(), x, e
+            while work() - w0 < left:
+                if not st["root"]:
+                    _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, e); st["root"] = True; continue
+                st["q"] += 1
+                v, y = _cflp_dive(hl, hm, hc, n, m, e, CFLP_DIVE_TOP, int(seed) * 7919 + 1000 + st["q"])
+                own[0] = min(own[0], v)
+                if v < be:
+                    be, bx = v, y
+            return be, bx, int(work() - w0)
+        return [_Move(go, cut=True, own=lambda: own[0])]
+
     special = {1: kicker}
-    if ss:   # the kick, the fold and the relaxation's open sets in lanes 1 to 3 (the relaxation's at CFLP_RELAX_LANE)
-        moves = [kicker, folder]
+    if ss:   # the kick, the fold, the dives and the relaxation's open sets in lanes 1 to 4 (the relaxation's at CFLP_RELAX_LANE)
+        moves = [kicker, folder, diver]
         if CFLP_RELAX > 0:
             moves.insert(CFLP_RELAX_LANE - 1, relaxer)
         special = {k + 1: g for k, g in enumerate(moves)}
+    else:
+        special = {1: kicker, 2: diver}
 
     def lane(k):
         if k in special:
@@ -9274,8 +9382,10 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
 
     bk = {}
     try:
-        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=bk, lanes=lane,
-                      **_clock(CFLP_UNIT * n * m, cpu_limit, t0))
+        first = lane(0)
+        e, x = start if target is not None and start[0] <= target else \
+            _drive((float(start[0]), start[1], 0), first, num_steps, None, target=target, books=bk, lanes=lane,
+                   **_clock(CFLP_UNIT * n * m, cpu_limit, t0))
         if x is None:
             raise RuntimeError("no feasible state found within the budget")
         if not ss:
@@ -9285,18 +9395,22 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             L("free")(g)
         for g in hms:
             _lib.pfa_cflms_free(g)
-    out = dict(spent=bk["spent"], log=bk["log"], lanes=bk.get("lanes"))
+        for g in gone:
+            g()
+    out = dict(spent=bk.get("spent", 0), log=bk.get("log", []), lanes=bk.get("lanes"), lp=(lb, float(start[0]), n))
     if books is not None:
         books.update(out)
+    f, s, c, n = f0, s0, c0, n0
     if ss:
-        a = x.astype(np.int64); load = np.bincount(a, weights=d, minlength=n)
+        a = keep[x.astype(np.int64)]; load = np.bincount(a, weights=d, minlength=n)
         if (load > s).any():
             raise RuntimeError("a load exceeds its capacity")
         cost = int(f[np.unique(a)].sum() + c[a, np.arange(m)].astype(np.int64).sum())
         if cost != int(e):
             raise RuntimeError(f"the assignment costs {cost}, the search's best {e}")
         return cost, a
-    X = flows.reshape(n, m); op = x.astype(np.int64)
+    X = np.zeros((n, m), dtype=np.int64); X[keep] = flows.reshape(len(keep), m)
+    op = np.zeros(n, dtype=np.int64); op[keep] = x
     if (X.sum(axis=0) != d).any() or (X.sum(axis=1) > s).any() or (X[op == 0] != 0).any():
         raise RuntimeError("the flows do not meet the demand within the open capacities")
     cost2 = float(f[op == 1].sum() + (X * (c / d[None, :])).sum())

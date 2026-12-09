@@ -425,3 +425,129 @@ int pfa_cflms_kick(void *h, int kmin, int kmax) {   // L random flips that keep 
     for (int t = 0; t < len; t++) { int i = rng_mod(&u->rs, n); if (M->open[i] && M->capo - u->s[i] < M->tot) continue; M->open[i] ^= 1; M->capo += M->open[i] ? u->s[i] : -u->s[i]; }
     M->cost = M->best = ms_eval(M, M->open); memcpy(M->bopen, M->open, n); memset(M->ftabu, 0, sizeof(int) * n); M->step = 0; return len;
 }
+// The LP (y_i in [0, 1], x_ij <= y_i, sum_j d_j x_ij <= s_i y_i, sum_i x_ij = 1) as its Lagrangian dual: the
+// assignment rows relaxed at prices u_j, each facility is a continuous knapsack (customers with c_ij - u_j < 0 by that
+// over d_j, filled to s_i), v_i = f_i + its value, L(u) = sum u + sum over free facilities of min(0, v_i) + sum over
+// facilities fixed open of v_i; its maximum is the LP bound. The volume algorithm: from the best prices a step along
+// the subgradient of the averaged primal (x-bar, y-bar: each solution weighted 0.1 into them) toward 1 per cent above
+// the best L (or toward a cost reached), its scale up 1.1 on a rise, down 0.66 after 20 steps without. The dive fixes facilities open or closed
+// by y-bar and solves again from the best prices. pfa_cflg_*().
+typedef struct {
+    int n, m; const long *f, *s, *d, *c;
+    double *u, *ub, *x, *xb, *yb, *v, *vb, *g, *it; int *ix; unsigned char *fix; double best, D, cap; long work;
+} Lg;
+// the knapsack's fill: items it[0..k) (ratio, index) taken least ratio first up to room, by weighted selection; the
+// taken fractions into xi, the value added to *val
+static void lg_fill(Lg *L, double *it, int k, double room, double *xi, double *val) {
+    int lo = 0, hi = k;
+    while (lo < hi && room > 0) {   // it[lo, hi) undecided; all before lo taken
+        double w = 0; for (int q = lo; q < hi; q++) w += (double)L->d[(int)it[2 * q + 1]];
+        if (w <= room) { for (int q = lo; q < hi; q++) { int j = (int)it[2 * q + 1]; xi[j] = 1; *val += it[2 * q] * (double)L->d[j]; } room -= w; break; }
+        if (hi - lo == 1) { int j = (int)it[2 * lo + 1]; double t = room / (double)L->d[j]; xi[j] = t; *val += t * it[2 * lo] * (double)L->d[j]; break; }
+        double pv = it[2 * (lo + (hi - lo) / 2)]; int a = lo, b = hi - 1;   // three-way: < pv, == pv, > pv
+        for (int q = lo; q <= b;) {
+            if (it[2 * q] < pv) { double t0 = it[2 * q], t1 = it[2 * q + 1]; it[2 * q] = it[2 * a]; it[2 * q + 1] = it[2 * a + 1]; it[2 * a] = t0; it[2 * a + 1] = t1; a++; q++; }
+            else if (it[2 * q] > pv) { double t0 = it[2 * q], t1 = it[2 * q + 1]; it[2 * q] = it[2 * b]; it[2 * q + 1] = it[2 * b + 1]; it[2 * b] = t0; it[2 * b + 1] = t1; b--; }
+            else q++;
+        }
+        double wl = 0; for (int q = lo; q < a; q++) wl += (double)L->d[(int)it[2 * q + 1]];
+        if (wl > room) { hi = a; continue; }
+        for (int q = lo; q < a; q++) { int j = (int)it[2 * q + 1]; xi[j] = 1; *val += it[2 * q] * (double)L->d[j]; }
+        room -= wl; lo = a;
+        double we = 0; for (int q = a; q <= b; q++) we += (double)L->d[(int)it[2 * q + 1]];
+        if (we <= room) { for (int q = a; q <= b; q++) { int j = (int)it[2 * q + 1]; xi[j] = 1; *val += it[2 * q] * (double)L->d[j]; } room -= we; lo = b + 1; continue; }
+        for (int q = a; q <= b && room > 0; q++) {   // equal ratios: in order, the last in part
+            int j = (int)it[2 * q + 1]; double dj = (double)L->d[j], t = dj <= room ? 1.0 : room / dj;
+            xi[j] = t; *val += t * pv * dj; room -= t * dj;
+        }
+        break;
+    }
+}
+static double lg_eval(Lg *L, const double *u, double *x, double *v) {   // L(u); x the knapsacks, v per facility
+    int n = L->n, m = L->m; double tot = 0; L->work += (long)n * m;
+    for (int j = 0; j < m; j++) tot += u[j];
+    for (int i = 0; i < n; i++) {
+        double *xi = x + (long)i * m, *it = L->it; int k = 0; v[i] = (double)L->f[i];
+        memset(xi, 0, sizeof(double) * (size_t)m);
+        if (L->fix[i] == 2) { v[i] = INFINITY; continue; }
+        const long *ci = L->c + (long)i * m;
+        for (int j = 0; j < m; j++) { double r = (double)ci[j] - u[j]; if (r < 0) { it[2 * k] = r / (double)L->d[j]; it[2 * k + 1] = j; k++; } }
+        lg_fill(L, it, k, (double)L->s[i], xi, &v[i]);
+        if (L->fix[i] == 1 || v[i] < 0) tot += v[i]; else memset(xi, 0, sizeof(double) * (size_t)m);
+    }
+    return tot;
+}
+void *pfa_cflg_new(int n, int m, const long *f, const long *s, const long *d, const long *c) {
+    Lg *L = calloc(1, sizeof(Lg)); L->n = n; L->m = m; L->f = f; L->s = s; L->d = d; L->c = c;
+    L->u = malloc(sizeof(double) * m); L->ub = malloc(sizeof(double) * m); L->g = malloc(sizeof(double) * m);
+    L->x = malloc(sizeof(double) * (size_t)n * m); L->xb = malloc(sizeof(double) * (size_t)n * m);
+    L->yb = malloc(sizeof(double) * n); L->v = malloc(sizeof(double) * n); L->vb = malloc(sizeof(double) * n);
+    L->it = malloc(sizeof(double) * 2 * (m + 1));
+    L->ix = malloc(sizeof(int) * n); L->fix = calloc(n, 1);
+    for (int j = 0; j < m; j++) L->D += (double)d[j];
+    for (int i = 0; i < n; i++) L->cap += (double)s[i];
+    for (int j = 0; j < m; j++) {   // u_j: the cheapest service plus its share of an opening cost
+        double b = INFINITY;
+        for (int i = 0; i < n; i++) { double w = (double)c[(long)i * m + j] + (double)f[i] * (double)d[j] / (double)s[i]; if (w < b) b = w; }
+        L->ub[j] = b;
+    }
+    L->best = lg_eval(L, L->ub, L->xb, L->vb);
+    for (int i = 0; i < n; i++) L->yb[i] = L->fix[i] == 1 || L->vb[i] < 0;
+    return L;
+}
+void pfa_cflg_free(void *h) { Lg *L = h; free(L->u); free(L->ub); free(L->g); free(L->x); free(L->xb); free(L->yb); free(L->v); free(L->vb); free(L->it); free(L->ix); free(L->fix); free(L); }
+// `iters` volume steps from the best prices (the averages restarted there), toward ub (a cost reached; 1 per cent above
+// the best L when not above it); returns the best L.
+double pfa_cflg_solve(void *h, int iters, double ub) {
+    Lg *L = h; int n = L->n, m = L->m, red = 0; double sc = 0.1, a = 0.1;
+    L->best = lg_eval(L, L->ub, L->xb, L->vb);
+    for (int i = 0; i < n; i++) L->yb[i] = L->fix[i] == 1 || (L->fix[i] == 0 && L->vb[i] < 0);
+    for (int t = 0; t < iters; t++) {
+        double gg = 0;
+        for (int j = 0; j < m; j++) { double s = 1; for (int i = 0; i < n; i++) s -= L->xb[(long)i * m + j]; L->g[j] = s; gg += s * s; }
+        if (gg < 1e-12) break;
+        double gap = isfinite(ub) && ub > L->best + 1e-4 * fabs(L->best) ? ub - L->best : 0.01 * fabs(L->best) + 1e-9, st = sc * gap / gg;
+        for (int j = 0; j < m; j++) L->u[j] = L->ub[j] + st * L->g[j];
+        double val = lg_eval(L, L->u, L->x, L->v);
+        for (long k = 0; k < (long)n * m; k++) L->xb[k] = a * L->x[k] + (1 - a) * L->xb[k];
+        for (int i = 0; i < n; i++) L->yb[i] = a * (L->fix[i] == 1 || (L->fix[i] == 0 && L->v[i] < 0)) + (1 - a) * L->yb[i];
+        if (val > L->best) {
+            L->best = val; memcpy(L->ub, L->u, sizeof(double) * m); memcpy(L->vb, L->v, sizeof(double) * n);
+            sc *= 1.1; if (sc > 2) sc = 2; red = 0;
+        } else if (++red >= 20) { sc *= 0.66; red = 0; }
+    }
+    return L->best;
+}
+long pfa_cflg_work(void *h) { return ((Lg *)h)->work; }
+// y-bar and v_i at the best prices (out: 2n)
+void pfa_cflg_read(void *h, double *out) { Lg *L = h; int n = L->n; memcpy(out, L->yb, sizeof(double) * n); memcpy(out + n, L->vb, sizeof(double) * n); }
+// A dive from the current prices: each round, `iters` volume steps, then the free facilities with y-bar >= hi fixed
+// open, those <= lo closed while the capacity not closed covers the demand; when none is, one drawn among the `top`
+// free ones of largest y-bar opened. Until every facility is fixed or the open capacity covers the demand and every
+// free y-bar is below lo. open: 1 on the facilities fixed open (then by y-bar while the capacity is short). Returns the rounds.
+int pfa_cflg_dive(void *h, int iters, double ub, double lo, double hi, int top, uint64_t seed, unsigned char *open) {
+    Lg *L = h; size_t n = (size_t)L->n; int rounds = 0; uint64_t rs = seed * 0x9E3779B97F4A7C15ULL + 3; if (!rs) rs = 1;
+    double *u0 = malloc(sizeof(double) * L->m); memcpy(u0, L->ub, sizeof(double) * L->m);
+    memset(L->fix, 0, n);
+    for (;;) {
+        pfa_cflg_solve(L, iters, ub); rounds++;
+        double up = 0, op = 0; int any = 0, nf = 0;
+        for (size_t i = 0; i < n; i++) { if (L->fix[i] != 2) up += (double)L->s[i]; if (L->fix[i] == 1) op += (double)L->s[i]; }
+        for (int i = 0; i < n; i++) if (!L->fix[i] && L->yb[i] >= hi) { L->fix[i] = 1; op += (double)L->s[i]; any = 1; }
+        for (int i = 0; i < n; i++) if (!L->fix[i] && L->yb[i] <= lo && up - (double)L->s[i] >= L->D) { L->fix[i] = 2; up -= (double)L->s[i]; any = 1; }
+        for (int i = 0; i < n; i++) if (!L->fix[i]) {
+            int p = nf++; while (p > 0 && L->yb[L->ix[p - 1]] < L->yb[i]) { L->ix[p] = L->ix[p - 1]; p--; } L->ix[p] = i;
+        }
+        if (nf == 0 || (op >= L->D && L->yb[L->ix[0]] <= lo)) break;
+        if (!any) { int lim = top < nf ? top : nf; int i = L->ix[lim > 1 ? rng_mod(&rs, lim) : 0]; L->fix[i] = 1; }
+    }
+    double op = 0; memset(open, 0, n);
+    for (int i = 0; i < n; i++) if (L->fix[i] == 1) { open[i] = 1; op += (double)L->s[i]; }
+    for (int q = 0; op < L->D; q++) {   // the capacity made to cover the demand: free then closed, by y-bar
+        int bi = -1; for (int i = 0; i < n; i++) if (!open[i] && (bi < 0 || L->yb[i] > L->yb[bi])) bi = i;
+        open[bi] = 1; op += (double)L->s[bi];
+    }
+    memset(L->fix, 0, n); memcpy(L->ub, u0, sizeof(double) * L->m); free(u0);   // back at the root prices
+    L->best = lg_eval(L, L->ub, L->xb, L->vb);
+    return rounds;
+}
