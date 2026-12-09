@@ -1,15 +1,20 @@
 // The timetabling core, shared by timetable.c, exams.c and roster.c (each includes it; each prices its own
 // constraints): the walk's state, its annealing in cycles (T0 -> T1 geometrically over a cycle's work, the cycle's
-// length doubling; a later cycle starts from the walk's best at TR, or from its fold with another state), its books,
-// best, slice and fold; and, for the classes whose items take a (period, room), the unassigned items, the move's log
-// and its undo, and the Kempe chain between two periods and its swap. A class's state begins with a Tc and sets its
-// hooks.
+// length doubling; T1 at most TC_END of the light rise (the lower tenth of the rises moves offer, never below the
+// smallest), so a cycle ends as a descent on the lightest term; a later cycle starts from the walk's best at TR, or
+// from its fold with another state), its books, best, slice and fold; and, for the classes whose items take a
+// (period, room), the unassigned items, the move's log and its undo, and the Kempe chain between two periods and its
+// swap. A class's state begins with a Tc and sets its hooks.
 #ifndef PFA_TIMETABLING_C
 #define PFA_TIMETABLING_C
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include "common.c"
+
+#define TC_END 0.125 // a cycle's end temperature at most this share of the light rise
+#define TC_Q 0.1      // the light rise: this quantile of the rises offered (tracked in log steps of TC_QS)
+#define TC_QS 0.01
 
 typedef struct Tc Tc;
 struct Tc {
@@ -22,6 +27,7 @@ struct Tc {
     int *bp, *br; long beste;            // the walk's best
     int *fp, *fr, fpend, fcyc; long fb0; // the other state a fold takes at the next cycle's start; that cycle's start best
     double T0, T1, TR, mix, scale, temp; // first cycle's temperatures, a later cycle's start, move2's share, their unit
+    double low, light;                   // the smallest rise a move has offered; the rises' TC_Q quantile
     long cyc_len, cyc_at;                // this cycle's length and the work into it
     uint64_t rng;
     long work, moves, accepted, folds, fold_falls, cycles;
@@ -38,6 +44,7 @@ struct Tc {
 // the walk's settings and generator; its best and the fold's arrays for n items, two arrays each when two
 static void tc_init(Tc *W, int n, int two, uint64_t seed, double T0, double T1, double TR, double mix, long cycle) {
     W->n = n; W->T0 = T0; W->T1 = T1; W->TR = TR; W->mix = mix; W->scale = 1.0; W->cyc_len = cycle > 0 ? cycle : 1;
+    W->low = HUGE_VAL; W->light = 0;
     W->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&W->rng);
     W->bp = malloc(sizeof(int) * n); W->fp = malloc(sizeof(int) * n);
@@ -88,7 +95,13 @@ static void tc_keep(Tc *W, int ok, long e) {
     if (W->rs) memcpy(W->br, W->rs, sizeof(int) * W->n);
 }
 
-static inline int tc_accept(Tc *W, double d) { return d <= 0 || rng_unit(&W->rng) < exp(-d / W->temp); }
+static inline int tc_accept(Tc *W, double d) {
+    if (d <= 0) return 1;
+    if (d < W->low) W->low = d;
+    if (W->light == 0) W->light = d;
+    else W->light *= d < W->light ? exp(-TC_QS * (1 - TC_Q)) : exp(TC_QS * TC_Q);
+    return rng_unit(&W->rng) < exp(-d / W->temp);
+}
 
 // x onto the chain's side B (side 1) or A, unless there
 static void tc_mark(Tc *W, int x, int side) {
@@ -145,8 +158,8 @@ static void tc_step(Tc *W) {
         if (W->nun) W->eject(W, 50L * W->n);
     }
     if ((W->moves & 255) == 0) {
-        double T0 = (W->cycles ? W->TR : W->T0) * W->scale;
-        W->temp = T0 * pow(W->T1 * W->scale / T0, (double)W->cyc_at / W->cyc_len);
+        double T0 = (W->cycles ? W->TR : W->T0) * W->scale, T1 = fmin(W->T1 * W->scale, TC_END * fmax(W->low, W->light));
+        W->temp = T0 * pow(T1 / T0, (double)W->cyc_at / W->cyc_len);
     }
     long w0 = W->work;
     W->moves++; W->work++;
