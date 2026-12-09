@@ -598,8 +598,8 @@ _bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I
 # twin-width (twinwidth.c): a walk of greedy contraction sequences under the decision form
 _bind("twin", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("eval", [_I, _i32, _i32, _i32, _I, _L], _L))
-# treedepth (tdepth.c): a walk of region moves on a nested-dissection forest under the decision form
-_bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
+# treedepth (tdepth.c): a walk of region and Hall moves on a nested-dissection forest under the decision form
+_bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("check", [_I, _i32, _i32, _i32], _L))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
@@ -8684,7 +8684,6 @@ TD_ROUNDS = 1           # BFS rounds per separator, each a far vertex's levels a
 TD_EXACT = 12           # connected parts of at most this many vertices solved exactly (over their vertex subsets)
 TD_NOISE = 0.1          # separator levels within this share of the best level's price are drawn at random
 TD_BANDS = 4            # minimum cuts per BFS round, their ends' shares spread from 0.02 to 0.4 of the part
-TD_BIG = 16384          # parts of more vertices get one cut per round
 TD_GAMMA = 0.5          # a separator's price: its size over the drop of the part size's power gamma (0: its log)
 TD_UNIT = 2e8           # counted work (adjacency entries read) in the loop's nominal second
 
@@ -8702,14 +8701,18 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     priced by their size over the drop from the part's size to its largest remaining part's, each to the power TD_GAMMA
     (a depth model): the cut vertex leaving the smallest largest part; the prefix of the vertices by degree in the part
     whose removal prices least; per round (TD_ROUNDS; BFS levels from a far vertex of a random start) a level kept to its
-    vertices with a neighbour in the next (levels within TD_NOISE of the best drawn at random) and TD_BANDS (1 on parts
-    past TD_BIG vertices) least vertex separators by minimum cuts between the levels holding the first and the last
+    vertices with a neighbour in the next (levels within TD_NOISE of the best drawn at random) and TD_BANDS least vertex
+    separators by minimum cuts between the levels holding the first and the last
     share of the vertices, the shares spread from narrow ends to wide ones. Each rebuilt forest is replaced by the
     elimination tree of its reverse preorder (never deeper: a separator vertex no part below needs leaves that part's
-    path). The walk is the region move:
-    a vertex at the deepest level (the decision form, the target one below the depth), the subtree of its highest ancestor
-    of at most a drawn size (log-uniform from TD_RMIN to n) rebuilt by the same construction under fresh draws and spliced
-    back when no deeper. Fresh walks open as lanes. The degeneracy plus one is a lower bound; a walk at it
+    path). The walk draws a vertex at the deepest level (the decision form, the target one below the depth) and makes the
+    Hall move while Hall moves have spent at most half the work, else the region move. The region move: the subtree of its
+    highest ancestor of at most a drawn size (log-uniform from TD_RMIN to n) rebuilt by the same construction under fresh
+    draws (pendant pieces always set aside past 4096 vertices) and spliced back when no deeper. The Hall move: a segment P
+    of its root path (drawn) and the subtree T0 below it; a maximum matching of P into its neighbours in T0 leaves the P
+    vertices that alternating paths reach from the unmatched ones with fewer neighbours M in T0 than themselves (Hall's
+    violator); the segment's subtree is rebuilt as the elimination tree of the order M, the rest of P, the violator, the
+    rest by preorder (the path through T0 shortens), kept when no deeper. Fresh walks open as lanes. The degeneracy plus one is a lower bound; a walk at it
     ends the run. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
     process CPU (from the call), read between region moves and between the construction's parts (past it, a part's rest
     is its DFS tree). Returns (depth, parent): parent[v] the parent of v, -1 for a root.
@@ -8731,7 +8734,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
 
     def lane(k):   # a walk of seed + k * 2^32
         h = _lib.pfa_tdp_new(n, off, adj, int(seed) + (int(k) << 32), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA,
-                             TD_BANDS, TD_BIG, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
+                             TD_BANDS, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
         return _lane("tdp", hs, owns, h, best, None, _lib.pfa_tdp_take if k == 0 else None)
 
     log = {}

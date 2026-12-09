@@ -7,7 +7,9 @@
 // vertex separators between narrow to wide ends of the levels (minimum cuts,
 // wcover.c's Dinic). Each rebuilt forest is replaced by the elimination tree of its reverse preorder, never deeper.
 // The walk is the region move (CVRP's and ATSP's): the decision form draws a vertex at the deepest level, the region is
-// the subtree of its highest ancestor within a drawn size, rebuilt under fresh draws and spliced back when no deeper. The
+// the subtree of its highest ancestor within a drawn size, rebuilt under fresh draws and spliced back when no deeper; and
+// the Hall move: a segment of its root path and the subtree below it exchange a least vertex cover of the edges between
+// them (a maximum matching), so the segment's vertices with fewer neighbours below than themselves leave the path. The
 // forest is held as a preorder with subtree sizes, so a subtree is a range and a rebuild writes the same range; the
 // vertices outside it keep their places. pfa_tdp_*().
 #include <math.h>
@@ -17,6 +19,7 @@
 #include "common.c"
 
 #define TDP_PIECE 0.125   // pendant pieces of at most this share of a part are built after the rest
+#define TDP_BIGREGION 4096   // region moves on more vertices always set pendant pieces aside (else peels repeat)
 
 typedef struct {
     int n;
@@ -33,7 +36,8 @@ typedef struct {
     double *sc;                        // a level's price
     int *rk, *uf, *co, *ch, *in2, ist2;   // the elimination tree's ranks, union-find, children; the region's stamps
     int exact, *loc;                   // parts of at most this many vertices solved exactly; their local indices
-    int piece;                         // 1: a build sets pendant pieces aside (the first build; half the region moves)
+    int *ha, hcap;                     // the Hall move's edges
+    int piece;                         // 1: a build sets pendant pieces aside (the first build, large regions, half the rest)
     uint32_t enb[32];                  // a small part's neighbourhoods as bits
     unsigned char *ex, *ea;            // its depths per vertex subset and the best top vertex
     int rounds, bands, big;            // BFS rounds per separator, minimum cuts per round (one past big vertices)
@@ -41,7 +45,7 @@ typedef struct {
     int rmin, lb;
     double noise, gamma;
     uint64_t rng;
-    long work, kicks, accepted, improved, wcap;
+    long work, kicks, accepted, improved, wcap, hwork;   // hwork: the Hall moves' share of the work
     double cpu_end;
     int late;
 } Dp;
@@ -601,8 +605,8 @@ static Dp *dp_open(int n, const int *off, const int *adj, uint64_t seed, int rou
 }
 
 void *pfa_tdp_new(int n, const int *off, const int *adj, uint64_t seed, int rmin, int rounds, int exact, double noise,
-                  double gamma, int bands, int big, double cpu_end, long wcap) {
-    Dp *D = dp_open(n, off, adj, seed, rounds, exact, noise, gamma, bands, big);
+                  double gamma, int bands, double cpu_end, long wcap) {
+    Dp *D = dp_open(n, off, adj, seed, rounds, exact, noise, gamma, bands, n);   // every part gets all its cuts
     D->rmin = rmin < 2 ? 2 : rmin;
     D->cpu_end = cpu_end; D->wcap = wcap;
     D->lb = dp_degeneracy(D) + 1;
@@ -631,7 +635,7 @@ static void dp_free(Dp *D) {
     free(D->tsz); free(D->tlev); free(D->tpre); free(D->buf); free(D->job); free(D->q); free(D->dist); free(D->in);
     free(D->seen); free(D->lc); free(D->kc); free(D->deep); free(D->mid); free(D->sepm); free(D->fsep); free(D->sd); wflow_free(&D->F);
     free(D->sc); free(D->ad); free(D->as); free(D->am); free(D->ax); free(D->ait);
-    free(D->rk); free(D->uf); free(D->co); free(D->ch); free(D->in2); free(D->loc); free(D->ex); free(D->ea);
+    free(D->rk); free(D->uf); free(D->co); free(D->ch); free(D->in2); free(D->loc); free(D->ex); free(D->ea); free(D->ha);
     free(D);
 }
 
@@ -651,7 +655,91 @@ long pfa_tdp_best(void *h, int *out) {
     return D->bh;
 }
 
-// region moves until `left` more counted work, the depth at the lower bound or the budget; returns the best depth
+// the Hall move on the root path of x: of a segment P of it (b down to a's parent) and a's subtree T0, a maximum
+// matching of P into its neighbours in T0 (Kuhn's augmenting paths) leaves P2, the P vertices alternating paths reach
+// from the unmatched ones, with fewer neighbours M in T0 than themselves (M and P - P2 a least vertex cover of the P-T0
+// edges). b's subtree is rebuilt as the elimination tree of the order M, P - P2, P2, the rest by preorder: P2 leaves
+// T0's path and M joins the top, so the path through T0 shortens by |P2| - |M|. Spliced back when no deeper
+static void dp_hall(Dp *D, int x) {
+    int *path = D->kc, L = D->lev[x];
+    for (int u = x, i = L - 1; i >= 0; i--, u = D->par[u]) path[i] = u;
+    D->work += L;
+    if (L < 2) return;
+    int ia = 1 + rng_below(&D->rng, L - 1);   // a = path[ia], P = path[ib .. ia), its length uniform or log-uniform in [1, ia]
+    int ib = ia - (rng_below(&D->rng, 2) ? 1 + rng_below(&D->rng, ia) : (int)exp(rng_unit(&D->rng) * log(ia + 1.0)));
+    if (ib < 0) ib = 0;
+    if (ib >= ia) ib = ia - 1;
+    int k = ia - ib, *P = path + ib, a = path[ia], lo = D->pos[a], hi = lo + D->sz[a];
+    int *lofs = D->ad, *mL = D->as, *mR = D->am, *stk = D->ax, *it = D->ait, *via = D->sd, *rv = D->lc, *rl = D->dist;
+    int st = ++D->ist, nr = 0, ne = 0;
+    for (int j = 0; j < k; j++) {   // P's edges into T0, T0's ends numbered as met
+        int u = P[j];
+        lofs[j] = ne;
+        if (ne + D->off[u + 1] - D->off[u] > D->hcap) { D->hcap = 2 * (ne + D->off[u + 1] - D->off[u]); D->ha = realloc(D->ha, sizeof(int) * D->hcap); }
+        for (int e = D->off[u]; e < D->off[u + 1]; e++) {
+            int w = D->adj[e];
+            if (D->pos[w] < lo || D->pos[w] >= hi) continue;
+            if (D->in[w] != st) { D->in[w] = st; D->mid[w] = nr; rv[nr] = w; mR[nr++] = -1; }
+            D->ha[ne++] = D->mid[w];
+        }
+        D->work += D->off[u + 1] - D->off[u];
+    }
+    lofs[k] = ne;
+    int un = 0;
+    for (int j = 0; j < k; j++) {   // greedy, then rounds of augmenting paths until none
+        mL[j] = -1;
+        for (int e = lofs[j]; e < lofs[j + 1]; e++) if (mR[D->ha[e]] < 0) { mL[j] = D->ha[e]; mR[D->ha[e]] = j; break; }
+    }
+    for (int found = 1; found; ) {
+        int vs = ++D->sst;
+        found = 0;
+        for (int j = 0; j < k; j++) {
+            if (mL[j] >= 0) continue;
+            int sp = 1;
+            stk[0] = j; it[j] = lofs[j];
+            while (sp) {
+                int u = stk[sp - 1];
+                if (it[u] == lofs[u + 1]) { sp--; continue; }
+                int r = D->ha[it[u]++];
+                D->work++;
+                if (D->seen[rv[r]] == vs) continue;
+                D->seen[rv[r]] = vs; via[sp - 1] = r;
+                if (mR[r] < 0) {
+                    for (int i = sp - 1; i >= 0; i--) { mR[via[i]] = stk[i]; mL[stk[i]] = via[i]; }
+                    found++; break;
+                }
+                stk[sp++] = mR[r]; it[mR[r]] = lofs[mR[r]];
+            }
+        }
+    }
+    int t = 0, vs = ++D->sst;
+    for (int j = 0; j < k; j++) { rl[j] = mL[j] < 0; if (rl[j]) { stk[t++] = j; un++; } }
+    if (!un) return;
+    int sM = ++D->sepst, s1 = ++D->sepst, s2 = ++D->sepst;
+    while (t) {   // alternating paths from the unmatched
+        int u = stk[--t];
+        for (int e = lofs[u]; e < lofs[u + 1]; e++) {
+            int r = D->ha[e];
+            if (D->seen[rv[r]] == vs) continue;
+            D->seen[rv[r]] = vs; D->sepm[rv[r]] = sM;
+            if (!rl[mR[r]]) { rl[mR[r]] = 1; stk[t++] = mR[r]; }
+        }
+    }
+    for (int j = 0; j < k; j++) D->sepm[P[j]] = rl[j] ? s2 : s1;
+    int b = P[0], p0 = D->pos[b], K = D->sz[b], m = 0;
+    D->ist2++;
+    for (int i = 0; i < K; i++) D->in2[D->pre[p0 + i]] = D->ist2;
+    for (int i = 0; i < K; i++) if (D->sepm[D->pre[p0 + i]] == sM) D->tpre[m++] = D->pre[p0 + i];
+    for (int j = 0; j < k; j++) if (!rl[j]) D->tpre[m++] = P[j];
+    for (int j = 0; j < k; j++) if (rl[j]) D->tpre[m++] = P[j];
+    for (int i = 0; i < K; i++) { int u = D->pre[p0 + i], s = D->sepm[u]; if (s != sM && s != s1 && s != s2) D->tpre[m++] = u; }
+    D->work += 2 * K;
+    int p = D->par[b], d = dp_liu(D, K, p, p >= 0 ? D->lev[p] : 0);
+    if (d <= D->h) { dp_splice(D, p0, K); D->accepted++; dp_check(D); }
+}
+
+// moves until `left` more counted work, the depth at the lower bound or the budget: a Hall move while the Hall moves
+// have spent at most half the walk's work, else a region move; returns the best depth
 long pfa_tdp_slice(void *h, long left) {
     Dp *D = h;
     int n = D->n;
@@ -663,13 +751,14 @@ long pfa_tdp_slice(void *h, long left) {
             D->dirty = 0; D->work += n;
         }
         int x = D->deep[rng_below(&D->rng, D->nd)];
+        D->kicks++;
+        if (2 * D->hwork <= D->work) { long w0 = D->work; dp_hall(D, x); D->hwork += D->work - w0; continue; }
         double R = D->rmin * exp(rng_unit(&D->rng) * log((double)n / D->rmin + 1.0));   // log-uniform in [rmin, n]
         int a = x;
         while (D->par[a] >= 0 && D->sz[D->par[a]] <= R) a = D->par[a];
-        D->kicks++;
         if (D->sz[a] < 2) continue;
         int p = D->par[a], pl = p >= 0 ? D->lev[p] : 0, p0 = D->pos[a], k = D->sz[a];
-        D->piece = (int)rng_below(&D->rng, 2);
+        D->piece = k > TDP_BIGREGION || rng_below(&D->rng, 2);
         int d = dp_build(D, D->pre + p0, k, p, pl);
         if (d <= D->h) {
             dp_splice(D, p0, k);
