@@ -379,16 +379,20 @@ long pfa_labels_joins(int n, const int *ptr, const int *idx, const double *w, co
 // Kicks with repair (f = 0, or f = 1 with U and Sig given, else NULL): each kick moves a random variable and up to width - 1
 // of its neighbours at its value to one value (a neighbour's, or an unused one), then descends at zero temperature from
 // a queue of the moved variables and their neighbours (each takes its lowest move among its neighbours' values and one
-// unused value while that lowers the energy; at most cap variables queued a kick); the kick is undone unless the energy is not higher.
-// x, cnt (Sig) in place; E_io the energy, updated. Returns the steps (variables priced).
+// unused value while that lowers the energy; at most cap variables queued a kick; a kicked variable may not return to its
+// old value, so the repair cannot undo the kick); the kick is undone unless the energy is not higher. The call ends after
+// the kick whose couplings read pass work (0: none). x, cnt (Sig) in place; E_io the energy, updated; done the kicks
+// made. Returns the steps (variables priced).
 long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
-                      double *Sig, long kicks, int width, long cap, uint64_t seed, double *E_io) {
+                      double *Sig, long kicks, int width, long cap, uint64_t seed, double *E_io, long work, long *done) {
     uint64_t rng = seed | 1;
     double *acc = calloc(q, sizeof(double));
     long *seen = malloc(sizeof(long) * q), stamp = 0;
     int *list = malloc(sizeof(int) * (n + 1)), *logr = NULL, *loga = NULL, *queue = malloc(sizeof(int) * (cap > n ? cap : n));
     char *queued = calloc(n, 1);
-    long lcap = 0, len = 0, steps = 0, ecap = 64, top = 0;
+    int *was = malloc(sizeof(int) * n), *kicked = malloc(sizeof(int) * (width > 0 ? width : 1));   // a kicked variable's old value
+    for (int r = 0; r < n; r++) was[r] = -1;
+    long lcap = 0, len = 0, steps = 0, ecap = 64, top = 0, read = 0, k = 0;
     int *empty = malloc(sizeof(int) * ecap);   // unused values, lazily (a value is checked when taken)
     for (int v = 0; v < q; v++) { seen[v] = -1; if (cnt[v] == 0) { if (top == ecap) { ecap *= 2; empty = realloc(empty, sizeof(int) * ecap); } empty[top++] = v; } }
     double E = *E_io;
@@ -402,11 +406,11 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
     // the dE of moving r to b, J(r, .) in acc for the values seen at stamp
 #define LK_DE(r, b) ((seen[b] == stamp ? acc[b] : 0.0) - (seen[x[r]] == stamp ? acc[x[r]] : 0.0) \
                      + (U ? U[r] * (Sig[b] - Sig[x[r]] + U[r]) : 0.0))
-#define LK_SCAN(r) { stamp++; int m_ = 0; \
+#define LK_SCAN(r) { stamp++; int m_ = 0; read += ptr[(r) + 1] - ptr[r]; \
         for (int e = ptr[r]; e < ptr[(r) + 1]; e++) { const int b_ = x[idx[e]]; \
             if (seen[b_] != stamp) { seen[b_] = stamp; acc[b_] = 0.0; list[m_++] = b_; } acc[b_] += w[e]; } \
         list[n] = m_; }
-    for (long k = 0; k < kicks; k++) {
+    for (k = 0; k < kicks && !(work > 0 && read >= work); k++) {
         len = 0;
         double d = 0.0;
         const int r = (int)(rng_next(&rng) % (uint64_t)n), a = x[r], deg = ptr[r + 1] - ptr[r];
@@ -423,7 +427,8 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
             LK_SCAN(s)
             d += LK_DE(s, b);
             LK_MOVE(s, b)
-            moved++; steps++;
+            was[s] = a;
+            kicked[moved++] = s; steps++;
             if (!queued[s]) { queued[s] = 1; queue[qt++] = s; }
             for (int e = ptr[s]; e < ptr[s + 1] && qt < cap; e++) if (!queued[idx[e]]) { queued[idx[e]] = 1; queue[qt++] = idx[e]; }
         }
@@ -434,8 +439,8 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
             const int sa = x[s];
             int pick = -1;
             double low = -1e-9;
-            for (int i = 0; i < list[n]; i++) { const int c = list[i]; if (c == sa) continue; const double t = LK_DE(s, c); if (t < low) { low = t; pick = c; } }
-            if (cnt[sa] > 1) { int f; LK_FRESH(f) if (f >= 0) { const double t = LK_DE(s, f); if (t < low) { low = t; pick = f; } } }
+            for (int i = 0; i < list[n]; i++) { const int c = list[i]; if (c == sa || c == was[s]) continue; const double t = LK_DE(s, c); if (t < low) { low = t; pick = c; } }
+            if (cnt[sa] > 1) { int f; LK_FRESH(f) if (f >= 0 && f != was[s]) { const double t = LK_DE(s, f); if (t < low) { low = t; pick = f; } } }
             if (pick < 0) continue;
             d += low;
             LK_MOVE(s, pick)
@@ -445,6 +450,7 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
             }
         }
         for (int i = qh; i < qt; i++) queued[queue[i]] = 0;
+        for (int i = 0; i < moved; i++) was[kicked[i]] = -1;
         if (d > 1e-9 * (1.0 + fabs(E))) {
             for (long i = len - 1; i >= 0; i--) {
                 const int s = logr[i], c = x[s], o = loga[i];
@@ -459,6 +465,7 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
 #undef LK_DE
 #undef LK_SCAN
     *E_io = E;
-    free(acc); free(seen); free(list); free(logr); free(loga); free(queue); free(queued); free(empty);
+    *done = k;
+    free(acc); free(seen); free(list); free(logr); free(loga); free(queue); free(queued); free(empty); free(was); free(kicked);
     return steps;
 }

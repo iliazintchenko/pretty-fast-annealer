@@ -126,7 +126,7 @@ _lib.pfa_labels_kicks.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
     ctypes.c_long, ctypes.c_int, ctypes.c_long, ctypes.c_uint64,  # kicks; variables a kick moves at most; queued a repair; seed
-    ctypes.POINTER(ctypes.c_double),  # energy (in place)
+    ctypes.POINTER(ctypes.c_double), ctypes.c_long, ctypes.POINTER(ctypes.c_long),  # energy (in place); couplings read at most; kicks made
 ]
 _lib.pfa_labels_kicks.restype = ctypes.c_long
 _lib.pfa_anneal_swap.argtypes = [
@@ -2375,7 +2375,8 @@ LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowe
 LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
-LABEL_KICK_ROUND = 4096 # kicks between two reads of the budget
+LABEL_KICK_ROUND = 4096 # kicks between two reads of the budget, fewer once their couplings read pass LABEL_KICK_WORK
+LABEL_KICK_WORK = 2e7   # couplings a round of kicks reads (about 20-40 ms)
 LABEL_SPLIT_SWEEPS = 1   # the split anneals its clusters this many sweeps (LABEL_FROM to LABEL_TO) before its zero-temperature pass; 0: not
 LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
 
@@ -2430,18 +2431,18 @@ class _Labels:
 
     def kicks(self, x, rng, stop):
         """x moved in place by self.kick kicks per variable, each repaired at zero temperature and kept unless it raised the
-        energy (pfa_labels_kicks), in rounds of at most LABEL_KICK_ROUND kicks until stop(steps so far) holds. Returns the
-        steps."""
+        energy (pfa_labels_kicks), in rounds of at most LABEL_KICK_ROUND kicks and LABEL_KICK_WORK couplings read until
+        stop(steps so far) holds. Returns the steps."""
         cnt = np.bincount(x, minlength=self.q).astype(np.int32)
-        energy = ctypes.c_double(0.0)
+        energy, done = ctypes.c_double(0.0), ctypes.c_long(0)
         u, sig = self.u, None if self.u is None else np.bincount(x, weights=self.u, minlength=self.q)
         steps, left = 0, int(self.kick * self.n)
         while left > 0:
-            k = min(left, LABEL_KICK_ROUND)
-            left -= k
             steps += _lib.pfa_labels_kicks(self.n, self.ptr, self.idx, self.w, None if u is None else u.ctypes.data, self.q, x,
-                                           cnt, None if sig is None else sig.ctypes.data, k, LABEL_KICK_WIDTH,
-                                           LABEL_KICK_CAP, int(rng.integers(1, 2**63)), ctypes.byref(energy))
+                                           cnt, None if sig is None else sig.ctypes.data, min(left, LABEL_KICK_ROUND),
+                                           LABEL_KICK_WIDTH, LABEL_KICK_CAP, int(rng.integers(1, 2**63)), ctypes.byref(energy),
+                                           int(LABEL_KICK_WORK), ctypes.byref(done))
+            left -= done.value
             if stop(steps):
                 break
         return steps
@@ -9460,7 +9461,8 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     clustering keeps together) is first one variable whose factor is its size, the coupling between two -2 times the
     product of their sizes. With CE_CHAINS the joins and pair chains run with the factor. Each cycle ends in CE_KICKS
     kicks per variable (a variable and up to 3 neighbours at its value moved to a neighbour's value or a new one, repaired
-    at zero temperature from the moved and their neighbours, undone if the energy rose), cut by the budget.
+    at zero temperature from the moved and their neighbours, the moved held off their old values, undone if the energy
+    rose), cut by the budget.
     num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run before a cycle that would end
     past that many seconds of process CPU (and the kicks at it). Returns (edits, cluster of each vertex).
     """
