@@ -157,3 +157,16 @@ for t in range(12):
         x = pfa.run(J, labels=10**9, num_steps=20_000, seed=seed)
         assert abs(energy(J, x) - best) < 1e-9, (t, seed, energy(J, x), best)
 print("exact optima: 12 graphs x 4 seeds on n = 9")
+
+# the split on levels of at most LABEL_ALL variables (every value a candidate there): its clusters stay inside the values,
+# and runs with labels above n and factors of either sign keep every coarse state below its level's q
+for t in range(60):
+    n = int(rng.integers(3, anneal.LABEL_ALL + 1))
+    J = signed(n, 0.6, rng)
+    U = rng.normal(0, 0.5, (n, 1))
+    x = rng.integers(0, int(rng.integers(1, n + 1)), n).astype(np.int32)
+    y = anneal._Labels(J, U, n, True).split(x, rng)
+    assert all(len(np.unique(x[y == c])) == 1 for c in np.unique(y)), (t, x, y)
+    x = pfa.run(J, labels=10 * n, factors=U, num_steps=50 * n, seed=t)
+    assert len(x) == n and x.min() >= 0
+print("split inside values on small levels: ok")

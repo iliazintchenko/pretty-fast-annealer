@@ -700,8 +700,9 @@ is then `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. 
   inside every pass.
 - `pfa.twinwidth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the twin-width and a contraction
   sequence of that width (`pfa.twinwidth_of(n, edges, sequence, bound)` replays one). Twins are contracted first;
-  then a greedy contracts the drawn pair adding the least excess over a target one below the best width, each
-  vertex's excess weighted by the times it went over; a kick re-solves a window of the sequence or its suffix from a
+  a first greedy pass prices each red degree to the 16th power (hubs are not loaded step by step); then a greedy
+  contracts the drawn pair adding the least excess over a target one below the best width, each vertex's excess
+  weighted by the times it went over; a kick re-solves a window of the sequence or its suffix from a
   step before the first one over the target; lanes under the loop.
 - `pfa.treedepth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the treedepth and a rooted forest
   of that depth. Nested dissection: the cheapest separator by its size over the drop of a depth model of the largest

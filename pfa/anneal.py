@@ -2387,6 +2387,7 @@ class _Labels:
         self.ptr, self.idx = A.indptr.astype(np.int32), A.indices.astype(np.int32)
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.scale = 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
+        self.all = q <= LABEL_ALL   # every value a candidate of every move
 
     def energy(self, x):
         row = np.repeat(np.arange(self.n), np.diff(self.ptr))
@@ -2407,7 +2408,7 @@ class _Labels:
         energy, low = ctypes.c_double(0.0), ctypes.c_double(0.0)
         best = x.copy()
         steps = _lib.pfa_labels(n, self.ptr, self.idx, self.w, f, self.U.reshape(-1), q, x, sig, cnt, sweeps,
-                                b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)), int(q <= LABEL_ALL),
+                                b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)), int(self.all),
                                 cap or 64 * n, ctypes.byref(energy), best, ctypes.byref(low))
         if sweeps > 0:
             x[:] = best
@@ -2478,11 +2479,11 @@ class _Labels:
         from scipy.sparse import csr_matrix
         inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n,
                         self.chained)
-        inner.scale = self.scale
+        inner.scale, inner.all = self.scale, False   # a cluster takes a coupled cluster's value or an unused one, never another value's
         y = np.arange(self.n, dtype=np.int32)
         if LABEL_JOINS & 4 and self.chained:
             inner.joins(y, rng)
-        if LABEL_SPLIT_SWEEPS and self.n > LABEL_ALL:   # at most LABEL_ALL every value is a candidate: a draw would join values
+        if LABEL_SPLIT_SWEEPS:
             inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO)
         inner.move(y, rng, 0)
         return y
@@ -8104,8 +8105,9 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     are dropped), by a contraction sequence: contracting v into u leaves u adjacent to every neighbour of either, the
     edge black to a vertex black to both and red otherwise; the width is the largest red degree met. Twins (equal open
     or closed neighbourhoods) are contracted first. The cost is the decision form (treewidth()'s): the vertices over a
-    target one below the best width, summed over the steps. A greedy step draws TWIN_S vertices (each the lower degree
-    of two draws) and TWIN_C partners each (a neighbour, of two neighbours' neighbours the nearer in degree, or a near
+    target one below the best width, summed over the steps; the first pass instead prices each red degree to the 16th
+    power (the largest raised least, so hubs are not loaded one step at a time). A greedy step draws TWIN_S vertices
+    (each the lower degree of two draws) and TWIN_C partners each (a neighbour, of two neighbours' neighbours the nearer in degree, or a near
     twin: the nearest other on either side in an order by min-hashes of the neighbourhoods, GUTHM's idea, an import) and
     contracts the pair adding the least excess over the target, each vertex's excess weighted by the times it went
     over (cover()'s weights), then the least merged red degree. A kick steps back a log-uniform number of steps

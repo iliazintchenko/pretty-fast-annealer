@@ -165,7 +165,12 @@ static void twn_contract(Twn *T, int u, int v) {
     T->seq[2 * T->ns] = u; T->seq[2 * T->ns + 1] = v; T->ns++;
 }
 
-static inline double twn_ex(Twn *T, int x, int r) { return r > T->k ? (double)T->w[x] * (r - T->k) : 0; }
+// the first pass (target 0) prices each red degree to the 16th power, so a step avoids raising the largest ones (hubs);
+// later passes the weighted excess over the target
+static inline double twn_ex(Twn *T, int x, int r) {
+    if (T->k == 0) { double q = (double)r * r; q *= q; q *= q; return q * q; }
+    return r > T->k ? (double)T->w[x] * (r - T->k) : 0;
+}
 
 // the weighted excess the contraction of u and v adds, then the merged red degree; the list read is the shorter one's
 static double twn_price(Twn *T, int u, int v, int *R) {
@@ -297,7 +302,8 @@ static int twn_late(Twn *T) {
 }
 
 // a pass: src's steps [0, s) replayed, len greedy steps, src's later steps through the merges made, the greedy to the
-// end, the isolated merged; returns 0 when cut by the deadline (cut: whether it may be)
+// end, the isolated merged; returns 0 when cut by the deadline (cut: whether it may be; if not, the greedy past the
+// deadline draws one vertex a step)
 static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut) {
     twn_reset(T);
     for (int i = 0; i < s; i++) twn_contract(T, src[2 * i], src[2 * i + 1]);
@@ -308,8 +314,10 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut) {
         if (a != b) twn_contract(T, a, b);
         if ((i & 4095) == 4095 && cut && twn_late(T)) return 0;
     }
+    const int S = T->S;
     for (long i = 0; twn_greedy(T); i++)
-        if ((i & 4095) == 4095 && cut && twn_late(T)) return 0;
+        if ((i & 4095) == 4095 && twn_late(T)) { if (cut) return 0; T->S = 1; }
+    T->S = S;
     int j = 0;
     for (int i = 0; i < T->ni; i++) if (T->alive[T->iso[i]]) T->iso[j++] = T->iso[i];
     for (T->ni = j; j > 1; j--) twn_contract(T, T->iso[j - 2], T->iso[j - 1]);
