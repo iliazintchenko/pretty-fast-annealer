@@ -3825,12 +3825,17 @@ ROUTE_ILS_LONG = 45     # long routes: the least of the depot's horizon over (se
 ROUTE_ILS_NEAR = 40     # capacity over the mean demand at least this; then ROUTE_ILS_NEAR candidates per customer
 ROUTE_SREX = 0.5        # with time windows the share of children made by route exchange of the parents (SREX; an
                         # import), the rest by order crossover and Split
+ROUTE_REGION = 200      # > 0: without time windows, a second loop move: a region of the best (routes adjacent by the angle of
+                        # their centres about the depot, min(this, a third of the customers) customers) solved as an instance of
+                        # its own from its present routes, spliced back when lower; on instances whose third is ROUTE_REGION_MIN+
+ROUTE_REGION_MIN = 100
+ROUTE_REGION_STEPS = 300  # the region's restarts a pull
 ROUTE_NEAR_TW = 1       # 1: with time windows (and a matrix) the candidates are the nearest by distance plus 0.2 times the
                         # least wait and the least time warp between the pair (Vidal et al.'s correlation; an import)
 
 
 def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
-          rounding: str | None = None, windows: np.ndarray | None = None) -> list[list[int]]:
+          rounding: str | None = None, windows: np.ndarray | None = None, cpu_limit: float = 0.0) -> list[list[int]]:
     """
     Capacitated vehicle routes: points (n x 2 coordinates, the depot first), demands (n, zero at the depot) and the
     capacity of a vehicle; the routes of least total length, each from the depot and back with load at most the
@@ -3848,8 +3853,12 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     wait and time warp (ROUTE_NEAR_TW), a share of the children are route exchanges (ROUTE_SREX), and a second move
     empties short routes (ROUTE_ELIM). When routes can be long (ROUTE_ILS_LONG: by the horizon and by the load) the
     loop's move is instead an iterated local search from the pool's best (few customers out and back, a descent from
-    those it touched, late acceptance). Returns the routes as lists of customer indices into points (1 .. n - 1).
+    those it touched, late acceptance). Without time windows a second move solves a region of the best's routes as an
+    instance of its own (ROUTE_REGION). cpu_limit > 0: the run also ends after that many seconds of process CPU, read
+    at slice ends. Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = np.asarray(demands)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4 or len(demands) != len(points):
@@ -3863,12 +3872,20 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     problem = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
                       restarts=num_steps, ils=True)
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng, end=_end(cpu_limit, t0))
     return problem.best_routes()
 
 
-def _route_moves(problem, restarts):
-    """route()'s moves for the loop: the pool's restarts and, with time windows (ROUTE_ELIM), route elimination."""
+def _route_moves(problem, restarts, region=False):
+    """route()'s moves for the loop: the pool's restarts and, with time windows (ROUTE_ELIM), route elimination;
+    with region (plain CVRP) on a large enough instance (ROUTE_REGION), the region move. With the region move each
+    move's energy is the pool's best."""
+    if region and ROUTE_REGION and problem.tw is None and problem.nc // 3 >= ROUTE_REGION_MIN:
+        def out(energy, state, work):
+            b = float(problem.plen.min())
+            return (b, state, work) if b < energy else (energy, state, work)
+        return [_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng), restarts)[1])),
+                _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
     moves = [_Move(_pool_step(problem, restarts))]
     if problem.tw is not None and ROUTE_ELIM:
         moves.append(_Move(lambda energy, state, rng: (problem.loop(restarts, rng, elim=True), state, restarts)))
@@ -3942,6 +3959,73 @@ class _Routes:
         if windows is not None:   # then also the time-warp penalty (one unit of length per unit of time) and its count
             self.st = np.array([self.lam, 0.0, 0.0, 1.0, 0.0])
             self.itw = np.zeros(PI)
+
+    def routes_of(self, i):
+        """Member i's routes as lists of customers (0-based)."""
+        n = self.nc + self.m
+        t = self.pool[i * n:(i + 1) * n]
+        first = int(np.flatnonzero(t >= self.nc)[0])
+        routes, cur = [], []
+        for c in np.roll(t, -first):
+            if c >= self.nc:
+                if cur: routes.append(cur); cur = []
+            else:
+                cur.append(int(c))
+        if cur: routes.append(cur)
+        return routes
+
+    def region(self, rng):
+        """The region move on the pool's best: routes taken in the order of their centres' angle about the depot from a
+        drawn one until min(ROUTE_REGION, nc / 3) customers, solved by route()'s loop as an instance of their own (its pool
+        seeded with their present routes, the penalty the loop's) for ROUTE_REGION_STEPS restarts; when lower, the best
+        member gets the region's new routes. Returns the work in whole-instance restarts."""
+        b = int(np.argmin(self.plen))
+        if not np.isfinite(self.plen[b]):
+            return 1
+        routes = self.routes_of(b)
+        x0, y0 = self.x[self.nc], self.y[self.nc]
+        order = np.argsort([np.arctan2(self.y[r].mean() - y0, self.x[r].mean() - x0) for r in routes])
+        at, size = int(rng.integers(len(routes))), min(ROUTE_REGION, self.nc // 3)
+        take, cnt = [], 0
+        for k in range(len(routes)):
+            take.append(int(order[(at + k) % len(routes)]))
+            cnt += len(routes[take[-1]])
+            if cnt >= size:
+                break
+        cust = np.array([c for r in take for c in routes[r]])
+        pts = np.concatenate([[[x0, y0]], np.stack([self.x[cust], self.y[cust]], 1)])
+        sub = _Routes(pts, np.concatenate([[0], self.demand[cust]]).astype(np.int64), self.Q, self.round_mode,
+                      restarts=ROUTE_REGION_STEPS, fleet=len(take) + 3)
+        local = {int(c): i for i, c in enumerate(cust)}
+        seed, cost = [], 0.0
+        for k, r in enumerate(take):   # the present routes as the sub-pool's first member, a copy before each
+            seed += [sub.nc + k] + [local[c] for c in routes[r]]
+            cost += self._dist(-1, routes[r][0]) + self._dist(routes[r][-1], -1) + sum(self._dist(a, c) for a, c in zip(routes[r], routes[r][1:]))
+        sub.pool[:sub.nc + sub.m] = seed + list(range(sub.nc + len(take), sub.nc + sub.m))
+        sub.plen[0] = cost
+        sub.st[0] = self.st[0]
+        sub.loop(ROUTE_REGION_STEPS, rng)
+        sb = int(np.argmin(sub.plen))
+        work = max(1, int(round(ROUTE_REGION_STEPS * len(cust) / self.nc)))
+        taken = set(take)
+        new = [r for i, r in enumerate(routes) if i not in taken] + [[int(cust[c]) for c in r] for r in sub.routes_of(sb)]
+        if sub.plen[sb] >= cost - 1e-9 or len(new) > self.m:   # not lower, or more routes than the copies
+            return work
+        t = []
+        for k, r in enumerate(new):
+            t += [self.nc + k] + r
+        n = self.nc + self.m
+        self.pool[b * n:(b + 1) * n] = t + list(range(self.nc + len(new), n))
+        self.plen[b] += sub.plen[sb] - cost
+        return work
+
+    def _dist(self, a, c):   # customers a, c (0-based) or -1 the depot, as the kernel reads them
+        if self.D is not None:
+            return float(self.D[a + 1, c + 1])
+        xa, ya = (self.x[self.nc], self.y[self.nc]) if a < 0 else (self.x[a], self.y[a])
+        xc, yc = (self.x[self.nc], self.y[self.nc]) if c < 0 else (self.x[c], self.y[c])
+        d = float(np.hypot(xa - xc, ya - yc))
+        return float(np.floor(d + 0.5)) if self.round_mode == 1 else float(np.ceil(d)) if self.round_mode == 2 else float(np.floor(d)) if self.round_mode == 3 else d
 
     def loop(self, restarts, rng, elim=False):
         self.par[5] = float(elim)   # the route elimination's restarts (with time windows)
