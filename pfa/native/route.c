@@ -20,7 +20,12 @@
 #include <string.h>
 
 // cum[i]: the load of seq[0 .. i - 1]; e[i]: the length of the edge into index i (e[0] from the depot, e[len] back to it)
+#ifdef ROUTE_SP   // the copy for pickups (pfa.c): a segment also holds its deliveries, pickups and peak load (the load
+// on board at its fullest, all its deliveries loaded at its start)
+typedef struct { double dur, warp, e, l; int a, b, dl, pk, pl; } Seg;
+#else
 typedef struct { double dur, warp, e, l; int a, b; } Seg;   // a segment: duration, time warp, earliest, latest start; first and last city
+#endif
 typedef struct { int *seq, *cum, len, load, stamp, dep; double dist, *e, warp, *dc; Seg *fw, *bw; } Route;   // dep: its depot's city (0 but with depots); dc: with rates, e's prefix sums
 typedef struct { int p[3]; double c[3]; } Ins3;   // a customer's three best insertion points in a route, and their costs
 
@@ -82,11 +87,34 @@ static inline int ls_city(const Route *R, int i) { return i < 0 || i >= R->len ?
 // two routes from the same depot (copies at one place)
 static inline int ls_samedep(const LS *S, const Route *A, const Route *B) { return A->dep == B->dep || (S->x[A->dep] == S->x[B->dep] && S->y[A->dep] == S->y[B->dep]); }
 
+#ifdef ROUTE_SP
+// pickups, set by pfa_route_pickups() for the next calls: per city (the depot 0, customers 1 .. sp_n) its delivery and
+// pickup; a whole route's peak load over the capacity is read as time warp (simultaneous pickup and delivery). A depot
+// delivers and picks up SP_M, so a segment holding both ends (a whole route) peaks at 2 SP_M plus its load and any other
+// at most SP_M plus its load: sp_top is 2 SP_M plus the capacity
+#define SP_M (1 << 29)
+static const int *sp_dl, *sp_pk;
+static int sp_n, sp_top;
+void pfa_route_pickups(int n, int q, const int *dl, const int *pk) { sp_n = n; sp_top = 2 * SP_M + q; sp_dl = dl; sp_pk = pk; }
+static inline Seg sg_city(const double *tw, int c, int id) {
+    const double *w = tw + 3 * c;
+    const int dep = c == 0 || c > sp_n, dl = dep ? SP_M : sp_dl[c], pk = dep ? SP_M : sp_pk[c];
+    return (Seg){w[2], 0.0, w[0], w[1], id, id, dl, pk, dl > pk ? dl : pk};
+}
+static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel from A's last city to B's first
+    const double delta = A.dur - A.warp + d, wait = fmax(B.e - delta - A.l, 0.0), warp = fmax(A.e + delta - B.l, 0.0);
+    const int x = A.pl + B.dl, y = B.pl + A.pk, pl = x > y ? x : y;   // B's deliveries ride through A, A's pickups through B
+    Seg C = {A.dur + B.dur + d + wait, A.warp + B.warp + warp, fmax(B.e - delta, A.e) - wait, fmin(B.l - delta, A.l) + warp, A.a, B.b, A.dl + B.dl, A.pk + B.pk, pl};
+    if (pl > sp_top) C.warp += pl - sp_top;   // a whole route: its load over the capacity
+    return C;
+}
+#else
 static inline Seg sg_city(const double *tw, int c, int id) { const double *w = tw + 3 * c; return (Seg){w[2], 0.0, w[0], w[1], id, id}; }
 static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel from A's last city to B's first
     const double delta = A.dur - A.warp + d, wait = fmax(B.e - delta - A.l, 0.0), warp = fmax(A.e + delta - B.l, 0.0);
     return (Seg){A.dur + B.dur + d + wait, A.warp + B.warp + warp, fmax(B.e - delta, A.e) - wait, fmin(B.l - delta, A.l) + warp, A.a, B.b};
 }
+#endif
 static inline Seg sg_c(const LS *S, int c) { return sg_city(S->tw, c, c); }
 static inline Seg sg_cat(const LS *S, Seg A, Seg B) { return sg_join(A, B, ls_d(S, A.b, B.a)); }
 static inline Seg sg_add(const LS *S, Seg A, int c) { return sg_cat(S, A, sg_c(S, c)); }

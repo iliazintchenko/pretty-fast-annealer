@@ -206,6 +206,14 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "sop.c"
 #include "route.c"
 #include "route_fold.c"
+#define ROUTE_SP   // the route kernel and loop again, with load segments for pickups (names suffixed _sp)
+#include "route_sp.h"
+#include "route.c"
+#include "route_fold.c"
+#define ROUTE_SP_UNDO
+#include "route_sp.h"
+#undef ROUTE_SP_UNDO
+#undef ROUTE_SP
 #include "route_pairs.c"
 #include "route_prize.c"
 #include "tsptw.c"
