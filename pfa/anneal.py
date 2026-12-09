@@ -3331,6 +3331,10 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
 ATSP_OR3 = 200   # atsp()'s second move: kicks per pull of an iterated orientation-preserving 3-opt on the n cities
 ATSP_OR3_K = 8   # that move's candidates: each city's nearest successors and predecessors on the matrix, ties drawn
+ATSP_REGION = 100     # > 0: a third move, a region of the best re-solved by atsp() as an instance of its own: the
+                      # min(this, n / 3) cities nearest a random one, each stretch of the tour between them one node (entered at
+                      # its first city, left at its last), the new order spliced back when shorter
+ATSP_REGION_STEPS = 10000   # the region's budget in chains, charged as as many chains
 ATSP_OR3_WORK = 150   # that move's work (pairs tried plus cities moved) charged as one chain of the 2n kernel: about the CPU a chain takes
 BASIS = 4        # the exchanges' depth (4: 5-opt moves)
 WALK_SHARE = 0.8   # a restart's walk takes an unvisited candidate on the best tour's edge with this probability
@@ -3362,10 +3366,16 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     each entry to its exit. tour()'s candidates, kernel, loop and fold then run on the 2n cities unchanged; beside its
     restarts the loop shares by falls a native move on the n cities, ATSP_OR3 kicks of an iterated local search from
     the best (double bridge, then the orientation-preserving 3-opt: two adjacent segments swapped, priced in O(1) on
-    the matrix, never reversed), its counted work charged as chains at ATSP_OR3_WORK a chain. num_steps
+    the matrix, never reversed), its counted work charged as chains at ATSP_OR3_WORK a chain, and a region move
+    (ATSP_REGION): the cities nearest a random one and the tour's stretches between them as a small instance. num_steps
     is the budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many seconds of
     process CPU. Returns the order of the cities (int64), each followed by the next.
     """
+    return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION)
+
+
+def _atsp(matrix, num_steps, seed, cpu_limit, region):
+    """atsp()'s search; region: the region move's size (0: off)."""
     t0 = time.process_time()
     C = np.array(matrix, dtype=np.float64)
     n = len(C)
@@ -3399,7 +3409,29 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
             t = np.empty(2 * n, dtype=np.int32); t[0::2] = o; t[1::2] = o + n
             return e, t, used
         return energy, best, used
-    t = _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0), [_Move(or3)])
+    def near(energy, best, rng):   # the cities nearest a random one, the tour's stretches between them as single nodes
+        o = _atsp_order(best, n)
+        k = min(region, n // 3)
+        c = int(rng.integers(n))
+        inS = np.zeros(n, dtype=bool)
+        inS[np.argpartition(Cf[c] + Cf[:, c], k)[:k]] = True
+        o2 = np.roll(o, -int(np.flatnonzero(inS[o])[0]))   # from a region city
+        nodes = np.split(o2, np.flatnonzero(inS[o2[1:]] | inS[o2[:-1]]) + 1)   # a node ends where it or the next is a region city
+        first, last = np.array([g[0] for g in nodes]), np.array([g[-1] for g in nodes])
+        S = np.ascontiguousarray(Cf[np.ix_(last, first)])
+        m = len(nodes)
+        if m < 8:
+            return energy, best, ATSP_REGION_STEPS
+        old = float(S[np.arange(m), (np.arange(m) + 1) % m].sum())
+        q = _atsp(S, ATSP_REGION_STEPS, int(rng.integers(2**31)), 0.0, 0)
+        new = float(S[q, np.roll(q, -1)].sum())
+        if new >= old - 1e-9:
+            return energy, best, ATSP_REGION_STEPS
+        o3 = np.concatenate([nodes[i] for i in q]).astype(np.int32)
+        t = np.empty(2 * n, dtype=np.int32); t[0::2] = o3; t[1::2] = o3 + n
+        return energy - old + new, t, ATSP_REGION_STEPS
+    extra = [_Move(or3)] + ([_Move(near)] if region and n // 3 >= 20 else [])
+    t = _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0), extra)
     return _atsp_order(t, n).astype(np.int64)
 
 
