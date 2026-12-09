@@ -14,7 +14,8 @@ typedef struct {
     Perm P;                  // first: a Perm * is a Flow *
     int m, blocking;
     const int *p;            // p[j m + i]: job j on machine i
-    int *e, *q, *d, *w;      // heads (row 0 zeros) and tails (row k zeros) of a partial sequence, (n + 1) m each; scratch
+    int *e, *q, *d;          // heads (row 0 zeros) and tails (row k zeros) of a partial sequence, (n + 1) m each; scratch
+    int *E, *Q, *ts;         // the descent's moves: heads and tails of the whole sequence ts, (n + 1) m each
 } Flow;
 
 // a job of times pj after machine free times a (departures under blocking) into d: completions, or departures
@@ -75,15 +76,39 @@ static int flow_best_pos(Perm *P, const int *seq, int k, int x, long base, long 
     return flow_scan((Flow *)P, seq, k, x, -1, span, NULL);
 }
 
-// the descent's move with don't-look bits: seq[at] to its best position in the whole sequence, the change in makespan
+// the descent's move with don't-look bits: seq[at] to its best position in the whole sequence, the change in makespan.
+// The whole sequence's heads and tails are kept while it is unchanged: without seq[at] the heads before it and the tails
+// after it are the same, so only the heads after and the tails before are recomputed: 2 n - 1 rows a move, not 3 n
 static long flow_move(Perm *P, const int *seq, int at, int *to) {
     Flow *F = (Flow *)P;
-    int n = P->n, x = seq[at];
-    long bs, now = 0;
-    memcpy(F->w, seq, sizeof(int) * at);
-    memcpy(F->w + at, seq + at + 1, sizeof(int) * (n - 1 - at));
-    *to = flow_scan(F, F->w, n - 1, x, at, &bs, &now);
-    return bs < now ? bs - now : 0;
+    int n = P->n, m = F->m, b = F->blocking, x = seq[at], *E = F->E, *Q = F->Q, *e = F->e, *q = F->q, *d = F->d;
+    const int *p = F->p;
+    if (memcmp(F->ts, seq, sizeof(int) * n)) {
+        memset(E, 0, sizeof(int) * m);
+        for (int j = 0; j < n; j++) flow_row(m, b, p + (long)seq[j] * m, E + (long)j * m, E + (long)(j + 1) * m);
+        memset(Q + (long)n * m, 0, sizeof(int) * m);
+        for (int j = n - 1; j >= 0; j--) flow_tail(m, b, p + (long)seq[j] * m, Q + (long)(j + 1) * m, Q + (long)j * m);
+        memcpy(F->ts, seq, sizeof(int) * n);
+        P->work += 2L * n * m;
+    }
+    // without seq[at]: head row j is E's for j <= at, else e's; tail row j is Q's row j + 1 for j >= at, else q's
+    for (int j = at + 1; j < n; j++)
+        flow_row(m, b, p + (long)seq[j] * m, j - 1 == at ? E + (long)at * m : e + (long)(j - 1) * m, e + (long)j * m);
+    for (int j = at - 1; j >= 0; j--)
+        flow_tail(m, b, p + (long)seq[j] * m, j + 1 == at ? Q + (long)(at + 1) * m : q + (long)(j + 1) * m, q + (long)j * m);
+    const int *px = p + (long)x * m;
+    int bp = 0, bs = 0x7fffffff, now = 0;
+    for (int pos = 0; pos < n; pos++) {
+        const int *hd = pos <= at ? E + (long)pos * m : e + (long)pos * m, *tl = pos >= at ? Q + (long)(pos + 1) * m : q + (long)pos * m;
+        int s = 0;
+        flow_row(m, b, px, hd, d);
+        for (int i = 0; i < m; i++) if (d[i] + tl[i] > s) s = d[i] + tl[i];
+        if (s < bs) { bs = s; bp = pos; }
+        if (pos == at) now = s;
+    }
+    P->work += (2L * n - 1) * m;
+    *to = bp;
+    return bs < now ? (long)bs - now : 0;
 }
 
 // the best position recomputes the makespan: a partial sequence's cost is not kept
@@ -99,8 +124,11 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
     P->pos = flow_best_pos; P->out = flow_out; P->cost = flow_cost;
     F->m = m; F->p = p; F->blocking = blocking;
     F->e = malloc(sizeof(int) * (n + 1) * m); F->q = malloc(sizeof(int) * (n + 1) * m); F->d = malloc(sizeof(int) * m);
-    F->w = malloc(sizeof(int) * n);
-    if (reach > 0) { P->move = flow_move; P->dl = calloc(n, 1); P->dl_reach = reach; }
+    if (reach > 0) {
+        P->move = flow_move; P->dl = calloc(n, 1); P->dl_reach = reach;
+        F->E = malloc(sizeof(int) * (n + 1) * m); F->Q = malloc(sizeof(int) * (n + 1) * m); F->ts = malloc(sizeof(int) * n);
+        for (int j = 0; j < n; j++) F->ts[j] = -1;
+    }
     long tot = 0;
     long *sum = malloc(sizeof(long) * n);
     for (int j = 0; j < n; j++) { sum[j] = 0; for (int i = 0; i < m; i++) sum[j] += p[(long)j * m + i]; tot += sum[j]; }
@@ -119,7 +147,7 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
 
 void pfa_flow_free(void *h) {
     Flow *F = h;
-    free(F->e); free(F->q); free(F->d); free(F->w); perm_release(&F->P);
+    free(F->e); free(F->q); free(F->d); free(F->E); free(F->Q); free(F->ts); perm_release(&F->P);
     free(F);
 }
 

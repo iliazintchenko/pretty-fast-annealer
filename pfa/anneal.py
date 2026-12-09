@@ -6089,8 +6089,8 @@ def bfsp(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, 
     longest path from each machine's free time to the end) price every insertion position of a job exactly in O(n m).
     The kick takes BFSP_D jobs out, accepted at BFSP_TP; the descent moves a job to its best position with don't-look
     bits (a job that gained nothing skipped until a move lands within BFSP_REACH positions; after a kick it looks first
-    near the jobs put back). Same arguments, books and return as flowshop(): (makespan, order), the makespan recomputed
-    with blocking.
+    near the jobs put back). One walk, no fold. Same arguments, books and return as flowshop():
+    (makespan, order), the makespan recomputed with blocking.
     """
     return _flow(p, 1, num_steps, seed, cpu_limit, target, books)
 
@@ -6112,12 +6112,13 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books):
 
     def lane(k):   # a walk of seed + k * 2^32: the kick move, and with FLOW_FOLD the fold move
         h = _lib.pfa_flow_new(n, m, pf, int(seed) + (int(k) << 32), *((BFSP_D, BFSP_TP, 1, BFSP_REACH) if blocking else (FLOW_D, FLOW_TP, 0, 0)))
-        return _lane("flow", hs, owns, h, best, _perm_fold("flow") if FLOW_FOLD else None, _lib.pfa_flow_take if k == 0 else None)
+        return _lane("flow", hs, owns, h, best, _perm_fold("flow") if (FLOW_FOLD and not blocking) else None,
+                     _lib.pfa_flow_take if k == 0 else None)
 
     log = {}
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
-                      books=log, lanes=lane if FLOW_LANES else None, **_clock(FLOW_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane if (FLOW_LANES and not blocking) else None, **_clock(FLOW_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_flow_books, ("kicks", "folds", "fold_falls", "work"))
     finally:
         for g in hs:
