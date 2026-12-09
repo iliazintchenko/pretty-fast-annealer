@@ -843,6 +843,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_PARTITION` | 1 | a 0-1 program of "=" 1 rows over unit coefficients solved by `setpartition()` |
 | `BINARY_COVER` | 1 | a 0-1 program of ">=" 1 rows over unit coefficients solved by `setcover()` |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
+| `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
 | `BINARY_TARGET` | 0.2 | `binary_program()`'s penalty steered to this feasible share, with an infeasible pool |
 | `PROJECT_SLACK` | 0.5 | children decoded with resource overload at a steered penalty, then repaired |
 | `PROJECT_FIT`, `PROJECT_PEAK` | 50,000, 50 | population fitted below this budget; peak crossover share (import) |

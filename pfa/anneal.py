@@ -10619,7 +10619,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     run's best b, columns whose bound plus reduced cost exceeds b - 1 banned; a tree searched whole ends the run (the
     best is optimal). Returns (cost, x), x one 0/1 per
     column, checked to partition the rows; (-1, None) if no partition was found. books gets "setpart" (rows, columns,
-    columns kept), "lp" (bound, pivots, columns kept), "dive" (the best dive's cost), "spent", "log", "lanes".
+    columns kept), "lp" (bound, pivots, columns kept), "dive" (the best dive's cost), "spent", "log", "lanes",
+    "proven" (True when the tree was searched whole: the best optimal, or no partition exists; the run then ends early).
     """
     from itertools import chain
     rows = [list(r) for r in rows]
@@ -10777,7 +10778,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
             _lib.pfa_splp_close(hl)
     if books is not None:
         books.update(lp=lpv, dive=None if dive is None else dive[0], spent=log.get("spent", 0),
-                     log=log.get("log", []), lanes=log.get("lanes"))
+                     log=log.get("log", []), lanes=log.get("lanes"), proven=proven[0])
     if xb is None:
         return -1, None
     x = np.zeros(n, dtype=np.int32)
@@ -10842,6 +10843,9 @@ BINARY_RESTART01 = 1    # 1: the restart of BINARY_STALL and BINARY_KICKS also o
 BINARY_REWEIGH = 1      # at that restart the row weights: 0 back to 1, 1 kept, 2 halved
 BINARY_DEPEND = 4       # > 0: a continuous variable in at most this many of the kernel's rows (an equality counts twice) is re-set to its
                         # best response after every move of a variable sharing a row with it, the move scored with the responses; 0: off
+BINARY_CARRY = 2        # > 0: on 0-1 programs off assignment structure a flip may carry the literals its new value forces through single rows
+                        # of both signs (a term larger than the row's slack), closed up to this many, scored as one move beside the plain flip,
+                        # and a feasible point's objective variable moved to its cheaper value with them when every row holds; 0: off
 
 
 BINARY_PARTITION = 1    # 1: a 0-1 program whose every row is "=" 1 over unit coefficients, costs non-negative integers, is set partitioning:
@@ -10857,7 +10861,7 @@ BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, 
 def _binary_switches():
     """the kernel's switches, in mip01.c's order"""
     return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP, BINARY_STALL, BINARY_KICKS,
-                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND, BINARY_TABU, BINARY_ROWS], dtype=np.float64)
+                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND, BINARY_TABU, BINARY_ROWS, BINARY_CARRY], dtype=np.float64)
 
 
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
@@ -10897,6 +10901,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     solved by setcover() (books "path" "cover"; no bound).
     With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
+    With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
+    (a variable with its switch), moved together; on a feasible point an objective variable may move with them too.
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
     seed and the budget; cpu_limit > 0 also ends it after that many seconds of process CPU, counted from the call and read inside the kernel's slices. The dives run between a tenth and a half of the run (num_steps, or cpu_limit's CPU when it ends the run first): the first at the first descent's end
     past a tenth, none past half, each one's subgradients fitted to the room left to half. seed: 0 to 2^32 - 1.
