@@ -625,7 +625,9 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
 // with alt and at most WREG_ENUM vertices outside I, by enumeration) with the rest fixed, never to a lighter set. With
 // the queue, the roots are first the neighbours of vertices a gain changed (random roots when it is empty); with the
 // kick, an empty queue undoes the last kick if the set lost weight since it, then forces a random vertex outside I in
-// (wregion_step). Resumable as the exchange; its state is a cover (the complement of I).
+// (wregion_step), and a queued vertex is a root only when at most one of its neighbours is in I or it outweighs them
+// (the free, one-tight and star roots of HILS's swaps; the others are dropped, their counts kept as I changes).
+// Resumable as the exchange; its state is a cover (the complement of I).
 typedef struct {
     int V, *off, *nbr, kmin, kmax, alt;
     const int64_t *vw;
@@ -634,6 +636,7 @@ typedef struct {
     uint64_t rng, work, steps, gains;
     int *dq, ndq; char *indq;        // with the queue: roots near a gain, not yet visited
     int kick, kicked, *jv, nj, jcap; char *jold; int64_t before;   // the kick: the journal since it, the weight before it
+    int *nin; int64_t *win;          // with the kick: each vertex's neighbours in I, their count and weight
     WFlow F;
 } WReg;
 
@@ -648,6 +651,23 @@ static void wreg_write(WReg *G) {   // best_out from I, when stale
     G->stale = 0; G->work += (uint64_t)G->V * MEM_SEQ;
 }
 
+static void wreg_in(WReg *G, int y, char v) {   // I's membership of y; with the kick, its neighbours' counts
+    if (G->in[y] == v) return;
+    G->in[y] = v;
+    if (!G->nin) return;
+    int d = v ? 1 : -1; int64_t w = v ? G->vw[y] : -G->vw[y];
+    for (int j = G->off[y]; j < G->off[y + 1]; j++) { int z = G->nbr[j]; G->nin[z] += d; G->win[z] += w; }
+    G->work += (uint64_t)(G->off[y + 1] - G->off[y]) * MEM_LINE;
+}
+
+static void wreg_count(WReg *G) {   // the counts from I
+    if (!G->nin) return;
+    memset(G->nin, 0, G->V * sizeof(int)); memset(G->win, 0, G->V * sizeof(int64_t));
+    for (int v = 0; v < G->V; v++)
+        if (G->in[v]) for (int j = G->off[v]; j < G->off[v + 1]; j++) { G->nin[G->nbr[j]]++; G->win[G->nbr[j]] += G->vw[v]; }
+    G->work += (uint64_t)G->V * MEM_SEQ + (uint64_t)G->off[G->V] * MEM_LINE;
+}
+
 static void wreg_push(WReg *G, int v) { if (!G->indq[v]) { G->indq[v] = 1; G->dq[G->ndq++] = v; } }
 
 void *pfa_wregion_open(int V, int E, const int *eu, const int *ev, const int64_t *vw, const int *cover, uint64_t seed, int kmin, int kmax,
@@ -655,6 +675,7 @@ void *pfa_wregion_open(int V, int E, const int *eu, const int *ev, const int64_t
     WReg *G = calloc(1, sizeof *G);
     G->alt = alt; G->kick = kick;
     if (queue) { G->dq = malloc((V + 1) * sizeof(int)); G->indq = calloc(V + 1, 1); }
+    if (queue && kick) { G->nin = malloc((V + 1) * sizeof(int)); G->win = malloc((V + 1) * sizeof(int64_t)); }
     G->V = V; G->vw = vw; G->kmin = kmin; G->kmax = kmax; G->rng = (seed << 1) | 1;
     G->off = calloc(V + 1, sizeof(int)); G->nbr = malloc((2L * E + 1) * sizeof(int));
     for (int e = 0; e < E; e++) { G->off[eu[e] + 1]++; G->off[ev[e] + 1]++; }
@@ -670,6 +691,7 @@ void *pfa_wregion_open(int V, int E, const int *eu, const int *ev, const int64_t
     for (int v = 0; v < V; v++) { G->in[v] = !cover[v]; G->cur += G->in[v] ? vw[v] : 0; G->best_out[v] = cover[v] != 0; }
     G->best = G->cur;
     for (int v = 0; v < V; v++) G->tot += vw[v];
+    wreg_count(G);
     G->work = (uint64_t)V * 4 * MEM_LINE + (uint64_t)E * 6 * (MEM_SEQ + MEM_LINE);
     return G;
 }
@@ -681,7 +703,7 @@ static void wregion_solve(WReg *G);
 // The apply of a region's new set: each changed vertex journalled under a kick; on a gain its neighbours queued.
 static void wreg_set(WReg *G, int y, char v, int gain) {
     if (G->kicked) wreg_note(G, y);
-    G->in[y] = v;
+    wreg_in(G, y, v);
     if (G->dq && gain) for (int j = G->off[y]; j < G->off[y + 1]; j++) wreg_push(G, G->nbr[j]);
 }
 
@@ -722,30 +744,34 @@ static void wregion_step(WReg *G) {
     if (!G->kick || !G->dq || G->ndq > 0) { wregion_solve(G); return; }
     wreg_write(G);
     if (G->kicked && G->cur < G->before) {
-        for (int t = G->nj - 1; t >= 0; t--) G->in[G->jv[t]] = G->jold[t];
+        for (int t = G->nj - 1; t >= 0; t--) wreg_in(G, G->jv[t], G->jold[t]);
         G->cur = G->before; G->work += (uint64_t)G->nj * 2 * MEM_LINE;
     }
     G->nj = 0; G->kicked = 1; G->before = G->cur;
     int r = -1;
     for (int t = 0; t < WREG_DRAWS && r < 0; t++) { int v = rng_below(&G->rng, G->V); if (!G->in[v]) r = v; }
     if (r < 0) return;
-    wreg_note(G, r); G->in[r] = 1; G->cur += G->vw[r];
+    wreg_note(G, r); wreg_in(G, r, 1); G->cur += G->vw[r];
     for (int i = G->off[r]; i < G->off[r + 1]; i++) {
         int y = G->nbr[i];
         wreg_push(G, y);
         if (!G->in[y]) continue;
-        wreg_note(G, y); G->in[y] = 0; G->cur -= G->vw[y];
+        wreg_note(G, y); wreg_in(G, y, 0); G->cur -= G->vw[y];
         for (int j = G->off[y]; j < G->off[y + 1]; j++) wreg_push(G, G->nbr[j]);
         G->work += (uint64_t)(G->off[y + 1] - G->off[y]) * (MEM_SEQ + MEM_LINE);
     }
     G->work += (uint64_t)(G->off[r + 1] - G->off[r]) * (MEM_SEQ + 2 * MEM_LINE);
 }
 
-// One region solve: the root the queue's next vertex outside I, else a random one (the first of WREG_DRAWS draws outside
-// I, else the last drawn).
+// One region solve: the root the queue's next vertex outside I (with the kick, one of the roots above; none ends the
+// step), else a random one (the first of WREG_DRAWS draws outside I, else the last drawn).
 static void wregion_solve(WReg *G) {
     int k = G->kmin + rng_below(&G->rng, G->kmax - G->kmin + 1), cap = 1 << k, r = -1;
-    while (G->dq && G->ndq > 0 && r < 0) { int v = G->dq[--G->ndq]; G->indq[v] = 0; if (!G->in[v]) r = v; }
+    while (G->dq && G->ndq > 0 && r < 0) {
+        int v = G->dq[--G->ndq]; G->indq[v] = 0; G->work += MEM_LINE;
+        if (!G->in[v] && (!G->nin || G->nin[v] <= 1 || G->win[v] < G->vw[v])) r = v;
+    }
+    if (r < 0 && G->nin) return;
     if (r < 0) for (int t = 0; t < WREG_DRAWS; t++) { r = rng_below(&G->rng, G->V); if (!G->in[r]) break; }
     int s = ++G->stamp, n = 0, qh = 0;
     uint64_t trav = 0;
@@ -837,6 +863,7 @@ int pfa_wregion_take(void *h, const int *cover) {
     G->work += (uint64_t)G->V * MEM_SEQ;
     if (s <= G->best) return 0;
     for (int v = 0; v < G->V; v++) { G->in[v] = !cover[v]; G->best_out[v] = cover[v] != 0; }
+    wreg_count(G);
     G->cur = G->best = s; G->kicked = 0; G->nj = 0; G->stale = 0;   // the journal belongs to the state replaced
     return 1;
 }
@@ -846,5 +873,5 @@ uint64_t pfa_wregion_counted(const void *h) { return ((const WReg *)h)->work; }
 void pfa_wregion_close(void *h) {
     WReg *G = h;
     free(G->off); free(G->nbr); free(G->in); free(G->col); free(G->loc); free(G->mark); free(G->best_out); free(G->R); free(G->q);
-    free(G->lside); free(G->lin); free(G->loff); free(G->lw); free(G->ladj); free(G->dq); free(G->indq); free(G->jv); free(G->jold); wflow_free(&G->F); free(G);
+    free(G->lside); free(G->lin); free(G->loff); free(G->lw); free(G->ladj); free(G->dq); free(G->indq); free(G->jv); free(G->jold); free(G->nin); free(G->win); wflow_free(&G->F); free(G);
 }
