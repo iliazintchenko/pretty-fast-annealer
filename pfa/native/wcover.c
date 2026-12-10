@@ -645,7 +645,7 @@ typedef struct {
     int V, *off, *nbr, kmin, kmax, alt;
     const int64_t *vw;
     char *in, *col, *lside, *lin; int *loc, *mark, stamp, *R, *q, *loff, *ladj; int64_t *lw;
-    int64_t cur, best, tot; int *best_out;
+    int64_t cur, best, tot; int *best_out, stale;   // stale: I is the best and best_out not yet written
     uint64_t rng, work, steps, gains;
     int *dq, ndq; char *indq;        // with the queue: roots near a gain, not yet visited
     int kick, kicked, *jv, nj, jcap; char *jold; int64_t before;   // the kick: the journal since it, the weight before it
@@ -655,6 +655,12 @@ typedef struct {
 static void wreg_note(WReg *G, int v) {
     if (G->nj == G->jcap) { G->jcap = 2 * G->jcap + 64; G->jv = realloc(G->jv, G->jcap * sizeof(int)); G->jold = realloc(G->jold, G->jcap); }
     G->jv[G->nj] = v; G->jold[G->nj++] = G->in[v];
+}
+
+static void wreg_write(WReg *G) {   // best_out from I, when stale
+    if (!G->stale) return;
+    for (int v = 0; v < G->V; v++) G->best_out[v] = !G->in[v];
+    G->stale = 0; G->work += (uint64_t)G->V * MEM_SEQ;
 }
 
 static void wreg_push(WReg *G, int v) { if (!G->indq[v]) { G->indq[v] = 1; G->dq[G->ndq++] = v; } }
@@ -690,6 +696,7 @@ static void wregion_solve(WReg *G);
 // neighbours and its own queued.
 static void wregion_step(WReg *G) {
     if (!G->kick || !G->dq || G->ndq > 0) { wregion_solve(G); return; }
+    wreg_write(G);
     if (G->kicked && G->cur < G->before) {
         for (int t = G->nj - 1; t >= 0; t--) G->in[G->jv[t]] = G->jold[t];
         G->cur = G->before; G->work += (uint64_t)G->nj * 2 * MEM_LINE;
@@ -788,16 +795,16 @@ int64_t pfa_wregion_slice(void *h, uint64_t work) {
     uint64_t w0 = G->work;
     do {
         wregion_step(G);
-        if (G->cur > G->best) {
-            G->best = G->cur;
-            for (int v = 0; v < G->V; v++) G->best_out[v] = !G->in[v];
-            G->work += (uint64_t)G->V * MEM_SEQ;
-        }
+        if (G->cur > G->best) { G->best = G->cur; G->stale = 1; }   // written when a kick leaves it or when read
     } while (G->work - w0 < work);
     return G->tot - G->best;
 }
 
-void pfa_wregion_best(void *h, int *cover) { WReg *G = h; memcpy(cover, G->best_out, G->V * sizeof(int)); }
+void pfa_wregion_best(void *h, int *cover) {
+    WReg *G = h;
+    wreg_write(G);
+    memcpy(cover, G->best_out, G->V * sizeof(int));
+}
 
 // The hand-over: a lighter cover replaces the state. Declined (0) when not lighter than the best.
 int pfa_wregion_take(void *h, const int *cover) {
@@ -806,7 +813,7 @@ int pfa_wregion_take(void *h, const int *cover) {
     G->work += (uint64_t)G->V * MEM_SEQ;
     if (s <= G->best) return 0;
     for (int v = 0; v < G->V; v++) { G->in[v] = !cover[v]; G->best_out[v] = cover[v] != 0; }
-    G->cur = G->best = s; G->kicked = 0; G->nj = 0;   // the journal belongs to the state replaced
+    G->cur = G->best = s; G->kicked = 0; G->nj = 0; G->stale = 0;   // the journal belongs to the state replaced
     return 1;
 }
 

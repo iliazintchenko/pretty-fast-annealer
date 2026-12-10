@@ -6317,6 +6317,7 @@ COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted
 COVER_POOL_SHARE = 0.25 # the upper gate: the tree only when its 2L - 1 openings fit this share of the budget
 COVER_POOL_LEAF = 65536 # the fit: L grows (doubling, up to COVER_POOL_MAX) while each leaf keeps this much counted work
 COVER_POOL_MAX = 32     # per vertex of the graph searched; 0: L is COVER_POOL
+WCOVER_POOL = 2         # with vertex weights, L before the fit (the fit doubles it as above)
 
 
 def _cover_tree_step(V, E):
@@ -6949,9 +6950,11 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     """_cover with vertex weights vw: the loop over the weighted exchange and the weighted region
     move (wcover.c), from the weighted greedy cover or start; the size is the cover's weight. Returns (weight, cover)."""
     E = len(eu)
-    greedy = np.empty(V, dtype=np.int32)
-    _lib.pfa_wcover_greedy(V, E, eu, ev, vw, greedy)
-    first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
+    if start is None:
+        first = np.empty(V, dtype=np.int32)
+        _lib.pfa_wcover_greedy(V, E, eu, ev, vw, first)
+    else:
+        first = np.ascontiguousarray(start, dtype=np.int32)
     inc, w, best, st = first.copy(), np.ones(E, dtype=np.uint64), np.empty(V, dtype=np.int32), np.zeros(10)
     g = np.random.default_rng(seed)
     run = _lib.pfa_wcover_open(V, E, eu, ev, vw, inc, w, int(target), int(g.integers(1, 2**63)), best)
@@ -6991,21 +6994,21 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
 
 
 def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None):
-    """cover()'s search as a tree of exact merges (COVER_POOL = L, a power of two, at least 2), called between
-    _search's gates. The fit: L doubles, up to COVER_POOL_MAX, while each leaf would keep COVER_POOL_LEAF counted work
-    per vertex. The budget B is _cover's (num_steps times one exchange step's work at the greedy cover). Leaves: L
-    runs of _cover from the greedy cover, seeds drawn in turn, B / 2L counted work each. Then d = log2 L levels: members
-    paired in order (1-2, 3-4, ...), each pair crossed by pfa_combine (the parents' common vertices plus a maximum
-    independent set of their symmetric difference, never larger than either parent) and _cover run from the child for
-    (B / 2d) / (the level's merges); the runs' bests form the next level, up to the root. The best is then merged with each of the 2L - 2 members below the root, in tree order, by _cover_back.
+    """cover()'s search as a tree of exact merges (COVER_POOL = L, a power of two, at least 2; WCOVER_POOL with
+    weights), called between _search's gates. The fit: L doubles, up to COVER_POOL_MAX, while each leaf would keep
+    COVER_POOL_LEAF counted work per vertex. The budget B is _cover's (num_steps times one exchange step's work at the
+    greedy cover). Leaves: L runs of _cover from the greedy cover, seeds drawn in turn, B / 2L counted work each.
+    Then d = log2 L levels: members paired in order (1-2, 3-4, ...), each pair crossed by pfa_combine (the parents'
+    common vertices plus a maximum independent set of their symmetric difference, never larger than either parent)
+    and _cover run from the child for (B / 2d) / (the level's merges); the runs' bests form the next level, up to the root. The best is then merged with each of the 2L - 2 members below the root, in tree order, by _cover_back.
     All runs' and crossovers' work, and the opening of the run that measures B, is counted in "spent" but not deducted
     from the runs' budgets; greedy covers and pfa_combine_open are counted nowhere, so the tree spends somewhat more than
     B. A cover of size target or smaller returns at once. books, when given, gets "pool" (L, B, the leaves' sizes, per
     merge the parents' sizes, the child's, the run's best and the level, and the size after the
     back sweep as "back") and "spent". Returns the best cover seen."""
     E = len(eu)
-    P = int(COVER_POOL)
-    assert P >= 2 and P & (P - 1) == 0, "COVER_POOL: a power of two, 2 or more"
+    P = int(COVER_POOL if vw is None else WCOVER_POOL)
+    assert P >= 2 and P & (P - 1) == 0, "COVER_POOL, WCOVER_POOL: a power of two, 2 or more"
     g = np.random.default_rng(seed)
     greedy, w = np.empty(V, dtype=np.int32), np.ones(E, dtype=np.uint64)
     best0, low0 = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
@@ -7042,7 +7045,7 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None):
         return target > 0 and best[0][0] <= target
     level = []
     for _ in range(P):
-        size, x, s = one(None, budget // (2 * P))
+        size, x, s = one(greedy.copy(), budget // (2 * P))
         spent += s
         level.append((size, x))
         if reached():
