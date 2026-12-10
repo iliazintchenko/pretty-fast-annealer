@@ -221,7 +221,7 @@ _lib.pfa_gtsp_ils_close.restype = None
 _lib.pfa_gtsp_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_gtsp_ils.restype = ctypes.c_double
 _lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int,
-                             ctypes.c_double, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long)]
+                             ctypes.c_double, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long), ctypes.c_double]
 _lib.pfa_sop_ils.restype = ctypes.c_double
 _lib.pfa_sdvrp_rr.argtypes = [ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
                                ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_uint64,
@@ -564,7 +564,7 @@ _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], 
 # by size, the reductions
 _bind("kd", ("open", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
-      ("best", [ctypes.c_void_p, _i32]),
+      ("best", [ctypes.c_void_p, _i32]), ("deadline", [ctypes.c_void_p, ctypes.c_double]),
       ("reduce", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
 # minimum (weighted) connected dominating set (cds.c): the walk holding D connected, the graph's cut vertices
 _bind("cds", ("open", [_I, _i64, _i32, _f64, _i32, ctypes.c_uint64], _V), ("close", [_V]),
@@ -1443,10 +1443,11 @@ def _lp_dives(node, ub, found, rng):
             path = path + (kids[int(rng.choice(len(kids), p=w / w.sum()))],)
 
 
-def _tree_move(node, ub, work, scale, own, done=None, draw=None):
-    """_lp_tree as a loop move (cut): each slice resumes the search until its LP work times scale reaches the slice;
-    ub(best) gives the pruning bound from the run's best; draw: _lp_tree's rng (its random dives). done() is called
-    when the tree is searched whole; once the search ends the move is stalled and takes each slice whole at once."""
+def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None):
+    """_lp_tree as a loop move (cut): each slice resumes the search until its LP work times scale reaches the slice, or
+    end() (read after each node) is true; ub(best) gives the pruning bound from the run's best; draw: _lp_tree's rng
+    (its random dives). done() is called when the tree is searched whole; once the search ends the move is stalled and
+    takes each slice whole at once."""
     st = {"be": np.inf, "bx": None, "gen": None}
 
     def found(e, x):
@@ -1466,6 +1467,8 @@ def _tree_move(node, ub, work, scale, own, done=None, draw=None):
                 st["end"] = True
                 if done is not None and whole.value:
                     done()
+            if end is not None and end():
+                break
         w = max(1, left if st.get("end") else int((work() - w0) * scale))
         return (st["be"], st["bx"], w) if st["be"] < e else (e, x, w)
     return _Move(go, cut=True, stalled=lambda: st.get("end", False), own=lambda: own[0])
@@ -3936,8 +3939,8 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     that may), descended. Both run in the loop's lanes: a new lane, opened when the newest stalls, works from a best of
     its own (from an unbiased walk, again after KICK_LANE_STALL pulls without a lower one), and its new best is the run's
     when lower. num_steps is the budget in pulls;
-    cpu_limit > 0 also ends the run after the pull that passes that many seconds of process CPU. Returns the path
-    (int64).
+    cpu_limit > 0 also ends the run after that many seconds of process CPU (read every 16 kicks). Returns the
+    path (int64).
     """
     t0 = time.process_time()
     C = np.array(matrix, dtype=np.float64)
@@ -3996,7 +3999,7 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     def descend(t, kicks, rng):
         L = length(t)
         return _lib.pfa_sop_ils(n, W.ravel(), K, out, inn, ps, pv, ss, sv, t, L, kicks, SOP_TEMP * L / n,
-                                int(rng.integers(1, 2**63)), ctypes.byref(work))
+                                int(rng.integers(1, 2**63)), ctypes.byref(work), t0 + cpu_limit if cpu_limit > 0 else 0.0)
 
     best = walk(rng)
     energy = descend(best, 0, rng)
@@ -4572,6 +4575,7 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     tw = np.zeros((n + k, 3)); tw[:, 1] = float(duration); tw[:n, 2] = s
     problem = _Routes(pts, dem, int(demands.sum()) + 1, 0, tw, restarts=num_steps, copies=m, ils=True,
                       trips=(n - 1, int(capacity)))
+    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
@@ -4621,6 +4625,7 @@ def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     problem = _Routes(points, demands.astype(np.int64), int(capacity), 0, tw, restarts=num_steps,
                       copies=int(vehicles), ils=True, cum=True)
     problem.par[4], problem.long = 0.0, False   # no route exchange; the iterated local search a move of its own
+    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng,
            end=_end(cpu_limit, t0))
@@ -4680,6 +4685,7 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     near = np.argsort(problem.D[0, 1:n])[:problem.K]   # the depot's copies: the customers nearest the depot
     near = np.concatenate([near, np.repeat(near[-1:], problem.K - len(near))])
     problem.nn = np.concatenate([_charge_candidates(pts[:-2], n - 1, k, problem.K), near, near]).astype(np.int32)
+    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
@@ -5363,6 +5369,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
         p = site(S)
         _lib.pfa_route_types(p.cq.ctypes.data, p.cf.ctypes.data, None)
         _lib.pfa_route_depots(p.cdep.ctypes.data, p.dk.ctypes.data, len(S), p.demand.ctypes.data)
+        _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
         try:
             _lib.pfa_route_loop(p.nc, p.m, p.x, p.y, rm, p.demand, p.Q, p.lam, p.K, p.nn, restarts, int(rng.integers(1, 2**63)),
                                 WALK_SHARE, p.P, p.pool, p.plen, p.cnt, None, ROUTE_REPAIR, None, ROUTE_SECOND, p.par, p.st,
@@ -5370,6 +5377,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
         finally:
             _lib.pfa_route_types(None, None, None)
             _lib.pfa_route_depots(None, None, 0, None)
+            _lib.pfa_route_deadline(0.0)
         spent[0] += restarts
 
     def best_of(S):   # (cost, routes as (depot, customers)) of S's least pool member within the depots' capacities
@@ -6923,6 +6931,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
 
         def lane(i):   # a walk of its own seed
             h = _lib.pfa_kd_open(nk, kb, koff, kadj, int(g.integers(1, 2**63)))
+            _lib.pfa_kd_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0)
             return _lane("kd", hs, owns, h, kbest)
 
         log = {}
@@ -6997,6 +7006,7 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
 
         def lane(i):   # a walk of its own seed
             h = _lib.pfa_kd_open(nk, kk, koff, kadj, int(g.integers(1, 2**63)))
+            _lib.pfa_kd_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0)
             return _lane("kd", hs, owns, h, kbest)
 
         log = {}
@@ -10091,7 +10101,7 @@ def _take(p, c, rest, put):
     return rest
 
 
-def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False):
+def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     """Gilmore and Gomory's LP by column generation: rows the sizes sz (ascending, demands d), columns the patterns
     (counts that fit a bin). Its dual (a price per size, every pattern priced at most 1, the demands' price maximised) is
     solved by a simplex on a dictionary over the prices: from the slack basis of the singletons and first fit decreasing's
@@ -10106,7 +10116,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False):
     stood before the dive. At most `rounds` pricing rounds in all and, with stop, until that process time. Bins are
     kept as (pattern, count); out(bins) -> (bins used, the state) completes a dive's bins (the rest by first fit
     decreasing). once: first fit decreasing's distinct patterns enter the dictionary once each (else one row a bin).
-    Returns (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work; None for the last three
+    end: the process time at which a tree node's solve stops (None: none). Returns (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work; None for the last three
     when the knapsack table would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
@@ -10225,7 +10235,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False):
     pats = {}   # the tree's patterns by their bytes
 
     def node(path):   # the tree's node (_lp_tree): the patterns of `path` fixed (a bin each, cut to what is left)
-        left[0], lim[0] = rounds, None
+        left[0], lim[0] = rounds, end
         if not path and root:   # the root's first solve: its dictionary as the LP left it, before the dive
             st.update(root); root.clear()
         res, fixed = d.copy(), []
@@ -10380,7 +10390,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
             else: loads.append(int(wf[i])); bin_of[i] = len(loads) - 1
         return int(bin_of.max()) + 1, bin_of
 
-    lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed), pack)
+    lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed), pack,
+                                     end=t0 + cpu_limit if cpu_limit > 0 else None)
     if dive is not None: dive = dive[1]
     if target is None: goal = float(max(bound, int(np.ceil(lp - 1e-6))))
     tree = node is not None
@@ -10391,7 +10402,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         if not tree: return mv
         if k: return [_idle(mv[0])] + mv
         return [_tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, tree_own,
-                           draw=np.random.default_rng(int(seed)))] + mv
+                           draw=np.random.default_rng(int(seed)), end=_end(cpu_limit, t0))] + mv
 
     def walk(k):   # a walk of seed + k * 2^32: the tabu search and the fold
         h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0), int(goal), BIN_PACK)
@@ -10473,7 +10484,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
         return sum(c for _, c in g), g
 
     lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed), out,
-                                     once=True)
+                                     once=True, end=t0 + cpu_limit if cpu_limit > 0 else None)
     best = [dive if dive is not None else out([])]
     goal = max(bound, int(np.ceil(lp - 1e-6))) if target is None else int(target)
     nodes = 0
@@ -11356,7 +11367,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
                 ban[0] = np.flatnonzero(rc > b - 1 - lb + tol).astype(np.int32)
             return b
         return [_tree_move(node, ub, lambda: _lib.pfa_splp_work(hl), SETPART_UNIT / SETPART_LP_UNIT, tree_own,
-                           done=lambda: proven.__setitem__(0, True))]
+                           done=lambda: proven.__setitem__(0, True), end=_end(cpu_limit, t0))]
 
     def lane(k):   # the walk; beside lane 0's the tree, an idle move in the others
         mv = walk(k)
@@ -12975,6 +12986,7 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     if total == 0:
         return single
     t0 = time.process_time()
+    from scipy.sparse.csgraph import connected_components   # _one_tree's, loaded inside the limit, not after the search
     u0, v0, kept = _simple_edges(E, W)
     m = len(kept)
     m1, i32, mm = max(m, 1), np.int32, ctypes.c_int()

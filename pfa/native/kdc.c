@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "common.c"
 
 #define KD_TABU 7
 #define KD_SAMPLE 64
@@ -32,6 +33,7 @@
 #define KD_BITS 30000
 #define KD_DRAWS 4
 #define KD_POOL 8
+#define KD_TICK 256
 
 typedef struct {
     int V, nc, na, ns, nbest, dmin;   // dmin: the least degree
@@ -46,6 +48,7 @@ typedef struct {
     int64_t *tabu;
     uint32_t *mark, stamp;
     uint64_t rng, work, step, last, restarts, stall;
+    double cpu_end;   // process CPU seconds at which a slice ends (read every KD_TICK steps); 0: none
 } KDC;
 
 static int kd_adj(KDC *R, int u, int v) {
@@ -210,11 +213,14 @@ void pfa_kd_close(void *p) {
 
 uint64_t pfa_kd_work(void *p) { return ((KDC *)p)->work; }
 
-// steps until `left` more work is counted; returns V less the best set's size
+void pfa_kd_deadline(void *p, double cpu_end) { ((KDC *)p)->cpu_end = cpu_end; }
+
+// steps until `left` more work is counted or the deadline (pfa_kd_deadline); returns V less the best set's size
 int64_t pfa_kd_slice(void *p, uint64_t left) {
     KDC *R = p;
     uint64_t end = R->work + left;
     while (R->work < end) {
+        if (R->cpu_end > 0 && R->step % KD_TICK == KD_TICK - 1 && cpu_now() >= R->cpu_end) break;
         R->step++;
         if (R->step - R->last > R->stall) kd_restart(R);
         kd_sets(R);

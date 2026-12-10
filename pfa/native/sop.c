@@ -9,6 +9,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "common.c"
+
+#define SOP_TICK 16   // kicks between two reads of the CPU deadline
 
 typedef struct { const SopFeas *F; const int *t, *pos; } SopScan;   // the or-opt scan's pricer: precedences, plain length
 
@@ -113,9 +116,10 @@ static double sop_deep(int n, const double *C, int K, const int *out, const int 
 // and swapped, redrawn up to 100 times while infeasible), descended, kept when not longer or else with probability
 // exp(-rise / temp) (temp > 0), each new best of the walk deepened (sop_deep), the walk's best returned in t_io;
 // kicks = 0: one deep descent of t_io. ps, pv: immediate predecessors; ss, sv: immediate successors. out, in: n x K
-// by C ascending. work: added to.
+// by C ascending. work: added to. cpu_end > 0: the kicks end once the process CPU reaches it (read every SOP_TICK).
 double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in, const int *ps, const int *pv,
-                   const int *ss, const int *sv, int *t_io, double L, int kicks, double temp, uint64_t seed, long *work) {
+                   const int *ss, const int *sv, int *t_io, double L, int kicks, double temp, uint64_t seed, long *work,
+                   double cpu_end) {
     SopFeas F = {ps, pv, ss, sv};
     int *t = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n), *queue = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
     int *pos0 = malloc(sizeof(int) * n), *bt = malloc(sizeof(int) * n);
@@ -127,6 +131,7 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
     double Lb = L;
     memcpy(bt, t_io, sizeof(int) * n);
     for (int it = 0; it < kicks && n >= 5; it++) {
+        if (cpu_end > 0 && it % SOP_TICK == 0 && cpu_now() >= cpu_end) break;
         memcpy(t, t_io, sizeof(int) * n); memcpy(pos, pos0, sizeof(int) * n);
         int ok = 0;
         for (int tries = 0; tries < 100 && !ok; tries++) {   // positions 1 .. n - 2 movable: p0 < p1 < p2 <= n - 1
