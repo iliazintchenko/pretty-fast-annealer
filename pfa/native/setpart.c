@@ -404,7 +404,7 @@ static int spl_solve(SpLP *L, clock_t end) {   // 0 optimal, 1 out of time, 2 in
 }
 
 // the basis grown by the cut row of the columns marked mk[j] == tag, its slack basic: the new row of B^-1 is minus
-// the sum of the rows of the members in the basis, its new column the unit vector
+// the sum of the rows of the members in the basis, its new column the unit vector, its price 0 (its slack costs 0)
 static void spl_grow(SpLP *L, int tag) {
     int m = L->m; int32_t *head = L->head; double *X = L->Binv;
     for (int r = m - 1; r > 0; r--) { memmove(X + (int64_t)r * (m + 1), X + (int64_t)r * m, sizeof(double) * m); }
@@ -418,7 +418,7 @@ static void spl_grow(SpLP *L, int tag) {
         const double *R = X + (int64_t)r * (m + 1);
         for (int t = 0; t < m; t++) N[t] -= R[t];
     }
-    head[m] = L->n + m; L->pos[L->n + m] = m;
+    head[m] = L->n + m; L->pos[L->n + m] = m; L->y[m] = 0;
     L->work += 2 * (int64_t)m * m;
 }
 

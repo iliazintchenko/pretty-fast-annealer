@@ -1,5 +1,8 @@
 """setpartition(): against brute force on small random instances with a planted partition, determinism, refusals."""
 import itertools
+import os
+import subprocess
+import sys
 
 import numpy as np
 
@@ -45,6 +48,25 @@ a = pfa.setpartition(rows, cost, num_steps=20_000_000, seed=9)
 b = pfa.setpartition(rows, cost, num_steps=20_000_000, seed=9)
 assert a[0] > 0 and a[0] == b[0] and np.array_equal(a[1], b[1])
 print("200 rows: a partition; a run is a function of the seed and the budget")
+# the same run whatever the C heap held: fresh processes with malloc's memory filled (glibc MALLOC_PERTURB_, macOS
+# MallocScribble), on an instance whose LP takes cuts; the result and the books compared
+run = """
+import numpy as np, pfa
+r = np.random.default_rng(3); m = 60; perm = r.permutation(m); cols, i = [], 0
+while i < m:
+    s = int(r.integers(1, 5)); cols.append(perm[i:i + s]); i += s
+cols += [r.choice(m, int(r.integers(1, 6)), replace=False) for _ in range(600 - len(cols))]
+rows = [[j for j, c in enumerate(cols) if q in c] for q in range(m)]
+b = {}; c, x = pfa.setpartition(rows, r.integers(1, 100, len(cols)), num_steps=2_000_000, seed=60, books=b)
+assert b["lp"][2] > 0
+print(c, x.tolist(), b["lp"], b["dive"], b["spent"], b["log"], b["lanes"], b["proven"])
+"""
+root = os.path.dirname(os.path.dirname(os.path.abspath(pfa.__file__)))
+outs = {subprocess.run([sys.executable, "-c", run], env=dict(os.environ, PYTHONPATH=root, **e), cwd=root, check=True,
+                       capture_output=True, text=True).stdout
+        for e in [{}] + [{"MALLOC_PERTURB_": str(p), "MallocScribble": "1"} for p in (1, 3, 5, 7)]}
+assert len(outs) == 1, outs
+print("60 rows with cuts: the same run and books with the heap filled")
 assert pfa.setpartition([[0, 2], [0, 1], [1, 2]], [1, 1, 1], num_steps=100_000) == (-1, None)   # an odd cycle
 c, x = pfa.setpartition([[0], [0, 1], [2]], [4, 1, 2], num_steps=100_000)
 assert c == 6 and x.tolist() == [1, 0, 1]
