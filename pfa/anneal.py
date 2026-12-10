@@ -426,8 +426,6 @@ _lib.pfa_wcover_open.restype = ctypes.c_void_p
 _lib.pfa_wcover_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64, _f64]
 _lib.pfa_wcover_slice.restype = ctypes.c_int64
 _lib.pfa_wcover_close.argtypes = [ctypes.c_void_p]
-_lib.pfa_wcover_take.argtypes = [ctypes.c_void_p, _i32]
-_lib.pfa_wcover_take.restype = ctypes.c_int
 _lib.pfa_wcover_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_wcover_counted.restype = ctypes.c_uint64
 _lib.pfa_wcover_step_work.argtypes = [ctypes.c_void_p]
@@ -6939,6 +6937,7 @@ WCOVER_ALT = 1      # the weighted region's sides: 1, I and the rest (a vertex o
                     # 0, any two-colouring grown by breadth-first search
 WCOVER_RKMIN, WCOVER_RKMAX = 1, 4   # the weighted region's scales 2^k, k uniform in [RKMIN, RKMAX]
 WCOVER_KICK = 1     # 1: with the queue, when it empties, the last kick undone if it lost weight and a vertex outside I forced in
+WCOVER_LEAD = 16    # the weighted exchange runs first, for 1 / LEAD of a run's budget; the region move the rest
 WCOVER_QUEUE = 1    # 1: the weighted region's roots first from the neighbours of vertices a gain changed; 0: random roots
 COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S taken, the bipartite rest solved exactly, kept
                              # when larger) only when the odd cycle transversal X holds at most this share of the searched graph
@@ -7013,8 +7012,9 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
 
 
 def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=()):
-    """_cover with vertex weights vw: the loop over the weighted exchange and the weighted region
-    move (wcover.c), from the weighted greedy cover or start; the size is the cover's weight. Returns (weight, cover)."""
+    """_cover with vertex weights vw: from the weighted greedy cover or start, the weighted exchange for 1 / WCOVER_LEAD
+    of the budget, then the loop over the weighted region move (wcover.c) from the exchange's best; the size is the
+    cover's weight. Returns (weight, cover)."""
     E = len(eu)
     if start is None:
         first = np.empty(V, dtype=np.int32)
@@ -7024,37 +7024,34 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     inc, w, best, st = first.copy(), np.ones(E, dtype=np.uint64), np.empty(V, dtype=np.int32), np.zeros(10)
     g = np.random.default_rng(seed)
     run = _lib.pfa_wcover_open(V, E, eu, ev, vw, inc, w, int(target), int(g.integers(1, 2**63)), best)
-    budget = int(num_steps) * _lib.pfa_wcover_step_work(run) if budget is None else int(budget)
-
-    def kernel(counted, slice_, take, best_of):
-        def step(size, x, rng, left):
-            w0 = counted()
-            b = slice_(int(left))
-            work = counted() - w0
-            return (int(b), best_of(), work) if b < size else (size, x, work)
-
-        def taken(size, x, rng):
-            w0 = counted()
-            t = take(x)
-            return t, counted() - w0
-        return _Move(step, take=taken, cut=True)
-    moves = [kernel(lambda: _lib.pfa_wcover_counted(run), lambda left: _lib.pfa_wcover_slice(run, 1 << 62, left, st),
-                    lambda x: _lib.pfa_wcover_take(run, x), best.copy)]
-    rbest = np.empty(V, dtype=np.int32)
-    region = _lib.pfa_wregion_open(V, E, eu, ev, vw, first, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
-                                   int(WCOVER_ALT), int(WCOVER_QUEUE), int(WCOVER_KICK))
-
-    def region_best():
-        _lib.pfa_wregion_best(region, rbest)
-        return rbest.copy()
-    moves.append(kernel(lambda: _lib.pfa_wregion_counted(region), lambda left: _lib.pfa_wregion_slice(region, left),
-                        lambda x: _lib.pfa_wregion_take(region, x), region_best))
     try:
-        moves += list(extra)
-        size, x = _drive((int(vw[first != 0].sum()), first, _lib.pfa_wcover_counted(run) + _lib.pfa_wregion_counted(region)),
-                         moves, budget, None, target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
+        budget = int(num_steps) * _lib.pfa_wcover_step_work(run) if budget is None else int(budget)
+        _lib.pfa_wcover_slice(run, 1 << 62, budget // WCOVER_LEAD, st)
+        spent = int(_lib.pfa_wcover_counted(run))
     finally:
         _lib.pfa_wcover_close(run)
+    rbest = np.empty(V, dtype=np.int32)
+    region = _lib.pfa_wregion_open(V, E, eu, ev, vw, best, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
+                                   int(WCOVER_ALT), int(WCOVER_QUEUE), int(WCOVER_KICK))
+
+    def step(size, x, rng, left):
+        w0 = _lib.pfa_wregion_counted(region)
+        b = _lib.pfa_wregion_slice(region, int(left))
+        work = _lib.pfa_wregion_counted(region) - w0
+        if b >= size:
+            return size, x, work
+        _lib.pfa_wregion_best(region, rbest)
+        return int(b), rbest.copy(), work
+
+    def taken(size, x, rng):
+        w0 = _lib.pfa_wregion_counted(region)
+        t = _lib.pfa_wregion_take(region, x)
+        return t, _lib.pfa_wregion_counted(region) - w0
+    try:
+        size, x = _drive((int(vw[best != 0].sum()), best, spent + _lib.pfa_wregion_counted(region)),
+                         [_Move(step, take=taken, cut=True)] + list(extra), budget, None,
+                         target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
+    finally:
         _lib.pfa_wregion_close(region)
     return int(size), np.asarray(x, dtype=np.int32)
 

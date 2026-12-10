@@ -184,22 +184,6 @@ int64_t pfa_wcover_slice(WCovRun *R, long max_steps, uint64_t work, double *stat
 
 void pfa_wcover_close(WCovRun *R) { cov_free(&R->S); free(R->added); free(R); }
 
-// The hand-over: a lighter cover replaces the state (weights, stamps, step and generator kept). Declined (0) when not
-// lighter than the run's best.
-int pfa_wcover_take(WCovRun *R, const int *cover) {
-    Cov *S = &R->S; int64_t wt = 0;
-    for (int v = 0; v < S->V; v++) if (cover[v]) wt += R->vw[v];
-    R->work += (uint64_t)S->V * MEM_SEQ;
-    if (wt >= R->best) return 0;
-    for (int v = 0; v < S->V; v++) { S->inc[v] = cover[v] != 0; S->conf[v] = 1; }
-    S->tabu = -1; R->na = 0;
-    cov_rescore(S);
-    R->work += 8 * MEM_SEQ * (uint64_t)S->V + (uint64_t)S->E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);
-    R->wc = wt; R->best = wt; R->best_step = S->step; memcpy(R->best_out, S->inc, S->V * sizeof(int));
-    R->done = 0;
-    return 1;
-}
-
 uint64_t pfa_wcover_counted(const WCovRun *R) { return R->work; }
 uint64_t pfa_wcover_step_work(const WCovRun *R) { return pfa_cover_step_work((const CovRun *)&R->S) ; }
 
