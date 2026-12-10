@@ -575,10 +575,10 @@ _bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64
                       ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32, ctypes.c_int64], ctypes.c_int))
-_bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64], ctypes.c_void_p),
+_bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64, _I, _I, _I], ctypes.c_void_p),
       ("work", [_V], ctypes.c_int64), ("node", [_V, _i64, _I, _i32, _I, _i32, _D, ctypes.c_int64, _f64], _D),
       ("close", [ctypes.c_void_p]), ("root", [ctypes.c_void_p, _i64, _D, _f64], _D),
-      ("dive", [ctypes.c_void_p, _I, ctypes.c_uint64, _D, _i32], _I), ("prices", [ctypes.c_void_p, _f64]))
+      ("dive", [ctypes.c_void_p, _I, ctypes.c_uint64, _D, _i32], _I), ("rc", [ctypes.c_void_p, _i64, _f64]))
 # two-dimensional bin packing (binpack2d.c on perm.c): a walk of skyline decodes of an order in K bins, items left out weighted
 _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("place", [_V, _i32, _I, _i32], _I))
@@ -10897,6 +10897,9 @@ SETPART_DIVE_TOP = 3   # among this many largest
 SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives end by this share of it
 SETPART_LP_ROWS = 2000   # the LP (a dense basis inverse) up to this many rows
 SETPART_TREE = 1       # 1: the tree over the dives (_lp_tree, row branching) as a move beside the first walk; 0: none
+SETPART_CUTS = 0.5     # the LP's clique cut rows at most, a share of the rows
+SETPART_CUT_ROUNDS = 20   # rounds of clique cuts at the root
+SETPART_CUT_PER = 0.1  # cuts a round at most, a share of the rows (at least 1)
 SETPART_LP_UNIT = 8e10  # the LP's counted work (setpart.c) in a nominal second: about ten CPU seconds, so the
                         # tree's slices run ten times their nominal length
 SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop's nominal second, about one CPU second
@@ -10912,20 +10915,21 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     columns are always disjoint, a row left out costs its weight, a step inserts the column of least change through a
     row left out and ejects the columns it meets, and the rows left out rise in weight each step (SETPART_W0,
     SETPART_INC, SETPART_SMOOTH); an ejected column is tabu for a while (SETPART_TABU); a walk restarts from its best
-    after SETPART_STALL steps a row without a new one. Fresh walks open as lanes of the loop, until
-    num_steps of counted work or cpu_limit seconds of process CPU. Before the walks (up to SETPART_LP_ROWS rows),
-    the LP by a revised simplex (setpart.c: the dual simplex from logicals fixed at 0, then the primal over a working
-    set a scan of all columns grows) and up to SETPART_DIVES dives from its optimum (columns at 1 fixed, else one of
-    the SETPART_DIVE_TOP largest; the LP solved again from its basis), within SETPART_LP_CPU of cpu_limit: the best
-    dive is the first best, the walks keep only the columns whose reduced cost leaves room below it, and the run ends
-    at the LP's Lagrangian bound rounded up. With SETPART_TREE the first lane also holds a tree over the dives
-    (_lp_tree): the row of the largest fractional column with the fewest fractional columns branched on (each fixed
-    in turn, the earlier banned; last, all banned), nodes pruned by their Lagrangian bound rounded up against the
-    run's best b, columns whose bound plus reduced cost exceeds b - 1 banned; a tree searched whole ends the run (the
-    best is optimal). Returns (cost, x), x one 0/1 per
-    column, checked to partition the rows; (-1, None) if no partition was found. books gets "setpart" (rows, columns,
-    columns kept), "lp" (bound, pivots, columns kept), "dive" (the best dive's cost), "spent", "log", "lanes",
-    "proven" (True when the tree was searched whole: the best optimal, or no partition exists; the run then ends early).
+    after SETPART_STALL steps a row without a new one. Fresh walks open as lanes of the loop, until num_steps of
+    counted work or cpu_limit seconds of process CPU. Before the walks (up to SETPART_LP_ROWS rows), the LP by a
+    revised simplex (setpart.c: the dual simplex from logicals fixed at 0, then the primal over a working set a scan
+    of all columns grows; clique cuts, the clique of columns meeting pairwise of largest LP value around each
+    fractional column, as "<= 1" rows, up to SETPART_CUT_ROUNDS rounds) and up to SETPART_DIVES dives from its optimum
+    (columns at 1 fixed, else one of the SETPART_DIVE_TOP largest; the LP solved again from its basis), within
+    SETPART_LP_CPU of cpu_limit: the best dive is the first best, the walks keep only the columns whose reduced cost
+    leaves room below it, and the run ends at the LP's Lagrangian bound rounded up. With SETPART_TREE the first lane
+    also holds a tree over the dives (_lp_tree): the row of the largest fractional column with the fewest fractional
+    columns branched on (each fixed in turn, the earlier banned; last, all banned), nodes pruned by their Lagrangian
+    bound rounded up against the run's best b, columns whose bound plus reduced cost exceeds b - 1 banned; a tree
+    searched whole ends the run (the best is optimal). Returns (cost, x), x one 0/1 per column, checked to partition
+    the rows; (-1, None) if no partition was found. books gets "setpart" (rows, columns, columns kept), "lp" (bound,
+    pivots, cuts, columns kept), "dive" (the best dive's cost), "spent", "log", "lanes", "proven" (True when the tree
+    was searched whole: the best optimal, or no partition exists; the run then ends early).
     """
     from itertools import chain
     rows = [list(r) for r in rows]
@@ -10981,17 +10985,18 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         books["setpart"] = (m, n, kn)
     if (np.diff(roff) == 0).any():
         return -1, None
-    goal, dive, lpv, hl = None, None, None, None
+    goal, dive, lpv, hl, rc = None, None, None, None, None
     K0, kc0, coff0, crow0, roff0, rcol0 = K, kc, coff, crow, roff, rcol
     keep = np.ones(kn, dtype=bool)
     if m <= SETPART_LP_ROWS:   # the LP and its dives (setpart.c): the best dive the first best, the bound the target
         stop = t0 + SETPART_LP_CPU * cpu_limit if cpu_limit > 0 else None
         left = (lambda: max(stop - time.process_time(), 1e-3)) if stop else (lambda: 0.0)
-        hl = _lib.pfa_splp_open(m, kn, roff, rcol, coff, crow, kc, int(seed))
-        out, xd = np.zeros(1), np.empty(kn, dtype=np.int32)
+        hl = _lib.pfa_splp_open(m, kn, roff, rcol, coff, crow, kc, int(seed), int(SETPART_CUTS * m), SETPART_CUT_ROUNDS,
+                                max(1, int(SETPART_CUT_PER * m)))
+        out, xd = np.zeros(2), np.empty(kn, dtype=np.int32)
         lb = _lib.pfa_splp_root(hl, kc, left(), out)
-        lpv = (float(lb), int(out[0]))
-        y = np.empty(m); _lib.pfa_splp_prices(hl, y)
+        lpv = (float(lb), int(out[0]), int(out[1]))
+        rc = np.empty(kn); _lib.pfa_splp_rc(hl, kc, rc)
         if np.isfinite(lb): goal = float(np.ceil(lb - 1e-6 * max(1.0, abs(lb))))
         for q in range(SETPART_DIVES if goal is not None else 0):
             if stop and time.process_time() >= stop: break
@@ -11001,7 +11006,6 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
                 if e <= goal: break
         if goal is None or not SETPART_TREE:
             _lib.pfa_splp_close(hl); hl = None
-    rc = kc0 - np.add.reduceat(y[crow0], coff0[:-1]) if goal is not None else None
     if dive is not None and dive[0] > goal:   # a partition holding column j costs at least the bound plus its reduced
         keep = (rc <= dive[0] - lb + 1e-6 * max(1.0, abs(lb))) | (dive[1] != 0)   # cost: those above the dive dropped
         K, dive = K[keep], (dive[0], np.ascontiguousarray(dive[1][keep]))
