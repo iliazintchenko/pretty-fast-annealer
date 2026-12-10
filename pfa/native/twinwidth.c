@@ -8,7 +8,7 @@
 // it summed over the steps. A pass replays a prefix of the walk's sequence and builds on by the greedy: S drawn
 // vertices (each the lower degree of two draws), C partners each (a neighbour, of two neighbours' neighbours the one
 // nearer in degree, or a near twin: the nearest other on either side in an order by min-hashes), priced in O(degree) by the weighted excess over the target the contraction adds (cover()'s
-// weights: a vertex's weight rises each time it goes over the target), then the merged red degree; the least is
+// weights: a vertex's weight rises each time it goes over the target), then the red edges it adds; the least is
 // contracted. A kick steps back from the first step over the target and
 // re-solves a window of the sequence (the rest replayed through the merges made, as the region move) or the whole
 // suffix, accepted at a temperature on the cost. Twins (equal open or closed neighbourhoods) are contracted first.
@@ -172,7 +172,7 @@ static inline double twn_ex(Twn *T, int x, int r) {
     return r > T->k ? (double)T->w[x] * (r - T->k) : 0;
 }
 
-// the weighted excess the contraction of u and v adds, then the merged red degree; the list read is the shorter one's
+// the weighted excess the contraction of u and v adds, and the merged red degree; the list read is the shorter one's
 static double twn_price(Twn *T, int u, int v, int *R) {
     if (T->dg[v] > T->dg[u]) { int t = u; u = v; v = t; }
     int S = (T->st += 2), lv = twn_live(T, v), r = 0, common = 0, a = twn_get(T, u, v) != 0;
@@ -249,7 +249,7 @@ static void twn_sig(Twn *T) {
 static int twn_find(Twn *T, int x);
 
 static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable vertex is left
-    int bu = -1, bv = -1, bR = 0;
+    int bu = -1, bv = -1, bR = 0, bD = 0;
     double bs = INFINITY;
     for (int s = 0; s < T->S && T->np > 0; s++) {
         int u = T->pv[rng_below(&T->rng, T->np)], u2 = T->pv[rng_below(&T->rng, T->np)];
@@ -279,7 +279,8 @@ static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable 
             if (bu >= 0 && abs(T->dg[v] - T->dg[u]) - 2 > bR) continue;   // the merged red degree is at least this
             int R;
             double sc = twn_price(T, u, v, &R);
-            if (sc < bs || (sc == bs && R < bR)) { bs = sc; bR = R; bu = u; bv = v; }
+            int D = R - T->rd[u] - T->rd[v] + (twn_get(T, u, v) == 2);   // the change in red edges
+            if (sc < bs || (sc == bs && D < bD)) { bs = sc; bR = R; bD = D; bu = u; bv = v; }
         }
     }
     if (bu < 0) return T->np > 0;

@@ -8824,15 +8824,16 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     or closed neighbourhoods) are contracted first. The cost is the decision form (treewidth()'s): the vertices over a
     target one below the best width, summed over the steps; the first pass instead prices each red degree to the 16th
     power (the largest raised least, so hubs are not loaded one step at a time). A greedy step draws TWIN_S vertices
-    (each the lower degree of two draws) and TWIN_C partners each (a neighbour, of two neighbours' neighbours the nearer in degree, or a near
-    twin: the nearest other on either side in an order by min-hashes of the neighbourhoods, GUTHM's idea, an import) and
-    contracts the pair adding the least excess over the target, each vertex's excess weighted by the times it went
-    over (cover()'s weights), then the least merged red degree. A kick steps back a log-uniform number of steps
-    from the first step over the target and re-solves a window (TWIN_WIN of kicks; the later steps replayed through
-    the merges made) or the suffix, accepted at a temperature (TWIN_TP of the cost). Fresh walks open
-    as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
-    process CPU (from the call), read inside every pass after the first. Returns (width, sequence): the sequence
-    (n - 1) x 2 (survivor, removed), its width checked by replay.
+    (each the lower degree of two draws) and TWIN_C partners each (a neighbour, of two neighbours' neighbours the
+    nearer in degree, or a near twin: the nearest other on either side in an order by min-hashes of the
+    neighbourhoods, GUTHM's idea, an import) and contracts the pair adding the least excess over the target, each
+    vertex's excess weighted by the times it went over (cover()'s weights), then the fewest red edges added (GUTHM's
+    order below its width, an import). A kick steps back a log-uniform number of steps from the first step over the
+    target and re-solves a window (TWIN_WIN of kicks; the later steps replayed through the merges made) or the
+    suffix, accepted at a temperature (TWIN_TP of the cost). Fresh walks open as lanes. num_steps is the budget in
+    counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU (from the call), read
+    inside every pass after the first. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its
+    width checked by replay.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks".
     """
     t0 = time.process_time()
