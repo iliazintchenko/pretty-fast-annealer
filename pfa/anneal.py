@@ -7257,7 +7257,8 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
 def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=()):
     """_cover with vertex weights vw: from the weighted greedy cover or start, the weighted exchange for 1 / WCOVER_LEAD
     of the budget, then the loop over the weighted region move (wcover.c) from the exchange's best; the size is the
-    cover's weight. Returns (weight, cover)."""
+    cover's weight. From the greedy cover (no start) and with no extra moves, the region move's queue first holds every
+    vertex in random order (a first descent before the first kick). Returns (weight, cover)."""
     E = len(eu)
     if start is None:
         first = np.empty(V, dtype=np.int32)
@@ -7274,8 +7275,9 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     finally:
         _lib.pfa_wcover_close(run)
     rbest = np.empty(V, dtype=np.int32)
+    queue = int(WCOVER_QUEUE) * (2 if start is None and not extra else 1)
     region = _lib.pfa_wregion_open(V, E, eu, ev, vw, best, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
-                                   int(WCOVER_ALT), int(WCOVER_QUEUE), int(WCOVER_KICK))
+                                   int(WCOVER_ALT), queue, int(WCOVER_KICK))
 
     def step(size, x, rng, left):
         w0 = _lib.pfa_wregion_counted(region)

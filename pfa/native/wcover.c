@@ -627,6 +627,7 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
 // kick, an empty queue undoes the last kick if the set lost weight since it, then forces a random vertex outside I in
 // (wregion_step), and a queued vertex is a root only when at most one of its neighbours is in I or it outweighs them
 // (the free, one-tight and star roots of HILS's swaps; the others are dropped, their counts kept as I changes).
+// queue 2: the queue opens with every vertex in random order (a first descent before the first kick).
 // Resumable as the exchange; its state is a cover (the complement of I).
 typedef struct {
     int V, *off, *nbr, kmin, kmax, alt;
@@ -693,6 +694,11 @@ void *pfa_wregion_open(int V, int E, const int *eu, const int *ev, const int64_t
     for (int v = 0; v < V; v++) G->tot += vw[v];
     wreg_count(G);
     G->work = (uint64_t)V * 4 * MEM_LINE + (uint64_t)E * 6 * (MEM_SEQ + MEM_LINE);
+    if (queue == 2) {
+        for (int v = 0; v < V; v++) { G->dq[v] = v; G->indq[v] = 1; }
+        rng_shuffle(&G->rng, G->dq, V);
+        G->ndq = V; G->work += (uint64_t)V * (MEM_SEQ + 2 * MEM_LINE);
+    }
     return G;
 }
 
