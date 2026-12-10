@@ -361,7 +361,8 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
 
 // the cold move: from the boundary, the vertex of the best move (read lazily from a heap: a popped move whose gain
 // changed goes back with its new gain) is moved even at a loss and barred for the rest of the pass; its nets'
-// unbarred pins go into the heap with their gains. A pass ends after idle moves without a lower feasible cost, then
+// unbarred pins go into the heap with their gains when the move changed them (its pins in the old block now at most
+// one, or in the new block before at most one). A pass ends after idle moves without a lower feasible cost, then
 // the moves after the lowest are undone. Passes repeat while one lowers the cost.
 static void cold(Hyp *H, St *s, int idle) {
     HG *g = s->g;
@@ -384,14 +385,16 @@ static void cold(Hyp *H, St *s, int idle) {
             int to; long gn = st_best(H, s, x.v, s->lmax, &to, 0);
             if (to < 0) continue;
             if (gn != x.g || to != x.b) { heap_push(&h, &hn, &hc, (HE){gn, x.v, to}); continue; }
-            log_push(H, x.v, s->part[x.v]);
+            int from = s->part[x.v];
+            log_push(H, x.v, from);
             st_move(H, s, x.v, to);
             bar[x.v] = 1;
             since++;
             if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
-            for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1]; i++) {
+            for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1]; i++) {   // nets whose pins' gains changed
                 int e = g->vnets[i];
-                if (g->eptr[e + 1] - g->eptr[e] > H->rate) continue;
+                const int *ph = s->phi + (size_t)e * s->k;
+                if (g->eptr[e + 1] - g->eptr[e] > H->rate || (ph[from] > 1 && ph[to] > 2)) continue;
                 for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                     int u = g->pins[p];
                     if (bar[u] || g->vptr[u + 1] - g->vptr[u] > H->rate) continue;
@@ -738,7 +741,7 @@ static void flows(Hyp *H, St *s) {
 // local search from the two halves when either touches a cut net
 typedef struct {
     int *map, *coff, *ch, *idx, *sp;   // sp[c]: c's last children split off; idx[v]: v's place among its siblings
-    int *cnt, *tch, *seen, *bar; int stamp;
+    int *cnt, *tch, *seen, *bar, *mc, *mt; int stamp;
 } NL;
 
 static inline int nl_unit(NL *X, int v) {
@@ -759,6 +762,7 @@ static long nl_best(Hyp *H, St *s, NL *X, int u, long bound, int *to) {
     HG *g = s->g;
     int k = s->k, from = s->part[u], nt = 0, one, len;
     const int *mem = nl_mem(X, u, &one, &len);
+    if (len == 1) return st_best(H, s, u, bound, to, 0);
     long ben = 0, tot = 0, *conn = H->conn, pins = 0, cw = 0;
     for (int i = 0; i < len; i++) {
         int v = mem[i];
@@ -798,9 +802,10 @@ static void nl_move(Hyp *H, St *s, NL *X, int u, int to) {
     for (int i = 0; i < len; i++) st_move(H, s, mem[i], to);
 }
 
-// a local search from the units u0 and u1: the best move (lazily from a heap) even at a loss, each unit once, the
-// units on its cut nets pushed at their new gains; it ends after idle moves without a lower feasible cost, and the
-// moves after the lowest are undone
+// a local search from the units u0 and u1: the best move (lazily from a heap) even at a loss, each unit once; the
+// units on its cut nets whose gains it changed (the net's pins in the old block now at most one, or in the new block
+// before at most one) pushed at their new gains; it ends after idle moves without a lower feasible cost, and the moves
+// after the lowest are undone
 static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc) {
     HG *g = s->g;
     long hn = 0, bestc = s->over ? LONG_MAX : s->cost;
@@ -818,27 +823,29 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         long gn = nl_best(H, s, X, x.v, s->lmax, &to);
         if (to < 0) continue;
         if (gn != x.g || to != x.b) { heap_push(h, &hn, hc, (HE){gn, x.v, to}); continue; }
-        log_push(H, x.v, s->part[x.v]);
+        int from = s->part[x.v];
+        log_push(H, x.v, from);
         nl_move(H, s, X, x.v, to);
         X->bar[x.v] = sid;
         since++;
         if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
-        int mid = ++X->stamp, one, len;   // each unit on the moved unit's cut nets priced once for this move
+        int mid = ++X->stamp, one, len, nt = 0;   // the moved unit's nets, with its pins on each
         const int *mem = nl_mem(X, x.v, &one, &len);
-        for (int i = 0; i < len; i++) {
-            int v = mem[i];
-            for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
-                int e = g->vnets[j];
-                if (g->eptr[e + 1] - g->eptr[e] > H->rate || __builtin_popcountll(s->mask[e]) < 2) continue;
-                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
-                    int c = nl_unit(X, g->pins[p]);
-                    if (X->bar[c] == sid || X->seen[c] == mid) continue;
-                    X->seen[c] = mid;
-                    long gu = nl_best(H, s, X, c, s->lmax, &to);
-                    if (to >= 0) heap_push(h, &hn, hc, (HE){gu, c, to});
-                }
-                H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
+        for (int i = 0; i < len; i++)
+            for (int j = g->vptr[mem[i]]; j < g->vptr[mem[i] + 1]; j++) { int e = g->vnets[j]; if (X->mc[e]++ == 0) X->mt[nt++] = e; }
+        for (int t = 0; t < nt; t++) {
+            int e = X->mt[t], ce = X->mc[e];
+            X->mc[e] = 0;
+            const int *ph = s->phi + (size_t)e * s->k;
+            if (g->eptr[e + 1] - g->eptr[e] > H->rate || __builtin_popcountll(s->mask[e]) < 2 || (ph[from] > 1 && ph[to] - ce > 1)) continue;
+            for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                int c = nl_unit(X, g->pins[p]);
+                if (X->bar[c] == sid || X->seen[c] == mid) continue;
+                X->seen[c] = mid;
+                long gu = nl_best(H, s, X, c, s->lmax, &to);
+                if (to >= 0) heap_push(h, &hn, hc, (HE){gu, c, to});
             }
+            H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
         }
     }
     if (bestc < LONG_MAX)
@@ -852,6 +859,7 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound)
     NL X; X.stamp = 0;
     X.cnt = calloc(lv[0]->m + 1, sizeof(int)); X.tch = malloc(sizeof(int) * (lv[0]->m + 1));
     X.seen = calloc(n0, sizeof(int)); X.bar = calloc(n0, sizeof(int));
+    X.mc = calloc(lv[0]->m + 1, sizeof(int)); X.mt = malloc(sizeof(int) * (lv[0]->m + 1));
     X.coff = malloc(sizeof(int) * (n0 + 1)); X.ch = malloc(sizeof(int) * (n0 + 1));
     X.sp = malloc(sizeof(int) * (n0 + 1)); X.idx = malloc(sizeof(int) * (n0 + 1));
     int *ord = malloc(sizeof(int) * (n0 + 1)), *at = malloc(sizeof(int) * (n0 + 1)), *fp = malloc(sizeof(int) * n0);
@@ -887,7 +895,7 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound)
         }
     }
     free(h); free(ord); free(at); free(fp);
-    free(X.cnt); free(X.tch); free(X.seen); free(X.bar); free(X.coff); free(X.ch); free(X.sp); free(X.idx);
+    free(X.cnt); free(X.tch); free(X.seen); free(X.bar); free(X.mc); free(X.mt); free(X.coff); free(X.ch); free(X.sp); free(X.idx);
 }
 
 // one cycle of levels; with a (and b) the clusters stay within the blocks of a (and of b), and the coarsest starts from
