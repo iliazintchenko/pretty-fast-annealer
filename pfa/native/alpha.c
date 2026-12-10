@@ -14,7 +14,8 @@
 // and the tree path maxima are walked from one city at a time. nn_out: n x K candidate cities; pi_out: the penalties;
 // the bound reached is returned.
 // When no step after the first raises the bound (the first step can overshoot past recovery), the ascent is run again
-// from pi = 0 with the penalties returned to the best whenever lambda halves.
+// from pi = 0 with the penalties returned to the best whenever lambda halves. schedule != 0: steps by a schedule
+// instead (below), about 5n trees.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,7 +57,8 @@ static double alpha_tree(int n, const double *x, const double *y, int round_mode
     return L + ALPHA_D(s, j1) + pi[s] + pi[j1] + ALPHA_D(s, j2) + pi[s] + pi[j2];
 }
 
-double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out) {
+double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out,
+                      int schedule) {
     double *pi = calloc(n, sizeof(double)), *pi_best = calloc(n, sizeof(double)), *vprev = calloc(n, sizeof(double));
     double *key = malloc(sizeof(double) * n);
     int *parent = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
@@ -77,7 +79,34 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     const int s = 0;
     double Wbest = -INFINITY, lambda = 2.0;
     int noimp = 0, later = 0;   // later: a step after the first raised the bound
-    for (int it = 0; it < ALPHA_STEPS; it++) {   // Polyak steps on the subgradient deg - 2, with Helsgaun's 0.7 / 0.3 momentum
+    if (schedule) {   // steps by a schedule, not by the bound's gap (Volgenant and Jonker's, as in Helsgaun's LKH: an
+        // import): the step doubles while the bound rises in the first period, then step and period halve together
+        // and a rise in a period's last step doubles that period. Polyak steps overshoot on matrices with many equal
+        // lengths (a 1-tree node of degree ~90 moved by the whole gap) and the bound never rises past its start.
+        double W = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, in, row), sum = 0.0;
+        int norm = 0;
+        for (int i = 0; i < n; i++) { norm += (deg[i] - 2) * (deg[i] - 2); vprev[i] = deg[i] - 2; }
+        Wbest = W; later = 1; lambda = 1.0;
+        const int P0 = n / 2 > 100 ? n / 2 : 100;
+        const double T0 = UB > W ? 0.002 * (UB - W) / n : 1.0;   // the first step: a 500th of the gap a city
+        int initial = 1;
+        for (int period = P0; period > 0 && norm != 0 && lambda > 1e-3; period /= 2) {
+            for (int P = 1; P <= period && norm != 0; P++) {
+                for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += lambda * T0 * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
+                double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, in, row);
+                sum = 0.0; norm = 0;
+                for (int i = 0; i < n; i++) { sum += pi[i]; norm += (deg[i] - 2) * (deg[i] - 2); }
+                W = L - 2.0 * sum;
+                if (W > Wbest) {
+                    Wbest = W; memcpy(pi_best, pi, sizeof(double) * n);
+                    if (initial) lambda *= 2.0;
+                    if (P == period && (period *= 2) > P0) period = P0;
+                } else if (initial && P > period / 2) { initial = 0; P = 0; lambda *= 0.75; }
+            }
+            lambda *= 0.5;
+        }
+    }
+    for (int it = 0; !schedule && it < ALPHA_STEPS; it++) {   // Polyak steps on the subgradient deg - 2, with Helsgaun's 0.7 / 0.3 momentum
         double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, in, row), sum = 0.0, norm = 0.0;
         for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
         double W = L - 2.0 * sum;
@@ -298,7 +327,7 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
     const int s = 0;
     if (alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h) < 0.0) {   // not connected: the dense ascent
         free(bs); free(aj); free(aw); free(pi); free(pi_best); free(vprev); free(key); free(parent); free(deg); free(in); free(h);
-        return pfa_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out);
+        return pfa_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out, 0);
     }
     double UB = 0.0;   // the nearest-neighbour tour from city 0 over the graph, else to the nearest of all
     {

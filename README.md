@@ -522,8 +522,9 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.tour(points, num_steps, seed, rounding)`: the city order (int64) through `points` (n × 2). `num_steps` is
   chains in all; `rounding` is `None` (Euclidean), `"nint"` (TSPLIB's EUC_2D) or `"ceil"` (CEIL_2D).
 - `pfa.atsp(matrix, num_steps, seed, cpu_limit)`: the shortest tour under an asymmetric matrix, by the 2n symmetric
-  transform into `tour()`'s kernel, restarts and fold, beside an or-3opt kick walk and a region move, in the loop's
-  lanes (each lane from a best of its own, its new bests folded into the run's).
+  transform into `tour()`'s kernel, restarts and fold (up to 400 cities 8 candidates by a scheduled ascent),
+  beside an or-3opt kick walk and a region move, in the loop's lanes (each lane from a best of its own, its new bests
+  folded into the run's).
 - `pfa.gtsp(points, clusters, num_steps, seed, rounding, cpu_limit)`: the generalised TSP, one city per cluster:
   cluster reinsertion, `tour()`'s kernel on the chosen cities and a shortest-path choice of city per cluster, in turn.
 - `pfa.sop(matrix, num_steps, seed, cpu_limit)`: the sequential ordering problem (an asymmetric path with precedences,
