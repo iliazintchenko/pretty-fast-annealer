@@ -13091,8 +13091,11 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     they induce, non-terminal leaves pruned. A walk descends by key-path exchange, key-vertex elimination and
     Steiner-node insertion until none gains, then kicks from its best: a local kick (STEINER_LOCAL of them: 1 to 3
     key paths replaced by the shortest paths avoiding them, then a descent that reads only candidates near a change,
-    the tours' don't-look bits), else a descent under weights with noise and again under the true weights. Its first state is Mehlhorn's distance-network tree. The fold (lane STEINER_FOLD) joins
-    two members of an elite of the walks' bests: the union of their vertex sets, its tree, the descent.
+    the tours' don't-look bits), else a descent under weights with noise and again under the true weights. Its first
+    state is Mehlhorn's distance-network tree. On a large tree (a rebuild above about a millisecond of work) a key-path
+    exchange updates the tree in place, the spanning tree rebuilt once a pass, and key-vertex elimination joins the
+    parts smallest first, each from the smallest joined set (not the whole part above). The fold (lane STEINER_FOLD)
+    joins two members of an elite of the walks' bests: the union of their vertex sets, its tree, the descent.
     It runs under the one loop in lanes: a fresh walk (own seed, noise on its first state) opens when the newest has
     gone as long without a fall as it took to reach its last one, while the table has room.
     num_steps: the budget in counted work (heap operations, edges scanned) over all lanes; a run is a function of the

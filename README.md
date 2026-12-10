@@ -705,7 +705,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   out of the search and placed last, each whole into the block with the most room, at no cost.
 - `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit, target, books)`: the least Steiner tree's
   weight and edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node
-  moves, in lanes under the loop with a fold that joins two trees.
+  moves, in lanes under the loop with a fold that joins two trees. On a large tree a key-path exchange is made in
+  place (the spanning tree rebuilt once a pass) and key-vertex elimination joins the parts smallest first.
 - `pfa.pcstp(n, edges, weights, prizes, *, num_steps, seed, cpu_limit, target, books)`: the prize-collecting Steiner
   tree (unrooted): the least weight of a tree's edges plus the prizes of the vertices it leaves out; its edges and
   vertices. steiner()'s machinery with prizes: the presolve joins a prized leaf to its neighbour when its edge is

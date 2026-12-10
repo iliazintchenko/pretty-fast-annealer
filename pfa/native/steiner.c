@@ -13,6 +13,8 @@
 // descent reading only candidates near a change), or a descent under weights drawn with noise (each edge times
 // 1 + U(0, sigma)) and again under the true weights. A descent cut at a slice's end goes on at the next. The first state is
 // Mehlhorn's distance-network tree (one Dijkstra from every terminal), with noise on every lane but the first.
+// On a large tree (a rebuild above ST_LARGE work) a key-path exchange updates the tree in place, the spanning tree
+// rebuilt at each pass's start and when a state is kept, and key-vertex elimination joins the parts smallest first.
 // The fold: the union of two vertex sets, its spanning tree, pruned, then the descent.
 // With prizes (pz; the prize-collecting tree): a vertex left out costs its prize. The tree is Prim's forest over
 // the state, then the subtree of most prize less weight in it (strong pruning); key vertices are also leaves and
@@ -64,7 +66,12 @@ typedef struct {
                                // phase: 0 a kick (or the first state) next, 1 the descent under noise, 2 under the true weights, 3 after a local kick
     int pkind, ppos, pn, pany; // the descent under way: the move of its pass, the next candidate, their count, a gain in this round
     long steps, kicks, gains[3];
+    int stale; uint64_t rbw;   // the tree is not the state's spanning tree (an exchange made in place); the last rebuild's work
+    int kvc, kvtop, kvnb, kvp[64], kvs[64];   // key-vertex elimination on a large tree: the part joining, the parts' union-find and sizes
+    uint8_t *onj;                             // and the vertices on its joins made
 } StW;
+
+#define ST_LARGE 100000   // a large tree: its rebuild costs more counted work (about 1 ms)
 
 static inline int st_over(StW *W) { return W->work >= W->stop; }
 static inline double st_eps(double c) { return 1e-9 * (c > 1 ? c : 1); }
@@ -84,11 +91,14 @@ static StH st_pop(StW *W) {
 }
 
 static void st_shape(StW *W, int r);
+static void st_frame(StW *W, int r);
 static void st_rebuild_pc(StW *W);
 // The tree of the state: Prim over the subgraph `in` induces, from terms[0]; vertices it cannot reach leave the
 // state; non-terminal leaves are pruned; then the tree's adjacency and its rooting.
 static void st_rebuild(StW *W) {
+    W->stale = 0;
     if (W->pz) { st_rebuild_pc(W); return; }
+    uint64_t w0 = W->work;
     int n = W->n, r = W->terms[0];
     int s = ++W->stamp; W->hn = 0;
     W->dist[r] = 0; W->st[r] = s; W->pred[r] = -1; st_push(W, 0, r);
@@ -126,20 +136,28 @@ static void st_rebuild(StW *W) {
     for (int i = 0; i < k; i++) if (W->in[W->vl[i]]) W->vl[kk++] = W->vl[i];
     W->k = kk;
     st_shape(W, r);
+    W->rbw = W->work - w0;
 }
 
-// The tree's edges (each kept vertex's pred whose other end is kept), its adjacency and its rooting at r.
+// The tree's edges (each kept vertex's pred whose other end is kept), then st_frame.
 static void st_shape(StW *W, int r) {
+    W->nte = 0;
+    for (int i = 0; i < W->k; i++) {
+        int v = W->vl[i], e = W->pred[v];
+        if (e >= 0 && W->in[W->eu[e] ^ W->ev[e] ^ v]) W->te[W->nte++] = e;
+    }
+    st_frame(W, r);
+}
+
+// The tree of the vertices vl and the edges te: its cost, adjacency and rooting at r.
+static void st_frame(StW *W, int r) {
     int k = W->k;
     for (int i = 0; i < k; i++) W->loc[W->vl[i]] = i;
-    // tree edges: each kept vertex's pred whose other end is kept
-    W->nte = 0; W->cost = 0;
+    W->cost = 0;
     int *deg = W->tout;   // scratch for degrees
     for (int i = 0; i <= k; i++) W->toff[i] = 0;
-    for (int i = 0; i < k; i++) {
-        int v = W->vl[i], e = W->pred[v];
-        if (e < 0 || !W->in[W->eu[e] ^ W->ev[e] ^ v]) continue;
-        W->te[W->nte++] = e; W->cost += W->wt[e];
+    for (int j = 0; j < W->nte; j++) {
+        int e = W->te[j]; W->cost += W->wt[e];
         W->toff[W->loc[W->eu[e]] + 1]++; W->toff[W->loc[W->ev[e]] + 1]++;
     }
     for (int i = 0; i < k; i++) W->toff[i + 1] += W->toff[i];
@@ -291,13 +309,78 @@ static int st_try_keypath(StW *W, int v) {
     int hit;
     double d = st_dijkstra(W, W->comp, ns, st_tgt_side, W->force ? INFINITY : c - st_eps(W->cost), &hit);
     if (d == INFINITY) return 0;
+    int place = !W->pz && !W->force && W->rbw > ST_LARGE, nn = 0;
+    if (place) for (int u = W->pred[hit]; W->pred[u] >= 0; u = W->pred[u]) if (!W->in[u]) W->uf[nn++] = u;
     for (int q = 0; q < ni; q++) { int u = W->vl[W->cand[q]]; W->in[u] = 0; st_touch(W, u); }
     st_touch(W, v); st_touch(W, W->vl[j]);
     for (int u = hit; u >= 0; u = W->pred[u]) { W->in[u] = 1; st_touch(W, u); }
-    double c0 = W->cost; st_rebuild(W);
+    double c0 = W->cost;
+    if (place) {   // the tree less the key path's edges, with the join's: the vertices outside before put in
+        int nte = 0, kk = 0;
+        W->pe[b] = -1; for (int q = 0; q < ni; q++) W->pe[W->cand[q]] = -1;
+        for (int i = 0; i < k; i++) if (W->pe[i] >= 0) W->te[nte++] = W->pe[i];
+        for (int i = 0; i < k; i++) if (W->in[W->vl[i]]) W->vl[kk++] = W->vl[i];
+        for (int q = 0; q < nn; q++) W->vl[kk++] = W->uf[q];
+        for (int u = hit; W->pred[u] >= 0; u = W->pred[u]) {
+            int p = W->pred[u], f = -1;
+            for (int a = W->off[u]; a < W->off[u + 1]; a++) if (W->to[a] == p && (f < 0 || W->wt[W->eid[a]] < W->wt[f])) f = W->eid[a];
+            W->te[nte++] = f; W->work += W->off[u + 1] - W->off[u];
+        }
+        W->k = kk; W->nte = nte; W->stale = 1;
+        st_frame(W, W->terms[0]);
+    } else st_rebuild(W);
     if (W->force) return 1;
     if (!(W->cost < c0 - st_eps(c0))) abort();   // a shorter join always gives a shorter tree
     W->gains[0]++;
+    return 1;
+}
+
+// On a large tree, key-vertex elimination's parts (0 the part above, q + 1 the subtree at bot[q] = ord[q]) by preorder
+// ranges, no marks on the tree; a vertex on a join made (onj) has mk = mks + the part it joined.
+static int st_kv_part(StW *W, int v) {
+    int t = W->tin[W->loc[v]];
+    if (t < W->tin[W->kvtop] || t > W->tout[W->kvtop]) return 0;
+    for (int q = 0; q < W->kvnb; q++) if (t >= W->tin[W->ord[q]] && t <= W->tout[W->ord[q]]) return q + 1;
+    abort();
+}
+static int st_kv_find(StW *W, int p) { while (W->kvp[p] != p) p = W->kvp[p]; return p; }
+static int st_kv_label(StW *W, int v) {   // the part of v (a tree vertex not removed, or on a join), -1 if neither
+    if (W->onj[v]) return W->mk[v] - W->mks;
+    return W->in[v] && W->mk[v] != W->mks - 1 ? st_kv_part(W, v) : -1;
+}
+static int st_tgt_kv(StW *W, int v) { int p = st_kv_label(W, v); return p >= 0 && st_kv_find(W, p) != W->kvc; }
+
+// Key-vertex elimination on a large tree: the parts joined one at a time, each by the shortest path from the smallest
+// joined set to any other (the sources a small set, not the whole part above); 1 if made.
+static int st_keyvertex_small(StW *W, int s, int top, int nb, int ni, double c) {
+    int k = W->k, *bot = W->ord, *path = W->uf, added = 0;
+    W->kvtop = top; W->kvnb = nb;
+    W->kvp[0] = 0; W->kvs[0] = k - (W->tout[top] - W->tin[top] + 1);
+    for (int q = 0; q < nb; q++) { W->kvp[q + 1] = q + 1; W->kvs[q + 1] = W->tout[bot[q]] - W->tin[bot[q]] + 1; }
+    double spent = 0;
+    for (int r = 0; r < nb; r++) {
+        int C = -1, ns = 0, hit;
+        for (int p = 0; p <= nb; p++) if (W->kvp[p] == p && (C < 0 || W->kvs[p] < W->kvs[C])) C = p;
+        for (int p = 0; p <= nb; p++) {
+            if (st_kv_find(W, p) != C) continue;
+            if (p == 0) { for (int t = 0; t < k; t++) { if (t == W->tin[top]) { t = W->tout[top]; continue; } W->comp[ns++] = W->vl[W->pre[t]]; } }
+            else for (int t = W->tin[bot[p - 1]]; t <= W->tout[bot[p - 1]]; t++) W->comp[ns++] = W->vl[W->pre[t]];
+        }
+        for (int q = 0; q < added; q++) if (st_kv_find(W, W->mk[path[q]] - s) == C) W->comp[ns++] = path[q];
+        W->work += ns + nb;
+        W->kvc = C;
+        double d = st_dijkstra(W, W->comp, ns, st_tgt_kv, c - spent - st_eps(W->cost), &hit);
+        if (d == INFINITY) { for (int q = 0; q < added; q++) W->onj[path[q]] = 0; return 0; }
+        spent += d;
+        int D = st_kv_find(W, st_kv_label(W, hit));
+        for (int u = W->pred[hit]; W->pred[u] >= 0; u = W->pred[u]) { W->mk[u] = s + C; W->onj[u] = 1; path[added++] = u; W->kvs[C]++; }
+        W->kvp[D] = C; W->kvs[C] += W->kvs[D];
+    }
+    for (int q = 0; q < ni; q++) { int u = W->vl[W->cand[q]]; W->in[u] = 0; st_touch(W, u); }
+    for (int q = 0; q < added; q++) { W->in[path[q]] = 1; W->onj[path[q]] = 0; st_touch(W, path[q]); }
+    double c0 = W->cost; st_rebuild(W);
+    if (!(W->cost < c0 - st_eps(c0))) abort();
+    W->gains[1]++;
     return 1;
 }
 
@@ -323,6 +406,7 @@ static int st_try_keyvertex(StW *W, int v) {
     if (nb + 1 > 60) return 0;
     if (W->pz) for (int q = 0; q < ni; q++) c -= W->pzt[W->vl[W->cand[q]]];
     for (int q = 0; q < ni; q++) W->mk[W->vl[W->cand[q]]] = s - 1;
+    if (!W->pz && W->rbw > ST_LARGE) return st_keyvertex_small(W, s, top, nb, ni, c);
     int ns = 0;
     for (int p = 0; p < k; p++) {
         int i = W->pre[p], u = W->vl[i];
@@ -468,6 +552,7 @@ static int st_descend(StW *W) {
         }
         if (W->pn < 0) {
             if (!(W->moves >> W->pkind & 1)) { W->pkind++; continue; }
+            if (W->stale) st_rebuild(W);
             W->pn = st_collect(W, W->pkind); W->ppos = 0;
             if (W->pkind == 2 && W->pn && W->nte) st_sort_tree(W);
         }
@@ -566,6 +651,7 @@ static inline void st_true(StW *W) { W->wt = W->w; W->pzt = W->pz; }
 // The state, under the true weights, to the walk's best if lower; with prizes also if level (the kicks' base drifts
 // over a plateau).
 static void st_keep(StW *W) {
+    if (W->stale) st_rebuild(W);
     double c = st_true_cost(W);
     if (!W->has || c < W->bcost - st_eps(W->bcost)) { W->bcost = c; memcpy(W->bin, W->in, W->n); W->has = 1; }
     else if (W->pz && c <= W->bcost + st_eps(W->bcost)) memcpy(W->bin, W->in, W->n);
@@ -614,7 +700,7 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
     W->lst = malloc(sizeof(int) * M); W->lst2 = malloc(sizeof(int) * M); W->ord = malloc(sizeof(int) * M); W->tw = malloc(sizeof(double) * M);
     W->hcap = 1024; W->heap = malloc(sizeof(StH) * W->hcap);
     if (!W->heap || !W->tw || !W->ord || !W->lst || !W->comp) abort();
-    W->dirty = calloc(N, 1); W->dq = malloc(sizeof(int) * N);
+    W->dirty = calloc(N, 1); W->dq = malloc(sizeof(int) * N); W->onj = calloc(N, 1);
     W->wt = W->w; W->mks = 64; W->local = 0; W->moves = 7; W->root = -1;
     if (pz) {
         W->pz = malloc(sizeof(double) * N); W->pzn = malloc(sizeof(double) * N); W->pzt = W->pz;
@@ -640,7 +726,7 @@ void pfa_steiner_free(StW *W) {
     void *p[] = {W->off, W->to, W->eid, W->eu, W->ev, W->w, W->noisy, W->term, W->terms, W->in, W->bin, W->vl, W->loc, W->te, W->toff, W->tnb,
                  W->ted, W->par, W->pe, W->tin, W->tout, W->pre, W->dist, W->pred, W->st, W->mk, W->uf, W->cand,
                  W->comp, W->lst, W->lst2, W->ord, W->tw, W->heap, W->dirty, W->dq, W->pz, W->pzn, W->sub,
-                 W->tot, W->kp};
+                 W->tot, W->kp, W->onj};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(W);
 }
@@ -752,9 +838,8 @@ double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
     for (int v = 0; v < W->n; v++) W->in[v] = a[v] | b[v] | W->term[v];
     st_true(W); st_rebuild(W);
     st_descent_new(W); st_descend(W);
-    double c = st_true_cost(W);
     st_keep(W);
-    return c;
+    return st_true_cost(W);
 }
 
 // The state now (after a fold) or the walk's best, as a 0/1 mask; returns its true cost.
