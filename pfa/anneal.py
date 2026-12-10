@@ -9090,7 +9090,9 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     (GUTHM's sweeping greedy, an import): rounds over the vertices in random order, each contracted with its best
     partner (TWIN_C ones and 8 sharing the most neighbours, GUTHM's) when the largest red degree that leaves is at
     most a threshold, raised to the q-th least seen when a round contracts fewer than q = n / (log2 n * p); p doubles
-    from 2 with each sweep; the sweep is kept unless its width is above the best.
+    from 2 with each sweep; the sweep is kept unless its width is above the best. Every slice is a sweep with fewer
+    than 10000 vertices left after the twins (GUTHM's rule for its sweeps), and with fewer than 100000 and a first
+    width under 64 unless the first sweep is above the best.
     Fresh walks open as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that
     many seconds of process CPU (from the call), read inside every pass after the first, less the CPU of two replays of
     a whole sequence (one after a new best, one for the check); the first pass draws fewer vertices a step when its
