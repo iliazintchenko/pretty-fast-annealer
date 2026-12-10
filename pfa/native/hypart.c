@@ -4,9 +4,9 @@
 // saves a net where it is the last pin there, entering a block costs a net that does not touch it. By levels: clusters
 // of vertices joined by heavy nets (rating w(e) / (|e| - 1) over the weights' product), contracted with parallel nets
 // merged, until about max(cmin, t k) vertices; the coarsest partitioned by recursive bisection, each bisection by the
-// same levels on to about cmin vertices and annealed tries there (or by tries at k); each finer level annealed from its
-// projection, the move log rolled back to the lowest feasible cost seen, or n-level: clusters split one at a time,
-// a local search around each split. The levels run with slack in lmax; the finest
+// same levels on to about cmin vertices and KaHyPar's pool of flat starts there (or by annealed tries at k); each
+// finer level annealed from its projection, the move log rolled back to the lowest feasible cost seen, or n-level:
+// clusters split one at a time, a local search around each split. The levels run with slack in lmax; the finest
 // state is brought back under lmax by the cheapest moves out of each overloaded block, then quenched. A cycle may be
 // restricted to one or two partitions (clusters only within a block of each): the V-cycle from the walk's best (after
 // a cycle that lowered it, else a fresh cycle) and the fold of two partitions, whose coarsest takes the better parent.
@@ -36,7 +36,7 @@ typedef struct {
     uint64_t rng;
     long work;
     double b0, b1, kick, islack;
-    int sweeps, isweeps, tries, t, idle, rb, pair, cmin, rate, flow, rounds, top;
+    int sweeps, isweeps, tries, t, idle, rb, pair, cmin, rate, flow, rounds, pool;
     double alpha; long avgw; WFlow F;
     long flows, flow_falls;
     int nlevel, nidle, pen; double cap;
@@ -411,13 +411,129 @@ static void cold(Hyp *H, St *s, int idle) {
     free(bar); free(h);
 }
 
-// tries into k blocks under lmax from a random greedy assignment (heaviest first into the lightest block), each
-// annealed under a bound raised by islack (at least the heaviest vertex), brought back under lmax and descended by the cold move; the best kept
-static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
+// a net's share of the score of its pin in block 1 for moving to block 0 (c0, c1 its pins in blocks 0 and 1): alg 1 the
+// cost saved, 2 its weight times c0, 3 its weight when c0 > 0
+static inline long gshare(int alg, int c0, int c1, long w) {
+    if (alg == 1) return c0 > 0 && c1 == 1 ? w : c0 == 0 && c1 > 1 ? -w : 0;
+    return alg == 2 ? w * c0 : c0 > 0 ? w : 0;
+}
+
+// two blocks under lm from a flat start (alg): 0 breadth-first search, 1-3 greedy growing by the score of gshare (kept
+// per vertex, a lazy heap), each growing block 0 from a random vertex (a random vertex of block 1 when the frontier is
+// empty) until it holds half the weight; 4 label propagation from a random vertex per block, each vertex in a random
+// order taking the block of the most net weight times pins among those with room, passes until none moves, the
+// vertices left unreached to the lighter block
+static void grow(Hyp *H, HG *g, int alg, long lm, int *cur) {
     int n = g->n;
+    long W = 0;
+    for (int v = 0; v < n; v++) W += g->vw[v];
+    int *ord = H->ord;
+    for (int v = 0; v < n; v++) ord[v] = v;
+    rng_shuffle(&H->rng, ord, n);
+    int *c0 = calloc(g->m + 1, sizeof(int)), *c1 = malloc(sizeof(int) * (g->m + 1)), *q = malloc(sizeof(int) * n);
+    if (alg == 4) {   // c0, c1: a net's pins in blocks 0 and 1
+        long bw[2] = {0, 0};
+        memset(c1, 0, sizeof(int) * (g->m + 1));
+        for (int v = 0; v < n; v++) cur[v] = -1;
+        for (int b = 0; b < 2; b++) {
+            int v = ord[b];
+            cur[v] = b; bw[b] += g->vw[v];
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) (b ? c1 : c0)[g->vnets[i]]++;
+        }
+        for (int pass = 0, moved = 1; pass < 50 && moved; pass++) {
+            moved = 0;
+            rng_shuffle(&H->rng, ord, n);
+            for (int i = 0; i < n; i++) {
+                int v = ord[i], from = cur[v];
+                long sc[2] = {0, 0};
+                for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
+                    int e = g->vnets[j];
+                    sc[0] += g->ew[e] * (c0[e] - (from == 0)); sc[1] += g->ew[e] * (c1[e] - (from == 1));
+                }
+                H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+                int to = from;
+                for (int b = 0; b < 2; b++)
+                    if (b != from && bw[b] + g->vw[v] <= lm && sc[b] > (to >= 0 ? sc[to] : 0)) to = b;
+                if (to == from) continue;
+                if (from >= 0) bw[from] -= g->vw[v];
+                bw[to] += g->vw[v]; cur[v] = to; moved = 1;
+                for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
+                    int e = g->vnets[j];
+                    if (from >= 0) (from ? c1 : c0)[e]--;
+                    (to ? c1 : c0)[e]++;
+                }
+            }
+        }
+        for (int v = 0; v < n; v++) if (cur[v] < 0) { cur[v] = bw[0] <= bw[1] ? 0 : 1; bw[cur[v]] += g->vw[v]; }
+        free(c0); free(c1); free(q);
+        return;
+    }
+    long *sc = calloc(n, sizeof(long));
+    char *seen = calloc(n, 1);
+    for (int e = 0; e < g->m; e++) c1[e] = g->eptr[e + 1] - g->eptr[e];
+    for (int v = 0; v < n; v++) cur[v] = 1;
+    if (alg == 1)
+        for (int v = 0; v < n; v++)
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+                int e = g->vnets[i];
+                if (c1[e] <= H->rate) sc[v] += gshare(1, 0, c1[e], g->ew[e]);
+            }
+    H->work += (long)g->eptr[g->m] * MEM_SEQ;
+    HE *h = NULL; long hn = 0, hc = 0;
+    int qh = 0, qt = 0, r = 0;
+    long w0 = 0, half = (W + 1) / 2;
+    while (w0 < half) {
+        int v = -1;
+        if (alg == 0) { if (qh < qt) v = q[qh++]; }
+        else while (hn > 0) {
+            HE x = heap_pop(h, &hn);
+            if (cur[x.v] == 0 || x.g != sc[x.v]) continue;
+            v = x.v; break;
+        }
+        if (v < 0) {
+            while (r < n && (cur[ord[r]] == 0 || w0 + g->vw[ord[r]] > lm)) r++;
+            if (r == n) break;
+            v = ord[r];
+        }
+        if (cur[v] == 0 || w0 + g->vw[v] > lm) continue;
+        cur[v] = 0; w0 += g->vw[v]; seen[v] = 1;
+        for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+            int e = g->vnets[i];
+            long w = g->ew[e];
+            int a0 = c0[e]++, a1 = c1[e]--;
+            if (g->eptr[e + 1] - g->eptr[e] > H->rate) continue;
+            long d = alg ? gshare(alg, a0 + 1, a1 - 1, w) - gshare(alg, a0, a1, w) : 0;
+            for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                int u = g->pins[p];
+                if (cur[u] == 0) continue;
+                if (alg == 0) { if (!seen[u]) { seen[u] = 1; q[qt++] = u; } continue; }
+                sc[u] += d;
+                if (d || !seen[u]) { seen[u] = 1; heap_push(&h, &hn, &hc, (HE){sc[u], u, 0}); }
+            }
+            H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
+        }
+    }
+    free(c0); free(c1); free(q); free(sc); free(seen); free(h);
+}
+
+// tries into k blocks under lmax: at k = 2 on at most 2 cmin vertices (the levels reached their size) pool rounds of
+// the five flat starts of grow (KaHyPar's pool), otherwise tries from a random greedy assignment (heaviest first into
+// the lightest block) annealed under a bound raised by islack (at least the heaviest vertex); each brought back under
+// lmax and descended by the cold move; the best kept
+static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
+    int n = g->n, pool = k == 2 && n <= 2 * H->cmin ? H->pool : 0;
     int *ord = malloc(sizeof(int) * n), *cur = malloc(sizeof(int) * n);
     long bc = LONG_MAX;
-    for (int t = 0; t < H->tries; t++) {
+    for (int t = 0; t < 5 * pool; t++) {
+        grow(H, g, t % 5, lmax, cur);
+        St s; st_init(&s, g, 2, cur, lmax);
+        restore(H, &s, lmax);
+        if (H->idle) cold(H, &s, H->idle);
+        long c = s.over ? LONG_MAX - 1 : s.cost;
+        if (c < bc) { bc = c; memcpy(part, s.part, sizeof(int) * n); }
+        st_free(&s);
+    }
+    for (int t = 0; !pool && t < H->tries; t++) {
         for (int v = 0; v < n; v++) ord[v] = v;
         rng_shuffle(&H->rng, ord, n);
         for (int a = 1; a < n; a++) {   // stable by decreasing weight, the shuffled order among equals
@@ -523,18 +639,14 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
 }
 
 // the coarsest partitioned: by recursive bisection when k is a power of two, then annealed and descended at k;
-// otherwise by tries at k. At k = 2 the one bisection sets the basin: with top times the tries and their sweeps when
-// the coarsest holds at most an eighth of the finest's pins (its tries are then cheap next to the levels)
+// otherwise by tries at k
 static void initial(Hyp *H, HG *g, int *part) {
     int k = H->k;
     if (H->rb && (k & (k - 1)) == 0) {
         long W = 0;
         for (int v = 0; v < g->n; v++) W += g->vw[v];
         double eps = (double)H->lslack / ceil((double)W / k) - 1, eps1 = pow(1 + eps, 1.0 / __builtin_ctz(k)) - 1;
-        int tr = H->tries, sw = H->isweeps;
-        if (k == 2 && 8L * g->eptr[g->m] <= H->g0.eptr[H->g0.m]) { H->tries *= H->top; H->isweeps *= H->top; }
         bisect(H, g, k, eps1, part);
-        H->tries = tr; H->isweeps = sw;
         St s; st_init(&s, g, k, part, H->lslack);
         restore(H, &s, H->lslack);
         if (H->idle) cold(H, &s, H->idle);
@@ -1131,11 +1243,11 @@ int pfa_hp_take(void *h, const int *x, long c) {
 
 // the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
 // (flow: 0 none, 1 the finest level, 2 every level but the coarsest; alpha the largest region's scale; at most rounds
-// rounds at the finest while one lowers the cost, each then descended by the cold move); top: the factor on the tries
-// and their sweeps of the coarsest's bisection at k = 2 (see initial)
-void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, int top) {
+// rounds at the finest while one lowers the cost, each then descended by the cold move); pool: rounds of the flat
+// starts per bisection (tries)
+void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, int pool) {
     Hyp *H = h;
-    H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds; H->top = top;
+    H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds; H->pool = pool;
 }
 
 // n-level uncoarsening (on: clusters split one at a time, a local search after each; idle: its moves without a lower

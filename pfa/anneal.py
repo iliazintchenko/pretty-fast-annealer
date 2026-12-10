@@ -9628,12 +9628,11 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     return c, order.astype(np.int64)
 
 HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
-HP_T = 40               # coarsening stops at about max(HP_CMIN, HP_T k) vertices; a cluster weighs at most lmax k over that
+HP_T = 160              # coarsening stops at about max(HP_CMIN, HP_T k) vertices; a cluster weighs at most lmax k over that
 HP_CMIN = 320           # (and a bisection of the coarsest coarsens on to about HP_CMIN vertices)
 HP_SWEEPS = 6           # annealing sweeps per level (then greedy sweeps until one gains nothing)
 HP_ISWEEPS = 100        # annealing sweeps per try at the coarsest level
-HP_TRIES = 16           # tries at the coarsest level of a fresh cycle (per bisection with HP_RB)
-HP_TOP = 4              # at k = 2 the coarsest's bisection takes HP_TOP times the tries and their sweeps (coarsest <= 1/8 of the pins)
+HP_TRIES = 16           # annealed tries at the coarsest level of a fresh cycle (per bisection with HP_RB when no pool)
 HP_PAIR = 1             # a coarsening pass joins a vertex to: 1, the best neighbour not yet clustered (a level halves at most); 2, that, else the best cluster; 0, the best of all
 HP_RB = 1               # 1: the coarsest by recursive bisection when k is a power of two; 0: tries at k
 HP_ISLACK = 0.1         # a try anneals with lmax raised by this share more, then is brought back under the levels' bound and descends by the cold move
@@ -9652,6 +9651,7 @@ HP_PEN = 1              # 1: a pair's rating is divided by the product of the we
 HP_CAP = 0.0            # > 0: a cluster weighs at most lmax / HP_CAP (also under lmax k over the coarsest's size)
 HP_NIDLE = 20           # a split's local search ends after this many moves without a lower cost
 HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the cost
+HP_POOL = 4             # rounds of KaHyPar's flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation)
 
 
 def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None, net_weights=None, num_steps: int = 10**13,
@@ -9665,9 +9665,11 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
     pairs with the not yet clustered neighbour of the highest rating (HP_PAIR), the sum over shared nets of
     w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices, partitions
-    the coarsest by recursive bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_TRIES
-    annealed tries there, HP_TOP times the tries and their sweeps at k = 2 when the coarsest holds at most an eighth of
-    the pins, each brought back under its bound and descended by the cold move, then uncoarsened as below),
+    the coarsest by recursive bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_POOL
+    rounds there of KaHyPar's flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search,
+    greedy growing by the cost saved, the pins or the nets on the grown block, label propagation; otherwise and at k
+    not a power of two HP_TRIES annealed tries; each brought back under its bound and descended by the cold move, then
+    uncoarsened as below),
     then uncoarsens: with HP_NLEVEL the clusters of each level split one at a time, a local search from the two halves
     after each split (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost, undone
     after the lowest); without, each finer level anneals the projection (HP_SWEEPS sweeps, every vertex offered its best
@@ -9720,7 +9722,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
         h = _lib.pfa_hp_new(n, m, eptr, pin32, vw, ew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
                             HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK,
                             HP_RB, HP_PAIR, HP_CMIN)
-        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), int(HP_TOP))
+        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), int(HP_POOL))
         _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP))
         hs.append(h); owns.append(np.inf)
         i = len(hs) - 1
