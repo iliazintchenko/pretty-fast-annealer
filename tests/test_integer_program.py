@@ -1,5 +1,5 @@
 """binary_program() with bounds (general integers) and continuous variables: the optimum against enumeration on small integer programs, 0-1
-bounds identical to none, an infinite bound, refusals, cpu_limit. No data. Usage: PYTHONPATH=. python tests/test_integer_program.py"""
+bounds identical to none, an infinite bound, refusals, cpu_limit; the LP tree's proofs. No data. Usage: PYTHONPATH=. python tests/test_integer_program.py"""
 import itertools
 import os
 import time
@@ -40,7 +40,9 @@ for t in range(40):
     c, rows, (lo, up) = model(rng, n)
     opt = min((v for p in itertools.product(*[range(int(a), int(b) + 1) for a, b in zip(lo, up)])
                if (v := value(c, rows, np.array(p))) is not None), default=None)
-    cost, x, _ = pfa.binary_program(c, rows, bounds=(lo, up), num_steps=3_000_000, seed=t)
+    books = {}
+    cost, x, bound = pfa.binary_program(c, rows, bounds=(lo, up), num_steps=3_000_000, seed=t, books=books)
+    assert books["path"] == "lptree" and bound == opt, (t, books, bound, opt)   # the LP tree exhausted: the optimum proven
     if opt is None:
         assert cost is None, (t, cost)
         continue
@@ -48,7 +50,7 @@ for t in range(40):
     assert cost is not None and np.all(x >= lo) and np.all(x <= up) and value(c, rows, x) == cost and cost >= opt, (t, cost, opt)
     hit += cost == opt
 assert hit == tried, (hit, tried)
-print(f"the optimum on {hit} of {tried} feasible small integer programs (bounds -2..6); none found where none exists")
+print(f"the optimum on {hit} of {tried} feasible small integer programs (bounds -2..6), proven by the LP tree; none found where none exists")
 
 # 0-1 bounds are the 0-1 program itself, bit for bit
 c, rows, _ = model(np.random.default_rng(9), 8)

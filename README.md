@@ -453,6 +453,15 @@ other row, the rest 0-1 terms) is solved exactly by elimination mod 2 (`BINARY_P
 first searched depth first with bound propagation (`tree01.c`: a row's activity range fixes each free variable it
 allows one value, the objective a row below the best) for `BINARY_TREE_SHARE` of the run; exhausted, it ends the run
 with its optimum, else the walk follows and the better point is returned.
+An integer program (a variable outside 0-1 or continuous; no `Q`; at most `BINARY_LPTREE_ROWS` rows) first runs an LP
+tree (`mipt.c`): a bounded dual simplex on a sparse LU of the basis (product-form updates, dual steepest edge), each
+node warm from the basis the last one left, bound propagation over the rows and the cost cutoff at every node,
+pseudocost branching, plunges with the other child on a best-bound heap. It runs past `BINARY_LPTREE` of the run while
+its last point came in the first half of its time, at most `BINARY_LPTREE_CAP`; exhausted, it ends the run with its
+optimum, else the walk follows. The walk ends at 1 - `BINARY_RINS` of the run once it holds a point; the rest goes
+to rounds of the tree below the better point with the integers it shares with the root LP fixed (RINS's
+neighbourhood, an import), each fixed with a probability that falls after a round searched through and rises after
+one that runs out (`BINARY_RINS_FREE`), each round at most 1/`BINARY_RINS_ROUNDS` of that share.
 
 ### Facility location
 
@@ -891,6 +900,9 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_COVER` | 1 | a 0-1 program of ">=" 1 rows over unit coefficients (some fixed) solved by `setcover()` |
 | `BINARY_PARITY` | 16 | parity rows (a slack of +-2 each) solved mod 2, spaces of dimension up to this enumerated |
 | `BINARY_TREE`, `BINARY_TREE_SHARE` | 256, 0.125 | 0-1 programs of up to this many variables first searched exactly |
+| `BINARY_LPTREE`, `BINARY_LPTREE_CAP` | 0.05, 0.5 | integer programs first run the LP tree while it finds points |
+| `BINARY_LPTREE_ROWS`, `BINARY_LPTREE_UNIT` | 3000, 4.0 | the LP tree's row limit; its work per unit of the walk's |
+| `BINARY_RINS`, `_ROUNDS`, `_FREE` | 0.1, 8, 0.8 | the tree below the walk's best, RINS's integers fixed, in rounds |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
 | `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
 | `BINARY_EXCHANGE` | 1 | a cheaper value that breaks one row, with a variable of it repairing it (0-1 programs) |
