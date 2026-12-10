@@ -2539,7 +2539,9 @@ class _Labels:
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.scale = 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
         self.all = q <= LABEL_ALL   # every value a candidate of every move
-        self.yields = np.zeros((2, 2))   # (fall, CPU seconds) of the slices of kicks and of evolve steps, decayed (tail)
+        self.yields = np.zeros((3, 2))   # (fall, CPU seconds) of kicks' and evolve steps' slices (tail), and of whole
+        # cycles from a lane's state (ties), decayed
+        self.fell = False   # whether the tail's last slice lowered the energy
 
     @functools.cached_property
     def ties(self):
@@ -2661,6 +2663,12 @@ class _Labels:
                 break
         return steps
 
+    def ahead(self):
+        """With ties: whether the tail's last slice fell and its faster move fell faster per CPU second than whole
+        cycles from a lane's state, when those fell at all (decayed sums)."""
+        f, c = self.yields[2]
+        return self.ties and self.fell and f > 0 and max((a / b for a, b in self.yields[:2] if b > 0), default=0.0) > f / c
+
     def tail(self, x, rng, stop):
         """x moved in place by slices of LABEL_TAIL_SLICE seconds of process CPU, each of kicks or of evolve steps:
         the one whose slices fell faster per second (sums decayed by LABEL_TAIL_DECAY a slice of their own; an untried
@@ -2668,7 +2676,7 @@ class _Labels:
         past. Returns the steps."""
         e, steps = self.energy(x), 0
         while not stop(steps):
-            rate = [f / c if c > 0 else np.inf for f, c in self.yields]
+            rate = [f / c if c > 0 else np.inf for f, c in self.yields[:2]]
             j = int(rate[1] > rate[0])
             j = 1 - j if rng.random() < LABEL_TAIL_TRY else j
             t = time.process_time()
@@ -2680,7 +2688,7 @@ class _Labels:
                 break
             f = self.energy(x)
             self.yields[j] = LABEL_TAIL_DECAY * self.yields[j] + (e - f, time.process_time() - t)
-            e = f
+            e, self.fell = f, f < e
         return steps
 
     def joins(self, x, rng):
@@ -2744,12 +2752,14 @@ class _Labels:
         return _Labels(Ac, Uc, self.q if self.q < self.n else c, self.end), x.astype(np.int32)
 
 
-def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
+def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False):
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
     then coarsened by clusters within its values (_Labels.split) until nothing merges or the coarse level would end past
     the levels' end; then level by level the state projected and moved again.
     With the chains, unless the end is past, the cycle ends in kicks (with one factor, kicks and evolve steps,
-    _Labels.tail), until they took as many steps as the cycle before them or stop(the cycle's steps) holds.
+    _Labels.tail), until they took as many steps as the cycle before them (held: x is from the lane holding the run's
+    best; on past that while their last slice fell and they fall faster per CPU second than whole cycles,
+    _Labels.ahead) or stop(the cycle's steps) holds.
     Returns the state and the steps, at every level."""
     levels, maps, steps = [top], [], 0
     while True:
@@ -2779,7 +2789,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
             steps += top.pairs(x)
         share = steps
         tail = top.tail if top.u is not None else top.kicks
-        steps += tail(x, rng, lambda s: s >= share or stop(steps + s))
+        steps += tail(x, rng, lambda s: s >= share and not (held and top.ahead()) or stop(steps + s))
     return x, steps
 
 
@@ -2790,9 +2800,10 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0):
     Cycles run in lanes: a lane's first cycle starts from every variable at a value of its own (q >= n) or at random
     values (without factors every other lane from greedy joins; with ties, _Labels.ties, from a plateau walk,
     _Labels.plateau), each later one from the lane's best state (or the latest state level with it) with an anneal on
-    the levels from LABEL_LEVEL up (with ties, on every level); after LABEL_STALL cycles in a row that do not lower the
-    lane's best, a new lane starts. With the kicks, a run ended by
-    cpu_limit spends the rest of it on kicks (with one factor, _Labels.tail) of the best state.
+    the levels from LABEL_LEVEL up (with ties, on every level, each such cycle's fall below the lane's best and its
+    CPU added to _Labels.yields; its tail held on while it falls and outyields them when the lane holds the run's
+    best); after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane starts. With the kicks, a
+    run ended by cpu_limit spends the rest of it on kicks (with one factor, _Labels.tail) of the best state.
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time()
@@ -2812,10 +2823,12 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0):
         stop = lambda s: spent + s >= num_steps or bool(cpu_limit and time.process_time() - clock > cpu_limit)
         if lane is None and top.ties:
             spent += top.plateau(x, rng, stop)
-        x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS, stop)
+        x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS, stop, lane is not None and lane_low <= low)
         spent += s
         e = top.energy(x)
         last = time.process_time() - begun
+        if lane is not None and top.ties:
+            top.yields[2] = LABEL_TAIL_DECAY * top.yields[2] + (lane_low - e, last)
         LABEL_LOG.append((time.process_time() - clock, e))
         if lane is None or e < lane_low - 1e-9 * abs(lane_low):
             lane, lane_low, stall = x, e, 0
@@ -10156,7 +10169,9 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     neighbour's value or a new one, repaired at zero temperature from the moved and their neighbours, the moved held off
     their old values, undone if the energy rose) shared by slices with evolve steps (a mutation of a share of the whole
     state, then a plateau walk; KaPoCE's evolutionary step, an import), each slice to the move that fell faster per
-    second, at most as many steps as the cycle took before them and cut by the budget.
+    second, for as many steps as the cycle took before them (on the lane holding the best, on past that while its
+    slices keep falling and the faster move falls faster per CPU second than whole cycles from a lane's state did),
+    cut by the budget.
     num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run at that many seconds of process
     CPU from the call: no cycle starts that would end past it, and its rest goes to that tail on the best state. Returns
     (edits, cluster of each vertex).
