@@ -1356,3 +1356,13 @@ void pfa_hp_nlevel(void *h, int on, int idle, int pen, double cap) {
     Hyp *H = h;
     H->nlevel = on; H->nidle = idle; H->pen = pen; H->cap = cap;
 }
+
+// the hypergraph partitioned by initial() alone, into out; returns its cost
+long pfa_hp_initial(void *h, int *out) {
+    Hyp *H = h;
+    initial(H, &H->g0, out);
+    St s; st_init(&s, &H->g0, H->k, out, H->lslack);
+    long c = s.cost;
+    st_free(&s);
+    return c;
+}

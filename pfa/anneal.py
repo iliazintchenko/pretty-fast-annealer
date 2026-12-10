@@ -620,7 +620,7 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
       ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _I, _I, _D]), ("deadline", [_V, _D, _I]),
-      ("components", [_I, _I, _i64, _i64, _i64], _I))
+      ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], _L))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _D, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds, deadline; out: vmap, u, v, w, lists' offsets, lists, m
@@ -2863,6 +2863,7 @@ LEVEL_DEPTH = 6      # the longest augmenting path in exchanges; the nearest fre
 LEVEL_MEND = 3       # each level's refined state has its fragments moved (_mended), in at most this many passes; 0: not
 LEVEL_SLACK = 0.01   # the levels run with slack (_slacked) at this share of the largest count, the finest state then brought back to the counts (_balanced) and lowered by cyclic exchanges; 0: exact throughout
 LEVEL_RING = 2       # each level's mended state then descends by cyclic exchanges: 2, of runs of moves (_cycled_seq); 1, of single moves (_cycled); 0: not
+LEVEL_POOL = 128     # a cycle's coarsest is also partitioned by _bisected with this many rounds of flat starts a bisection, the lower state kept; 0: not
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -3028,12 +3029,12 @@ def _refine(problem, x, budget, rng, scale, beta_from):
 def _levels(problem, budget, rng, regions=True):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
     until a level would hold under LEVEL_MIN variables at some value, solves the coarsest as run() solves a problem
-    (_solve) on LEVEL_SHARE of the cycle's budget, then level by level projects the state (a pair's members at the
-    pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
+    (_solve) on LEVEL_SHARE of the cycle's budget (with regions, _bisected's state when lower), then level by level
+    projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
     sizes. The cycles are independent; each cycle's state is folded into the best. With regions, the cycles take all but
     REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). Returns the best
     state."""
-    regions = regions and REGION_SHARE > 0
+    top, regions = regions, regions and REGION_SHARE > 0
     work = int(budget * (1.0 - REGION_SHARE)) if regions else budget
     cycles = max(1, work // (LEVEL_CYCLE * problem.n))
     cycle = work // cycles
@@ -3047,6 +3048,10 @@ def _levels(problem, budget, rng, regions=True):
             levels.append(coarse)
             maps.append((pairs, singles, values))
         x = _solve(levels[-1], first, rng)
+        if LEVEL_POOL and top:
+            y = _bisected(levels[-1], rng)
+            if y is not None and levels[-1].fields_of(y)[1] < levels[-1].fields_of(x)[1]:
+                x = y
         total = float(sum(p.n for p in levels[:-1]))
         for p, (pairs, singles, values) in zip(levels[-2::-1], maps[::-1]):
             y = np.empty(p.n, dtype=np.int32)
@@ -3071,6 +3076,34 @@ def _levels(problem, budget, rng, regions=True):
     if regions:
         best = _regioned(problem, best, budget - cycles * cycle, rng)
     return best
+
+
+def _bisected(problem, rng):
+    """A state of the problem by hypart()'s initial partitioning on its couplings as 2-pin nets: recursive bisection,
+    each the best of LEVEL_POOL rounds of KaHyPar's flat starts refined by 2-way FM, then the cold move at q; the blocks given to
+    the values by size, then brought to the counts (_balanced). None when the couplings repel or the values held are
+    not a power of two up to 64."""
+    row, col, data = _entries(problem.A)
+    up = row < col
+    r, c, w = row[up], col[up], data[up]
+    held = np.flatnonzero(problem.counts > 0)
+    k, n, m = len(held), problem.n, len(w)
+    if m == 0 or w.min() <= 0 or k > 64 or k & (k - 1):
+        return None
+    eptr = np.arange(0, 2 * m + 1, 2, dtype=np.int32)
+    pins = np.ascontiguousarray(np.stack([r, c], axis=1).ravel(), dtype=np.int32)
+    ew = np.ascontiguousarray(np.maximum(1, np.rint(w * 1e3 / w.mean())), dtype=np.int64)
+    lmax = int(problem.counts.max())
+    seed = int(rng.spawn(1)[0].integers(2**63))   # a child of rng's seed: rng's own stream does not move
+    h = _lib.pfa_hp_new(n, m, eptr, pins, np.ones(n, dtype=np.int64), ew, k, lmax, lmax, seed,
+                        HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, 1, HP_PAIR, n)
+    _lib.pfa_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA), int(HP_ROUNDS), int(LEVEL_POOL), -(-n // k))
+    x = np.empty(n, dtype=np.int32)
+    _lib.pfa_hp_initial(h, x)
+    _lib.pfa_hp_free(h)
+    value = np.empty(k, dtype=np.int32)
+    value[np.argsort(-np.bincount(x, minlength=k), kind="stable")] = held[np.argsort(-problem.counts[held], kind="stable")]
+    return _balanced(problem, value[x])
 
 
 REGION_SHARE = 0.25  # the levels' share of the budget spent re-solving regions of the best (_regioned); 0: none
