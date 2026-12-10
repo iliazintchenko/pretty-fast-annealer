@@ -542,7 +542,7 @@ _bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], _V), 
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _I], _I),
       ("flowtime", [_I, _I, _i32, _i32, _I], _L))
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
-_bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
 # feedback arc set (fas.c): a walk of the sparse insertion descent, kicks and window region moves; components
 _bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK,
@@ -8560,7 +8560,8 @@ def _bp2_check(pl, w, h, W, H, rotation):
 
 LOP_D = 7               # the kick's size: pairs exchanged (LOP_SWAP 1) or items reinserted (LOP_SWAP 0)
 LOP_SWAP = 1            # 1: the kick exchanges LOP_D drawn pairs (an import: MA-LOP's mutation); 0: LOP_D items reinserted at their best
-LOP_TP = 1.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
+LOP_TP = 2.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
+LOP_REACH = 30          # >= 0: don't-look bits, a move clearing those within LOP_REACH positions of its ends
 LOP_UNIT = 3e7          # counted work (entries of the weight rows read) in the loop's nominal second, about 20 ms
 
 
@@ -8573,8 +8574,10 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     The state is a permutation. The native move is insertion, every position of one item in O(n) by a running sum
     (Schiavinotto and Stuetzle): the descent takes each item out and puts it back at its best position, in a random order,
     until a pass gains nothing. The kick exchanges LOP_D drawn pairs of items (LOP_SWAP, MA-LOP's mutation: an import;
-    0: perm.c's destruction and construction, LOP_D items out and put back at their best positions), then the descent,
-    accepted at a constant temperature (LOP_TP). A walk starts from the items put one by one at their best positions, by
+    0: perm.c's destruction and construction, LOP_D items out and put back at their best positions), priced in O(n) a
+    pair, then the descent, accepted at a constant temperature (LOP_TP). With LOP_REACH >= 0 the descent keeps
+    don't-look bits: after a swap kick it looks only near the exchanged positions, and a move wakes the items within
+    LOP_REACH positions of the stretch it crossed. A walk starts from the items put one by one at their best positions, by
     decreasing a[x, :] - a[:, x] (fresh lanes: a random order), and its descent. Each lane also holds the
     fold of its order with the run's best: the items whose predecessor differs between the two come out and go back one by
     one at their best positions, then the descent and the acceptance. Fresh walks open as lanes of the
@@ -8604,7 +8607,7 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_lop_best(h, bx), bx
 
     def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move
-        h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP)
+        h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP, LOP_REACH)
         return _lane("lop", hs, owns, h, best, _perm_fold("lop"), _lib.pfa_lop_take if k == 0 else None)
 
     log = {}

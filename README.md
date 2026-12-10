@@ -675,8 +675,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   time to that machine's end less j's time to its start).
 - `pfa.lop(a, *, num_steps, seed, cpu_limit, target, books)`: the linear ordering problem's best score and order, `a`
   an n × n integer array scoring `a[i, j]` for each pair with i before j. Insertion by running sums (Schiavinotto
-  and Stuetzle) on `flowshop()`'s permutation kernel, MA-LOP's pair-exchange kick (an import); lanes and the fold of
-  two orders run in the loop.
+  and Stuetzle) on `flowshop()`'s permutation kernel, MA-LOP's pair-exchange kick (an import) and a descent after it
+  with don't-look bits that looks first near the exchanged items; lanes and the fold of two orders run in the loop.
 - `pfa.ocm(n_fixed, n_free, edges, *, num_steps, seed, cpu_limit, books)`: one-sided crossing minimisation: the fewest
   crossings and an order of the free side of a bipartite graph whose other side is fixed. A linear ordering problem on
   `lop()`'s insertion kernel with each pair's cost read from the sorted neighbour lists; twins merged, the barycentre

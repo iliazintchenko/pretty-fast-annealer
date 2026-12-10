@@ -10,7 +10,8 @@
 // of positions i .. j; perm_dyna then combines block moves on disjoint blocks by a dynamic programme over positions
 // (dynasearch), a compound move for any permutation class, exact where the class's block changes add. A class with a move
 // may keep don't-look bits: the descent skips an item that gained nothing until a move lands near it; after a kick it
-// looks first near the items put back.
+// looks first near the items put back or exchanged. A class may price the exchange of two items, so the swap kick does
+// not price the whole sequence.
 #ifndef PFA_PERM_C
 #define PFA_PERM_C
 #include <math.h>
@@ -32,6 +33,8 @@ typedef long (*perm_move_fn)(Perm *P, const int *seq, int at, int *to);
 typedef int (*perm_more_fn)(Perm *P, int *seq, long *c);
 // optional, in the kick: the position of the next item taken out of seq[0 .. k) (a movable one)
 typedef int (*perm_pick_fn)(Perm *P, const int *seq, int k);
+// optional, in the swap kick: the change of cost exchanging seq[i] and seq[j] (i < j) of a whole sequence
+typedef long (*perm_swap_fn)(Perm *P, const int *seq, int i, int j);
 // optional, for perm_dyna: for every block i < j of a whole sequence the least change of cost of a move confined to
 // positions i .. j into delta[i n + j] (0 or above: none), the move into kind[i n + j]: 0 the ends exchanged; 2 l - 1 the
 // first l items put after seq[j]; 2 l the last l items put before seq[i] (l < j - i + 1, l <= 8). A move that would carry
@@ -47,6 +50,7 @@ struct Perm {
     perm_more_fn more;
     perm_pick_fn pick;
     perm_blocks_fn blocks;
+    perm_swap_fn swap;
     int additive;            // with blocks: the changes of moves on disjoint blocks add
     int more_first;          // 1: the descent runs the second neighbourhood to its end before each insertion pass
     long *bd, *F;            // perm_dyna's block changes and programme (allocated on first use)
@@ -220,12 +224,20 @@ static long perm_slice(Perm *P, long left) {
     while (P->work < until) {
         memcpy(P->tmp, P->cur, sizeof(int) * n);
         if (P->swap_kick) {
+            long s = P->cc;
             for (int r = 0; r < P->d; r++) {
                 int i = rng_below(&P->rng, n), j = rng_below(&P->rng, n), t = P->tmp[i];
+                if (P->swap && i != j) s += i < j ? P->swap(P, P->tmp, i, j) : P->swap(P, P->tmp, j, i);
                 P->tmp[i] = P->tmp[j]; P->tmp[j] = t;
+                P->rem[r] = i; P->ord[r] = j;
             }
-            long s = P->cost(P, P->tmp, n);
-            if (P->dl) memset(P->dl, 0, P->n);
+            if (!P->swap) s = P->cost(P, P->tmp, n);
+            if (P->dl) {   // the descent looks first near the exchanged positions
+                memset(P->dl, 1, P->n);
+                for (int r = 0; r < P->d; r++) {
+                    perm_look(P, P->tmp, P->rem[r], P->rem[r]); perm_look(P, P->tmp, P->ord[r], P->ord[r]);
+                }
+            }
             perm_descend(P, P->tmp, &s);
             P->kicks++;
             perm_accept(P, s);

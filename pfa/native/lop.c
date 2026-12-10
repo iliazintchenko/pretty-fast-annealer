@@ -55,6 +55,16 @@ static long lop_move(Perm *P, const int *seq, int at, int *to) {
     return bc;
 }
 
+// exchanging seq[i] and seq[j] (i < j): seq[i] moved past seq[i + 1 .. j], then seq[j] back past seq[i + 1 .. j - 1]
+static long lop_swap(Perm *P, const int *seq, int i, int j) {
+    Lop *L = (Lop *)P;
+    long n = P->n, c = 0;
+    const int *dx = L->D + seq[i] * n, *dy = L->D + seq[j] * n;
+    for (int q = i + 1; q < j; q++) c += dx[seq[q]] - dy[seq[q]];
+    P->work += j - i;
+    return c + dx[seq[j]];
+}
+
 static long lop_cost(Perm *P, const int *seq, int k) {
     Lop *L = (Lop *)P;
     long n = P->n, c = 0;
@@ -67,13 +77,16 @@ static long lop_cost(Perm *P, const int *seq, int k) {
 }
 
 // a walk: the items in order of decreasing sum of a[x][y] - a[y][x] (ties by index), or in a random order when
-// shuffle, each put at its best position, then the descent. swap_kick: the kick exchanges d drawn pairs.
-void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, double Tp, int shuffle, int swap_kick) {
+// shuffle, each put at its best position, then the descent. swap_kick: the kick exchanges d drawn pairs. reach >= 0:
+// don't-look bits, a move clearing those within reach positions of its ends.
+void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, double Tp, int shuffle, int swap_kick,
+                  int reach) {
     Lop *L = calloc(1, sizeof(Lop));
     Perm *P = &L->P;
     perm_init(P, n, d, seed);
-    P->pos = lop_pos; P->out = lop_out; P->cost = lop_cost; P->move = lop_move;
+    P->pos = lop_pos; P->out = lop_out; P->cost = lop_cost; P->move = lop_move; P->swap = lop_swap;
     L->D = D; L->AT = AT; P->swap_kick = swap_kick;
+    if (reach >= 0) { P->dl = calloc(n, 1); P->dl_reach = reach; }
     long *sum = malloc(sizeof(long) * n);
     double mean = 0;
     for (int x = 0; x < n; x++) {
