@@ -9146,43 +9146,65 @@ TD_KERNEL = 0.75        # the share of the budget the kernel's walk gets when th
 
 
 def _td_kernel(n, off, adj):
-    """The kernel of treedepth(): leaves peeled while their tree keeps a vertex (dangling trees), then each chain of
-    degree-2 vertices between two others taken out, an edge joining its ends (cycles of degree-2 vertices stay).
-    Returns (out, ends): out[v] nonzero for the vertices taken out, ends the chains' end pairs."""
+    """The kernel of treedepth(), to its fixpoint: a leaf peeled while its tree keeps a vertex (dangling trees), a chain
+    of degree-2 vertices between two others taken out and an edge joining its ends (one already there lowers both
+    degrees), until neither applies (cycles of degree-2 vertices stay). Every piece taken out (a connected part of the
+    vertices out) meets at most two kernel vertices, two joined by a kernel edge. Returns (out, the kernel's edges; None
+    when no vertex is out)."""
+    deg = np.diff(off)
+    st = np.flatnonzero((deg >= 1) & (deg <= 2)).tolist()
+    if not st:
+        return np.zeros(n, dtype=bool), None
     o, a = off.tolist(), adj.tolist()
-    deg = np.diff(off).tolist()
-    out = bytearray(n)
-    st = [v for v in range(n) if deg[v] == 1]
+    nb = {}   # the neighbour sets of the vertices touched; the others' are their rows of adj
+
+    def N(v):
+        s = nb.get(v)
+        if s is None:
+            s = nb[v] = set(a[o[v]:o[v + 1]])
+        return s
+    out, cyc = bytearray(n), bytearray(n)
     while st:
         v = st.pop()
-        if out[v] or deg[v] != 1:
+        if out[v] or cyc[v] or not 1 <= len(N(v)) <= 2:
             continue
-        out[v] = 1
-        for u in a[o[v]:o[v + 1]]:
-            if not out[u]:
-                deg[u] -= 1
-                if deg[u] == 1:
-                    st.append(u)
-    ends, cyc = [], []
-    for v in range(n):
-        if out[v] or deg[v] != 2:
+        if len(nb[v]) == 1:
+            u = nb[v].pop(); N(u).discard(v); out[v] = 1; st.append(u)
             continue
-        out[v] = 2
         chain, tips = [v], []
-        for w in [u for u in a[o[v]:o[v + 1]] if out[u] != 1]:
+        for w in nb[v]:
             prev, cur = v, w
-            while deg[cur] == 2 and out[cur] == 0:
-                out[cur] = 2; chain.append(cur)
-                x, y = [u for u in a[o[cur]:o[cur + 1]] if out[u] != 1]
+            while len(N(cur)) == 2 and cur != v:
+                chain.append(cur)
+                x, y = nb[cur]
                 prev, cur = cur, (y if x == prev else x)
             tips.append(cur)
-        if deg[tips[0]] == 2:   # a cycle of degree-2 vertices
-            cyc += chain
-        elif tips[0] != tips[1]:
-            ends.append(tips)
-    for v in cyc:
-        out[v] = 0
-    return np.frombuffer(out, dtype=np.uint8) != 0, ends
+        if tips[0] == v:   # a cycle of degree-2 vertices
+            for u in chain:
+                cyc[u] = 1
+            continue
+        if len(nb[tips[0]]) == 1 or len(nb[tips[1]]) == 1:   # a dangling path: peeled from its leaf
+            st += tips
+            continue
+        for u in chain:
+            out[u] = 1
+            for w in nb[u]:
+                if w in tips:
+                    nb[w].discard(u)
+            nb[u] = set()
+        p, q = tips
+        if p != q:
+            nb[p].add(q); nb[q].add(p)
+        st += tips
+    out = np.frombuffer(out, dtype=np.uint8) != 0
+    if not out.any():
+        return out, None
+    T = np.zeros(n, dtype=bool); T[list(nb)] = True   # a vertex untouched has every neighbour kept
+    src = np.repeat(np.arange(n), deg)
+    KE = np.stack([src, adj], axis=1)
+    KE = KE[~T[src] & ~T[adj] & (src < adj)]
+    new = [(v, u) for v, s in nb.items() if not out[v] for u in s if not T[u] or u > v]
+    return out, np.concatenate([KE, np.array(new, dtype=np.int64).reshape(-1, 2)])
 
 
 def _td_levels(par):
@@ -9204,9 +9226,9 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     """
     Treedepth upper bound of a simple undirected graph on vertices 0 .. n - 1 (edges a k x 2 array; loops and repeats are
     dropped): a rooted forest on the vertices in which every edge joins a vertex and one of its ancestors, of the fewest
-    vertices on a root-to-leaf path. First a kernel (ExTREEm's): leaves peeled while their tree keeps a vertex, then each
-    chain of degree-2 vertices between two others taken out and its ends joined by an edge; when that leaves fewer
-    vertices, the kernel is solved by this function on TD_KERNEL of the budget, the pieces taken out (dangling trees and
+    vertices on a root-to-leaf path. First a kernel (ExTREEm's), to its fixpoint: leaves peeled while their tree keeps a
+    vertex, each chain of degree-2 vertices between two others taken out and its ends joined by an edge; when that leaves fewer
+    vertices, the kernel is solved by this function on TD_KERNEL of the budget left, the pieces taken out (dangling trees and
     chains) are built alone by the construction below, each hung under its deepest neighbour, and the first walk on the
     whole graph starts from that forest (later lanes from their own first builds). Built by nested dissection: each connected part of at most TD_EXACT vertices is solved
     exactly (over its vertex subsets); a larger one first sets aside its pendant pieces (the subtrees of a DFS from a vertex
@@ -9247,13 +9269,12 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     E = np.stack([key // n, key % n], axis=1)
     off, adj = _csr(n, np.concatenate([E[:, 0], E[:, 1]]), np.concatenate([E[:, 1], E[:, 0]]))
     hs, owns = [], []
-    out, ends = _td_kernel(n, off, adj)
+    out, KE = _td_kernel(n, off, adj)
     kb = {"spent": 0, "lower": 0}
     if out.any():   # the kernel's walk, its forest lifted: each piece taken out built alone, under its deepest neighbour
         keep, rid = np.flatnonzero(~out), np.flatnonzero(out)
         loc = np.empty(n, dtype=np.int64); loc[keep] = np.arange(len(keep)); loc[rid] = np.arange(len(rid))
-        KE = np.concatenate([loc[E[~out[E[:, 0]] & ~out[E[:, 1]]]], loc[np.array(ends, dtype=np.int64).reshape(-1, 2)]])
-        _, kx = treedepth(len(keep), KE, num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
+        _, kx = treedepth(len(keep), loc[KE], num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
                           cpu_limit=max(1e-3, TD_KERNEL * cpu_limit - (time.process_time() - t0)) if cpu_limit > 0 else 0.0)
         lift = np.full(n, -1, dtype=np.int64)
         lift[keep] = np.where(kx >= 0, keep[kx], -1)
@@ -9261,7 +9282,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         RE = loc[E[out[E[:, 0]] & out[E[:, 1]]]]
         roff, radj = _csr(len(rid), np.concatenate([RE[:, 0], RE[:, 1]]), np.concatenate([RE[:, 1], RE[:, 0]]))
         h = _lib.pfa_tdp_new(len(rid), roff, radj, int(seed), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA, TD_BANDS,
-                             0.0, 1, None)
+                             t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps), None)
         px = np.empty(len(rid), dtype=np.int32); _lib.pfa_tdp_best(h, px); _lib.pfa_tdp_free(h)
         root = _td_levels(px)[1].tolist()
         att, deep = [-1] * len(rid), [0] * len(rid)
