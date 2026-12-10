@@ -42,6 +42,16 @@ typedef struct {
     uint32_t *fh, *fhpos, nfh;                      // falsified hard clauses
     uint32_t *fs, *fspos, nfs;                      // falsified soft clauses
     uint32_t *hw, *hwpos, nhw;                      // soft clauses of raised weight (non-partial only)
+    // the soft rise kept lazily (weighted partial, ms_rise) while the soft clauses the eager rises visit outnumber the
+    // occurrences the flips visit MS_LAZY-fold (sv, fo): a soft clause's weight is cw + rises * tuned; a variable's
+    // score lacks (rises - rv) * (ka - kr) until brought up to date (ms_due), ka the increments of the false soft
+    // clauses it is in, kr those of the soft clauses it alone satisfies; every variable of the positive-score list is up
+    // to date. A variable of ka > 0 is either in the heap hpq by key, the rise its score turns positive at (kr = 0), or
+    // in the list mxl (kr > 0). Either way the same scores: only the CPU differs
+    int lazy; uint64_t rises, sv, fo, *ev;          // ev: a rise's list moves
+    struct MSLz { uint64_t rv, kr, ka, key; uint32_t hp, mx; } *lz;
+    uint32_t *hpq, nhp, *mxl, nmx, *rep;
+    int32_t *svoff; uint32_t *svcl;                 // per variable the soft clauses it occurs in (CSR), ascending
     uint64_t *flips;                                // flip counts
     uint64_t cost;                                  // weight of the soft clauses falsified now
     // decimation
@@ -104,6 +114,7 @@ typedef struct {
 #define MS_W_PICK 4
 #define MS_W_SOFT 4
 #define MS_W_PASS 16
+#define MS_LAZY 16                // the soft rise lazy past this many soft clauses visited per occurrence flipped
 #define MS_CACHED 131072          // clauses whose state (8 bytes each) fits a 1 MB cache
 #define MS_WORK(S, K, cnt) ((S)->work += MS_W_##K * (uint64_t)(cnt))
 
@@ -120,6 +131,55 @@ static inline void ms_ldel(uint32_t x, uint32_t *list, uint32_t *pos, uint32_t *
     uint32_t p = pos[x]; pos[x] = MS_NONE; (*n)--;
     if (p < *n) { uint32_t y = list[*n]; list[p] = y; pos[y] = p; }
 }
+// The helpers take lz, whether the rise is lazy (S->lazy), so that the flip is compiled for each.
+static inline void ms_due(MS *S, uint32_t v, int lz) {
+    struct MSLz *z = S->lz + v;
+    if (lz && z->rv != S->rises) { S->score[v] += (int64_t)((S->rises - z->rv) * (z->ka - z->kr)); z->rv = S->rises; }
+}
+static inline void ms_kr(MS *S, uint32_t v, uint32_t c, int on, int lz) {   // v alone satisfies soft clause c from now (on) or no longer
+    if (lz && c >= S->nh) { if (on) S->lz[v].kr += S->tuned[c]; else S->lz[v].kr -= S->tuned[c]; }
+}
+static inline void ms_ka(MS *S, uint32_t v, uint32_t c, int on, int lz) {   // soft clause c, which holds v, false from now (on) or no longer
+    if (lz && c >= S->nh) { if (on) S->lz[v].ka += S->tuned[c]; else S->lz[v].ka -= S->tuned[c]; }
+}
+static void ms_hp_up(MS *S, uint32_t i) {
+    uint32_t v = S->hpq[i]; uint64_t k = S->lz[v].key;
+    while (i > 0) { uint32_t p = (i - 1) / 2, u = S->hpq[p]; if (S->lz[u].key <= k) break; S->hpq[i] = u; S->lz[u].hp = i; i = p; }
+    S->hpq[i] = v; S->lz[v].hp = i;
+}
+static void ms_hp_down(MS *S, uint32_t i) {
+    uint32_t v = S->hpq[i]; uint64_t k = S->lz[v].key;
+    for (;;) {
+        uint32_t l = 2 * i + 1, r = l + 1, c;
+        if (l >= S->nhp) break;
+        c = r < S->nhp && S->lz[S->hpq[r]].key < S->lz[S->hpq[l]].key ? r : l;
+        if (S->lz[S->hpq[c]].key >= k) break;
+        S->hpq[i] = S->hpq[c]; S->lz[S->hpq[i]].hp = i; i = c;
+    }
+    S->hpq[i] = v; S->lz[v].hp = i;
+}
+static void ms_hp_del(MS *S, uint32_t v) {
+    uint32_t i = S->lz[v].hp, last = S->hpq[--S->nhp]; S->lz[v].hp = MS_NONE;
+    if (i < S->nhp) { S->hpq[i] = last; S->lz[last].hp = i; ms_hp_up(S, i); ms_hp_down(S, S->lz[last].hp); }
+}
+// v, up to date, to the heap, the list or neither by its ka and kr (after every change of its score, ka or kr)
+static void ms_class_(MS *S, uint32_t v) {
+    struct MSLz *z = S->lz + v;
+    int pure = z->ka > 0 && z->kr == 0, mixed = z->ka > 0 && z->kr > 0;
+    if (mixed && z->mx == MS_NONE) { S->mxl[S->nmx] = v; z->mx = S->nmx++; }
+    else if (!mixed && z->mx != MS_NONE) {
+        uint32_t p = z->mx; z->mx = MS_NONE;
+        if (p < --S->nmx) { uint32_t y = S->mxl[S->nmx]; S->mxl[p] = y; S->lz[y].mx = p; }
+    }
+    if (pure) {
+        int64_t sc = S->score[v];
+        z->key = sc > 0 ? S->rises + 1 : S->rises + (uint64_t)(-sc) / z->ka + 1;
+        if (z->hp == MS_NONE) { S->hpq[S->nhp] = v; z->hp = S->nhp++; ms_hp_up(S, z->hp); }
+        else { ms_hp_up(S, z->hp); ms_hp_down(S, z->hp); }
+    } else if (z->hp != MS_NONE) ms_hp_del(S, v);
+}
+static inline void ms_class(MS *S, uint32_t v, int lz) { if (lz) ms_class_(S, v); }
+static inline uint64_t ms_cw(const MS *S, uint32_t c, int lz) { return lz && c >= S->nh ? S->cw[c] + S->rises * S->tuned[c] : S->cw[c]; }
 static inline void ms_dec_add(MS *S, uint32_t v) { if (S->decpos[v] == MS_NONE && S->score[v] > 0) ms_ladd(v, S->dec, S->decpos, &S->ndec); }
 static inline void ms_dec_del(MS *S, uint32_t v) { if (S->decpos[v] != MS_NONE && S->score[v] <= 0) ms_ldel(v, S->dec, S->decpos, &S->ndec); }
 
@@ -220,6 +280,7 @@ static void ms_hw_reset(MS *S) { S->nhw = 0; for (uint32_t c = 0; c < S->m; c++)
 
 static void ms_init_weights(MS *S, uint64_t avg) {
     MS_WORK(S, SOFT, (uint64_t)S->m);
+    S->rises = 0;
     uint64_t one = 1ULL << S->shift, sinc = S->sinc << S->shift, coef = S->scoef << S->shift;
     if (S->partial) {
         for (uint32_t c = 0; c < S->nh; c++) S->cw[c] = one;
@@ -252,7 +313,7 @@ static void ms_hard_risen(void *ctx, uint32_t c, uint64_t inc) {
     MS *S = ctx;
     if (S->over || MS_PAST(S, 0)) { S->over = 1; return; }
     MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
-    for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); S->score[v] += (int64_t)inc; ms_dec_add(S, v); }
+    for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); ms_due(S, v, S->lazy); S->score[v] += (int64_t)inc; ms_dec_add(S, v); ms_class(S, v, S->lazy); }
 }
 
 // A soft clause's rise, numbered from the first soft clause: the scores that read its weight follow.
@@ -260,6 +321,60 @@ static void ms_soft_risen(void *ctx, uint32_t s, uint64_t inc) {
     MS *S = ctx;
     if (S->over || MS_PAST(S, 0)) { S->over = 1; return; }
     ms_update_scores(S, S->nh + s, (int64_t)inc);
+}
+
+// The soft rise kept lazily: the positive-score list is empty here (a local optimum), so a variable can enter it only
+// if it is in a false soft clause, and without a soft clause it alone satisfies only at the rise its key names. Those
+// and the variables of the list mxl are brought up to date and their changes of this rise (a false soft clause: up by
+// its increment; a soft clause it alone satisfies: down) made in the order of their soft occurrences; where one moves
+// a variable into or out of the list, that step is kept with its literal position, and the steps are made in that
+// order, as the eager pass makes them. Every other variable's change stays owed.
+static int ms_ev_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return (x > y) - (x < y); }
+static void ms_rise(MS *S) {
+    uint32_t ne = 0, nr = 0;
+    while (S->nhp && S->lz[S->hpq[0]].key <= S->rises + 1) { uint32_t v = S->hpq[0]; ms_hp_del(S, v); S->rep[nr++] = v; }
+    for (uint32_t i = 0; i < S->nmx; i++) S->rep[nr++] = S->mxl[i];
+    for (uint32_t i = 0; i < nr; i++) {
+        uint32_t v = S->rep[i]; ms_due(S, v, S->lazy);
+        int64_t sc = S->score[v]; int in = 0;
+        for (int32_t k = S->svoff[v]; k < S->svoff[v + 1]; k++) {
+            uint32_t d = S->svcl[k], mv = 0;
+            if (d >= S->m) continue;
+            if (S->nsat[d] == 0) { sc += (int64_t)S->tuned[d]; if (!in && sc > 0) in = mv = 1; }
+            else if (S->nsat[d] == 1 && S->satvar[d] == v) { sc -= (int64_t)S->tuned[d]; if (in && sc <= 0) { in = 0; mv = 1; } }
+            if (mv) { int32_t q = S->off[d]; while (ms_var(S->lits[q]) != v) q++; S->ev[ne++] = (uint64_t)q << 32 | v; }
+        }
+        S->score[v] = sc; S->lz[v].rv = S->rises + 1;
+    }
+    S->rises++;
+    if (ne > 1) qsort(S->ev, ne, sizeof *S->ev, ms_ev_cmp);
+    for (uint32_t i = 0; i < ne; i++) {   // in and out alternate per variable: each step is an add when it is out
+        uint32_t v = (uint32_t)S->ev[i];
+        if (S->decpos[v] == MS_NONE) ms_ladd(v, S->dec, S->decpos, &S->ndec); else ms_ldel(v, S->dec, S->decpos, &S->ndec);
+    }
+    for (uint32_t i = 0; i < nr; i++) ms_class(S, S->rep[i], S->lazy);
+}
+
+// The heap and the list from the variables' ka and kr (lazy on, every variable up to date).
+static void ms_classes(MS *S) {
+    S->nhp = S->nmx = 0;
+    for (uint32_t v = 0; v < S->n; v++) S->lz[v].hp = S->lz[v].mx = MS_NONE;
+    for (uint32_t v = 0; v < S->n; v++) if (S->lz[v].ka) ms_class(S, v, S->lazy);
+}
+// The lazy rise on (the scores up to date, the soft weights as they are) or off (every score and weight brought up to date).
+static void ms_lazy(MS *S, int on) {
+    if (on) {
+        S->rises = 0; S->lazy = 1;
+        for (uint32_t v = 0; v < S->n; v++) { S->lz[v].kr = S->lz[v].ka = 0; S->lz[v].rv = 0; }
+        for (uint32_t c = S->nh; c < S->m; c++)
+            if (S->nsat[c] == 1) S->lz[S->satvar[c]].kr += S->tuned[c];
+            else if (S->nsat[c] == 0) for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) S->lz[ms_var(S->lits[p])].ka += S->tuned[c];
+        ms_classes(S);
+    } else {
+        for (uint32_t v = 0; v < S->n; v++) ms_due(S, v, S->lazy);
+        for (uint32_t c = S->nh; c < S->m; c++) S->cw[c] += S->rises * S->tuned[c];
+        S->rises = 0; S->lazy = 0;
+    }
 }
 
 static void ms_update_weights(MS *S) {
@@ -272,8 +387,12 @@ static void ms_update_weights(MS *S) {
         FW hard; fw_open(&hard, S->m, S->cw, 0, 0, 0);   // no limit: the hard clauses' weights only grow
         fw_rise(&hard, S->fh, S->nfh, inc, NULL, ms_hard_risen, S);
         if (S->nfh == 0) {   // every soft clause rises by its own increment (fw.c: the items all of them, in order)
-            FW soft; fw_open(&soft, S->m - S->nh, S->cw + S->nh, 0, 0, 0);
-            fw_rise(&soft, NULL, S->m - S->nh, S->sinc << S->shift, S->weighted ? S->tuned + S->nh : NULL, ms_soft_risen, S);
+            if (S->lz) { S->sv += S->m - S->nh; if ((S->sv > MS_LAZY * S->fo) != S->lazy) ms_lazy(S, S->sv > MS_LAZY * S->fo); }
+            if (S->lazy) ms_rise(S);
+            else {
+                FW soft; fw_open(&soft, S->m - S->nh, S->cw + S->nh, 0, 0, 0);
+                fw_rise(&soft, NULL, S->m - S->nh, S->sinc << S->shift, S->weighted ? S->tuned + S->nh : NULL, ms_soft_risen, S);
+            }
         }
     } else if (ms_coin(S, S->sprob)) {               // smooth
         uint64_t dec = S->sinc << S->shift;
@@ -307,20 +426,22 @@ static void ms_init_algo(MS *S) {
     MS_WORK(S, PASS, (uint64_t)S->off[S->m]);
     S->cost = 0; S->ndec = 0; S->nfh = 0; S->nfs = 0;
     for (uint32_t v = 0; v < S->n; v++) { S->score[v] = 0; S->decpos[v] = MS_NONE; }
+    if (S->lazy) for (uint32_t v = 0; v < S->n; v++) { S->lz[v].kr = S->lz[v].ka = 0; S->lz[v].rv = S->rises; }
     for (uint32_t c = 0; c < S->m; c++) {
         S->fhpos[c] = S->fspos[c] = MS_NONE;
         uint32_t k = 0;
         for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) { if (++k == 1) S->satvar[c] = ms_var(S->lits[p]); }
         S->nsat[c] = k;
-        int64_t cs = (int64_t)S->cw[c];
-        if (k == 1) S->score[S->satvar[c]] -= cs;
+        int64_t cs = (int64_t)ms_cw(S, c, S->lazy);
+        if (k == 1) { S->score[S->satvar[c]] -= cs; ms_kr(S, S->satvar[c], c, 1, S->lazy); }
         else if (k == 0) {
-            for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) S->score[ms_var(S->lits[p])] += cs;
+            for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { S->score[ms_var(S->lits[p])] += cs; ms_ka(S, ms_var(S->lits[p]), c, 1, S->lazy); }
             if (ms_hard(S, c)) ms_ladd(c, S->fh, S->fhpos, &S->nfh);
             else { ms_ladd(c, S->fs, S->fspos, &S->nfs); S->cost += (uint64_t)S->w[c]; }
         }
     }
     for (uint32_t v = 0; v < S->n; v++) ms_dec_add(S, v);
+    if (S->lazy) ms_classes(S);
 }
 
 // SPB-MaxSAT-c-Band's clause at a local optimum with the hard clauses holding (pick_var, update_clause_scores)
@@ -431,41 +552,44 @@ static uint32_t ms_select(MS *S) {
     return b;
 }
 
-static void ms_flip(MS *S, uint32_t v) {
+static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, const int lazy) {
     S->val[v] = !S->val[v]; S->flips[v]++; S->total_flips++;
     if (S->stamp) S->stamp[v] = S->total_flips;
     if (S->trace && S->ktrace < S->ntrace) S->trace[S->ktrace++] = (int32_t)v;
     uint64_t scan = 0;
     const uint32_t *vcl = S->vcl; const uint32_t now = S->val[v];
+    ms_due(S, v, lazy);
     for (int32_t i = S->voff[v]; i < S->voff[v + 1]; i++) {
         uint32_t c = vcl[i] >> 1; int tr = now != (vcl[i] & 1);
         if (c >= S->m) continue;
-        int64_t cs = (int64_t)S->cw[c];
+        int64_t cs = (int64_t)ms_cw(S, c, lazy);
         if (tr) {
             if (++S->nsat[c] == 1) {
                 S->score[v] -= cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
-                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); S->score[u] -= cs; ms_dec_del(S, u); }
-                S->satvar[c] = v;
+                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 0, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy); }
+                S->satvar[c] = v; ms_kr(S, v, c, 1, lazy);
                 if (ms_hard(S, c)) ms_ldel(c, S->fh, S->fhpos, &S->nfh);
                 else { S->cost -= (uint64_t)S->w[c]; ms_ldel(c, S->fs, S->fspos, &S->nfs); }
-            } else if (S->nsat[c] == 2) { uint32_t u = S->satvar[c]; S->score[u] += cs; ms_dec_add(S, u); }
+            } else if (S->nsat[c] == 2) { uint32_t u = S->satvar[c]; ms_due(S, u, lazy); ms_kr(S, u, c, 0, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy); }
         } else {
             if (--S->nsat[c] == 1) {
                 scan += (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1;   // to the true literal: half on average
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) {
-                    uint32_t u = ms_var(S->lits[p]); S->score[u] -= cs; ms_dec_del(S, u); S->satvar[c] = u; break;
+                    uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_kr(S, u, c, 1, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy); S->satvar[c] = u; break;
                 }
             } else if (S->nsat[c] == 0) {
-                S->score[S->satvar[c]] += cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
-                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); S->score[u] += cs; ms_dec_add(S, u); }
+                ms_kr(S, S->satvar[c], c, 0, lazy); S->score[S->satvar[c]] += cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
+                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 1, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy); }
                 S->satvar[c] = MS_NONE;
                 if (ms_hard(S, c)) ms_ladd(c, S->fh, S->fhpos, &S->nfh);
                 else { S->cost += (uint64_t)S->w[c]; ms_ladd(c, S->fs, S->fspos, &S->nfs); }
             }
         }
     }
-    MS_WORK(S, FLIP, 1); MS_WORK(S, OCC, S->voff[v + 1] - S->voff[v]); MS_WORK(S, SCAN, scan);
+    ms_class(S, v, lazy);
+    MS_WORK(S, FLIP, 1); MS_WORK(S, OCC, S->voff[v + 1] - S->voff[v]); MS_WORK(S, SCAN, scan); S->fo += (uint64_t)(S->voff[v + 1] - S->voff[v]);
 }
+static void ms_flip(MS *S, uint32_t v) { if (S->lazy) ms_flip_k(S, v, 1); else ms_flip_k(S, v, 0); }
 
 // The limits: flips, work, and the deadline (the only place the search reads the clock).
 static inline int ms_stop(const MS *S) {
@@ -608,6 +732,17 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
         if (flags & MS_F_BANDIT) { S->cscore = malloc(m * sizeof(double)); S->ctimes = malloc(m * sizeof(uint32_t)); }
     }
     uint32_t nsoft = (uint32_t)(m - nh);
+    if (S->partial && S->weighted) {
+        S->lz = calloc(n, sizeof *S->lz); S->hpq = malloc(n * sizeof(uint32_t)); S->mxl = malloc(n * sizeof(uint32_t)); S->rep = malloc(n * sizeof(uint32_t));
+        for (int v = 0; v < n; v++) S->lz[v].hp = S->lz[v].mx = MS_NONE;
+        S->svoff = calloc(n + 1, sizeof(int32_t)); S->svcl = malloc((size_t)(L - off[nh]) * sizeof(uint32_t));
+        S->ev = malloc((size_t)(L - off[nh]) * sizeof(uint64_t));
+        for (int32_t p = off[nh]; p < L; p++) S->svoff[ms_var(lits[p]) + 1]++;
+        for (int v = 0; v < n; v++) S->svoff[v + 1] += S->svoff[v];
+        int32_t *at = malloc(n * sizeof(int32_t)); memcpy(at, S->svoff, n * sizeof(int32_t));
+        for (int c = nh; c < m; c++) for (int32_t p = off[c]; p < off[c + 1]; p++) S->svcl[at[ms_var(lits[p])]++] = (uint32_t)c;
+        free(at);
+    }
     S->avg = nsoft > 0 ? ms_udiv(total << S->shift, (uint64_t)nsoft << S->shift, S->shift) : 0;
 
     S->status = 3; S->best_cost = UINT64_MAX; S->fh_least = MS_NONE;
@@ -762,6 +897,7 @@ static int ms_jump(MS *S, const uint8_t *x, uint64_t work_end) {
 static void ms_close(MS *S) {
     if (S->F) { pfa_fold_free(S->F); free(S->fdv); free(S->fgain); free(S->fbad); free(S->kept); free(S->fstamp); }
     free(S->stamp); free(S->cscore); free(S->ctimes);
+    free(S->lz); free(S->hpq); free(S->mxl); free(S->rep); free(S->ev); free(S->svoff); free(S->svcl);
     free(S->pcl); free(S->voff); free(S->vlit); free(S->val); free(S->tuned);
     free(S->score); free(S->decpos);
     free(S->cw); free(S->nsat); free(S->satvar);
