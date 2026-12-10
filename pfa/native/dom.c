@@ -4,8 +4,9 @@
 // best's size the sum of the records). The decision form per part: when a step lowers a part's record, one of that part's columns
 // drawn uniformly leaves; at a cover of every row one column drawn uniformly leaves. The fold with the run's best keeps the columns
 // both bests hold (after each part of the run's best below the walk's record is taken), completes them by the greedy under the walk's
-// present row weights, drops columns whose rows are all covered twice, and goes on from that cover. Work is counted in common.c's
-// units (scs_* count their own).
+// present row weights, drops columns whose rows are all covered twice, and goes on from that cover. The walk reaches a new state
+// (a fold's or a take's) column by column from where it is, and the greedy reads only the uncovered rows' columns, so the move
+// costs what the two states differ by. Work is counted in common.c's units (scs_* count their own).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,8 +45,6 @@ static void dom_step_part(Dom *D, int c) {   // a part's record after a step; wh
 static void dom_record(Dom *D) {   // every part
     for (int c = 0; c < D->np; c++) dom_part(D, c);
 }
-
-static void dom_load(Dom *D);
 
 static void dom_trim(Scs *S) {   // columns whose leaving uncovers no row leave, the heap's best first
     while (S->nc > 1 && S->sc[S->heap[0]] == 0) scs_remove(S, S->heap[0]);
@@ -106,7 +105,9 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
     for (int c = 0; c < D->np; c++) D->pbest[c] = D->poff[c + 1] - D->poff[c] + 1;
     D->bsize = (long)n + D->np;
     S->work += (uint64_t)nnz * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)n * (6 * MEM_LINE) + (uint64_t)m * (2 * MEM_LINE);
-    dom_load(D);
+    scs_rescore(S);
+    scs_greedy(S);
+    dom_trim(S);
     dom_record(D);
     return D;
 }
@@ -146,13 +147,18 @@ long pfa_dom_slice(void *h, long left) {
     return D->bsize;
 }
 
-static void dom_load(Dom *D) {   // the walk from inc: counts, scores, heap and part counts rebuilt, the row weights kept
-    Scs *S = &D->S;
-    memset(S->punc, 0, D->np * sizeof(long)); memset(S->pcnt, 0, D->np * sizeof(long));
-    for (int j = 0; j < S->n; j++) S->pcnt[S->cpart[j]] += S->inc[j] != 0;
-    S->work += (uint64_t)S->n * (MEM_SEQ + MEM_LINE);
-    scs_rescore(S);
-    scs_greedy(S);
+static void dom_go(Dom *D, const int *a, const int *b) {   // the walk to the columns in a (and in b, unless NULL), completed and trimmed
+    Scs *S = &D->S; long k = 0;
+    for (int j = 0; j < S->n; j++) if (S->inc[j] && !(a[j] && (!b || b[j]))) scs_remove(S, j);
+    for (int j = 0; j < S->n; j++) if (!S->inc[j] && a[j] && (!b || b[j])) scs_add(S, j);
+    S->work += (uint64_t)S->n * (4 * MEM_SEQ);
+    S->rstamp++;   // the uncovered rows' columns, once each (rmark is the relief's, stamped afresh)
+    for (int t = 0; t < S->nu; t++) {
+        int i = S->ulist[t];
+        for (long q = S->roff[i]; q < S->roff[i + 1]; q++) { int j = S->rcol[q]; if (S->rmark[j] != S->rstamp) { S->rmark[j] = S->rstamp; S->rlist[k++] = j; } }
+        S->work += MEM_LINE + (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
+    }
+    scs_greedy_on(S, S->rlist, k);
     dom_trim(S);
     S->tabu = -1; S->tabu_add = -1;
 }
@@ -175,8 +181,7 @@ int pfa_dom_fold(void *h, const int *x) {
     for (int j = 0; j < S->n && !differ; j++) differ = (D->best[j] != 0) != (x[j] != 0);
     S->work += (uint64_t)S->n * (2 * MEM_SEQ);
     if (!differ) return D->bsize < b0;
-    for (int j = 0; j < S->n; j++) S->inc[j] = D->best[j] && x[j];
-    dom_load(D);
+    dom_go(D, D->best, x);
     D->folds++;
     dom_record(D);
     if (D->bsize < b0) { D->fold_falls++; return 1; }
@@ -187,8 +192,7 @@ int pfa_dom_fold(void *h, const int *x) {
 int pfa_dom_take(void *h, const int *x, long s) {
     Dom *D = h; Scs *S = &D->S;
     if (s >= D->bsize) return 0;
-    for (int j = 0; j < S->n; j++) S->inc[j] = x[j] != 0;
-    dom_load(D);
+    dom_go(D, x, NULL);
     D->takes++;
     dom_record(D);
     return 1;
