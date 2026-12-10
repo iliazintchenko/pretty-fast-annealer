@@ -46,7 +46,7 @@ for sweeps in (5, 0):
     e0 = level.energy(x)
     energy, low, best = ctypes.c_double(e0), ctypes.c_double(np.inf), x.copy()
     anneal._lib.pfa_labels(34, level.ptr, level.idx, level.w, 1, U.reshape(-1), 34, x, sig, cnt, sweeps, 0.5, 0.5, 7, 0,
-                           10**6, ctypes.byref(energy), best, ctypes.byref(low))
+                           10**6, ctypes.byref(energy), best, ctypes.byref(low), 0.0)
     assert abs(energy.value - level.energy(x)) < 1e-9, (sweeps, energy.value, level.energy(x))
     assert np.allclose(sig, np.bincount(x, weights=U[:, 0], minlength=34)) and np.array_equal(cnt, np.bincount(x, minlength=34))
     if sweeps:

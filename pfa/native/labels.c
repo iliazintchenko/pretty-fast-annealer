@@ -12,6 +12,7 @@
 //     beta linear from b0 to b1; the state at the end of the sweep with the lowest energy is kept in best.
 //   - sweeps == 0: zero temperature from a queue: every variable once in random order, then each variable a neighbour
 //     of which moved, until none is left or the step cap is reached.
+// With cpu_end > 0 either ends once the process CPU reaches cpu_end (read at the start and every LAB_CLOCK couplings).
 
 #include "common.c"
 
@@ -21,11 +22,14 @@ static inline double lab_dot(const double *a, const double *b, int f) {
     return s;
 }
 
+#define LAB_CLOCK (1L << 18)
+
 // x: n values in 0 .. q - 1 (updated in place); Sig, cnt: per value sums of U and counts (updated in place); E_io: the
-// energy, updated; best, best_io: the lowest state at a sweep's end and its energy (sweeps > 0). Returns the steps.
+// energy, updated; best, best_io: the lowest state at a sweep's end, or the end, and its energy (sweeps > 0). Returns
+// the steps.
 long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, const double *U, int q, int *x,
                 double *Sig, int *cnt, int sweeps, double b0, double b1, uint64_t seed, int all, long cap,
-                double *E_io, int *best, double *best_io) {
+                double *E_io, int *best, double *best_io, double cpu_end) {
     uint64_t rng = seed | 1;
     double *acc = calloc(q, sizeof(double));
     long *seen = malloc(sizeof(long) * q);
@@ -40,7 +44,7 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     long steps = 0, total = sweeps > 0 ? (long)sweeps * n : cap;
     const int ties = sweeps > 0 && isinf(b0);   // the lowest value, ties at random
     // the queue (sweeps == 0) is a ring over order: head, tail, length
-    long head = 0, tail = 0, qlen = 0;
+    long head = 0, tail = 0, qlen = 0, work = 0;
     if (!ties) for (int i = n - 1; i > 0; i--) { int j = (int)(rng_next(&rng) % (uint64_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
     if (sweeps == 0) { qlen = n; tail = 0; for (int r = 0; r < n; r++) queued[r] = 1; }
     for (long t = 0; t < total; t++) {
@@ -57,6 +61,10 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
         } else {
             if (qlen == 0) break;
             r = order[head]; head = head + 1 == n ? 0 : head + 1; qlen--; queued[r] = 0;
+        }
+        if (cpu_end > 0 && (work -= ptr[r + 1] - ptr[r] + (all ? q : 1)) < 0) {
+            if (cpu_now() >= cpu_end) break;
+            work = LAB_CLOCK;
         }
         steps++;
         const int a = x[r];
@@ -385,10 +393,12 @@ long pfa_labels_joins(int n, const int *ptr, const int *idx, const double *w, co
 // unused value while that lowers the energy; at most cap variables queued a kick; a kicked variable may not return to its
 // old value, so the repair cannot undo the kick); the kick is undone unless the energy is not higher. A variable with more
 // than big couplings is neither kicked with another nor re-priced (pricing a hub reads more than the rest of the kick).
-// The call ends after the kick whose couplings read pass work (0: none). x, cnt (Sig) in place; E_io the energy,
-// updated; done the kicks made. Returns the steps (variables priced).
+// The call ends after the kick whose couplings read pass work (0: none), or once the process CPU reaches cpu_end (> 0;
+// read at the start and every LAB_CLOCK couplings). x, cnt (Sig) in place; E_io the energy, updated; done the kicks
+// made. Returns the steps (variables priced).
 long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
-                      double *Sig, long kicks, int width, long cap, int big, uint64_t seed, double *E_io, long work, long *done) {
+                      double *Sig, long kicks, int width, long cap, int big, uint64_t seed, double *E_io, long work, long *done,
+                      double cpu_end) {
     uint64_t rng = seed | 1;
     double *acc = calloc(q, sizeof(double));
     long *seen = malloc(sizeof(long) * q), stamp = 0;
@@ -396,7 +406,7 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
     char *queued = calloc(n, 1);
     int *was = malloc(sizeof(int) * n), *kicked = malloc(sizeof(int) * (width > 0 ? width : 1));   // a kicked variable's old value
     for (int r = 0; r < n; r++) was[r] = -1;
-    long lcap = 0, len = 0, steps = 0, ecap = 64, top = 0, read = 0, k = 0;
+    long lcap = 0, len = 0, steps = 0, ecap = 64, top = 0, read = 0, k = 0, tick = 0;
     int *empty = malloc(sizeof(int) * ecap);   // unused values, lazily (a value is checked when taken)
     for (int v = 0; v < q; v++) { seen[v] = -1; if (cnt[v] == 0) { if (top == ecap) { ecap *= 2; empty = realloc(empty, sizeof(int) * ecap); } empty[top++] = v; } }
     double E = *E_io;
@@ -415,6 +425,10 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
             if (seen[b_] != stamp) { seen[b_] = stamp; acc[b_] = 0.0; list[m_++] = b_; } acc[b_] += w[e]; } \
         list[n] = m_; }
     for (k = 0; k < kicks && !(work > 0 && read >= work); k++) {
+        if (cpu_end > 0 && read >= tick) {
+            if (cpu_now() >= cpu_end) break;
+            tick = read + LAB_CLOCK;
+        }
         len = 0;
         double d = 0.0;
         const int r = (int)(rng_next(&rng) % (uint64_t)n), a = x[r], deg = ptr[r + 1] - ptr[r];

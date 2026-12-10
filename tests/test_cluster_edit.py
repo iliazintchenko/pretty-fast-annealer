@@ -1,6 +1,8 @@
 """cluster_edit(): the optimum on small random graphs against every set partition, the returned edits against a recount,
-with and without critical cliques and chains, input refusals and determinism. No data.
+with and without critical cliques and chains, a run ending at its cpu_limit, input refusals and determinism. No data.
 Usage: PYTHONPATH=. python tests/test_cluster_edit.py"""
+import time
+
 import numpy as np
 
 import pfa
@@ -50,6 +52,16 @@ E = np.array(sorted(set(E) ^ flips))
 k1, p1 = pfa.cluster_edit(E, n, num_steps=50 * n, seed=3)
 k2, p2 = pfa.cluster_edit(E, n, num_steps=50 * n, seed=3)
 assert k1 == k2 and np.array_equal(p1, p2) and k1 == cost(E, p1) and k1 <= len(flips), (k1, len(flips))
+
+# a run with cpu_limit ends at it (its setup counted, every move cut by the clock)
+n = 2000
+truth = rng.integers(0, 40, n)
+i, j = np.triu_indices(n, 1)
+E = np.stack([i, j], axis=1)[truth[i] == truth[j]]
+t = time.process_time()
+k, part = pfa.cluster_edit(E, n, seed=1, cpu_limit=0.5)
+t = time.process_time() - t
+assert k == cost(E, part) and t <= 0.6, (k, t)
 
 for bad in (lambda: pfa.cluster_edit([(0, 0)], 2), lambda: pfa.cluster_edit([(0, 2)], 2), lambda: pfa.cluster_edit([(0, 1)], 0)):
     try:
