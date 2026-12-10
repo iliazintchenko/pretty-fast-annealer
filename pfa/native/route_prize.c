@@ -9,7 +9,8 @@
 // best place in any route, or in place of a visited candidate; a visited one removed. The descent alternates
 // route()'s descent and a pass of these until neither improves.
 
-// One pass of the prize moves over the customers; returns those applied.
+// One pass of the prize moves over the customers (in the iterated local search an insertion only beside a candidate);
+// returns those applied.
 static int pz_pass(LS *S) {
     int applied = 0;
     const double mu = S->mu;
@@ -25,16 +26,22 @@ static int pz_pass(LS *S) {
         }
         double best = -S->eps;
         int br = -1, bp = -2, bv = 0, empty = 0;
-        for (int r = 0; r < S->m; r++) {   // c inserted after index p (-1 the start; one empty route, as any)
-            Route *R = &S->R[r];
-            if (R->len == 0 && empty++) continue;
-            for (int p = -1; p < R->len; p++) {
-                double g = -S->pz[c] + ls_d(S, ls_city(R, p), c) + ls_d(S, c, ls_city(R, p + 1)) - R->e[p + 1];
-                if (g >= best) continue;   // an insertion adds no less than zero time warp
-                g += mu * (sg_movein(S, R, -1, p, c) - R->warp);
-                if (g < best) { best = g; br = r; bp = p; bv = 0; }
+#define try_in(r, p) do { Route *R = &S->R[r]; \
+            double g = -S->pz[c] + ls_d(S, ls_city(R, p), c) + ls_d(S, c, ls_city(R, (p) + 1)) - R->e[(p) + 1]; \
+            if (g < best) { g += mu * (sg_movein(S, R, -1, p, c) - R->warp); if (g < best) { best = g; br = r; bp = p; bv = 0; } } \
+        } while (0)   /* an insertion adds no less than zero time warp: priced only when its length gain beats the best */
+        if (S->prom) {   // the iterated local search: c beside a visited candidate, or alone in an empty route
+            for (int k = 0; k < S->K; k++) {
+                const int v = S->nn[(c - 1) * S->K + k], r = S->rof[v];
+                if (r >= 0) { try_in(r, S->pof[v] - 1); try_in(r, S->pof[v]); }
             }
-        }
+            for (int r = 0; r < S->m; r++) if (S->R[r].len == 0) { try_in(r, -1); break; }
+        } else
+            for (int r = 0; r < S->m; r++) {   // c inserted after index p (-1 the start; one empty route, as any)
+                if (S->R[r].len == 0 && empty++) continue;
+                for (int p = -1; p < S->R[r].len; p++) try_in(r, p);
+            }
+#undef try_in
         for (int k = 0; k < S->K; k++) {   // c in place of a visited candidate v
             const int v = S->nn[(c - 1) * S->K + k], r = S->rof[v];
             if (r < 0) continue;

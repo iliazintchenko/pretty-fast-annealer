@@ -5901,7 +5901,8 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     scores); children by order crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an
     import). Without windows, beside the restarts, route()'s iterated local search for prizes (pfa_top_ils): from the
     pool's best, a few customers near a random one out and the unvisited near it in, a descent from what changed
-    under a penalty of its own (ROUTE_ILS_TARGET), late acceptance. num_steps is the budget in restarts; cpu_limit > 0 also ends the run
+    (an unvisited customer inserted only beside a visited candidate) under a penalty of its own (ROUTE_ILS_TARGET),
+    late acceptance. num_steps is the budget in restarts; cpu_limit > 0 also ends the run
     after that many CPU seconds.
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
