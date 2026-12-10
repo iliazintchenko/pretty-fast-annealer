@@ -2500,6 +2500,7 @@ LABEL_KICK_ROUND = 4096 # kicks between two reads of the budget, fewer once thei
 LABEL_KICK_WORK = 2e7   # couplings a round of kicks reads (about 20-40 ms)
 LABEL_SPLIT_SWEEPS = 1   # the split anneals its clusters this many sweeps (LABEL_FROM to LABEL_TO) before its zero-temperature pass; 0: not
 LABEL_PLATEAU = 10  # with one factor, a lane starts from a plateau walk (_Labels.plateau) in chunks of this many sweeps
+LABEL_PLATEAU_MAX = 100   # and at most this many sweeps
 LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
 
 
@@ -2525,8 +2526,9 @@ class _Labels:
         return 0.5 * float(self.w[same].sum()) + 0.5 * float((sig * sig).sum())
 
     def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=0):
-        """x moved by the kernel in place: sweeps at beta b0 to b1 times the scale (sweeps > 0), or a zero-temperature
-        queue. Returns the steps; x holds the lowest state."""
+        """x moved by the kernel in place: sweeps at beta b0 to b1 times the scale (sweeps > 0; b0 infinite: each
+        variable in index order to its lowest value, ties at random), or a zero-temperature queue. Returns the steps;
+        x holds the lowest state, self.fall its energy below x's (sweeps > 0)."""
         n, f, q = self.n, self.U.shape[1], self.q
         sig = np.zeros(q * f)
         for j in range(f):
@@ -2539,20 +2541,20 @@ class _Labels:
                                 cap or 64 * n, ctypes.byref(energy), best, ctypes.byref(low))
         if sweeps > 0:
             x[:] = best
+        self.fall = -low.value
         return steps
 
     def plateau(self, x, rng, stop):
         """x moved in place by the zero-temperature queue, then by sweeps in chunks of LABEL_PLATEAU, each variable to
-        its lowest value with ties drawn at random (its own value among them: beta so high no move rises), until a
-        chunk ends no lower or stop(steps so far) holds. Returns the steps."""
+        its lowest value with ties drawn at random (its own value among them), until a chunk ends no lower, the sweeps
+        reach LABEL_PLATEAU_MAX or stop(steps so far) holds. Returns the steps."""
         steps = self.move(x, rng, 0)
-        low = self.energy(x)
-        while not stop(steps):
-            steps += self.move(x, rng, LABEL_PLATEAU, 1e9, 1e9)
-            e = self.energy(x)
-            if e >= low - 1e-9 * abs(low):
+        for _ in range(0, LABEL_PLATEAU_MAX, LABEL_PLATEAU):
+            if stop(steps):
                 break
-            low = e
+            steps += self.move(x, rng, LABEL_PLATEAU, np.inf, np.inf)
+            if self.fall <= 1e-9:
+                break
         return steps
 
     def pairs(self, x):
@@ -9811,9 +9813,10 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     factor of 1 each (0.5 sum over values of the count squared, held as a running sum), so the dense non-edges cost
     nothing to store. With CE_TWINS each critical clique (vertices with the same closed neighbourhood, which an optimal
     clustering keeps together) is first one variable whose factor is its size, the coupling between two -2 times the
-    product of their sizes. With CE_CHAINS the factor runs in the chained moves: each lane starts from a plateau walk
-    (from singletons, each vertex to its best cluster with ties drawn at random, sweep by sweep while that lowers the
-    edits; KaPoCE's label propagation, an import), its later cycles anneal every level, the pair chains run, and each
+    product of their sizes; the classes keep the order of their first vertices. With CE_CHAINS the factor runs in the
+    chained moves: each lane starts from a plateau walk (from singletons, each vertex in index order to its best cluster
+    with ties drawn at random, sweep by sweep while that lowers the edits, LABEL_PLATEAU_MAX sweeps at most; KaPoCE's
+    label propagation, an import), its later cycles anneal every level, the pair chains run, and each
     cycle ends in LABEL_KICKS kicks per variable (a variable and up to 3 neighbours at its value moved to a neighbour's
     value or a new one, repaired at zero temperature from the moved and their neighbours, the moved held off their old
     values, undone if the energy rose), at most as many steps as the cycle took before them and cut by the budget.
@@ -9836,8 +9839,8 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
         deg = np.diff(G.indptr)
         h = np.add.reduceat(np.r_[key[G.indices], np.uint64(0)], np.minimum(G.indptr[:-1], len(G.indices)))
         h = np.where(deg > 0, h, np.uint64(0)) + key
-        _, cls = np.unique(np.stack([h.view(np.int64), deg]), axis=1, return_inverse=True)
-        cls = cls.ravel()
+        _, first, cls = np.unique(np.stack([h.view(np.int64), deg]), axis=1, return_index=True, return_inverse=True)
+        cls = np.argsort(np.argsort(first))[cls.ravel()]   # classes in the order of their first vertex
     else:
         cls = np.arange(n)
     k = int(cls.max()) + 1

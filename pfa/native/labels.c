@@ -5,10 +5,11 @@
 //     dE = J(r, b) - J(r, a) + U[r] . (Sig[b] - Sig[a]) + |U[r]|^2,
 // J(r, v) the couplings of r to the variables at v, Sig[a] including r. The candidates of r are the values of its
 // neighbours and one unused value (every value when all is set); r draws its next value among them and its own by
-// Gumbel-max at beta, or at beta < 0 takes the lowest when it is below 0. The low-rank term couples every variable, so
-// the draw is per variable, not over all moves at once.
-//   - sweeps > 0: that many sweeps in random order, beta linear from b0 to b1; the state at the end of the sweep with
-//     the lowest energy is kept in best.
+// Gumbel-max at beta, or at beta < 0 takes the lowest when it is below 0; at an infinite beta it takes the lowest, ties
+// (its own value among them) drawn uniformly. The low-rank term couples every variable, so the draw is per variable,
+// not over all moves at once.
+//   - sweeps > 0: that many sweeps in random order (at an infinite beta in index order, as the memory holds them),
+//     beta linear from b0 to b1; the state at the end of the sweep with the lowest energy is kept in best.
 //   - sweeps == 0: zero temperature from a queue: every variable once in random order, then each variable a neighbour
 //     of which moved, until none is left or the step cap is reached.
 
@@ -37,9 +38,10 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     for (int r = 0; r < n; r++) { uu[r] = lab_dot(U + (long)r * f, U + (long)r * f, f); order[r] = r; }
     double E = *E_io, best_E = *best_io;
     long steps = 0, total = sweeps > 0 ? (long)sweeps * n : cap;
+    const int ties = sweeps > 0 && isinf(b0);   // the lowest value, ties at random
     // the queue (sweeps == 0) is a ring over order: head, tail, length
     long head = 0, tail = 0, qlen = 0;
-    for (int i = n - 1; i > 0; i--) { int j = (int)(rng_next(&rng) % (uint64_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
+    if (!ties) for (int i = n - 1; i > 0; i--) { int j = (int)(rng_next(&rng) % (uint64_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
     if (sweeps == 0) { qlen = n; tail = 0; for (int r = 0; r < n; r++) queued[r] = 1; }
     for (long t = 0; t < total; t++) {
         int r;
@@ -48,10 +50,10 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
             const long i = t % n;
             if (i == 0 && t > 0) {
                 if (E < best_E) { best_E = E; __builtin_memcpy(best, x, sizeof(int) * n); }
-                for (int a = n - 1; a > 0; a--) { int j = (int)(rng_next(&rng) % (uint64_t)(a + 1)), s = order[a]; order[a] = order[j]; order[j] = s; }
+                if (!ties) for (int a = n - 1; a > 0; a--) { int j = (int)(rng_next(&rng) % (uint64_t)(a + 1)), s = order[a]; order[a] = order[j]; order[j] = s; }
             }
             r = order[i];
-            beta = b0 + (b1 - b0) * (double)t / (double)(total > 1 ? total - 1 : 1);
+            beta = ties ? -1.0 : b0 + (b1 - b0) * (double)t / (double)(total > 1 ? total - 1 : 1);
         } else {
             if (qlen == 0) break;
             r = order[head]; head = head + 1 == n ? 0 : head + 1; qlen--; queued[r] = 0;
@@ -67,7 +69,7 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
         }
         const double wa = seen[a] == t ? acc[a] : 0.0;
         const double base = -wa - lab_dot(Ur, Sig + (long)a * f, f) + uu[r];
-        int pick = a;
+        int pick = a, tied = 1;
         double low = 0.0;   // the stay's dE
         double key = beta > 0.0 ? -log(-log(((double)(rng_next(&rng) >> 11) + 0.5) * 0x1.0p-53)) : 0.0;
 #define LAB_TRY(b, dE) { \
@@ -75,7 +77,8 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
             if (beta > 0.0) { \
                 const double k_ = -beta * d_ - log(-log(((double)(rng_next(&rng) >> 11) + 0.5) * 0x1.0p-53)); \
                 if (k_ > key) { key = k_; pick = (b); low = d_; } \
-            } else if (d_ < low - 1e-12) { low = d_; pick = (b); } }
+            } else if (d_ < low - 1e-12) { low = d_; pick = (b); tied = 1; } \
+            else if (ties && d_ <= low + 1e-12 && rng_next(&rng) % (uint64_t)++tied == 0) pick = (b); }
         if (all) {
             for (int b = 0; b < q; b++) {
                 if (b == a) continue;
