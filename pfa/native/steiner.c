@@ -20,7 +20,8 @@
 // costs its weight less the prize, at least 0); a vertex with one tree neighbour may go in; the first state is
 // Mehlhorn's tree over the prized vertices (on noisy lanes those above a random share of the largest prize); a state
 // level with the walk's best replaces it; a share of the kicks are region kicks (a ball of the best re-solved by a
-// walk on the sub-graph, the tree outside contracted).
+// walk on the sub-graph, the tree outside contracted); before its first kick a walk may build trees anew (the
+// shortest-path construction under noise from a random prized root, then the descent), its best kept.
 // The work clock counts heap operations and edges scanned.
 #include <math.h>
 #include <stdint.h>
@@ -58,6 +59,7 @@ typedef struct {
     double ptot, ecost, *sub, *tot;       // the prizes' sum, the tree's weight under wt; the pruning's scratch
     uint8_t *kp; int root, pbest;
     int region, ball; double rwork;   // the share of region kicks in 1/1000, the ball's vertices, its walk's work per sub-graph edge
+    int nbuild, built;                // with prizes, the trees built anew before the first kick; built so far
     int local, moves, phase;   // the share of local kicks in 1/1000; the moves on (bit 0 key paths, 1 key vertices, 2 insertion);
                                // phase: 0 a kick (or the first state) next, 1 the descent under noise, 2 under the true weights, 3 after a local kick
     int pkind, ppos, pn, pany; // the descent under way: the move of its pass, the next candidate, their count, a gain in this round
@@ -524,6 +526,32 @@ static void st_seeds(StW *W, int noise) {
     W->root = W->pbest; W->work += W->n;
 }
 
+// The shortest-path construction (with prizes; Takahashi and Matsuyama's heuristic as SCIP-Jack builds it for
+// prizes, an import): from a random prized vertex, the nearest vertex outside whose prize exceeds its distance to the
+// tree is joined by its path, until none does.
+static void st_tm(StW *W) {
+    int n = W->n, *tl = W->uf, k = 0, r = W->terms[rng_below(&W->rng, W->nt)];
+    double pmax = 0;
+    for (int v = 0; v < n; v++) if (W->pzt[v] > pmax) pmax = W->pzt[v];
+    memset(W->in, 0, n); W->in[r] = 1; tl[k++] = r; W->work += n;
+    while (1) {
+        int s = ++W->stamp, hit = -1; W->hn = 0;
+        for (int i = 0; i < k; i++) { int v = tl[i]; W->st[v] = s; W->dist[v] = 0; W->pred[v] = -1; st_push(W, 0, v); }
+        while (W->hn) {
+            StH h = st_pop(W); int v = h.v;
+            if (h.d > W->dist[v]) continue;
+            if (h.d >= pmax) break;
+            if (!W->in[v] && W->pzt[v] > h.d) { hit = v; break; }
+            for (int a = W->off[v]; a < W->off[v + 1]; a++) {
+                int u = W->to[a]; double d = h.d + W->wt[W->eid[a]]; W->work++;
+                if (d < pmax && (W->st[u] != s || d < W->dist[u])) { W->st[u] = s; W->dist[u] = d; W->pred[u] = v; st_push(W, d, u); }
+            }
+        }
+        if (hit < 0) break;
+        for (int u = hit; !W->in[u]; u = W->pred[u]) { W->in[u] = 1; tl[k++] = u; }
+    }
+}
+
 static void st_noise(StW *W, double sigma) {
     for (int e = 0; e < W->m; e++) W->noisy[e] = W->w[e] * (1.0 + sigma * rng_unit(&W->rng));
     W->work += W->m;
@@ -676,7 +704,10 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
     while (!st_over(W)) {
         switch (W->phase) {
         case 0:
-            if (!W->has) {
+            if (W->has && W->built < W->nbuild) {   // a tree built anew: the shortest-path construction under noise
+                st_true(W); st_noise(W, W->sigma); st_seeds(W, 0); st_tm(W);
+                st_true(W); st_rebuild(W); W->phase = 2;
+            } else if (!W->has) {
                 st_true(W);
                 if (noise) st_noise(W, W->sigma);
                 if (W->pz) st_seeds(W, noise);
@@ -701,7 +732,8 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
             int had = W->has;
             st_keep(W);
             if (!done) break;
-            W->kicks += had;
+            if (W->built < W->nbuild) W->built++;
+            else W->kicks += had;
             W->phase = 0;
             break;
         }
@@ -728,8 +760,8 @@ double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
 // The state now (after a fold) or the walk's best, as a 0/1 mask; returns its true cost.
 double pfa_steiner_state(StW *W, uint8_t *out) { memcpy(out, W->in, W->n); return st_true_cost(W); }
 double pfa_steiner_best(StW *W, uint8_t *out) { if (!W->has) return INFINITY; memcpy(out, W->bin, W->n); return W->bcost; }
-void pfa_steiner_mode(StW *W, int local, int moves, int region, int ball, double rwork) {
-    W->local = local; W->moves = moves; W->region = region; W->ball = ball; W->rwork = rwork;
+void pfa_steiner_mode(StW *W, int local, int moves, int region, int ball, double rwork, int build) {
+    W->local = local; W->moves = moves; W->region = region; W->ball = ball; W->rwork = rwork; W->nbuild = build;
 }
 uint64_t pfa_steiner_work(StW *W) { return W->work; }
 void pfa_steiner_books(StW *W, int64_t *out) { out[0] = W->kicks; out[1] = W->gains[0]; out[2] = W->gains[1]; out[3] = W->gains[2]; out[4] = (int64_t)W->work; }

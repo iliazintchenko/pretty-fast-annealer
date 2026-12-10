@@ -627,7 +627,8 @@ del _a
 _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _V),   # n, m, u, v, w, terminal, seed, sigma
       ("free", [_V]), ("slice", [_V, _L, _I], _D),   # work, noise on the first state
       ("fold", [_V, _u8, _u8, _L], _D), ("state", [_V, _u8], _D), ("best", [_V, _u8], _D),
-      ("mode", [_V, _I, _I, _I, _I, _D]),   # local and region kicks in 1/1000, moves on (bits), ball, work per edge
+      ("mode", [_V, _I, _I, _I, _I, _D, _I]),   # local and region kicks in 1/1000, moves on (bits), ball, work per edge,
+                                                # trees built anew before the first kick
       ("work", [_V], ctypes.c_uint64), ("books", [_V, _i64]), ("tree", [_V, _u8, _i32], _I),
       ("new_pc", [_I, _I, _i32, _i32, _f64, _f64, ctypes.c_uint64, _D], _V))   # n, m, u, v, w, prizes, seed, sigma
 # bin packing (binpack.c): the overflow tabu search at k bins, drops at zero overflow, the fold of two packings
@@ -12709,6 +12710,7 @@ STEINER_ROUNDS = 4             # the presolve's rounds of degree tests and the l
 STEINER_REGION = 0.25          # with prizes, the share of region kicks (a ball of the best re-solved by its own walk)
 STEINER_BALL = 256             # the region kick's ball: vertices
 STEINER_RWORK = 1000           # the region kick's walk: counted work per edge of its sub-graph
+STEINER_BUILD = 32             # with prizes, the trees lane 0's walk builds before its first kick (TM under noise, descended)
 
 
 def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -12801,17 +12803,18 @@ def _one_tree(Ec, vs):   # the edges Ec over the vertices vs (sorted) form one c
     return connected_components(G, directed=False)[0] == 1
 
 
-def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0):
+def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0):
     """steiner()'s and pcstp()'s search on the reduced graph: walks and the fold in lanes under the loop; new(s) a
-    walk's handle for seed s. Returns the best's cost, its tree's edges and vertex mask, the loop's books, the
-    walks'."""
+    walk's handle for seed s; lane 0's walk builds `build` trees anew before its first kick. Returns the best's cost,
+    its tree's edges and vertex mask, the loop's books, the walks'."""
     hs, owns, elite = [], [], []
     rr = np.random.default_rng([int(seed), 7])
 
     def handle(k):
         h = new(int(seed) + (int(k) << 32))
         _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES),
-                              int(round(1000 * STEINER_REGION)), int(STEINER_BALL), float(STEINER_RWORK))
+                              int(round(1000 * STEINER_REGION)), int(STEINER_BALL), float(STEINER_RWORK),
+                              int(build) * (k == 0))
         hs.append(h); owns.append(np.inf)
         return h, len(hs) - 1
 
@@ -12894,8 +12897,11 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     are region kicks: a ball of STEINER_BALL vertices about a random vertex of the best, breadth first, the best's
     tree outside it contracted to one vertex per part (joined to each ball vertex by its lightest edge into the part,
     prized above any tree of the sub-graph), re-solved by a walk of its own from the best's restriction for
-    STEINER_RWORK work per sub-graph edge, its best put back. Other kicks, the fold, lanes and the budget as in
-    steiner().
+    STEINER_RWORK work per sub-graph edge, its best put back. Before its first kick lane 0's walk builds
+    STEINER_BUILD trees anew (an import of SCIP-Jack's construction for prizes, Takahashi and Matsuyama's: from a random
+    prized vertex under noise, the nearest vertex outside whose prize exceeds its distance to the tree joined by its
+    path until none does; then the descent under the true weights), the best kept. Other kicks, the fold, lanes and
+    the budget as in steiner().
     Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
     and its cost are checked. books as in steiner().
     """
@@ -12937,7 +12943,7 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     offset = total - int(rpz.sum())   # the edges the presolve joined, always taken with their vertex
     tg = None if target is None else int(target) - offset
     new = lambda s: _lib.pfa_steiner_new_pc(nn, mm, ru, rv, rw, rpz, s, float(STEINER_SIGMA))
-    e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0)
+    e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0, STEINER_BUILD)
     inside = np.flatnonzero(mask)
     parts = [cids[coff[r]:coff[r + 1]] for r in out] + [aids[aoff[r]:aoff[r + 1]] for r in inside]
     chosen = np.sort(kept[np.concatenate(parts)] if parts else np.zeros(0, dtype=np.int64)).astype(np.int64)
