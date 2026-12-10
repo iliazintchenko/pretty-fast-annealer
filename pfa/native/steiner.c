@@ -777,7 +777,8 @@ int pfa_steiner_tree(StW *W, const uint8_t *mask, int *out) {
 // On a simple graph (no loops, no parallel edges): a non-terminal of degree 0 or 1 is deleted; one of degree 2 is
 // replaced by an edge joining its neighbours (the lighter of it and an edge already there is kept); an edge with a
 // path no longer than it between its ends that avoids it (a bounded Dijkstra of at most `probe` settled vertices) is
-// deleted. Rounds until nothing changes. Each edge left keeps the list of input edges it stands for.
+// deleted. Rounds until nothing changes, or until cpu_end (process CPU, 0: none), read every 64 edges of the long-edge
+// test: the graph as reduced then is kept. Each edge left keeps the list of input edges it stands for.
 // With prizes (pz0, the terminals the prized vertices): a prized vertex of degree 1 whose edge is lighter than its
 // prize joins its neighbour, which takes the prize less the edge and keeps the edge's list (a vertex's list: the
 // input edges that come with it); a prized vertex of degree 0 stays. A tree within a joined part, without the
@@ -788,8 +789,9 @@ int pfa_steiner_tree(StW *W, const uint8_t *mask, int *out) {
 // and list (aoff, n + 1; aids), and the part kept aside: lost = (its value, its vertex, its list's length), its list
 // lids.
 static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term0,
-                     const int64_t *pz0, int probe, int rounds, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
-                     int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost, int *lids) {
+                     const int64_t *pz0, int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv,
+                     int64_t *rw, int *coff, int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost,
+                     int *lids) {
     // edges: a pool of m + merges; each with ends, weight, alive, its list as a linked list of input ids
     int cap = m + n + 2;
     int *eu = malloc(sizeof(int) * cap), *ev = malloc(sizeof(int) * cap), *hd = malloc(sizeof(int) * cap), *tl = malloc(sizeof(int) * cap);
@@ -814,7 +816,8 @@ static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t
     // Dijkstra scratch
     int64_t *dist = malloc(sizeof(int64_t) * n); int *st = calloc(n, sizeof(int)), stamp = 0;
     int hcap = 1024; struct { int64_t d; int v; } *hp = malloc(sizeof(*hp) * hcap); int hn;
-    for (int round = 0; round < rounds; round++) {
+    int late = 0;
+    for (int round = 0; round < rounds && !late; round++) {
         int changed = 0;
         // degree tests to a fixed point
         qn = 0; for (int v = 0; v < n; v++) if (va[v] && RQ(v)) q[qn++] = v;
@@ -868,6 +871,7 @@ static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t
         // the long-edge test
         int removed = 0;
         for (int e = 0; e < ne && probe > 0; e++) {
+            if (cpu_end > 0 && (e & 63) == 0 && cpu_now() >= cpu_end) { late = 1; break; }
             if (!al[e]) continue;
             int s = eu[e], t = ev[e]; int64_t bound = w[e];
             int sm = ++stamp; hn = 0; dist[s] = 0; st[s] = sm;
@@ -932,17 +936,17 @@ static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t
 }
 
 int pfa_steiner_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term,
-                       int probe, int rounds, int *vmap, int *ru, int *rv, int64_t *rw, int *coff, int *cids,
-                       int *mout) {
-    return st_reduce(n, m, eu0, ev0, w0, term, NULL, probe, rounds, vmap, ru, rv, rw, coff, cids, mout, NULL, NULL,
-                     NULL, NULL, NULL);
+                       int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
+                       int *cids, int *mout) {
+    return st_reduce(n, m, eu0, ev0, w0, term, NULL, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, NULL,
+                     NULL, NULL, NULL, NULL);
 }
 // The presolve with prizes: terminals are the prized vertices.
 int pfa_steiner_reduce_pc(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const int64_t *pz,
-                          int probe, int rounds, int *vmap, int *ru, int *rv, int64_t *rw, int *coff, int *cids,
-                          int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost, int *lids) {
+                          int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
+                          int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost, int *lids) {
     uint8_t *term = malloc(n + 1); for (int v = 0; v < n; v++) term[v] = pz[v] > 0;
-    int nn = st_reduce(n, m, eu0, ev0, w0, term, pz, probe, rounds, vmap, ru, rv, rw, coff, cids, mout, rpz, aoff,
+    int nn = st_reduce(n, m, eu0, ev0, w0, term, pz, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, rpz, aoff,
                        aids, lost, lids);
     free(term);
     return nn;

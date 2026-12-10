@@ -1,6 +1,6 @@
 """steiner()'s tests: the optimum on small random graphs against Dreyfus-Wagner's exact recursion, with and without
 the presolve; the presolve's reduced graph against the same optimum; num_steps, cpu_limit and target; determinism;
-loops, parallel edges, one terminal; validation. No data.
+a dense graph under a limit shorter than its presolve; loops, parallel edges, one terminal; validation. No data.
 Usage: PYTHONPATH=. python tests/test_steiner.py"""
 import itertools
 import os
@@ -110,6 +110,19 @@ def test_budgets():
     assert c2 <= c + 10**9
 
 
+def test_tiny_limit():   # the presolve is cut and the first slice still runs: a tree however short the budget
+    rng = np.random.default_rng(4)
+    n = 300
+    E = np.array([(a, b) for a in range(n) for b in range(a + 1, n)], dtype=np.int64)
+    W = rng.integers(100, 400, size=len(E)).astype(np.int64)
+    T = rng.choice(n, 40, replace=False)
+    for limit in (1e-6, 1e-3, 0.05):
+        t0 = time.process_time()
+        c, x = pfa.steiner(n, E, W, T, cpu_limit=limit, seed=1)
+        assert time.process_time() - t0 < 2.0
+        checked(E, W, T, c, x)
+
+
 def test_small():
     E = np.array([[0, 1], [1, 1], [0, 1], [1, 2]])
     W = np.array([5, 1, 3, 2])
@@ -126,6 +139,6 @@ def test_small():
 
 
 if __name__ == "__main__":
-    for f in (test_small, test_optimum, test_presolve_off, test_budgets):
+    for f in (test_small, test_optimum, test_presolve_off, test_budgets, test_tiny_limit):
         f()
         print(f.__name__, "passed", flush=True)

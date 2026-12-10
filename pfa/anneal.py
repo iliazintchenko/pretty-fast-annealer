@@ -609,17 +609,18 @@ _bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # twin-width (twinwidth.c): a walk of greedy contraction sequences under the decision form
 _bind("twin", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("eval", [_I, _i32, _i32, _i32, _I, _L], _L))
+      ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("eval", [_I, _i32, _i32, _i32, _I, _L], _L),
+      ("end", [_V], _D))
 # treedepth (tdepth.c): a walk of region and Hall moves on a nested-dissection forest under the decision form
 _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _D, _L, ctypes.c_void_p], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("check", [_I, _i32, _i32, _i32], _L))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
-      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _I, _I, _D]))
+      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _I, _I, _D]), ("deadline", [_V, _D, _I]))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
-_lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _i32, _i32, _i32, _i64, _i32, _i32,
-                                    ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
+_lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _D, _i32, _i32, _i32, _i64, _i32, _i32,
+                                    ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds, deadline; out: vmap, u, v, w, lists' offsets, lists, m
 _lib.pfa_steiner_reduce.restype = _I
 # as above with prizes for terminals; out also: prizes, each vertex's lists' offsets and lists, the part kept aside
 _a = _lib.pfa_steiner_reduce.argtypes
@@ -1120,7 +1121,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     known cost would not fit in what is left. A move that is not cut runs a whole pull per slice. unit: the work of a
     nominal second (a cycle is four). patience: slices in a row without a gain before a move counts as stalled.
     carry: loop.c's balance for slices that end late (0: forgiven at once). piece > 0: a cut move's slice is made in calls
-    of at most `piece` work, end() read after each (a CPU limit then cuts a slice that the clock sized long). giveup: nonzero ends the loop when every
+    of at most `piece` work, end() read after each (a CPU limit then cuts a slice that the clock sized long); end() is
+    not read before a first slice from a `first` with no state (None), so a run always has one. giveup: nonzero ends the loop when every
     move is stalled (LOOP_STALLED); 0 asks the move with the shortest wait again. A slice that lowers the first
     state's infinite energy returns an infinite gain, read only as a fall.
     lanes(k), when given, returns lane k's moves (like `moves`, each with own()); loop.c opens the next lane when the
@@ -1129,7 +1131,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     books, a dict when given, gets "first" (work, energy), "spent", "log" ((work, energy) at each new best), "moves"
     (per move: work, slices, passed_over, takes, share, gain), "why" (LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3) and,
     with lanes, "lanes" (per lane: opened, work, fall_at, falls, share). Returns (energy, state)."""
-    box = {"e": first[0], "x": first[1], "spent": first[2], "error": None}
+    box = {"e": first[0], "x": first[1], "spent": first[2], "error": None, "sliced": first[1] is not None}
     log = []
     _lib.pfa_loop_yield(LOOP_YIELD)
 
@@ -1151,6 +1153,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                 else:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng)
                 box["spent"] += work
+                box["sliced"] = True
                 if box["e"] < e0:   # a fall; from the first state's inf the gain is inf
                     log.append((box["spent"], box["e"]))
                     return float(e0 - box["e"])
@@ -1185,7 +1188,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
         return _L_FLAG(f)
 
     def stop(ctx):
-        return int(box["error"] is not None or (target is not None and box["e"] <= target) or (end is not None and end())
+        return int(box["error"] is not None or (target is not None and box["e"] <= target) or (end is not None and box["sliced"] and end())
                    or any(m.cost and box["spent"] + m.cost > budget for m in moves))
 
     n = len(moves)
@@ -9038,9 +9041,10 @@ def _twin_graph(n, edges):
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     if n < 1 or n >= 2**30 or (E.size and (E.min() < 0 or E.max() >= n)):
         raise ValueError("n must be in 1 .. 2^30 - 1 and the edges' ends in 0 .. n - 1")
-    E = E[E[:, 0] != E[:, 1]]
-    E = np.unique(np.sort(E, axis=1), axis=0)
-    return _csr(n, np.concatenate([E[:, 0], E[:, 1]]), np.concatenate([E[:, 1], E[:, 0]]))
+    E = np.sort(E[E[:, 0] != E[:, 1]], axis=1)
+    key = np.sort(E[:, 0] * n + E[:, 1])   # one key per edge, repeats dropped (sorted, not np.unique: many times faster)
+    key = key[np.diff(key, prepend=-1) != 0]
+    return _csr(n, np.concatenate([key // n, key % n]), np.concatenate([key % n, key // n]))
 
 
 def twinwidth_of(n: int, edges, sequence, bound: int | None = None) -> int:
@@ -9077,7 +9081,9 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     most a threshold, raised to the q-th least seen when a round contracts fewer than q = n / (log2 n * p); p doubles
     from 2 with each sweep; the sweep is kept unless its width is above the best.
     Fresh walks open as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that
-    many seconds of process CPU (from the call), read inside every pass after the first. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its
+    many seconds of process CPU (from the call), read inside every pass after the first, less the CPU of two replays of
+    a whole sequence (one after a new best, one for the check); the first pass draws fewer vertices a step when its
+    pace would not end it in half the time left. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its
     width checked by replay.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks".
     """
@@ -9101,8 +9107,10 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     first = lane(0)
     w0, x0 = best(hs[0])
     try:
+        clock = _clock(TWIN_UNIT, cpu_limit, t0)   # the walks stop two replays early (pfa_twin_end): one checks the best
+        clock["end"] = lambda: cpu_limit > 0 and time.process_time() >= _lib.pfa_twin_end(hs[0])
         e, x = _drive((float(w0), x0, int(_lib.pfa_twin_work(hs[0]))), first, int(num_steps), None, target=0.0,
-                      books=log, lanes=lane, **_clock(TWIN_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane, **clock)
         walks = _walk_books(hs, _lib.pfa_twin_books, ("kicks", "accepted", "bests", "work", "cut", "twins"))
     finally:
         for g in hs:
@@ -9835,10 +9843,12 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     walks open as lanes of the loop. Connected components (vertices joined by nets) of at most the mean room a block has
     over the mean weight, the heaviest component excepted, are left out of the search, which partitions the rest under
     the same bound; each then goes whole, heaviest first, into the block with the most room (always open), at no cost.
-    num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU, read
-    at slice ends. target: the run ends at the end of the slice in which the cost reaches it. Returns (cost, part).
+    num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU from
+    the call, read at slice ends and inside a cycle's searches (past it a cycle only brings its state under the bound).
+    target: the run ends at the end of the slice in which the cost reaches it. Returns (cost, part).
     books, a dict when given, gets "spent", "log", "lanes" and "walks".
     """
+    t0 = time.process_time()
     P = np.ascontiguousarray(np.asarray(pins), dtype=np.int64)
     O = np.ascontiguousarray(np.asarray(offsets), dtype=np.int64)
     if O.ndim != 1 or len(O) < 1 or O[0] != 0 or O[-1] != len(P) or np.any(np.diff(O) < 0) or (len(P) and P.min() < 0):
@@ -9859,7 +9869,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
         raise ValueError("need at least k vertices and fewer than 2^31 pins")
     # pins deduplicated within each net
     net = np.repeat(np.arange(m), np.diff(O))
-    key = np.unique(net * np.int64(n) + P)
+    key = np.sort(net * np.int64(n) + P)   # sorted, not np.unique: several times faster
+    key = key[np.diff(key, prepend=-1) != 0]
     net, P = key // n, key % n
     O = np.concatenate(([0], np.cumsum(np.bincount(net, minlength=m)))).astype(np.int64)
     W = int(vw.sum())
@@ -9883,7 +9894,6 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     hm, hew = len(hnets), np.ascontiguousarray(ew[hnets])
     eptr = np.ascontiguousarray(np.concatenate(([0], np.cumsum(np.bincount(hnet, minlength=hm)))), dtype=np.int32)
     pin32 = np.ascontiguousarray((np.cumsum(live) - 1)[P[on]], dtype=np.int32)
-    t0 = time.process_time()
     hs, owns = [], []
 
     def lane(j):   # a walk of seed + j * 2^32: its cycles and the fold
@@ -9892,6 +9902,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
                             HP_RB, HP_PAIR, HP_CMIN)
         _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), int(HP_POOL), -(-W // k))
         _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP))
+        _lib.pfa_hp_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(j == 0))
         hs.append(h); owns.append(np.inf)
         i = len(hs) - 1
 
@@ -9907,11 +9918,14 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
             _lib.pfa_hp_slice(h, max(1, int(left)))
             return out(e, x, w0)
 
-        def fold(e, x, rng, left):   # folds with the run's best until the slice is spent; V-cycles when there is none
-            w0, left = _lib.pfa_hp_work(h), max(1, int(left))
+        def fold(e, x, rng, left):   # folds with the run's best until the slice is spent (or a turn does no work: past
+            w0, left = _lib.pfa_hp_work(h), max(1, int(left))   # the deadline); V-cycles when there is none
             while _lib.pfa_hp_work(h) - w0 < left:
+                w1 = _lib.pfa_hp_work(h)
                 if x is None or not _lib.pfa_hp_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(min(e, 2**62))):
                     _lib.pfa_hp_slice(h, left - (_lib.pfa_hp_work(h) - w0))
+                if _lib.pfa_hp_work(h) == w1:
+                    break
             return out(e, x, w0)
 
         def take(e, x, rng):
@@ -9949,8 +9963,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     if part.min() < 0 or part.max() >= k or bw.max() > lmax:
         raise RuntimeError("the best partition breaks the balance bound")
     pb = part[P]
-    first = np.unique(net * np.int64(k) + pb) // k
-    lam = np.bincount(first, minlength=m)
+    first = np.sort(net * np.int64(k) + pb)
+    lam = np.bincount(first[np.diff(first, prepend=-1) != 0] // k, minlength=m)
     cost = int((ew * np.maximum(lam - 1, 0)).sum())
     if cost != int(e):
         raise RuntimeError(f"the best partition's cost is {cost}, the search's best {int(e)}")
@@ -12770,6 +12784,7 @@ STEINER_FOLD = 1               # k > 0: lane k is the fold (two members of an el
 STEINER_ELITE = 8              # the fold's elite: distinct vertex sets, the lowest kept
 STEINER_PROBE = 64             # the presolve's long-edge test: vertices settled per edge (0: no test)
 STEINER_ROUNDS = 4             # the presolve's rounds of degree tests and the long-edge test
+STEINER_PRESOLVE = 0.5         # with cpu_limit, the presolve stops at this share of it (the graph as reduced then kept)
 STEINER_REGION = 0.25          # with prizes, the share of region kicks (a ball of the best re-solved by its own walk)
 STEINER_BALL = 256             # the region kick's ball: vertices
 STEINER_RWORK = 1000           # the region kick's walk: counted work per edge of its sub-graph
@@ -12793,7 +12808,8 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     It runs under the one loop in lanes: a fresh walk (own seed, noise on its first state) opens when the newest has
     gone as long without a fall as it took to reach its last one, while the table has room.
     num_steps: the budget in counted work (heap operations, edges scanned) over all lanes; a run is a function of the
-    seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU, read at slice ends.
+    seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU, read at slice ends;
+    the presolve stops at STEINER_PRESOLVE of it, and the first slice runs however little is left (a tree at least).
     target: an integer ends the run at the end of the slice in which the best reaches it.
     Returns (cost, chosen): chosen the indices of the tree's edges in `edges`, ascending; the tree and its cost are
     checked. books, a dict when given, gets "presolve" (n, m after it), "spent", "log", "lanes" and "walks".
@@ -12825,7 +12841,7 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     rw, coff, cids, mm = np.zeros(max(m, 1), dtype=np.int64), np.zeros(m + 1, dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32), ctypes.c_int()
     nn = _lib.pfa_steiner_reduce(n, m, np.ascontiguousarray(u0[kept], dtype=np.int32), np.ascontiguousarray(v0[kept], dtype=np.int32),
                                  np.ascontiguousarray(W[kept], dtype=np.int64), term, int(STEINER_PROBE), int(STEINER_ROUNDS),
-                                 vmap, ru, rv, rw, coff, cids, ctypes.byref(mm))
+                                 _steiner_presolve_end(cpu_limit, t0), vmap, ru, rv, rw, coff, cids, ctypes.byref(mm))
     mm = mm.value
     ru, rv, rw = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].astype(np.float64)
     rterm = np.zeros(nn, dtype=np.uint8); rterm[vmap[T]] = 1
@@ -12845,6 +12861,10 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     if books is not None:
         books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks)
     return cost, chosen.astype(np.int64)
+
+
+def _steiner_presolve_end(cpu_limit, t0):   # the presolve's deadline: STEINER_PRESOLVE of the limit (0: none)
+    return t0 + STEINER_PRESOLVE * cpu_limit if cpu_limit > 0 else 0.0
 
 
 def _simple_edges(E, W):
@@ -12996,7 +13016,7 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     nn = _lib.pfa_steiner_reduce_pc(n, m, np.ascontiguousarray(u0[kept], dtype=i32),
                                     np.ascontiguousarray(v0[kept], dtype=i32),
                                     np.ascontiguousarray(W[kept], dtype=np.int64), P, int(STEINER_PROBE),
-                                    int(STEINER_ROUNDS), vmap, ru, rv, rw, coff, cids, ctypes.byref(mm), rpz, aoff,
+                                    int(STEINER_ROUNDS), _steiner_presolve_end(cpu_limit, t0), vmap, ru, rv, rw, coff, cids, ctypes.byref(mm), rpz, aoff,
                                     aids, lost, lids)
     mm = mm.value
     if lost[0] > P[top]:   # a part the presolve joined, alone

@@ -11,7 +11,9 @@
 // restricted to one or two partitions (clusters only within a block of each): the V-cycle from the walk's best (after
 // a cycle that lowered it, else a fresh cycle) and the fold of two partitions, whose coarsest takes the better parent.
 // Flow refinement of block pairs by the most balanced minimum cut on a region (wcover.c's Dinic, included before).
-// pfa_hp_*().
+// A deadline (pfa_hp_deadline), read every HP_TICK reads of hp_late: past it the searches of a cycle stop where they
+// are; a walk with a best (or that needs none) starts no cycle and drops the one under way at its next level, and
+// one without ends its cycle with the state brought under lmax. pfa_hp_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -45,7 +47,21 @@ typedef struct {
     int *logv, *logf; long logn, logcap;
     long cycles, vcycles, folds, fold_falls, vfalls;
     int fell;   // the walk's last cycle lowered its best
+    double cpu_end; long tick; int late, need;   // the deadline (0: none), hp_late's reads, past it, a best needed
 } Hyp;
+
+#define HP_TICK 256
+
+static int hp_late(Hyp *H) {
+    if (!H->late && H->cpu_end > 0 && ++H->tick % HP_TICK == 0 && cpu_now() >= H->cpu_end) H->late = 1;
+    return H->late;
+}
+
+// past the deadline (read now) with a best or none needed: the walk stops
+static int hp_quit(Hyp *H) {
+    if (!H->late && H->cpu_end > 0 && cpu_now() >= H->cpu_end) H->late = 1;
+    return H->late && (H->bc < LONG_MAX || !H->need);
+}
 
 static void hg_incidence(HG *g) {
     g->vptr = calloc(g->n + 1, sizeof(int));
@@ -160,12 +176,12 @@ static void anneal(Hyp *H, St *s, int sweeps, double b0, double b1) {
     for (int v = 0; v < n; v++) ord[v] = v;
     long bestc = s->over ? LONG_MAX : s->cost;
     H->logn = 0;
-    for (int sw = 0; sw < sweeps + 8; sw++) {
+    for (int sw = 0; sw < sweeps + 8 && !H->late; sw++) {
         int hot = sw < sweeps;
         double beta = hot ? (sweeps > 1 ? b0 * pow(b1 / b0, (double)sw / (sweeps - 1)) : b1) / scale : INFINITY;
         rng_shuffle(&H->rng, ord, n);
         long gained = 0;
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < n && !hp_late(H); i++) {
             int v = ord[i], to;
             long gn = st_best(H, s, v, s->lmax, &to, 0);
             if (to < 0) continue;
@@ -370,7 +386,7 @@ static void cold(Hyp *H, St *s, int idle) {
     int n = g->n;
     char *bar = malloc(n);
     HE *h = NULL; long hn, hc = 0;
-    for (int pass = 0; pass < 8; pass++) {
+    for (int pass = 0; pass < 8 && !H->late; pass++) {
         memset(bar, 0, n);
         hn = 0;
         long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
@@ -380,7 +396,7 @@ static void cold(Hyp *H, St *s, int idle) {
             if (to >= 0) heap_push(&h, &hn, &hc, (HE){gn, v, to});
         }
         int since = 0;
-        while (hn > 0 && since < idle) {
+        while (hn > 0 && since < idle && !hp_late(H)) {
             HE x = heap_pop(h, &hn);
             if (bar[x.v]) continue;
             int to; long gn = st_best(H, s, x.v, s->lmax, &to, 0);
@@ -440,7 +456,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur) {
             cur[v] = b; bw[b] += g->vw[v];
             for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) (b ? c1 : c0)[g->vnets[i]]++;
         }
-        for (int pass = 0, moved = 1; pass < 50 && moved; pass++) {
+        for (int pass = 0, moved = 1; pass < 50 && moved && !hp_late(H); pass++) {
             moved = 0;
             rng_shuffle(&H->rng, ord, n);
             for (int i = 0; i < n; i++) {
@@ -524,7 +540,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
     int n = g->n, pool = k == 2 && n <= 2 * H->cmin ? H->pool : 0;
     int *ord = malloc(sizeof(int) * n), *cur = malloc(sizeof(int) * n);
     long bc = LONG_MAX;
-    for (int t = 0; t < 5 * pool; t++) {
+    for (int t = 0; t < 5 * pool && !(t && hp_late(H)); t++) {
         grow(H, g, t % 5, lmax, cur);
         St s; st_init(&s, g, 2, cur, lmax);
         restore(H, &s, lmax);
@@ -533,7 +549,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
         if (c < bc) { bc = c; memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
     }
-    for (int t = 0; !pool && t < H->tries; t++) {
+    for (int t = 0; !pool && t < H->tries && !(t && hp_late(H)); t++) {
         for (int v = 0; v < n; v++) ord[v] = v;
         rng_shuffle(&H->rng, ord, n);
         for (int a = 1; a < n; a++) {   // stable by decreasing weight, the shuffled order among equals
@@ -897,7 +913,7 @@ static void flows(Hyp *H, St *s) {
     int *q = malloc(sizeof(int) * (g->n + g->m + 1)), *list = malloc(sizeof(int) * (g->n + 1));
     for (int v = 0; v < g->n; v++) rid[v] = -1;
     for (int e = 0; e < g->m; e++) nid[e] = -1;
-    for (int i = 0; i < no; i++) {
+    for (int i = 0; i < no && !hp_late(H); i++) {
         int a = ord[i] / k, b = ord[i] % k, *sd = pn + cnt[ord[i]], ns = 0;
         for (int j = cnt[ord[i]]; j < cnt[ord[i] + 1]; j++) {   // this pair's nets still cut between a and b
             int e = pn[j];
@@ -992,7 +1008,7 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         if (to >= 0) heap_push(h, &hn, hc, (HE){gn, us[i], to});
     }
     int since = 0;
-    while (hn > 0 && since < idle) {
+    while (hn > 0 && since < idle && !hp_late(H)) {
         HE x = heap_pop(*h, &hn);
         if (X->bar[x.v] == sid) continue;
         long gn = nl_best(H, s, X, x.v, s->lmax, &to);
@@ -1059,7 +1075,7 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
             for (int j = 1; j < X.coff[c + 1] - X.coff[c]; j++) ord[no++] = c;
         }
         rng_shuffle(&H->rng, ord, no);
-        for (int t = 0; t < no; t++) {
+        for (int t = 0; t < no && !hp_late(H); t++) {
             int c = ord[t];
             X.sp[c]++;
             int u0 = X.ch[X.coff[c]], u1 = X.ch[X.coff[c + 1] - X.sp[c]], to;
@@ -1105,19 +1121,20 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     }
     int *part = malloc(sizeof(int) * lv[L]->n);
     St s;
-    if (a) {
+    int quit = hp_quit(H), ran = !quit;   // quit: the cycle dropped (hp_quit between levels); ran: s was made
+    if (a && ran) {
         for (int v = 0; v < lv[L]->n; v++) part[v] = grp[L][v] % k;
         st_init(&s, lv[L], k, part, H->lslack);
         anneal(H, &s, H->sweeps, H->kick, H->b1);
-    } else {
+    } else if (ran) {
         initial(H, lv[L], part);
         st_init(&s, lv[L], k, part, H->lslack);
     }
-    if (H->nlevel && L > 0) {   // split by split, then the finest level as below
+    if (ran && H->nlevel && L > 0) {   // split by split, then the finest level as below
         nlevel(H, lv, maps, L, &s, k, H->lslack, H->flow == 2);
         L = -L;
     }
-    for (int l = L - 1; l >= 0; l--) {
+    for (int l = L - 1; ran && l >= 0 && !(quit = hp_quit(H)); l--) {
         int *fp = malloc(sizeof(int) * lv[l]->n);
         for (int v = 0; v < lv[l]->n; v++) fp[v] = s.part[maps[l][v]];
         st_free(&s);
@@ -1127,18 +1144,21 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         if (H->idle) cold(H, &s, H->idle);
         if (H->flow == 2 && l > 0) flows(H, &s);
     }
-    restore(H, &s, H->lmax);
-    anneal(H, &s, 0, H->b1, H->b1);
-    if (H->idle) cold(H, &s, H->idle);
-    for (int r = 0; H->flow && r < H->rounds; r++) {   // rounds while one lowers the cost
-        long c0 = s.cost;
-        flows(H, &s);
-        if (s.cost >= c0) break;
+    long c = LONG_MAX;
+    if (!quit) {
+        restore(H, &s, H->lmax);
+        anneal(H, &s, 0, H->b1, H->b1);
         if (H->idle) cold(H, &s, H->idle);
+        for (int r = 0; H->flow && r < H->rounds; r++) {   // rounds while one lowers the cost
+            long c0 = s.cost;
+            flows(H, &s);
+            if (s.cost >= c0) break;
+            if (H->idle) cold(H, &s, H->idle);
+        }
+        c = s.over ? LONG_MAX : s.cost;
+        memcpy(out, s.part, sizeof(int) * H->g0.n);
     }
-    long c = s.over ? LONG_MAX : s.cost;
-    memcpy(out, s.part, sizeof(int) * H->g0.n);
-    st_free(&s);
+    if (ran) st_free(&s);
     if (L < 0) L = -L;
     for (int l = 1; l <= L; l++) { hg_free(lv[l]); free(lv[l]); }
     for (int l = 0; l < L; l++) free(maps[l]);
@@ -1204,12 +1224,13 @@ static int keep(Hyp *H, int *x, long c) {
     return 0;
 }
 
-// cycles until left work is spent: a V-cycle from the walk's best after a cycle that lowered it, else a fresh cycle
+// cycles until left work is spent or hp_quit: a V-cycle from the walk's best after a cycle that lowered it, else a
+// fresh cycle
 long pfa_hp_slice(void *h, long left) {
     Hyp *H = h;
     long w0 = H->work;
     int *x = malloc(sizeof(int) * H->g0.n);
-    while (H->work - w0 < left) {
+    while (H->work - w0 < left && !hp_quit(H)) {
         if (!H->fell) H->fell = keep(H, x, cycle(H, NULL, NULL, x));
         else { H->vcycles++; H->fell = keep(H, x, cycle(H, H->best, NULL, x)); H->vfalls += H->fell; }
     }
@@ -1222,7 +1243,7 @@ int pfa_hp_fold(void *h, const int *other, long oc) {
     Hyp *H = h;
     int *x = malloc(sizeof(int) * H->g0.n);
     const int *a = H->best, *b = other;
-    if (H->bc == LONG_MAX) { free(x); return 0; }
+    if (H->bc == LONG_MAX || hp_quit(H)) { free(x); return 0; }
     if (oc < H->bc) { a = other; b = H->best; }
     H->folds++;
     int fell = keep(H, x, cycle(H, a, b, x));
@@ -1250,6 +1271,9 @@ void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, int pool,
 // n-level uncoarsening (on: clusters split one at a time, a local search after each; idle: its moves without a lower
 // cost); pen: a pair's rating divided by the product of the weights (1) or not (0); cap > 0: a cluster weighs at most
 // lmax / cap
+// the deadline (process CPU, 0: none); need: the walk's first partition is made whole past it
+void pfa_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = cpu_end; ((Hyp *)h)->need = need; }
+
 void pfa_hp_nlevel(void *h, int on, int idle, int pen, double cap) {
     Hyp *H = h;
     H->nlevel = on; H->nidle = idle; H->pen = pen; H->cap = cap;

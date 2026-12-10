@@ -29,6 +29,9 @@
 #define TWIN_SNAPMEM (192L << 20) // and their bytes at most
 #define TWIN_K 4   // near-twin orders: each sorts the vertices by two min-hashes of the open (even) or closed (odd) list
 #define TWIN_KN 8  // a sweep's partners by common neighbours, besides the C partners
+#define TWIN_TICK 16   // greedy steps or sweep vertices between two reads of the deadline
+#define TWIN_PACE 4096 // steps between two sizings of the draws of a pass that may not be cut, or
+#define TWIN_PACE_CPU 0.05   // seconds of CPU
 
 typedef struct {   // the trigraph after `step` steps
     int step, np, ni, first, width;
@@ -56,7 +59,7 @@ typedef struct {
     int *ord, *pos, nord; uint32_t *sk; uint64_t *key, hs[2 * TWIN_K];   // near-twin orders (min-hash signatures)
     int *cn, *cs, cst;                                       // common-neighbour counts and their stamps
     int *sw, sweep;                                          // the sweep's buffers; a pass's sweep (-1: none)
-    int S, C, back; double win, Tp, cpu_end;
+    int S, C, back; double win, Tp, cpu_end, rp;   // rp: the CPU of the last whole replay (twn_retarget), with cpu_end
     uint64_t rng;
     long work, kicks, accepted, improved, aborted;
     long ew0, ewf, eb; int ew, sit;   // the current start's work at its start and at its last fall, its build's work,
@@ -364,7 +367,7 @@ static int twn_icmp(const void *a, const void *b) { return *(const int *)a - *(c
 // with the best of its partners (its TWIN_KN by common neighbours and its C) by the least largest red degree the
 // contraction leaves on a vertex it touches, then the fewest red edges added, when that degree is at most a
 // threshold; a round that contracts fewer than q = np / (log2 np * (1 + it)) sets the threshold to the q-th least
-// degree it met. 0 when cut by the deadline
+// degree it met. 0 when cut by the deadline (read every TWIN_TICK vertices)
 static int twn_sweep(Twn *T, int it, int cut) {
     int th = 0, *L = T->sw, *sc = T->sw + T->n, *rm = T->sw + 2L * T->n, round = 0;
     memset(rm, 0, sizeof(int) * T->n);
@@ -377,6 +380,7 @@ static int twn_sweep(Twn *T, int it, int cut) {
         memcpy(L, T->pv, sizeof(int) * m);
         rng_shuffle(&T->rng, L, m);
         for (int i = 0; i < m && T->np > 1; i++) {
+            if (cut && i % TWIN_TICK == TWIN_TICK - 1 && twn_late(T)) return 0;
             int u = L[i], bv = -1, bM = INT_MAX, bD = 0;
             if (!T->alive[u] || T->pi[u] < 0 || (T->n > 10000 && rm[u] == round)) continue;
             if (T->dg[u] == 0) { twn_out(T, u); T->iso[T->ni++] = u; continue; }
@@ -399,7 +403,6 @@ static int twn_sweep(Twn *T, int it, int cut) {
         }
         T->work += m;
         if (!ns) break;
-        if (cut && twn_late(T)) return 0;
         if (done < q) { qsort(sc, ns, sizeof(int), twn_icmp); th = sc[(q < ns ? q : ns) - 1]; T->work += ns; }
     }
     return 1;
@@ -412,9 +415,10 @@ static int twn_find(Twn *T, int x) {
     return r;
 }
 
+// past the deadline less two replays (one after a new best, one for the caller's check); with no deadline never
 static int twn_late(Twn *T) {
     if (T->cpu_end == 0) return 0;
-    return cpu_now() >= T->cpu_end;
+    return cpu_now() >= T->cpu_end - 2 * T->rp;
 }
 
 static void twn_save(Twn *T, TwnSnap *P) {
@@ -460,30 +464,43 @@ static void twn_snap(Twn *T) {
 }
 
 // a pass: src's steps [0, s) (from the latest saved state at or before s), len greedy steps, src's later steps
-// through the merges made, the greedy to the end, the isolated merged; returns 0 when cut by the deadline (cut:
-// whether it may be; if not, the greedy past the deadline draws one vertex a step), 2 once its cost passes cap
+// through the merges made, the greedy to the end, the isolated merged; returns 0 when cut by the deadline (read every
+// TWIN_TICK steps; cut: whether it may be; if not, the last greedy's draws per step are lowered every TWIN_PACE steps
+// or TWIN_PACE_CPU seconds to finish it in half the CPU left at the time per draw measured since, never raised), 2 once
+// its cost passes cap
 static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, long cap) {
     int b = -1;
     for (int i = 0; i < T->nsn; i++)   // sn[0], the input, holds for any src; the rest for cur
         if (T->sn[i].step <= s && (i == 0 || src == T->cur) && (b < 0 || T->sn[i].step > T->sn[b].step)) b = i;
     if (b < 0) twn_reset(T); else twn_load(T, &T->sn[b], src);
-    for (int i = T->ns; i < s; i++) twn_contract(T, src[2 * i], src[2 * i + 1]);
+    for (int i = T->ns; i < s; i++) {
+        twn_contract(T, src[2 * i], src[2 * i + 1]);
+        if (i % TWIN_TICK == TWIN_TICK - 1 && cut && twn_late(T)) return 0;
+    }
     if (src == T->cur && s < ns && T->msn > 1 && s > T->sn[b].step) twn_snap(T);
     for (int i = 0; i < len && twn_greedy(T); i++) {
         if (T->cost > cap) return 2;
-        if ((i & 4095) == 4095 && cut && twn_late(T)) return 0;
+        if (i % TWIN_TICK == TWIN_TICK - 1 && cut && twn_late(T)) return 0;
     }
     for (int i = s + len; i < ns; i++) {
         int a = twn_find(T, src[2 * i]), b = twn_find(T, src[2 * i + 1]);
         if (a != b) twn_contract(T, a, b);
         if (T->cost > cap) return 2;
-        if ((i & 4095) == 4095 && cut && twn_late(T)) return 0;
+        if (i % TWIN_TICK == TWIN_TICK - 1 && cut && twn_late(T)) return 0;
     }
     if (T->sweep >= 0 && !twn_sweep(T, T->sweep, cut)) return 0;
     const int S = T->S;
+    double tw = T->cpu_end > 0 ? cpu_now() : 0;
+    long iw = 0;
     for (long i = 0; twn_greedy(T); i++) {
         if (T->cost > cap) { T->S = S; return 2; }
-        if ((i & 4095) == 4095 && twn_late(T)) { if (cut) { T->S = S; return 0; } T->S = 1; }
+        if (i % TWIN_TICK != TWIN_TICK - 1 || T->cpu_end == 0) continue;
+        if (cut) { if (twn_late(T)) { T->S = S; return 0; } continue; }
+        double now = cpu_now();
+        if (i - iw < TWIN_PACE && now - tw < TWIN_PACE_CPU) continue;
+        double a = (now - tw) / ((double)(i - iw) * T->S), left = (T->cpu_end - now) / 2;   // a: CPU per draw
+        T->S = left >= T->np * a * T->S ? T->S : left >= T->np * a * 2 ? (int)(left / (T->np * a)) : 1;
+        tw = now; iw = i;
     }
     T->S = S;
     int j = 0;
@@ -501,11 +518,13 @@ static void twn_keep(Twn *T) {   // cur <- the pass; a new best when its width i
     }
 }
 
-static void twn_retarget(Twn *T) {   // the target one below the best; cur re-read at it
+static void twn_retarget(Twn *T) {   // the target one below the best; cur re-read at it (its CPU in rp, with a deadline)
+    double t = T->cpu_end > 0 ? cpu_now() : 0;
     T->k = T->bw - 1;
     twn_drop(T, 0);
     twn_pass(T, T->cur, T->n - 1, T->n - 1, 0, 0, LONG_MAX);
     T->curc = T->cost; T->curp = T->first;
+    if (T->cpu_end > 0) T->rp = cpu_now() - t;
 }
 
 static void twn_twins(Twn *T) {   // pairs of equal open, then closed, neighbourhoods (hashed)
@@ -604,6 +623,9 @@ void pfa_twin_free(void *h) {
 }
 
 long pfa_twin_work(void *h) { return ((Twn *)h)->work; }
+
+// the CPU time at which the walk's searches stop (twn_late): the deadline less two replays
+double pfa_twin_end(void *h) { Twn *T = h; return T->cpu_end - 2 * T->rp; }
 
 // books: kicks, accepted, new bests, work, passes cut by the deadline, twin pairs
 void pfa_twin_books(void *h, int64_t *out) {
