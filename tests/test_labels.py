@@ -120,6 +120,24 @@ for t in range(20):
     assert np.array_equal(cnt, np.bincount(x, minlength=40))
 print("pair chains: energy and counts ok")
 
+# the plateau walk on +-1 edges with one unit factor (cluster editing's form): never above its start, and no single
+# move lowers the state it ends in
+for t in range(20):
+    J = signed(40, 0.3, rng)
+    J.data = np.where(J.data > 0, -2.0, 0.0)
+    J.eliminate_zeros()
+    level = anneal._Labels(J.tocsr(), np.ones((40, 1)), 40, chained=True)
+    x = np.arange(40, dtype=np.int32)
+    e0 = level.energy(x)
+    level.plateau(x, rng, lambda s: False)
+    e = level.energy(x)
+    assert e <= e0 + 1e-12, (e, e0)
+    for r in range(40):
+        for v in set(x.tolist()) | set(np.setdiff1d(np.arange(40), x)[:1].tolist()):
+            y = x.copy(); y[r] = v
+            assert level.energy(y) >= e - 1e-9, (r, v)
+print("plateau walk: ends at a local minimum of single moves")
+
 # joins: the energy updated exactly, never above the start, no two values left with a negative coupling sum between them
 for t in range(40):
     J = signed(40, 0.2, rng)

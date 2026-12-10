@@ -123,7 +123,9 @@ soft-balanced cuts are other cases; with `q` above n any move may open an empty 
 import of Leiden's refinement idea; the clusters drawn by a one-sweep anneal, `LABEL_SPLIT_SWEEPS`, so each cycle's
 coarse levels move different pieces), the coarse level annealed, and lanes. With no factors (or `cluster_edit()`'s
 one) each cycle ends in pair chains and kicks repaired at zero temperature, `LABEL_KICKS` a variable at most as many
-steps as the cycle's own; a run cut by `cpu_limit` spends the time a cycle would overrun on kicks of the best.
+steps as the cycle's own; a run cut by `cpu_limit` spends the time a cycle would overrun on kicks of the best. With
+`cluster_edit()`'s factor each lane starts from a plateau walk (sweeps to each variable's best value, ties drawn at
+random, while a chunk of `LABEL_PLATEAU` lowers the energy) and later cycles anneal the finest level too.
 
 **Restarts.** The first anneal is the scan. Each later one melts the best state in one slice from β = 0 to the hot
 edge of the range and anneals on the schedule. A restart costs what the scan cost; the rest of the budget buys their
@@ -697,7 +699,7 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   (add, swap, drop; LSCC's move set, an import); a peeling bound (FastWClq's, an import) reduces the graph first.
 - `pfa.cluster_edit(edges, n, *, num_steps, seed, cpu_limit)`: cluster editing, the fewest edge edits to disjoint
   cliques: the labels kernel with edges at -2 and one unit factor per vertex (non-edges never stored), the critical-
-  clique kernel and a kick-and-repair move (both imports from the PACE solvers), greedy joins and the loop.
+  clique kernel, a kick-and-repair move and lanes from a plateau walk (imports from the PACE solvers), the loop.
 - `pfa.binpack2d(widths, heights, W, H, *, rotation, num_steps, seed, cpu_limit, books)`: 2D bin packing: bin
   packing's partial form on an item order decoded bottom-left on each bin's maximal free rectangles, left-out items
   weighed by area and rising weights, a bin dropped whenever nothing is left out.
