@@ -1,0 +1,76 @@
+"""shop(): the job shop's optimum by enumeration of every machine's job order on small random instances; Fisher and
+Thompson's 6 x 6 (ft06) at its optimum 55; a seed gives the same schedule; refusals. Every returned schedule's makespan
+is recomputed here from its machine orders. No data. Usage: PYTHONPATH=. python tests/test_shop.py"""
+import itertools
+import os
+
+import numpy as np
+
+import pfa
+
+print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+
+
+def span(mach, dur, orders):   # the semi-active makespan of machine orders, None when they deadlock
+    n, m = mach.shape
+    nxt, jend, mt, ptr = [0] * n, [0] * n, [0] * m, [0] * m
+    left = n * m
+    while left:
+        moved = False
+        for k in range(m):
+            while ptr[k] < n and mach[orders[k][ptr[k]], nxt[orders[k][ptr[k]]]] == k:
+                j = orders[k][ptr[k]]
+                jend[j] = mt[k] = max(jend[j], mt[k]) + int(dur[j, nxt[j]])
+                nxt[j] += 1; ptr[k] += 1; left -= 1; moved = True
+        if not moved:
+            return None
+    return max(jend)
+
+
+def optimum(mach, dur):
+    n, m = mach.shape
+    spans = (span(mach, dur, o) for o in itertools.product(itertools.permutations(range(n)), repeat=m))
+    return min(s for s in spans if s is not None)
+
+
+def check(mach, dur, seed, budget):
+    ms, orders = pfa.shop(mach, dur, num_steps=budget, seed=seed)
+    n, m = mach.shape
+    assert len(orders) == m and all(sorted(o) == list(range(n)) for o in orders), "not every job once per machine"
+    assert span(mach, dur, orders) == ms, "the makespan returned is not the schedule's"
+    return ms
+
+
+rng = np.random.default_rng(13)
+for n, m in ((2, 4), (3, 3), (4, 2), (3, 4), (4, 3)):
+    for s in range(4):
+        mach = np.array([rng.permutation(m) for _ in range(n)])
+        dur = rng.integers(1, 10, (n, m))
+        best = optimum(mach, dur)
+        assert check(mach, dur, s, 50) == best, (n, m, s, best)
+    print(f"{n} jobs x {m} machines: the optimum on 4 of 4")
+
+# ft06: (machine, time) per operation, job by job
+ft06 = np.array([[2, 1, 0, 3, 1, 6, 3, 7, 5, 3, 4, 6], [1, 8, 2, 5, 4, 10, 5, 10, 0, 10, 3, 4],
+                 [2, 5, 3, 4, 5, 8, 0, 9, 1, 1, 4, 7], [1, 5, 0, 5, 2, 5, 3, 3, 4, 8, 5, 9],
+                 [2, 9, 1, 3, 4, 5, 5, 4, 0, 3, 3, 1], [1, 3, 3, 3, 5, 9, 0, 10, 4, 4, 2, 1]])
+mach, dur = ft06[:, 0::2], ft06[:, 1::2]
+assert check(mach, dur, 1, 100) == 55
+print("ft06: 55, its optimum")
+
+mach = np.array([rng.permutation(5) for _ in range(8)]); dur = rng.integers(1, 50, (8, 5))
+a, b = pfa.shop(mach, dur, num_steps=20, seed=4), pfa.shop(mach, dur, num_steps=20, seed=4)
+assert a == b, "a seed gives different schedules"
+check(mach, dur, 4, 20)
+print("a run is a function of the seed and the budget")
+
+for label, m_, d_ in (("one job", mach[:1], dur[:1]), ("shapes differ", mach, dur[:, :4]),
+                      ("a machine twice", np.where(mach == 1, 0, mach), dur), ("a zero duration", mach, dur * 0),
+                      ("one dimension", mach[0], dur[0])):
+    try:
+        pfa.shop(m_, d_, num_steps=5)
+        raise AssertionError(("not refused", label))
+    except ValueError:
+        pass
+print("refusals: one job, shapes that differ, a machine twice in a job, a zero duration, not n x m")
+print("ok: every test passed")
