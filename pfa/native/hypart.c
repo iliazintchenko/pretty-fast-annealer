@@ -450,8 +450,8 @@ static void cold(Hyp *H, St *s, int idle) {
                 for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                     int u = g->pins[p];
                     if (bar[u] || g->vptr[u + 1] - g->vptr[u] > H->rate) continue;
-                    long gu = st_best(H, s, u, s->lmax, &to, 0);
-                    if (to >= 0) heap_push(&h, &hn, &hc, (HE){gu, u, to});
+                    int tu; long gu = st_best(H, s, u, s->lmax, &tu, 0);
+                    if (tu >= 0) heap_push(&h, &hn, &hc, (HE){gu, u, tu});
                 }
             }
         }
@@ -1159,8 +1159,8 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
                 int c = nl_unit(X, g->pins[p]);
                 if (X->bar[c] == sid || X->seen[c] == mid) continue;
                 X->seen[c] = mid;
-                long gu = nl_best(H, s, X, c, s->lmax, &to);
-                if (to >= 0) heap_push(h, &hn, hc, (HE){gu, c, to});
+                int tu; long gu = nl_best(H, s, X, c, s->lmax, &tu);
+                if (tu >= 0) heap_push(h, &hn, hc, (HE){gu, c, tu});
             }
             H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
         }
