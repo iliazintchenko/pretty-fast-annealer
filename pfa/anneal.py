@@ -9573,7 +9573,7 @@ HP_IDLE = 200           # each level's annealed state then descends by the cold 
 HP_UNIT = 2e9           # counted work in the loop's nominal second
 HP_RATE = 200           # nets above this many pins are not read when rating pairs, pricing neighbours or growing flow regions;
                         # vertices on more nets are not re-priced as neighbours (priced when drawn)
-HP_FLOW = 1             # flow refinement of block pairs: 2 at every level but the coarsest, 1 at the finest, 0 none
+HP_FLOW = 2             # flow refinement of block pairs: 2 after every level (n-level: each level's splits), 1 at the finest, 0 none
 HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the other block may take under (1 + alpha eps) ceil(W / k)
 HP_NLEVEL = 1           # 1: n-level uncoarsening (clusters split one at a time from the coarsest, a local search from the two halves
                         # after each split when either touches a cut net); 0: level by level, each annealed and descended
@@ -9602,8 +9602,9 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     move, then greedy sweeps), undoing the moves after the lowest feasible cost seen, and descends by the cold move
     (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the lowest). The levels run with slack
     (HP_SLACK, at least the heaviest vertex); the finest state is brought under the bound by the cheapest moves out
-    of each overloaded block (a moved vertex's neighbours re-priced), then quenched. A cycle that lowers the walk's
-    best is followed by a V-cycle from it (clusters within its blocks, the coarsest annealed from beta HP_KICK), any
+    of each overloaded block (a moved vertex's neighbours re-priced), then quenched. After each level (HP_FLOW) every
+    pair of blocks sharing cut nets takes the most balanced minimum cut on a region around them. A cycle that lowers
+    the walk's best is followed by a V-cycle from it (clusters within its blocks, the coarsest annealed from beta HP_KICK), any
     other by a fresh cycle; a lane's second move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); fresh
     walks open as lanes of the loop.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU, read
