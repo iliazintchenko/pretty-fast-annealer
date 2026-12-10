@@ -339,8 +339,11 @@ where a move changes something. `SHOP_UNIT` is the loop's nominal second.
 `pfa.colour()` colours a graph with k colours, minimising the edges whose ends share one. The kernel (`colour.c`) is
 TabuCol in Galinier and Hao's form at zero temperature, each vertex's best colours cached and kept exact only where
 the scan reads. The loop (`colour_loop.c`) is HEAD's duet of two parents with Galinier and Hao's partition crossover
-and elites swapped in when it stalls. The restart's length is read from the graph, the smaller of a sixteenth of the
-edges and a sixty-fourth of the vertex pairs (`COLOUR_HALF`; 0 gives twice that).
+and elites swapped in when it stalls. Two duets race, one crossing by the largest classes and one by random classes
+(HEAD's random-class form); the second leaves the race unless its first run ends a tenth below the first's best at
+as many generations, then each run goes to the duet with the lower best. The restart's length
+is read from the graph, the smaller of a sixteenth of the edges and a sixty-fourth of the vertex pairs (`COLOUR_HALF`;
+0 gives twice that), at least max(1000, min(4 V, 2000)).
 
 ### Covers
 

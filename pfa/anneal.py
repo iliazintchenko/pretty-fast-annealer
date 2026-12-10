@@ -6606,8 +6606,11 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     Gondran's duet, two parents crossed by Galinier and Hao's partition crossover, two elites, the restart's length read
     from the children's descents; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
     with its smallest colour class emptied, its vertices put where they conflict least, and searched (COLOUR_ELIM).
-    num_steps is the budget in kernel iterations; a legal colouring returns early. Returns (conflicts, colours), colours
-    one per vertex in 0 .. k - 1.
+    Two duets race: one crosses by the largest classes, the other by random classes (Moalic and Gondran's random-class
+    form). The first runs to its stall, then the second, which leaves the race if, after patience generations, its best
+    is not a tenth below the first's at as many generations; then each run to a stall goes to the duet in the race with
+    the lower best (ties to the one with fewer generations). num_steps is the budget in kernel iterations; a legal colouring returns early. Returns
+    (conflicts, colours), colours one per vertex in 0 .. k - 1.
     """
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
@@ -6622,25 +6625,43 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     order = np.argsort(np.concatenate((e[:, 0], e[:, 1])), kind="stable")
     nbr = np.concatenate((e[:, 1], e[:, 0]))[order]
     off, nbr, k = off.astype(np.int32), nbr.astype(np.int32), int(k)
-    best, pool, fit = np.empty(V, dtype=np.int32), np.empty(4 * V, dtype=np.int32), np.empty(4, dtype=np.int64)
-    state, count = np.zeros(6, dtype=np.uint64), np.zeros(3)
     _lib.pfa_colour_half(COLOUR_HALF); _lib.pfa_colour_elim(COLOUR_ELIM)
-    c = _lib.pfa_colour_start(V, k, off, nbr, int(np.random.default_rng(seed).integers(1, 2**63)), pool, fit, state, best)
+    rng, count, duets = np.random.default_rng(seed), np.zeros(3), []
+    for crossover in (0, 1):
+        d = dict(best=np.empty(V, dtype=np.int32), pool=np.empty(4 * V, dtype=np.int32), fit=np.empty(4, dtype=np.int64),
+                 state=np.zeros(7, dtype=np.uint64), stalls=0, trace=[], out=False)
+        d["c"] = _lib.pfa_colour_start(V, k, off, nbr, int(rng.integers(1, 2**63)), d["pool"], d["fit"], d["state"], d["best"])
+        d["state"][6] = crossover
+        duets.append(d)
 
-    def generation(conflicts, _, rng):   # two children of the two parents, searched; work in kernel iterations
-        before = count[0]
-        return _lib.pfa_colour_gen(V, k, off, nbr, pool, fit, state, int(conflicts), best, count), None, count[0] - before
+    def generation(d, o):   # two children of the duet's parents, searched; work in kernel iterations
+        def go(conflicts, _, rng):
+            before = count[0]
+            d["trace"].append(_lib.pfa_colour_gen(V, k, off, nbr, d["pool"], d["fit"], d["state"], int(conflicts), d["best"], count))
+            return d["trace"][-1], None, count[0] - before
+        def behind():   # the second duet's first run, after patience generations: not a tenth below the first's best at
+            g = len(d["trace"])   # as many generations
+            if d is duets[1] and d["stalls"] == 0 and g >= patience and d["trace"][-1] > 0.9 * o["trace"][min(g, len(o["trace"])) - 1]:
+                d["out"] = True
+            return d["out"]
+        return _Move(go, stalled=lambda: bool(d["state"][5]) or behind())
 
-    # a stall (parents nearly identical, or patience without a lower best) ends the loop; then the elite swap and kick
-    move, spent, patience = _Move(generation, stalled=lambda: bool(state[5])), 0, _lib.pfa_colour_patience()
+    # a stall (parents nearly identical, patience without a lower best, or the second duet out of the race) ends the
+    # loop; then the elite swap and kick. After the first runs, the next run goes to the duet in the race with the lower
+    # best, ties to the one with fewer generations.
+    spent, patience = 0, _lib.pfa_colour_patience()
     while True:
-        books = {}
-        c, _ = _drive((c, None, spent), [move], num_steps, None, target=0, patience=patience, giveup=1, books=books)
-        spent = books["spent"]
-        if books["why"] != 3 or c <= 0 or spent >= num_steps:
-            return int(c), best
+        i = min((j for j in (0, 1) if not duets[j]["out"]),
+                key=lambda j: (duets[j]["stalls"] > 0, duets[j]["c"] if duets[j]["stalls"] else 0, len(duets[j]["trace"])))
+        d, books = duets[i], {}
+        d["c"], _ = _drive((d["c"], None, spent), [generation(d, duets[1 - i])], num_steps, None, target=0, patience=patience,
+                           giveup=1, books=books)
+        spent, d["stalls"] = books["spent"], d["stalls"] + 1
+        if books["why"] != 3 or d["c"] <= 0 or spent >= num_steps:
+            w = min(duets, key=lambda d: d["c"])
+            return int(w["c"]), w["best"]
         before = count[0]
-        c = _lib.pfa_colour_fresh(V, k, off, nbr, pool, fit, state, int(c), best, count)
+        d["c"] = _lib.pfa_colour_fresh(V, k, off, nbr, d["pool"], d["fit"], d["state"], int(d["c"]), d["best"], count)
         spent += count[0] - before
 
 

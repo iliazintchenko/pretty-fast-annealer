@@ -4,8 +4,8 @@
 // form, as in HEAD: one conflicting vertex recoloured per iteration, the best non-tabu move over the conflicting
 // vertices (each vertex's best colours cached and maintained), ties broken uniformly, aspiration when a move beats the
 // call's best, the colour left tabu for 0.6 |C| + rand(10) iterations, C the conflicting set; zero temperature. The
-// fold is Galinier and Hao's partition crossover (GPX): the largest remaining colour class taken from the parents in
-// turn, the rest coloured at random.
+// fold is Galinier and Hao's partition crossover (GPX): the largest remaining colour class (or a random one) taken
+// from the parents in turn, the rest coloured at random.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -175,9 +175,10 @@ long pfa_colour_tabu(int V, int k, const int *off, const int *nbr, int *col_io, 
     return best;
 }
 
-// GPX: colour class i of the child is the largest remaining class of parent (start + i) % 2, its vertices removed
-// from both parents' counts; the vertices left get a random colour.
-void pfa_colour_gpx(int V, int k, const int *p0, const int *p1, int start, uint64_t seed, int *child) {
+// GPX: colour class i of the child is the largest remaining class of parent (start + i) % 2 (with any, a random
+// non-empty one, HEAD's random-class form), its vertices removed from both parents' counts; the vertices left get a
+// random colour.
+void pfa_colour_gpx(int V, int k, const int *p0, const int *p1, int start, int any, uint64_t seed, int *child) {
     uint64_t rng = (seed << 1) | 1;
     const int *par[2] = {p0, p1};
     int *sizes = calloc(2 * k, sizeof(int));
@@ -186,7 +187,7 @@ void pfa_colour_gpx(int V, int k, const int *p0, const int *p1, int start, uint6
         int idx = (start + i) % 2;
         const int *cp = par[idx];
         int *sz = sizes + idx * k, vmax = -1, cmax = -1, s0 = rng_below(&rng, k);
-        for (int j = 0; j < k; j++) { int c = (s0 + j) % k; if (sz[c] > vmax) { vmax = sz[c]; cmax = c; } }
+        for (int j = 0; j < k; j++) { int c = (s0 + j) % k; if (sz[c] > vmax) { vmax = sz[c]; cmax = c; if (any && vmax > 0) break; } }
         for (int j = 0; j < V; j++)
             if (cp[j] == cmax && child[j] < 0) { child[j] = i; sizes[p0[j]]--; sizes[k + p1[j]]--; }
     }

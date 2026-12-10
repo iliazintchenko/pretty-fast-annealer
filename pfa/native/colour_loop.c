@@ -23,7 +23,7 @@ static int col_proxi(int V, int k, const int *a, const int *b, int *work) {
 }
 
 // The duet under one budget of kernel iterations. Each TabuCol call runs L = min(E/8, V^2/32) iterations, halved
-// when col_half is set, clamped to [1000, 1000 V].
+// when col_half is set, clamped to [max(1000, min(4 V, 2000)), 1000 V].
 static int col_half = 0;
 void pfa_colour_half(int h) { col_half = h; }
 // The duet is stalled when its two parents are 99 % the same under a greedy matching of their colour classes, or when
@@ -31,20 +31,21 @@ void pfa_colour_half(int h) { col_half = h; }
 // parent (the elite swap), and if the parents and both elites are still all within 1 %, one parent is replaced by a
 // random colouring and searched (the kick).
 // The state is the caller's: pop, four colourings of V (the two parents, then the two elites), fit, their conflicts,
-// and st, six words: the generator, the generation, the current elite, the length, the generation of the best, the
-// stall (parents 99 % the same after the last generation).
+// and st, seven words: the generator, the generation, the current elite, the length, the generation of the best, the
+// stall (parents 99 % the same after the last generation), the crossover (0: GPX by the largest class, 1: by random
+// classes; the caller's, 0 from the start).
 // pfa_colour_start fills them from the seed and returns the best conflicts, the best colouring in best_out.
 long pfa_colour_start(int V, int k, const int *off, const int *nbr, uint64_t seed, int *pop, long *fit, uint64_t *st, int *best_out) {
     uint64_t rng = (seed << 1) | 1;
     for (int i = 0; i < 4; i++) { pfa_colour_random(V, k, rng_next(&rng), pop + (size_t)i * V); fit[i] = pfa_colour_conflicts(V, off, nbr, pop + (size_t)i * V); }
     memcpy(best_out, pop, V * sizeof(int));
-    const long floor_L = 1000, cap_L = 1000L * V;
+    const long floor_L = 4L * V < 1000 ? 1000 : 4L * V > 2000 ? 2000 : 4L * V, cap_L = 1000L * V;
     long L = off[V] / 16;                                // an eighth of the edges (off[V] counts each twice) ...
     if (L > (long)V * V / 32) L = (long)V * V / 32;      // ... saturating at half density: a thirty-second of the vertex pairs
     if (col_half) L /= 2;
     if (L < floor_L) L = floor_L;
     if (L > cap_L) L = cap_L;
-    st[0] = rng; st[1] = 0; st[2] = 0; st[3] = (uint64_t)L; st[4] = 0; st[5] = 0;
+    st[0] = rng; st[1] = 0; st[2] = 0; st[3] = (uint64_t)L; st[4] = 0; st[5] = 0; st[6] = 0;
     return fit[0];
 }
 
@@ -61,7 +62,7 @@ long pfa_colour_gen(int V, int k, const int *off, const int *nbr, int *pop_, lon
     col_target = fit[0] < fit[1] ? fit[0] : fit[1];
     for (int i = 0; i < 2; i++) {
         double s[8];
-        pfa_colour_gpx(V, k, pop[0], pop[1], i, rng_next(&rng), tmp);
+        pfa_colour_gpx(V, k, pop[0], pop[1], i, (int)st[6], rng_next(&rng), tmp);
         cfit[i] = pfa_colour_tabu(V, k, off, nbr, tmp, L, rng_next(&rng), child[i], s);
         count[0] += s[0];
     }
