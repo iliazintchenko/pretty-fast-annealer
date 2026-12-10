@@ -254,7 +254,7 @@ _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c
                                 ctypes.c_void_p, ctypes.c_int]
 _lib.pfa_route_loop.restype = ctypes.c_int
 _lib.pfa_route_ils_open.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32,
-                                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+                                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
 _lib.pfa_route_ils_open.restype = ctypes.c_void_p
 _lib.pfa_route_ils_close.argtypes = [ctypes.c_void_p]
 _lib.pfa_route_ils_close.restype = None
@@ -4518,6 +4518,8 @@ ROUTE_ILS_H = 300       # back after random candidates, a descent from the custo
 ROUTE_ILS_TARGET = 0.65 # ROUTE_ILS_H costs, the penalties steered towards this feasible share; 0: off
 ROUTE_ILS_LONG = 45     # long routes: the least of the depot's horizon over (service + mean distance to the 5 nearest) and the
 ROUTE_ILS_NEAR = 40     # capacity over the mean demand at least this; then ROUTE_ILS_NEAR candidates per customer
+ROUTE_ILS_REGION = 900  # beside the region move (route()) the search's iterations a slice (about a region slice's CPU), its
+                        # late acceptance strict (the history advances only past a lower current cost; an import, PyVRP's)
 ROUTE_SREX = 0.5        # with time windows the share of children made by route exchange of the parents (SREX; an
                         # import), the rest by order crossover and Split
 ROUTE_REGION = 200      # > 0: a further loop move: a region of the best (routes adjacent by the angle of their centres about
@@ -4942,7 +4944,7 @@ def _route_moves(problem, restarts, region=False):
         def out(energy, state, work):
             b = float(problem.plen.min())
             return (b, state, work) if b < energy else (energy, state, work)
-        return [_Move(lambda energy, state, rng: out(energy, state, (problem.ils(ROUTE_ILS, rng) if np.isfinite(problem.plen).any() else problem.loop(restarts, rng), restarts)[1])),
+        return [_Move(lambda energy, state, rng: out(energy, state, (problem.ils(ROUTE_ILS_REGION, rng, strict=True) if np.isfinite(problem.plen).any() else problem.loop(restarts, rng), restarts)[1])),
                 _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
     big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
     cils = region and ROUTE_CILS and (not tw or cum) and problem.nc > 5
@@ -5182,16 +5184,17 @@ class _Routes:
             self.pickups(False)
             _lib.pfa_route_deadline(0.0)
 
-    def ils(self, iters, rng):
+    def ils(self, iters, rng, strict=False):
         """iters iterations of the iterated local search beside the pool (pfa_route_ils), its kernel state kept in C,
-        reopened from the pool's best when another move has lowered it since the last call."""
+        reopened from the pool's best when another move has lowered it since the last call; strict: its history advances
+        only past a lower current cost."""
         if self.ih is not None and self.plen.min() < self.ils_low:
             self._k("pfa_route_ils_close")(self.ih); self.ih = None
         self.pickups(True)
         if self.ih is None:
             self.ih = ctypes.c_void_p(self._k("pfa_route_ils_open")(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.K, self.nn,
                                                                 None if self.D is None else self.D.ctypes.data, None if self.D16 is None else self.D16.ctypes.data,
-                                                                ROUTE_SECOND, None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K))
+                                                                ROUTE_SECOND, None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K, int(strict)))
         ipar = self.par.copy(); ipar[0] = ROUTE_ILS_TARGET
         _lib.pfa_route_deadline(self.cpu_end)
         try:
