@@ -5587,6 +5587,7 @@ IRP_TEMPS = (0.05, 0.2, 0.5)   # irp(): the walk's first temperature in turn by 
                                # from the supplier
 IRP_GROUP = 0.02    # irp(): the share of moves that open a day to a customer and its nearest, IRP_GROUP_SIZE in all
 IRP_GROUP_SIZE = 6
+IRP_SHIFT = 0.5     # irp(): the share of those moves whose group is the customer's route on another of its days
 IRP_BEST = 0.1      # irp(): the share of moves that give a customer its cheapest option at its cheapest places
 
 
@@ -5606,8 +5607,10 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     another option, priced by removal and cheapest insertion into each day's routes, with load over the capacity and
     supply over the supplier's stock penalised (steered towards half the states feasible); others give a customer its
     cheapest option over all (IRP_BEST), put its visits back at their cheapest places, or open a day to a customer
-    and its nearest not visited then, each at its cheapest option with that day (IRP_GROUP). Every IRP_PHASE moves
-    the best's days are each routed by route()'s machinery (a fixed fleet of `vehicles`), the walk resumed from it.
+    and its nearest not visited then (or, IRP_SHIFT of these, the customers of its route on another of its days),
+    each at its cheapest option with that day (IRP_GROUP). Every IRP_PHASE moves
+    the best's days are each routed by route()'s machinery (a fixed fleet of `vehicles`), the walk resumed from it;
+    so is the phase's cheapest state over the capacity whose days fit the fleet, kept when then within it and better.
     The quantities of the best's visits, and of states over the capacity read every IRP_LP moves, are set by a linear
     program over their routes (a visit left empty is dropped). num_steps is the budget in moves; cpu_limit > 0: the
     run also ends after that many seconds of process CPU. Returns per day its routes, each a list of (customer,
@@ -5729,7 +5732,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         return L + hold + const, over, ex
 
     def polish(mask, R):   # each day's visits routed by route()'s machinery with the fixed fleet; kept when shorter
-        R = [[two_opt(rt) for rt in Rt] for Rt in R]
+        R = [[two_opt(rt) for rt in Rt] for Rt in R]   # or when a route of the day was over the capacity
         for t in range(H):
             cs = [i for rt in R[t] for i in rt]
             if len(cs) < 3:
@@ -5741,7 +5744,8 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             _drive((np.inf, None, 0), _route_moves(p, min(10, IRP_DAY)), IRP_DAY, rng)
             if np.isfinite(p.plen).any():
                 new = [[cs[c - 1] for c in rt] for rt in p.best_routes()]
-                if len(new) <= K and sum(length(rt) for rt in new) < sum(length(rt) for rt in R[t]) - 1e-9:
+                if len(new) <= K and (sum(length(rt) for rt in new) < sum(length(rt) for rt in R[t]) - 1e-9 or any(
+                        sum(sets[i][mask[i]][0][t] for i in rt) > Q + 1e-9 for rt in R[t])):
                     R[t] = new + [[] for _ in range(K - len(new))]
         return R
 
@@ -5809,6 +5813,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         phase += 1
         a = alpha[0]
         feas_n = s = 0
+        cand = [np.inf, None, None]
 
         def cheapest(i, old, only=None):   # the option of least holding plus cheapest insertions (with day `only`)
             ins_t = []
@@ -5890,10 +5895,15 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             i = int(rng.integers(1, n))
             old = mask[i]
             u = rng.random()
-            if u < IRP_GROUP:   # a day opened to a customer and its nearest not visited then, each at its cheapest
-                t = int(rng.integers(H))
-                group = [j for j in near_c[i] if not mask[j] >> t & 1
-                         and any(o >> t & 1 for o in sets[j])][:IRP_GROUP_SIZE]
+            if u < IRP_GROUP:   # a day opened to a customer and its nearest (or its route's customers on another
+                t = int(rng.integers(H))   # day) not visited then, each at its cheapest option with that day
+                on = [s for s in range(H) if s != t and old >> s & 1]
+                if on and u < IRP_GROUP * IRP_SHIFT:
+                    s = on[int(rng.integers(len(on)))]
+                    group = [j for j in R[s][where[i][s]] if not mask[j] >> t & 1 and any(o >> t & 1 for o in sets[j])]
+                else:
+                    group = [j for j in near_c[i] if not mask[j] >> t & 1
+                             and any(o >> t & 1 for o in sets[j])][:IRP_GROUP_SIZE]
                 if not group:
                     continue
                 keep = (list(mask), [[list(rt) for rt in Rt] for Rt in R], [list(x) for x in load],
@@ -5929,6 +5939,8 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                 p = lp_plan(R)
                 if p is not None and p[0] < best_lp[0] - 1e-9:
                     best_lp[:] = [p[0], p]
+            if over > 1e-9 and ex < 1e-9 and cost < min(cand[0], best[0]) - 1e-9 and all(sum(x) <= K * Q for x in load):
+                cand[:] = [cost, list(mask), [[list(rt) for rt in Rt] for Rt in R]]
             if over < 1e-9 and ex < 1e-9:
                 feas_n += 1
                 if cost < best[0] - 1e-9:
@@ -5940,6 +5952,12 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                     break
         alpha[0] = a
         spent[0] += s + 1
+        if cand[1] is not None and left():   # the phase's cheapest state over the capacity, its days within the
+            Rc = polish(cand[1], cand[2])     # fleet's, re-routed: kept when then within the capacity and better
+            c, ov, _ = total(cand[1], Rc)
+            if ov < 1e-9 and c < best[0] - 1e-9:
+                best[:] = [c, cand[1], Rc]
+            spent[0] += IRP_WORK * IRP_DAY * H
         if best[1] is None:
             mask, R = fresh() if rng.random() < 0.5 else (mask, R)
             continue
