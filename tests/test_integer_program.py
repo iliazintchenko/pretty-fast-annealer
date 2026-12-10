@@ -1,8 +1,10 @@
 """binary_program() with bounds (general integers) and continuous variables: the optimum against enumeration on small integer programs, 0-1
-bounds identical to none, an infinite bound, refusals, cpu_limit; the LP tree's proofs, with and without root cuts.
+bounds identical to none, an infinite bound, refusals, determinism, cpu_limit; the LP tree's proofs, with and without root cuts.
 No data. Usage: PYTHONPATH=. python tests/test_integer_program.py"""
 import itertools
 import os
+import subprocess
+import sys
 import time
 
 import numpy as np
@@ -78,6 +80,31 @@ for bad in [(np.zeros(2), np.full(2, -1.0)), (np.zeros(3), np.ones(3)), (np.full
         raise AssertionError(f"bounds {bad} accepted")
     except ValueError as e:
         print("refused:", e)
+
+# a run is a function of the seed and the budget: fresh processes with malloc's memory filled (glibc MALLOC_PERTURB_,
+# macOS MallocScribble), an integer program through the LP tree, the walk and the RINS rounds and a mixed program; the
+# results and the books compared
+run = """
+import numpy as np, pfa
+r = np.random.default_rng(5); n = 60; lo = r.integers(-2, 1, n); up = lo + r.integers(1, 5, n); rows = []
+for _ in range(30):
+    cols = np.sort(r.choice(n, int(r.integers(2, 9)), replace=False)); a = r.integers(-3, 6, len(cols)).astype(float); a[a == 0] = 1
+    rows.append((cols, a, ["<=", ">="][int(r.integers(2))], float(np.round(a @ (lo[cols] + up[cols]) / 2))))
+b = {}; c, x, _ = pfa.binary_program(r.integers(-5, 10, n).astype(float), rows, bounds=(lo, up), num_steps=300_000, seed=1, books=b)
+assert b["rins"], b
+print(c, x.tolist(), b)
+k = 6; A = np.round(r.uniform(0.3, 2.5, (k, 16)), 2); B = np.round(r.uniform(1, 4, k), 2)
+rows = [(np.r_[np.arange(16), 16 + q], np.r_[A[q], -1.0], "<=", float(B[q])) for q in range(k)]
+b = {}; c, x, _ = pfa.binary_program(np.r_[r.integers(-6, 3, 16), np.ones(k)].astype(float), rows, bounds=(np.zeros(16 + k), np.r_[r.integers(1, 4, 16), np.full(k, np.inf)]),
+                                     continuous=np.r_[np.zeros(16, bool), np.ones(k, bool)], num_steps=300_000, seed=2, books=b)
+print(c, x.tolist(), b)
+"""
+root = os.path.dirname(os.path.dirname(os.path.abspath(pfa.__file__)))
+outs = {subprocess.run([sys.executable, "-c", run], env=dict(os.environ, PYTHONPATH=root, **e), cwd=root, check=True,
+                       capture_output=True, text=True).stdout
+        for e in [{}] + [{"MALLOC_PERTURB_": str(p), "MallocScribble": "1"} for p in (1, 3, 5, 7)]}
+assert len(outs) == 1, outs
+print("an integer program through the RINS rounds and a mixed program: the same run and books with the heap filled")
 
 t0 = time.process_time()
 pfa.binary_program(*model(np.random.default_rng(5), 5)[:2], bounds=model(np.random.default_rng(5), 5)[2], num_steps=10**18, cpu_limit=0.5, seed=1)

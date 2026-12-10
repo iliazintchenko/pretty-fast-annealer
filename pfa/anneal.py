@@ -12076,17 +12076,18 @@ class _Binary:
         a known point, its cutoff and guide; bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
         (Gomory's from the tableau, MIR on the rows): (cost, x, books, work, root LP
         point), cost and x None when no point (below start); books "exhausted" (the point optimal, or none exists),
-        "nodes", "pivots", "root" (the root LP's value, its cuts in), "cuts" (the cuts kept)"""
+        "nodes", "pivots", "root" (the root LP's value, its cuts in), "last" (the counted work at its last point), "cuts"
+        (the cuts kept)"""
         rlo, rup = np.where(self.sense == 0, -np.inf, self.rhs), np.where(self.sense == 1, np.inf, self.rhs)
         whole = bool(np.all(self.cost == np.floor(self.cost)) and not np.any(self.cost[self.cont == 1]))
         lo, up = (self.lo, self.up) if bounds is None else (np.ascontiguousarray(bounds[0], dtype=np.float64), np.ascontiguousarray(bounds[1], dtype=np.float64))
         best = np.inf if start is None else float(start[0])
         x0 = None if start is None else np.ascontiguousarray(start[1], dtype=np.float64)
-        x, xlp, out = np.zeros(self.n), np.full(self.n, np.nan), np.zeros(8)
+        x, xlp, out = np.zeros(self.n), np.full(self.n, np.nan), np.zeros(7)
         st = _lib.pfa_mipt(self.n, self.m, self.rb, self.rc, self.rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
                            best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),
                            secs, spat, int(cuts), seed, x, xlp, out)
-        books = dict(exhausted=st == 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=float(out[6]), cuts=int(out[7]))
+        books = dict(exhausted=st == 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=int(out[5]), cuts=int(out[6]))
         xlp = None if np.isnan(xlp[0]) else xlp
         if out[0] >= best:
             return None, None, books, out[4], xlp

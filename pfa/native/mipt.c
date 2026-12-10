@@ -791,8 +791,8 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
 // at most MT_CUTTIME of the time and the work; each round drops the cuts slack at the LP's point. Below a known best, the
 // cuts are kept only when they close MT_CLOSE of the gap between the LP's value and it.
 // Returns 2 exhausted (out[0] the best's cost, x the point; +inf: none), 1 a point found below the given best, 0 none;
-// out[1..): nodes, pivots, the root's value (-inf when not solved), counted work, the root's CPU seconds, the CPU
-// seconds at the last point, the cuts kept. xlp (when given): the root LP's point.
+// out[1..): nodes, pivots, the root's value (-inf when not solved), counted work, the counted work at the last point,
+// the cuts kept. xlp (when given): the root LP's point.
 #define MT_CUTTIME 0.1
 #define MT_CLOSE 0.1
 int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
@@ -853,7 +853,7 @@ int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const
     if (T != T0) mt_del(T0);
     int ncut = W.m - m;
     int *path = NULL, np = 0, pcap = 0, found = 0, done = 0, lost = 0;
-    double rootz = -INFINITY, rootcpu = 0, z = 0, pz = 0;
+    double rootz = -INFINITY, z = 0, pz = 0;
     int bj = -1, bside = 0; double bdist = 0;   // the branching that made the node now (pseudocosts)
     int root = 1, M = T->m;
     for (;;) {
@@ -863,7 +863,7 @@ int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const
         int st = ok ? mt_lp(T, end, &z) : 2;
         lost |= st == -1;
         if (root) {
-            rootcpu = (double)(clock() - c0) / CLOCKS_PER_SEC; root = 0;
+            root = 0;
             if (st == 0) { rootz = z; if (xlp) for (int j = 0; j < n; j++) xlp[j] = mt_val(L, j); }
         }
         if (st == 1) break;
@@ -912,8 +912,7 @@ int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const
         ok = mt_load(T, path, np);
         bdist = 0;
     }
-    out[0] = T->best; out[1] = (double)T->nodes; out[2] = (double)L->piv; out[3] = rootz; out[4] = (double)L->work; out[5] = rootcpu;
-    out[6] = (double)(cpt - c0) / CLOCKS_PER_SEC; out[7] = ncut;
+    out[0] = T->best; out[1] = (double)T->nodes; out[2] = (double)L->piv; out[3] = rootz; out[4] = (double)L->work; out[5] = (double)wpt; out[6] = ncut;
     if (!isinf(T->best)) memcpy(x, T->inc, sizeof(double) * n);
     free(path); mt_del(T);
     free(W.b); free(W.c); free(W.v); free(W.lo); free(W.up);
