@@ -11189,10 +11189,13 @@ BINARY_CARRY = 2        # > 0: on 0-1 programs off assignment structure a flip m
                         # and a feasible point's objective variable moved to its cheaper value with them when every row holds; 0: off
 
 
-BINARY_PARTITION = 1    # 1: a 0-1 program whose every row is "=" 1 over unit coefficients, costs non-negative integers, is set partitioning:
-                        # solved by setpartition() (the partial form, rows left out weighted); 0: Local-MIP's search
+BINARY_PARTITION = 1    # 1: a 0-1 program whose every row is "=" 1 over unit coefficients, costs non-negative with at most 6 decimals, is set
+                        # partitioning: solved by setpartition() (the partial form, rows left out weighted), the costs scaled to integers;
+                        # 0: Local-MIP's search
 BINARY_COVER = 1        # 1: a 0-1 program whose every row is ">=" 1 over unit coefficients (or its negation), integer costs, is set
                         # covering: solved by setcover(); 0: Local-MIP's search
+BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term +-2 x a slack, the rest on 0-1 variables) is solved
+                        # by elimination mod 2, every point of the solution space enumerated when its dimension is at most this; 0: off
 
 
 BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, the descent of the steered penalty is a tabu walk over
@@ -11236,10 +11239,15 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     start, when the newest has gone as long without a fall of its own as it took to reach its last; the best of all is returned.
     With BINARY_SCALE, off assignment structure, the objective's term in the score is the cost change in units of the mean
     |cost| (Local-MIP's counts only its sign). With BINARY_PARTITION a program whose every row is "=" 1 over unit coefficients,
-    costs non-negative integers, is solved by setpartition() (books "path" "partition", "work" its counted work; no bound).
+    costs non-negative with at most 6 decimals (scaled by a power of ten to integers), is solved by setpartition() (books "path"
+    "partition", "work" its counted work; no bound).
     With BINARY_COVER a program whose every row is ">=" 1 over unit coefficients (">=" 0 or less: always met; a row of -1s
     under "<=" read negated), integer costs, is set covering: variables of cost at most 0 at 1 and their rows met, the rest
     solved by setcover() (books "path" "cover"; no bound).
+    With BINARY_PARITY a program of parity rows (every row "=" over integers, one term +-2 times a slack: a variable outside 0-1
+    of cost 0 in no other row; the rest on 0-1 variables) is solved exactly: its rows mod 2 by Gauss-Jordan elimination, every
+    point of a solution space of dimension at most BINARY_PARITY tried, the cheapest whose slacks are in their bounds kept
+    (books "path" "parity"); a larger space goes to the search.
     With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
@@ -11263,23 +11271,35 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     """
     t0 = time.process_time()   # cpu_limit counts the whole call
     problem = _Binary(c, rows, bounds, continuous, Q)
-    if BINARY_PARTITION and problem.partition():
+    par = _parity_solve(problem) if BINARY_PARITY else None
+    if par is not None:
+        if books is not None:
+            books.update(path="parity")
+        if par is False:
+            return None, None, None
+        problem.check(par)
+        cost = problem.cost @ par
+        return (int(cost) if np.all(problem.cost == np.floor(problem.cost)) else float(cost)), par, None
+    scale = problem.partition() if BINARY_PARTITION else 0
+    if scale:
         b = {}
-        cost, x = setpartition([problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)], problem.cost.astype(np.int64),
+        cost, x = setpartition([problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)], np.rint(problem.cost * scale).astype(np.int64),
                                columns=problem.n, num_steps=int(num_steps), seed=seed, cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0, books=b)
         if books is not None:
             books.update(b, path="partition", work=b.get("spent", 0))   # no spent when a row has no column
         if x is None:
             return None, None, None
         problem.check(x)
-        return cost, x.astype(np.int64), None
+        return (cost if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
     cover = problem.cover() if BINARY_COVER else None
     if cover is not None:
         x, rows = cover
         if books is not None:
             books.update(path="cover")
+        if any(len(r) == 0 for r in rows):   # a row whose every variable is fixed at 0
+            return None, None, None
         if rows:
-            free = np.flatnonzero(x == 0)   # every variable of positive cost
+            free = np.flatnonzero((x == 0) & (problem.lo < problem.up))   # every unfixed variable of positive cost
             at = np.full(problem.n, -1); at[free] = np.arange(len(free))
             c, y = setcover([at[r] for r in rows], problem.cost[free].astype(np.int64), num_steps=int(num_steps), seed=seed, columns=len(free),
                             cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0)
@@ -11293,6 +11313,65 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     if books is not None:
         books.update(info, path="assignment" if problem.scope else "general")
     return cost, x, bound
+
+
+def _parity_solve(problem):
+    """a program of parity rows (_Binary.parity) solved exactly: the rows mod 2 by Gauss-Jordan elimination over bit sets,
+    then every point of the solution space (Gray code order, one basis vector a step) priced; the cheapest whose slacks
+    are in their bounds. None: not such a program, or the space above 2^BINARY_PARITY points; False: no point."""
+    par = problem.parity()
+    if par is None:
+        return None
+    xs, ys, rows = par
+    pos = np.full(problem.n, -1); pos[xs] = np.arange(len(xs))
+    piv, mask = {}, 0   # pivot column -> its row, a bit set over the 0-1 variables, the right-hand side's parity at bit len(xs)
+    for (v, a), b in zip(rows, problem.rhs):
+        r = sum(1 << int(pos[u]) for u, q in zip(v, a) if int(q) % 2) | ((int(b) % 2) << len(xs))
+        t = r & mask   # reduced rows hold no other pivot column, so each pivot of r is cleared once
+        while t:
+            r ^= piv[(t & -t).bit_length() - 1]; t &= t - 1
+        low = r & ((1 << len(xs)) - 1)
+        if not low:
+            if r:
+                return False   # 0 = 1 mod 2
+            continue
+        p = (low & -low).bit_length() - 1
+        piv = {q: qr ^ r if qr >> p & 1 else qr for q, qr in piv.items()}
+        piv[p] = r; mask |= 1 << p
+    free = [j for j in range(len(xs)) if j not in piv]
+    if len(free) > BINARY_PARITY:
+        return None
+    x0 = np.zeros(len(xs), dtype=np.int64)
+    for p, pr in piv.items():
+        x0[p] = pr >> len(xs) & 1
+    basis = np.zeros((len(free), len(xs)), dtype=np.int64)
+    for k, f in enumerate(free):
+        basis[k, f] = 1
+        for p, pr in piv.items():
+            basis[k, p] = pr >> f & 1
+    cx = problem.cost[xs]
+    ycols = [np.searchsorted(v, y) for (v, _), y in zip(rows, ys)]
+    yco = np.array([a[i] for (_, a), i in zip(rows, ycols)])
+
+    def slacks(x):   # each row's slack at x (rows hold by parity)
+        full = np.zeros(problem.n); full[xs] = x
+        return (problem.rhs - np.array([a @ full[v] for v, a in rows])) / yco
+
+    best, bx, x, cost = np.inf, None, x0.copy(), float(cx @ x0)
+    for g in range(1 << len(free)):
+        if g:
+            k = (g & -g).bit_length() - 1   # Gray code: basis vector k flips
+            m = basis[k] == 1
+            cost += float(cx[m] @ (1 - 2 * x[m])); x[m] ^= 1
+        if cost < best - 1e-9:
+            y = slacks(x)
+            if np.all(y >= problem.lo[ys] - 1e-9) and np.all(y <= problem.up[ys] + 1e-9):
+                best, bx = cost, (x.copy(), y)
+    if bx is None:
+        return False
+    out = np.where(problem.cost < 0, 1, 0).astype(np.int64) * (problem.up > 0)   # 0-1 variables in no row: their cheaper value
+    out[xs], out[ys] = bx[0], np.rint(bx[1]).astype(np.int64)
+    return out
 
 
 class _Binary:
@@ -11359,16 +11438,48 @@ class _Binary:
             self.kernel = (np.where(neg[row], -self.rv, self.rv), np.where(neg, 1 - self.sense, self.sense).astype(np.int32),
                            np.where(neg, -self.rhs, self.rhs), cost)
 
+    def parity(self):
+        """parity rows: no Q, no continuous variable, every row "=" over integer coefficients and right-hand side, one term of
+        coefficient +-2 on a variable outside 0-1 of cost 0 named in no other row (the row's slack), the others on 0-1
+        variables, and every variable 0-1 or such a slack. Returns (xs, ys, rows): the 0-1 variables in some row, each
+        row's slack, each row's (variables, coefficients); None off that structure."""
+        if self.Q is not None or self.cont.any() or not self.m or np.any(self.sense != 2) or np.any(self.rhs != np.floor(self.rhs)) \
+                or np.any(self.rv != np.floor(self.rv)):
+            return None
+        bin01 = (self.lo == 0) & (self.up == 1)
+        rows, ys = [], []
+        for r in range(self.m):
+            v, a = self.rc[self.rb[r]:self.rb[r + 1]], self.rv[self.rb[r]:self.rb[r + 1]]
+            y = v[~bin01[v]]
+            if len(y) != 1 or abs(a[~bin01[v]][0]) != 2 or self.cost[y[0]] != 0:
+                return None
+            rows.append((v, a)); ys.append(int(y[0]))
+        ys = np.array(ys)
+        if len(np.unique(ys)) != len(ys) or np.bincount(self.rc, minlength=self.n)[ys].max() != 1 \
+                or np.count_nonzero(~bin01) != len(ys):
+            return None
+        xs = np.flatnonzero(bin01 & (np.bincount(self.rc, minlength=self.n) > 0))
+        return xs, ys, rows
+
     def partition(self):
-        """set partitioning: every variable 0-1, no Q, every row "=" 1 over unit coefficients, every cost a non-negative integer"""
-        return bool(self.binary and self.Q is None and self.m and np.all(self.sense == 2) and np.all(self.rhs == 1) and np.all(self.rv == 1)
-                    and np.all(self.cost >= 0) and np.all(self.cost == np.floor(self.cost)) and np.all(self.cost < 2**53))
+        """set partitioning: every variable 0-1, no Q, every row "=" 1 over unit coefficients, every cost non-negative with at
+        most 6 decimals. Returns the least power of ten that makes the costs integers (each under 2^53), else 0."""
+        if not (self.binary and self.Q is None and self.m and np.all(self.sense == 2) and np.all(self.rhs == 1) and np.all(self.rv == 1)
+                and np.all(self.cost >= 0)):
+            return 0
+        for k in range(7):
+            c = self.cost * 10**k
+            if np.all(np.abs(c - np.rint(c)) <= 1e-6) and np.all(c < 2**53):
+                return 10**k
+        return 0
 
     def cover(self):
-        """set covering: every variable 0-1, no Q, every row ">=" over coefficients 1 or "<=" over coefficients -1 with
-        |rhs| at most 1, integer costs under 2^53. Returns (x, rows): x 1 on the variables of cost at most 0, else 0;
-        rows, the rows of rhs 1 none of them meets (column ids ascending); None off that structure."""
-        if not (self.binary and self.Q is None and self.m and np.all(self.cost == np.floor(self.cost)) and np.all(np.abs(self.cost) < 2**53)):
+        """set covering: every variable 0-1 or fixed at 0 or 1, no Q, every row ">=" over coefficients 1 or "<=" over
+        coefficients -1 with |rhs| at most 1, integer costs under 2^53. Returns (x, rows): x the fixed variables' values,
+        1 on the others of cost at most 0, else 0; rows, the rows of rhs 1 none of them meets, each its variables free
+        (x 0, not fixed; ascending); None off that structure."""
+        flat = not self.cont.any() and np.all(self.lo >= 0) and np.all(self.up <= 1)
+        if not (flat and self.Q is None and self.m and np.all(self.cost == np.floor(self.cost)) and np.all(np.abs(self.cost) < 2**53)):
             return None
         row = np.repeat(np.arange(self.m), np.diff(self.rb))
         neg = self.sense == 0
@@ -11377,9 +11488,11 @@ class _Binary:
         rhs = np.where(neg, -self.rhs, self.rhs)
         if np.any(rhs > 1):
             return None
-        x = (self.cost <= 0).astype(np.int64)
+        fixed = self.lo == self.up
+        x = np.where(fixed, self.lo, self.cost <= 0).astype(np.int64)
         met = np.bincount(row, weights=x[self.rc], minlength=self.m) > 0
-        return x, [self.rc[self.rb[r]:self.rb[r + 1]] for r in np.flatnonzero((rhs > 0) & ~met)]
+        free = (x == 0) & ~fixed
+        return x, [r[free[r]] for r in (self.rc[self.rb[r]:self.rb[r + 1]] for r in np.flatnonzero((rhs > 0) & ~met))]
 
     def _assignment(self):
         """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1

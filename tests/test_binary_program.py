@@ -157,6 +157,14 @@ for lab, (cst, xx, bb, C, R) in {"cover": (k1, x1, b1, cc, cover), "knapsack": (
     assert not anneal._Binary(C, R).scope, lab
 print(f"outside the structure, no bound, every point checked: cover {k1}, knapsack {k2}, set partitioning {k3}")
 
+# set partitioning with costs of up to 6 decimals goes to setpartition() on the costs scaled by a power of ten: the same
+# point as the integer costs times 1e-3 (the scale keeps the order), the cost in the caller's units; thirds stay out
+bk = {}
+k5, x5, _ = pfa.binary_program(cp / 1000, part, num_steps=20_000_000, seed=1, books=bk)
+assert bk["path"] == "partition" and anneal._Binary(cp / 1000, part).partition() == 1000 and np.array_equal(x5, x3) and abs(k5 - k3 / 1000) < 1e-9
+assert not anneal._Binary(cp + 1 / 3, part).partition()
+print(f"set partitioning with decimal costs: {k5} (integer costs / 1000)")
+
 # set covering goes to setcover(): the optimum by brute force on small covers, with a negated row, a row always met and
 # a variable of negative cost; Local-MIP's search the same cost with BINARY_COVER 0; cpu_limit kept
 import time
@@ -179,6 +187,48 @@ t0 = time.process_time()
 k4, x4, _ = pfa.binary_program(r.integers(1, 50, 3000), big, seed=1, cpu_limit=1.0)
 assert k4 is not None and time.process_time() - t0 < 1.3
 print(f"set covering by setcover(): the optimum on 20 small covers; 3000 x 4000 at cpu_limit 1 in {time.process_time() - t0:.2f} s")
+
+# a cover with variables fixed by their bounds (at 1: its rows met; at 0: never chosen) still goes to setcover()
+for t in range(10):
+    g = np.random.default_rng(200 + t); n = 10
+    R = [(sorted(g.choice(n, 3, replace=False).tolist()), [1] * 3, ">=", 1) for _ in range(8)]
+    C = g.integers(1, 9, n); lo, up = np.zeros(n), np.ones(n); lo[0] = 1; up[1] = 0
+    bk = {}
+    k, xx, _ = pfa.binary_program(C, R, bounds=(lo, up), num_steps=2_000_000, seed=t, books=bk)
+    ok = [y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y) and y[0] == 1 and y[1] == 0]
+    opt = min(C @ y for y in ok) if ok else None
+    assert bk["path"] == "cover" and k == opt and (k is None or (feasible(C, R, xx) == k and xx[0] == 1 and xx[1] == 0)), (t, k, opt)
+assert pfa.binary_program([1, 1, 1], [([0, 1], [1, 1], ">=", 1)], bounds=([0] * 3, [0, 0, 1]), num_steps=10_000) == (None, None, None)
+print("covers with fixed variables by setcover(): the optimum on 10; a row of variables fixed at 0, no point")
+
+# parity rows (each "=" with one slack of coefficient +-2) solved by elimination mod 2: lights out on 3 x 3 and 4 x 4
+# grids (nullity 0 and 4) against brute force, costs drawn, a bound on one slack that cuts the cheapest; an
+# inconsistent system has no point; with BINARY_PARITY 0 the search finds the same optimum on the small grid
+for k_, (w, t) in enumerate(((3, 0), (4, 1), (4, 2))):
+    g = np.random.default_rng(300 + k_); n = w * w
+    nb = lambda i: [i] + [j for j in range(n) if abs(j // w - i // w) + abs(j % w - i % w) == 1]
+    press = g.integers(0, 2, n); on = np.array([press[nb(i)].sum() % 2 for i in range(n)])   # a pattern some presses solve
+    R = [(nb(i) + [n + i], [1] * len(nb(i)) + [-2], "=", int(on[i])) for i in range(n)]
+    C = np.concatenate([g.integers(1, 9, n), np.zeros(n, dtype=np.int64)])
+    lo, up = np.zeros(2 * n), np.concatenate([np.ones(n), np.full(n, np.inf)])
+    if t == 2:
+        up[n] = 0
+    bk = {}
+    k, xx, _ = pfa.binary_program(C, R, bounds=(lo, up), num_steps=2_000_000, seed=1, books=bk)
+    best = None
+    for y in itertools.product((0, 1), repeat=n):
+        y = np.array(y); s_ = [(sum(y[nb(i)]) - on[i]) / 2 for i in range(n)]
+        if all(v == int(v) and lo[n + i] <= v <= up[n + i] for i, v in enumerate(s_)) and (best is None or C[:n] @ y < best):
+            best = C[:n] @ y
+    assert bk["path"] == "parity" and k == best and feasible(C, R, xx) == k and np.all(xx >= lo) and np.all(xx <= up), (w, t, k, best)
+    if w == 3:
+        anneal.BINARY_PARITY = 0
+        assert pfa.binary_program(C, R, bounds=(lo, up), num_steps=2_000_000, seed=1)[0] == best
+        anneal.BINARY_PARITY = 16
+R = [([0, 1, 2], [1, 1, -2], "=", 0), ([0, 1, 3], [1, 1, -2], "=", 1)]
+bk = {}
+assert pfa.binary_program([1, 1, 0, 0], R, bounds=([0] * 4, [1, 1, 5, 5]), num_steps=10_000, books=bk) == (None, None, None) and bk["path"] == "parity"
+print("parity rows by elimination: the optimum on lights out 3 x 3 and 4 x 4 (one with a slack's bound); inconsistent rows: none")
 
 # the MPS reader: a GAP written as MPS reads back as read_gap's layout; a RANGES entry and a general integer refused
 G = models.gap(np.random.default_rng(4), 6, 3, "D")

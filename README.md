@@ -431,7 +431,9 @@ objective is quadratic: each variable keeps a field (its cost plus its couplings
 scores its exact change; on packing structure a tabu walk over flips and swaps replaces the steered descent
 (`BINARY_TABU`). With `continuous`, flagged variables are real and move exactly. Where a variable is outside 0-1 the
 walk restarts from the best after a stall fitted to its last descent, three objective variables first made one unit
-cheaper (`BINARY_STALL`, `BINARY_KICKS`).
+cheaper (`BINARY_STALL`, `BINARY_KICKS`). A program of parity rows (each "=" with one slack of coefficient ±2 in no
+other row, the rest 0-1 terms) is solved exactly by elimination mod 2 (`BINARY_PARITY`); a cover whose variables are
+0-1 or fixed by their bounds goes to `setcover()` like any other.
 
 ### Facility location
 
@@ -853,7 +855,8 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_SIGNS`, `BINARY_LANES` | 1, 1 | negative rows negated; fresh searches in lanes (off assignment structure) |
 | `BINARY_SCALE` | 1 | the objective's move score scaled by its cost change (off assignment structure) |
 | `BINARY_PARTITION` | 1 | a 0-1 program of "=" 1 rows over unit coefficients solved by `setpartition()` |
-| `BINARY_COVER` | 1 | a 0-1 program of ">=" 1 rows over unit coefficients solved by `setcover()` |
+| `BINARY_COVER` | 1 | a 0-1 program of ">=" 1 rows over unit coefficients (some fixed) solved by `setcover()` |
+| `BINARY_PARITY` | 16 | parity rows (a slack of +-2 each) solved mod 2, spaces of dimension up to this enumerated |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
 | `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
 | `BINARY_TARGET` | 0.2 | `binary_program()`'s penalty steered to this feasible share, with an infeasible pool |
