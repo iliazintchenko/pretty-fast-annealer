@@ -255,13 +255,15 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
 // whole descent is costly), from the current solution cur (the pool's best when cur[0] < 0): an iteration takes k
 // (1 .. kmax) visited customers near a random one out and puts as many unvisited among its candidates in at their
 // cheapest places whatever the limit (or, with probability par[5] when the random one is unvisited, empties a random
-// route and puts it and k of its unvisited candidates in that route: a route moved across the map), then descends
+// route and puts it and k of its unvisited candidates in that route: a route moved across the map; else with
+// probability par[7] takes strings out in place of the k customers: SISR's string removal, an import), then descends
 // (only the customers the changes touched retested) at its own mu (ist: from a thousand times the loop's, steered
 // towards par[4] of the descents within the limit), again at ten, a hundred, ... times it (par[1] more) while over
-// the limit; a result within the limit is offered to the pool and kept by late acceptance over H costs (hist, it),
-// others undone. cur, hist and it persist across calls. Returns the iterations after which the pool's best fell.
+// the limit; a result within the limit is offered to the pool and kept when its cost is below the current one's plus
+// T ln(1 / u), u uniform (SISR's annealed acceptance, T = par[6]), others undone. cur persists across calls. Returns the
+// iterations after which the pool's best fell.
 int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const int *nn, int iters, uint64_t seed, int kmax,
-                int H, int *cur, double *hist, int64_t *it, int P, int *pool, double *plen, int *cnt, const double *D,
+                int *cur, int P, int *pool, double *plen, int *cnt, const double *D,
                 const double *tw, const double *pzc, const double *par, const double *st, double *ist) {
     const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1], diverse = par[2] > 0;
     if (ist[0] == 0) ist[0] = 1000 * st[0];
@@ -272,7 +274,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
     int *dem = calloc(nc, sizeof(int)), *t = malloc(sizeof(int) * n), *save = malloc(sizeof(int) * (size_t)m * (nc + 1));
     int *slen = malloc(sizeof(int) * m), *srof = malloc(sizeof(int) * (nc + 1)), *pick = malloc(sizeof(int) * 2 * (kmax + 1));
-    int *pair = calloc((size_t)m * m, sizeof(int)), *mark = malloc(sizeof(int) * m);
+    int *pair = calloc((size_t)m * m, sizeof(int)), *mark = malloc(sizeof(int) * m), *rd = malloc(sizeof(int) * m);
     Ins3 *I1 = malloc(sizeof(Ins3) * (nc + 1)), *I2 = malloc(sizeof(Ins3) * (nc + 1));
     LS S;
     pz_open(&S, nc, m, x, y, K, nn, D, tw, pzl, dem, mu);
@@ -281,7 +283,6 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     pz_load(&S, cur);
     memset(S.prom, 0, nc + 1);
     double wp, now = pz_store(&S, t, &wp);
-    if (*it == 0) for (int q = 0; q < H; q++) hist[q] = now;
     DivPool V;
     if (diverse) div_open(&V, P, nc1, m1, pool, plen);
     uint64_t rng = seed | 1;
@@ -293,22 +294,40 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         memcpy(srof, S.rof, sizeof(int) * (nc + 1));
         const int c0 = S.clock, k = 1 + rng_mod(&rng, kmax);
         const int s = 1 + rng_mod(&rng, nc);
-        int no = 0, ni = 0, *in = pick + kmax + 1, only = -1;
+        int no = 0, ni = 0, *in = pick + kmax + 1, only = -1, strings = 0;
         if (S.rof[s] < 0 && rng_unit(&rng) < par[5]) {   // a route emptied, grown again from the unvisited s
             only = rng_mod(&rng, m);
             Route *R = &S.R[only];
             for (int i = 0; i < R->len; i++) { ls_promote(&S, R->seq[i]); S.rof[R->seq[i]] = -1; }
             R->len = 0; ls_update(&S, only);
             in[ni++] = s;
-        }
+        } else strings = rng_unit(&rng) < par[7];
         for (int q = -1; q < K && (no < k || ni < k); q++) {   // s and its candidates: the visited out, the unvisited in
             const int c = q < 0 ? s : S.nn[(s - 1) * K + q];
             if (q >= 0 && c == s) continue;   // one customer: its own candidate
             if (only >= 0) { if (q >= 0 && S.rof[c] < 0 && ni <= k) in[ni++] = c; continue; }
-            if (S.rof[c] >= 0 && no < k) pick[no++] = c;
+            if (S.rof[c] >= 0 && no < k && !strings) pick[no++] = c;
             else if (S.rof[c] < 0 && ni < k) in[ni++] = c;
         }
         for (int q = 0; q < no; q++) { const int c = pick[q], r = S.rof[c]; ls_promote(&S, c); ls_remove(&S.R[r], S.pof[c], 1); ls_update(&S, r); S.rof[c] = -1; }
+        if (strings) {   // 1 .. 4 c / (1 + L) strings (c = 10, the mean customers out), each of 1 .. L = min(10, the mean
+            int vis = 0, nr = 0;   // route's length) customers about s or a candidate, from routes cut once each
+            for (int r = 0; r < m; r++) { vis += S.R[r].len; rd[r] = 0; }
+            const double L = fmin(10.0, (double)vis / m);
+            int ks = 1 + (int)(rng_unit(&rng) * fmax(0.0, 40.0 / (1.0 + L) - 1.0));
+            if (ks > m) ks = m;
+            for (int q = -1; q < K && nr < ks; q++) {   // s and its candidates, each in a route not yet cut
+                const int c = q < 0 ? s : S.nn[(s - 1) * K + q], r = S.rof[c];
+                if (r < 0 || rd[r]) continue;
+                Route *R = &S.R[r];
+                const int l = 1 + (int)(rng_unit(&rng) * fmin(R->len, L)), i = S.pof[c];
+                const int lo = i - l + 1 > 0 ? i - l + 1 : 0, hi = R->len - l < i ? R->len - l : i, a = lo + rng_mod(&rng, hi - lo + 1);
+                for (int j = a; j < a + l; j++) ls_promote(&S, R->seq[j]);
+                for (int j = a; j < a + l; j++) S.rof[R->seq[j]] = -1;
+                ls_remove(R, a, l); ls_update(&S, r);
+                rd[r] = 1; nr++;
+            }
+        }
         for (int q = ni - 1; q > (only >= 0); q--) { const int j = (only >= 0) + rng_mod(&rng, q + 1 - (only >= 0)), w = in[q]; in[q] = in[j]; in[j] = w; }
         for (int q = 0; q < ni; q++) {   // at its cheapest place (one empty route, as any; the emptied route's only)
             const int c = in[q];
@@ -341,19 +360,19 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         if (wp == 0) {
             if (diverse) pool_offer_div(&V, P, nc1, m1, pool, plen, t, cost, cnt); else pool_offer(P, nc1, m1, pool, plen, t, cost, cnt);
         }
-        const int hh = (int)(*it % H), take = wp == 0 && (cost < hist[hh] || cost <= now);
+        const int take = wp == 0 && cost < now - par[6] * log(1.0 - rng_unit(&rng));
         if (take) memcpy(cur, t, sizeof(int) * n);
         else {   // rejected: the changed routes put back, the unvisited unvisited again
             for (int r = 0; r < m; r++) if (S.R[r].stamp > c0) { memcpy(S.R[r].seq, save + (long)r * (nc + 1), sizeof(int) * slen[r]); S.R[r].len = slen[r]; S.R[r].stamp = -1; }
             for (int r = 0; r < m; r++) if (S.R[r].stamp == -1) ls_update(&S, r);
             for (int c = 1; c <= nc; c++) if (srof[c] < 0) S.rof[c] = -1;
         }
-        now = take ? cost : now; hist[hh] = now; (*it)++;
+        if (take) now = cost;
         improved += plen[pool_best(P, plen)] < best0 - 1e-9;
     }
     if (diverse) div_close(&V);
     free(S.prom); S.prom = NULL;
     ls_close(&S);
-    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); free(pair); free(mark); free(I1); free(I2);
+    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); free(pair); free(mark); free(rd); free(I1); free(I2);
     return improved;
 }

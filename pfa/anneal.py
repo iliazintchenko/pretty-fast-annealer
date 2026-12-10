@@ -276,7 +276,7 @@ _lib.pfa_top_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_i
                               ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64]
 _lib.pfa_top_loop.restype = ctypes.c_int
 _lib.pfa_top_ils.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_int,
-                             ctypes.c_int, _i32, _f64, _i64, ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64]
+                             _i32, ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64]
 _lib.pfa_top_ils.restype = ctypes.c_int
 _lib.pfa_pair_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, _i32, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, ctypes.c_int,
@@ -5955,8 +5955,10 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     scores); children by order crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an
     import). Without windows, beside the restarts, route()'s iterated local search for prizes (pfa_top_ils): from the
     pool's best, a few customers near a random one out and the unvisited near it in (or, TOP_RESEED of the times the
-    random one is unvisited, a route emptied and grown again from it), a descent from what changed (an unvisited
-    customer inserted only beside a visited candidate) under a penalty of its own (ROUTE_ILS_TARGET), late acceptance.
+    random one is unvisited, a route emptied and grown again from it; TOP_STRINGS of the others, SISR's strings of
+    routes near it out in place of the customers), a descent from what changed (an unvisited customer inserted only
+    beside a visited candidate) under a penalty of its own (ROUTE_ILS_TARGET), SISR's annealed acceptance (a
+    temperature from TOP_T0 to TOP_TF mean prizes over the run). The strings and the acceptance are imports of method.
     num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many CPU seconds.
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
@@ -5992,22 +5994,31 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     def out(work):   # each move's energy the pool's best
         return float(problem.plen.min()), None, work
 
+    spent = [0]   # the work made, in restarts
+
     def restart(energy, state, rng):
         problem.loop(restarts, rng)
+        spent[0] += restarts
         return out(restarts)
 
     def ils(energy, state, rng):   # the iterated local search once the pool holds a solution
         if not np.isfinite(problem.plen).any():
             return restart(energy, state, rng)
+        done = min(1.0, max(spent[0] / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0))   # the run's share made
+        problem.par[6] = problem.pz[:-1].mean() * TOP_T0 * (TOP_TF / TOP_T0) ** done   # the temperature
         problem.ils(ROUTE_CILS, rng)
-        return out(max(1, int(round(ROUTE_CILS * TOP_ILS_WORK))))
+        work = max(1, int(round(ROUTE_CILS * TOP_ILS_WORK)))
+        spent[0] += work
+        return out(work)
     plain = windows is None and service is None   # with windows the restarts alone (route()'s choice too)
     _drive((np.inf, None, 0), [_Move(restart)] + [_Move(ils)] * plain, num_steps, rng, end=stop)
     return problem.best()
 
 
 TOP_ILS_WORK = 0.075     # top()'s iterated local search: an iteration's work in restarts
+TOP_T0, TOP_TF = 3.0, 0.01   # the iterated local search's temperature, in mean prizes, at the run's start and end
 TOP_RESEED = 0.4         # the share of its iterations from an unvisited customer that empty a route and grow it from there
+TOP_STRINGS = 0.5        # the share of the other iterations that take strings out of routes near it (SISR's ruin)
 
 
 class _Top:
@@ -6048,10 +6059,10 @@ class _Top:
         self.n = n = nc + m + 2
         self.pool, self.plen = np.zeros(self.P * n, dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, ROUTE_DIVERSE, 0.0, ROUTE_ILS_TARGET, TOP_RESEED], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, ROUTE_DIVERSE, 0.0, ROUTE_ILS_TARGET, TOP_RESEED, 0.0, TOP_STRINGS], dtype=np.float64)
         self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
         self.made = None   # restarts made so far, when the pool grows with them
-        self.cur, self.hist, self.it = np.full(n, -1, dtype=np.int32), np.zeros(ROUTE_ILS_H), np.zeros(1, dtype=np.int64)
+        self.cur = np.full(n, -1, dtype=np.int32)
         self.ils_low, self.ist = np.inf, np.zeros(3)   # the pool's best after the last iterated local search; its penalty
 
     def fitted(self):   # growing: the members fitted to the restarts made, as num_steps fits them (slots past it stay empty)
@@ -6075,7 +6086,7 @@ class _Top:
             self.cur[0] = -1
         try:
             return _lib.pfa_top_ils(self.nc, self.m, self.x, self.y, self.K, self.nn, iters, int(rng.integers(1, 2**63)), ROUTE_ILS_K,
-                                    ROUTE_ILS_H, self.cur, self.hist, self.it, self.fitted(), self.pool, self.plen, self.cnt, self.D, self.tw,
+                                    self.cur, self.fitted(), self.pool, self.plen, self.cnt, self.D, self.tw,
                                     self.pz, self.par, self.st, self.ist)
         finally:
             self.ils_low = float(self.plen.min())
