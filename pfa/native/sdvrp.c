@@ -1,6 +1,7 @@
 // Split-delivery routes over whole visits: a customer may be visited by several routes, each delivering part of its
 // demand. Ruin a region of whole customers, recreate each by its cheapest cover of the demand, drop visits whose
-// amount the customer's other routes absorb, 2-opt the routes touched; annealing on the clock.
+// amount the customer's other routes absorb, 2-opt the routes touched; annealing on the clock. Between iterations,
+// a region of routes linked by the customers they share is re-solved by a walk of its own.
 #include "common.c"
 #include <math.h>
 #include <string.h>
@@ -17,6 +18,7 @@ typedef struct {
 } Sd;
 
 #define SD_INTER 64   // at most this many moves between routes an iteration
+#define SD_REGION_ITERS 50   // a region walk's iterations a visit of the region
 #define SDD(s, a, b) ((s)->D[(size_t)(a) * (s)->N + (b)])
 
 static void sd_touch(Sd *s, int r) {
@@ -272,14 +274,105 @@ static int sd_inter(Sd *s, const int *rs, int n) {
     return 0;
 }
 
+int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int *nn, int M,
+                 int R0, const int *rstart, const int *rcu, const int *ram, long iters, double cpu_end, double t0,
+                 int ruin_max, double strings, int region, uint64_t seed, int *out_start, int *out_cu, int *out_am,
+                 double *best, long *done);
+
+// A region of the routes re-solved: the routes reached from v0 through the customers they share, then from v0's
+// nearest in turn, until want visits; their deliveries are a smaller instance, searched afresh by a walk of its own
+// (first temperature t0 mean edges of the region, per_visit iterations a visit); the region's best replaces it when
+// shorter. Returns the walk's iterations.
+static long sd_region(Sd *s, int v0, int want, double t0, long per_visit, int ruin_max, double strings, uint64_t seed,
+                      int *rs, int *cs, int *loc, int *in) {
+    int N = s->N, nr = 0, nv = 0, n = 0, h = 0;
+    for (int k = -1; k < s->K && nv < want; k++) {
+        int c = k < 0 ? v0 : s->nn[(size_t)v0 * s->K + k];
+        if (!loc[c]) { cs[++n] = c; loc[c] = n; }
+        while (h < n && nv < want) {
+            int u = cs[++h];
+            for (int r = 0; r < s->M && nv < want; r++) {
+                if (!s->len[r] || in[r] || sd_find(s, r, u) < 0) continue;
+                in[r] = 1; rs[nr++] = r; nv += s->len[r];
+                for (int i = 0; i < s->len[r]; i++) {
+                    int w = s->cu[(size_t)r * N + i];
+                    if (!loc[w]) { cs[++n] = w; loc[w] = n; }
+                }
+            }
+        }
+    }
+    for (int j = 1; j <= n; j++) loc[cs[j]] = 0;
+    n = 0; double c0 = 0.0; int tot = 0;   // the region's customers: those its routes visit
+    for (int k = 0; k < nr; k++) {
+        int r = rs[k]; in[r] = 0; c0 += s->dist[r];
+        for (int i = 0; i < s->len[r]; i++) {
+            int w = s->cu[(size_t)r * N + i];
+            if (!loc[w]) { cs[++n] = w; loc[w] = n; }
+        }
+    }
+    long its = 0;
+    if (n >= 3) {
+        int n1 = n + 1, K = n - 1 < 40 ? n - 1 : 40;
+        cs[0] = 0;
+        double *D = malloc((size_t)n1 * n1 * sizeof(double));
+        for (int a = 0; a < n1; a++) for (int b = 0; b < n1; b++) D[(size_t)a * n1 + b] = SDD(s, cs[a], cs[b]);
+        int *dem = calloc(n1, sizeof(int)), *nn = malloc((size_t)n1 * K * sizeof(int));
+        int *st = malloc((nr + 1) * sizeof(int));
+        int *cu = malloc(nv * sizeof(int)), *am = malloc(nv * sizeof(int)), *ord = malloc(n * sizeof(int));
+        st[0] = 0;
+        for (int k = 0; k < nr; k++) {
+            int r = rs[k];
+            for (int i = 0; i < s->len[r]; i++) {
+                int w = loc[s->cu[(size_t)r * N + i]], x = s->am[(size_t)r * N + i];
+                cu[st[k] + i] = w; am[st[k] + i] = x; dem[w] += x; tot += x;
+            }
+            st[k + 1] = st[k] + s->len[r];
+        }
+        for (int a = 0; a < n1; a++) {   // per node its K nearest customers (insertion sort by distance)
+            int m = 0;
+            for (int b = 1; b < n1; b++) {
+                if (b == a) continue;
+                int j = m++;
+                for (; j > 0 && D[(size_t)a * n1 + ord[j - 1]] > D[(size_t)a * n1 + b]; j--) ord[j] = ord[j - 1];
+                ord[j] = b;
+            }
+            memcpy(nn + (size_t)a * K, ord, K * sizeof(int));
+        }
+        int M = nr + (tot + s->Q - 1) / s->Q + n1, *ost = malloc((M + 1) * sizeof(int));
+        int *ocu = malloc((size_t)M * n1 * sizeof(int)), *oam = malloc((size_t)M * n1 * sizeof(int));
+        double best;
+        int m = pfa_sdvrp_rr(n1, D, dem, s->Q, K, nn, M, nr, st, cu, am, per_visit * nv, 0.0, t0,
+                             ruin_max < n ? ruin_max : n, strings, 0, seed, ost, ocu, oam, &best, &its);
+        if (m > 0 && best < c0 - 1e-9) {
+            for (int k = 0; k < nr; k++) {
+                int r = rs[k];
+                s->cost -= s->dist[r]; s->len[r] = 0; s->dist[r] = 0.0; s->load[r] = 0;
+            }
+            for (int j = 0, f = 0; j < m; j++) {
+                int r = j < nr ? rs[j] : -1;
+                if (r < 0) { while (s->len[f]) f++; r = f; }
+                s->len[r] = ost[j + 1] - ost[j];
+                for (int i = 0; i < s->len[r]; i++) {
+                    s->cu[(size_t)r * N + i] = cs[ocu[ost[j] + i]]; s->am[(size_t)r * N + i] = oam[ost[j] + i];
+                }
+                sd_redist(s, r);
+            }
+        }
+        free(D); free(dem); free(nn); free(st); free(cu); free(am); free(ord); free(ost); free(ocu); free(oam);
+    }
+    for (int j = 1; j <= n; j++) loc[cs[j]] = 0;
+    return its;
+}
+
 // The search from the routes given (CSR: start, customers, amounts; none: everything recreated). D: N x N with the
 // depot 0; nn: per node its K nearest customers. Ends after iters iterations or at cpu_end (process CPU seconds, 0:
 // none). Temperature from t0 mean edges of the start to a hundredth of it, geometric in the budget's share spent.
-// Writes the best (out_start of size M + 1, out_cu / out_am of size M * N), returns its route count; *best its length.
+// region > 0: as many iterations again go to region re-solves of about region visits (sd_region). Writes the best
+// (out_start of size M + 1, out_cu / out_am of size M * N), returns its route count; *best its length.
 int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int *nn, int M,
                  int R0, const int *rstart, const int *rcu, const int *ram, long iters, double cpu_end, double t0,
-                 int ruin_max, double strings, uint64_t seed, int *out_start, int *out_cu, int *out_am, double *best,
-                 long *done) {
+                 int ruin_max, double strings, int region, uint64_t seed, int *out_start, int *out_cu, int *out_am,
+                 double *best, long *done) {
     Sd s = {0};
     s.N = N; s.M = M; s.Q = Q; s.K = K; s.D = D; s.dem = dem; s.nn = nn;
     size_t MN = (size_t)M * N;
@@ -304,6 +397,7 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
     for (int v = 1; v < N; v++) if (s.un[v]) ok = 0;
     int edges = 0;
     for (int r = 0; r < M; r++) if (s.len[r]) edges += s.len[r] + 1;
+    double t0r = t0;
     t0 *= s.cost / (edges ? edges : 1);   // in mean distance of an edge of the start
     double bestc = ok ? s.cost : INFINITY, tf = t0 / 100.0;
     struct timespec ts; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
@@ -315,13 +409,19 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
             memcpy(out_am + out_start[nr], s.am + (size_t)r * N, s.len[r] * sizeof(int)); \
             out_start[nr + 1] = out_start[nr] + s.len[r]; nr++; } } while (0)
     if (ok) SD_SAVE();
-    long it = 0;
-    for (; it < iters; it++) {
+    long it = 0, rit = 0;
+    int *inR = calloc(M, sizeof(int));
+    for (; it + rit < iters; it++) {
         if ((it & 15) == 0) {
             clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
             double now = ts.tv_sec + 1e-9 * ts.tv_nsec;
             if (cpu_end > 0.0 && now >= cpu_end) break;
-            frac = cpu_end > 0.0 ? (now - cpu0) / (cpu_end - cpu0) : (double)it / iters;
+            frac = cpu_end > 0.0 ? (now - cpu0) / (cpu_end - cpu0) : (double)(it + rit) / iters;
+            if (region && ok && rit < it) {
+                rit += sd_region(&s, 1 + rng_below(&rng, N - 1), region, t0r, SD_REGION_ITERS, ruin_max, strings,
+                                 rng_next(&rng), rs, U, inU, inR);
+                if (s.cost < bestc - 1e-9) { bestc = s.cost; SD_SAVE(); }
+            }
         }
         double T = t0 * pow(tf / t0, frac), c0 = s.cost;
         s.it++; s.nt = 0;
@@ -375,7 +475,8 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
         if (s.cost < bestc - 1e-9) { bestc = s.cost; SD_SAVE(); }
     }
     #undef SD_SAVE
-    *best = bestc; *done = it;
+    *best = bestc; *done = it + rit;
+    free(inR);
     free(s.len); free(s.load); free(s.dist); free(s.cu); free(s.am); free(s.un); free(s.stamp); free(s.tl); free(s.bl);
     free(s.bload); free(s.bdist); free(s.bcu); free(s.bam); free(s.tc); free(s.ta); free(s.pos); free(ca); free(sp); free(ps); free(pick); free(U); free(inU);
     free(rs); free(sv); free(key);

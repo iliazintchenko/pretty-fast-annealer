@@ -537,7 +537,9 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   the routes through them) and recreate (each amount by its cheapest cover by routes, a route already visiting the
   customer adding to its visit), a visit dropped when the customer's other routes absorb its amount, directly or
   after one move of another split customer's amount (a one-step augmenting path), 2-opt, then a descent by moves
-  between the routes touched (a visit relocated whole, 2-opt*), annealing on the clock.
+  between the routes touched (a visit relocated whole, 2-opt*), annealing on the clock; as many iterations again
+  re-solve a region (the routes linked through the customers they share, about 40 visits) by a fresh walk of its own,
+  kept when shorter.
 - `pfa.mtvrp(points, demands, capacity, vehicles, duration, num_steps, seed, cpu_limit, service)`: multi-trip routes,
   per vehicle its trips (each a list of customers): every trip within the capacity, a vehicle's trips within
   `duration` in all. A vehicle's day is one of `route()`'s routes with reloads as cities at the depot inside it; each

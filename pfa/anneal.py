@@ -222,8 +222,8 @@ _lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32,
                              ctypes.c_double, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_sop_ils.restype = ctypes.c_double
 _lib.pfa_sdvrp_rr.argtypes = [ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
-                               ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_uint64, _i32, _i32, _i32,
-                               ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_long)]
+                               ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_uint64,
+                               _i32, _i32, _i32, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_sdvrp_rr.restype = ctypes.c_int
 _lib.pfa_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, _f64, ctypes.c_int, ctypes.c_uint64,
                                ctypes.c_double, _f64, ctypes.POINTER(ctypes.c_long)]
@@ -4594,8 +4594,10 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     of a vehicle), but a customer may be served by several routes, each taking part of its demand, and a demand may
     exceed the capacity. A search over whole visits, the amounts free (_sd_visits): ruin and recreate, each demand
     re-delivered by its cheapest cover by routes, visits dropped when the customer's other routes absorb their
-    amount, a descent by moves between the routes touched, annealed. num_steps is the budget in SDVRP_ITERS iterations a step; cpu_limit > 0 ends the run at that
-    many seconds of process CPU instead. Returns the routes, each a list of (customer, amount) in visiting order.
+    amount, a descent by moves between the routes touched, annealed; as many iterations again re-solve regions of
+    routes linked by the customers they share, each by a walk of its own. num_steps is the budget in SDVRP_ITERS
+    iterations a step; cpu_limit > 0 ends the run at that many seconds of process CPU instead. Returns the routes,
+    each a list of (customer, amount) in visiting order.
     """
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
@@ -4616,6 +4618,7 @@ SDVRP_ITERS = 20   # _sd_visits' iterations a step when the run is counted in nu
 SDVRP_RUIN = 20   # at most this many customers (or visits, by strings) removed an iteration
 SDVRP_T0 = 0.3   # the first temperature, in mean distance of an edge of the start
 SDVRP_STRINGS = 0.5   # the share of ruins that cut strings of visits through a region (else whole customers)
+SDVRP_REGION = 40   # visits in a region re-solved by a walk of its own (as many iterations as the main walk's)
 
 
 def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
@@ -4625,7 +4628,9 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     routes by distance per unit; a route already visiting the customer adds to its visit), then drops a visit whose
     amount the customer's other routes absorb, directly or after one move of another split customer's amount, and
     2-opts the routes it touched, then descends over them by moves between two (a visit relocated whole, 2-opt*);
-    kept by annealing on the clock. Returns the best routes as dicts."""
+    kept by annealing on the clock. Between iterations, the routes reached from a customer through the customers
+    they share (then its nearest), SDVRP_REGION visits, are a smaller instance searched afresh by the same walk; its
+    best replaces them when shorter. Returns the best routes as dicts."""
     N = len(d)
     D = np.ascontiguousarray(d, dtype=np.float64).ravel()
     dem = np.ascontiguousarray(demands, dtype=np.int32)
@@ -4640,8 +4645,8 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     os_, oc, oa = np.zeros(M + 1, dtype=np.int32), np.zeros(M * N, dtype=np.int32), np.zeros(M * N, dtype=np.int32)
     best, done = ctypes.c_double(0.0), ctypes.c_long(0)
     nr = _lib.pfa_sdvrp_rr(N, D, dem, Q, K, nn, M, len(routes), start, cu, am, int(min(iters, 2**62)), float(cpu_end),
-                           SDVRP_T0, SDVRP_RUIN, SDVRP_STRINGS, seed & (2**64 - 1), os_, oc, oa, ctypes.byref(best),
-                           ctypes.byref(done))
+                           SDVRP_T0, SDVRP_RUIN, SDVRP_STRINGS, SDVRP_REGION, seed & (2**64 - 1), os_, oc, oa,
+                           ctypes.byref(best), ctypes.byref(done))
     if nr == 0:
         raise RuntimeError("sdvrp(): no delivery of every demand found")
     return [{int(oc[k]): int(oa[k]) for k in range(os_[r], os_[r + 1])} for r in range(nr)]
