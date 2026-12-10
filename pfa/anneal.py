@@ -642,7 +642,10 @@ _bind("bin", ("new", [_I, _i32, _I, ctypes.c_uint64] + [_I] * 5, _V), *_WALK, ("
       ("fold", [_V, _i32, _I, _L], _I), ("check", [_I, _i32, _I, _i32], _I))
 _bind("bin", ("weigh", [_I, _I]))
 _f64_2dw = np.ctypeslib.ndpointer(dtype=np.float64, ndim=2, flags=("C_CONTIGUOUS", "WRITEABLE"))
-_lib.pfa_lp_pivot.argtypes = [_f64_2dw, _I, _I, _I, _I]; _lib.pfa_lp_pivot.restype = None
+_i64w = np.ctypeslib.ndpointer(dtype=np.int64, flags=("C_CONTIGUOUS", "WRITEABLE"))
+_lib.pfa_lp_primal.argtypes = [_f64_2dw, _I, _I, _i64w, _i64w, _i64w, _i64w, _I, _I, _I, _i32]
+_lib.pfa_lp_dual.argtypes = _lib.pfa_lp_primal.argtypes[:-1] + [_I, _i32]
+_lib.pfa_lp_primal.restype = _lib.pfa_lp_dual.restype = _I
 _lib.pfa_lp_knap.argtypes = [_I, _i64, _f64, _i64, _I, _i64]; _lib.pfa_lp_knap.restype = _D
 _u8n = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")   # any shape
 # course and exam timetabling (timetable.c, exams.c): the data, then the annealing's walk, its fold and the check
@@ -10146,6 +10149,9 @@ BIN_LP_CPU = 0.5        # with cpu_limit: the LP and its dive end by this share 
 BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second: about
                         # ten CPU seconds (2e9 a second), so the tree's slices run ten times their nominal length
 BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
+BIN_LP_STEEP = 256      # the LP and its dive with this many sizes or more: dual steepest edge and the smoothed pricing
+BIN_LP_SMOOTH = 0.8     # the pricing's prices: this share those of the best Farley bound, the rest the LP's (Wentges)
+BIN_LP_CHUNK = 64       # the simplex's pivots between reads of the clock
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
 BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal second, run before the loop
 
@@ -10278,21 +10284,26 @@ def _take(p, c, rest, put):
 
 def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     """Gilmore and Gomory's LP by column generation: rows the sizes sz (ascending, demands d), columns the patterns
-    (counts that fit a bin). Its dual (a price per size, every pattern priced at most 1, the demands' price maximised) is
-    solved by a simplex on a dictionary over the prices: from the slack basis of the singletons and first fit decreasing's
-    bins, primal simplex, then the dual simplex after each added pattern (the right-hand sides and the objective perturbed
-    by 1e-7, Bland's rule after 2m pivots of a call; after 8m the dictionary is built afresh). The pricing oracle is the
-    bounded knapsack of the prices (pfa_lp_knap); its best pattern is added while it prices above 1 and Farley's bound and
-    the LP round up to different bin counts. Then the dive: the patterns the LP uses at least once are fixed, their items'
-    demand taken off, and the LP solved again from its basis on the rest, until first fit decreasing packs the rest
-    within the first LP's bins rounded up or every item has a bin; when the LP uses none whole, its BIN_DIVE_TRY most
-    used are tried in turn, one bin each, the first kept whose rest's LP still rounds up to the first LP's bins (else
-    the last); the tree (_lp_tree over node) searches from there, its first root solve from the LP's dictionary as it
-    stood before the dive. At most `rounds` pricing rounds in all and, with stop, until that process time. Bins are
-    kept as (pattern, count); out(bins) -> (bins used, the state) completes a dive's bins (the rest by first fit
-    decreasing). once: first fit decreasing's distinct patterns enter the dictionary once each (else one row a bin).
-    end: the process time at which a tree node's solve stops (None: none). Returns (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work; None for the last three
-    when the knapsack table would be too large)."""
+    (counts that fit a bin). Its dual (a price per size, every pattern priced at most 1, the demands' price maximised)
+    is solved by a simplex on a dictionary over the prices: from the slack basis of the singletons and first fit
+    decreasing's bins, primal simplex (Dantzig's column), then the dual simplex after each added pattern (the leaving
+    row the most negative; with BIN_LP_STEEP sizes or more, in the LP and its dive, by dual steepest edge read on the
+    dictionary's rows), both in C (pfa_lp_primal, pfa_lp_dual; the right-hand sides and the objective perturbed by 1e-7,
+    Bland's rule after 2m pivots of a call; after 8m the dictionary is built afresh). The pricing oracle is the bounded
+    knapsack (pfa_lp_knap) of the prices (with BIN_LP_STEEP sizes or more, in the LP and its dive, smoothed toward the
+    prices of the best Farley bound so far, BIN_LP_SMOOTH of those and the rest the LP's: Wentges); its best pattern is
+    added when it prices above 1 at the LP's prices (else the pricing is tried again nearer the LP's, halving that
+    share, and with the LP's own a pattern that does not price out ends the LP), while Farley's bound and the LP round
+    up to different bin counts. Then the dive: the patterns the LP uses at least once are fixed, their items' demand
+    taken off, and the LP solved again from its basis on the rest, until first fit decreasing packs the rest within the
+    first LP's bins rounded up or every item has a bin; when the LP uses none whole, its BIN_DIVE_TRY most used are
+    tried in turn, one bin each, the first kept whose rest's LP still rounds up to the first LP's bins (else the last);
+    the tree (_lp_tree over node) searches from there, its first root solve from the LP's dictionary as it stood before
+    the dive. At most `rounds` pricing rounds in all and, with stop, until that process time. Bins are kept as (pattern,
+    count); out(bins) -> (bins used, the state) completes a dive's bins (the rest by first fit decreasing). once: first
+    fit decreasing's distinct patterns enter the dictionary once each (else one row a bin). end: the process time at
+    which a tree node's solve stops (None: none). Returns (Farley's lower bound, the dive's (bins, state), the tree's
+    node, the LP's work; None for the last three when the knapsack table would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
     if (C + 1) * m > 5e7: return float(sz @ d) / C, None, None, None
@@ -10309,12 +10320,13 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
         buf, R = st["buf"], st["R"]
         if R == len(buf):
             buf = st["buf"] = np.concatenate((buf, np.zeros_like(buf)))
+            st["lab_b"] = np.concatenate((st["lab_b"], st["lab_b"]))
         r = np.zeros(m + 1)
         for j in np.flatnonzero(a):
             if st["row_of"][j] >= 0: r -= a[j] * buf[st["row_of"][j]]
             else: r[st["col_of"][j]] -= a[j]
         r[0] += 1.0 + 1e-7 * rng.random()
-        buf[R] = r; st["R"] = R + 1; st["lab_b"].append(m + len(st["pats"])); st["pats"].append(a)
+        buf[R] = r; st["R"] = R + 1; st["lab_b"][R] = m + len(st["pats"]); st["pats"].append(a)
 
     def objective(dem):   # row 0 for the demands (perturbed)
         dem = dem * (1 + 1e-7 * rng.random(m))
@@ -10323,50 +10335,22 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
         T[0] = dem[b] @ T[row_of[b]] if b.any() else 0.0
         T[0, col_of[~b]] += dem[~b]
 
-    def pivot(r, c):
-        _lib.pfa_lp_pivot(st["buf"], st["R"], m + 1, r, c)
-        work[0] += st["R"] * (m + 1) + BIN_LP_CALL
-        lab_b, lab_n = st["lab_b"], st["lab_n"]
-        out, enter = lab_b[r], lab_n[c - 1]
-        lab_b[r], lab_n[c - 1] = enter, out
-        if enter < m: st["row_of"][enter] = r; st["col_of"][enter] = -1
-        if out < m: st["row_of"][out] = -1; st["col_of"][out] = c
+    done = np.zeros(1, dtype=np.int32)
 
-    def primal():   # Dantzig's rule, Bland's after 2m pivots; False when given up
-        for it in range(8 * m):
-            T = st["buf"][:st["R"]]
-            if it > 2 * m:
-                cs = np.flatnonzero(T[0, 1:] > 1e-9) + 1
-                if not len(cs): return True
-                c = int(cs[np.argmin(np.asarray(st["lab_n"])[cs - 1])])
-            else:
-                c = int(np.argmax(T[0, 1:])) + 1
-                if T[0, c] <= 1e-9: return True
-            neg = np.flatnonzero(T[1:, c] < -1e-7) + 1
-            if not len(neg): return False   # unbounded only by rounding: given up
-            q = T[neg, 0] / -T[neg, c]
-            tie = neg[q <= q.min() + 1e-12]
-            pivot(int(tie[np.argmin(np.asarray(st["lab_b"])[tie])]) if it > 2 * m else int(neg[np.argmin(q)]), c)
+    def simplex(f, *a):   # pfa_lp_primal or _dual (a: its steep), BIN_LP_CHUNK pivots a call, Bland's rule after 2m;
+        it = 0              # False when given up (8m pivots, or no pivot only by rounding: the LP is bounded and zero
+        while it < 8 * m:   # prices are feasible)
+            k = f(st["buf"], st["R"], m + 1, st["lab_b"], st["lab_n"], st["row_of"], st["col_of"], it, 2 * m,
+                  min(BIN_LP_CHUNK, 8 * m - it), *a, done)
+            it += int(done[0])
+            work[0] += int(done[0]) * (st["R"] * (m + 1) + BIN_LP_CALL)
+            if k: return k > 0
             if late(): return False
         return False
 
-    def dual():   # the most negative row, Bland's after 2m pivots; False when given up
-        for it in range(8 * m):
-            T = st["buf"][:st["R"]]
-            if it > 2 * m:
-                rs = np.flatnonzero(T[1:, 0] < -1e-9) + 1
-                if not len(rs): return True
-                r = int(rs[np.argmin(np.asarray(st["lab_b"])[rs])])
-            else:
-                r = int(np.argmin(T[1:, 0])) + 1
-                if T[r, 0] >= -1e-9: return True
-            pos = np.flatnonzero(T[r, 1:] > 1e-7) + 1
-            if not len(pos): return False   # infeasible only by rounding (zero prices are feasible): given up
-            q = -T[0, pos] / T[r, pos]
-            tie = pos[q <= q.min() + 1e-12]
-            pivot(r, int(tie[np.argmin(np.asarray(st["lab_n"])[tie - 1])]) if it > 2 * m else int(pos[np.argmin(q)]))
-            if late(): return False
-        return False
+    primal = lambda: simplex(_lib.pfa_lp_primal)
+    dual = lambda: simplex(_lib.pfa_lp_dual, int(cold[0]))
+    cold = [m >= BIN_LP_STEEP]   # the LP and its dive (dual steepest edge, smoothed pricing); False in the tree's nodes
 
     def ffd(dem):   # first fit decreasing's bins of the demands, a row each (once: each distinct pattern once)
         g = _ffd_types(sz, dem, C)
@@ -10374,8 +10358,9 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
         return [a for a, c in g for _ in range(c)]
 
     def build(dem, seeds):   # a fresh dictionary for the demands; False when its simplex gave up
-        st.update(buf=np.zeros((2 * m + 64, m + 1)), R=1, row_of=-np.ones(m, dtype=np.int64), col_of=np.arange(1, m + 1),
-                  lab_b=[None], lab_n=list(range(m)), pats=[])
+        st.update(buf=np.zeros((2 * m + 64, m + 1)), R=1, row_of=-np.ones(m, dtype=np.int64),
+                  col_of=np.arange(1, m + 1, dtype=np.int64),
+                  lab_b=-np.ones(2 * m + 64, dtype=np.int64), lab_n=np.arange(m, dtype=np.int64), pats=[])
         for j in range(m):
             a = np.zeros(m, dtype=np.int64); a[j] = 1; add(a)
         for a in ffd(dem) + seeds: add(a)
@@ -10383,18 +10368,24 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
         return primal()
 
     def solve(dem):   # column generation on the demands; (Farley's bound, False when the simplex gave up)
-        cap = np.minimum(dem, C // sz)
-        lb = 0.0
+        cap = np.ascontiguousarray(np.minimum(dem, C // sz), dtype=np.int64)
+        lb, pc, al = 0.0, None, BIN_LP_SMOOTH if cold[0] else 0.0
         while left[0] > 0 and not late():
             left[0] -= 1
             p = np.zeros(m)
             b = st["row_of"] >= 0
             p[b] = np.maximum(st["buf"][st["row_of"][b], 0], 0.0)
+            q = p if pc is None or al == 0 else al * pc + (1 - al) * p
             a = np.zeros(m, dtype=np.int64)
-            K = _lib.pfa_lp_knap(m, sz, p, np.ascontiguousarray(cap, dtype=np.int64), C, a)
+            K = _lib.pfa_lp_knap(m, sz, q, cap, C, a)
             work[0] += m * (C + 1) + BIN_LP_CALL
-            lb = max(lb, float(dem @ p) / max(K, 1.0))
-            if K <= 1.0 + 1e-6 or np.ceil(lb - 1e-6) >= np.ceil(st["buf"][0, 0] - 1e-6): break
+            if float(dem @ q) / max(K, 1.0) > lb: lb, pc = float(dem @ q) / max(K, 1.0), q
+            if np.ceil(lb - 1e-6) >= np.ceil(st["buf"][0, 0] - 1e-6): break
+            if a @ p <= 1.0 + 1e-6:   # no pattern prices out at the LP's prices: optimal, else priced again nearer them
+                if q is p: break
+                al = al / 2 if al > 0.05 else 0
+                continue
+            al = BIN_LP_SMOOTH if cold[0] else 0.0
             add(a)
             if not dual(): return lb, False
         return lb, True
@@ -10410,7 +10401,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     pats = {}   # the tree's patterns by their bytes
 
     def node(path):   # the tree's node (_lp_tree): the patterns of `path` fixed (a bin each, cut to what is left)
-        left[0], lim[0] = rounds, end
+        left[0], lim[0], cold[0] = rounds, end, False
         if not path and root:   # the root's first solve: its dictionary as the LP left it, before the dive
             st.update(root); root.clear()
         res, fixed = d.copy(), []

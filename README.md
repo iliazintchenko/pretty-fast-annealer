@@ -720,7 +720,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack); at
   zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;
   odd lanes search CNS's partial packing instead (bins within capacity, a trash minimised by swaps and exact packs).
-  First the bin-packing LP by column generation (a simplex on the item prices, a knapsack pricing new patterns) and
+  First the bin-packing LP by column generation (a simplex on the item prices, a knapsack pricing new patterns; with
+  `BIN_LP_STEEP` sizes or more, steepest-edge pivots and prices smoothed toward those of the best Farley bound) and
   dives from it (patterns of the LP fixed whole, re-solved), the best dive the run's first best; ahead of the first
   walk (after a short first slice of it), as a loop move, a tree over the dives' choices (limited discrepancy, nodes
   pruned by the fixed bins plus the rest's LP rounded up, its root from the LP before the dive); from its

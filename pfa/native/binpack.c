@@ -463,7 +463,7 @@ void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trang
 
 // the LP's dictionary (rows x cols, row-major; row r: its basic variable = T[r][0] + T[r][1:] . the nonbasic ones): the
 // basic variable of row r leaves, the nonbasic one of column c enters
-void pfa_lp_pivot(double *T, int rows, int cols, int r, int c) {
+static void lp_pivot(double *T, int rows, int cols, int r, int c) {
     double *R = T + (long)r * cols, p = R[c];
     for (int j = 0; j < cols; j++) R[j] = -R[j] / p;
     R[c] = 1.0 / p;
@@ -473,6 +473,89 @@ void pfa_lp_pivot(double *T, int rows, int cols, int r, int c) {
         X[c] = 0.0;
         for (int j = 0; j < cols; j++) X[j] += f * R[j];
     }
+}
+
+// lp_pivot, the labels swapped: lab_b / lab_n the labels of the basic / nonbasic variables (< cols - 1 a price),
+// row_of / col_of a price's row or column
+static void lp_step(double *T, int rows, int cols, int r, int c, int64_t *lab_b, int64_t *lab_n, int64_t *row_of,
+                    int64_t *col_of) {
+    lp_pivot(T, rows, cols, r, c);
+    int64_t out = lab_b[r], in = lab_n[c - 1];
+    lab_b[r] = in; lab_n[c - 1] = out;
+    if (in < cols - 1) { row_of[in] = r; col_of[in] = -1; }
+    if (out < cols - 1) { row_of[out] = -1; col_of[out] = c; }
+}
+
+// the dual simplex on that dictionary (row 0 the objective): the leaving row among those below -1e-9 the one of the
+// largest T[r][0]^2 / (1 + |T[r][1:]|^2) with steep (dual steepest edge read on the dictionary's rows), else the first
+// most negative; the entering column the first least ratio -T[0][c] / T[r][c] over T[r][c] > 1e-7; past `bland` pivots
+// (it counts those made before the call) the row of the lowest label and, among ratios within 1e-12 of the least, the
+// column of the lowest label. Labels as lp_step. At most `most` pivots, their count into *done. Returns 1 when no row
+// is below -1e-9, 0 after `most` pivots, -1 when the leaving row has no entering column.
+int pfa_lp_dual(double *T, int rows, int cols, int64_t *lab_b, int64_t *lab_n, int64_t *row_of, int64_t *col_of, int it,
+                int bland, int most, int steep, int32_t *done) {
+    for (*done = 0; *done < most; ++*done, ++it) {
+        int r = -1, late = it > bland;
+        double best = -1.0;
+        for (int i = 1; i < rows; i++) {
+            const double *X = T + (long)i * cols;
+            if (X[0] >= -1e-9) continue;
+            if (late) { if (r < 0 || lab_b[i] < lab_b[r]) r = i; continue; }
+            double s = 1.0;
+            if (steep) for (int j = 1; j < cols; j++) s += X[j] * X[j];
+            if (X[0] * X[0] / s > best) { best = X[0] * X[0] / s; r = i; }
+        }
+        if (r < 0) return 1;
+        const double *X = T + (long)r * cols;
+        int c = -1;
+        double q = 0.0;
+        for (int j = 1; j < cols; j++) {
+            if (X[j] <= 1e-7) continue;
+            double t = -T[j] / X[j];
+            if (c < 0 || t < q) { c = j; q = t; }
+        }
+        if (c < 0) return -1;
+        if (late) {
+            for (int j = 1; j < cols; j++)
+                if (X[j] > 1e-7 && -T[j] / X[j] <= q + 1e-12 && lab_n[j - 1] < lab_n[c - 1]) c = j;
+        }
+        lp_step(T, rows, cols, r, c, lab_b, lab_n, row_of, col_of);
+    }
+    return 0;
+}
+
+// the primal simplex on that dictionary: the entering column the first of the largest T[0][c] above 1e-9, the leaving
+// row the first least ratio T[r][0] / -T[r][c] over T[r][c] < -1e-7; past `bland` pivots the column of the lowest label
+// among those above 1e-9 and, among ratios within 1e-12 of the least, the row of the lowest label. Labels, `most`,
+// *done as pfa_lp_dual. Returns 1 when no column is above 1e-9, 0 after `most` pivots, -1 when the entering column has
+// no leaving row.
+int pfa_lp_primal(double *T, int rows, int cols, int64_t *lab_b, int64_t *lab_n, int64_t *row_of, int64_t *col_of,
+                  int it, int bland, int most, int32_t *done) {
+    for (*done = 0; *done < most; ++*done, ++it) {
+        int c = -1, late = it > bland;
+        for (int j = 1; j < cols; j++) {
+            if (T[j] <= 1e-9) continue;
+            if (c < 0 || (late ? lab_n[j - 1] < lab_n[c - 1] : T[j] > T[c])) c = j;
+        }
+        if (c < 0) return 1;
+        int r = -1;
+        double q = 0.0;
+        for (int i = 1; i < rows; i++) {
+            const double *X = T + (long)i * cols;
+            if (X[c] >= -1e-7) continue;
+            double t = X[0] / -X[c];
+            if (r < 0 || t < q) { r = i; q = t; }
+        }
+        if (r < 0) return -1;
+        if (late) {
+            for (int i = 1; i < rows; i++) {
+                const double *X = T + (long)i * cols;
+                if (X[c] < -1e-7 && X[0] / -X[c] <= q + 1e-12 && lab_b[i] < lab_b[r]) r = i;
+            }
+        }
+        lp_step(T, rows, cols, r, c, lab_b, lab_n, row_of, col_of);
+    }
+    return 0;
 }
 
 // the bounded knapsack: values v, sizes s, at most cap[j] of size j, capacity C, by binary splitting (one bit row of
