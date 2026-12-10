@@ -13,7 +13,10 @@
 // Flow refinement of block pairs by the most balanced minimum cut on a region (wcover.c's Dinic, included before).
 // A deadline (pfa_hp_deadline), read every HP_TICK reads of hp_late: past it the searches of a cycle stop where they
 // are; a walk with a best (or that needs none) starts no cycle and drops the one under way at its next level, and
-// one without ends its cycle with the state brought under lmax. pfa_hp_*().
+// one without ends its cycle with the state brought under lmax. Before it a cycle paces itself to the time left: each
+// phase (the coarsest's partition, each bisection and its tries, each level's splits) gets a share of the time to the
+// end of its parent's by its pins, the tries stop when one more would pass their share, a level's local searches
+// shorten while it runs behind its share and its flows are left out past it. pfa_hp_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -48,19 +51,48 @@ typedef struct {
     long cycles, vcycles, folds, fold_falls, vfalls;
     int fell;   // the walk's last cycle lowered its best
     double cpu_end; long tick; int late, need;   // the deadline (0: none), hp_late's reads, past it, a best needed
+    double pend;   // the end of the current phase's share of the time (0: none)
+    double fpin;   // the last flow pair's time per pin of its hypergraph
 } Hyp;
 
 #define HP_TICK 256
+#define HP_IPW 10.0      // the coarsest's partition's work per pin and bisection depth, against a level's per pin
+#define HP_RESERVE 0.15  // the share of a cycle's time left to its finest level's restore, quench and flows
+#define HP_LAG 0.05      // a level's lag behind its share of the time (in shares) before its local searches shorten
 
 static int hp_late(Hyp *H) {
     if (!H->late && H->cpu_end > 0 && ++H->tick % HP_TICK == 0 && cpu_now() >= H->cpu_end) H->late = 1;
     return H->late;
 }
 
-// past the deadline (read now) with a best or none needed: the walk stops
-static int hp_quit(Hyp *H) {
+// past the deadline, read now (between long steps)
+static int hp_late_now(Hyp *H) {
     if (!H->late && H->cpu_end > 0 && cpu_now() >= H->cpu_end) H->late = 1;
-    return H->late && (H->bc < LONG_MAX || !H->need);
+    return H->late;
+}
+
+// past the deadline (read now) with a best or none needed: the walk stops
+static int hp_quit(Hyp *H) { return hp_late_now(H) && (H->bc < LONG_MAX || !H->need); }
+
+// the end of a phase holding w of the work rest left before end: its share of the time from now (0 when end is 0)
+static double hp_share(double end, double w, double rest) {
+    if (!end) return 0;
+    double now = cpu_now();
+    return now + (end - now) * (rest > 0 ? w / rest : 1);
+}
+
+// one more step of a loop begun at t0 with t steps done would pass the phase's end, at their mean time
+static int hp_short(Hyp *H, double t0, int t) {
+    if (!H->pend) return 0;
+    double now = cpu_now();
+    return now + (now - t0) / t > H->pend;
+}
+
+static long hg_pins(const HG *g) { return g->eptr[g->m]; }
+
+// past the deadline, or a flow pair on g (at the last pair's time per pin) would end past it
+static int hp_flow_late(Hyp *H, const HG *g) {
+    return hp_late_now(H) || (H->cpu_end > 0 && cpu_now() + H->fpin * hg_pins(g) > H->cpu_end);
 }
 
 static void hg_incidence(HG *g) {
@@ -540,7 +572,8 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
     int n = g->n, pool = k == 2 && n <= 2 * H->cmin ? H->pool : 0;
     int *ord = malloc(sizeof(int) * n), *cur = malloc(sizeof(int) * n);
     long bc = LONG_MAX;
-    for (int t = 0; t < 5 * pool && !(t && hp_late(H)); t++) {
+    double t0 = H->pend ? cpu_now() : 0;
+    for (int t = 0; t < 5 * pool && !(t && (hp_late_now(H) || hp_short(H, t0, t))); t++) {
         grow(H, g, t % 5, lmax, cur);
         St s; st_init(&s, g, 2, cur, lmax);
         restore(H, &s, lmax);
@@ -549,7 +582,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
         if (c < bc) { bc = c; memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
     }
-    for (int t = 0; !pool && t < H->tries && !(t && hp_late(H)); t++) {
+    for (int t = 0; !pool && t < H->tries && !(t && (hp_late_now(H) || hp_short(H, t0, t))); t++) {
         for (int v = 0; v < n; v++) ord[v] = v;
         rng_shuffle(&H->rng, ord, n);
         for (int a = 1; a < n; a++) {   // stable by decreasing weight, the shuffled order among equals
@@ -596,7 +629,12 @@ static void halve(Hyp *H, HG *g, long lm, int *part) {
         maps[L] = map; lv[++L] = c;
     }
     int *p = malloc(sizeof(int) * lv[L]->n);
+    double end = H->pend;
+    long pn = 0;
+    for (int l = 0; l < L; l++) pn += hg_pins(lv[l]);
+    H->pend = hp_share(end, HP_IPW * hg_pins(lv[L]), HP_IPW * hg_pins(lv[L]) + pn);
     tries(H, lv[L], 2, lm, p);
+    H->pend = end;
     St s; st_init(&s, lv[L], 2, p, lm);
     free(p);
     if (H->nlevel && L > 0) nlevel(H, lv, maps, L, &s, 2, lm, 0);
@@ -625,7 +663,10 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
     long lm = (long)((1 + eps1) * ceil(W / 2.0));
     if (lm < mw) lm = mw;
     int *p2 = malloc(sizeof(int) * n);
+    double end = H->pend;   // each depth of bisections about the same work
+    H->pend = hp_share(end, 1, __builtin_ctz(k));
     halve(H, g, lm, p2);
+    H->pend = end;
     if (k == 2) { memcpy(part, p2, sizeof(int) * n); free(p2); return; }
     int *loc = malloc(sizeof(int) * n), *cnt = malloc(sizeof(int) * (g->m + 1));
     for (int side = 0; side < 2; side++) {
@@ -647,7 +688,9 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
         H->work += (long)g->eptr[g->m] * MEM_SEQ;
         hg_incidence(&h);
         int *sp = malloc(sizeof(int) * (h.n + 1));
+        H->pend = side ? end : hp_share(end, 1, 2);
         bisect(H, &h, k / 2, eps1, sp);
+        H->pend = end;
         for (int i = 0; i < h.n; i++) part[back[i]] = side * (k / 2) + sp[i];
         free(sp); free(back); hg_free(&h);
     }
@@ -766,7 +809,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int 
     HG *g = s->g;
     long bound = s->lmax;
     double eps = (double)H->lmax / H->avgw - 1;
-    for (double al = H->alpha; al >= 1; al /= 2) {
+    for (double al = H->alpha; al >= 1 && !hp_late_now(H); al /= 2) {
         long L = (long)((1 + al * eps) * H->avgw);
         long cap[2] = {L - s->bw[b], L - s->bw[a]}, got[2] = {0, 0};
         int blks[2] = {a, b};
@@ -913,7 +956,7 @@ static void flows(Hyp *H, St *s) {
     int *q = malloc(sizeof(int) * (g->n + g->m + 1)), *list = malloc(sizeof(int) * (g->n + 1));
     for (int v = 0; v < g->n; v++) rid[v] = -1;
     for (int e = 0; e < g->m; e++) nid[e] = -1;
-    for (int i = 0; i < no && !hp_late(H); i++) {
+    for (int i = 0; i < no && !hp_flow_late(H, g); i++) {
         int a = ord[i] / k, b = ord[i] % k, *sd = pn + cnt[ord[i]], ns = 0;
         for (int j = cnt[ord[i]]; j < cnt[ord[i] + 1]; j++) {   // this pair's nets still cut between a and b
             int e = pn[j];
@@ -922,7 +965,9 @@ static void flows(Hyp *H, St *s) {
         if (!ns) continue;
         rng_shuffle(&H->rng, sd, ns);
         H->flows++;
+        double t0 = H->cpu_end > 0 ? cpu_now() : 0;
         H->flow_falls += flow_pair(H, s, a, b, sd, ns, rid, nid, q, list);
+        if (t0) H->fpin = (cpu_now() - t0) / (hg_pins(g) + 1);
     }
     free(pw); free(cnt); free(at); free(pn); free(ord); free(rid); free(nid); free(q); free(list);
 }
@@ -1055,9 +1100,14 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
     X.sp = malloc(sizeof(int) * (n0 + 1)); X.idx = malloc(sizeof(int) * (n0 + 1));
     int *ord = malloc(sizeof(int) * (n0 + 1)), *at = malloc(sizeof(int) * (n0 + 1)), *fp = malloc(sizeof(int) * n0);
     HE *h = NULL; long hc = 0;
+    double end = H->pend;
+    long rest = 0;
+    for (int l = 0; l < L; l++) rest += hg_pins(lv[l]);
     for (int l = L - 1; l >= 0; l--) {
         HG *g = lv[l];
         int nc = lv[l + 1]->n, *map = maps[l];
+        double t0 = end ? cpu_now() : 0, el = hp_share(end, hg_pins(g), rest);   // the level's share of the time
+        rest -= hg_pins(g);
         X.map = map;
         for (int c = 0; c <= nc; c++) X.coff[c] = 0;
         for (int v = 0; v < g->n; v++) X.coff[map[v] + 1]++;
@@ -1075,16 +1125,22 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
             for (int j = 1; j < X.coff[c + 1] - X.coff[c]; j++) ord[no++] = c;
         }
         rng_shuffle(&H->rng, ord, no);
+        int idle = H->nidle;
         for (int t = 0; t < no && !hp_late(H); t++) {
+            if (el && (t & 15) == 15) {   // idle halves while behind the share by over HP_LAG of it, back up on pace
+                double q = el > t0 ? (cpu_now() - t0) / (el - t0) : 2, p = (double)t / no;
+                if (q > p + HP_LAG) idle /= 2;
+                else if (q < p) idle = idle ? (2 * idle < H->nidle ? 2 * idle : H->nidle) : 1;
+            }
             int c = ord[t];
             X.sp[c]++;
             int u0 = X.ch[X.coff[c]], u1 = X.ch[X.coff[c + 1] - X.sp[c]], to;
             nl_best(H, s, &X, u0, LONG_MAX, &to);
             int b0 = to >= 0;
             nl_best(H, s, &X, u1, LONG_MAX, &to);
-            if (b0 || to >= 0) lfm(H, s, &X, u0, u1, H->nidle, &h, &hc);
+            if (idle && (b0 || to >= 0)) lfm(H, s, &X, u0, u1, idle, &h, &hc);
         }
-        if (fl && l > 0) flows(H, s);
+        if (fl && l > 0 && !(el && cpu_now() > el)) flows(H, s);
     }
     free(h); free(ord); free(at); free(fp);
     free(X.cnt); free(X.tch); free(X.seen); free(X.bar); free(X.mc); free(X.mt); free(X.coff); free(X.ch); free(X.sp); free(X.idx);
@@ -1127,13 +1183,19 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         st_init(&s, lv[L], k, part, H->lslack);
         anneal(H, &s, H->sweeps, H->kick, H->b1);
     } else if (ran) {
+        long pn = 0;
+        for (int l = 0; l < L; l++) pn += hg_pins(lv[l]);
+        double pc = HP_IPW * hg_pins(lv[L]) * (H->rb && (k & (k - 1)) == 0 ? __builtin_ctz(k) : 1);
+        H->pend = hp_share(H->cpu_end, (1 - HP_RESERVE) * pc, pc + pn);
         initial(H, lv[L], part);
         st_init(&s, lv[L], k, part, H->lslack);
     }
     if (ran && H->nlevel && L > 0) {   // split by split, then the finest level as below
+        H->pend = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);
         nlevel(H, lv, maps, L, &s, k, H->lslack, H->flow == 2);
         L = -L;
     }
+    H->pend = 0;
     for (int l = L - 1; ran && l >= 0 && !(quit = hp_quit(H)); l--) {
         int *fp = malloc(sizeof(int) * lv[l]->n);
         for (int v = 0; v < lv[l]->n; v++) fp[v] = s.part[maps[l][v]];
@@ -1266,6 +1328,22 @@ int pfa_hp_take(void *h, const int *x, long c) {
 void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, int pool, long avgw) {
     Hyp *H = h;
     H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds; H->pool = pool; H->avgw = avgw;
+}
+
+// the connected components of the vertices joined by nets (int64 offsets and pins): each vertex's component in lab,
+// numbered in the order of their least vertex; returns their count
+int pfa_hp_components(int n, int m, const int64_t *eptr, const int64_t *pins, int64_t *lab) {
+    int *p = malloc(sizeof(int) * (n + 1));
+    for (int v = 0; v < n; v++) p[v] = v;
+    for (int e = 0; e < m; e++)
+        for (int64_t i = eptr[e] + 1; i < eptr[e + 1]; i++) {
+            int a = uf_find(p, (int)pins[eptr[e]]), b = uf_find(p, (int)pins[i]);
+            if (a != b) p[a > b ? a : b] = a < b ? a : b;
+        }
+    int nc = 0;
+    for (int v = 0; v < n; v++) { int r = uf_find(p, v); lab[v] = r == v ? nc++ : lab[r]; }
+    free(p);
+    return nc;
 }
 
 // n-level uncoarsening (on: clusters split one at a time, a local search after each; idle: its moves without a lower

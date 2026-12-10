@@ -619,7 +619,8 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
-      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _I, _I, _D]), ("deadline", [_V, _D, _I]))
+      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _I, _I, _D]), ("deadline", [_V, _D, _I]),
+      ("components", [_I, _I, _i64, _i64, _i64], _I))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _D, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds, deadline; out: vmap, u, v, w, lists' offsets, lists, m
@@ -9927,7 +9928,9 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     over the mean weight, the heaviest component excepted, are left out of the search, which partitions the rest under
     the same bound; each then goes whole, heaviest first, into the block with the most room (always open), at no cost.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU from
-    the call, read at slice ends and inside a cycle's searches (past it a cycle only brings its state under the bound).
+    the call, read at slice ends and inside a cycle's searches (past it a cycle only brings its state under the bound);
+    before it a cycle paces itself to the time left (each phase a share by its pins: fewer tries at the coarsest,
+    shorter local searches and no flows on a level that runs behind its share).
     target: the run ends at the end of the slice in which the cost reaches it. Returns (cost, part).
     books, a dict when given, gets "spent", "log", "lanes" and "walks".
     """
@@ -9961,10 +9964,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     if vw.max() > lmax:
         raise ValueError("a vertex weighs more than a block may")
     lslack = lmax + max(int(np.ceil(HP_SLACK * W / k)), int(vw.max()))   # at least one vertex's room, so that a move is open at exact balance
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    nc, lab = connected_components(coo_matrix((np.ones(len(P)), (P, n + net)), shape=(n + m, n + m)), directed=False)
-    lab = lab[:n]
+    lab = np.empty(n, dtype=np.int64)
+    nc = _lib.pfa_hp_components(n, m, O, P, lab)
     cw = np.bincount(lab, weights=vw, minlength=nc).astype(np.int64)
     fill = cw <= (k * lmax - W) // k
     fill[cw.argmax()] = False
