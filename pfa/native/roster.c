@@ -6,8 +6,9 @@
 // that reach the last day judged on their maximum only unless asked), total assignments and working weekends against
 // the contract, incomplete weekends and shift-off requests. A nurse's own terms are recomputed over her row (days are
 // few), the cover terms per (day, shift, skill). Moves: one nurse's run of 1-4 days to a drawn (shift, skill) or off;
-// the swap of a block of days between two nurses (cover unchanged), annealed in cycles (timetabling.c's walk); the fold
-// copies a drawn half of the rows of another roster at the start of a cycle. pfa_ro_*().
+// one of her assignments moved to a day she is off (her total kept); the swap of a block of days between two nurses
+// (cover unchanged), annealed in cycles (timetabling.c's walk); the fold copies a drawn half of the rows of another
+// roster at the start of a cycle. pfa_ro_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -114,9 +115,30 @@ static void ro_set_row(RO *S, int n, const int *row) {   // the row becomes `row
 
 static void ro_keep(void *h) { RO *S = h; tc_keep(&S->c, S->miss == 0, S->soft); }
 
-// one nurse's run of 1-4 consecutive days (one day half the time) to a drawn (shift, skill) of hers or off
+// one nurse's assignment moved to a day she is off (her total kept), as it was or, half the time, as a drawn
+// (shift, skill) of hers
+static void ro_move(RO *S) {
+    int n = rng_below(&S->c.rng, S->N), a = rng_below(&S->c.rng, S->D), b = rng_below(&S->c.rng, S->D), *x = S->x + (long)n * S->D;
+    if (x[a] < 0) { int t = a; a = b; b = t; }
+    if (x[a] < 0 || x[b] >= 0) return;
+    int u = x[a], v = rng_below(&S->c.rng, 2) ? u : S->opts[(long)n * S->S * S->K + rng_below(&S->c.rng, S->nopt[n])];
+    x[a] = -1;
+    if (!ro_ok(S, n, b, v)) { x[a] = u; return; }
+    double e0 = ro_energy(S);
+    long r0 = S->rc[n];
+    x[b] = v; ro_cov(S, a, u, -1); ro_cov(S, b, v, 1);
+    long r = ro_row(S, n);
+    S->soft += r - r0; S->rc[n] = r;
+    if (tc_accept(&S->c, ro_energy(S) - e0)) { S->c.accepted++; ro_keep(S); return; }
+    ro_cov(S, b, v, -1); ro_cov(S, a, u, 1); x[b] = -1; x[a] = u;
+    S->soft += r0 - r; S->rc[n] = r0;
+}
+
+// one nurse's run of 1-4 consecutive days (one day half the time) to a drawn (shift, skill) of hers or off; a third
+// of the time the move of an assignment to another day instead
 static void ro_change(void *h) {
     RO *S = h;
+    if (rng_below(&S->c.rng, 3) == 0) { ro_move(S); return; }
     int n = rng_below(&S->c.rng, S->N), d0 = rng_below(&S->c.rng, S->D), *x = S->x + (long)n * S->D;
     int L = rng_below(&S->c.rng, 2) ? 1 : 1 + rng_below(&S->c.rng, 4), d1 = d0 + L > S->D ? S->D : d0 + L;
     int k = rng_below(&S->c.rng, S->nopt[n] + 1), v = k == S->nopt[n] ? -1 : S->opts[(long)n * S->S * S->K + k], same = 1, *old = S->tmp;
