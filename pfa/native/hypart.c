@@ -36,7 +36,7 @@ typedef struct {
     uint64_t rng;
     long work;
     double b0, b1, kick, islack;
-    int sweeps, isweeps, tries, t, idle, rb, pair, cmin, rate, flow, rounds;
+    int sweeps, isweeps, tries, t, idle, rb, pair, cmin, rate, flow, rounds, top;
     double alpha; long avgw; WFlow F;
     long flows, flow_falls;
     int nlevel, nidle, pen; double cap;
@@ -523,14 +523,18 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
 }
 
 // the coarsest partitioned: by recursive bisection when k is a power of two, then annealed and descended at k;
-// otherwise by tries at k
+// otherwise by tries at k. At k = 2 the one bisection sets the basin: with top times the tries and their sweeps when
+// the coarsest holds at most an eighth of the finest's pins (its tries are then cheap next to the levels)
 static void initial(Hyp *H, HG *g, int *part) {
     int k = H->k;
     if (H->rb && (k & (k - 1)) == 0) {
         long W = 0;
         for (int v = 0; v < g->n; v++) W += g->vw[v];
         double eps = (double)H->lslack / ceil((double)W / k) - 1, eps1 = pow(1 + eps, 1.0 / __builtin_ctz(k)) - 1;
+        int tr = H->tries, sw = H->isweeps;
+        if (k == 2 && 8L * g->eptr[g->m] <= H->g0.eptr[H->g0.m]) { H->tries *= H->top; H->isweeps *= H->top; }
         bisect(H, g, k, eps1, part);
+        H->tries = tr; H->isweeps = sw;
         St s; st_init(&s, g, k, part, H->lslack);
         restore(H, &s, H->lslack);
         if (H->idle) cold(H, &s, H->idle);
@@ -1127,10 +1131,11 @@ int pfa_hp_take(void *h, const int *x, long c) {
 
 // the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
 // (flow: 0 none, 1 the finest level, 2 every level but the coarsest; alpha the largest region's scale; at most rounds
-// rounds at the finest while one lowers the cost, each then descended by the cold move)
-void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds) {
+// rounds at the finest while one lowers the cost, each then descended by the cold move); top: the factor on the tries
+// and their sweeps of the coarsest's bisection at k = 2 (see initial)
+void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, int top) {
     Hyp *H = h;
-    H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds;
+    H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds; H->top = top;
 }
 
 // n-level uncoarsening (on: clusters split one at a time, a local search after each; idle: its moves without a lower

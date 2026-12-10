@@ -614,7 +614,7 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
-      ("set", [_V, _I, _I, _D, _I]), ("nlevel", [_V, _I, _I, _I, _D]))
+      ("set", [_V, _I, _I, _D, _I, _I]), ("nlevel", [_V, _I, _I, _I, _D]))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
@@ -9596,6 +9596,7 @@ HP_CMIN = 320           # (and a bisection of the coarsest coarsens on to about 
 HP_SWEEPS = 6           # annealing sweeps per level (then greedy sweeps until one gains nothing)
 HP_ISWEEPS = 100        # annealing sweeps per try at the coarsest level
 HP_TRIES = 16           # tries at the coarsest level of a fresh cycle (per bisection with HP_RB)
+HP_TOP = 4              # at k = 2 the coarsest's bisection takes HP_TOP times the tries and their sweeps (coarsest <= 1/8 of the pins)
 HP_PAIR = 1             # a coarsening pass joins a vertex to: 1, the best neighbour not yet clustered (a level halves at most); 2, that, else the best cluster; 0, the best of all
 HP_RB = 1               # 1: the coarsest by recursive bisection when k is a power of two; 0: tries at k
 HP_ISLACK = 0.1         # a try anneals with lmax raised by this share more, then is brought back under the levels' bound and descends by the cold move
@@ -9628,7 +9629,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     pairs with the not yet clustered neighbour of the highest rating (HP_PAIR), the sum over shared nets of
     w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices, partitions
     the coarsest by recursive bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_TRIES
-    annealed tries there, each brought back under its bound and descended by the cold move, then uncoarsened as below),
+    annealed tries there, HP_TOP times the tries and their sweeps at k = 2 when the coarsest holds at most an eighth of
+    the pins, each brought back under its bound and descended by the cold move, then uncoarsened as below),
     then uncoarsens: with HP_NLEVEL the clusters of each level split one at a time, a local search from the two halves
     after each split (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost, undone
     after the lowest); without, each finer level anneals the projection (HP_SWEEPS sweeps, every vertex offered its best
@@ -9681,7 +9683,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
         h = _lib.pfa_hp_new(n, m, eptr, pin32, vw, ew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
                             HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK,
                             HP_RB, HP_PAIR, HP_CMIN)
-        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS))
+        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), int(HP_TOP))
         _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP))
         hs.append(h); owns.append(np.inf)
         i = len(hs) - 1
