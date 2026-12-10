@@ -7510,7 +7510,9 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     setcover()'s exact presolve (DOM_PRESOLVE). The kernel is searched by setcover()'s exchange (setcover_swap.c: Root's
     joint pair move and row weights, an import) as walks of the loop (dom.c). A walk keeps its best per connected part of the kernel
     and takes the decision form per part (when a step lowers a part's record, a column of that part leaves; at a cover of
-    every row, any column); lanes of fresh walks (DOM_LANES), a fold with the run's best as each lane's second move
+    every row, any column); a part that has taken DOM_REST steps per column (dom.c) since its record fell or a cover's
+    drop took one of its columns goes back to its record, so the walk leaves parts it cannot lower (not a part holding
+    every uncovered row); lanes of fresh walks (DOM_LANES), a fold with the run's best as each lane's second move
     (DOM_FOLD), the run's best taken by the first lane. num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many
     seconds of process CPU from the call, read at slice ends. Returns (size, x), x one 0/1 per vertex, checked dominating.
     books, a dict when given, gets the kernel's size ("kernel": rows, columns, entries), "spent", "log" and "walks".
@@ -7548,7 +7550,7 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
                            **_clock(DOM_UNIT, cpu_limit, t0))
             if bx is None:   # the clock ran out before a slice: the first walk's greedy start
                 _, bx = best(hs[0])
-            walks = _walk_books(hs, _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "folds", "fold_falls", "takes", "work", "pdrops"))
+            walks = _walk_books(hs, _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "folds", "fold_falls", "takes", "work", "pdrops", "rests"))
         finally:
             for g in hs:
                 _lib.pfa_dom_free(g)
