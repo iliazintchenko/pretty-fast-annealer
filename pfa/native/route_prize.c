@@ -20,7 +20,7 @@ static int pz_pass(LS *S) {
             double g = S->pz[c] + ls_d(S, ls_city(R, i - 1), ls_city(R, i + 1)) - R->e[i] - R->e[i + 1];
             if (g - mu * R->warp >= -S->eps) continue;   // the time warp falls at most to zero
             g += mu * (sg_movein(S, R, i, 0, 0) - R->warp);
-            if (g < -S->eps) { ls_remove(R, i, 1); ls_update(S, r); S->rof[c] = -1; S->moves++; applied++; }
+            if (g < -S->eps) { if (S->prom) ls_promote(S, c); ls_remove(R, i, 1); ls_update(S, r); S->rof[c] = -1; S->moves++; applied++; }
             continue;
         }
         double best = -S->eps;
@@ -50,22 +50,24 @@ static int pz_pass(LS *S) {
         if (bv) R->seq[bp] = c; else ls_insert(R, bp + 1, &c, 1);
         ls_update(S, br);
         if (bv) S->rof[bv] = -1;
+        if (S->prom) ls_promote(S, c);
         S->moves++; applied++;
     }
     return applied;
 }
 
-// The descent of the cycle t (customers 0 .. nc - 1, the marker nc, copies nc + 1 .. nc + m + 1) at mu per unit of time
-// warp; t rewritten (the routes, then the last copy, the marker and the unvisited ascending). Returns the cost
-// (unvisited prizes plus length), the time warp in *warp.
-static double pz_descend(int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D,
-                         const double *tw, const double *pzl, const int *dem, double mu, int *t, double *warp) {
-    const int n = nc + m + 2;
-    LS S;
-    ls_open(&S, nc, m, x, y, 0, dem, 1 << 30, 0.0, K, nn, D, NULL, 1, tw, mu, NULL, 0);
-    S.pz = pzl;
-    free(S.ang); S.ang = NULL;   // routes from a start to another end: no sectors about one point
-    int p0 = 0, nr = 0, L = 0, marked = 0, *b = S.buf;
+// The kernel's state for prizes (S.pz the weighted prizes, pzl[0] 0), its routes empty.
+static void pz_open(LS *S, int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D,
+                    const double *tw, const double *pzl, const int *dem, double mu) {
+    ls_open(S, nc, m, x, y, 0, dem, 1 << 30, 0.0, K, nn, D, NULL, 1, tw, mu, NULL, 0);
+    S->pz = pzl;
+    free(S->ang); S->ang = NULL;   // routes from a start to another end: no sectors about one point
+}
+
+// The cycle t (customers 0 .. nc - 1, the marker nc, copies nc + 1 .. nc + m + 1) read into S's routes.
+static void pz_load(LS *S, const int *t) {
+    const int nc = S->nc, m = S->m, n = nc + m + 2;
+    int p0 = 0, nr = 0, L = 0, marked = 0, *b = S->buf;
     while (t[p0] <= nc) p0++;
     for (int q = 1; q <= n; q++) {   // the segments between copies; the marker's is the unvisited
         const int c = t[(p0 + q) % n];
@@ -73,25 +75,43 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
         if (c < nc) { b[L++] = c + 1; continue; }
         if (L && !marked) {
             if (nr == m) abort();   // more routes than vehicles: a cycle the loop cannot make
-            memcpy(S.R[nr].seq, b, sizeof(int) * L); S.R[nr++].len = L;
+            memcpy(S->R[nr].seq, b, sizeof(int) * L); S->R[nr++].len = L;
         }
         L = marked = 0;
     }
-    for (int c = 0; c <= nc; c++) S.rof[c] = -1;
-    for (int r = 0; r < m; r++) ls_update(&S, r);
-    S.clock = 1;
-    for (int r = 0; r < m; r++) S.R[r].stamp = 1;
-    do ls_run(&S); while (pz_pass(&S));
+    for (int r = nr; r < m; r++) S->R[r].len = 0;
+    for (int c = 0; c <= nc; c++) S->rof[c] = -1;
+    for (int r = 0; r < m; r++) ls_update(S, r);
+}
+
+// S's routes written as a cycle t (the routes, then the last copy, the marker and the unvisited ascending). Returns the
+// cost (unvisited prizes plus length), the time warp in *warp.
+static double pz_store(const LS *S, int *t, double *warp) {
+    const int nc = S->nc, m = S->m;
     int k = 0;
     double cost = 0.0, Wp = 0.0;
     for (int r = 0; r < m; r++) {
         t[k++] = nc + 1 + r;
-        for (int i = 0; i < S.R[r].len; i++) t[k++] = S.R[r].seq[i] - 1;
-        cost += S.R[r].dist; Wp += S.R[r].warp;
+        for (int i = 0; i < S->R[r].len; i++) t[k++] = S->R[r].seq[i] - 1;
+        cost += S->R[r].dist; Wp += S->R[r].warp;
     }
     t[k++] = nc + 1 + m; t[k++] = nc;
-    for (int c = 1; c <= nc; c++) if (S.rof[c] < 0) { t[k++] = c - 1; cost += pzl[c]; }
+    for (int c = 1; c <= nc; c++) if (S->rof[c] < 0) { t[k++] = c - 1; cost += S->pz[c]; }
     *warp = Wp < 1e-9 ? 0.0 : Wp;
+    return cost;
+}
+
+// The descent of the cycle t at mu per unit of time warp; t rewritten (pz_store's). Returns the cost, the time warp in
+// *warp.
+static double pz_descend(int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D,
+                         const double *tw, const double *pzl, const int *dem, double mu, int *t, double *warp) {
+    LS S;
+    pz_open(&S, nc, m, x, y, K, nn, D, tw, pzl, dem, mu);
+    pz_load(&S, t);
+    S.clock = 1;
+    for (int r = 0; r < m; r++) S.R[r].stamp = 1;
+    do ls_run(&S); while (pz_pass(&S));
+    const double cost = pz_store(&S, t, warp);
     ls_close(&S);
     return cost;
 }
@@ -221,5 +241,103 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
 #undef offer
     if (diverse) div_close(&V);
     free(pzl); free(dem); free(order); free(t); free(child); free(bn); free(pos); free(jend); free(sc); free(f); free(was); free(take); free(taken); free(used);
+    return improved;
+}
+
+// An iterated local search beside the pool (route()'s pfa_route_ils for prizes; few long routes, where a restart's
+// whole descent is costly), from the current solution cur (the pool's best when cur[0] < 0): an iteration takes k
+// (1 .. kmax) visited customers near a random one out and puts as many unvisited among its candidates in at their
+// cheapest places whatever the limit, then descends (only the customers the changes touched retested) at its own mu
+// (ist: from a thousand times the loop's, steered towards par[4] of the descents within the limit), again at ten, a
+// hundred, ... times it (par[1] more) while over the limit; a result within the limit is offered to the pool and
+// kept by late acceptance over H costs (hist, it), others undone. cur, hist and it persist across calls. Returns the
+// iterations after which the pool's best fell.
+int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const int *nn, int iters, uint64_t seed, int kmax,
+                int H, int *cur, double *hist, int64_t *it, int P, int *pool, double *plen, int *cnt, const double *D,
+                const double *tw, const double *pzc, const double *par, const double *st, double *ist) {
+    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1], diverse = par[2] > 0;
+    if (ist[0] == 0) ist[0] = 1000 * st[0];
+    double mu = ist[0];
+    if (!(plen[pool_best(P, plen)] < INFINITY)) return 0;
+    double *pzl = malloc(sizeof(double) * (nc + 1));
+    pzl[0] = 0.0;
+    for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
+    int *dem = calloc(nc, sizeof(int)), *t = malloc(sizeof(int) * n), *save = malloc(sizeof(int) * (size_t)m * (nc + 1));
+    int *slen = malloc(sizeof(int) * m), *srof = malloc(sizeof(int) * (nc + 1)), *pick = malloc(sizeof(int) * 2 * (kmax + 1));
+    int *pair = calloc((size_t)m * m, sizeof(int)), *mark = malloc(sizeof(int) * m);
+    Ins3 *I1 = malloc(sizeof(Ins3) * (nc + 1)), *I2 = malloc(sizeof(Ins3) * (nc + 1));
+    LS S;
+    pz_open(&S, nc, m, x, y, K, nn, D, tw, pzl, dem, mu);
+    S.prom = malloc(nc + 1);
+    if (cur[0] < 0) memcpy(cur, pool + (long)pool_best(P, plen) * n, sizeof(int) * n);
+    pz_load(&S, cur);
+    memset(S.prom, 0, nc + 1);
+    double wp, now = pz_store(&S, t, &wp);
+    if (*it == 0) for (int q = 0; q < H; q++) hist[q] = now;
+    DivPool V;
+    if (diverse) div_open(&V, P, nc1, m1, pool, plen);
+    uint64_t rng = seed | 1;
+    int improved = 0;
+    for (int i = 0; i < iters && !route_late(); i++) {
+        mu = S.mu = ist[0];
+        const double best0 = plen[pool_best(P, plen)];
+        for (int r = 0; r < m; r++) { memcpy(save + (long)r * (nc + 1), S.R[r].seq, sizeof(int) * S.R[r].len); slen[r] = S.R[r].len; }
+        memcpy(srof, S.rof, sizeof(int) * (nc + 1));
+        const int c0 = S.clock, k = 1 + rng_mod(&rng, kmax);
+        const int s = 1 + rng_mod(&rng, nc);
+        int no = 0, ni = 0, *in = pick + kmax + 1;
+        for (int q = -1; q < K && (no < k || ni < k); q++) {   // s and its candidates: the visited out, the unvisited in
+            const int c = q < 0 ? s : S.nn[(s - 1) * K + q];
+            if (q >= 0 && c == s) continue;   // one customer: its own candidate
+            if (S.rof[c] >= 0 && no < k) pick[no++] = c;
+            else if (S.rof[c] < 0 && ni < k) in[ni++] = c;
+        }
+        for (int q = 0; q < no; q++) { const int c = pick[q], r = S.rof[c]; ls_promote(&S, c); ls_remove(&S.R[r], S.pof[c], 1); ls_update(&S, r); S.rof[c] = -1; }
+        for (int q = ni - 1; q > 0; q--) { const int j = rng_mod(&rng, q + 1), w = in[q]; in[q] = in[j]; in[j] = w; }
+        for (int q = 0; q < ni; q++) {   // at its cheapest place (one empty route, as any)
+            const int c = in[q];
+            double best = INFINITY;
+            int br = -1, bp = 0, empty = 0;
+            for (int r = 0; r < m; r++) {
+                Route *R = &S.R[r];
+                if (R->len == 0 && empty++) continue;
+                for (int p = -1; p < R->len; p++) {
+                    const double g = ls_d(&S, ls_city(R, p), c) + ls_d(&S, c, ls_city(R, p + 1)) - R->e[p + 1];
+                    if (g < best) { best = g; br = r; bp = p; }
+                }
+            }
+            ls_insert(&S.R[br], bp + 1, &c, 1); ls_update(&S, br); ls_promote(&S, c);
+        }
+        do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S));
+        double cost = pz_store(&S, t, &wp);
+        ist[1] += wp == 0; ist[2] += 1;
+        if (ist[2] >= 20) {   // steered as the loop's, towards par[4] within the limit
+            const double fr = ist[1] / ist[2];
+            if (fr < par[4] - 0.05) ist[0] *= 1.2; else if (fr > par[4] + 0.05) ist[0] *= 0.85;
+            ist[1] = ist[2] = 0;
+        }
+        for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) {
+            S.mu = fm * mu;
+            do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S));
+            cost = pz_store(&S, t, &wp);
+        }
+        S.mu = mu;
+        if (wp == 0) {
+            if (diverse) pool_offer_div(&V, P, nc1, m1, pool, plen, t, cost, cnt); else pool_offer(P, nc1, m1, pool, plen, t, cost, cnt);
+        }
+        const int hh = (int)(*it % H), take = wp == 0 && (cost < hist[hh] || cost <= now);
+        if (take) memcpy(cur, t, sizeof(int) * n);
+        else {   // rejected: the changed routes put back, the unvisited unvisited again
+            for (int r = 0; r < m; r++) if (S.R[r].stamp > c0) { memcpy(S.R[r].seq, save + (long)r * (nc + 1), sizeof(int) * slen[r]); S.R[r].len = slen[r]; S.R[r].stamp = -1; }
+            for (int r = 0; r < m; r++) if (S.R[r].stamp == -1) ls_update(&S, r);
+            for (int c = 1; c <= nc; c++) if (srof[c] < 0) S.rof[c] = -1;
+        }
+        now = take ? cost : now; hist[hh] = now; (*it)++;
+        improved += plen[pool_best(P, plen)] < best0 - 1e-9;
+    }
+    if (diverse) div_close(&V);
+    free(S.prom); S.prom = NULL;
+    ls_close(&S);
+    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); free(pair); free(mark); free(I1); free(I2);
     return improved;
 }

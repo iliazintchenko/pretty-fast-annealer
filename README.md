@@ -577,9 +577,11 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.top(points, scores, vehicles, limit, num_steps, seed, end, cpu_limit, windows, service)`: the team
   orienteering problem's best total score and its routes: customers may stay unvisited; insert, remove and swap a
   visited for an unvisited one beside the route moves, the length limit a penalty steered by the loop; the pool and
-  fold are `route()`'s. With `windows` (n × 2 ready and due times) and `service` (n service times), team orienteering
-  with time windows: travel times are the distances, a route leaves the start at its ready time and returns by
-  `limit`; lateness is time warp under the same penalty, and the split of a giant tour keeps the windows.
+  fold are `route()`'s; without windows, beside its restarts, `route()`'s iterated local search (customers near a
+  random one out, unvisited ones near it in, a descent from what changed, under a penalty of its own). With `windows`
+  (n × 2 ready and due times) and `service` (n service times), team orienteering with time windows: travel times
+  are the distances, a route leaves the start at its ready time and returns by `limit`; lateness is time warp under
+  the same penalty, and the split of a giant tour keeps the windows.
 - `pfa.pdptw(points, demands, capacity, pairs, windows, num_steps, seed)`: routes for pickup and delivery with time
   windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then distance. Pairs
   move to their best two places by time-window and load segments; route elimination and `route()`'s loop and pool.
