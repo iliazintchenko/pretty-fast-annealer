@@ -246,7 +246,7 @@ _lib.pfa_ttp_beam_new.argtypes = [ctypes.c_int, _f64]
 _lib.pfa_ttp_beam_new.restype = ctypes.c_void_p
 _lib.pfa_ttp_beam_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_ttp_beam_free.restype = None
-_lib.pfa_ttp_beam.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_ttp_beam.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_double, ctypes.c_uint64, _i32, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_ttp_beam.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
@@ -4108,24 +4108,27 @@ TTP_FIT_T0 = 0.3
 TTP_FIT_T1 = 0.002
 TTP_BEAM = 0.7       # the share of the budget for the beam construction's widening
 TTP_BEAM_WORK = 8    # counted work of a beam's child or node
+TTP_NOISE = 0.001    # the deviation of the noise on a beam child's key, a share of the root's bound
 BEAM_FIRST = 16      # the first beam's width
 BEAM_MAX = 1 << 19   # the widest beam
 
 
 def _beam_widen(run, left, first=BEAM_FIRST, most=BEAM_MAX):
-    """Iterative widening of a beam construction: run(width) -> (cost, x, the run's cost in budget units) from width
-    `first`, doubled while twice the last run's cost fits in left(spent) (the budget's share left after `spent`) and
-    the width stays at most `most`. Returns the best (cost, x) met ((inf, None) when no beam completed) and the
-    beams' cost summed."""
-    best, spent, w = (np.inf, None), 0, first
-    while w <= most:
-        c, x, u = run(w)
+    """Iterative widening of a beam construction: run(width, k) -> (cost, x, the run's cost in budget units), k
+    numbering the runs, from width `first`, doubled while twice the last run's cost fits in left(spent) (the budget's
+    share left after `spent`) and the width stays at most `most`, then run again at the last width while one more run
+    fits. Returns the best (cost, x) met ((inf, None) when no beam completed) and the beams' cost summed."""
+    best, spent, w, k = (np.inf, None), 0, first, 0
+    while True:
+        c, x, u = run(w, k)
         spent += u
+        k += 1
         if c < best[0]:
             best = (c, x)
-        if 2 * u > left(spent):
+        if 2 * u <= left(spent) and 2 * w <= most:
+            w *= 2
+        elif u > left(spent):
             break
-        w *= 2
     return best, spent
 
 
@@ -4140,11 +4143,12 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     (a run of L home or away games counts L - 3, a repeater one for each team) under a penalty that each walk steers
     towards TTP_TARGET of its states keeping them all. With n <= 16 a beam construction (beam.c) first builds schedules
     round by round, team by team, keyed by the travel so far plus each team's bound on its travel left (the trips of
-    at most three venues covering the venues it has still to visit, a capacitated VRP over their subsets), its width
-    doubled from BEAM_FIRST while TTP_BEAM of the budget lasts (_beam_widen); its best is the walk's start and the
-    run's first best. One walk anneals once over the whole budget (TTP_FIT_T0 to TTP_FIT_T1 times a sampled mean rise,
-    by the share of the budget spent: CPU time against cpu_limit when it is given, else counted work against
-    num_steps), from where the beam left it.
+    at most three venues covering the venues it has still to visit, a capacitated VRP over their subsets, over the trip
+    counts its home games left allow), each child ranked with a noise of deviation TTP_NOISE of the root's bound, its
+    width doubled from BEAM_FIRST while TTP_BEAM of the budget lasts, then beams of the last width while one more fits
+    (_beam_widen); its best is the walk's start and the run's first best. One walk anneals once over the whole budget
+    (TTP_FIT_T0 to TTP_FIT_T1 times a sampled mean rise, by the share of the budget spent: CPU time against cpu_limit
+    when it is given, else counted work against num_steps), from where the beam left it.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU.
     Returns (travel, schedule): schedule[t, r] = o + 1 when t hosts o in round r, -(o + 1) when t plays at o; it breaks
     a constraint only when the run met no schedule without (books["violations"]). books, a dict when given, also gets
@@ -4165,9 +4169,9 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     first = (np.inf, None, 0)
     bh = _lib.pfa_ttp_beam_new(n, Df)
     if bh:   # the beam construction's best is the walk's start and the run's first best
-        def beam(width):
+        def beam(width, k):
             out, wk, c0 = np.empty(n * R, dtype=np.int32), ctypes.c_long(0), time.process_time()
-            c = _lib.pfa_ttp_beam(bh, width, int(seed) * 1000003 + width, out, ctypes.byref(wk))
+            c = _lib.pfa_ttp_beam(bh, width, TTP_NOISE, int(seed) * 1000003 + k, out, ctypes.byref(wk))
             return c, out, (time.process_time() - c0 if cpu_limit > 0 else wk.value * TTP_BEAM_WORK)
         try:
             (c, bx), spent = _beam_widen(beam, (lambda u: t0 + TTP_BEAM * cpu_limit - time.process_time()) if cpu_limit > 0
