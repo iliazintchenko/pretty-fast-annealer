@@ -720,11 +720,12 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.treedepth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the treedepth and a rooted forest
   of that depth. A kernel first (ExTREEm's): leaves peeled, chains of degree-2 vertices replaced by an edge; the
   kernel solved on 3/4 of the budget, the pieces built alone and hung under their deepest neighbour, the whole graph's
-  walk from that forest. Nested dissection: the cheapest separator by its size over the drop of a depth model of the
-  largest part, of a cut vertex, a BFS level, minimum vertex cuts between narrow to wide BFS ends and a prefix of the
-  vertices by degree; parts of at most 12 vertices exact; each rebuild replaced by its elimination tree. The walk
-  rebuilds the subtree of a deepest vertex's ancestor under fresh draws (the region move); lanes under the loop; the
-  run ends at the degeneracy bound.
+  first walk from that forest (later lanes from their own builds). Nested dissection: the cheapest separator by its
+  size over the drop of a depth model of the largest part, of a cut vertex, a BFS level, minimum vertex cuts between
+  narrow to wide BFS ends and a prefix of the vertices by degree; parts of at most 12 vertices exact; each rebuild
+  replaced by its elimination tree. The walk rebuilds the subtree of a deepest vertex's ancestor under fresh draws
+  (the region move; a rebuild stops at a part below the depth); lanes under the loop; the run ends at the degeneracy
+  bound.
 - `pfa.kplex(edges, k, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum k-plex (each member may miss up to
   k-1 others): greedy k-plexes from the highest-core vertices peel the graph to the matching core, then `clique()`'s
   add/swap/drop walk with each vertex's missing count priced in, fresh walks as lanes.

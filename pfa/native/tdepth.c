@@ -448,9 +448,10 @@ static int dp_pieces(Dp *D, int *v, int c, int *core) {
 
 // a forest on set[0 .. k) under parent p of depth pl, by nested dissection: tpar, tsz, tlev per vertex, tpre its
 // preorder; returns its deepest level. A connected part's pendant pieces are built after the rest, so the elimination
-// tree hangs each under its cut vertex rather than putting the cut vertex above the rest
-static int dp_build(Dp *D, const int *set, int k, int p, int pl) {
-    int *buf = D->buf, *job = D->job, nj = 0, np = 0, deepest = pl;
+// tree hangs each under its cut vertex rather than putting the cut vertex above the rest. A part that would start
+// below level lim stops the build, which returns lim + 1 (the elimination tree could still be shallower)
+static int dp_build(Dp *D, const int *set, int k, int p, int pl, int lim) {
+    int *buf = D->buf, *job = D->job, nj = 0, np = 0;
     memcpy(buf, set, sizeof(int) * k);
     D->ist2++;
     for (int i = 0; i < k; i++) D->in2[set[i]] = D->ist2;
@@ -475,6 +476,7 @@ static int dp_build(Dp *D, const int *set, int k, int p, int pl) {
             memcpy(v, tmp, sizeof(int) * c);
             continue;
         }
+        if (jl >= lim) return lim + 1;
         if (c <= D->exact) { D->tpar[v[0]] = jp; np = dp_exact(D, v, c, np); continue; }
         if (dp_late(D)) { np = dp_dfs(D, v[0], jp, np); continue; }
         int core, pn = D->piece ? dp_pieces(D, v, c, &core) : 0;
@@ -494,10 +496,8 @@ static int dp_build(Dp *D, const int *set, int k, int p, int pl) {
             D->tpre[np++] = u;
             last = u;
         }
-        if (jl + m > deepest) deepest = jl + m;
         if (c > m) { job[5 * nj] = s + m; job[5 * nj + 1] = c - m; job[5 * nj + 2] = last; job[5 * nj + 3] = jl + m; job[5 * nj + 4] = 0; nj++; }
     }
-    (void)deepest;
     return dp_liu(D, k, p, pl);
 }
 
@@ -604,27 +604,31 @@ static Dp *dp_open(int n, const int *off, const int *adj, uint64_t seed, int rou
     return D;
 }
 
+// a walk from the forest of parents x, or from the first build when x is NULL
 void *pfa_tdp_new(int n, const int *off, const int *adj, uint64_t seed, int rmin, int rounds, int exact, double noise,
-                  double gamma, int bands, double cpu_end, long wcap) {
+                  double gamma, int bands, double cpu_end, long wcap, const int *x) {
     Dp *D = dp_open(n, off, adj, seed, rounds, exact, noise, gamma, bands, n);   // every part gets all its cuts
     D->rmin = rmin < 2 ? 2 : rmin;
     D->cpu_end = cpu_end; D->wcap = wcap;
     D->lb = dp_degeneracy(D) + 1;
     if (n == 0) D->lb = 0;
-    int *all = D->deep;
-    for (int v = 0; v < n; v++) all[v] = v;
-    rng_shuffle(&D->rng, all, n);
-    D->piece = 1;
-    dp_build(D, all, n, -1, 0);
-    memset(D->cnt, 0, sizeof(int) * (n + 2));
-    for (int i = 0; i < n; i++) {
-        int u = D->tpre[i];
-        D->par[u] = D->tpar[u]; D->sz[u] = D->tsz[u]; D->lev[u] = D->tlev[u];
-        D->pre[i] = u; D->pos[u] = i; D->cnt[D->lev[u]]++;
+    if (x) dp_from(D, x);
+    else {
+        int *all = D->deep;
+        for (int v = 0; v < n; v++) all[v] = v;
+        rng_shuffle(&D->rng, all, n);
+        D->piece = 1;
+        dp_build(D, all, n, -1, 0, n);
+        memset(D->cnt, 0, sizeof(int) * (n + 2));
+        for (int i = 0; i < n; i++) {
+            int u = D->tpre[i];
+            D->par[u] = D->tpar[u]; D->sz[u] = D->tsz[u]; D->lev[u] = D->tlev[u];
+            D->pre[i] = u; D->pos[u] = i; D->cnt[D->lev[u]]++;
+        }
+        D->h = 0;
+        for (int v = 0; v < n; v++) if (D->lev[v] > D->h) D->h = D->lev[v];
+        D->dirty = 1;
     }
-    D->h = 0;
-    for (int v = 0; v < n; v++) if (D->lev[v] > D->h) D->h = D->lev[v];
-    D->dirty = 1;
     D->bh = n + 1;
     dp_check(D);
     return D;
@@ -759,7 +763,7 @@ long pfa_tdp_slice(void *h, long left) {
         if (D->sz[a] < 2) continue;
         int p = D->par[a], pl = p >= 0 ? D->lev[p] : 0, p0 = D->pos[a], k = D->sz[a];
         D->piece = k > TDP_BIGREGION || rng_below(&D->rng, 2);
-        int d = dp_build(D, D->pre + p0, k, p, pl);
+        int d = dp_build(D, D->pre + p0, k, p, pl, D->h);
         if (d <= D->h) {
             dp_splice(D, p0, k);
             D->accepted++;

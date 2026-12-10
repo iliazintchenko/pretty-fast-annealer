@@ -609,7 +609,7 @@ _bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I
 _bind("twin", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("eval", [_I, _i32, _i32, _i32, _I, _L], _L))
 # treedepth (tdepth.c): a walk of region and Hall moves on a nested-dissection forest under the decision form
-_bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _D, _L, ctypes.c_void_p], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("check", [_I, _i32, _i32, _i32], _L))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
@@ -8959,8 +8959,8 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     vertices on a root-to-leaf path. First a kernel (ExTREEm's): leaves peeled while their tree keeps a vertex, then each
     chain of degree-2 vertices between two others taken out and its ends joined by an edge; when that leaves fewer
     vertices, the kernel is solved by this function on TD_KERNEL of the budget, the pieces taken out (dangling trees and
-    chains) are built alone by the construction below, each hung under its deepest neighbour, and the walk on the whole
-    graph starts from that forest when it is shallower than its own first build. Built by nested dissection: each connected part of at most TD_EXACT vertices is solved
+    chains) are built alone by the construction below, each hung under its deepest neighbour, and the first walk on the
+    whole graph starts from that forest (later lanes from their own first builds). Built by nested dissection: each connected part of at most TD_EXACT vertices is solved
     exactly (over its vertex subsets); a larger one first sets aside its pendant pieces (the subtrees of a DFS from a vertex
     of most degree that a cut vertex cuts off, of at most 1/8 of the part), built after the rest so that each hangs under
     its cut vertex (in the first build and in half the region moves, drawn); with none, it puts a separator as a chain
@@ -8975,8 +8975,8 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     path). The walk draws a vertex at the deepest level (the decision form, the target one below the depth) and makes the
     Hall move while Hall moves have spent at most half the work, else the region move. The region move: the subtree of its
     highest ancestor of at most a drawn size (log-uniform from TD_RMIN to n) rebuilt by the same construction under fresh
-    draws (pendant pieces always set aside past 4096 vertices) and spliced back when no deeper. The Hall move: a segment P
-    of its root path (drawn) and the subtree T0 below it; a maximum matching of P into its neighbours in T0 leaves the P
+    draws (pendant pieces always set aside past 4096 vertices; the build stops at a part below the depth) and spliced
+    back when no deeper. The Hall move: a segment P of its root path (drawn) and the subtree T0 below it; a maximum matching of P into its neighbours in T0 leaves the P
     vertices that alternating paths reach from the unmatched ones with fewer neighbours M in T0 than themselves (Hall's
     violator); the segment's subtree is rebuilt as the elimination tree of the order M, the rest of P, the violator, the
     rest by preorder (the path through T0 shortens), kept when no deeper. Fresh walks open as lanes. The degeneracy plus one is a lower bound; a walk at it
@@ -8991,8 +8991,10 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     if n < 1 or (E.size and (E.min() < 0 or E.max() >= n)):
         raise ValueError("n must be at least 1 and the edges' ends in 0 .. n - 1")
     _check_budget(num_steps, seed, cpu_limit)
-    E = E[E[:, 0] != E[:, 1]]
-    E = np.unique(np.sort(E, axis=1), axis=0)
+    E = np.sort(E[E[:, 0] != E[:, 1]], axis=1)
+    key = np.sort(E[:, 0] * n + E[:, 1])   # one key per edge, repeats dropped (sorted, not np.unique: 25x faster)
+    key = key[np.diff(key, prepend=-1) != 0]
+    E = np.stack([key // n, key % n], axis=1)
     off, adj = _csr(n, np.concatenate([E[:, 0], E[:, 1]]), np.concatenate([E[:, 1], E[:, 0]]))
     hs, owns = [], []
     out, ends = _td_kernel(n, off, adj)
@@ -9009,7 +9011,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         RE = loc[E[out[E[:, 0]] & out[E[:, 1]]]]
         roff, radj = _csr(len(rid), np.concatenate([RE[:, 0], RE[:, 1]]), np.concatenate([RE[:, 1], RE[:, 0]]))
         h = _lib.pfa_tdp_new(len(rid), roff, radj, int(seed), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA, TD_BANDS,
-                             0.0, 1)
+                             0.0, 1, None)
         px = np.empty(len(rid), dtype=np.int32); _lib.pfa_tdp_best(h, px); _lib.pfa_tdp_free(h)
         root = _td_levels(px)[1].tolist()
         att, deep = [-1] * len(rid), [0] * len(rid)
@@ -9021,23 +9023,22 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
                     deep[r], att[r] = lv[u], u
         lift[rid] = np.where(px >= 0, rid[px], np.array(att))
         lift = np.ascontiguousarray(lift, dtype=np.int32)
+        ld = int(_lib.pfa_tdp_check(n, off, adj, lift))
+        if ld < 1:
+            raise RuntimeError(f"the lifted kernel forest does not check ({ld})")
 
     def best(h):
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_tdp_best(h, bx), bx
 
-    def lane(k):   # a walk of seed + k * 2^32
+    def lane(k):   # a walk of seed + k * 2^32; the first from the lifted kernel forest when there is one
         h = _lib.pfa_tdp_new(n, off, adj, int(seed) + (int(k) << 32), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA,
-                             TD_BANDS, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
+                             TD_BANDS, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps),
+                             lift.ctypes.data if k == 0 and out.any() else None)
         return _lane("tdp", hs, owns, h, best, None, _lib.pfa_tdp_take if k == 0 else None)
 
     log = {}
     first = lane(0)
     lb = np.empty(5, dtype=np.int64); _lib.pfa_tdp_books(hs[0], lb); lower = max(int(lb[4]), kb["lower"])
-    if out.any():
-        ld = int(_lib.pfa_tdp_check(n, off, adj, lift))
-        if ld < 1:
-            raise RuntimeError(f"the lifted kernel forest does not check ({ld})")
-        _lib.pfa_tdp_take(hs[0], lift, ld)
     d0, x0 = best(hs[0])
     try:
         e, x = _drive((float(d0), x0, int(_lib.pfa_tdp_work(hs[0]))), first, max(1, int(num_steps) - kb["spent"]), None,
