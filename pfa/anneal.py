@@ -2634,8 +2634,9 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False):
     """run() with labels, on validated input; cpu_limit > 0 also ends it before a cycle that would end past that many
     seconds of process CPU, at the last cycle's length. chained: pair chains, joins and kicks with one factor
     (_Labels). Cycles run in lanes: a lane's first cycle starts from every variable at a value of its own (q >= n) or
-    at random values, each later one from the lane's best state with an anneal on the levels from LABEL_LEVEL up;
-    after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane starts.
+    at random values, each later one from the lane's best state (or the latest state level with it) with an anneal on
+    the levels from LABEL_LEVEL up; after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane
+    starts.
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time()
@@ -2661,6 +2662,8 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False):
         if lane is None or e < lane_low - 1e-9 * abs(lane_low):
             lane, lane_low, stall = x, e, 0
         else:
+            if e <= lane_low + 1e-9 * abs(lane_low):   # level: the lane's next cycle starts from it (plateau drift)
+                lane = x
             stall += 1
             if LABEL_STALL and stall >= LABEL_STALL:
                 lane, lane_low, stall = None, np.inf, 0
