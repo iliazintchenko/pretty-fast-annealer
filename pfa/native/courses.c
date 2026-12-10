@@ -9,12 +9,13 @@
 // a walk whose first cycle ended without a feasible timetable prices moves by the hard terms alone until it finds one
 // (the decision form: it crosses the soft terms freely). Students (sectioned before the walk) give each pair of
 // classes a count; the pair costs it when the two overlap or their gap is shorter than the travel between their rooms.
-// With the students given, a student also moves from a class to a sibling (same subpart and parent, none of his
-// classes its child; a full one in exchange with one of its students), priced by their pairs; the share of these
-// moves follows their energy fall per work against the class moves'. Placing and lifting a class update every term, so
+// With the students given, a student also moves from a class to a sibling (same subpart and parent; a full one in
+// exchange with one of its students), his classes under it to their counterparts under the sibling, priced by their
+// pairs; the share of these moves follows their energy fall per work against the class moves'. Placing and lifting a class update every term, so
 // a move is applied, priced by the energy it leaves and undone when refused. The walk anneals over a class's time (its
 // room kept when free, else its free room of least penalty) or its room, the classes in its way there moved to free
-// rooms at their times (or the one in its way to its old place); insert-and-eject places the unassigned (the place
+// rooms at their times (or the one in its way to its old place), or a class with the members of a Same* distribution
+// its time would violate; insert-and-eject places the unassigned (the place
 // with the fewest classes in the way, which leave, tabu there for a while). The walk, its cycles and fold are
 // timetabling.c's. pfa_cs_*().
 #include <stdlib.h>
@@ -24,8 +25,8 @@
 
 #define CS_U 1000000L   // the weight of an unassigned class
 #define CS_H 10000L     // the weight of a hard distribution's violation
-#define CS_NOMOVE (-(1L << 40))   // a student move refused: a class of his is the moved one's child
 #define CS_BUMP 4096    // moves between raises of the broken hard distributions' weights
+#define CS_GROUP 0.1    // the share of class moves that move a class with the members of one of its Same* distributions
 
 enum { D_SAMESTART, D_SAMETIME, D_DIFFTIME, D_SAMEDAYS, D_DIFFDAYS, D_SAMEWEEKS, D_DIFFWEEKS, D_OVERLAP, D_NOTOVERLAP,
        D_SAMEROOM, D_DIFFROOM, D_SAMEATT, D_PREC, D_WORKDAY, D_MINGAP, D_MAXDAYS, D_MAXDAYLOAD, D_MAXBREAKS, D_MAXBLOCK };
@@ -39,7 +40,10 @@ typedef struct {
     int **aj, **aw, *an, *acap;          // student pairs: per class the other classes and their counts
     int ns, *scl, *bscl, *cnt;           // students: the class of each slot (stoff: CSR), at the best; students per class
     int **sl, *sln, *slcap, *spos, *sst; // the slots of each class, a slot's place there, its student
-    const int *stoff, *gid, *goff, *gmem, *par, *lim;   // a class's sibling group, the groups' classes, parents, seats
+    const int *stoff, *gid, *goff, *gmem, *par, *lim, *sub;   // a class's sibling group, the groups' classes, parents,
+                                                               // seats, subpart
+    int *choff, *ch;                     // each class's children
+    int *pk, *pc, *sc, pcap;             // a student move's planned (slot, class) pairs; a student's classes
     double smix; long sgain, swork, cgain, cwork;       // the student moves' share; energy falls and work per kind
     long wt, wr, wd, ws;
     int *cdoff, *cd, *cdpos;             // constraints of each class and its place in them
@@ -49,6 +53,7 @@ typedef struct {
     long *dval, *hw;                     // a constraint's present violations (pairs, or the group's count); a hard one's weight
     long obj, hard, nhard;               // the objective, hard violations weighted and counted
     int *buf; int bufn;                  // intervals for blocks
+    int *gj, *gt, *gr;                   // a group move's members, their new times and old rooms
 } CS;
 
 static inline long cs_energy(const CS *S) { return S->obj + CS_H * S->nhard + CS_U * S->c.nun; }
@@ -268,46 +273,75 @@ static void cs_reslot(CS *S, int s, int k, int b) {
     cs_slot(S, b, k);
 }
 
-// a drawn student's class to a drawn sibling, priced by the student's conflicts there against those it leaves
-// student s's conflicts with slot k in b less those in its present class; CS_NOMOVE when a class of his is its child
-static long cs_sdelta(CS *S, int s, int k, int b) {
-    int a = S->scl[k], ta = S->ct[a], tb = S->ct[b], ra = cs_room(S, a), rb = cs_room(S, b);
-    long d = 0;
-    for (int x = S->stoff[s]; x < S->stoff[s + 1]; x++) {
-        int j = S->scl[x], tj = S->ct[j];
-        if (x == k) continue;
-        if (S->par[j] == a) return CS_NOMOVE;
-        if (tj < 0) continue;
-        int rj = cs_room(S, j);
-        if (ta >= 0) d -= cs_viol(S, D_SAMEATT, ta, ra, tj, rj, 0, 0, 0);
-        if (tb >= 0) d += cs_viol(S, D_SAMEATT, tb, rb, tj, rj, 0, 0, 0);
+// the classes of student s's slots taking the planned classes Pc[h] at slots Pk[h], h in [h0, h1), into S->sc; their
+// conflicts
+static long cs_scost(CS *S, int s, int h0, int h1) {
+    int k0 = S->stoff[s], m = S->stoff[s + 1] - k0;
+    long v = 0;
+    for (int x = 0; x < m; x++) S->sc[x] = S->scl[k0 + x];
+    for (int h = h0; h < h1; h++) S->sc[S->pk[h] - k0] = S->pc[h];
+    for (int x = 0; x < m; x++) {
+        int a = S->sc[x], ta = S->ct[a];
+        if (ta < 0) continue;
+        for (int y = x + 1; y < m; y++) {
+            int b = S->sc[y], tb = S->ct[b];
+            if (tb >= 0) v += cs_viol(S, D_SAMEATT, ta, cs_room(S, a), tb, cs_room(S, b), 0, 0, 0);
+        }
     }
-    S->c.work += S->stoff[s + 1] - S->stoff[s];
-    return d;
+    S->c.work += 1 + m * m / 2;
+    return v;
+}
+
+// student s's slot k to class b planned from S->pk[*np], and each slot of his under a moved class to that class's
+// child of the same subpart with a seat left, the one in fewest conflicts with his classes; 0 when one has none
+static int cs_carry(CS *S, int s, int k, int b, int *np) {
+    int h0 = *np, k0 = S->stoff[s], k1 = S->stoff[s + 1];
+    S->pk[*np] = k; S->pc[(*np)++] = b;
+    for (int h = h0; h < *np; h++) {
+        int a = S->scl[S->pk[h]], nb = S->pc[h];
+        for (int x = k0; x < k1; x++) {
+            int j = S->scl[x], best = -1; long bv = 0;
+            if (S->par[j] != a) continue;
+            for (int y = S->choff[nb]; y < S->choff[nb + 1]; y++) {
+                int c = S->ch[y], tc = S->ct[c];
+                if (S->sub[c] != S->sub[j] || S->cnt[c] >= S->lim[c]) continue;
+                long v = rng_below(&S->c.rng, 64);
+                for (int z = k0; z < k1; z++) {
+                    int o = S->scl[z], to = S->ct[o];
+                    if (z != x && tc >= 0 && to >= 0) v += 64 * cs_viol(S, D_SAMEATT, tc, cs_room(S, c), to, cs_room(S, o), 0, 0, 0);
+                }
+                S->c.work += k1 - k0;
+                if (best < 0 || v < bv) { best = c; bv = v; }
+            }
+            if (best < 0 || *np == S->pcap) return 0;
+            S->pk[*np] = x; S->pc[(*np)++] = best;
+        }
+    }
+    return 1;
 }
 
 // a drawn student's class to a drawn sibling with a seat left, or, the sibling full, in exchange with a drawn student
-// of it; priced by their conflicts there against those they leave
+// of it; each carries his classes under the moved one to their counterparts under the new one; priced by their
+// conflicts after against before
 static void cs_student(CS *S) {
     int s = rng_below(&S->c.rng, S->ns), k0 = S->stoff[s], k1 = S->stoff[s + 1];
     if (k1 == k0) return;
     int k = k0 + rng_below(&S->c.rng, k1 - k0), a = S->scl[k], g = S->gid[a], gn = S->goff[g + 1] - S->goff[g];
     if (gn < 2) return;
-    int b = S->gmem[S->goff[g] + rng_below(&S->c.rng, gn)], k2 = -1, t = -1;
-    if (b == a) return;
-    long d = cs_sdelta(S, s, k, b);
-    if (d == CS_NOMOVE) return;
+    int b = S->gmem[S->goff[g] + rng_below(&S->c.rng, gn)], t = -1, np = 0, n1;
+    if (b == a || !cs_carry(S, s, k, b, &np)) return;
+    long d = cs_scost(S, s, 0, np) - cs_scost(S, s, 0, 0);
+    n1 = np;
     if (S->cnt[b] >= S->lim[b]) {
         if (S->sln[b] == 0) return;
-        k2 = S->sl[b][rng_below(&S->c.rng, S->sln[b])]; t = S->sst[k2];
-        long d2 = cs_sdelta(S, t, k2, a);
-        if (d2 == CS_NOMOVE) return;
-        d += d2;
+        int k2 = S->sl[b][rng_below(&S->c.rng, S->sln[b])];
+        t = S->sst[k2];
+        if (!cs_carry(S, t, k2, a, &np)) return;
+        d += cs_scost(S, t, n1, np) - cs_scost(S, t, 0, 0);
     }
     d *= S->ws;
     if (!tc_accept(&S->c, d)) return;
-    cs_reslot(S, s, k, b);
-    if (k2 >= 0) cs_reslot(S, t, k2, a);
+    for (int h = 0; h < np; h++) cs_reslot(S, h < n1 ? s : t, S->pk[h], S->pc[h]);
     S->obj += d; S->c.accepted++;
     if (d < 0) S->sgain -= d;
     cs_keep(S);
@@ -375,12 +409,56 @@ static int cs_roomopt(const CS *S, int j, int q) {
     return -1;
 }
 
+// room option r of i at time t when free, else i's free room of least penalty; -1 when none, i listing no room -2
+static int cs_keeproom(CS *S, int i, int t, int r) {
+    return r >= 0 && cs_fits(S, i, t, r, -1) ? r : cs_freeroom(S, i, t);
+}
+
+// i to a drawn time, or kept, with the members of a drawn SameStart, SameTime, SameDays or SameWeeks of its that the
+// time would violate, each to a drawn time of its that does not; rooms kept when free, else the free room of least
+// penalty. 0 when i has none of these.
+static int cs_gmove(CS *S, int i) {
+    int c = -1, nc = 0;
+    for (int k = S->cdoff[i]; k < S->cdoff[i + 1]; k++) {
+        int ty = S->dtype[S->cd[k]];
+        if ((ty == D_SAMESTART || ty == D_SAMETIME || ty == D_SAMEDAYS || ty == D_SAMEWEEKS) && rng_below(&S->c.rng, ++nc) == 0)
+            c = S->cd[k];
+    }
+    if (c < 0) return 0;
+    int ty = S->dtype[c], t = S->ct[i], r = S->cr[i], nt = S->toff[i + 1] - S->toff[i], ng = 0;
+    int t2 = rng_below(&S->c.rng, 2) ? t : S->toff[i] + rng_below(&S->c.rng, nt);
+    const int *M = S->dmem + S->doff[c]; int nm = S->doff[c + 1] - S->doff[c];
+    int dec = cs_dec(S); long e0 = cs_price(S, dec);
+    S->c.nlog = 0;
+    tc_lift_log(&S->c, i);
+    for (int x = 0; x < nm; x++) {
+        int j = M[x], b = S->ct[j], nb = 0, bt = -1;
+        if (j == i || b < 0 || !cs_viol(S, ty, t2, -1, b, -1, 0, 0, 0)) continue;
+        for (b = S->toff[j]; b < S->toff[j + 1]; b++)
+            if (!cs_viol(S, ty, t2, -1, b, -1, 0, 0, 0) && rng_below(&S->c.rng, ++nb) == 0) bt = b;
+        S->c.work += S->toff[j + 1] - S->toff[j];
+        if (bt < 0) { tc_undo(&S->c); return 1; }
+        S->gj[ng] = j; S->gt[ng] = bt; S->gr[ng++] = S->cr[j];
+        tc_lift_log(&S->c, j);
+    }
+    if (ng == 0 && t2 == t) { tc_undo(&S->c); return 1; }
+    for (int x = -1; x < ng; x++) {
+        int j = x < 0 ? i : S->gj[x], tj = x < 0 ? t2 : S->gt[x], rj = cs_keeproom(S, j, tj, x < 0 ? r : S->gr[x]);
+        if (rj == -1) { tc_undo(&S->c); return 1; }
+        tc_put_log(&S->c, j, tj, rj < 0 ? -1 : rj);
+    }
+    if (tc_accept(&S->c, cs_price(S, dec) - e0)) { S->c.accepted++; cs_keep(S); }
+    else tc_undo(&S->c);
+    return 1;
+}
+
 // a class to a drawn time (its room kept when free, else the free room of least penalty) or a drawn room; when none is
-// free, the classes in its way in that room move to free rooms at their times, or the one in its way to its old place
+// free, the classes in its way in that room move to free rooms at their times, or the one in its way to its old place;
+// at share CS_GROUP the group move
 static void cs_move(void *h) {
     CS *S = h;
     int i = rng_below(&S->c.rng, S->n);
-    if (S->ct[i] < 0) return;
+    if (S->ct[i] < 0 || (rng_unit(&S->c.rng) < CS_GROUP && cs_gmove(S, i))) return;
     int nt = S->toff[i + 1] - S->toff[i], nr = S->roff[i + 1] - S->roff[i], t = S->ct[i], r = S->cr[i];
     int t2 = t, r2 = r;
     if (nr < 2 || (nt > 1 && rng_below(&S->c.rng, 2))) {
@@ -535,7 +613,7 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
                  const uint64_t *uw, const int *ud, const int *us, const int *ul, const int *trav, int m, const int *dtype,
                  const int *dreq, const int *dpen, const int *dp1, const int *dp2, const int *doff, const int *dmem,
                  const int *soff, const int *sj, const int *sw, const int *wts, int ns, const int *stoff, const int *scl,
-                 const int *gid, const int *goff, const int *gmem, const int *par, const int *lim, uint64_t seed,
+                 const int *gid, const int *goff, const int *gmem, const int *par, const int *lim, const int *sub, uint64_t seed,
                  double T0, double T1, double TR, double mix, long cycle) {
     CS *S = calloc(1, sizeof(CS));
     S->n = n; S->R = R; S->W = W; S->D = D;
@@ -549,7 +627,15 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
         S->aj[i] = malloc(sizeof(int) * S->acap[i]); S->aw[i] = malloc(sizeof(int) * S->acap[i]);
         memcpy(S->aj[i], sj + soff[i], sizeof(int) * d); memcpy(S->aw[i], sw + soff[i], sizeof(int) * d);
     }
-    S->ns = ns; S->stoff = stoff; S->gid = gid; S->goff = goff; S->gmem = gmem; S->par = par; S->lim = lim;
+    S->ns = ns; S->stoff = stoff; S->gid = gid; S->goff = goff; S->gmem = gmem; S->par = par; S->lim = lim; S->sub = sub;
+    S->choff = calloc(n + 2, sizeof(int)); S->ch = malloc(sizeof(int) * (n + 1));
+    for (int i = 0; i < n; i++) if (par[i] >= 0) S->choff[par[i] + 2]++;
+    for (int i = 0; i < n; i++) S->choff[i + 2] += S->choff[i + 1];
+    for (int i = 0; i < n; i++) if (par[i] >= 0) S->ch[S->choff[par[i] + 1]++] = i;
+    S->pcap = 1;
+    for (int x = 0; x < ns; x++) if (stoff[x + 1] - stoff[x] > S->pcap) S->pcap = stoff[x + 1] - stoff[x];
+    S->sc = malloc(sizeof(int) * S->pcap); S->pcap *= 2;
+    S->pk = malloc(sizeof(int) * S->pcap); S->pc = malloc(sizeof(int) * S->pcap);
     S->scl = malloc(sizeof(int) * (stoff[ns] + 1)); S->bscl = malloc(sizeof(int) * (stoff[ns] + 1)); S->cnt = calloc(n, sizeof(int));
     memcpy(S->scl, scl, sizeof(int) * stoff[ns]); memcpy(S->bscl, scl, sizeof(int) * stoff[ns]);
     for (int k = 0; k < stoff[ns]; k++) S->cnt[scl[k]]++;
@@ -582,6 +668,7 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
     S->dval = calloc(m + 1, sizeof(long)); S->hw = malloc(sizeof(long) * (m + 1));
     for (int c = 0; c < m; c++) S->hw[c] = 1;
     S->ct = malloc(sizeof(int) * n); S->cr = malloc(sizeof(int) * n);
+    S->gj = malloc(sizeof(int) * n); S->gt = malloc(sizeof(int) * n); S->gr = malloc(sizeof(int) * n);
     tc_items(&S->c, n, S->ct, S->cr, S->maxt);
     // the greedy start: classes with the fewest times first, each at its place of least energy
     int *ord = malloc(sizeof(int) * n);
@@ -602,11 +689,12 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
 void pfa_cs_free(void *h) {
     CS *S = h;
     free(S->cdoff); free(S->cd); free(S->cdpos); free(S->rmoff); free(S->rm); free(S->rmn); free(S->rmpos); free(S->dval); free(S->hw);
-    free(S->ct); free(S->cr); free(S->buf);
+    free(S->ct); free(S->cr); free(S->buf); free(S->gj); free(S->gt); free(S->gr);
     for (int i = 0; i < S->n; i++) { free(S->aj[i]); free(S->aw[i]); }
     free(S->aj); free(S->aw); free(S->an); free(S->acap); free(S->scl); free(S->bscl); free(S->cnt);
     for (int i = 0; i < S->n; i++) free(S->sl[i]);
     free(S->sl); free(S->sln); free(S->slcap); free(S->spos); free(S->sst);
+    free(S->choff); free(S->ch); free(S->pk); free(S->pc); free(S->sc);
     tc_free(&S->c); free(S);
 }
 
