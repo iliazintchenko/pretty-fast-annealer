@@ -637,10 +637,11 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
 // 2^k vertices (k uniform in [kmin, kmax]) grown by breadth-first search from a root outside I, kept bipartite: with
 // alt, its sides are I and the rest (a vertex outside I enters with all its neighbours in I, when none of its
 // neighbours outside I is in R); else any two-colouring as it grows. The vertices of R with no neighbour in I outside R
-// are re-solved exactly (a maximum weight independent set of the bipartite rest, by a minimum cut) with the rest fixed,
-// never to a lighter set. With the queue, the roots are first the neighbours of vertices a gain changed (random roots
-// when it is empty); with the kick, an empty queue undoes the last kick if the set lost weight since it, then forces a
-// random vertex outside I in (wregion_step). Resumable as the exchange; its state is a cover (the complement of I).
+// (with alt, all of R) are re-solved exactly (a maximum weight independent set of the bipartite rest, by a minimum cut;
+// with alt and at most WREG_ENUM vertices outside I, by enumeration) with the rest fixed, never to a lighter set. With
+// the queue, the roots are first the neighbours of vertices a gain changed (random roots when it is empty); with the
+// kick, an empty queue undoes the last kick if the set lost weight since it, then forces a random vertex outside I in
+// (wregion_step). Resumable as the exchange; its state is a cover (the complement of I).
 typedef struct {
     int V, *off, *nbr, kmin, kmax, alt;
     const int64_t *vw;
@@ -690,7 +691,46 @@ void *pfa_wregion_open(int V, int E, const int *eu, const int *ev, const int64_t
 }
 
 #define WREG_DRAWS 8
+#define WREG_ENUM 6
 static void wregion_solve(WReg *G);
+
+// The apply of a region's new set: each changed vertex journalled under a kick; on a gain its neighbours queued.
+static void wreg_set(WReg *G, int y, char v, int gain) {
+    if (G->kicked) wreg_note(G, y);
+    G->in[y] = v;
+    if (G->dq && gain) for (int j = G->off[y]; j < G->off[y + 1]; j++) wreg_push(G, G->nbr[j]);
+}
+
+// A region of the alt form with o <= WREG_ENUM vertices outside I (R's first n vertices; each entered with all its
+// neighbours in I, and none is adjacent to another): its heaviest set by enumeration. A subset S of them takes the place
+// of its neighbours in I; each vertex of I in R gets the mask of its neighbours among them, cw[mask] its weight summed,
+// and the subset sums of cw give, for each S, the weight of I in R that no vertex of S touches. Kept on a gain only.
+static void wregion_enum(WReg *G, int n, uint64_t trav) {
+    int o = 0;
+    int64_t cw[1 << WREG_ENUM] = {0}, sw[1 << WREG_ENUM], old = 0;
+    for (int t = 0; t < n; t++) { int y = G->R[t]; if (G->in[y]) { G->loc[y] = 0; old += G->vw[y]; } else G->q[o++] = y; }
+    for (int i = 0; i < o; i++) {
+        int y = G->q[i];
+        for (int j = G->off[y]; j < G->off[y + 1]; j++) { int z = G->nbr[j]; trav++; if (G->in[z]) G->loc[z] |= 1 << i; }
+    }
+    for (int t = 0; t < n; t++) { int x = G->R[t]; if (G->in[x]) cw[G->loc[x]] += G->vw[x]; }
+    int full = (1 << o) - 1, bs = 0; int64_t bg = 0;
+    for (int i = 0; i < o; i++) for (int m = 0; m <= full; m++) if (m >> i & 1) cw[m] += cw[m ^ (1 << i)];
+    sw[0] = 0;
+    for (int m = 1; m <= full; m++) {
+        sw[m] = sw[m & (m - 1)] + G->vw[G->q[__builtin_ctz(m)]];
+        int64_t g = sw[m] + cw[full ^ m] - old;
+        if (g > bg) { bg = g; bs = m; }
+    }
+    if (bs) {
+        for (int t = 0; t < n; t++) { int x = G->R[t]; if (G->in[x] && (G->loc[x] & bs)) wreg_set(G, x, 0, 1); }
+        for (int i = 0; i < o; i++) if (bs >> i & 1) wreg_set(G, G->q[i], 1, 1);
+        G->cur += bg; G->gains++;
+    }
+    G->steps++;
+    G->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)n * 8 * MEM_LINE + ((uint64_t)o << o) * MEM_SEQ;
+}
+
 // One step: a region solve; with the kick, when the queue is empty, instead: the last kick undone (from the journal)
 // if the set is lighter than before it, then a random vertex outside I forced in, its neighbours in I out, and their
 // neighbours and its own queued.
@@ -743,6 +783,11 @@ static void wregion_solve(WReg *G) {
         }
     }
     #undef WREG_ADD
+    if (G->alt) {
+        int o = 0;
+        for (int t = 0; t < n; t++) o += !G->in[G->R[t]];
+        if (o <= WREG_ENUM) { wregion_enum(G, n, trav); return; }
+    }
     if (!G->alt) G->mark[r] = s, G->col[r] = 0, G->loc[r] = n, G->R[n++] = r;
     while (!G->alt && qh < n && n < cap) {   // grow: R doubles as the queue
         int x = G->R[qh++];
@@ -760,7 +805,7 @@ static void wregion_solve(WReg *G) {
     for (int t = 0; t < n; t++) {
         int y = G->R[t], ok = 1;
         if (G->in[y]) old += G->vw[y];
-        else for (int j = G->off[y]; j < G->off[y + 1] && ok; j++) { int z = G->nbr[j]; trav++; ok = !(G->in[z] && G->mark[z] != s); }
+        else if (!G->alt) for (int j = G->off[y]; j < G->off[y + 1] && ok; j++) { int z = G->nbr[j]; trav++; ok = !(G->in[z] && G->mark[z] != s); }
         G->loc[y] = ok ? m : -1;
         if (ok) { G->q[m] = y; G->lside[m] = G->col[y] ? 2 : 1; G->lw[m] = G->vw[y]; m++; ne += G->off[y + 1] - G->off[y]; }
     }
@@ -775,13 +820,8 @@ static void wregion_solve(WReg *G) {
     int64_t nw = 0;
     for (int i = 0; i < m; i++) nw += G->lin[i] ? G->vw[G->q[i]] : 0;
     if (nw >= old) {   // never lighter: R's set replaced by the free part's
-        for (int i = 0; i < m; i++) {   // R outside the free part holds no vertex of I; with the queue, on a gain the
-            int y = G->q[i];            // neighbours of each changed vertex become roots
-            if (G->in[y] == G->lin[i]) continue;
-            if (G->kicked) wreg_note(G, y);
-            G->in[y] = G->lin[i];
-            if (G->dq && nw > old) for (int j = G->off[y]; j < G->off[y + 1]; j++) wreg_push(G, G->nbr[j]);
-        }
+        for (int i = 0; i < m; i++)   // R outside the free part holds no vertex of I
+            if (G->in[G->q[i]] != G->lin[i]) wreg_set(G, G->q[i], G->lin[i], nw > old);
         G->cur += nw - old;
         if (nw > old) G->gains++;
     }
