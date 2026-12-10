@@ -9,7 +9,8 @@
 // both bests hold (after each part of the run's best below the walk's record is taken), completes them by the greedy under the walk's
 // present row weights, drops columns whose rows are all covered twice, and goes on from that cover. The walk reaches a new state
 // (a fold's or a take's) column by column from where it is, and the greedy reads only the uncovered rows' columns, so the move
-// costs what the two states differ by. Work is counted in common.c's units (scs_* count their own).
+// costs what the two states differ by. Each part lists its columns changed since its record, so a record or a rest costs what
+// changed, not the part's size. Work is counted in common.c's units (scs_* count their own).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,20 +28,26 @@ typedef struct {
 
 #define DOM_REST 64     // a part whose steps since then reach this many per column goes back to its record
 
-static void dom_part(Dom *D, int c) {   // part c into the best when covered below its record
+static void dom_clean(Dom *D, int c) {   // part c's list emptied (its columns as in its record)
+    Scs *S = &D->S;
+    for (int j = S->dhead[c], k; j >= 0; j = k) { k = S->dnext[j]; S->dnext[j] = -2; S->work += MEM_LINE; }
+    S->dhead[c] = -1;
+}
+
+static void dom_part(Dom *D, int c) {   // part c into the best when covered below its record: its changed columns copied
     Scs *S = &D->S;
     S->work += 2 * MEM_LINE;
     if (S->punc[c] || S->pcnt[c] >= D->pbest[c]) return;
-    for (long q = D->poff[c]; q < D->poff[c + 1]; q++) { int j = D->pcol[q]; D->best[j] = S->inc[j]; }
-    S->work += (uint64_t)(D->poff[c + 1] - D->poff[c]) * (MEM_SEQ + 2 * MEM_LINE);
+    for (int j = S->dhead[c]; j >= 0; j = S->dnext[j]) { D->best[j] = S->inc[j]; S->work += 2 * MEM_LINE; }
+    dom_clean(D, c);
     D->bsize += S->pcnt[c] - D->pbest[c]; D->pbest[c] = S->pcnt[c]; D->pidle[c] = 0;
 }
 
-static void dom_rest(Dom *D, int c) {   // part c back to its record's columns
+static void dom_rest(Dom *D, int c) {   // part c back to its record's columns: its changed columns reverted
     Scs *S = &D->S;
-    for (long q = D->poff[c]; q < D->poff[c + 1]; q++) { int j = D->pcol[q]; if (S->inc[j] && !D->best[j]) scs_remove(S, j); }
-    for (long q = D->poff[c]; q < D->poff[c + 1]; q++) { int j = D->pcol[q]; if (!S->inc[j] && D->best[j]) scs_add(S, j); }
-    S->work += (uint64_t)(D->poff[c + 1] - D->poff[c]) * (2 * MEM_SEQ + 4 * MEM_LINE);
+    for (int j = S->dhead[c]; j >= 0; j = S->dnext[j]) { if (S->inc[j] && !D->best[j]) scs_remove(S, j); }
+    for (int j = S->dhead[c]; j >= 0; j = S->dnext[j]) { if (!S->inc[j] && D->best[j]) scs_add(S, j); S->work += 2 * MEM_LINE; }
+    dom_clean(D, c);
     if (S->tabu >= 0 && S->cpart[S->tabu] == c) S->tabu = -1;
     if (S->tabu_add >= 0 && S->cpart[S->tabu_add] == c) S->tabu_add = -1;
     D->pidle[c] = 0; D->rests++;
@@ -66,9 +73,10 @@ static void dom_trim(Scs *S) {   // columns whose leaving uncovers no row leave,
     while (S->nc > 1 && S->sc[S->heap[0]] == 0) scs_remove(S, S->heap[0]);
 }
 
-void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed) {
+// The walk on the kernel, from the greedy (cut at process CPU time cpu_end > 0: each row then left takes its first column).
+void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, double cpu_end) {
     Dom *D = calloc(1, sizeof(Dom)); Scs *S = &D->S;
-    S->m = m; S->n = n;
+    S->m = m; S->n = n; S->cpu_end = cpu_end;
     S->roff = calloc(m + 1, sizeof(long)); S->coff = calloc(n + 1, sizeof(long));
     S->rcol = malloc((nnz ? nnz : 1) * sizeof(int)); S->crow = malloc((nnz ? nnz : 1) * sizeof(int));
     for (long e = 0; e < nnz; e++) { S->roff[ri[e] + 1]++; S->coff[cj[e] + 1]++; }
@@ -80,7 +88,7 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
     free(fr); free(fc);
     S->work += (uint64_t)nnz * (4 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)(m + n) * (3 * MEM_SEQ8);
     S->inc = calloc(n, sizeof(int)); S->cnt = calloc(m, sizeof(int)); S->csum = calloc(m, sizeof(int64_t));
-    S->sc = calloc(n, sizeof(int64_t)); S->conf = malloc(n * sizeof(int));
+    S->sc = calloc(n, sizeof(int64_t));
     S->w = malloc((m ? m : 1) * sizeof(int64_t));
     for (int i = 0; i < m; i++) S->w[i] = SCS_W0;
     S->ts = calloc(n, sizeof(long)); S->ulist = malloc((m ? m : 1) * sizeof(int)); S->upos = malloc((m ? m : 1) * sizeof(int));
@@ -89,7 +97,7 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
     for (int i = 0; i < m; i++) if (S->roff[i + 1] - S->roff[i] > maxrow) maxrow = (int)(S->roff[i + 1] - S->roff[i]);
     S->rmark = calloc(n ? n : 1, sizeof(long)); S->ramt = calloc(n ? n : 1, sizeof(int64_t)); S->rlist = malloc((n ? n : 1) * sizeof(int));
     S->cand = malloc((size_t)maxrow * sizeof(int)); S->fr = malloc((2 * JSCAN + 2) * sizeof(int));
-    for (int j = 0; j < n; j++) S->conf[j] = 1;
+    scs_conf_init(S);
     S->tabu = -1; S->tabu_add = -1;
     S->rng = (seed << 1) | 1;
     D->best = calloc(n, sizeof(int));
@@ -117,6 +125,9 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
     for (int j = 0; j < n; j++) D->pcol[at[S->cpart[j]]++] = j;
     free(at);
     S->punc = calloc(D->np, sizeof(long)); S->pcnt = calloc(D->np, sizeof(long)); D->pidle = calloc(D->np, sizeof(long));
+    S->dnext = malloc(n * sizeof(int)); S->dhead = malloc((D->np ? D->np : 1) * sizeof(int));   // every column on its part's list
+    for (int c = 0; c < D->np; c++) S->dhead[c] = -1;
+    for (int j = n - 1; j >= 0; j--) { S->dnext[j] = S->dhead[S->cpart[j]]; S->dhead[S->cpart[j]] = j; }
     D->pbest = malloc(D->np * sizeof(long));
     for (int c = 0; c < D->np; c++) D->pbest[c] = D->poff[c + 1] - D->poff[c] + 1;
     D->bsize = (long)n + D->np;
@@ -125,6 +136,32 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
     scs_greedy(S);
     dom_trim(S);
     dom_record(D);
+    return D;
+}
+
+static void *dom_dup(const void *p, size_t k) { void *q = malloc(k ? k : 1); memcpy(q, p, k); return q; }
+
+// A copy of walk h with its rng drawn afresh from seed (equal to pfa_dom_new on h's kernel with that seed, when h has not walked).
+void *pfa_dom_copy(void *h, uint64_t seed) {
+    const Dom *A = h; const Scs *T = &A->S;
+    size_t m = (size_t)T->m, n = (size_t)T->n, np = (size_t)A->np, nnz = (size_t)T->roff[m], maxrow = 1;
+    for (size_t i = 0; i < m; i++) if ((size_t)(T->roff[i + 1] - T->roff[i]) > maxrow) maxrow = (size_t)(T->roff[i + 1] - T->roff[i]);
+    Dom *D = malloc(sizeof(Dom)); *D = *A; Scs *S = &D->S;
+    S->roff = dom_dup(T->roff, (m + 1) * sizeof(long)); S->coff = dom_dup(T->coff, (n + 1) * sizeof(long));
+    S->rcol = dom_dup(T->rcol, nnz * sizeof(int)); S->crow = dom_dup(T->crow, nnz * sizeof(int));
+    S->inc = dom_dup(T->inc, n * sizeof(int)); S->cnt = dom_dup(T->cnt, m * sizeof(int)); S->csum = dom_dup(T->csum, m * sizeof(int64_t));
+    S->sc = dom_dup(T->sc, n * sizeof(int64_t)); S->w = dom_dup(T->w, m * sizeof(int64_t));
+    S->rtouch = dom_dup(T->rtouch, m * sizeof(long)); S->crem = dom_dup(T->crem, n * sizeof(long)); S->ts = dom_dup(T->ts, n * sizeof(long));
+    S->ulist = dom_dup(T->ulist, m * sizeof(int)); S->upos = dom_dup(T->upos, m * sizeof(int));
+    S->heap = dom_dup(T->heap, n * sizeof(int)); S->hpos = dom_dup(T->hpos, n * sizeof(int));
+    S->rmark = dom_dup(T->rmark, n * sizeof(long)); S->ramt = dom_dup(T->ramt, n * sizeof(int64_t)); S->rlist = dom_dup(T->rlist, n * sizeof(int));
+    S->cand = dom_dup(T->cand, maxrow * sizeof(int)); S->fr = dom_dup(T->fr, (2 * JSCAN + 2) * sizeof(int));
+    S->cpart = dom_dup(T->cpart, n * sizeof(int)); S->rpart = dom_dup(T->rpart, m * sizeof(int));
+    S->punc = dom_dup(T->punc, np * sizeof(long)); S->pcnt = dom_dup(T->pcnt, np * sizeof(long));
+    S->dnext = dom_dup(T->dnext, n * sizeof(int)); S->dhead = dom_dup(T->dhead, np * sizeof(int));
+    D->best = dom_dup(A->best, n * sizeof(int)); D->pbest = dom_dup(A->pbest, np * sizeof(long));
+    D->poff = dom_dup(A->poff, (np + 1) * sizeof(long)); D->pcol = dom_dup(A->pcol, n * sizeof(int)); D->pidle = dom_dup(A->pidle, np * sizeof(long));
+    S->rng = (seed << 1) | 1;
     return D;
 }
 
@@ -191,12 +228,12 @@ int pfa_dom_fold(void *h, const int *x) {
     for (int c = 0; c < D->np; c++) {
         long k = 0;
         for (long q = D->poff[c]; q < D->poff[c + 1]; q++) k += x[D->pcol[q]] != 0;
-        if (k < D->pbest[c]) {
-            for (long q = D->poff[c]; q < D->poff[c + 1]; q++) { int j = D->pcol[q]; D->best[j] = x[j] != 0; }
+        if (k < D->pbest[c]) {   // the part's columns where the record now differs from the walk go onto its list
+            for (long q = D->poff[c]; q < D->poff[c + 1]; q++) { int j = D->pcol[q]; D->best[j] = x[j] != 0; if (D->best[j] != S->inc[j]) scs_dirty(S, j); }
             D->bsize += k - D->pbest[c]; D->pbest[c] = k;
         }
     }
-    S->work += (uint64_t)S->n * (MEM_SEQ + 2 * MEM_LINE);
+    S->work += (uint64_t)S->n * (MEM_SEQ + 3 * MEM_LINE);
     for (int j = 0; j < S->n && !differ; j++) differ = (D->best[j] != 0) != (x[j] != 0);
     S->work += (uint64_t)S->n * (2 * MEM_SEQ);
     if (!differ) return D->bsize < b0;
@@ -218,7 +255,7 @@ int pfa_dom_take(void *h, const int *x, long s) {
 }
 
 long pfa_dom_work(void *h) { return (long)((Dom *)h)->S.work; }
-long pfa_dom_best(void *h, int *out) { Dom *D = h; memcpy(out, D->best, sizeof(int) * D->S.n); return D->bsize; }
+long pfa_dom_best(void *h, int *out) { Dom *D = h; if (out) memcpy(out, D->best, sizeof(int) * D->S.n); return D->bsize; }   // out NULL: the size
 void pfa_dom_books(void *h, int64_t *out) {   // steps, bumps, drops, fallback steps, folds, fold falls, takes, work, part drops, rests
     Dom *D = h; Scs *S = &D->S;
     out[0] = S->step; out[1] = S->bumps; out[2] = S->drops; out[3] = S->ccfall;
@@ -227,8 +264,8 @@ void pfa_dom_books(void *h, int64_t *out) {   // steps, bumps, drops, fallback s
 void pfa_dom_free(void *h) {
     Dom *D = h; Scs *S = &D->S;
     free(S->roff); free(S->coff); free(S->rcol); free(S->crow); free(S->inc); free(S->cnt); free(S->csum); free(S->sc); free(S->w);
-    free(S->conf); free(S->ts); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
+    free(S->rtouch); free(S->crem); free(S->ts); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
     free(S->rmark); free(S->ramt); free(S->rlist); free(S->cand); free(S->fr);
-    free(S->rpart); free(S->cpart); free(S->punc); free(S->pcnt);
+    free(S->rpart); free(S->cpart); free(S->punc); free(S->pcnt); free(S->dnext); free(S->dhead);
     free(D->best); free(D->pbest); free(D->pidle); free(D->poff); free(D->pcol); free(D);
 }

@@ -75,9 +75,9 @@ void *pfa_pcen_new(int n, int m, const int *R, const int *ordU, const int *ordF,
     S->m = m; S->n = n;
     S->roff = calloc(m + 1, sizeof(long)); S->coff = calloc(n + 1, sizeof(long));
     S->inc = calloc(n, sizeof(int)); S->cnt = calloc(m, sizeof(int)); S->csum = calloc(m, sizeof(int64_t));
-    S->sc = calloc(n, sizeof(int64_t)); S->conf = malloc(n * sizeof(int)); S->w = malloc(m * sizeof(int64_t));
+    S->sc = calloc(n, sizeof(int64_t)); S->w = malloc(m * sizeof(int64_t));
     for (int j = 0; j < m; j++) S->w[j] = SCS_W0;
-    for (int i = 0; i < n; i++) S->conf[i] = 1;
+    scs_conf_init(S);
     S->ts = calloc(n, sizeof(long)); S->ulist = malloc(m * sizeof(int)); S->upos = malloc(m * sizeof(int));
     S->heap = malloc(n * sizeof(int)); S->hpos = malloc(n * sizeof(int));
     S->rmark = calloc(n, sizeof(long)); S->ramt = calloc(n, sizeof(int64_t)); S->rlist = malloc(n * sizeof(int));
@@ -144,6 +144,6 @@ void pfa_pcen_books(void *h, int64_t *out) {   // steps, covers, bumps, fallback
 void pfa_pcen_free(void *h) {
     Pcen *P = h; Scs *S = &P->S;
     free(S->roff); free(S->coff); free(S->rcol); free(S->crow); free(S->inc); free(S->cnt); free(S->csum); free(S->sc); free(S->w);
-    free(S->conf); free(S->ts); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
+    free(S->rtouch); free(S->crem); free(S->ts); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
     free(S->rmark); free(S->ramt); free(S->rlist); free(S->cand); free(S->fr); free(P->near); free(P->best); free(P);
 }

@@ -33,6 +33,7 @@ typedef struct {
     int *rdeg, *cdeg;             // live columns of a live row; live rows of a live column
     int *mk, stamp;               // markers (by column for R2, by row for R3: sized max(m, n))
     long r1, r2, r3, czero; uint64_t work, wcap; int bad;   // wcap: the work at which the tests stop (0: none)
+    double cpu_end; int late, tick; uint64_t wseen;   // the process CPU time at which the tests stop (0: none), read by pre_over
     char *rd, *cd;                // rows (R2) and columns (R3) marked since their last test
     char *fd, *fmod;              // columns marked for the fold test; columns whose rows a fold rewrote
     int *rcw, *cbw, *cew, *crw; long cap, used;   // R4's own writable rows (rcol copy), column ranges and arena
@@ -44,10 +45,17 @@ static inline uint64_t pre_bit(int k) { return 1ULL << (((uint64_t)(uint32_t)k *
 
 #define PRE_MARKC(P, q) do { (P)->cd[q] = 1; (P)->fd[q] = 1; } while (0)
 
-// The marks feed only the tests, so once the tests' work cap is reached they are skipped (their reads counted until then).
+static int pre_stop(const Pre *P) { return P->late || (P->wcap && P->work >= P->wcap); }   // the tests stop
+static int pre_over(Pre *P) {   // pre_stop, the CPU clock read every 1024 calls or 2^22 work
+    if (P->cpu_end > 0 && !P->late && (++P->tick >= 1024 || P->work - P->wseen >= (1u << 22))) {
+        P->tick = 0; P->wseen = P->work; P->late = cpu_now() >= P->cpu_end;
+    }
+    return pre_stop(P);
+}
+
+// The marks feed only the tests, so once the tests stop (work cap or clock) they stop too (their reads counted until then).
 static void pre_row_gone(Pre *P, int i) {   // row i leaves (before its columns' degrees fall): R2 one hop, R3 two hops
-    if (P->wcap && P->work >= P->wcap) return;
-    for (int t = P->roff[i]; t < P->roff[i + 1]; t++) {
+    for (int t = P->roff[i]; t < P->roff[i + 1] && !pre_over(P); t++) {
         int k = P->rcol[t];
         if (P->cst[k] != 1) continue;
         PRE_MARKC(P, k);                                      // R3: k's live rows and degree change
@@ -62,8 +70,7 @@ static void pre_row_gone(Pre *P, int i) {   // row i leaves (before its columns'
 }
 
 static void pre_col_gone(Pre *P, int j) {   // column j leaves (before its rows' degrees fall): R2 two hops, R3 one hop
-    if (P->wcap && P->work >= P->wcap) return;
-    for (int t = P->cb[j]; t < P->ce[j]; t++) {
+    for (int t = P->cb[j]; t < P->ce[j] && !pre_over(P); t++) {
         int r = P->crow[t];
         if (!P->rlive[r]) continue;
         P->rd[r] = 1;                                         // R2: r's live columns and degree change
@@ -106,7 +113,7 @@ static void pre_fix_col(Pre *P, int j) {
 
 static int pre_r1(Pre *P) {
     int ch = 0;
-    for (int i = 0; i < P->m; i++) {
+    for (int i = 0; i < P->m && !pre_over(P); i++) {
         if (!P->rlive[i] || P->rdeg[i] != 1) continue;
         int j = -1;
         for (int t = P->roff[i]; t < P->roff[i + 1]; t++) if (P->cst[P->rcol[t]] == 1) { j = P->rcol[t]; break; }
@@ -119,7 +126,7 @@ static int pre_r1(Pre *P) {
 
 static int pre_r2(Pre *P, int cand_cap, int mutant) {
     int ch = 0;
-    for (int i2 = 0; i2 < P->m && !(P->wcap && P->work >= P->wcap); i2++) {
+    for (int i2 = 0; i2 < P->m && !pre_over(P); i2++) {
         if (!P->rlive[i2] || P->rdeg[i2] < 1) continue;
         if (!P->rd[i2]) continue; P->rd[i2] = 0;   // untouched since a test that found nothing
         int p = -1, s = 0; uint64_t sig2 = 0;   // s: i2's stamped columns; sig2 their bits
@@ -161,7 +168,7 @@ static int pre_r2(Pre *P, int cand_cap, int mutant) {
 
 static int pre_r3(Pre *P, int cand_cap) {
     int ch = 0;
-    for (int j = 0; j < P->n && !(P->wcap && P->work >= P->wcap); j++) {
+    for (int j = 0; j < P->n && !pre_over(P); j++) {
         if (P->cst[j] != 1) continue;
         if (!P->cd[j]) continue; P->cd[j] = 0;    // untouched since a test that found nothing
         int q = -1;
@@ -192,7 +199,7 @@ static int pre_r3(Pre *P, int cand_cap) {
 
 static int pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns in order, each fold applied at once
     int ch = 0;
-    for (int s = 0; s < P->n && !(P->wcap && P->work >= P->wcap); s++) {
+    for (int s = 0; s < P->n && !pre_over(P); s++) {
         if (P->cst[s] != 1) continue;
         if (!P->fd[s]) continue; P->fd[s] = 0;   // untouched since a test that found nothing
         if (P->cdeg[s] < 2) continue;
@@ -251,16 +258,17 @@ static int pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns
 
 // The presolve. rlive (m) and cst (n) are written: rows 1 live / 0 removed; columns 1 live / 2 fixed in / 0 removed / 3 folded
 // away (R4). stats (13): fixed (R1), rows removed by R2, columns removed by R3, columns removed as covering nothing, passes,
-// work, seconds, stopped (1: the seconds, the passes or work_cap ran out before a fixed point), bad (1: a row left bare: a
+// work, seconds, stopped (1: the clock, the passes or work_cap ran out before a fixed point), bad (1: a row left bare: a
 // fault), live rows, folds (R4), the folded live columns' entries written to (fr, fc), arena entries. Returns the live
-// columns. work_cap > 0: the tests stop once the work reaches it (sound: the reductions made so far).
+// columns. work_cap > 0: the tests stop once the work reaches it; cpu_end > 0: once the process CPU time (cpu_now) reaches
+// it (sound either way: the reductions made so far).
 // flog (3 * (n / 2 + 1) ints): the folds' (s, a, b) in order; fr, fc (nnz ints each): the live rows of each live column a
 // fold rewrote (entries the input no longer gives).
 int pfa_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *coff, const int *crow, const int64_t *c,
-                     int mutant, int max_passes, int cand_cap, double seconds, char *rlive, char *cst, int *flog, int *fr,
+                     int mutant, int max_passes, int cand_cap, double cpu_end, char *rlive, char *cst, int *flog, int *fr,
                      int *fc, double *stats, uint64_t work_cap) {
     Pre P = {0};
-    P.m = m; P.n = n; P.roff = roff; P.c = c; P.rlive = rlive; P.cst = cst; P.wcap = work_cap;
+    P.m = m; P.n = n; P.roff = roff; P.c = c; P.rlive = rlive; P.cst = cst; P.wcap = work_cap; P.cpu_end = cpu_end;
     P.rdeg = malloc((size_t)m * sizeof(int)); P.cdeg = malloc((size_t)n * sizeof(int));
     P.mk = calloc((size_t)(m > n ? m : n), sizeof(int));
     // every row and column marked at the start: the first pass tests them all
@@ -282,7 +290,7 @@ int pfa_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *
     for (int j = 0; j < n; j++) { P.cdeg[j] = coff[j + 1] - coff[j]; cst[j] = P.cdeg[j] > 0; if (!P.cdeg[j]) P.czero++; }
     double t0 = wall_now(); int passes = 0, stopped = 0;
     for (;;) {
-        if (passes >= max_passes || (seconds > 0 && wall_now() - t0 > seconds) || (P.wcap && P.work >= P.wcap)) { stopped = 1; break; }
+        if (passes >= max_passes || pre_over(&P)) { stopped = 1; break; }
         passes++;
         int ch = pre_r1(&P);
         ch |= pre_r2(&P, cand_cap, mutant);
