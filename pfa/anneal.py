@@ -799,7 +799,8 @@ def run(
     with factors n x f (default none): a low-rank coupling between every two variables at the same value, kept as one
     running sum per value and factor. Modularity is couplings -A and factors the degrees over sqrt(2m) (the energy is
     -m times the modularity, up to a constant). A move of r draws its value among its neighbours' values and one
-    unused value (every value with labels at most LABEL_ALL). Solved by levels in cycles (_run_labels). Labels above n
+    unused value (every value with labels at most LABEL_ALL). Solved by levels in cycles (_run_labels), with at most one
+    factor each ending in kicks (with one factor, shared with evolve steps, _Labels.tail). Labels above n
     are n: any number of values, as in correlation clustering (minimum-cost multicut: couplings minus the cut costs, no
     factors), where each cycle ends in chains on every two coupled values (LABEL_PAIRS).
 
@@ -2499,7 +2500,7 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_l
 
 
 LABEL_SWEEPS = 8    # a cycle after the first anneals each level for this many sweeps before its zero-temperature pass
-LABEL_LEVEL = 1     # the anneal runs on the levels from this one (0: the finest) up; with one chained factor, on all
+LABEL_LEVEL = 1     # the anneal runs on the levels from this one (0: the finest) up; with ties (_Labels.ties), on all
 LABEL_FROM = 4.0    # that anneal runs from beta LABEL_FROM to LABEL_TO times the level's scale
 LABEL_TO = 64.0
 LABEL_ALL = 16      # with at most this many values, every value is a candidate of every move
@@ -2514,7 +2515,7 @@ LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a k
 LABEL_KICK_ROUND = 4096 # kicks between two reads of the budget, fewer once their couplings read pass LABEL_KICK_WORK
 LABEL_KICK_WORK = 2e7   # couplings a round of kicks reads (about 20-40 ms)
 LABEL_SPLIT_SWEEPS = 1   # the split anneals its clusters this many sweeps (LABEL_FROM to LABEL_TO) before its zero-temperature pass; 0: not
-LABEL_PLATEAU = 10  # with one factor, a lane starts from a plateau walk (_Labels.plateau) in chunks of this many sweeps
+LABEL_PLATEAU = 10  # with ties, a lane starts from a plateau walk (_Labels.plateau) in chunks of this many sweeps
 LABEL_PLATEAU_MAX = 100   # and at most this many sweeps
 LABEL_EVOLVE_P = (0.01, 0.25)   # a mutation changes a share of the state drawn uniformly from this range
 LABEL_EVOLVE_SWEEPS = 50  # the plateau walk after a mutation runs at most this many sweeps
@@ -2526,19 +2527,23 @@ LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no 
 
 
 class _Labels:
-    """A level of a label problem: couplings A (CSR, no diagonal) and factors U (n x f), q values. chained: the pair
-    chains and joins run on it, with one factor (f = 1) as well as with none (they always run with none). end > 0: the
-    process CPU at which the kernel's moves end."""
+    """A level of a label problem: couplings A (CSR, no diagonal) and factors U (n x f), q values. chained (at most
+    one factor): the pair chains, joins and kicks run on it. ties: one factor, it and the couplings integral, so moves
+    tie and plateaus are walked. end > 0: the process CPU at which the kernel's moves end."""
 
-    def __init__(self, A, U, q, chained=False, end=0.0):
+    def __init__(self, A, U, q, end=0.0):
         self.A, self.U, self.q, self.n, self.end = A, np.ascontiguousarray(U, dtype=np.float64), q, A.shape[0], end
-        self.chained = self.U.shape[1] == 0 or (chained and self.U.shape[1] == 1)
-        self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 and self.chained else None
+        self.chained = self.U.shape[1] <= 1
+        self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 else None
         self.ptr, self.idx = A.indptr.astype(np.int32), A.indices.astype(np.int32)
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.scale = 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
         self.all = q <= LABEL_ALL   # every value a candidate of every move
         self.yields = np.zeros((2, 2))   # (fall, CPU seconds) of the slices of kicks and of evolve steps, decayed (tail)
+
+    @functools.cached_property
+    def ties(self):
+        return self.u is not None and bool(np.all(self.u == np.round(self.u)) and np.all(self.w == np.round(self.w)))
 
     def energy(self, x):
         row = np.repeat(np.arange(self.n), np.diff(self.ptr))
@@ -2589,13 +2594,14 @@ class _Labels:
 
     def mutated(self, x, rng):
         """A copy of x with a share p ~ U(LABEL_EVOLVE_P) of it changed by one of three mutations drawn evenly: variables
-        not alone at their value each to an unused value; variables each to a random neighbour's value; values held by
-        more than two variables each split, a random member and one of its neighbours at the value to an unused one."""
+        not alone at their value each to an unused value (while one is left); variables each to a random neighbour's
+        value; values held by more than two variables each split, a random member and one of its neighbours at the value
+        to an unused one."""
         p, kind = rng.uniform(*LABEL_EVOLVE_P), int(rng.integers(3))
         y, cnt = x.copy(), np.bincount(x, minlength=self.q)
         free = np.flatnonzero(cnt == 0)
         if kind == 0:
-            s = np.flatnonzero((rng.random(self.n) < p) & (cnt[x] > 1))
+            s = np.flatnonzero((rng.random(self.n) < p) & (cnt[x] > 1))[:len(free)]
             y[s] = free[:len(s)]
         elif kind == 1:
             deg = np.diff(self.ptr)
@@ -2691,8 +2697,7 @@ class _Labels:
         row = np.repeat(np.arange(self.n), np.diff(self.ptr))
         keep = x[row] == x[self.idx]
         from scipy.sparse import csr_matrix
-        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n,
-                        self.chained)
+        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n)
         y = np.arange(self.n, dtype=np.int32)
         inner.joins(y, rng)
         whole = np.bincount(x[row[keep]], weights=self.w[keep], minlength=self.q)
@@ -2714,7 +2719,7 @@ class _Labels:
         keep = x[row] == x[self.idx]
         from scipy.sparse import csr_matrix
         inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n,
-                        self.chained, self.end)
+                        self.end)
         inner.scale, inner.all = self.scale, False   # a cluster takes a coupled cluster's value or an unused one, never another value's
         y = np.arange(self.n, dtype=np.int32)
         if LABEL_SPLIT_SWEEPS:
@@ -2736,7 +2741,7 @@ class _Labels:
         Uc = np.zeros((c, self.U.shape[1]))
         for j in range(self.U.shape[1]):
             Uc[:, j] = np.bincount(x, weights=self.U[:, j], minlength=c)
-        return _Labels(Ac, Uc, self.q if self.q < self.n else c, self.chained, self.end), x.astype(np.int32)
+        return _Labels(Ac, Uc, self.q if self.q < self.n else c, self.end), x.astype(np.int32)
 
 
 def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
@@ -2749,7 +2754,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
     levels, maps, steps = [top], [], 0
     while True:
         p = levels[-1]
-        if sweeps and len(levels) > (0 if top.u is not None else LABEL_LEVEL):
+        if sweeps and len(levels) > (0 if top.ties else LABEL_LEVEL):
             steps += p.move(x, rng, sweeps, LABEL_FROM, LABEL_TO)
         steps += p.move(x, rng, 0)
         if p.late():
@@ -2778,19 +2783,20 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
     return x, steps
 
 
-def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False):
+def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0):
     """run() with labels, on validated input; cpu_limit > 0 also ends it before a cycle that would end past that many
-    seconds of process CPU, at the last cycle's length, and ends every move at it (_Labels' end). chained: pair chains,
-    joins and kicks with one factor (_Labels). Cycles run in lanes: a lane's first cycle starts from every variable at
-    a value of its own (q >= n) or at random values (without factors every other lane from greedy joins; chained with
-    one factor from a plateau walk, _Labels.plateau), each later one from the lane's best state (or the latest state
-    level with it) with an anneal on the levels from LABEL_LEVEL up (chained with one factor, on every level); after
-    LABEL_STALL cycles in a row that do not lower the lane's best, a new lane starts. With the kicks, a run ended by
+    seconds of process CPU, at the last cycle's length, and ends every move at it (_Labels' end). With at most one
+    factor each cycle ends in kicks (_Labels chained; without factors after pair chains, with one in _Labels.tail).
+    Cycles run in lanes: a lane's first cycle starts from every variable at a value of its own (q >= n) or at random
+    values (without factors every other lane from greedy joins; with ties, _Labels.ties, from a plateau walk,
+    _Labels.plateau), each later one from the lane's best state (or the latest state level with it) with an anneal on
+    the levels from LABEL_LEVEL up (with ties, on every level); after LABEL_STALL cycles in a row that do not lower the
+    lane's best, a new lane starts. With the kicks, a run ended by
     cpu_limit spends the rest of it on kicks (with one factor, _Labels.tail) of the best state.
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time()
-    top = _Labels(A, U, q, chained, clock + cpu_limit if cpu_limit else 0.0)
+    top = _Labels(A, U, q, clock + cpu_limit if cpu_limit else 0.0)
     n = top.n
     best, low, spent, last = None, np.inf, 0, 0.0
     lane, lane_low, stall, lanes = None, np.inf, 0, 0
@@ -2804,7 +2810,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False):
         else:
             x = lane.copy()
         stop = lambda s: spent + s >= num_steps or bool(cpu_limit and time.process_time() - clock > cpu_limit)
-        if lane is None and top.u is not None:
+        if lane is None and top.ties:
             spent += top.plateau(x, rng, stop)
         x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS, stop)
         spent += s
@@ -10108,7 +10114,6 @@ BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal
 
 
 CE_TWINS = 1    # 1: vertices with the same closed neighbourhood (critical cliques) are one variable, its size the factor; 0: not
-CE_CHAINS = 1   # 1: the plateau walk, pair chains and kicks with the factor (_Labels chained); 0: the levels' moves alone
 
 
 def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
@@ -10120,15 +10125,15 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     factor of 1 each (0.5 sum over values of the count squared, held as a running sum), so the dense non-edges cost
     nothing to store. With CE_TWINS each critical clique (vertices with the same closed neighbourhood, which an optimal
     clustering keeps together) is first one variable whose factor is its size, the coupling between two -2 times the
-    product of their sizes; the classes keep the order of their first vertices. With CE_CHAINS the factor runs in the
-    chained moves: each lane starts from a plateau walk (from singletons, each vertex in index order to its best cluster
-    with ties drawn at random, sweep by sweep while that lowers the edits, LABEL_PLATEAU_MAX sweeps at most; KaPoCE's
-    label propagation, an import), its later cycles anneal every level, the pair chains run, and each
-    cycle ends in LABEL_KICKS kicks per variable (a variable and up to 3 neighbours at its value moved to a neighbour's
-    value or a new one, repaired at zero temperature from the moved and their neighbours, the moved held off their old
-    values, undone if the energy rose) shared by slices with evolve steps (a mutation of a share of the whole state,
-    then a plateau walk; KaPoCE's evolutionary step, an import), each slice to the move that fell faster per second,
-    at most as many steps as the cycle took before them and cut by the budget.
+    product of their sizes; the classes keep the order of their first vertices. The factor and couplings are
+    integral, so moves tie (_Labels.ties): each lane starts from a plateau walk (from singletons, each vertex in index
+    order to its best cluster with ties drawn at random, sweep by sweep while that lowers the edits, LABEL_PLATEAU_MAX
+    sweeps at most; KaPoCE's label propagation, an import) and its later cycles anneal every level; as with any one
+    factor, each cycle ends in LABEL_KICKS kicks per variable (a variable and up to 3 neighbours at its value moved to a
+    neighbour's value or a new one, repaired at zero temperature from the moved and their neighbours, the moved held off
+    their old values, undone if the energy rose) shared by slices with evolve steps (a mutation of a share of the whole
+    state, then a plateau walk; KaPoCE's evolutionary step, an import), each slice to the move that fell faster per
+    second, at most as many steps as the cycle took before them and cut by the budget.
     num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run at that many seconds of process
     CPU from the call: no cycle starts that would end past it, and its rest goes to that tail on the best state. Returns
     (edits, cluster of each vertex).
@@ -10163,7 +10168,7 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     A.data[:] = -2.0 * size[np.repeat(np.arange(k), np.diff(A.indptr))] * size[A.indices]
     A.sort_indices()
     left = cpu_limit and max(1e-3, cpu_limit - (time.process_time() - t0))   # the limit counts the setup above
-    x, _ = _run_labels(A, size[:, None], k, max(num_steps, k), seed, left, chained=bool(CE_CHAINS))
+    x, _ = _run_labels(A, size[:, None], k, max(num_steps, k), seed, left)
     used = np.zeros(k, dtype=bool)
     used[x] = True
     part = (np.cumsum(used) - 1)[np.asarray(x)[cls]]   # clusters numbered in the order of their values

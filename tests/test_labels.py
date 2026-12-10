@@ -126,7 +126,7 @@ for t in range(20):
     J = signed(40, 0.3, rng)
     J.data = np.where(J.data > 0, -2.0, 0.0)
     J.eliminate_zeros()
-    level = anneal._Labels(J.tocsr(), np.ones((40, 1)), 40, chained=True)
+    level = anneal._Labels(J.tocsr(), np.ones((40, 1)), 40)
     x = np.arange(40, dtype=np.int32)
     e0 = level.energy(x)
     level.plateau(x, rng, lambda s: False)

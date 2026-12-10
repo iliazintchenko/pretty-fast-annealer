@@ -35,13 +35,13 @@ for trial in range(24):
     p = rng.uniform(0.2, 0.8)
     E = np.array([(i, j) for i in range(n) for j in range(i + 1, n) if rng.random() < p], dtype=np.int64).reshape(-1, 2)
     best = min(cost(E, x) for x in partitions(n))
-    for twins, chains in ((1, 1), (0, 1), (1, 0)):
-        anneal.CE_TWINS, anneal.CE_CHAINS = twins, chains
+    for twins in (1, 0):
+        anneal.CE_TWINS = twins
         k, part = pfa.cluster_edit(E, n, num_steps=200 * n, seed=trial)
         assert k == cost(E, part), (trial, k, cost(E, part))
-        assert k == best, (trial, twins, chains, k, best)
+        assert k == best, (trial, twins, k, best)
         checked += 1
-anneal.CE_TWINS, anneal.CE_CHAINS = 1, 1
+anneal.CE_TWINS = 1
 
 # a planted clustering with a few edits on 300 vertices: at most the planted edits, the same result for the same seed
 n = 300
