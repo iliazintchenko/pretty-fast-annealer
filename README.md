@@ -646,8 +646,9 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   dependent setups, makespan: all jobs and machine separators in one sequence, so `flowshop()`'s insertion kernel
   moves a job within or between machines; total load over a target below the best makespan is the cost.
 - `pfa.rcmax(p, *, num_steps, seed, cpu_limit, target, books)`: unrelated parallel machines, makespan (R||Cmax):
-  `pmsetup()` without setups, a job priced at each machine's first place only; when no exchange gains, the jobs of a
-  machine over the target and another machine are split exactly (a dynamic program over one machine's load).
+  `pmsetup()` without setups, a job priced at each machine's first place only; when no exchange gains, an ejection
+  chain through three machines (a cycle keeps their job counts), then the jobs of a machine over the target and
+  another machine split exactly (a dynamic program over one machine's load).
 - `pfa.hfs(p, machines, *, num_steps, seed, cpu_limit, target, books)`: the hybrid flow shop's makespan, start times
   and machines: an order decoded by list scheduling on `flowshop()`'s insertion kernel, each lane a walk on the shop
   and one on the shop read backwards.

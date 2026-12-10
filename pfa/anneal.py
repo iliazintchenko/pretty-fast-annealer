@@ -8879,17 +8879,19 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     """
     Unrelated parallel machines, makespan (R||Cmax): p an n x m array, p[j, i] the integer processing time of job j on
     machine i; every job runs on one machine and the largest load is minimised. pmsetup() without setups, on its
-    machinery (insertion between machines, the bottleneck swap, the decision form, kicks, folds, lanes); a job's
-    place within a machine is immaterial, so the kernel prices it at each machine's first place only, and when the
-    swap gains nothing the jobs of a machine over the target and one other machine are split between the two exactly
-    (a dynamic program over the first one's load; bin packing's exact two-bin region move). Before the walks, the LP
-    with the pairs p_ij > T left out, as its Lagrangian dual on the load rows (_rcmax_lp: cflp()'s volume algorithm,
-    dives and reduced-cost fixing): a bisection on T lifts the bound; RCMAX_DIVES assignments from its prices (jobs by
-    regret, each at its least priced machine with room) are descended by a walk, the best walk 0's start; a pair whose
-    reduced cost lifts the dual above that start less one is priced at the start's makespan or more. In the walks each
-    machine's overflow is weighted: a kick whose descent ends with machines over the target raises their weights (all
-    back to 1 at each new best), and a pair split that gained nothing is not tried again on the same jobs, weights and
-    target. The run ends when the best reaches the bound.
+    machinery (insertion between machines, the bottleneck swap, the decision form, kicks, folds, lanes); a job's place
+    within a machine is immaterial, so the kernel prices it at each machine's first place only. When the swap gains
+    nothing, an ejection chain from a machine over the target: one of its jobs to a second machine, which passes one of
+    its own to a third, which keeps it or passes one back to the first (a cycle that keeps the three machines' job
+    counts), the second and third gaining no overflow; when that finds nothing, the jobs of a machine over the target
+    and one other machine are split between the two exactly (a dynamic program over the first one's load; bin packing's
+    exact two-bin region move). Before the walks, the LP with the pairs p_ij > T left out, as its Lagrangian dual on the
+    load rows (_rcmax_lp: cflp()'s volume algorithm, dives and reduced-cost fixing): a bisection on T lifts the bound;
+    RCMAX_DIVES assignments from its prices (jobs by regret, each at its least priced machine with room) are descended
+    by a walk, the best walk 0's start; a pair whose reduced cost lifts the dual above that start less one is priced at
+    the start's makespan or more. In the walks each machine's overflow is weighted: a kick whose descent ends with
+    machines over the target raises their weights (all back to 1 at each new best), and a pair split that gained nothing
+    is not tried again on the same jobs, weights and target. The run ends when the best reaches the bound.
     num_steps, seed, cpu_limit, target and books as in pmsetup(). Returns (makespan, jobs): jobs[i] machine i's jobs.
     """
     P = np.asarray(p)
