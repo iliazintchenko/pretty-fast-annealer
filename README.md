@@ -355,6 +355,8 @@ edges and a sixty-fourth of the vertex pairs (`COLOUR_HALF`; 0 gives twice that)
 - **The tree of merges** (`COVER_POOL` leaf runs): short searches merged pairwise by an exact crossover, then one
   sweep of the best against the others; only on graphs of at least `COVER_POOL_MIN` vertices whose
   openings (`COVER_POOL_OPEN` each) fit a `COVER_POOL_SHARE` of the budget.
+- **Dense graphs**: without weights, on a graph searched of mean degree above `COVER_DENSE` the exchange runs alone,
+  in one run (no second move, region move or tree).
 
 ### Max-SAT
 
@@ -440,7 +442,10 @@ scores its exact change; on packing structure a tabu walk over flips and swaps r
 walk restarts from the best after a stall fitted to its last descent, three objective variables first made one unit
 cheaper (`BINARY_STALL`, `BINARY_KICKS`). A program of parity rows (each "=" with one slack of coefficient ±2 in no
 other row, the rest 0-1 terms) is solved exactly by elimination mod 2 (`BINARY_PARITY`); a cover whose variables are
-0-1 or fixed by their bounds goes to `setcover()` like any other.
+0-1 or fixed by their bounds goes to `setcover()` like any other. A 0-1 program of at most `BINARY_TREE` variables is
+first searched depth first with bound propagation (`tree01.c`: a row's activity range fixes each free variable it
+allows one value, the objective a row below the best) for `BINARY_TREE_SHARE` of the run; exhausted, it ends the run
+with its optimum, else the walk follows and the better point is returned.
 
 ### Facility location
 
@@ -867,6 +872,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `ROUTE_REGION` | 200 | from 300 customers (90 with windows): adjacent routes re-solved by `route()` itself |
 | `LOOP_YIELD` | 2 | a move that has never lowered the best, while another has, yields its share |
 | `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |
+| `COVER_DENSE` | 32 | above this mean degree (no weights) the exchange alone, one run (0: never) |
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
 | `SETCOVER_WSWAP` | 1 | the weighted exchange after the loop on kernels of unequal column costs |
 | `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |
@@ -876,6 +882,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_PARTITION` | 1 | a 0-1 program of "=" 1 rows over unit coefficients solved by `setpartition()` |
 | `BINARY_COVER` | 1 | a 0-1 program of ">=" 1 rows over unit coefficients (some fixed) solved by `setcover()` |
 | `BINARY_PARITY` | 16 | parity rows (a slack of +-2 each) solved mod 2, spaces of dimension up to this enumerated |
+| `BINARY_TREE`, `BINARY_TREE_SHARE` | 256, 0.125 | 0-1 programs of up to this many variables first searched exactly |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
 | `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
 | `BINARY_EXCHANGE` | 1 | a cheaper value that breaks one row, with a variable of it repairing it (0-1 programs) |

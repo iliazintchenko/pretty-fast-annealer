@@ -79,6 +79,7 @@
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
 //   cflp.c                 capacitated facility location: single-source assignment tabu search, pfa_cflp_*(); multi-source open-set search over exact transportation, pfa_cflms_*()
 //   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
+//   tree01.c               small 0-1 programs: depth-first search with bound propagation, pfa_tree01()
 //   presolve.c             exact set-cover reductions, pfa_scp_presolve()
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
 //   dfvs.c                 directed feedback vertex set: reductions, annealing over a topological order, pfa_dfvs_*()
@@ -305,6 +306,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "cflp.c"
 #include "steiner.c"
 #include "mip01.c"
+#include "tree01.c"
 #include "presolve.c"
 #include "setcover_swap.c"
 #include "pcenter.c"

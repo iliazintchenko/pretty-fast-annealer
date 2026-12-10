@@ -698,6 +698,9 @@ _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _u8, ctypes.c_uint64, ctypes.c_int,
                                ctypes.c_uint64, ctypes.c_double, _f64, ctypes.c_int, _i32, _i32, _f64]   # variables, rows, the rows' CSR, senses, right-hand sides, costs, bounds, continuous, seed, scope, end, stop, switches, the couplings' CSR (quad)
 _lib.pfa_mip01_new.restype = ctypes.c_void_p
+_lib.pfa_tree01.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _f64, _f64, _f64, ctypes.c_double, ctypes.c_uint64,
+                            ctypes.c_double, ctypes.c_void_p, _f64, ctypes.c_void_p]   # small 0-1 programs: the search with propagation (tree01.c)
+_lib.pfa_tree01.restype = ctypes.c_int
 _lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_first.restype = ctypes.c_uint64
 _lib.pfa_mip01_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
@@ -6609,6 +6612,8 @@ COVER_POOL_SHARE = 0.25 # the upper gate: the tree only when its 2L - 1 openings
 COVER_POOL_LEAF = 65536 # the fit: L grows (doubling, up to COVER_POOL_MAX) while each leaf keeps this much counted work
 COVER_POOL_MAX = 32     # per vertex of the graph searched; 0: L is COVER_POOL
 WCOVER_POOL = 2         # with vertex weights, L before the fit (the fit doubles it as above)
+COVER_DENSE = 32        # without weights, a graph searched of mean degree above this runs the exchange alone, one run (no tree,
+                        # no ARW, no region move); 0: never
 
 
 def _cover_tree_step(V, E):
@@ -6626,7 +6631,7 @@ def _wcover(V, eu, ev, weights, num_steps, seed, target, books):
     if vw.shape != (V,) or (vw <= 0).any():
         raise ValueError("weights must give one positive int per vertex")
     if not COVER_PRESOLVE:
-        _, x = _search(V, len(eu), num_steps)(V, eu, ev, num_steps, seed, int(target), books, vw=vw)
+        _, x = _search(V, len(eu), num_steps, True)(V, eu, ev, num_steps, seed, int(target), books, vw=vw)
         return int(vw[x != 0].sum()), x
     counts = np.zeros(9, dtype=np.int64)
     run = _lib.pfa_wmis_reduce(V, len(eu), eu, ev, vw, counts)
@@ -6637,7 +6642,7 @@ def _wcover(V, eu, ev, weights, num_steps, seed, target, books):
         if books is not None:
             books["presolve"] = (k, ke, int(counts[2]), int(counts[3]), int(counts[6]), int(counts[7]), int(counts[8]))
         if ke > 0:
-            _, kx = _search(k, ke, num_steps)(k, ku, kv, num_steps, seed, 0, books, vw=kw)
+            _, kx = _search(k, ke, num_steps, True)(k, ku, kv, num_steps, seed, 0, books, vw=kw)
         x = np.empty(V, dtype=np.int32)
         _lib.pfa_wmis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
     finally:
@@ -6645,11 +6650,14 @@ def _wcover(V, eu, ev, weights, num_steps, seed, target, books):
     return int(vw[x != 0].sum()), x
 
 
-def _search(V, E, num_steps):
-    """cover()'s search for a graph of V vertices and E edges: the tree (_cover_pool) when COVER_POOL > 0 and both gates
-    pass, else the single run (_cover). Lower gate: V >= COVER_POOL_MIN. Upper gate: the tree's 2L - 1 openings, at
-    COVER_POOL_OPEN a vertex each, at most COVER_POOL_SHARE of the budget, num_steps x _cover_tree_step. Both are read
+def _search(V, E, num_steps, weighted=False):
+    """cover()'s search for a graph of V vertices and E edges: without weights, on a graph of mean degree 2E / V above
+    COVER_DENSE, the exchange alone in one run (_cover, alone); else the tree (_cover_pool) when COVER_POOL > 0 and both
+    gates pass, else the single run (_cover). Lower gate: V >= COVER_POOL_MIN. Upper gate: the tree's 2L - 1 openings, at
+    COVER_POOL_OPEN a vertex each, at most COVER_POOL_SHARE of the budget, num_steps x _cover_tree_step. All are read
     before any opening."""
+    if not weighted and COVER_DENSE and 2 * E > COVER_DENSE * V:
+        return functools.partial(_cover, alone=True)
     if COVER_POOL > 0 and V >= COVER_POOL_MIN and \
             (2 * COVER_POOL - 1) * COVER_POOL_OPEN * V <= COVER_POOL_SHARE * int(num_steps) * _cover_tree_step(V, E):
         return _cover_pool
@@ -6685,7 +6693,8 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     covered); Andrade, Resende and Werneck's iterated local search on the complement; and the Konig region
     move on an independent set of its own: a region of 2^k vertices grown by breadth-first search around a
     vertex of least slack, admitting only vertices that keep it bipartite, re-solved exactly by maximum matching
-    (Konig's theorem) with the rest fixed, never to a smaller set.
+    (Konig's theorem) with the rest fixed, never to a smaller set. On a graph searched of mean degree above COVER_DENSE
+    the exchange runs alone, in one run (NuMVC's search as its code runs it).
     With COVER_POOL = L (a power of two), between the gates of _search, the search is a tree instead (_cover_pool): L
     short runs merged in pairs up a binary tree by an exact crossover (pfa_combine), the moves run again from each child.
     num_steps scales the budget: the run ends when its counted work reaches num_steps times one exchange step's at the
@@ -7172,12 +7181,12 @@ COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S 
                              # when larger) only when the odd cycle transversal X holds at most this share of the searched graph
 
 
-def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=()):
+def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=(), alone=False):
     """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order. start,
     when given, is a cover (one 0/1 per vertex) used as the loop's first state in place of the greedy cover, taken by
     every move at its first slice; budget, when given, is the loop's budget in counted work in place of num_steps times
     one exchange step's. vw, when given, the vertex weights: _wsearch's run instead. extra: further moves of the loop on
-    the same covers (clique()'s walk). Returns (size, cover)."""
+    the same covers (clique()'s walk). alone: the exchange is the loop's only move (with extra's). Returns (size, cover)."""
     if vw is not None:
         return _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra)
     E = len(eu)
@@ -7188,7 +7197,6 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     g = np.random.default_rng(seed)
     kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
     run = _lib.pfa_cover_open(V, E, eu, ev, inc, w, int(target), kseed, best, low)
-    arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
     budget = int(num_steps) * _lib.pfa_cover_step_work(run) if budget is None else int(budget)
 
     def kernel(counted, slice_, take, best_of):   # a resumable kernel, cut into the slices the loop gives it
@@ -7204,39 +7212,45 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
             return t, counted() - w0
         return _Move(step, take=taken, cut=True)
 
-    def arw_best_of():
-        _lib.pfa_arw_best(arw, arw_best)
-        return arw_best.copy()
-
     moves = [kernel(lambda: _lib.pfa_cover_counted(run), lambda left: _lib.pfa_cover_slice(run, 1 << 62, left, st),   # the two-stage exchange
-                    lambda x: _lib.pfa_cover_take(run, x), best.copy),
-             kernel(lambda: _lib.pfa_arw_counted(arw), lambda left: _lib.pfa_arw_slice(arw, left),               # the local search on the complement
-                    lambda x: _lib.pfa_arw_take(arw, x), arw_best_of)]
-    region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
-                                  COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
-    phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))   # the structure gate; its work is in the region's clock
-    region_best = np.empty(V, dtype=np.int32)
+                    lambda x: _lib.pfa_cover_take(run, x), best.copy)]
+    arw = region = None
+    try:
+        if not alone:
+            arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
 
-    def region_best_of():
-        _lib.pfa_region_best(region, region_best)
-        return region_best.copy()
+            def arw_best_of():
+                _lib.pfa_arw_best(arw, arw_best)
+                return arw_best.copy()
+            moves.append(kernel(lambda: _lib.pfa_arw_counted(arw), lambda left: _lib.pfa_arw_slice(arw, left),   # the local search on the complement
+                                lambda x: _lib.pfa_arw_take(arw, x), arw_best_of))
+            region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
+                                          COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
+            phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))   # the structure gate; its work is in the region's clock
+            region_best = np.empty(V, dtype=np.int32)
 
-    moves.append(kernel(lambda: _lib.pfa_region_counted(region), lambda left: _lib.pfa_region_slice(region, left),   # region steps
-                        lambda x: _lib.pfa_region_take(region, x), region_best_of))
-    first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
-    try:   # the loop's clock: the moves' counted memory traffic, the openings included
+            def region_best_of():
+                _lib.pfa_region_best(region, region_best)
+                return region_best.copy()
+            moves.append(kernel(lambda: _lib.pfa_region_counted(region), lambda left: _lib.pfa_region_slice(region, left),   # region steps
+                                lambda x: _lib.pfa_region_take(region, x), region_best_of))
+        first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
+        # the loop's clock: the moves' counted memory traffic, the openings included
+        spent = _lib.pfa_cover_counted(run) + (0 if alone else _lib.pfa_arw_counted(arw) + _lib.pfa_region_counted(region))
         moves += list(extra)
-        size, x = _drive((int(first.sum()), first, _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw) + _lib.pfa_region_counted(region)),
-                         moves, budget, None, target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
-        if books is not None:
+        size, x = _drive((int(first.sum()), first, spent), moves, budget, None, target=int(target) if target > 0 else None,
+                         unit=COVER_UNIT, books=books)
+        if books is not None and region is not None:
             stats = np.zeros(128)
             _lib.pfa_region_stats(region, stats)
             books["region"] = stats
             books["phase"] = dict(x=phase_x, share=phase_x / V, live=not _lib.pfa_region_phase_dead(region))
     finally:
         _lib.pfa_cover_close(run)
-        _lib.pfa_arw_close(arw)
-        _lib.pfa_region_close(region)
+        if arw is not None:
+            _lib.pfa_arw_close(arw)
+        if region is not None:
+            _lib.pfa_region_close(region)
     return int(size), np.asarray(x, dtype=np.int32)
 
 
@@ -11519,6 +11533,8 @@ BINARY_PARTITION = 1    # 1: a 0-1 program whose every row is "=" 1 over unit co
                         # 0: Local-MIP's search
 BINARY_COVER = 1        # 1: a 0-1 program whose every row is ">=" 1 over unit coefficients (or its negation), integer costs, is set
                         # covering: solved by setcover(); 0: Local-MIP's search
+BINARY_TREE = 256       # > 0: a 0-1 program of at most this many variables is first searched depth first with bound propagation
+BINARY_TREE_SHARE = 0.125   # for this share of the run (num_steps, cpu_limit); an exhausted search ends the run with its optimum
 BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term +-2 x a slack, the rest on 0-1 variables) is solved
                         # by elimination mod 2, every point of the solution space enumerated when its dimension is at most this; 0: off
 
@@ -11574,6 +11590,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     of cost 0 in no other row; the rest on 0-1 variables) is solved exactly: its rows mod 2 by Gauss-Jordan elimination, every
     point of a solution space of dimension at most BINARY_PARITY tried, the cheapest whose slacks are in their bounds kept
     (books "path" "parity"); a larger space goes to the search.
+    With BINARY_TREE a 0-1 program of at most that many variables is first searched depth first with bound propagation
+    (a row's activity range fixes the free variables it allows one value; the objective a row below the best) for
+    BINARY_TREE_SHARE of the run; an exhausted search returns its optimum (books "path" "tree", the bound the cost) or no
+    point, else the search follows and the better point is returned (books "tree": (exhausted, counted work)).
     With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
@@ -11637,9 +11657,21 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         problem.check(x)
         cost = problem.cost @ x
         return int(cost), x, None
+    tree = None
+    if BINARY_TREE and problem.binary and problem.Q is None and problem.n <= BINARY_TREE:
+        done, tree, work = problem.tree(int(BINARY_TREE_SHARE * num_steps), t0 + BINARY_TREE_SHARE * cpu_limit if cpu_limit > 0 else 0.0)
+        if books is not None:
+            books.update(tree=(done, work))
+        if done or (tree is not None and target is not None and tree[0] <= int(target)):
+            if books is not None:
+                books.update(path="tree", work=work)
+            return (None, None, None) if tree is None else (*tree, tree[0] if done else None)
+        num_steps = max(1, num_steps - work)
     cost, x, bound, info = problem.run(int(num_steps), seed, target, cpu_limit, t0)
     if books is not None:
         books.update(info, path="assignment" if problem.scope else "general")
+    if tree is not None and (cost is None or tree[0] < cost):
+        cost, x = tree
     return cost, x, bound
 
 
@@ -11847,6 +11879,26 @@ class _Binary:
         job[self.rc[eq]] = row[eq]; agent[v] = r
         pairs = {(int(j), int(g)) for j, g in zip(job, agent)}
         return len(pairs) == self.n == len(np.unique(job)) * len(ag)
+
+    def tree(self, budget, cpu_end):
+        """the depth-first search with bound propagation (tree01.c) on a 0-1 program, the objective its last row, each row's
+        terms by |coefficient| descending: (exhausted, (cost, x) of the best point or None, counted work)"""
+        obj = np.flatnonzero(self.cost)
+        rb = np.append(self.rb, self.rb[-1] + len(obj)).astype(np.int32)
+        rc, rv = np.concatenate([self.rc, obj]), np.concatenate([self.rv, self.cost[obj]])
+        o = np.lexsort((-np.abs(rv), np.repeat(np.arange(self.m + 1), np.diff(rb))))
+        lo = np.append(np.where(self.sense == 0, -np.inf, self.rhs), -np.inf)
+        hi = np.append(np.where(self.sense == 1, np.inf, self.rhs), np.inf)
+        whole = bool(np.all(self.cost == np.floor(self.cost)))
+        best, work, x = ctypes.c_double(), ctypes.c_uint64(), np.zeros(self.n)
+        done = _lib.pfa_tree01(self.n, self.m, rb, np.ascontiguousarray(rc[o], dtype=np.int32), np.ascontiguousarray(rv[o]), lo, hi,
+                               self.cost, 1.0 if whole else 2e-6, max(1, budget), cpu_end, ctypes.byref(best), x, ctypes.byref(work)) == 2
+        if best.value == np.inf:
+            return done, None, work.value
+        x = np.rint(x).astype(np.int64)
+        self.check(x)
+        cost = self.cost @ x
+        return done, (int(cost) if whole else float(cost), x), work.value
 
     def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None):
         """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books)"""
