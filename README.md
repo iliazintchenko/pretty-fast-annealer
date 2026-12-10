@@ -676,7 +676,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   through the levels, restored at the finest; after each level a minimum cut per
   pair of blocks on a region around their cut nets (weighted cover's Dinic), the most balanced of the minimum cuts
   (KaHyPar-MF's); a V-cycle after a cycle that lowered the best, else a fresh cycle; the fold of two partitions and
-  lanes run in the loop.
+  lanes run in the loop. Connected components no heavier than a block's mean room (the heaviest excepted) are left
+  out of the search and placed last, each whole into the block with the most room, at no cost.
 - `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit, target, books)`: the least Steiner tree's
   weight and edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node
   moves, in lanes under the loop with a fold that joins two trees.

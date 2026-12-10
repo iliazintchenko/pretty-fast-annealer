@@ -1169,9 +1169,6 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
     H->best = malloc(sizeof(int) * n);
     H->bc = LONG_MAX;
     H->rate = 1000; H->flow = 0; H->alpha = 1;
-    long W = 0;
-    for (int v = 0; v < n; v++) W += vw[v];
-    H->avgw = (W + k - 1) / k;
     return H;
 }
 
@@ -1243,11 +1240,11 @@ int pfa_hp_take(void *h, const int *x, long c) {
 
 // the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
 // (flow: 0 none, 1 the finest level, 2 every level but the coarsest; alpha the largest region's scale; at most rounds
-// rounds at the finest while one lowers the cost, each then descended by the cold move); pool: rounds of the flat
-// starts per bisection (tries)
-void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, int pool) {
+// rounds at the finest while one lowers the cost, each then descended by the cold move; avgw the mean block weight
+// that lmax bounds, the regions' unit); pool: rounds of the flat starts per bisection (tries)
+void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, int pool, long avgw) {
     Hyp *H = h;
-    H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds; H->pool = pool;
+    H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds; H->pool = pool; H->avgw = avgw;
 }
 
 // n-level uncoarsening (on: clusters split one at a time, a local search after each; idle: its moves without a lower

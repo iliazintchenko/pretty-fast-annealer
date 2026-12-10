@@ -616,7 +616,7 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
-      ("set", [_V, _I, _I, _D, _I, _I]), ("nlevel", [_V, _I, _I, _I, _D]))
+      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _I, _I, _D]))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
@@ -9822,7 +9822,9 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     pair of blocks sharing cut nets takes the most balanced minimum cut on a region around them. A cycle that lowers
     the walk's best is followed by a V-cycle from it (clusters within its blocks, the coarsest annealed from beta HP_KICK), any
     other by a fresh cycle; a lane's second move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); fresh
-    walks open as lanes of the loop.
+    walks open as lanes of the loop. Connected components (vertices joined by nets) of at most the mean room a block has
+    over the mean weight, the heaviest component excepted, are left out of the search, which partitions the rest under
+    the same bound; each then goes whole, heaviest first, into the block with the most room (always open), at no cost.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU, read
     at slice ends. target: the run ends at the end of the slice in which the cost reaches it. Returns (cost, part).
     books, a dict when given, gets "spent", "log", "lanes" and "walks".
@@ -9855,22 +9857,36 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     if vw.max() > lmax:
         raise ValueError("a vertex weighs more than a block may")
     lslack = lmax + max(int(np.ceil(HP_SLACK * W / k)), int(vw.max()))   # at least one vertex's room, so that a move is open at exact balance
-    eptr = np.ascontiguousarray(O, dtype=np.int32)
-    pin32 = np.ascontiguousarray(P, dtype=np.int32)
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    nc, lab = connected_components(coo_matrix((np.ones(len(P)), (P, n + net)), shape=(n + m, n + m)), directed=False)
+    lab = lab[:n]
+    cw = np.bincount(lab, weights=vw, minlength=nc).astype(np.int64)
+    fill = cw <= (k * lmax - W) // k
+    fill[cw.argmax()] = False
+    if (~fill[lab]).sum() < k:
+        fill[:] = False
+    live = ~fill[lab]
+    hn, hvw = int(live.sum()), np.ascontiguousarray(vw[live])
+    on = live[P]
+    hnets, hnet = np.unique(net[on], return_inverse=True)
+    hm, hew = len(hnets), np.ascontiguousarray(ew[hnets])
+    eptr = np.ascontiguousarray(np.concatenate(([0], np.cumsum(np.bincount(hnet, minlength=hm)))), dtype=np.int32)
+    pin32 = np.ascontiguousarray((np.cumsum(live) - 1)[P[on]], dtype=np.int32)
     t0 = time.process_time()
     hs, owns = [], []
 
     def lane(j):   # a walk of seed + j * 2^32: its cycles and the fold
-        h = _lib.pfa_hp_new(n, m, eptr, pin32, vw, ew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
+        h = _lib.pfa_hp_new(hn, hm, eptr, pin32, hvw, hew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
                             HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK,
                             HP_RB, HP_PAIR, HP_CMIN)
-        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), int(HP_POOL))
+        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), int(HP_POOL), -(-W // k))
         _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP))
         hs.append(h); owns.append(np.inf)
         i = len(hs) - 1
 
         def out(e, x, w0):
-            bx = np.empty(n, dtype=np.int32); b = _lib.pfa_hp_best(h, bx)
+            bx = np.empty(hn, dtype=np.int32); b = _lib.pfa_hp_best(h, bx)
             b = np.inf if b >= 2**62 else float(b)
             owns[i] = min(owns[i], b)
             work = int(_lib.pfa_hp_work(h) - w0)
@@ -9913,8 +9929,13 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
             _lib.pfa_hp_free(g)
     if x is None:
         raise RuntimeError("no partition within the balance bound was found")
-    part = np.asarray(x, dtype=np.int64)
-    bw = np.bincount(part, weights=vw, minlength=k)
+    part = np.zeros(n, dtype=np.int64)
+    part[live] = x
+    bw = np.bincount(part[live], weights=hvw, minlength=k)
+    to = np.zeros(nc, dtype=np.int64)
+    for c in np.flatnonzero(fill)[np.argsort(-cw[fill], kind="stable")]:
+        to[c] = bw.argmin(); bw[to[c]] += cw[c]
+    part[~live] = to[lab[~live]]
     if part.min() < 0 or part.max() >= k or bw.max() > lmax:
         raise RuntimeError("the best partition breaks the balance bound")
     pb = part[P]
