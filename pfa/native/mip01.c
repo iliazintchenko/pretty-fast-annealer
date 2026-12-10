@@ -145,7 +145,7 @@ typedef struct {
     int *lcap, dk_done, dk_n, ndive; double lbest; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
                                             // non-integral model) the rows touched recomputed every `period` moves
-    double par[16]; double omag, *rmag; size_t rs;   // rs: the step of the last restart   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
+    double par[17]; double omag, *rmag; size_t rs;   // rs: the step of the last restart   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
     int *pc, *pw, *pa, *pl, *ip, ipn; double lam, lam0, *ipv;   // costs, weights (job by agent), assignment, loads, the infeasible pool
     double *lo, *up; unsigned char *cont; int gen; double *jq;   // the variables' bounds; gen: some variable not 0-1 (the general moves on); the jump's scratch
     int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
@@ -745,6 +745,37 @@ static int mp_pair_lift(MpS *s) {
     mp_apply(s, bu, -1.0); mp_apply(s, bv, +1.0);
     return 1;
 }
+// the exchange lift (par[16], 0-1 programs off assignment structure), where the other lifts find nothing on a feasible
+// point: a variable u of the objective to its cheaper value where that breaks exactly one row c, and a variable v of c
+// to the value that lowers c's activity, kept if every row of u and v holds after both; the largest gain above the
+// optimality tolerance, ties to the older pair
+static int mp_exchange_lift(MpS *s) {
+    double bg = MP_OPT, bdu = 0, bdv = 0; size_t bu = SIZE_MAX, bv = SIZE_MAX, bage = SIZE_MAX;
+    for (size_t t = 0; t < s->nobj; t++) {
+        size_t u = s->cv[s->cb[0] + t], br = SIZE_MAX; int nb = 0;
+        double du = s->cost[u] > 0 ? -s->x[u] : 1.0 - s->x[u];
+        if (du == 0) continue;
+        for (size_t k = s->vb[u]; k < s->vb[u + 1] && nb < 2; k++) { size_t c = s->vc[k];
+            if (c && s->act[c] + s->cc[s->cb[c] + s->vpc[k]] * du - s->cst[c] > MP_FEAS) { nb++; br = c; } }
+        s->work += s->vb[u + 1] - s->vb[u];
+        if (nb != 1) continue;
+        for (size_t q = s->cb[br]; q < s->cb[br + 1]; q++) {
+            size_t v = s->cv[q]; double dv = s->cc[q] > 0 ? -s->x[v] : 1.0 - s->x[v];
+            if (v == u || dv == 0) continue;
+            double gain = -s->cost[u] * du - s->cost[v] * dv;
+            size_t au = mp_age(s, u), av = mp_age(s, v), age = au > av ? au : av;
+            if (!(gain > bg + 1e-12 || (bu != SIZE_MAX && fabs(gain - bg) <= 1e-12 && age < bage))) continue;
+            s->nrl = 0; mp_rd_add(s, u, du); mp_rd_add(s, v, dv);
+            int ok = 1;
+            for (size_t i = 0; i < s->nrl; i++) { size_t c = s->rlist[i]; if (ok && s->act[c] + s->rd[c] - s->cst[c] > MP_FEAS) ok = 0; s->rmark[c] = 0; }
+            if (ok) { bg = gain; bu = u; bv = v; bdu = du; bdv = dv; bage = age; }
+        }
+        s->work += s->cb[br + 1] - s->cb[br];
+    }
+    if (bu == SIZE_MAX) return 0;
+    mp_apply(s, bu, bdu); mp_apply(s, bv, bdv);
+    return 1;
+}
 // SK: on assignment structure, the exchange of jobs j and k: their variables at 1 ua = (j, A) and ub = (k, B), A != B,
 // and va = (j, B), vb = (k, A). Each job keeps its best partner; a call rescans only the pairs whose rows were touched
 // since the last call. The gain, the feasibility of both agents and ties to the oldest of the four variables.
@@ -1284,6 +1315,7 @@ static int mp_iterate(MpS *s) {
         if (ok) return 1;
         if (mp_pair_lift(s)) { s->step++; return 1; }
         if (s->fb && mp_carry_lift(s)) { s->step++; return 1; }
+        if (s->par[16] > 0 && !s->scope && !s->gen && !s->quad && mp_exchange_lift(s)) { s->step++; return 1; }
         if (s->pack && mp_gkick(s)) { s->step++; return 1; }
         if (s->scope) {
             if (mp_swap_lift(s)) { s->step++; return 1; }
@@ -1306,7 +1338,8 @@ static int mp_iterate(MpS *s) {
 // (coefficients, none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a
 // row (anneal.py checks it all). par: the steered penalty's target share (0: off), infeasible pool, repaired share,
 // crossover share, rate (mp_pkick, mp_gkick), the share of KICKs kept, the objective's scale, the jump (1: in the easy and tight moves, 2: the easy only, 0: none),
-// the stall, the kick, the restart on 0-1 programs, the weights at the restart, the dependent variables' row limit, the tabu walk, the rows' scale, the carry's cap. lo, up: the
+// the stall, the kick, the restart on 0-1 programs, the weights at the restart, the dependent variables' row limit, the tabu walk, the rows' scale, the carry's cap,
+// the exchange lift. lo, up: the
 // variables' bounds (+-inf allowed; 0-1 everywhere: the 0-1 program). quad: a quadratic objective, cost x + x P x / 2, P's row v
 // qb[v]..qb[v+1) of qc (variables) and qv (couplings), symmetric, no diagonal (0-1 variables only). scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
 // whose tenth and half bound the dives (under a deadline, mp_end: the count the clock's rate reaches by it, when less). stop_at: the run stops when its best is at or below it (-inf: never, until a
@@ -1315,7 +1348,7 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
                     const double *cost, const double *lo, const double *up, const unsigned char *cont, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par,
                     int quad, const int *qb, const int *qc, const double *qv) {
     MpS *s = calloc(1, sizeof(MpS));
-    for (int i = 0; i < 16; i++) s->par[i] = par[i];
+    for (int i = 0; i < 17; i++) s->par[i] = par[i];
 #define MP_INOBJ(v) (cost[v] != 0 || (quad && qb[(v) + 1] > qb[v]))   // a variable of row 0: a cost, or a coupling
     size_t nobj = 0, neq = 0; for (int v = 0; v < n; v++) nobj += MP_INOBJ(v);
     for (int r = 0; r < m; r++) neq += sense[r] == 2;

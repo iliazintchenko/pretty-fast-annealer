@@ -11190,6 +11190,8 @@ BINARY_DEPEND = 4       # > 0: a continuous variable in at most this many of the
 BINARY_CARRY = 2        # > 0: on 0-1 programs off assignment structure a flip may carry the literals its new value forces through single rows
                         # of both signs (a term larger than the row's slack), closed up to this many, scored as one move beside the plain flip,
                         # and a feasible point's objective variable moved to its cheaper value with them when every row holds; 0: off
+BINARY_EXCHANGE = 1     # 1: on 0-1 programs off assignment structure, where the lifts find nothing on a feasible point, an objective variable
+                        # to its cheaper value that breaks one row, with a variable of that row moved to repair it (mip01.c's exchange lift); 0: off
 
 
 BINARY_PARTITION = 1    # 1: a 0-1 program whose every row is "=" 1 over unit coefficients, costs non-negative with at most 6 decimals, is set
@@ -11208,7 +11210,8 @@ BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, 
 def _binary_switches():
     """the kernel's switches, in mip01.c's order"""
     return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP, BINARY_STALL, BINARY_KICKS,
-                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND, BINARY_TABU, BINARY_ROWS, BINARY_CARRY], dtype=np.float64)
+                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND, BINARY_TABU, BINARY_ROWS, BINARY_CARRY,
+                     BINARY_EXCHANGE], dtype=np.float64)
 
 
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
@@ -11255,6 +11258,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
     (a variable with its switch), moved together; on a feasible point an objective variable may move with them too.
+    With BINARY_EXCHANGE, there, where the lifts find nothing on a feasible point, an objective variable may move to its cheaper
+    value that breaks one row together with a variable of that row moved to repair it, when every row of the two holds.
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
     seed and the budget; cpu_limit > 0 also ends it after that many seconds of process CPU, counted from the call and read inside the kernel's slices. The dives run between a tenth and a half of the run (num_steps, or cpu_limit's CPU when it ends the run first): the first at the first descent's end
     past a tenth, none past half, each one's subgradients fitted to the room left to half. seed: 0 to 2^32 - 1.

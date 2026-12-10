@@ -421,7 +421,8 @@ before its forward-backward improvement. `PROJECT_UNIT` decodes are the nominal 
 ### 0-1 programs
 
 `pfa.binary_program()` minimises a linear cost over binary variables under linear rows. The kernel is Local-MIP's
-search transcribed into C (`mip01.c`), checked against it move for move, with a pair lift under equality rows. On
+search transcribed into C (`mip01.c`), checked against it move for move, with a pair lift under equality rows and, on
+0-1 programs, an exchange lift (a variable to its cheaper value breaking one row, one of that row repairing it). On
 assignment structure (each variable in one job row and one agent row, as in generalized assignment) three moves of
 PFA's own join it: an exchange of two jobs' agents, a kick from the best, and dives that fix packings by Lagrangian
 prices, whose bound ends the run when reached. All of it is one move of the loop (`BINARY_UNIT` a nominal second).
@@ -860,6 +861,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_PARITY` | 16 | parity rows (a slack of +-2 each) solved mod 2, spaces of dimension up to this enumerated |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
 | `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
+| `BINARY_EXCHANGE` | 1 | a cheaper value that breaks one row, with a variable of it repairing it (0-1 programs) |
 | `BINARY_TARGET` | 0.2 | `binary_program()`'s penalty steered to this feasible share, with an infeasible pool |
 | `PROJECT_SLACK` | 0.5 | children decoded with resource overload at a steered penalty, then repaired |
 | `PROJECT_DROP` | 0.02 | a child first decoded above the population's worst by this share is dropped before FBI |
