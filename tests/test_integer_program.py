@@ -1,5 +1,6 @@
 """binary_program() with bounds (general integers) and continuous variables: the optimum against enumeration on small integer programs, 0-1
-bounds identical to none, an infinite bound, refusals, cpu_limit; the LP tree's proofs. No data. Usage: PYTHONPATH=. python tests/test_integer_program.py"""
+bounds identical to none, an infinite bound, refusals, cpu_limit; the LP tree's proofs, with and without root cuts.
+No data. Usage: PYTHONPATH=. python tests/test_integer_program.py"""
 import itertools
 import os
 import time
@@ -34,7 +35,7 @@ def model(rng, n):   # a covering-and-packing integer program over bounds [lo, u
 
 
 rng = np.random.default_rng(3)
-hit = tried = 0
+hit = tried = cuts = 0
 for t in range(40):
     n = int(rng.integers(3, 6))
     c, rows, (lo, up) = model(rng, n)
@@ -43,6 +44,9 @@ for t in range(40):
     books = {}
     cost, x, bound = pfa.binary_program(c, rows, bounds=(lo, up), num_steps=3_000_000, seed=t, books=books)
     assert books["path"] == "lptree" and bound == opt, (t, books, bound, opt)   # the LP tree exhausted: the optimum proven
+    lp = pfa.anneal._Binary(c, rows, (lo, up)).lptree(10**12, 0, 0.0, 0.0, t, cuts=5)   # with cuts at its root: the same optimum
+    assert lp[2]["exhausted"] and (lp[0] == opt if opt is not None else lp[0] is None), (t, lp[0], lp[2], opt)
+    cuts += lp[2]["cuts"] > 0
     if opt is None:
         assert cost is None, (t, cost)
         continue
@@ -50,7 +54,8 @@ for t in range(40):
     assert cost is not None and np.all(x >= lo) and np.all(x <= up) and value(c, rows, x) == cost and cost >= opt, (t, cost, opt)
     hit += cost == opt
 assert hit == tried, (hit, tried)
-print(f"the optimum on {hit} of {tried} feasible small integer programs (bounds -2..6), proven by the LP tree; none found where none exists")
+print(f"the optimum on {hit} of {tried} feasible small integer programs (bounds -2..6), proven by the LP tree (also with cuts at its root, "
+      f"{cuts} of 40 cut); none found where none exists")
 
 # 0-1 bounds are the 0-1 program itself, bit for bit
 c, rows, _ = model(np.random.default_rng(9), 8)

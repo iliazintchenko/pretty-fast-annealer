@@ -705,7 +705,7 @@ _lib.pfa_tree01.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _f64, 
                             ctypes.c_double, ctypes.c_void_p, _f64, ctypes.c_void_p]   # small 0-1 programs: the search with propagation (tree01.c)
 _lib.pfa_tree01.restype = ctypes.c_int
 _lib.pfa_mipt.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _f64, _f64, _f64, _f64, _f64, _u8, ctypes.c_double, ctypes.c_void_p,
-                          ctypes.c_double, ctypes.c_int64, ctypes.c_int64, ctypes.c_double, ctypes.c_double, ctypes.c_uint64, _f64, _f64, _f64]   # integer programs: the LP tree (mipt.c)
+                          ctypes.c_double, ctypes.c_int64, ctypes.c_int64, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_uint64, _f64, _f64, _f64]   # integer programs: the LP tree (mipt.c)
 _lib.pfa_mipt.restype = ctypes.c_int
 _lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_first.restype = ctypes.c_uint64
@@ -11657,6 +11657,7 @@ BINARY_RINS = 0.1       # > 0: with the LP tree, this share of the run (once the
 BINARY_RINS_ROUNDS = 8  # in rounds of at most 1/BINARY_RINS_ROUNDS of it, each with the integers the best shares with the root LP fixed
 BINARY_RINS_FREE = 0.8  # with a probability scaled by this after a round that searches its neighbourhood through (by its inverse after one that runs out)
 BINARY_LPTREE_ROWS = 3000
+BINARY_RINS_CUTS = 5    # rounds of cuts at the root of each round's tree (mipt.c: Gomory's from the tableau, MIR on the rows)
 BINARY_LPTREE_UNIT = 4.0   # the tree's counted work per unit of the search's
 BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term +-2 x a slack, the rest on 0-1 variables) is solved
                         # by elimination mod 2, every point of the solution space enumerated when its dimension is at most this; 0: off
@@ -11725,8 +11726,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     better point is kept (books "lptree": exhausted, nodes, pivots, the root LP's value, the CPU at its last point). The walk ends
     at 1 - BINARY_RINS of the run once it holds a point; the rest goes to rounds of the tree below the best with each integer
     the best shares with the root LP fixed with probability f (1 at first, times BINARY_RINS_FREE after a round that searches
-    its neighbourhood through, divided by it after one that runs out), each at most 1/BINARY_RINS_ROUNDS of that share
-    (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
+    its neighbourhood through, divided by it after one that runs out), each at most 1/BINARY_RINS_ROUNDS of that share,
+    its root first cut by BINARY_RINS_CUTS rounds of Gomory mixed-integer cuts from the tableau and MIR cuts on the rows
+    (kept when they close a tenth of the gap to the best; an import of method) (books "rins": per round the integers
+    fixed, nodes, exhausted, the better point's cost or None).
     With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
@@ -11828,7 +11831,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             left = cpu_limit - (time.process_time() - t0)
             sub = problem.lptree(min(work, rins * num_steps * BINARY_LPTREE_UNIT / BINARY_RINS_ROUNDS), 0,
                                  max(min(left, rins * cpu_limit / BINARY_RINS_ROUNDS), 1e-3) if cpu_limit > 0 else 0.0, 0.0,
-                                 seed + len(rounds), start=(cost, x), bounds=(np.where(fix, x, problem.lo), np.where(fix, x, problem.up)))
+                                 seed + len(rounds), start=(cost, x), bounds=(np.where(fix, x, problem.lo), np.where(fix, x, problem.up)),
+                                 cuts=BINARY_RINS_CUTS)
             work -= sub[3]
             rounds.append((int(fix.sum()), sub[2]["nodes"], sub[2]["exhausted"], sub[0]))
             frac = frac * BINARY_RINS_FREE if sub[2]["exhausted"] else min(1.0, frac / BINARY_RINS_FREE)   # a neighbourhood searched through: a wider one
@@ -12066,22 +12070,23 @@ class _Binary:
         cost = self.cost @ x
         return done, (int(cost) if whole else float(cost), x), work.value
 
-    def lptree(self, work, patience, secs, spat, seed, start=None, bounds=None):
+    def lptree(self, work, patience, secs, spat, seed, start=None, bounds=None, cuts=0):
         """the LP tree (mipt.c) for at most `work` of its counted work or `secs` of CPU (0: no limit), stopped past
         `patience` of work (`spat` of CPU, when > 0) once that is twice the work (CPU) at its last point; start (cost, x)
-        a known point, its cutoff and guide; bounds (lo, up) in place of the program's: (cost, x, books, work, root LP
+        a known point, its cutoff and guide; bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
+        (Gomory's from the tableau, MIR on the rows): (cost, x, books, work, root LP
         point), cost and x None when no point (below start); books "exhausted" (the point optimal, or none exists),
-        "nodes", "pivots", "root" (the root LP's value)"""
+        "nodes", "pivots", "root" (the root LP's value, its cuts in), "cuts" (the cuts kept)"""
         rlo, rup = np.where(self.sense == 0, -np.inf, self.rhs), np.where(self.sense == 1, np.inf, self.rhs)
         whole = bool(np.all(self.cost == np.floor(self.cost)) and not np.any(self.cost[self.cont == 1]))
         lo, up = (self.lo, self.up) if bounds is None else (np.ascontiguousarray(bounds[0], dtype=np.float64), np.ascontiguousarray(bounds[1], dtype=np.float64))
         best = np.inf if start is None else float(start[0])
         x0 = None if start is None else np.ascontiguousarray(start[1], dtype=np.float64)
-        x, xlp, out = np.zeros(self.n), np.full(self.n, np.nan), np.zeros(7)
+        x, xlp, out = np.zeros(self.n), np.full(self.n, np.nan), np.zeros(8)
         st = _lib.pfa_mipt(self.n, self.m, self.rb, self.rc, self.rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
                            best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),
-                           secs, spat, seed, x, xlp, out)
-        books = dict(exhausted=st == 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=float(out[6]))
+                           secs, spat, int(cuts), seed, x, xlp, out)
+        books = dict(exhausted=st == 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=float(out[6]), cuts=int(out[7]))
         xlp = None if np.isnan(xlp[0]) else xlp
         if out[0] >= best:
             return None, None, books, out[4], xlp
