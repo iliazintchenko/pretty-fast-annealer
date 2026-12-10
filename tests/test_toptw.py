@@ -2,7 +2,8 @@
 same) the routes keep every window and the limit recounted from the coordinates, visit each customer at most once,
 and their score is the optimum by enumeration (the earliest service start over each subset of customers and its last
 customer, by subsets, then the best m disjoint subsets); a seed gives the same routes; windows of (0, limit) with no
-service give top()'s routes. No data. Usage: PYTHONPATH=. python tests/test_toptw.py"""
+service give routes within the limit, their score recounted (not top()'s own routes: without windows top() also runs
+an iterated local search). No data. Usage: PYTHONPATH=. python tests/test_toptw.py"""
 import os
 
 import numpy as np
@@ -82,12 +83,10 @@ for trial in range(100):
     runs += 1
 print(f"top(windows=): {runs} instances at the enumerated optimum")
 
-# windows of (0, limit) and no service: top()'s routes
+# windows of (0, limit) and no service: routes within the limit, the score recounted, a seed the same routes
 pts = rng.uniform(0, 100, (40, 2))
 sc = rng.integers(1, 20, 40).astype(float); sc[0] = 0
-plain = pfa.top(pts, sc, 3, 150.0, num_steps=50, seed=3)
-wide = pfa.top(pts, sc, 3, 150.0, num_steps=50, seed=3, windows=np.tile([0.0, 150.0], (40, 1)), service=np.zeros(40))
-assert plain == wide, (plain[0], wide[0])
+assert check(pts, sc, 3, 150.0, 0, np.tile([0.0, 150.0], (40, 1)), np.zeros(40), seed=3, budget=50) > 0
 
 # a window no route can reach: that customer is never visited
 win = np.tile([0.0, 150.0], (40, 1)); win[5] = (0.0, 0.5 * np.hypot(*(pts[5] - pts[0])))
