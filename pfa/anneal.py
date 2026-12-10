@@ -7555,7 +7555,7 @@ SETCOVER_PRESOLVE_SHARE = 0.5   # the presolve's work at most this share of num_
 SETCOVER_PRESOLVE_LEAST = 10**8  # (its tests stop there; about a tenth of a second); SHARE 0: no limit
 SETCOVER_PRESOLVE_CPU = 0.25   # with cpu_limit, the presolve's tests also stop at this share of it from the call
 SETCOVER_PAIRS_UNIQUE = [0]   # count of calls whose (row, column) pairs needed np.unique (a row's ids not strictly ascending)
-SETCOVER_SWAP_RHO = 2.75   # the gate: every kernel column's cost equal and the kernel's entries per row at most this
+SETCOVER_SWAP_RHO = 2.75   # the gate: equal kernel costs, entries per row at most this or above SETCOVER_LOOPLESS_RHO
 SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the exchange runs only if its budget is at least this many times its set-up work
 SETCOVER_SWAP_SKIPPED = [0]   # count of gated-on runs whose exchange was skipped because the loop proved its cover optimal
 SETCOVER_SWAP_FLOORED = [0]   # count of runs the gate refused on the floor alone
@@ -7593,9 +7593,10 @@ def _setcover_floor(km, kn, nnz, budget):
 
 
 def _setcover_gate(km, kn, nnz, kc, budget):
-    """Whether the exchange runs after the loop: rows present, equal column costs, nnz / km at most SETCOVER_SWAP_RHO, and
-    budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up work."""
-    if not (km > 0 and bool(np.all(kc == kc[0])) and nnz <= SETCOVER_SWAP_RHO * km):
+    """Whether the exchange runs after the loop: rows present, equal column costs, nnz / km outside the no-loop band
+    (at most SETCOVER_SWAP_RHO or above SETCOVER_LOOPLESS_RHO), and budget at least SETCOVER_SWAP_FLOOR times the
+    exchange's set-up work."""
+    if not (km > 0 and bool(np.all(kc == kc[0]))) or _setcover_loopless(km, nnz, kc):
         return False
     if int(budget) < SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, nnz):
         SETCOVER_SWAP_FLOORED[0] += 1
@@ -7667,9 +7668,10 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     An exact presolve (SETCOVER_PRESOLVE, not counted in the budget) removes the columns every cover needs, rows another
     row implies and columns another covers more cheaply, and folds columns. The kernel is solved
     as weighted partial Max-SAT by maxsat()'s loop (a hard clause per row, a soft clause per column of its cost) and the
-    cover lifted back. On a kernel _setcover_gate admits, the loop gets SETCOVER_SPLIT of the budget and the rest,
-    converted by SETCOVER_RATE, goes to an exchange from the loop's cover (setcover_swap.c: Root's joint pair move with
-    row weights bumped as in Root's hitting-set search); a loop that proves its cover optimal or meets target returns it.
+    cover lifted back. On a kernel _setcover_gate admits (equal costs, entries per row outside the no-loop band), the
+    loop gets SETCOVER_SPLIT of the budget and the rest, converted by SETCOVER_RATE, goes to an exchange from the
+    loop's cover (setcover_swap.c: Root's joint pair move with row weights bumped as in Root's hitting-set search); a
+    loop that proves its cover optimal or meets target returns it.
     In the no-loop band (SETCOVER_LOOPLESS_RHO) no loop runs: on a kernel of many connected parts (the largest at most
     SETCOVER_PART of the columns) dom()'s walk (_dom_walk: the exchange with a best per part), else the
     exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with

@@ -130,7 +130,7 @@ def lift(K, kx=None):
 
 
 def gated(rows, n, c):
-    """the gate's first conditions (equal costs, short rows), at a budget no floor refuses"""
+    """the gate's first conditions (equal costs, entries per row outside the band), at a budget no floor refuses"""
     km, kn, kri, kcj, cols = kernel(rows, n, c)[:5]
     return km > 0 and anneal._setcover_gate(km, kn, len(kri), c[cols], BIG)
 
@@ -348,7 +348,7 @@ def basics():
 
     # setcover() equals the loop alone where the gate refuses
     refused = 0
-    for t, (m, n, d, wmax) in enumerate([(300, 600, 0.01, 1), (300, 600, 0.01, 9), (2000, 3000, 0.002, 1), (1000, 400, 0.01, 20)]):
+    for t, (m, n, d, wmax) in enumerate([(300, 600, 0.01, 5), (300, 600, 0.01, 9), (2000, 3000, 0.002, 5), (1000, 400, 0.01, 20)]):
         rows, A, c = dense(g, m, n, d, wmax)
         want = first_half(rows, n, c, 30_000_000, 11 + t)[:2]
         km, kn, kri, kcj, cols = kernel(rows, n, c)[:5]
@@ -522,9 +522,9 @@ def split():
         cost, x = first_half(rows, n, c, N3, 100 + t)[:2]
         assert same(old, cost, x), f"window case {t}: refused at (1, 2) and not the loop alone at the whole budget"
 
-    # gated off (unequal costs; rows too long): the loop alone on the whole budget, the same at (1, 4) / (130, 10) and (1, 2) / (16, 10)
-    offc = [near_graph(g, 600, 900, 100, 5), dense(g, 300, 600, 0.01), dense(g, 2000, 3000, 0.002), near_graph(g, 300, 100, 400),
-            dense(g, 400, 300, 0.012)]
+    # gated off (unequal costs): the loop alone on the whole budget, the same at (1, 4) / (130, 10) and (1, 2) / (16, 10)
+    offc = [near_graph(g, 600, 900, 100, 5), dense(g, 300, 600, 0.01, 5), dense(g, 2000, 3000, 0.002, 9), near_graph(g, 300, 100, 400, 3),
+            dense(g, 400, 300, 0.012, 7)]
     offc = [(r, A, c) for r, A, c in offc if not gated(r, A.shape[1], c)]
     assert len(offc) >= 3, f"split: only {len(offc)} gated-off cases"
     for t, (rows, A, c) in enumerate(offc):
@@ -623,6 +623,9 @@ def loopless():
     with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
         assert not any(anneal._setcover_loopless(4, k, u) for k in range(0, 40)), "band: not empty at SETCOVER_LOOPLESS_RHO = 2.75"
     assert not anneal._setcover_gate(4, 4, 12, u, BIG) and not anneal._setcover_gate(4, 4, 16, u, BIG), "band: the gate admits a band kernel"
+    assert anneal._setcover_gate(4, 4, 11, u, BIG) and anneal._setcover_gate(4, 4, 17, u, BIG), "band: the gate refuses a kernel outside it"
+    with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
+        assert all(anneal._setcover_gate(4, 4, k, u, BIG) for k in range(4, 40)), "band: emptied, the gate refuses an equal-cost kernel"
     b = anneal._setcover_swap_setup(4, 4, 12)
     f0 = anneal.SETCOVER_SWAP_FLOORED[0]
     assert anneal._setcover_floor(4, 4, 12, 2 * b) and anneal.SETCOVER_SWAP_FLOORED[0] == f0, "band: the floor refused its own threshold"
@@ -670,13 +673,27 @@ def loopless():
         assert log["spent"] > 0, f"band parts case {t}: the walks counted no work"
         many += 1
 
-    # the switch off (SETCOVER_LOOPLESS_RHO = 2.75): a band kernel runs the loop alone; kernels at or under 2.75 run the same either way
+    # the switch off (SETCOVER_LOOPLESS_RHO = 2.75): a band kernel runs the loop and the exchange; kernels at or under 2.75 run
+    # the same either way
     for t, (rows, A, c) in enumerate(inb):
         n = A.shape[1]
+        anneal.SETCOVER_SWAP_LAST[0], s0 = None, anneal.SETCOVER_SWAP_SKIPPED[0]
         with pinned(SETCOVER_LOOPLESS_RHO=2.75), Spy() as k:
             got = pfa.setcover(rows, c, num_steps=6_000_000, seed=40 + t, columns=n)
-        cost, x = first_half(rows, n, c, 6_000_000, 40 + t)[:2]
-        assert k.loops == 1 and same(got, cost, x), f"band off case {t}: at 2.75 a band kernel did not run the loop alone"
+        ran = anneal.SETCOVER_SWAP_LAST[0] is not None or anneal.SETCOVER_SWAP_SKIPPED[0] > s0
+        assert k.loops == 1 and ran and covers(A, got[1]), f"band off case {t}: at 2.75 a band kernel did not run the loop and the exchange"
+
+    # above the band (equal costs, more than SETCOVER_LOOPLESS_RHO entries a row): the loop, then the exchange from its cover
+    above = [dense(g, 300, 600, 0.01, 0), dense(g, 400, 500, 0.012, 0), dense(g, 200, 300, 0.03, 0)]
+    above = [(r, A, c) for r, A, c in above if rho_of(r, A.shape[1], c) > anneal.SETCOVER_LOOPLESS_RHO and gated(r, A.shape[1], c)]
+    assert len(above) >= 2, f"above the band: only {len(above)} instances"
+    for t, (rows, A, c) in enumerate(above):
+        n = A.shape[1]
+        anneal.SETCOVER_SWAP_LAST[0], s0 = None, anneal.SETCOVER_SWAP_SKIPPED[0]
+        with Spy() as k:
+            got = pfa.setcover(rows, c, num_steps=9_000_001, seed=30 + t, columns=n)
+        ran = anneal.SETCOVER_SWAP_LAST[0] is not None or anneal.SETCOVER_SWAP_SKIPPED[0] > s0
+        assert k.loops == 1 and ran and covers(A, got[1]), f"above case {t}: not the loop and the exchange"
     for t, (rows, A, c) in enumerate(low):
         n = A.shape[1]
         a = pfa.setcover(rows, c, num_steps=9_000_001, seed=50 + t, columns=n)
@@ -703,8 +720,8 @@ def loopless():
     r1 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
     r2 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
     assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "band: the same seed and budget gave different covers"
-    print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances, dom()'s walk on {many} of four parts; off at 2.75 the loop alone, {len(low)} kernels under "
-          f"2.75 unchanged; its floor; determinism")
+    print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances, dom()'s walk on {many} of four parts; off at 2.75 the loop and the exchange, {len(above)} kernels "
+          f"above it the same; {len(low)} kernels under 2.75 unchanged; its floor; determinism")
 
 
 # the exchange's gate, composition, floor and pfa_setcover_swap alone, with an even split at rate (16, 10), no band
@@ -716,8 +733,10 @@ def exchange():
     assert tuple(anneal.SETCOVER_RATE) == (16, 10) and hx_of(10) == 8 and hx_of(11) == 9 and hx_of(2_000_000) == 1_600_000, \
         f"gate: the converted half: hx_of(10) {hx_of(10)}, hx_of(11) {hx_of(11)}, hx_of(2,000,000) {hx_of(2_000_000)}"
     u = np.ones(4, dtype=np.int64)
-    assert anneal._setcover_gate(4, 4, 11, u, BIG) and not anneal._setcover_gate(4, 4, 12, u, BIG)        # 2.75 on; 3 off
-    assert anneal._setcover_gate(400, 4, 1100, u, BIG) and not anneal._setcover_gate(400, 4, 1101, u, BIG)
+    assert anneal._setcover_gate(4, 4, 11, u, BIG) and anneal._setcover_gate(4, 4, 12, u, BIG)        # no band: 2.75 on; 3 on
+    with pinned(SETCOVER_LOOPLESS_RHO=4.0):
+        assert anneal._setcover_gate(400, 4, 1100, u, BIG) and not anneal._setcover_gate(400, 4, 1101, u, BIG)   # the band's edges
+        assert not anneal._setcover_gate(400, 4, 1600, u, BIG) and anneal._setcover_gate(400, 4, 1601, u, BIG)
     assert not anneal._setcover_gate(4, 4, 8, np.array([1, 1, 2, 1]), BIG) and anneal._setcover_gate(4, 4, 8, 3 * u, BIG)
     assert not anneal._setcover_gate(0, 0, 0, u, BIG)
     b = anneal._setcover_swap_setup(4, 4, 8)
@@ -725,11 +744,12 @@ def exchange():
     f0 = anneal.SETCOVER_SWAP_FLOORED[0]
     assert anneal._setcover_gate(4, 4, 8, u, 2 * b) and anneal.SETCOVER_SWAP_FLOORED[0] == f0, "gate: the floor refused its own threshold"
     assert not anneal._setcover_gate(4, 4, 8, u, 2 * b - 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "gate: the floor admitted under it"
-    assert not anneal._setcover_gate(4, 4, 12, u, 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "gate: FLOORED moved on a kernel the rows refuse"
+    w = np.array([1, 1, 2, 1])
+    assert not anneal._setcover_gate(4, 4, 8, w, 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "gate: FLOORED moved on a kernel the costs refuse"
 
     # gated off: the loop alone
-    offc = [near_graph(g, 600, 900, 100, 5), dense(g, 300, 600, 0.01), dense(g, 2000, 3000, 0.002), near_graph(g, 300, 100, 400),
-            dense(g, 400, 300, 0.012)]
+    offc = [near_graph(g, 600, 900, 100, 5), dense(g, 300, 600, 0.01, 5), dense(g, 2000, 3000, 0.002, 9), near_graph(g, 300, 100, 400, 3),
+            dense(g, 400, 300, 0.012, 7)]
     offc = [(r, A, c) for r, A, c in offc if not gated(r, A.shape[1], c)]
     assert len(offc) >= 3, f"gated off: only {len(offc)} cases"
     for t, (rows, A, c) in enumerate(offc):

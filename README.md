@@ -406,19 +406,20 @@ partition banned; a tree searched whole proves the best optimal and ends the run
 every cover needs, drops implied rows and dominated columns, and folds columns (set folding, as in setcoveringsolver);
 each pass re-tests only what a removal touched. The kernel is solved as weighted partial Max-SAT by `maxsat()`'s loop.
 
-When every kernel column costs the same and rows hold at most `SETCOVER_SWAP_RHO` entries on average, the loop takes
-the `SETCOVER_SPLIT` share of the budget and the rest, converted by the fitted `SETCOVER_RATE`, goes to team Root's
-pair exchange from the loop's cover (`setcover_swap.c`). Above that, up to `SETCOVER_LOOPLESS_RHO`, no loop runs: on
-a kernel of many connected parts (the largest at most `SETCOVER_PART` of its columns) `dom()`'s walk (the exchange
-with a best per part), else the exchange alone, search it from their greedy cover with the whole budget. An
-exchange budget under `SETCOVER_SWAP_FLOOR` times its set-up leaves the run to the loop. `SETCOVER_LOOPLESS_RHO =
-SETCOVER_SWAP_RHO` empties the band. When kernel columns cost differently (`SETCOVER_WSWAP`), the loop takes the same
-share and a weighted exchange the rest from its cover: the decision form on cost (each step adds the column of an
-uncovered row with the most gain per cost under configuration checking, then removes columns of least loss per cost
-while the cost is at least the best cover's; every uncovered row gains 1 in weight). `cpu_limit` ends a run by process
-CPU: the presolve stops at `SETCOVER_PRESOLVE_CPU` of it, the loop's deadline is its share of the time left, the
-exchange reads the clock every 1024 steps and its greedy every 1024 picks. A loop that ends with no cover hands the
-run to the exchange from its greedy, so a run always returns a cover.
+When every kernel column costs the same and rows hold at most `SETCOVER_SWAP_RHO` or more than `SETCOVER_LOOPLESS_RHO`
+entries on average, the loop takes the `SETCOVER_SPLIT` share of the budget and the rest, converted by the fitted
+`SETCOVER_RATE`, goes to team Root's pair exchange from the loop's cover (`setcover_swap.c`). Between the two (the
+band) no loop runs: on a kernel of many connected parts (the largest at most `SETCOVER_PART` of its columns) `dom()`'s
+walk (the exchange with a best per part), else the exchange alone, search it from their greedy cover with the whole
+budget. An exchange budget under `SETCOVER_SWAP_FLOOR` times its set-up leaves the run to the loop.
+`SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO` empties the band (every equal-cost kernel then gets the loop and the
+exchange). When kernel columns cost differently (`SETCOVER_WSWAP`), the loop takes the same share and a weighted
+exchange the rest from its cover: the decision form on cost (each step adds the column of an uncovered row with the
+most gain per cost under configuration checking, then removes columns of least loss per cost while the cost is at
+least the best cover's; every uncovered row gains 1 in weight). `cpu_limit` ends a run by process CPU: the presolve
+stops at `SETCOVER_PRESOLVE_CPU` of it, the loop's deadline is its share of the time left, the exchange reads the
+clock every 1024 steps and its greedy every 1024 picks. A loop that ends with no cover hands the run to the exchange
+from its greedy, so a run always returns a cover.
 
 ### Projects
 
