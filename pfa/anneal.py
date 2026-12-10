@@ -1301,18 +1301,26 @@ def _kick_walk(kick, walk=None, keep=None):
     return [_Move(lambda energy, best, rng, f=f: keep(energy, best, *f(best, rng), rng) + (1,)) for f in (kick, walk) if f]
 
 
+KICK_LANE_STALL = 8   # a lane of _kick_lanes starts over from an unbiased walk after this many pulls without a lower best
+
+
 def _kick_lanes(energy, best, kick, walk):
     """_kick_walk's two moves in the loop's lanes (_drive's lanes(k)): lane 0 from (energy, best), a later lane from
     walk(None, rng), an unbiased walk; each lane kicks and walks from a best of its own, a pull each, and its new best
-    is the run's when lower."""
+    is the run's when lower. A lane whose best has not fallen for KICK_LANE_STALL pulls and is not the run's starts over
+    from an unbiased walk."""
     def lane(k):
-        own = {"e": energy, "x": best} if k == 0 else {"e": np.inf, "x": None}
+        own = {"e": energy, "x": best, "idle": 0} if k == 0 else {"e": np.inf, "x": None, "idle": 0}
 
         def go(f):
             def g(e, x, rng):
                 le, lx = f(own["x"], rng) if own["x"] is not None else walk(None, rng)
                 if le < own["e"]:
-                    own["e"], own["x"] = le, lx
+                    own["e"], own["x"], own["idle"] = le, lx, 0
+                else:
+                    own["idle"] += 1
+                if own["idle"] >= KICK_LANE_STALL and own["e"] > min(e, le):   # never the lane holding the run's best
+                    own["e"], own["x"], own["idle"] = np.inf, None, 0
                 return (le, lx, 1) if le < e else (e, x, 1)
             return _Move(g, own=lambda: own["e"])
         return [go(kick), go(walk)]
@@ -3773,7 +3781,8 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     else at a constant temperature, SOP_TEMP; SOP_KICKS a pull, the walk's best returned) and tour()'s walk restart
     (each next city the best path's when it may come next, with probability WALK_SHARE, else one of the three nearest
     that may), descended. Both run in the loop's lanes: a new lane, opened when the newest stalls, works from a best of
-    its own (from an unbiased walk), and its new best is the run's when lower. num_steps is the budget in pulls;
+    its own (from an unbiased walk, again after KICK_LANE_STALL pulls without a lower one), and its new best is the run's
+    when lower. num_steps is the budget in pulls;
     cpu_limit > 0 also ends the run after the pull that passes that many seconds of process CPU. Returns the path
     (int64).
     """
