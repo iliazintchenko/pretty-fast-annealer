@@ -4528,9 +4528,10 @@ ROUTE_REGION = 200      # > 0: a further loop move: a region of the best (routes
 ROUTE_REGION_MIN = 100  # the region move from a third of the customers this many
 ROUTE_REGION_MIN_TW = 30   # ... with time windows
 ROUTE_REGION_STEPS = 300  # the region's restarts a pull
-ROUTE_CILS = 400        # > 0: without windows a further loop move, the iterated local search (ROUTE_ILS's) kept
+ROUTE_CILS = 1600       # > 0: without windows a further loop move, the iterated local search (ROUTE_ILS's) kept
                         # between pulls, this many iterations a pull, reopened from the pool's best when another
-                        # move lowers the best
+                        # move lowers the best; the loop asks its moves a pull each in turn, so the pull is its share
+ROUTE_ILS_PULL = 400    # ccvrp() and top(): their search's iterations a pull
 ROUTE_CILS_WORK = 0.025 # its iteration's work in restarts
 
 
@@ -4959,8 +4960,9 @@ def _route_moves(problem, restarts, region=False):
             def ils(energy, state, rng):
                 if not np.isfinite(problem.plen).any():
                     return out(energy, state, (problem.loop(restarts, rng), restarts)[1])
-                problem.ils(ROUTE_CILS, rng)
-                return out(energy, state, max(1, int(round(ROUTE_CILS * ROUTE_CILS_WORK))))
+                iters = ROUTE_ILS_PULL if cum else ROUTE_CILS
+                problem.ils(iters, rng)
+                return out(energy, state, max(1, int(round(iters * ROUTE_CILS_WORK))))
             moves.append(_Move(ils, take=lambda energy, state, rng: (True, 0)))   # the hand-over: ils() reopens itself
         if ROUTE_REGION and big:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, problem.region(rng))))
@@ -6229,8 +6231,8 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
             return restart(energy, state, rng)
         done = min(1.0, max(spent[0] / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0))   # the run's share made
         problem.par[6] = problem.pz[:-1].mean() * TOP_T0 * (TOP_TF / TOP_T0) ** done   # the temperature
-        problem.ils(ROUTE_CILS, rng)
-        work = max(1, int(round(ROUTE_CILS * TOP_ILS_WORK)))
+        problem.ils(ROUTE_ILS_PULL, rng)
+        work = max(1, int(round(ROUTE_ILS_PULL * TOP_ILS_WORK)))
         spent[0] += work
         return out(work)
     plain = windows is None and service is None   # with windows the restarts alone (route()'s choice too)
