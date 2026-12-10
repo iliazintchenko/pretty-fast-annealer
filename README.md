@@ -540,9 +540,7 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   exams and the track's soft terms; coinciding exams move together.
 - `pfa.roster(...)`: nurse rostering (INRC-II, static horizon): every state keeps the hard rules, missing minimum
   cover is the partial form; one nurse's change of 1-4 days, the move of one of her assignments to a day she is off
-  and block swaps between two nurses annealed under the loop; when its expected work from the size fits its share of
-  the budget, the first walk goes on from the dive of a column-generation master (whole rows priced by an exact
-  shortest path, the LP by mipt.c's dual simplex).
+  and block swaps between two nurses annealed under the loop.
 - `pfa.timetable(days, periods_per_day, capacities, teachers, lectures, min_days, students, curricula, unavailable,
   *, num_steps, seed, cpu_limit, target, books)`: curriculum-based course timetabling (ITC2007 track 3): the soft
   penalty, each lecture's period and room. Every state keeps the hard constraints; a lecture that cannot be placed
