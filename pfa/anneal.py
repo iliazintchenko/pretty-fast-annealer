@@ -2501,6 +2501,12 @@ LABEL_KICK_WORK = 2e7   # couplings a round of kicks reads (about 20-40 ms)
 LABEL_SPLIT_SWEEPS = 1   # the split anneals its clusters this many sweeps (LABEL_FROM to LABEL_TO) before its zero-temperature pass; 0: not
 LABEL_PLATEAU = 10  # with one factor, a lane starts from a plateau walk (_Labels.plateau) in chunks of this many sweeps
 LABEL_PLATEAU_MAX = 100   # and at most this many sweeps
+LABEL_EVOLVE_P = (0.01, 0.25)   # a mutation changes a share of the state drawn uniformly from this range
+LABEL_EVOLVE_SWEEPS = 50  # the plateau walk after a mutation runs at most this many sweeps
+LABEL_EVOLVE_RATE = 3.0   # and is cut once its energy less this much a sweep left (or its last fall's rate) misses the target
+LABEL_TAIL_SLICE = 0.25   # seconds of process CPU a slice of _Labels.tail (kicks or evolve steps) runs
+LABEL_TAIL_TRY = 0.1      # share of the slices that take the move whose slices fell slower
+LABEL_TAIL_DECAY = 0.8    # a move's (fall, CPU) sums decay by this factor at each slice of its own
 LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
 
 
@@ -2516,6 +2522,7 @@ class _Labels:
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.scale = 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
         self.all = q <= LABEL_ALL   # every value a candidate of every move
+        self.yields = np.zeros((2, 2))   # (fall, CPU seconds) of the slices of kicks and of evolve steps, decayed (tail)
 
     def energy(self, x):
         row = np.repeat(np.arange(self.n), np.diff(self.ptr))
@@ -2544,17 +2551,58 @@ class _Labels:
         self.fall = -low.value
         return steps
 
-    def plateau(self, x, rng, stop):
+    def plateau(self, x, rng, stop, sweeps=LABEL_PLATEAU_MAX, target=np.inf):
         """x moved in place by the zero-temperature queue, then by sweeps in chunks of LABEL_PLATEAU, each variable to
         its lowest value with ties drawn at random (its own value among them), until a chunk ends no lower, the sweeps
-        reach LABEL_PLATEAU_MAX or stop(steps so far) holds. Returns the steps."""
+        reach sweeps or stop(steps so far) holds; with a target energy, also once the energy less LABEL_EVOLVE_RATE or
+        the last chunk's fall a sweep for the sweeps left stays above it. Returns the steps."""
         steps = self.move(x, rng, 0)
-        for _ in range(0, LABEL_PLATEAU_MAX, LABEL_PLATEAU):
+        e = self.energy(x) if target < np.inf else 0.0
+        for done in range(LABEL_PLATEAU, sweeps + 1, LABEL_PLATEAU):
             if stop(steps):
                 break
             steps += self.move(x, rng, LABEL_PLATEAU, np.inf, np.inf)
-            if self.fall <= 1e-9:
+            e -= self.fall
+            if self.fall <= 1e-9 or e - max(LABEL_EVOLVE_RATE, self.fall / LABEL_PLATEAU) * (sweeps - done) > target:
                 break
+        return steps
+
+    def mutated(self, x, rng):
+        """A copy of x with a share p ~ U(LABEL_EVOLVE_P) of it changed by one of three mutations drawn evenly: variables
+        not alone at their value each to an unused value; variables each to a random neighbour's value; values held by
+        more than two variables each split, a random member and one of its neighbours at the value to an unused one."""
+        p, kind = rng.uniform(*LABEL_EVOLVE_P), int(rng.integers(3))
+        y, cnt = x.copy(), np.bincount(x, minlength=self.q)
+        free = np.flatnonzero(cnt == 0)
+        if kind == 0:
+            s = np.flatnonzero((rng.random(self.n) < p) & (cnt[x] > 1))
+            y[s] = free[:len(s)]
+        elif kind == 1:
+            deg = np.diff(self.ptr)
+            s = np.flatnonzero((rng.random(self.n) < p) & (deg > 0))
+            y[s] = x[self.idx[self.ptr[s] + (rng.random(len(s)) * deg[s]).astype(np.int64)]]
+        else:
+            order, start = np.argsort(x, kind="stable"), np.r_[0, np.cumsum(cnt)]
+            for c, f in zip(np.flatnonzero((cnt > 2) & (rng.random(self.q) < p)), free):
+                u = order[start[c] + rng.integers(cnt[c])]
+                nb = self.idx[self.ptr[u]:self.ptr[u + 1]]
+                nb = nb[x[nb] == c]
+                y[u] = f
+                if len(nb):
+                    y[nb[rng.integers(len(nb))]] = f
+        return y
+
+    def evolve(self, x, rng, stop, until=np.inf):
+        """x moved in place by steps of a mutation of the whole state (mutated) and a plateau walk of at most
+        LABEL_EVOLVE_SWEEPS sweeps cut once it cannot reach x's energy, each kept unless it ends higher, until
+        stop(steps so far) holds or a step ends past until (process CPU). Returns the steps."""
+        e, steps = self.energy(x), 0
+        while not stop(steps) and time.process_time() < until:
+            y = self.mutated(x, rng)
+            steps += self.plateau(y, rng, lambda s: stop(steps + s), LABEL_EVOLVE_SWEEPS, e)
+            f = self.energy(y)
+            if f <= e + 1e-9 * abs(e):
+                x[:], e = y, f
         return steps
 
     def pairs(self, x):
@@ -2582,6 +2630,26 @@ class _Labels:
             left -= done.value
             if stop(steps):
                 break
+        return steps
+
+    def tail(self, x, rng, stop):
+        """x moved in place by slices of LABEL_TAIL_SLICE seconds of process CPU, each of kicks or of evolve steps:
+        the one whose slices fell faster per second (sums decayed by LABEL_TAIL_DECAY a slice of their own; an untried
+        one first; the other at random on LABEL_TAIL_TRY of the slices), until stop(steps so far) holds. Returns the
+        steps."""
+        e, steps = self.energy(x), 0
+        while not stop(steps):
+            rate = [f / c if c > 0 else np.inf for f, c in self.yields]
+            j = int(rate[1] > rate[0])
+            j = 1 - j if rng.random() < LABEL_TAIL_TRY else j
+            t = time.process_time()
+            if j:
+                steps += self.evolve(x, rng, lambda s: stop(steps + s), t + LABEL_TAIL_SLICE)
+            else:
+                steps += self.kicks(x, rng, lambda s: stop(steps + s) or time.process_time() - t > LABEL_TAIL_SLICE)
+            f = self.energy(x)
+            self.yields[j] = LABEL_TAIL_DECAY * self.yields[j] + (e - f, time.process_time() - t)
+            e = f
         return steps
 
     def joins(self, x, rng):
@@ -2650,8 +2718,8 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
     then coarsened by clusters within its values (_Labels.split) until nothing merges; then level by level the state
     projected and moved again.
-    With the chains the cycle ends in kicks, until they took as many steps as the cycle before them or stop(the cycle's
-    steps) holds.
+    With the chains the cycle ends in kicks (with one factor, kicks and evolve steps, _Labels.tail), until they took as
+    many steps as the cycle before them or stop(the cycle's steps) holds.
     Returns the state and the steps, at every level."""
     levels, maps, steps = [top], [], 0
     while True:
@@ -2674,7 +2742,8 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False):
         if top.u is None:
             steps += top.pairs(x)
         share = steps
-        steps += top.kicks(x, rng, lambda s: s >= share or stop(steps + s))
+        tail = top.tail if top.u is not None else top.kicks
+        steps += tail(x, rng, lambda s: s >= share or stop(steps + s))
     return x, steps
 
 
@@ -2686,7 +2755,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False):
     _Labels.plateau), each later one from the lane's best state (or the latest state level with it) with an anneal on
     the levels from LABEL_LEVEL up (chained with one factor, on every level); after LABEL_STALL cycles in a row that
     do not lower the lane's best, a new lane starts. With the kicks, a run ended by cpu_limit spends the rest of it on
-    kicks of the best state.
+    kicks (with one factor, _Labels.tail) of the best state.
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time()
@@ -2721,9 +2790,10 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False):
                 lane, lane_low, stall = None, np.inf, 0
         if e < low:
             best, low = x, e
-    if LABEL_PAIRS and top.chained and spent < num_steps:   # the time a cycle would overrun: kicks on the best
+    if LABEL_PAIRS and top.chained and spent < num_steps:   # the time a cycle would overrun: kicks (tail) on the best
         best = best.copy()
-        top.kicks(best, rng, lambda s: spent + s >= num_steps or time.process_time() - clock > cpu_limit)
+        (top.tail if top.u is not None else top.kicks)(
+            best, rng, lambda s: spent + s >= num_steps or time.process_time() - clock > cpu_limit)
         low = top.energy(best)
     return best, low
 
@@ -9866,9 +9936,11 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     label propagation, an import), its later cycles anneal every level, the pair chains run, and each
     cycle ends in LABEL_KICKS kicks per variable (a variable and up to 3 neighbours at its value moved to a neighbour's
     value or a new one, repaired at zero temperature from the moved and their neighbours, the moved held off their old
-    values, undone if the energy rose), at most as many steps as the cycle took before them and cut by the budget.
+    values, undone if the energy rose) shared by slices with evolve steps (a mutation of a share of the whole state,
+    then a plateau walk; KaPoCE's evolutionary step, an import), each slice to the move that fell faster per second,
+    at most as many steps as the cycle took before them and cut by the budget.
     num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run at that many seconds of process
-    CPU from the call: no cycle starts that would end past it, and its rest goes to kicks on the best state. Returns
+    CPU from the call: no cycle starts that would end past it, and its rest goes to that tail on the best state. Returns
     (edits, cluster of each vertex).
     """
     t0 = time.process_time()
