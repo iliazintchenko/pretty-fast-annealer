@@ -629,7 +629,7 @@ del _a
 _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _V),   # n, m, u, v, w, terminal, seed, sigma
       ("free", [_V]), ("slice", [_V, _L, _I], _D),   # work, noise on the first state
       ("fold", [_V, _u8, _u8, _L], _D), ("state", [_V, _u8], _D), ("best", [_V, _u8], _D),
-      ("mode", [_V, _I, _I]),   # local kicks in 1/1000, moves on (bits)
+      ("mode", [_V, _I, _I, _I, _I, _D]),   # local and region kicks in 1/1000, moves on (bits), ball, work per edge
       ("work", [_V], ctypes.c_uint64), ("books", [_V, _i64]), ("tree", [_V, _u8, _i32], _I),
       ("new_pc", [_I, _I, _i32, _i32, _f64, _f64, ctypes.c_uint64, _D], _V))   # n, m, u, v, w, prizes, seed, sigma
 # bin packing (binpack.c): the overflow tabu search at k bins, drops at zero overflow, the fold of two packings
@@ -12330,6 +12330,9 @@ STEINER_FOLD = 1               # k > 0: lane k is the fold (two members of an el
 STEINER_ELITE = 8              # the fold's elite: distinct vertex sets, the lowest kept
 STEINER_PROBE = 64             # the presolve's long-edge test: vertices settled per edge (0: no test)
 STEINER_ROUNDS = 4             # the presolve's rounds of degree tests and the long-edge test
+STEINER_REGION = 0.25          # with prizes, the share of region kicks (a ball of the best re-solved by its own walk)
+STEINER_BALL = 256             # the region kick's ball: vertices
+STEINER_RWORK = 1000           # the region kick's walk: counted work per edge of its sub-graph
 
 
 def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -12431,7 +12434,8 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0):
 
     def handle(k):
         h = new(int(seed) + (int(k) << 32))
-        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES))
+        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES),
+                              int(round(1000 * STEINER_REGION)), int(STEINER_BALL), float(STEINER_RWORK))
         hs.append(h); owns.append(np.inf)
         return h, len(hs) - 1
 
@@ -12509,8 +12513,13 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     over its vertices strongly pruned (the subtree of most prize less weight kept); key-path exchange and key-vertex
     elimination lose the prizes of what they remove, and their new paths' vertices pay theirs back (an edge into one
     costs its weight less the prize, at least 0); a vertex with one tree neighbour may be inserted. The first state is
-    Mehlhorn's tree over the prized vertices (on later lanes those above a random share of the largest prize). Kicks,
-    the fold, lanes and the budget as in steiner().
+    Mehlhorn's tree over the prized vertices (on later lanes those above a random share of the largest prize). A state
+    level with the walk's best replaces it (the kicks drift over a plateau). A share of the kicks (STEINER_REGION)
+    are region kicks: a ball of STEINER_BALL vertices about a random vertex of the best, breadth first, the best's
+    tree outside it contracted to one vertex per part (joined to each ball vertex by its lightest edge into the part,
+    prized above any tree of the sub-graph), re-solved by a walk of its own from the best's restriction for
+    STEINER_RWORK work per sub-graph edge, its best put back. Other kicks, the fold, lanes and the budget as in
+    steiner().
     Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
     and its cost are checked. books as in steiner().
     """

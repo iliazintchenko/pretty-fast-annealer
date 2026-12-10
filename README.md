@@ -658,7 +658,9 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   vertices. steiner()'s machinery with prizes: the presolve joins a prized leaf to its neighbour when its edge is
   lighter than its prize; each tree is strongly pruned (the subtree of most prize less weight kept); key-path exchange
   and key-vertex elimination price the prizes they drop and the prizes their new paths collect; a vertex with one tree
-  neighbour may be inserted; Mehlhorn's start over the prized vertices, kicks, the fold and lanes as in steiner().
+  neighbour may be inserted; Mehlhorn's start over the prized vertices; a state level with the walk's best replaces
+  it (a plateau drift); region kicks re-solve a ball of the best by a walk of their own, the tree outside contracted
+  to one prized vertex per part; kicks, the fold and lanes as in steiner().
 - `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin. k
   bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack); at
   zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;
