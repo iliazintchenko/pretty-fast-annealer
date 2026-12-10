@@ -2634,7 +2634,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False):
     (_Labels). Cycles run in lanes: a lane's first cycle starts from every variable at a value of its own (q >= n) or
     at random values, each later one from the lane's best state (or the latest state level with it) with an anneal on
     the levels from LABEL_LEVEL up; after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane
-    starts.
+    starts. With the kicks, a run ended by cpu_limit spends the rest of it on kicks of the best state.
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time()
@@ -2667,6 +2667,10 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, chained=False):
                 lane, lane_low, stall = None, np.inf, 0
         if e < low:
             best, low = x, e
+    if LABEL_PAIRS and top.chained and spent < num_steps:   # the time a cycle would overrun: kicks on the best
+        best = best.copy()
+        top.kicks(best, rng, lambda s: spent + s >= num_steps or time.process_time() - clock > cpu_limit)
+        low = top.energy(best)
     return best, low
 
 
@@ -9736,9 +9740,11 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     kicks per variable (a variable and up to 3 neighbours at its value moved to a neighbour's value or a new one, repaired
     at zero temperature from the moved and their neighbours, the moved held off their old values, undone if the energy
     rose), at most as many steps as the cycle took before them and cut by the budget.
-    num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run before a cycle that would end
-    past that many seconds of process CPU (and the kicks at it). Returns (edits, cluster of each vertex).
+    num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run at that many seconds of process
+    CPU from the call: no cycle starts that would end past it, and its rest goes to kicks on the best state. Returns
+    (edits, cluster of each vertex).
     """
+    t0 = time.process_time()
     n = int(n)
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     if n < 1 or (len(E) and (E.min() < 0 or E.max() >= n or np.any(E[:, 0] == E[:, 1]))):
@@ -9765,7 +9771,8 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     A.eliminate_zeros()
     A.data[:] = -2.0 * size[np.repeat(np.arange(k), np.diff(A.indptr))] * size[A.indices]
     A.sort_indices()
-    x, _ = _run_labels(A, size[:, None], k, max(num_steps, k), seed, cpu_limit, chained=bool(CE_CHAINS))
+    left = cpu_limit and max(1e-3, cpu_limit - (time.process_time() - t0))   # the limit counts the setup above
+    x, _ = _run_labels(A, size[:, None], k, max(num_steps, k), seed, left, chained=bool(CE_CHAINS))
     _, part = np.unique(np.asarray(x)[cls], return_inverse=True)
     part = part.ravel().astype(np.int64)
     within = int(np.count_nonzero(part[E[:, 0]] == part[E[:, 1]])) if len(E) else 0

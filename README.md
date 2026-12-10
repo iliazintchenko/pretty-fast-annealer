@@ -123,7 +123,7 @@ soft-balanced cuts are other cases; with `q` above n any move may open an empty 
 import of Leiden's refinement idea; the clusters drawn by a one-sweep anneal, `LABEL_SPLIT_SWEEPS`, so each cycle's
 coarse levels move different pieces), the coarse level annealed, and lanes. With no factors (or `cluster_edit()`'s
 one) each cycle ends in pair chains and kicks repaired at zero temperature, `LABEL_KICKS` a variable at most as many
-steps as the cycle's own.
+steps as the cycle's own; a run cut by `cpu_limit` spends the time a cycle would overrun on kicks of the best.
 
 **Restarts.** The first anneal is the scan. Each later one melts the best state in one slice from β = 0 to the hot
 edge of the range and anneals on the schedule. A restart costs what the scan cost; the rest of the budget buys their
