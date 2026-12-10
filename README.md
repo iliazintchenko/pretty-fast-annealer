@@ -725,7 +725,9 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   a first greedy pass prices each red degree to the 16th power (hubs are not loaded step by step); then a greedy
   contracts the drawn pair adding the least excess over a target one below the best width, each vertex's excess
   weighted by the times it went over; a kick re-solves a window of the sequence or its suffix from a
-  step before the first one over the target; lanes under the loop.
+  step before the first one over the target; a stalled walk rebuilds by GUTHM's sweep (each vertex in random order
+  contracted with its best partner, common-neighbour partners included, under a rising threshold, its precision
+  doubled each sweep); lanes under the loop.
 - `pfa.treedepth(n, edges, *, num_steps, seed, cpu_limit, books)`: an upper bound on the treedepth and a rooted forest
   of that depth. A kernel first (ExTREEm's): leaves peeled, chains of degree-2 vertices replaced by an edge; the
   kernel solved on 3/4 of the budget, the pieces built alone and hung under their deepest neighbour, the whole graph's

@@ -8887,6 +8887,11 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     target and re-solves a window (TWIN_WIN of kicks; the later steps replayed through the merges made) or the
     suffix, accepted at a temperature (TWIN_TP of the cost; drawn first, so a pass stops once its cost passes the most
     it could be accepted at); a pass's prefix starts from the latest saved state of the trigraph at or before its end.
+    A walk whose width has not fallen for the work of its last fall and its start rebuilds from the twins by a sweep
+    (GUTHM's sweeping greedy, an import): rounds over the vertices in random order, each contracted with its best
+    partner (TWIN_C ones and 8 sharing the most neighbours, GUTHM's) when the largest red degree that leaves is at
+    most a threshold, raised to the q-th least seen when a round contracts fewer than q = n / (log2 n * p); p doubles
+    from 2 with each sweep; the sweep is kept unless its width is above the best.
     Fresh walks open as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that
     many seconds of process CPU (from the call), read inside every pass after the first. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its
     width checked by replay.
