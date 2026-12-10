@@ -8847,9 +8847,10 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     vertex's excess weighted by the times it went over (cover()'s weights), then the fewest red edges added (GUTHM's
     order below its width, an import). A kick steps back a log-uniform number of steps from the first step over the
     target and re-solves a window (TWIN_WIN of kicks; the later steps replayed through the merges made) or the
-    suffix, accepted at a temperature (TWIN_TP of the cost). Fresh walks open as lanes. num_steps is the budget in
-    counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU (from the call), read
-    inside every pass after the first. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its
+    suffix, accepted at a temperature (TWIN_TP of the cost; drawn first, so a pass stops once its cost passes the most
+    it could be accepted at); a pass's prefix starts from the latest saved state of the trigraph at or before its end.
+    Fresh walks open as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that
+    many seconds of process CPU (from the call), read inside every pass after the first. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its
     width checked by replay.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks".
     """
