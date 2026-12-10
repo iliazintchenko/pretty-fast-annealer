@@ -616,7 +616,7 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
-      ("set", [_V, _I, _I, _D, _I, ctypes.c_void_p]), ("nlevel", [_V, _I, _I, _I, _D]))
+      ("set", [_V, _I, _I, _D, _I]), ("nlevel", [_V, _I, _I, _I, _D]))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds; out: vmap, u, v, w, lists' offsets, lists, m
@@ -9594,9 +9594,9 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     move, then greedy sweeps), undoing the moves after the lowest feasible cost seen, and descends by the cold move
     (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the lowest). The levels run with slack
     (HP_SLACK, at least the heaviest vertex); the finest state is brought under the bound by the cheapest moves out
-    of each overloaded block (a moved vertex's neighbours re-priced), then quenched. A walk's later cycles are V-cycles
-    from its best (clusters within its blocks, the coarsest annealed from beta HP_KICK); a lane's second
-    move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); fresh
+    of each overloaded block (a moved vertex's neighbours re-priced), then quenched. A cycle that lowers the walk's
+    best is followed by a V-cycle from it (clusters within its blocks, the coarsest annealed from beta HP_KICK), any
+    other by a fresh cycle; a lane's second move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); fresh
     walks open as lanes of the loop.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU, read
     at slice ends. target: the run ends at the end of the slice in which the cost reaches it. Returns (cost, part).
@@ -9639,7 +9639,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
         h = _lib.pfa_hp_new(n, m, eptr, pin32, vw, ew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
                             HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK,
                             HP_RB, HP_PAIR, HP_CMIN)
-        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), None)
+        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS))
         _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP))
         hs.append(h); owns.append(np.inf)
         i = len(hs) - 1

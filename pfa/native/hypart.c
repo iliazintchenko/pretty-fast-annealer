@@ -8,9 +8,9 @@
 // projection, the move log rolled back to the lowest feasible cost seen, or n-level: clusters split one at a time,
 // a local search around each split. The levels run with slack in lmax; the finest
 // state is brought back under lmax by the cheapest moves out of each overloaded block, then quenched. A cycle may be
-// restricted to one or two partitions (clusters only within a block of each): the V-cycle from the walk's best and the
-// fold of two partitions, whose coarsest takes the better parent. Flow refinement of block pairs by a minimum cut on
-// a region (wcover.c's Dinic, included before); clusters may be kept within given communities. pfa_hp_*().
+// restricted to one or two partitions (clusters only within a block of each): the V-cycle from the walk's best (after
+// a cycle that lowered it, else a fresh cycle) and the fold of two partitions, whose coarsest takes the better parent.
+// Flow refinement of block pairs by a minimum cut on a region (wcover.c's Dinic, included before). pfa_hp_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -36,13 +36,14 @@ typedef struct {
     long work;
     double b0, b1, kick, islack;
     int sweeps, isweeps, tries, t, idle, rb, pair, cmin, rate, flow, rounds;
-    double alpha; long avgw; int *comm; WFlow F;
+    double alpha; long avgw; WFlow F;
     long flows, flow_falls;
     int nlevel, nidle, pen; double cap;
     int *best; long bc;
     int *ord; long *conn; double *acc;
     int *logv, *logf; long logn, logcap;
     long cycles, vcycles, folds, fold_falls, vfalls;
+    int fell;   // the walk's last cycle lowered its best
 } Hyp;
 
 static void hg_incidence(HG *g) {
@@ -239,7 +240,7 @@ static void restore(Hyp *H, St *s, long lmax) {
 // one coarsening pass: vertices in a random order each join the neighbouring cluster of the highest rating (within the
 // same group, the cluster's weight at most cmax) until the count falls to n / 2.5. Returns the coarse hypergraph's
 // vertex of each vertex in map and the coarse hypergraph in c; 0 when it shrinks too little.
-static int coarsen(Hyp *H, HG *g, const int *grp, const int *com, long cmax, int *map, HG *c) {
+static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
     int n = g->n;
     int *cl = malloc(sizeof(int) * n), *rep = malloc(sizeof(int) * n), *touched = malloc(sizeof(int) * n);
     long *cw = malloc(sizeof(long) * n);
@@ -259,7 +260,7 @@ static int coarsen(Hyp *H, HG *g, const int *grp, const int *com, long cmax, int
             double r = (double)g->ew[e] / (sz - 1);
             for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                 int u = g->pins[p];
-                if (u == v || (grp && grp[u] != grp[v]) || (com && com[u] != com[v])) continue;
+                if (u == v || (grp && grp[u] != grp[v])) continue;
                 int key = cl[u] < 0 ? u : rep[cl[u]];
                 if (acc[key] == 0) touched[nt++] = key;
                 acc[key] += r;
@@ -455,7 +456,7 @@ static void halve(Hyp *H, HG *g, long lm, int *part) {
     while (L < 63 && lv[L]->n > H->cmin) {
         HG *c = calloc(1, sizeof(HG));
         int *map = malloc(sizeof(int) * lv[L]->n);
-        if (!coarsen(H, lv[L], NULL, NULL, cmax, map, c)) { free(c); free(map); break; }
+        if (!coarsen(H, lv[L], NULL, cmax, map, c)) { free(c); free(map); break; }
         maps[L] = map; lv[++L] = c;
     }
     int *p = malloc(sizeof(int) * lv[L]->n);
@@ -893,11 +894,10 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound)
 // a's projection, annealed from beta kick. Returns the finest state's cost (LONG_MAX if over lmax) in out.
 static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     int k = H->k;
-    HG *lv[64]; int *maps[64], *grp[64], *cm[64];
+    HG *lv[64]; int *maps[64], *grp[64];
     int L = 0;
     lv[0] = &H->g0;
     grp[0] = NULL;
-    cm[0] = H->comm;
     if (a) {
         grp[0] = malloc(sizeof(int) * H->g0.n);
         for (int v = 0; v < H->g0.n; v++) grp[0][v] = a[v] + (b ? k * b[v] : 0);
@@ -909,15 +909,10 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     while (L < 63 && lv[L]->n > goal) {
         HG *c = calloc(1, sizeof(HG));
         int *map = malloc(sizeof(int) * lv[L]->n);
-        if (!coarsen(H, lv[L], grp[L], cm[L], cmax, map, c)) { free(c); free(map); break; }
+        if (!coarsen(H, lv[L], grp[L], cmax, map, c)) { free(c); free(map); break; }
         maps[L] = map;
         lv[L + 1] = c;
         grp[L + 1] = NULL;
-        cm[L + 1] = NULL;
-        if (cm[L]) {
-            cm[L + 1] = malloc(sizeof(int) * c->n);
-            for (int v = 0; v < lv[L]->n; v++) cm[L + 1][map[v]] = cm[L][v];
-        }
         if (grp[L]) {
             grp[L + 1] = malloc(sizeof(int) * c->n);
             for (int v = 0; v < lv[L]->n; v++) grp[L + 1][map[v]] = grp[L][v];
@@ -963,7 +958,6 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     for (int l = 1; l <= L; l++) { hg_free(lv[l]); free(lv[l]); }
     for (int l = 0; l < L; l++) free(maps[l]);
     for (int l = 0; l <= L; l++) free(grp[l]);
-    for (int l = 1; l <= L; l++) free(cm[l]);
     free(part);
     H->cycles++;
     return c;
@@ -999,7 +993,7 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
 void pfa_hp_free(void *h) {
     Hyp *H = h;
     hg_free(&H->g0);
-    free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->logv); free(H->logf); free(H->comm); wflow_free(&H->F);
+    free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->logv); free(H->logf); wflow_free(&H->F);
     free(H);
 }
 
@@ -1028,14 +1022,14 @@ static int keep(Hyp *H, int *x, long c) {
     return 0;
 }
 
-// cycles until left work is spent: a fresh cycle while the walk has no best, else V-cycles from its best
+// cycles until left work is spent: a V-cycle from the walk's best after a cycle that lowered it, else a fresh cycle
 long pfa_hp_slice(void *h, long left) {
     Hyp *H = h;
     long w0 = H->work;
     int *x = malloc(sizeof(int) * H->g0.n);
     while (H->work - w0 < left) {
-        if (H->bc == LONG_MAX) keep(H, x, cycle(H, NULL, NULL, x));
-        else { H->vcycles++; H->vfalls += keep(H, x, cycle(H, H->best, NULL, x)); }
+        if (!H->fell) H->fell = keep(H, x, cycle(H, NULL, NULL, x));
+        else { H->vcycles++; H->fell = keep(H, x, cycle(H, H->best, NULL, x)); H->vfalls += H->fell; }
     }
     free(x);
     return H->bc;
@@ -1064,13 +1058,10 @@ int pfa_hp_take(void *h, const int *x, long c) {
 
 // the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
 // (flow: 0 none, 1 the finest level, 2 every level but the coarsest; alpha the largest region's scale; at most rounds
-// rounds at the finest while one lowers the cost); the communities
-// clusters stay within (comm, one per vertex, or none)
-void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, const int *comm) {
+// rounds at the finest while one lowers the cost)
+void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds) {
     Hyp *H = h;
     H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds;
-    free(H->comm); H->comm = NULL;
-    if (comm) { H->comm = malloc(sizeof(int) * H->g0.n); memcpy(H->comm, comm, sizeof(int) * H->g0.n); }
 }
 
 // n-level uncoarsening (on: clusters split one at a time, a local search after each; idle: its moves without a lower
