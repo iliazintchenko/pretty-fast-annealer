@@ -9963,6 +9963,7 @@ BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, kna
                         # ten CPU seconds (2e9 a second), so the tree's slices run ten times their nominal length
 BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
+BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal second, run before the loop
 
 
 CE_TWINS = 1    # 1: vertices with the same closed neighbourhood (critical cliques) are one variable, its size the factor; 0: not
@@ -10101,11 +10102,12 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False):
     demand taken off, and the LP solved again from its basis on the rest, until first fit decreasing packs the rest
     within the first LP's bins rounded up or every item has a bin; when the LP uses none whole, its BIN_DIVE_TRY most
     used are tried in turn, one bin each, the first kept whose rest's LP still rounds up to the first LP's bins (else
-    the last); the tree (_lp_tree over node) searches from there. At most `rounds` pricing rounds in all and, with stop,
-    until that process time. Bins are kept as (pattern, count); out(bins) -> (bins used, the state) completes a dive's
-    bins (the rest by first fit decreasing). once: first fit decreasing's distinct patterns enter the dictionary once
-    each (else one row a bin). Returns (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work;
-    None for the last three when the knapsack table would be too large)."""
+    the last); the tree (_lp_tree over node) searches from there, its first root solve from the LP's dictionary as it
+    stood before the dive. At most `rounds` pricing rounds in all and, with stop, until that process time. Bins are
+    kept as (pattern, count); out(bins) -> (bins used, the state) completes a dive's bins (the rest by first fit
+    decreasing). once: first fit decreasing's distinct patterns enter the dictionary once each (else one row a bin).
+    Returns (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work; None for the last three
+    when the knapsack table would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
     if (C + 1) * m > 5e7: return float(sz @ d) / C, None, None, None
@@ -10224,6 +10226,8 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False):
 
     def node(path):   # the tree's node (_lp_tree): the patterns of `path` fixed (a bin each, cut to what is left)
         left[0], lim[0] = rounds, None
+        if not path and root:   # the root's first solve: its dictionary as the LP left it, before the dive
+            st.update(root); root.clear()
         res, fixed = d.copy(), []
         for ch in path:
             for key, c in ch:
@@ -10263,6 +10267,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False):
 
     ok = build(d, [])
     lb, ok = solve(d) if ok else (0.0, False)
+    root = {k: (v.copy() if hasattr(v, "copy") else v) for k, v in st.items()}
     aim = int(np.ceil(lb - 1e-6))
     res, fixed = d.copy(), []
     dive_ok = ok
@@ -10317,11 +10322,12 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     its size plus BIN_RISE for each time it entered the trash, BIN_WEIGH), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     Before the walks, Gilmore and Gomory's LP by column generation and its dive (_bin_lp; with cpu_limit, within
-    BIN_LP_CPU of it): the dive's packing is the run's first best, which the walks' folds take. The
-    first lane also holds a tree over the dives (_lp_tree): a node's children fix the LP's whole patterns together,
-    else one bin of one of its BIN_DIVE_TRY most used; a node whose rest first fit decreasing packs at its bound is a
-    leaf; a node is pruned once its fixed bins plus its rest's LP bound rounded up reach the run's best; from its pass
-    TREE_DIVE_FROM the tree gives way to random dives from the root (a child of rank r drawn with weight TREE_DRAW^r).
+    BIN_LP_CPU of it): the dive's packing is the run's first best, which the walks' folds take. The first lane
+    also holds, ahead of its walk (which first runs BIN_WALK_FIRST of a nominal second before the loop), a tree over
+    the dives (_lp_tree): a node's children fix the LP's whole patterns together, else one bin of one of its
+    BIN_DIVE_TRY most used; a node whose rest first fit decreasing packs at its bound is a leaf; a node is pruned once
+    its fixed bins plus its rest's LP bound rounded up reach the run's best; from its pass TREE_DIVE_FROM the tree
+    gives way to random dives from the root (a child of rank r drawn with weight TREE_DRAW^r).
     num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default the
     larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each item in
@@ -10380,12 +10386,12 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     tree = node is not None
     tree_own = [np.inf]
 
-    def lane(k):   # the walk; beside lane 0's the tree over the dives (_lp_tree), an idle move in the others
+    def lane(k):   # the walk; ahead of lane 0's the tree over the dives (_lp_tree), an idle move in the others
         mv = walk(k)
         if not tree: return mv
-        if k: return mv + [_idle(mv[0])]
-        return mv + [_tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, tree_own,
-                                draw=np.random.default_rng(int(seed)))]
+        if k: return [_idle(mv[0])] + mv
+        return [_tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, tree_own,
+                           draw=np.random.default_rng(int(seed)))] + mv
 
     def walk(k):   # a walk of seed + k * 2^32: the tabu search and the fold
         h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0), int(goal), BIN_PACK)
@@ -10394,6 +10400,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     log = {}
     try:
         h0 = lane(0)
+        if tree:   # the tree's slices run long: a short walk first
+            _lib.pfa_bin_slice(hs[0], int(BIN_UNIT * BIN_WALK_FIRST))
         b0, x = best(hs[0])
         e = float(b0)
         if dive is not None and dive.max() + 1 < e: e, x = float(dive.max() + 1), dive.astype(np.int32)   # the LP's dive
