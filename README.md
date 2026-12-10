@@ -740,7 +740,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.kdc(edges, k, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum k-defective clique (a vertex set
   missing at most k of its edges): kDC's degeneracy and ego-degeneracy starts peel the graph to the matching core,
   then `clique()`'s add/swap/drop walk with the missing edges priced (swaps by the misses they leave), each new best
-  peeling the walk's graph again, restarts from half the best, fresh walks as lanes.
+  peeling the walk's graph again, restarts from the members the best shares with one of the bests of earlier restarts
+  (OBMA's backbone crossover, an import), fresh walks as lanes.
 - `pfa.qclique(edges, gamma, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum gamma-quasi-clique (a vertex
   set with at least gamma s (s - 1) / 2 edges among its s members): `kdc()`'s reductions and walk with the missing
   edges allowed at each size, every move read against the budget at the size it leaves; one above the best size both
