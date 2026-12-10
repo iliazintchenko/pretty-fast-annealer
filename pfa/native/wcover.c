@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "common.c"
 
 #define WCOV_SCAN 256
 #define WCOV_SAMPLE 64
@@ -535,7 +536,8 @@ void pfa_wcombine_close(void *h) {
 // A maximum weight independent set of a bipartite graph by a minimum cut (as pfa_wcombine's): n nodes, side[i] 1 left or
 // 2 right, weights w[i], each left node's right neighbours ladj[loff[i] .. loff[i + 1]] (local indices). in[i] set to
 // 1 for the set's nodes. The workspace F grows on demand. Returns the traversals made (the work's measure).
-typedef struct { int ncap, acap, *aoff, *ato, *rev, *lev, *it, *qu, *stk, *arc; int64_t *cap; } WFlow;
+// end > 0: wflow_cut gives up at that process CPU time with cut 0 (no cut); cut 1 when it ends with one.
+typedef struct { int ncap, acap, *aoff, *ato, *rev, *lev, *it, *qu, *stk, *arc; int64_t *cap; double end; int cut; } WFlow;
 
 static void wflow_room(WFlow *F, int N, int M) {
     if (N + 1 > F->ncap) {
@@ -554,11 +556,14 @@ static void wflow_room(WFlow *F, int N, int M) {
 static void wflow_free(WFlow *F) { free(F->aoff); free(F->ato); free(F->rev); free(F->lev); free(F->it); free(F->qu); free(F->stk); free(F->arc); free(F->cap); }
 
 // Dinic on F (arcs aoff/ato/cap/rev over N nodes) from s to t, then F->lev[x] = 1 for the nodes the source reaches in
-// the residual graph (the minimum cut's source side). Returns the traversals made.
+// the residual graph (the minimum cut's source side); with F->end, the clock read each phase and every 64th path.
+// Returns the traversals made.
 static uint64_t wflow_cut(WFlow *F, int N, int s, int t) {
     uint64_t trav = 0;
     const int64_t INF = INT64_MAX / 4;
-    for (;;) {   // Dinic
+    F->cut = 0;
+    for (long path = 0;;) {   // Dinic
+        if (F->end > 0 && cpu_now() >= F->end) return trav;
         for (int x = 0; x < N; x++) F->lev[x] = -1;
         int qh = 0, qt = 0; F->qu[qt++] = s; F->lev[s] = 0;
         while (qh < qt) {
@@ -568,6 +573,7 @@ static uint64_t wflow_cut(WFlow *F, int N, int s, int t) {
         if (F->lev[t] < 0) break;
         for (int x = 0; x < N; x++) F->it[x] = F->aoff[x];
         for (;;) {
+            if (F->end > 0 && !(++path & 63) && cpu_now() >= F->end) return trav;
             int sp = 0, x = s;
             while (x != t) {
                 int a = F->it[x], found = 0;
@@ -588,6 +594,7 @@ static uint64_t wflow_cut(WFlow *F, int N, int s, int t) {
         int x = F->qu[qh++];
         for (int a = F->aoff[x]; a < F->aoff[x + 1]; a++) { trav++; int y = F->ato[a]; if (F->cap[a] > 0 && !F->lev[y]) { F->lev[y] = 1; F->qu[qt++] = y; } }
     }
+    F->cut = 1;
     return trav;
 }
 

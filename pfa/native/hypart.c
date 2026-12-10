@@ -12,11 +12,12 @@
 // a cycle that lowered it, else a fresh cycle) and the fold of two partitions, whose coarsest takes the better parent.
 // Flow refinement of block pairs by the most balanced minimum cut on a region (wcover.c's Dinic, included before).
 // A deadline (pfa_hp_deadline), read every HP_TICK reads of hp_late: past it the searches of a cycle stop where they
-// are; a walk with a best (or that needs none) starts no cycle and drops the one under way at its next level, and
-// one without ends its cycle with the state brought under lmax. Before it a cycle paces itself to the time left: each
-// phase (the coarsest's partition, each bisection and its tries, each level's splits) gets a share of the time to the
-// end of its parent's by its pins, the tries stop when one more would pass their share, a level's local searches
-// shorten while it runs behind its share and its flows are left out past it. pfa_hp_*().
+// are (a flow pair's Dinic too); a walk with a best (or that needs none) starts no cycle and drops the one under way
+// in its coarsening or at its next level, and one without ends its cycle with the state brought under lmax. Before it
+// a cycle paces itself to the time left: each phase (the coarsest's partition, each bisection and its tries, each
+// level's splits) gets a share of the time to the end of its parent's by its pins, the tries stop when one more would
+// pass their share, a level's local searches shorten while it runs behind its share and its flows are left out past
+// it. pfa_hp_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -288,7 +289,8 @@ static void restore(Hyp *H, St *s, long lmax) {
 
 // one coarsening pass: vertices in a random order each join the neighbouring cluster of the highest rating (within the
 // same group, the cluster's weight at most cmax) until the count falls to n / 2.5. Returns the coarse hypergraph's
-// vertex of each vertex in map and the coarse hypergraph in c; 0 when it shrinks too little.
+// vertex of each vertex in map and the coarse hypergraph in c; 0 when it shrinks too little or the walk must stop
+// (hp_quit, read every 4096 vertices).
 static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
     int n = g->n;
     int *cl = malloc(sizeof(int) * n), *rep = malloc(sizeof(int) * n), *touched = malloc(sizeof(int) * n);
@@ -300,6 +302,7 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
     rng_shuffle(&H->rng, ord, n);
     int ncl = 0, left = n, goal = (int)(n / 2.5);
     for (int i = 0; i < n && left > goal; i++) {
+        if (!(i & 4095) && hp_quit(H)) { left = n; break; }
         int v = ord[i];
         if (cl[v] >= 0) continue;
         int nt = 0;
@@ -802,9 +805,9 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
 // search from the pair's cut nets, each side at most what the other block may take under (1 + alpha eps) ceil(W / k);
 // the rest of a is the source, the rest of b the sink. The nets with pins in the region are Lawler's two nodes and an
 // arc of the net's weight (a net touching both the rest of a and the rest of b is cut whatever the region does, and
-// left out), the region's pins joined to them both ways without limit. A minimum cut (wcover.c's Dinic) splits the
-// region, the most balanced one under the bound (mbc); alpha halves while none fits. The split is kept when it lowers
-// the cost, or keeps it and lightens the heavier block. Returns 1 when it lowered the cost.
+// left out), the region's pins joined to them both ways without limit. A minimum cut (wcover.c's Dinic, given up at
+// the deadline) splits the region, the most balanced one under the bound (mbc); alpha halves while none fits. The
+// split is kept when it lowers the cost, or keeps it and lightens the heavier block. Returns 1 when it lowered the cost.
 static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int *rid, int *nid, int *q, int *list) {
     HG *g = s->g;
     long bound = s->lmax;
@@ -903,7 +906,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int 
         #undef HP_ARC
         H->work += (long)wflow_cut(F, N, src, snk) * MEM_LINE;
         long wa = s->bw[a], wb = s->bw[b];
-        int which = mbc(H, F, N, snk, R, list, s, a, b, bound);
+        int which = F->cut && mbc(H, F, N, snk, R, list, s, a, b, bound);
         int done = 0;
         if (which) {
             long before = s->cost;
@@ -918,7 +921,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int 
         }
         for (int i = 0; i < R; i++) rid[list[i]] = -1;
         for (int i = 0; i < nn; i++) nid[nets[i]] = -1;
-        if (which) return done;
+        if (which || !F->cut) return done;
     }
     return 0;
 }
@@ -956,6 +959,7 @@ static void flows(Hyp *H, St *s) {
     int *q = malloc(sizeof(int) * (g->n + g->m + 1)), *list = malloc(sizeof(int) * (g->n + 1));
     for (int v = 0; v < g->n; v++) rid[v] = -1;
     for (int e = 0; e < g->m; e++) nid[e] = -1;
+    H->F.end = H->cpu_end;   // a pair's Dinic stops at the deadline (a pair grows faster than its pins)
     for (int i = 0; i < no && !hp_flow_late(H, g); i++) {
         int a = ord[i] / k, b = ord[i] % k, *sd = pn + cnt[ord[i]], ns = 0;
         for (int j = cnt[ord[i]]; j < cnt[ord[i] + 1]; j++) {   // this pair's nets still cut between a and b
