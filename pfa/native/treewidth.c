@@ -73,7 +73,7 @@ static void td_reset(Td *W, int bk) {
     for (int v = 0; v < n; v++) {
         int d = W->off[v + 1] - W->off[v];
         if (W->cap[v] < d) { W->cap[v] = d; W->nb[v] = realloc(W->nb[v], sizeof(int) * d); }
-        memcpy(W->nb[v], W->adj + W->off[v], sizeof(int) * d);
+        if (d) memcpy(W->nb[v], W->adj + W->off[v], sizeof(int) * d);
         W->dg[v] = d; W->alive[v] = 1; W->elig[v] = 1; W->inb[v] = 0;
     }
     W->work += n + W->off[n];
