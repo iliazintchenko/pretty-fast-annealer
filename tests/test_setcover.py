@@ -230,6 +230,22 @@ def noloop(rows, n, c, N, seed):
     return int(c[x].sum()), x, st
 
 
+def parted(rows, n, c):
+    """the band's choice: the kernel's largest connected part at most SETCOVER_PART of its columns (dom()'s walks)"""
+    km, kn, kri, kcj = kernel(rows, n, c)[:4]
+    big = anneal._lib.pfa_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32))
+    return big <= anneal.SETCOVER_PART * kn
+
+
+def walked(rows, n, c, N, seed):
+    """the band's composition on a kernel of many parts: _dom_walk at N x RATE, no target, no clock: (cost, x as bool, its books)"""
+    K = kernel(rows, n, c)
+    log = {}
+    kb, _ = anneal._dom_walk(K[0], K[1], K[2], K[3], seed, int(N) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1], 0.0, 0.0, log)
+    x = lift(K, np.asarray(kb).astype(bool))
+    return int(c[x].sum()), x, log
+
+
 class Spy:
     """within the block, anneal._lib and anneal._setcover_clauses wrapped: the native loop's calls and the clause builds counted;
     every other name the library's own"""
@@ -370,6 +386,11 @@ def basics():
     t0 = time.process_time()
     got = pfa.setcover(rows, c, seed=1, columns=6000, cpu_limit=1.0)
     assert covers(A, got[1]) and time.process_time() - t0 < 1.3, "cpu_limit"
+    for wmax in (1, 30):   # a loop with no time or budget for a cover: the exchange's greedy gives one
+        rows, A, c = dense(g, 3000, 6000, 0.003, wmax)
+        for kw in ({"cpu_limit": 1e-3}, {"num_steps": 1}):
+            got = pfa.setcover(rows, c, seed=1, columns=6000, **kw)
+            assert got[0] > 0 and covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"no cover at {kw}, costs to {wmax}"
 
     # degenerate inputs right, bad ones refused
     assert pfa.setcover([[0]])[0] == 1
@@ -615,8 +636,9 @@ def loopless():
     low = [(r, A, c) for r, A, c in low if not band(r, A.shape[1], c) and rho_of(r, A.shape[1], c) <= 2.75]
     assert len(low) >= 2, f"band: only {len(low)} instances at or under 2.75"
 
-    # on the band: pfa_setcover_swap alone from its own greedy at N x RATE, cover for cover, its stats, no loop called
+    # on the band: one part, pfa_setcover_swap alone from its own greedy at N x RATE, cover for cover, its stats, no loop called
     N = 9_000_001
+    assert not any(parted(r, A.shape[1], c) for r, A, c in inb), "band: a planted band kernel of many parts"
     for t, (rows, A, c) in enumerate(inb):
         n = A.shape[1]
         assert N >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c)), f"band case {t}: floored at {N}"
@@ -632,6 +654,21 @@ def loopless():
         assert anneal.SETCOVER_SWAP_LAST[0] == [float(v) for v in st], f"band case {t}: setcover()'s stats are not the swap's"
         assert st[9] == -1 and st[3] > 0, f"band case {t}: a start was given (stats[9] {st[9]}) or no greedy built (stats[3] {st[3]})"
         assert st[8] >= N * 130 // 10, f"band case {t}: the swap counted {st[8]} units, under {N * 130 // 10}"
+
+    # many parts (four disjoint copies of a band kernel): dom()'s walks at 4N x RATE, cover for cover, no loop called
+    many = 0
+    for t, (rows, A, c) in enumerate(inb):
+        n = A.shape[1]
+        rows4 = [[j + k * n for j in r] for k in range(4) for r in rows]
+        A4 = np.kron(np.eye(4, dtype=bool), A)
+        c4 = np.tile(c, 4)
+        assert parted(rows4, 4 * n, c4), f"band parts case {t}: four copies read as one part"
+        with Spy() as k:
+            got = pfa.setcover(rows4, c4, num_steps=4 * N, seed=90 + t, columns=4 * n)
+        cost, x, log = walked(rows4, 4 * n, c4, 4 * N, 90 + t)
+        assert k.loops == 0 and covers(A4, got[1]) and same(got, cost, x), f"band parts case {t}: not dom()'s walks (4N x 130 // 10)"
+        assert log["spent"] > 0, f"band parts case {t}: the walks counted no work"
+        many += 1
 
     # the switch off (SETCOVER_LOOPLESS_RHO = 2.75): a band kernel runs the loop alone; kernels at or under 2.75 run the same either way
     for t, (rows, A, c) in enumerate(inb):
@@ -666,7 +703,7 @@ def loopless():
     r1 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
     r2 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
     assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "band: the same seed and budget gave different covers"
-    print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances; off at 2.75 the loop alone, {len(low)} kernels under "
+    print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances, dom()'s walks on {many} of four parts; off at 2.75 the loop alone, {len(low)} kernels under "
           f"2.75 unchanged; its floor; determinism")
 
 

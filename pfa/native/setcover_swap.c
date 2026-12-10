@@ -376,6 +376,7 @@ long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uin
     Scs S;
     uint64_t setup = 0;
     long ret = scs_open(&S, m, n, nnz, ri, cj, seed);
+    S.cpu_end = scs_cpu_end;
     long best = n + 1, best_step = 0, greedy = 0, st_size = -1, st_covers = -1;
     if (ret == 0) {
         if (start) for (int j = 0; j < n; j++) S.inc[j] = start[j] != 0;
@@ -460,6 +461,7 @@ long pfa_setcover_wswap(int m, int n, long nnz, const int *ri, const int *cj, co
                         int64_t target, const int *start, int *best_out, double *stats) {
     Scs S;
     long ret = scs_open(&S, m, n, nnz, ri, cj, seed);
+    S.cpu_end = scs_cpu_end;
     int64_t best = INT64_MAX, K = 0, greedy = 0;
     long best_step = 0, setup = 0;
     if (ret == 0) {
@@ -506,4 +508,23 @@ long pfa_setcover_wswap(int m, int n, long nnz, const int *ri, const int *cj, co
     }
     scs_close(&S);
     return ret;
+}
+
+// The most columns in one connected part of the kernel of m rows and n columns given by nnz entries (ri[e], cj[e]): the parts by
+// union-find over each row's columns.
+static int scs_root(int *up, int j) { while (up[j] != j) j = up[j] = up[up[j]]; return j; }
+long pfa_setcover_largest_part(int m, int n, long nnz, const int *ri, const int *cj) {
+    int *up = malloc((n ? n : 1) * sizeof(int)), *first = malloc((m ? m : 1) * sizeof(int));
+    long *size = calloc(n ? n : 1, sizeof(long)), most = 0;
+    for (int j = 0; j < n; j++) up[j] = j;
+    for (int i = 0; i < m; i++) first[i] = -1;
+    for (long e = 0; e < nnz; e++) {
+        int k = scs_root(up, cj[e]);
+        if (first[ri[e]] < 0) { first[ri[e]] = k; continue; }
+        int r = scs_root(up, first[ri[e]]);
+        if (r != k) up[k] = r;
+    }
+    for (int j = 0; j < n; j++) { long t = ++size[scs_root(up, j)]; if (t > most) most = t; }
+    free(up); free(first); free(size);
+    return most;
 }

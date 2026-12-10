@@ -404,14 +404,17 @@ each pass re-tests only what a removal touched. The kernel is solved as weighted
 
 When every kernel column costs the same and rows hold at most `SETCOVER_SWAP_RHO` entries on average, the loop takes
 the `SETCOVER_SPLIT` share of the budget and the rest, converted by the fitted `SETCOVER_RATE`, goes to team Root's
-pair exchange from the loop's cover (`setcover_swap.c`). Above that, up to `SETCOVER_LOOPLESS_RHO`, no loop runs: the
-exchange starts from its own greedy cover with the whole budget. An exchange budget under `SETCOVER_SWAP_FLOOR` times
-its set-up leaves the run to the loop. `SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO` empties the band. When kernel
-columns cost differently (`SETCOVER_WSWAP`), the loop takes the same share and a weighted exchange the rest from its
-cover: the decision form on cost (each step adds the column of an uncovered row with the most gain per cost under
-configuration checking, then removes columns of least loss per cost while the cost is at least the best cover's; every
-uncovered row gains 1 in weight). `cpu_limit` ends a run by process CPU: the loop's deadline is its share of the time
-left, the exchange reads the clock every 1024 steps.
+pair exchange from the loop's cover (`setcover_swap.c`). Above that, up to `SETCOVER_LOOPLESS_RHO`, no loop runs: on
+a kernel of many connected parts (the largest at most `SETCOVER_PART` of its columns) `dom()`'s walks (the exchange
+with a best per part, in lanes), else the exchange alone, search it from their greedy cover with the whole budget. An
+exchange budget under `SETCOVER_SWAP_FLOOR` times its set-up leaves the run to the loop. `SETCOVER_LOOPLESS_RHO =
+SETCOVER_SWAP_RHO` empties the band. When kernel columns cost differently (`SETCOVER_WSWAP`), the loop takes the same
+share and a weighted exchange the rest from its cover: the decision form on cost (each step adds the column of an
+uncovered row with the most gain per cost under configuration checking, then removes columns of least loss per cost
+while the cost is at least the best cover's; every uncovered row gains 1 in weight). `cpu_limit` ends a run by process
+CPU: the presolve stops at `SETCOVER_PRESOLVE_CPU` of it, the loop's deadline is its share of the time left, the
+exchange reads the clock every 1024 steps and its greedy every 1024 picks. A loop that ends with no cover hands the
+run to the exchange from its greedy, so a run always returns a cover.
 
 ### Projects
 
@@ -894,7 +897,8 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 The other settings, each described with its mechanism above: `K`, `W`, `STILL`, `PARTIAL`, `LOOP_TABLE`, `CANDIDATES`,
 `BASIS`, `WALK_SHARE`, `ROUTE_*`, `SHOP_*`, `COVER_UNIT`, `COVER_PHASE_XMAX`, `COVER_POOL_MIN`, `COVER_POOL_OPEN`,
 `COVER_POOL_SHARE`, `SETCOVER_SWAP_RHO`, `SETCOVER_SWAP_FLOOR`, `SETCOVER_RATE`, `SETCOVER_SPLIT`,
-`SETCOVER_LOOPLESS_RHO`, `PROJECT_POP`, `PROJECT_PMUT`, `PROJECT_UNIT`, `BINARY_UNIT`, `UFLP_*` and `PMED_*`.
+`SETCOVER_LOOPLESS_RHO`, `SETCOVER_PART`, `SETCOVER_PRESOLVE_CPU`, `PROJECT_POP`, `PROJECT_PMUT`, `PROJECT_UNIT`,
+`BINARY_UNIT`, `UFLP_*` and `PMED_*`.
 
 `examples/` holds `spins.py` (0/1 variables), `colouring.py`, `qap.py` and `partition.py` (by exchanges), `tour.py`,
 `route.py`, `shop.py`, `cover.py`, `maxsat.py` and `throughput.py` (steps per second).

@@ -496,6 +496,8 @@ _lib.pfa_setcover_wswap.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _
 _lib.pfa_setcover_wswap.restype = ctypes.c_int64
 _lib.pfa_setcover_deadline.argtypes = [ctypes.c_double]   # the exchange's process-CPU deadline (0: none)
 _lib.pfa_setcover_deadline.restype = None
+_lib.pfa_setcover_largest_part.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32]   # the most columns in one part
+_lib.pfa_setcover_largest_part.restype = ctypes.c_long
 _lib.pfa_shop_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, _i32]
 _lib.pfa_shop_start.restype = ctypes.c_int
 _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_long, _f64, _i64]
@@ -7474,6 +7476,7 @@ SETCOVER_PRESOLVE = 1   # exact presolve before the search (mandatory columns, d
                         # set folding as in setcoveringsolver); 0 hands the whole instance to the search
 SETCOVER_PRESOLVE_SHARE = 0.5   # the presolve's work at most this share of num_steps or SETCOVER_PRESOLVE_LEAST, the larger
 SETCOVER_PRESOLVE_LEAST = 10**8  # (its tests stop there; about a tenth of a second); SHARE 0: no limit
+SETCOVER_PRESOLVE_CPU = 0.25   # with cpu_limit, the presolve's tests also stop at this share of it from the call
 SETCOVER_PAIRS_UNIQUE = [0]   # count of calls whose (row, column) pairs needed np.unique (a row's ids not strictly ascending)
 SETCOVER_SWAP_RHO = 2.75   # the gate: every kernel column's cost equal and the kernel's entries per row at most this
 SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the exchange runs only if its budget is at least this many times its set-up work
@@ -7484,6 +7487,8 @@ SETCOVER_WSWAP = 1      # on a kernel of unequal column costs the loop gets SETC
                         # on cost, gain and loss per cost) the rest from the loop's cover; 0: the loop alone
 SETCOVER_RATE = (130, 10)  # one loop unit is RATE[0] / RATE[1] exchange units (about equal CPU)
 SETCOVER_SPLIT = (1, 4)   # the loop's share of the budget when the exchange runs: num_steps * SPLIT[0] // SPLIT[1]
+SETCOVER_PART = 0.9    # on the no-loop band, dom()'s walks search a kernel whose largest connected part holds at most this
+                       # share of its columns; the exchange alone searches the rest
 SETCOVER_LOOPLESS_RHO = 4.0   # the no-loop band: on a kernel of equal column costs with entries per row above SETCOVER_SWAP_RHO and
                               # at most this, no loop runs and the exchange starts from its own greedy cover with the whole budget,
                               # num_steps * SETCOVER_RATE; set to SETCOVER_SWAP_RHO, the band is empty
@@ -7588,12 +7593,16 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     cover lifted back. On a kernel _setcover_gate admits, the loop gets SETCOVER_SPLIT of the budget and the rest,
     converted by SETCOVER_RATE, goes to an exchange from the loop's cover (setcover_swap.c: Root's joint pair move with
     row weights bumped as in Root's hitting-set search); a loop that proves its cover optimal or meets target returns it.
-    In the no-loop band (SETCOVER_LOOPLESS_RHO) the exchange alone runs from its own greedy start with the whole budget.
+    In the no-loop band (SETCOVER_LOOPLESS_RHO) no loop runs: on a kernel of many connected parts (the largest at most
+    SETCOVER_PART of the columns) dom()'s walks (_dom_walk: the exchange with a best per part, in lanes), else the
+    exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with
+    no cover hands the run to the exchange (unit or weighted) from its greedy start, so a run always returns a cover.
     num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. cpu_limit > 0
     also ends the run after that many seconds from the call: the presolve's work is capped at its share of them (about
-    10^9 units a second), the loop reads what is left as its deadline (wall time, never short of a single thread's CPU)
-    and, when the exchange follows, takes SETCOVER_SPLIT of it; the exchange reads process CPU every 1024 steps. Returns
-    early at a cover of cost <= target. Returns (cost, cover), one 0/1 per column; cost -1 if no cover was found.
+    10^9 units a second) and its tests stop at SETCOVER_PRESOLVE_CPU of them; the loop reads what is left as its deadline
+    (wall time, never short of a single thread's CPU) and, when the exchange follows, takes SETCOVER_SPLIT of it; the
+    exchange reads process CPU every 1024 steps and its greedy every 1024 picks (past it, each uncovered row takes its
+    first column). Returns early at a cover of cost <= target. Returns (cost, cover), one 0/1 per column.
     """
     from itertools import chain
     _check_budget(num_steps, seed, cpu_limit)
@@ -7621,7 +7630,8 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     if SETCOVER_PRESOLVE:   # pairs are ascending and unique; folds are undone in the lift
         work = min(int(num_steps), int(cpu_limit * 1e9)) if cpu_limit > 0 else int(num_steps)
         cap = max(int(SETCOVER_PRESOLVE_LEAST), int(work * SETCOVER_PRESOLVE_SHARE)) if SETCOVER_PRESOLVE_SHARE else 0
-        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(m, n, c, ri, cj, cap=cap)
+        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(m, n, c, ri, cj, cap=cap,
+                                                                  cpu_end=t0 + SETCOVER_PRESOLVE_CPU * cpu_limit if cpu_limit > 0 else 0.0)
     else:
         km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
     x = fixed.copy()
@@ -7637,6 +7647,12 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             swap = _setcover_floor(km, kn, len(kri), int(num_steps))
         else:
             swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)
+        if swap and loopless and _lib.pfa_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
+                                                                np.ascontiguousarray(kcj, dtype=np.int32)) <= SETCOVER_PART * kn:
+            bx, _ = _dom_walk(km, kn, kri, kcj, seed, hx, cpu_limit, t0, {}, target=kt // unit if kt > 0 else None)
+            x[cols[np.asarray(bx).astype(bool)]] = True
+            x = _setcover_unfold(x, folds)
+            return int(c[x].sum()), x.astype(np.int32)
         wswap = bool(SETCOVER_WSWAP) and not swap and not loopless and not np.all(kc == unit) \
             and int(num_steps) - nl >= SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, len(kri))   # the weighted exchange follows
         ns = nl if swap or wswap else int(num_steps)
@@ -7656,6 +7672,8 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             sw = np.ascontiguousarray(kc, dtype=np.int64)
             _lib.pfa_loop_yield(LOOP_YIELD)
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), ns, sec, kt, rng, 0, best, None, 0, st)
+        if cost < 0 and not swap and not wswap:   # the loop found no cover: the exchange from its greedy start, under the deadline
+            swap, wswap = bool(np.all(kc == unit)), not np.all(kc == unit)
         if wswap and not st[3] and not (kt > 0 and 0 <= cost <= kt):   # unless the loop proved optimality or met target
             start = np.ascontiguousarray(best[:kn], dtype=np.int32) if cost >= 0 else None
             kb, sst, k64 = np.zeros(kn, dtype=np.int32), np.zeros(13), np.ascontiguousarray(kc, dtype=np.int64)
@@ -7740,6 +7758,40 @@ def _dom_twins(n, ri, cj):
     return len(rows) + len(r), np.concatenate([rmap[ri[keep]], cr]), np.concatenate([cj[keep], co[at(r)]])
 
 
+def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None):
+    """dom()'s search on a unit set-cover kernel of km rows and kn columns (entries (kri, kcj)): walks of dom.c
+    (setcover_swap.c's exchange with a best per connected part) as lanes of the loop, under budget in dom.c's counted
+    work and cpu_limit from t0; target ends the run at a cover of that size or less. log gets _drive's books. Returns
+    (the best cover, one int per column; the walks' books)."""
+    kri32, kcj32 = np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
+    hs, owns, seen, start = [], [], {}, []
+
+    def best(h):   # the walk's best, copied out only when its size has fallen since the last copy (it only falls)
+        b = _lib.pfa_dom_best(h, None)
+        if seen.get(h, (None,))[0] != b:
+            bx = np.empty(kn, dtype=np.int32); _lib.pfa_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p)); seen[h] = (b, bx)
+        return seen[h]
+
+    def lane(k):   # a walk of seed + k * 2^32 from the greedy start (a copy of the first walk as it was built)
+        if k == 0:
+            h = _lib.pfa_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+            start.extend([_lib.pfa_dom_copy(h, int(seed))] if DOM_LANES else [])
+        else:
+            h = _lib.pfa_dom_copy(start[0], int(seed) + (int(k) << 32))
+        return _lane("dom", hs, owns, h, best, _perm_fold("dom") if DOM_FOLD else None, _lib.pfa_dom_take if k == 0 else None)
+
+    try:
+        _, bx = _drive((np.inf, None, 0), lane(0), int(budget), None, target=target, books=log, lanes=lane if DOM_LANES else None,
+                       **_clock(DOM_UNIT, cpu_limit, t0))
+        if bx is None:   # the clock ran out before a slice: the first walk's greedy start
+            _, bx = best(hs[0])
+        walks = _walk_books(hs, _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "folds", "fold_falls", "takes", "work", "pdrops", "rests"))
+    finally:
+        for g in hs + start:
+            _lib.pfa_dom_free(g)
+    return bx, walks
+
+
 def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float = 0.0,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -7779,32 +7831,7 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
                                                               cpu_end=t0 + DOM_PRESOLVE_CPU * cpu_limit if cpu_limit > 0 else 0.0)
     x, log, walks = fixed.copy(), {"spent": 0, "log": []}, None
     if km > 0:
-        kri32, kcj32 = np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
-        hs, owns, seen, start = [], [], {}, []
-
-        def best(h):   # the walk's best, copied out only when its size has fallen since the last copy (it only falls)
-            b = _lib.pfa_dom_best(h, None)
-            if seen.get(h, (None,))[0] != b:
-                bx = np.empty(kn, dtype=np.int32); _lib.pfa_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p)); seen[h] = (b, bx)
-            return seen[h]
-
-        def lane(k):   # a walk of seed + k * 2^32 from the greedy start (a copy of the first walk as it was built)
-            if k == 0:
-                h = _lib.pfa_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
-                start.extend([_lib.pfa_dom_copy(h, int(seed))] if DOM_LANES else [])
-            else:
-                h = _lib.pfa_dom_copy(start[0], int(seed) + (int(k) << 32))
-            return _lane("dom", hs, owns, h, best, _perm_fold("dom") if DOM_FOLD else None, _lib.pfa_dom_take if k == 0 else None)
-
-        try:
-            _, bx = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log, lanes=lane if DOM_LANES else None,
-                           **_clock(DOM_UNIT, cpu_limit, t0))
-            if bx is None:   # the clock ran out before a slice: the first walk's greedy start
-                _, bx = best(hs[0])
-            walks = _walk_books(hs, _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "folds", "fold_falls", "takes", "work", "pdrops", "rests"))
-        finally:
-            for g in hs + start:
-                _lib.pfa_dom_free(g)
+        bx, walks = _dom_walk(km, kn, kri, kcj, seed, int(num_steps), cpu_limit, t0, log)
         x[cols[np.asarray(bx).astype(bool)]] = True
     x = _setcover_unfold(x, folds)
     cnt = np.bincount(ri[x[cj]], minlength=n)   # each vertex's dominators
