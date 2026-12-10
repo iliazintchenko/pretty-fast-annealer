@@ -5898,10 +5898,10 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     pool by cost and diversity and its group fold are route()'s (the unvisited one more route, costed by their
     scores); children by order crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an
     import). Without windows, beside the restarts, route()'s iterated local search for prizes (pfa_top_ils): from the
-    pool's best, a few customers near a random one out and the unvisited near it in, a descent from what changed
-    (an unvisited customer inserted only beside a visited candidate) under a penalty of its own (ROUTE_ILS_TARGET),
-    late acceptance. num_steps is the budget in restarts; cpu_limit > 0 also ends the run
-    after that many CPU seconds.
+    pool's best, a few customers near a random one out and the unvisited near it in (or, TOP_RESEED of the times the
+    random one is unvisited, a route emptied and grown again from it), a descent from what changed (an unvisited
+    customer inserted only beside a visited candidate) under a penalty of its own (ROUTE_ILS_TARGET), late acceptance.
+    num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many CPU seconds.
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
@@ -5951,6 +5951,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
 
 
 TOP_ILS_WORK = 0.075     # top()'s iterated local search: an iteration's work in restarts
+TOP_RESEED = 0.4         # the share of its iterations from an unvisited customer that empty a route and grow it from there
 
 
 class _Top:
@@ -5991,7 +5992,7 @@ class _Top:
         self.n = n = nc + m + 2
         self.pool, self.plen = np.zeros(self.P * n, dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, ROUTE_DIVERSE, 0.0, ROUTE_ILS_TARGET], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, ROUTE_DIVERSE, 0.0, ROUTE_ILS_TARGET, TOP_RESEED], dtype=np.float64)
         self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
         self.made = None   # restarts made so far, when the pool grows with them
         self.cur, self.hist, self.it = np.full(n, -1, dtype=np.int32), np.zeros(ROUTE_ILS_H), np.zeros(1, dtype=np.int64)

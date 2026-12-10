@@ -254,11 +254,12 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
 // An iterated local search beside the pool (route()'s pfa_route_ils for prizes; few long routes, where a restart's
 // whole descent is costly), from the current solution cur (the pool's best when cur[0] < 0): an iteration takes k
 // (1 .. kmax) visited customers near a random one out and puts as many unvisited among its candidates in at their
-// cheapest places whatever the limit, then descends (only the customers the changes touched retested) at its own mu
-// (ist: from a thousand times the loop's, steered towards par[4] of the descents within the limit), again at ten, a
-// hundred, ... times it (par[1] more) while over the limit; a result within the limit is offered to the pool and
-// kept by late acceptance over H costs (hist, it), others undone. cur, hist and it persist across calls. Returns the
-// iterations after which the pool's best fell.
+// cheapest places whatever the limit (or, with probability par[5] when the random one is unvisited, empties a random
+// route and puts it and k of its unvisited candidates in that route: a route moved across the map), then descends
+// (only the customers the changes touched retested) at its own mu (ist: from a thousand times the loop's, steered
+// towards par[4] of the descents within the limit), again at ten, a hundred, ... times it (par[1] more) while over
+// the limit; a result within the limit is offered to the pool and kept by late acceptance over H costs (hist, it),
+// others undone. cur, hist and it persist across calls. Returns the iterations after which the pool's best fell.
 int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const int *nn, int iters, uint64_t seed, int kmax,
                 int H, int *cur, double *hist, int64_t *it, int P, int *pool, double *plen, int *cnt, const double *D,
                 const double *tw, const double *pzc, const double *par, const double *st, double *ist) {
@@ -292,22 +293,30 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         memcpy(srof, S.rof, sizeof(int) * (nc + 1));
         const int c0 = S.clock, k = 1 + rng_mod(&rng, kmax);
         const int s = 1 + rng_mod(&rng, nc);
-        int no = 0, ni = 0, *in = pick + kmax + 1;
+        int no = 0, ni = 0, *in = pick + kmax + 1, only = -1;
+        if (S.rof[s] < 0 && rng_unit(&rng) < par[5]) {   // a route emptied, grown again from the unvisited s
+            only = rng_mod(&rng, m);
+            Route *R = &S.R[only];
+            for (int i = 0; i < R->len; i++) { ls_promote(&S, R->seq[i]); S.rof[R->seq[i]] = -1; }
+            R->len = 0; ls_update(&S, only);
+            in[ni++] = s;
+        }
         for (int q = -1; q < K && (no < k || ni < k); q++) {   // s and its candidates: the visited out, the unvisited in
             const int c = q < 0 ? s : S.nn[(s - 1) * K + q];
             if (q >= 0 && c == s) continue;   // one customer: its own candidate
+            if (only >= 0) { if (q >= 0 && S.rof[c] < 0 && ni <= k) in[ni++] = c; continue; }
             if (S.rof[c] >= 0 && no < k) pick[no++] = c;
             else if (S.rof[c] < 0 && ni < k) in[ni++] = c;
         }
         for (int q = 0; q < no; q++) { const int c = pick[q], r = S.rof[c]; ls_promote(&S, c); ls_remove(&S.R[r], S.pof[c], 1); ls_update(&S, r); S.rof[c] = -1; }
-        for (int q = ni - 1; q > 0; q--) { const int j = rng_mod(&rng, q + 1), w = in[q]; in[q] = in[j]; in[j] = w; }
-        for (int q = 0; q < ni; q++) {   // at its cheapest place (one empty route, as any)
+        for (int q = ni - 1; q > (only >= 0); q--) { const int j = (only >= 0) + rng_mod(&rng, q + 1 - (only >= 0)), w = in[q]; in[q] = in[j]; in[j] = w; }
+        for (int q = 0; q < ni; q++) {   // at its cheapest place (one empty route, as any; the emptied route's only)
             const int c = in[q];
             double best = INFINITY;
             int br = -1, bp = 0, empty = 0;
             for (int r = 0; r < m; r++) {
                 Route *R = &S.R[r];
-                if (R->len == 0 && empty++) continue;
+                if ((only >= 0 && r != only) || (R->len == 0 && empty++)) continue;
                 for (int p = -1; p < R->len; p++) {
                     const double g = ls_d(&S, ls_city(R, p), c) + ls_d(&S, c, ls_city(R, p + 1)) - R->e[p + 1];
                     if (g < best) { best = g; br = r; bp = p; }
