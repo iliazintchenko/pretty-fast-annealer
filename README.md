@@ -238,6 +238,12 @@ every flip is the best one, held off its recent flips by a hard tabu of drawn te
 takes the best only when the other move has lowered it below anything it found, and stalls when its work since its
 last new lowest reaches its work up to it.
 
+**The region move.** A third move on spins re-solves a region of the best: the k spins whose single flips lose least,
+as a problem of their own with the others fixed, by the cold move's trajectory (200 flips a spin), spliced in when
+lower. k starts at 16 at each new best and doubles after each region that finds nothing lower; past a quarter of the
+spins the move stalls until the best falls. A near miss of a long walk differs from a better state in a few loose
+spins, which no single flip reaches.
+
 **Spins with few neighbours.** Every spin with two neighbours or fewer, or three and no field, is eliminated exactly
 into a constant, fields on its neighbours and couplings between them, until none qualifies. The moves run on the rest
 with the whole budget, and the eliminated spins are then set in reverse order. Variables with two values take the same

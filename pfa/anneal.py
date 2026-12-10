@@ -760,7 +760,8 @@ def run(
     state takes every cluster of spins that the anneal's lowest states have lower (clusters: the uncoupled
     groups of differing spins), and the spins that still differ are annealed as a problem of their own.
     On spin problems a cold move runs beside these: a best-flip trajectory at very high beta with a hard
-    tabu of drawn tenure (n/100 + 1 to n/100 + 10 flips), ignoring tabu_lambda and tabu_tenure; the loop
+    tabu of drawn tenure (n/100 + 1 to n/100 + 10 flips), ignoring tabu_lambda and tabu_tenure, and a region move:
+    the spins of the best state whose flips lose least, re-solved by that trajectory with the others fixed. The loop
     divides the budget between the moves by gain.
 
     The couplings are an array or a scipy.sparse matrix; the format does not change the run. run() picks
@@ -1459,8 +1460,8 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
     state (or `start`) one doubling of beta per slice; then come restarts of the scan's length, each melted from the
     best state and annealed on the scan's schedule, its lowest states folded into the best and the variables that
     still differ annealed again. A restart is made only if it fits in what is left of the budget. more(problem, rng),
-    when given, is a further move run beside the scan (first in the table if more_first); carry then repays the
-    restarts' late ends. partial: restart depths (num, den) as fractions of the grid, each run as its own move.
+    when given, is a further move (or a list of moves) run beside the scan (first in the table if more_first); carry then
+    repays the restarts' late ends. partial: restart depths (num, den) as fractions of the grid, each run as its own move.
 
     With RUN_FIT and no `more` (or `more` run first), a budget under FIT_UNDER * K * W steps a variable runs the scan
     at FIT_W sweeps a slice with no cold tail, its length scaled by W / FIT_W; the restarts then split what is left of
@@ -1536,20 +1537,19 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
         return energy, x, done
 
     moves = [_Move(go, cut=True)]
-    if more is not None:   # its work counts in spent too
-        m = more(problem, rng)
-
-        def more_go(energy, x, rng, left):
+    made = [] if more is None else more(problem, rng)
+    for i, m in enumerate(made if isinstance(made, list) else [made]):   # their work counts in spent too
+        def more_go(energy, x, rng, left, m=m):
             energy, x, w = m.go(energy, x, rng, left)
             spent[0] += w
             return energy, x, w
 
-        def more_take(energy, x, rng):
+        def more_take(energy, x, rng, m=m):
             taken, w = m.take(energy, x, rng)
             spent[0] += w
             return taken, w
 
-        moves.insert(0 if more_first else 1, _Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
+        moves.insert((0 if more_first else 1) + i, _Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
     moves += [_Move(lambda e, x, r, left, d=d: go(e, x, r, left, d), cut=True) for d in partial]   # partial restarts, if given
     return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if len(moves) > 1 else 0)[1]
 
@@ -1745,11 +1745,58 @@ def _cold_move(problem, rng):
     return _Move(go, take=take, cut=True, stalled=lambda: age[0] - low_at[0] >= low_at[0])
 
 
+def _region_move(problem, rng):
+    """The region move for spins, beside the scan and the cold move: the k spins of the best state that lose least by a
+    flip, re-solved as a problem of their own (the others fixed) by the cold move's trajectory, SPIN_REGION_FLIPS flips
+    a spin, and spliced in when lower. k starts at SPIN_REGION spins at each new best and doubles after each region that
+    finds nothing lower; past a quarter of the spins it is stalled until the best falls."""
+    at = {"e": None, "k": SPIN_REGION}
+
+    def go(energy, x, rng, left):
+        done = 0
+        while done < max(left, 1) and 4 * at["k"] <= problem.n and energy < np.inf:
+            if at["e"] != energy:   # a new best: the losses of its flips, and the smallest region again
+                phi, _ = problem.half_fields(x)
+                at.update(e=energy, k=SPIN_REGION, phi=phi, order=np.argsort(-4.0 * x * phi, kind="stable"))
+                done += problem.n
+            S = np.sort(at["order"][: at["k"]])
+            if problem.sparse:
+                part = problem.sub(S, x)
+            else:   # the fixed spins' fields from the best's: h + J x is twice phi
+                J = np.ascontiguousarray(problem.couplings[np.ix_(S, S)])
+                h = np.ascontiguousarray(2.0 * at["phi"][S] - J @ x[S])
+                part = _Spins(_spin_form(J, len(S)), h, problem.lam, problem.tenure / problem.n)
+            done += len(S) ** 2 // problem.n + (len(S) if problem.sparse else 0)
+            if not part.half_fields(x[S])[0].any():   # no spin of the region feels anything: no flip changes the energy
+                at["k"] *= 2
+                continue
+            cold = copy.copy(part)
+            cold.lam, cold.tenure = 4e10, -max(1, part.n // 100)
+            walk = cold.walk(x[S], rng)
+            e0 = walk.energy()
+            beta = 1e6 * part.scale(x[S])
+            e, s = walk.step(beta, beta, SPIN_REGION_FLIPS * part.n)
+            done += SPIN_REGION_FLIPS * part.n * len(S) // problem.n
+            if e < e0 and not np.array_equal(s, x[S]):
+                x = x.copy()
+                x[S] = s
+                energy += e - e0
+            else:
+                at["k"] *= 2
+        return energy, x, done
+
+    return _Move(go, cut=True, stalled=lambda: 4 * at["k"] > problem.n)
+
+
+SPIN_REGION = 16          # the region move's first region, in spins, at each new best (_region_move)
+SPIN_REGION_FLIPS = 200   # the flips a spin of the region's trajectory
+
+
 def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start=None):
-    """run() for spins, on validated input, couplings as _spin_form() returns them: the scan and restarts and the
-    cold move under one loop. Spins with at most two neighbours, or three and no field, are first eliminated exactly
-    (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A start, when given,
-    is cut to the spins that run; the cold move keeps its own random start."""
+    """run() for spins, on validated input, couplings as _spin_form() returns them: the scan and restarts, the cold
+    move and the region move under one loop. Spins with at most two neighbours, or three and no field, are first
+    eliminated exactly (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A
+    start, when given, is cut to the spins that run; the cold move keeps its own random start."""
     pre = _presolve(couplings, fields)
     if pre is not None:
         keep, sub, subfields, order = pre
@@ -1763,7 +1810,8 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
     if SPIN_LEVELS and start is None and problem.sparse and problem.n >= 4 * SPIN_LEVEL_MIN and num_steps < SPIN_LEVEL_UNDER * problem.n:
         return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed)))
-    return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=_cold_move, partial=PARTIAL if problem.sparse else (),
+    moves = lambda p, r: [_cold_move(p, r), _region_move(p, r)]
+    return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=moves, partial=PARTIAL if problem.sparse else (),
                                  start=None if start is None else start.astype(np.float32)))
 
 

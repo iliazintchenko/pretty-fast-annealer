@@ -296,12 +296,12 @@ for v in range(12):
 F = rng.integers(0, 10, (8, 8)); F = np.triu(F, 1); F = F + F.T       # a permutation of 8 (counts all 1)
 D = rng.integers(1, 20, (8, 8)); D = np.triu(D, 1); D = D + D.T
 CASES = {
-    "spins, sparse kernel": (dict(couplings=torus, fields=np.zeros(L * L), num_steps=600_000), (4, 1)),
-    "spins, array kernel": (dict(couplings=Jd, fields=rng.normal(size=60), num_steps=200_000), (2, 1)),
+    "spins, sparse kernel": (dict(couplings=torus, fields=np.zeros(L * L), num_steps=600_000), (5, 1)),
+    "spins, array kernel": (dict(couplings=Jd, fields=rng.normal(size=60), num_steps=200_000), (3, 1)),
     "several values": (dict(couplings=C, fields=rng.normal(size=24), sizes=np.full(12, 3), num_steps=200_000), (1, 0)),
     "exchanges": (dict(couplings=F.astype(float), counts=np.ones(8, dtype=np.int64), table=D.astype(float), num_steps=100_000), (1, 0)),
 }
-HEAD_TABLE = {"spins, sparse kernel": (2, 1), "spins, array kernel": (2, 1), "several values": (1, 0), "exchanges": (1, 0)}
+HEAD_TABLE = {"spins, sparse kernel": (3, 1), "spins, array kernel": (3, 1), "several values": (1, 0), "exchanges": (1, 0)}
 # two more doors to the sparse kernel: 0/1 variables on a 24 x 24 torus (sizes all 2), and the torus with 100 leaves the presolve eliminates
 M = 24
 i2 = np.array([(r % M) * M + c % M for r in range(M) for c in range(M)] * 2)
@@ -315,10 +315,10 @@ leaf = np.arange(L * L, L * L + LEAVES)
 tl = torus.tocoo()
 leafy = sp.coo_matrix((np.concatenate((tl.data, wl, wl)), (np.concatenate((tl.row, leaf, at)), np.concatenate((tl.col, at, leaf)))),
                       shape=(L * L + LEAVES, L * L + LEAVES)).tocsr()
-CASES["two values, sparse kernel"] = (dict(couplings=tor2, fields=0.1 * rng.normal(size=M * M), sizes=np.full(M * M, 2), num_steps=600_000), (4, 1))
-CASES["spins, presolved to the sparse kernel"] = (dict(couplings=leafy, fields=np.zeros(L * L + LEAVES), num_steps=600_000), (4, 1))
-HEAD_TABLE["two values, sparse kernel"] = (2, 1)
-HEAD_TABLE["spins, presolved to the sparse kernel"] = (2, 1)
+CASES["two values, sparse kernel"] = (dict(couplings=tor2, fields=0.1 * rng.normal(size=M * M), sizes=np.full(M * M, 2), num_steps=600_000), (5, 1))
+CASES["spins, presolved to the sparse kernel"] = (dict(couplings=leafy, fields=np.zeros(L * L + LEAVES), num_steps=600_000), (5, 1))
+HEAD_TABLE["two values, sparse kernel"] = (3, 1)
+HEAD_TABLE["spins, presolved to the sparse kernel"] = (3, 1)
 
 
 def kept():
