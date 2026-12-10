@@ -2,15 +2,11 @@
 // exchange (Scs: weighted rows, the joint pair move, the bump) as a walk of the loop in slices. The kernel's connected parts are
 // independent, so the best is kept per part: a part covered with fewer columns than its record replaces that part of the best (the
 // best's size the sum of the records). The decision form per part: when a step lowers a part's record, one of that part's columns
-// drawn uniformly leaves; at a cover of every row one column drawn uniformly leaves. A part whose steps since its record fell (or
-// since that drop took one of its columns) reach DOM_REST per column goes back to its record, so the walk leaves the parts it cannot
-// lower (else every part ever lowered holds uncovered rows and takes steps) and the drop at a cover picks the next; not a part that
-// holds every uncovered row (its rest would free no steps for another, only restart it). The fold with the run's best keeps the columns
-// both bests hold (after each part of the run's best below the walk's record is taken), completes them by the greedy under the walk's
-// present row weights, drops columns whose rows are all covered twice, and goes on from that cover. The walk reaches a new state
-// (a fold's or a take's) column by column from where it is, and the greedy reads only the uncovered rows' columns, so the move
-// costs what the two states differ by. Each part lists its columns changed since its record, so a record or a rest costs what
-// changed, not the part's size. Work is counted in common.c's units (scs_* count their own).
+// drawn uniformly leaves; at a cover of every row one column drawn uniformly leaves. When a step adds a column of a part that keeps
+// uncovered rows and removes a column of another part, the first part goes back to its record (Root's per-component revert, an
+// import), so one part at a time is short of its record and the walk moves on when the weights make a removal elsewhere cheaper.
+// Each part lists its columns changed since its record, so a record or a rest costs what changed, not the part's size. Work is
+// counted in common.c's units (scs_* count their own).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,11 +18,8 @@ typedef struct {
     int np;             // parts
     long *pbest;        // each part's record
     long *poff; int *pcol;   // each part's columns
-    long *pidle;        // each part's steps since its record last fell or a drop at a cover took one of its columns
-    long folds, fold_falls, takes, pdrops, rests;
+    long pdrops, rests;
 } Dom;
-
-#define DOM_REST 64     // a part whose steps since then reach this many per column goes back to its record
 
 static void dom_clean(Dom *D, int c) {   // part c's list emptied (its columns as in its record)
     Scs *S = &D->S;
@@ -40,7 +33,7 @@ static void dom_part(Dom *D, int c) {   // part c into the best when covered bel
     if (S->punc[c] || S->pcnt[c] >= D->pbest[c]) return;
     for (int j = S->dhead[c]; j >= 0; j = S->dnext[j]) { D->best[j] = S->inc[j]; S->work += 2 * MEM_LINE; }
     dom_clean(D, c);
-    D->bsize += S->pcnt[c] - D->pbest[c]; D->pbest[c] = S->pcnt[c]; D->pidle[c] = 0;
+    D->bsize += S->pcnt[c] - D->pbest[c]; D->pbest[c] = S->pcnt[c];
 }
 
 static void dom_rest(Dom *D, int c) {   // part c back to its record's columns: its changed columns reverted
@@ -50,7 +43,7 @@ static void dom_rest(Dom *D, int c) {   // part c back to its record's columns: 
     dom_clean(D, c);
     if (S->tabu >= 0 && S->cpart[S->tabu] == c) S->tabu = -1;
     if (S->tabu_add >= 0 && S->cpart[S->tabu_add] == c) S->tabu_add = -1;
-    D->pidle[c] = 0; D->rests++;
+    D->rests++;
 }
 
 static void dom_step_part(Dom *D, int c) {   // a part's record after a step; when it falls, one of its columns leaves
@@ -124,7 +117,7 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
     long *at = malloc((D->np + 1) * sizeof(long)); memcpy(at, D->poff, (D->np + 1) * sizeof(long));
     for (int j = 0; j < n; j++) D->pcol[at[S->cpart[j]]++] = j;
     free(at);
-    S->punc = calloc(D->np, sizeof(long)); S->pcnt = calloc(D->np, sizeof(long)); D->pidle = calloc(D->np, sizeof(long));
+    S->punc = calloc(D->np, sizeof(long)); S->pcnt = calloc(D->np, sizeof(long));
     S->dnext = malloc(n * sizeof(int)); S->dhead = malloc((D->np ? D->np : 1) * sizeof(int));   // every column on its part's list
     for (int c = 0; c < D->np; c++) S->dhead[c] = -1;
     for (int j = n - 1; j >= 0; j--) { S->dnext[j] = S->dhead[S->cpart[j]]; S->dhead[S->cpart[j]] = j; }
@@ -139,32 +132,6 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
     return D;
 }
 
-static void *dom_dup(const void *p, size_t k) { void *q = malloc(k ? k : 1); memcpy(q, p, k); return q; }
-
-// A copy of walk h with its rng drawn afresh from seed (equal to pfa_dom_new on h's kernel with that seed, when h has not walked).
-void *pfa_dom_copy(void *h, uint64_t seed) {
-    const Dom *A = h; const Scs *T = &A->S;
-    size_t m = (size_t)T->m, n = (size_t)T->n, np = (size_t)A->np, nnz = (size_t)T->roff[m], maxrow = 1;
-    for (size_t i = 0; i < m; i++) if ((size_t)(T->roff[i + 1] - T->roff[i]) > maxrow) maxrow = (size_t)(T->roff[i + 1] - T->roff[i]);
-    Dom *D = malloc(sizeof(Dom)); *D = *A; Scs *S = &D->S;
-    S->roff = dom_dup(T->roff, (m + 1) * sizeof(long)); S->coff = dom_dup(T->coff, (n + 1) * sizeof(long));
-    S->rcol = dom_dup(T->rcol, nnz * sizeof(int)); S->crow = dom_dup(T->crow, nnz * sizeof(int));
-    S->inc = dom_dup(T->inc, n * sizeof(int)); S->cnt = dom_dup(T->cnt, m * sizeof(int)); S->csum = dom_dup(T->csum, m * sizeof(int64_t));
-    S->sc = dom_dup(T->sc, n * sizeof(int64_t)); S->w = dom_dup(T->w, m * sizeof(int64_t));
-    S->rtouch = dom_dup(T->rtouch, m * sizeof(long)); S->crem = dom_dup(T->crem, n * sizeof(long)); S->ts = dom_dup(T->ts, n * sizeof(long));
-    S->ulist = dom_dup(T->ulist, m * sizeof(int)); S->upos = dom_dup(T->upos, m * sizeof(int));
-    S->heap = dom_dup(T->heap, n * sizeof(int)); S->hpos = dom_dup(T->hpos, n * sizeof(int));
-    S->rmark = dom_dup(T->rmark, n * sizeof(long)); S->ramt = dom_dup(T->ramt, n * sizeof(int64_t)); S->rlist = dom_dup(T->rlist, n * sizeof(int));
-    S->cand = dom_dup(T->cand, maxrow * sizeof(int)); S->fr = dom_dup(T->fr, (2 * JSCAN + 2) * sizeof(int));
-    S->cpart = dom_dup(T->cpart, n * sizeof(int)); S->rpart = dom_dup(T->rpart, m * sizeof(int));
-    S->punc = dom_dup(T->punc, np * sizeof(long)); S->pcnt = dom_dup(T->pcnt, np * sizeof(long));
-    S->dnext = dom_dup(T->dnext, n * sizeof(int)); S->dhead = dom_dup(T->dhead, np * sizeof(int));
-    D->best = dom_dup(A->best, n * sizeof(int)); D->pbest = dom_dup(A->pbest, np * sizeof(long));
-    D->poff = dom_dup(A->poff, (np + 1) * sizeof(long)); D->pcol = dom_dup(A->pcol, n * sizeof(int)); D->pidle = dom_dup(A->pidle, np * sizeof(long));
-    S->rng = (seed << 1) | 1;
-    return D;
-}
-
 // The walk for `left` counted work; returns its best size.
 long pfa_dom_slice(void *h, long left) {
     Dom *D = h; Scs *S = &D->S;
@@ -174,7 +141,6 @@ long pfa_dom_slice(void *h, long left) {
             if (S->nc <= 1) { S->work = end; break; }   // no smaller cover: the slice is spent
             int v = S->heap[rng_below(&S->rng, S->nc)];   // one level down: a column drawn uniformly from C leaves
             S->work += 2 * MEM_LINE;
-            D->pidle[S->cpart[v]] = 0;
             scs_remove(S, v);
             S->tabu_add = v;
             S->drops++;
@@ -195,71 +161,20 @@ long pfa_dom_slice(void *h, long left) {
         S->step++;
         if (S->nu >= nu0) scs_bump(S);
         int ca = S->cpart[S->tabu], cb = S->cpart[S->tabu_add];   // the parts of the column added and the column removed
+        int away = cb != ca && S->punc[ca];   // the step left a part short for another
         dom_step_part(D, ca);
         if (cb != ca) dom_step_part(D, cb);
-        if (++D->pidle[ca] >= DOM_REST * (D->poff[ca + 1] - D->poff[ca]) && S->punc[ca] < S->nu
-            && (S->punc[ca] || S->pcnt[ca] > D->pbest[ca])) dom_rest(D, ca);
+        if (away) dom_rest(D, ca);
     }
     return D->bsize;
 }
 
-static void dom_go(Dom *D, const int *a, const int *b) {   // the walk to the columns in a (and in b, unless NULL), completed and trimmed
-    Scs *S = &D->S; long k = 0;
-    for (int j = 0; j < S->n; j++) if (S->inc[j] && !(a[j] && (!b || b[j]))) scs_remove(S, j);
-    for (int j = 0; j < S->n; j++) if (!S->inc[j] && a[j] && (!b || b[j])) scs_add(S, j);
-    S->work += (uint64_t)S->n * (4 * MEM_SEQ);
-    S->rstamp++;   // the uncovered rows' columns, once each (rmark is the relief's, stamped afresh)
-    for (int t = 0; t < S->nu; t++) {
-        int i = S->ulist[t];
-        for (long q = S->roff[i]; q < S->roff[i + 1]; q++) { int j = S->rcol[q]; if (S->rmark[j] != S->rstamp) { S->rmark[j] = S->rstamp; S->rlist[k++] = j; } }
-        S->work += MEM_LINE + (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
-    }
-    scs_greedy_on(S, S->rlist, k);
-    dom_trim(S);
-    S->tabu = -1; S->tabu_add = -1;
-}
-
-// The fold with x (n ints, the run's best, a cover): first each part where x holds fewer columns than the walk's record takes x's
-// columns there (a part's rows are covered by its own columns alone); then the child. Returns 1 when either lowered the walk's best,
-// else 0 (the walk then goes on from the child); 0 at once when x equals the walk's best.
-int pfa_dom_fold(void *h, const int *x) {
-    Dom *D = h; Scs *S = &D->S; int differ = 0;
-    long b0 = D->bsize;
-    for (int c = 0; c < D->np; c++) {
-        long k = 0;
-        for (long q = D->poff[c]; q < D->poff[c + 1]; q++) k += x[D->pcol[q]] != 0;
-        if (k < D->pbest[c]) {   // the part's columns where the record now differs from the walk go onto its list
-            for (long q = D->poff[c]; q < D->poff[c + 1]; q++) { int j = D->pcol[q]; D->best[j] = x[j] != 0; if (D->best[j] != S->inc[j]) scs_dirty(S, j); }
-            D->bsize += k - D->pbest[c]; D->pbest[c] = k;
-        }
-    }
-    S->work += (uint64_t)S->n * (MEM_SEQ + 3 * MEM_LINE);
-    for (int j = 0; j < S->n && !differ; j++) differ = (D->best[j] != 0) != (x[j] != 0);
-    S->work += (uint64_t)S->n * (2 * MEM_SEQ);
-    if (!differ) return D->bsize < b0;
-    dom_go(D, D->best, x);
-    D->folds++;
-    dom_record(D);
-    if (D->bsize < b0) { D->fold_falls++; return 1; }
-    return 0;
-}
-
-// x (n ints, size s) taken as the walk's state when below its best; returns whether taken.
-int pfa_dom_take(void *h, const int *x, long s) {
-    Dom *D = h; Scs *S = &D->S;
-    if (s >= D->bsize) return 0;
-    dom_go(D, x, NULL);
-    D->takes++;
-    dom_record(D);
-    return 1;
-}
-
 long pfa_dom_work(void *h) { return (long)((Dom *)h)->S.work; }
 long pfa_dom_best(void *h, int *out) { Dom *D = h; if (out) memcpy(out, D->best, sizeof(int) * D->S.n); return D->bsize; }   // out NULL: the size
-void pfa_dom_books(void *h, int64_t *out) {   // steps, bumps, drops, fallback steps, folds, fold falls, takes, work, part drops, rests
+void pfa_dom_books(void *h, int64_t *out) {   // steps, bumps, drops, fallback steps, work, part drops, rests
     Dom *D = h; Scs *S = &D->S;
     out[0] = S->step; out[1] = S->bumps; out[2] = S->drops; out[3] = S->ccfall;
-    out[4] = D->folds; out[5] = D->fold_falls; out[6] = D->takes; out[7] = (int64_t)S->work; out[8] = D->pdrops; out[9] = D->rests;
+    out[4] = (int64_t)S->work; out[5] = D->pdrops; out[6] = D->rests;
 }
 void pfa_dom_free(void *h) {
     Dom *D = h; Scs *S = &D->S;
@@ -267,5 +182,5 @@ void pfa_dom_free(void *h) {
     free(S->rtouch); free(S->crem); free(S->ts); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
     free(S->rmark); free(S->ramt); free(S->rlist); free(S->cand); free(S->fr);
     free(S->rpart); free(S->cpart); free(S->punc); free(S->pcnt); free(S->dnext); free(S->dhead);
-    free(D->best); free(D->pbest); free(D->pidle); free(D->poff); free(D->pcol); free(D);
+    free(D->best); free(D->pbest); free(D->poff); free(D->pcol); free(D);
 }

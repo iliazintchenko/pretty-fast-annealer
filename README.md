@@ -409,8 +409,8 @@ each pass re-tests only what a removal touched. The kernel is solved as weighted
 When every kernel column costs the same and rows hold at most `SETCOVER_SWAP_RHO` entries on average, the loop takes
 the `SETCOVER_SPLIT` share of the budget and the rest, converted by the fitted `SETCOVER_RATE`, goes to team Root's
 pair exchange from the loop's cover (`setcover_swap.c`). Above that, up to `SETCOVER_LOOPLESS_RHO`, no loop runs: on
-a kernel of many connected parts (the largest at most `SETCOVER_PART` of its columns) `dom()`'s walks (the exchange
-with a best per part, in lanes), else the exchange alone, search it from their greedy cover with the whole budget. An
+a kernel of many connected parts (the largest at most `SETCOVER_PART` of its columns) `dom()`'s walk (the exchange
+with a best per part), else the exchange alone, search it from their greedy cover with the whole budget. An
 exchange budget under `SETCOVER_SWAP_FLOOR` times its set-up leaves the run to the loop. `SETCOVER_LOOPLESS_RHO =
 SETCOVER_SWAP_RHO` empties the band. When kernel columns cost differently (`SETCOVER_WSWAP`), the loop takes the same
 share and a weighted exchange the rest from its cover: the decision form on cost (each step adds the column of an
@@ -815,8 +815,9 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   covering every row exactly once and the set (0/1 per column); (-1, None) when none was found.
 - `pfa.dom(edges, vertices, *, num_steps, seed, cpu_limit, books)`: the minimum dominating set's size and vertices:
   `setcover()`'s presolve and exchange (its pair move and row weights are Root's, an import) on closed neighbourhoods,
-  the best kept per connected part of the kernel, the decision form per part, a part stalled for a number of steps
-  per column put back to its record, the fold with the run's best part by part, and lanes of the loop.
+  the best kept per connected part of the kernel, the decision form per part, a part left short by a step that
+  removes a column elsewhere put back to its record (Root's per-component revert, an import: one part short at a
+  time), one walk in slices of the loop.
 - `pfa.setcover(rows, costs, num_steps, seed, columns, target, cpu_limit)`: the least cost and the cover (0/1 per
   column), for `rows` as lists of column ids from 0 (`columns` sets their number), `costs` positive ints (default
   ones). `num_steps` is counted work, as in `maxsat()`; `target` returns at a cover that cheap; cost −1 means no

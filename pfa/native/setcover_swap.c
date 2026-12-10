@@ -190,19 +190,18 @@ static void scs_bump(Scs *S) {
     }
 }
 
-// The greedy completion over the k0 columns js (NULL: 0 .. k0 - 1) (lazy heap: a score only falls while it runs). Past cpu_end
-// (read every 1024 pops) each uncovered row takes its first column instead.
-static void scs_greedy_on(Scs *S, const int *js, long k0) {
-    uint64_t *h = malloc(((size_t)k0 + 1) * sizeof(uint64_t));
+// The greedy completion over every column (lazy heap: a score only falls while it runs). Past cpu_end (read every 1024 pops) each
+// uncovered row takes its first column instead.
+static void scs_greedy(Scs *S) {
+    uint64_t *h = malloc(((size_t)S->n + 1) * sizeof(uint64_t));
     long hn = 0;
-    for (long t = 0; t < k0; t++) {
-        int j = js ? js[t] : (int)t;
+    for (int j = 0; j < S->n; j++) {
         uint64_t k = (uint64_t)(uint32_t)S->sc[j] << 32 | (uint32_t)(0xFFFFFFFFu - (uint32_t)j);
         long i = hn++;
         while (i > 0 && h[(i - 1) / 2] < k) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
         h[i] = k;
     }
-    S->work += (uint64_t)k0 * (MEM_SEQ8 + MEM_LINE);
+    S->work += (uint64_t)S->n * (MEM_SEQ8 + MEM_LINE);
     for (long pops = 0; S->nu > 0 && hn > 0; pops++) {
         if (S->cpu_end > 0 && (pops & 1023) == 0 && cpu_now() >= S->cpu_end) {
             while (S->nu > 0) scs_add(S, S->rcol[S->roff[S->ulist[0]]]);
@@ -227,7 +226,6 @@ static void scs_greedy_on(Scs *S, const int *js, long k0) {
     }
     free(h);
 }
-static void scs_greedy(Scs *S) { scs_greedy_on(S, NULL, S->n); }
 
 static int scs_best_remove(const Scs *S) {
     int top = S->heap[0];

@@ -1,5 +1,5 @@
 """dom(): minimum dominating set against brute-force optima on small random graphs (on graphs rich in open twins, the
-twin rule's reduced cover too), domination of the returned set on larger ones (lanes and folds entered), determinism for
+twin rule's reduced cover too), domination of the returned set on larger ones (the walk's books read), determinism for
 a seed and a budget, and the trivial cases."""
 import itertools
 
@@ -51,7 +51,7 @@ def test_twins():   # hubs and low vertices on 1-2 hubs, so open twins abound: t
     assert fired >= 20
 
 
-def test_larger_lanes_and_folds():
+def test_larger():
     r = np.random.default_rng(9)
     for n in (400, 2000):
         E = r.integers(0, n, (3 * n // 2, 2))
@@ -60,7 +60,7 @@ def test_larger_lanes_and_folds():
         assert dominating(n, E, x) and s == int(x.sum())
         km, kn, nnz = b["kernel"]
         assert km > 0 and kn > 0 and nnz >= km
-        assert len(b["walks"]) >= 1 and b["log"]
+        assert len(b["walks"]) == 1 and b["walks"][0]["steps"] > 0 and b["log"]
 
 
 def test_deterministic():
@@ -69,18 +69,6 @@ def test_deterministic():
     a = pfa.dom(E, 800, num_steps=10_000_000, seed=2)
     b = pfa.dom(E, 800, num_steps=10_000_000, seed=2)
     assert a[0] == b[0] and np.array_equal(a[1], b[1])
-
-
-def test_switches():
-    r = np.random.default_rng(6)
-    E = r.integers(0, 500, (700, 2))
-    for lanes, fold in ((0, 0), (0, 1), (1, 0)):
-        anneal.DOM_LANES, anneal.DOM_FOLD = lanes, fold
-        try:
-            s, x = pfa.dom(E, 500, num_steps=5_000_000, seed=1)
-        finally:
-            anneal.DOM_LANES, anneal.DOM_FOLD = 1, 1
-        assert dominating(500, E, x) and s == int(x.sum())
 
 
 def test_trivial():
@@ -102,8 +90,7 @@ def test_trivial():
 if __name__ == "__main__":
     test_brute_force_optima()
     test_twins()
-    test_larger_lanes_and_folds()
+    test_larger()
     test_deterministic()
-    test_switches()
     test_trivial()
     print("ok: every test passed")

@@ -554,9 +554,9 @@ _bind("mcs", ("new", [_I, _I, ctypes.c_void_p, ctypes.c_void_p, _i32, _i32, ctyp
 # one-sided crossing minimisation (ocm.c on perm.c): a walk of the windowed insertion descent, local kicks and folds
 _bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _D, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("count", [_I, _I, _i32, _i32, _i32], _L))
-# minimum dominating set (dom.c): the exchange on setcover()'s kernel as a walk of the loop, its fold and take
+# minimum dominating set (dom.c): the exchange on setcover()'s kernel as a walk of the loop
 _bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64, ctypes.c_double], _V), *_WALK, ("best", [_V, _V], _L),
-      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("copy", [_V, ctypes.c_uint64], _V))
+      ("slice", [_V, _L], _L))
 # maximum k-plex (kplex.c): the clique walk with missing counts, the reductions
 _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
@@ -7564,7 +7564,7 @@ SETCOVER_WSWAP = 1      # on a kernel of unequal column costs the loop gets SETC
                         # on cost, gain and loss per cost) the rest from the loop's cover; 0: the loop alone
 SETCOVER_RATE = (130, 10)  # one loop unit is RATE[0] / RATE[1] exchange units (about equal CPU)
 SETCOVER_SPLIT = (1, 4)   # the loop's share of the budget when the exchange runs: num_steps * SPLIT[0] // SPLIT[1]
-SETCOVER_PART = 0.9    # on the no-loop band, dom()'s walks search a kernel whose largest connected part holds at most this
+SETCOVER_PART = 0.9    # on the no-loop band, dom()'s walk searches a kernel whose largest connected part holds at most this
                        # share of its columns; the exchange alone searches the rest
 SETCOVER_LOOPLESS_RHO = 4.0   # the no-loop band: on a kernel of equal column costs with entries per row above SETCOVER_SWAP_RHO and
                               # at most this, no loop runs and the exchange starts from its own greedy cover with the whole budget,
@@ -7671,7 +7671,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     converted by SETCOVER_RATE, goes to an exchange from the loop's cover (setcover_swap.c: Root's joint pair move with
     row weights bumped as in Root's hitting-set search); a loop that proves its cover optimal or meets target returns it.
     In the no-loop band (SETCOVER_LOOPLESS_RHO) no loop runs: on a kernel of many connected parts (the largest at most
-    SETCOVER_PART of the columns) dom()'s walks (_dom_walk: the exchange with a best per part, in lanes), else the
+    SETCOVER_PART of the columns) dom()'s walk (_dom_walk: the exchange with a best per part), else the
     exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with
     no cover hands the run to the exchange (unit or weighted) from its greedy start, so a run always returns a cover.
     num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. cpu_limit > 0
@@ -7789,8 +7789,6 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
 DOM_UNIT = 10**8        # the loop's nominal second, in dom.c's counted work
 DOM_PRESOLVE = 3 * 10**9   # the presolve's tests and their marks stop at this much of presolve.c's work (not in num_steps)
 DOM_PRESOLVE_CPU = 0.25  # with cpu_limit, they also stop at this share of it
-DOM_LANES = 1           # lanes of the loop: fresh walks from the greedy start, each with its own seed; 0 one walk
-DOM_FOLD = 1            # a lane's second move: the fold with the run's best (kept columns of both, greedy under the walk's weights)
 
 
 def _dom_twins(n, ri, cj):
@@ -7836,36 +7834,28 @@ def _dom_twins(n, ri, cj):
 
 
 def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None):
-    """dom()'s search on a unit set-cover kernel of km rows and kn columns (entries (kri, kcj)): walks of dom.c
-    (setcover_swap.c's exchange with a best per connected part) as lanes of the loop, under budget in dom.c's counted
+    """dom()'s search on a unit set-cover kernel of km rows and kn columns (entries (kri, kcj)): one walk of dom.c
+    (setcover_swap.c's exchange with a best per connected part) in slices of the loop, under budget in dom.c's counted
     work and cpu_limit from t0; target ends the run at a cover of that size or less. log gets _drive's books. Returns
-    (the best cover, one int per column; the walks' books)."""
+    (the best cover, one int per column; the walk's books)."""
     kri32, kcj32 = np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
-    hs, owns, seen, start = [], [], {}, []
+    h = _lib.pfa_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+    seen = {}
 
     def best(h):   # the walk's best, copied out only when its size has fallen since the last copy (it only falls)
         b = _lib.pfa_dom_best(h, None)
-        if seen.get(h, (None,))[0] != b:
-            bx = np.empty(kn, dtype=np.int32); _lib.pfa_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p)); seen[h] = (b, bx)
-        return seen[h]
-
-    def lane(k):   # a walk of seed + k * 2^32 from the greedy start (a copy of the first walk as it was built)
-        if k == 0:
-            h = _lib.pfa_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
-            start.extend([_lib.pfa_dom_copy(h, int(seed))] if DOM_LANES else [])
-        else:
-            h = _lib.pfa_dom_copy(start[0], int(seed) + (int(k) << 32))
-        return _lane("dom", hs, owns, h, best, _perm_fold("dom") if DOM_FOLD else None, _lib.pfa_dom_take if k == 0 else None)
+        if seen.get("b") != b:
+            bx = np.empty(kn, dtype=np.int32); _lib.pfa_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p)); seen.update(b=b, bx=bx)
+        return b, seen["bx"]
 
     try:
-        _, bx = _drive((np.inf, None, 0), lane(0), int(budget), None, target=target, books=log, lanes=lane if DOM_LANES else None,
+        _, bx = _drive((np.inf, None, 0), _lane("dom", [], [], h, best), int(budget), None, target=target, books=log,
                        **_clock(DOM_UNIT, cpu_limit, t0))
-        if bx is None:   # the clock ran out before a slice: the first walk's greedy start
-            _, bx = best(hs[0])
-        walks = _walk_books(hs, _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "folds", "fold_falls", "takes", "work", "pdrops", "rests"))
+        if bx is None:   # the clock ran out before a slice: the walk's greedy start
+            _, bx = best(h)
+        walks = _walk_books([h], _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "work", "pdrops", "rests"))
     finally:
-        for g in hs + start:
-            _lib.pfa_dom_free(g)
+        _lib.pfa_dom_free(h)
     return bx, walks
 
 
@@ -7878,14 +7868,12 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     Read as unit set cover (a row and a column per vertex, the row its closed neighbourhood); the rows of open twins
     replaced by one row of their neighbourhood where the twins are at least as many (_dom_twins), then reduced by
     setcover()'s exact presolve (DOM_PRESOLVE; with cpu_limit, within DOM_PRESOLVE_CPU of it). The kernel is searched by
-    setcover()'s exchange (setcover_swap.c: Root's joint pair move and row weights, an import) as walks of the loop
-    (dom.c). A walk keeps its best per connected part of the kernel and takes the decision form per part (when a step
-    lowers a part's record, a column of that part leaves; at a cover of every row, any column); a part that has taken
-    DOM_REST steps per column (dom.c) since its record fell or a cover's drop took one of its columns goes back to its
-    record, so the walk leaves parts it cannot lower (not a part holding every uncovered row); lanes of fresh walks from
-    the greedy start (DOM_LANES), a fold with the run's best as each lane's second move (DOM_FOLD), the run's best taken
-    by the first lane. num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after
-    that many seconds of process CPU from the call, read in the presolve, the greedy and the walks' slices. Returns
+    setcover()'s exchange (setcover_swap.c: Root's joint pair move and row weights, an import) as one walk in slices of
+    the loop (dom.c). The walk keeps its best per connected part of the kernel and takes the decision form per part (when
+    a step lowers a part's record, a column of that part leaves; at a cover of every row, any column); a part left short
+    of its record by a step whose removal lies in another part goes back to its record (Root's per-component revert, an
+    import), so one part at a time is short. num_steps is the budget in counted work; cpu_limit > 0 also ends the run
+    after that many seconds of process CPU from the call, read in the presolve, the greedy and the walk's slices. Returns
     (size, x), x one 0/1 per vertex, checked dominating.
     books, a dict when given, gets the kernel's size ("kernel": rows, columns, entries), "spent", "log" and "walks".
     """

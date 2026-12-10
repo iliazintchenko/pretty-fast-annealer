@@ -231,7 +231,7 @@ def noloop(rows, n, c, N, seed):
 
 
 def parted(rows, n, c):
-    """the band's choice: the kernel's largest connected part at most SETCOVER_PART of its columns (dom()'s walks)"""
+    """the band's choice: the kernel's largest connected part at most SETCOVER_PART of its columns (dom()'s walk)"""
     km, kn, kri, kcj = kernel(rows, n, c)[:4]
     big = anneal._lib.pfa_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32))
     return big <= anneal.SETCOVER_PART * kn
@@ -655,7 +655,7 @@ def loopless():
         assert st[9] == -1 and st[3] > 0, f"band case {t}: a start was given (stats[9] {st[9]}) or no greedy built (stats[3] {st[3]})"
         assert st[8] >= N * 130 // 10, f"band case {t}: the swap counted {st[8]} units, under {N * 130 // 10}"
 
-    # many parts (four disjoint copies of a band kernel): dom()'s walks at 4N x RATE, cover for cover, no loop called
+    # many parts (four disjoint copies of a band kernel): dom()'s walk at 4N x RATE, cover for cover, no loop called
     many = 0
     for t, (rows, A, c) in enumerate(inb):
         n = A.shape[1]
@@ -666,7 +666,7 @@ def loopless():
         with Spy() as k:
             got = pfa.setcover(rows4, c4, num_steps=4 * N, seed=90 + t, columns=4 * n)
         cost, x, log = walked(rows4, 4 * n, c4, 4 * N, 90 + t)
-        assert k.loops == 0 and covers(A4, got[1]) and same(got, cost, x), f"band parts case {t}: not dom()'s walks (4N x 130 // 10)"
+        assert k.loops == 0 and covers(A4, got[1]) and same(got, cost, x), f"band parts case {t}: not dom()'s walk (4N x 130 // 10)"
         assert log["spent"] > 0, f"band parts case {t}: the walks counted no work"
         many += 1
 
@@ -703,7 +703,7 @@ def loopless():
     r1 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
     r2 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
     assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "band: the same seed and budget gave different covers"
-    print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances, dom()'s walks on {many} of four parts; off at 2.75 the loop alone, {len(low)} kernels under "
+    print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances, dom()'s walk on {many} of four parts; off at 2.75 the loop alone, {len(low)} kernels under "
           f"2.75 unchanged; its floor; determinism")
 
 
