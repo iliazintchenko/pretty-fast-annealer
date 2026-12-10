@@ -1,15 +1,15 @@
 // Minimum vertex cover: a set C of vertices, the energy the number of edges with neither end in C, zero a cover; the
 // smallest C with energy zero is sought, so the search runs at a fixed |C|, drops one vertex when every edge is
-// covered, and continues. The state keeps per vertex its score, the weighted count of edges whose coverage flipping
-// the vertex would change (positive outside C: the uncovered edges it would cover; non-positive inside: minus the
-// edges only it covers), the uncovered edges as a list with positions, and C as a list with positions, so a move's
-// update is one pass over the moved vertex's neighbours. The kernel is NuMVC's two-stage exchange (Cai, Su, Luo and
-// Sattar 2013) as its code runs it: remove the vertex of C with the greatest score (the least weighted loss), the
-// vertex just added excepted, ties to the oldest; pick an uncovered edge at random and add the endpoint of greater
-// score, an endpoint whose configuration has not changed since it left C never (configuration checking), ties to the
-// oldest; then every uncovered edge's weight rises by one, and when the mean weight reaches half the vertex count every
-// weight is scaled by 0.3 (forgetting): the failure weights of fw.c, the cover's edges their items. Zero temperature;
-// the weights are the search's memory in place of a tabu.
+// covered, and continues. The state keeps per vertex its score, the weighted count of edges whose coverage flipping the
+// vertex would change (positive outside C: the uncovered edges it would cover; non-positive inside: minus the edges
+// only it covers), the uncovered edges as a list with positions, and C as a list with positions, so a move's update is
+// one pass over the moved vertex's neighbours, reading the edges' weights from a copy in the adjacency's order. The
+// kernel is NuMVC's two-stage exchange (Cai, Su, Luo and Sattar 2013) as its code runs it: remove the vertex of C with
+// the greatest score (the least weighted loss), the vertex just added excepted, ties to the oldest; pick an uncovered
+// edge at random and add the endpoint of greater score, an endpoint whose configuration has not changed since it left C
+// never (configuration checking), ties to the oldest; then every uncovered edge's weight rises by one, and when the
+// mean weight reaches half the vertex count every weight is scaled by 0.3 (forgetting): the failure weights of fw.c,
+// the cover's edges their items. Zero temperature; the weights are the search's memory in place of a tabu.
 // On a large sparse graph C is a heap (cov_heap_on): the same pick in O(degree log V) a step, ties past the oldest to
 // the lowest index.
 #include <stdint.h>
@@ -22,6 +22,8 @@ typedef struct {
     int V, E;
     const int *eu, *ev;          // the edges' ends
     int *off, *nbr, *ned;        // CSR adjacency: neighbours and the index of the edge to each
+    int *wa, *slot;              // the weight of the edge to each neighbour, in the adjacency's order (a copy of w read
+                                 // in sequence); each edge's two places in it
     int *inc;                    // 1 if in C
     uint64_t *w;                 // edge weights (bounded: the mean is kept under V/2 by the forgetting, so a score is an int)
     int *ds;                     // scores (bounded by a vertex's weighted degree)
@@ -87,10 +89,10 @@ static void cov_add(Cov *S, int v) {
     S->inc[v] = 1; S->ds[v] = -S->ds[v];
     S->touch += 4 * MEM_LINE + 4 * MEM_LINE;                                  // inc, ds, off twice; cpos, dsc, tsc, clist
     for (int i = S->off[v]; i < S->off[v + 1]; i++) {
-        int n = S->nbr[i], e = S->ned[i];
-        S->touch += 2 * MEM_SEQ + 2 * MEM_LINE;                             // nbr, ned; inc, w
-        if (!S->inc[n]) { S->ds[n] -= (int)S->w[e]; S->conf[n] = 1; cov_cover(S, e); S->touch += 2 * MEM_LINE + 5 * MEM_LINE; }   // ds, conf; upos, ulist twice, upos twice
-        else { S->ds[n] += (int)S->w[e]; S->dsc[S->cpos[n]] += (int)S->w[e]; S->touch += 3 * MEM_LINE; if (S->hp) hp_up(S, S->hpos[n]); }
+        int n = S->nbr[i], p = S->cpos[n], w = S->wa[i];
+        S->touch += 2 * MEM_SEQ + 2 * MEM_LINE;                             // nbr, wa; cpos, ds
+        if (p < 0) { S->ds[n] -= w; S->conf[n] = 1; cov_cover(S, S->ned[i]); S->touch += 2 * MEM_LINE + 5 * MEM_LINE; }   // ds, conf; upos, ulist twice, upos twice
+        else { S->ds[n] += w; S->dsc[p] += w; S->touch += 3 * MEM_LINE; if (S->hp) hp_up(S, S->hpos[n]); }
     }
     cov_cadd(S, v);
 }
@@ -100,10 +102,10 @@ static void cov_remove(Cov *S, int v) {
     S->inc[v] = 0; S->ds[v] = -S->ds[v]; S->conf[v] = 0;
     S->touch += 5 * MEM_LINE + 8 * MEM_LINE;                                  // inc, ds, conf, off twice; cpos twice, clist twice, dsc twice, tsc twice
     for (int i = S->off[v]; i < S->off[v + 1]; i++) {
-        int n = S->nbr[i], e = S->ned[i];
+        int n = S->nbr[i], p = S->cpos[n], w = S->wa[i];
         S->touch += 2 * MEM_SEQ + 2 * MEM_LINE;
-        if (!S->inc[n]) { S->ds[n] += (int)S->w[e]; S->conf[n] = 1; cov_uncover(S, e); S->touch += 2 * MEM_LINE + 2 * MEM_LINE; }   // ds, conf; upos, ulist
-        else { S->ds[n] -= (int)S->w[e]; S->dsc[S->cpos[n]] -= (int)S->w[e]; S->touch += 3 * MEM_LINE; if (S->hp) hp_down(S, S->hpos[n]); }
+        if (p < 0) { S->ds[n] += w; S->conf[n] = 1; cov_uncover(S, S->ned[i]); S->touch += 2 * MEM_LINE + 2 * MEM_LINE; }   // ds, conf; upos, ulist
+        else { S->ds[n] -= w; S->dsc[p] -= w; S->touch += 3 * MEM_LINE; if (S->hp) hp_down(S, S->hpos[n]); }
     }
     cov_cdel(S, v);
 }
@@ -121,8 +123,14 @@ static void cov_rescore(Cov *S) {
     for (int v = 0; v < S->V; v++) { S->cpos[v] = -1; if (S->inc[v]) cov_cadd(S, v); }
 }
 
-// After a scaling of the weights: the scores again (the uncovered list is unchanged by it).
+// The adjacency's copy of the weights from w.
+static void cov_mirror(Cov *S) {
+    for (int i = 0; i < 2 * S->E; i++) S->wa[i] = (int)S->w[S->ned[i]];
+}
+
+// After a scaling of the weights: the copy and the scores again (the uncovered list is unchanged by it).
 static void cov_resum(Cov *S) {
+    cov_mirror(S);
     for (int v = 0; v < S->V; v++) S->ds[v] = 0;
     for (int e = 0; e < S->E; e++) {
         int a = S->eu[e], b = S->ev[e], c = S->inc[a] + S->inc[b];
@@ -133,7 +141,11 @@ static void cov_resum(Cov *S) {
     if (S->hp) hp_build(S);
 }
 
-static void cov_risen(void *ctx, uint32_t e, uint64_t d) { Cov *S = ctx; S->ds[S->eu[e]] += (int)d; S->ds[S->ev[e]] += (int)d; }   // both ends outside C: no mirror
+static void cov_risen(void *ctx, uint32_t e, uint64_t d) {   // both ends outside C: no score of C to mirror
+    Cov *S = ctx;
+    S->ds[S->eu[e]] += (int)d; S->ds[S->ev[e]] += (int)d;
+    S->wa[S->slot[2 * e]] += (int)d; S->wa[S->slot[2 * e + 1]] += (int)d;
+}
 
 static void cov_weights(Cov *S) {
     if (fw_rise(&S->fw, (const uint32_t *)S->ulist, (uint32_t)S->nu, 1, NULL, cov_risen, S)) cov_resum(S);
@@ -142,16 +154,18 @@ static void cov_weights(Cov *S) {
 static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, uint64_t seed) {
     S->V = V; S->E = E; S->eu = eu; S->ev = ev; S->inc = inc; S->w = w;
     S->off = calloc(V + 1, sizeof(int)); S->nbr = malloc(2L * E * sizeof(int)); S->ned = malloc(2L * E * sizeof(int));
+    S->wa = malloc(2L * E * sizeof(int)); S->slot = malloc(2L * E * sizeof(int));
     for (int e = 0; e < E; e++) { S->off[eu[e] + 1]++; S->off[ev[e] + 1]++; }
     for (int v = 0; v < V; v++) S->off[v + 1] += S->off[v];
     int *fill = malloc(V * sizeof(int));
     memcpy(fill, S->off, V * sizeof(int));
     for (int e = 0; e < E; e++) {
         int a = eu[e], b = ev[e];
-        S->nbr[fill[a]] = b; S->ned[fill[a]++] = e;
-        S->nbr[fill[b]] = a; S->ned[fill[b]++] = e;
+        S->slot[2 * e] = fill[a]; S->nbr[fill[a]] = b; S->ned[fill[a]++] = e;
+        S->slot[2 * e + 1] = fill[b]; S->nbr[fill[b]] = a; S->ned[fill[b]++] = e;
     }
     free(fill);
+    cov_mirror(S);
     S->ds = malloc(V * sizeof(int)); S->conf = malloc(V * sizeof(int)); S->ts = calloc(V, sizeof(long));
     S->ulist = malloc(E * sizeof(int)); S->upos = malloc(E * sizeof(int));
     S->clist = malloc(V * sizeof(int)); S->cpos = malloc(V * sizeof(int));
@@ -164,7 +178,7 @@ static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *in
 }
 
 static void cov_free(Cov *S) {
-    free(S->off); free(S->nbr); free(S->ned); free(S->ds); free(S->conf); free(S->ts);
+    free(S->off); free(S->nbr); free(S->ned); free(S->wa); free(S->slot); free(S->ds); free(S->conf); free(S->ts);
     free(S->ulist); free(S->upos); free(S->clist); free(S->cpos); free(S->dsc); free(S->tsc); free(S->hp); free(S->hpos);
 }
 
@@ -195,7 +209,11 @@ static int cov_best_remove(Cov *S) {
     if (tp >= 0) { saved = S->dsc[tp]; S->dsc[tp] = -(1 << 30); }
     for (int i = 0; i < nc; i++) m = d[i] > m ? d[i] : m;
     int b = -1; long bt = 0;
-    for (int i = 0; i < nc; i++) if (d[i] == m && (b < 0 || S->tsc[i] < bt)) { b = i; bt = S->tsc[i]; }
+    for (int i0 = 0; i0 < nc; i0 += 32) {   // blocks of 32 tested at once; the stamps read only in a block holding the maximum
+        int i1 = i0 + 32 < nc ? i0 + 32 : nc, hit = 0;
+        for (int i = i0; i < i1; i++) hit |= d[i] == m;
+        if (hit) for (int i = i0; i < i1; i++) if (d[i] == m && (b < 0 || S->tsc[i] < bt)) { b = i; bt = S->tsc[i]; }
+    }
     if (tp >= 0) S->dsc[tp] = saved;
     return S->clist[b < 0 ? 0 : b];
 }
