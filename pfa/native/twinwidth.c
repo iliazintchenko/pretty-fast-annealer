@@ -34,6 +34,8 @@
 #define TWIN_TICK 16   // greedy steps or sweep vertices between two reads of the deadline
 #define TWIN_PACE 4096 // steps between two sizings of the draws of a pass that may not be cut, or
 #define TWIN_PACE_CPU 0.05   // seconds of CPU
+#define TWIN_PASS 0.85 // such a pass is sized to end within this share of the CPU left at its greedy's start
+#define TWIN_SMOOTH 0.5 // seconds of CPU its windows' CPU per step is averaged over (the first window 10x as long)
 #define TWIN_SWEEPN 10000   // below this many vertices left after the twins, sweeps only (GUTHM's rule)
 #define TWIN_SWEEPW 64      // and below this first width with fewer than TWIN_SWEEPM vertices left,
 #define TWIN_SWEEPM 100000  // sweeps only unless the first is above the best
@@ -71,6 +73,7 @@ typedef struct {
     long ew0, ewf, eb; int ew, sit;   // the current start's work at its start and at its last fall, its build's work,
                                       // its least width; the sweeps run
     int so;                           // sweeps only: 1, 2 until the first sweep, 0 not
+    int keep;                         // the first pass keeps its draws where they save little (the run's first walk)
 } Twn;
 
 static inline uint64_t twn_key(int a, int b) {
@@ -494,9 +497,9 @@ static void twn_snap(Twn *T) {
 
 // a pass: src's steps [0, s) (from the latest saved state at or before s), len greedy steps, src's later steps
 // through the merges made, the greedy to the end, the isolated merged; returns 0 when cut by the deadline (read every
-// TWIN_TICK steps; cut: whether it may be; if not, the last greedy's draws per step are lowered every TWIN_PACE steps
-// or TWIN_PACE_CPU seconds to finish it in half the CPU left at the time per draw measured since, never raised), 2 once
-// its cost passes cap
+// TWIN_TICK steps; cut: whether it may be; if not, the last greedy's draws per step are sized every TWIN_PACE steps or
+// TWIN_PACE_CPU seconds, at most S, to end it by TWIN_PASS, a step's CPU read as F + D x draws from the windows at S
+// and at fewer draws, averaged over TWIN_SMOOTH; with none at fewer, F 0), 2 once its cost passes cap
 static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, long cap) {
     int b = -1;
     for (int i = 0; i < T->nsn; i++)   // sn[0], the input, holds for any src; the rest for cur
@@ -519,16 +522,24 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
     }
     if (T->sweep >= 0 && !twn_sweep(T, T->sweep, cut)) return 0;
     const int S = T->S;
-    double tw = T->cpu_end > 0 ? cpu_now() : 0;
-    long iw = 0;
+    double tw = T->cpu_end > 0 ? cpu_now() : 0, end = tw + TWIN_PASS * (T->cpu_end - tw), ch = 0, cl = 0, sl = 0;
+    long iw = 0;   // ch, cl: the CPU per step at S, and at sl < S draws
     for (long i = 0; twn_greedy(T); i++) {
         if (T->cost > cap) { T->S = S; return 2; }
         if (i % TWIN_TICK != TWIN_TICK - 1 || T->cpu_end == 0) continue;
         if (cut) { if (twn_late(T)) { T->S = S; return 0; } continue; }
         double now = cpu_now();
-        if (i - iw < TWIN_PACE && now - tw < TWIN_PACE_CPU) continue;
-        double a = (now - tw) / ((double)(i - iw) * T->S), left = (T->cpu_end - now) / 2;   // a: CPU per draw
-        T->S = left >= T->np * a * T->S ? T->S : left >= T->np * a * 2 ? (int)(left / (T->np * a)) : 1;
+        if (i - iw < TWIN_PACE && now - tw < (iw ? 1 : 10) * TWIN_PACE_CPU) continue;
+        double c = (now - tw) / (i - iw), a = (now - tw) / TWIN_SMOOTH;   // the window's CPU per step and weight
+        if (a > 1) a = 1;
+        if (T->S == S) ch = ch > 0 ? ch + a * (c - ch) : c;
+        else { cl = cl > 0 ? cl + a * (c - cl) : c; sl = sl > 0 ? sl + a * (T->S - sl) : T->S; }
+        double D = cl > 0 ? (ch - cl) / (S - sl) : ch / S, F, d;
+        if (D < 0) D = 0;
+        F = ch - D * S > 0 ? ch - D * S : 0;
+        d = D > 0 ? ((end - now) / T->np - F) / D : S;   // the draws a step the CPU left to end allows
+        // none: S where draws save little (with keep), else 1; 1 past half way from end to the deadline
+        T->S = 2 * now >= end + T->cpu_end ? 1 : d >= S ? S : d >= 1 ? (int)d : D * S > F || !T->keep ? 1 : S;
         tw = now; iw = i;
     }
     T->S = S;
@@ -619,9 +630,9 @@ static Twn *twn_alloc(int n, const int *off, const int *adj) {
 }
 
 void *pfa_twin_new(int n, const int *off, const int *adj, uint64_t seed, int S, int C, double win, double Tp,
-                   double cpu_end) {
+                   double cpu_end, int keep) {
     Twn *T = twn_alloc(n, off, adj);
-    T->S = S < 1 ? 1 : S; T->C = C < 2 ? 2 : C; T->win = win; T->Tp = Tp; T->cpu_end = cpu_end;
+    T->S = S < 1 ? 1 : S; T->C = C < 2 ? 2 : C; T->win = win; T->Tp = Tp; T->cpu_end = cpu_end; T->keep = keep;
     T->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&T->rng);
     for (int i = 0; i < 2 * TWIN_K; i++) T->hs[i] = rng_next(&T->rng);

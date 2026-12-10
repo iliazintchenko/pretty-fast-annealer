@@ -610,7 +610,7 @@ _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_ui
 _bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # twin-width (twinwidth.c): a walk of greedy contraction sequences under the decision form
-_bind("twin", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("twin", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("eval", [_I, _i32, _i32, _i32, _I, _L], _L),
       ("end", [_V], _D))
 # treedepth (tdepth.c): a walk of region and Hall moves on a nested-dissection forest under the decision form
@@ -9142,9 +9142,11 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     width under 64 unless the first sweep is above the best.
     Fresh walks open as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that
     many seconds of process CPU (from the call), read inside every pass after the first, less the CPU of two replays of
-    a whole sequence (one after a new best, one for the check); the first pass draws fewer vertices a step when its
-    pace would not end it in half the time left. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its
-    width checked by replay.
+    a whole sequence (one after a new best, one for the check); the first pass draws as many vertices a step (at most
+    TWIN_S) as end it in 0.85 of the time left at its start, a step's CPU read as a part per draw and a fixed part
+    (where draws are not most of a step's CPU, as on hub graphs, the first walk's keeps TWIN_S; a lane's, opened late,
+    may not), and one past half way from that end to the limit. Returns (width, sequence): the sequence (n - 1) x 2
+    (survivor, removed), its width checked by replay.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks".
     """
     t0 = time.process_time()
@@ -9160,7 +9162,7 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
 
     def lane(k):   # a walk of seed + k * 2^32
         h = _lib.pfa_twin_new(n, off, adj, int(seed) + (int(k) << 32), TWIN_S, TWIN_C, TWIN_WIN, TWIN_TP,
-                              t0 + cpu_limit if cpu_limit > 0 else 0.0)
+                              t0 + cpu_limit if cpu_limit > 0 else 0.0, int(k == 0))
         return _lane("twin", hs, owns, h, best, None, _lib.pfa_twin_take if k == 0 else None)
 
     log = {}
