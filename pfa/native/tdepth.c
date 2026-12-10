@@ -46,6 +46,8 @@ typedef struct {
     double noise, gamma;
     uint64_t rng;
     long work, kicks, accepted, improved, wcap, hwork;   // hwork: the Hall moves' share of the work
+    long ew0, ewf, eb;                 // the current start's work at its start and at its last fall, the work it cost
+    int eh, fresh;                     // the current start's least depth; 1: the walk started from its own build
     double cpu_end;
     int late;
 } Dp;
@@ -604,6 +606,27 @@ static Dp *dp_open(int n, const int *off, const int *adj, uint64_t seed, int rou
     return D;
 }
 
+// the forest <- the first build of the whole graph under fresh draws; it starts the walk anew
+static void dp_start(Dp *D) {
+    int n = D->n;
+    long w0 = D->work;
+    int *all = D->deep;
+    for (int v = 0; v < n; v++) all[v] = v;
+    rng_shuffle(&D->rng, all, n);
+    D->piece = 1;
+    dp_build(D, all, n, -1, 0, n);
+    memset(D->cnt, 0, sizeof(int) * (n + 2));
+    for (int i = 0; i < n; i++) {
+        int u = D->tpre[i];
+        D->par[u] = D->tpar[u]; D->sz[u] = D->tsz[u]; D->lev[u] = D->tlev[u];
+        D->pre[i] = u; D->pos[u] = i; D->cnt[D->lev[u]]++;
+    }
+    D->h = 0;
+    for (int v = 0; v < n; v++) if (D->lev[v] > D->h) D->h = D->lev[v];
+    D->dirty = 1;
+    D->eb = D->work - w0; D->ew0 = D->ewf = D->work; D->eh = D->h;
+}
+
 // a walk from the forest of parents x, or from the first build when x is NULL
 void *pfa_tdp_new(int n, const int *off, const int *adj, uint64_t seed, int rmin, int rounds, int exact, double noise,
                   double gamma, int bands, double cpu_end, long wcap, const int *x) {
@@ -613,22 +636,7 @@ void *pfa_tdp_new(int n, const int *off, const int *adj, uint64_t seed, int rmin
     D->lb = dp_degeneracy(D) + 1;
     if (n == 0) D->lb = 0;
     if (x) dp_from(D, x);
-    else {
-        int *all = D->deep;
-        for (int v = 0; v < n; v++) all[v] = v;
-        rng_shuffle(&D->rng, all, n);
-        D->piece = 1;
-        dp_build(D, all, n, -1, 0, n);
-        memset(D->cnt, 0, sizeof(int) * (n + 2));
-        for (int i = 0; i < n; i++) {
-            int u = D->tpre[i];
-            D->par[u] = D->tpar[u]; D->sz[u] = D->tsz[u]; D->lev[u] = D->tlev[u];
-            D->pre[i] = u; D->pos[u] = i; D->cnt[D->lev[u]]++;
-        }
-        D->h = 0;
-        for (int v = 0; v < n; v++) if (D->lev[v] > D->h) D->h = D->lev[v];
-        D->dirty = 1;
-    }
+    else { D->fresh = 1; dp_start(D); }
     D->bh = n + 1;
     dp_check(D);
     return D;
@@ -743,12 +751,15 @@ static void dp_hall(Dp *D, int x) {
 }
 
 // moves until `left` more counted work, the depth at the lower bound or the budget: a Hall move while the Hall moves
-// have spent at most half the walk's work, else a region move; returns the best depth
+// have spent at most half the walk's work, else a region move. A walk from its own build whose depth has not fallen for
+// twice the work its last fall and its build took starts again from a fresh first build; returns the best depth
 long pfa_tdp_slice(void *h, long left) {
     Dp *D = h;
     int n = D->n;
     long until = D->work + (left > 0 ? left : 1);
     while (D->work < until && D->bh > D->lb && !dp_late(D)) {
+        if (D->h < D->eh) { D->eh = D->h; D->ewf = D->work; }
+        if (D->fresh && D->work - D->ewf > 2 * (D->ewf - D->ew0 + D->eb)) { dp_start(D); dp_check(D); continue; }
         if (D->dirty) {
             D->nd = 0;
             for (int v = 0; v < n; v++) if (D->lev[v] == D->h) D->deep[D->nd++] = v;

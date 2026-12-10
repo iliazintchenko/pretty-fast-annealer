@@ -8984,7 +8984,9 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     back when no deeper. The Hall move: a segment P of its root path (drawn) and the subtree T0 below it; a maximum matching of P into its neighbours in T0 leaves the P
     vertices that alternating paths reach from the unmatched ones with fewer neighbours M in T0 than themselves (Hall's
     violator); the segment's subtree is rebuilt as the elimination tree of the order M, the rest of P, the violator, the
-    rest by preorder (the path through T0 shortens), kept when no deeper. Fresh walks open as lanes. The degeneracy plus one is a lower bound; a walk at it
+    rest by preorder (the path through T0 shortens), kept when no deeper. Fresh walks open as lanes; a walk from its own first
+    build whose depth has not fallen for twice the work its last fall and its build took starts again from a fresh one. The
+    degeneracy plus one is a lower bound; a walk at it
     ends the run. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
     process CPU (from the call), read between region moves and between the construction's parts (past it, a part's rest
     is its DFS tree). Returns (depth, parent): parent[v] the parent of v, -1 for a root.
