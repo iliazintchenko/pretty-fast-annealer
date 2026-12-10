@@ -4651,12 +4651,13 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     """
     Split-delivery vehicle routes: as route() (points with the depot first, demands zero at the depot, the capacity
     of a vehicle), but a customer may be served by several routes, each taking part of its demand, and a demand may
-    exceed the capacity. A search over whole visits, the amounts free (_sd_visits): ruin and recreate, each demand
-    re-delivered by its cheapest cover by routes, visits dropped when the customer's other routes absorb their
-    amount, a descent by moves between the routes touched, annealed; as many iterations again re-solve regions of
-    routes linked by the customers they share, each by a walk of its own. num_steps is the budget in SDVRP_ITERS
-    iterations a step; cpu_limit > 0 ends the run at that many seconds of process CPU instead. Returns the routes,
-    each a list of (customer, amount) in visiting order.
+    exceed the capacity. The start: a giant tour (tour()) split exactly into routes, a customer split between
+    consecutive routes (_sd_split). A search over whole visits, the amounts free (_sd_visits): ruin and recreate,
+    each demand re-delivered by its cheapest cover by routes, visits dropped when the customer's other routes absorb
+    their amount, a descent by moves between the routes touched, annealed; as many iterations again re-solve regions
+    of routes linked by the customers they share or in a sector around the depot, each by a walk of its own.
+    num_steps is the budget in SDVRP_ITERS iterations a step; cpu_limit > 0 ends the run at that many seconds of
+    process CPU instead. Returns the routes, each a list of (customer, amount) in visiting order.
     """
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
@@ -4668,16 +4669,59 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         raise ValueError("the depot's demand must be zero, every customer's a positive integer, the total below 2^28")
     d = np.hypot(*(points[:, None, :] - points[None, :, :]).transpose(2, 0, 1))
     d = {None: d, "nint": np.floor(d + 0.5), "ceil": np.ceil(d), "floor": np.floor(d)}[rounding]
-    out = _sd_visits(d, demands.astype(np.int64), int(capacity), [], seed, t0 + cpu_limit if cpu_limit > 0 else 0.0,
+    start = []
+    if len(points) >= 8:
+        order = [int(c) for c in tour(points, num_steps=SDVRP_TOUR, seed=seed)]
+        z = order.index(0)
+        order = order[z + 1:] + order[:z]
+        start = min((_sd_split(d, demands, int(capacity), o) for o in (order, order[::-1])), key=lambda x: x[0])[1]
+    end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    out = _sd_visits(d, demands.astype(np.int64), int(capacity), start, seed, end,
                      10**15 if cpu_limit > 0 else int(num_steps) * SDVRP_ITERS)
     return [list(a.items()) for a in out]
 
 
 SDVRP_ITERS = 20   # _sd_visits' iterations a step when the run is counted in num_steps
 SDVRP_RUIN = 20   # at most this many customers (or visits, by strings) removed an iteration
-SDVRP_T0 = 0.3   # the first temperature, in mean distance of an edge of the start
+SDVRP_T0 = 0.6   # the first temperature, in mean distance of an edge of the start
 SDVRP_STRINGS = 0.5   # the share of ruins that cut strings of visits through a region (else whole customers)
 SDVRP_REGION = 40   # visits in a region re-solved by a walk of its own (as many iterations as the main walk's)
+SDVRP_TOUR = 200   # tour()'s steps for the giant tour whose exact split starts the walk
+
+
+def _sd_split(d, demands, Q, seq):
+    """The shortest routes that take seq's customers in its order, each route a run of consecutive customers, a
+    customer split between consecutive routes: a shortest path over states (i, a), the next route starting at seq[i]
+    with a of its demand delivered; a route ending inside a customer takes all it can (the next visits it anyway).
+    Returns the length and the routes as dicts customer -> amount."""
+    m, best = len(seq), {(0, 0): (0.0, None)}
+    at = [[0]] + [[] for _ in range(m)]
+    for i in range(m):
+        heapq.heapify(at[i])
+        while at[i]:
+            a = heapq.heappop(at[i])
+            c0, load, path = best[(i, a)][0], 0, d[0, seq[i]]
+            for j in range(i, m):
+                if load == Q:
+                    break
+                if j > i:
+                    path += d[seq[j - 1], seq[j]]
+                rem = int(demands[seq[j]]) - (a if j == i else 0)
+                key, x = ((j + 1, 0), rem) if load + rem <= Q else ((j, (a if j == i else 0) + Q - load), Q - load)
+                c = c0 + path + d[seq[j], 0]
+                if key not in best:
+                    heapq.heappush(at[key[0]], key[1])
+                if key not in best or c < best[key][0]:
+                    best[key] = (c, (i, a, j, x))
+                if key[0] == j:
+                    break
+                load += rem
+    routes, key = [], (m, 0)
+    while key != (0, 0):
+        i, a, j, x = best[key][1]
+        routes.append({seq[k]: x if k == j else int(demands[seq[k]]) - (a if k == i else 0) for k in range(i, j + 1)})
+        key = (i, a)
+    return best[(m, 0)][0], routes[::-1]
 
 
 def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
@@ -4688,7 +4732,8 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     amount the customer's other routes absorb, directly or after one move of another split customer's amount, and
     2-opts the routes it touched, then descends over them by moves between two (a visit relocated whole, 2-opt*);
     kept by annealing on the clock. Between iterations, the routes reached from a customer through the customers
-    they share (then its nearest), SDVRP_REGION visits, are a smaller instance searched afresh by the same walk; its
+    they share (then its nearest), or in half the cases every route through the customers in order of their angle at
+    the depot from it (a sector), SDVRP_REGION visits, are a smaller instance searched afresh by the same walk; its
     best replaces them when shorter. Returns the best routes as dicts."""
     N = len(d)
     D = np.ascontiguousarray(d, dtype=np.float64).ravel()

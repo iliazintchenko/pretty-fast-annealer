@@ -1,7 +1,8 @@
 // Split-delivery routes over whole visits: a customer may be visited by several routes, each delivering part of its
 // demand. Ruin a region of whole customers, recreate each by its cheapest cover of the demand, drop visits whose
 // amount the customer's other routes absorb, 2-opt the routes touched; annealing on the clock. Between iterations,
-// a region of routes linked by the customers they share is re-solved by a walk of its own.
+// a region of routes (linked by the customers they share, or a sector around the depot) is re-solved by a walk of
+// its own.
 #include "common.c"
 #include <math.h>
 #include <string.h>
@@ -19,6 +20,7 @@ typedef struct {
 
 #define SD_INTER 64   // at most this many moves between routes an iteration
 #define SD_REGION_ITERS 50   // a region walk's iterations a visit of the region
+#define SD_WEDGE 0.5   // the share of regions taken as a sector around the depot
 #define SDD(s, a, b) ((s)->D[(size_t)(a) * (s)->N + (b)])
 
 static void sd_touch(Sd *s, int r) {
@@ -279,13 +281,34 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
                  int ruin_max, double strings, int region, uint64_t seed, int *out_start, int *out_cu, int *out_am,
                  double *best, long *done);
 
-// A region of the routes re-solved: the routes reached from v0 through the customers they share, then from v0's
-// nearest in turn, until want visits; their deliveries are a smaller instance, searched afresh by a walk of its own
-// (first temperature t0 mean edges of the region, per_visit iterations a visit); the region's best replaces it when
-// shorter. Returns the walk's iterations.
-static long sd_region(Sd *s, int v0, int want, double t0, long per_visit, int ruin_max, double strings, uint64_t seed,
-                      int *rs, int *cs, int *loc, int *in) {
+typedef struct { double a; int v; } SdAng;
+static int sd_ang_cmp(const void *x, const void *y) {
+    double a = ((const SdAng *)x)->a, b = ((const SdAng *)y)->a;
+    return a < b ? -1 : a > b ? 1 : ((const SdAng *)x)->v - ((const SdAng *)y)->v;
+}
+
+// A region of the routes re-solved: with wedge, every route through the customers in order of their angle at the
+// depot from v0 (a sector around the depot); else the routes reached from v0 through the customers they share, then
+// from v0's nearest in turn; until want visits. Their deliveries are a smaller instance, searched afresh by a walk of
+// its own (first temperature t0 mean edges of the region, per_visit iterations a visit); the region's best replaces
+// it when shorter. Returns the walk's iterations.
+static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_visit, int ruin_max, double strings,
+                      uint64_t seed, int *rs, int *cs, int *loc, int *in) {
     int N = s->N, nr = 0, nv = 0, n = 0, h = 0;
+    if (wedge) {
+        SdAng *o = malloc((N - 1) * sizeof(SdAng));
+        double a = SDD(s, 0, v0);
+        for (int v = 1; v < N; v++) {
+            double b = SDD(s, 0, v), c = SDD(s, v0, v);
+            double x = a > 0 && b > 0 ? (a * a + b * b - c * c) / (2 * a * b) : 1.0;   // the angle's cosine
+            o[v - 1].a = acos(x < -1.0 ? -1.0 : x > 1.0 ? 1.0 : x); o[v - 1].v = v;
+        }
+        qsort(o, N - 1, sizeof(SdAng), sd_ang_cmp);
+        for (int k = 0; k < N - 1 && nv < want; k++)
+            for (int r = 0; r < s->M && nv < want; r++)
+                if (s->len[r] && !in[r] && sd_find(s, r, o[k].v) >= 0) { in[r] = 1; rs[nr++] = r; nv += s->len[r]; }
+        free(o);
+    }
     for (int k = -1; k < s->K && nv < want; k++) {
         int c = k < 0 ? v0 : s->nn[(size_t)v0 * s->K + k];
         if (!loc[c]) { cs[++n] = c; loc[c] = n; }
@@ -418,8 +441,9 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
             if (cpu_end > 0.0 && now >= cpu_end) break;
             frac = cpu_end > 0.0 ? (now - cpu0) / (cpu_end - cpu0) : (double)(it + rit) / iters;
             if (region && ok && rit < it) {
-                rit += sd_region(&s, 1 + rng_below(&rng, N - 1), region, t0r, SD_REGION_ITERS, ruin_max, strings,
-                                 rng_next(&rng), rs, U, inU, inR);
+                int v = 1 + rng_below(&rng, N - 1), wedge = rng_unit(&rng) < SD_WEDGE;
+                rit += sd_region(&s, v, region, wedge, t0r, SD_REGION_ITERS, ruin_max, strings, rng_next(&rng), rs, U,
+                                 inU, inR);
                 if (s.cost < bestc - 1e-9) { bestc = s.cost; SD_SAVE(); }
             }
         }
