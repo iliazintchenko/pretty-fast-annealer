@@ -9993,8 +9993,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     the coarsest by recursive bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_POOL
     rounds there of KaHyPar's flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search,
     greedy growing by the cost saved, the pins or the nets on the grown block, label propagation; otherwise and at k
-    not a power of two HP_TRIES annealed tries; each brought back under its bound and descended by the cold move, then
-    uncoarsened as below),
+    not a power of two HP_TRIES annealed tries; each brought back under its bound and descended by the cold move (a
+    pool start's with each vertex's gain kept, KaHyPar's 2-way FM), then uncoarsened as below),
     then uncoarsens: with HP_NLEVEL the clusters of each level split one at a time, a local search from the two halves
     after each split (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost, undone
     after the lowest); without, each finer level anneals the projection (HP_SWEEPS sweeps, every vertex offered its best

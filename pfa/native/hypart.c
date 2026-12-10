@@ -462,6 +462,83 @@ static void cold(Hyp *H, St *s, int idle) {
     free(bar); free(h);
 }
 
+// the cold move at two blocks with each vertex's gain kept (KaHyPar's 2-way FM gain cache, an import): ben, the cost
+// it saves by leaving its block (nets where it is that block's last pin), pen, the cost it pays entering the other
+// (nets the other does not touch), set at each pass's start and updated from the pins of a moved vertex's nets whose
+// counters cross a critical value (in its old block 2 or 1, in its new block 0 or 1 before the move); the heap as in
+// cold (a critical net's pins pushed after each move, a popped entry whose gain changed pushed back), a gain read in
+// O(1) where cold re-prices the vertex's nets
+static void fm2(Hyp *H, St *s, int idle) {
+    HG *g = s->g;
+    int n = g->n;
+    char *bar = malloc(n);
+    long *ben = malloc(sizeof(long) * n), *pen = malloc(sizeof(long) * n), *tot = calloc(n, sizeof(long));
+    for (int v = 0; v < n; v++) for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) tot[v] += g->ew[g->vnets[i]];
+    HE *h = NULL; long hn, hc = 0;
+    // u may move: a net of it touches the other block, which has room for it
+#define FM_OPEN(u) (pen[u] < tot[u] && s->bw[!s->part[u]] + g->vw[u] <= s->lmax)
+    for (int pass = 0; pass < 8 && !H->late; pass++) {
+        memset(bar, 0, n);
+        hn = 0;
+        long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
+        H->logn = 0;
+        for (int v = 0; v < n; v++) {
+            int f = s->part[v];
+            ben[v] = pen[v] = 0;
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+                const int *ph = s->phi + 2 * (size_t)g->vnets[i];
+                long w = g->ew[g->vnets[i]];
+                if (ph[f] == 1) ben[v] += w;
+                if (ph[!f] == 0) pen[v] += w;
+            }
+            if (FM_OPEN(v)) heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, !f});
+        }
+        H->work += (long)g->vptr[n] * MEM_LINE;
+        int since = 0;
+        while (hn > 0 && since < idle && !hp_late(H)) {
+            HE x = heap_pop(h, &hn);
+            int v = x.v;
+            if (bar[v] || !FM_OPEN(v)) continue;
+            if (x.g != ben[v] - pen[v]) { heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, x.b}); continue; }
+            int from = s->part[v], to = !from;
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the gains of the pins of v's critical nets
+                int e = g->vnets[i];
+                const int *ph = s->phi + 2 * (size_t)e;
+                int pf = ph[from], pt = ph[to];
+                if (pf > 2 && pt > 1) continue;
+                long w = g->ew[e];
+                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                    int u = g->pins[p];
+                    if (bar[u] || u == v) continue;
+                    if (s->part[u] == from) { if (pt == 0) pen[u] -= w; if (pf == 2) ben[u] += w; }
+                    else { if (pt == 1) ben[u] -= w; if (pf == 1) pen[u] += w; }
+                }
+                H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
+            }
+            log_push(H, v, from);
+            st_move(H, s, v, to);
+            bar[v] = 1;
+            since++;
+            if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the critical nets' pins back into the heap
+                int e = g->vnets[i];
+                const int *ph = s->phi + 2 * (size_t)e;
+                if (g->eptr[e + 1] - g->eptr[e] > H->rate || (ph[from] > 1 && ph[to] > 2)) continue;
+                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                    int u = g->pins[p];
+                    if (bar[u] || g->vptr[u + 1] - g->vptr[u] > H->rate || !FM_OPEN(u)) continue;
+                    heap_push(&h, &hn, &hc, (HE){ben[u] - pen[u], u, !s->part[u]});
+                }
+            }
+        }
+#undef FM_OPEN
+        if (bestc < LONG_MAX)
+            while (H->logn > 0) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+        if (s->cost >= start) break;
+    }
+    free(bar); free(ben); free(pen); free(tot); free(h);
+}
+
 // a net's share of the score of its pin in block 1 for moving to block 0 (c0, c1 its pins in blocks 0 and 1): alg 1 the
 // cost saved, 2 its weight times c0, 3 its weight when c0 > 0
 static inline long gshare(int alg, int c0, int c1, long w) {
@@ -570,7 +647,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur) {
 // tries into k blocks under lmax: at k = 2 on at most 2 cmin vertices (the levels reached their size) pool rounds of
 // the five flat starts of grow (KaHyPar's pool), otherwise tries from a random greedy assignment (heaviest first into
 // the lightest block) annealed under a bound raised by islack (at least the heaviest vertex); each brought back under
-// lmax and descended by the cold move; the best kept
+// lmax and descended by the cold move (a pool start by fm2); the best kept
 static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
     int n = g->n, pool = k == 2 && n <= 2 * H->cmin ? H->pool : 0;
     int *ord = malloc(sizeof(int) * n), *cur = malloc(sizeof(int) * n);
@@ -580,7 +657,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
         grow(H, g, t % 5, lmax, cur);
         St s; st_init(&s, g, 2, cur, lmax);
         restore(H, &s, lmax);
-        if (H->idle) cold(H, &s, H->idle);
+        if (H->idle) fm2(H, &s, H->idle);
         long c = s.over ? LONG_MAX - 1 : s.cost;
         if (c < bc) { bc = c; memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
