@@ -2879,6 +2879,8 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
 
 RUN_LEVELS = 1       # 1: run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: off
 LEVEL_MIN = 32       # coarsening stops before a level would hold under this many variables at some value
+LEVEL_GROW = 0.5     # on dense problems the cycles' coarsest (not the regions') holds LEVEL_MIN (q / 2)^LEVEL_GROW a value at q values
+LEVEL_DENSE = 8.0    # dense: at least this many couplings a variable
 LEVEL_SHARE = 0.25   # the coarsest level's share of a cycle's budget; the refinements share the rest in proportion to their sizes
 LEVEL_FROM = 4.0     # a refinement anneals from beta LEVEL_FROM to LEVEL_TO times its level's scale
 LEVEL_TO = 64.0
@@ -3053,7 +3055,8 @@ def _refine(problem, x, budget, rng, scale, beta_from):
 
 def _levels(problem, budget, rng, regions=True):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
-    until a level would hold under LEVEL_MIN variables at some value, solves the coarsest as run() solves a problem
+    until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
+    variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
     (_solve) on LEVEL_SHARE of the cycle's budget (with regions, _bisected's state when lower), then level by level
     projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
     sizes. The cycles are independent; each cycle's state is folded into the best. With regions, the cycles take all but
@@ -3066,9 +3069,11 @@ def _levels(problem, budget, rng, regions=True):
     first = int(cycle * LEVEL_SHARE)
     best = None
     root = _slacked(problem, LEVEL_SLACK) if LEVEL_SLACK > 0 else problem
+    dense = top and _count(problem.A) >= LEVEL_DENSE * problem.n
+    floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
     for _ in range(cycles):
         levels, maps = [root], []
-        while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * LEVEL_MIN:
+        while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor:
             coarse, pairs, singles, values = _coarse(levels[-1], rng)
             levels.append(coarse)
             maps.append((pairs, singles, values))

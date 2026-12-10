@@ -110,7 +110,9 @@ doublings of the scan, `run()` scans at `FIT_W` sweeps a slice with no cold tail
 Spins, and budgets at or above the gate, run as without it. `pfa.anneal.RUN_FIT = 0` turns it off, bit for bit.
 
 **Levels** (`RUN_LEVELS`, on by default for cut tables: a constant times one minus the identity). `run()` pairs
-strongly coupled variables level by level, solves the coarsest with its own scan and restarts (or by `hypart()`'s
+strongly coupled variables level by level down to a coarsest that, on graphs of `LEVEL_DENSE` or more couplings a
+variable, grows with the part count (`LEVEL_GROW`: a value holds `LEVEL_MIN` times the root of half the count), solves
+it with its own scan and restarts (or by `hypart()`'s
 recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower), then projects back and refines
 each level with the exchange kernel; the budget buys independent cycles, merged by the fold. The levels run
 with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the finest state returns to exact
