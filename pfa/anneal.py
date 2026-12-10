@@ -1371,17 +1371,21 @@ def _lane(pre, hs, owns, h, best, fold=None, take=None):
     return mv
 
 
-def _lp_tree(node, ub, found):
+def _lp_tree(node, ub, found, rng=None):
     """A tree search over an LP's dives by limited discrepancy. node(path) -> None when its LP is not solved, else
     (bound, choices, leaf): the bound of the root's problem with the choices of `path` made (the node pruned once it
     reaches ub()), the choices of the next step in the dive's order (its own first), and leaf (cost, state) when the
     LP's optimum is a solution (handed to found). Pass d visits depth first the nodes reached with at most d
-    discrepancies (a choice of rank r counts r); nodes are kept, so a later pass solves no LP twice. A generator:
-    yields after each LP solve; returns once a pass left out no node by its discrepancy, True when no node's LP failed
-    either (the tree searched whole)."""
+    discrepancies (a choice of rank r counts r); nodes are kept, so a later pass solves no LP twice. With rng, pass
+    TREE_DIVE_FROM is not made: random dives from the root follow instead (_lp_dives). A generator: yields after each
+    LP solve; returns once a pass left out no node by its discrepancy, True when no node's LP failed either (the tree
+    searched whole), or once the dives end."""
     seen, d, failed = {}, -1, False
     while True:
         d += 1
+        if rng is not None and d >= TREE_DIVE_FROM:
+            yield from _lp_dives(node, ub, found, rng)
+            return False
         skipped, stack = False, [((), 0)]
         while stack:
             path, disc = stack.pop()
@@ -1407,10 +1411,39 @@ def _lp_tree(node, ub, found):
             return not failed
 
 
-def _tree_move(node, ub, work, scale, own, done=None):
+TREE_DRAW = 0.5      # _lp_dives: a choice of rank r drawn with weight TREE_DRAW^r
+TREE_DIVE_FROM = 3   # _lp_tree with rng: its passes before this one, then the random dives
+
+
+def _lp_dives(node, ub, found, rng):
+    """_lp_tree's random dives from the root: each node's LP solved afresh (node(path) again: its perturbation and
+    starting basis differ, so a degenerate LP may turn to another optimum), its choice of rank r drawn with weight
+    TREE_DRAW^r; a dive ends at a pruned node or a leaf. Yields after each LP solve; returns once the root is pruned."""
+    while True:
+        path = ()
+        while True:
+            r = node(path)
+            yield
+            if r is None:
+                break
+            bound, kids, leaf = r
+            if bound >= ub():
+                if not path:
+                    return
+                break
+            if leaf is not None:
+                found(*leaf)
+                break
+            if not kids:
+                break
+            w = TREE_DRAW ** np.arange(len(kids))
+            path = path + (kids[int(rng.choice(len(kids), p=w / w.sum()))],)
+
+
+def _tree_move(node, ub, work, scale, own, done=None, draw=None):
     """_lp_tree as a loop move (cut): each slice resumes the search until its LP work times scale reaches the slice;
-    ub(best) gives the pruning bound from the run's best. done() is called when the tree is searched whole; once the
-    search ends the move is stalled and takes each slice whole at once."""
+    ub(best) gives the pruning bound from the run's best; draw: _lp_tree's rng (its random dives). done() is called
+    when the tree is searched whole; once the search ends the move is stalled and takes each slice whole at once."""
     st = {"be": np.inf, "bx": None, "gen": None}
 
     def found(e, x):
@@ -1421,7 +1454,7 @@ def _tree_move(node, ub, work, scale, own, done=None):
     def go(e, x, rng, left):
         st["run"] = e
         if st["gen"] is None:
-            st["gen"] = _lp_tree(node, lambda: ub(min(st["run"], st["be"])), found)
+            st["gen"] = _lp_tree(node, lambda: ub(min(st["run"], st["be"])), found, draw)
         w0 = work()
         while not st.get("end") and (work() - w0) * scale < left:
             try:
@@ -10075,7 +10108,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     BIN_LP_CPU of it): the dive's packing is the run's first best, which the walks' folds take. The
     first lane also holds a tree over the dives (_lp_tree): a node's children fix the LP's whole patterns together,
     else one bin of one of its BIN_DIVE_TRY most used; a node whose rest first fit decreasing packs at its bound is a
-    leaf; a node is pruned once its fixed bins plus its rest's LP bound rounded up reach the run's best.
+    leaf; a node is pruned once its fixed bins plus its rest's LP bound rounded up reach the run's best; from its pass
+    TREE_DIVE_FROM the tree gives way to random dives from the root (a child of rank r drawn with weight TREE_DRAW^r).
     num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default the
     larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each item in
@@ -10138,7 +10172,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         mv = walk(k)
         if not tree: return mv
         if k: return mv + [_idle(mv[0])]
-        return mv + [_tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, tree_own)]
+        return mv + [_tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, tree_own,
+                                draw=np.random.default_rng(int(seed)))]
 
     def walk(k):   # a walk of seed + k * 2^32: the tabu search and the fold
         h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0), int(goal), BIN_PACK)
@@ -10250,7 +10285,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
     if best[0][0] > goal:
         repack()
     if node is not None and best[0][0] > goal:
-        tree = _lp_tree(node, lambda: best[0][0], found)
+        tree = _lp_tree(node, lambda: best[0][0], found, np.random.default_rng(int(seed)))
         w0 = lpwork()
         for _ in tree:   # one LP solve a step
             nodes += 1
