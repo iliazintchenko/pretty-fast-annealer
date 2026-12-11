@@ -3066,19 +3066,23 @@ def _level_scale(problem, rng, samples=1 << 16):
     return 1.0 / de.mean() if len(de) else 1.0
 
 
-def _refine(problem, x, budget, rng, scale, beta_from):
+def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
     """x annealed from beta beta_from to LEVEL_TO times scale(problem, rng) (the level's scale, or a random state's),
-    geometric over slices of LEVEL_SWEEPS sweeps, within the budget; the halves' lowest states folded into x. Returns
-    the state."""
+    geometric over slices of LEVEL_SWEEPS sweeps, within the budget; the halves' lowest states folded into x. until > 0,
+    a process CPU time: no slice after the first begins past it. Returns the state."""
     n = problem.n
     slices = budget // (LEVEL_SWEEPS * n)
     if slices < 2:
         return x
     betas = scale(problem, rng) * beta_from * (LEVEL_TO / beta_from) ** (np.arange(slices + 1) / slices)
     walk = problem.walk(x, rng, LEVEL_SWEEPS)
-    lows = [walk.step(b0, b1) for b0, b1 in zip(betas[:-1], betas[1:])]
+    lows = []
+    for b0, b1 in zip(betas[:-1], betas[1:]):
+        if until and lows and time.process_time() >= until:
+            break
+        lows.append(walk.step(b0, b1))
     k = len(lows)
-    states = [(e, st.copy()) for e, st in (min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0]))]
+    states = [(e, st.copy()) for e, st in (min(h, key=lambda p: p[0]) for h in (lows[: k // 2], lows[k // 2:]) if h)]
     states.append((problem.fields_of(x)[1], x))
     return _folded(problem.fold, states)[1]
 
@@ -3104,6 +3108,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0):
     floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
     begun = time.process_time()
     stop = begun + (until - begun) * (1.0 - REGION_SHARE if regions else 1.0)
+    end = (lambda: time.process_time() >= until) if until else None
     for done in range(cycles):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
@@ -3113,7 +3118,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0):
             coarse, pairs, singles, values = _coarse(levels[-1], rng)
             levels.append(coarse)
             maps.append((pairs, singles, values))
-        x = _solve(levels[-1], first, rng)
+        x = _solve(levels[-1], first, rng, end=end)
         if LEVEL_POOL and top:
             y = _bisected(levels[-1], rng)
             if y is not None and levels[-1].fields_of(y)[1] < levels[-1].fields_of(x)[1]:
@@ -3124,9 +3129,9 @@ def _levels(problem, budget, rng, regions=True, until=0.0):
             y[pairs[:, 0]] = x
             y[pairs[:, 1]] = x
             y[singles] = values
-            x = _refine(p, y, int((cycle - first) * p.n / total), rng, _level_scale, LEVEL_FROM)
+            x = _refine(p, y, int((cycle - first) * p.n / total), rng, _level_scale, LEVEL_FROM, until)
             if LEVEL_MEND:
-                x = _mended(p, x)
+                x = _mended(p, x, until)
             if LEVEL_FLOW and top and root is not problem:
                 x = _flowed(p, x, rng)
             if LEVEL_RING and root is problem:   # with slack, single moves are made already
@@ -3358,12 +3363,12 @@ def _cheapest_path(W, over, under):
     return path[::-1]
 
 
-def _mended(problem, x):
+def _mended(problem, x, until=0.0):
     """x with its fragments moved: a fragment, a connected piece of a value's variables (over attracting couplings) other
     than its largest, goes whole to the value it couples to most, and as many variables of that value go back, chosen
     one at a time by the most gain (coupling to the fragment's value less coupling to their own), among those coupled to
     the fragment's value. A move is kept when it lowers the energy. Fragments are tried smallest first, in passes until
-    none is kept. Returns the state."""
+    none is kept. until > 0, a process CPU time: no fragment is tried past it. Returns the state."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import connected_components
     A = csr_matrix(problem.A, copy=True)   # its own index arrays: eliminate_zeros() below compacts them in place
@@ -3386,6 +3391,8 @@ def _mended(problem, x):
             big = np.argmax(sizes)
             pieces += [(int(sizes[c]), S[lab == c]) for c in range(k) if c != big]
         for size, C in sorted(pieces, key=lambda p: p[0]):
+            if until and time.process_time() >= until:
+                return x
             a = int(x[C[0]])
             if np.any(x[C] != a):
                 continue
