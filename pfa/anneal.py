@@ -774,7 +774,7 @@ def run(
     tabu_tenure * n flips after a spin flips, its dE is raised by tabu_lambda temperatures (a tabu).
 
     num_steps is the budget; the schedule is read from the problem. With counts or labels, cpu_limit > 0 also ends the
-    run after that many seconds of process CPU (with counts read between restarts, or between cycles by levels); such
+    run after that many seconds of process CPU (read between restarts, the cold move's calls, or cycles by levels); such
     a run depends on the machine, and cpu_limit given alone runs num_steps unbounded. A scan from a random start cools
     K slices of W sweeps per doubling of beta, recording at each doubling the share of the coupling weight
     (sum of |J| and |h| per spin) on spins that still move; it ends STILL doublings after that share falls
@@ -2890,7 +2890,7 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
     cold = problem.q == 2 and counts.min() > 0 and (SWAP_COLD == 1 or SWAP_COLD == 2 and not _cut_table(table) and
                                                     not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs))   # its work: array steps
-    more = _swap_cold_move if cold else None
+    more = (lambda problem, rng: _swap_cold_move(problem, rng, end)) if cold else None
     if RUN_LEVELS and more is None and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
         return _levels(problem, num_steps, np.random.default_rng(seed), end=end).astype(np.int64)
     return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
@@ -3659,13 +3659,14 @@ def _cycled_seq(problem, x):
     return R.x
 
 
-def _swap_cold_move(problem, rng):
+def _swap_cold_move(problem, rng, end=None):
     """The cold move for exchanges of two values (SWAP_COLD), the loop's first move: a zero-temperature trajectory
     taking each step the exchange of lowest dE (swap_cold.c), the two variables exchanged then tabu for a tenure drawn
     in n/100 + 1 .. n/100 + 10 steps, lifted when the exchange goes below the trajectory's own lowest (aspiration).
     It runs slice after slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel
     (problem.pairs + 7 n entries each). By the record law (its work since its last new lowest at least its work to that
-    lowest) it restarts from a random state."""
+    lowest) it restarts from a random state. end(), when given, is read after each call of at most 2^25 entries and
+    ends the slice once true (a slice is sized in the scan's steps: seconds of the walk on large problems)."""
     n, A, T = problem.n, problem.A_arr, np.ascontiguousarray(problem.table, dtype=np.float64)
     M = abs(2.0 * T[0, 1] - T[0, 0] - T[1, 1]) * float(np.abs(A).max())
     tmin, tspan = n // 100 + 1, 10
@@ -3687,6 +3688,8 @@ def _swap_cold_move(problem, rng):
         done = 0
         while done < max(left, 1):
             k = max(1, min(10 * n, int((max(left, 1) - done) * per_step / rate[0])))   # record law checked at least every 10 n steps
+            if end is not None:   # end() read after at most 2^25 entries
+                k = max(1, min(k, int(2**25 / rate[0])))
             lo = ctypes.c_double(own[0])
             o0, i0 = int(ops[0]), int(w["it"][0])
             _lib.pfa_swap_cold(A, T, n, M, w["F"], w["x"], w["until"], w["it"], ctypes.byref(w["e"]), ctypes.byref(lo), w["xb"], k,
@@ -3703,6 +3706,8 @@ def _swap_cold_move(problem, rng):
             elif low_at[0] > 0 and age[0] - low_at[0] >= low_at[0]:   # record law: restart from a random state
                 reset(problem.start(rng))
                 own[0], age[0], low_at[0] = np.inf, 0, 0
+            if end is not None and end():
+                break
         return energy, state, done
 
     def take(energy, state, rng):
