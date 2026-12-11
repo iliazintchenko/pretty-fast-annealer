@@ -10328,7 +10328,7 @@ BIN_WEIGH = 1           # the partial search's item weights: 0 the sizes; 1 rais
 BIN_RISE = 100          # 2 raised by BIN_RISE each iteration it stays there
 BIN_DIVE_TRY = 3        # the dive: patterns tried in turn at a step, the LP's most used first
 BIN_CG = 20000          # the most pricing rounds of the LP's column generation and dive
-BIN_LP_CPU = 0.5        # with cpu_limit: the LP and its dive end by this share of it
+BIN_LP_CPU = 0.5        # with cpu_limit: the root LP ends by this share of it, and its dive unless the root was solved
 BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second: about
                         # ten CPU seconds (2e9 a second), so the tree's slices run ten times their nominal length
 BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
@@ -10488,14 +10488,14 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     first LP's bins rounded up or every item has a bin; when the LP uses none whole, its BIN_DIVE_TRY most used are
     tried in turn, one bin each, the first kept whose rest's LP still rounds up to the first LP's bins (else the last);
     the tree (_lp_tree over node) searches from there, its first root solve from the LP's dictionary as it stood before
-    the dive. At most `rounds` pricing rounds in all and, with stop, until that process time. Bins are kept as (pattern,
-    count); out(bins) -> (bins used, the state) completes a dive's bins (the rest by first fit decreasing). once: first
-    fit decreasing's distinct patterns enter the dictionary once each (else one row a bin). end: the process time at
-    which a tree node's solve stops (None: none). node.prices(until): the root LP solved on toward its optimum (on a
-    copy of its dictionary as it stood before the dive) until that process time, its prices divided by the most a
-    pattern is worth at them (Farley's: no pattern prices above 1), or None when its simplex gave up. Returns
-    (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work; None for the last three when the
-    knapsack table would be too large)."""
+    the dive. At most `rounds` pricing rounds in all and, with stop, until that process time (the dive of a root LP
+    solved by then until end instead). Bins are kept as (pattern, count); out(bins) -> (bins used, the state)
+    completes a dive's bins (the rest by first fit decreasing). once: first fit decreasing's distinct patterns enter
+    the dictionary once each (else one row a bin). end: the process time at which a tree node's solve stops (None:
+    none). node.prices(until): the root LP solved on toward its optimum (on a copy of its dictionary as it stood
+    before the dive) until that process time, its prices divided by the most a pattern is worth at them (Farley's:
+    no pattern prices above 1), or None when its simplex gave up. Returns (Farley's lower bound, the dive's (bins,
+    state), the tree's node, the LP's work; None for the last three when the knapsack table would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
     if (C + 1) * m > 5e7: return float(sz @ d) / C, None, None, None
@@ -10648,6 +10648,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     aim = int(np.ceil(lb - 1e-6))
     res, fixed = d.copy(), []
     dive_ok = ok
+    if ok and not late(): lim[0] = end   # a root solved in time: its dive runs on to the end
     while res.any() and left[0] > 0 and not late():
         if not dive_ok:   # the dictionary afresh on the rest, the patterns the LP used as seeds
             x = used()
@@ -10770,14 +10771,15 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     its size plus BIN_RISE for each time it entered the trash, BIN_WEIGH), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     Before the walks, Gilmore and Gomory's LP by column generation and its dive (_bin_lp; with cpu_limit, within
-    BIN_LP_CPU of it): the dive's packing is the run's first best, which the walks' folds take. When the dive is above
-    the goal, the root LP is solved on toward its optimum and _bin_cover packs at the goal from the patterns whose
-    reduced cost fits the gap (both within BIN_COVER of cpu_limit); a cover found is the first best. The first lane
-    also holds, ahead of its walk (which first runs BIN_WALK_FIRST of a nominal second before the loop), a tree over
-    the dives (_lp_tree): a node's children fix the LP's whole patterns together, else one bin of one of its
-    BIN_DIVE_TRY most used; a node whose rest first fit decreasing packs at its bound is a leaf; a node is pruned once
-    its fixed bins plus its rest's LP bound rounded up reach the run's best; from its pass TREE_DIVE_FROM the tree
-    gives way to random dives from the root (a child of rank r drawn with weight TREE_DRAW^r).
+    BIN_LP_CPU of it; the dive of a root LP solved by then runs on to the end): the dive's packing is the run's
+    first best, which the walks' folds take. When the dive is above the goal, the root LP is solved on toward its
+    optimum and _bin_cover packs at the goal from the patterns whose reduced cost fits the gap (both within
+    BIN_COVER of cpu_limit); a cover found is the first best. The first lane also holds, ahead of its walk (which
+    first runs BIN_WALK_FIRST of a nominal second before the loop), a tree over the dives (_lp_tree): a node's
+    children fix the LP's whole patterns together, else one bin of one of its BIN_DIVE_TRY most used; a node whose
+    rest first fit decreasing packs at its bound is a leaf; a node is pruned once its fixed bins plus its rest's LP
+    bound rounded up reach the run's best; from its pass TREE_DIVE_FROM the tree gives way to random dives from the
+    root (a child of rank r drawn with weight TREE_DRAW^r).
     num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default the
     larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each item in
