@@ -186,18 +186,19 @@ _lib.pfa_swap_cold.argtypes = [_f64_2d, _f64_2d, ctypes.c_int, ctypes.c_double, 
                                ctypes.c_uint64, ctypes.c_int, ctypes.c_int, _f64, _i32, _u64]
 _lib.pfa_swap_cold.restype = None
 # n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K); returns the Held-Karp bound
-_lib.pfa_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int]
+_lib.pfa_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double]
 _lib.pfa_tour_alpha.restype = ctypes.c_double
-_lib.pfa_tour_alpha_sparse.argtypes = _lib.pfa_tour_alpha.argtypes   # the same on a sparse graph, for many cities
+# the same on a sparse graph, for many cities
+_lib.pfa_tour_alpha_sparse.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int]
 _lib.pfa_tour_alpha_sparse.restype = ctypes.c_double
 # n, x, y, rounding, K, the candidates (n x K), the tour (city at each position, in and out), the exchanges' depth,
 # the number of chains run (added to); returns the length
 _lib.pfa_tour_descent.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_int,
                                   ctypes.POINTER(ctypes.c_long), ctypes.c_void_p]
 _lib.pfa_tour_descent.restype = ctypes.c_double
-# n, x, y, rounding, K, the candidates, a tour to keep edges of or None, the share kept, seed, the tour out
+# n, x, y, rounding, K, the candidates, a tour to keep edges of or None, the share kept, the twins' offset, seed, the tour out
 _lib.pfa_tour_walk.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, ctypes.c_void_p, ctypes.c_double,
-                               ctypes.c_uint64, _i32]
+                               ctypes.c_int, ctypes.c_uint64, _i32]
 _lib.pfa_tour_walk.restype = None
 # n, x, y, rounding, K, the candidates, two tours, the shortest child out, seed; returns its length (infinity if none)
 _lib.pfa_tour_fold.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.c_uint64]
@@ -3925,6 +3926,8 @@ ATSP_REGION_STEPS = 10000   # the region's budget in chains, charged as as many 
 ATSP_SCHEDULE = 400   # atsp() up to this many cities: the candidates' ascent by a step schedule (alpha.c: about 5n trees of
                       # O(n^2) each), not by the bound's gap, and ATSP_SCHEDULE_K candidates a city (one is its twin)
 ATSP_SCHEDULE_K = 8
+ATSP_ASCENT = 0.2     # above ATSP_SCHEDULE cities the same schedule on trees over the twin pairs, CANDIDATES a city, its CPU
+                      # at most this share of cpu_limit
 ATSP_OR3_WORK = 150   # that move's work (pairs tried plus cities moved) charged as one chain of the 2n kernel: about the CPU a chain takes
 BASIS = 4        # the exchanges' depth (4: 5-opt moves)
 WALK_SHARE = 0.8   # a restart's walk takes an unvisited candidate on the best tour's edge with this probability
@@ -3954,15 +3957,17 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     i to j; the diagonal is not read). By the symmetric transform on 2n cities (Jonker and Volgenant): each city an
     entry and an exit joined by an edge of length -M, the exit of i to the entry of j at matrix[i, j] (less the least
     entry), two entries or two exits at M, M above any tour's length, so that a tour shorter than (1 - n) M joins each
-    entry to its exit. tour()'s candidates (up to ATSP_SCHEDULE cities ATSP_SCHEDULE_K of them, their Held-Karp ascent
-    by a step schedule: steps by the bound's gap overshoot on many equal lengths), kernel, restarts and fold then run
-    on the 2n cities unchanged; beside the restarts the loop shares by falls a native move on the n cities, ATSP_OR3
-    kicks of an iterated local search from the best (double bridge, then the orientation-preserving 3-opt: two adjacent
-    segments swapped, priced in O(1) on the matrix, never reversed), its counted work charged as chains at
-    ATSP_OR3_WORK a chain, and a region move (ATSP_REGION): the cities nearest a random one and the tour's stretches
-    between them as a small instance. The three run in the loop's lanes: a new lane, opened when the newest stalls,
-    works from a best of its own (its first restart an unbiased walk), and each new best of a lane is folded into the
-    run's. num_steps is the budget in chains; cpu_limit > 0 also ends the run after the move that passes that many
+    entry to its exit. tour()'s candidates (up to ATSP_SCHEDULE cities ATSP_SCHEDULE_K of them, their Held-Karp
+    ascent by a step schedule: steps by the bound's gap overshoot on many equal lengths; above, CANDIDATES by the
+    same schedule on trees over the twin pairs, at most ATSP_ASCENT of cpu_limit), kernel, restarts and fold then
+    run on the 2n cities, each walk going from an entry to its exit (LKH's fixed edges, an import) above
+    ATSP_SCHEDULE; beside the restarts the loop shares by falls a native move on the n cities, ATSP_OR3 kicks of an
+    iterated local search from the best (double bridge, then the orientation-preserving 3-opt: two adjacent segments
+    swapped, priced in O(1) on the matrix, never reversed), its counted work charged as chains at ATSP_OR3_WORK a
+    chain, and a region move (ATSP_REGION): the cities nearest a random one and the tour's stretches between them as
+    a small instance. The three run in the loop's lanes: a new lane, opened when the newest stalls, works from a
+    best of its own (its first restart an unbiased walk), and each new best of a lane is folded into the run's.
+    num_steps is the budget in chains; cpu_limit > 0 also ends the run after the move that passes that many
     seconds of process CPU. Returns the order of the cities (int64), each followed by the next.
     """
     return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE)
@@ -3970,7 +3975,7 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
 
 def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
     """atsp()'s search; region: the region move's size (0: off); schedule: up to this many cities the candidates' ascent
-    by a step schedule and ATSP_SCHEDULE_K of them (0: never)."""
+    by a step schedule and ATSP_SCHEDULE_K of them, above it by the schedule over the twin pairs (0: never, the gap's)."""
     t0 = time.process_time()
     C = np.array(matrix, dtype=np.float64)
     n = len(C)
@@ -3984,7 +3989,12 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
     D[:n, n:] = C.T
     D[np.arange(n), n + np.arange(n)] = D[n + np.arange(n), np.arange(n)] = -M
     D[np.arange(2 * n), np.arange(2 * n)] = 0.0
-    problem = _Tour(D, 4, ATSP_SCHEDULE_K, 1) if n <= schedule else _Tour(D, 4)
+    if n <= schedule:
+        problem = _Tour(D, 4, ATSP_SCHEDULE_K, 1)
+    elif schedule:
+        problem = _Tour(D, 4, CANDIDATES, 2, n, t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
+    else:
+        problem = _Tour(D, 4)
     # the native asymmetric move on the n cities: the best read as an order, kicked and descended
     K = min(ATSP_OR3_K, n - 1)
     r = np.random.default_rng(seed).random((n, n))
@@ -4519,10 +4529,13 @@ def _tour_loop(problem, num_steps, seed):
 class _Tour:
     """A tour problem: the coordinates, the candidates, the kernel's calls. Tours are the city at each position."""
 
-    def __init__(self, points, round_mode, K=CANDIDATES, schedule=0):   # round_mode 4: points is the n x n distance matrix;
-        # schedule 1: the dense ascent's steps by a schedule, not by the bound's gap
+    def __init__(self, points, round_mode, K=CANDIDATES, schedule=0, pairs=0, end=0.0):   # round_mode 4: points is the
+        # n x n distance matrix; schedule 1: the dense ascent's steps by a schedule, not by the bound's gap; 2: the same
+        # on the asymmetric transform's graph, ended at process CPU end (> 0); pairs > 0: city i and i + pairs are
+        # twins, each walk going from one to the other
         self.n = n = len(points)
         self.K = K
+        self.pairs = pairs
         self.round_mode = round_mode
         if round_mode == 4:
             self.x = np.ascontiguousarray(points, dtype=np.float64).ravel()
@@ -4536,7 +4549,7 @@ class _Tour:
         if sparse:   # returns the Held-Karp bound, not used
             _lib.pfa_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, TOUR_QUADRANT)
         else:
-            _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, schedule)
+            _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, schedule, end)
         if round_mode == 4:   # integral penalties: on an integral matrix the chains' gains stay exact where the
             self.pi = np.round(self.pi)   # lengths reach n M (fractional ones let rounding pass as gains, without end)
 
@@ -4546,7 +4559,7 @@ class _Tour:
         unvisited city."""
         t = np.empty(self.n, dtype=np.int32)
         _lib.pfa_tour_walk(self.n, self.x, self.y, self.round_mode, self.K, self.nn, None if best is None else best.ctypes.data,
-                           WALK_SHARE, int(rng.integers(1, 2**63)), t)
+                           WALK_SHARE, self.pairs, int(rng.integers(1, 2**63)), t)
         return t
 
     def descend(self, t, ref=None):

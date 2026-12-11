@@ -315,11 +315,12 @@ double pfa_tour_descent(int n, const double *x, const double *y, int round_mode,
 }
 
 
-// A tour by a random walk along the candidate edges: from a random city, an unvisited candidate on the given tour's
-// edge (best: the city at each position, or NULL) with probability share when there is one, else a random unvisited
-// candidate, else the nearest unvisited city. tour_out: the city at each position.
+// A tour by a random walk along the candidate edges: from a random city, its unvisited twin (pairs > 0: i and
+// i + pairs), else an unvisited candidate on the given tour's edge (best: the city at each position, or NULL) with
+// probability share when there is one, else a random unvisited candidate, else the nearest unvisited city. tour_out:
+// the city at each position.
 void pfa_tour_walk(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const int *best,
-                   double share, uint64_t seed, int *tour_out) {
+                   double share, int pairs, uint64_t seed, int *tour_out) {
     int *bn = malloc(sizeof(int) * 2 * n), *left = malloc(sizeof(int) * n), *at = malloc(sizeof(int) * n);
     unsigned char *seen = calloc(n, 1);
     if (best) for (int p = 0; p < n; p++) { int c = best[p]; bn[2 * c] = best[p == 0 ? n - 1 : p - 1]; bn[2 * c + 1] = best[p + 1 == n ? 0 : p + 1]; }
@@ -331,6 +332,7 @@ void pfa_tour_walk(int n, const double *x, const double *y, int round_mode, int 
         tour_out[p] = cur; seen[cur] = 1;
         int l = at[cur]; nleft--; left[l] = left[nleft]; at[left[l]] = l;
         if (p == n - 1) break;
+        if (pairs) { int z = cur < pairs ? cur + pairs : cur - pairs; if (!seen[z]) { cur = z; continue; } }
         int free_[16], kept[16], nf = 0, nk = 0;
         for (int k = 0; k < K; k++) {
             int c = nn[cur * K + k];

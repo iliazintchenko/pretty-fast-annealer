@@ -15,7 +15,8 @@
 // the bound reached is returned.
 // When no step after the first raises the bound (the first step can overshoot past recovery), the ascent is run again
 // from pi = 0 with the penalties returned to the best whenever lambda halves. schedule != 0: steps by a schedule
-// instead (below), about 5n trees.
+// instead (below), about 5n trees; schedule 2: on the asymmetric transform's graph, its trees by alpha_tree_pairs.
+// end > 0: the schedule stops once the process CPU passes end (seconds).
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,8 +58,68 @@ static double alpha_tree(int n, const double *x, const double *y, int round_mode
     return L + ALPHA_D(s, j1) + pi[s] + pi[j1] + ALPHA_D(s, j2) + pi[s] + pi[j2];
 }
 
+// alpha_tree with s = 0 on the asymmetric transform's 2n graph (x the matrix; city i and i + h twins, h = n / 2,
+// joined by an edge far shorter than any other, every other short edge an exit h + i to an entry j): every minimum
+// tree holds the twin edges, so Prim runs over the h units (unit u the twins u and h + u; unit 0 only h, s's twin), a
+// unit's key its least edge to the tree either way round: O(h^2) a tree in place of O(n^2), on float copies of the
+// two blocks (cx: exit u to entry j, cn: entry u to exit h + j, s's entry and entry 0 at infinity).
+typedef struct { int h; float *cx, *cn; double *uk; int *uf; unsigned char *ud, *uin; } AlphaPairs;
+
+static AlphaPairs alpha_pairs_new(int n, const double *x) {
+    const int h = n / 2;
+    AlphaPairs A = {h, malloc(sizeof(float) * h * h), malloc(sizeof(float) * h * h), malloc(sizeof(double) * h),
+                    malloc(sizeof(int) * h), malloc(h), malloc(h)};
+    for (int u = 0; u < h; u++)
+        for (int j = 0; j < h; j++) {
+            A.cx[(long)u * h + j] = j ? (float)x[(long)(h + u) * n + j] : INFINITY;
+            A.cn[(long)u * h + j] = u ? (float)x[(long)u * n + h + j] : INFINITY;
+        }
+    return A;
+}
+
+static void alpha_pairs_free(AlphaPairs *A) { free(A->cx); free(A->cn); free(A->uk); free(A->uf); free(A->ud); free(A->uin); }
+
+static double alpha_tree_pairs(int n, const double *x, const double *pi, int *parent, int *order, double *key,
+                               int *deg, AlphaPairs *A) {
+    const int h = A->h, s = 0;
+    double *uk = A->uk; int *uf = A->uf; unsigned char *ud = A->ud, *uin = A->uin;   // key, from, the edge's way round
+    for (int j = 0; j < n; j++) { deg[j] = 0; parent[j] = -1; }
+    for (int j = 0; j < h; j++) { uk[j] = INFINITY; uin[j] = 0; }
+    uk[1] = 0.0; uf[1] = -1;   // the root, city 1, as alpha_tree's
+    double L = 0.0;
+    for (int it = 0, u = 1, no = 0; it < h; it++) {
+        uin[u] = 1;
+        const int b = uf[u] < 0 || ud[u] ? u : h + u, a = uf[u] < 0 ? -1 : ud[u] ? h + uf[u] : uf[u];   // the tree edge (a, b)
+        if (a >= 0) { parent[b] = a; key[b] = uk[u]; deg[b]++; deg[a]++; L += uk[u]; }
+        order[no++] = b;
+        if (u) {   // the twin edge
+            const int t = b < h ? b + h : b - h;
+            parent[t] = b; key[t] = (float)x[(long)b * n + t] + pi[b] + pi[t]; deg[t]++; deg[b]++; L += key[t];
+            order[no++] = t;
+        }
+        const float *r1 = A->cx + (long)u * h, *r2 = A->cn + (long)u * h;
+        const double a1 = pi[h + u], a2 = pi[u];
+        for (int j = 0; j < h; j++) {
+            const double w1 = r1[j] + a1 + pi[j], w2 = r2[j] + a2 + pi[h + j], w = w1 <= w2 ? w1 : w2;
+            const int lower = !uin[j] & (w < uk[j]);
+            uk[j] = lower ? w : uk[j]; uf[j] = lower ? u : uf[j]; ud[j] = lower ? w1 <= w2 : ud[j];
+        }
+        int next = -1;
+        for (int j = 0; j < h; j++) if (!uin[j] && (next < 0 || uk[j] < uk[next])) next = j;
+        u = next;
+    }
+    int j1 = -1, j2 = -1;
+    for (int j = 1; j < n; j++) {
+        const double w = (float)x[j] + pi[j];
+        if (j1 < 0 || w < (float)x[j1] + pi[j1]) { j2 = j1; j1 = j; }
+        else if (j2 < 0 || w < (float)x[j2] + pi[j2]) j2 = j;
+    }
+    deg[s] = 2; deg[j1]++; deg[j2]++;
+    return L + (float)x[j1] + pi[s] + pi[j1] + (float)x[j2] + pi[s] + pi[j2];
+}
+
 double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out,
-                      int schedule) {
+                      int schedule, double end) {
     double *pi = calloc(n, sizeof(double)), *pi_best = calloc(n, sizeof(double)), *vprev = calloc(n, sizeof(double));
     double *key = malloc(sizeof(double) * n);
     int *parent = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
@@ -79,21 +140,24 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     const int s = 0;
     double Wbest = -INFINITY, lambda = 2.0;
     int noimp = 0, later = 0;   // later: a step after the first raised the bound
+    AlphaPairs A = schedule == 2 ? alpha_pairs_new(n, x) : (AlphaPairs){0};   // schedule 2: the trees by alpha_tree_pairs
+#define ALPHA_TREE(p) (schedule == 2 ? alpha_tree_pairs(n, x, p, parent, order, key, deg, &A) \
+                                     : alpha_tree(n, x, y, round_mode, p, s, parent, order, key, deg, in, row))
     if (schedule) {   // steps by a schedule, not by the bound's gap (Volgenant and Jonker's, as in Helsgaun's LKH: an
         // import): the step doubles while the bound rises in the first period, then step and period halve together
         // and a rise in a period's last step doubles that period. Polyak steps overshoot on matrices with many equal
         // lengths (a 1-tree node of degree ~90 moved by the whole gap) and the bound never rises past its start.
-        double W = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, in, row), sum = 0.0;
+        double W = ALPHA_TREE(pi), sum = 0.0;
         int norm = 0;
         for (int i = 0; i < n; i++) { norm += (deg[i] - 2) * (deg[i] - 2); vprev[i] = deg[i] - 2; }
         Wbest = W; later = 1; lambda = 1.0;
         const int P0 = n / 2 > 100 ? n / 2 : 100;
         const double T0 = UB > W ? 0.002 * (UB - W) / n : 1.0;   // the first step: a 500th of the gap a city
         int initial = 1;
-        for (int period = P0; period > 0 && norm != 0 && lambda > 1e-3; period /= 2) {
-            for (int P = 1; P <= period && norm != 0; P++) {
+        for (int period = P0; period > 0 && norm != 0 && lambda > 1e-3 && !(end > 0 && cpu_now() >= end); period /= 2) {
+            for (int P = 1; P <= period && norm != 0 && !(end > 0 && cpu_now() >= end); P++) {
                 for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += lambda * T0 * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
-                double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, in, row);
+                double L = ALPHA_TREE(pi);
                 sum = 0.0; norm = 0;
                 for (int i = 0; i < n; i++) { sum += pi[i]; norm += (deg[i] - 2) * (deg[i] - 2); }
                 W = L - 2.0 * sum;
@@ -133,7 +197,9 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
             for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
         }
     }
-    alpha_tree(n, x, y, round_mode, pi_best, s, parent, order, key, deg, in, row);
+    ALPHA_TREE(pi_best);
+#undef ALPHA_TREE
+    alpha_pairs_free(&A);
     // the tree's children (cs, ct), for the walks below; a tree edge's length is its child's key, as a float
     int *cs = calloc(n + 1, sizeof(int)), *ct = malloc(sizeof(int) * n), *stk = malloc(sizeof(int) * n);
     int *from = malloc(sizeof(int) * n);
@@ -335,7 +401,7 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
     const int s = 0;
     if (alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h) < 0.0) {   // not connected: the dense ascent
         free(bs); free(aj); free(aw); free(pi); free(pi_best); free(vprev); free(key); free(parent); free(deg); free(in); free(h);
-        return pfa_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out, 0);
+        return pfa_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out, 0, 0.0);
     }
     double UB = 0.0;   // the nearest-neighbour tour from city 0 over the graph, else to the nearest of all
     {
