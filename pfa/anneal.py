@@ -687,8 +687,8 @@ _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64
 # nurse rostering (roster.c): the data, then the annealing's walk, its fold and the check
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
 _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("check", _RO_DATA + [_i32], _L), ("cg", [_V, _L]),
-      ("cgwork", [_V], _L))
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("check", _RO_DATA + [_i32], _L), ("cg", [_V, _L, _I]),
+      ("cgwork", [_V, _I], _L))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
@@ -11276,9 +11276,11 @@ RO_TR = 0.1             # a later cycle's start, from the walk's best; each cycl
 RO_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
 RO_SWAP = 0.5           # the share of moves that swap a block of days between two nurses
 RO_UNIT = 1e8           # counted work in the loop's nominal second
-RO_CGAT = 0.05          # the first walk's slice before the column generation, a share of the budget
+RO_CGAT = 0.05          # the first walk's slice before the whole horizon's column generation, a share of the budget
 RO_CG = 0.5             # the column generation and its dive at most this share of the budget, run only when their
-                        # expected work (pfa_ro_cgwork) fits in it (0: none)
+                        # expected work on a window (pfa_ro_cgwork) fits in it (0: none)
+RO_CGC = 7              # a rolling horizon's days kept a window, when the whole horizon's master does not fit
+RO_CGCAT = 0.5          # the first walk's slice before the rolling horizon's, a share of the budget
 
 
 def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work, max_consec_work,
@@ -11305,9 +11307,12 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     the first walk, after RO_CGAT of it, spends at most RO_CG of it on a column-generation master (a convexity
     row per nurse, a row per positive optimum cover with its shortfall priced, whole rows priced by an exact shortest
     path under the duals) and its dive (each step fixes the nurses whose largest column is whole and the one nearest
-    whole, then re-prices), and goes on from the dived roster. num_steps is the budget in counted
-    work; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the penalty
-    reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1 off; the penalty recomputed.
+    whole, then re-prices), and goes on from the dived roster. When the whole horizon's does not fit, a rolling
+    horizon's may (its largest window's work fitting), after RO_CGCAT of the budget: windows of RO_CGC days and 7 more,
+    each priced from the state the days kept before leave her and ended by the walk's best days after it, its dive
+    keeping its first RO_CGC days. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that
+    many seconds of process CPU. target: the run ends once the penalty reaches it. Returns (penalty, x) with
+    x[n, d] = s * K + k or -1 off; the penalty recomputed.
     """
     a = lambda v, n=None: np.ascontiguousarray(v, dtype=np.int32).ravel()
     smin, smax = a(shift_min_consec), a(shift_max_consec)
@@ -11374,9 +11379,10 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     log = {}
     try:
         h0 = lane(0)
-        if RO_CG > 0 and _lib.pfa_ro_cgwork(hs[0]) <= RO_CG * horizon:
-            _lib.pfa_ro_slice(hs[0], max(1, int(RO_CGAT * horizon)))
-            _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)))
+        C = next((c for c in (D, RO_CGC) if RO_CG > 0 and _lib.pfa_ro_cgwork(hs[0], c) <= RO_CG * horizon), 0)
+        if C:
+            _lib.pfa_ro_slice(hs[0], max(1, int((RO_CGAT if C == D else RO_CGCAT) * horizon)))
+            _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), C)
         bx = np.empty(N * D, dtype=np.int32)
         b = _lib.pfa_ro_best(hs[0], bx)
         e, x = (np.inf, None) if b >= NONE else (float(b), bx)
