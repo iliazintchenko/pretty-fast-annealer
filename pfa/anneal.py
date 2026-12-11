@@ -12120,7 +12120,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     runs the LP tree (mipt.c: the program presolved (activity bounds, with a row's terms on the members of an exactly-one
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
     and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
-    of the basis, each node warm from the last basis, bound propagation over the rows (the same groups) and the cutoff,
+    of the basis, each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
+    bound propagation over the rows (the same groups) and the cutoff,
     pseudocost branching (in a tree given no point, reliability branching from its first point on: strong branching by
     a few dual simplex pivots until the pseudocosts hold enough samples; SCIP's, an import), plunges, the other child on
     a best-bound heap) past

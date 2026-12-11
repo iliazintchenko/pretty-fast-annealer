@@ -5,8 +5,10 @@
 // reduced costs recomputed), dual steepest edge, the pivot row by the rows rho holds or, when they hold more than
 // MT_COLW of the entries, by columns (the same values and choices), Harris's ratio test. Every nonbasic variable sits
 // at the bound its reduced cost prefers (beyond 1e-7; an infinite bound boxed at MT_BIG), so any basis is dual
-// feasible whatever the bounds: each node starts from the basis the last node left. The rows are scaled by their
-// largest |coefficient|; each cost is perturbed by 1e-6 (1 + |c|) to twice that.
+// feasible whatever the bounds: a plunge's child starts from the basis its parent left; a node taken from the heap, in
+// a tree given a point, from its parent's basis when the store (mt_keep) still holds it, else (and in a tree given
+// none, whose points come from the plunges' LPs) from the last node's. The rows are scaled by their largest
+// |coefficient|; each cost is perturbed by 1e-6 (1 + |c|) to twice that.
 // A node: its branchings from the root applied to the root's bounds, the rows and the cutoff row (the costs below the
 // best less delta) propagated (a row's activity range tightens each variable's bounds, integers rounded; its terms on
 // the free members of an exactly-one or at-most-one row of binaries bounded as one group, as in the presolve), the LP
@@ -357,7 +359,8 @@ static int mt_solve(Mt *L, clock_t end) {   // from the basis now; a numerical f
 
 // ---- the tree ----
 
-typedef struct { double bound; int np; int *path; } MtNode;   // path: (variable, side, value) triples; side 0 lower
+// path: (variable, side, value) triples, side 0 lower; id: the parent's (its basis, when the store holds it)
+typedef struct { double bound; int np; int *path; int64_t id; } MtNode;
 
 typedef struct {
     Mt *L;
@@ -375,6 +378,7 @@ typedef struct {
     double *pcs, *pcn;         // pseudocosts: sums and counts, down (2j) and up (2j + 1)
     int64_t lpiv, sbw;         // the node LPs' pivots; strong branching's counted work
     MtNode *heap; int hn, hcap, dfs;
+    int32_t *bh; float *bw; int64_t *bid; int bk;   // the parents' bases (head, weights) by node id, slot id % bk
     double *inc, best;
     int64_t nodes;
 } Mtree;
@@ -651,7 +655,7 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
 static void mt_del(Mtree *T) {
     Mt *L = T->L;
     for (int i = 0; i < T->hn; i++) free(T->heap[i].path);
-    free(T->heap);
+    free(T->heap); free(T->bh); free(T->bw); free(T->bid);
     free(T->vb); free(T->vr); free(T->va); free(T->prb); free(T->prc); free(T->prv); free(T->plo); free(T->pup);
     free(T->q); free(T->inq); free(T->pcs); free(T->pcn); free(T->inc);
     free(T->pid); free(T->plen); free(T->pkd); free(T->g1); free(T->gq); free(T->gst); free(T->gct); free(T->gall); free(T->gl); free(T->gmn); free(T->gmx); free(T);
@@ -1585,6 +1589,33 @@ static int mt_rens(Mtree *T, int *fix, clock_t end) {
     return na / 2;
 }
 
+// the basis now kept for node id (its children's start), in slot id % bk of a store of 8192 bases, fewer when larger
+// than 64 MB
+static void mt_keep(Mtree *T, int64_t id) {
+    Mt *L = T->L; int m = L->m;
+    if (!T->bk) {
+        int64_t k = ((int64_t)1 << 26) / (8 * (int64_t)m + 8);
+        T->bk = (int)(k < 1 ? 1 : k < 8192 ? k : 8192);
+        T->bh = malloc(sizeof(int32_t) * T->bk * m); T->bw = malloc(sizeof(float) * T->bk * m); T->bid = malloc(sizeof(int64_t) * T->bk);
+        for (int s = 0; s < T->bk; s++) T->bid[s] = -1;
+    }
+    int s = (int)(id % T->bk);
+    T->bid[s] = id;
+    for (int r = 0; r < m; r++) { T->bh[(int64_t)s * m + r] = L->head[r]; T->bw[(int64_t)s * m + r] = (float)L->dse[r]; }
+    L->work += 2 * (int64_t)m;
+}
+
+// the basis kept for node id, its LU afresh, when the store still holds it (else the basis now stays)
+static void mt_basis(Mtree *T, int64_t id) {
+    Mt *L = T->L; int m = L->m, s = T->bk ? (int)(id % T->bk) : 0;
+    if (!T->bk || T->bid[s] != id) return;
+    memcpy(L->head, T->bh + (int64_t)s * m, sizeof(int32_t) * m);
+    for (int k = 0; k < L->n + m; k++) L->pos[k] = -1;
+    for (int r = 0; r < m; r++) { L->pos[L->head[r]] = r; L->dse[r] = T->bw[(int64_t)s * m + r]; }
+    L->work += L->n + 2 * (int64_t)m;
+    if (!mt_factor(L)) mt_slack(L);
+}
+
 // n variables of costs `cost` in [lo, up] (isint: integer), m rows rlo <= a x <= rup (CSR rb, rc, rv); the best
 // known point (best its cost, +inf: none; x0 the point, read for the plunges' direction) given. Runs until wlim of
 // counted work (entries read and written) or secs of CPU (0: no limit), or the tree is exhausted, or it has run past
@@ -1710,7 +1741,8 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
             int up1 = force >= 0 ? force : !isinf(T->best) ? T->inc[branch] > fl + 0.5 : bx - fl >= 0.5;
             if (np + 1 > pcap) { pcap = 2 * pcap + 16; path = realloc(path, sizeof(int) * 3 * pcap); }
             if (force < 0) {
-                MtNode o = {z, np + 1, malloc(sizeof(int) * 3 * (np + 1))};
+                MtNode o = {z, np + 1, malloc(sizeof(int) * 3 * (np + 1)), T->nodes};
+                if (x0) mt_keep(T, T->nodes);
                 memcpy(o.path, path, sizeof(int) * 3 * np);
                 o.path[3 * np] = branch; o.path[3 * np + 1] = up1; o.path[3 * np + 2] = (int)(up1 ? fl : fl + 1);
                 mh_push(T, o);
@@ -1731,6 +1763,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         int j = path[3 * (np - 1)], side = path[3 * (np - 1) + 1];
         bj = j; bside = !side; pz = o.bound;
         ok = mt_load(T, path, np);
+        if (ok && x0) mt_basis(T, o.id);
         bdist = 0;
     }
     out[0] = T->best; out[1] = (double)T->nodes; out[2] = (double)L->piv; out[3] = rootz; out[4] = (double)L->work; out[5] = (double)wpt; out[6] = ncut;

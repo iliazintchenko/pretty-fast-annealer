@@ -465,11 +465,12 @@ tree (`mipt.c`): every program it gets is first presolved (activity bounds to a 
 of an exactly-one or at-most-one row of binaries bounded as one group, sides and rows made redundant by the bounds
 dropped, singleton rows to bounds, coefficient tightening on one-sided rows, fixed and dual-fixed columns removed,
 parallel rows merged; an import of method; points carried back), then a bounded dual simplex on a sparse LU of the
-basis (product-form updates, dual steepest edge), each node warm from the basis the last one left, bound propagation
-over the rows (with the same groups) and the cost cutoff at every node, pseudocost branching (in a tree given no
-point, reliability branching from its first point on: the candidates of too few samples strong-branched by both
-children's LPs for a few dual simplex pivots from the node's basis, the product of the gains, in at most a tenth of
-the tree's work; SCIP's, an import), plunges with the other child on a best-bound heap. It runs past `BINARY_LPTREE`
+basis (product-form updates, dual steepest edge), each node warm from the basis the last one left (a node taken from
+the heap, in a tree given a point, from its parent's: up to 8192 bases kept), bound propagation over the rows (with
+the same groups) and the cost cutoff at every node, pseudocost branching (in a tree given no point, reliability
+branching from its first point on: the candidates of too few samples strong-branched by both children's LPs for a few
+dual simplex pivots from the node's basis, the product of the gains, in at most a tenth of the tree's work; SCIP's, an
+import), plunges with the other child on a best-bound heap. It runs past `BINARY_LPTREE`
 of the run while its last point came in the first half of its time, at most `BINARY_LPTREE_CAP`, its root's LP at most
 `BINARY_LPTREE` (unsolved by then, the walk takes the run); exhausted, it ends
 the run with its optimum; else, when it holds a point, `BINARY_RENS` of what it leaves goes to RENS below that point
