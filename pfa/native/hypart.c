@@ -4,9 +4,10 @@
 // saves a net where it is the last pin there, entering a block costs a net that does not touch it. By levels: clusters
 // of vertices joined by heavy nets (rating w(e) / (|e| - 1) over the weights' product), contracted with parallel nets
 // merged, until about max(cmin, t k) vertices (on a fresh cycle, once the levels reach HP_COMLV times that, clusters
-// only within one of the input's Louvain communities, KaHyPar's, unless those levels end above HP_COMEND times it); the
-// coarsest partitioned by recursive bisection, each bisection by the same levels on to about cmin vertices and
-// KaHyPar's pool of flat starts there (or by annealed tries at k); each
+// only within one of the input's Louvain communities, KaHyPar's, unless those levels end above HP_COMEND times it; at
+// k = 2 levels that stall above HP_STALL times it go on with pairs else clusters); the coarsest partitioned by
+// recursive bisection, each bisection by the same levels on to about cmin vertices and KaHyPar's pool of flat starts
+// there (or by annealed tries at k); each
 // finer level annealed from its projection, the move log rolled back to the lowest feasible cost seen, or n-level:
 // clusters split one at a time, a local search around each split. The levels run with slack in lmax; the finest
 // state is brought back under lmax by the cheapest moves out of each overloaded block, then quenched. A cycle may be
@@ -68,6 +69,8 @@ typedef struct {
 #define LOUVAIN_EPS 1e-4  // a Louvain pass raising the modularity by less ends its level
 #define LOUVAIN_SHARE 0.15  // Louvain's share of the time left: given up past it, or when its first pass
 #define LOUVAIN_PASS 4.0    // takes more than 1 / this of it
+#define HP_STALL 2.0     // at k = 2, levels that stall above this many times the coarsest's size go on with pairs else
+                         // clusters (HP_PAIR 2)
 #define HP_LAG 0.05      // a level's lag behind its share of the time (in shares) before its local searches shorten
 
 static int hp_late(Hyp *H) {
@@ -1447,6 +1450,12 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
             H->rng = r;
             L = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
         }
+    }
+    if (k == 2 && stall && lv[L]->n > HP_STALL * goal) {
+        int pair = H->pair;
+        H->pair = 2;
+        L = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
+        H->pair = pair;
     }
     int *part = malloc(sizeof(int) * lv[L]->n);
     St s;

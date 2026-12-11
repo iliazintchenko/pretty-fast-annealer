@@ -10121,7 +10121,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices (at k >= 4
     on the first lane's fresh cycles, once the levels reach 16 times that, the next pair only within one of the input's
     Louvain communities, KaHyPar's community detection, given up past 15 % of the time left; made again free when they
-    end above 4 times it), partitions
+    end above 4 times it; at k = 2 levels that stall above twice that go on, a vertex with no free neighbour joining
+    its best cluster), partitions
     the coarsest by recursive bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_POOL
     rounds there of KaHyPar's flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search,
     greedy growing by the cost saved, the pins or the nets on the grown block, label propagation; otherwise and at k
