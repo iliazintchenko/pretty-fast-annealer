@@ -151,7 +151,15 @@ static void kopt_bridge(const Tour *T, const Move *M, double total, const int *e
         int p = (e[i] + 1) % n;
         for (long q = 0; q < len; q++, p = p + 1 == n ? 0 : p + 1) {
             const int u = T->tour[p];
-            int nu[2]; kopt_nbs(T, M, u, nu);
+            // a segment's interior city keeps its tour neighbours and their cached lengths; its ends ask M
+            int nu[2], ui = q > 0 && q < len - 1;
+            double cu[2];
+            if (ui) for (int a = 0; a < 2; a++) { nu[a] = T->nb[2 * u + a]; cu[a] = T->ec[2 * u + a]; }
+            else {
+                kopt_nbs(T, M, u, nu);
+                for (int a = 0; a < 2; a++) if (nu[a] >= 0 && edge_in(M->add, k, u, nu[a])) nu[a] = -1;
+                for (int a = 0; a < 2; a++) if (nu[a] >= 0) cu[a] = tour_c(T, u, nu[a]);
+            }
             for (int kk = 0; kk < T->K; kk++) {
                 const int v = T->nn[u * T->K + kk];
                 // v's segment: the position's place among the sorted cut positions
@@ -159,14 +167,22 @@ static void kopt_bridge(const Tour *T, const Move *M, double total, const int *e
                 while (sv + 1 < k && e[sv + 1] < pv) sv++;
                 if (e[sv] >= pv) sv = k - 1;   // before the first cut: the wrapping segment
                 if (first[sv] == small) continue;   // v must lie on the other cycle
-                int nv[2]; kopt_nbs(T, M, v, nv);
+                int nv[2];
+                double cv[2], cuv = T->cc[u * T->K + kk];
+                if (pv != (e[sv] + 1) % n && pv != e[(sv + 1) % k])
+                    for (int b = 0; b < 2; b++) { nv[b] = T->nb[2 * v + b]; cv[b] = T->ec[2 * v + b]; }
+                else {
+                    kopt_nbs(T, M, v, nv);
+                    for (int b = 0; b < 2; b++) if (nv[b] >= 0 && edge_in(M->add, k, v, nv[b])) nv[b] = -1;
+                    for (int b = 0; b < 2; b++) if (nv[b] >= 0) cv[b] = tour_c(T, v, nv[b]);
+                }
                 for (int a = 0; a < 2; a++) {
                     const int u2 = nu[a];
-                    if (u2 < 0 || edge_in(M->add, k, u, u2)) continue;
+                    if (u2 < 0) continue;
                     for (int b = 0; b < 2; b++) {
                         const int v2 = nv[b];
-                        if (v2 < 0 || edge_in(M->add, k, v, v2) || u2 == v2 || u == v2 || v == u2) continue;
-                        double d = tour_c(T, u, v) + tour_c(T, u2, v2) - tour_c(T, u, u2) - tour_c(T, v, v2);
+                        if (v2 < 0 || u2 == v2 || u == v2 || v == u2) continue;
+                        double d = cuv + tour_c(T, u2, v2) - cu[a] - cv[b];
                         if (d < best) { best = d; bu = u; bu2 = u2; bv = v; bv2 = v2; }
                     }
                 }
