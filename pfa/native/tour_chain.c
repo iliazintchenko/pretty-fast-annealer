@@ -52,7 +52,7 @@ static void move_from_t(Move *M, const int *t, int k) {
     M->k = k;
     for (int i = 0; i < k; i++) {
         M->rem[i][0] = t[2 * i]; M->rem[i][1] = t[2 * i + 1];
-        M->add[i][0] = t[2 * i + 1]; M->add[i][1] = t[(2 * i + 2) % (2 * k)];
+        M->add[i][0] = t[2 * i + 1]; M->add[i][1] = t[i + 1 < k ? 2 * i + 2 : 0];
     }
 }
 
@@ -70,17 +70,22 @@ static int kopt_check(const Tour *T, const Move *M, int *e, int *order, int *rev
     for (int i = 1; i < k; i++) if (e[i] == e[i - 1]) return -1;
     int sc[2 * KOPT_MAXK], link[2 * KOPT_MAXK];   // the city at each segment end: 2i its start, 2i + 1 its end
     for (int i = 0; i < k; i++) {
-        sc[2 * i] = T->tour[(e[i] + 1) % n];
-        sc[2 * i + 1] = T->tour[e[(i + 1) % k]];
-        link[2 * i] = link[2 * i + 1] = -1;
+        sc[2 * i] = T->tour[e[i] + 1 < n ? e[i] + 1 : 0];
+        sc[2 * i + 1] = T->tour[e[i + 1 < k ? i + 1 : 0]];
     }
+    unsigned unlinked = (1u << 2 * k) - 1;   // the ends not yet linked, as bits
     for (int i = 0; i < k; i++) {
-        int u = M->add[i][0], v = M->add[i][1], su = -1, sv = -1;
+        const int u = M->add[i][0], v = M->add[i][1];
         if (u == v) return -1;
-        for (int s = 0; s < 2 * k && su < 0; s++) if (link[s] < 0 && sc[s] == u) su = s;
-        for (int s = 0; s < 2 * k && sv < 0; s++) if (link[s] < 0 && s != su && sc[s] == v) sv = s;
-        if (su < 0 || sv < 0) return -1;
-        link[su] = sv; link[sv] = su;
+        unsigned mu = 0, mv = 0;   // the ends at u, at v
+        for (int s = 0; s < 2 * k; s++) { mu |= (unsigned)(sc[s] == u) << s; mv |= (unsigned)(sc[s] == v) << s; }
+        mu &= unlinked;
+        if (!mu) return -1;
+        const int su = __builtin_ctz(mu);
+        mv &= unlinked & ~(1u << su);
+        if (!mv) return -1;
+        const int sv = __builtin_ctz(mv);
+        link[su] = sv; link[sv] = su; unlinked &= ~(1u << su | 1u << sv);
     }
     int c = 0, s = 0;
     for (;;) {
@@ -164,12 +169,12 @@ static void kopt_bridge(const Tour *T, const Move *M, double total, const int *e
                 const int v = T->nn[u * T->K + kk];
                 // v's segment: the position's place among the sorted cut positions
                 int pv = T->pos[v], sv = 0;
-                while (sv + 1 < k && e[sv + 1] < pv) sv++;
-                if (e[sv] >= pv) sv = k - 1;   // before the first cut: the wrapping segment
+                for (int j = 1; j < k; j++) sv += e[j] < pv;
+                if (e[0] >= pv) sv = k - 1;   // before the first cut: the wrapping segment
                 if (first[sv] == small) continue;   // v must lie on the other cycle
                 int nv[2];
                 double cv[2], cuv = T->cc[u * T->K + kk];
-                if (pv != (e[sv] + 1) % n && pv != e[(sv + 1) % k])
+                if (pv != (e[sv] + 1 < n ? e[sv] + 1 : 0) && pv != e[sv + 1 < k ? sv + 1 : 0])
                     for (int b = 0; b < 2; b++) { nv[b] = T->nb[2 * v + b]; cv[b] = T->ec[2 * v + b]; }
                 else {
                     kopt_nbs(T, M, v, nv);

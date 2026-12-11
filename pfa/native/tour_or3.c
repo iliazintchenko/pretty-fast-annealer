@@ -39,34 +39,49 @@ static double seg_descend(int n, const double *C, int K, const int *out, const i
                           int *queue, unsigned char *active, int *buf, long *work) {
     double total = 0.0;
     int head = 0, count = n;
+    int rcs[K], c1s[K];   // a''s in-candidates c: offset from a (-1 when c cannot close a move) and successor
+    double ca[K], cc[K];  // their lengths C[c, a'] and C[c, c'], read when first needed (cc NAN until then)
     for (int i = 0; i < n; i++) { queue[i] = t[i]; active[t[i]] = 1; }
     while (count > 0) {
         const int a = queue[head]; head = head + 1 == n ? 0 : head + 1; count--; active[a] = 0;
         const int pa = pos[a];
         if (F && pa > n - 4) continue;
         const int a1 = t[pa + 1 == n ? 0 : pa + 1];
-        int done = 0;
+        int done = 0, offsets = 0;
         for (int k1 = 0; k1 < K && !done; k1++) {
             const int b1 = out[a * K + k1];
+            if (b1 == a1) break;   // out-candidates by length: no later one gains
             const double g1 = C[(long)a * n + a1] - C[(long)a * n + b1];
-            if (g1 <= 0.0) break;   // out-candidates by length: no later one gains
-            const int rb1 = F ? pos[b1] - pa : (pos[b1] - pa + n) % n;   // b' at offset rb1 from a, past a' (rb1 >= 2)
+            if (g1 <= 0.0) break;
+            int rb1 = pos[b1] - pa;   // b' at offset rb1 from a, past a' (rb1 >= 2)
+            if (!F && rb1 < 0) rb1 += n;
             if (rb1 < 2 || (F && pos[b1] > n - 2)) continue;
             const int b = t[pos[b1] == 0 ? n - 1 : pos[b1] - 1];
             const double g2 = g1 + C[(long)b * n + b1];
             (*work)++;
+            if (!offsets) {   // the tour does not change until a move ends a's scan
+                for (int k2 = 0; k2 < K; k2++) {
+                    const int c = in[a1 * K + k2];
+                    int rc = pos[c] - pa;
+                    if (!F && rc < 0) rc += n;
+                    rcs[k2] = rc == 0 || (F && pos[c] > n - 2) ? -1 : rc;
+                    c1s[k2] = t[pos[c] + 1 == n ? 0 : pos[c] + 1];
+                    cc[k2] = NAN;
+                }
+                offsets = 1;
+            }
             for (int k2 = 0; k2 < K; k2++) {
-                const int c = in[a1 * K + k2];
-                const int rc = F ? pos[c] - pa : (pos[c] - pa + n) % n;
-                if (rc < rb1 || rc == 0 || (F && pos[c] > n - 2)) continue;   // c on b' .. (the city before a)
-                const int c1 = t[pos[c] + 1 == n ? 0 : pos[c] + 1];
-                const double d = C[(long)c * n + a1] + C[(long)b * n + c1] - C[(long)c * n + c1] - g2;
+                const int rc = rcs[k2];
+                if (rc < rb1) continue;   // c on b' .. (the city before a)
+                const int c = in[a1 * K + k2], c1 = c1s[k2];
+                if (isnan(cc[k2])) { ca[k2] = C[(long)c * n + a1]; cc[k2] = C[(long)c * n + c1]; }
+                const double d = ca[k2] + C[(long)b * n + c1] - cc[k2] - g2;
                 if (d < -1e-9 && (!F || sop_feasible(F, t, pos, pa + 1, rb1 - 1, rc - rb1 + 1))) {
                     seg_swap(n, t, pos, buf, pa + 1, rb1 - 1, rc - rb1 + 1);   // a' .. b and b' .. c swapped
                     *work += rc;
                     total += d;
                     const int touch[6] = {a, a1, b, b1, c, c1};
-                    for (int q = 0; q < 6; q++) if (!active[touch[q]]) { active[touch[q]] = 1; queue[(head + count) % n] = touch[q]; count++; }
+                    for (int q = 0; q < 6; q++) if (!active[touch[q]]) { int z = head + count; active[touch[q]] = 1; queue[z < n ? z : z - n] = touch[q]; count++; }
                     done = 1;
                     break;
                 }
