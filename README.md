@@ -805,7 +805,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.qclique(edges, gamma, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum gamma-quasi-clique (a vertex
   set with at least gamma s (s - 1) / 2 edges among its s members): `kdc()`'s reductions and walk with the missing
   edges allowed at each size, every move read against the budget at the size it leaves; one above the best size both
-  walk in the decision form (a vertex enters anyway, swaps take the fewest misses until the budget holds); a new best
+  walk in the decision form (a vertex enters anyway, swaps take the fewest misses until the budget holds; where the
+  budget grows with the size, a random swap at OBMA's rate and a restart after its tabu depth: imports); a new best
   peels the walk's graph to the fewest neighbours a member of any larger set has; fresh walks as lanes.
 - `pfa.cds(edges, weights, *, vertices, num_steps, seed, cpu_limit, books)`: a minimum (weighted) connected dominating
   set, as `(weight, x)`: the graph's cut vertices fixed in, a walk that keeps the set connected (a member leaves only

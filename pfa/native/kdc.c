@@ -10,18 +10,21 @@
 // S is smaller). A step adds the addable vertex of most neighbours in S; at the record's size with none, the decision
 // form one above it (OBMA's fixed-size search, colouring's fixed k): the candidate of most neighbours in S enters
 // anyway, and above the record a swap may leave any number of misses, the fewest taken, a new best recorded once the
-// misses are within the budget. Else a swap: every candidate priced against the members whose leaving frees most (a
-// non-neighbour of v frees one more), the pair that leaves the fewest missing edges (a plateau move priced by its
-// misses); else drops the member of most misses. A vertex taken out may not re-enter for KD_TABU steps plus a draw up
-// to KD_TABU (a tabu swap aspires only to a new best); one swapped in may not leave for KD_TABU steps unless every
-// member is held. After KD_STALL steps times the graph's density (at least a tenth of it: plateaus are long on dense
-// graphs, starts matter on sparse ones) without a new best the walk restarts, every other time from the members the
-// best shares with one of the KD_POOL largest bests of earlier restarts (OBMA's backbone crossover, an import), else
-// from the best connected of KD_DRAWS drawn live vertices. A member of a set of size s misses at most kb[s] others, so
-// each new best peels the vertices of fewer than min over s > best of s - 1 - kb[s] live neighbours (best - k at a
-// fixed k; no bound once it reaches 0). Reductions (pfa_kd_reduce): the vertices left when min-degree peeling first
-// meets the budget, the same within each vertex's later neighbours (kDC's start), and greedy sets give a size L; a
-// vertex below the bound for L lies in no larger set and is peeled. pfa_kd_*().
+// misses are within the budget; where the budget grows with the size (a share of the pairs, not a fixed k) a random
+// swap there (a random member for a random live vertex) is taken at rate min(KD_NOISE, (misses + 2) / V) (OBMA's random
+// move, an import), and KD_EPI steps there without a new best restart the walk (OBMA's tabu depth, an import). Else a
+// swap: every candidate priced against the members whose leaving frees most (a non-neighbour of v frees one more), the
+// pair that leaves the fewest missing edges (a plateau move priced by its misses); else drops the member of most
+// misses. A vertex taken out may not re-enter for KD_TABU steps plus a draw up to KD_TABU (a tabu swap aspires only to
+// a new best); one swapped in may not leave for KD_TABU steps unless every member is held. After KD_STALL steps times
+// the graph's density (at least a tenth of it: plateaus are long on dense graphs, starts matter on sparse ones) without
+// a new best the walk restarts, every other time from the members the best shares with one of the KD_POOL largest bests
+// of earlier restarts (OBMA's backbone crossover, an import), else from the best connected of KD_DRAWS drawn live
+// vertices. A member of a set of size s misses at most kb[s] others, so each new best peels the vertices of fewer than
+// min over s > best of s - 1 - kb[s] live neighbours (best - k at a fixed k; no bound once it reaches 0). Reductions
+// (pfa_kd_reduce): the vertices left when min-degree peeling first meets the budget, the same within each vertex's
+// later neighbours (kDC's start), and greedy sets give a size L; a vertex below the bound for L lies in no larger set
+// and is peeled. pfa_kd_*().
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,9 +37,11 @@
 #define KD_DRAWS 4
 #define KD_POOL 8
 #define KD_TICK 256
+#define KD_NOISE 0.05
+#define KD_EPI 5000
 
 typedef struct {
-    int V, nc, na, ns, nbest, dmin;   // dmin: the least degree
+    int V, nc, na, ns, nbest, dmin, grow;   // dmin: the least degree; grow: the budget grows with the size
     const int64_t *kb;   // the missing edges allowed at each size 0 .. V + 1 (nondecreasing)
     int64_t miss;
     const int64_t *off;
@@ -47,7 +52,7 @@ typedef struct {
     int *seg, nseg, *pool[KD_POOL], psz[KD_POOL], np;   // the best since the last restart; the restarts' bests kept
     int64_t *tabu;
     uint32_t *mark, stamp;
-    uint64_t rng, work, step, last, restarts, stall;
+    uint64_t rng, work, step, last, restarts, stall, above;   // above: the step the walk last went above the record
     double cpu_end;   // process CPU seconds at which a slice ends (read every KD_TICK steps); 0: none
 } KDC;
 
@@ -184,7 +189,7 @@ static void kd_restart(KDC *R) {
 // V vertices, CSR adjacency (off, adj; each list sorted), kb the budget by size (V + 2 entries)
 void *pfa_kd_open(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, uint64_t seed) {
     KDC *R = calloc(1, sizeof(KDC));
-    R->V = V; R->kb = kb; R->off = off; R->adj = adj; R->rng = seed;
+    R->V = V; R->kb = kb; R->off = off; R->adj = adj; R->rng = seed; R->grow = kb[V + 1] > kb[0];
     double dens = V > 1 ? (double)off[V] / ((double)V * (V - 1)) : 1.0;
     R->stall = (uint64_t)(KD_STALL * (dens > 0.1 ? dens : 0.1));
     if (V <= KD_BITS) {
@@ -222,7 +227,7 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
     while (R->work < end) {
         if (R->cpu_end > 0 && R->step % KD_TICK == KD_TICK - 1 && cpu_now() >= R->cpu_end) break;
         R->step++;
-        if (R->step - R->last > R->stall) kd_restart(R);
+        if (R->step - R->last > R->stall || (R->grow && R->nc > R->nbest && R->step - R->above > KD_EPI && R->step - R->last > KD_EPI)) kd_restart(R);
         kd_sets(R);
         int64_t st = (int64_t)R->step;
         int pick = -1, pc = -1;
@@ -237,7 +242,17 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
             for (int i = 0; i < R->ns; i++) { int v = R->swl[i];   // the swaps then price the excess away
                 if (R->tabu[v] <= st && R->cnt[v] > pc) { pick = v; pc = R->cnt[v]; } }
             R->work += R->ns;
-            if (pick >= 0) { kd_add(R, pick); continue; }
+            if (pick >= 0) { kd_add(R, pick); R->above = R->step; continue; }
+        }
+        int64_t tt = R->grow ? KD_TABU + (int64_t)(split_next(&R->rng) % (KD_TABU + 1)) : 0;
+        if (R->grow && R->nc > R->nbest && R->nlive > R->nc   // above the record, a random swap at rate min(KD_NOISE, (miss + 2) / V)
+            && (double)(split_next(&R->rng) >> 11) * 0x1p-53 * R->V < (R->miss + 2 < KD_NOISE * R->V ? R->miss + 2 : KD_NOISE * R->V)) {
+            int u = R->S[split_next(&R->rng) % (uint64_t)R->nc], v;
+            do v = R->live[split_next(&R->rng) % (uint64_t)R->nlive]; while (R->pos[v] >= 0);
+            kd_drop(R, u); kd_add(R, v);
+            R->tabu[u] = st + tt; R->tabu[v] = st + KD_TABU;
+            kd_record(R);
+            continue;
         }
         // a swap: v in for the member u whose leaving frees most, misses after = miss - m(u) - [u, v apart] + m(v)
         int mu = -1, free_tabu = 0;   // a member swapped in may not leave for KD_TABU steps, unless all did
@@ -279,7 +294,7 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
             if ((R->tabu[v] > st && !(ok && R->nc > R->nbest)) || (!ok && R->nc <= R->nbest)) continue;
             if (after < sm) { sm = after; sv = v; su = u; }
         }
-        int64_t tt = KD_TABU + (int64_t)(split_next(&R->rng) % (KD_TABU + 1));
+        if (!R->grow) tt = KD_TABU + (int64_t)(split_next(&R->rng) % (KD_TABU + 1));
         if (sv >= 0) {
             kd_drop(R, su); kd_add(R, sv);
             R->tabu[su] = st + tt; R->tabu[sv] = st + KD_TABU;
