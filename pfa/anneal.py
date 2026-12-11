@@ -661,10 +661,12 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
       ("swapon", [_V]),   # the swap on a locate walk; for the tests, a swap's delta and a load
       ("sdelta", [_V, _I, _I], _L), ("load", [_V, _u8n]),
       ("kick", [_V, _I, _I], _I),   # locate's kick move (UFLP_KICK): kmin, kmax; L returned
-      ("descend", [_V, _I, _I], _L),   # the descent after a kick: stall, cap
+      ("descend", [_V, _I, _I], _L), ("resume", [_V, _I, _I], _L),   # the descent after a kick: stall, cap; a cut one resumed
       ("stop", [_V, _L]),   # the fold move's work limit
       ("fold", [_V, _V, _V, _V], _L),   # the fold: b, groups, taken
-      ("random", [_V]))   # a random open set loaded
+      ("random", [_V]),   # a random open set loaded
+      ("greedy", [_V, _I, _I]),   # a sample greedy open set loaded: its open count, the sample's size
+      ("relink", [_V, _V], _L))   # path relinking toward b
 # the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
 _bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure
       ("slice", [_V, _L], _L), ("swap", [_V, _I, _I, ctypes.POINTER(_L)], _I), ("state", [_V, _u8n, _i64, _i64]))
@@ -759,6 +761,7 @@ def run(
     start: np.ndarray | None = None,
     labels: int | None = None,
     factors: np.ndarray | None = None,
+    cpu_limit: float = 0.0,
 ) -> np.ndarray:
     """
     Minimizes 0.5 * s @ couplings @ s + fields @ s over spins s = +-1 (or, with sizes or counts, the
@@ -766,7 +769,9 @@ def run(
     with probability proportional to exp(-beta * dE) by Gumbel-max sampling, while beta rises. For
     tabu_tenure * n flips after a spin flips, its dE is raised by tabu_lambda temperatures (a tabu).
 
-    num_steps is the only budget; the schedule is read from the problem. A scan from a random start cools
+    num_steps is the budget; the schedule is read from the problem. With counts or labels, cpu_limit > 0 also ends the
+    run after that many seconds of process CPU (with counts read between restarts, or between cycles by levels); such
+    a run depends on the machine, and cpu_limit given alone runs num_steps unbounded. A scan from a random start cools
     K slices of W sweeps per doubling of beta, recording at each doubling the share of the coupling weight
     (sum of |J| and |h| per spin) on spins that still move; it ends STILL doublings after that share falls
     under a tenth. Each restart melts the best state (on the sparse spin kernel some only part way) and
@@ -828,12 +833,18 @@ def run(
             state), so the result is never above it in energy. Not taken with sizes. Defaults to None: random.
         labels (int, optional): The number of values of every variable in the label form above (above n: n).
         factors (np.ndarray, optional): With labels, the n x f factors of the low-rank term. Defaults to None.
+        cpu_limit (float): With counts or labels, seconds of process CPU after which the run ends; 0: none. Defaults to 0.
     Returns:
         np.ndarray: The lowest-energy state found: +-1 spins, or with sizes or counts the value of each variable.
     Raises:
         ValueError: If input parameters are invalid.
     """
 
+    t0 = time.process_time()
+    if not 0 <= cpu_limit < np.inf:
+        raise ValueError("cpu_limit must be finite and >= 0")
+    if cpu_limit and labels is None and counts is None:
+        raise ValueError("cpu_limit is taken with counts or labels")
     if labels is not None:
         if sizes is not None or counts is not None or fields is not None or start is not None:
             raise ValueError("labels takes no sizes, counts, fields or start")
@@ -848,7 +859,7 @@ def run(
             raise ValueError("labels must be at least 1")
         if num_steps < n:
             raise ValueError("num_steps must be at least one step per variable")
-        return _run_labels(A, U, min(int(labels), n), num_steps, seed)[0].astype(np.int64)
+        return _run_labels(A, U, min(int(labels), n), num_steps, seed, cpu_limit)[0].astype(np.int64)
     if counts is not None:
         if sizes is not None:
             raise ValueError("sizes and counts cannot both be given")
@@ -907,7 +918,8 @@ def run(
             raise ValueError("start must hold +1 or -1 for each spin")
     if counts is not None:
         fields = np.zeros((n, q)) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
-        return _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start)
+        return _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start,
+                         _end(cpu_limit, t0) if cpu_limit else None)
     fields = np.zeros(couplings.shape[0]) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
     if sizes is not None:
         return _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure)
@@ -1517,7 +1529,7 @@ def _pool_step(problem, restarts):
     return go
 
 
-def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=False):
+def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=False, end=None):
     """run()'s search on a problem object (_Spins, _Cats, _Swap), driven by _drive. The scan runs from a random
     state (or `start`) one doubling of beta per slice; then come restarts of the scan's length, each melted from the
     best state and annealed on the scan's schedule, its lowest states folded into the best and the variables that
@@ -1528,7 +1540,9 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
     With RUN_FIT and no `more` (or `more` run first), a budget under FIT_UNDER * K * W steps a variable runs the scan
     at FIT_W sweeps a slice with no cold tail, its length scaled by W / FIT_W; the restarts then split what is left of
     the budget, each from the best state at the grid's first edge (no melt slice), with slices where the scan saw the
-    weight freeze, and the re-anneals take only what is left after their restart. Returns the best state as the kernels hold it."""
+    weight freeze, and the re-anneals take only what is left after their restart. end(), when given, ends the run once
+    true, read after each restart (_drive's end, in pieces of a sixteenth of a nominal slice). Returns the best state as
+    the kernels hold it."""
     walk_from = lambda x: problem.walk(x, rng)
     x0 = problem.start(rng)
     scale = problem.scale(x0)   # from the random state even with a start, so the temperatures do not depend on it
@@ -1613,7 +1627,8 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
 
         moves.insert((0 if more_first else 1) + i, _Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
     moves += [_Move(lambda e, x, r, left, d=d: go(e, x, r, left, d), cut=True) for d in partial]   # partial restarts, if given
-    return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if len(moves) > 1 else 0)[1]
+    return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if len(moves) > 1 else 0, end=end,
+                  piece=W * problem.n / 16 if end else 0)[1]
 
 
 class _Slicer:
@@ -2862,8 +2877,8 @@ def _sparse_swap_is_faster(d, n, q, pairs):
     return (2 * d + 2) * (120e-9 * (q - 1) + 18e-9 * d) < 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
 
 
-def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None):
-    """run() with counts, on validated input: the value of each variable."""
+def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, end=None):
+    """run() with counts, on validated input: the value of each variable. end(), when given, ends the run once true."""
     n = len(fields)
     if np.count_nonzero(counts) < 2:                            # one value: nothing moves
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
@@ -2873,9 +2888,9 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
                                                     not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs))   # its work: array steps
     more = _swap_cold_move if cold else None
     if RUN_LEVELS and more is None and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
-        return _levels(problem, num_steps, np.random.default_rng(seed)).astype(np.int64)
+        return _levels(problem, num_steps, np.random.default_rng(seed), end=end).astype(np.int64)
     return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
-                  start=None if start is None else start.astype(np.int32)).astype(np.int64)
+                  start=None if start is None else start.astype(np.int32), end=end).astype(np.int64)
 
 
 RUN_LEVELS = 1       # 1: run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: off
@@ -3054,15 +3069,15 @@ def _refine(problem, x, budget, rng, scale, beta_from):
     return _folded(problem.fold, states)[1]
 
 
-def _levels(problem, budget, rng, regions=True):
+def _levels(problem, budget, rng, regions=True, end=None):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
     until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
     (_solve) on LEVEL_SHARE of the cycle's budget (with regions, _bisected's state when lower), then level by level
     projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
     sizes. The cycles are independent; each cycle's state is folded into the best. With regions, the cycles take all but
-    REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). Returns the best
-    state."""
+    REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). end(), when
+    given, is read after each cycle: once true the run ends there, without the regions. Returns the best state."""
     top, regions = regions, regions and REGION_SHARE > 0
     work = int(budget * (1.0 - REGION_SHARE)) if regions else budget
     cycles = max(1, work // (LEVEL_CYCLE * problem.n))
@@ -3104,6 +3119,8 @@ def _levels(problem, budget, rng, regions=True):
             best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
             if LEVEL_RING:
                 best = _cycled_seq(problem, best) if LEVEL_RING == 2 else _cycled(problem, best)
+        if end is not None and end():
+            return best
     if regions:
         best = _regioned(problem, best, budget - cycles * cycle, rng)
     return best
@@ -12205,9 +12222,9 @@ UFLP_SPARSE = 1                # 1: the swap scan reads only the pairs the extra
 UFLP_KICK = 1                  # 1: locate's lane 1 is the kick move (kicks and descents from the run's best); 0: no kick move
 UFLP_KMIN, UFLP_KMAX = 10, 20  # the kick's length, uniform in [UFLP_KMIN, UFLP_KMAX] random moves
 UFLP_STALL, UFLP_CAP = 15, 5000    # a descent ends after UFLP_STALL steps without a new best, or at UFLP_CAP steps
-UFLP_FOLD = 1                  # 1: locate's lane 2 is the fold move (an elite of distinct local optima, pairs folded and descended); 0: none
-UFLP_ELITE, UFLP_FSTALL = 10, 100  # the fold move's elite size, and its descents' stall (as UFLP_STALL)
-UFLP_PAIR = 2                  # with the elite full, UFLP_PAIR of every 4 iterations fold two elite members instead of a new start
+UFLP_FOLD = 1                  # 1: locate's lane 0 is the fold move (an elite of distinct local optima, pairs folded, relinked and descended); 0: none
+UFLP_ELITE, UFLP_FSTALL = 10, 10  # the fold move's elite size, and its descents' stall (as UFLP_STALL)
+UFLP_PAIR = 2                  # with the elite full, UFLP_PAIR of every 4 iterations combine two elite members instead of a new start
 
 
 def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -12223,11 +12240,16 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     facilities are tabu for a tenure uniform in [UFLP_TMIN, UFLP_TMAX]. Walks start from a random open set (each
     facility open with probability 1/2). With UFLP_KICK (needs UFLP_SWAP), lane 1 is a kick move: from the run's best,
     UFLP_KMIN to UFLP_KMAX random flips and swaps, then a tabu descent (until UFLP_STALL steps without a new best or
-    UFLP_CAP steps), repeated until its slice is spent. With UFLP_FOLD (needs UFLP_SWAP), lane 2 is the fold move: random
-    starts descended (UFLP_FSTALL), offered to an elite of UFLP_ELITE distinct local optima; each folded with a member
-    both ways and, with the elite full, UFLP_PAIR of 4 iterations fold two members instead. The fold takes into one state
-    every group of differing facilities the other has lower (exact: a city reads only the differing facilities nearer
-    than both states' nearest); a result that is neither state is descended. The extra takes 8 n^2 bytes a walk, up to LOOP_TABLE walks.
+    UFLP_CAP steps), repeated until its slice is spent. With UFLP_FOLD (needs UFLP_SWAP), lane 0 is the fold move: starts
+    descended (UFLP_FSTALL), offered to an elite of UFLP_ELITE distinct local optima; each combined with a member and,
+    with the elite full, UFLP_PAIR of 4 iterations combine two members instead. Its first start is a random open set,
+    each later one Resende and Werneck's sample greedy start (an import) at the mean open count k of the earlier starts'
+    local optima: k rounds, each opening the best of log2(n / k) closed facilities drawn at random. Two states combine
+    by the fold both ways and by Resende and Werneck's path relinking (an import) from the lower toward the higher. The
+    fold takes into one state every group of differing facilities the other has lower (exact: a city reads only the
+    differing facilities nearer than both states' nearest); a result that is neither state is descended. The relink
+    moves toward the other state by the lowest-cost move that brings it closer, and descends the lowest state strictly
+    between them. A descent that a slice's end cuts goes on in the next slice. The extra takes 8 n^2 bytes a walk, up to LOOP_TABLE walks.
     With UFLP_SPARSE, where 2 m n < closed x open^2, the best swap is read from the best opening plus the best closing
     and the pairs the extra names (each city's list up to its second-nearest), as Resende and Werneck's sparse extra.
     It runs under the one loop in lanes: a fresh walk (own seed, random open set) opens when the newest has gone as
@@ -12236,15 +12258,17 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     num_steps is the budget in counted work (facilities evaluated, cities visited, sorted-list entries walked) over all
     lanes; a run is a function of the seed and the budget. The loop's nominal second is UFLP_UNIT x n x m of it.
     cpu_limit > 0 also ends the run after that many seconds of process CPU (time.process_time, all threads), read at
-    slice ends; such a run depends on the machine. seed: 0 to 2^32 - 1. There is no bound.
+    slice ends, counted from the call (the cities' sorted lists included); such a run depends on the machine. seed: 0
+    to 2^32 - 1. There is no bound.
     target: None ends nothing; an integer ends the run at the end of the slice in which the best reaches it.
     Returns (cost, open): open one 0/1 per facility, its cost recomputed and checked against the search's. books, a
     dict when given, gets "spent" (counted work), "log" ((work, cost) at each fall), "lanes" (the loop's books per
     lane) and "walks" (steps, evals, work per walk).
     """
+    t0 = time.process_time()
     problem = _Locate(open_costs, costs)
     cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)),
-                                p=0)
+                                p=0, t0=t0)
     if books is not None:
         books.update(info)
     return cost, x
@@ -12265,6 +12289,7 @@ def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     Returns (cost, open): open one 0/1 per facility, p of them 1, its cost recomputed and checked against the search's.
     books gets the same books as locate's.
     """
+    t0 = time.process_time()
     c = np.asarray(costs)
     if c.ndim != 2 or c.shape[0] < 2 or c.shape[1] == 0:
         raise ValueError("costs must be an n x m array, n > 1 and m > 0")
@@ -12274,7 +12299,7 @@ def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
         raise ValueError(f"p must be an integer in 1 .. n - 1 = {c.shape[0] - 1}")
     problem = _Locate(np.zeros(c.shape[0], dtype=np.int64), c)
     cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)),
-                                p=int(p))
+                                p=int(p), t0=t0)
     if int(x.sum()) != int(p):
         raise RuntimeError(f"the best set has {int(x.sum())} open, not p = {p}")
     if books is not None:
@@ -12318,17 +12343,16 @@ class _Locate:
             raise RuntimeError("no facility open")
         return int(self.f[idx].astype(np.int64).sum() + self.C[idx].min(axis=0).sum())
 
-    def run(self, num_steps, seed, cpu_limit, target, *, p):
+    def run(self, num_steps, seed, cpu_limit, target, *, p, t0):
         """The tabu search under the one loop in lanes, until num_steps counted work over all lanes, cpu_limit seconds of
-        process CPU (0: none) or the best at target (None: none); p > 0 runs the p-median's swap search instead.
+        process CPU since t0 (0: none) or the best at target (None: none); p > 0 runs the p-median's swap search instead.
         Returns (cost, open, books)."""
         _check_budget(num_steps, seed, cpu_limit)
         n, m = self.n, self.m
-        t0 = time.process_time()
         hs, owns = [], []   # the lanes' walks, and each lane's own best
         kick, kb = not p and UFLP_SWAP and UFLP_KICK, [0, 0]   # the kick move at lane 1 (locate); kicks made and kept
-        fold, fb = not p and UFLP_SWAP and UFLP_FOLD, [0, 0, 0]   # the fold move at lane 2 (locate); folds made, hybrids, new bests
-        special = {2: lambda: folder()} if fold else {}
+        fold, fb = not p and UFLP_SWAP and UFLP_FOLD, [0, 0, 0]   # the fold move at lane 0 (locate); folds made, hybrids and relinks descended, new bests
+        special = {0: lambda: folder()} if fold else {}
         if kick:   # the kick move at lane 1
             special[1] = lambda: kicker()
 
@@ -12337,12 +12361,12 @@ class _Locate:
                 return special[k]()
             return walk(k - sum(j < k for j in special))
 
-        def folder():   # the fold move: new local optima offered to an elite, each folded with a member both ways; pairs of members folded
+        def folder():   # the fold move: new local optima offered to an elite, each combined with a member; pairs of members combined
             h = _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (7 << 32), UFLP_TMIN, UFLP_TMAX)
             _lib.pfa_uflp_swapon(h)
             if UFLP_SPARSE: _lib.pfa_uflp_sparse(h, 1)
             hs.append(h); owns.append(np.inf)
-            i, elite, rr = len(hs) - 1, [], np.random.default_rng([int(seed), 7])
+            i, elite, rr, opened = len(hs) - 1, [], np.random.default_rng([int(seed), 7]), []
             ng, nt = ctypes.c_int(), ctypes.c_int()
 
             def offer(c, s):
@@ -12351,31 +12375,65 @@ class _Locate:
             def got():
                 s = np.zeros(n, dtype=np.uint8); v = float(_lib.pfa_uflp_best(h, s.ctypes.data)); return v, s
 
-            def folded(a, b, tried):   # a takes b's lower groups; a hybrid (some groups taken, not all) is descended
+            it, now = [None], {}   # the iteration under way (resumed in the next slice where a descent was cut); this slice's limit and best
+
+            def over():
+                return _lib.pfa_uflp_work(h) - now["w0"] >= now["left"]
+
+            def took(v, o):   # a local optimum offered to the elite, and the slice's best when lower
+                offer(v, o); owns[i] = min(owns[i], v)
+                if v < now["be"]:
+                    now["be"], now["bx"] = v, o; fb[2] += 1
+
+            def descended():   # a descent; one cut at the slice's end goes on in the next slice
+                _lib.pfa_uflp_descend(h, UFLP_FSTALL, UFLP_CAP)
+                while over():
+                    yield
+                    _lib.pfa_uflp_resume(h, UFLP_FSTALL, UFLP_CAP)
+                return got()
+
+            def folded(a, b):   # a takes b's lower groups; a hybrid (some groups taken, not all) is descended
                 _lib.pfa_uflp_load(h, a); fb[0] += 1
                 if _lib.pfa_uflp_fold(h, b.ctypes.data, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
-                    fb[1] += 1; _lib.pfa_uflp_descend(h, UFLP_FSTALL, UFLP_CAP); tried.append(got())
+                    fb[1] += 1; took(*(yield from descended()))
 
-            def go(e, x, rng, left):
-                w0, bx, be = _lib.pfa_uflp_work(h), x, e
-                left = max(1, int(left)); _lib.pfa_uflp_stop(h, w0 + left)   # each part ends at the slice's end, cut there
-                over = lambda: _lib.pfa_uflp_work(h) - w0 >= left
-                while not over():
-                    tried = []
-                    if len(elite) == UFLP_ELITE and rr.integers(4) < UFLP_PAIR:   # two members folded, both ways
-                        a, b = rr.choice(len(elite), 2, replace=False)
-                        folded(elite[a][1], elite[b][1], tried); folded(elite[b][1], elite[a][1], tried)
+            def relinked(a, b):   # the path from a toward b; its lowest state between them descended
+                _lib.pfa_uflp_load(h, a)
+                if _lib.pfa_uflp_relink(h, b.ctypes.data) >= 0:
+                    fb[1] += 1; took(*(yield from descended()))
+
+            def combined(a, b, va, vb):   # folded both ways, then relinked from the lower toward the higher
+                yield from folded(a, b); yield from folded(b, a)
+                yield from (relinked(a, b) if va <= vb else relinked(b, a))
+
+            def iteration():
+                if len(elite) == UFLP_ELITE and rr.integers(4) < UFLP_PAIR:   # two members combined
+                    (va, a), (vb, b) = (elite[j] for j in rr.choice(len(elite), 2, replace=False))
+                    yield from combined(a, b, va, vb)
+                else:
+                    if opened:   # sample greedy to the mean open count of the starts' local optima
+                        k = max(1, round(sum(opened) / len(opened)))
+                        _lib.pfa_uflp_greedy(h, k, int(np.ceil(np.log2(n / k))) if k < n else 1)
                     else:
                         _lib.pfa_uflp_random(h)
-                        _lib.pfa_uflp_descend(h, UFLP_FSTALL, UFLP_CAP); o = got(); tried.append(o)
-                        if elite and not over():
-                            g = elite[int(rr.integers(len(elite)))][1]
-                            folded(o[1], g, tried); folded(g, o[1], tried)
-                    for v, o in tried:
-                        offer(v, o); owns[i] = min(owns[i], v)
-                        if v < be:
-                            be, bx = v, o; fb[2] += 1
-                return be, bx, int(_lib.pfa_uflp_work(h) - w0)
+                    v, o = yield from descended(); opened.append(int(o.sum()))
+                    g = elite[int(rr.integers(len(elite)))] if elite else None
+                    took(v, o)
+                    if g is not None:
+                        yield from combined(o, g[1], v, g[0])
+
+            def go(e, x, rng, left):
+                w0, left = _lib.pfa_uflp_work(h), max(1, int(left))
+                now.update(w0=w0, left=left, be=e, bx=x); _lib.pfa_uflp_stop(h, w0 + left)   # each part ends at the slice's end, cut there
+                while not over():
+                    it[0] = it[0] or iteration()
+                    try:
+                        next(it[0])
+                    except StopIteration:
+                        it[0] = None
+                if now["bx"] is None:   # no local optimum yet: the cut descent's best stands for the lane
+                    now["be"], now["bx"] = got(); owns[i] = min(owns[i], now["be"])
+                return now["be"], now["bx"], int(_lib.pfa_uflp_work(h) - w0)
 
             return [_Move(go, cut=True, own=lambda: owns[i])]
 

@@ -477,7 +477,11 @@ and Werneck's swap term, 8n² bytes a walk for up to `LOOP_TABLE` walks. The mov
 tenure from `UFLP_TMIN` to `UFLP_TMAX`; `UFLP_SWAP = 0` gives flips alone. Walks run in lanes that never close
 (`UFLP_UNIT` passes over the cities' lists a nominal second). With `UFLP_KICK` (on) the second lane is a kick:
 `UFLP_KMIN` to `UFLP_KMAX` random moves from the best, then a descent until `UFLP_STALL` steps without a new best or
-`UFLP_CAP` steps.
+`UFLP_CAP` steps. With `UFLP_FOLD` (on) the first lane is the fold move: starts (the first random, later Resende
+and Werneck's sample greedy start at the mean open count of the earlier local optima) descended into an elite of
+`UFLP_ELITE` local optima, each combined with a member by the fold both ways and by their path relinking (imports);
+a descent cut at a slice's end goes on in the next. Each walk keeps every city's costs in its sorted list's order
+(4nm bytes), so its list walks read them in sequence.
 
 ### p-median
 
@@ -500,7 +504,8 @@ tabu search (tenure from `PMED_TMIN` to `PMED_TMAX`) from p random facilities, i
 `pfa.simd_path()` reports which one was built; `make -B ARCH_FLAGS="-mavx2 -mfma"` rebuilds for another target.
 Third-party notices are in `THIRD_PARTY.md`.
 
-`pfa.run(couplings, fields, sizes, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start, labels, factors)`
+`pfa.run(couplings, fields, sizes, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start, labels, factors,
+cpu_limit)`
 returns the lowest state found: ±1 spins (int8), or with `sizes`, `counts` or `labels` the value of each variable
 (int64).
 
@@ -520,6 +525,8 @@ returns the lowest state found: ±1 spins (int8), or with `sizes`, `counts` or `
   turns the tabu off. Rarely worth changing.
 - `start` (`None`): a state to begin from, in `run()`'s output form, not with `sizes`; the result is never above it.
 - `labels` (`None`) and `factors` (`None`): labels with low-rank terms (see Algorithm).
+- `cpu_limit` (0): with `counts` or `labels`, seconds of process CPU after which the run ends (with `counts` read
+  after each restart).
 
 `pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the
 variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(x, groups)` converts back.
@@ -904,7 +911,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
 | `SETCOVER_WSWAP` | 1 | the weighted exchange after the loop on kernels of unequal column costs |
 | `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |
-| `UFLP_SPARSE`, `UFLP_FOLD` | 1, 1 | the sparse swap scan; the fold lane (an elite of local optima folded) |
+| `UFLP_SPARSE`, `UFLP_FOLD` | 1, 1 | the sparse swap scan; the fold lane (elite local optima folded, relinked) |
 | `BINARY_SIGNS`, `BINARY_LANES` | 1, 1 | negative rows negated; fresh searches in lanes (off assignment structure) |
 | `BINARY_SCALE` | 1 | the objective's move score scaled by its cost change (off assignment structure) |
 | `BINARY_PARTITION` | 1 | a 0-1 program of "=" 1 rows over unit coefficients solved by `setpartition()` |

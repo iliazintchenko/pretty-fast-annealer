@@ -1,5 +1,6 @@
 // The uncapacitated facility location problem: n facilities with opening costs f, m cities, connection costs
-// c[i * m + j]; each city served by its cheapest open facility; the opening plus connection cost minimised.
+// c[i * m + j]; each city served by its cheapest open facility; the opening plus connection cost minimised. Each walk
+// keeps cs[j * n + k], city j's costs in its sorted list's order, so the list walks read costs in sequence.
 // The state: open[i]; per city its nearest and second-nearest open facility (i1, d1; i2, d2); per facility S[i]: for a
 // closed i, the sum over the cities of max(0, d1[j] - c_ij) (the saving if it opened); for an open i, the sum over its
 // cities (i1[j] = i) of d2[j] - d1[j] (the loss if it closed). A flip's change of cost is f_i - S[i] (open i) or
@@ -12,12 +13,13 @@
 // best non-tabu flip, or a tabu one that beats the walk's best (aspiration), ties uniform; the last open facility is
 // never closed; the flipped facility is tabu for a tenure uniform in [tmin, tmax] steps. With the swap on
 // (pfa_uflp_swapon), each step also scans every closed fi x open fr swap, its change of cost
-// f[fi] - f[fr] + S[fr] - S[fi] - X[fi * n + fr], and takes the best admissible move of both kinds; a swap opens fi,
+// f[fi] - f[fr] + S[fr] - S[fi] - X[fr * n + fi], and takes the best admissible move of both kinds; a swap opens fi,
 // closes fr and makes both tabu for one tenure. The first state: each facility open with probability 1/2 (at least
 // one). Counted work: facilities evaluated, cities visited, sorted-list entries walked.
-// The p-median (open costs 0, p open): the same state plus Resende and Werneck's extra X[fi * n + fr], the sum over
+// The p-median (open costs 0, p open): the same state plus Resende and Werneck's extra X[fr * n + fi], the sum over
 // the cities j with i1[j] = fr and c(fi, j) < d2[j] of d2[j] - max(c(fi, j), d1[j]), kept by uf_contribx when X is
-// allocated. A swap's change of cost, fi in and fr out, is -S[fi] + S[fr] - X[fi * n + fr], O(1). The move: a swap
+// allocated (row fr: a city's list walk and the sparse scan stay in one row). A swap's change of cost, fi in and fr
+// out, is -S[fi] + S[fr] - X[fr * n + fi], O(1). The move: a swap
 // tabu search (after Mladenovic, Moreno and Moreno-Vega) over every closed x open pair, from a uniformly random
 // p-subset.
 #include <stdint.h>
@@ -26,38 +28,39 @@
 #include "common.c"
 #define UF_BIG (1L << 40)
 typedef struct {
-    int n, m, tmin, tmax, nopen; const int *f, *c, *ord;
+    int n, m, tmin, tmax, nopen; const int *f, *c, *ord; int *cs;
     unsigned char *open, *bopen, *start; int *i1, *i2, *aff, *sl; long *d1, *d2, *S, *tabu, *X;
-    long cost, best, step, work, evals, stop; uint64_t rs; int sparse;
+    long cost, best, step, work, evals, stop, d0, dlast; uint64_t rs; int sparse, xheld;
 } Uf;
 // the fold move's work limit (pfa_uflp_stop): its descents end once the work reaches it (0: none)
 #define UF_STOPPED(u) ((u)->stop && (u)->work >= (u)->stop)
 static void uf_nearest(Uf *u, int j) {   // i1, d1, i2, d2 of city j from its sorted list
-    int a = -1, b = -1; const int *o = u->ord + (long)j * u->n;
-    for (int k = 0; k < u->n; k++) { int i = o[k]; u->work++; if (u->open[i]) { if (a < 0) a = i; else { b = i; break; } } }
-    u->i1[j] = a; u->d1[j] = u->c[(long)a * u->m + j];
-    if (b >= 0) { u->i2[j] = b; u->d2[j] = u->c[(long)b * u->m + j]; } else { u->i2[j] = -1; u->d2[j] = UF_BIG; }
+    int a = -1, b = -1, ka = 0, kb = 0; const int *o = u->ord + (long)j * u->n, *cs = u->cs + (long)j * u->n;
+    for (int k = 0; k < u->n; k++) { int i = o[k]; u->work++; if (u->open[i]) { if (a < 0) { a = i; ka = k; } else { b = i; kb = k; break; } } }
+    u->i1[j] = a; u->d1[j] = cs[ka];
+    if (b >= 0) { u->i2[j] = b; u->d2[j] = cs[kb]; } else { u->i2[j] = -1; u->d2[j] = UF_BIG; }
 }
 static void uf_contribx(Uf *u, int j, long sign) {   // the p-median's: city j's part of S and of X
-    long d1 = u->d1[j], d2 = u->d2[j]; int a = u->i1[j], n = u->n; const int *o = u->ord + (long)j * n;
+    long d1 = u->d1[j], d2 = u->d2[j]; int a = u->i1[j], n = u->n; const int *o = u->ord + (long)j * n, *cs = u->cs + (long)j * n;
     for (int k = 0; k < n; k++) {
-        int i = o[k]; long cij = u->c[(long)i * u->m + j]; u->work++; if (cij >= d2) break;
+        int i = o[k]; long cij = cs[k]; u->work++; if (cij >= d2) break;
         if (cij < d1) u->S[i] += sign * (d1 - cij);
-        u->X[(long)i * n + a] += sign * (d2 - (cij > d1 ? cij : d1));
+        u->X[(long)a * n + i] += sign * (d2 - (cij > d1 ? cij : d1));
     }
 }
 static void uf_contrib(Uf *u, int j, long sign) {   // city j's part of S, added (1) or taken out (-1)
-    long d1 = u->d1[j]; const int *o = u->ord + (long)j * u->n;
+    long d1 = u->d1[j]; const int *o = u->ord + (long)j * u->n, *cs = u->cs + (long)j * u->n;
     u->S[u->i1[j]] += sign * (u->d2[j] - d1);
     if (u->X) { uf_contribx(u, j, sign); return; }
-    for (int k = 0; k < u->n; k++) { int i = o[k]; long cij = u->c[(long)i * u->m + j]; u->work++; if (cij >= d1) break; u->S[i] += sign * (d1 - cij); }
+    for (int k = 0; k < u->n; k++) { int i = o[k]; long cij = cs[k]; u->work++; if (cij >= d1) break; u->S[i] += sign * (d1 - cij); }
 }
 static void uf_load(Uf *u, const unsigned char *open) {   // the whole state from an open set (at least one open)
+    if (u->X && u->xheld) for (int j = 0; j < u->m; j++) uf_contrib(u, j, -1);   // X back to zero: only the cities' parts are nonzero
     u->nopen = 0; u->cost = 0;
     for (int i = 0; i < u->n; i++) { u->open[i] = open[i]; u->nopen += open[i]; u->S[i] = 0; if (open[i]) u->cost += u->f[i]; }
     if (!u->nopen) abort();
-    if (u->X) memset(u->X, 0, sizeof(long) * (size_t)u->n * u->n);
     for (int j = 0; j < u->m; j++) { uf_nearest(u, j); u->cost += u->d1[j]; uf_contrib(u, j, 1); }
+    u->xheld = u->X != NULL;
 }
 static long uf_delta(Uf *u, int a) { return u->open[a] ? u->S[a] - u->f[a] : u->f[a] - u->S[a]; }
 static void uf_flip(Uf *u, int a) {
@@ -78,13 +81,15 @@ static void uf_random(Uf *u) {   // each facility open with probability 1/2, at 
 void *pfa_uflp_new(int n, int m, const int *f, const int *c, const int *ord, uint64_t seed, int tmin, int tmax) {
     Uf *u = calloc(1, sizeof(Uf));
     u->n = n; u->m = m; u->f = f; u->c = c; u->ord = ord; u->tmin = tmin; u->tmax = tmax;
+    u->cs = malloc(sizeof(int) * (size_t)n * m);   // city j's costs in its list's order: the list walks read them in sequence
+    for (long j = 0; j < m; j++) for (long k = 0; k < n; k++) u->cs[j * n + k] = c[(long)ord[j * n + k] * m + j];
     u->rs = seed * 0x9E3779B97F4A7C15ULL + 3; if (!u->rs) u->rs = 1;
     u->open = calloc(n, 1); u->bopen = calloc(n, 1); u->start = calloc(n, 1); u->i1 = malloc(sizeof(int) * m); u->i2 = malloc(sizeof(int) * m); u->aff = malloc(sizeof(int) * m);
     u->d1 = malloc(sizeof(long) * m); u->d2 = malloc(sizeof(long) * m); u->S = calloc(n, sizeof(long)); u->tabu = calloc(n, sizeof(long));
     uf_random(u); u->best = u->cost; memcpy(u->bopen, u->open, n);
     return u;
 }
-void pfa_uflp_free(void *h) { Uf *u = h; free(u->open); free(u->bopen); free(u->start); free(u->i1); free(u->i2); free(u->aff); free(u->d1); free(u->d2); free(u->S); free(u->tabu); free(u->X); free(u->sl); free(u); }
+void pfa_uflp_free(void *h) { Uf *u = h; free(u->cs); free(u->open); free(u->bopen); free(u->start); free(u->i1); free(u->i2); free(u->aff); free(u->d1); free(u->d2); free(u->S); free(u->tabu); free(u->X); free(u->sl); free(u); }
 long pfa_uflp_work(void *h) { return ((Uf *)h)->work; }
 long pfa_uflp_cost(void *h) { return ((Uf *)h)->cost; }
 long pfa_uflp_best(void *h, unsigned char *out) { Uf *u = h; if (out) memcpy(out, u->bopen, u->n); return u->best; }
@@ -92,7 +97,7 @@ void pfa_uflp_state(void *h, unsigned char *open, long *S) { Uf *u = h; memcpy(o
 void pfa_uflp_books(void *h, long *out) { Uf *u = h; out[0] = u->step; out[1] = u->evals; out[2] = u->work; out[3] = u->nopen; }
 int pfa_uflp_flip(void *h, int a) { Uf *u = h; if (u->open[a] && u->nopen == 1) return 0; uf_flip(u, a); return 1; }   // refused (0): the last open one
 // A swap's change of cost, fi in and fr out: the p-median's swap term plus the opening-cost difference.
-static long uf_sdelta(Uf *u, int fi, int fr) { return (long)u->f[fi] - u->f[fr] + u->S[fr] - u->S[fi] - u->X[(long)fi * u->n + fr]; }
+static long uf_sdelta(Uf *u, int fi, int fr) { return (long)u->f[fi] - u->f[fr] + u->S[fr] - u->S[fi] - u->X[(long)fr * u->n + fi]; }
 void pfa_uflp_swapon(void *h) {   // X allocated and the state reloaded from the current open set (no random draw)
     Uf *u = h; if (u->X) return;
     u->X = calloc((size_t)u->n * u->n, sizeof(long)); u->sl = malloc(sizeof(int) * 2 * (size_t)u->n);
@@ -131,11 +136,11 @@ long pfa_uflp_slice(void *h, long left) {
             if (iA >= 0 && iB >= 0) UF_CAND(iA, iB, bA + bB, 1);
             if (jA >= 0 && jB >= 0 && (jA != iA || jB != iB)) UF_CAND(jA, jB, gA + gB, u->cost + gA + gB < u->best);
             for (int j = 0; j < u->m; j++) {
-                int fr = u->i1[j]; long d2 = u->d2[j]; const int *o = u->ord + (long)j * n;
+                int fr = u->i1[j]; long d2 = u->d2[j]; const int *o = u->ord + (long)j * n, *cs = u->cs + (long)j * n;
                 int tr = u->tabu[fr] > u->step;
                 for (int k = 0; k < n; k++) {
                     int fi = o[k]; u->work++;
-                    if (u->c[(long)fi * u->m + j] >= d2) break;
+                    if (cs[k] >= d2) break;
                     if (u->open[fi]) continue;
                     long d = uf_sdelta(u, fi, fr); u->evals++;
                     UF_CAND(fi, fr, d, !((tr || u->tabu[fi] > u->step) && u->cost + d >= u->best));
@@ -176,10 +181,13 @@ void *pfa_pmed_new(int n, int m, const int *f, const int *c, const int *ord, uin
     free(ix); uf_load(u, u->start); u->best = u->cost; memcpy(u->bopen, u->open, n);
     return u;
 }
-void pfa_pmed_state(void *h, unsigned char *open, long *S, long *X) { Uf *u = h; pfa_uflp_state(h, open, S); memcpy(X, u->X, sizeof(long) * (size_t)u->n * u->n); }
+void pfa_pmed_state(void *h, unsigned char *open, long *S, long *X) {   // X out as X[fi * n + fr]
+    Uf *u = h; int n = u->n; pfa_uflp_state(h, open, S);
+    for (long a = 0; a < n; a++) for (long b = 0; b < n; b++) X[a * n + b] = u->X[b * n + a];
+}
 int pfa_pmed_swap(void *h, int fi, int fr, long *delta) {   // fi in, fr out; refused (0) unless fi is closed and fr open
     Uf *u = h; if (u->open[fi] || !u->open[fr]) return 0;
-    *delta = u->S[fr] - u->S[fi] - u->X[(long)fi * u->n + fr]; uf_flip(u, fi); uf_flip(u, fr); return 1;
+    *delta = u->S[fr] - u->S[fi] - u->X[(long)fr * u->n + fi]; uf_flip(u, fi); uf_flip(u, fr); return 1;
 }
 // Swap tabu steps until the counted work has grown by `left` (at least one whole step); returns the walk's best cost.
 // Each step takes the best admissible pair (with none admissible, the best pair); both facilities become tabu.
@@ -190,9 +198,9 @@ long pfa_pmed_slice(void *h, long left) {
         int bi = -1, br = -1, ties = 0; long bd = 0;
         for (int all = 0; all < 2 && bi < 0; all++)   // the second pass, tabu ignored, only when no pair was admissible
             for (int a = 0; a < nc; a++) {
-                int fi = cl[a]; const long *x = u->X + (long)fi * n; long g = u->S[fi]; int ti = !all && u->tabu[fi] > u->step;
+                int fi = cl[a]; const long *x = u->X + fi; long g = u->S[fi]; int ti = !all && u->tabu[fi] > u->step;
                 for (int b = 0; b < no; b++) {
-                    int fr = op[b]; long d = u->S[fr] - g - x[fr]; u->evals++; u->work++;
+                    int fr = op[b]; long d = u->S[fr] - g - x[(long)fr * n]; u->evals++; u->work++;
                     if ((ti || (!all && u->tabu[fr] > u->step)) && u->cost + d >= u->best) continue;   // tabu, unless it beats the walk's best
                     if (bi < 0 || d < bd) { bi = fi; br = fr; bd = d; ties = 1; } else if (d == bd && rng_mod(&u->rs, ++ties) == 0) { bi = fi; br = fr; }
                 }
@@ -222,12 +230,15 @@ int pfa_uflp_kick(void *h, int kmin, int kmax) {
     u->best = u->cost; memcpy(u->bopen, u->open, n); return len;
 }
 // The descent: the tabu walk's steps from the loaded state, its tabu cleared, until `stall` steps in a row have not
-// lowered the walk's best or `cap` steps; the best returned.
+// lowered the walk's best or `cap` steps; the best returned. pfa_uflp_resume goes on with a descent the work limit cut.
+long pfa_uflp_resume(void *h, int stall, int cap) {
+    Uf *u = h;
+    while (u->step - u->dlast < stall && u->step - u->d0 < cap && !UF_STOPPED(u)) { long b = u->best; pfa_uflp_slice(h, 1); if (u->best < b) u->dlast = u->step; }
+    return u->best;
+}
 long pfa_uflp_descend(void *h, int stall, int cap) {
-    Uf *u = h; memset(u->tabu, 0, sizeof(long) * u->n);
-    long s0 = u->step, last = u->step, b = u->best;
-    while (u->step - last < stall && u->step - s0 < cap && !UF_STOPPED(u)) { long nb = pfa_uflp_slice(h, 1); if (nb < b) { b = nb; last = u->step; } }
-    return b;
+    Uf *u = h; memset(u->tabu, 0, sizeof(long) * u->n); u->d0 = u->dlast = u->step;
+    return pfa_uflp_resume(h, stall, cap);
 }
 void pfa_uflp_stop(void *h, long until) { ((Uf *)h)->stop = until; }
 // The fold (fold_one.c) of locate: the loaded state a takes from the open set b every group of differing facilities
@@ -255,12 +266,12 @@ long pfa_uflp_fold(void *h, const unsigned char *b, int *ng, int *nt) {
     for (int pass = 0; pass < 2; pass++) {   // the cities' differing near facilities, counted then listed
         long k = 0;
         for (int j = 0; j < m; j++) {
-            const int *o = u->ord + (long)j * n; long M = u->d1[j];
-            if (!pass) for (int q = 0; q < n; q++) { int i = o[q]; u->work++; if (b[i]) { X.db[j] = u->c[(long)i * m + j]; break; } }
+            const int *o = u->ord + (long)j * n, *cs = u->cs + (long)j * n; long M = u->d1[j];
+            if (!pass) for (int q = 0; q < n; q++) { int i = o[q]; u->work++; if (b[i]) { X.db[j] = cs[q]; break; } }
             if (X.db[j] > M) M = X.db[j];
             X.cp[j] = (int)k;
             for (int q = 0; q < n; q++) {
-                int i = o[q]; u->work++; if (u->c[(long)i * m + j] > M) break;
+                int i = o[q]; u->work++; if (cs[q] > M) break;
                 if (u->open[i] != b[i]) { if (pass) { X.cv[k] = i; X.vc[X.vp[i]++] = j; } else X.vp[i + 1]++; k++; }
             }
         }
@@ -284,3 +295,48 @@ long pfa_uflp_fold(void *h, const unsigned char *b, int *ng, int *nt) {
 }
 // A fresh random open set (each facility open with probability 1/2), loaded and made the walk's best, tabu cleared.
 void pfa_uflp_random(void *h) { Uf *u = h; uf_random(u); u->best = u->cost; memcpy(u->bopen, u->open, u->n); memset(u->tabu, 0, sizeof(long) * u->n); }
+// Resende and Werneck's sample greedy start: from none open, each round draws s closed facilities at random and opens
+// the one that lowers the cost most (the first: the least opening plus serving cost), until k are open; loaded and
+// made the walk's best, tabu cleared. Counted work: m a facility evaluated or opened.
+void pfa_uflp_greedy(void *h, int k, int s) {
+    Uf *u = h; int n = u->n, m = u->m, nc = n, *cand = malloc(sizeof(int) * n); long *d = malloc(sizeof(long) * m);
+    for (int i = 0; i < n; i++) { cand[i] = i; u->start[i] = 0; }
+    for (int j = 0; j < m; j++) d[j] = UF_BIG;
+    for (int first = 1; nc > n - k; first = 0) {
+        int q = s < nc ? s : nc, bt = -1; long bg = 0;
+        for (int t = 0; t < q; t++) {
+            int r = t + rng_mod(&u->rs, nc - t), i = cand[r]; cand[r] = cand[t]; cand[t] = i;
+            const int *ci = u->c + (long)i * m; long g = -(long)u->f[i]; u->work += m;
+            if (first) for (int j = 0; j < m; j++) g -= ci[j];
+            else for (int j = 0; j < m; j++) if (ci[j] < d[j]) g += d[j] - ci[j];
+            if (bt < 0 || g > bg) { bt = t; bg = g; }
+        }
+        int i = cand[bt]; const int *ci = u->c + (long)i * m; u->start[i] = 1; u->work += m;
+        for (int j = 0; j < m; j++) if (ci[j] < d[j]) d[j] = ci[j];
+        cand[bt] = cand[--nc];
+    }
+    free(cand); free(d);
+    uf_load(u, u->start); u->best = u->cost; memcpy(u->bopen, u->open, n); memset(u->tabu, 0, sizeof(long) * n);
+}
+// Path relinking (Resende and Werneck's, an import): the loaded state walks toward the open set b, each step the
+// lowest-cost move that brings it closer (opening a facility b opens, closing one b closes, or a swap of one of each;
+// never the last open one closed), until one move from b; the lowest state strictly between is loaded and made the
+// walk's best, tabu cleared. Needs the swap on. Returns its cost, or -1 (the state unchanged) when a and b are under
+// two moves apart. Counted work: moves evaluated, and the flips' own.
+long pfa_uflp_relink(void *h, const unsigned char *b) {
+    Uf *u = h; int n = u->n, *in = u->sl, *out = u->sl + n, ni = 0, no = 0; long bc = -1;
+    if (!u->X) abort();
+    for (int i = 0; i < n; i++) { if (b[i] && !u->open[i]) in[ni++] = i; else if (!b[i] && u->open[i]) out[no++] = i; }
+    while (ni + no > 2 || (ni + no == 2 && (ni == 0 || no == 0))) {   // a single move (flip or swap) would reach b
+        int bi = -1, br = -1; long bd = 0;
+        for (int a = 0; a < ni; a++) { long d = (long)u->f[in[a]] - u->S[in[a]]; u->work++; if (bi < 0 && br < 0 || d < bd) { bi = a; br = -1; bd = d; } }
+        if (u->nopen > 1) for (int r = 0; r < no; r++) { long d = u->S[out[r]] - u->f[out[r]]; u->work++; if (bi < 0 && br < 0 || d < bd) { bi = -1; br = r; bd = d; } }
+        for (int a = 0; a < ni; a++) for (int r = 0; r < no; r++) { long d = uf_sdelta(u, in[a], out[r]); u->work++; if (d < bd) { bi = a; br = r; bd = d; } }
+        if (bi >= 0) { uf_flip(u, in[bi]); in[bi] = in[--ni]; }
+        if (br >= 0) { uf_flip(u, out[br]); out[br] = out[--no]; }
+        if (bc < 0 || u->cost < bc) { bc = u->cost; memcpy(u->start, u->open, n); }
+    }
+    if (bc < 0) return -1;
+    uf_load(u, u->start); u->best = u->cost; memcpy(u->bopen, u->open, n); memset(u->tabu, 0, sizeof(long) * n);
+    return bc;
+}
