@@ -221,7 +221,6 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 #define RO_BPB 0.9
 #define RO_BPF 8
 #define RO_BPL 0.5
-#define RO_BPS 10       // the whole horizon's branch-and-price ends this many nodes after its last new best
 #define RO_CGNO (1L << 40)   // a forbidden succession into the days after a window
 #define RO_CGOPS 8      // the paths' and the LP's counted operations in a unit of the walk's work
 #define RO_CGK 92       // the whole master's and its dive's work in units of N^2 times one row's path, the windows'
@@ -565,7 +564,7 @@ static int ro_bp_push(RoCG *G, int64_t (*stk)[5], int *sp, int *chl, int nch, in
     return nch;
 }
 
-// the master over window [a, e) and its dive (bp > 0: its branch-and-price, ended bp nodes after its last new best)
+// the master over window [a, e) and its dive (bp: its branch-and-price, on until limw)
 // within limw of the counted operations: X holds each nurse's days before a, the walk's state her days of the window
 // (her first column) and after it; nurses with fr[n] == 0 keep their first column fixed (fr NULL: all free); each
 // nurse's column into G->fix (branch-and-price: of the best roster found below her first columns' cost, else her first)
@@ -607,7 +606,7 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
         if (fr && !fr[n]) G->fix[n] = G->nc - 1; else { G->fix[n] = -1; nfree++; }
     }
     ro_cg_lp(G, limw - G->ops);
-    int root = 1, stab = 0, sp = 0, found = 0, nch = 0, nodes = 0, last = 0, *bfix = bp ? malloc(sizeof(int) * N) : NULL, *chl = bp ? malloc(sizeof(int) * N) : NULL;
+    int root = 1, stab = 0, sp = 0, found = 0, nch = 0, *bfix = bp ? malloc(sizeof(int) * N) : NULL, *chl = bp ? malloc(sizeof(int) * N) : NULL;
     // the branchings: nurse, day, her mask before, the other side's mask, whether that side was taken
     int64_t (*stk)[5] = bp ? malloc(sizeof(int64_t[5]) * ((long)N * (e - a) * (1 + SK) + 1)) : NULL;
     double Lb = -HUGE_VAL, Ln = -HUGE_VAL, cut = HUGE_VAL;
@@ -665,7 +664,7 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
             for (int n = 0; n < N; n++) if (G->fix[n] < 0 && val[n] <= 1 - 1e-6) integ = 0;
             int prune = Ln >= cut || RO_CG_USED >= limw;
             if (!prune && integ) {
-                if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = top[n]; cut = zl - RO_BPD; found = 1; last = nodes; }
+                if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = top[n]; cut = zl - RO_BPD; found = 1; }
                 prune = 1;
             }
             // the (nurse, day, class) of largest fractional value; on the whole horizon, when every class is whole, the
@@ -719,7 +718,7 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
                 }
                 if (nch == 0) break;
             }
-            if (nch == 0 || RO_CG_USED >= limw || (found && ++nodes - last > bp)) break;
+            if (nch == 0 || RO_CG_USED >= limw) break;
             ro_cg_lp(G, limw - G->ops);
             continue;
         }
@@ -753,7 +752,7 @@ void pfa_ro_cg(void *h, long left, int C) {
     for (int a = 0; a < D; a += C) {
         int e = a + Lw < D ? a + Lw : D, nw = 1;
         for (int b = a + C; b + Lw - C < D; b += C) nw++;   // windows from this one on
-        ro_cg_win(G, X, a, e, NULL, C == D ? RO_BPS : 0, G->ops + (lim - G->ops) / nw);
+        ro_cg_win(G, X, a, e, NULL, C == D, G->ops + (lim - G->ops) / nw);
         int b = e == D ? D : a + C;
         for (int n = 0; n < N; n++) memcpy(X + (long)n * D + a, G->cx + (long)G->fix[n] * D + a, sizeof(int) * (b - a));
         if (b == D) break;
@@ -791,7 +790,7 @@ void pfa_ro_lns(void *h, const int *x, long left, long round) {
         for (int i = 0; i < k - 1 && i < c; i++) { int j = i + rng_below(&S->c.rng, c - i), t = ord[i]; ord[i] = ord[j]; ord[j] = t; fr[ord[i]] = 1; }
         int64_t u0 = G->ops;
         int a = rng_below(&S->c.rng, D - Lw + 1);
-        ro_cg_win(G, S->x, a, a + Lw, fr, INT_MAX, u0 + rd < lim ? u0 + rd : lim);
+        ro_cg_win(G, S->x, a, a + Lw, fr, 1, u0 + rd < lim ? u0 + rd : lim);
         long e0 = ro_energy(S);
         for (int n = 0; n < N; n++) if (fr[n]) {   // the columns' days of the window
             memcpy(old + (long)n * D, S->x + (long)n * D, sizeof(int) * D);
