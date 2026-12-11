@@ -6062,6 +6062,8 @@ PAIR_FRESH = 1          # pdptw(): 1: a pair put back opens a new route only whe
 PAIR_SHUT = 1           # pdptw(): 1: route elimination's descent moves no pair to an empty route
 PAIR_KEEP = 1           # pdptw(): 1: the ruin of a member of the infeasible pool opens no route (its fleet kept)
 PAIR_VC = 5.0           # pdptw(): the descent's cost of a route in use, in units of the longest distance
+PAIR_REGRET = 4         # pdptw(): a child's pairs put back by regret-k, k drawn from 1 .. PAIR_REGRET (1: in a drawn order)
+PAIR_EJECT = (30, 0.02) # pdptw(): route elimination's ejection search: steps without progress, share of pairs moved per step
 
 
 def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndarray, windows: np.ndarray | None = None,
@@ -6074,8 +6076,10 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     fewest routes first, then the least total length (Euclidean; the travel time the distance). route()'s machinery
     (route_pairs.c): a descent that moves a pair to its best two places in a route and exchanges route tails at cuts
     no pair spans, priced in O(1) per place by time-window and load segments; the loop's pool, penalties and group fold;
-    children by route exchange and by a member's ruin, missing pairs put back at their best places, and route
-    elimination as the second move; the descent charges a route in use (PAIR_VC). num_steps is the budget in restarts.
+    children by route exchange and by a member's ruin, missing pairs put back at their best places in a drawn order or
+    by regret-k (Ropke-Pisinger's; PAIR_REGRET), and route elimination as the second move, its route's pairs placed by
+    ejection search (Nagata-Braysy's; PAIR_EJECT); the descent charges a route in use (PAIR_VC). num_steps is the budget
+    in restarts.
     Returns the routes as lists of indices into points.
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
@@ -6114,7 +6118,7 @@ class _Pairs(_Routes):
         self.sib[pairs[:, 1] - 1] = -pairs[:, 0]
         self.fixed = float(2 * (nc + 1) * self.D.max() + 1.0)
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, self.par[2], ROUTE_DIVERSE, PAIR_SREX, 0, PAIR_RUIN[0], PAIR_RUIN[1],
-                             PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max()], dtype=np.float64)
+                             PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max(), PAIR_REGRET, PAIR_EJECT[0], PAIR_EJECT[1]], dtype=np.float64)
 
     def loop(self, restarts, rng, elim=False):
         self.par[5] = float(elim)

@@ -668,7 +668,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   the same penalty, and the split of a giant tour keeps the windows.
 - `pfa.pdptw(points, demands, capacity, pairs, windows, num_steps, seed)`: routes for pickup and delivery with time
   windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then distance. Pairs
-  move to their best two places by time-window and load segments; route elimination and `route()`'s loop and pool.
+  move to their best two places by time-window and load segments; ruined pairs put back by regret-k (Ropke-Pisinger),
+  route elimination by ejection search (Nagata-Bräysy; both imports) and `route()`'s loop and pool.
 - `pfa.carp(edges, demands, capacity, depot, num_steps, seed)`: routes as lists of (from, to) node pairs, the required
   edges in service order and direction, for `edges` (E × 3: end, end, cost) and a demand per edge (> 0: required);
   the number of routes is free. `num_steps` is restarts.
