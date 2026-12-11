@@ -11982,7 +11982,7 @@ BINARY_COVER = 1        # 1: a 0-1 program whose every row is ">=" 1 over unit c
                         # covering: solved by setcover(); 0: Local-MIP's search
 BINARY_TREE = 256       # > 0: a 0-1 program of at most this many variables is first searched depth first with bound propagation
 BINARY_TREE_SHARE = 0.125   # for this share of the run (num_steps, cpu_limit); an exhausted search ends the run with its optimum
-BINARY_LPTREE = 0.05    # > 0: an integer program off assignment structure (no Q, at most BINARY_LPTREE_ROWS rows) first runs the LP tree
+BINARY_LPTREE = 0.05    # > 0: an integer program off assignment structure (no Q) first runs the LP tree
                         # (mipt.c) past this share of the run while its last point came in the first half of its time, at most
                         # BINARY_LPTREE_CAP of the run; the search follows from the zero start, the better point kept
 BINARY_LPTREE_CAP = 0.5
@@ -11992,7 +11992,6 @@ BINARY_RINS_FREE = 0.8  # with a probability scaled by this after a round that s
 BINARY_RENS = 0.1       # > 0: with a point from the LP tree, this share of what it leaves goes to RENS below it (mipt.c)
 BINARY_PROBE = 0.1      # > 0: with a point from the LP tree, the walk ends past this share of the run (from its start) while it
                         # holds no point below the tree's; the rest of the run goes to the rounds below the best
-BINARY_LPTREE_ROWS = 3000
 BINARY_RINS_CUTS = 20   # rounds of cuts at the root of each round's tree (mipt.c: Gomory's from the tableau, c-MIR and flow
                         # covers on the rows and their aggregates, lifted knapsack covers, implied bounds from probing)
 BINARY_LPTREE_UNIT = 4.0   # the tree's counted work per unit of the search's
@@ -12055,7 +12054,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     (a row's activity range fixes the free variables it allows one value; the objective a row below the best) for
     BINARY_TREE_SHARE of the run; an exhausted search returns its optimum (books "path" "tree", the bound the cost) or no
     point, else the search follows and the better point is returned (books "tree": (exhausted, counted work)).
-    With BINARY_LPTREE an integer program (a variable outside 0-1 or continuous; no Q; at most BINARY_LPTREE_ROWS rows) first
+    With BINARY_LPTREE an integer program (a variable outside 0-1 or continuous; no Q) first
     runs the LP tree (mipt.c: the program presolved (activity bounds, with a row's terms on the members of an exactly-one
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
     and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
@@ -12063,14 +12062,16 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     pseudocost branching (in a tree given no point, reliability branching from its first point on: strong branching by
     a few dual simplex pivots until the pseudocosts hold enough samples; SCIP's, an import), plunges, the other child on
     a best-bound heap) past
-    BINARY_LPTREE of the run while its last point came in the first half of its time, at most BINARY_LPTREE_CAP; exhausted,
+    BINARY_LPTREE of the run while its last point came in the first half of its time, at most BINARY_LPTREE_CAP (its
+    root's LP at most BINARY_LPTREE; unsolved by then, the walk takes the run); exhausted,
     it ends the run (books "path" "lptree", the bound the optimum when the costs are integers), else, when it holds a point,
     BINARY_RENS of what it leaves goes to RENS below that point (the integers integral at the root LP's point fixed with
     propagation, the presolved program searched under them, then under half of them each time it is searched through;
     HiGHS's, an import; books "rens": nodes, its point's cost or None), then the walk follows and the better point is kept
-    (books "lptree": exhausted, nodes, pivots, the root LP's value, the CPU at its last point). The walk ends at 1 -
-    BINARY_RINS of the run once it holds a point, or, given the tree's point, past BINARY_PROBE of the run from its
-    start while it holds none below it (books "probed"; the rest of the run then goes to the rounds); the rest goes to
+    (books "lptree": exhausted, nodes, pivots, the root LP's value, the CPU at its last point). After a tree that branched
+    past its root, the walk ends at 1 - BINARY_RINS of the run once it holds a point, or, given the tree's point, past
+    BINARY_PROBE of the run from its start while it holds none below it (books "probed"; the rest of the run then goes
+    to the rounds); the rest goes to
     rounds of the tree below the best with each integer the best shares with the root LP fixed with probability f (1
     at first, times BINARY_RINS_FREE after a round that searches its neighbourhood through, divided by it after one
     that runs out), each at most 1/BINARY_RINS_ROUNDS of that share, its root first cut by BINARY_RINS_CUTS rounds of
@@ -12150,8 +12151,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 books.update(path="tree", work=work)
             return (None, None, None) if tree is None else (*tree, tree[0] if done else None)
         num_steps = max(1, num_steps - work)
-    share = BINARY_LPTREE if BINARY_LPTREE > 0 and not problem.binary and not problem.scope and problem.Q is None \
-        and 0 < problem.m <= BINARY_LPTREE_ROWS else 0.0
+    share = BINARY_LPTREE if BINARY_LPTREE > 0 and not problem.binary and not problem.scope and problem.Q is None and problem.m > 0 else 0.0
     lp = None
     if share:
         left = cpu_limit - (time.process_time() - t0)
@@ -12173,7 +12173,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             num_steps = max(1, int(num_steps - ren[3] / BINARY_LPTREE_UNIT))
             if ren[0] is not None:
                 lp = ren[:2] + lp[2:]
-    rins = BINARY_RINS if lp is not None and lp[4] is not None else 0.0
+    rins = BINARY_RINS if lp is not None and lp[4] is not None and lp[2]["nodes"] > 1 else 0.0   # the rounds follow a tree that branched
     probe = None   # the walk's probation against the tree's point: (its value, counted work, CPU second)
     if rins and lp[0] is not None and BINARY_PROBE > 0:
         probe = (lp[0], BINARY_PROBE * num_steps if cpu_limit == 0 else 0,

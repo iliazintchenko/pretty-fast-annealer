@@ -1585,7 +1585,8 @@ static int mt_rens(Mtree *T, int *fix, clock_t end) {
 // n variables of costs `cost` in [lo, up] (isint: integer), m rows rlo <= a x <= rup (CSR rb, rc, rv); the best
 // known point (best its cost, +inf: none; x0 the point, read for the plunges' direction) given. Runs until wlim of
 // counted work (entries read and written) or secs of CPU (0: no limit), or the tree is exhausted, or it has run past
-// wpat of work (spat of CPU, when > 0) and twice the work (CPU) at which it found its last point. delta: a point must be
+// wpat of work (spat of CPU, when > 0) and twice the work (CPU) at which it found its last point, or its root's LP has
+// run past that patience. delta: a point must be
 // this much below the best. The root first takes up to `rounds` rounds of cuts (mt_cuts) until MT_STALL rounds in a row
 // leave its LP's value where it was, in at most MT_CUTTIME of the time and the work; each round drops the cuts slack at
 // the LP's point. Below a known best, the cuts are kept only when they close MT_CLOSE of the gap between the LP's value
@@ -1666,7 +1667,11 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         clock_t now = clock();
         if ((end && now > end) || (wlim && L->work > wlim)) break;
         if (!root && ((spat > 0 && now - c0 > 2 * (cpt - c0) && now - c0 > (clock_t)(spat * CLOCKS_PER_SEC)) || (wpat && L->work > 2 * wpt && L->work > wpat))) break;
-        int st = ok ? mt_lp(T, end, &z) : 2;
+        int64_t wl = L->wlim;
+        clock_t rend = c0 + (clock_t)(spat * CLOCKS_PER_SEC), lend = root && spat > 0 && (!end || rend < end) ? rend : end;
+        if (root && wpat && (!wl || wpat < wl)) L->wlim = wpat;
+        int st = ok ? mt_lp(T, lend, &z) : 2;
+        L->wlim = wl;
         lost |= st == -1;
         if (root) {
             root = 0;
