@@ -5,7 +5,8 @@
 // an item's position only until such a pair stops it. Vertices may carry a weight (twins merged): a pair costs the
 // product of the weights times c; small instances hold every pair's c in a table. perm.c's kernel (acceptance, fold,
 // take) on top; the kick shuffles a block of consecutive items (or moves d items each at most R positions), then a
-// descent from a queue of the items whose neighbourhood in the order changed. pfa_ocm_*().
+// descent from a queue of the items whose neighbourhood in the order changed or that a move passed over; a result is
+// kept when not above the current (CIMAT's acceptance, an import). pfa_ocm_*().
 #include <stdlib.h>
 #include <limits.h>
 #include <string.h>
@@ -145,8 +146,8 @@ static void ocm_push(Ocm *O, int *head, int *len, int x) {
     (*len)++;
 }
 
-// the descent from the queue until it empties or the work reaches until: an item that moves lower goes back in, with its
-// old and new neighbours in the order
+// the descent from the queue until it empties or the work reaches until: an item that moves lower goes back in, with the
+// items it passed over (their pair with it turned) and its old and new neighbours in the order
 static void ocm_descend(Ocm *O, int *seq, long *c, int *qh, int *ql, long until) {
     int n = O->P.n, *where = O->where, head = *qh, len = *ql;
     while (len && O->P.work < until) {
@@ -164,6 +165,7 @@ static void ocm_descend(Ocm *O, int *seq, long *c, int *qh, int *ql, long until)
         for (int j = lo; j <= hi; j++) where[seq[j]] = j;
         if (dl == 0) continue;   // a move across a plateau: nothing queued
         ocm_push(O, &head, &len, x);
+        for (int j = lo; j <= hi; j++) ocm_push(O, &head, &len, seq[j]);
         int nb[4] = {at - 1, at, to - 1, to + 1};
         for (int r = 0; r < 4; r++) if (nb[r] >= 0 && nb[r] < n && seq[nb[r]] != x) ocm_push(O, &head, &len, seq[nb[r]]);
     }
@@ -184,7 +186,7 @@ void pfa_ocm_matrix(int n, const int *st, const int *adj, int *cx) {
 // a walk from the given order and the descent over every item; the kick moves d items each at most R positions, or with
 // block > 1 shuffles that many consecutive items; cx (or NULL) the pair costs from pfa_ocm_matrix
 void *pfa_ocm_new(int n, int nfix, const int *st, const int *adj, const long *w, const int *cx, const int *order, uint64_t seed,
-                  int d, int R, int block, double Tp, int ties, double cut, int win) {
+                  int d, int R, int block, int ties, double cut, int win) {
     Ocm *O = calloc(1, sizeof(Ocm));
     Perm *P = &O->P;
     perm_init(P, n, d, seed);
@@ -193,13 +195,8 @@ void *pfa_ocm_new(int n, int nfix, const int *st, const int *adj, const long *w,
     O->fen = malloc(sizeof(long) * (nfix + 1));
     O->where = malloc(sizeof(int) * n); O->queue = malloc(sizeof(int) * n); O->inq = calloc(n, sizeof(int));
     memcpy(P->cur, order, sizeof(int) * n);
-    double mean = 0;
     long xv, vx;
-    for (int j = 0; j + 1 < n; j++) {   // the temperature: Tp x the mean |c(x, v) - c(v, x)| of neighbours in the order
-        ocm_pair(O, order[j], order[j + 1], &xv, &vx);
-        mean += (double)labs(xv - vx) * w[order[j]] * w[order[j + 1]];
-    }
-    P->T = Tp * (mean / (n > 1 ? n - 1 : 1) + 1e-9);
+    P->T = 0;   // perm_accept at temperature 0: a result not above the current
     if (cut > 0 && n > 1) {   // the scans' cut: cut x the median |c(x, v) - c(v, x)| of 1023 random pairs
         long sm[1023];
         for (int r = 0; r < 1023; r++) {

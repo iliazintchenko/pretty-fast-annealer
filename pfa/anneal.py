@@ -555,7 +555,7 @@ _bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I], _V
 _bind("mcs", ("new", [_I, _I, ctypes.c_void_p, ctypes.c_void_p, _i32, _i32, ctypes.c_uint64], _V), *_WALK,
       ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # one-sided crossing minimisation (ocm.c on perm.c): a walk of the windowed insertion descent, local kicks and folds
-_bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _D, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
+_bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("count", [_I, _I, _i32, _i32, _i32], _L))
 # minimum dominating set (dom.c): the exchange on setcover()'s kernel as a walk of the loop
 _bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64, ctypes.c_double], _V), *_WALK, ("best", [_V, _V], _L),
@@ -8705,7 +8705,6 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
 OCM_D = 4               # the kick's size: items moved
 OCM_R = 8               # the kick's reach: an item moves at most OCM_R positions
 OCM_BLOCK = 60          # > 1: the kick shuffles a block of this many consecutive items instead (CIMAT's perturbation, an import)
-OCM_TP = 0.5            # the acceptance's temperature: OCM_TP x the mean |c(x, v) - c(v, x)| of neighbours in the start order
 OCM_TIES = 1            # 1: the move draws among its best positions at random and crosses plateaus (CIMAT's descent, an import); 0: the first best
 OCM_CUT = 45.0          # > 0: a move's scan stops once it is OCM_CUT x the median |c(x, v) - c(v, x)| above its best (CIMAT's limit, an import)
 OCM_WIN = 1000          # > 0: a move scans at most OCM_WIN positions each way
@@ -8731,8 +8730,8 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     pair differences above the best found (CIMAT's limit, an import); with OCM_TIES a best position drawn at random
     among the ties, staying put included, a move at no change queueing nothing. The kick shuffles OCM_BLOCK consecutive
     items (CIMAT's perturbation, an import; OCM_BLOCK <= 1: OCM_D items moved each at most OCM_R positions), the
-    descent runs from the items whose neighbours changed, accepted at a constant temperature (OCM_TP);
-    perm.c's fold with the run's best up to OCM_FOLD_N vertices; lanes of the loop.
+    descent runs from the items whose neighbours changed and from those a move passed over (their pair with it turned),
+    a result kept when not above the current (CIMAT's acceptance, an import); perm.c's fold with the run's best up to OCM_FOLD_N vertices; lanes of the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read at slice ends. Returns (crossings, order): order the free vertices in sequence, its crossings
     recounted. books, a dict when given, gets "spent", "log" ((work, crossings) at each fall), "lanes" and "walks".
@@ -8777,7 +8776,7 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
             start = np.lexsort((med, bar)) if k == 0 else np.lexsort((r.random(n), bar))
             h = _lib.pfa_ocm_new(n, int(n_fixed), sub_st, sub_adj, w, None if cx is None else cx.ctypes.data,
                                  np.ascontiguousarray(start, dtype=np.int32),
-                                 int(seed) + (int(k) << 32), OCM_D, OCM_R, OCM_BLOCK, OCM_TP, OCM_TIES, OCM_CUT, OCM_WIN)
+                                 int(seed) + (int(k) << 32), OCM_D, OCM_R, OCM_BLOCK, OCM_TIES, OCM_CUT, OCM_WIN)
             return _lane("ocm", hs, owns, h, best, _perm_fold("ocm") if n <= OCM_FOLD_N else None, _lib.pfa_ocm_take if k == 0 else None)
 
         try:
