@@ -478,7 +478,8 @@ past its root, the walk ends at 1 - `BINARY_RINS` of the run once it holds a poi
 `BINARY_PROBE` of the run from its start while it holds none below it (the rounds then take the rest); the rest goes
 to rounds of the tree below the better point with the integers it shares with the root LP fixed (RINS's neighbourhood,
 an import), each fixed with a probability that falls after a round searched through and rises after one that runs out
-(`BINARY_RINS_FREE`), each round at most 1/`BINARY_RINS_ROUNDS` of that share. Each round's root first takes
+(by `BINARY_RINS_FREE`, or halfway to the last round of the other kind since the last point when that lies on the
+way), each round at most 1/`BINARY_RINS_ROUNDS` of that share. Each round's root first takes
 `BINARY_RINS_CUTS` rounds of Gomory mixed-integer cuts from the optimal tableau, and complemented MIR cuts (Marchand
 and Wolsey's divisor search and complementation flips) and flow covers (Padberg, Van Roy and Wolsey's) on the rows and
 on their aggregates (a variable strictly inside its bounds eliminated through another tight row, up to five times),

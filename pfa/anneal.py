@@ -12004,7 +12004,8 @@ BINARY_LPTREE = 0.05    # > 0: an integer program off assignment structure (no Q
 BINARY_LPTREE_CAP = 0.5
 BINARY_RINS = 0.1       # > 0: with the LP tree, this share of the run (once the walk holds a point) goes to the tree below the best,
 BINARY_RINS_ROUNDS = 8  # in rounds of at most 1/BINARY_RINS_ROUNDS of it, each with the integers the best shares with the root LP fixed
-BINARY_RINS_FREE = 0.8  # with a probability scaled by this after a round that searches its neighbourhood through (by its inverse after one that runs out)
+BINARY_RINS_FREE = 0.8  # with a probability scaled by this after a round that searches its neighbourhood through (by its inverse after one that runs out),
+                        # or set halfway to the last of the other kind since the last point when that lies on the way
 BINARY_RENS = 0.1       # > 0: with a point from the LP tree, this share of what it leaves goes to RENS below it (mipt.c)
 BINARY_PROBE = 0.1      # > 0: with a point from the LP tree, the walk ends past this share of the run (from its start) while it
                         # holds no point below the tree's; the rest of the run goes to the rounds below the best
@@ -12089,11 +12090,12 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     BINARY_PROBE of the run from its start while it holds none below it (books "probed"; the rest of the run then goes
     to the rounds); the rest goes to
     rounds of the tree below the best with each integer the best shares with the root LP fixed with probability f (1
-    at first, times BINARY_RINS_FREE after a round that searches its neighbourhood through, divided by it after one
-    that runs out), each at most 1/BINARY_RINS_ROUNDS of that share, its root first cut by BINARY_RINS_CUTS rounds of
-    Gomory mixed-integer cuts from the tableau, c-MIR and flow cover cuts on the rows and their aggregates, lifted
-    knapsack covers and implied-bound cuts from probing (kept when they close a tenth of the gap to the best; imports
-    of method) (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
+    at first; after a round that searches its neighbourhood through, halfway to the f of the last round since the last
+    point that ran out when that is lower, else times BINARY_RINS_FREE; after one that runs out, halfway to the f of the
+    last searched through when higher, else divided by it), each at most 1/BINARY_RINS_ROUNDS of that share, its root
+    first cut by BINARY_RINS_CUTS rounds of Gomory mixed-integer cuts from the tableau, c-MIR and flow cover cuts on
+    the rows and their aggregates, lifted knapsack covers and implied-bound cuts from probing (kept when they close a
+    tenth of the gap to the best; imports of method) (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
     With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
@@ -12204,6 +12206,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if info.get("probed"):   # the walk ended on its probation: the rounds take what it leaves
             rins = max(rins, 1 - info["work"] / num_steps if cpu_limit == 0 else (cpu_limit - (time.process_time() - t0)) / cpu_limit)
         work, rounds, frac, rng = rins * num_steps * BINARY_LPTREE_UNIT, [], 1.0, np.random.default_rng(seed)
+        wide, narrow = 0.0, 2.0   # since the last point: the share fixed in the last round that ran out, in the last searched through
         while work > 0 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit):
             fix = (problem.cont == 0) & (np.abs(x - lp[4]) < 1e-6) & (rng.random(problem.n) < frac)
             left = cpu_limit - (time.process_time() - t0)
@@ -12213,9 +12216,13 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                                  cuts=BINARY_RINS_CUTS)
             work -= sub[3]
             rounds.append((int(fix.sum()), sub[2]["nodes"], sub[2]["exhausted"], sub[0]))
-            frac = frac * BINARY_RINS_FREE if sub[2]["exhausted"] else min(1.0, frac / BINARY_RINS_FREE)   # a neighbourhood searched through: a wider one
             if sub[0] is not None:
                 cost, x = sub[0], sub[1]
+                wide, narrow = 0.0, 2.0
+            if sub[2]["exhausted"]:   # searched through: a wider neighbourhood, halfway to the last that ran out when below
+                narrow, frac = frac, (frac + wide) / 2 if 0 < wide < frac else frac * BINARY_RINS_FREE
+            else:
+                wide, frac = frac, (frac + narrow) / 2 if frac < narrow <= 1 else min(1.0, frac / BINARY_RINS_FREE)
         if books is not None:
             books.update(rins=rounds)
     if tree is not None and (cost is None or tree[0] < cost):
