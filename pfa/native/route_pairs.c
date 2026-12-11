@@ -342,13 +342,22 @@ static void pr_drop(PS *S, const unsigned char *out) {
 
 static void pr_shuffle(int *a, int n, uint64_t *rng) { for (int i = n - 1; i > 0; i--) { int j = rng_mod(rng, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }
 
+// a route in use other than rr, drawn; -1 if none
+static int pr_drawn(const PS *S, int rr, uint64_t *rng) {
+    int u = 0;
+    for (int r = 0; r < S->m; r++) u += r != rr && S->R[r].len;
+    if (!u) return -1;
+    for (int r = 0, k = rng_mod(rng, u); r < S->m; r++) if (r != rr && S->R[r].len && k-- == 0) return r;
+    return -1;
+}
+
 // Route elimination by ejection search (Nagata-Braysy's, as in Sartori-Buriol's AGES; an import): route rr emptied, the
 // pairs of ps on a stack. A pair popped goes to its least-length feasible place in another used route; where there is
 // none, its count rises and, of the pairs whose removal from a route leaves it a feasible place, the one of least count
 // is ejected onto the stack and the pair takes its route; then `kick` pairs drawn move to their best feasible places
-// in other drawn routes. Ends when the stack is empty or after `cap` ejection steps without it shrinking. Feasible:
-// priced with penalties above `fixed` (above any length), so a change below fixed adds none. Returns the pairs left
-// (in ps); the penalties are lam and mu again at the end.
+// in another, both routes drawn among those in use. Ends when the stack is empty or after `cap` ejection steps without
+// it shrinking. Feasible: priced with penalties above `fixed` (above any length), so a change below fixed adds none.
+// Returns the pairs left (in ps); the penalties are lam and mu again at the end.
 static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fixed, uint64_t *rng) {
     const double lam = S->lam, mu = S->mu;
     pr_prices(S, fixed, fixed * 1e9);
@@ -385,9 +394,9 @@ static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fix
                 ps[n++] = ba;
             }
             for (int z = 0; z < kick; z++) {   // a drawn pair to its best feasible place in a drawn other route
-                const int r1 = rng_mod(rng, S->m), r2 = rng_mod(rng, S->m);
+                const int r1 = pr_drawn(S, rr, rng), r2 = pr_drawn(S, rr, rng);
+                if (r1 == r2) continue;
                 PRoute *A = &S->R[r1], *B = &S->R[r2];
-                if (r1 == r2 || r1 == rr || r2 == rr || !A->len || !B->len) continue;
                 const int a = A->seq[rng_mod(rng, A->len)], pa = S->sib[a] > 0 ? a : -S->sib[a];
                 if (pr_ins(S, B, pa, S->sib[pa], fixed, &i, &j) >= fixed) continue;
                 pr_put(B, pa, S->sib[pa], i, j); pr_update(S, B, r2);
