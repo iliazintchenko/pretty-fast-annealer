@@ -11471,17 +11471,19 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     was or as a drawn (shift, skill)) and, with share RO_SWAP, the swap of a block of 1-7 days between two nurses; a
     missing minimum cover is the partial form (a large weight; the best has none). Cycles, lanes and the fold as timetable()'s.
     When the master's expected work from the size (nurses squared times one row's path) fits in RO_CG of the budget,
-    the first walk, after RO_CGAT of it, spends at most RO_CG of it on a column-generation master (a convexity
-    row per nurse, a row per positive optimum cover with its shortfall priced, whole rows priced by an exact shortest
-    path under the duals) and its dive (each step fixes the nurses whose largest column is whole and the one nearest
-    whole, then re-prices), and goes on from the dived roster. When the whole horizon's does not fit, a rolling
-    horizon's may (its largest window's work fitting), after RO_CGCAT of the budget: windows of RO_CGC days and 7 more,
-    each priced from the state the days kept before leave her and ended by the walk's best days after it, its dive
-    keeping its first RO_CGC days. After a master the walks stop at RO_LNS of the budget and large neighbourhoods of
-    the best take the rest: k nurses over 14 days, the rest fixed, solved by branch-and-price on (nurse, day, shift)
-    in at most RO_LNSR nominal seconds each, a better roster kept (k sized to that time). num_steps is the budget in
-    counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the
-    penalty reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1 off; the penalty recomputed.
+    the first walk, after RO_CGAT of it, spends at most RO_CG of it on a column-generation master (a convexity row per
+    nurse, a row per positive optimum cover with its shortfall priced, whole rows priced by an exact shortest path
+    under the duals) solved by branch-and-price (depth first on (nurse, day, shift) assignments, each node also fixing
+    the fractional assignments nearest whole in a batch, re-priced at every node), and goes on from its best roster.
+    When the whole horizon's does not fit, a rolling horizon's may (its largest window's work fitting), after RO_CGCAT
+    of the budget: windows of RO_CGC days and 7 more, each priced from the state the days kept before leave her and
+    ended by the walk's best days after it, its dive (each step fixes the nurses whose largest column is whole and the
+    one nearest whole, then re-prices) keeping its first RO_CGC days. After a master the walks stop at RO_LNS of the
+    budget and large neighbourhoods of the best take the rest: k nurses over 14 days, the rest fixed, solved by
+    branch-and-price on (nurse, day, shift) in at most RO_LNSR nominal seconds each, a better roster kept (k sized to
+    that time). num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU. target: the run ends once the penalty reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1
+    off; the penalty recomputed.
     """
     a = lambda v, n=None: np.ascontiguousarray(v, dtype=np.int32).ravel()
     smin, smax = a(shift_min_consec), a(shift_max_consec)
@@ -11493,6 +11495,8 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     D = cmin.shape[0]
     if forb.shape != (Sn, Sn) or cmin.shape != (D, Sn, K) or copt.shape != (D, Sn, K) or D % 7 or smax.size != Sn:
         raise ValueError("forbidden S x S, cover D x S x K with D a multiple of 7, shift bounds one per shift")
+    if Sn * K > 63:
+        raise ValueError("at most 63 (shift, skill) pairs")
     con = np.ascontiguousarray(np.stack([a(v) for v in (min_total, max_total, min_consec_work, max_consec_work, min_consec_off,
                                                           max_consec_off, max_weekends, complete_weekends)], axis=1), dtype=np.int32).ravel()
     if con.size != 8 * N:
