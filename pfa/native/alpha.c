@@ -62,13 +62,15 @@ static double alpha_tree(int n, const double *x, const double *y, int round_mode
 // joined by an edge far shorter than any other, every other short edge an exit h + i to an entry j): every minimum
 // tree holds the twin edges, so Prim runs over the h units (unit u the twins u and h + u; unit 0 only h, s's twin), a
 // unit's key its least edge to the tree either way round: O(h^2) a tree in place of O(n^2), on float copies of the
-// two blocks (cx: exit u to entry j, cn: entry u to exit h + j, s's entry and entry 0 at infinity).
-typedef struct { int h; float *cx, *cn; double *uk; int *uf; unsigned char *ud, *uin; } AlphaPairs;
+// two blocks (cx: exit u to entry j, cn: entry u to exit h + j, s's entry and entry 0 at infinity) and of the penalties
+// (pe entries, px exits).
+typedef struct { int h; float *cx, *cn, *uk, *pe, *px, *blk; int *uf, *ud; } AlphaPairs;
 
 static AlphaPairs alpha_pairs_new(int n, const double *x) {
     const int h = n / 2;
-    AlphaPairs A = {h, malloc(sizeof(float) * h * h), malloc(sizeof(float) * h * h), malloc(sizeof(double) * h),
-                    malloc(sizeof(int) * h), malloc(h), malloc(h)};
+    const size_t f = sizeof(float) * h;
+    AlphaPairs A = {h, malloc(f * h), malloc(f * h), malloc(f), malloc(f), malloc(f), malloc(f), malloc(sizeof(int) * h),
+                    malloc(sizeof(int) * h)};
     for (int u = 0; u < h; u++)
         for (int j = 0; j < h; j++) {
             A.cx[(long)u * h + j] = j ? (float)x[(long)(h + u) * n + j] : INFINITY;
@@ -77,36 +79,53 @@ static AlphaPairs alpha_pairs_new(int n, const double *x) {
     return A;
 }
 
-static void alpha_pairs_free(AlphaPairs *A) { free(A->cx); free(A->cn); free(A->uk); free(A->uf); free(A->ud); free(A->uin); }
+static void alpha_pairs_free(AlphaPairs *A) {
+    free(A->cx); free(A->cn); free(A->uk); free(A->pe); free(A->px); free(A->blk); free(A->uf); free(A->ud);
+}
+
+// unit u joined the tree: each unit's key lowered to its least edge to u either way round (w1: exit u to entry j), the
+// tree's units held at infinity by blk; returns the first unit of the least key. Branch-free (fminf, masks), so that
+// the loop vectorises.
+static int alpha_pairs_lower(int h, const float *restrict r1, const float *restrict r2, float a1, float a2,
+                             const float *restrict pe, const float *restrict px, const float *restrict blk,
+                             float *restrict uk, int *restrict uf, int *restrict ud, int u) {
+    float m = INFINITY;
+    for (int j = 0; j < h; j++) {
+        const float w1 = r1[j] + a1 + pe[j], w2 = r2[j] + a2 + px[j], w = fminf(w1, w2) + blk[j], o = uk[j];
+        const float k = fminf(w, o);
+        const int lower = -(w < o), d = -(w1 <= w2);
+        uk[j] = k; uf[j] ^= (uf[j] ^ u) & lower; ud[j] ^= (ud[j] ^ d) & lower;
+        m = fminf(m, k);
+    }
+    int j = 0;
+    while (uk[j] != m) j++;
+    return j;
+}
 
 static double alpha_tree_pairs(int n, const double *x, const double *pi, int *parent, int *order, double *key,
                                int *deg, AlphaPairs *A) {
     const int h = A->h, s = 0;
-    double *uk = A->uk; int *uf = A->uf; unsigned char *ud = A->ud, *uin = A->uin;   // key, from, the edge's way round
+    float *uk = A->uk, *pe = A->pe, *px = A->px, *blk = A->blk;   // key; blk: infinity once in the tree
+    int *uf = A->uf, *ud = A->ud;   // from, the edge's way round
     for (int j = 0; j < n; j++) { deg[j] = 0; parent[j] = -1; }
-    for (int j = 0; j < h; j++) { uk[j] = INFINITY; uin[j] = 0; }
-    uk[1] = 0.0; uf[1] = -1;   // the root, city 1, as alpha_tree's
+    for (int j = 0; j < h; j++) { uk[j] = INFINITY; blk[j] = 0.0f; pe[j] = (float)pi[j]; px[j] = (float)pi[h + j]; }
+    uf[1] = -1;   // the root, city 1, as alpha_tree's
     double L = 0.0;
+    float ku = 0.0f;
     for (int it = 0, u = 1, no = 0; it < h; it++) {
-        uin[u] = 1;
+        uk[u] = blk[u] = INFINITY;
         const int b = uf[u] < 0 || ud[u] ? u : h + u, a = uf[u] < 0 ? -1 : ud[u] ? h + uf[u] : uf[u];   // the tree edge (a, b)
-        if (a >= 0) { parent[b] = a; key[b] = uk[u]; deg[b]++; deg[a]++; L += uk[u]; }
+        if (a >= 0) { parent[b] = a; key[b] = ku; deg[b]++; deg[a]++; L += ku; }
         order[no++] = b;
         if (u) {   // the twin edge
             const int t = b < h ? b + h : b - h;
             parent[t] = b; key[t] = (float)x[(long)b * n + t] + pi[b] + pi[t]; deg[t]++; deg[b]++; L += key[t];
             order[no++] = t;
         }
-        const float *r1 = A->cx + (long)u * h, *r2 = A->cn + (long)u * h;
-        const double a1 = pi[h + u], a2 = pi[u];
-        for (int j = 0; j < h; j++) {
-            const double w1 = r1[j] + a1 + pi[j], w2 = r2[j] + a2 + pi[h + j], w = w1 <= w2 ? w1 : w2;
-            const int lower = !uin[j] & (w < uk[j]);
-            uk[j] = lower ? w : uk[j]; uf[j] = lower ? u : uf[j]; ud[j] = lower ? w1 <= w2 : ud[j];
-        }
-        int next = -1;
-        for (int j = 0; j < h; j++) if (!uin[j] && (next < 0 || uk[j] < uk[next])) next = j;
-        u = next;
+        if (it == h - 1) break;
+        const int next = alpha_pairs_lower(h, A->cx + (long)u * h, A->cn + (long)u * h, px[u], pe[u], pe, px, blk, uk,
+                                           uf, ud, u);
+        ku = uk[next]; u = next;
     }
     int j1 = -1, j2 = -1;
     for (int j = 1; j < n; j++) {
