@@ -12047,7 +12047,7 @@ BINARY_COVER = 1        # 1: a 0-1 program whose every row is ">=" 1 over unit c
                         # covering: solved by setcover(); 0: Local-MIP's search
 BINARY_TREE = 256       # > 0: a 0-1 program of at most this many variables is first searched depth first with bound propagation
 BINARY_TREE_SHARE = 0.125   # for this share of the run (num_steps, cpu_limit); an exhausted search ends the run with its optimum
-BINARY_LPTREE = 0.05    # > 0: an integer program off assignment structure (no Q) first runs the LP tree
+BINARY_LPTREE = 0.05    # > 0: an integer program or a 0-1 program of packing structure, off assignment structure (no Q), first runs the LP tree
                         # (mipt.c) past this share of the run while its last point came in the first half of its time, at most
                         # BINARY_LPTREE_CAP of the run; the search follows from the zero start, the better point kept
 BINARY_LPTREE_CAP = 0.5
@@ -12120,7 +12120,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     (a row's activity range fixes the free variables it allows one value; the objective a row below the best) for
     BINARY_TREE_SHARE of the run; an exhausted search returns its optimum (books "path" "tree", the bound the cost) or no
     point, else the search follows and the better point is returned (books "tree": (exhausted, counted work)).
-    With BINARY_LPTREE an integer program (a variable outside 0-1 or continuous; no Q) first
+    With BINARY_LPTREE an integer program (a variable outside 0-1 or continuous; no Q), or a 0-1 program of packing structure, first
     runs the LP tree (mipt.c: the program presolved (activity bounds, with a row's terms on the members of an exactly-one
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
     and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
@@ -12219,7 +12219,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 books.update(path="tree", work=work)
             return (None, None, None) if tree is None else (*tree, tree[0] if done else None)
         num_steps = max(1, num_steps - work)
-    share = BINARY_LPTREE if BINARY_LPTREE > 0 and not problem.binary and not problem.scope and problem.Q is None and problem.m > 0 else 0.0
+    share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing) and not problem.scope and problem.Q is None and problem.m > 0 else 0.0
     lp = None
     if share:
         left = cpu_limit - (time.process_time() - t0)
@@ -12402,6 +12402,8 @@ class _Binary:
             neg = (np.bincount(row, weights=self.rv > 0, minlength=self.m) == 0) & (self.sense != 2)   # every coefficient below 0
             self.kernel = (np.where(neg[row], -self.rv, self.rv), np.where(neg, 1 - self.sense, self.sense).astype(np.int32),
                            np.where(neg, -self.rhs, self.rhs), cost)
+        kv, ks = self.kernel[:2]   # packing: every row <= with nonnegative coefficients, every cost at most 0
+        self.packing = bool(self.binary and self.Q is None and self.m and np.all(ks == 0) and np.all(kv > 0) and np.all(cost <= 0))
 
     def parity(self):
         """parity rows: no Q, no continuous variable, every row "=" over integer coefficients and right-hand side, one term of

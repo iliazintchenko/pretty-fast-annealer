@@ -153,9 +153,11 @@ bk = {}
 k3, x3, b3 = pfa.binary_program(cp, part, num_steps=20_000_000, seed=1, books=bk)
 assert bk["path"] == "partition" and anneal._Binary(cp, part).partition() and not anneal._Binary(cc, cover).partition()
 for lab, (cst, xx, bb, C, R) in {"cover": (k1, x1, b1, cc, cover), "knapsack": (k2, x2, b2, -v, knap), "set partitioning": (k3, x3, b3, cp, part)}.items():
-    assert bb is None and xx is not None and feasible(C, R, xx) == cst, lab
+    assert xx is not None and feasible(C, R, xx) == cst, lab
+    assert (bb == cst) if lab == "knapsack" else bb is None, lab   # the knapsack's LP tree (packing structure) proves it
     assert not anneal._Binary(C, R).scope, lab
-print(f"outside the structure, no bound, every point checked: cover {k1}, knapsack {k2}, set partitioning {k3}")
+assert anneal._Binary(-v, knap).packing and not anneal._Binary(cc, cover).packing
+print(f"outside the structure, every point checked: cover {k1}, set partitioning {k3} (no bound), knapsack {k2} (the LP tree's optimum)")
 
 # set partitioning with costs of up to 6 decimals goes to setpartition() on the costs scaled by a power of ten: the same
 # point as the integer costs times 1e-3 (the scale keeps the order), the cost in the caller's units; thirds stay out

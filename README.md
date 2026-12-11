@@ -460,7 +460,7 @@ other row, the rest 0-1 terms) is solved exactly by elimination mod 2 (`BINARY_P
 first searched depth first with bound propagation (`tree01.c`: a row's activity range fixes each free variable it
 allows one value, the objective a row below the best) for `BINARY_TREE_SHARE` of the run; exhausted, it ends the run
 with its optimum, else the walk follows and the better point is returned.
-An integer program (a variable outside 0-1 or continuous; no `Q`) first runs an LP
+An integer program (a variable outside 0-1 or continuous; no `Q`) or a packing 0-1 program first runs an LP
 tree (`mipt.c`): every program it gets is first presolved (activity bounds to a fixpoint, a row's terms on the members
 of an exactly-one or at-most-one row of binaries bounded as one group, sides and rows made redundant by the bounds
 dropped, singleton rows to bounds, coefficient tightening on one-sided rows, fixed and dual-fixed columns removed,
@@ -965,7 +965,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_COVER` | 1 | a 0-1 program of ">=" 1 rows over unit coefficients (some fixed) solved by `setcover()` |
 | `BINARY_PARITY` | 16 | parity rows (a slack of +-2 each) solved mod 2, spaces of dimension up to this enumerated |
 | `BINARY_TREE`, `BINARY_TREE_SHARE` | 256, 0.125 | 0-1 programs of up to this many variables first searched exactly |
-| `BINARY_LPTREE`, `BINARY_LPTREE_CAP` | 0.05, 0.5 | integer programs first run the LP tree while it finds points |
+| `BINARY_LPTREE`, `BINARY_LPTREE_CAP` | 0.05, 0.5 | integer and packing 0-1 programs first run the LP tree |
 | `BINARY_LPTREE_UNIT` | 4.0 | the LP tree's work per unit of the walk's |
 | `BINARY_RINS`, `_ROUNDS`, `_FREE` | 0.1, 8, 0.8 | the tree below the walk's best, RINS's integers fixed, in rounds |
 | `BINARY_RINS_CUTS` | 20 | rounds of cuts (Gomory, c-MIR, flow and knapsack cover, implied bound) at each RINS root |
