@@ -71,6 +71,9 @@ typedef struct {
 #define LOUVAIN_PASS 4.0    // takes more than 1 / this of it
 #define HP_STALL 2.0     // at k = 2, levels that stall above this many times the coarsest's size go on with pairs else
                          // clusters (HP_PAIR 2)
+#define HP_BEAM 3        // at k = 2, a fresh cycle's coarsest partitions carried down the levels together, at most
+#define HP_BEAMF 2.0     // while the finest's flow round keeps this many times its estimate and the levels left
+#define HP_BEAMM 3.0     // this many times theirs (see beam)
 #define HP_LAG 0.05      // a level's lag behind its share of the time (in shares) before its local searches shorten
 
 static int hp_late(Hyp *H) {
@@ -1299,6 +1302,65 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         while (H->logn > 0) { H->logn--; nl_move(H, s, X, H->logv[H->logn], H->logf[H->logn]); }
 }
 
+// level l from l + 1's state in *s by the n-level, then its flows unless past end
+static void level1(Hyp *H, HG **lv, int **maps, int l, St *s, double end) {
+    H->pend = end;
+    nlevel(H, lv + l, maps + l, 1, s, H->k, H->lslack, 0);
+    if (H->flow == 2 && !(end && cpu_now() > end)) flows(H, s);
+}
+
+static long st_cost(const St *s) { return s->over ? LONG_MAX : s->cost; }
+
+// a beam at k = 2 from the coarsest's partition in *s (made in tip seconds): the levels down to 1 taken one at a time
+// by up to HP_BEAM partitions while HP_BEAMM times every one's next level and one's rest of the levels, at the largest
+// time per pin measured on this level, ends before end and before the finest's flow round (HP_BEAMF times the last
+// pair's time per pin by the finest's pins); more partitions join at the first level only; after each level a
+// partition equal to a lower one (blocks swapped or not) is dropped, then the worst until that fits. The lowest is
+// left in *s; returns its level.
+static int beam(Hyp *H, HG **lv, int **maps, int L, St *s, double tip, double end) {
+    int n = 1, l = L - 1, *part = malloc(sizeof(int) * lv[L]->n);
+    St b[HP_BEAM]; b[0] = *s;
+    long rest = 0;   // the pins of the levels below l
+    for (int j = 0; j < l; j++) rest += hg_pins(lv[j]);
+    for (; ; l--) {
+        long pl = hg_pins(lv[l]), nx = l > 1 ? hg_pins(lv[l - 1]) : 0, rx = rest - nx;
+        double r = 0;
+        for (int i = 0; i < n; i++) {
+            double t0 = cpu_now();
+            level1(H, lv, maps, l, b + i, hp_share(end, pl, (n - i) * pl + rest));
+            if ((cpu_now() - t0) / pl > r) r = (cpu_now() - t0) / pl;
+        }
+        double fin = H->cpu_end - HP_BEAMF * H->fpin * hg_pins(lv[0]), lim = fin < end ? fin : end;
+        while (l == L - 1 && n < HP_BEAM && cpu_now() + tip + r * pl + HP_BEAMM * r * ((n + 1) * nx + rx) <= lim) {
+            H->pend = cpu_now() + tip;
+            initial(H, lv[L], part);
+            st_init(b + n, lv[L], H->k, part, H->lslack);
+            double t0 = cpu_now();
+            level1(H, lv, maps, l, b + n, hp_share(end, pl, pl + rest));
+            if ((cpu_now() - t0) / pl > r) r = (cpu_now() - t0) / pl;
+            n++;
+            fin = H->cpu_end - HP_BEAMF * H->fpin * hg_pins(lv[0]); lim = fin < end ? fin : end;
+        }
+        for (int i = 1; i < n; i++)
+            for (int j = i; j > 0 && st_cost(b + j) < st_cost(b + j - 1); j--) { St x = b[j]; b[j] = b[j - 1]; b[j - 1] = x; }
+        for (int i = n - 1; i > 0; i--) {
+            int d = 0;
+            for (int j = 0; j < i && !d; j++) {
+                int eq = 1, sw = 1;
+                for (int v = 0; v < lv[l]->n && (eq || sw); v++) { eq &= b[i].part[v] == b[j].part[v]; sw &= b[i].part[v] != b[j].part[v]; }
+                d = eq || sw;
+            }
+            if (d) { st_free(b + i); for (int j = i; j < n - 1; j++) b[j] = b[j + 1]; n--; }
+        }
+        while (n > 1 && !(l > 1 && cpu_now() + HP_BEAMM * r * (n * nx + rx) <= lim)) st_free(b + --n);
+        if (n == 1 || l == 1) break;
+        rest = rx;
+    }
+    *s = b[0];
+    free(part);
+    return l;
+}
+
 // from the coarsest level's state in *s (on lv[L]), level by level down to the finest state in *s (k blocks under
 // bound), split by split; with fl, flow refinement after each level but the finest
 static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound, int fl) {
@@ -1459,7 +1521,8 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     }
     int *part = malloc(sizeof(int) * lv[L]->n);
     St s;
-    int quit = hp_quit(H), ran = !quit;   // quit: the cycle dropped (hp_quit between levels); ran: s was made
+    int quit = hp_quit(H), ran = !quit, top = L;
+    double tip = 0;   // quit: the cycle dropped (hp_quit between levels); ran: s was made
     if (a && ran) {
         for (int v = 0; v < lv[L]->n; v++) part[v] = grp[L][v] % k;
         st_init(&s, lv[L], k, part, H->lslack);
@@ -1469,13 +1532,17 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         for (int l = 0; l < L; l++) pn += hg_pins(lv[l]);
         double pc = HP_IPW * hg_pins(lv[L]) * (H->rb && (k & (k - 1)) == 0 ? __builtin_ctz(k) : 1);
         H->pend = hp_share(H->cpu_end, (1 - HP_RESERVE) * pc, pc + pn);
+        tip = cpu_now();
         initial(H, lv[L], part);
+        tip = cpu_now() - tip;
         st_init(&s, lv[L], k, part, H->lslack);
     }
-    if (ran && H->nlevel && L > 0) {   // split by split, then the finest level as below
-        H->pend = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);
-        nlevel(H, lv, maps, L, &s, k, H->lslack, H->flow == 2);
-        L = -L;
+    if (ran && H->nlevel && L > 0) {   // split by split (a fresh cycle's first levels by a beam at k = 2), then the finest
+        double end = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);   // level as below
+        int m = !a && k == 2 && end && L > 1 ? beam(H, lv, maps, L, &s, tip, end) : L;
+        H->pend = end;
+        nlevel(H, lv, maps, m, &s, k, H->lslack, H->flow == 2);
+        L = 0;
     }
     H->pend = 0;
     for (int l = L - 1; ran && l >= 0 && !(quit = hp_quit(H)); l--) {
@@ -1503,7 +1570,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         memcpy(out, s.part, sizeof(int) * H->g0.n);
     }
     if (ran) st_free(&s);
-    if (L < 0) L = -L;
+    L = top;
     for (int l = 1; l <= L; l++) { hg_free(lv[l]); free(lv[l]); }
     for (int l = 0; l < L; l++) free(maps[l]);
     for (int l = 0; l <= L; l++) free(grp[l]);
