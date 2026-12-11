@@ -10221,6 +10221,9 @@ BIN_LP_CPU = 0.5        # with cpu_limit: the LP and its dive end by this share 
 BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second: about
                         # ten CPU seconds (2e9 a second), so the tree's slices run ten times their nominal length
 BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
+BIN_COVER = 0.1         # with cpu_limit: binpack()'s share of it for the root LP's optimum and _bin_cover
+BIN_ENUM = 20000        # _bin_cover: the most patterns enumerated
+BIN_ENUM_NODES = 10**5  # _bin_cover: the most steps of each of its searches
 BIN_LP_STEEP = 256      # the LP and its dive with this many sizes or more: dual steepest edge and the smoothed pricing
 BIN_LP_SMOOTH = 0.8     # the pricing's prices: this share those of the best Farley bound, the rest the LP's (Wentges)
 BIN_LP_CHUNK = 64       # the simplex's pivots between reads of the clock
@@ -10374,8 +10377,11 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     the dive. At most `rounds` pricing rounds in all and, with stop, until that process time. Bins are kept as (pattern,
     count); out(bins) -> (bins used, the state) completes a dive's bins (the rest by first fit decreasing). once: first
     fit decreasing's distinct patterns enter the dictionary once each (else one row a bin). end: the process time at
-    which a tree node's solve stops (None: none). Returns (Farley's lower bound, the dive's (bins, state), the tree's
-    node, the LP's work; None for the last three when the knapsack table would be too large)."""
+    which a tree node's solve stops (None: none). node.prices(until): the root LP solved on toward its optimum (on a
+    copy of its dictionary as it stood before the dive) until that process time, its prices divided by the most a
+    pattern is worth at them (Farley's: no pattern prices above 1), or None when its simplex gave up. Returns
+    (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work; None for the last three when the
+    knapsack table would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
     if (C + 1) * m > 5e7: return float(sz @ d) / C, None, None, None
@@ -10439,7 +10445,8 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
         objective(dem.astype(float))
         return primal()
 
-    def solve(dem):   # column generation on the demands; (Farley's bound, False when the simplex gave up)
+    def solve(dem, whole=False):   # column generation on the demands (whole: to the LP's optimum, else until
+                                   # Farley's bound and the LP round up alike); (Farley's bound, False: gave up)
         cap = np.ascontiguousarray(np.minimum(dem, C // sz), dtype=np.int64)
         lb, pc, al = 0.0, None, BIN_LP_SMOOTH if cold[0] else 0.0
         while left[0] > 0 and not late():
@@ -10452,7 +10459,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
             K = _lib.pfa_lp_knap(m, sz, q, cap, C, a)
             work[0] += m * (C + 1) + BIN_LP_CALL
             if float(dem @ q) / max(K, 1.0) > lb: lb, pc = float(dem @ q) / max(K, 1.0), q
-            if np.ceil(lb - 1e-6) >= np.ceil(st["buf"][0, 0] - 1e-6): break
+            if not whole and np.ceil(lb - 1e-6) >= np.ceil(st["buf"][0, 0] - 1e-6): break
             if a @ p <= 1.0 + 1e-6:   # no pattern prices out at the LP's prices: optimal, else priced again nearer them
                 if q is p: break
                 al = al / 2 if al > 0.05 else 0
@@ -10542,7 +10549,78 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
                 fixed += put; res = rest; took = True
                 break
         if not took or nb(fixed) + nb(_ffd_types(sz, res, C)) <= aim: break   # first fit decreasing ends it
+
+    def prices(until):   # node.prices; the draws as they were (the tree's perturbations unchanged)
+        st.update({k: (v.copy() if hasattr(v, "copy") else v) for k, v in root.items()})
+        state, left[0], lim[0], cold[0] = rng.bit_generator.state, rounds, until, m >= BIN_LP_STEEP
+        ok = solve(d, True)[1]
+        rng.bit_generator.state = state
+        if not ok: return None
+        p = np.zeros(m)
+        b = st["row_of"] >= 0
+        p[b] = np.maximum(st["buf"][st["row_of"][b], 0], 0.0)
+        K = _lib.pfa_lp_knap(m, sz, p, np.ascontiguousarray(np.minimum(d, C // sz), dtype=np.int64), C,
+                             np.zeros(m, dtype=np.int64))
+        return p / max(K, 1.0)
+    node.prices = prices
     return lb, out(fixed), (node if ok else None), (lambda: work[0])
+
+
+def _bin_cover(sz, d, C, pi, k, end=None):
+    """A packing of the demands d (sizes sz ascending) in k bins by the patterns whose reduced cost 1 - a . pi is at
+    most k - d . pi, pi prices at which no pattern prices above 1 (any packing in k bins uses only those: its bins'
+    reduced costs are at least 0 and sum to k - d . pi). The patterns are enumerated depth first (sizes by price per
+    unit, cut by the fractional knapsack's bound), then covered exactly depth first: the size left in the fewest
+    patterns that fit what is left within the reduced cost left takes each of them in turn, least reduced cost first,
+    the t-th branch without the patterns before it; a node where some size left has none is dropped. Returns
+    [(pattern, 1)] a bin, or None: no such packing, more than BIN_ENUM patterns, more than BIN_ENUM_NODES steps of
+    either search, or the process time end passed."""
+    m, g = len(sz), k - float(d @ pi) + 1e-7
+    if not 0 <= g < 1: return None
+    o = np.argsort(-pi / sz, kind="stable")
+    S, P, D = sz[o], pi[o], d[o]
+    pats, a, steps = [], np.zeros(m, dtype=np.int64), [0]
+
+    def enum(i, cap, val):
+        steps[0] += 1
+        if len(pats) > BIN_ENUM or steps[0] > BIN_ENUM_NODES: return
+        if end is not None and steps[0] % 4096 == 0 and time.process_time() > end: steps[0] = BIN_ENUM_NODES + 1
+        if val >= 1 - g: pats.append(a.copy())
+        b, c = val, cap   # the fractional knapsack's bound on what the rest adds
+        for j in range(i, m):
+            t = min(D[j], c // S[j])
+            b += t * P[j]; c -= t * S[j]
+            if t < D[j] and S[j] > c: b += P[j] * c / S[j]; break
+        if b < 1 - g: return
+        for j in range(i, m):
+            for t in range(1, min(D[j], cap // S[j]) + 1):
+                a[o[j]] = t
+                enum(j + 1, cap - t * S[j], val + t * P[j])
+            a[o[j]] = 0
+    enum(0, C, 0.0)
+    if not pats or len(pats) > BIN_ENUM or steps[0] > BIN_ENUM_NODES: return None
+    A = np.array(pats)
+    rc = 1.0 - A @ pi
+    stack, path, steps[0] = [(d.copy(), 0.0, np.arange(len(A)), 0, -1)], [], 0   # (left, reduced cost used, the
+    while stack:                                                                  # patterns alive, depth, pattern)
+        steps[0] += 1
+        if steps[0] > BIN_ENUM_NODES or (end is not None and steps[0] % 256 == 0 and time.process_time() > end):
+            return None
+        r, u, al, dep, q = stack.pop()
+        del path[dep:]
+        if q >= 0: path.append(q)
+        if not r.any(): return [(A[i], 1) for i in path]
+        al = al[(A[al] <= r).all(axis=1) & (rc[al] <= g - u)]
+        need = np.flatnonzero(r)
+        cnt = (A[np.ix_(al, need)] > 0).sum(axis=0)
+        if not len(al) or cnt.min() == 0: continue
+        j = need[len(cnt) - 1 - int(np.argmin(cnt[::-1]))]   # the size with the fewest patterns left, the largest
+        on = al[A[al, j] > 0]
+        on = on[np.argsort(rc[on], kind="stable")]
+        for t in range(len(on) - 1, -1, -1):   # the t-th leaves out the patterns before it (their branches had them)
+            i = on[t]
+            stack.append((r - A[i], u + rc[i], np.setdiff1d(al, on[:t], assume_unique=True), len(path), i))
+    return None
 
 
 def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
@@ -10570,7 +10648,9 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     its size plus BIN_RISE for each time it entered the trash, BIN_WEIGH), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     Before the walks, Gilmore and Gomory's LP by column generation and its dive (_bin_lp; with cpu_limit, within
-    BIN_LP_CPU of it): the dive's packing is the run's first best, which the walks' folds take. The first lane
+    BIN_LP_CPU of it): the dive's packing is the run's first best, which the walks' folds take. When the dive is above
+    the goal, the root LP is solved on toward its optimum and _bin_cover packs at the goal from the patterns whose
+    reduced cost fits the gap (both within BIN_COVER of cpu_limit); a cover found is the first best. The first lane
     also holds, ahead of its walk (which first runs BIN_WALK_FIRST of a nominal second before the loop), a tree over
     the dives (_lp_tree): a node's children fix the LP's whole patterns together, else one bin of one of its
     BIN_DIVE_TRY most used; a node whose rest first fit decreasing packs at its bound is a leaf; a node is pruned once
@@ -10632,6 +10712,11 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
                                      end=t0 + cpu_limit if cpu_limit > 0 else None)
     if dive is not None: dive = dive[1]
     if target is None: goal = float(max(bound, int(np.ceil(lp - 1e-6))))
+    if node is not None and np.ceil(lp - 1e-6) <= goal < dive.max() + 1:   # a cover of the goal's patterns
+        until = time.process_time() + BIN_COVER * cpu_limit if cpu_limit > 0 else None
+        pi = node.prices(until)
+        cover = None if pi is None else _bin_cover(sz, d, C, pi, int(goal), until)
+        if cover is not None: dive = pack(cover)[1]
     tree = node is not None
     tree_own = [np.inf]
 
