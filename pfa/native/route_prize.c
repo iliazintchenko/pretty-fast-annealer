@@ -251,13 +251,59 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
     return improved;
 }
 
+// Route r's order (k = len + 1 cities, the depot 0; its distances symmetric) cut at three random places and
+// reconnected A C B D (a double bridge), then descended by the tour kernel's chains (pfa_tour_descent, 5-opt basis)
+// over each city's 8 nearest in the route, none starting at an edge of the order before the kick (LKH's repair of a
+// kick); written back when not longer.
+static void pz_retour(LS *S, int r, uint64_t *rng) {
+    Route *R = &S->R[r];
+    const int k = R->len + 1, K = 8;
+    double *M = malloc(sizeof(double) * k * k);
+    int *nn = malloc(sizeof(int) * K * k), *o = malloc(sizeof(int) * k), *id = malloc(sizeof(int) * k);
+    for (int i = 0; i < k; i++) for (int j = 0; j < k; j++) M[i * k + j] = ls_d(S, i ? R->seq[i - 1] : R->dep, j ? R->seq[j - 1] : R->dep);
+    for (int i = 0; i < k; i++) {   // the K nearest by insertion
+        int *row = nn + i * K, c = 0;
+        for (int j = 0; j < k; j++) {
+            if (j == i) continue;
+            int q = c < K ? c++ : K;
+            if (q == K && M[i * k + j] >= M[i * k + row[K - 1]]) continue;
+            if (q == K) q = K - 1;
+            while (q > 0 && M[i * k + row[q - 1]] > M[i * k + j]) { row[q] = row[q - 1]; q--; }
+            row[q] = j;
+        }
+    }
+    int p[3];
+    for (int q = 0; q < 3; q++) p[q] = 1 + rng_mod(rng, k - 1);
+    if (p[0] > p[1]) { int z = p[0]; p[0] = p[1]; p[1] = z; }
+    if (p[1] > p[2]) { int z = p[1]; p[1] = p[2]; p[2] = z; }
+    if (p[0] > p[1]) { int z = p[0]; p[0] = p[1]; p[1] = z; }
+    if (p[0] == p[1] || p[1] == p[2]) goto out;
+    int z = 0;
+    for (int i = 0; i < k; i++) id[i] = i;
+    for (int i = 0; i < p[0]; i++) o[z++] = i;
+    for (int i = p[1]; i < p[2]; i++) o[z++] = i;
+    for (int i = p[0]; i < p[1]; i++) o[z++] = i;
+    for (int i = p[2]; i < k; i++) o[z++] = i;
+    long chains = 0;
+    if (pfa_tour_descent(k, M, M + k, 4, K, nn, NULL, o, 4, &chains, id) <= R->dist + 1e-9) {
+        int at = 0;
+        while (o[at]) at++;
+        for (int i = 1; i < k; i++) nn[i] = R->seq[o[(at + i) % k] - 1];
+        memcpy(R->seq, nn + 1, sizeof(int) * R->len);
+        ls_update(S, r);
+    }
+out:
+    free(M); free(nn); free(o); free(id);
+}
+
 // An iterated local search beside the pool (route()'s pfa_route_ils for prizes; few long routes, where a restart's
 // whole descent is costly), from the current solution cur (the pool's best when cur[0] < 0): an iteration takes k
 // (1 .. kmax) visited customers near a random one out and puts as many unvisited among its candidates in at their
 // cheapest places whatever the limit (or, with probability par[5] when the random one is unvisited, empties a random
 // route and puts it and k of its unvisited candidates in that route: a route moved across the map; else with
-// probability par[7] takes strings out in place of the k customers: SISR's string removal, an import), then descends
-// (only the customers the changes touched retested) at its own mu (ist: from a thousand times the loop's, steered
+// probability par[7] takes strings out in place of the k customers: SISR's string removal, an import; or, with
+// probability par[8], 0 unless the routes' distances are symmetric, kicks a random route's order: pz_retour), then
+// descends (only the customers the changes touched retested) at its own mu (ist: from a thousand times the loop's, steered
 // towards par[4] of the descents within the limit), again at ten, a hundred, ... times it (par[1] more) while over
 // the limit; a result within the limit is offered to the pool and kept when its cost is below the current one's plus
 // T ln(1 / u), u uniform (SISR's annealed acceptance, T = par[6]), others undone. cur persists across calls. Returns the
@@ -294,15 +340,19 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         memcpy(srof, S.rof, sizeof(int) * (nc + 1));
         const int c0 = S.clock, k = 1 + rng_mod(&rng, kmax);
         const int s = 1 + rng_mod(&rng, nc);
-        int no = 0, ni = 0, *in = pick + kmax + 1, only = -1, strings = 0;
-        if (S.rof[s] < 0 && rng_unit(&rng) < par[5]) {   // a route emptied, grown again from the unvisited s
+        int no = 0, ni = 0, *in = pick + kmax + 1, only = -1, strings = 0, retour = 0;
+        if (par[8] > 0 && rng_unit(&rng) < par[8]) {   // a random route's order kicked and descended (pz_retour)
+            const int r = rng_mod(&rng, m);
+            retour = 1;
+            if (S.R[r].len >= 8) pz_retour(&S, r, &rng);   // the prize pass then fills the length it frees
+        } else if (S.rof[s] < 0 && rng_unit(&rng) < par[5]) {   // a route emptied, grown again from the unvisited s
             only = rng_mod(&rng, m);
             Route *R = &S.R[only];
             for (int i = 0; i < R->len; i++) { ls_promote(&S, R->seq[i]); S.rof[R->seq[i]] = -1; }
             R->len = 0; ls_update(&S, only);
             in[ni++] = s;
         } else strings = rng_unit(&rng) < par[7];
-        for (int q = -1; q < K && (no < k || ni < k); q++) {   // s and its candidates: the visited out, the unvisited in
+        for (int q = -1; !retour && q < K && (no < k || ni < k); q++) {   // s and its candidates: the visited out, the unvisited in
             const int c = q < 0 ? s : S.nn[(s - 1) * K + q];
             if (q >= 0 && c == s) continue;   // one customer: its own candidate
             if (only >= 0) { if (q >= 0 && S.rof[c] < 0 && ni <= k) in[ni++] = c; continue; }

@@ -648,9 +648,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   visited for an unvisited one beside the route moves, the length limit a penalty steered by the loop; the pool and
   fold are `route()`'s; without windows, beside its restarts, `route()`'s iterated local search (customers near a
   random one out, or SISR's strings of routes near it, unvisited ones near it in, or now and then a route emptied and
-  grown again from an unvisited customer; a descent from what changed that inserts an unvisited customer only beside a
-  near visited one, under a penalty of its own; a result kept under SISR's acceptance, a temperature cooled over the
-  run). With `windows`
+  grown again from an unvisited customer, or, when the routes start and end at one point, a route's order kicked by a
+  double bridge and descended by `tour()`'s chains; a descent from what changed that inserts an unvisited customer
+  only beside a near visited one, under a penalty of its own; a result kept under SISR's acceptance, a temperature
+  cooled over the run). With `windows`
   (n × 2 ready and due times) and `service` (n service times), team orienteering with time windows: travel times
   are the distances, a route leaves the start at its ready time and returns by `limit`; lateness is time warp under
   the same penalty, and the split of a giant tour keeps the windows.
