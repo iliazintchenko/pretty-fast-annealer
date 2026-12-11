@@ -737,3 +737,17 @@ int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int 
     free(start);
     return c;
 }
+
+// The decision form's first schedule, before any lane has one: the best of SHOP_STARTS rule-1 dense schedules, its
+// orders into state and its makespan returned.
+int pfa_openshop_start(int n, int m, const int *p, uint64_t seed, int *state) {
+    uint64_t clock = 0, rng = shop_seed(seed);
+    Osp *O = osp_new(n, m, p, &clock);
+    int *t = malloc(sizeof(int) * 2 * O->N), bc = 0x7fffffff;
+    for (int d = 0; d < SHOP_STARTS; d++) {
+        osp_construct(O, p, &rng, 1, t); osp_load(O, t); fj_eval(O->F);
+        if (O->F->cmax < bc) { bc = O->F->cmax; memcpy(state, t, sizeof(int) * 2 * O->N); }
+    }
+    free(t); osp_free(O);
+    return bc;
+}

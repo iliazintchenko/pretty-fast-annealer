@@ -665,7 +665,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   places); the relink over a pool and lanes run in the loop. Up to 100 operations, half of each slice goes to the
   decision form one below the best by lazy clause generation on `cd.c` (a Boolean per pair of operations on a job or
   a machine, longest paths over the decided orders as the theory, their arcs as the reasons); its refutation proves
-  the best optimal and ends the run.
+  the best optimal and ends the run. For the run's first nominal second it goes first, down while it finds (from a
+  dense schedule before any), so a small instance is proven before the first tabu search ends.
 - `pfa.pmsetup(p, s, *, first, num_steps, seed, cpu_limit, target, books)`: unrelated parallel machines with sequence-
   dependent setups, makespan: all jobs and machine separators in one sequence, so `flowshop()`'s insertion kernel
   moves a job within or between machines; total load over a target below the best makespan is the cost.
