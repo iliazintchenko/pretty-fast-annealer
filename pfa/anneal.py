@@ -623,7 +623,7 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
       ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _I, _I, _D]), ("deadline", [_V, _D, _I]),
-      ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], _L))
+      ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], _L), ("flows", [_V, _i32, _i64, _I], _L))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _D, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds, deadline; out: vmap, u, v, w, lists' offsets, lists, m
@@ -2910,6 +2910,8 @@ LEVEL_MEND = 3       # each level's refined state has its fragments moved (_mend
 LEVEL_SLACK = 0.01   # the levels run with slack (_slacked) at this share of the largest count, the finest state then brought back to the counts (_balanced) and lowered by cyclic exchanges; 0: exact throughout
 LEVEL_RING = 2       # each level's mended state then descends by cyclic exchanges: 2, of runs of moves (_cycled_seq); 1, of single moves (_cycled); 0: not
 LEVEL_POOL = 128     # a cycle's coarsest is also partitioned by _bisected with this many rounds of flat starts a bisection, the lower state kept; 0: not
+LEVEL_FLOW = 2       # each level's refined state of a cycle then gets at most this many rounds of minimum-cut flows on its pairs of values (_flowed); 0: not
+LEVEL_ALPHA = 32.0   # a flow region's first scale: each side up to its value's free variables and alpha - 1 times their mean count more
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -3110,6 +3112,8 @@ def _levels(problem, budget, rng, regions=True, end=None):
             x = _refine(p, y, int((cycle - first) * p.n / total), rng, _level_scale, LEVEL_FROM)
             if LEVEL_MEND:
                 x = _mended(p, x)
+            if LEVEL_FLOW and top and root is not problem:
+                x = _flowed(p, x, rng)
             if LEVEL_RING and root is problem:   # with slack, single moves are made already
                 x = _cycled_seq(p, x) if LEVEL_RING == 2 else _cycled(p, x)
         if len(x) != problem.n:   # back to the counts, then cyclic exchanges
@@ -3155,6 +3159,40 @@ def _bisected(problem, rng):
     value = np.empty(k, dtype=np.int32)
     value[np.argsort(-np.bincount(x, minlength=k), kind="stable")] = held[np.argsort(-problem.counts[held], kind="stable")]
     return _balanced(problem, value[x])
+
+
+def _flowed(problem, x, rng):
+    """x lowered by hypart()'s flow refinement of pairs of values on the couplings as 2-pin nets (a region around the
+    pair's cut, its most balanced minimum cut), at most LEVEL_FLOW rounds while one lowers the cut. The free variables
+    (no couplings, constant fields) weigh nothing, a value's others at most its count; the free ones then even the
+    counts. Kept when its energy is no higher. Returns the state."""
+    row, col, data = _entries(problem.A)
+    up = row < col
+    r, c, w = row[up], col[up], data[up]
+    n, q = problem.n, problem.q
+    if not len(w) or w.min() <= 0 or q > 64:
+        return x
+    F = problem.fields
+    free = (np.bincount(row, minlength=n) == 0) & np.all(F == F[:, :1], axis=1)
+    held = np.count_nonzero(problem.counts)
+    room = max(1, int(np.count_nonzero(free)) // held)
+    m = len(w)
+    eptr = np.arange(0, 2 * m + 1, 2, dtype=np.int32)
+    pins = np.ascontiguousarray(np.stack([r, c], axis=1).ravel(), dtype=np.int32)
+    ew = np.rint(w if np.all(w == np.rint(w)) else w * 1e3 / w.mean()).astype(np.int64)
+    lmax = int(problem.counts.max())
+    seed = int(rng.spawn(1)[0].integers(2**63))
+    h = _lib.pfa_hp_new(n, m, eptr, pins, (~free).astype(np.int64), np.maximum(1, ew), q, lmax, lmax, seed,
+                        HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, 1, HP_PAIR, n)
+    _lib.pfa_hp_set(h, int(HP_RATE), 0, float(LEVEL_ALPHA), int(HP_ROUNDS), 0, lmax - room)
+    y = np.ascontiguousarray(x, dtype=np.int32)
+    _lib.pfa_hp_flows(h, y, np.ascontiguousarray(problem.counts, dtype=np.int64), int(LEVEL_FLOW))
+    _lib.pfa_hp_free(h)
+    over = np.bincount(y, minlength=q) - problem.counts
+    if over.any():   # free variables out of the values over their counts, into those under
+        out = np.concatenate([np.flatnonzero(free & (y == v))[:over[v]] for v in np.flatnonzero(over > 0)])
+        y[out] = np.repeat(np.flatnonzero(over < 0), -over[over < 0])
+    return y if problem.fields_of(y)[1] <= problem.fields_of(x)[1] else x
 
 
 REGION_SHARE = 0.25  # the levels' share of the budget spent re-solving regions of the best (_regioned); 0: none

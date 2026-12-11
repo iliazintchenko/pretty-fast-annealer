@@ -34,6 +34,7 @@ typedef struct {
     HG *g; int k;
     int *part; long *bw; int *phi; uint64_t *mask; long cost;
     int over; long lmax;   // blocks above lmax
+    const long *lim;   // each block's bound for the flows (NULL: lmax)
 } St;
 
 typedef struct {
@@ -110,7 +111,7 @@ static void hg_incidence(HG *g) {
 static void hg_free(HG *g) { free(g->eptr); free(g->pins); free(g->vptr); free(g->vnets); free(g->vw); free(g->ew); }
 
 static void st_init(St *s, HG *g, int k, const int *part, long lmax) {
-    s->g = g; s->k = k; s->lmax = lmax;
+    s->g = g; s->k = k; s->lmax = lmax; s->lim = NULL;
     s->part = malloc(sizeof(int) * g->n); memcpy(s->part, part, sizeof(int) * g->n);
     s->bw = calloc(k, sizeof(long));
     s->phi = calloc((size_t)g->m * k, sizeof(int));
@@ -126,6 +127,14 @@ static void st_init(St *s, HG *g, int k, const int *part, long lmax) {
     }
     s->over = 0;
     for (int b = 0; b < k; b++) s->over += s->bw[b] > lmax;
+}
+
+static inline long hp_lim(const St *s, int b) { return s->lim ? s->lim[b] : s->lmax; }
+
+// how far the heavier of a and b (by weights wa, wb) is above its bound
+static inline long hp_over(const St *s, int a, int b, long wa, long wb) {
+    long oa = wa - hp_lim(s, a), ob = wb - hp_lim(s, b);
+    return oa > ob ? oa : ob;
 }
 
 static void st_free(St *s) { free(s->part); free(s->bw); free(s->phi); free(s->mask); }
@@ -797,9 +806,9 @@ static void initial(Hyp *H, HG *g, int *part) {
 // the most balanced minimum cut after wflow_cut on F (N nodes, region vertex list[i] at node i < R): the nodes neither
 // reached from the source nor reaching the sink in the residual graph, by strongly connected components, join the
 // source side component by component, each once every component its residual arcs reach has, in random orders; of the
-// prefixes keeping a and b under bound the one with the lighter heavier block. F->lev[i] = 1 puts list[i] in a.
-// Returns 1 when some prefix fits.
-static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, int a, int b, long bound) {
+// prefixes keeping a and b under their bounds the one whose heavier block (by its room) is lighter. F->lev[i] = 1
+// puts list[i] in a. Returns 1 when some prefix fits.
+static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, int a, int b) {
     HG *g = s->g;
     int *tag = malloc(sizeof(int) * N * 9), *comp = tag + N, *idx = comp + N, *low = idx + N, *stk = low + N;
     int *cs = stk + N, *cn = cs + N, *coff = cn + N, *cnt = coff + N, *it = F->it;
@@ -842,7 +851,8 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
     for (int x = 0; x < N; x++) if (!tag[x]) { coff[comp[x] + 1]++; if (x < R) cw[comp[x]] += g->vw[list[x]]; }
     for (int c = 0; c < nc; c++) { coff[c + 1] += coff[c]; cnt[c] = coff[c]; }
     for (int x = 0; x < N; x++) if (!tag[x]) cn[cnt[comp[x]]++] = x;
-    long bv = (wa + d0 <= bound && wb - d0 <= bound) ? (wa + d0 > wb - d0 ? wa + d0 : wb - d0) : LONG_MAX;
+    long ba = hp_lim(s, a), bb = hp_lim(s, b);
+    long bv = (wa + d0 <= ba && wb - d0 <= bb) ? hp_over(s, a, b, wa + d0, wb - d0) : LONG_MAX;
     int *ord = malloc(sizeof(int) * (nc + 1)), *rd = malloc(sizeof(int) * (nc + 1)), *bord = malloc(sizeof(int) * (nc + 1));
     int bp = 0;
     for (int o = 0; o < 4 && nc > 0; o++) {
@@ -864,8 +874,8 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
                     if (!tag[y] && comp[y] != c && F->cap[F->rev[ar]] > 0 && --cnt[comp[y]] == 0) rd[nr++] = comp[y];
                 }
             }
-            long hv = wa + d > wb - d ? wa + d : wb - d;
-            if (wa + d <= bound && wb - d <= bound && hv < bv) { bv = hv; bp = no; memcpy(bord, ord, sizeof(int) * no); }
+            long hv = hp_over(s, a, b, wa + d, wb - d);
+            if (wa + d <= ba && wb - d <= bb && hv < bv) { bv = hv; bp = no; memcpy(bord, ord, sizeof(int) * no); }
         }
         H->work += 2L * F->aoff[N] * MEM_LINE;
     }
@@ -883,15 +893,15 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
 // the rest of a is the source, the rest of b the sink. The nets with pins in the region are Lawler's two nodes and an
 // arc of the net's weight (a net touching both the rest of a and the rest of b is cut whatever the region does, and
 // left out), the region's pins joined to them both ways without limit. A minimum cut (wcover.c's Dinic, given up at
-// the deadline) splits the region, the most balanced one under the bound (mbc); alpha halves while none fits. The
-// split is kept when it lowers the cost, or keeps it and lightens the heavier block. Returns 1 when it lowered the cost.
+// the deadline) splits the region, the most balanced one under the bounds (mbc); alpha halves while none fits. The
+// split is kept when it lowers the cost, or keeps it and lightens the heavier block. With per-block bounds (s->lim)
+// each side's room grows past its bound by as much as under lmax. Returns 1 when it lowered the cost.
 static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int *rid, int *nid, int *q, int *list) {
     HG *g = s->g;
-    long bound = s->lmax;
     double eps = (double)H->lmax / H->avgw - 1;
     for (double al = H->alpha; al >= 1 && !hp_late_now(H); al /= 2) {
-        long L = (long)((1 + al * eps) * H->avgw);
-        long cap[2] = {L - s->bw[b], L - s->bw[a]}, got[2] = {0, 0};
+        long ext = (long)((1 + al * eps) * H->avgw) - H->lmax;
+        long cap[2] = {hp_lim(s, b) + ext - s->bw[b], hp_lim(s, a) + ext - s->bw[a]}, got[2] = {0, 0};
         int blks[2] = {a, b};
         int R = 0;
         for (int sd = 0; sd < 2; sd++) {   // a breadth-first region per side
@@ -983,7 +993,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int 
         #undef HP_ARC
         H->work += (long)wflow_cut(F, N, src, snk) * MEM_LINE;
         long wa = s->bw[a], wb = s->bw[b];
-        int which = F->cut && mbc(H, F, N, snk, R, list, s, a, b, bound);
+        int which = F->cut && mbc(H, F, N, snk, R, list, s, a, b);
         int done = 0;
         if (which) {
             long before = s->cost;
@@ -992,7 +1002,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int 
                 int v = list[i], to = F->lev[i] == 1 ? a : b;
                 if (to != s->part[v]) { log_push(H, v, s->part[v]); st_move(H, s, v, to); }
             }
-            long hb = wa > wb ? wa : wb, ha = s->bw[a] > s->bw[b] ? s->bw[a] : s->bw[b];
+            long hb = hp_over(s, a, b, wa, wb), ha = hp_over(s, a, b, s->bw[a], s->bw[b]);
             if (s->cost < before) done = 1;
             else if (s->cost > before || ha >= hb) while (H->logn > 0) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
         }
@@ -1436,6 +1446,23 @@ void pfa_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = 
 void pfa_hp_nlevel(void *h, int on, int idle, int pen, double cap) {
     Hyp *H = h;
     H->nlevel = on; H->nidle = idle; H->pen = pen; H->cap = cap;
+}
+
+// part (in and out) refined by at most rounds rounds of flows over the block pairs while one lowers the cost, block b
+// bounded by lim[b]; returns the cost
+long pfa_hp_flows(void *h, int *part, const long *lim, int rounds) {
+    Hyp *H = h;
+    St s; st_init(&s, &H->g0, H->k, part, H->lmax);
+    s.lim = lim;
+    for (int r = 0; r < rounds; r++) {
+        long c0 = s.cost;
+        flows(H, &s);
+        if (s.cost >= c0) break;
+    }
+    long c = s.cost;
+    memcpy(part, s.part, sizeof(int) * H->g0.n);
+    st_free(&s);
+    return c;
 }
 
 // the hypergraph partitioned by initial() alone, into out; returns its cost

@@ -114,7 +114,8 @@ strongly coupled variables level by level down to a coarsest that, on graphs of 
 variable, grows with the part count (`LEVEL_GROW`: a value holds `LEVEL_MIN` times the root of half the count), solves
 it with its own scan and restarts (or by `hypart()`'s
 recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower), then projects back and refines
-each level with the exchange kernel; the budget buys independent cycles, merged by the fold. The levels run
+each level with the exchange kernel and `hypart()`'s minimum-cut flows on pairs of parts (`LEVEL_FLOW`); the budget
+buys independent cycles, merged by the fold. The levels run
 with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the finest state returns to exact
 counts by cheapest paths, then cyclic exchanges along runs of parts descend (`LEVEL_RING`).
 
