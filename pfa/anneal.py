@@ -10337,6 +10337,7 @@ BIN_ENUM = 20000        # _bin_cover: the most patterns enumerated
 BIN_ENUM_NODES = 10**5  # _bin_cover: the most steps of each of its searches
 BIN_LP_STEEP = 256      # the LP and its dive with this many sizes or more: dual steepest edge and the smoothed pricing
 BIN_LP_SMOOTH = 0.8     # the pricing's prices: this share those of the best Farley bound, the rest the LP's (Wentges)
+BIN_LP_MORE = 5         # with the smoothing: the most patterns a pricing round adds besides the smoothed one
 BIN_LP_CHUNK = 64       # the simplex's pivots between reads of the clock
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
 BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal second, run before the loop
@@ -10479,8 +10480,10 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     knapsack (pfa_lp_knap) of the prices (with BIN_LP_STEEP sizes or more, in the LP and its dive, smoothed toward the
     prices of the best Farley bound so far, BIN_LP_SMOOTH of those and the rest the LP's: Wentges); its best pattern is
     added when it prices above 1 at the LP's prices (else the pricing is tried again nearer the LP's, halving that
-    share, and with the LP's own a pattern that does not price out ends the LP), while Farley's bound and the LP round
-    up to different bin counts. Then the dive: the patterns the LP uses at least once are fixed, their items' demand
+    share, and with the LP's own a pattern that does not price out ends the LP; with the smoothing, up to BIN_LP_MORE
+    more join it while they price out: the best at the LP's own prices, Farley's bound read at those prices too, then
+    each the best at them over the sizes in none of the patterns so far), while Farley's bound and the LP round up to
+    different bin counts. Then the dive: the patterns the LP uses at least once are fixed, their items' demand
     taken off, and the LP solved again from its basis on the rest, until first fit decreasing packs the rest within the
     first LP's bins rounded up or every item has a bin; when the LP uses none whole, its BIN_DIVE_TRY most used are
     tried in turn, one bin each, the first kept whose rest's LP still rounds up to the first LP's bins (else the last);
@@ -10577,6 +10580,14 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
                 continue
             al = BIN_LP_SMOOTH if cold[0] else 0.0
             add(a)
+            for t in range(BIN_LP_MORE if q is not p else 0):   # smoothed: the best at the LP's own prices (Farley's
+                b = np.zeros(m, dtype=np.int64)                     # bound by them too), then over the sizes in none so far
+                K = _lib.pfa_lp_knap(m, sz, p, cap, C, b)
+                work[0] += m * (C + 1) + BIN_LP_CALL
+                if t == 0 and float(dem @ p) / max(K, 1.0) > lb: lb, pc = float(dem @ p) / max(K, 1.0), p
+                if K <= 1.0 + 1e-6 or (b == a).all(): break
+                add(b)
+                p = np.where((a > 0) | (b > 0), 0.0, p)
             if not dual(): return lb, False
         return lb, True
 
