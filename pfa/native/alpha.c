@@ -26,25 +26,33 @@
 #endif
 
 // Prim over the cities but s from (s + 1) % n, then s's two cheapest edges. order: the insertion order of the n - 1
-// cities; parent[u] and key[u], its tree edge and that edge's penalised length; deg: the 1-tree degrees. Returns the
-// 1-tree's penalised length.
+// cities; parent[u] and key[u], its tree edge and that edge's penalised length; deg: the 1-tree degrees; rest: n ints,
+// the cities not yet in the tree (each step reads only those; the next city the least key, the lower index on a tie).
+// Returns the 1-tree's penalised length.
 static double alpha_tree(int n, const double *x, const double *y, int round_mode, const double *pi, int s, int *parent,
-                         int *order, double *key, int *deg, unsigned char *in, float *row) {
+                         int *order, double *key, int *deg, int *rest) {
     const int r = (s + 1) % n;
-    for (int j = 0; j < n; j++) { key[j] = INFINITY; in[j] = 0; deg[j] = 0; parent[j] = -1; }
+    int nr = 0;
+    for (int j = 0; j < n; j++) {
+        key[j] = INFINITY; deg[j] = 0; parent[j] = -1;
+        if (j != s && j != r) rest[nr++] = j;
+    }
     key[r] = 0.0;
     double L = 0.0;
     for (int it = 0, u = r; it < n - 1; it++) {
-        in[u] = 1; order[it] = u;
+        order[it] = u;
         if (parent[u] >= 0) { deg[u]++; deg[parent[u]]++; L += key[u]; }
-        int next = -1;
-        for (int j = 0; j < n; j++) row[j] = (float)tour_dist(x, y, round_mode, u, j);   // u's distances, one loop to vectorize
-        for (int j = 0; j < n; j++) {   // keys lowered from u; the next city, the first of least key
-            if (j == s || in[j]) continue;
-            double w = row[j] + pi[u] + pi[j];
+        int next = -1, at = -1;
+        double kn = INFINITY;
+        const double pu = pi[u];
+        for (int q = 0; q < nr; q++) {   // keys lowered from u
+            const int j = rest[q];
+            const float d = (float)tour_dist(x, y, round_mode, u, j);
+            const double w = d + pu + pi[j];
             if (w < key[j]) { key[j] = w; parent[j] = u; }
-            if (next < 0 || key[j] < key[next]) next = j;
+            if (next < 0 || key[j] < kn || (key[j] == kn && j < next)) { next = j; kn = key[j]; at = q; }
         }
+        if (next >= 0) rest[at] = rest[--nr];
         u = next;
     }
     int j1 = -1, j2 = -1;
@@ -143,7 +151,8 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     double *key = malloc(sizeof(double) * n);
     int *parent = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
     unsigned char *in = malloc(n);
-    float *row = malloc(sizeof(float) * n), *B = malloc(sizeof(float) * n);   // a distance row; tree path maxima
+    float *B = malloc(sizeof(float) * n);   // tree path maxima
+    int *rest = malloc(sizeof(int) * n);
     // an upper bound for the step sizes: the nearest-neighbour tour from city 0
     double UB = 0.0;
     {
@@ -161,7 +170,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     int noimp = 0, later = 0;   // later: a step after the first raised the bound
     AlphaPairs A = schedule == 2 ? alpha_pairs_new(n, x) : (AlphaPairs){0};   // schedule 2: the trees by alpha_tree_pairs
 #define ALPHA_TREE(p) (schedule == 2 ? alpha_tree_pairs(n, x, p, parent, order, key, deg, &A) \
-                                     : alpha_tree(n, x, y, round_mode, p, s, parent, order, key, deg, in, row))
+                                     : alpha_tree(n, x, y, round_mode, p, s, parent, order, key, deg, rest))
     if (schedule) {   // steps by a schedule, not by the bound's gap (Volgenant and Jonker's, as in Helsgaun's LKH: an
         // import): the step doubles while the bound rises in the first period, then step and period halve together
         // and a rise in a period's last step doubles that period. Polyak steps overshoot on matrices with many equal
@@ -190,7 +199,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
         }
     }
     for (int it = 0; !schedule && it < ALPHA_STEPS; it++) {   // Polyak steps on the subgradient deg - 2, with Helsgaun's 0.7 / 0.3 momentum
-        double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, in, row), sum = 0.0, norm = 0.0;
+        double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, rest), sum = 0.0, norm = 0.0;
         for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
         double W = L - 2.0 * sum;
         if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; if (it > 0) later = 1; }
@@ -204,7 +213,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
         memset(pi, 0, sizeof(double) * n); memset(pi_best, 0, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n);
         Wbest = -INFINITY; lambda = 2.0; noimp = 0;
         for (int it = 0; it < ALPHA_STEPS; it++) {
-            double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, in, row), sum = 0.0, norm = 0.0;
+            double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, rest), sum = 0.0, norm = 0.0;
             for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
             double W = L - 2.0 * sum;
             int halved = 0;
@@ -256,7 +265,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     }
     memcpy(pi_out, pi_best, sizeof(double) * n);
     free(cs); free(ct); free(stk); free(from); free(pi); free(pi_best);
-    free(vprev); free(key); free(parent); free(order); free(deg); free(in); free(B); free(row);
+    free(vprev); free(key); free(parent); free(order); free(deg); free(in); free(B); free(rest);
     free(ba); free(bd);
     return Wbest;
 }
