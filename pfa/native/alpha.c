@@ -180,7 +180,10 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
 // quadrant around it (found on a grid of about two cities a cell), both ways. A tree costs O(m log n) (Prim on a
 // heap), the upper bound is the nearest-neighbour tour over the graph's edges (all cities when none is unvisited),
 // alpha is read only on the graph's edges, the tree path's longest edge by binary lifting. When the graph does not
-// connect the cities, the dense ascent above. Same arguments and return as pfa_tour_alpha.
+// connect the cities, the dense ascent above. Same arguments and return as pfa_tour_alpha, but for quad: the last quad of
+// a city's K candidates are the least-alpha graph edges into the quadrants its first K - quad miss, one a quadrant, the
+// least alpha first (the alpha-nearest when no quadrant is missed), so that on clustered cities the few edges out of
+// a cluster stay candidates.
 #define ALPHA_NEAR 8
 #define ALPHA_QUAD 2
 typedef struct { float k; int v; } AlphaHeap;
@@ -201,6 +204,10 @@ static AlphaHeap alpha_pop(AlphaHeap *h, int *hn) {
     }
     if (*hn > 0) h[i] = last;
     return top;
+}
+
+static inline int alpha_quadrant(double dx, double dy) {
+    return dx >= 0 && dy > 0 ? 0 : dx < 0 && dy >= 0 ? 1 : dx <= 0 && dy < 0 ? 2 : 3;
 }
 
 // the sparse graph as rows: as[i] .. as[i + 1] of aj (cities) and aw (distances); returns the row starts
@@ -234,7 +241,7 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
                         int j = cl[q];
                         if (j == i) continue;
                         double dx = x[j] - x[i], dy = y[j] - y[i], d = dx * dx + dy * dy;
-                        int qq = dx >= 0 && dy > 0 ? 0 : dx < 0 && dy >= 0 ? 1 : dx <= 0 && dy < 0 ? 2 : 3;
+                        int qq = alpha_quadrant(dx, dy);
                         if (qn[qq] < ALPHA_QUAD || d < qd[qq][ALPHA_QUAD - 1]) {
                             int p = qn[qq] < ALPHA_QUAD ? qn[qq]++ : ALPHA_QUAD - 1;
                             while (p > 0 && d < qd[qq][p - 1]) { qd[qq][p] = qd[qq][p - 1]; qj[qq][p] = qj[qq][p - 1]; p--; }
@@ -315,7 +322,8 @@ static double alpha_tree_sparse(int n, const int *bs, const int *aj, const float
     return L + w1 + w2;
 }
 
-double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out) {
+double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out,
+                             int quad) {
     int *aj; float *aw;
     int *bs = alpha_graph(n, x, y, round_mode, &aj, &aw);
     const int m = bs[n];
@@ -402,9 +410,13 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
         double w = aw[q] + pi_best[s] + pi_best[aj[q]];
         if (w < d1s) { d2s = d1s; d1s = w; } else if (w < d2s) d2s = w;
     }
-    double *ba = malloc(sizeof(double) * K), *bd = malloc(sizeof(double) * K);
+    int R = 0;   // the longest row
+    for (int i = 0; i < n; i++) R = bs[i + 1] - bs[i] > R ? bs[i + 1] - bs[i] : R;
+    double *ba = malloc(sizeof(double) * R), *bd = malloc(sizeof(double) * R);
+    int *bj = malloc(sizeof(int) * R);
+    unsigned char *take = malloc(R);
     for (int i = 0; i < n; i++) {
-        int cnt = 0, *bj = nn_out + (long)i * K;
+        int cnt = 0;
         for (int q = bs[i]; q < bs[i + 1]; q++) {
             int j = aj[q];
             double d = aw[q], w = d + pi_best[i] + pi_best[j], a;
@@ -425,12 +437,24 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
                 }
                 a = w - b;
             }
-            if (cnt == K && (a > ba[K - 1] || (a == ba[K - 1] && d >= bd[K - 1]))) continue;
-            int p = cnt < K ? cnt++ : K - 1;
+            int p = cnt++;   // the row by alpha, ties by length
             while (p > 0 && (a < ba[p - 1] || (a == ba[p - 1] && d < bd[p - 1]))) { ba[p] = ba[p - 1]; bd[p] = bd[p - 1]; bj[p] = bj[p - 1]; p--; }
             ba[p] = a; bd[p] = d; bj[p] = j;
         }
+        int got = 0;
+        for (int p = 0; p < cnt; p++) { take[p] = p < K - quad; got += take[p]; }
+        for (int e = 0; e < quad; e++) {   // the first edge of the row into a quadrant no candidate is in
+            unsigned char seen[4] = {0};
+            for (int p = 0; p < cnt; p++) if (take[p]) seen[alpha_quadrant(x[bj[p]] - x[i], y[bj[p]] - y[i])] = 1;
+            int p = 0;
+            while (p < cnt && (take[p] || seen[alpha_quadrant(x[bj[p]] - x[i], y[bj[p]] - y[i])])) p++;
+            if (p == cnt) break;
+            take[p] = 1; got++;
+        }
+        for (int p = 0; p < cnt && got < K; p++) if (!take[p]) { take[p] = 1; got++; }
+        for (int p = 0, c = 0; p < cnt && c < K; p++) if (take[p]) nn_out[(long)i * K + c++] = bj[p];
     }
+    free(bj); free(take);
     memcpy(pi_out, pi_best, sizeof(double) * n);
     free(bs); free(aj); free(aw); free(pi); free(pi_best); free(vprev); free(key); free(parent); free(deg); free(in); free(h);
     free(up); free(depth); free(ord); free(mx); free(ba); free(bd);

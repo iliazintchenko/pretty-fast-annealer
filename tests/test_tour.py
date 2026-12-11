@@ -25,7 +25,7 @@ def alpha(P, sparse=False):
     n = len(P)
     x, y = np.ascontiguousarray(P[:, 0]), np.ascontiguousarray(P[:, 1])
     nn, pi = np.empty(n * anneal.CANDIDATES, dtype=np.int32), np.empty(n)
-    bound = (anneal._lib.pfa_tour_alpha_sparse(n, x, y, 1, anneal.CANDIDATES, nn, pi) if sparse else
+    bound = (anneal._lib.pfa_tour_alpha_sparse(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0) if sparse else
              anneal._lib.pfa_tour_alpha(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0))
     return nn.reshape(n, anneal.CANDIDATES), pi, bound
 

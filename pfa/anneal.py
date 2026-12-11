@@ -188,7 +188,7 @@ _lib.pfa_swap_cold.restype = None
 # n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K); returns the Held-Karp bound
 _lib.pfa_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int]
 _lib.pfa_tour_alpha.restype = ctypes.c_double
-_lib.pfa_tour_alpha_sparse.argtypes = _lib.pfa_tour_alpha.argtypes[:-1]   # the same on a sparse graph, for many cities
+_lib.pfa_tour_alpha_sparse.argtypes = _lib.pfa_tour_alpha.argtypes   # the same on a sparse graph, for many cities
 _lib.pfa_tour_alpha_sparse.restype = ctypes.c_double
 # n, x, y, rounding, K, the candidates (n x K), the tour (city at each position, in and out), the exchanges' depth,
 # the number of chains run (added to); returns the length
@@ -3891,6 +3891,7 @@ ATSP_OR3_WORK = 150   # that move's work (pairs tried plus cities moved) charged
 BASIS = 4        # the exchanges' depth (4: 5-opt moves)
 WALK_SHARE = 0.8   # a restart's walk takes an unvisited candidate on the best tour's edge with this probability
 TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a sparse graph (0: never)
+TOUR_QUADRANT = 2   # on the sparse graph, candidates added to the alpha-nearest: the least-alpha edges into quadrants they miss
 
 
 def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: str | None = None) -> np.ndarray:
@@ -4490,10 +4491,12 @@ class _Tour:
             self.y = self.x[n:]   # the matrix's second row: the C side reads the row length as y - x
         else:
             self.x, self.y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
-        self.nn, self.pi = np.empty(n * self.K, dtype=np.int32), np.empty(n)
         sparse = TOUR_SPARSE and n >= TOUR_SPARSE and round_mode != 4   # the sparse graph is built from coordinates
         if sparse:
-            _lib.pfa_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi)   # returns the Held-Karp bound, not used
+            self.K += TOUR_QUADRANT
+        self.nn, self.pi = np.empty(n * self.K, dtype=np.int32), np.empty(n)
+        if sparse:   # returns the Held-Karp bound, not used
+            _lib.pfa_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, TOUR_QUADRANT)
         else:
             _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, schedule)
         if round_mode == 4:   # integral penalties: on an integral matrix the chains' gains stay exact where the
