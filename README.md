@@ -723,8 +723,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   weighted completion time, 1|r_j|ΣwC): the least cost and job order. Insertion on `flowshop()`'s permutation kernel,
   then the dynasearch (disjoint block moves combined by a dynamic programme over positions, a compound move of the
   kernel); with release dates a delay shrinks at each idle gap, so later jobs are re-timed by runs of tardy jobs
-  between gaps, and the descent moves a job within a window of positions under don't-look bits. Lanes and the fold of
-  two orders run in the loop.
+  between gaps, and the descent moves a job within a window of positions under don't-look bits. Without setups or
+  release dates each kick's or fold's order is crossed with the walk's best by parts (cut where both prefixes hold
+  one job set, each part from the cheaper; Whitley's partition crossover carried to orders). Lanes and the fold run
+  in the loop.
 - `pfa.hypart(pins, offsets, k, epsilon, *, vertex_weights, net_weights, num_steps, seed, cpu_limit, target, books)`:
   hypergraph partitioning under the connectivity metric (λ − 1), k ≤ 64, every block within (1 + ε)⌈W/k⌉. A counter of
   pins per block on each net gives a move's gain in O(degree); a move re-prices only the pins of the nets where it

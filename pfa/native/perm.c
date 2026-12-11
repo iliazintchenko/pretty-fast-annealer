@@ -11,7 +11,9 @@
 // (dynasearch), a compound move for any permutation class, exact where the class's block changes add. A class with a move
 // may keep don't-look bits: the descent skips an item that gained nothing until a move lands near it; after a kick it
 // looks first near the items put back or exchanged. A class may price the exchange of two items, so the swap kick does
-// not price the whole sequence.
+// not price the whole sequence. Where block changes add, a part of positions holding one set of items in two sequences
+// costs the same whatever the rest: a kick's or fold's sequence is crossed with best part by part (partition
+// crossover).
 #ifndef PFA_PERM_C
 #define PFA_PERM_C
 #include <math.h>
@@ -51,7 +53,7 @@ struct Perm {
     perm_pick_fn pick;
     perm_blocks_fn blocks;
     perm_swap_fn swap;
-    int additive;            // with blocks: the changes of moves on disjoint blocks add
+    int additive;            // the changes of moves on disjoint blocks add (perm_dyna); parts cross (perm_px)
     int more_first;          // 1: the descent runs the second neighbourhood to its end before each insertion pass
     long *bd, *F;            // perm_dyna's block changes and programme (allocated on first use)
     unsigned char *bk;
@@ -138,6 +140,30 @@ static int perm_dyna(Perm *P, int *seq, long *c) {
     return 1;
 }
 
+// the partition crossover of a and b (whole sequences) into out, where block changes add: cut where the first t items
+// of a and of b are one set, each part from the parent whose part costs less (the prefix through it priced with the
+// parts already chosen). Returns the cost of out.
+static long perm_px(Perm *P, const int *a, const int *b, int *out) {
+    int n = P->n, *cnt = P->pa, open = 0, s = 0;
+    memset(cnt, 0, sizeof(int) * n);
+    for (int t = 0; t < n; t++) {
+        int x = a[t], y = b[t];
+        cnt[x]++; open += cnt[x] == 1 ? 1 : cnt[x] == 0 ? -1 : 0;
+        cnt[y]--; open += cnt[y] == -1 ? 1 : cnt[y] == 0 ? -1 : 0;
+        if (open) continue;
+        size_t len = sizeof(int) * (t + 1 - s);
+        memcpy(out + s, a + s, len);
+        if (memcmp(a + s, b + s, len)) {
+            long ca = P->cost(P, out, t + 1);
+            memcpy(out + s, b + s, len);
+            if (ca <= P->cost(P, out, t + 1)) memcpy(out + s, a + s, len);
+        }
+        s = t + 1;
+    }
+    P->work += n;
+    return P->cost(P, out, n);
+}
+
 static void perm_put(int *seq, int k, int pos, int x) {   // x into seq[0 .. k) at pos
     memmove(seq + pos + 1, seq + pos, sizeof(int) * (k - pos));
     seq[pos] = x;
@@ -196,9 +222,16 @@ static void perm_descend(Perm *P, int *seq, long *c) {
     }
 }
 
-// cur <- tmp (cost s) by the acceptance at temperature T; best follows
+// cur <- tmp (cost s) by the acceptance at temperature T; best follows. Where block changes add, tmp is first
+// replaced by its partition crossover with best, descended, when that lowers best.
 static void perm_accept(Perm *P, long s) {
     int n = P->n;
+    long x;
+    if (P->additive && s != P->bc && (x = perm_px(P, P->tmp, P->best, P->pb)) < P->bc) {
+        memcpy(P->tmp, P->pb, sizeof(int) * n);
+        s = x;
+        perm_descend(P, P->tmp, &s);
+    }
     if (s < P->cc || (s > P->cc ? exp(-(double)(s - P->cc) / P->T) > rng_unit(&P->rng) : 1)) {
         memcpy(P->cur, P->tmp, sizeof(int) * n);
         P->cc = s;

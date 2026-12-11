@@ -10021,7 +10021,10 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     (Congram, Potts and van de Velde; the insertions after Grosso, Della Croce and Tadei). Without setups the blocks'
     changes add, so the compound is exact; with setups it is priced whole, else the best single block move (a shifted
     suffix is summed only when a bound by its tardy jobs' weight leaves room for a gain). The kick takes WT_D jobs out at
-    random and puts them back at their best positions, then the descent, accepted at a constant temperature (WT_TP);
+    random and puts them back at their best positions, then the descent; without setups or release dates the order is
+    then crossed with the walk's best by parts (cut where both orders' first t jobs are one set, each part from the
+    order whose part costs less: a partition crossover), taken with a descent when it lowers that best; accepted at a
+    constant temperature (WT_TP);
     WT_D, WT_TP, WT_SEG and WT_SPAN hold one value without setups, one with, and one with release dates only. With
     release dates a delay shrinks by each idle gap it meets: a position's later jobs are re-timed by runs (a run of jobs
     tardy at their old ends with no gap changes by the delay times its weight) until a job keeps its old end; the
