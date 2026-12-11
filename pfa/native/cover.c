@@ -32,6 +32,8 @@ typedef struct {
     int *ulist, *upos, nu;       // uncovered edges, a list with positions
     int *clist, *cpos, nc;       // C, a list with positions
     int *dsc; long *tsc;         // scores and time stamps of C by position: all the removal scan reads
+    int *bmax;                   // the scan's greatest score in each block of 32 positions of C
+    int lean;                    // 1 (runs that scan C): a score of C kept only in dsc, ds holding the scores outside C
     int tabu;                    // the vertex just added, or -1
     int *hp, *hpos, nh;          // with a heap (cov_heap_on): C as a binary heap, greatest score first, then oldest, then lowest index
     FW fw;                       // the weights' rule (fw.c): +1 on every uncovered edge after a step, all scaled by 0.3 at a mean of V/2
@@ -85,28 +87,36 @@ static inline void cov_cdel(Cov *S, int v) {
     S->clist[p] = u; S->cpos[u] = p; S->dsc[p] = S->dsc[S->nc]; S->tsc[p] = S->tsc[S->nc]; S->cpos[v] = -1;
 }
 
+// A neighbour pass is counted per neighbour as nbr, wa, cpos and ds; outside C ds, conf and the uncovered list's
+// entries (cover: upos, ulist twice, upos twice; uncover: upos, ulist), in C ds and dsc.
 static void cov_add(Cov *S, int v) {
     S->inc[v] = 1; S->ds[v] = -S->ds[v];
-    S->touch += 4 * MEM_LINE + 4 * MEM_LINE;                                  // inc, ds, off twice; cpos, dsc, tsc, clist
-    for (int i = S->off[v]; i < S->off[v + 1]; i++) {
-        int n = S->nbr[i], p = S->cpos[n], w = S->wa[i];
-        S->touch += 2 * MEM_SEQ + 2 * MEM_LINE;                             // nbr, wa; cpos, ds
-        if (p < 0) { S->ds[n] -= w; S->conf[n] = 1; cov_cover(S, S->ned[i]); S->touch += 2 * MEM_LINE + 5 * MEM_LINE; }   // ds, conf; upos, ulist twice, upos twice
-        else { S->ds[n] += w; S->dsc[p] += w; S->touch += 3 * MEM_LINE; if (S->hp) hp_up(S, S->hpos[n]); }
+    int *ds = S->ds, *dsc = S->dsc, *conf = S->conf, lean = S->lean;
+    const int *nbr = S->nbr, *wa = S->wa, *cpos = S->cpos;
+    int i0 = S->off[v], i1 = S->off[v + 1];
+    uint64_t out = 0;
+    for (int i = i0; i < i1; i++) {
+        int n = nbr[i], p = cpos[n], w = wa[i];
+        if (p < 0) { ds[n] -= w; conf[n] = 1; cov_cover(S, S->ned[i]); out++; }
+        else { dsc[p] += w; if (!lean) { ds[n] += w; if (S->hp) hp_up(S, S->hpos[n]); } }
     }
+    S->touch += 8 * MEM_LINE + (uint64_t)(i1 - i0) * (2 * MEM_SEQ + 5 * MEM_LINE) + out * 4 * MEM_LINE;   // inc, ds, off twice; cpos, dsc, tsc, clist
     cov_cadd(S, v);
 }
 
 static void cov_remove(Cov *S, int v) {
     if (S->hp) hp_del(S, v);
-    S->inc[v] = 0; S->ds[v] = -S->ds[v]; S->conf[v] = 0;
-    S->touch += 5 * MEM_LINE + 8 * MEM_LINE;                                  // inc, ds, conf, off twice; cpos twice, clist twice, dsc twice, tsc twice
-    for (int i = S->off[v]; i < S->off[v + 1]; i++) {
-        int n = S->nbr[i], p = S->cpos[n], w = S->wa[i];
-        S->touch += 2 * MEM_SEQ + 2 * MEM_LINE;
-        if (p < 0) { S->ds[n] += w; S->conf[n] = 1; cov_uncover(S, S->ned[i]); S->touch += 2 * MEM_LINE + 2 * MEM_LINE; }   // ds, conf; upos, ulist
-        else { S->ds[n] -= w; S->dsc[p] -= w; S->touch += 3 * MEM_LINE; if (S->hp) hp_down(S, S->hpos[n]); }
+    S->inc[v] = 0; S->ds[v] = -(S->lean ? S->dsc[S->cpos[v]] : S->ds[v]); S->conf[v] = 0;
+    int *ds = S->ds, *dsc = S->dsc, *conf = S->conf, lean = S->lean;
+    const int *nbr = S->nbr, *wa = S->wa, *cpos = S->cpos;
+    int i0 = S->off[v], i1 = S->off[v + 1];
+    uint64_t out = 0;
+    for (int i = i0; i < i1; i++) {
+        int n = nbr[i], p = cpos[n], w = wa[i];
+        if (p < 0) { ds[n] += w; conf[n] = 1; cov_uncover(S, S->ned[i]); out++; }
+        else { dsc[p] -= w; if (!lean) { ds[n] -= w; if (S->hp) hp_down(S, S->hpos[n]); } }
     }
+    S->touch += 13 * MEM_LINE + (uint64_t)(i1 - i0) * (2 * MEM_SEQ + 5 * MEM_LINE) + out * MEM_LINE;   // inc, ds, conf, off twice; cpos twice, clist twice, dsc twice, tsc twice
     cov_cdel(S, v);
 }
 
@@ -169,9 +179,9 @@ static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *in
     S->ds = malloc(V * sizeof(int)); S->conf = malloc(V * sizeof(int)); S->ts = calloc(V, sizeof(long));
     S->ulist = malloc(E * sizeof(int)); S->upos = malloc(E * sizeof(int));
     S->clist = malloc(V * sizeof(int)); S->cpos = malloc(V * sizeof(int));
-    S->dsc = malloc(V * sizeof(int)); S->tsc = malloc(V * sizeof(long));
+    S->dsc = malloc(V * sizeof(int)); S->tsc = malloc(V * sizeof(long)); S->bmax = malloc((V / 32 + 1) * sizeof(int));
     for (int v = 0; v < V; v++) S->conf[v] = 1;
-    S->tabu = -1; S->step = 0; S->hp = S->hpos = NULL; S->nh = 0;
+    S->tabu = -1; S->step = 0; S->hp = S->hpos = NULL; S->nh = 0; S->lean = 0;
     fw_open(&S->fw, E, w, V / 2, 0.3f, 0);   // the mean weight carried with the weights
     S->rng = (seed << 1) | 1;
     cov_rescore(S);
@@ -179,7 +189,7 @@ static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *in
 
 static void cov_free(Cov *S) {
     free(S->off); free(S->nbr); free(S->ned); free(S->wa); free(S->slot); free(S->ds); free(S->conf); free(S->ts);
-    free(S->ulist); free(S->upos); free(S->clist); free(S->cpos); free(S->dsc); free(S->tsc); free(S->hp); free(S->hpos);
+    free(S->ulist); free(S->upos); free(S->clist); free(S->cpos); free(S->dsc); free(S->tsc); free(S->bmax); free(S->hp); free(S->hpos);
 }
 
 // The heap on C when a step's sifts (the moved vertices' neighbours at the mean degree, two lines a level) cost less
@@ -194,8 +204,8 @@ static void cov_heap_on(Cov *S) {
 }
 
 // The vertex of C with the greatest score, the one just added excepted, ties to the oldest (the first in C's order
-// among equals). Two passes over C's contiguous scores and stamps: the maximum, then the oldest at it. With the heap,
-// its top, or with the tabu on top the better of its children.
+// among equals). One pass over C's contiguous scores keeps each block of 32's maximum; the stamps are read only in the
+// blocks at the greatest. With the heap, its top, or with the tabu on top the better of its children.
 static int cov_best_remove(Cov *S) {
     if (S->hp) {
         int t = S->hp[0];
@@ -207,13 +217,17 @@ static int cov_best_remove(Cov *S) {
     int saved = 0, m = -(1 << 30);
     const int *d = S->dsc;
     if (tp >= 0) { saved = S->dsc[tp]; S->dsc[tp] = -(1 << 30); }
-    for (int i = 0; i < nc; i++) m = d[i] > m ? d[i] : m;
-    int b = -1; long bt = 0;
-    for (int i0 = 0; i0 < nc; i0 += 32) {   // blocks of 32 tested at once; the stamps read only in a block holding the maximum
-        int i1 = i0 + 32 < nc ? i0 + 32 : nc, hit = 0;
-        for (int i = i0; i < i1; i++) hit |= d[i] == m;
-        if (hit) for (int i = i0; i < i1; i++) if (d[i] == m && (b < 0 || S->tsc[i] < bt)) { b = i; bt = S->tsc[i]; }
+    for (int i0 = 0, k = 0; i0 < nc; i0 += 32, k++) {
+        int i1 = i0 + 32 < nc ? i0 + 32 : nc, bm = -(1 << 30);
+        for (int i = i0; i < i1; i++) bm = d[i] > bm ? d[i] : bm;
+        S->bmax[k] = bm; m = bm > m ? bm : m;
     }
+    int b = -1; long bt = 0;
+    for (int i0 = 0, k = 0; i0 < nc; i0 += 32, k++)
+        if (S->bmax[k] == m) {
+            int i1 = i0 + 32 < nc ? i0 + 32 : nc;
+            for (int i = i0; i < i1; i++) if (d[i] == m && (b < 0 || S->tsc[i] < bt)) { b = i; bt = S->tsc[i]; }
+        }
     if (tp >= 0) S->dsc[tp] = saved;
     return S->clist[b < 0 ? 0 : b];
 }
@@ -299,6 +313,7 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
     CovRun *R = calloc(1, sizeof *R);
     cov_init(&R->S, V, E, eu, ev, inc, w, seed);
     cov_heap_on(&R->S);
+    R->S.lean = !R->S.hp;
     R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out;
     R->work = 6 * MEM_SEQ * (uint64_t)E + 8 * MEM_SEQ * (uint64_t)V + (uint64_t)E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);   // the adjacency built; the scores from the weights
     // from the empty set (nothing to remove), the greedy cover by the run's own weights first; counted: the adds, and
