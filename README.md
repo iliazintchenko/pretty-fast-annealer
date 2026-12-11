@@ -460,13 +460,14 @@ first searched depth first with bound propagation (`tree01.c`: a row's activity 
 allows one value, the objective a row below the best) for `BINARY_TREE_SHARE` of the run; exhausted, it ends the run
 with its optimum, else the walk follows and the better point is returned.
 An integer program (a variable outside 0-1 or continuous; no `Q`; at most `BINARY_LPTREE_ROWS` rows) first runs an LP
-tree (`mipt.c`): every program it gets is first presolved (activity bounds to a fixpoint, sides and rows made
-redundant by the bounds dropped, singleton rows to bounds, coefficient tightening on one-sided rows, fixed and
-dual-fixed columns removed, parallel rows merged; an import of method; points carried back), then a bounded dual
-simplex on a sparse LU of the basis (product-form updates, dual steepest edge), each node warm from the basis the last
-one left, bound propagation over the rows and the cost cutoff at every node, pseudocost branching, plunges with the
-other child on a best-bound heap. It runs past `BINARY_LPTREE` of the run while its last point came in the first half
-of its time, at most `BINARY_LPTREE_CAP`; exhausted, it ends the run with its optimum; else, when it holds a point,
+tree (`mipt.c`): every program it gets is first presolved (activity bounds to a fixpoint, a row's terms on the members
+of an exactly-one or at-most-one row of binaries bounded as one group, sides and rows made redundant by the bounds
+dropped, singleton rows to bounds, coefficient tightening on one-sided rows, fixed and dual-fixed columns removed,
+parallel rows merged; an import of method; points carried back), then a bounded dual simplex on a sparse LU of the
+basis (product-form updates, dual steepest edge), each node warm from the basis the last one left, bound propagation
+over the rows (with the same groups) and the cost cutoff at every node, pseudocost branching, plunges with the other
+child on a best-bound heap. It runs past `BINARY_LPTREE` of the run while its last point came in the first half of its
+time, at most `BINARY_LPTREE_CAP`; exhausted, it ends the run with its optimum; else, when it holds a point,
 `BINARY_RENS` of what it leaves goes to RENS below that point (the integers integral at the root LP's point fixed with
 propagation, the program under them presolved and searched, under half of them each time it is searched through; an
 import), and the walk follows. The walk ends at 1 - `BINARY_RINS` of the run once it holds a point; the rest goes to

@@ -7,7 +7,8 @@
 // bounds: each node starts from the basis the last node left. The rows are scaled by their largest |coefficient|; each
 // cost is perturbed by 1e-6 (1 + |c|) to twice that.
 // A node: its branchings from the root applied to the root's bounds, the rows and the cutoff row (the costs below the
-// best less delta) propagated (a row's activity range tightens each variable's bounds, integers rounded), the LP
+// best less delta) propagated (a row's activity range tightens each variable's bounds, integers rounded; its terms on
+// the free members of an exactly-one or at-most-one row of binaries bounded as one group, as in the presolve), the LP
 // solved; pruned when infeasible or its value reaches the cutoff; its point with the integers rounded kept when it
 // holds and is better; else the branch on the fractional integer of largest pseudocost product (the mean where
 // unknown), the child toward the best point's value (the nearer integer when none) plunged into at once, the other
@@ -330,6 +331,10 @@ typedef struct {
     int *vb, *vr; double *va;  // each structural's rows (scaled coefficients), the cutoff row m among them
     int *prb, *prc; double *prv, *plo, *pup;   // the rows for propagation: m rows and the cutoff row
     int *q, *inq, qh, qn;   // the rows queued: a ring of m + 1
+    // clique groups: pid[j] the first exactly-one (pkd 2) or at-most-one (pkd 1) row of binaries holding j, plen[p] its
+    // members when every one has pid p (else -1); per row scanned: gq[a] entry a's group, the groups' least and greatest
+    // free term, free and all entries, a member at 1
+    int *pid, *plen, *gq, *gst, *gct, *gall, *gl, gs; uint8_t *pkd, *g1; double *gmn, *gmx;
     double cutoff, delta;
     double *pcs, *pcn;         // pseudocosts: sums and counts, down (2j) and up (2j + 1)
     MtNode *heap; int hn, hcap, dfs;
@@ -393,12 +398,30 @@ static int mt_prop(Mtree *T, int64_t cap) {
         int r = T->q[T->qh]; T->inq[r] = 0; T->qh = (T->qh + 1) % (T->m + 1); T->qn--;
         if (!ok) continue;
         if (cap-- <= 0) continue;
-        double mn = 0, mx = 0; int nmn = 0, nmx = 0, imn = -1, imx = -1;
+        double mn = 0, mx = 0; int nmn = 0, nmx = 0, imn = -1, imx = -1, ng = 0;
+        T->gs++;
         for (int a = T->prb[r]; a < T->prb[r + 1]; a++) {
-            int j = T->prc[a]; double c = T->prv[a];
+            int j = T->prc[a], p = T->pid[j]; double c = T->prv[a];
+            T->gq[a] = -1;
+            if (p >= 0 && p != r) {   // a member of p's group: its free members' terms bounded together
+                if (T->gst[p] != T->gs) { T->gst[p] = T->gs; T->gmn[p] = INFINITY; T->gmx[p] = -INFINITY; T->gct[p] = T->gall[p] = 0; T->g1[p] = 0; T->gl[ng++] = p; }
+                T->gall[p]++;
+                if (L->blo[j] == 0 && L->bup[j] == 1) {
+                    T->gq[a] = p; T->gct[p]++;
+                    T->gmn[p] = fmin(T->gmn[p], c); T->gmx[p] = fmax(T->gmx[p], c);
+                    continue;
+                }
+                T->g1[p] |= L->blo[j] == 1;
+            }
             double lo = c > 0 ? L->blo[j] : L->bup[j], hi = c > 0 ? L->bup[j] : L->blo[j];
             if (isinf(lo)) { nmn++; imn = j; } else mn += c * lo;
             if (isinf(hi)) { nmx++; imx = j; } else mx += c * hi;
+        }
+        for (int t = 0; t < ng; t++) {   // one free member at 1 when the row holds every member of an exactly-one row, none at 1
+            int p = T->gl[t];
+            if (!T->gct[p]) continue;
+            if (T->pkd[p] != 2 || T->g1[p] || T->gall[p] != T->plen[p]) { T->gmn[p] = fmin(T->gmn[p], 0); T->gmx[p] = fmax(T->gmx[p], 0); }
+            mn += T->gmn[p]; mx += T->gmx[p];
         }
         L->work += 2 * (int64_t)(T->prb[r + 1] - T->prb[r]);
         double rl = T->plo[r], ru = T->pup[r], tol = 1e-6 * (1 + fmax(isinf(rl) ? 0 : fabs(rl), isinf(ru) ? 0 : fabs(ru)));
@@ -406,6 +429,11 @@ static int mt_prop(Mtree *T, int64_t cap) {
         if (nmn > 1 && nmx > 1) continue;
         for (int a = T->prb[r]; a < T->prb[r + 1] && ok; a++) {
             int j = T->prc[a]; double c = T->prv[a];
+            if (T->gq[a] >= 0) {   // a free member at 1 makes its group's activity c: at 0 when that breaks a side
+                int p = T->gq[a];
+                if ((!isinf(ru) && !nmn && mn - T->gmn[p] + c > ru + tol) || (!isinf(rl) && !nmx && mx - T->gmx[p] + c < rl - tol)) ok = mt_tighten(T, j, 1, 0);
+                continue;
+            }
             if (!T->isint[j] && L->bup[j] - L->blo[j] < 1e-3) continue;
             double lo = c > 0 ? L->blo[j] : L->bup[j], hi = c > 0 ? L->bup[j] : L->blo[j];
             if (!isinf(ru) && (nmn == 0 || (nmn == 1 && imn == j))) {   // c x_j <= ru - the others' least
@@ -547,6 +575,27 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     memcpy(fill, T->vb, sizeof(int) * n);
     for (int r = 0; r <= m; r++) for (int q = T->prb[r]; q < T->prb[r + 1]; q++) { int j = T->prc[q]; T->vr[fill[j]] = r; T->va[fill[j]++] = T->prv[q]; }
     free(fill);
+    T->pid = malloc(sizeof(int) * (n + 1)); T->plen = malloc(sizeof(int) * (m + 1)); T->pkd = calloc(m + 1, 1); T->g1 = calloc(m + 1, 1);
+    T->gq = malloc(sizeof(int) * (nz + no + 1)); T->gst = calloc(m + 1, sizeof(int)); T->gct = malloc(sizeof(int) * (m + 1));
+    T->gall = malloc(sizeof(int) * (m + 1)); T->gl = malloc(sizeof(int) * (m + 1)); T->gmn = malloc(sizeof(double) * (m + 1)); T->gmx = malloc(sizeof(double) * (m + 1));
+    for (int j = 0; j < n; j++) T->pid[j] = -1;
+    for (int kd = 2; kd >= 1; kd--)
+        for (int r = 0; r < m; r++) {
+            int k = T->prb[r + 1] - T->prb[r], ok = k >= 2 && !T->pkd[r];
+            double v = ok ? T->prv[T->prb[r]] : 0;
+            ok = ok && v > 0 && fabs(T->pup[r] - v) <= 1e-9 * v && (kd == 2 ? fabs(T->plo[r] - v) <= 1e-9 * v : T->plo[r] <= 0);
+            for (int a = T->prb[r]; a < T->prb[r + 1] && ok; a++) { int j = T->prc[a]; ok = T->prv[a] == v && isint[j] && lo[j] == 0 && up[j] == 1; }
+            if (!ok) continue;
+            T->pkd[r] = kd;
+            for (int a = T->prb[r]; a < T->prb[r + 1]; a++) if (T->pid[T->prc[a]] < 0) T->pid[T->prc[a]] = r;
+        }
+    for (int r = 0; r <= m; r++) {
+        T->plen[r] = -1;
+        if (!T->pkd[r]) continue;
+        int own = 1;
+        for (int a = T->prb[r]; a < T->prb[r + 1]; a++) own &= T->pid[T->prc[a]] == r;
+        if (own) T->plen[r] = T->prb[r + 1] - T->prb[r];
+    }
     T->q = malloc(sizeof(int) * (m + 1)); T->inq = calloc(m + 1, sizeof(int));
     T->pcs = calloc(2 * n, sizeof(double)); T->pcn = calloc(2 * n, sizeof(double));
     T->inc = malloc(sizeof(double) * n); T->best = best;
@@ -563,7 +612,8 @@ static void mt_del(Mtree *T) {
     for (int i = 0; i < T->hn; i++) free(T->heap[i].path);
     free(T->heap);
     free(T->vb); free(T->vr); free(T->va); free(T->prb); free(T->prc); free(T->prv); free(T->plo); free(T->pup);
-    free(T->q); free(T->inq); free(T->pcs); free(T->pcn); free(T->inc); free(T);
+    free(T->q); free(T->inq); free(T->pcs); free(T->pcn); free(T->inc);
+    free(T->pid); free(T->plen); free(T->pkd); free(T->g1); free(T->gq); free(T->gst); free(T->gct); free(T->gall); free(T->gl); free(T->gmn); free(T->gmx); free(T);
     free(L->rb); free(L->rc); free(L->rv); free(L->cb); free(L->ci); free(L->cv); free(L->cost); free(L->c); free(L->sc); free(L->rint);
     free(L->lb); free(L->ub); free(L->blo); free(L->bup); free(L->st); free(L->head); free(L->pos);
     free(L->xb); free(L->y); free(L->dj); free(L->al); free(L->rho); free(L->tau); free(L->wa); free(L->wb); free(L->ar);
@@ -946,7 +996,11 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
 // value below its greatest (above its least, for a negative coefficient) has its coefficient and the side tightened so
 // the integer points are the same (Savelsbergh's coefficient tightening); a column whose bounds meet is fixed and its
 // terms moved to the rows' sides; a column whose cost and rows never ask it to move off a finite bound is fixed there
-// (dual fixing); parallel rows are merged into one with the ranges intersected.
+// (dual fixing); parallel rows are merged into one with the ranges intersected. A row's terms on the members of an
+// exactly-one or at-most-one row of binaries count as one group in its activity range (at most one member at 1; one
+// exactly when the row holds every member of an exactly-one row), and a member whose group at its term alone breaks a
+// side is fixed at 0: the time windows that propagate through rows over assignment variables (an import of method:
+// the clique-based activity bounds of SCIP's and HiGHS's presolves).
 typedef struct {
     int n, m, *rb, *rc; double *rv, *rlo, *rup, *cost, *lo, *up; uint8_t *isint;   // the reduced program
     int *cmap; double *fixv, off; int bad;   // cmap[j]: j's index there, or -1 when fixed at fixv[j]; off: the fixed columns' cost; bad: no point
@@ -998,19 +1052,53 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
     free(fill);
     double *scr = calloc(n, sizeof(double));
     uint64_t (*hs)[2] = malloc(sizeof(uint64_t) * 2 * (m + 1));
+    // clique groups: pid[j] the first row that holds binary j in an exactly-one (kind 2) or at-most-one (kind 1) row of
+    // binaries with unit coefficients, plive its member count; gq[q] the group of entry q in the row now (-1: none)
+    int *pid = malloc(sizeof(int) * n), *plive = calloc(m + 1, sizeof(int)), *gq = malloc(sizeof(int) * (nz + 1)), *gst = calloc(m + 1, sizeof(int));
+    int *gl = malloc(sizeof(int) * (m + 1)), *gct = malloc(sizeof(int) * (m + 1)), gs = 0;
+    uint8_t *pkind = calloc(m + 1, 1);
+    double *gmn = malloc(sizeof(double) * (m + 1)), *gmx = malloc(sizeof(double) * (m + 1));
     int dups = 0;
     for (int pass = 0; pass < MP_PASSES && ch && !bad; pass++) {
         ch = 0;
+        for (int j = 0; j < n; j++) pid[j] = -1;
+        for (int kd = 2; kd >= 1; kd--)
+            for (int r = 0; r < m; r++) {
+                if (rdead[r] || fabs(ru[r] - 1) > 1e-9 || (kd == 2 ? fabs(rl[r] - 1) > 1e-9 : rl[r] > 1e-9)) continue;
+                int k = 0, ok = 1;
+                for (int q = rb[r]; q < rb[r + 1] && ok; q++) {
+                    int j = rc[q];
+                    if (cdead[j] || a[q] == 0) continue;
+                    ok = a[q] == 1 && isint[j] && l[j] == 0 && u[j] == 1; k++;
+                }
+                w += rb[r + 1] - rb[r];
+                pkind[r] = ok && k >= 2 ? kd : 0; plive[r] = k;
+                if (pkind[r]) for (int q = rb[r]; q < rb[r + 1]; q++) if (!cdead[rc[q]] && a[q] != 0 && pid[rc[q]] < 0) pid[rc[q]] = r;
+            }
         for (int r = 0; r < m && !bad; r++) {   // the rows: sides, singletons, bounds, coefficients
             if (rdead[r]) continue;
-            double mn = 0, mx = 0, al = 0, amax = 0; int nmn = 0, nmx = 0, imn = -1, imx = -1, k = 0, jl = -1;
+            double mn = 0, mx = 0, al = 0, amax = 0; int nmn = 0, nmx = 0, imn = -1, imx = -1, k = 0, jl = -1, ng = 0;
+            gs++;
             for (int q = rb[r]; q < rb[r + 1]; q++) {
                 int j = rc[q]; double c = a[q];
+                gq[q] = -1;
                 if (cdead[j] || c == 0) continue;
                 k++; jl = j; al = c; if (fabs(c) > amax) amax = fabs(c);
+                int p = pid[j];
+                if (p >= 0 && p != r && !rdead[p] && l[j] == 0 && u[j] == 1) {   // a member of p's group
+                    gq[q] = p;
+                    if (gst[p] != gs) { gst[p] = gs; gmn[p] = gmx[p] = c; gct[p] = 1; gl[ng++] = p; }
+                    else { gmn[p] = fmin(gmn[p], c); gmx[p] = fmax(gmx[p], c); gct[p]++; }
+                    continue;
+                }
                 double lo_ = c > 0 ? l[j] : u[j], hi_ = c > 0 ? u[j] : l[j];
                 if (isinf(lo_)) { nmn++; imn = j; } else mn += c * lo_;
                 if (isinf(hi_)) { nmx++; imx = j; } else mx += c * hi_;
+            }
+            for (int t = 0; t < ng; t++) {   // a group's activity: one member at 1 (exactly-one, all members here) or none
+                int p = gl[t];
+                if (pkind[p] != 2 || gct[p] < plive[p]) { gmn[p] = fmin(gmn[p], 0); gmx[p] = fmax(gmx[p], 0); }
+                mn += gmn[p]; mx += gmx[p];
             }
             w += rb[r + 1] - rb[r];
             double sz = 1 + fmax(isinf(rl[r]) ? 0 : fabs(rl[r]), isinf(ru[r]) ? 0 : fabs(ru[r])), tI = 1e-6 * sz, tR = 1e-9 * fmin(sz, 100);
@@ -1028,6 +1116,12 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
                 for (int q = rb[r]; q < rb[r + 1] && !bad; q++) {
                     int j = rc[q]; double c = a[q];
                     if (cdead[j] || fabs(c) < 1e-9 * amax) continue;
+                    if (gq[q] >= 0) {   // a member at 1 makes its group's activity c: fixed at 0 when that breaks a side
+                        int p = gq[q];
+                        if ((!isinf(ru[r]) && !nmn && mn - gmn[p] + c > ru[r] + tI) || (!isinf(rl[r]) && !nmx && mx - gmx[p] + c < rl[r] - tI))
+                            bad = !mp_bound(l, u, j, 1, 1, 0, 1, &ch);
+                        continue;
+                    }
                     double lo_ = c > 0 ? l[j] : u[j], hi_ = c > 0 ? u[j] : l[j];
                     if (!isinf(ru[r]) && (nmn == 0 || (nmn == 1 && imn == j)))   // c x_j <= ru - the others' least
                         bad = !mp_bound(l, u, j, isint[j], c > 0, (ru[r] - (isinf(lo_) ? mn : mn - c * lo_)) / c, 0, &ch);
@@ -1134,6 +1228,7 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
     P->m = m2;
     *work += w + nz + n;
     free(a); free(rl); free(ru); free(l); free(u); free(rdead); free(cdead); free(cb); free(cq); free(er); free(scr); free(hs);
+    free(pid); free(plive); free(gq); free(gst); free(gl); free(gct); free(pkind); free(gmn); free(gmx);
     return P;
 }
 

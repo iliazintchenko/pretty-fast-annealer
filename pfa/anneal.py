@@ -12004,10 +12004,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     BINARY_TREE_SHARE of the run; an exhausted search returns its optimum (books "path" "tree", the bound the cost) or no
     point, else the search follows and the better point is returned (books "tree": (exhausted, counted work)).
     With BINARY_LPTREE an integer program (a variable outside 0-1 or continuous; no Q; at most BINARY_LPTREE_ROWS rows) first
-    runs the LP tree (mipt.c: the program presolved (activity bounds, redundant sides and rows, singleton rows, coefficient
-    tightening, fixed and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
-    of the basis, each node warm from the last basis, bound propagation over the rows and the cutoff, pseudocost
-    branching, plunges, the other child on a best-bound heap) past
+    runs the LP tree (mipt.c: the program presolved (activity bounds, with a row's terms on the members of an exactly-one
+    or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
+    and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
+    of the basis, each node warm from the last basis, bound propagation over the rows (the same groups) and the cutoff,
+    pseudocost branching, plunges, the other child on a best-bound heap) past
     BINARY_LPTREE of the run while its last point came in the first half of its time, at most BINARY_LPTREE_CAP; exhausted,
     it ends the run (books "path" "lptree", the bound the optimum when the costs are integers), else, when it holds a point,
     BINARY_RENS of what it leaves goes to RENS below that point (the integers integral at the root LP's point fixed with
