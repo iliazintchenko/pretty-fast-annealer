@@ -728,7 +728,7 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   leaves at most one pin in its old block or found at most one in its new (FM's critical nets); levels by heavy-net
   clustering (at k ≥ 4 a fresh cycle's coarse levels within the input's Louvain communities, KaHyPar's, unless
   they stall), the coarsest by recursive bisection (each bisection by the same levels and KaHyPar's pool of flat
-  starts: BFS, greedy growing, label propagation; at k = 2 a fresh cycle carries up to three coarsest partitions
+  starts: BFS, greedy growing, label propagation; at k ≤ 8 a fresh cycle carries up to three coarsest partitions
   down the levels while their measured time fits, the lowest kept), each level annealed then descended by the cold
   move; slack through the levels, restored at the finest; after each level a minimum cut per pair of blocks on a
   region around their cut nets (weighted cover's Dinic), the most balanced of the minimum cuts (KaHyPar-MF's); a

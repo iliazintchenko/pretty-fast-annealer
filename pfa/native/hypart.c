@@ -71,7 +71,8 @@ typedef struct {
 #define LOUVAIN_PASS 4.0    // takes more than 1 / this of it
 #define HP_STALL 2.0     // at k = 2, levels that stall above this many times the coarsest's size go on with pairs else
                          // clusters (HP_PAIR 2)
-#define HP_BEAM 3        // at k = 2, a fresh cycle's coarsest partitions carried down the levels together, at most
+#define HP_BEAMK 8       // at k up to this, a fresh cycle's coarsest partitions carried down the levels together,
+#define HP_BEAM 3        // at most
 #define HP_BEAMF 2.0     // while the finest's flow round keeps this many times its estimate and the levels left
 #define HP_BEAMM 3.0     // this many times theirs (see beam)
 #define HP_LAG 0.05      // a level's lag behind its share of the time (in shares) before its local searches shorten
@@ -1311,10 +1312,10 @@ static void level1(Hyp *H, HG **lv, int **maps, int l, St *s, double end) {
 
 static long st_cost(const St *s) { return s->over ? LONG_MAX : s->cost; }
 
-// a beam at k = 2 from the coarsest's partition in *s (made in tip seconds): the levels down to 1 taken one at a time
-// by up to HP_BEAM partitions while HP_BEAMM times every one's next level and one's rest of the levels, at the largest
-// time per pin measured on this level, ends before end and before the finest's flow round (HP_BEAMF times the last
-// pair's time per pin by the finest's pins); more partitions join at the first level only; after each level a
+// a beam at k <= HP_BEAMK from the coarsest's partition in *s (made in tip seconds): the levels down to 1 taken one at
+// a time by up to HP_BEAM partitions while HP_BEAMM times every one's next level and one's rest of the levels, at the
+// largest time per pin measured on this level, ends before end and before the finest's flow round (HP_BEAMF times the
+// last pair's time per pin by the finest's pins); more partitions join at the first level only; after each level a
 // partition equal to a lower one (blocks swapped or not) is dropped, then the worst until that fits. The lowest is
 // left in *s; returns its level.
 static int beam(Hyp *H, HG **lv, int **maps, int L, St *s, double tip, double end) {
@@ -1537,9 +1538,9 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         tip = cpu_now() - tip;
         st_init(&s, lv[L], k, part, H->lslack);
     }
-    if (ran && H->nlevel && L > 0) {   // split by split (a fresh cycle's first levels by a beam at k = 2), then the finest
-        double end = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);   // level as below
-        int m = !a && k == 2 && end && L > 1 ? beam(H, lv, maps, L, &s, tip, end) : L;
+    if (ran && H->nlevel && L > 0) {   // split by split (a fresh cycle's first levels by a beam at k <= HP_BEAMK), then
+        double end = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);   // the finest level as below
+        int m = !a && k <= HP_BEAMK && end && L > 1 ? beam(H, lv, maps, L, &s, tip, end) : L;
         H->pend = end;
         nlevel(H, lv, maps, m, &s, k, H->lslack, H->flow == 2);
         L = 0;
