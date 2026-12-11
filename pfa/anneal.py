@@ -180,6 +180,9 @@ _lib.pfa_swap_deadline.restype = None
 # couplings, table, fields, n, q, two states as the value of each variable
 _lib.pfa_fold_swap.argtypes = [_f64_2d, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.pfa_fold_swap.restype = ctypes.c_double
+# the same with the couplings in compressed rows: row starts, columns, values
+_lib.pfa_fold_sparse_swap.argtypes = [_i64, _i32, _f64, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]
+_lib.pfa_fold_sparse_swap.restype = ctypes.c_double
 # the cold move for exchanges of two values (swap_cold.c): couplings (n x n), table (2 x 2), n, M, F (n x 2, in place),
 # x (in place), the tabu's ends (in place), the step count (in place), energy, the trajectory's lowest, its state (out),
 # steps, seed, the tenure's least and span, scratch (n doubles, 2 n ints), the entries read (added to)
@@ -2921,6 +2924,7 @@ LEVEL_RING = 2       # each level's mended state then descends by cyclic exchang
 LEVEL_POOL = 128     # a cycle's coarsest is also partitioned by _bisected with this many rounds of flat starts a bisection, the lower state kept; 0: not
 LEVEL_FLOW = 2       # each level's refined state of a cycle then gets at most this many rounds of minimum-cut flows on its pairs of values (_flowed); 0: not
 LEVEL_ALPHA = 32.0   # a flow region's first scale: each side up to its value's free variables and alpha - 1 times their mean count more
+LEVEL_GREEDY = 1380  # on problems of more than two values held, this many variables a value or more: the pairing's attraction stage is a global greedy matching
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -2960,9 +2964,10 @@ def _augment(u, ptr, col, key, mate, depth):
     return False
 
 
-def _pairing(A, n, bar, weight, odd, rng, x=None):
+def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False):
     """Every variable paired with one other but for len(odd) singles: first each variable, in random order, with
-    the free neighbour it attracts most (coupling times bar, ties at random); then each free one by an augmenting
+    the free neighbour it attracts most (coupling times bar, ties at random; greedy: each two free variables in the
+    order of their attraction, the most first, a global greedy matching); then each free one by an augmenting
     path (_augment); then with the nearest free variable over any coupling; then the rest at random. The singles
     are the free variables of least weight. With x, a state, only variables at the same value in x are paired, and
     the single for value v is at v in x. Returns (pairs, an m x 2 array; singles, in the order of odd)."""
@@ -2972,14 +2977,23 @@ def _pairing(A, n, bar, weight, odd, rng, x=None):
     if x is not None:
         key = np.where(x[row] == x[col], key, 0.0)
     mate = np.full(n, -1, dtype=np.int64)
-    for u in rng.permutation(n):
-        if mate[u] >= 0:
-            continue
-        c, k = col[ptr[u]:ptr[u + 1]], key[ptr[u]:ptr[u + 1]]
-        ok = (mate[c] < 0) & (k > 0) & (c != u)
-        if ok.any():
-            v = c[ok][np.argmax(k[ok])]
-            mate[u], mate[v] = v, u
+    if greedy:
+        up = np.flatnonzero((row < col) & (key > 0))
+        up = up[np.argsort(-key[up], kind="stable")]
+        free = [True] * n
+        for u, v in zip(row[up].tolist(), col[up].tolist()):
+            if free[u] and free[v]:
+                free[u] = free[v] = False
+                mate[u], mate[v] = v, u
+    else:
+        for u in rng.permutation(n):
+            if mate[u] >= 0:
+                continue
+            c, k = col[ptr[u]:ptr[u + 1]], key[ptr[u]:ptr[u + 1]]
+            ok = (mate[c] < 0) & (k > 0) & (c != u)
+            if ok.any():
+                v = c[ok][np.argmax(k[ok])]
+                mate[u], mate[v] = v, u
     first = np.count_nonzero(mate >= 0) // 2
     for u in rng.permutation(np.flatnonzero(mate < 0)):   # augmenting paths over attracting couplings
         if mate[u] < 0:
@@ -3023,8 +3037,8 @@ def _pairing(A, n, bar, weight, odd, rng, x=None):
     return np.stack([a, mate[a]], axis=1), np.array([singles[v] for v in odd.tolist()], dtype=np.int64)
 
 
-def _coarse(problem, rng, x=None):
-    """The problem with each pair of _pairing() (with x: pairs at the same value in x) one variable at the pair's
+def _coarse(problem, rng, x=None, greedy=False):
+    """The problem with each pair of _pairing() (with x: pairs at the same value in x; greedy: its global greedy stage) one variable at the pair's
     value, and the singles fixed: one at each value of odd count. Its couplings are the sums over the pairs' members; a pair's own coupling and its couplings
     to the singles go into its fields, so a coarse state's energy is that of the state it projects to, up to a
     constant. Returns (the coarse problem, pairs, singles, their values)."""
@@ -3032,7 +3046,7 @@ def _coarse(problem, rng, x=None):
     odd = np.flatnonzero(problem.counts % 2)
     off = ~np.eye(q, dtype=bool)
     bar = float(problem.kappa[off].mean()) if q > 1 else 0.0   # attraction of a pair: coupling times the mean exchange table
-    pairs, singles = _pairing(A, n, bar, problem.weight, odd, rng, x)
+    pairs, singles = _pairing(A, n, bar, problem.weight, odd, rng, x, greedy)
     a, b = pairs[:, 0], pairs[:, 1]
     Ac = _sub(A, a, a) + _sub(A, a, b) + _sub(A, b, a) + _sub(A, b, b)
     inner = np.asarray(A[a, b]).ravel()
@@ -3087,7 +3101,7 @@ def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
     return _folded(problem.fold, states)[1]
 
 
-def _levels(problem, budget, rng, regions=True, until=0.0):
+def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
     until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
@@ -3096,7 +3110,8 @@ def _levels(problem, budget, rng, regions=True, until=0.0):
     sizes. The cycles are independent; each cycle's state is folded into the best. With regions, the cycles take all but
     REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). until > 0, a
     process CPU time: a cycle begins only while half of one more at the cycles' mean CPU ends within the cycles' share
-    of the time to it (all of it without regions), and the regions run to it. Returns the best state."""
+    of the time to it (all of it without regions), and the regions run to it. greedy: _coarse's, by default where more
+    than two values are held and LEVEL_GREEDY variables a value or more. Returns the best state."""
     top, regions = regions, regions and REGION_SHARE > 0
     work = int(budget * (1.0 - REGION_SHARE)) if regions else budget
     cycles = max(1, work // (LEVEL_CYCLE * problem.n))
@@ -3106,6 +3121,9 @@ def _levels(problem, budget, rng, regions=True, until=0.0):
     root = _slacked(problem, LEVEL_SLACK) if LEVEL_SLACK > 0 else problem
     dense = top and _count(problem.A) >= LEVEL_DENSE * problem.n
     floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
+    if greedy is None:
+        held = np.count_nonzero(problem.counts)
+        greedy = held > 2 and problem.n >= LEVEL_GREEDY * held
     begun = time.process_time()
     stop = begun + (until - begun) * (1.0 - REGION_SHARE if regions else 1.0)
     end = (lambda: time.process_time() >= until) if until else None
@@ -3115,7 +3133,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0):
             break
         levels, maps = [root], []
         while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor:
-            coarse, pairs, singles, values = _coarse(levels[-1], rng)
+            coarse, pairs, singles, values = _coarse(levels[-1], rng, greedy=greedy)
             levels.append(coarse)
             maps.append((pairs, singles, values))
         x = _solve(levels[-1], first, rng, end=end)
@@ -3148,7 +3166,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0):
                 best = _cycled_seq(problem, best) if LEVEL_RING == 2 else _cycled(problem, best)
     if regions:
         pace = (time.process_time() - begun, cycles * cycle)   # the cycles' CPU and steps
-        best = _regioned(problem, best, budget - cycles * cycle, rng, until, pace)
+        best = _regioned(problem, best, budget - cycles * cycle, rng, until, pace, greedy)
     return best
 
 
@@ -3220,13 +3238,14 @@ REGION_BAND = 0.25   # a region: this share of its values' variables, those near
 REGION_VALUES = 8    # the most values in a region
 
 
-def _regioned(problem, x, budget, rng, until=0.0, pace=(0.0, 1)):
+def _regioned(problem, x, budget, rng, until=0.0, pace=(0.0, 1), greedy=False):
     """x lowered by regions solved as problems of their own: a value drawn by the weight of its couplings to other
     values, with the REGION_VALUES - 1 values it couples to most; the REGION_BAND share of their variables nearest
     the cuts among them (breadth first) solved by levels on REGION_STEPS steps a variable, the others fixed into the
     fields, the region's counts kept. The solve's state is spliced into x when its energy is no higher. until > 0, a
     process CPU time: a region's steps are cut to what the CPU left buys at the regions' mean CPU a step (before the
-    first, pace: the cycles' CPU and steps), and none begins under one cycle of its levels. Returns the state."""
+    first, pace: the cycles' CPU and steps), and none begins under one cycle of its levels; greedy: the levels'
+    pairing (_coarse). Returns the state."""
     from scipy.sparse import csr_matrix
     A = csr_matrix(problem.A)
     W = abs(A)   # the coupling weights: values are drawn and regions grown by them
@@ -3278,7 +3297,7 @@ def _regioned(problem, x, budget, rng, until=0.0, pace=(0.0, 1)):
         if len(held) < 2:
             continue
         if held.min() >= 2 * LEVEL_MIN:
-            y = _levels(sub, steps, rng, regions=False, until=until)
+            y = _levels(sub, steps, rng, regions=False, until=until, greedy=greedy)
         else:
             y = _solve(sub, steps, rng, end=(lambda: time.process_time() >= until) if until else None)
         if sub.fields_of(y)[1] <= sub.fields_of(y0)[1]:
@@ -3759,13 +3778,26 @@ class _Swap:
         self.n = n = len(fields)
         self.q = len(counts)
         self.A, self.table, self.fields, self.counts = A, table, fields, counts
-        A_fold = self.A_arr = _array(A, n)                      # the fold reads the array (and the cold move for exchanges)
-        self.fold = lambda a, b: _lib.pfa_fold_swap(A_fold, table, fields, n, self.q, a, b)
+        if hasattr(A, "tocsr"):   # the fold reads the rows: no n x n array
+            C = A.tocsr()
+            if not C.has_canonical_format:
+                C = C.copy()
+                C.sum_duplicates()
+            rows = (C.indptr.astype(np.int64), C.indices.astype(np.int32), np.ascontiguousarray(C.data, dtype=np.float64))
+            self.fold = lambda a, b: _lib.pfa_fold_sparse_swap(*rows, table, fields, n, self.q, a, b)
+        else:
+            A_fold = _array(A, n)
+            self.fold = lambda a, b: _lib.pfa_fold_swap(A_fold, table, fields, n, self.q, a, b)
         row_sums = np.asarray(np.abs(A).sum(axis=1)).ravel()
         self.weight = row_sums + np.abs(fields).mean(axis=1)   # a variable's weight: its |couplings| plus its mean |field|
         self.kappa = 2.0 * table - np.diag(table)[:, None] - np.diag(table)[None, :]
         self.pairs = _pairs(counts)
         self.lam, self.tabu_tenure = tabu_lambda, tabu_tenure
+
+    @functools.cached_property
+    def A_arr(self):
+        """The couplings as an n x n array (the cold move for exchanges reads it)."""
+        return _array(self.A, self.n)
 
     def start(self, rng):
         return np.repeat(np.arange(self.q), self.counts)[rng.permutation(self.n)].astype(np.int32)

@@ -143,41 +143,48 @@ double pfa_fold_categorical(const int *first, int V, const int *vptr, const int 
 }
 
 // Exchanges (swap.c): E = sum over r < s of A_rs B(x_r, x_s) + sum f_r(x_r), A and B symmetric, A_rr = 0. Handles:
-// -1 - r the variable's own term, r * n + s a pair of differing variables. The cycles of the exchanges are joined
-// between the passes, so every group keeps the count of each value.
+// -1 - r the variable's own term, r * n + s (dense) or the place e in r's row (sparse) a coupling to a differing
+// variable. The cycles of the exchanges are joined between the passes, so every group keeps the count of each value.
 static void fx_charge(void *ctx, int64_t t, int32_t root, int32_t u) {
-    FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int n = X->n, q = X->q, r = X->row;
+    FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int n = X->n, q = X->q, r = X->row;   // called from within terms(r)
     if (t < 0) {
-        const double *Ar = X->A + (long)r * n, *Ba = X->B + (long)a[r] * q, *Bb = X->B + (long)b[r] * q;
+        const double *Ba = X->B + (long)a[r] * q, *Bb = X->B + (long)b[r] * q;
         double fa = X->f[(long)r * q + a[r]], fb = X->f[(long)r * q + b[r]], d = fb - fa, m = fabs(fa) + fabs(fb);
-        for (int s = 0; s < n; s++) if (a[s] == b[s]) { d += Ar[s] * (Bb[a[s]] - Ba[a[s]]); m += fabs(Ar[s]) * (fabs(Bb[a[s]]) + fabs(Ba[a[s]])); }
+        if (X->A) { const double *Ar = X->A + (long)r * n; for (int s = 0; s < n; s++) if (a[s] == b[s]) { d += Ar[s] * (Bb[a[s]] - Ba[a[s]]); m += fabs(Ar[s]) * (fabs(Bb[a[s]]) + fabs(Ba[a[s]])); } }
+        else for (int64_t e = X->ptr[r]; e < X->ptr[r + 1]; e++) { int s = X->idx[e]; if (a[s] == b[s]) { d += X->val[e] * (Bb[a[s]] - Ba[a[s]]); m += fabs(X->val[e]) * (fabs(Bb[a[s]]) + fabs(Ba[a[s]])); } }
         fn_add(X, root, d, m);
         return;
     }
-    int s = (int)(t % n), xr = u < 0 || u == r ? b[r] : a[r], xs = u < 0 || u == s ? b[s] : a[s];
-    double c = X->A[t], Tb = c * X->B[(long)xr * q + xs], Ta = c * X->B[(long)a[r] * q + a[s]];
+    int s = X->A ? (int)(t % n) : X->idx[t], xr = u < 0 || u == r ? b[r] : a[r], xs = u < 0 || u == s ? b[s] : a[s];
+    double c = X->A ? X->A[t] : X->val[t], Tb = c * X->B[(long)xr * q + xs], Ta = c * X->B[(long)a[r] * q + a[s]];
     fn_add(X, root, Tb - Ta, fabs(Tb) + fabs(Ta));
 }
 static int fx_joins(void *ctx, int64_t t, int32_t u, int32_t v) {
-    FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int n = X->n, q = X->q, r = (int)(t / n), s = (int)(t % n); (void)u; (void)v;
+    FoldCtx *X = ctx; const int *a = X->a, *b = X->b; int q = X->q, r = X->row, s = X->A ? (int)(t % X->n) : X->idx[t]; (void)u; (void)v;
     const double *Ba = X->B + (long)a[r] * q, *Bb = X->B + (long)b[r] * q;
-    return X->A[t] * (((Ba[a[s]] - Ba[b[s]]) - Bb[a[s]]) + Bb[b[s]]) != 0.0;
+    return (X->A ? X->A[t] : X->val[t]) * (((Ba[a[s]] - Ba[b[s]]) - Bb[a[s]]) + Bb[b[s]]) != 0.0;
 }
-static void fx_terms(void *ctx, int32_t r, PfaFold *F) {
+static void fxd_terms(void *ctx, int32_t r, PfaFold *F) {
     FoldCtx *X = ctx; int32_t one = r; const double *Ar = X->A + (long)r * X->n;
     X->row = r;
     pfa_fold_term(F, &one, 1, 0, -1 - (int64_t)r);
     for (int32_t k = 0; k < X->nd; k++) { int s = X->dv[k]; if (s != r && Ar[s] != 0.0) { int32_t pr[2] = {r, s}; pfa_fold_term(F, pr, 2, 0, (int64_t)r * X->n + s); } }
 }
-static const PfaFoldClass fx_class = {fx_terms, fx_charge, fx_joins};
+static void fxs_terms(void *ctx, int32_t r, PfaFold *F) {
+    FoldCtx *X = ctx; int32_t one = r; const int *a = X->a, *b = X->b;
+    X->row = r;
+    pfa_fold_term(F, &one, 1, 0, -1 - (int64_t)r);
+    for (int64_t e = X->ptr[r]; e < X->ptr[r + 1]; e++) { int s = X->idx[e]; if (a[s] != b[s] && s != r && X->val[e] != 0.0) { int32_t pr[2] = {r, s}; pfa_fold_term(F, pr, 2, 0, e); } }
+}
+static const PfaFoldClass fxd_class = {fxd_terms, fx_charge, fx_joins}, fxs_class = {fxs_terms, fx_charge, fx_joins};
 
-double pfa_fold_swap(const double *A, const double *B, const double *f, int n, int q, int *a, const int *b) {
-    FoldCtx X = {0}; X.A = A; X.B = B; X.f = f; X.n = n; X.q = q; X.a = a; X.b = b;
-    X.sum = malloc(sizeof(double) * n); X.mag = malloc(sizeof(double) * n);
+static double fx_run(FoldCtx *X, const PfaFoldClass *K) {
+    const int *a = X->a, *b = X->b; int n = X->n, q = X->q;
+    X->sum = malloc(sizeof(double) * n); X->mag = malloc(sizeof(double) * n);
     PfaFold *F = pfa_fold_new(n); int32_t *dv = malloc(sizeof(int32_t) * n), nd = 0;
-    for (int r = 0; r < n; r++) if (a[r] != b[r]) { dv[nd++] = r; X.sum[r] = X.mag[r] = 0.0; }
-    X.dv = dv; X.nd = nd;
-    pfa_fold_groups(F, &fx_class, &X, dv, nd);
+    for (int r = 0; r < n; r++) if (a[r] != b[r]) { dv[nd++] = r; X->sum[r] = X->mag[r] = 0.0; }
+    X->dv = dv; X->nd = nd;
+    pfa_fold_groups(F, K, X, dv, nd);
     // the cycles of the exchanges: an arc a_r -> b_r per differing r; a walk along unused arcs closes a
     // cycle whenever it returns to a value it has visited; the variables of a cycle are joined
     int *firstv = calloc(q + 1, sizeof(int)), *next = malloc(sizeof(int) * q), *out = malloc(sizeof(int) * (nd + 1));
@@ -206,7 +213,18 @@ double pfa_fold_swap(const double *A, const double *B, const double *f, int n, i
     }
     free(firstv); free(next); free(out); free(trail); free(lastpos);
     pfa_fold_charge(F, dv, nd);
-    double gain = fn_decide(F, &X, fi_set);
-    pfa_fold_end(F, dv, nd); pfa_fold_free(F); free(dv); free(X.sum); free(X.mag);
+    double gain = fn_decide(F, X, fi_set);
+    pfa_fold_end(F, dv, nd); pfa_fold_free(F); free(dv); free(X->sum); free(X->mag);
     return gain;
+}
+
+double pfa_fold_swap(const double *A, const double *B, const double *f, int n, int q, int *a, const int *b) {
+    FoldCtx X = {0}; X.A = A; X.B = B; X.f = f; X.n = n; X.q = q; X.a = a; X.b = b;
+    return fx_run(&X, &fxd_class);
+}
+
+// The same on the couplings in compressed rows (each row's columns ascending, as the array's row is read).
+double pfa_fold_sparse_swap(const int64_t *ptr, const int *idx, const double *val, const double *B, const double *f, int n, int q, int *a, const int *b) {
+    FoldCtx X = {0}; X.ptr = ptr; X.idx = idx; X.val = val; X.B = B; X.f = f; X.n = n; X.q = q; X.a = a; X.b = b;
+    return fx_run(&X, &fxs_class);
 }

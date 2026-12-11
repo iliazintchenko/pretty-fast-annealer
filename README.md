@@ -110,14 +110,14 @@ doublings of the scan, `run()` scans at `FIT_W` sweeps a slice with no cold tail
 Spins, and budgets at or above the gate, run as without it. `pfa.anneal.RUN_FIT = 0` turns it off, bit for bit.
 
 **Levels** (`RUN_LEVELS`, on by default for cut tables: a constant times one minus the identity). `run()` pairs
-strongly coupled variables level by level down to a coarsest that, on graphs of `LEVEL_DENSE` or more couplings a
-variable, grows with the part count (`LEVEL_GROW`: a value holds `LEVEL_MIN` times the root of half the count), solves
-it with its own scan and restarts (or by `hypart()`'s
-recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower), then projects back and refines
-each level with the exchange kernel and `hypart()`'s minimum-cut flows on pairs of parts (`LEVEL_FLOW`); the budget
-buys independent cycles, merged by the fold. The levels run
-with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the finest state returns to exact
-counts by cheapest paths, then cyclic exchanges along runs of parts descend (`LEVEL_RING`).
+strongly coupled variables level by level (with more than two parts and `LEVEL_GREEDY` or more variables a part, by a
+global greedy matching, the most strongly coupled pairs first) down to a coarsest that, on graphs of `LEVEL_DENSE` or
+more couplings a variable, grows with the part count (`LEVEL_GROW`: a value holds `LEVEL_MIN` times the root of half
+the count), solves it with its own scan and restarts (or by `hypart()`'s recursive bisection of `LEVEL_POOL` rounds of
+flat starts and 2-way FM, when lower), then projects back and refines each level with the exchange kernel and
+`hypart()`'s minimum-cut flows on pairs of parts (`LEVEL_FLOW`); the budget buys independent cycles, merged by the
+fold. The levels run with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the finest
+state returns to exact counts by cheapest paths, then cyclic exchanges along runs of parts descend (`LEVEL_RING`).
 
 **Labels with low-rank terms** (`labels=q`, `factors=U`). Each variable takes one of `q` values; the energy is the
 couplings between variables at the same value plus half the squared norm, per value, of the summed rows of `U`. The
@@ -287,7 +287,8 @@ half the machine's memory, the kernel needing less runs.
 
 **Elimination and recombination.** `eliminate.c` reads both layouts and re-tests only what changed. The fold is
 written once (`fold_one.c`): clusters by union-find, each taken when it lowers the cost by more than its own rounding;
-`fold.c` applies it to `run()`'s kernels, and Max-SAT and routes use it too.
+`fold.c` applies it to `run()`'s kernels (sparse couplings read by rows, with no n × n array), and Max-SAT and routes
+use it too.
 
 **Exchanges.** `swap.c` keeps F_r(k) and D, the ΔE of every pair at different values; after an exchange F takes a
 rank-1 update and D Taillard's update, applied in the next selection pass. `sparse_swap.c` factors the weights of
