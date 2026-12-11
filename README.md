@@ -397,10 +397,12 @@ reduced cost, joins as a "<= 1" row with its slack basic and the dual simplex go
 (else one of the largest), ban the columns meeting them and solve again from the basis (`SETPART_DIVES`); the best
 dive is the walks' first best, the walks drop every column whose reduced cost puts it above that dive (exact), and the
 LP's bound rounded up ends the run when reached. Beside the first walk, as a move of the loop, a tree search over the
-dives (`SETPART_TREE`): a row of the largest fractional column branched on (each of its fractional columns fixed in
-turn, the earlier banned, then all banned), passes of growing limited discrepancy, nodes re-solved from the last basis
-and pruned by their Lagrangian bound rounded up against the best, columns whose reduced cost forbids a better
-partition banned; a tree searched whole proves the best optimal and ends the run.
+dives (`SETPART_TREE`): a fractional column fixed at 1, then banned, chosen by strong branching (both children's LPs
+solved, the product of their bound gains, on the most promising columns by pseudocost until a few in a row do not
+beat the best; pseudocosts alone once reliable: `SETPART_SB`, `SETPART_SB_LOOK`, `SETPART_SB_REL`), the child of
+the lower bound first, passes of growing limited discrepancy, nodes re-solved from the last basis and pruned by their
+Lagrangian bound rounded up against the best, columns whose reduced cost forbids a better partition banned; a tree
+searched whole proves the best optimal and ends the run.
 
 
 ### Set covers

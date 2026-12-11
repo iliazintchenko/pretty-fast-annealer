@@ -11604,7 +11604,10 @@ SETPART_DIVES = 100    # the most dives from the LP's optimum: the first fixes i
 SETPART_DIVE_TOP = 3   # among this many largest
 SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives end by this share of it
 SETPART_LP_ROWS = 2000   # the LP up to this many rows
-SETPART_TREE = 1       # 1: the tree over the dives (_lp_tree, row branching) as a move beside the first walk; 0: none
+SETPART_TREE = 1       # 1: the tree over the dives (_lp_tree, column branching) as a move beside the first walk; 0: none
+SETPART_SB = 8         # the tree branches on the best of at most this many fractional columns, by pseudocost score,
+SETPART_SB_LOOK = 4    # strong branching on those of fewer than SETPART_SB_REL pseudocost samples a side, until this many
+SETPART_SB_REL = 2     # in a row do not beat the best
 SETPART_CUTS = 0.5     # the LP's clique cut rows at most, a share of the rows
 SETPART_CUT_ROUNDS = 20   # rounds of clique cuts at the root
 SETPART_CUT_PER = 0.1  # cuts a round at most, a share of the rows (at least 1)
@@ -11631,10 +11634,12 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     dives from its optimum (columns at 1 fixed, else one of the SETPART_DIVE_TOP largest; the LP solved again from its
     basis), within SETPART_LP_CPU of cpu_limit: the best dive is the first best, the walks keep only the columns whose
     reduced cost leaves room below it, and the run ends at the LP's Lagrangian bound rounded up. With SETPART_TREE the
-    first lane also holds a tree over the dives (_lp_tree): the row of the largest fractional column with the fewest
-    fractional columns branched on (each fixed in turn, the earlier banned; last, all banned), each node's LP solved
-    again from its parent's basis, nodes pruned by their Lagrangian bound rounded up against the run's best b, columns
-    whose bound plus reduced cost exceeds b - 1 banned; a tree searched whole ends the run (the best is optimal).
+    first lane also holds a tree over the dives (_lp_tree): a fractional column fixed at 1, then banned, the column
+    chosen by strong branching (the children's LPs solved, the product of their bound gains; at most SETPART_SB
+    columns by pseudocost score, until SETPART_SB_LOOK in a row do not beat the best; pseudocosts alone once a column
+    has SETPART_SB_REL samples a side), the child of the lower bound first; each node's LP solved again from its
+    parent's basis, nodes pruned by their Lagrangian bound rounded up against the run's best b, columns whose bound
+    plus reduced cost exceeds b - 1 banned; a tree searched whole ends the run (the best is optimal).
     Returns (cost, x), x one 0/1 per column, checked to partition the rows; (-1, None) if no partition was found.
     books gets "setpart" (rows, columns, columns kept), "lp" (bound, pivots, cuts, columns kept), "dive" (the best
     dive's cost), "spent", "log", "lanes", "proven" (True when the tree was searched whole: the best optimal, or no
@@ -11695,7 +11700,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     if (np.diff(roff) == 0).any():
         return -1, None
     goal, dive, lpv, hl, rc = None, None, None, None, None
-    K0, kc0, coff0, crow0, roff0, rcol0 = K, kc, coff, crow, roff, rcol
+    K0, kc0, coff0, crow0, roff0, rcol0 = K, kc, coff, crow, roff, rcol   # the LP reads its arrays in place
     keep = np.ones(kn, dtype=bool)
     if m <= SETPART_LP_ROWS:   # the LP and its dives (setpart.c): the best dive the first best, the bound the target
         stop = t0 + SETPART_LP_CPU * cpu_limit if cpu_limit > 0 else None
@@ -11737,36 +11742,83 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
 
     proven, tree_own = [False], [np.inf]
 
-    def tree():   # the LP-guided tree over the dives (_lp_tree): branching on a row of the largest fractional column
-        xv, ban, cut, ids = np.zeros(len(K0)), [np.zeros(0, dtype=np.int32)], [np.inf], {}
+    def tree():   # the LP-guided tree over the dives (_lp_tree): column dichotomies chosen by strong branching
+        ban, cut, ids, pre, par = [np.zeros(0, dtype=np.int32)], [np.inf], {}, {}, {}
         tol = 1e-6 * max(1.0, abs(lb))
+        ps, pn = np.zeros((2, len(K0))), np.zeros((2, len(K0)), dtype=np.int64)   # pseudocosts (fix, ban): gain a unit
 
-        def node(path):
+        def lp(path):   # the LP of path's node from its parent's basis: (bound, its nonzero columns, their values)
             fx = np.array([f for _, f in path if f >= 0], dtype=np.int32)
             bn = np.concatenate([ban[0]] + [np.asarray(b, dtype=np.int32) for b, _ in path])
-            me = ids.setdefault(path, len(ids))
+            x = np.zeros(len(K0))
             v = _lib.pfa_splp_node(hl, kc0, len(fx), fx, len(bn), np.ascontiguousarray(bn, dtype=np.int32),
                                    max(cpu_limit - (time.process_time() - t0), 1e-3) if cpu_limit > 0 else 0.0,
-                                   max(lpv[1], m), me, ids[path[:-1]] if path else -1, xv)
+                                   max(lpv[1], m), ids.setdefault(path, len(ids)), ids[path[:-1]] if path else -1, x)
+            nz = np.flatnonzero(x > 1e-6)
+            return v, nz, x[nz]
+
+        def learn(s, j, v, w, d):   # pseudocost of column j's side s from its parent's v, the child's w, distance d
+            if np.isfinite(v) and np.isfinite(w):
+                ps[s, j] += max(w - v, 0.0) / d; pn[s, j] += 1
+
+        def node(path):
+            v, nz, xz = pre.pop(path) if path in pre else lp(path)
+            if path in par:
+                s, j, pv, d = par.pop(path); learn(s, j, pv, v, d)
             if v == -np.inf:
                 return None
             if v == np.inf:
                 return np.inf, None, None
             bound = float(np.ceil(v - tol))
-            frac = np.flatnonzero((xv > 1e-6) & (xv < 1 - 1e-6))
-            if not len(frac):
-                on = xv > 0.5
+            fr = (xz < 1 - 1e-6)
+            if not fr.any():
+                on = np.zeros(len(K0), dtype=bool); on[nz] = True
                 if (np.bincount(crow0[np.repeat(on, np.diff(coff0))], minlength=m) != 1).any() or (on & ~keep).any():
                     return None
                 return bound, None, (int(kc0[on].sum()), np.ascontiguousarray(on[keep], dtype=np.int32))
-            j = frac[np.argmax(xv[frac])]
-            best = None
-            for r in crow0[coff0[j]:coff0[j + 1]]:   # its row with the fewest fractional columns
-                cs = rcol0[roff0[r]:roff0[r + 1]]
-                f = cs[xv[cs] > 1e-6]
-                if best is None or len(f) < len(best): best = f
-            f = [int(c) for c in best[np.argsort(-xv[best], kind="stable")]]
-            return bound, [(tuple(f[:i]), f[i]) for i in range(len(f))] + [(tuple(f), -1)], None
+            frac, f = nz[fr], xz[fr]
+            avg = [ps[s].sum() / pn[s].sum() if pn[s].sum() else 1.0 for s in (0, 1)]
+            g = [np.where(pn[s, frac] > 0, ps[s, frac] / np.maximum(pn[s, frac], 1), avg[s]) * d
+                 for s, d in ((0, 1 - f), (1, f))]
+            score = np.maximum(g[0], 1e-6) * np.maximum(g[1], 1e-6)
+            o = np.argsort(-score, kind="stable")[:SETPART_SB]
+            pick, top, idle, kw = o[0], -1.0, 0, None
+            for i in o:   # the best of the most promising by pseudocosts; strong branching on the unreliable
+                j = int(frac[i])
+                kids = [path + (((), j),), path + (((j,), -1),)]
+                if pn[:, j].min() >= SETPART_SB_REL:
+                    sc, w = score[i], None
+                else:
+                    w = []
+                    for s, (kp, d) in enumerate(zip(kids, (1 - f[i], f[i]))):
+                        pre[kp] = lp(kp)
+                        w.append(pre[kp][0]); learn(s, j, v, w[-1], d)
+                    lo = min(w)
+                    if lo > -np.inf:
+                        bound = max(bound, float(np.ceil(lo - tol)))
+                    if bound >= cut[0]:
+                        for kp in kids + (kw[0] if kw else []): pre.pop(kp, None)
+                        return bound, [], None
+                    sc = max(w[0] - v, 1e-6) * max(w[1] - v, 1e-6)
+                    if np.ceil(max(w) - tol) >= cut[0] or any(np.isfinite(pre[kp][0]) and not (pre[kp][2] < 1 - 1e-6).any()
+                                                             for kp in kids):
+                        sc = np.inf   # one side pruned or a leaf: taken at once
+                if sc > top:
+                    if kw is not None:
+                        for kp in kw[0]: pre.pop(kp, None)
+                    pick, top, idle, kw = i, sc, 0, (kids, w)
+                else:
+                    for kp in kids: pre.pop(kp, None)
+                    idle += 1
+                if sc == np.inf or idle >= SETPART_SB_LOOK:
+                    break
+            j = int(frac[pick])
+            kids, w = kw
+            if w is None:
+                for s, (kp, d) in enumerate(zip(kids, (1 - f[pick], f[pick]))): par[kp] = (s, j, v, d)
+            elif w[1] < w[0]:
+                kids = kids[::-1]
+            return bound, [k[-1] for k in kids], None
 
         def ub(b):   # a partition below the best b costs at most b - 1: columns whose bound + reduced cost exceed it out
             if b < cut[0]:
