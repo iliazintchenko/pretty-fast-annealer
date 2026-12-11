@@ -3,6 +3,8 @@ import ctypes
 import functools
 import heapq
 import inspect
+import itertools
+import math
 import os
 import time
 
@@ -13228,6 +13230,8 @@ CFLP_DIVES, CFLP_DIVE_TOP = 4, 3  # dives from the root prices; after the first,
 CFLP_DIVE_ITERS = 60            # a dive's volume steps a round
 CFLP_DIVE_LO, CFLP_DIVE_HI = 0.05, 0.9  # a dive fixes a facility closed at y-bar <= lo, open at >= hi
 CFLP_LP_CPU = 0.3               # with cpu_limit, the dives stop at this share of it
+CFLP_XWORK, CFLP_XSHARE = 3 * 10**7, 0.1   # single source: the start's exchanges searched while their count times n x m
+                                           # is at most CFLP_XWORK and CFLP_XSHARE of num_steps
 
 
 def _cflp_arrays(f, s, d, c):
@@ -13258,6 +13262,45 @@ def _cflp_dive(hl, hm, hc, n, m, ub, top, seed):
         return (float(e) if e < 1 << 60 else np.inf), y
     _lib.pfa_cflms_load(hm, o); _lib.pfa_cflms_descend(hm, CFLP_MSTALL, CFLP_CAP)
     y = np.zeros(n, dtype=np.uint8); return float(_lib.pfa_cflms_best(hm, y.ctypes.data)), y
+
+
+def _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, best, budget, seed):
+    """single source: best's open set's exchanges (every set with up to two of its facilities closed and two opened, two
+    flips at least, that holds the demand), each bounded by its exact transportation cost; those below the best, lowest
+    first, made states as a dive's open set is; from a lower one its exchanges in turn. Searched when their count times
+    n x m is at most CFLP_XWORK and CFLP_XSHARE of the budget. Returns (cost, state)."""
+    C, D = np.ascontiguousarray(c.ravel(), dtype=np.int64), int(d.sum())
+    hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (31 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
+    hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (37 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET)
+    fl = np.zeros(n * m, dtype=np.int64)
+    try:
+        while True:
+            o = np.zeros(n, dtype=np.uint8); o[best[1]] = 1
+            Os, Cs, sets = np.flatnonzero(o), np.flatnonzero(o == 0), []
+            if sum(math.comb(len(Os), a) * math.comb(len(Cs), b) for a in range(3) for b in range(3) if a + b >= 2) * n * m > \
+                    min(CFLP_XWORK, CFLP_XSHARE * budget):
+                return best
+            for a in range(3):
+                for out in itertools.combinations(Os, a):
+                    for b in range(max(0, 2 - a), 3):
+                        for into in itertools.combinations(Cs, b):
+                            q = o.copy(); q[list(out)] = 0; q[list(into)] = 1
+                            if int(s[q == 1].sum()) >= D:
+                                sets.append((_lib.pfa_cflms_flows(hm, q, fl), q))
+            for v, q in sorted(sets, key=lambda t: t[0]):
+                if v > best[0] - 1 + 1e-9 * abs(best[0]):
+                    return best
+                _lib.pfa_cflms_flows(hm, q, fl)
+                _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
+                _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP)
+                y = np.zeros(m, dtype=np.int32); e = _lib.pfa_cflp_best(hc, y.ctypes.data)
+                if e < best[0]:
+                    best = (float(e), y)
+                    break
+            else:
+                return best
+    finally:
+        _lib.pfa_cflms_free(hm); _lib.pfa_cflp_free(hc)
 
 
 def _cflp_lp(f, s, d, c, ss, seed, stop):
@@ -13328,7 +13371,9 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     fixed open or closed by the averaged y, the dual solved again), each open set made a state (single source: the
     transportation's flows, each customer at its largest, descended) and the best walk 0's start. A facility whose
     opening lifts the bound above that start (less one, single source) is dropped unless the start opens it; the
-    bound, rounded up when single source, is the run's target. A dive lane keeps diving from the kept facilities' LP.
+    bound, rounded up when single source, is the run's target. Single source, the start is then improved by its open
+    set's exchanges (_cflp_exchange: up to two facilities closed and two opened, each set bounded by its exact
+    transportation cost) while they are few. A dive lane keeps diving from the kept facilities' LP.
     Both run under the one loop in lanes (fresh walks open as in locate). num_steps: the budget in counted work; a run
     is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU.
     target: ends the run at the end of the slice in which the best reaches it.
@@ -13367,6 +13412,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     pre = "pfa_cflp_" if ss else "pfa_cflms_"
     L = lambda nm: getattr(_lib, pre + nm)
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c)
+    if ss and start[1] is not None:
+        start = _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, start, num_steps, seed)
     new = (lambda k: _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET)) if ss \
         else (lambda k: _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT))
 

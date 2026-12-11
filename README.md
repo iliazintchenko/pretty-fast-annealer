@@ -910,7 +910,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   exact-assignment fold lane; multi-source: an open-set walk with the transportation problem solved exactly. Both
   start from the LP: its Lagrangian dual by a volume algorithm gives the bound (the run's target), dives fixing
   facilities by the averaged openings give the start and a lane of their own, and facilities whose opening lifts the
-  bound above the start are dropped.
+  bound above the start are dropped. Single source, when few, the start's exchanges (up to two facilities closed and
+  two opened, each set bounded by its exact transportation cost) improve it before the walks.
 - `pfa.pmedian(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the least cost and the open set of exactly
   `p` facilities, 1 ≤ `p` ≤ n − 1; the keywords are `locate()`'s.
 - `pfa.pcenter(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the p-center, the least largest distance from
