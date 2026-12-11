@@ -11956,7 +11956,7 @@ BINARY_RINS_FREE = 0.8  # with a probability scaled by this after a round that s
 BINARY_RENS = 0.1       # > 0: with a point from the LP tree, this share of what it leaves goes to RENS below it (mipt.c)
 BINARY_LPTREE_ROWS = 3000
 BINARY_RINS_CUTS = 20   # rounds of cuts at the root of each round's tree (mipt.c: Gomory's from the tableau, c-MIR and flow
-                        # covers on the rows and their aggregates)
+                        # covers on the rows and their aggregates, lifted knapsack covers, implied bounds from probing)
 BINARY_LPTREE_UNIT = 4.0   # the tree's counted work per unit of the search's
 BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term +-2 x a slack, the rest on 0-1 variables) is solved
                         # by elimination mod 2, every point of the solution space enumerated when its dimension is at most this; 0: off
@@ -12033,7 +12033,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     the best shares with the root LP fixed with probability f (1 at first, times BINARY_RINS_FREE after a round that searches
     its neighbourhood through, divided by it after one that runs out), each at most 1/BINARY_RINS_ROUNDS of that share,
     its root first cut by BINARY_RINS_CUTS rounds of Gomory mixed-integer cuts from the tableau, c-MIR and flow cover
-    cuts on the rows and their aggregates (kept when they close a tenth of the gap to the best; imports of method)
+    cuts on the rows and their aggregates, lifted knapsack covers and implied-bound cuts from probing (kept when they
+    close a tenth of the gap to the best; imports of method)
     (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
     With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
@@ -12388,9 +12389,9 @@ class _Binary:
         """the LP tree (mipt.c) for at most `work` of its counted work or `secs` of CPU (0: no limit), stopped past
         `patience` of work (`spat` of CPU, when > 0) once that is twice the work (CPU) at its last point; start (cost, x)
         a known point, its cutoff and guide; bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
-        (Gomory's from the tableau, c-MIR and flow covers on the rows and their aggregates); rens: RENS's neighbourhood
-        of the root LP's point alone (no proof follows but the presolve's): (cost, x, books, work, root LP point), cost
-        and x None when no point (below start); books "exhausted" (the point optimal, or none exists), "nodes", "pivots",
+        (Gomory's from the tableau, c-MIR and flow covers on the rows and their aggregates, lifted knapsack covers,
+        implied bounds from probing); rens: RENS's neighbourhood of the root LP's point alone (no proof follows but the
+        presolve's): (cost, x, books, work, root LP point), cost and x None when no point (below start); books "exhausted" (the point optimal, or none exists), "nodes", "pivots",
         "root" (the root LP's value, its cuts in), "last" (the counted work at its last point), "cuts" (the cuts kept)"""
         rlo, rup = np.where(self.sense == 0, -np.inf, self.rhs), np.where(self.sense == 1, np.inf, self.rhs)
         whole = bool(np.all(self.cost == np.floor(self.cost)) and not np.any(self.cost[self.cont == 1]))

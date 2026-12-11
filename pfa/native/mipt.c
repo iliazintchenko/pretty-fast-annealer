@@ -967,9 +967,184 @@ static void mt_mir(Mtree *T, MtRows *W, int m0, MtPool *P) {
     free(act); free(A); free(S); free(sj); free(used); free(in);
 }
 
-// a round of cuts: Gomory's, and the c-MIRs and flow covers of the first m0 rows of W and their aggregates (mt_mir),
-// the MT_CUTS of most efficacy appended to W as rows >= (a cut equal to the one before it in efficacy, size and side
-// skipped); returns their count
+// a row side read as a knapsack (mt_knap): def[j] an equality row among the first m0 of W that defines j from binaries
+// (its other variables 0-1 or fixed; the shortest), else -1; A, tj, tm: an accumulator over x
+typedef struct { int *def, *tj, nj; double *A; uint8_t *tm; } MtKn;
+
+static void mk_new(Mtree *T, const MtRows *W, int m0, MtKn *K) {
+    Mt *L = T->L; int n = T->n;
+    K->def = malloc(sizeof(int) * n); K->tj = malloc(sizeof(int) * n); K->A = calloc(n, sizeof(double)); K->tm = calloc(n, 1); K->nj = 0;
+    for (int j = 0; j < n; j++) K->def[j] = -1;
+    for (int i = 0; i < m0; i++) {
+        if (W->lo[i] != W->up[i]) continue;
+        int nf = 0, jf = -1;   // the row's one variable neither 0-1 nor fixed
+        for (int q = W->b[i]; q < W->b[i + 1] && nf < 2; q++) {
+            int j = W->c[q];
+            if (!(T->isint[j] && L->blo[j] == 0 && L->bup[j] == 1) && L->blo[j] < L->bup[j]) { nf++; jf = j; }
+        }
+        if (nf != 1) continue;
+        if (K->def[jf] < 0 || W->b[i + 1] - W->b[i] < W->b[K->def[jf] + 1] - W->b[K->def[jf]]) K->def[jf] = i;
+    }
+    L->work += W->b[m0];
+}
+
+static void mk_free(MtKn *K) { free(K->def); free(K->tj); free(K->A); free(K->tm); }
+
+static inline void mk_acc(MtKn *K, int j, double g) { if (!K->tm[j]) { K->tm[j] = 1; K->tj[K->nj++] = j; } K->A[j] += g; }
+
+// row i of W, side sg (sum sg a x <= b), read as a knapsack over literals: each variable of a defining row (K->def)
+// substituted by it, then a binary of positive term its own literal 2j, of negative term its complement 2j + 1 (the side
+// raised by |a|), every other variable at the bound where its term is least. The literals to lt, their weights to lw by
+// decreasing weight, the capacity to *s; returns their count, -1 when a term's least is infinite. S: scratch of 2 n
+static int mt_knap(Mtree *T, const MtRows *W, MtKn *K, int i, int sg, int *lt, double *lw, double *s, double *S) {
+    Mt *L = T->L; double b = sg > 0 ? W->up[i] : -W->lo[i]; int k = 0, bad = isinf(b);
+    for (int q = W->b[i]; q < W->b[i + 1] && !bad; q++) {
+        int j = W->c[q], r = K->def[j]; double a = sg * W->v[q];
+        if (r < 0 || r == i) { mk_acc(K, j, a); continue; }
+        double vj = 0;   // j = (side - the rest) / vj
+        for (int e = W->b[r]; e < W->b[r + 1]; e++) if (W->c[e] == j) vj = W->v[e];
+        double f = a / vj;
+        b -= f * W->lo[r];
+        for (int e = W->b[r]; e < W->b[r + 1]; e++) if (W->c[e] != j) mk_acc(K, W->c[e], -f * W->v[e]);
+        L->work += 2 * (int64_t)(W->b[r + 1] - W->b[r]);
+    }
+    for (int t = 0; t < K->nj; t++) {
+        int j = K->tj[t]; double a = K->A[j], l = L->blo[j], u = L->bup[j];
+        K->A[j] = 0; K->tm[j] = 0;
+        if (bad) continue;
+        if (T->isint[j] && l == 0 && u == 1) {
+            if (fabs(a) < 1e-12) { b -= fmin(a, 0); continue; }
+            S[2 * k] = -fabs(a); S[2 * k + 1] = 2 * j + (a < 0); k++; if (a < 0) b -= a;
+        } else if (a != 0) { double bd = a > 0 ? l : u; if (isinf(bd)) bad = 1; else b -= a * bd; }
+    }
+    L->work += 2 * (int64_t)(W->b[i + 1] - W->b[i] + K->nj);
+    K->nj = 0;
+    if (bad) return -1;
+    qsort(S, k, sizeof(double) * 2, mf_cmp);
+    for (int t = 0; t < k; t++) { lw[t] = -S[2 * t]; lt[t] = (int)S[2 * t + 1]; }
+    *s = b;
+    return k;
+}
+
+static inline double mt_lv(const double *xs, int t) { return t & 1 ? 1 - xs[t >> 1] : xs[t >> 1]; }
+
+// the cut sum c[t] lt[t] <= rhs over literals to P as rows >= over x (mt_take)
+static int mt_lcut(Mtree *T, MtPool *P, const int *lt, const double *c, int k, double rhs) {
+    for (int t = 0; t < k; t++) {
+        if (c[t] == 0) continue;
+        int j = lt[t] >> 1;
+        if (lt[t] & 1) { mt_acc(P, j, c[t]); rhs -= c[t]; } else mt_acc(P, j, -c[t]);
+    }
+    return mt_take(T, P, -rhs, 0);
+}
+
+// lifted knapsack covers (an import of method: Gu, Nemhauser and Savelsbergh's sequence-independent lifting) from each
+// side of the first m0 rows of W read as a knapsack (mt_knap): the cover of the literals at 1 at the LP's point then by
+// least (1 - x) / w, made minimal by dropping the literals of least value whose weight is below its excess lambda; the
+// literals outside lifted by the superadditive g of the cover's weights a_1 >= .. >= a_r (mu_h their prefix sums,
+// rho_h = (a_{h+1} - a_1 + lambda)^+): g(z) = h on [mu_h - lambda + rho_h, mu_{h+1} - lambda], h - (mu_h - lambda +
+// rho_h - z) / rho_1 below it down to mu_h - lambda
+static void mt_kcover(Mtree *T, MtRows *W, int m0, MtPool *P) {
+    int n = T->n; const double *xs = P->xs;
+    int *lt = malloc(sizeof(int) * (n + 1)), *in = malloc(sizeof(int) * (n + 1));
+    double *lw = malloc(sizeof(double) * (n + 1)), *S = malloc(sizeof(double) * 2 * (n + 1)), *c = malloc(sizeof(double) * (n + 1));
+    double *a = malloc(sizeof(double) * (n + 1)), *mu = malloc(sizeof(double) * (n + 2));
+    MtKn K; mk_new(T, W, m0, &K);
+    for (int i = 0; i < m0; i++) {
+        if (W->b[i + 1] - W->b[i] < 2) continue;
+        for (int sg = -1; sg <= 1; sg += 2) {
+            double s; int k = mt_knap(T, W, &K, i, sg, lt, lw, &s, S);
+            if (k < 2 || s <= 0) continue;
+            double tol = 1e-9 * (1 + s), tw = 0; int fr = 0;
+            int f = 0; while (f < k && lw[f] > s + tol) f++;   // literals that cannot be 1
+            k -= f; memmove(lt, lt + f, sizeof(int) * k); memmove(lw, lw + f, sizeof(double) * k);
+            for (int t = 0; t < k; t++) { double v = mt_lv(xs, lt[t]); tw += lw[t]; fr |= v > 1e-6 && v < 1 - 1e-6; }
+            if (k < 2 || !fr || tw <= s + tol) continue;
+            for (int t = 0; t < k; t++) { double v = mt_lv(xs, lt[t]); S[2 * t] = v >= 1 - 1e-9 ? -1 : (1 - v) / lw[t]; S[2 * t + 1] = t; }
+            qsort(S, k, sizeof(double) * 2, mf_cmp);
+            double sw = 0; int r = 0;
+            for (int t = 0; t < k && sw <= s + tol; t++) { int q = (int)S[2 * t + 1]; in[r++] = q; sw += lw[q]; }
+            if (sw <= s + tol) continue;
+            for (;;) {   // minimal: the literal of least value among those below the excess dropped
+                double lam = sw - s; int bt = -1;
+                for (int t = 0; t < r; t++) if (lw[in[t]] < lam - tol && (bt < 0 || mt_lv(xs, lt[in[t]]) < mt_lv(xs, lt[in[bt]]))) bt = t;
+                if (bt < 0) break;
+                sw -= lw[in[bt]]; in[bt] = in[--r];
+            }
+            double lam = sw - s, lhs = 0;
+            if (r < 2 || lam <= tol) continue;
+            for (int t = 0; t < r; t++) a[t] = lw[in[t]];
+            qsort(a, r, sizeof(double), mf_cmp);
+            for (int t = 0; t < r / 2; t++) { double e = a[t]; a[t] = a[r - 1 - t]; a[r - 1 - t] = e; }
+            mu[0] = 0; for (int t = 0; t < r; t++) mu[t + 1] = mu[t] + a[t];
+            double rho1 = fmax(0, a[1] - a[0] + lam);
+            for (int t = 0; t < k; t++) c[t] = -1;
+            for (int t = 0; t < r; t++) c[in[t]] = 1;
+            for (int t = 0; t < k; t++) {
+                if (c[t] < 0) {
+                    double z = lw[t], g = 0;
+                    int h = 0; while (h + 1 < r && z > mu[h + 1] - lam + tol) h++;
+                    if (h > 0) {
+                        double rh = fmax(0, a[h] - a[0] + lam), e = mu[h] - lam + rh - z;
+                        g = e > 0 && rho1 > 0 ? h - e / rho1 : h;
+                    }
+                    c[t] = g;
+                }
+                lhs += c[t] * mt_lv(xs, lt[t]);
+            }
+            T->L->work += 4 * (int64_t)k + 2 * (int64_t)r;
+            if (lhs > r - 1 + 1e-6) mt_lcut(T, P, lt, c, k, r - 1);
+        }
+    }
+    free(lt); free(in); free(lw); free(S); free(c); free(a); free(mu); mk_free(&K);
+}
+
+// implied-bound cuts (an import of method): each binary z fractional at the LP's point (MT_CANDS of them, most
+// fractional first) probed at 0 and at 1 by propagation over the rows; a side found empty fixes z (the cut z >= 1 or
+// z <= 0), else each variable y whose bounds the probes tighten to [l0, u0] at 0 and [l1, u1] at 1 within its bounds
+// gives y <= u0 + (u1 - u0) z and y >= l0 + (l1 - l0) z, cut when the LP's point breaks them
+static void mt_implb(Mtree *T, MtPool *P) {
+    Mt *L = T->L; int n = T->n; const double *xs = P->xs;
+    double *bl = malloc(sizeof(double) * n), *bu = malloc(sizeof(double) * n), *l0 = malloc(sizeof(double) * n), *u0 = malloc(sizeof(double) * n);
+    double (*fr)[2] = malloc(sizeof(double) * 2 * (n + 1)); int nf = 0;
+    for (int j = 0; j < n; j++) {
+        if (!T->isint[j] || L->blo[j] != 0 || L->bup[j] != 1 || xs[j] < 0.01 || xs[j] > 0.99) continue;
+        fr[nf][0] = fabs(xs[j] - 0.5); fr[nf][1] = j; nf++;
+    }
+    qsort(fr, nf, sizeof(double) * 2, mf_cmp);
+    if (nf > MT_CANDS) nf = MT_CANDS;
+    memcpy(bl, L->blo, sizeof(double) * n); memcpy(bu, L->bup, sizeof(double) * n);
+    int64_t cap = 4 * (int64_t)(T->m + 1);
+    for (int a = 0; a < nf; a++) {
+        int z = (int)fr[a][1], ok[2];
+        for (int v = 0; v < 2; v++) {
+            if (v) L->blo[z] = 1; else L->bup[z] = 0;
+            mt_enq(T, z);
+            ok[v] = mt_prop(T, cap);
+            if (!v) { memcpy(l0, L->blo, sizeof(double) * n); memcpy(u0, L->bup, sizeof(double) * n); memcpy(L->blo, bl, sizeof(double) * n); memcpy(L->bup, bu, sizeof(double) * n); }
+        }
+        L->work += 4 * (int64_t)n;
+        if (!ok[0] || !ok[1]) {   // a side empty: z at the other (both: the root is empty past the cutoff, no cut)
+            if (ok[0] != ok[1]) { mt_acc(P, z, ok[1] ? 1 : -1); mt_take(T, P, ok[1] ? 1 : 0, 0); }
+        } else for (int j = 0; j < n; j++) {
+            if (j == z) continue;
+            double U0 = u0[j], U1 = L->bup[j], L0 = l0[j], L1 = L->blo[j];
+            if ((U0 < bu[j] || U1 < bu[j]) && !isinf(U0) && !isinf(U1) && xs[j] > U0 + (U1 - U0) * xs[z] + 1e-6 * (1 + fabs(U0) + fabs(U1))) {
+                mt_acc(P, j, -1); mt_acc(P, z, U1 - U0); mt_take(T, P, -U0, 0);
+            }
+            if ((L0 > bl[j] || L1 > bl[j]) && !isinf(L0) && !isinf(L1) && xs[j] < L0 + (L1 - L0) * xs[z] - 1e-6 * (1 + fabs(L0) + fabs(L1))) {
+                mt_acc(P, j, 1); mt_acc(P, z, -(L1 - L0)); mt_take(T, P, L0, 0);
+            }
+        }
+        memcpy(L->blo, bl, sizeof(double) * n); memcpy(L->bup, bu, sizeof(double) * n);
+    }
+    free(bl); free(bu); free(l0); free(u0); free(fr);
+}
+
+// a round of cuts: Gomory's, the c-MIRs and flow covers of the first m0 rows of W and their aggregates (mt_mir), the
+// lifted knapsack covers of those rows (mt_kcover) and the implied-bound cuts of probing (mt_implb), the MT_CUTS of
+// most efficacy appended to W as rows >= (a cut equal to the one before it in efficacy, size and side skipped); returns
+// their count
 static int mt_cuts(Mtree *T, MtRows *W, int m0) {
     int n = T->n;
     MtPool P = {0};
@@ -978,6 +1153,8 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
     for (int j = 0; j < n; j++) P.xs[j] = mt_val(T->L, j);
     mt_gmi(T, W, &P);
     mt_mir(T, W, m0, &P);
+    mt_kcover(T, W, m0, &P);
+    mt_implb(T, &P);
     qsort(P.cd, P.nc, sizeof(MtCand), mc_cmp);
     int nc = 0;
     for (int a = 0; a < P.nc && nc < MT_CUTS; a++) {
