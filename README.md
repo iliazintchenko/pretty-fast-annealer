@@ -764,14 +764,16 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;
   odd lanes search CNS's partial packing instead (bins within capacity, a trash minimised by swaps and exact packs).
   First the bin-packing LP by column generation (a simplex on the item prices, a knapsack pricing new patterns; with
-  `BIN_LP_STEEP` sizes or more, steepest-edge pivots and prices smoothed toward those of the best Farley bound) and
-  dives from it (patterns of the LP fixed whole, re-solved), the best dive the run's first best; a dive above the
-  goal, the root LP is solved to its optimum and the patterns whose reduced cost fits the gap to the goal (any packing
-  at the goal uses only those) enumerated and covered exactly depth first (within `BIN_COVER` of the budget); ahead
-  of the first walk (after a short first slice of it), as a loop move, a tree over the dives' choices (limited
+  `BIN_LP_STEEP` sizes or more, steepest-edge pivots and prices smoothed toward those of the best Farley bound, each
+  round adding up to `BIN_LP_MORE` patterns more at the LP's own prices and over the sizes left unused) and dives
+  from it (patterns of the LP fixed whole, re-solved), the best dive the run's first best; a dive above the goal,
+  the root LP is solved to its optimum and the patterns whose reduced cost fits the gap to the goal (any packing at
+  the goal uses only those) enumerated and covered exactly depth first (within `BIN_COVER` of the budget); ahead of
+  the first walk (after a short first slice of it), as a loop move, a tree over the dives' choices (limited
   discrepancy, nodes pruned by the fixed bins plus the rest's LP rounded up, its root from the LP before the dive);
-  from its `TREE_DIVE_FROM`th pass random dives from the root instead, each node's LP re-solved from another basis and
-  a choice of rank r drawn with weight `TREE_DRAW`^r. The run ends at the larger of L2 and the LP bound, or `target`.
+  from its `TREE_DIVE_FROM`th pass random dives from the root instead, each node's LP re-solved from another basis
+  and a choice of rank r drawn with weight `TREE_DRAW`^r. The run ends at the larger of L2 and the LP bound, or
+  `target`.
 - `pfa.cutstock(sizes, demands, capacity, *, num_steps, seed, cpu_limit, target, books)`: one-dimensional cutting
   stock, the fewest rolls cutting each size's demand; returns the rolls, the distinct patterns and the rolls cut by
   each. Held by item type throughout: `binpack()`'s LP and knapsack pricing over the types, first fit decreasing a
