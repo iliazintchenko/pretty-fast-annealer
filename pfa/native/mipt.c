@@ -693,9 +693,11 @@ static void mr_keep(MtRows *W, const int *map, int mo) {
     W->m = r2;
 }
 
-// the cuts found in a round (rows >=, scaled to a largest coefficient of 1) and the scratch to build one
+// the cuts found in a round (rows >=, scaled to a largest coefficient of 1) and the scratch to build one; a cut of more
+// than MT_CDENSE n + 100 coefficients is dense
 #define MT_CANDS 400
 #define MT_CUTS 100
+#define MT_DCUTS 5
 #define MT_CTINY 1e-9
 #define MT_CDYN 1e6
 #define MT_CDENSE 0.5
@@ -713,8 +715,8 @@ static int mf_cmp(const void *a, const void *b) { double x = ((const double *)a)
 static inline void mt_acc(MtPool *P, int j, double g) { if (!P->tm[j]) { P->tm[j] = 1; P->tj[P->nj++] = j; } P->pi[j] += g; }
 
 // the cut pi x >= rhs built in P: a coefficient below MT_CTINY of the largest relaxed off with its bound; kept when its
-// coefficients span at most MT_CDYN, it has at most MT_CDENSE n + 100 of them and it cuts the LP's point by MT_CEFF of
-// its norm; P's scratch cleared. Returns 1 when kept
+// coefficients span at most MT_CDYN and it cuts the LP's point by MT_CEFF of its norm; P's scratch cleared. Returns 1
+// when kept
 static int mt_take(Mtree *T, MtPool *P, double rhs, int bad) {
     Mt *L = T->L; double *pi = P->pi, mx = 0; int got = 0;
     for (int t = 0; t < P->nj; t++) if (fabs(pi[P->tj[t]]) > mx) mx = fabs(pi[P->tj[t]]);
@@ -728,7 +730,7 @@ static int mt_take(Mtree *T, MtPool *P, double rhs, int bad) {
         }
         P->tk[k++] = j; if (fabs(p) < mn) mn = fabs(p); nrm += p * p; act += p * P->xs[j];
     }
-    if (!bad && k > 0 && k <= (int)(MT_CDENSE * T->n) + 100 && mx <= MT_CDYN * mn) {
+    if (!bad && k > 0 && mx <= MT_CDYN * mn) {
         nrm = sqrt(nrm);
         double viol = rhs - act;
         if (viol > MT_CEFF * nrm && viol > 1e-6 * (1 + fabs(rhs))) {
@@ -1184,8 +1186,8 @@ static void mt_implb(Mtree *T, MtPool *P) {
 
 // a round of cuts: Gomory's, the c-MIRs and flow covers of the first m0 rows of W and their aggregates (mt_mir), the
 // lifted knapsack covers of those rows (mt_kcover) and the implied-bound cuts of probing (mt_implb), the MT_CUTS of
-// most efficacy appended to W as rows >= (a cut equal to the one before it in efficacy, size and side skipped); returns
-// their count
+// most efficacy, at most MT_DCUTS of them dense, appended to W as rows >= (a cut equal to the one before it in
+// efficacy, size and side skipped); returns their count
 static int mt_cuts(Mtree *T, MtRows *W, int m0) {
     int n = T->n;
     MtPool P = {0};
@@ -1197,9 +1199,10 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
     mt_kcover(T, W, m0, &P);
     mt_implb(T, &P);
     qsort(P.cd, P.nc, sizeof(MtCand), mc_cmp);
-    int nc = 0;
+    int nc = 0, nd = 0, lim = (int)(MT_CDENSE * n) + 100;
     for (int a = 0; a < P.nc && nc < MT_CUTS; a++) {
         if (a && P.cd[a].k == P.cd[a - 1].k && P.cd[a].eff == P.cd[a - 1].eff && P.cd[a].rhs == P.cd[a - 1].rhs) continue;
+        if (P.cd[a].k > lim && nd++ >= MT_DCUTS) continue;
         mr_add(W, P.cd[a].k, P.cc + P.cd[a].at, P.cv + P.cd[a].at, P.cd[a].rhs, INFINITY); nc++;
     }
     free(P.cd); free(P.cc); free(P.cv); free(P.pi); free(P.xs); free(P.tj); free(P.tk); free(P.tm);

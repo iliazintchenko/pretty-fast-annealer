@@ -487,7 +487,9 @@ on their aggregates (a variable strictly inside its bounds eliminated through an
 knapsack covers on the rows read over 0-1 literals (an integer an equality row defines from binaries substituted)
 lifted by Gu, Nemhauser and Savelsbergh's superadditive function, and implied-bound cuts from probing each fractional
 binary at 0 and 1 through the rows' propagation, imports of method, until ten rounds in a row leave its bound where it
-was, the cuts slack at the LP's point dropped, all of them unless they close a tenth of the gap to the best.
+was: each round the hundred of most efficacy, at most five of them dense (over half the variables, as Gomory cuts of
+large programs are), the cuts slack at the LP's point dropped, all of them unless they close a tenth of the gap to the
+best.
 
 ### Facility location
 
