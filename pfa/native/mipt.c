@@ -623,9 +623,9 @@ static inline void mt_acc(MtPool *P, int j, double g) { if (!P->tm[j]) { P->tm[j
 
 // the cut pi x >= rhs built in P: a coefficient below MT_CTINY of the largest relaxed off with its bound; kept when its
 // coefficients span at most MT_CDYN, it has at most MT_CDENSE n + 100 of them and it cuts the LP's point by MT_CEFF of
-// its norm; P's scratch cleared
-static void mt_take(Mtree *T, MtPool *P, double rhs, int bad) {
-    Mt *L = T->L; double *pi = P->pi, mx = 0;
+// its norm; P's scratch cleared. Returns 1 when kept
+static int mt_take(Mtree *T, MtPool *P, double rhs, int bad) {
+    Mt *L = T->L; double *pi = P->pi, mx = 0; int got = 0;
     for (int t = 0; t < P->nj; t++) if (fabs(pi[P->tj[t]]) > mx) mx = fabs(pi[P->tj[t]]);
     int k = 0; double mn = INFINITY, nrm = 0, act = 0;
     for (int t = 0; t < P->nj && !bad; t++) {
@@ -645,12 +645,13 @@ static void mt_take(Mtree *T, MtPool *P, double rhs, int bad) {
             if (P->nc == P->cdcap) { P->cdcap = 2 * P->cdcap + 64; P->cd = realloc(P->cd, sizeof(MtCand) * P->cdcap); }
             for (int t = 0; t < k; t++) { P->cc[P->cz + t] = P->tk[t]; P->cv[P->cz + t] = pi[P->tk[t]] / mx; }
             P->cd[P->nc++] = (MtCand){viol / nrm, (int)P->cz, k, rhs / mx};
-            P->cz += k;
+            P->cz += k; got = 1;
         }
     }
     for (int t = 0; t < P->nj; t++) { pi[P->tj[t]] = 0; P->tm[P->tj[t]] = 0; }
     L->work += 2 * (int64_t)P->nj;
     P->nj = 0;
+    return got;
 }
 
 // Gomory mixed-integer cuts from the optimal tableau's rows of the MT_CANDS basic integers of most fractional value:
@@ -694,81 +695,231 @@ static void mt_gmi(Mtree *T, MtRows *W, MtPool *P) {
     free(fr);
 }
 
-// complemented MIR on each of the first m0 rows of W tight at the LP's point (Marchand and Wolsey, one row): a
-// continuous variable to the bound that leaves its term negative, an integer to the bound nearer its value; divided by
-// each of up to 6 integer coefficients of a variable strictly inside its bounds, then the best divided by 2, 4, 8
-static void mt_mir(Mtree *T, MtRows *W, int m0, MtPool *P) {
-    Mt *L = T->L; const double *xs = P->xs;
-    int cap = 0; double *ap = NULL, *xp = NULL; uint8_t *cp = NULL;
-    for (int i = 0; i < m0; i++) {
-        int b0 = W->b[i], len = W->b[i + 1] - b0;
-        if (len < 2) continue;
-        if (len > cap) { cap = len; ap = realloc(ap, sizeof(double) * cap); xp = realloc(xp, sizeof(double) * cap); cp = realloc(cp, cap); }
-        double act = 0;
-        for (int q = 0; q < len; q++) act += W->v[b0 + q] * xs[W->c[b0 + q]];
-        L->work += len;
-        for (int sg = -1; sg <= 1; sg += 2) {   // sg a x <= b
-            double b = sg > 0 ? W->up[i] : -W->lo[i];
-            if (isinf(b) || sg * act < b - 1e-6 * (1 + fabs(b))) continue;
-            double beta = b, sst = 0, dl[6]; int ok = 1, nd = 0;
-            for (int q = 0; q < len && ok; q++) {
-                int j = W->c[b0 + q]; double c = sg * W->v[b0 + q], l = L->blo[j], u = L->bup[j];
-                if (!T->isint[j]) {   // c y = c bd - |c| y', y' >= 0
-                    double bd = c > 0 ? u : l;
-                    if (isinf(bd)) { ok = 0; break; }
-                    beta -= c * bd; ap[q] = c; cp[q] = c > 0; xp[q] = fabs(c) * fabs(xs[j] - bd); sst += xp[q];
-                    continue;
-                }
-                if (isinf(l) && isinf(u)) { ok = 0; break; }
-                cp[q] = !isinf(u) && (isinf(l) || xs[j] > 0.5 * (l + u));
-                if ((cp[q] ? u : l) != floor(cp[q] ? u : l)) { ok = 0; break; }
-                ap[q] = cp[q] ? -c : c; beta -= c * (cp[q] ? u : l); xp[q] = cp[q] ? u - xs[j] : xs[j] - l;
-                if (xp[q] > 1e-6 && (isinf(u) || isinf(l) || xp[q] < u - l - 1e-6) && nd < 6 && fabs(ap[q]) > 1e-6) {
-                    int dup = 0; for (int t = 0; t < nd; t++) dup |= fabs(dl[t] - fabs(ap[q])) < 1e-9;
-                    if (!dup) dl[nd++] = fabs(ap[q]);
-                }
-            }
-            L->work += 2 * (int64_t)len;
-            if (!ok || !nd) continue;
-            double bd = 0, be = 0, b1 = 0;   // the best divisor, its efficacy; the best of the coefficients
-            for (int t = 0; t < nd + 3; t++) {
-                if (t == nd) { if (bd == 0) break; b1 = bd; }
-                double d = t < nd ? dl[t] : b1 / (double)(2 << (t - nd));
-                double f0 = beta / d - floor(beta / d);
-                if (f0 < 0.05 || f0 > 0.95) continue;
-                double lhs = -sst / (d * (1 - f0)), nrm = 0;
-                for (int q = 0; q < len; q++) {
-                    double g;
-                    if (!T->isint[W->c[b0 + q]]) { g = fabs(ap[q]) / (d * (1 - f0)); if (ap[q] != 0) nrm += g * g; continue; }
-                    double s = ap[q] / d, f = s - floor(s);
-                    g = floor(s) + fmax(0, f - f0) / (1 - f0);
-                    lhs += g * xp[q]; nrm += g * g;
-                }
-                L->work += 2 * (int64_t)len;
-                double e = nrm > 0 ? (lhs - floor(beta / d)) / sqrt(nrm) : 0;
-                if (e > be) { be = e; bd = d; }
-            }
-            if (bd == 0) continue;
-            double f0 = beta / bd - floor(beta / bd), rhs = floor(beta / bd);   // the cut sum pi x <= rhs, taken as -pi x >= -rhs
-            for (int q = 0; q < len; q++) {
-                int j = W->c[b0 + q]; double l = L->blo[j], u = L->bup[j];
-                if (!T->isint[j]) {
-                    double k = fabs(ap[q]) / (bd * (1 - f0));
-                    if (cp[q]) { mt_acc(P, j, -k); rhs += k * u; } else { mt_acc(P, j, k); rhs -= k * l; }
-                    continue;
-                }
-                double s = ap[q] / bd, f = s - floor(s), g = floor(s) + fmax(0, f - f0) / (1 - f0);
-                if (g == 0) continue;
-                if (cp[q]) { mt_acc(P, j, g); rhs -= g * u; } else { mt_acc(P, j, -g); rhs += g * l; }
-            }
-            mt_take(T, P, -rhs, 0);
-        }
+// c-MIR (Marchand and Wolsey) of sum A[j] x_j <= beta over the support sj[0 .. k): an integer complemented to the bound
+// nearer its value, a continuous variable to its nearer bound (its term kept only when negative after); the divisor the
+// |coefficient| of most efficacy among MT_DELTAS integers strictly inside their bounds, that one halved up to 3 times,
+// then each integer strictly inside its bounds, nearest its midpoint first, put to its other bound when that raises the
+// efficacy; the cut to P (mt_take). S: scratch of 5 k. Returns 1 when a cut was kept
+#define MT_DELTAS 8
+#define MT_FLIPS 16
+static double mt_mireff(Mtree *T, const int *sj, const double *ap, const double *xp, int k, double beta, double d) {
+    double f0 = beta / d - floor(beta / d);
+    if (f0 < 0.05 || f0 > 0.95) return 0;
+    double lhs = 0, nrm = 0;
+    for (int q = 0; q < k; q++) {
+        double s = ap[q] / d, g;
+        if (T->isint[sj[q]]) g = floor(s) + fmax(0, s - floor(s) - f0) / (1 - f0);
+        else g = s < 0 ? s / (1 - f0) : 0;
+        lhs += g * xp[q]; nrm += g * g;
     }
-    free(ap); free(xp); free(cp);
+    T->L->work += 2 * (int64_t)k;
+    return nrm > 0 ? (lhs - floor(beta / d)) / sqrt(nrm) : 0;
 }
 
-// a round of cuts: Gomory's and the MIRs of the first m0 rows of W, the MT_CUTS of most efficacy appended to W as rows >=;
-// returns their count
+static int mt_cmir(Mtree *T, MtPool *P, const int *sj, const double *A, int k, double beta, double *S) {
+    Mt *L = T->L; const double *xs = P->xs;
+    if (k < 2) return 0;
+    double *ap = S, *xp = S + k, *dl = S + 2 * k, *fl = S + 3 * k;
+    uint8_t cp[k];
+    int nd = 0;
+    for (int q = 0; q < k; q++) {
+        int j = sj[q]; double c = A[j], l = L->blo[j], u = L->bup[j];
+        if (T->isint[j]) {
+            if (isinf(l) && isinf(u)) return 0;
+            cp[q] = !isinf(u) && (isinf(l) || xs[j] > 0.5 * (l + u));
+        } else {
+            if (isinf(l) && isinf(u)) return 0;
+            cp[q] = isinf(l) || (!isinf(u) && u - xs[j] < xs[j] - l);
+        }
+        double bd = cp[q] ? u : l;
+        ap[q] = cp[q] ? -c : c; beta -= c * bd; xp[q] = cp[q] ? u - xs[j] : xs[j] - l;
+        if (xp[q] < 0) xp[q] = 0;
+        if (T->isint[j] && xp[q] > 1e-6 && xp[q] < u - l - 1e-6 && fabs(ap[q]) > 1e-6 && nd < MT_DELTAS) {
+            int dup = 0; for (int t = 0; t < nd; t++) dup |= fabs(dl[t] - fabs(ap[q])) < 1e-9;
+            if (!dup) dl[nd++] = fabs(ap[q]);
+        }
+    }
+    L->work += 4 * (int64_t)k;
+    if (!nd) return 0;
+    double bd = 0, be = 1e-9, b1 = 0;   // the best divisor and its efficacy
+    for (int t = 0; t < nd + 3; t++) {
+        if (t == nd) { if (bd == 0) break; b1 = bd; }
+        double d = t < nd ? dl[t] : b1 / (double)(2 << (t - nd)), e = mt_mireff(T, sj, ap, xp, k, beta, d);
+        if (e > be) { be = e; bd = d; }
+    }
+    if (bd == 0) return 0;
+    int nf = 0;   // the integers strictly inside, by distance from their midpoints
+    for (int q = 0; q < k; q++) {
+        int j = sj[q]; double l = L->blo[j], u = L->bup[j];
+        if (T->isint[j] && !isinf(l) && !isinf(u) && xp[q] > 1e-6 && xp[q] < u - l - 1e-6) { fl[2 * nf] = fabs(xs[j] - 0.5 * (l + u)); fl[2 * nf + 1] = q; nf++; }
+    }
+    if (nf > MT_FLIPS / 2) qsort(fl, nf, sizeof(double) * 2, mf_cmp);
+    for (int t = 0; t < nf && t < MT_FLIPS; t++) {
+        int q = (int)fl[2 * t + 1], j = sj[q]; double l = L->blo[j], u = L->bup[j], c = A[j];
+        double b2 = cp[q] ? beta + c * u - c * l : beta + c * l - c * u;
+        ap[q] = -ap[q]; xp[q] = u - l - xp[q];
+        double e = mt_mireff(T, sj, ap, xp, k, b2, bd);
+        if (e > be) { be = e; beta = b2; cp[q] = !cp[q]; }
+        else { ap[q] = -ap[q]; xp[q] = u - l - xp[q]; }
+    }
+    double f0 = beta / bd - floor(beta / bd), rhs = floor(beta / bd);   // sum g x' <= rhs, to x, taken as -pi x >= -rhs
+    for (int q = 0; q < k; q++) {
+        int j = sj[q]; double s = ap[q] / bd, g;
+        if (T->isint[j]) g = floor(s) + fmax(0, s - floor(s) - f0) / (1 - f0);
+        else g = s < 0 ? s / (1 - f0) : 0;
+        if (g == 0) continue;
+        if (cp[q]) { mt_acc(P, j, g); rhs -= g * L->bup[j]; } else { mt_acc(P, j, -g); rhs += g * L->blo[j]; }
+    }
+    L->work += 2 * (int64_t)k;
+    return mt_take(T, P, -rhs, 0);
+}
+
+// a flow cover cut of sum A[j] x_j <= beta over the support sj[0 .. k) (Padberg, Van Roy and Wolsey's simple
+// generalised flow cover inequality): the row read as a single-node flow set sum_N1 y - sum_N2 y <= b, 0 <= y_j <= u_j
+// z_j, a binary's term a flow |A_j| x_j on itself, any other variable's (after its lower bound) a flow of capacity
+// |A_j| (u - l) on a binary fixed at 1; for a cover C1 of N1 and C2 of N2 with lambda = u(C1) - u(C2) - b > 0, sum_C1
+// (y_j + (u_j - lambda)^+ (1 - z_j)) <= b + u(C2) + lambda z(L2) + y(N2 - C2 - L2), L2 the j of N2 - C2 with lambda z_j
+// < y_j at the point. C1: of the first MT_FPRE prefixes of N1 by decreasing z (then y) with lambda > 0, the one of most
+// efficacy; C2 empty or N2's j at z = 1. The cut to P (mt_take); S: scratch of 5 k. Returns 1 when one was kept
+#define MT_FPRE 8
+static int mt_flow(Mtree *T, MtPool *P, const int *sj, const double *A, int k, double beta, double *S) {
+    Mt *L = T->L; const double *xs = P->xs;
+    if (k < 2) return 0;
+    double *u = S, *zs = S + k, *ys = S + 2 * k, *ord = S + 3 * k;   // per term: capacity, z and y at the point
+    int no = 0;
+    for (int q = 0; q < k; q++) {
+        int j = sj[q]; double l = L->blo[j], h = L->bup[j], c = A[j];
+        if (isinf(l) || isinf(h)) return 0;
+        beta -= c * l;
+        if (T->isint[j] && l == 0 && h == 1) { u[q] = fabs(c); zs[q] = fmin(fmax(xs[j], 0), 1); ys[q] = u[q] * zs[q]; }
+        else { u[q] = fabs(c) * (h - l); zs[q] = 1; ys[q] = fmin(fmax(fabs(c) * (xs[j] - l), 0), u[q]); }
+        if (c > 0) { ord[2 * no] = -(zs[q] + 1e-7 * ys[q] / (1 + ys[q])); ord[2 * no + 1] = q; no++; }
+    }
+    L->work += 4 * (int64_t)k;
+    if (no < 1) return 0;
+    qsort(ord, no, sizeof(double) * 2, mf_cmp);
+    double be = 1e-9; int bt = -1, bc2 = 0; double blam = 0;
+    for (int c2 = 0; c2 < 2; c2++) {
+        double u2 = 0;
+        if (c2) for (int q = 0; q < k; q++) if (A[sj[q]] < 0 && zs[q] >= 1 - 1e-9) u2 += u[q];
+        double u1 = 0;
+        for (int t = 0, np = 0; t < no && np < MT_FPRE; t++) {
+            u1 += u[(int)ord[2 * t + 1]];
+            double lam = u1 - u2 - beta;
+            if (lam <= 1e-6 * (1 + fabs(beta))) continue;
+            np++;
+            double lhs = -beta - u2, nrm = 0;   // the violation and the norm over x
+            for (int s = 0; s <= t; s++) {
+                int q = (int)ord[2 * s + 1], j = sj[q]; double e = fmax(u[q] - lam, 0);
+                lhs += ys[q] + e * (1 - zs[q]);
+                double p = T->isint[j] && L->blo[j] == 0 && L->bup[j] == 1 ? u[q] - e : A[j];
+                nrm += p * p;
+            }
+            for (int q = 0; q < k; q++) {
+                if (A[sj[q]] >= 0 || (c2 && zs[q] >= 1 - 1e-9)) continue;
+                int bin = T->isint[sj[q]] && L->blo[sj[q]] == 0 && L->bup[sj[q]] == 1;
+                if (lam * zs[q] < ys[q]) { lhs -= lam * zs[q]; if (bin) nrm += lam * lam; }
+                else { lhs -= ys[q]; nrm += A[sj[q]] * A[sj[q]]; }
+            }
+            L->work += 2 * (int64_t)(k + t);
+            double e = nrm > 0 ? lhs / sqrt(nrm) : 0;
+            if (e > be) { be = e; bt = t; bc2 = c2; blam = lam; }
+        }
+    }
+    if (bt < 0) return 0;
+    // the cut sum pi x <= rhs over x, taken as -pi x >= -rhs
+    double rhs = beta, lam = blam;
+    for (int q = 0; q < k; q++) if (A[sj[q]] < 0 && bc2 && zs[q] >= 1 - 1e-9) rhs += u[q];
+    for (int s = 0; s <= bt; s++) {
+        int q = (int)ord[2 * s + 1], j = sj[q]; double l = L->blo[j];
+        if (T->isint[j] && l == 0 && L->bup[j] == 1) { double e = fmax(u[q] - lam, 0); mt_acc(P, j, -(u[q] - e)); rhs -= e; }
+        else { mt_acc(P, j, -A[j]); rhs += A[j] * l; }
+    }
+    for (int q = 0; q < k; q++) {
+        int j = sj[q]; double l = L->blo[j];
+        if (A[j] >= 0 || (bc2 && zs[q] >= 1 - 1e-9)) continue;
+        int bin = T->isint[j] && l == 0 && L->bup[j] == 1;
+        if (lam * zs[q] < ys[q]) { if (bin) mt_acc(P, j, lam); else rhs += lam; }
+        else { mt_acc(P, j, -A[j]); rhs += A[j] * l; }
+    }
+    L->work += 4 * (int64_t)k;
+    return mt_take(T, P, -rhs, 0);
+}
+
+// aggregated c-MIR (Marchand and Wolsey) and flow covers from each of the first m0 rows of W tight at the LP's point,
+// each side as sum a x <= b: while neither a c-MIR (mt_cmir) nor a flow cover (mt_flow) of the aggregate cuts the
+// point, up to MT_AGGR times the variable strictly inside its bounds farthest from them (continuous ones first, then
+// general integers) is eliminated by adding a multiple of the shortest other first-m0 row tight at the point that
+// holds it (an inequality only with a positive multiple of its tight side)
+#define MT_AGGR 5
+static void mt_mir(Mtree *T, MtRows *W, int m0, MtPool *P) {
+    Mt *L = T->L; const double *xs = P->xs; int n = T->n;
+    double *act = malloc(sizeof(double) * (m0 + 1)), *A = calloc(n, sizeof(double)), *S = malloc(sizeof(double) * 5 * (n + 1));
+    int *sj = malloc(sizeof(int) * (n + 1)), *used = malloc(sizeof(int) * (MT_AGGR + 1));
+    uint8_t *in = calloc(n, 1);
+    for (int i = 0; i < m0; i++) { double a = 0; for (int q = W->b[i]; q < W->b[i + 1]; q++) a += W->v[q] * xs[W->c[q]]; act[i] = a; }
+    L->work += W->b[m0];
+    int lim = (int)(MT_CDENSE * n) + 100;
+    for (int i = 0; i < m0; i++) {
+        if (W->b[i + 1] - W->b[i] < 2) continue;
+        for (int sg = -1; sg <= 1; sg += 2) {
+            double b = sg > 0 ? W->up[i] : -W->lo[i];
+            if (isinf(b) || sg * act[i] < b - 1e-6 * (1 + fabs(b))) continue;
+            int k = 0, nu = 1; used[0] = i;
+            for (int q = W->b[i]; q < W->b[i + 1]; q++) { int j = W->c[q]; A[j] = sg * W->v[q]; if (!in[j]) { in[j] = 1; sj[k++] = j; } }
+            for (int step = 0;; step++) {
+                int kk = 0;   // the support less zeros
+                for (int t = 0; t < k; t++) { int j = sj[t]; if (A[j] != 0) sj[kk++] = j; else in[j] = 0; }
+                k = kk;
+                int got = mt_cmir(T, P, sj, A, k, b, S);
+                got |= mt_flow(T, P, sj, A, k, b, S);
+                if (got || step == MT_AGGR) break;
+                int bj = -1; double bs = 1e-6;   // the variable to eliminate
+                for (int t = 0; t < k; t++) {
+                    int j = sj[t]; double l = L->blo[j], u = L->bup[j];
+                    if (T->isint[j] && (u - l <= 1)) continue;
+                    double dist = fmin(xs[j] - l, u - xs[j]);
+                    if (isinf(dist)) dist = 1e9;
+                    if (!T->isint[j]) dist += 1e10;
+                    if (dist > bs) {
+                        int has = 0;
+                        for (int a = T->vb[j]; a < T->vb[j + 1] && !has; a++) { int r = T->vr[a]; has = r < m0 && r != i; }
+                        if (has) { bs = dist; bj = j; }
+                    }
+                }
+                L->work += k;
+                if (bj < 0) break;
+                int br = -1, blen = 0; double bmul = 0, bb = 0;
+                for (int a = T->vb[bj]; a < T->vb[bj + 1]; a++) {
+                    int r = T->vr[a], len = W->b[r + 1] - W->b[r], u2 = 0;
+                    if (r >= m0 || (br >= 0 && len >= blen) || k + len > lim) continue;
+                    for (int t = 0; t < nu; t++) u2 |= used[t] == r;
+                    if (u2) continue;
+                    double c = 0;
+                    for (int q = W->b[r]; q < W->b[r + 1]; q++) if (W->c[q] == bj) c = W->v[q];
+                    L->work += len;
+                    if (c == 0) continue;
+                    double mul = -A[bj] / c, side;   // A + mul (row r) eliminates bj; row r's side by mul's sign
+                    if (W->lo[r] == W->up[r]) side = W->lo[r];
+                    else if (mul > 0) { side = W->up[r]; if (isinf(side) || act[r] < side - 1e-6 * (1 + fabs(side))) continue; }
+                    else { side = W->lo[r]; if (isinf(side) || act[r] > side + 1e-6 * (1 + fabs(side))) continue; }
+                    br = r; blen = len; bmul = mul; bb = side;
+                }
+                if (br < 0) break;
+                used[nu++] = br;
+                for (int q = W->b[br]; q < W->b[br + 1]; q++) { int j = W->c[q]; A[j] += bmul * W->v[q]; if (!in[j]) { in[j] = 1; sj[k++] = j; } }
+                A[bj] = 0; b += bmul * bb;
+                L->work += 2 * (int64_t)blen;
+            }
+            for (int t = 0; t < k; t++) { A[sj[t]] = 0; in[sj[t]] = 0; }
+        }
+    }
+    free(act); free(A); free(S); free(sj); free(used); free(in);
+}
+
+// a round of cuts: Gomory's, and the c-MIRs and flow covers of the first m0 rows of W and their aggregates (mt_mir),
+// the MT_CUTS of most efficacy appended to W as rows >= (a cut equal to the one before it in efficacy, size and side
+// skipped); returns their count
 static int mt_cuts(Mtree *T, MtRows *W, int m0) {
     int n = T->n;
     MtPool P = {0};
@@ -778,8 +929,11 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
     mt_gmi(T, W, &P);
     mt_mir(T, W, m0, &P);
     qsort(P.cd, P.nc, sizeof(MtCand), mc_cmp);
-    int nc = P.nc < MT_CUTS ? P.nc : MT_CUTS;
-    for (int a = 0; a < nc; a++) mr_add(W, P.cd[a].k, P.cc + P.cd[a].at, P.cv + P.cd[a].at, P.cd[a].rhs, INFINITY);
+    int nc = 0;
+    for (int a = 0; a < P.nc && nc < MT_CUTS; a++) {
+        if (a && P.cd[a].k == P.cd[a - 1].k && P.cd[a].eff == P.cd[a - 1].eff && P.cd[a].rhs == P.cd[a - 1].rhs) continue;
+        mr_add(W, P.cd[a].k, P.cc + P.cd[a].at, P.cv + P.cd[a].at, P.cd[a].rhs, INFINITY); nc++;
+    }
     free(P.cd); free(P.cc); free(P.cv); free(P.pi); free(P.xs); free(P.tj); free(P.tk); free(P.tm);
     return nc;
 }
@@ -1036,7 +1190,7 @@ static int mt_rens(Mtree *T, int *fix, clock_t end) {
 // the cuts kept. xlp (when given): the root LP's point.
 #define MT_CUTTIME 0.1
 #define MT_CLOSE 0.1
-#define MT_STALL 3
+#define MT_STALL 10
 static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                   const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
                   double delta, int64_t wlim, int64_t wpat, double secs, double spat, int rounds, uint64_t seed, double *x, double *xlp,
@@ -1066,7 +1220,8 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
             int drop = i >= m && L->pos[n + i] >= 0 && L->xb[L->pos[n + i]] > L->lb[n + i] + 1e-6;
             map[i] = drop ? -1 : i - nd; nd += drop;
         }
-        if (!(more && mt_cuts(T, &W, m)) && !nd) break;
+        int ncu = more ? mt_cuts(T, &W, m) : 0;
+        if (!ncu && !nd) break;
         mr_keep(&W, map, mo);
         Mtree *T2 = mt_new(n, W.m, W.b, W.c, W.v, W.lo, W.up, cost, lo, up, isint, T->best, x0, delta, wlim, seed);
         Mt *L2 = T2->L;   // the last basis less the dropped cuts' logicals, the new cuts' logicals basic

@@ -471,9 +471,11 @@ import), and the walk follows. The walk ends at 1 - `BINARY_RINS` of the run onc
 rounds of the tree below the better point with the integers it shares with the root LP fixed (RINS's neighbourhood, an
 import), each fixed with a probability that falls after a round searched through and rises after one that runs out
 (`BINARY_RINS_FREE`), each round at most 1/`BINARY_RINS_ROUNDS` of that share. Each round's root first takes
-`BINARY_RINS_CUTS` rounds of Gomory mixed-integer cuts from the optimal tableau and complemented MIR cuts on the rows
-(an import of method) until three rounds in a row leave its bound where it was, the cuts slack at the LP's point
-dropped, all of them unless they close a tenth of the gap to the best.
+`BINARY_RINS_CUTS` rounds of Gomory mixed-integer cuts from the optimal tableau, and complemented MIR cuts (Marchand
+and Wolsey's divisor search and complementation flips) and flow covers (Padberg, Van Roy and Wolsey's) on the rows and
+on their aggregates (a variable strictly inside its bounds eliminated through another tight row, up to five times),
+imports of method, until ten rounds in a row leave its bound where it was, the cuts slack at the LP's point dropped,
+all of them unless they close a tenth of the gap to the best.
 
 ### Facility location
 
@@ -934,7 +936,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_LPTREE`, `BINARY_LPTREE_CAP` | 0.05, 0.5 | integer programs first run the LP tree while it finds points |
 | `BINARY_LPTREE_ROWS`, `BINARY_LPTREE_UNIT` | 3000, 4.0 | the LP tree's row limit; its work per unit of the walk's |
 | `BINARY_RINS`, `_ROUNDS`, `_FREE` | 0.1, 8, 0.8 | the tree below the walk's best, RINS's integers fixed, in rounds |
-| `BINARY_RINS_CUTS` | 5 | rounds of Gomory and MIR cuts at each RINS round's root |
+| `BINARY_RINS_CUTS` | 20 | rounds of Gomory, c-MIR and flow cover cuts at each RINS round's root |
 | `BINARY_RENS` | 0.1 | the share of what the LP tree leaves that RENS takes below its point |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
 | `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
