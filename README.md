@@ -979,6 +979,6 @@ The other settings, each described with its mechanism above: `K`, `W`, `STILL`, 
 `route.py`, `shop.py`, `cover.py`, `maxsat.py` and `throughput.py` (steps per second).
 
 `tests/test_<class>.py` tests each class, `tests/test_run.py` `run()`'s moves and `tests/test_drive.py` the loop. Run
-each from the repository root, e.g. `PYTHONPATH=. python tests/test_locate.py`: its first line names the `pfa` it
-imported and its last is "ok: every test passed". Tests that read instances take their folder from `PFA_LOCATE_DATA`
-(UflLib) or `PFA_PROJECT_DATA` (PSPLIB) and say what they need when it is not set.
+each from the repository root, e.g. `PYTHONPATH=. python tests/test_locate.py`: it exits with status 0 when every
+test passed. Tests that read instances take their folder from `PFA_LOCATE_DATA` (UflLib) or `PFA_PROJECT_DATA`
+(PSPLIB) and, when it is not set, say what they need and exit with status 1.
