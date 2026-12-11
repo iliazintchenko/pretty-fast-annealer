@@ -500,8 +500,11 @@ tenure from `UFLP_TMIN` to `UFLP_TMAX`; `UFLP_SWAP = 0` gives flips alone. Walks
 `UFLP_CAP` steps. With `UFLP_FOLD` (on) the first lane is the fold move: starts (the first random, later Resende
 and Werneck's sample greedy start at the mean open count of the earlier local optima) descended into an elite of
 `UFLP_ELITE` local optima, each combined with a member by the fold both ways and by their path relinking (imports);
-a descent cut at a slice's end goes on in the next. Each walk keeps every city's costs in its sorted list's order
-(4nm bytes), so its list walks read them in sequence.
+a descent cut at a slice's end goes on in the next. The kick lane gives half its work to a set cover's row
+weighting: from the best, one facility fewer, swaps on a cost in which each city's uncovered part (above its cheapest
+cost plus the least opening cost) counts its weight times, the uncovered cities' weights bumped every step, until a
+state is below the best (started over with a random facility closed after `UFLP_WSTALL` x nm work without progress).
+Each walk keeps every city's costs in its sorted list's order (4nm bytes), so its list walks read them in sequence.
 
 ### p-median
 

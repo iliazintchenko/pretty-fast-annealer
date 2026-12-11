@@ -301,4 +301,21 @@ b0 = {}; pfa.locate(f, c, num_steps=30_000_000, seed=5, books=b0)
 assert "folds" not in b0
 A.UFLP_FOLD = 1
 print(f"runs: locate {a1[0]} with {len(b['lanes'])} lanes, twice equal; pmedian p = 7 {pm[0]}; off: {len(b0['lanes'])} lanes")
+
+# the kick lane's weighted walk: from a loaded set one fewer open, then swaps only; its unweighted cost recounted after each step
+for t in range(100):
+    n, m = int(rng.integers(2, 30)), int(rng.integers(1, 50))
+    f, c = rng.integers(0, 3000, n), rng.integers(0, 1000, (n, m))
+    P = A._Locate(f, c); h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, t, A.UFLP_TMIN, A.UFLP_TMAX); L.pfa_uflp_swapon(h)
+    L.pfa_uflp_sparse(h, t % 2)
+    a = (rng.random(n) < rng.uniform(0.1, 0.9)).astype(np.uint8); a[rng.integers(n)] = 1; k = int(a.sum())
+    v = low = L.pfa_uflp_wstart(h, a.ctypes.data, -1, int(rng.integers(-1, n)))   # target -1: the slices never end early
+    x, S = np.zeros(n, dtype=np.uint8), np.zeros(n, dtype=np.int64)
+    for step in range(30 if k > 1 else 0):
+        L.pfa_uflp_state(h, x, S)
+        assert L.pfa_uflp_cost(h) == P.cost(x) and v == low and int(x.sum()) == k - 1, (t, step)
+        v = L.pfa_uflp_slice(h, 1); L.pfa_uflp_state(h, x, S); low = min(low, P.cost(x))
+    assert k > 1 or v == -1, t
+    L.pfa_uflp_free(h)
+print("the weighted walk: 100 sets, one fewer open, 30 swap steps each, the unweighted cost and its least recounted")
 print("ok: every test passed")

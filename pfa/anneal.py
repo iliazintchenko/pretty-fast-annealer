@@ -677,7 +677,8 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
       ("fold", [_V, _V, _V, _V], _L),   # the fold: b, groups, taken
       ("random", [_V]),   # a random open set loaded
       ("greedy", [_V, _I, _I]),   # a sample greedy open set loaded: its open count, the sample's size
-      ("relink", [_V, _V], _L))   # path relinking toward b
+      ("relink", [_V, _V], _L),   # path relinking toward b
+      ("wstart", [_V, _V, _L, _I], _L))   # the weighted walk from b, a closed (-1: the cheapest), to below target
 # the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
 _bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure
       ("slice", [_V, _L], _L), ("swap", [_V, _I, _I, ctypes.POINTER(_L)], _I), ("state", [_V, _u8n, _i64, _i64]))
@@ -12627,6 +12628,7 @@ UFLP_STALL, UFLP_CAP = 15, 5000    # a descent ends after UFLP_STALL steps witho
 UFLP_FOLD = 1                  # 1: locate's lane 0 is the fold move (an elite of distinct local optima, pairs folded, relinked and descended); 0: none
 UFLP_ELITE, UFLP_FSTALL = 10, 10  # the fold move's elite size, and its descents' stall (as UFLP_STALL)
 UFLP_PAIR = 2                  # with the elite full, UFLP_PAIR of every 4 iterations combine two elite members instead of a new start
+UFLP_WSTALL = 200              # the kick lane's weighted walk starts over after UFLP_WSTALL x n x m work without a lower least
 
 
 def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -12651,7 +12653,13 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     fold takes into one state every group of differing facilities the other has lower (exact: a city reads only the
     differing facilities nearer than both states' nearest); a result that is neither state is descended. The relink
     moves toward the other state by the lowest-cost move that brings it closer, and descends the lowest state strictly
-    between them. A descent that a slice's end cuts goes on in the next slice. The extra takes 8 n^2 bytes a walk, up to LOOP_TABLE walks.
+    between them. A descent that a slice's end cuts goes on in the next slice. The kick lane gives half its work to a
+    weighted walk (a set cover's row weighting): from the run's best, the open facility whose closing costs least
+    closed, then swaps only on a weighted cost in which each city's uncovered part (its cost above its cheapest plus
+    the least opening cost) counts its weight times, every uncovered city's weight up by one after each step; a state
+    below the best is the new best and the walk starts over from it; after UFLP_WSTALL x n x m work without a lower
+    unweighted cost it starts over from the best with a random open facility closed. The extra takes 8 n^2 bytes a
+    walk, up to LOOP_TABLE walks.
     With UFLP_SPARSE, where 2 m n < closed x open^2, the best swap is read from the best opening plus the best closing
     and the pairs the extra names (each city's list up to its second-nearest), as Resende and Werneck's sparse extra.
     It runs under the one loop in lanes: a fresh walk (own seed, random open set) opens when the newest has gone as
@@ -12751,8 +12759,8 @@ class _Locate:
         Returns (cost, open, books)."""
         _check_budget(num_steps, seed, cpu_limit)
         n, m = self.n, self.m
-        hs, owns = [], []   # the lanes' walks, and each lane's own best
-        kick, kb = not p and UFLP_SWAP and UFLP_KICK, [0, 0]   # the kick move at lane 1 (locate); kicks made and kept
+        hs, owns = [], []   # the lanes' walks (the kick lane has two), and each lane's own best
+        kick, kb = not p and UFLP_SWAP and UFLP_KICK, [0, 0, 0]   # the kick move at lane 1 (locate); kicks made, kept; weighted walks' bests
         fold, fb = not p and UFLP_SWAP and UFLP_FOLD, [0, 0, 0]   # the fold move at lane 0 (locate); folds made, hybrids and relinks descended, new bests
         special = {0: lambda: folder()} if fold else {}
         if kick:   # the kick move at lane 1
@@ -12768,7 +12776,7 @@ class _Locate:
             _lib.pfa_uflp_swapon(h)
             if UFLP_SPARSE: _lib.pfa_uflp_sparse(h, 1)
             hs.append(h); owns.append(np.inf)
-            i, elite, rr, opened = len(hs) - 1, [], np.random.default_rng([int(seed), 7]), []
+            i, elite, rr, opened = len(owns) - 1, [], np.random.default_rng([int(seed), 7]), []
             ng, nt = ctypes.c_int(), ctypes.c_int()
 
             def offer(c, s):
@@ -12839,15 +12847,17 @@ class _Locate:
 
             return [_Move(go, cut=True, own=lambda: owns[i])]
 
-        def kicker():   # the kick move: from the run's best, a kick and a descent, again until the slice's work is spent
-            h = _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (3 << 32), UFLP_TMIN, UFLP_TMAX)
-            _lib.pfa_uflp_swapon(h)
-            if UFLP_SPARSE: _lib.pfa_uflp_sparse(h, 1)
-            hs.append(h); owns.append(np.inf)
-            i = len(hs) - 1
+        def kicker():   # the kick move: from the run's best, kicks and descents, alternated by work with the weighted walk
+            h, hw = (_lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (q << 32), UFLP_TMIN, UFLP_TMAX) for q in (3, 5))
+            for g in (h, hw):
+                _lib.pfa_uflp_swapon(g)
+                if UFLP_SPARSE: _lib.pfa_uflp_sparse(g, 1)
+            hs.extend((h, hw)); owns.append(np.inf)
+            i, ref, S = len(owns) - 1, [np.inf, np.inf, 0], np.zeros(n, dtype=np.int64)   # the walk's best, its least, the work then
+            rng_w = np.random.default_rng([int(seed), 5])
 
-            def go(e, x, rng, left):
-                w0, bx, be = _lib.pfa_uflp_work(h), x, e
+            def kicks(bx, be, left):   # a kick and a descent, again until `left` work is spent
+                w0 = _lib.pfa_uflp_work(h)
                 while True:
                     _lib.pfa_uflp_load(h, bx)
                     _lib.pfa_uflp_kick(h, UFLP_KMIN, UFLP_KMAX)
@@ -12856,9 +12866,29 @@ class _Locate:
                     if v < be:
                         bx = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_best(h, bx.ctypes.data); be = float(v); kb[1] += 1
                     if _lib.pfa_uflp_work(h) - w0 >= left:
-                        break
+                        return bx, be
+
+            def weighs(bx, be, left):   # the weighted walk from the best with one fewer open, until `left` work is spent;
+                w0 = _lib.pfa_uflp_work(hw)   # it starts over at a new best (the cheapest closed), or after UFLP_WSTALL x n x m
+                while _lib.pfa_uflp_work(hw) - w0 < left:   # work without a lower least (a random open one closed)
+                    new = ref[0] != be
+                    if new or _lib.pfa_uflp_work(hw) - ref[2] >= UFLP_WSTALL * n * m:
+                        ref[0], ref[2] = be, _lib.pfa_uflp_work(hw)
+                        ref[1] = _lib.pfa_uflp_wstart(hw, bx.ctypes.data, int(be), -1 if new else int(rng_w.choice(np.flatnonzero(bx))))
+                    if ref[1] < 0:   # one open: the kicks alone
+                        return kicks(bx, be, left - (_lib.pfa_uflp_work(hw) - w0))
+                    v = _lib.pfa_uflp_slice(hw, max(1, int(left - (_lib.pfa_uflp_work(hw) - w0))))
+                    if v < ref[1]:
+                        ref[1], ref[2] = v, _lib.pfa_uflp_work(hw)
+                    if v < be:
+                        bx = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_state(hw, bx, S); be = float(v); kb[2] += 1
+                return bx, be
+
+            def go(e, x, rng, left):
+                w0 = _lib.pfa_uflp_work(h) + _lib.pfa_uflp_work(hw)
+                bx, be = (weighs if _lib.pfa_uflp_work(hw) < _lib.pfa_uflp_work(h) else kicks)(x, e, left)
                 owns[i] = min(owns[i], be)
-                return be, bx, int(_lib.pfa_uflp_work(h) - w0)
+                return be, bx, int(_lib.pfa_uflp_work(h) + _lib.pfa_uflp_work(hw) - w0)
 
             return [_Move(go, cut=True, own=lambda: owns[i])]
 
@@ -12869,7 +12899,7 @@ class _Locate:
                 _lib.pfa_uflp_swapon(h)
                 if UFLP_SPARSE: _lib.pfa_uflp_sparse(h, 1)
             hs.append(h); owns.append(np.inf)
-            i = len(hs) - 1
+            i = len(owns) - 1
 
             def go(e, x, rng, left):   # tabu steps for `left` counted work (a step is never cut)
                 w0 = _lib.pfa_uflp_work(h)
@@ -12896,7 +12926,7 @@ class _Locate:
             raise RuntimeError(f"the best open set costs {cost}, the search's best {e}")
         out = dict(spent=books["spent"], log=books["log"], lanes=books.get("lanes"), walks=walks)
         if kick:
-            out.update(kicks=kb[0], kept=kb[1])
+            out.update(kicks=kb[0], kept=kb[1], weighed=kb[2])
         if fold:
             out.update(folds=fb[0], hybrids=fb[1], fbest=fb[2])
         return cost, x.astype(np.int64), out
