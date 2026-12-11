@@ -566,7 +566,7 @@ def presearch():
             u0 = anneal.SETCOVER_PAIRS_UNIQUE[0]
             a = pfa.setcover(rows, c, num_steps=3_000_000, seed=60 + t, columns=n)
             pa = (seen["ri"], seen["cj"])
-            assert anneal.SETCOVER_PAIRS_UNIQUE[0] == u0, f"pairs case {t}: ascending rows took np.unique"
+            assert anneal.SETCOVER_PAIRS_UNIQUE[0] == u0, f"pairs case {t}: ascending rows were sorted"
             assert pa[0].dtype == np.int64 and pa[1].dtype == np.int64, f"pairs case {t}: the pairs' dtype {pa[0].dtype}"
             desc = [list(reversed(r)) for r in rows]
             assert any(len(r) > 1 for r in desc), f"pairs case {t}: no row of two ids to reverse"
@@ -575,7 +575,7 @@ def presearch():
             for form, rr in (("descending", desc), ("an id repeated", dup)):
                 u0 = anneal.SETCOVER_PAIRS_UNIQUE[0]
                 b = pfa.setcover(rr, c, num_steps=3_000_000, seed=60 + t, columns=n)
-                assert anneal.SETCOVER_PAIRS_UNIQUE[0] == u0 + 1, f"pairs case {t}, {form}: np.unique not taken"
+                assert anneal.SETCOVER_PAIRS_UNIQUE[0] == u0 + 1, f"pairs case {t}, {form}: the sort not taken"
                 assert arrays_same(pa, (seen["ri"], seen["cj"])), f"pairs case {t}, {form}: other pairs"
                 assert same(a, *b), f"pairs case {t}, {form}: another (cost, cover)"
     finally:

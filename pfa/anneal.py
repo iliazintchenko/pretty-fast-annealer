@@ -7730,7 +7730,7 @@ SETCOVER_PRESOLVE = 1   # exact presolve before the search (mandatory columns, d
 SETCOVER_PRESOLVE_SHARE = 0.5   # the presolve's work at most this share of num_steps or SETCOVER_PRESOLVE_LEAST, the larger
 SETCOVER_PRESOLVE_LEAST = 10**8  # (its tests stop there; about a tenth of a second); SHARE 0: no limit
 SETCOVER_PRESOLVE_CPU = 0.25   # with cpu_limit, the presolve's tests also stop at this share of it from the call
-SETCOVER_PAIRS_UNIQUE = [0]   # count of calls whose (row, column) pairs needed np.unique (a row's ids not strictly ascending)
+SETCOVER_PAIRS_UNIQUE = [0]   # count of calls whose (row, column) pairs needed sorting (a row's ids not strictly ascending)
 SETCOVER_SWAP_RHO = 2.75   # the gate: equal kernel costs, entries per row at most this or above SETCOVER_LOOPLESS_RHO
 SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the exchange runs only if its budget is at least this many times its set-up work
 SETCOVER_SWAP_SKIPPED = [0]   # count of gated-on runs whose exchange was skipped because the loop proved its cover optimal
@@ -7862,7 +7862,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     from itertools import chain
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
-    rows = [list(r) for r in rows]
+    rows = [r if type(r) is list else list(r) for r in rows]   # read twice, never written: lists are not copied
     ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
     if not rows or (ln == 0).any():
         raise ValueError("every row needs at least one column")
@@ -7877,8 +7877,9 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         raise ValueError("costs must give one positive int per column")
     m = len(rows)
     pairs = np.repeat(np.arange(m, dtype=np.int64), ln) * n + cj
-    if not (pairs[1:] > pairs[:-1]).all():   # strictly ascending pairs are already np.unique's output
-        pairs = np.unique(pairs)
+    if not (pairs[1:] > pairs[:-1]).all():   # sorted (a stable sort: the rows' runs merge), deduplicated
+        pairs = np.sort(pairs, kind="stable")
+        pairs = pairs[np.r_[True, pairs[1:] != pairs[:-1]]]
         SETCOVER_PAIRS_UNIQUE[0] += 1
     ri, cj = pairs // n, pairs % n
     folds = np.zeros((0, 3), dtype=np.int64)
