@@ -11966,6 +11966,8 @@ BINARY_RINS = 0.1       # > 0: with the LP tree, this share of the run (once the
 BINARY_RINS_ROUNDS = 8  # in rounds of at most 1/BINARY_RINS_ROUNDS of it, each with the integers the best shares with the root LP fixed
 BINARY_RINS_FREE = 0.8  # with a probability scaled by this after a round that searches its neighbourhood through (by its inverse after one that runs out)
 BINARY_RENS = 0.1       # > 0: with a point from the LP tree, this share of what it leaves goes to RENS below it (mipt.c)
+BINARY_PROBE = 0.1      # > 0: with a point from the LP tree, the walk ends past this share of the run (from its start) while it
+                        # holds no point below the tree's; the rest of the run goes to the rounds below the best
 BINARY_LPTREE_ROWS = 3000
 BINARY_RINS_CUTS = 20   # rounds of cuts at the root of each round's tree (mipt.c: Gomory's from the tableau, c-MIR and flow
                         # covers on the rows and their aggregates, lifted knapsack covers, implied bounds from probing)
@@ -12042,14 +12044,15 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     BINARY_RENS of what it leaves goes to RENS below that point (the integers integral at the root LP's point fixed with
     propagation, the presolved program searched under them, then under half of them each time it is searched through;
     HiGHS's, an import; books "rens": nodes, its point's cost or None), then the walk follows and the better point is kept
-    (books "lptree": exhausted, nodes, pivots, the root LP's value, the CPU at its last point). The walk ends at
-    1 - BINARY_RINS of the run once it holds a point; the rest goes to rounds of the tree below the best with each integer
-    the best shares with the root LP fixed with probability f (1 at first, times BINARY_RINS_FREE after a round that searches
-    its neighbourhood through, divided by it after one that runs out), each at most 1/BINARY_RINS_ROUNDS of that share,
-    its root first cut by BINARY_RINS_CUTS rounds of Gomory mixed-integer cuts from the tableau, c-MIR and flow cover
-    cuts on the rows and their aggregates, lifted knapsack covers and implied-bound cuts from probing (kept when they
-    close a tenth of the gap to the best; imports of method)
-    (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
+    (books "lptree": exhausted, nodes, pivots, the root LP's value, the CPU at its last point). The walk ends at 1 -
+    BINARY_RINS of the run once it holds a point, or, given the tree's point, past BINARY_PROBE of the run from its
+    start while it holds none below it (books "probed"; the rest of the run then goes to the rounds); the rest goes to
+    rounds of the tree below the best with each integer the best shares with the root LP fixed with probability f (1
+    at first, times BINARY_RINS_FREE after a round that searches its neighbourhood through, divided by it after one
+    that runs out), each at most 1/BINARY_RINS_ROUNDS of that share, its root first cut by BINARY_RINS_CUTS rounds of
+    Gomory mixed-integer cuts from the tableau, c-MIR and flow cover cuts on the rows and their aggregates, lifted
+    knapsack covers and implied-bound cuts from probing (kept when they close a tenth of the gap to the best; imports
+    of method) (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
     With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
@@ -12147,13 +12150,19 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             if ren[0] is not None:
                 lp = ren[:2] + lp[2:]
     rins = BINARY_RINS if lp is not None and lp[4] is not None else 0.0
+    probe = None   # the walk's probation against the tree's point: (its value, counted work, CPU second)
+    if rins and lp[0] is not None and BINARY_PROBE > 0:
+        probe = (lp[0], BINARY_PROBE * num_steps if cpu_limit == 0 else 0,
+                 time.process_time() - t0 + BINARY_PROBE * cpu_limit if cpu_limit > 0 else 0)
     cost, x, bound, info = problem.run(int((1 - rins) * num_steps) if cpu_limit == 0 else int(num_steps), seed, target, cpu_limit, t0,
-                                       (1 - rins) * cpu_limit)
+                                       (1 - rins) * cpu_limit, probe)
     if books is not None:
         books.update(info, path="assignment" if problem.scope else "general")
     if lp is not None and lp[0] is not None and (cost is None or lp[0] < cost):
         cost, x = lp[0], lp[1]
     if rins and cost is not None:   # rounds of the tree below the best with a share of the integers it shares with the root LP fixed
+        if info.get("probed"):   # the walk ended on its probation: the rounds take what it leaves
+            rins = max(rins, 1 - info["work"] / num_steps if cpu_limit == 0 else (cpu_limit - (time.process_time() - t0)) / cpu_limit)
         work, rounds, frac, rng = rins * num_steps * BINARY_LPTREE_UNIT, [], 1.0, np.random.default_rng(seed)
         while work > 0 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit):
             fix = (problem.cont == 0) & (np.abs(x - lp[4]) < 1e-6) & (rng.random(problem.n) < frac)
@@ -12425,9 +12434,10 @@ class _Binary:
         cost = float(self.cost @ x)
         return (int(cost) if whole else cost), (x if self.cont.any() else x.astype(np.int64)), books, out[4], xlp
 
-    def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None, soft=0.0):
+    def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None, soft=0.0, probe=None):
         """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books);
-        soft > 0: also ends past soft seconds of CPU once a point is known"""
+        soft > 0: also ends past soft seconds of CPU once a point is known; probe (value, work, second): also ends past
+        that counted work (or CPU second, from t0) while no point is below value (books "probed")"""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1")
         if not 0 <= int(seed) < 2**32:
@@ -12456,6 +12466,13 @@ class _Binary:
 
             return _Move(go, cut=True, own=lambda: _lib.pfa_mip01_best(h, None))
 
+        def probed():   # the probation passed with no point below its value
+            if probe is None or (probe[1] and sum(clocks) <= probe[1]) or (probe[2] and time.process_time() - t0 <= probe[2]) \
+                    or any(_lib.pfa_mip01_best(g, None) < probe[0] for g in hs):
+                return False
+            books["probed"] = True
+            return True
+
         try:
             first = lane(0)
             books, lanes = {}, BINARY_LANES and not self.scope
@@ -12468,7 +12485,8 @@ class _Binary:
             else:
                 _, j = _drive((np.inf, 0, clocks[0]), [first], num_steps, None, books=books, **clk,
                               end=lambda: cpu() or any(_lib.pfa_mip01_info(g, None) != 0 for g in hs)
-                              or (soft > 0 and time.process_time() - t0 > soft and any(_lib.pfa_mip01_best(g, None) < np.inf for g in hs)),
+                              or (soft > 0 and time.process_time() - t0 > soft and any(_lib.pfa_mip01_best(g, None) < np.inf for g in hs))
+                              or probed(),
                               lanes=(lambda k: [lane(k)]) if lanes else None)
             h = hs[j]
             best = _lib.pfa_mip01_best(h, x.ctypes.data)
@@ -12483,6 +12501,8 @@ class _Binary:
                     dives=[(int(out[7 + 3 * k]), int(out[8 + 3 * k]), int(out[9 + 3 * k])) for k in range(dives)])
         if late:
             info["late_setup"] = True
+        if books.get("probed"):
+            info["probed"] = True
         bound = None if raw == -np.inf else int(np.ceil(raw - 1e-6))
         if best == np.inf:
             return None, None, bound, info

@@ -473,17 +473,19 @@ of the run while its last point came in the first half of its time, at most `BIN
 the run with its optimum; else, when it holds a point, `BINARY_RENS` of what it leaves goes to RENS below that point
 (the integers integral at the root LP's point fixed with propagation, the program under them presolved and searched,
 under half of them each time it is searched through; an
-import), and the walk follows. The walk ends at 1 - `BINARY_RINS` of the run once it holds a point; the rest goes to
-rounds of the tree below the better point with the integers it shares with the root LP fixed (RINS's neighbourhood, an
-import), each fixed with a probability that falls after a round searched through and rises after one that runs out
-(`BINARY_RINS_FREE`), each round at most 1/`BINARY_RINS_ROUNDS` of that share. Each round's root first takes
-`BINARY_RINS_CUTS` rounds of Gomory mixed-integer cuts from the optimal tableau, and complemented MIR cuts (Marchand
-and Wolsey's divisor search and complementation flips) and flow covers (Padberg, Van Roy and Wolsey's) on the rows and
-on their aggregates (a variable strictly inside its bounds eliminated through another tight row, up to five times),
-knapsack covers on the rows read over 0-1 literals (an integer an equality row defines from binaries substituted)
-lifted by Gu, Nemhauser and Savelsbergh's superadditive function, and implied-bound cuts from probing each fractional
-binary at 0 and 1 through the rows' propagation, imports of method, until ten rounds in a row leave its bound where it
-was, the cuts slack at the LP's point dropped, all of them unless they close a tenth of the gap to the best.
+import), and the walk follows. The walk ends at 1 - `BINARY_RINS` of the run once it holds a point, or, given the
+tree's point, past `BINARY_PROBE` of the run from its start while it holds none below it (the rounds then take the
+rest); the rest goes to rounds of the tree below the better point with the integers it shares with the root LP fixed
+(RINS's neighbourhood, an import), each fixed with a probability that falls after a round searched through and rises
+after one that runs out (`BINARY_RINS_FREE`), each round at most 1/`BINARY_RINS_ROUNDS` of that share. Each round's
+root first takes `BINARY_RINS_CUTS` rounds of Gomory mixed-integer cuts from the optimal tableau, and complemented MIR
+cuts (Marchand and Wolsey's divisor search and complementation flips) and flow covers (Padberg, Van Roy and Wolsey's)
+on the rows and on their aggregates (a variable strictly inside its bounds eliminated through another tight row, up to
+five times), knapsack covers on the rows read over 0-1 literals (an integer an equality row defines from binaries
+substituted) lifted by Gu, Nemhauser and Savelsbergh's superadditive function, and implied-bound cuts from probing
+each fractional binary at 0 and 1 through the rows' propagation, imports of method, until ten rounds in a row leave
+its bound where it was, the cuts slack at the LP's point dropped, all of them unless they close a tenth of the gap to
+the best.
 
 ### Facility location
 
@@ -952,6 +954,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_RINS`, `_ROUNDS`, `_FREE` | 0.1, 8, 0.8 | the tree below the walk's best, RINS's integers fixed, in rounds |
 | `BINARY_RINS_CUTS` | 20 | rounds of cuts (Gomory, c-MIR, flow and knapsack cover, implied bound) at each RINS root |
 | `BINARY_RENS` | 0.1 | the share of what the LP tree leaves that RENS takes below its point |
+| `BINARY_PROBE` | 0.1 | the walk's probation: without a point below the LP tree's by then, the rounds take the rest |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
 | `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
 | `BINARY_EXCHANGE` | 1 | a cheaper value that breaks one row, with a variable of it repairing it (0-1 programs) |
