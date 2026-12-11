@@ -12,7 +12,8 @@
 // holds and is better; else the branch on the fractional integer of largest pseudocost product (the mean where
 // unknown), the child toward the best point's value (the nearer integer when none) plunged into at once, the other
 // kept on a heap by its parent's value; a plunge's end pops the heap's deepest node until a point is known, then its
-// least bound.
+// least bound. Every program is presolved first (mp_presolve) and its points carried back; RENS (mt_rens) searches the
+// presolved program under the root LP's integral values.
 // pfa_mipt().
 #include <math.h>
 #include <time.h>
@@ -783,21 +784,263 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
     return nc;
 }
 
+// ---- presolve ----
+// Textbook reductions to a fixpoint (an import of method), each exact or keeping some optimum: a row's activity range
+// tightens its variables' bounds (integers rounded; a continuous bound only when it moves by 1e-3 of itself), a side it
+// cannot reach is dropped and a row with neither side left removed; a row of one variable becomes its bounds; a row
+// with no variable left is checked and removed; on a one-sided row an integer whose term leaves the row slack at any
+// value below its greatest (above its least, for a negative coefficient) has its coefficient and the side tightened so
+// the integer points are the same (Savelsbergh's coefficient tightening); a column whose bounds meet is fixed and its
+// terms moved to the rows' sides; a column whose cost and rows never ask it to move off a finite bound is fixed there
+// (dual fixing); parallel rows are merged into one with the ranges intersected.
+typedef struct {
+    int n, m, *rb, *rc; double *rv, *rlo, *rup, *cost, *lo, *up; uint8_t *isint;   // the reduced program
+    int *cmap; double *fixv, off; int bad;   // cmap[j]: j's index there, or -1 when fixed at fixv[j]; off: the fixed columns' cost; bad: no point
+} MpRed;
+
+#define MP_PASSES 32
+
+// bound side of j (1 upper) to v: integers rounded; a continuous bound from activities (exact 0) only when it moves by
+// 1e-3 of itself; 0 when the bounds cross
+static int mp_bound(double *l, double *u, int j, int integ, int side, double v, int exact, int *ch) {
+    if (isnan(v)) return 1;
+    if (integ) v = side ? floor(v + 1e-6) : ceil(v - 1e-6);
+    else if (!exact) {
+        double cur = side ? u[j] : l[j];
+        if (fabs(v) > 1e9 || (!isinf(cur) && fabs(v - cur) < 1e-3 * (1 + fabs(v)))) return 1;
+    }
+    if (side) { if (v >= u[j] - 1e-9 * (1 + fabs(v))) return 1; u[j] = v; }
+    else { if (v <= l[j] + 1e-9 * (1 + fabs(v))) return 1; l[j] = v; }
+    *ch = 1;
+    if (l[j] > u[j]) {
+        if (integ || l[j] > u[j] + 1e-6 * (1 + fabs(l[j]))) return 0;
+        if (side) u[j] = l[j]; else l[j] = u[j];
+    }
+    return 1;
+}
+
+static inline uint64_t mp_mix(uint64_t h) { h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL; return h ^ (h >> 33); }
+static int mp_cmp(const void *a, const void *b) { uint64_t x = ((const uint64_t *)a)[0], y = ((const uint64_t *)b)[0]; return x < y ? -1 : x > y; }
+
+static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
+                          const double *cost, const double *lo, const double *up, const uint8_t *isint, int64_t *work) {
+    MpRed *P = calloc(1, sizeof(MpRed));
+    int nz = rb[m], ch = 1, bad = 0;
+    int64_t w = 0;
+    double *a = malloc(sizeof(double) * (nz + 1)), *rl = malloc(sizeof(double) * (m + 1)), *ru = malloc(sizeof(double) * (m + 1));
+    double *l = malloc(sizeof(double) * n), *u = malloc(sizeof(double) * n), *fv = calloc(n, sizeof(double)), off = 0;
+    uint8_t *rdead = calloc(m + 1, 1), *cdead = calloc(n, 1);
+    int *cb = calloc(n + 1, sizeof(int)), *cq = malloc(sizeof(int) * (nz + 1)), *er = malloc(sizeof(int) * (nz + 1));
+    memcpy(a, rv, sizeof(double) * nz); memcpy(rl, rlo, sizeof(double) * m); memcpy(ru, rup, sizeof(double) * m);
+    for (int j = 0; j < n; j++) {
+        l[j] = lo[j]; u[j] = up[j];
+        if (isint[j]) { if (!isinf(l[j])) l[j] = ceil(l[j] - 1e-6); if (!isinf(u[j])) u[j] = floor(u[j] + 1e-6); }
+        bad |= l[j] > u[j] + 1e-6 * (1 + fabs(l[j]));
+    }
+    for (int r = 0; r < m; r++) for (int q = rb[r]; q < rb[r + 1]; q++) { er[q] = r; cb[rc[q] + 1]++; if (fabs(a[q]) < 1e-12) a[q] = 0; }
+    for (int j = 0; j < n; j++) cb[j + 1] += cb[j];
+    int *fill = malloc(sizeof(int) * (n + 1)); memcpy(fill, cb, sizeof(int) * n);
+    for (int q = 0; q < nz; q++) cq[fill[rc[q]]++] = q;
+    free(fill);
+    double *scr = calloc(n, sizeof(double));
+    uint64_t (*hs)[2] = malloc(sizeof(uint64_t) * 2 * (m + 1));
+    int dups = 0;
+    for (int pass = 0; pass < MP_PASSES && ch && !bad; pass++) {
+        ch = 0;
+        for (int r = 0; r < m && !bad; r++) {   // the rows: sides, singletons, bounds, coefficients
+            if (rdead[r]) continue;
+            double mn = 0, mx = 0, al = 0, amax = 0; int nmn = 0, nmx = 0, imn = -1, imx = -1, k = 0, jl = -1;
+            for (int q = rb[r]; q < rb[r + 1]; q++) {
+                int j = rc[q]; double c = a[q];
+                if (cdead[j] || c == 0) continue;
+                k++; jl = j; al = c; if (fabs(c) > amax) amax = fabs(c);
+                double lo_ = c > 0 ? l[j] : u[j], hi_ = c > 0 ? u[j] : l[j];
+                if (isinf(lo_)) { nmn++; imn = j; } else mn += c * lo_;
+                if (isinf(hi_)) { nmx++; imx = j; } else mx += c * hi_;
+            }
+            w += rb[r + 1] - rb[r];
+            double sz = 1 + fmax(isinf(rl[r]) ? 0 : fabs(rl[r]), isinf(ru[r]) ? 0 : fabs(ru[r])), tI = 1e-6 * sz, tR = 1e-9 * fmin(sz, 100);
+            if (k == 0) { bad = rl[r] > tI || ru[r] < -tI; rdead[r] = 1; ch = 1; continue; }
+            if ((!nmn && mn > ru[r] + tI) || (!nmx && mx < rl[r] - tI)) { bad = 1; break; }
+            if (!isinf(rl[r]) && !nmn && mn >= rl[r] - tR) { rl[r] = -INFINITY; ch = 1; }
+            if (!isinf(ru[r]) && !nmx && mx <= ru[r] + tR) { ru[r] = INFINITY; ch = 1; }
+            if (isinf(rl[r]) && isinf(ru[r])) { rdead[r] = 1; ch = 1; continue; }
+            if (k == 1) {
+                double p = rl[r] / al, s = ru[r] / al;
+                bad = !mp_bound(l, u, jl, isint[jl], 0, al > 0 ? p : s, 1, &ch) || !mp_bound(l, u, jl, isint[jl], 1, al > 0 ? s : p, 1, &ch);
+                rdead[r] = 1; ch = 1; continue;
+            }
+            if (nmn <= 1 || nmx <= 1)
+                for (int q = rb[r]; q < rb[r + 1] && !bad; q++) {
+                    int j = rc[q]; double c = a[q];
+                    if (cdead[j] || fabs(c) < 1e-9 * amax) continue;
+                    double lo_ = c > 0 ? l[j] : u[j], hi_ = c > 0 ? u[j] : l[j];
+                    if (!isinf(ru[r]) && (nmn == 0 || (nmn == 1 && imn == j)))   // c x_j <= ru - the others' least
+                        bad = !mp_bound(l, u, j, isint[j], c > 0, (ru[r] - (isinf(lo_) ? mn : mn - c * lo_)) / c, 0, &ch);
+                    if (!bad && !isinf(rl[r]) && (nmx == 0 || (nmx == 1 && imx == j)))   // c x_j >= rl - the others' greatest
+                        bad = !mp_bound(l, u, j, isint[j], c < 0, (rl[r] - (isinf(hi_) ? mx : mx - c * hi_)) / c, 0, &ch);
+                }
+            if (bad || !isinf(rl[r]) == !isinf(ru[r])) continue;
+            double sg = isinf(ru[r]) ? -1 : 1, b = sg > 0 ? ru[r] : -rl[r], M = 0;   // sg a x <= b, M its greatest activity
+            int fin = 1;
+            for (int q = rb[r]; q < rb[r + 1] && fin; q++) {
+                int j = rc[q]; double c = sg * a[q];
+                if (cdead[j] || c == 0) continue;
+                double hi_ = c > 0 ? u[j] : l[j];
+                if (isinf(hi_)) fin = 0; else M += c * hi_;
+            }
+            w += rb[r + 1] - rb[r];
+            if (!fin || M <= b + tR) continue;
+            for (int q = rb[r]; q < rb[r + 1]; q++) {
+                int j = rc[q]; double c = sg * a[q];
+                if (cdead[j] || c == 0 || !isint[j] || isinf(l[j]) || isinf(u[j])) continue;
+                double d = b - (M - fabs(c));   // > 0: the row is slack at every value but the greatest term's
+                if (d <= 1e-6 * fmax(1, fabs(c))) continue;
+                if (c > 0) { c -= d; b -= d * u[j]; M -= d * u[j]; } else { c += d; b += d * l[j]; M += d * l[j]; }
+                a[q] = fabs(c) < 1e-9 ? 0 : sg * c; ch = 1;
+            }
+            if (sg > 0) ru[r] = b; else rl[r] = -b;
+        }
+        for (int j = 0; j < n && !bad; j++) {   // the columns: fixed, or fixed by their costs and locks
+            if (cdead[j]) continue;
+            double v = NAN;
+            if (u[j] - l[j] <= (isint[j] ? 0.5 : 1e-9 * (1 + fabs(l[j])))) v = l[j];
+            else {
+                int dn = 0, up1 = 0;
+                for (int t = cb[j]; t < cb[j + 1]; t++) {
+                    int q = cq[t], r = er[q];
+                    if (rdead[r] || a[q] == 0) continue;
+                    if (a[q] > 0) { up1 += !isinf(ru[r]); dn += !isinf(rl[r]); } else { up1 += !isinf(rl[r]); dn += !isinf(ru[r]); }
+                }
+                w += cb[j + 1] - cb[j];
+                if (!dn && !up1 && cost[j] == 0) v = l[j] > 0 ? l[j] : u[j] < 0 ? u[j] : 0;
+                else if (!dn && cost[j] >= 0 && !isinf(l[j])) v = l[j];
+                else if (!up1 && cost[j] <= 0 && !isinf(u[j])) v = u[j];
+            }
+            if (isnan(v)) continue;
+            cdead[j] = 1; fv[j] = v; off += cost[j] * v; ch = 1;
+            for (int t = cb[j]; t < cb[j + 1]; t++) { int q = cq[t], r = er[q]; rl[r] -= a[q] * v; ru[r] -= a[q] * v; }
+        }
+        if (ch || bad || dups == 2) continue;
+        dups++;   // parallel rows: hashed by their columns and coefficients over the first's, compared, merged
+        int nh = 0;
+        for (int r = 0; r < m; r++) {
+            if (rdead[r]) continue;
+            double a0 = 0; uint64_t h = 0; int j0 = n;
+            for (int q = rb[r]; q < rb[r + 1]; q++) if (!cdead[rc[q]] && a[q] != 0 && rc[q] < j0) { j0 = rc[q]; a0 = a[q]; }
+            for (int q = rb[r]; q < rb[r + 1]; q++) if (!cdead[rc[q]] && a[q] != 0) h += mp_mix((uint64_t)rc[q] * 0x9e3779b97f4a7c15ULL + (uint64_t)llround(fmax(-1e15, fmin(1e15, a[q] / a0 * 1e6))));
+            hs[nh][0] = h; hs[nh][1] = (uint64_t)r; nh++;
+            w += 2 * (int64_t)(rb[r + 1] - rb[r]);
+        }
+        qsort(hs, nh, sizeof(uint64_t) * 2, mp_cmp);
+        for (int g = 0; g < nh && !bad;) {
+            int e = g + 1;
+            while (e < nh && hs[e][0] == hs[g][0]) e++;
+            if (e - g > 1) {
+                int r = (int)hs[g][1], k = 0, j0 = n; double a0 = 0;
+                for (int q = rb[r]; q < rb[r + 1]; q++) if (!cdead[rc[q]] && a[q] != 0) { k++; if (rc[q] < j0) { j0 = rc[q]; a0 = a[q]; } }
+                for (int q = rb[r]; q < rb[r + 1]; q++) if (!cdead[rc[q]] && a[q] != 0) scr[rc[q]] = a[q] / a0;
+                for (int t = g + 1; t < e && !bad; t++) {
+                    int r2 = (int)hs[t][1], k2 = 0, same = 1; double b0 = 0; int i0 = n;
+                    for (int q = rb[r2]; q < rb[r2 + 1]; q++) if (!cdead[rc[q]] && a[q] != 0) { k2++; if (rc[q] < i0) { i0 = rc[q]; b0 = a[q]; } }
+                    for (int q = rb[r2]; q < rb[r2 + 1] && same; q++)
+                        if (!cdead[rc[q]] && a[q] != 0) same = fabs(a[q] / b0 - scr[rc[q]]) <= 1e-9 * fabs(scr[rc[q]]);
+                    w += 2 * (int64_t)(rb[r2 + 1] - rb[r2]);
+                    if (!same || k2 != k || i0 != j0) continue;
+                    double lam = b0 / a0, p = rl[r2] / lam, s = ru[r2] / lam;   // row r2 = lam row r
+                    if (lam < 0) { double t2 = p; p = s; s = t2; }
+                    if (p > rl[r]) rl[r] = p;
+                    if (s < ru[r]) ru[r] = s;
+                    rdead[r2] = 1; ch = 1;
+                    double sz = 1 + fmax(isinf(rl[r]) ? 0 : fabs(rl[r]), isinf(ru[r]) ? 0 : fabs(ru[r]));
+                    if (rl[r] > ru[r] + 1e-6 * sz) bad = 1;
+                    else if (rl[r] > ru[r]) rl[r] = ru[r];
+                }
+                for (int q = rb[r]; q < rb[r + 1]; q++) scr[rc[q]] = 0;
+            }
+            g = e;
+        }
+    }
+    P->bad = bad; P->off = off; P->fixv = fv; P->cmap = malloc(sizeof(int) * n);
+    int n2 = 0, m2 = 0, z2 = 0;
+    for (int j = 0; j < n; j++) P->cmap[j] = cdead[j] ? -1 : n2++;
+    P->n = n2;
+    P->cost = malloc(sizeof(double) * (n2 + 1)); P->lo = malloc(sizeof(double) * (n2 + 1)); P->up = malloc(sizeof(double) * (n2 + 1)); P->isint = malloc(n2 + 1);
+    for (int j = 0; j < n; j++) if (!cdead[j]) { int k = P->cmap[j]; P->cost[k] = cost[j]; P->lo[k] = l[j]; P->up[k] = u[j]; P->isint[k] = isint[j]; }
+    P->rb = malloc(sizeof(int) * (m + 1)); P->rc = malloc(sizeof(int) * (nz + 1)); P->rv = malloc(sizeof(double) * (nz + 1));
+    P->rlo = malloc(sizeof(double) * (m + 1)); P->rup = malloc(sizeof(double) * (m + 1));
+    P->rb[0] = 0;
+    for (int r = 0; r < m && !bad; r++) {
+        if (rdead[r]) continue;
+        int z0 = z2;
+        for (int q = rb[r]; q < rb[r + 1]; q++) if (!cdead[rc[q]] && a[q] != 0) { P->rc[z2] = P->cmap[rc[q]]; P->rv[z2++] = a[q]; }
+        if (z2 == z0) { double sz = 1e-6 * (1 + fmax(isinf(rl[r]) ? 0 : fabs(rl[r]), isinf(ru[r]) ? 0 : fabs(ru[r]))); P->bad |= rl[r] > sz || ru[r] < -sz; continue; }
+        P->rlo[m2] = rl[r]; P->rup[m2] = ru[r]; P->rb[++m2] = z2;
+    }
+    P->m = m2;
+    *work += w + nz + n;
+    free(a); free(rl); free(ru); free(l); free(u); free(rdead); free(cdead); free(cb); free(cq); free(er); free(scr); free(hs);
+    return P;
+}
+
+static void mp_free(MpRed *P) {
+    free(P->rb); free(P->rc); free(P->rv); free(P->rlo); free(P->rup); free(P->cost); free(P->lo); free(P->up); free(P->isint);
+    free(P->cmap); free(P->fixv); free(P);
+}
+
+static void mp_post(const MpRed *P, int n, const double *x2, double *x) {   // a point of the reduced program back to the program's
+    for (int j = 0; j < n; j++) x[j] = P->cmap[j] >= 0 ? x2[P->cmap[j]] : P->fixv[j];
+}
+
+// RENS's fixings as HiGHS makes them (an import of method): the integers integral at the LP's point fixed there with
+// propagation in batches, a batch whose propagation fails halved, until `end`; the fixings kept, in order, as
+// (variable, value) pairs in fix; returns their count
+static int mt_rens(Mtree *T, int *fix, clock_t end) {
+    Mt *L = T->L; int n = T->n, nc = 0, ns = 0, na = 0;
+    int *cv = malloc(sizeof(int) * (n + 1)), *stk = malloc(sizeof(int) * 2 * (n + 1)), *acc = malloc(sizeof(int) * 6 * (n + 1));
+    double *v0 = malloc(sizeof(double) * (n + 1));
+    for (int j = 0; j < n; j++) {
+        double v = mt_val(L, j);
+        if (T->isint[j] && L->blo[j] < L->bup[j] && fabs(v - floor(v + 0.5)) < 1e-6) { v0[nc] = floor(v + 0.5); cv[nc++] = j; }
+    }
+    if (nc) { stk[0] = 0; stk[1] = nc; ns = 1; }
+    while (ns && (!end || clock() < end)) {
+        int a = stk[2 * ns - 2], b = stk[2 * ns - 1], good = 1, n0 = na; ns--;
+        for (int k = a; k < b && good; k++) {
+            int j = cv[k]; double r = v0[k];
+            if (r < L->blo[j] - 1e-9 || r > L->bup[j] + 1e-9) { good = 0; break; }
+            if (L->blo[j] == L->bup[j]) continue;
+            L->blo[j] = L->bup[j] = r; mt_enq(T, j);
+            for (int s = 0; s < 2; s++) { acc[3 * na] = j; acc[3 * na + 1] = s; acc[3 * na + 2] = (int)r; na++; }
+        }
+        if (good && mt_prop(T, 64 * (int64_t)(T->m + 1))) continue;
+        na = n0;
+        mt_load(T, acc, na);
+        if (b - a > 1) { int h = (a + b) / 2; stk[2 * ns] = h; stk[2 * ns + 1] = b; ns++; stk[2 * ns] = a; stk[2 * ns + 1] = h; ns++; }
+    }
+    for (int t = 0; t < na; t += 2) { fix[t] = acc[3 * t]; fix[t + 1] = acc[3 * t + 2]; }
+    free(cv); free(stk); free(acc); free(v0);
+    return na / 2;
+}
+
 // n variables of costs `cost` in [lo, up] (isint: integer), m rows rlo <= a x <= rup (CSR rb, rc, rv); the best
 // known point (best its cost, +inf: none; x0 the point, read for the plunges' direction) given. Runs until wlim of
 // counted work (entries read and written) or secs of CPU (0: no limit), or the tree is exhausted, or it has run past
 // wpat of work (spat of CPU, when > 0) and twice the work (CPU) at which it found its last point. delta: a point must be
-// this much below the best. The root first takes up to `rounds` rounds of cuts (mt_cuts) while its LP's value rises, in
-// at most MT_CUTTIME of the time and the work; each round drops the cuts slack at the LP's point. Below a known best, the
-// cuts are kept only when they close MT_CLOSE of the gap between the LP's value and it.
+// this much below the best. The root first takes up to `rounds` rounds of cuts (mt_cuts) until MT_STALL rounds in a row
+// leave its LP's value where it was, in at most MT_CUTTIME of the time and the work; each round drops the cuts slack at
+// the LP's point. Below a known best, the cuts are kept only when they close MT_CLOSE of the gap between the LP's value
+// and it. With fix, the run stops at the root: its RENS fixings (mt_rens) to fix, their count to *nfix.
 // Returns 2 exhausted (out[0] the best's cost, x the point; +inf: none), 1 a point found below the given best, 0 none;
 // out[1..): nodes, pivots, the root's value (-inf when not solved), counted work, the counted work at the last point,
 // the cuts kept. xlp (when given): the root LP's point.
 #define MT_CUTTIME 0.1
 #define MT_CLOSE 0.1
-int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
-             const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
-             double delta, int64_t wlim, int64_t wpat, double secs, double spat, int rounds, uint64_t seed, double *x, double *xlp, double *out) {
+#define MT_STALL 3
+static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
+                  const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
+                  double delta, int64_t wlim, int64_t wpat, double secs, double spat, int rounds, uint64_t seed, double *x, double *xlp,
+                  double *out, int *fix, int *nfix) {
     clock_t c0 = clock(), end = secs > 0 ? c0 + (clock_t)(secs * CLOCKS_PER_SEC) : 0, cpt = c0;
     int64_t wpt = 0;   // the clock and the work at the last point
     Mtree *T = mt_new(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, seed), *T0 = T;   // T0: without cuts
@@ -809,12 +1052,13 @@ int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const
     double z0 = -INFINITY, zr = -INFINITY;
     clock_t cend = secs > 0 ? c0 + (clock_t)(MT_CUTTIME * secs * CLOCKS_PER_SEC) : 0;
     int64_t wend = (int64_t)(MT_CUTTIME * wlim);
-    int *map = NULL;
+    int *map = NULL, flat = 0;
     for (int round = 0; ok && rounds; round++) {   // each round: the cuts slack at the LP's point dropped, new cuts added
         double z;
         if (mt_lp(T, cend, &z) || L->loose || z >= T->best - T->delta) break;
         if (round == 0) z0 = z;
-        int more = round < rounds && (round == 0 || z > zr + 1e-6 * (1 + fabs(zr))) && (!cend || clock() < cend) && (!wend || L->work < wend);
+        else flat = z > zr + 1e-6 * (1 + fabs(zr)) ? 0 : flat + 1;
+        int more = round < rounds && flat < MT_STALL && (!cend || clock() < cend) && (!wend || L->work < wend);
         zr = z;
         int mo = W.m, nd = 0;
         map = realloc(map, sizeof(int) * mo);
@@ -865,6 +1109,7 @@ int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const
         if (root) {
             root = 0;
             if (st == 0) { rootz = z; if (xlp) for (int j = 0; j < n; j++) xlp[j] = mt_val(L, j); }
+            if (fix) { *nfix = st == 0 && !L->loose ? mt_rens(T, fix, end) : 0; break; }
         }
         if (st == 1) break;
         T->nodes++;
@@ -917,4 +1162,77 @@ int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const
     free(path); mt_del(T);
     free(W.b); free(W.c); free(W.v); free(W.lo); free(W.up);
     return done ? 2 : found;
+}
+
+// pfa_mipt's program presolved (mp_presolve), run (mt_run) and its points carried back. With rens no proof follows:
+// the root of the reduced program gives RENS's fixings, then the program under all of them, presolved, is searched
+// (mp_solve) below the best, and under half of them each time it is searched through
+static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
+                    const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
+                    double delta, int64_t wlim, int64_t wpat, double secs, double spat, int rounds, int rens, uint64_t seed,
+                    double *x, double *xlp, double *out) {
+    clock_t c0 = clock();
+    int64_t pw = 0;
+    MpRed *P = mp_presolve(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, &pw);
+    int n2 = P->n, m2 = P->m, st = 2;
+    double left = secs > 0 ? fmax(secs - (double)(clock() - c0) / CLOCKS_PER_SEC, 1e-3) : 0, b2 = best - P->off;
+    int64_t wl = wlim ? (wlim > pw + 1 ? wlim - pw : 1) : 0;
+    for (int k = 1; k < 7; k++) out[k] = 0;
+    out[0] = best; out[3] = -INFINITY;
+    if (P->bad || n2 == 0) {   // no point, or every column fixed
+        double v = 0;
+        for (int j = 0; j < n; j++) v += cost[j] * P->fixv[j];
+        if (!P->bad && v < best - 1e-9) { memcpy(x, P->fixv, sizeof(double) * n); out[0] = v; }
+    } else if (m2 == 0) {   // free columns left alone: the program as given
+        mp_free(P);
+        return mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, secs, spat, rounds, seed, x, xlp, out, NULL, NULL);
+    } else {
+        double *x02 = NULL, *x2 = malloc(sizeof(double) * n2), *xl2 = malloc(sizeof(double) * n2);
+        for (int j = 0; j < n2; j++) xl2[j] = NAN;
+        if (x0) { x02 = malloc(sizeof(double) * n2); for (int j = 0; j < n; j++) if (P->cmap[j] >= 0) x02[P->cmap[j]] = x0[j]; }
+        if (!rens) st = mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, wpat, left, spat,
+                               rounds, seed, x2, xl2, out, NULL, NULL);
+        else {
+            int *fix = malloc(sizeof(int) * 2 * n2), nf = 0;
+            clock_t end = secs > 0 ? c0 + (clock_t)(secs * CLOCKS_PER_SEC) : 0;
+            mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, 0, left, 0, rounds, seed,
+                   x2, xl2, out, fix, &nf);
+            double *bl = malloc(sizeof(double) * n2), *bu = malloc(sizeof(double) * n2), o[7];
+            st = 0;
+            for (int k = nf;; k /= 2) {
+                int64_t used = (int64_t)out[4];
+                if ((end && clock() >= end) || (wl && used >= wl)) break;
+                memcpy(bl, P->lo, sizeof(double) * n2); memcpy(bu, P->up, sizeof(double) * n2);
+                for (int t = 0; t < k; t++) bl[fix[2 * t]] = bu[fix[2 * t]] = fix[2 * t + 1];
+                int s3 = mp_solve(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, bl, bu, P->isint, out[0], x02, delta, wl ? wl - used : 0, wpat,
+                                  end ? fmax((double)(end - clock()) / CLOCKS_PER_SEC, 1e-3) : 0, spat, rounds, 0, seed, x2, NULL, o);
+                out[1] += o[1]; out[2] += o[2]; out[4] += o[4];
+                if (o[0] < out[0]) { out[0] = o[0]; out[5] = (double)used + o[5]; st = 1; memcpy(x02 ? x02 : (x02 = malloc(sizeof(double) * n2)), x2, sizeof(double) * n2); }
+                if (s3 != 2 || k == 0) break;
+            }
+            if (st) memcpy(x2, x02, sizeof(double) * n2);
+            free(fix); free(bl); free(bu);
+        }
+        out[3] += P->off;
+        if (out[0] < b2) {
+            mp_post(P, n, x2, x);
+            double v = 0;
+            for (int j = 0; j < n; j++) v += cost[j] * x[j];
+            out[0] = v;
+        } else out[0] = best;
+        if (xlp && !isnan(xl2[0])) mp_post(P, n, xl2, xlp);
+        free(x02); free(x2); free(xl2);
+    }
+    out[4] += (double)pw; out[5] += out[0] < best ? (double)pw : 0;
+    mp_free(P);
+    return st;
+}
+
+// n variables of costs `cost` in [lo, up] (isint: integer), m rows rlo <= a x <= rup (CSR rb, rc, rv), searched by
+// mp_solve: presolved, then the LP tree (mt_run); rens: RENS's neighbourhood of the root LP's point alone (no proof).
+// Returns and out as mt_run's.
+int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
+             const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
+             double delta, int64_t wlim, int64_t wpat, double secs, double spat, int rounds, int rens, uint64_t seed, double *x, double *xlp, double *out) {
+    return mp_solve(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, secs, spat, rounds, rens, seed, x, xlp, out);
 }

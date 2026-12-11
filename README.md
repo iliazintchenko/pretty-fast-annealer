@@ -457,17 +457,22 @@ first searched depth first with bound propagation (`tree01.c`: a row's activity 
 allows one value, the objective a row below the best) for `BINARY_TREE_SHARE` of the run; exhausted, it ends the run
 with its optimum, else the walk follows and the better point is returned.
 An integer program (a variable outside 0-1 or continuous; no `Q`; at most `BINARY_LPTREE_ROWS` rows) first runs an LP
-tree (`mipt.c`): a bounded dual simplex on a sparse LU of the basis (product-form updates, dual steepest edge), each
-node warm from the basis the last one left, bound propagation over the rows and the cost cutoff at every node,
-pseudocost branching, plunges with the other child on a best-bound heap. It runs past `BINARY_LPTREE` of the run while
-its last point came in the first half of its time, at most `BINARY_LPTREE_CAP`; exhausted, it ends the run with its
-optimum, else the walk follows. The walk ends at 1 - `BINARY_RINS` of the run once it holds a point; the rest goes
-to rounds of the tree below the better point with the integers it shares with the root LP fixed (RINS's
-neighbourhood, an import), each fixed with a probability that falls after a round searched through and rises after
-one that runs out (`BINARY_RINS_FREE`), each round at most 1/`BINARY_RINS_ROUNDS` of that share. Each round's root
-first takes `BINARY_RINS_CUTS` rounds of Gomory mixed-integer cuts from the optimal tableau and complemented MIR cuts
-on the rows (an import of method), the cuts slack at the LP's point dropped, all of them unless they close a tenth of
-the gap to the best.
+tree (`mipt.c`): every program it gets is first presolved (activity bounds to a fixpoint, sides and rows made
+redundant by the bounds dropped, singleton rows to bounds, coefficient tightening on one-sided rows, fixed and
+dual-fixed columns removed, parallel rows merged; an import of method; points carried back), then a bounded dual
+simplex on a sparse LU of the basis (product-form updates, dual steepest edge), each node warm from the basis the last
+one left, bound propagation over the rows and the cost cutoff at every node, pseudocost branching, plunges with the
+other child on a best-bound heap. It runs past `BINARY_LPTREE` of the run while its last point came in the first half
+of its time, at most `BINARY_LPTREE_CAP`; exhausted, it ends the run with its optimum; else, when it holds a point,
+`BINARY_RENS` of what it leaves goes to RENS below that point (the integers integral at the root LP's point fixed with
+propagation, the program under them presolved and searched, under half of them each time it is searched through; an
+import), and the walk follows. The walk ends at 1 - `BINARY_RINS` of the run once it holds a point; the rest goes to
+rounds of the tree below the better point with the integers it shares with the root LP fixed (RINS's neighbourhood, an
+import), each fixed with a probability that falls after a round searched through and rises after one that runs out
+(`BINARY_RINS_FREE`), each round at most 1/`BINARY_RINS_ROUNDS` of that share. Each round's root first takes
+`BINARY_RINS_CUTS` rounds of Gomory mixed-integer cuts from the optimal tableau and complemented MIR cuts on the rows
+(an import of method) until three rounds in a row leave its bound where it was, the cuts slack at the LP's point
+dropped, all of them unless they close a tenth of the gap to the best.
 
 ### Facility location
 
@@ -927,6 +932,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_LPTREE_ROWS`, `BINARY_LPTREE_UNIT` | 3000, 4.0 | the LP tree's row limit; its work per unit of the walk's |
 | `BINARY_RINS`, `_ROUNDS`, `_FREE` | 0.1, 8, 0.8 | the tree below the walk's best, RINS's integers fixed, in rounds |
 | `BINARY_RINS_CUTS` | 5 | rounds of Gomory and MIR cuts at each RINS round's root |
+| `BINARY_RENS` | 0.1 | the share of what the LP tree leaves that RENS takes below its point |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
 | `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
 | `BINARY_EXCHANGE` | 1 | a cheaper value that breaks one row, with a variable of it repairing it (0-1 programs) |
