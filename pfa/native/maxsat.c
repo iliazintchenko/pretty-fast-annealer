@@ -79,6 +79,7 @@ typedef struct {
     int own;                       // the try under way improved the best by its own flips (a move to the other side's assignment does not count)
     uint64_t geo, cap_flips;        // tries of geo * 4^(tries without improvement) flips, at most cap_flips (0: every try max_flips)
     uint64_t max_flips, f, wo, avg;                 // flips of a try, flips into the try under way, tries without improvement, the mean soft weight
+    uint64_t total; uint32_t nsoft; int big;        // the soft weights' sum and count; the sum past 2^31 (ms_share)
     int reuse, skip, in_try;                        // a decimation was made, the try improved (no restart after it), a try is under way
     int hard; uint64_t hf, nrandom;                 // a try of ms_solve_hard is under way, its flips; starts from a random assignment
     uint32_t fh_least;                              // the fewest hard clauses false in any state of ms_solve_hard (MS_NONE: none yet)
@@ -276,6 +277,13 @@ static void ms_decimation(MS *S, int reuse) {
 static inline uint64_t ms_udiv(uint64_t a, uint64_t b, unsigned shift) { return a / (b >> shift); }
 static inline uint64_t ms_umul(uint64_t a, uint64_t b, unsigned shift) { if (a >= b) a >>= shift; else b >>= shift; return a * b; }
 
+// A soft weight over the mean soft weight, in the fixed point (one = 1 << shift). The shift leaves the weights' sum 32
+// bits of room; once the sum passes 2^31 that would be no shift, and every clause lighter than the mean would weigh
+// nothing: the shift is then set by the soft clauses' count (the ratios sum to it) and the ratio taken in 128 bits.
+static inline uint64_t ms_share(const MS *S, uint64_t w, uint64_t avg) {
+    return S->big ? (uint64_t)(((unsigned __int128)w * S->nsoft << S->shift) / S->total) : ms_udiv(w << S->shift, avg, S->shift);
+}
+
 static void ms_hw_reset(MS *S) { S->nhw = 0; for (uint32_t c = 0; c < S->m; c++) S->hwpos[c] = MS_NONE; }
 
 static void ms_init_weights(MS *S, uint64_t avg) {
@@ -285,13 +293,13 @@ static void ms_init_weights(MS *S, uint64_t avg) {
     if (S->partial) {
         for (uint32_t c = 0; c < S->nh; c++) S->cw[c] = one;
         for (uint32_t c = S->nh; c < S->m; c++) {
-            if (S->weighted) { S->tuned[c] = ms_udiv((uint64_t)S->w[c] << S->shift, avg, S->shift); S->cw[c] = 0; }
+            if (S->weighted) { S->tuned[c] = ms_share(S, (uint64_t)S->w[c], avg); S->cw[c] = 0; }
             else S->cw[c] = one;
         }
     } else {
         ms_hw_reset(S);
         for (uint32_t c = 0; c < S->m; c++) {
-            S->tuned[c] = S->weighted ? ms_umul(coef, ms_udiv((uint64_t)S->w[c] << S->shift, avg, S->shift), S->shift) : coef;
+            S->tuned[c] = S->weighted ? ms_umul(coef, ms_share(S, (uint64_t)S->w[c], avg), S->shift) : coef;
             S->cw[c] = S->tuned[c];
             if (S->cw[c] > sinc) ms_ladd(c, S->hw, S->hwpos, &S->nhw);
         }
@@ -724,14 +732,18 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     uint64_t total = 0;
     for (int c = nh; c < m; c++) { total += (uint64_t)w[c]; if (w[c] != 1) S->weighted = 1; }
     ms_params(S);
-    S->shift = 0;
-    if (S->weighted) { unsigned msb = 32; uint64_t t = total; while (t >>= 1) msb++; int r = 63 - (int)msb; S->shift = r > 0 ? (unsigned)r : 0; }
+    uint32_t nsoft = (uint32_t)(m - nh);
+    S->shift = 0; S->total = total; S->nsoft = nsoft;
+    if (S->weighted) {
+        unsigned msb = 32; uint64_t t = total; while (t >>= 1) msb++; int r = 63 - (int)msb;
+        if (r > 0) S->shift = (unsigned)r;
+        else { unsigned b = 0; for (uint32_t k = nsoft; k >>= 1; ) b++; S->big = 1; S->shift = 31 - b; }
+    }
     if (flags & ~MS_F_STAY) {
         if (S->weighted || !S->partial) abort();         // those rules are written for the unweighted partial case only
         if (flags & MS_F_NOISE) { S->stamp = calloc(n, sizeof(uint64_t)); S->rd = 8900000; S->rw = 9100000; }
         if (flags & MS_F_BANDIT) { S->cscore = malloc(m * sizeof(double)); S->ctimes = malloc(m * sizeof(uint32_t)); }
     }
-    uint32_t nsoft = (uint32_t)(m - nh);
     if (S->partial && S->weighted) {
         S->lz = calloc(n, sizeof *S->lz); S->hpq = malloc(n * sizeof(uint32_t)); S->mxl = malloc(n * sizeof(uint32_t)); S->rep = malloc(n * sizeof(uint32_t));
         for (int v = 0; v < n; v++) S->lz[v].hp = S->lz[v].mx = MS_NONE;
@@ -743,7 +755,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
         for (int c = nh; c < m; c++) for (int32_t p = off[c]; p < off[c + 1]; p++) S->svcl[at[ms_var(lits[p])]++] = (uint32_t)c;
         free(at);
     }
-    S->avg = nsoft > 0 ? ms_udiv(total << S->shift, (uint64_t)nsoft << S->shift, S->shift) : 0;
+    S->avg = nsoft > 0 && !S->big ? ms_udiv(total << S->shift, (uint64_t)nsoft << S->shift, S->shift) : 0;
 
     S->status = 3; S->best_cost = UINT64_MAX; S->fh_least = MS_NONE;
     S->nfh = MS_NONE;                                    // ms_done false before the first start
