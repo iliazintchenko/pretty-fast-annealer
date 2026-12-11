@@ -720,7 +720,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   hypergraph partitioning under the connectivity metric (λ − 1), k ≤ 64, every block within (1 + ε)⌈W/k⌉. A counter of
   pins per block on each net gives a move's gain in O(degree); a move re-prices only the pins of the nets where it
   leaves at most one pin in its old block or found at most one in its new (FM's critical nets); levels by heavy-net
-  clustering, the coarsest by recursive bisection (each bisection by the same levels and KaHyPar's pool of flat
+  clustering (at k ≥ 4 a fresh cycle's coarse levels within the input's Louvain communities, KaHyPar's, unless
+  they stall), the coarsest by recursive bisection (each bisection by the same levels and KaHyPar's pool of flat
   starts: BFS, greedy growing, label propagation), each level annealed then descended by the cold move; slack
   through the levels, restored at the finest; after each level a minimum cut per
   pair of blocks on a region around their cut nets (weighted cover's Dinic), the most balanced of the minimum cuts

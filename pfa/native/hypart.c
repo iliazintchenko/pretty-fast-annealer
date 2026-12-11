@@ -3,8 +3,10 @@
 // a 64-bit set of the blocks it touches, so a vertex's gain to every block is read in O(its degree): leaving its block
 // saves a net where it is the last pin there, entering a block costs a net that does not touch it. By levels: clusters
 // of vertices joined by heavy nets (rating w(e) / (|e| - 1) over the weights' product), contracted with parallel nets
-// merged, until about max(cmin, t k) vertices; the coarsest partitioned by recursive bisection, each bisection by the
-// same levels on to about cmin vertices and KaHyPar's pool of flat starts there (or by annealed tries at k); each
+// merged, until about max(cmin, t k) vertices (on a fresh cycle, once the levels reach HP_COMLV times that, clusters
+// only within one of the input's Louvain communities, KaHyPar's, unless those levels end above HP_COMEND times it); the
+// coarsest partitioned by recursive bisection, each bisection by the same levels on to about cmin vertices and
+// KaHyPar's pool of flat starts there (or by annealed tries at k); each
 // finer level annealed from its projection, the move log rolled back to the lowest feasible cost seen, or n-level:
 // clusters split one at a time, a local search around each split. The levels run with slack in lmax; the finest
 // state is brought back under lmax by the cheapest moves out of each overloaded block, then quenched. A cycle may be
@@ -48,6 +50,7 @@ typedef struct {
     long flows, flow_falls;
     int nlevel, nidle, pen; double cap;
     int *best; long bc;
+    int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first)
     int *ord; long *conn; double *acc;
     int *logv, *logf; long logn, logcap;
     long cycles, vcycles, folds, fold_falls, vfalls;
@@ -60,6 +63,11 @@ typedef struct {
 #define HP_TICK 256
 #define HP_IPW 10.0      // the coarsest's partition's work per pin and bisection depth, against a level's per pin
 #define HP_RESERVE 0.15  // the share of a cycle's time left to its finest level's restore, quench and flows
+#define HP_COMLV 16.0     // a fresh cycle's levels of at most this many times the coarsest's size: within communities
+#define HP_COMEND 4.0     // unless they end above this many times it
+#define LOUVAIN_EPS 1e-4  // a Louvain pass raising the modularity by less ends its level
+#define LOUVAIN_SHARE 0.15  // Louvain's share of the time left: given up past it, or when its first pass
+#define LOUVAIN_PASS 4.0    // takes more than 1 / this of it
 #define HP_LAG 0.05      // a level's lag behind its share of the time (in shares) before its local searches shorten
 
 static int hp_late(Hyp *H) {
@@ -419,6 +427,115 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
     free(cl); free(rep); free(touched); free(cw); free(stamp); free(eptr); free(pins); free(ew); free(hs); free(ix); free(tmp); free(dead);
     return 1;
 }
+
+// communities of g's vertices by Louvain's modularity moves on its star expansion (a node per vertex and per net, a
+// net joined to each pin with weight w(e), or w(e) deg(pin) / |e| with deg): passes of single-node moves to the
+// neighbouring community of the largest modularity gain, in a random order, while a pass raises the modularity by
+// LOUVAIN_EPS (at most 32 passes); then each community contracted to a node, until a level moves nothing. Returns 0
+// when it gave up: at hp_quit or past end (CPU, 0: none), or when its first pass took over end's span / LOUVAIN_PASS.
+static int louvain(Hyp *H, const HG *g, int deg, int *com, double end) {
+    double t0 = end ? cpu_now() : 0;
+    int lvl = 0;
+    int n = g->n, m = g->m, N = n + m;
+    long A = 2L * g->eptr[m], p = 0;
+    int *xa = malloc(sizeof(int) * (N + 1)), *ad = malloc(sizeof(int) * (A + 1)), *of = malloc(sizeof(int) * N);
+    double *wt = malloc(sizeof(double) * (A + 1));
+    xa[0] = 0;
+#define LV_W(e, u) (deg ? (double)g->ew[e] * (g->vptr[(u) + 1] - g->vptr[u]) / (g->eptr[(e) + 1] - g->eptr[e]) \
+                         : (double)g->ew[e])
+    for (int v = 0; v < n; v++) {
+        for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) { ad[p] = n + g->vnets[j]; wt[p++] = LV_W(g->vnets[j], v); }
+        xa[v + 1] = (int)p;
+    }
+    for (int e = 0; e < m; e++) {
+        for (int j = g->eptr[e]; j < g->eptr[e + 1]; j++) { ad[p] = g->pins[j]; wt[p++] = LV_W(e, g->pins[j]); }
+        xa[n + e + 1] = (int)p;
+    }
+#undef LV_W
+    for (int i = 0; i < N; i++) of[i] = i;
+    int *c = malloc(sizeof(int) * N), *nb = malloc(sizeof(int) * N), *ord = malloc(sizeof(int) * N);
+    int *id = malloc(sizeof(int) * N);
+    double *k = malloc(sizeof(double) * N), *tot = malloc(sizeof(double) * N), *acc = calloc(N, sizeof(double));
+    int quit = 0;
+    for (;;) {
+        double M2 = 0;
+        for (int i = 0; i < N; i++) {
+            c[i] = i; ord[i] = i; k[i] = 0;
+            for (int j = xa[i]; j < xa[i + 1]; j++) k[i] += wt[j];
+            tot[i] = k[i]; M2 += k[i];
+        }
+        H->work += (long)xa[N] * MEM_SEQ;
+        if (M2 <= 0) break;
+        int any = 0;
+        for (int pass = 0, moved = 1; moved && pass < 32; pass++) {
+            double dq = 0;
+            moved = 0;
+            rng_shuffle(&H->rng, ord, N);
+            for (int t = 0; t < N; t++) {
+                if (!(t & 4095) && (hp_quit(H) || (end && cpu_now() > end))) { quit = 1; break; }
+                int i = ord[t], ci = c[i], nn = 0;
+                for (int j = xa[i]; j < xa[i + 1]; j++) {
+                    int d = c[ad[j]];
+                    if (ad[j] == i) continue;
+                    if (acc[d] == 0) nb[nn++] = d;
+                    acc[d] += wt[j];
+                }
+                H->work += (long)(xa[i + 1] - xa[i]) * MEM_LINE;
+                tot[ci] -= k[i];
+                int b = ci; double bg = acc[ci] - k[i] * tot[ci] / M2, stay = bg;
+                for (int q = 0; q < nn; q++) {
+                    int d = nb[q]; double gn = acc[d] - k[i] * tot[d] / M2;
+                    if (gn > bg + 1e-12 * M2) { bg = gn; b = d; }
+                    acc[d] = 0;
+                }
+                acc[ci] = 0;
+                tot[b] += k[i];
+                if (b != ci) { c[i] = b; moved++; dq += bg - stay; }
+            }
+            any |= moved > 0;
+            if (end && !lvl && !pass && t0 + LOUVAIN_PASS * (cpu_now() - t0) > end) quit = 1;
+            if (quit || 2 * dq < LOUVAIN_EPS * M2) break;
+        }
+        if (quit || !any) break;
+        int C = 0;
+        for (int i = 0; i < N; i++) id[i] = -1;
+        for (int i = 0; i < N; i++) if (id[c[i]] < 0) id[c[i]] = C++;
+        for (int x = 0; x < n + m; x++) of[x] = id[c[of[x]]];
+        // contracted: the members of each community in turn, their arcs summed per neighbouring community
+        int *mp = malloc(sizeof(int) * (C + 1)), *mem = malloc(sizeof(int) * N);
+        for (int a = 0; a <= C; a++) mp[a] = 0;
+        for (int i = 0; i < N; i++) mp[id[c[i]] + 1]++;
+        for (int a = 0; a < C; a++) mp[a + 1] += mp[a];
+        for (int i = 0; i < N; i++) mem[mp[id[c[i]]]++] = i;
+        for (int a = C; a > 0; a--) mp[a] = mp[a - 1];
+        mp[0] = 0;
+        int *xb = malloc(sizeof(int) * (C + 1)), *bd = malloc(sizeof(int) * (xa[N] + 1));
+        double *wb = malloc(sizeof(double) * (xa[N] + 1));
+        long q = 0;
+        xb[0] = 0;
+        for (int a = 0; a < C; a++) {
+            int nn = 0;
+            for (int r = mp[a]; r < mp[a + 1]; r++) {
+                int i = mem[r];
+                for (int j = xa[i]; j < xa[i + 1]; j++) {
+                    int d = id[c[ad[j]]];
+                    if (acc[d] == 0) nb[nn++] = d;
+                    acc[d] += wt[j];
+                }
+            }
+            for (int t = 0; t < nn; t++) { bd[q] = nb[t]; wb[q++] = acc[nb[t]]; acc[nb[t]] = 0; }
+            xb[a + 1] = (int)q;
+        }
+        H->work += (long)xa[N] * MEM_LINE;
+        free(mp); free(mem); free(xa); free(ad); free(wt);
+        xa = xb; ad = bd; wt = wb; N = C; lvl++;
+    }
+    for (int i = 0; i < N; i++) id[i] = -1;   // numbered from 0 over the vertices' communities
+    for (int v = 0, C = 0; v < n; v++) { if (id[of[v]] < 0) id[of[v]] = C++; com[v] = id[of[v]]; }
+    free(xa); free(ad); free(wt); free(of); free(c); free(nb); free(ord); free(id); free(k); free(tot); free(acc);
+    return !quit;
+}
+
 
 // the cold move: from the boundary, the vertex of the best move (read lazily from a heap: a popped move whose gain
 // changed goes back with its new gain) is moved even at a loss and barred for the rest of the pass; its nets'
@@ -1237,6 +1354,55 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
     free(X.cnt); free(X.tch); free(X.seen); free(X.bar); free(X.mc); free(X.mt); free(X.coff); free(X.ch); free(X.sp); free(X.idx);
 }
 
+// each cluster's group of g's vertices (map: their clusters, nc of them; lab: their groups, below g0's size): the
+// group of the most weight among its members, the first such member's on ties
+static void com_up(Hyp *H, const HG *g, const int *map, int nc, const int *lab, int *out) {
+    int n = g->n, *at = calloc(nc + 1, sizeof(int)), *mem = malloc(sizeof(int) * n);
+    for (int v = 0; v < n; v++) at[map[v] + 1]++;
+    for (int c = 0; c < nc; c++) at[c + 1] += at[c];
+    for (int v = 0; v < n; v++) mem[at[map[v]]++] = v;
+    double *acc = H->acc;
+    for (int c = 0, i = 0; c < nc; c++) {
+        int i0 = i, b = -1;
+        for (; i < at[c]; i++) acc[lab[mem[i]]] += g->vw[mem[i]];
+        for (int j = i0; j < i; j++) {
+            int x = lab[mem[j]];
+            if (b < 0 || acc[x] > acc[b]) b = x;
+        }
+        for (int j = i0; j < i; j++) acc[lab[mem[j]]] = 0;
+        out[c] = b;
+    }
+    H->work += (long)n * MEM_LINE;
+    free(at); free(mem);
+}
+
+// levels from lv[L] on while above stop (stall: a level shrank too little): clusters within grp's groups with use,
+// else free, a cluster then taking its members' group of the most weight. Returns the coarsest's level.
+static int levels(Hyp *H, HG **lv, int **maps, int **grp, int L, long stop, long cmax, int use, int *stall) {
+    *stall = 0;
+    while (L < 63 && lv[L]->n > stop) {
+        HG *c = calloc(1, sizeof(HG));
+        int *map = malloc(sizeof(int) * lv[L]->n);
+        if (!coarsen(H, lv[L], use ? grp[L] : NULL, cmax, map, c)) { free(c); free(map); *stall = 1; break; }
+        maps[L] = map;
+        lv[L + 1] = c;
+        grp[L + 1] = NULL;
+        if (grp[L]) {
+            grp[L + 1] = malloc(sizeof(int) * c->n);
+            if (use) for (int v = 0; v < lv[L]->n; v++) grp[L + 1][map[v]] = grp[L][v];
+            else com_up(H, lv[L], map, c->n, grp[L], grp[L + 1]);
+        }
+        L++;
+    }
+    return L;
+}
+
+// the levels below lv[L] down to lv[E] freed (with their maps and groups)
+static void drop(HG **lv, int **maps, int **grp, int L, int E) {
+    for (int l = L + 1; l <= E; l++) { hg_free(lv[l]); free(lv[l]); free(grp[l]); }
+    for (int l = L; l < E; l++) free(maps[l]);
+}
+
 // one cycle of levels; with a (and b) the clusters stay within the blocks of a (and of b), and the coarsest starts from
 // a's projection, annealed from beta kick. Returns the finest state's cost (LONG_MAX if over lmax) in out.
 static long cycle(Hyp *H, const int *a, const int *b, int *out) {
@@ -1253,18 +1419,34 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     long cmax = (long)ceil((double)H->lmax * k / goal);
     if (H->cap > 0 && cmax > (long)ceil(H->lmax / H->cap)) cmax = (long)ceil(H->lmax / H->cap);
     if (cmax < 1) cmax = 1;
-    while (L < 63 && lv[L]->n > goal) {
-        HG *c = calloc(1, sizeof(HG));
-        int *map = malloc(sizeof(int) * lv[L]->n);
-        if (!coarsen(H, lv[L], grp[L], cmax, map, c)) { free(c); free(map); break; }
-        maps[L] = map;
-        lv[L + 1] = c;
-        grp[L + 1] = NULL;
-        if (grp[L]) {
-            grp[L + 1] = malloc(sizeof(int) * c->n);
-            for (int v = 0; v < lv[L]->n; v++) grp[L + 1][map[v]] = grp[L][v];
+    int fresh = !a && H->lcom && H->g0.n > goal, stall;   // a fresh cycle: the fine levels free
+    L = levels(H, lv, maps, grp, 0, fresh ? (long)(HP_COMLV * goal) : goal, cmax, 1, &stall);
+    if (fresh && !stall && lv[L]->n > goal) {   // the coarse levels within the input's Louvain communities
+        uint64_t r = H->rng;
+        if (!H->cycles) {
+            double now = H->cpu_end ? cpu_now() : 0;
+            H->com = malloc(sizeof(int) * H->g0.n);
+            double end = now ? now + LOUVAIN_SHARE * (H->cpu_end - now) : 0;
+            if (!louvain(H, &H->g0, (double)H->g0.m / H->g0.n < 0.75, H->com, end)) { free(H->com); H->com = NULL; }
         }
-        L++;
+        if (H->com) {
+            grp[0] = malloc(sizeof(int) * H->g0.n);
+            memcpy(grp[0], H->com, sizeof(int) * H->g0.n);
+            for (int l = 0; l < L; l++) {
+                grp[l + 1] = malloc(sizeof(int) * lv[l + 1]->n);
+                com_up(H, lv[l], maps[l], lv[l + 1]->n, grp[l], grp[l + 1]);
+            }
+            int T = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
+            if (lv[T]->n > HP_COMEND * goal) {   // made again free from the random state before Louvain
+                drop(lv, maps, grp, L, T);
+                H->rng = r;
+                T = levels(H, lv, maps, grp, L, goal, cmax, 0, &stall);
+            }
+            L = T;
+        } else {
+            H->rng = r;
+            L = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
+        }
     }
     int *part = malloc(sizeof(int) * lv[L]->n);
     St s;
@@ -1348,7 +1530,8 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
 void pfa_hp_free(void *h) {
     Hyp *H = h;
     hg_free(&H->g0);
-    free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->logv); free(H->logf); wflow_free(&H->F);
+    free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->logv); free(H->logf); free(H->com);
+    wflow_free(&H->F);
     free(H);
 }
 
@@ -1439,13 +1622,13 @@ int pfa_hp_components(int n, int m, const int64_t *eptr, const int64_t *pins, in
 
 // n-level uncoarsening (on: clusters split one at a time, a local search after each; idle: its moves without a lower
 // cost); pen: a pair's rating divided by the product of the weights (1) or not (0); cap > 0: a cluster weighs at most
-// lmax / cap
+// lmax / cap; lcom: a fresh cycle's coarse levels within the input's Louvain communities
 // the deadline (process CPU, 0: none); need: the walk's first partition is made whole past it
 void pfa_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = cpu_end; ((Hyp *)h)->need = need; }
 
-void pfa_hp_nlevel(void *h, int on, int idle, int pen, double cap) {
+void pfa_hp_nlevel(void *h, int on, int idle, int pen, double cap, int lcom) {
     Hyp *H = h;
-    H->nlevel = on; H->nidle = idle; H->pen = pen; H->cap = cap;
+    H->nlevel = on; H->nidle = idle; H->pen = pen; H->cap = cap; H->lcom = lcom;
 }
 
 // part (in and out) refined by at most rounds rounds of flows over the block pairs while one lowers the cost, block b
