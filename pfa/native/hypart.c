@@ -3,26 +3,27 @@
 // a 64-bit set of the blocks it touches, so a vertex's gain to every block is read in O(its degree): leaving its block
 // saves a net where it is the last pin there, entering a block costs a net that does not touch it. By levels: clusters
 // of vertices joined by heavy nets (rating w(e) / (|e| - 1) over the weights' product), contracted with parallel nets
-// merged, until about max(cmin, t k) vertices (on a fresh cycle, once the levels reach HP_COMLV times that, clusters
-// only within one of the input's Louvain communities, KaHyPar's, unless those levels end above HP_COMEND times it; where
-// k (1 - their modularity) is at most HP_KAHQ, KaHyPar's coarsening: within them from the finest until they stall, then
-// free when above HP_COMEND times it, by KaHyPar's rating; at k = 2 and with KaHyPar's rating levels that stall above
-// HP_STALL times it go on with pairs else clusters); the coarsest partitioned by
-// recursive bisection, each bisection by the same levels on to about cmin vertices and KaHyPar's pool of flat starts
-// there (or by annealed tries at k); each
-// finer level annealed from its projection, the move log rolled back to the lowest feasible cost seen, or n-level:
-// clusters split one at a time, a local search around each split. The levels run with slack in lmax; the finest
-// state is brought back under lmax by the cheapest moves out of each overloaded block, then quenched. A cycle may be
-// restricted to one or two partitions (clusters only within a block of each): the V-cycle from the walk's best (after
-// a cycle that lowered it, else a fresh cycle) and the fold of two partitions, whose coarsest takes the better parent.
-// Flow refinement of block pairs by the most balanced minimum cut on a region (wcover.c's Dinic, included before).
-// A deadline (pfa_hp_deadline), read every HP_TICK reads of hp_late: past it the searches of a cycle stop where they
-// are (a flow pair's Dinic too); a walk with a best (or that needs none) starts no cycle and drops the one under way
-// in its coarsening or at its next level, and one without ends its cycle with the state brought under lmax. Before it
-// a cycle paces itself to the time left: each phase (the coarsest's partition, each bisection and its tries, each
-// level's splits) gets a share of the time to the end of its parent's by its pins, the tries stop when one more would
-// pass their share, a level's local searches shorten while it runs behind its share and its flows are left out past
-// it. pfa_hp_*().
+// merged, until about max(cmin, t k) vertices (at k > 2 on a fresh cycle, once the levels reach HP_COMLV times that,
+// clusters only within one of the input's Louvain communities, KaHyPar's, unless those levels end above HP_COMEND times
+// it; where k (1 - their modularity) is at most HP_KAHQ and Louvain's arcs are not weighted by degree, KaHyPar's
+// coarsening: within them from the finest until they stall, then free when above HP_COMEND times it, by KaHyPar's
+// rating; at k = 2 with Louvain's arcs not weighted by degree the first two cycles are fresh (the second while the time
+// left holds the first's), the plain levels then KaHyPar's coarsening, and later fresh ones the coarsening whose fresh
+// cycles ended lower; at k = 2 and with KaHyPar's rating levels that stall above HP_STALL times it go on with pairs
+// else clusters); the coarsest partitioned by recursive bisection, each bisection by the same levels on to about cmin
+// vertices and KaHyPar's pool of flat starts there (or by annealed tries at k); each finer level annealed from its
+// projection, the move log rolled back to the lowest feasible cost seen, or n-level: clusters split one at a time, a
+// local search around each split. The levels run with slack in lmax; the finest state is brought back under lmax by the
+// cheapest moves out of each overloaded block, then quenched. A cycle may be restricted to one or two partitions
+// (clusters only within a block of each): the V-cycle from the walk's best (after a cycle that lowered it, else a fresh
+// cycle) and the fold of two partitions, whose coarsest takes the better parent. Flow refinement of block pairs by the
+// most balanced minimum cut on a region (wcover.c's Dinic, included before). A deadline (pfa_hp_deadline), read every
+// HP_TICK reads of hp_late: past it the searches of a cycle stop where they are (a flow pair's Dinic too); a walk with
+// a best (or that needs none) starts no cycle and drops the one under way in its coarsening or at its next level, and
+// one without ends its cycle with the state brought under lmax. Before it a cycle paces itself to the time left: each
+// phase (the coarsest's partition, each bisection and its tries, each level's splits) gets a share of the time to the
+// end of its parent's by its pins, the tries stop when one more would pass their share, a level's local searches
+// shorten while it runs behind its share and its flows are left out past it. pfa_hp_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -53,8 +54,11 @@ typedef struct {
     long flows, flow_falls;
     int nlevel, nidle, pen; double cap;
     int *best; long bc;
-    int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first)
-    int kah;   // KaHyPar's coarsening (chosen at the first fresh cycle)
+    int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first; at
+                      // k = 2 at the first of KaHyPar's coarsening)
+    int kah;   // KaHyPar's coarsening (chosen at the first fresh cycle; at k = 2 at each, see cycle)
+    int pair0, pen0; long tb[2]; int tn[2];   // the rating's own pair and pen; at k = 2 per coarsening (0 ours, 1
+                                              // KaHyPar's) the lowest final of its fresh cycles and their count
     int *ord; long *conn; double *acc;
     int *logv, *logf; long logn, logcap;
     long cycles, vcycles, folds, fold_falls, vfalls;
@@ -62,6 +66,7 @@ typedef struct {
     double cpu_end; long tick; int late, need;   // the deadline (0: none), hp_late's reads, past it, a best needed
     double pend;   // the end of the current phase's share of the time (0: none)
     double fpin;   // the last flow pair's time per pin of its hypergraph
+    double tf, t0;   // the last fresh cycle's time, the first cycle's start
 } Hyp;
 
 #define HP_TICK 256
@@ -70,8 +75,9 @@ typedef struct {
 #define HP_COMLV 16.0     // a fresh cycle's levels of at most this many times the coarsest's size: within communities
 #define HP_COMEND 4.0     // unless they end above this many times it
 #define HP_KAHQ 0.64      // KaHyPar's coarsening where k (1 - the communities' modularity) is at most this
+#define LOUVAIN_DEG 0.75  // below this many nets a vertex Louvain's arcs are weighted by degree (KaHyPar's hybrid)
 #define LOUVAIN_EPS 1e-4  // a Louvain pass raising the modularity by less ends its level
-#define LOUVAIN_SHARE 0.15  // Louvain's share of the time left: given up past it, or when its first pass
+#define LOUVAIN_SHARE 0.15  // Louvain's share of the walk's time: given up past it, or when its first pass
 #define LOUVAIN_PASS 4.0    // takes more than 1 / this of it
 #define HP_STALL 2.0     // at k = 2 and with pair 3, levels that stall above this many times the coarsest's size go on
                          // with pairs else clusters (pair 2)
@@ -1486,12 +1492,12 @@ static void drop(HG **lv, int **maps, int **grp, int L, int E) {
 }
 
 // the input's Louvain communities in H->com, returns their modularity (NULL and -1 when Louvain gave up past
-// LOUVAIN_SHARE of the time left)
+// LOUVAIN_SHARE of the walk's time from its first cycle)
 static double com_make(Hyp *H) {
     double now = H->cpu_end ? cpu_now() : 0, q;
     H->com = malloc(sizeof(int) * H->g0.n);
-    double end = now ? now + LOUVAIN_SHARE * (H->cpu_end - now) : 0;
-    if (louvain(H, &H->g0, (double)H->g0.m / H->g0.n < 0.75, H->com, end, &q)) return q;
+    double end = now ? now + LOUVAIN_SHARE * (H->cpu_end - H->t0) : 0;
+    if (louvain(H, &H->g0, H->g0.m < LOUVAIN_DEG * H->g0.n, H->com, end, &q)) return q;
     free(H->com); H->com = NULL;
     return -1;
 }
@@ -1512,16 +1518,29 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     long cmax = (long)ceil((double)H->lmax * k / goal);
     if (H->cap > 0 && cmax > (long)ceil(H->lmax / H->cap)) cmax = (long)ceil(H->lmax / H->cap);
     if (cmax < 1) cmax = 1;
-    int fresh = !a && H->lcom && H->g0.n > goal, stall;   // a fresh cycle: the fine levels free
-    if (fresh && !H->cycles && k * (1 - com_make(H)) <= HP_KAHQ) { H->kah = 1; H->pair = 3; H->pen = 0; }
+    if (!H->cycles) H->t0 = cpu_now();
+    int fresh = !a && H->lcom && H->g0.n > goal, stall, path = -1;   // a fresh cycle: the fine levels free
+    int plain = H->g0.m >= LOUVAIN_DEG * H->g0.n;   // Louvain's arcs not weighted by degree
+    if (fresh && !H->cycles && k > 2 && k * (1 - com_make(H)) <= HP_KAHQ && plain) {
+        H->kah = 1; H->pair = 3; H->pen = 0;
+    }
+    if (fresh && k == 2 && plain) {   // the plain levels, then KaHyPar's coarsening once, then the one of the lower final
+        path = H->tn[0] && (!H->tn[1] || H->tb[1] < H->tb[0]);
+        if (path && !H->com) {   // the communities made at its first; Louvain giving up: the plain levels for good
+            com_make(H);
+            if (!H->com) { H->tn[1] = 1; path = 0; }
+        }
+        H->kah = path; H->pair = path ? 3 : H->pair0; H->pen = path ? 0 : H->pen0;
+    }
     int fine = fresh && H->kah;   // KaHyPar's: every level within the communities, on free from a far stall
+    int lc = fresh && !fine && k > 2;   // the coarse levels within the communities
     if (fine) {
         grp[0] = malloc(sizeof(int) * H->g0.n);
         memcpy(grp[0], H->com, sizeof(int) * H->g0.n);
     }
-    L = levels(H, lv, maps, grp, 0, fresh && !fine ? (long)(HP_COMLV * goal) : goal, cmax, 1, &stall);
+    L = levels(H, lv, maps, grp, 0, lc ? (long)(HP_COMLV * goal) : goal, cmax, 1, &stall);
     if (fine && lv[L]->n > HP_COMEND * goal) L = levels(H, lv, maps, grp, L, goal, cmax, 0, &stall);
-    if (fresh && !fine && !stall && lv[L]->n > goal) {   // the coarse levels within the input's Louvain communities
+    if (lc && !stall && lv[L]->n > goal) {   // the coarse levels within the input's Louvain communities
         uint64_t r = H->rng;
         if (H->com) {
             grp[0] = malloc(sizeof(int) * H->g0.n);
@@ -1601,6 +1620,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     for (int l = 0; l < L; l++) free(maps[l]);
     for (int l = 0; l <= L; l++) free(grp[l]);
     free(part);
+    if (path >= 0) { H->tn[path]++; if (c < H->tb[path]) H->tb[path] = c; }
     H->cycles++;
     return c;
 }
@@ -1624,7 +1644,7 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
     H->conn = calloc(64, sizeof(long));
     H->acc = calloc(n, sizeof(double));
     H->best = malloc(sizeof(int) * n);
-    H->bc = LONG_MAX;
+    H->bc = LONG_MAX; H->tb[0] = H->tb[1] = LONG_MAX;
     H->rate = 1000; H->flow = 0; H->alpha = 1;
     return H;
 }
@@ -1662,15 +1682,20 @@ static int keep(Hyp *H, int *x, long c) {
     return 0;
 }
 
-// cycles until left work is spent or hp_quit: a V-cycle from the walk's best after a cycle that lowered it, else a
-// fresh cycle
+// cycles until left work is spent or hp_quit: a V-cycle from the walk's best after a cycle that lowered it, else (and
+// at k = 2 until both coarsenings made a fresh cycle, while the time left holds the last fresh cycle's) a fresh cycle
 long pfa_hp_slice(void *h, long left) {
     Hyp *H = h;
     long w0 = H->work;
     int *x = malloc(sizeof(int) * H->g0.n);
     while (H->work - w0 < left && !hp_quit(H)) {
-        if (!H->fell) H->fell = keep(H, x, cycle(H, NULL, NULL, x));
-        else { H->vcycles++; H->fell = keep(H, x, cycle(H, H->best, NULL, x)); H->vfalls += H->fell; }
+        int two = H->k == 2 && H->tn[0] && !H->tn[1] && H->lcom && H->g0.m >= LOUVAIN_DEG * H->g0.n
+                  && (!H->cpu_end || cpu_now() + H->tf <= H->cpu_end);
+        if (!H->fell || two) {
+            double t = cpu_now();
+            H->fell = keep(H, x, cycle(H, NULL, NULL, x));
+            H->tf = cpu_now() - t;
+        } else { H->vcycles++; H->fell = keep(H, x, cycle(H, H->best, NULL, x)); H->vfalls += H->fell; }
     }
     free(x);
     return H->bc;
@@ -1730,7 +1755,7 @@ void pfa_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = 
 
 void pfa_hp_nlevel(void *h, int on, int idle, int pen, double cap, int lcom) {
     Hyp *H = h;
-    H->nlevel = on; H->nidle = idle; H->pen = pen; H->cap = cap; H->lcom = lcom;
+    H->nlevel = on; H->nidle = idle; H->pen = H->pen0 = pen; H->cap = cap; H->lcom = lcom; H->pair0 = H->pair;
 }
 
 // h's rating as h0's: KaHyPar's when h0 chose its coarsening

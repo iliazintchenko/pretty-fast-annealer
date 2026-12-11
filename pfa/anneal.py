@@ -10198,18 +10198,22 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     The state is a block per vertex. Each net keeps a counter of its pins per block and the set of blocks it touches, so
     a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
     pairs with the not yet clustered neighbour of the highest rating (HP_PAIR), the sum over shared nets of
-    w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices (at k >= 4
-    on the first lane's fresh cycles, once the levels reach 16 times that, the next pair only within one of the input's
-    Louvain communities, KaHyPar's community detection, given up past 15 % of the time left; made again free when they
-    end above 4 times it; where k (1 - their modularity) is at most 0.64, KaHyPar's coarsening, on every lane: within
-    them from the finest until they stall, free from there when above 4 times it, a vertex joining the cluster of the
-    highest rating, one not yet clustered on ties, the rating not divided; at k = 2 and with KaHyPar's levels that
-    stall above twice that go on, a vertex with no free neighbour joining its best cluster), partitions
-    the coarsest by recursive bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_POOL
-    rounds there of KaHyPar's flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search,
-    greedy growing by the cost saved, the pins or the nets on the grown block, label propagation; otherwise and at k
-    not a power of two HP_TRIES annealed tries; each brought back under its bound and descended by the cold move (a
-    pool start's with each vertex's gain kept, KaHyPar's 2-way FM), then uncoarsened as below),
+    w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices (the first
+    lane's first fresh cycle makes the input's Louvain communities (at k = 2 its first of KaHyPar's coarsening below),
+    KaHyPar's community detection, given up past 15 % of the run's time; at k > 2 on its fresh cycles, once the levels
+    reach 16 times that, the next pair only within one of them; made again free when they end above 4 times it; where k
+    (1 - their modularity) is at most 0.64 and the input has at least 0.75 nets a vertex (below, Louvain weighs its arcs
+    by degree, KaHyPar's hybrid), KaHyPar's coarsening, on every lane: within them from the finest until they stall,
+    free from there when above 4 times it, a vertex joining the cluster of the highest rating, one not yet clustered on
+    ties, the rating not divided; at k = 2 on an input of at least 0.75 nets a vertex its first two cycles are fresh
+    (the second while the time left holds the first's), the plain levels then KaHyPar's coarsening, and later fresh
+    cycles take the coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's levels that stall above twice
+    that go on, a vertex with no free neighbour joining its best cluster), partitions the coarsest by recursive
+    bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_POOL rounds there of KaHyPar's
+    flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search, greedy growing by the cost
+    saved, the pins or the nets on the grown block, label propagation; otherwise and at k not a power of two HP_TRIES
+    annealed tries; each brought back under its bound and descended by the cold move (a pool start's with each vertex's
+    gain kept, KaHyPar's 2-way FM), then uncoarsened as below),
     then uncoarsens: with HP_NLEVEL the clusters of each level split one at a time, a local search from the two halves
     after each split (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost, undone
     after the lowest); without, each finer level anneals the projection (HP_SWEEPS sweeps, every vertex offered its best
@@ -10281,7 +10285,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
                             HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK,
                             HP_RB, HP_PAIR, HP_CMIN)
         _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), int(HP_POOL), -(-W // k))
-        _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP), int(j == 0 and k >= 4))
+        _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP), int(j == 0))
         if j:
             _lib.pfa_hp_follow(h, hs[0])
         _lib.pfa_hp_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(j == 0))
