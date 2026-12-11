@@ -691,7 +691,7 @@ _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
 _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("check", _RO_DATA + [_i32], _L), ("cg", [_V, _L, _I]),
-      ("cgwork", [_V, _I], _L))
+      ("cgwork", [_V, _I], _L), ("lns", [_V, _i32, _L, _L]))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
@@ -11438,6 +11438,8 @@ RO_CG = 0.5             # the column generation and its dive at most this share 
                         # expected work on a window (pfa_ro_cgwork) fits in it (0: none)
 RO_CGC = 7              # a rolling horizon's days kept a window, when the whole horizon's master does not fit
 RO_CGCAT = 0.5          # the first walk's slice before the rolling horizon's, a share of the budget
+RO_LNS = 0.8            # after a master, the walks end at this share of the budget and large neighbourhoods of the best
+RO_LNSR = 1.0           # take the rest, a neighbourhood's branch-and-price at most this many nominal seconds
 
 
 def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work, max_consec_work,
@@ -11467,9 +11469,11 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     whole, then re-prices), and goes on from the dived roster. When the whole horizon's does not fit, a rolling
     horizon's may (its largest window's work fitting), after RO_CGCAT of the budget: windows of RO_CGC days and 7 more,
     each priced from the state the days kept before leave her and ended by the walk's best days after it, its dive
-    keeping its first RO_CGC days. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that
-    many seconds of process CPU. target: the run ends once the penalty reaches it. Returns (penalty, x) with
-    x[n, d] = s * K + k or -1 off; the penalty recomputed.
+    keeping its first RO_CGC days. After a master the walks stop at RO_LNS of the budget and large neighbourhoods of
+    the best take the rest: k nurses over 14 days, the rest fixed, solved by branch-and-price on (nurse, day, shift)
+    in at most RO_LNSR nominal seconds each, a better roster kept (k sized to that time). num_steps is the budget in
+    counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the
+    penalty reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1 off; the penalty recomputed.
     """
     a = lambda v, n=None: np.ascontiguousarray(v, dtype=np.int32).ravel()
     smin, smax = a(shift_min_consec), a(shift_max_consec)
@@ -11544,8 +11548,22 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
         b = _lib.pfa_ro_best(hs[0], bx)
         e, x = (np.inf, None) if b >= NONE else (float(b), bx)
         if e > goal:
-            e, x = _drive((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, int(num_steps), None, target=float(goal), books=log,
-                          lanes=lane, **_clock(RO_UNIT, cpu_limit, t0))
+            share = RO_LNS if C else 1.0
+            stop = int(num_steps if cpu_limit > 0 else share * num_steps)
+            e, x = _drive((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, stop, None, target=float(goal), books=log,
+                          lanes=lane, **_clock(RO_UNIT, share * cpu_limit, t0))
+            spent = int(log["spent"])
+            while C and x is not None and e > goal:   # under cpu_limit, again while a sixteenth of a second is left
+                left = int(num_steps) - spent
+                if cpu_limit > 0:
+                    left = min(left, int((cpu_limit - (time.process_time() - t0)) * RO_UNIT))
+                if left < RO_UNIT / 16:
+                    break
+                w0 = _lib.pfa_ro_work(hs[0])
+                _lib.pfa_ro_lns(hs[0], x, left, int(RO_LNSR * RO_UNIT))
+                spent += _lib.pfa_ro_work(hs[0]) - w0
+                b = _lib.pfa_ro_best(hs[0], bx)
+                e, x = (float(b), bx.copy()) if b < e else (e, x)
         walks = []
         for g in hs:
             b7 = np.zeros(7, dtype=np.int64); _lib.pfa_ro_books(g, b7)

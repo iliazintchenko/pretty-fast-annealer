@@ -9,7 +9,8 @@
 // one of her assignments moved to a day she is off (her total kept); the swap of a block of days between two nurses
 // (cover unchanged), annealed in cycles (timetabling.c's walk); the fold copies a drawn half of the rows of another
 // roster at the start of a cycle. The first walk, after a short slice, goes on from the dive of a column-generation
-// master over its best, on a rolling horizon when the whole does not fit (pfa_ro_cg). pfa_ro_*().
+// master over its best, on a rolling horizon when the whole does not fit (pfa_ro_cg); the run's best at the end, large
+// neighbourhoods of it re-solved by branch-and-price (pfa_ro_lns). pfa_ro_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -201,16 +202,22 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 // largest column is whole and, of the rest, the one whose largest is closest to whole are fixed to it, the others
 // re-priced for up to RO_CGR rounds, until every nurse is fixed; the window's first C days are kept (all of it at the
 // last), the next window starting after them with RO_CGH days more. C = D is the whole horizon in one window. The kept
-// rows become the walk's state.
+// rows become the walk's state. A window may hold some nurses fixed (their first column at 1, so their cover counts)
+// and be solved by branch-and-price instead of the dive: depth first, branching on the (nurse, day, class) of largest
+// fractional value (that class only, then every other), the paths and the columns kept to each nurse's allowed classes,
+// a node's pricing up to RO_BPR rounds and the node ended once its Lagrangian bound reaches the best less RO_BPD.
 #define RO_CGM 100
 #define RO_CGA 0.8
 #define RO_CGR 3
 #define RO_CGH 7        // a window's days after the ones it keeps
 #define RO_CGEPS 0.01
+#define RO_BPD 1
+#define RO_BPR 10
 #define RO_CGNO (1L << 40)   // a forbidden succession into the days after a window
 #define RO_CGOPS 8      // the paths' and the LP's counted operations in a unit of the walk's work
 #define RO_CGK 92       // the whole master's and its dive's work in units of N^2 times one row's path, the windows'
 #define RO_CGKW 2002    // in units of N times their paths (pfa_ro_cgwork)
+#define RO_LNSW 14      // a large neighbourhood's days (pfa_ro_lns)
 
 typedef struct {
     RO *S;
@@ -227,6 +234,10 @@ typedef struct {
     int *fix;                      // a nurse's fixed column, -1 free
     Mtree *T;                      // the LP now
     int64_t ops;                   // counted operations outside the LP and in the windows before
+    double wlow;                   // a nurse missing below a minimum cover in the master
+    int *rest, nrest; double *cv;  // per nurse and day the classes her columns may take (a mask, -1 all), whether any
+                                   // is restricted; the LP's value of each (nurse, day, class)
+    double *pr, *y, *ys, *val; int *col, *top;   // prices, duals, the stability centre; the dive's largest columns
 } RoCG;
 
 // a day of class q (0 off, 1 + s shift s) after the run state (p, L1, L2): the class of the day before, the run of
@@ -320,7 +331,7 @@ static double ro_path(RoCG *G, int n, const double *pr, int *out) {
     int64_t ops = (int64_t)RS * P + G->NS;
     for (int d = a; d < e; d++) {
         double bp[P], rq[P];
-        int *bc = G->bcd + (d - a) * P, sun = d % 7 == 6, nm = d - a + 1, nk = (d - a) / 7 + 1;
+        int *bc = G->bcd + (d - a) * P, sun = d % 7 == 6, nm = d - a + 1, nk = d / 7 - a / 7 + 1;
         const double *pd = pr + (long)d * Sn * K;
         bp[0] = 0; bc[0] = -1;
         for (int s = 0; s < Sn; s++) {
@@ -328,6 +339,8 @@ static double ro_path(RoCG *G, int n, const double *pr, int *out) {
             for (int k = 0; k < K; k++) if (S->nsk[(long)n * K + k] && pd[s * K + k] < bp[s + 1]) { bp[s + 1] = pd[s * K + k]; bc[s + 1] = s * K + k; }
         }
         for (int q = 0; q < P; q++) rq[q] = 0;
+        int rs0 = G->rest[(long)n * S->D + d];
+        if (rs0 != -1) for (int q = 0; q < P; q++) if (!(rs0 >> q & 1)) bp[q] = HUGE_VAL;
         for (int i = S->rq_off[n]; i < S->rq_off[n + 1]; i++) if (S->rq[i] / (Sn + 1) == d) {
             int s = S->rq[i] % (Sn + 1) - 1;
             for (int q = 1; q < P; q++) if (s < 0 || q - 1 == s) rq[q] += w[4];
@@ -366,6 +379,7 @@ static double ro_path(RoCG *G, int n, const double *pr, int *out) {
         if (v < best) { best = v; brs = rs; bm = m; bkw = k; }
     }
     G->ops += ops + G->NS;
+    if (brs < 0) return HUGE_VAL;
     for (int d = e - 1; d >= a; d--) {
         int tag = G->bk[(long)(d - a) * G->NS + ((long)brs * M1 + bm) * W1 + bkw], q = tag % P, rs = tag / P, p = rs / (lm * lm);
         out[d] = q > 0 ? G->bcd[(d - a) * P + q] : -1;
@@ -421,12 +435,17 @@ static void ro_cg_master(RoCG *G, RoMaster *A) {
     for (int r = 0; r < mc; r++) {
         A->rlo[r] = G->need[r]; A->rup[r] = INFINITY;
         A->cost[2 * r] = S->w[0]; A->lo[2 * r] = 0; A->up[2 * r] = G->need[r] - G->low[r];
-        A->cost[2 * r + 1] = (1 + RO_CGM) * (double)S->w[0]; A->lo[2 * r + 1] = 0; A->up[2 * r + 1] = G->low[r];
+        A->cost[2 * r + 1] = G->wlow; A->lo[2 * r + 1] = 0; A->up[2 * r + 1] = G->low[r];
     }
     for (int i = 0; i < N; i++) A->rlo[mc + i] = A->rup[mc + i] = 1;
     for (int j = 0; j < G->nc; j++) {
         int f = G->fix[G->cn[j]], k = 2 * mc + j;
-        A->cost[k] = G->cc[j]; A->lo[k] = f == j; A->up[k] = f < 0 || f == j; A->isint[k] = 1;
+        int ok = 1;
+        for (int d = G->a; d < G->e && G->nrest && f < 0; d++) {
+            int r = G->rest[(long)G->cn[j] * D + d], v = G->cx[(long)j * D + d];
+            if (!(r >> (v < 0 ? 0 : 1 + v / S->K) & 1)) ok = 0;
+        }
+        A->cost[k] = G->cc[j]; A->lo[k] = f == j; A->up[k] = (f < 0 && ok) || f == j; A->isint[k] = 1;
     }
     G->ops += 4 * (int64_t)(nz + n + m);
 }
@@ -490,17 +509,12 @@ long pfa_ro_cgwork(void *h, int C) {
     return (long)((C < S->D ? RO_CGKW : RO_CGK * S->N) * S->N * top / RO_CGOPS);
 }
 
-// the column generation and its dive over windows keeping C days each, within `left` of the walk's work (each window
-// an equal share of what is left); the walk's state becomes its roster
-void pfa_ro_cg(void *h, long left, int C) {
-    RO *S = h;
-    int N = S->N, D = S->D, SK = S->S * S->K;
-    ro_restore(S);
+// the master's scratch for windows of at most Lw days
+static RoCG *ro_cg_new(RO *S, int Lw) {
+    int N = S->N, D = S->D, SK = S->S * S->K, lm = ro_cg_lm(S);
     RoCG *G = calloc(1, sizeof(RoCG));
-    G->S = S;
-    int lm = ro_cg_lm(S), Lw = C + RO_CGH < D ? C + RO_CGH : D;
-    G->lm = lm; G->P = S->S + 1; G->RS = G->P * lm * lm;
-    long NSmax = (long)G->RS * (Lw + 1) * (Lw / 7 + 1);
+    G->S = S; G->lm = lm; G->P = S->S + 1; G->RS = G->P * lm * lm; G->wlow = (1 + RO_CGM) * (double)S->w[0];
+    long NSmax = (long)G->RS * (Lw + 1) * (Lw / 7 + 2);
     G->st0 = malloc(sizeof(int) * 3 * N); G->ct = malloc(sizeof(long) * N * G->RS);
     G->tn = malloc(sizeof(int) * G->RS * G->P); G->tcst = malloc(sizeof(long) * G->RS * G->P);
     G->va = malloc(sizeof(double) * NSmax); G->vb = malloc(sizeof(double) * NSmax); G->bk = malloc(sizeof(int) * Lw * NSmax);
@@ -510,109 +524,237 @@ void pfa_ro_cg(void *h, long left, int C) {
     G->cn = malloc(sizeof(int) * G->cap); G->cc = malloc(sizeof(double) * G->cap); G->cx = malloc(sizeof(int) * (long)G->cap * D);
     G->fix = malloc(sizeof(int) * N);
     int m0 = D * SK + N;
-    double *pr = malloc(sizeof(double) * D * SK), *y = malloc(sizeof(double) * m0), *ys = malloc(sizeof(double) * m0), *val = malloc(sizeof(double) * N);
-    int *col = malloc(sizeof(int) * D), *top = malloc(sizeof(int) * N), *X = malloc(sizeof(int) * (long)N * D);
+    G->pr = malloc(sizeof(double) * D * SK); G->y = malloc(sizeof(double) * m0); G->ys = malloc(sizeof(double) * m0);
+    G->val = malloc(sizeof(double) * N); G->col = malloc(sizeof(int) * D); G->top = malloc(sizeof(int) * N);
+    G->rest = malloc(sizeof(int) * (long)N * D); G->cv = malloc(sizeof(double) * (long)N * D * G->P);
+    return G;
+}
+
+static void ro_cg_del(RoCG *G) {
+    free(G->rest); free(G->cv); free(G->pr); free(G->y); free(G->ys); free(G->val); free(G->col); free(G->top);
+    free(G->st0); free(G->ct); free(G->tn); free(G->tcst); free(G->va); free(G->vb); free(G->bk); free(G->act); free(G->actn); free(G->bcd);
+    free(G->crow); free(G->need); free(G->low); free(G->cn); free(G->cc); free(G->cx); free(G->fix); free(G);
+}
+
+// the master over window [a, e) and its dive (bp: its branch-and-price) within limw of the counted operations: X holds
+// each nurse's days before a, the walk's state her days of the window (her first column) and after it; nurses with
+// fr[n] == 0 keep their first column fixed (fr NULL: all free); each nurse's column into G->fix (branch-and-price: of
+// the best roster found below her first columns' cost, else her first)
+static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *fr, int bp, int64_t limw) {
+    RO *S = G->S;
+    int N = S->N, D = S->D, SK = S->S * S->K, lm = G->lm, *col = G->col, *top = G->top;
+    double *pr = G->pr, *y = G->y, *ys = G->ys, *val = G->val;
+    G->a = a; G->e = e; G->M1 = e - a + 1; G->W1 = e / 7 - a / 7 + 1; G->NS = G->RS * G->M1 * G->W1;
+    G->mc = 0;
+    for (long i = 0; i < (long)D * SK; i++) {
+        G->crow[i] = -1;
+        if (i >= (long)a * SK && i < (long)e * SK && S->copt[i] > 0) {
+            G->need[G->mc] = S->copt[i]; G->low[G->mc] = S->cmin[i] < S->copt[i] ? S->cmin[i] : S->copt[i]; G->crow[i] = G->mc++;
+        }
+    }
+    int mc = G->mc, m = mc + N, nfree = 0;
+    for (long i = 0; i < (long)N * D; i++) G->rest[i] = -1;
+    G->nrest = 0;
+    G->nc = 0;
+    for (int n = 0; n < N; n++) {   // her state after the kept days, her walk's days after the window and their cost
+                                    // from each run state; her walk's days of the window as the first column
+        int st[5], *x = (int *)X + (long)n * D, *s0 = G->st0 + 3L * n, *xw = S->x + (long)n * D;
+        ro_hist(G, n, st);
+        ro_seg(G, n, x, 0, a, st);
+        int t[5] = {0, 0, 0, 0, 0};   // the days after: their assignments and worked weekends whatever the state
+        ro_seg(G, n, xw, e, D, t);
+        s0[0] = (st[0] * lm + st[1]) * lm + st[2]; s0[1] = st[3] + t[3]; s0[2] = st[4] + t[4];
+        for (int rs = 0; rs < G->RS; rs++) {
+            int u[5] = {rs / (lm * lm), rs / lm % lm, rs % lm, 0, 0};
+            long *ct = G->ct + (long)n * G->RS + rs;
+            if (e < D && u[0] > 0 && xw[e] >= 0 && S->forb[(u[0] - 1) * S->S + xw[e] / S->K]) { *ct = RO_CGNO; continue; }
+            *ct = ro_seg(G, n, xw, e, D, u);
+            *ct += ro_tend(S, S->con + 8L * n, u[0], u[1], u[2]);
+        }
+        G->ops += (int64_t)G->RS * (D - e);
+        memcpy(col, S->x + (long)n * D, sizeof(int) * D);
+        if (a > 0 && x[a - 1] >= 0 && col[a] >= 0 && S->forb[(x[a - 1] / S->K) * S->S + col[a] / S->K]) col[a] = -1;
+        ro_cg_add(G, n, col);
+        if (fr && !fr[n]) G->fix[n] = G->nc - 1; else { G->fix[n] = -1; nfree++; }
+    }
+    ro_cg_lp(G, limw - G->ops);
+    int root = 1, stab = 0, sp = 0, found = 0, *bfix = bp ? malloc(sizeof(int) * N) : NULL;
+    // the branchings: nurse, day, her mask before, the other side's mask, whether that side was taken
+    int (*stk)[5] = bp ? malloc(sizeof(int[5]) * ((long)N * (e - a) * G->P + 1)) : NULL;
+    double Lb = -HUGE_VAL, Ln = -HUGE_VAL, cut = HUGE_VAL;
+#define RO_CG_USED (G->ops + (G->T ? G->T->L->work : 0))
+    while (nfree > 0) {
+        Ln = -HUGE_VAL;
+        for (int round = 0; RO_CG_USED < limw; round++) {   // pricing rounds
+            Mt *L = G->T->L;
+            double z = 0;
+            for (int k = 0; k < L->n; k++) z += L->cost[k] * mt_val(L, k);
+            int added = 0;
+            if (bp && root && round == 0) cut = z - RO_BPD;
+            for (double al = root && stab ? RO_CGA : 0;; al = 0) {   // priced at the stability centre's mix with the LP's duals
+                double Lag = 0;
+                for (int r = 0; r < m; r++) y[r] = al > 0 ? al * ys[r] + (1 - al) * L->y[r] : L->y[r];   // ys unset before stab
+                for (int r = 0; r < mc; r++) {
+                    double v = y[r] > 0 ? y[r] : 0;
+                    Lag += v * G->need[r] + (G->need[r] - G->low[r]) * fmin(0, S->w[0] - v) + G->low[r] * fmin(0, G->wlow - v);
+                }
+                for (long i = 0; i < (long)D * SK; i++) pr[i] = G->crow[i] >= 0 ? -fmax(y[G->crow[i]], 0) : 0;
+                for (int n = 0; n < N; n++) {
+                    if (G->fix[n] >= 0) {   // a fixed nurse's column at the prices
+                        const int *x = G->cx + (long)G->fix[n] * D;
+                        Lag += G->cc[G->fix[n]];
+                        for (int t = a; t < e; t++) if (x[t] >= 0) Lag += pr[t * SK + x[t]];
+                        continue;
+                    }
+                    double v = ro_path(G, n, pr, col), d = -L->y[mc + n];   // d: her days' reduced cost at the LP's duals
+                    Lag += v;
+                    for (int t = a; t < e; t++) if (col[t] >= 0 && G->crow[t * SK + col[t]] >= 0) d -= L->y[G->crow[t * SK + col[t]]];
+                    if (v == HUGE_VAL) continue;
+                    ro_cg_add(G, n, col);
+                    if (G->cc[G->nc - 1] + d < -RO_CGEPS) added++; else G->nc--;
+                }
+                if (root && Lag > Lb) { Lb = Lag; stab = 1; memcpy(ys, y, sizeof(double) * m); }
+                if (Lag > Ln) Ln = Lag;
+                if (added || al == 0) break;
+            }
+            if (!added || (bp && Ln >= cut)) break;
+            ro_cg_lp(G, limw - G->ops);
+            if ((root && z - Lb < 1e-4 * fabs(z)) || (!root && round + 1 >= (bp ? RO_BPR : RO_CGR))) break;
+        }
+        Mt *L = G->T->L;
+        root = 0;
+        // each free nurse's largest column; the whole ones fixed and, of the rest, the one closest to whole
+        for (int n = 0; n < N; n++) { val[n] = -1; top[n] = -1; }
+        for (int j = 0; j < G->nc; j++) {
+            int n = G->cn[j]; double v = mt_val(L, 2 * mc + j);
+            if (G->fix[n] < 0 && v > val[n]) { val[n] = v; top[n] = j; }
+        }
+        if (bp) {   // branch-and-price, depth first: a node whose bound reaches the cutoff or whose LP is whole ends
+            int P = G->P, Lw = e - a, integ = 1, bn = -1, bi = -1, ch = -1;
+            double zl = 0, *cv = G->cv, v = 0;
+            for (int k = 0; k < L->n; k++) zl += L->cost[k] * mt_val(L, k);
+            for (int n = 0; n < N; n++) if (G->fix[n] < 0 && val[n] <= 1 - 1e-6) integ = 0;
+            int prune = Ln >= cut || RO_CG_USED >= limw;
+            if (!prune && integ) {
+                if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = top[n]; cut = zl - RO_BPD; found = 1; }
+                prune = 1;
+            }
+            if (!prune) {   // the (nurse, day, class) of largest fractional value
+                memset(cv, 0, sizeof(double) * N * Lw * P);
+                for (int j = 0; j < G->nc; j++) {
+                    double u = mt_val(L, 2 * mc + j);
+                    if (u < 1e-9 || G->fix[G->cn[j]] >= 0) continue;
+                    for (int d = a; d < e; d++) { int t = G->cx[(long)j * D + d]; cv[((long)G->cn[j] * Lw + d - a) * P + (t < 0 ? 0 : 1 + t / S->K)] += u; }
+                }
+                G->ops += (int64_t)G->nc * Lw;
+                for (int n = 0; n < N; n++) if (G->fix[n] < 0) for (int i = 0; i < Lw * P; i++) {
+                    double u = cv[(long)n * Lw * P + i];
+                    if (u > 1e-6 && u < 1 - 1e-6 && (bn < 0 || u > cv[(long)bn * Lw * P + bi])) { bn = n; bi = i; }
+                }
+            }
+            if (bn >= 0) {
+                int *r = G->rest + (long)bn * D + a + bi / P;
+                stk[sp][0] = bn; stk[sp][1] = a + bi / P; stk[sp][2] = *r; stk[sp][3] = *r & ~(1 << bi % P); stk[sp][4] = 0; sp++;
+                *r = 1 << bi % P; G->nrest++; ch = bn;
+            }
+            // back to the deepest branching with its other side open while the nurse branched has no column
+            while (ch < 0 || (v = ro_path(G, ch, pr, col)) == HUGE_VAL) {
+                ch = -1;
+                while (sp > 0) {
+                    int *t = stk[sp - 1], *r = G->rest + (long)t[0] * D + t[1];
+                    if (!t[4]) { t[4] = 1; *r = t[3]; ch = t[0]; break; }
+                    *r = t[2]; sp--;
+                }
+                if (ch < 0) break;
+            }
+            if (ch < 0 || RO_CG_USED >= limw) break;
+            ro_cg_add(G, ch, col);
+            ro_cg_lp(G, limw - G->ops);
+            continue;
+        }
+        int nb = -1;
+        for (int n = 0; n < N; n++) {
+            if (G->fix[n] >= 0) continue;
+            if (val[n] > 1 - 1e-6) { G->fix[n] = top[n]; nfree--; }
+            else if (nb < 0 || val[n] > val[nb]) nb = n;
+        }
+        if (nb >= 0) { G->fix[nb] = top[nb]; nfree--; }
+        if (RO_CG_USED >= limw) for (int n = 0; n < N; n++) if (G->fix[n] < 0) { G->fix[n] = top[n]; nfree--; }   // out of budget: the rest rounded
+        if (nfree > 0) ro_cg_lp(G, limw - G->ops);
+    }
+    if (bp) for (int n = 0; n < N; n++) if (G->fix[n] < 0) G->fix[n] = found ? bfix[n] : n;   // column n: her first
+    free(bfix); free(stk);
+    G->ops = RO_CG_USED;
+#undef RO_CG_USED
+    mt_del(G->T); G->T = NULL;
+}
+
+// the column generation and its dive over windows keeping C days each, within `left` of the walk's work (each window
+// an equal share of what is left); the walk's state becomes its roster
+void pfa_ro_cg(void *h, long left, int C) {
+    RO *S = h;
+    int N = S->N, D = S->D, Lw = C + RO_CGH < D ? C + RO_CGH : D;
+    ro_restore(S);
+    RoCG *G = ro_cg_new(S, Lw);
+    int *X = malloc(sizeof(int) * (long)N * D);
     memcpy(X, S->x, sizeof(int) * (long)N * D);
     int64_t lim = (int64_t)left * RO_CGOPS;
-#define RO_CG_USED (G->ops + (G->T ? G->T->L->work : 0))
     for (int a = 0; a < D; a += C) {
         int e = a + Lw < D ? a + Lw : D, nw = 1;
         for (int b = a + C; b + Lw - C < D; b += C) nw++;   // windows from this one on
-        G->a = a; G->e = e; G->M1 = e - a + 1; G->W1 = (e - a) / 7 + 1; G->NS = G->RS * G->M1 * G->W1;
-        int64_t limw = G->ops + (lim - G->ops) / nw;
-        G->mc = 0;
-        for (long i = 0; i < (long)D * SK; i++) {
-            G->crow[i] = -1;
-            if (i >= (long)a * SK && i < (long)e * SK && S->copt[i] > 0) {
-                G->need[G->mc] = S->copt[i]; G->low[G->mc] = S->cmin[i] < S->copt[i] ? S->cmin[i] : S->copt[i]; G->crow[i] = G->mc++;
-            }
-        }
-        int mc = G->mc, m = mc + N;
-        G->nc = 0;
-        for (int n = 0; n < N; n++) {   // her state after the kept days, her walk's days after the window and their cost
-                                        // from each run state; her walk's days of the window as the first column
-            int st[5], *x = X + (long)n * D, *s0 = G->st0 + 3L * n, *xw = S->x + (long)n * D;
-            ro_hist(G, n, st);
-            ro_seg(G, n, x, 0, a, st);
-            int t[5] = {0, 0, 0, 0, 0};   // the days after: their assignments and worked weekends whatever the state
-            ro_seg(G, n, xw, e, D, t);
-            s0[0] = (st[0] * lm + st[1]) * lm + st[2]; s0[1] = st[3] + t[3]; s0[2] = st[4] + t[4];
-            for (int rs = 0; rs < G->RS; rs++) {
-                int u[5] = {rs / (lm * lm), rs / lm % lm, rs % lm, 0, 0};
-                long *ct = G->ct + (long)n * G->RS + rs;
-                if (e < D && u[0] > 0 && xw[e] >= 0 && S->forb[(u[0] - 1) * S->S + xw[e] / S->K]) { *ct = RO_CGNO; continue; }
-                *ct = ro_seg(G, n, xw, e, D, u);
-                *ct += ro_tend(S, S->con + 8L * n, u[0], u[1], u[2]);
-            }
-            G->ops += (int64_t)G->RS * (D - e);
-            memcpy(col, S->x + (long)n * D, sizeof(int) * D);
-            if (a > 0 && x[a - 1] >= 0 && col[a] >= 0 && S->forb[(x[a - 1] / S->K) * S->S + col[a] / S->K]) col[a] = -1;
-            G->fix[n] = -1; ro_cg_add(G, n, col);
-        }
-        ro_cg_lp(G, limw - G->ops);
-        int root = 1, nfree = N, stab = 0;
-        double Lb = -HUGE_VAL;
-        while (nfree > 0) {
-            for (int round = 0; RO_CG_USED < limw; round++) {   // pricing rounds
-                Mt *L = G->T->L;
-                double z = 0;
-                for (int k = 0; k < L->n; k++) z += L->cost[k] * mt_val(L, k);
-                int added = 0;
-                for (double al = root && stab ? RO_CGA : 0;; al = 0) {   // priced at the stability centre's mix with the LP's duals
-                    double Lag = 0;
-                    for (int r = 0; r < m; r++) y[r] = al > 0 ? al * ys[r] + (1 - al) * L->y[r] : L->y[r];   // ys unset before stab
-                    for (int r = 0; r < mc; r++) {
-                        double v = y[r] > 0 ? y[r] : 0;
-                        Lag += v * G->need[r] + (G->need[r] - G->low[r]) * fmin(0, S->w[0] - v) + G->low[r] * fmin(0, (1 + RO_CGM) * S->w[0] - v);
-                    }
-                    for (long i = 0; i < (long)D * SK; i++) pr[i] = G->crow[i] >= 0 ? -fmax(y[G->crow[i]], 0) : 0;
-                    for (int n = 0; n < N; n++) {
-                        if (G->fix[n] >= 0) continue;
-                        double v = ro_path(G, n, pr, col), d = -L->y[mc + n];   // d: her days' reduced cost at the LP's duals
-                        Lag += v;
-                        for (int t = a; t < e; t++) if (col[t] >= 0 && G->crow[t * SK + col[t]] >= 0) d -= L->y[G->crow[t * SK + col[t]]];
-                        ro_cg_add(G, n, col);
-                        if (G->cc[G->nc - 1] + d < -RO_CGEPS) added++; else G->nc--;
-                    }
-                    if (root && Lag > Lb) { Lb = Lag; stab = 1; memcpy(ys, y, sizeof(double) * m); }
-                    if (added || al == 0) break;
-                }
-                if (!added) break;
-                ro_cg_lp(G, limw - G->ops);
-                if ((root && z - Lb < 1e-4 * fabs(z)) || (!root && round + 1 >= RO_CGR)) break;
-            }
-            Mt *L = G->T->L;
-            root = 0;
-            // each free nurse's largest column; the whole ones fixed and, of the rest, the one closest to whole
-            for (int n = 0; n < N; n++) { val[n] = -1; top[n] = -1; }
-            for (int j = 0; j < G->nc; j++) {
-                int n = G->cn[j]; double v = mt_val(L, 2 * mc + j);
-                if (G->fix[n] < 0 && v > val[n]) { val[n] = v; top[n] = j; }
-            }
-            int nb = -1;
-            for (int n = 0; n < N; n++) {
-                if (G->fix[n] >= 0) continue;
-                if (val[n] > 1 - 1e-6) { G->fix[n] = top[n]; nfree--; }
-                else if (nb < 0 || val[n] > val[nb]) nb = n;
-            }
-            if (nb >= 0) { G->fix[nb] = top[nb]; nfree--; }
-            if (RO_CG_USED >= limw) for (int n = 0; n < N; n++) if (G->fix[n] < 0) { G->fix[n] = top[n]; nfree--; }   // out of budget: the rest rounded
-            if (nfree > 0) ro_cg_lp(G, limw - G->ops);
-        }
+        ro_cg_win(G, X, a, e, NULL, 0, G->ops + (lim - G->ops) / nw);
         int b = e == D ? D : a + C;
         for (int n = 0; n < N; n++) memcpy(X + (long)n * D + a, G->cx + (long)G->fix[n] * D + a, sizeof(int) * (b - a));
-        G->ops = RO_CG_USED;
-        mt_del(G->T); G->T = NULL;
         if (b == D) break;
     }
-#undef RO_CG_USED
     for (int n = 0; n < N; n++) ro_set_row(S, n, X + (long)n * D);
     S->c.work += G->ops / RO_CGOPS;
     ro_keep(S);
     if (!S->c.cycles) S->c.cycles = 1;   // the walk on from the dive's roster at a later cycle's temperature
-    free(pr); free(y); free(ys); free(val); free(col); free(top); free(X);
-    free(G->st0); free(G->ct); free(G->tn); free(G->tcst); free(G->va); free(G->vb); free(G->bk); free(G->act); free(G->actn); free(G->bcd);
-    free(G->crow); free(G->need); free(G->low); free(G->cn); free(G->cc); free(G->cx); free(G->fix); free(G);
+    free(X); ro_cg_del(G);
+}
+
+// large neighbourhoods of roster x (the walk's state from it) within `left` of the walk's work: each round frees k
+// nurses (one drawn and k - 1 drawn from those sharing a skill with her or, half the time, from all) over RO_LNSW days
+// from a drawn day, the others' rows and the days outside fixed, solves that master by branch-and-price within `round`
+// of the work (a nurse missing below a minimum at the walk's weight) and keeps a better roster; k starts at all the
+// nurses, falls by a quarter after a round cut short and grows by a quarter after one done within half of `round`
+void pfa_ro_lns(void *h, const int *x, long left, long round) {
+    RO *S = h;
+    int N = S->N, D = S->D, K = S->K, k = N, Lw = RO_LNSW < D ? RO_LNSW : D;
+    for (int n = 0; n < N; n++) ro_set_row(S, n, x + (long)n * D);
+    ro_keep(S);
+    RoCG *G = ro_cg_new(S, Lw);
+    G->wlow = RO_W;
+    unsigned char *fr = malloc(N);
+    int *ord = malloc(sizeof(int) * N), *old = malloc(sizeof(int) * (long)N * D);
+    int64_t lim = (int64_t)left * RO_CGOPS, rd = (int64_t)round * RO_CGOPS;
+    while (G->ops < lim) {
+        int n0 = rng_below(&S->c.rng, N), any = rng_unit(&S->c.rng) < 0.5, c = 0;
+        for (int n = 0; n < N; n++) {
+            int sh = any;
+            for (int q = 0; q < K && !sh; q++) sh = S->nsk[(long)n * K + q] && S->nsk[(long)n0 * K + q];
+            fr[n] = n == n0;
+            if (n != n0 && sh) ord[c++] = n;
+        }
+        for (int i = 0; i < k - 1 && i < c; i++) { int j = i + rng_below(&S->c.rng, c - i), t = ord[i]; ord[i] = ord[j]; ord[j] = t; fr[ord[i]] = 1; }
+        int64_t u0 = G->ops;
+        int a = rng_below(&S->c.rng, D - Lw + 1);
+        ro_cg_win(G, S->x, a, a + Lw, fr, 1, u0 + rd < lim ? u0 + rd : lim);
+        long e0 = ro_energy(S);
+        for (int n = 0; n < N; n++) if (fr[n]) {   // the columns' days of the window
+            memcpy(old + (long)n * D, S->x + (long)n * D, sizeof(int) * D);
+            memcpy(G->col, S->x + (long)n * D, sizeof(int) * D);
+            memcpy(G->col + a, G->cx + (long)G->fix[n] * D + a, sizeof(int) * Lw);
+            ro_set_row(S, n, G->col);
+        }
+        if (ro_energy(S) < e0) ro_keep(S);
+        else for (int n = 0; n < N; n++) if (fr[n]) ro_set_row(S, n, old + (long)n * D);
+        int64_t used = G->ops - u0;
+        if (used >= rd) k = k * 3 / 4 > 2 ? k * 3 / 4 : 2; else if (2 * used < rd) k = k + k / 4 + 1 < N ? k + k / 4 + 1 : N;
+    }
+    S->c.work += G->ops / RO_CGOPS;
+    free(fr); free(ord); free(old); ro_cg_del(G);
 }
 
 void *pfa_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const int *smax, const unsigned char *forb,
