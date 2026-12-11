@@ -15,6 +15,7 @@
 typedef struct {
     Perm P;                  // first: a Perm * is a Flow *
     int m, blocking, sum;    // sum: the total flowtime, else the makespan
+    int tie;                 // the makespan's ties broken by flow_key
     const int *p;            // p[j m + i]: job j on machine i
     int *w;                  // with sum: a whole sequence less the job moved
     long tot;                // with sum: the flowtime of ts
@@ -50,8 +51,16 @@ static int flow_span(int m, int blocking, const int *p, const int *seq, int k, i
     return m ? c[m - 1] : 0;
 }
 
-// Taillard: the best position (0 .. k) of job x in seq[0 .. k), first of the ties; its makespan in *span, the makespan
-// with x at position keep in *kept (keep < 0: none)
+// the tie key of a job of completions d before tails tl: the sum over machines of the longest paths through it (the
+// least: the job where it is least critical, most room left around it)
+static inline long flow_key(int m, const int *d, const int *tl) {
+    long t = 0;
+    for (int i = 0; i < m; i++) t += d[i] + tl[i];
+    return t;
+}
+
+// Taillard: the best position (0 .. k) of job x in seq[0 .. k), the first of the ties (with tie: the first of the least
+// flow_key among them); its makespan in *span, the makespan with x at position keep in *kept (keep < 0: none)
 static int flow_scan(Flow *F, const int *seq, int k, int x, int keep, long *span, long *kept) {
     Perm *P = &F->P;
     int m = F->m, *e = F->e, *q = F->q, b = F->blocking, *d = F->d;
@@ -61,12 +70,18 @@ static int flow_scan(Flow *F, const int *seq, int k, int x, int keep, long *span
     for (int j = k - 1; j >= 0; j--) flow_tail(m, b, F->p + (long)seq[j] * m, q + (long)(j + 1) * m, q + (long)j * m);
     const int *px = F->p + (long)x * m;
     int bp = 0, bs = 0x7fffffff;
+    long bt = -1;
     for (int pos = 0; pos <= k; pos++) {
-        const int *tl = q + (long)pos * m;
+        const int *tl = q + (long)pos * m, *hd = e + (long)pos * m;
         int s = 0;
-        flow_row(m, b, px, e + (long)pos * m, d);
+        flow_row(m, b, px, hd, d);
         for (int i = 0; i < m; i++) if (d[i] + tl[i] > s) s = d[i] + tl[i];
-        if (s < bs) { bs = s; bp = pos; }
+        if (s < bs) { bs = s; bp = pos; bt = -1; }
+        else if (s == bs && F->tie) {
+            long t = flow_key(m, d, tl);
+            if (bt < 0) { flow_row(m, b, px, e + (long)bp * m, d); bt = flow_key(m, d, q + (long)bp * m); }
+            if (t < bt) { bt = t; bp = pos; }
+        }
         if (pos == keep) *kept = s;
     }
     P->work += 3L * (k + 1) * m;
@@ -152,7 +167,8 @@ static long flow_tmove(Perm *P, const int *seq, int at, int *to) {
     return bs < F->tot ? bs - F->tot : 0;
 }
 
-// the descent's move with don't-look bits: seq[at] to its best position in the whole sequence, the change in makespan.
+// the descent's move with don't-look bits: seq[at] to its best position in the whole sequence (ties as flow_scan's),
+// the change in makespan.
 // The whole sequence's heads and tails are kept while it is unchanged: without seq[at] the heads before it and the tails
 // after it are the same, so only the heads after and the tails before are recomputed: 2 n - 1 rows a move, not 3 n
 static long flow_move(Perm *P, const int *seq, int at, int *to) {
@@ -174,12 +190,19 @@ static long flow_move(Perm *P, const int *seq, int at, int *to) {
         flow_tail(m, b, p + (long)seq[j] * m, j + 1 == at ? Q + (long)(at + 1) * m : q + (long)(j + 1) * m, q + (long)j * m);
     const int *px = p + (long)x * m;
     int bp = 0, bs = 0x7fffffff, now = 0;
+    long bt = -1;
+    const int *bh = NULL, *bl = NULL;
     for (int pos = 0; pos < n; pos++) {
         const int *hd = pos <= at ? E + (long)pos * m : e + (long)pos * m, *tl = pos >= at ? Q + (long)(pos + 1) * m : q + (long)pos * m;
         int s = 0;
         flow_row(m, b, px, hd, d);
         for (int i = 0; i < m; i++) if (d[i] + tl[i] > s) s = d[i] + tl[i];
-        if (s < bs) { bs = s; bp = pos; }
+        if (s < bs) { bs = s; bp = pos; bt = -1; bh = hd; bl = tl; }
+        else if (s == bs && F->tie) {
+            long t = flow_key(m, d, tl);
+            if (bt < 0) { flow_row(m, b, px, bh, d); bt = flow_key(m, d, bl); }
+            if (t < bt) { bt = t; bp = pos; bh = hd; bl = tl; }
+        }
         if (pos == at) now = s;
     }
     P->work += (2L * n - 1) * m;
@@ -199,7 +222,7 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
     Perm *P = &F->P;
     perm_init(P, n, d, seed);
     P->pos = flow_best_pos; P->out = flow_out; P->cost = flow_cost;
-    F->m = m; F->p = p; F->blocking = blocking; F->sum = sum;
+    F->m = m; F->p = p; F->blocking = blocking; F->sum = sum; F->tie = !blocking && !sum;
     F->e = malloc(sizeof(int) * (n + 1) * m); F->q = malloc(sizeof(int) * (n + 1) * m); F->d = malloc(sizeof(int) * m);
     if (reach > 0 || sum) {
         P->move = sum ? flow_tmove : flow_move;

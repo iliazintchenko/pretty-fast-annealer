@@ -677,7 +677,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   and machines: an order decoded by list scheduling on `flowshop()`'s insertion kernel, each lane a walk on the shop
   and one on the shop read backwards.
 - `pfa.flowshop(p, *, num_steps, seed, cpu_limit, target, books)`: the makespan and job order of a permutation flow
-  shop, `p` n × m processing times. Insertion with Taillard's acceleration is the move and iterated greedy's
+  shop, `p` n × m processing times. Insertion with Taillard's acceleration is the move (don't-look bits; of equal
+  makespans the position least critical to the job, by the sum of the paths through it) and iterated greedy's
   destruction and construction the kick (an import); lanes and the fold of two orders run in the loop.
 - `pfa.bfsp(p, *, num_steps, seed, cpu_limit, target, books)`: the blocking flow shop's makespan and job order (no
   buffers: a job holds its machine until the next one is free): `flowshop()`'s driver with departure-time tables,

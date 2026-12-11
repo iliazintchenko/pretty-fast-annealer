@@ -8373,6 +8373,7 @@ class _Project:
 
 FLOW_D = 4              # jobs taken out by the destruction-construction kick (Ruiz and Stuetzle's d)
 FLOW_TP = 0.4           # the acceptance's temperature: FLOW_TP x the mean processing time / 10 (their T)
+FLOW_REACH = 10         # the descent with don't-look bits, a move clearing them within this many positions; 0 none
 FLOW_UNIT = 2e7         # counted work (cells of Taillard's tables) in the loop's nominal second, about 20 ms
 BFSP_D = 8              # bfsp(): jobs taken out by the kick
 BFSP_TP = 0.5           # bfsp(): the acceptance's temperature, as FLOW_TP's
@@ -8388,10 +8389,13 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
     The permutation flow shop: p an n x m array, p[j, i] >= 0 the integer processing time of job j on machine i; every
     machine takes the jobs in one order, each job visits machines 0 .. m - 1 in turn; the makespan is minimised.
     The state is a permutation. The native move is insertion with Taillard's acceleration (every position of one job in
-    O(n m)): the descent takes each job out and puts it back at its best position, in a random order, until a pass
-    gains nothing. The kick is iterated greedy's destruction and construction (Ruiz and Stuetzle 2007): FLOW_D jobs out
-    at random, put back one by one at their best positions, then the descent, accepted at the constant temperature
-    FLOW_TP. A walk starts from NEH and its descent. Each lane also holds the fold of its current
+    O(n m)) on the whole sequence's kept heads and tails (2 n - 1 rows a move): the descent moves a job to its best
+    position, in a random order, with don't-look bits (a job that gained nothing is skipped until a move lands within
+    FLOW_REACH positions; after a kick it looks first near the jobs put back). Of positions with equal makespans the one
+    with the least sum over machines of the longest paths through the job is taken (where it is least critical) in the
+    descent, the kick and NEH. The kick is iterated greedy's destruction and construction (Ruiz and Stuetzle 2007):
+    FLOW_D jobs out at random, put back one by one at their best positions, then the descent, accepted at the constant
+    temperature FLOW_TP. A walk starts from NEH and its descent. Each lane also holds the fold of its current
     permutation with the run's best: the jobs whose predecessor differs between the two come out and go back one by one
     at their best positions, then the descent and the same acceptance. Fresh walks (own seeds) open
     as lanes of the loop when the newest has gone as long without a fall as it took to reach its last one.
@@ -8496,7 +8500,7 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
 
     def lane(k):   # a walk of seed + k * 2^32: the kick move, and for flowshop() the fold move
         cf = ((BFSP_D, BFSP_TP, 1, BFSP_REACH) if blocking else (FT_D, FT_TP, 0, FT_REACH) if sum_ else
-              (FLOW_D, FLOW_TP, 0, 0))
+              (FLOW_D, FLOW_TP, 0, FLOW_REACH))
         h = _lib.pfa_flow_new(n, m, pf, int(seed) + (int(k) << 32), *cf, sum_)
         return _lane("flow", hs, owns, h, best, _perm_fold("flow") if plain else None,
                      _lib.pfa_flow_take if k == 0 else None)
