@@ -626,7 +626,7 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
       ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _I, _I, _D, _I]), ("deadline", [_V, _D, _I]),
-      ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], _L), ("flows", [_V, _i32, _i64, _I], _L))
+      ("follow", [_V, _V]), ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], _L), ("flows", [_V, _i32, _i64, _I], _L))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _D, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds, deadline; out: vmap, u, v, w, lists' offsets, lists, m
@@ -10132,8 +10132,6 @@ HP_ISWEEPS = 100        # annealing sweeps per try at the coarsest level
 HP_TRIES = 16           # annealed tries at the coarsest level of a fresh cycle (per bisection with HP_RB when no pool)
 HP_PAIR = 1             # a coarsening pass joins a vertex to: 1, the best neighbour not yet clustered (a level halves at most); 2, that, else the best cluster; 0, the best of all;
                         # 3, the best of all, one not yet clustered on ties (KaHyPar's)
-HP_FINEK = 4            # at 4 <= k <= this, KaHyPar's coarsening: HP_PAIRK, HP_PENK, a fresh cycle's levels within communities from the finest
-HP_PAIRK = 3
 HP_RB = 1               # 1: the coarsest by recursive bisection when k is a power of two; 0: tries at k
 HP_ISLACK = 0.1         # a try anneals with lmax raised by this share more, then is brought back under the levels' bound and descends by the cold move
 HP_B0 = 0.5             # a level's anneal runs from beta HP_B0 to HP_B1, in units of the level's mean net weight
@@ -10148,7 +10146,6 @@ HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the 
 HP_NLEVEL = 1           # 1: n-level uncoarsening (clusters split one at a time from the coarsest, a local search from the two halves
                         # after each split when either touches a cut net); 0: level by level, each annealed and descended
 HP_PEN = 1              # 1: a pair's rating is divided by the product of the weights; 0: not
-HP_PENK = 0             # (KaHyPar's preset: no penalty)
 HP_CAP = 0.0            # > 0: a cluster weighs at most lmax / HP_CAP (also under lmax k over the coarsest's size)
 HP_NIDLE = 20           # a split's local search ends after this many moves without a lower cost
 HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the cost
@@ -10165,13 +10162,13 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     The state is a block per vertex. Each net keeps a counter of its pins per block and the set of blocks it touches, so
     a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
     pairs with the not yet clustered neighbour of the highest rating (HP_PAIR), the sum over shared nets of
-    w(e) / (|e| - 1) over the weights' product; at 4 <= k <= HP_FINEK KaHyPar's: joins the cluster of the highest
-    rating, one not yet clustered on ties, the rating not divided; parallel nets merged) to about max(HP_CMIN, HP_T k)
-    vertices (at k >= 4 on the first lane's fresh cycles, once the levels reach 16 times that, the next pair only
-    within one of the input's Louvain communities, KaHyPar's community detection, given up past 15 % of the time left;
-    made again free when they end above 4 times it; at 4 <= k <= HP_FINEK within them from the finest until they
-    stall, free from there when above 4 times it; at k = 2 and with KaHyPar's levels that stall above twice that go
-    on, a vertex with no free neighbour joining its best cluster), partitions
+    w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices (at k >= 4
+    on the first lane's fresh cycles, once the levels reach 16 times that, the next pair only within one of the input's
+    Louvain communities, KaHyPar's community detection, given up past 15 % of the time left; made again free when they
+    end above 4 times it; where k (1 - their modularity) is at most 0.64, KaHyPar's coarsening, on every lane: within
+    them from the finest until they stall, free from there when above 4 times it, a vertex joining the cluster of the
+    highest rating, one not yet clustered on ties, the rating not divided; at k = 2 and with KaHyPar's levels that
+    stall above twice that go on, a vertex with no free neighbour joining its best cluster), partitions
     the coarsest by recursive bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_POOL
     rounds there of KaHyPar's flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search,
     greedy growing by the cost saved, the pins or the nets on the grown block, label propagation; otherwise and at k
@@ -10243,15 +10240,14 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     pin32 = np.ascontiguousarray((np.cumsum(live) - 1)[P[on]], dtype=np.int32)
     hs, owns = [], []
 
-    kah = 4 <= k <= HP_FINEK
-
     def lane(j):   # a walk of seed + j * 2^32: its cycles and the fold
         h = _lib.pfa_hp_new(hn, hm, eptr, pin32, hvw, hew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
                             HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK,
-                            HP_RB, HP_PAIRK if kah else HP_PAIR, HP_CMIN)
+                            HP_RB, HP_PAIR, HP_CMIN)
         _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), int(HP_POOL), -(-W // k))
-        _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PENK if kah else HP_PEN), float(HP_CAP),
-                           (1 + kah) * int(j == 0 and k >= 4))
+        _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP), int(j == 0 and k >= 4))
+        if j:
+            _lib.pfa_hp_follow(h, hs[0])
         _lib.pfa_hp_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(j == 0))
         hs.append(h); owns.append(np.inf)
         i = len(hs) - 1

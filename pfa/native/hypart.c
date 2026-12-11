@@ -4,9 +4,10 @@
 // saves a net where it is the last pin there, entering a block costs a net that does not touch it. By levels: clusters
 // of vertices joined by heavy nets (rating w(e) / (|e| - 1) over the weights' product), contracted with parallel nets
 // merged, until about max(cmin, t k) vertices (on a fresh cycle, once the levels reach HP_COMLV times that, clusters
-// only within one of the input's Louvain communities, KaHyPar's, unless those levels end above HP_COMEND times it; with
-// lcom 2 within them from the finest until they stall, then free when above HP_COMEND times it; at k = 2 and with
-// pair 3 levels that stall above HP_STALL times it go on with pairs else clusters); the coarsest partitioned by
+// only within one of the input's Louvain communities, KaHyPar's, unless those levels end above HP_COMEND times it; where
+// k (1 - their modularity) is at most HP_KAHQ, KaHyPar's coarsening: within them from the finest until they stall, then
+// free when above HP_COMEND times it, by KaHyPar's rating; at k = 2 and with KaHyPar's rating levels that stall above
+// HP_STALL times it go on with pairs else clusters); the coarsest partitioned by
 // recursive bisection, each bisection by the same levels on to about cmin vertices and KaHyPar's pool of flat starts
 // there (or by annealed tries at k); each
 // finer level annealed from its projection, the move log rolled back to the lowest feasible cost seen, or n-level:
@@ -53,6 +54,7 @@ typedef struct {
     int nlevel, nidle, pen; double cap;
     int *best; long bc;
     int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first)
+    int kah;   // KaHyPar's coarsening (chosen at the first fresh cycle)
     int *ord; long *conn; double *acc;
     int *logv, *logf; long logn, logcap;
     long cycles, vcycles, folds, fold_falls, vfalls;
@@ -67,6 +69,7 @@ typedef struct {
 #define HP_RESERVE 0.15  // the share of a cycle's time left to its finest level's restore, quench and flows
 #define HP_COMLV 16.0     // a fresh cycle's levels of at most this many times the coarsest's size: within communities
 #define HP_COMEND 4.0     // unless they end above this many times it
+#define HP_KAHQ 0.64      // KaHyPar's coarsening where k (1 - the communities' modularity) is at most this
 #define LOUVAIN_EPS 1e-4  // a Louvain pass raising the modularity by less ends its level
 #define LOUVAIN_SHARE 0.15  // Louvain's share of the time left: given up past it, or when its first pass
 #define LOUVAIN_PASS 4.0    // takes more than 1 / this of it
@@ -441,9 +444,10 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
 // communities of g's vertices by Louvain's modularity moves on its star expansion (a node per vertex and per net, a
 // net joined to each pin with weight w(e), or w(e) deg(pin) / |e| with deg): passes of single-node moves to the
 // neighbouring community of the largest modularity gain, in a random order, while a pass raises the modularity by
-// LOUVAIN_EPS (at most 32 passes); then each community contracted to a node, until a level moves nothing. Returns 0
-// when it gave up: at hp_quit or past end (CPU, 0: none), or when its first pass took over end's span / LOUVAIN_PASS.
-static int louvain(Hyp *H, const HG *g, int deg, int *com, double end) {
+// LOUVAIN_EPS (at most 32 passes); then each community contracted to a node, until a level moves nothing; their
+// modularity in q. Returns 0 when it gave up: at hp_quit or past end (CPU, 0: none), or when its first pass took over
+// end's span / LOUVAIN_PASS.
+static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q) {
     double t0 = end ? cpu_now() : 0;
     int lvl = 0;
     int n = g->n, m = g->m, N = n + m;
@@ -467,6 +471,7 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end) {
     int *id = malloc(sizeof(int) * N);
     double *k = malloc(sizeof(double) * N), *tot = malloc(sizeof(double) * N), *acc = calloc(N, sizeof(double));
     int quit = 0;
+    *q = 0;
     for (;;) {
         double M2 = 0;
         for (int i = 0; i < N; i++) {
@@ -505,6 +510,14 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end) {
             any |= moved > 0;
             if (end && !lvl && !pass && t0 + LOUVAIN_PASS * (cpu_now() - t0) > end) quit = 1;
             if (quit || 2 * dq < LOUVAIN_EPS * M2) break;
+        }
+        if (!any) {   // the communities are this level's nodes
+            double in = 0, kk = 0;
+            for (int i = 0; i < N; i++) {
+                kk += k[i] * k[i];
+                for (int j = xa[i]; j < xa[i + 1]; j++) if (ad[j] == i) in += wt[j];
+            }
+            *q = in / M2 - kk / (M2 * M2);
         }
         if (quit || !any) break;
         int C = 0;
@@ -1472,12 +1485,15 @@ static void drop(HG **lv, int **maps, int **grp, int L, int E) {
     for (int l = L; l < E; l++) free(maps[l]);
 }
 
-// the input's Louvain communities in H->com (NULL when Louvain gave up past LOUVAIN_SHARE of the time left)
-static void com_make(Hyp *H) {
-    double now = H->cpu_end ? cpu_now() : 0;
+// the input's Louvain communities in H->com, returns their modularity (NULL and -1 when Louvain gave up past
+// LOUVAIN_SHARE of the time left)
+static double com_make(Hyp *H) {
+    double now = H->cpu_end ? cpu_now() : 0, q;
     H->com = malloc(sizeof(int) * H->g0.n);
     double end = now ? now + LOUVAIN_SHARE * (H->cpu_end - now) : 0;
-    if (!louvain(H, &H->g0, (double)H->g0.m / H->g0.n < 0.75, H->com, end)) { free(H->com); H->com = NULL; }
+    if (louvain(H, &H->g0, (double)H->g0.m / H->g0.n < 0.75, H->com, end, &q)) return q;
+    free(H->com); H->com = NULL;
+    return -1;
 }
 
 // one cycle of levels; with a (and b) the clusters stay within the blocks of a (and of b), and the coarsest starts from
@@ -1496,19 +1512,17 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     long cmax = (long)ceil((double)H->lmax * k / goal);
     if (H->cap > 0 && cmax > (long)ceil(H->lmax / H->cap)) cmax = (long)ceil(H->lmax / H->cap);
     if (cmax < 1) cmax = 1;
-    int fresh = !a && H->lcom && H->g0.n > goal, fine = H->lcom == 2, stall;   // a fresh cycle: the fine levels free
-    if (fresh && fine) {   // unless fine: every level within the communities, on free from a far stall
-        if (!H->cycles) com_make(H);
-        if (H->com) {
-            grp[0] = malloc(sizeof(int) * H->g0.n);
-            memcpy(grp[0], H->com, sizeof(int) * H->g0.n);
-        }
+    int fresh = !a && H->lcom && H->g0.n > goal, stall;   // a fresh cycle: the fine levels free
+    if (fresh && !H->cycles && k * (1 - com_make(H)) <= HP_KAHQ) { H->kah = 1; H->pair = 3; H->pen = 0; }
+    int fine = fresh && H->kah;   // KaHyPar's: every level within the communities, on free from a far stall
+    if (fine) {
+        grp[0] = malloc(sizeof(int) * H->g0.n);
+        memcpy(grp[0], H->com, sizeof(int) * H->g0.n);
     }
     L = levels(H, lv, maps, grp, 0, fresh && !fine ? (long)(HP_COMLV * goal) : goal, cmax, 1, &stall);
-    if (fresh && fine && H->com && lv[L]->n > HP_COMEND * goal) L = levels(H, lv, maps, grp, L, goal, cmax, 0, &stall);
+    if (fine && lv[L]->n > HP_COMEND * goal) L = levels(H, lv, maps, grp, L, goal, cmax, 0, &stall);
     if (fresh && !fine && !stall && lv[L]->n > goal) {   // the coarse levels within the input's Louvain communities
         uint64_t r = H->rng;
-        if (!H->cycles) com_make(H);
         if (H->com) {
             grp[0] = malloc(sizeof(int) * H->g0.n);
             memcpy(grp[0], H->com, sizeof(int) * H->g0.n);
@@ -1517,16 +1531,13 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
                 com_up(H, lv[l], maps[l], lv[l + 1]->n, grp[l], grp[l + 1]);
             }
             int T = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
-            if (lv[T]->n > HP_COMEND * goal) {   // made again free from the random state before Louvain
+            if (lv[T]->n > HP_COMEND * goal) {   // made again free from the random state before them
                 drop(lv, maps, grp, L, T);
                 H->rng = r;
                 T = levels(H, lv, maps, grp, L, goal, cmax, 0, &stall);
             }
             L = T;
-        } else {
-            H->rng = r;
-            L = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
-        }
+        } else L = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
     }
     if ((k == 2 || H->pair == 3) && stall && lv[L]->n > HP_STALL * goal) {
         int pair = H->pair;
@@ -1713,13 +1724,19 @@ int pfa_hp_components(int n, int m, const int64_t *eptr, const int64_t *pins, in
 
 // n-level uncoarsening (on: clusters split one at a time, a local search after each; idle: its moves without a lower
 // cost); pen: a pair's rating divided by the product of the weights (1) or not (0); cap > 0: a cluster weighs at most
-// lmax / cap; lcom: a fresh cycle's coarse levels (2: every level) within the input's Louvain communities
+// lmax / cap; lcom: a fresh cycle's coarse levels within the input's Louvain communities (or KaHyPar's coarsening)
 // the deadline (process CPU, 0: none); need: the walk's first partition is made whole past it
 void pfa_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = cpu_end; ((Hyp *)h)->need = need; }
 
 void pfa_hp_nlevel(void *h, int on, int idle, int pen, double cap, int lcom) {
     Hyp *H = h;
     H->nlevel = on; H->nidle = idle; H->pen = pen; H->cap = cap; H->lcom = lcom;
+}
+
+// h's rating as h0's: KaHyPar's when h0 chose its coarsening
+void pfa_hp_follow(void *h, void *h0) {
+    Hyp *H = h;
+    if (((Hyp *)h0)->kah) { H->pair = 3; H->pen = 0; }
 }
 
 // part (in and out) refined by at most rounds rounds of flows over the block pairs while one lowers the cost, block b

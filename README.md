@@ -737,15 +737,16 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   hypergraph partitioning under the connectivity metric (λ − 1), k ≤ 64, every block within (1 + ε)⌈W/k⌉. A counter of
   pins per block on each net gives a move's gain in O(degree); a move re-prices only the pins of the nets where it
   leaves at most one pin in its old block or found at most one in its new (FM's critical nets); levels by heavy-net
-  clustering (at k ≥ 4 a fresh cycle's coarse levels within the input's Louvain communities, KaHyPar's; at k = 4 every
-  level, by KaHyPar's rating, on free past a far stall), the coarsest by recursive bisection (each bisection by the
-  same levels and KaHyPar's pool of flat starts: BFS, greedy growing, label propagation; at k ≤ 8 a fresh cycle
-  carries up to three coarsest partitions down the levels while their measured time fits, the lowest kept), each level
-  annealed then descended by the cold move; slack through the levels, restored at the finest; after each level a
-  minimum cut per pair of blocks on a region around their cut nets (weighted cover's Dinic), the most balanced of the
-  minimum cuts (KaHyPar-MF's); a V-cycle after a cycle that lowered the best, else a fresh cycle; the fold of two
-  partitions and lanes run in the loop. Connected components no heavier than a block's mean room (the heaviest
-  excepted) are left out of the search and placed last, each whole into the block with the most room, at no cost.
+  clustering (at k ≥ 4 a fresh cycle's coarse levels within the input's Louvain communities, KaHyPar's; where k(1 − Q)
+  ≤ 0.64 for their modularity Q every level, by KaHyPar's rating, on free past a far stall), the coarsest by recursive
+  bisection (each bisection by the same levels and KaHyPar's pool of flat starts: BFS, greedy growing, label
+  propagation; at k ≤ 8 a fresh cycle carries up to three coarsest partitions down the levels while their measured
+  time fits, the lowest kept), each level annealed then descended by the cold move; slack through the levels, restored
+  at the finest; after each level a minimum cut per pair of blocks on a region around their cut nets (weighted cover's
+  Dinic), the most balanced of the minimum cuts (KaHyPar-MF's); a V-cycle after a cycle that lowered the best, else a
+  fresh cycle; the fold of two partitions and lanes run in the loop. Connected components no heavier than a block's
+  mean room (the heaviest excepted) are left out of the search and placed last, each whole into the block with the
+  most room, at no cost.
 - `pfa.steiner(n, edges, weights, terminals, *, num_steps, seed, cpu_limit, target, books)`: the least Steiner tree's
   weight and edges. A reduction presolve, Mehlhorn's start, key-vertex elimination, key-path exchange and Steiner-node
   moves, in lanes under the loop with a fold that joins two trees. On a large tree a key-path exchange is made in
