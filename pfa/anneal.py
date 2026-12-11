@@ -175,6 +175,8 @@ _lib.pfa_anneal_sparse_swap.argtypes = [
     _f64_2d,  # F (updated in place)
 ] + _swap_args[11:]
 _lib.pfa_anneal_sparse_swap.restype = None
+_lib.pfa_swap_deadline.argtypes = [ctypes.c_double]   # the sparse exchange walk's process-CPU deadline (0: none)
+_lib.pfa_swap_deadline.restype = None
 # couplings, table, fields, n, q, two states as the value of each variable
 _lib.pfa_fold_swap.argtypes = [_f64_2d, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.pfa_fold_swap.restype = ctypes.c_double
@@ -774,7 +776,7 @@ def run(
     tabu_tenure * n flips after a spin flips, its dE is raised by tabu_lambda temperatures (a tabu).
 
     num_steps is the budget; the schedule is read from the problem. With counts or labels, cpu_limit > 0 also ends the
-    run after that many seconds of process CPU (read between restarts, the cold move's calls, or cycles by levels); such
+    run after that many seconds of process CPU (read between restarts, the cold move's calls, and by levels' pace); such
     a run depends on the machine, and cpu_limit given alone runs num_steps unbounded. A scan from a random start cools
     K slices of W sweeps per doubling of beta, recording at each doubling the share of the coupling weight
     (sum of |J| and |h| per spin) on spins that still move; it ends STILL doublings after that share falls
@@ -923,7 +925,7 @@ def run(
     if counts is not None:
         fields = np.zeros((n, q)) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
         return _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start,
-                         _end(cpu_limit, t0) if cpu_limit else None)
+                         t0 + cpu_limit if cpu_limit else 0.0)
     fields = np.zeros(couplings.shape[0]) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
     if sizes is not None:
         return _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure)
@@ -2881,9 +2883,11 @@ def _sparse_swap_is_faster(d, n, q, pairs):
     return (2 * d + 2) * (120e-9 * (q - 1) + 18e-9 * d) < 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
 
 
-def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, end=None):
-    """run() with counts, on validated input: the value of each variable. end(), when given, ends the run once true."""
+def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
+    """run() with counts, on validated input: the value of each variable. until > 0: the process CPU time at which the
+    run ends."""
     n = len(fields)
+    end = (lambda: time.process_time() >= until) if until else None
     if np.count_nonzero(counts) < 2:                            # one value: nothing moves
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
     A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
@@ -2892,7 +2896,11 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
                                                     not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs))   # its work: array steps
     more = (lambda problem, rng: _swap_cold_move(problem, rng, end)) if cold else None
     if RUN_LEVELS and more is None and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
-        return _levels(problem, num_steps, np.random.default_rng(seed), end=end).astype(np.int64)
+        _lib.pfa_swap_deadline(until)   # a slice of the levels' walks stops there
+        try:
+            return _levels(problem, num_steps, np.random.default_rng(seed), until=until).astype(np.int64)
+        finally:
+            _lib.pfa_swap_deadline(0.0)
     return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
                   start=None if start is None else start.astype(np.int32), end=end).astype(np.int64)
 
@@ -3075,15 +3083,16 @@ def _refine(problem, x, budget, rng, scale, beta_from):
     return _folded(problem.fold, states)[1]
 
 
-def _levels(problem, budget, rng, regions=True, end=None):
+def _levels(problem, budget, rng, regions=True, until=0.0):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
     until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
     (_solve) on LEVEL_SHARE of the cycle's budget (with regions, _bisected's state when lower), then level by level
     projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
     sizes. The cycles are independent; each cycle's state is folded into the best. With regions, the cycles take all but
-    REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). end(), when
-    given, is read after each cycle: once true the run ends there, without the regions. Returns the best state."""
+    REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). until > 0, a
+    process CPU time: a cycle begins only while half of one more at the cycles' mean CPU ends within the cycles' share
+    of the time to it (all of it without regions), and the regions run to it. Returns the best state."""
     top, regions = regions, regions and REGION_SHARE > 0
     work = int(budget * (1.0 - REGION_SHARE)) if regions else budget
     cycles = max(1, work // (LEVEL_CYCLE * problem.n))
@@ -3093,7 +3102,12 @@ def _levels(problem, budget, rng, regions=True, end=None):
     root = _slacked(problem, LEVEL_SLACK) if LEVEL_SLACK > 0 else problem
     dense = top and _count(problem.A) >= LEVEL_DENSE * problem.n
     floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
-    for _ in range(cycles):
+    begun = time.process_time()
+    stop = begun + (until - begun) * (1.0 - REGION_SHARE if regions else 1.0)
+    for done in range(cycles):
+        if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
+            cycles = done
+            break
         levels, maps = [root], []
         while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor:
             coarse, pairs, singles, values = _coarse(levels[-1], rng)
@@ -3127,10 +3141,9 @@ def _levels(problem, budget, rng, regions=True, end=None):
             best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
             if LEVEL_RING:
                 best = _cycled_seq(problem, best) if LEVEL_RING == 2 else _cycled(problem, best)
-        if end is not None and end():
-            return best
     if regions:
-        best = _regioned(problem, best, budget - cycles * cycle, rng)
+        pace = (time.process_time() - begun, cycles * cycle)   # the cycles' CPU and steps
+        best = _regioned(problem, best, budget - cycles * cycle, rng, until, pace)
     return best
 
 
@@ -3202,18 +3215,21 @@ REGION_BAND = 0.25   # a region: this share of its values' variables, those near
 REGION_VALUES = 8    # the most values in a region
 
 
-def _regioned(problem, x, budget, rng):
+def _regioned(problem, x, budget, rng, until=0.0, pace=(0.0, 1)):
     """x lowered by regions solved as problems of their own: a value drawn by the weight of its couplings to other
     values, with the REGION_VALUES - 1 values it couples to most; the REGION_BAND share of their variables nearest
     the cuts among them (breadth first) solved by levels on REGION_STEPS steps a variable, the others fixed into the
-    fields, the region's counts kept. The solve's state is spliced into x when its energy is no higher. Returns the
-    state."""
+    fields, the region's counts kept. The solve's state is spliced into x when its energy is no higher. until > 0, a
+    process CPU time: a region's steps are cut to what the CPU left buys at the regions' mean CPU a step (before the
+    first, pace: the cycles' CPU and steps), and none begins under one cycle of its levels. Returns the state."""
     from scipy.sparse import csr_matrix
     A = csr_matrix(problem.A)
     W = abs(A)   # the coupling weights: values are drawn and regions grown by them
     q, T = problem.q, problem.table
     row = np.repeat(np.arange(problem.n), np.diff(W.indptr))
     F = problem.fields_of(x)[0]
+    spent, made = pace
+    ran = False
     while budget > 0:
         C = np.zeros((q, q))
         np.add.at(C, (x[row], x[W.indices]), W.data)
@@ -3242,9 +3258,12 @@ def _regioned(problem, x, budget, rng):
                 seen[front] = True
             R = np.sort(np.concatenate(order)[:cap])
         steps = REGION_STEPS * len(R)
-        if len(R) < 4 or steps > budget:
+        if until:
+            steps = min(steps, int((until - time.process_time()) * made / max(spent, 1e-9)))
+        if len(R) < 4 or steps > budget or steps < LEVEL_CYCLE * len(R):
             break
         budget -= steps
+        begun = time.process_time()
         A_R = _sub(A, R, R).tocsr()
         F_R = np.ascontiguousarray(F[np.ix_(R, vals)] - A_R @ T[x[R]][:, vals])
         y0 = index[x[R]].astype(np.int32)
@@ -3253,11 +3272,16 @@ def _regioned(problem, x, budget, rng):
         held = sub.counts[sub.counts > 0]
         if len(held) < 2:
             continue
-        y = _levels(sub, steps, rng, regions=False) if held.min() >= 2 * LEVEL_MIN else _solve(sub, steps, rng)
+        if held.min() >= 2 * LEVEL_MIN:
+            y = _levels(sub, steps, rng, regions=False, until=until)
+        else:
+            y = _solve(sub, steps, rng, end=(lambda: time.process_time() >= until) if until else None)
         if sub.fields_of(y)[1] <= sub.fields_of(y0)[1]:
             x = x.copy()
             x[R] = vals[y]
             F = problem.fields_of(x)[0]
+        spent, made = (spent if ran else 0.0) + time.process_time() - begun, (made if ran else 0) + steps
+        ran = True
     return x
 
 

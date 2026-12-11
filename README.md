@@ -544,7 +544,9 @@ returns the lowest state found: ±1 spins (int8), or with `sizes`, `counts` or `
 - `start` (`None`): a state to begin from, in `run()`'s output form, not with `sizes`; the result is never above it.
 - `labels` (`None`) and `factors` (`None`): labels with low-rank terms (see Algorithm).
 - `cpu_limit` (0): with `counts` or `labels`, seconds of process CPU after which the run ends (with `counts` read
-  after each restart, and within the exchanges' cold move after every 2^25 entries it reads).
+  after each restart, and within the exchanges' cold move after every 2^25 entries it reads; by levels a cycle begins
+  only while one more fits the cycles' share of the time, the regions' solves are cut to the time left, and a slice
+  of the sparse exchange walk stops at the limit).
 
 `pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the
 variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(x, groups)` converts back.

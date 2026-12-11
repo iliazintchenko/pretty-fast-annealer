@@ -25,6 +25,8 @@
 //   - A step gives new x to the leaves of the exchanged variables and of their neighbours (one exponential each), to
 //     the coupled pairs of those variables, and to the blocks of the classes touched.
 
+#include "common.c"
+
 typedef struct { Sums s; double *mx[SUMS_LEVELS]; long cnt[SUMS_LEVELS]; } Tree;   // sums, and maxima of the x's
 
 static inline double max8(const double *m) {
@@ -112,6 +114,8 @@ typedef struct {
     int *bmark, *blist, nblist;             // the same for blocks
     int *pmark;                             // the same for pairs
     int *nmark, ntick; double *scratch;     // for the enumeration of a block
+    double *rweight, rtotal; int rblk;      // the enumeration's weights of r and their sum for block rblk (-1: none),
+                                            // kept while the state and the weights hold (within one draw)
 } SS;
 
 static inline int ss_cls(const SS *S, int a, int b) { return b * (S->q - 1) + (a < b ? a : a - 1); }
@@ -193,7 +197,7 @@ static inline void ss_block(SS *S, int blk) {
 // All weights at beta, from the x's.
 static void ss_rebuild(SS *S, double beta) {
     const int q = S->q, P = S->P;
-    S->beta0 = beta; S->rejected = 0;
+    S->beta0 = beta; S->rejected = 0; S->rblk = -1;
     for (int c = 0; c < q * (q - 1); c++) {
         double m = -__builtin_inf();
         for (long k = (long)c * P; k < (long)(c + 1) * P; k++) if (S->L.s.x[k] > m) m = S->L.s.x[k];
@@ -248,20 +252,24 @@ static int ss_block_pair(SS *S, int blk, uint64_t *rng, int *r_out, int *s_out, 
         return 1;
     }
     // enumeration: r by w_r(b) times the weight of the variables at b it is not coupled to, then s among those
-    double tot = 0.0;
-    for (int t = 0; t < S->count[a]; t++) {
-        const int r = S->pos[S->start[a] + t];
-        double coupled = 0.0;
-        for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++)
-            if (S->x[S->idx[e]] == b) coupled += S->L.s.w[0][ss_leaf(S, S->idx[e], a)];
-        double rest = Zba - coupled;
-        if (rest < 0.0) rest = 0.0;
-        tot += S->scratch[t] = S->L.s.w[0][ss_leaf(S, r, b)] * rest;
+    if (S->rblk != blk) {
+        double tot = 0.0;
+        for (int t = 0; t < S->count[a]; t++) {
+            const int r = S->pos[S->start[a] + t];
+            double coupled = 0.0;
+            for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++)
+                if (S->x[S->idx[e]] == b) coupled += S->L.s.w[0][ss_leaf(S, S->idx[e], a)];
+            double rest = Zba - coupled;
+            if (rest < 0.0) rest = 0.0;
+            tot += S->rweight[t] = S->L.s.w[0][ss_leaf(S, r, b)] * rest;
+        }
+        S->rtotal = tot; S->rblk = blk;
     }
+    double tot = S->rtotal;
     if (!(tot > 0.0)) return 0;
     double u = sums_uniform(rng) * tot;
     int tr = S->count[a] - 1;
-    for (int t = 0; t < S->count[a]; t++) { if (u < S->scratch[t]) { tr = t; break; } u -= S->scratch[t]; }
+    for (int t = 0; t < S->count[a]; t++) { if (u < S->rweight[t]) { tr = t; break; } u -= S->rweight[t]; }
     const int r = S->pos[S->start[a] + tr];
     S->ntick++;
     for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++) S->nmark[S->idx[e]] = S->ntick;
@@ -281,6 +289,7 @@ static int ss_block_pair(SS *S, int blk, uint64_t *rng, int *r_out, int *s_out, 
 
 // A pair drawn with probability proportional to exp(beta x): the variables *r_out, *s_out.
 static void ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
+    S->rblk = -1;   // the state changed since the last draw
     for (;;) {
         double WK = tree_total(&S->K), WC = tree_total(&S->C), W = WK + WC;
         if (S->rejected * (S->L.s.top + 2) >= S->leaves || !(W > 0.0 && W < __builtin_inf())) {
@@ -305,6 +314,10 @@ static void ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
     }
 }
 
+static double ss_cpu_end;   // the process CPU time past which a walk stops, read every 256 steps (0: none)
+
+void pfa_swap_deadline(double cpu_end) { ss_cpu_end = cpu_end; }
+
 static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps, double beta_start, double beta_max,
                              double *E_io, double *best_io, int *best_pos, double *late_io, int *late_pos,
                              double *marks, uint64_t seed, double lambda) {
@@ -317,7 +330,9 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
         if (nmoved > n) __builtin_memcpy(best_pos, S->pos, sizeof(int) * n); \
         else for (long i = 0; i < nmoved; i++) best_pos[moved[i]] = S->pos[moved[i]]; \
         nmoved = 0; at_best = 0; }
-    for (long step = 0; step < nsteps; step++) {
+    long step = 0;
+    for (; step < nsteps; step++) {
+        if (ss_cpu_end > 0 && step % 256 == 255 && cpu_now() >= ss_cpu_end) break;
         if (step == 3 * nsteps / 4) marks[1] = best;   // the half's lowest at three quarters
         if (step == nsteps / 2) {   // the second half starts: its lowest state so far is the current one
             marks[0] = E;   // the energy at the half
@@ -361,6 +376,7 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
     }
     if (at_best) KEEP_BEST
 #undef KEEP_BEST
+    if (step <= nsteps / 2) { *best_io = best; best = __builtin_inf(); }   // stopped in the first half: no second
     *E_io = E; *late_io = best;
 }
 
@@ -380,7 +396,7 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
     S.Fcur = malloc(sizeof(double) * n); S.tab = calloc((long)n * q, sizeof(double));
     S.kappa = malloc(sizeof(double) * (long)q * q);
     S.mark = calloc(n, sizeof(int)); S.list = malloc(sizeof(int) * n);
-    S.nmark = calloc(n, sizeof(int)); S.scratch = malloc(sizeof(double) * n);
+    S.nmark = calloc(n, sizeof(int)); S.scratch = malloc(sizeof(double) * n); S.rweight = malloc(sizeof(double) * n);
     for (int t = 0; t < n; t++) { S.count[val_pos[t]]++; S.at[pos[t]] = t; S.x[pos[t]] = val_pos[t]; }
     for (int t = n - 1; t >= 0; t--) S.start[val_pos[t]] = t;
     int cmax = 0;
@@ -415,6 +431,7 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
     tabu_free(&tb);
     tree_free(&S.L); tree_free(&S.K); tree_free(&S.C);
     free(S.start); free(S.count); free(S.at); free(S.x); free(S.Fcur); free(S.tab); free(S.kappa); free(S.mark);
+    free(S.rweight);
     free(S.list); free(S.nmark); free(S.scratch); free(S.ba); free(S.bb); free(S.fac); free(S.S); free(S.bmark);
     free(S.blist); free(S.x0c); free(S.fterm); free(S.fblk); free(S.pmark); free(out); free(moved);
 }
