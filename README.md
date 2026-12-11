@@ -465,11 +465,14 @@ of an exactly-one or at-most-one row of binaries bounded as one group, sides and
 dropped, singleton rows to bounds, coefficient tightening on one-sided rows, fixed and dual-fixed columns removed,
 parallel rows merged; an import of method; points carried back), then a bounded dual simplex on a sparse LU of the
 basis (product-form updates, dual steepest edge), each node warm from the basis the last one left, bound propagation
-over the rows (with the same groups) and the cost cutoff at every node, pseudocost branching, plunges with the other
-child on a best-bound heap. It runs past `BINARY_LPTREE` of the run while its last point came in the first half of its
-time, at most `BINARY_LPTREE_CAP`; exhausted, it ends the run with its optimum; else, when it holds a point,
-`BINARY_RENS` of what it leaves goes to RENS below that point (the integers integral at the root LP's point fixed with
-propagation, the program under them presolved and searched, under half of them each time it is searched through; an
+over the rows (with the same groups) and the cost cutoff at every node, pseudocost branching (in a tree given no
+point, reliability branching from its first point on: the candidates of too few samples strong-branched by both
+children's LPs for a few dual simplex pivots from the node's basis, the product of the gains, in at most a tenth of
+the tree's work; SCIP's, an import), plunges with the other child on a best-bound heap. It runs past `BINARY_LPTREE`
+of the run while its last point came in the first half of its time, at most `BINARY_LPTREE_CAP`; exhausted, it ends
+the run with its optimum; else, when it holds a point, `BINARY_RENS` of what it leaves goes to RENS below that point
+(the integers integral at the root LP's point fixed with propagation, the program under them presolved and searched,
+under half of them each time it is searched through; an
 import), and the walk follows. The walk ends at 1 - `BINARY_RINS` of the run once it holds a point; the rest goes to
 rounds of the tree below the better point with the integers it shares with the root LP fixed (RINS's neighbourhood, an
 import), each fixed with a probability that falls after a round searched through and rises after one that runs out
