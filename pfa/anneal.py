@@ -10556,7 +10556,7 @@ def _take(p, c, rest, put):
     return rest
 
 
-def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
+def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
     """Gilmore and Gomory's LP by column generation: rows the sizes sz (ascending, demands d), columns the patterns
     (counts that fit a bin). Its dual (a price per size, every pattern priced at most 1, the demands' price maximised)
     is solved by a simplex on a dictionary over the prices: from the slack basis of the singletons and first fit
@@ -10583,14 +10583,18 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     gives way to the next drawn (node.give_way); there the dive's step and the tree's children are the LP's patterns
     (most used first, at most BIN_DIVE_TRY) holding the size above C / 2 whose bin's gap has the fewest exact
     completions by the sizes up to C / 2 left (subsets summing to it, counted over the loads): the exact cover's most
-    constrained first, as the gaps with many completions, filled first, spend the small sizes the others need. At most
+    constrained first, as the gaps with many completions, filled first, spend the small sizes the others need. With
+    BIN_LP_STEEP sizes or more, once the dive's rest holds at most half the sizes, the rest is handed to a fresh LP and
+    dive on the sizes it holds (this function on them, its steepest edge and redive as here: like), whose bins end the
+    dive (a pivot runs over the whole dictionary, most of whose rows and columns the rest no longer needs). At most
     `rounds` pricing rounds in all and, with stop, until that process time (the dive of a root LP solved by then until end instead). Bins are kept as (pattern, count); out(bins)
     -> (bins used, the state) completes a dive's bins (the rest by first fit decreasing). once: first fit decreasing's
     distinct patterns enter the dictionary once each (else one row a bin). end: the process time at which a tree node's
-    solve stops (None: none). node.prices(until): the root LP solved on toward its optimum (on a copy of its dictionary
-    as it stood before the dive) until that process time, its prices divided by the most a pattern is worth at them
-    (Farley's: no pattern prices above 1), or None when its simplex gave up. Returns (Farley's lower bound, the dive's
-    (bins, state), the tree's node, the LP's work; None for the last three when the knapsack table would be too large)."""
+    solve stops (None: none). like: (steep, redive) given instead of read from the sizes. node.prices(until): the root
+    LP solved on toward its optimum (on a copy of its dictionary as it stood before the dive) until that process time,
+    its prices divided by the most a pattern is worth at them (Farley's: no pattern prices above 1), or None when its
+    simplex gave up. Returns (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work; None for
+    the last three when the knapsack table would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
     if (C + 1) * m > 5e7: return float(sz @ d) / C, None, None, None
@@ -10638,8 +10642,8 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     primal = lambda: simplex(_lib.pfa_lp_primal)
     dual = lambda: simplex(_lib.pfa_lp_dual, int(cold[0]))
     exact = int(sz @ d) % C == 0
-    steep = m >= BIN_LP_STEEP or exact
-    redive = exact and m >= BIN_LP_STEEP
+    steep, redive = like or (m >= BIN_LP_STEEP or exact, exact and m >= BIN_LP_STEEP)
+    shrink = like is not None or m >= BIN_LP_STEEP
     cold = [steep]   # the LP and its dive (dual steepest edge, smoothed pricing); False in the tree's nodes
 
     def ffd(dem):   # first fit decreasing's bins of the demands, a row each (once: each distinct pattern once)
@@ -10768,6 +10772,15 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     dive_ok = ok
     if ok and not late(): lim[0] = end   # a root solved in time: its dive runs on to the end
     while res.any() and left[0] > 0 and not late():
+        if shrink and 2 * np.count_nonzero(res) <= m:   # the rest by a fresh LP and dive on the sizes it holds
+            on = np.flatnonzero(res)
+            _, sub, _, w = _bin_lp(sz[on], res[on], C, left[0], lim[0], int(rng.integers(2**62)), lambda f: f, once,
+                                   lim[0], (steep, redive))
+            work[0] += w()
+            for a, c in sub:
+                b = np.zeros(m, dtype=np.int64); b[on] = a
+                fixed.append((b, c)); res = res - c * b
+            break
         if not dive_ok:   # the dictionary afresh on the rest, the patterns the LP used as seeds
             x = used()
             seeds = [np.minimum(st["pats"][r], res) for r in np.flatnonzero(x > 1e-6)]
@@ -10895,7 +10908,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     BIN_LP_CPU of it; the dive of a root LP solved by then runs on to the end): the dive's packing is the run's
     first best, which the walks' folds take. When the dive is above the goal, the root LP is solved on toward its
     optimum and _bin_cover packs at the goal from the patterns whose reduced cost fits the gap (both within
-    BIN_COVER of cpu_limit); a cover found is the first best. The first lane also holds, ahead of its walk (which
+    BIN_COVER of cpu_limit and the run's end); a cover found is the first best. The first lane also holds, ahead of its walk (which
     first runs BIN_WALK_FIRST of a nominal second before the loop), a tree over the dives (_lp_tree): a node's
     children fix the LP's whole patterns together, else one bin of one of its BIN_DIVE_TRY most used; a node whose
     rest first fit decreasing packs at its bound is a leaf; a node is pruned once its fixed bins plus its rest's LP
@@ -10961,7 +10974,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     if dive is not None: dive = dive[1]
     if target is None: goal = float(max(bound, int(np.ceil(lp - 1e-6))))
     if node is not None and np.ceil(lp - 1e-6) <= goal < dive.max() + 1:   # a cover of the goal's patterns
-        until = time.process_time() + BIN_COVER * cpu_limit if cpu_limit > 0 else None
+        until = min(time.process_time() + BIN_COVER * cpu_limit, t0 + cpu_limit) if cpu_limit > 0 else None
         pi = node.prices(until)
         cover = None if pi is None else _bin_cover(sz, d, C, pi, int(goal), until)
         if cover is not None: dive = pack(cover)[1]
