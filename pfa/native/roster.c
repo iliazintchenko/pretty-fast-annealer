@@ -9,8 +9,8 @@
 // one of her assignments moved to a day she is off (her total kept); the swap of a block of days between two nurses
 // (cover unchanged), annealed in cycles (timetabling.c's walk); the fold copies a drawn half of the rows of another
 // roster at the start of a cycle. The first walk, after a short slice, goes on from a column-generation master over
-// its best, solved by branch-and-price on the whole horizon or dived on a rolling horizon when the whole does not fit
-// (pfa_ro_cg); the run's best at the end, large neighbourhoods of it re-solved by branch-and-price (pfa_ro_lns).
+// its best, solved by branch-and-price on the whole horizon or, when the whole does not fit, on a rolling horizon's
+// windows (dived when it takes over from a whole horizon's root that left no room) (pfa_ro_cg); the run's best at the end, large neighbourhoods of it re-solved by branch-and-price (pfa_ro_lns).
 // pfa_ro_*().
 #include <stdlib.h>
 #include <string.h>
@@ -195,34 +195,36 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 
 // The master of the branch-and-price schedulers, dived as the walk's start, on a rolling horizon: each window of days
 // [a, e) has an LP with one convexity row per nurse and one row per (day, shift, skill) of the window with positive
-// optimum cover, its shortfall taken by two slack columns (down to the minimum at the cover weight, below it at RO_CGM
-// times more); columns are one nurse's days of the window at her own soft cost, priced by an exact shortest path over
-// them under the master's duals (smoothed toward the best Lagrangian bound's, RO_CGA), started from the state the days
-// before a leave her (her runs, assignments and worked weekends) and ended by her walk's best days after e (their cost
-// from each run state, her totals counting them). The LP is mipt.c's bounded dual simplex, rebuilt each
-// round with the new columns appended and the last basis kept. The whole horizon's root, where the dual simplex's is
-// expected not to fit, solves its LP instead by the interior point method of ipm.c (the master's ~35 degenerate
-// simplex pivots a column avoided), each round to a relative gap of (z - Lb) / (RO_IPD |z|) at most RO_IPE, tightened
-// by RO_IPD when no column prices in; each free nurse priced at both the smoothed and the interior duals; at the root's
-// end the gap closed to RO_IPX, a crossover (ip_basis) starts the dual simplex the branching goes on with, and the
-// nonbasic columns of reduced cost above RO_IPP leave. Once no column prices in, the dive: the nurses whose
-// largest column is whole and, of the rest, the one whose largest is closest to whole are fixed to it, the others
-// re-priced for up to RO_CGR rounds, until every nurse is fixed; the window's first C days are kept (all of it at the
-// last), the next window starting after them with RO_CGH days more. The kept rows become the walk's state. The whole
-// horizon (C = D), and a window holding some nurses fixed (their first column at 1, so their cover counts), are solved
-// by branch-and-price instead of the dive: depth first, branching on the (nurse, day, class) of largest fractional
-// value (that class only, then every other), the paths and the columns kept to each nurse's allowed codes, a node's
-// pricing up to RO_BPR rounds and the node ended once its Lagrangian bound reaches the best less RO_BPD. On the whole
-// horizon a node branches on the (nurse, day, code) instead when every class is whole, and fixes in the same node, with
-// no other side, every other fractional one of value at least RO_BPB or among the largest 1 / RO_BPF of them, none
-// below RO_BPL; there the branch-and-price may take RO_BPX times its share until its first leaf, its nodes past the
-// share also fixing each free nurse whose largest column is whole to it (pricing her no more); a root whose measured
-// work and the gate's whole expected work (pfa_ro_cgwork, about the dive's on the interior point's root) pass that
-// cap keeps nothing. Where the root is the interior point's, a node after a branching of at least RO_IPK
-// restrictions per nurse is priced by it too (cold at the node, warm across its rounds, the tolerance as at the
-// root), its values closed to RO_IPMIN branched on with no simplex (the closed fixes at RO_BPB only: those values are
-// fractional nearly everywhere), its own columns of value at most RO_IPS dropped; the simplex goes on from its last
-// basis at the next node, or at once where those values look whole.
+// optimum cover, its shortfall taken by two slack columns (down to the minimum at the cover weight, below it at
+// RO_CGM times more); columns are one nurse's days of the window at her own soft cost, priced by an exact shortest
+// path over them under the master's duals (smoothed toward the best Lagrangian bound's, RO_CGA), started from the
+// state the days before a leave her (her runs, assignments and worked weekends) and ended by her walk's best days
+// after e (their cost from each run state, her totals counting them). The LP is mipt.c's bounded dual simplex,
+// rebuilt each round with the new columns appended and the last basis kept. The whole horizon's root, where the dual
+// simplex's is expected not to fit, solves its LP instead by the interior point method of ipm.c (the master's ~35
+// degenerate simplex pivots a column avoided), each round to a relative gap of (z - Lb) / (RO_IPD |z|) at most
+// RO_IPE, tightened by RO_IPD when no column prices in; each free nurse priced at both the smoothed and the interior
+// duals; at the root's end the gap closed to RO_IPX, a crossover (ip_basis) starts the dual simplex the branching
+// goes on with, and the nonbasic columns of reduced cost above RO_IPP leave. Once no column prices in, the dive: the
+// nurses whose largest column is whole and, of the rest, the one whose largest is closest to whole are fixed to it,
+// the others re-priced for up to RO_CGR rounds, until every nurse is fixed; the window's first C days are kept (all
+// of it at the last), the next window starting after them with RO_CGH days more. The kept rows become the walk's
+// state. The whole horizon (C = D), a window where asked (bp), and a window holding some nurses fixed (their first
+// column at 1, so their cover counts), are solved by branch-and-price instead of the dive, a window's best roster
+// then giving its kept days (a window with none keeping the walk's): depth first, branching on the (nurse, day,
+// class) of largest fractional value (that class only, then every other), the paths and the columns kept to each
+// nurse's allowed codes, a node's pricing up to RO_BPR rounds and the node ended once its Lagrangian bound reaches
+// the best less RO_BPD. With no nurse fixed (the whole horizon, a window where asked) a node branches on the (nurse,
+// day, code) instead when every class is whole, and fixes in the same node, with no other side, every other
+// fractional one of value at least RO_BPB or among the largest 1 / RO_BPF of them, none below RO_BPL; there the
+// branch-and-price may take RO_BPX times its share until its first leaf, its nodes past the share also fixing each
+// free nurse whose largest column is whole to it (pricing her no more); a whole horizon's root whose measured work
+// and the gate's whole expected work (pfa_ro_cgwork, about the dive's on the interior point's root) pass that cap
+// keeps nothing. Where the root is the interior point's, a node after a branching of at least RO_IPK restrictions per
+// nurse is priced by it too (cold at the node, warm across its rounds, the tolerance as at the root), its values
+// closed to RO_IPMIN branched on with no simplex (the closed fixes at RO_BPB only: those values are fractional nearly
+// everywhere), its own columns of value at most RO_IPS dropped; the simplex goes on from its last basis at the next
+// node, or at once where those values look whole.
 #define RO_CGM 100
 #define RO_CGA 0.8
 #define RO_CGR 3
@@ -821,7 +823,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
             G->nc = k; zi = IP->pobj;
             ip_free(IP); IP = NULL;
         }
-        if (root && bp && !fr && RO_CG_USED + pfa_ro_cgwork(S, D) * (int64_t)RO_CGOPS > RO_BPX * lim0) { kept = 0; break; }
+        if (root && bp && !fr && e - a == D && RO_CG_USED + pfa_ro_cgwork(S, D) * (int64_t)RO_CGOPS > RO_BPX * lim0) { kept = 0; break; }
         Mt *L = G->T->L;
         root = 0;
         // each free nurse's largest column; the whole ones fixed and, of the rest, the one closest to whole (the
@@ -849,13 +851,13 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                 if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = G->fix[n] >= 0 ? G->fix[n] : top[n]; cut = zl - RO_BPD; found = 1; limw = lim0; }
                 prune = 1;
             }
-            int sp0 = sp, cf = 0;   // on the whole horizon past the share, each free nurse whose largest column is whole fixed to it
+            int sp0 = sp, cf = 0;   // with no nurse fixed, past the share, each free nurse whose largest column is whole fixed to it
             if (!fr && !prune && RO_CG_USED >= lim0) for (int n = 0; n < N; n++) if (G->fix[n] < 0 && val[n] > 1 - 1e-6) {
                 int64_t *t = stk[sp++];
                 t[0] = n; t[1] = -1; t[4] = 1;
                 G->fix[n] = top[n]; cf = 1;
             }
-            // the (nurse, day, class) of largest fractional value; on the whole horizon, when every class is whole, the
+            // the (nurse, day, class) of largest fractional value; with no nurse fixed, when every class is whole, the
             // (nurse, day, code)
             int Q = P;
             for (int lv = 0; lv < (fr ? 1 : 2) && !prune && bn < 0; lv++) {
@@ -874,7 +876,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
             }
             nch = 0;
             if (bn >= 0) nch = ro_bp_push(G, stk, &sp, chl, 0, bn, a + bi / Q, ro_bp_mask(S, Q, bi % Q), 0);
-            if (bn >= 0 && !fr) {   // on the whole horizon, closed: every other fractional one of at least RO_BPB or among
+            if (bn >= 0 && !fr) {   // with no nurse fixed, closed: every other fractional one of at least RO_BPB or among
                                     // the largest 1 / RO_BPF of them, none below RO_BPL (on the interior point's values,
                                     // fractional nearly everywhere, RO_BPB only)
                 int nf = 0;
@@ -933,10 +935,10 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
     return kept;
 }
 
-// the column generation and its dive over windows keeping C days each (C = D: its branch-and-price), within `left` of
-// the walk's work (each window an equal share of what is left); the walk's state becomes its roster; 0 when the whole
+// the column generation and its dive over windows keeping C days each (C = D or bp: its branch-and-price), within
+// `left` of the walk's work (each window an equal share of what is left); the walk's state becomes its roster; 0 when the whole
 // horizon's root left no room for its dive (nothing kept)
-int pfa_ro_cg(void *h, long left, int C) {
+int pfa_ro_cg(void *h, long left, int C, int bp) {
     RO *S = h;
     int N = S->N, D = S->D, Lw = C + RO_CGH < D ? C + RO_CGH : D;
     ro_restore(S);
@@ -948,7 +950,7 @@ int pfa_ro_cg(void *h, long left, int C) {
     for (int a = 0; a < D; a += C) {
         int e = a + Lw < D ? a + Lw : D, nw = 1;
         for (int b = a + C; b + Lw - C < D; b += C) nw++;   // windows from this one on
-        kept = ro_cg_win(G, X, a, e, NULL, C == D, G->ops + (lim - G->ops) / nw);
+        kept = ro_cg_win(G, X, a, e, NULL, C == D || bp, G->ops + (lim - G->ops) / nw);
         int b = e == D ? D : a + C;
         for (int n = 0; n < N; n++) if (G->fix[n] >= 0) memcpy(X + (long)n * D + a, G->cx + (long)G->fix[n] * D + a, sizeof(int) * (b - a));
         if (b == D) break;
