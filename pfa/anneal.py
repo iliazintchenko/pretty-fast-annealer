@@ -11649,8 +11649,9 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     a column-generation master (a convexity row per nurse, a row per positive optimum cover with its shortfall priced,
     whole rows priced by an exact shortest path under the duals; where the dual simplex's root would not fit, the root
     LP by an interior point method and a crossover) solved by branch-and-price (depth first on (nurse, day, shift)
-    assignments, each node also fixing the fractional assignments nearest whole in a batch, re-priced at every node),
-    and goes on from its best roster.
+    assignments, each node also fixing the fractional assignments nearest whole in a batch, re-priced at every node; up
+    to twice that share until its first roster, its nodes past the share also fixing the nurses whose column is
+    whole), and goes on from its best roster.
     When the whole horizon's does not fit, a rolling horizon's may (its largest window's work fitting), after RO_CGCAT
     of the budget: windows of RO_CGC days and 7 more, each priced from the state the days kept before leave her and
     ended by the walk's best days after it, its dive (each step fixes the nurses whose largest column is whole and the
