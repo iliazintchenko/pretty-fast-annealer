@@ -583,7 +583,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   cover is the partial form; one nurse's change of 1-4 days, the move of one of her assignments to a day she is off
   and block swaps between two nurses annealed under the loop; when its expected work from the size fits its share of
   the budget, the first walk goes on from a column-generation master (whole rows priced by an exact shortest path,
-  the LP by mipt.c's dual simplex) solved by branch-and-price on assignments with batch fixing (dived on a rolling
+  the LP by mipt.c's dual simplex; the whole horizon's root, where the simplex's would not fit, by ipm.c's interior
+  point method and a crossover) solved by branch-and-price on assignments with batch fixing (dived on a rolling
   horizon when the whole does not fit), and the run ends on large neighbourhoods of its best solved the same way.
 - `pfa.timetable(days, periods_per_day, capacities, teachers, lectures, min_days, students, curricula, unavailable,
   *, num_steps, seed, cpu_limit, target, books)`: curriculum-based course timetabling (ITC2007 track 3): the soft

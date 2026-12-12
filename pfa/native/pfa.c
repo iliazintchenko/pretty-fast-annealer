@@ -72,6 +72,7 @@
 //   hypart.c               hypergraph partitioning (connectivity metric): levels over per-net block counters, pfa_hp_*()
 //   timetabling.c          (included by timetable.c, exams.c, roster.c) the shared annealing walk in cycles
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
+//   ipm.c                  a primal-dual interior point method (dense normal equations) for column-generation masters
 //   roster.c               nurse rostering (INRC-II, static): annealing over day changes and block swaps, pfa_ro_*()
 //   exams.c                examination timetabling (ITC2007 track 1): annealing over group moves, room moves and Kempe chains, pfa_ex_*()
 //   timetable.c            course timetabling (ITC2007 CB-CTT): annealing over moves, swaps and Kempe chains, the fold, pfa_tt_*()
@@ -308,6 +309,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "mip01.c"
 #include "tree01.c"
 #include "mipt.c"
+#include "ipm.c"
 #include "roster.c"
 #include "presolve.c"
 #include "setcover_swap.c"

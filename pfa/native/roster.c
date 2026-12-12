@@ -200,7 +200,12 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 // them under the master's duals (smoothed toward the best Lagrangian bound's, RO_CGA), started from the state the days
 // before a leave her (her runs, assignments and worked weekends) and ended by her walk's best days after e (their cost
 // from each run state, her totals counting them). The LP is mipt.c's bounded dual simplex, rebuilt each
-// round with the new columns appended and the last basis kept. Once no column prices in, the dive: the nurses whose
+// round with the new columns appended and the last basis kept. The whole horizon's root, where the dual simplex's is
+// expected not to fit, solves its LP instead by the interior point method of ipm.c (the master's ~35 degenerate
+// simplex pivots a column avoided), each round to a relative gap of (z - Lb) / (RO_IPD |z|) at most RO_IPE, tightened
+// by RO_IPD when no column prices in; each free nurse priced at both the smoothed and the interior duals; at the root's
+// end the gap closed to RO_IPX, a crossover (ip_basis) starts the dual simplex the branching goes on with, and the
+// nonbasic columns of reduced cost above RO_IPP leave. Once no column prices in, the dive: the nurses whose
 // largest column is whole and, of the rest, the one whose largest is closest to whole are fixed to it, the others
 // re-priced for up to RO_CGR rounds, until every nurse is fixed; the window's first C days are kept (all of it at the
 // last), the next window starting after them with RO_CGH days more. The kept rows become the walk's state. The whole
@@ -216,6 +221,12 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 #define RO_CGR 3
 #define RO_CGH 7        // a window's days after the ones it keeps
 #define RO_CGEPS 0.01
+#define RO_IPE 0.1
+#define RO_IPD 10
+#define RO_IPMIN 1e-6
+#define RO_IPX 1e-8
+#define RO_IPW 3        // the interior point's flops in a unit of the LP's counted work
+#define RO_IPP 20       // after the crossover, the nonbasic columns of reduced cost above this leave the pool
 #define RO_BPD 1
 #define RO_BPR 10
 #define RO_BPB 0.9
@@ -223,8 +234,9 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 #define RO_BPL 0.5
 #define RO_CGNO (1L << 40)   // a forbidden succession into the days after a window
 #define RO_CGOPS 8      // the paths' and the LP's counted operations in a unit of the walk's work
-#define RO_CGK 92       // the whole master's and its dive's work in units of N^2 times one row's path, the windows'
-#define RO_CGKW 2002    // in units of N times their paths (pfa_ro_cgwork)
+#define RO_CGK 92       // the whole master's and its dive's work in units of N^2 times one row's path, RO_CGKI N times
+#define RO_CGKI 2760    // it with the interior point root, the windows' RO_CGKW N times their paths (pfa_ro_cgwork)
+#define RO_CGKW 2002
 #define RO_LNSW 14      // a large neighbourhood's days (pfa_ro_lns)
 
 typedef struct {
@@ -240,6 +252,7 @@ typedef struct {
     int mc, *crow, *need, *low;    // cover rows: per (day, code) its row (-1 none); a row's optimum and minimum
     int nc, cap, *cn, *cx; double *cc;   // the columns: nurse, row, own cost
     int *fix;                      // a nurse's fixed column, -1 free
+    int ipm;                       // the whole horizon's root by the interior point
     Mtree *T;                      // the LP now
     int64_t ops;                   // counted operations outside the LP and in the windows before
     double wlow;                   // a nurse missing below a minimum cover in the master
@@ -461,6 +474,73 @@ static void ro_cg_free(RoMaster *A) {
     free(A->rb); free(A->rc); free(A->rv); free(A->rlo); free(A->rup); free(A->cost); free(A->lo); free(A->up); free(A->isint);
 }
 
+// column j of the master into the interior point's
+static void ro_ip_col(RoCG *G, Ip *P, int j) {
+    int D = G->S->D, SK = G->S->S * G->S->K, rows[D + 1], k = 0;
+    double one[D + 1];
+    const int *x = G->cx + (long)j * D;
+    for (int d = G->a; d < G->e; d++) if (x[d] >= 0 && G->crow[d * SK + x[d]] >= 0) rows[k++] = G->crow[d * SK + x[d]];
+    rows[k++] = G->mc + G->cn[j];
+    for (int i = 0; i < k; i++) one[i] = 1;
+    ip_col(P, G->cc[j], INFINITY, k, rows, one);
+}
+
+// the master's LP from a crossover of the interior point's solution P: its first ns variables the cover rows' slacks
+// (smap: each one's structural, -1 - r the surplus of row r, i.e. its logical), then the columns
+static void ro_cg_cross(RoCG *G, Ip *P, int ns, const int *smap, int64_t wlim) {
+    RoMaster A;
+    ro_cg_master(G, &A);
+    int n = A.n, m = A.m, *bs = malloc(sizeof(int) * m), p = 0;
+    uint8_t *rows = malloc(m);
+    Mtree *T = mt_new(n, m, A.rb, A.rc, A.rv, A.rlo, A.rup, A.cost, A.lo, A.up, A.isint, INFINITY, NULL, 0, wlim > 1 ? wlim : 1, 1);
+    Mt *L = T->L;
+    int k = ip_basis(P, bs, rows);
+    for (int q = 0; q < n + m; q++) L->pos[q] = -1;
+    for (; p < k; p++) { int v = bs[p], q = v >= ns ? 2 * G->mc + v - ns : smap[v] >= 0 ? smap[v] : n - 1 - smap[v]; L->head[p] = q; L->pos[q] = p; }
+    for (int i = 0; i < m; i++) if (!rows[i]) { L->head[p] = n + i; L->pos[n + i] = p++; }
+    for (int i = 0; i < m; i++) L->dse[i] = 1;
+    L->work = G->T->L->work; L->piv = G->T->L->piv;
+    mt_del(G->T);
+    if (!mt_factor(L)) mt_slack(L);
+    G->T = T;
+    mt_solve(L, 0);
+    ro_cg_free(&A); free(bs); free(rows);
+}
+
+// drops the nonbasic columns of reduced cost above th from the pool and the LP, the basis kept
+static void ro_cg_purge(RoCG *G, double th, int64_t wlim) {
+    Mt *O = G->T->L;
+    int mc = G->mc, D = G->S->D, n0 = O->n, *map = malloc(sizeof(int) * G->nc), k = 0;
+    for (int j = 0; j < G->nc; j++) {
+        int q = 2 * mc + j;
+        if (O->pos[q] < 0 && O->dj[q] > th) { map[j] = -1; continue; }
+        map[j] = k;
+        if (k != j) { G->cn[k] = G->cn[j]; G->cc[k] = G->cc[j]; memcpy(G->cx + (long)k * D, G->cx + (long)j * D, sizeof(int) * D); }
+        k++;
+    }
+    G->nc = k;
+    RoMaster A;
+    ro_cg_master(G, &A);
+    int n = A.n, m = A.m;
+    Mtree *T = mt_new(n, m, A.rb, A.rc, A.rv, A.rlo, A.rup, A.cost, A.lo, A.up, A.isint, INFINITY, NULL, 0, wlim > 1 ? wlim : 1, 1);
+    Mt *L = T->L;
+    for (int q = 0; q < n + m; q++) L->pos[q] = -1;
+    for (int q = 0; q < n0 + m; q++) {
+        int t = q < 2 * mc ? q : q >= n0 ? q - n0 + n : map[q - 2 * mc] < 0 ? -1 : 2 * mc + map[q - 2 * mc];
+        if (t >= 0) L->st[t] = O->st[q];
+    }
+    for (int p = 0; p < m; p++) {
+        int q = O->head[p], t = q < 2 * mc ? q : q >= n0 ? q - n0 + n : 2 * mc + map[q - 2 * mc];
+        L->head[p] = t; L->pos[t] = p; L->dse[p] = O->dse[p];
+    }
+    L->work = O->work; L->piv = O->piv;
+    mt_del(G->T);
+    if (!mt_factor(L)) mt_slack(L);
+    G->T = T;
+    mt_solve(L, 0);
+    ro_cg_free(&A); free(map);
+}
+
 // the master's LP from the last LP's basis (the columns since appended nonbasic), solved until wlim of its counted work
 static void ro_cg_lp(RoCG *G, int64_t wlim) {
     RoMaster A;
@@ -499,12 +579,9 @@ static int ro_cg_lm(const RO *S) {
     return lm;
 }
 
-// the master's and its dive's expected work in the walk's units on its largest window when each keeps C days, from the
-// size alone: one row's path over the window (its transitions a day taken as (S + 1)^2 lm: the run states reached grow
-// about as lm) times RO_CGK times the nurses squared for the whole horizon, RO_CGKW times the nurses for shorter windows
-// (their pricing rounds grow slower than the nurses)
-long pfa_ro_cgwork(void *h, int C) {
-    RO *S = h;
+// one row's path over the largest window when each keeps C days (its transitions a day taken as (S + 1)^2 lm: the run
+// states reached grow about as lm)
+static double ro_cg_path(const RO *S, int C) {
     double lm = ro_cg_lm(S), P = S->S + 1, top = 0;
     for (int a = 0; a < S->D; a += C) {
         int e = a + C + RO_CGH < S->D ? a + C + RO_CGH : S->D;
@@ -513,7 +590,20 @@ long pfa_ro_cgwork(void *h, int C) {
         if (path > top) top = path;
         if (e == S->D) break;
     }
-    return (long)((C < S->D ? RO_CGKW : RO_CGK * S->N) * S->N * top / RO_CGOPS);
+    return top;
+}
+
+// whether the whole horizon's master and dive by the dual simplex root are expected to exceed `left` of the walk's work
+static int ro_cg_big(const RO *S, long left) { return RO_CGK * (double)S->N * S->N * ro_cg_path(S, S->D) / RO_CGOPS > left; }
+
+// the master's and its dive's expected work in the walk's units when each window keeps C days, from the size alone:
+// one row's path times RO_CGKW times the nurses for shorter windows (their pricing rounds grow slower than the nurses);
+// for the whole horizon the lesser of RO_CGK times the nurses squared (the dual simplex root) and RO_CGKI times the
+// nurses (the interior point root, its rounds about level in the nurses; set where its dive still reaches a leaf)
+long pfa_ro_cgwork(void *h, int C) {
+    RO *S = h;
+    double N = S->N, w = C < S->D ? RO_CGKW * N : fmin(RO_CGK * N * N, RO_CGKI * N);
+    return (long)(w * ro_cg_path(S, C) / RO_CGOPS);
 }
 
 // the master's scratch for windows of at most Lw days
@@ -606,6 +696,23 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
         if (fr && !fr[n]) G->fix[n] = G->nc - 1; else { G->fix[n] = -1; nfree++; }
     }
     ro_cg_lp(G, limw - G->ops);
+    Ip *IP = NULL;   // the whole horizon's root by the interior point
+    int *smap = NULL, ns = 0;
+    double ieps = RO_IPE;
+    if (bp && !fr && G->ipm) {
+        double *b = malloc(sizeof(double) * m), one = 1, neg = -1;
+        for (int r = 0; r < mc; r++) b[r] = G->need[r];
+        for (int n = 0; n < N; n++) b[mc + n] = 1;
+        IP = ip_new(m, b); free(b);
+        smap = malloc(sizeof(int) * 3 * mc);
+        for (int r = 0; r < mc; r++) {
+            if (G->need[r] > G->low[r]) { smap[IP->n] = 2 * r; ip_col(IP, S->w[0], G->need[r] - G->low[r], 1, &r, &one); }
+            if (G->low[r] > 0) { smap[IP->n] = 2 * r + 1; ip_col(IP, G->wlow, G->low[r], 1, &r, &one); }
+            smap[IP->n] = -1 - r; ip_col(IP, 0, INFINITY, 1, &r, &neg);
+        }
+        ns = IP->n;
+        for (int j = 0; j < G->nc; j++) ro_ip_col(G, IP, j);
+    }
     int root = 1, stab = 0, sp = 0, found = 0, nch = 0, *bfix = bp ? malloc(sizeof(int) * N) : NULL, *chl = bp ? malloc(sizeof(int) * N) : NULL;
     // the branchings: nurse, day, her mask before, the other side's mask, whether that side was taken
     int64_t (*stk)[5] = bp ? malloc(sizeof(int64_t[5]) * ((long)N * (e - a) * (1 + SK) + 1)) : NULL;
@@ -615,13 +722,19 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
         Ln = -HUGE_VAL;
         for (int round = 0; RO_CG_USED < limw; round++) {   // pricing rounds
             Mt *L = G->T->L;
-            double z = 0;
+            double z = 0, *yl = L->y;
             for (int k = 0; k < L->n; k++) z += L->cost[k] * mt_val(L, k);
-            int added = 0;
+            int added = 0, nc0 = G->nc;
             if (bp && root && round == 0) cut = z - RO_BPD;
+            if (IP && root) {
+                int64_t w0 = IP->work;
+                ip_solve(IP, ieps, 300);
+                G->ops += (IP->work - w0) / RO_IPW;
+                z = IP->pobj; yl = IP->y;
+            }
             for (double al = root && stab ? RO_CGA : 0;; al = 0) {   // priced at the stability centre's mix with the LP's duals
                 double Lag = 0;
-                for (int r = 0; r < m; r++) y[r] = al > 0 ? al * ys[r] + (1 - al) * L->y[r] : L->y[r];   // ys unset before stab
+                for (int r = 0; r < m; r++) y[r] = al > 0 ? al * ys[r] + (1 - al) * yl[r] : yl[r];   // ys unset before stab
                 for (int r = 0; r < mc; r++) {
                     double v = y[r] > 0 ? y[r] : 0;
                     Lag += v * G->need[r] + (G->need[r] - G->low[r]) * fmin(0, S->w[0] - v) + G->low[r] * fmin(0, G->wlow - v);
@@ -634,20 +747,36 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
                         for (int t = a; t < e; t++) if (x[t] >= 0) Lag += pr[t * SK + x[t]];
                         continue;
                     }
-                    double v = ro_path(G, n, pr, col), d = -L->y[mc + n];   // d: her days' reduced cost at the LP's duals
+                    double v = ro_path(G, n, pr, col), d = -yl[mc + n];   // d: her days' reduced cost at the LP's (interior) duals
                     Lag += v;
-                    for (int t = a; t < e; t++) if (col[t] >= 0 && G->crow[t * SK + col[t]] >= 0) d -= L->y[G->crow[t * SK + col[t]]];
+                    for (int t = a; t < e; t++) if (col[t] >= 0 && G->crow[t * SK + col[t]] >= 0) d -= yl[G->crow[t * SK + col[t]]];
                     if (v == HUGE_VAL) continue;
+                    int dup = 0;   // the same days as her column of this round at the other duals
+                    for (int j = nc0; j < G->nc && !dup; j++) dup = G->cn[j] == n && !memcmp(G->cx + (long)j * D + a, col + a, sizeof(int) * (e - a));
+                    if (dup) continue;
                     ro_cg_add(G, n, col);
                     if (G->cc[G->nc - 1] + d < -RO_CGEPS) added++; else G->nc--;
                 }
                 if (root && Lag > Lb) { Lb = Lag; stab = 1; memcpy(ys, y, sizeof(double) * m); }
                 if (Lag > Ln) Ln = Lag;
-                if (added || al == 0) break;
+                if ((added && !(IP && root)) || al == 0) break;
             }
+            if (IP && root && !added && ieps > RO_IPMIN && Ln < cut && z - Lb >= 1e-4 * fabs(z)) { ieps = fmax(RO_IPMIN, ieps / RO_IPD); continue; }
             if (!added || (bp && Ln >= cut)) break;
-            ro_cg_lp(G, limw - G->ops);
+            if (IP && root) {
+                ip_restore(IP);
+                for (int j = nc0; j < G->nc; j++) ro_ip_col(G, IP, j);
+                ieps = fmin(ieps, fmax(RO_IPMIN, (z - Lb) / (RO_IPD * fabs(z))));
+            } else ro_cg_lp(G, limw - G->ops);
             if ((root && z - Lb < 1e-4 * fabs(z)) || (!root && round + 1 >= (bp ? RO_BPR : RO_CGR))) break;
+        }
+        if (IP) {
+            int64_t w0 = IP->work;
+            ip_solve(IP, RO_IPX, 100);
+            ro_cg_cross(G, IP, ns, smap, limw - G->ops);
+            G->ops += (IP->work - w0) / RO_IPW;
+            ip_free(IP); IP = NULL; free(smap);
+            ro_cg_purge(G, RO_IPP, limw - G->ops);
         }
         Mt *L = G->T->L;
         root = 0;
@@ -746,6 +875,7 @@ void pfa_ro_cg(void *h, long left, int C) {
     int N = S->N, D = S->D, Lw = C + RO_CGH < D ? C + RO_CGH : D;
     ro_restore(S);
     RoCG *G = ro_cg_new(S, Lw);
+    G->ipm = C == D && ro_cg_big(S, left);
     int *X = malloc(sizeof(int) * (long)N * D);
     memcpy(X, S->x, sizeof(int) * (long)N * D);
     int64_t lim = (int64_t)left * RO_CGOPS;

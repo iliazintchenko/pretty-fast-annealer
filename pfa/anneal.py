@@ -11606,11 +11606,13 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     to a drawn (shift, skill) or off or, a third of those draws, one of her assignments moved to a day she is off (as it
     was or as a drawn (shift, skill)) and, with share RO_SWAP, the swap of a block of 1-7 days between two nurses; a
     missing minimum cover is the partial form (a large weight; the best has none). Cycles, lanes and the fold as timetable()'s.
-    When the master's expected work from the size (nurses squared times one row's path) fits in RO_CG of the budget,
-    the first walk, after RO_CGAT of it, spends at most RO_CG of it on a column-generation master (a convexity row per
-    nurse, a row per positive optimum cover with its shortfall priced, whole rows priced by an exact shortest path
-    under the duals) solved by branch-and-price (depth first on (nurse, day, shift) assignments, each node also fixing
-    the fractional assignments nearest whole in a batch, re-priced at every node), and goes on from its best roster.
+    When the master's expected work from the size (nurses squared times one row's path; nurses times it by an
+    interior-point root) fits in RO_CG of the budget, the first walk, after RO_CGAT of it, spends at most RO_CG of it on
+    a column-generation master (a convexity row per nurse, a row per positive optimum cover with its shortfall priced,
+    whole rows priced by an exact shortest path under the duals; where the dual simplex's root would not fit, the root
+    LP by an interior point method and a crossover) solved by branch-and-price (depth first on (nurse, day, shift)
+    assignments, each node also fixing the fractional assignments nearest whole in a batch, re-priced at every node),
+    and goes on from its best roster.
     When the whole horizon's does not fit, a rolling horizon's may (its largest window's work fitting), after RO_CGCAT
     of the budget: windows of RO_CGC days and 7 more, each priced from the state the days kept before leave her and
     ended by the walk's best days after it, its dive (each step fixes the nurses whose largest column is whole and the
