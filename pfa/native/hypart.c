@@ -7,9 +7,10 @@
 // clusters only within one of the input's Louvain communities, KaHyPar's, unless those levels end above HP_COMEND times
 // it; where k (1 - their modularity) is at most HP_KAHQ and Louvain's arcs are not weighted by degree, KaHyPar's
 // coarsening: within them from the finest until they stall, then free when above HP_COMEND times it, by KaHyPar's
-// rating; at k = 2 with Louvain's arcs not weighted by degree the first two cycles are fresh (the second while the time
-// left holds the first's), the plain levels then KaHyPar's coarsening, and later fresh ones the coarsening whose fresh
-// cycles ended lower; at k = 2 and with KaHyPar's rating levels that stall above HP_STALL times it go on with pairs
+// rating; at k = 2 with Louvain's arcs not weighted by degree the first fresh cycle makes both the plain levels and
+// KaHyPar's coarsening and goes on from the one whose coarsest partition costs less, the second cycle is fresh by the
+// other while the time left holds the first's, and later fresh ones take the coarsening whose fresh cycles ended
+// lower; at k = 2 and with KaHyPar's rating levels that stall above HP_STALL times it go on with pairs
 // else clusters); the coarsest partitioned by recursive bisection, each bisection by the same levels on to about cmin
 // vertices and KaHyPar's pool of flat starts there (or by annealed tries at k); each finer level annealed from its
 // projection, the move log rolled back to the lowest feasible cost seen, or n-level: clusters split one at a time, a
@@ -54,8 +55,7 @@ typedef struct {
     long flows, flow_falls;
     int nlevel, nidle, pen; double cap;
     int *best; long bc;
-    int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first; at
-                      // k = 2 at the first of KaHyPar's coarsening)
+    int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first)
     int kah;   // KaHyPar's coarsening (chosen at the first fresh cycle; at k = 2 at each, see cycle)
     int pair0, pen0; long tb[2]; int tn[2];   // the rating's own pair and pen; at k = 2 per coarsening (0 ours, 1
                                               // KaHyPar's) the lowest final of its fresh cycles and their count
@@ -1522,36 +1522,9 @@ static double com_make(Hyp *H) {
     return -1;
 }
 
-// one cycle of levels; with a (and b) the clusters stay within the blocks of a (and of b), and the coarsest starts from
-// a's projection, annealed from beta kick. Returns the finest state's cost (LONG_MAX if over lmax) in out.
-static long cycle(Hyp *H, const int *a, const int *b, int *out) {
-    int k = H->k;
-    HG *lv[64]; int *maps[64], *grp[64];
-    int L = 0;
-    lv[0] = &H->g0;
-    grp[0] = NULL;
-    if (a) {
-        grp[0] = malloc(sizeof(int) * H->g0.n);
-        for (int v = 0; v < H->g0.n; v++) grp[0][v] = a[v] + (b ? k * b[v] : 0);
-    }
-    long goal = (long)H->t * k > H->cmin ? (long)H->t * k : H->cmin;   // the coarsest's size; a cluster weighs at most lmax k / goal
-    long cmax = (long)ceil((double)H->lmax * k / goal);
-    if (H->cap > 0 && cmax > (long)ceil(H->lmax / H->cap)) cmax = (long)ceil(H->lmax / H->cap);
-    if (cmax < 1) cmax = 1;
-    if (!H->cycles) H->t0 = cpu_now();
-    int fresh = !a && H->lcom && H->g0.n > goal, stall, path = -1;   // a fresh cycle: the fine levels free
-    int plain = H->g0.m >= LOUVAIN_DEG * H->g0.n;   // Louvain's arcs not weighted by degree
-    if (fresh && !H->cycles && k > 2 && k * (1 - com_make(H)) <= HP_KAHQ && plain) {
-        H->kah = 1; H->pair = 3; H->pen = 0;
-    }
-    if (fresh && k == 2 && plain) {   // the plain levels, then KaHyPar's coarsening once, then the one of the lower final
-        path = H->tn[0] && (!H->tn[1] || H->tb[1] < H->tb[0]);
-        if (path && !H->com) {   // the communities made at its first; Louvain giving up: the plain levels for good
-            com_make(H);
-            if (!H->com) { H->tn[1] = 1; path = 0; }
-        }
-        H->kah = path; H->pair = path ? 3 : H->pair0; H->pen = path ? 0 : H->pen0;
-    }
+// a cycle's levels from lv[0] (grp[0] NULL: a fresh cycle when fresh); returns the coarsest's level
+static int coarse(Hyp *H, HG **lv, int **maps, int **grp, int k, long goal, long cmax, int fresh) {
+    int L, stall;
     int fine = fresh && H->kah;   // KaHyPar's: every level within the communities, on free from a far stall
     int lc = fresh && !fine && k > 2;   // the coarse levels within the communities
     if (fine) {
@@ -1584,24 +1557,82 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         L = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
         H->pair = pair;
     }
+    return L;
+}
+
+// the coarsest lv[L] partitioned within its share of the time by the pins; returns the time it took
+static double ip(Hyp *H, HG **lv, int L, int *part) {
+    int k = H->k;
+    long pn = 0;
+    for (int l = 0; l < L; l++) pn += hg_pins(lv[l]);
+    double pc = HP_IPW * hg_pins(lv[L]) * (H->rb && (k & (k - 1)) == 0 ? __builtin_ctz(k) : 1);
+    H->pend = hp_share(H->cpu_end, (1 - HP_RESERVE) * pc, pc + pn);
+    double t = cpu_now();
+    initial(H, lv[L], part);
+    return cpu_now() - t;
+}
+
+// one cycle of levels; with a (and b) the clusters stay within the blocks of a (and of b), and the coarsest starts from
+// a's projection, annealed from beta kick. Returns the finest state's cost (LONG_MAX if over lmax) in out.
+static long cycle(Hyp *H, const int *a, const int *b, int *out) {
+    int k = H->k;
+    HG *lv[64]; int *maps[64], *grp[64];
+    int L = 0;
+    lv[0] = &H->g0;
+    grp[0] = NULL;
+    if (a) {
+        grp[0] = malloc(sizeof(int) * H->g0.n);
+        for (int v = 0; v < H->g0.n; v++) grp[0][v] = a[v] + (b ? k * b[v] : 0);
+    }
+    long goal = (long)H->t * k > H->cmin ? (long)H->t * k : H->cmin;   // the coarsest's size; a cluster weighs at most lmax k / goal
+    long cmax = (long)ceil((double)H->lmax * k / goal);
+    if (H->cap > 0 && cmax > (long)ceil(H->lmax / H->cap)) cmax = (long)ceil(H->lmax / H->cap);
+    if (cmax < 1) cmax = 1;
+    if (!H->cycles) H->t0 = cpu_now();
+    int fresh = !a && H->lcom && H->g0.n > goal, path = -1;   // a fresh cycle: the fine levels free
+    int plain = H->g0.m >= LOUVAIN_DEG * H->g0.n;   // Louvain's arcs not weighted by degree
+    if (fresh && !H->cycles && k > 2 && k * (1 - com_make(H)) <= HP_KAHQ && plain) {
+        H->kah = 1; H->pair = 3; H->pen = 0;
+    }
+    if (fresh && k == 2 && plain) {   // both coarsenings (2), then the other once, then the one of the lower final
+        path = !H->tn[0] && !H->tn[1] ? 2 : H->tn[0] && H->tn[1] ? H->tb[1] < H->tb[0] : !H->tn[1];
+        if (path && !H->com) {   // the communities made at the first; Louvain giving up: the plain levels for good
+            com_make(H);
+            if (!H->com) { H->tn[1] = 1; path = 0; }
+        }
+        H->kah = path == 1; H->pair = path == 1 ? 3 : H->pair0; H->pen = path == 1 ? 0 : H->pen0;
+    }
+    L = coarse(H, lv, maps, grp, k, goal, cmax, fresh);
     int *part = malloc(sizeof(int) * lv[L]->n);
     St s;
-    int quit = hp_quit(H), ran = !quit, top = L;
+    int quit = hp_quit(H), ran = !quit;
     double tip = 0;   // quit: the cycle dropped (hp_quit between levels); ran: s was made
     if (a && ran) {
         for (int v = 0; v < lv[L]->n; v++) part[v] = grp[L][v] % k;
         st_init(&s, lv[L], k, part, H->lslack);
         anneal(H, &s, H->sweeps, H->kick, H->b1);
     } else if (ran) {
-        long pn = 0;
-        for (int l = 0; l < L; l++) pn += hg_pins(lv[l]);
-        double pc = HP_IPW * hg_pins(lv[L]) * (H->rb && (k & (k - 1)) == 0 ? __builtin_ctz(k) : 1);
-        H->pend = hp_share(H->cpu_end, (1 - HP_RESERVE) * pc, pc + pn);
-        tip = cpu_now();
-        initial(H, lv[L], part);
-        tip = cpu_now() - tip;
+        tip = ip(H, lv, L, part);
         st_init(&s, lv[L], k, part, H->lslack);
+        if (path == 2 && !hp_quit(H)) {   // KaHyPar's coarsening too: the levels of the lower coarsest partition go on
+            HG *lw[64]; int *mw[64], *gw[64];
+            lw[0] = &H->g0; gw[0] = NULL;
+            H->kah = 1; H->pair = 3; H->pen = 0;
+            int Lw = coarse(H, lw, mw, gw, k, goal, cmax, fresh), *pw = malloc(sizeof(int) * lw[Lw]->n);
+            double tw = ip(H, lw, Lw, pw);
+            St sw; st_init(&sw, lw[Lw], k, pw, H->lslack);
+            if (st_cost(&sw) < st_cost(&s)) {
+                drop(lv, maps, grp, 0, L); free(grp[0]); st_free(&s); free(part);
+                for (int l = 0; l <= Lw; l++) { lv[l] = lw[l]; grp[l] = gw[l]; if (l < Lw) maps[l] = mw[l]; }
+                L = Lw; s = sw; part = pw; tip = tw; path = 1;
+            } else {
+                drop(lw, mw, gw, 0, Lw); free(gw[0]); st_free(&sw); free(pw);
+                H->kah = 0; H->pair = H->pair0; H->pen = H->pen0;
+            }
+        }
     }
+    if (path == 2) path = 0;
+    int top = L;
     if (ran && H->nlevel && L > 0) {   // split by split (a fresh cycle's first levels by a beam at k <= HP_BEAMK), then
         double end = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);   // the finest level as below
         int m = !a && k <= HP_BEAMK && end && L > 1 ? beam(H, lv, maps, L, &s, tip, end) : L;
@@ -1703,13 +1734,14 @@ static int keep(Hyp *H, int *x, long c) {
 }
 
 // cycles until left work is spent or hp_quit: a V-cycle from the walk's best after a cycle that lowered it, else (and
-// at k = 2 until both coarsenings made a fresh cycle, while the time left holds the last fresh cycle's) a fresh cycle
+// at k = 2 until both coarsenings went on in a fresh cycle, while the time left holds the last fresh cycle's) a fresh
+// cycle
 long pfa_hp_slice(void *h, long left) {
     Hyp *H = h;
     long w0 = H->work;
     int *x = malloc(sizeof(int) * H->g0.n);
     while (H->work - w0 < left && !hp_quit(H)) {
-        int two = H->k == 2 && H->tn[0] && !H->tn[1] && H->lcom && H->g0.m >= LOUVAIN_DEG * H->g0.n
+        int two = H->k == 2 && !H->tn[0] != !H->tn[1] && H->lcom && H->g0.m >= LOUVAIN_DEG * H->g0.n
                   && (!H->cpu_end || cpu_now() + H->tf <= H->cpu_end);
         if (!H->fell || two) {
             double t = cpu_now();

@@ -10245,15 +10245,15 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
     pairs with the not yet clustered neighbour of the highest rating (HP_PAIR), the sum over shared nets of
     w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices (the first
-    lane's first fresh cycle makes the input's Louvain communities (at k = 2 its first of KaHyPar's coarsening below),
-    KaHyPar's community detection, given up past 15 % of the run's time; at k > 2 on its fresh cycles, once the levels
+    lane's first fresh cycle makes the input's Louvain communities, KaHyPar's community detection, given up past 15 % of the run's time; at k > 2 on its fresh cycles, once the levels
     reach 16 times that, the next pair only within one of them; made again free when they end above 4 times it; where k
     (1 - their modularity) is at most 0.64 and the input has at least 0.75 nets a vertex (below, Louvain weighs its arcs
     by degree, KaHyPar's hybrid), KaHyPar's coarsening, on every lane: within them from the finest until they stall,
     free from there when above 4 times it, a vertex joining the cluster of the highest rating, one not yet clustered on
-    ties, the rating not divided; at k = 2 on an input of at least 0.75 nets a vertex its first two cycles are fresh
-    (the second while the time left holds the first's), the plain levels then KaHyPar's coarsening, and later fresh
-    cycles take the coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's levels that stall above twice
+    ties, the rating not divided; at k = 2 on an input of at least 0.75 nets a vertex the first fresh cycle makes both
+    the plain levels and KaHyPar's coarsening, partitions both coarsest levels and goes on from the cheaper partition,
+    the second cycle is fresh by the other coarsening (while the time left holds the first's), and later fresh cycles
+    take the coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's levels that stall above twice
     that go on, a vertex with no free neighbour joining its best cluster), partitions the coarsest by recursive
     bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_POOL rounds there of KaHyPar's
     flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search, greedy growing by the cost
