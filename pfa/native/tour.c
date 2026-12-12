@@ -23,6 +23,7 @@ typedef struct {
     double *cc, *ec;      // the penalised length of each candidate edge (n x K) and of each city's two tour edges (2n, nb's order)
     double L;
     const double *pi;     // the ascent's city penalties, or NULL: the chain's gains are read on the penalised distances
+    int *mark;            // n + 1: the bridge's stamp of the cities on its cycle, the stamp last used at mark[n]
 } Tour;
 
 // The distance between cities i and j, with TSPLIB's rounding on request: for tours, their fold and alpha-nearness,
@@ -37,6 +38,9 @@ static inline double tour_d(const Tour *T, int i, int j) { return tour_dist(T->x
 static inline double tour_c(const Tour *T, int i, int j) {   // the penalised distance: every tour changes by the same 2 sum pi
     return T->pi ? tour_d(T, i, j) + T->pi[i] + T->pi[j] : tour_d(T, i, j);
 }
+static inline double tour_c_from(const Tour *T, int j, int i) {   // tour_c(T, i, j) read from j's row (lengths are symmetric)
+    return T->pi ? tour_d(T, j, i) + T->pi[i] + T->pi[j] : tour_d(T, j, i);
+}
 static inline int tour_succ(const Tour *T, int a) { int p = T->pos[a] + 1; return T->tour[p == T->n ? 0 : p]; }
 static inline int tour_pred(const Tour *T, int a) { int p = T->pos[a] - 1; return T->tour[p < 0 ? T->n - 1 : p]; }
 static inline int tour_adjacent(const Tour *T, int u, int v) { return T->nb[2 * u] == v || T->nb[2 * u + 1] == v; }
@@ -50,7 +54,7 @@ static void tour_set_nb(Tour *T, int a) {
 
 static Tour tour_new(int n, int K, int round_mode, const double *x, const double *y, const int *nn, int *tour_io, const double *pi) {
     Tour T = {n, K, round_mode, x, y, nn, tour_io, malloc(sizeof(int) * n), malloc(sizeof(int) * 2 * n),
-              malloc(sizeof(double) * n * K), malloc(sizeof(double) * 2 * n), 0.0, pi};
+              malloc(sizeof(double) * n * K), malloc(sizeof(double) * 2 * n), 0.0, pi, calloc(n + 1, sizeof(int))};
     for (int k = 0; k < n; k++) T.pos[T.tour[k]] = k;
     for (int a = 0; a < n; a++) { T.nb[2 * a] = tour_succ(&T, a); T.nb[2 * a + 1] = tour_pred(&T, a); tour_set_nb(&T, a); }
     for (int a = 0; a < n; a++) for (int k = 0; k < K; k++) T.cc[a * K + k] = tour_c(&T, a, nn[a * K + k]);
@@ -58,4 +62,4 @@ static Tour tour_new(int n, int K, int round_mode, const double *x, const double
     return T;
 }
 
-static void tour_free(Tour *T) { free(T->pos); free(T->nb); free(T->cc); free(T->ec); }
+static void tour_free(Tour *T) { free(T->pos); free(T->nb); free(T->cc); free(T->ec); free(T->mark); }

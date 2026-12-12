@@ -150,6 +150,12 @@ static void kopt_bridge(const Tour *T, const Move *M, double total, const int *e
     const int small = 2 * size_first <= size_all ? 1 : 0;   // the cycle to walk: the smaller
     double best = B->best_close - total - 1e-9;   // the bridge must beat this
     int bu = -1, bu2 = 0, bv = 0, bv2 = 0;
+    const int stamp = ++T->mark[n];
+    for (int i = 0; i < k; i++) {   // the cycle's cities stamped: a candidate on it is passed over at one read
+        if (first[i] != small) continue;
+        long len = (e[(i + 1) % k] - e[i] + n) % n;
+        for (long q = 0, p = (e[i] + 1) % n; q < len; q++, p = p + 1 == n ? 0 : p + 1) T->mark[T->tour[p]] = stamp;
+    }
     for (int i = 0; i < k; i++) {
         if (first[i] != small) continue;
         long len = (e[(i + 1) % k] - e[i] + n) % n;
@@ -167,11 +173,11 @@ static void kopt_bridge(const Tour *T, const Move *M, double total, const int *e
             }
             for (int kk = 0; kk < T->K; kk++) {
                 const int v = T->nn[u * T->K + kk];
+                if (T->mark[v] == stamp) continue;   // v must lie on the other cycle
                 // v's segment: the position's place among the sorted cut positions
                 int pv = T->pos[v], sv = 0;
                 for (int j = 1; j < k; j++) sv += e[j] < pv;
                 if (e[0] >= pv) sv = k - 1;   // before the first cut: the wrapping segment
-                if (first[sv] == small) continue;   // v must lie on the other cycle
                 int nv[2];
                 double cv[2], cuv = T->cc[u * T->K + kk];
                 if (pv != (e[sv] + 1 < n ? e[sv] + 1 : 0) && pv != e[sv + 1 < k ? sv + 1 : 0])
@@ -220,7 +226,7 @@ static void kopt_extend(const Tour *T, int *t, int k, double g, int depth, Best 
     const int f = t[2 * k - 1];
     if (++step_options > STEP_BUDGET) return;
     if (k >= 2 && !tour_adjacent(T, f, t[0])) {   // close: (f, t1) is neither present nor just removed
-        double total = B->dL + tour_c(T, f, t[0]) - g, G = g - B->dL;
+        double total = B->dL + tour_c_from(T, t[0], f) - g, G = g - B->dL;   // from t1's row: one row for every close of the chain
         int improving = total < B->best_close - 1e-9;
         int better_open = !B->has_close && k == depth + 1 && G > B->best_open + 1e-9
                           && !edge_in(C->add, C->na, t[2 * k - 2], f) && !edge_in(C->rem, C->nr, t[2 * k - 2], f);   // the last removed edge: of the start tour, not removed before
