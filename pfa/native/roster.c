@@ -10,7 +10,8 @@
 // (cover unchanged), annealed in cycles (timetabling.c's walk); the fold copies a drawn half of the rows of another
 // roster at the start of a cycle. The first walk, after a short slice, goes on from a column-generation master over
 // its best, solved by branch-and-price on the whole horizon or, when the whole does not fit, on a rolling horizon's
-// windows (dived when it takes over from a whole horizon's root that left no room) (pfa_ro_cg); the run's best at the end, large neighbourhoods of it re-solved by branch-and-price (pfa_ro_lns).
+// windows (dived when it takes over from a whole horizon's root that left no room) (pfa_ro_cg), the whole horizon's
+// roster then re-solved after each week (pfa_ro_suffix); the run's best at the end, large neighbourhoods of it re-solved by branch-and-price (pfa_ro_lns).
 // pfa_ro_*().
 #include <stdlib.h>
 #include <string.h>
@@ -961,6 +962,30 @@ int pfa_ro_cg(void *h, long left, int C, int bp) {
     if (!S->c.cycles) S->c.cycles = 1;   // the walk on from the dive's roster at a later cycle's temperature
     free(X); ro_cg_del(G);
     return kept;
+}
+
+// the walk's state (the master's roster), when it misses no minimum cover, re-solved over the days after each week in
+// turn ([7, D), [14, D), ...) by the branch-and-price, all nurses free, the days before kept and a better roster taken,
+// each within an equal part of what is left of `left` of the walk's work; the walk's state becomes the roster
+void pfa_ro_suffix(void *h, long left) {
+    RO *S = h;
+    int N = S->N, D = S->D;
+    if (S->miss) return;
+    RoCG *G = ro_cg_new(S, D);
+    G->ipm = ro_cg_big(S, left);
+    int *X = malloc(sizeof(int) * (long)N * D);
+    memcpy(X, S->x, sizeof(int) * (long)N * D);
+    int64_t lim = (int64_t)left * RO_CGOPS;
+    for (int a = 7; a < D; a += 7) {
+        ro_cg_win(G, X, a, D, NULL, 1, G->ops + (lim - G->ops) / ((D - 1 - a) / 7 + 1));
+        for (int n = 0; n < N; n++) {
+            if (G->fix[n] >= 0) memcpy(X + (long)n * D + a, G->cx + (long)G->fix[n] * D + a, sizeof(int) * (D - a));
+            ro_set_row(S, n, X + (long)n * D);
+        }
+        ro_keep(S);
+    }
+    S->c.work += G->ops / RO_CGOPS;
+    free(X); ro_cg_del(G);
 }
 
 // large neighbourhoods of roster x (the walk's state from it) within `left` of the walk's work: each round frees k

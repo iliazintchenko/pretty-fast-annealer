@@ -716,7 +716,7 @@ _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
 _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("check", _RO_DATA + [_i32], _L),
-      ("cg", [_V, _L, _I, _I], _I), ("cgwork", [_V, _I], _L), ("lns", [_V, _i32, _L, _L]))
+      ("cg", [_V, _L, _I, _I], _I), ("cgwork", [_V, _I], _L), ("suffix", [_V, _L]), ("lns", [_V, _i32, _L, _L]))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
@@ -11778,9 +11778,11 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     assignments, each node also fixing the fractional assignments nearest whole in a batch, re-priced at every node;
     where the root is the interior point's, a node after a batch of at least one fix per nurse priced and branched by it
     alone; up to twice that share until its first roster, its nodes past the share also fixing the nurses whose column
-    is whole), and goes on from its best roster. Where that work fits only in RO_CGW of the budget, the master takes
-    that share. Where the root's measured work and that expected work exceed the cap of twice the share, the master is
-    left and the rolling horizon's below takes RO_CG of the budget, its windows dived (the time left is short: each
+    is whole), and goes on from its best roster, whose days after each week, when it misses no minimum cover, are then
+    re-solved in turn by the same branch-and-price (all nurses free, the days before kept, a better roster taken), in the
+    master's share again and not past the walks' stop. Where that work fits only in RO_CGW of the budget, the master
+    takes that share. Where the root's measured work and that expected work exceed the cap of twice the share, the master
+    is left and the rolling horizon's below takes RO_CG of the budget, its windows dived (the time left is short: each
     step fixes the nurses whose largest column is whole and the one nearest whole, then re-prices).
     When the whole horizon's does not fit, a rolling horizon's may (its largest window's work fitting), after RO_CGCAT
     of the budget: windows of RO_CGC days and 7 more, each priced from the state the days kept before leave her and
@@ -11865,6 +11867,12 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
             _lib.pfa_ro_slice(hs[0], max(1, int((RO_CGAT if C == D else RO_CGCAT) * horizon)))
             if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, 1):   # the whole horizon's root left no room
                 _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0)
+            elif C == D > 7:   # the days after each week re-solved, in the master's share and not past the walks' stop
+                left = part * horizon
+                if cpu_limit > 0:
+                    left = min(left, (RO_LNS * cpu_limit - (time.process_time() - t0)) * RO_UNIT)
+                if left >= 1:
+                    _lib.pfa_ro_suffix(hs[0], int(left))
         bx = np.empty(N * D, dtype=np.int32)
         b = _lib.pfa_ro_best(hs[0], bx)
         e, x = (np.inf, None) if b >= NONE else (float(b), bx)
