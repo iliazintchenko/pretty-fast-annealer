@@ -216,7 +216,12 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 // horizon a node branches on the (nurse, day, code) instead when every class is whole, and fixes in the same node, with
 // no other side, every other fractional one of value at least RO_BPB or among the largest 1 / RO_BPF of them, none
 // below RO_BPL; there the branch-and-price may take RO_BPX times its share until its first leaf, its nodes past the
-// share also fixing each free nurse whose largest column is whole to it (pricing her no more).
+// share also fixing each free nurse whose largest column is whole to it (pricing her no more). Where the root is the
+// interior point's, a node after a branching of at least RO_IPK restrictions per nurse is priced by it too (cold at
+// the node, warm across its rounds, the tolerance as at the root), its values closed to RO_IPMIN branched on with no
+// simplex (the closed fixes at RO_BPB only: those values are fractional nearly everywhere), its own columns of value
+// at most RO_IPS dropped; the simplex goes on from its last basis at the next node, or at once where those values
+// look whole.
 #define RO_CGM 100
 #define RO_CGA 0.8
 #define RO_CGR 3
@@ -227,6 +232,8 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 #define RO_IPMIN 1e-6
 #define RO_IPX 1e-8
 #define RO_IPW 3        // the interior point's flops in a unit of the LP's counted work
+#define RO_IPK 1
+#define RO_IPS 1e-3
 #define RO_IPP 20       // after the crossover, the nonbasic columns of reduced cost above this leave the pool
 #define RO_BPD 1
 #define RO_BPR 10
@@ -430,6 +437,14 @@ static void ro_cg_add(RoCG *G, int n, const int *x) {
 // two slacks, then the columns; a fixed nurse's column at 1, her others at 0)
 typedef struct { int n, m, *rb, *rc; double *rv, *rlo, *rup, *cost, *lo, *up; uint8_t *isint; } RoMaster;
 
+// whether column j may be above 0: her fixed column for a fixed nurse, else one within her days' restrictions
+static int ro_cg_open(const RoCG *G, int j) {
+    int f = G->fix[G->cn[j]], D = G->S->D;
+    if (f >= 0) return f == j;
+    for (int d = G->a; d < G->e && G->nrest; d++) if (!(G->rest[(long)G->cn[j] * D + d] >> (1 + G->cx[(long)j * D + d]) & 1)) return 0;
+    return 1;
+}
+
 static void ro_cg_master(RoCG *G, RoMaster *A) {
     RO *S = G->S;
     int mc = G->mc, N = S->N, D = S->D, SK = S->S * S->K, n = A->n = 2 * mc + G->nc, m = A->m = mc + N;
@@ -461,13 +476,8 @@ static void ro_cg_master(RoCG *G, RoMaster *A) {
     }
     for (int i = 0; i < N; i++) A->rlo[mc + i] = A->rup[mc + i] = 1;
     for (int j = 0; j < G->nc; j++) {
-        int f = G->fix[G->cn[j]], k = 2 * mc + j;
-        int ok = 1;
-        for (int d = G->a; d < G->e && G->nrest && f < 0; d++) {
-            int v = G->cx[(long)j * D + d];
-            if (!(G->rest[(long)G->cn[j] * D + d] >> (1 + v) & 1)) ok = 0;
-        }
-        A->cost[k] = G->cc[j]; A->lo[k] = f == j; A->up[k] = (f < 0 && ok) || f == j; A->isint[k] = 1;
+        int k = 2 * mc + j;
+        A->cost[k] = G->cc[j]; A->lo[k] = G->fix[G->cn[j]] == j; A->up[k] = ro_cg_open(G, j); A->isint[k] = 1;
     }
     G->ops += 4 * (int64_t)(nz + n + m);
 }
@@ -485,6 +495,25 @@ static void ro_ip_col(RoCG *G, Ip *P, int j) {
     rows[k++] = G->mc + G->cn[j];
     for (int i = 0; i < k; i++) one[i] = 1;
     ip_col(P, G->cc[j], INFINITY, k, rows, one);
+}
+
+// the master for the interior point: each cover row's two slacks and its surplus (smap: each one's structural, -1 - r
+// the surplus of row r; their count into ns), then the open columns
+static Ip *ro_ip_new(RoCG *G, int *smap, int *ns) {
+    int mc = G->mc, m = mc + G->S->N;
+    double *b = malloc(sizeof(double) * m), one = 1, neg = -1;
+    for (int r = 0; r < mc; r++) b[r] = G->need[r];
+    for (int i = mc; i < m; i++) b[i] = 1;
+    Ip *P = ip_new(m, b);
+    free(b);
+    for (int r = 0; r < mc; r++) {
+        if (G->need[r] > G->low[r]) { smap[P->n] = 2 * r; ip_col(P, G->S->w[0], G->need[r] - G->low[r], 1, &r, &one); }
+        if (G->low[r] > 0) { smap[P->n] = 2 * r + 1; ip_col(P, G->wlow, G->low[r], 1, &r, &one); }
+        smap[P->n] = -1 - r; ip_col(P, 0, INFINITY, 1, &r, &neg);
+    }
+    *ns = P->n;
+    for (int j = 0; j < G->nc; j++) if (ro_cg_open(G, j)) ro_ip_col(G, P, j);
+    return P;
 }
 
 // the master's LP from a crossover of the interior point's solution P: its first ns variables the cover rows' slacks
@@ -702,24 +731,11 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
     int64_t lim0 = limw;
     if (bp && !fr) limw = RO_BPX * lim0;
     ro_cg_lp(G, limw - G->ops);
-    Ip *IP = NULL;   // the whole horizon's root by the interior point
-    int *smap = NULL, ns = 0;
+    Ip *IP = NULL;   // the whole horizon's root (where G->ipm) and its nodes' pricing rounds by the interior point
+    int *smap = bp && !fr ? malloc(sizeof(int) * 3 * mc) : NULL, ns = 0;
     double ieps = RO_IPE;
-    if (bp && !fr && G->ipm) {
-        double *b = malloc(sizeof(double) * m), one = 1, neg = -1;
-        for (int r = 0; r < mc; r++) b[r] = G->need[r];
-        for (int n = 0; n < N; n++) b[mc + n] = 1;
-        IP = ip_new(m, b); free(b);
-        smap = malloc(sizeof(int) * 3 * mc);
-        for (int r = 0; r < mc; r++) {
-            if (G->need[r] > G->low[r]) { smap[IP->n] = 2 * r; ip_col(IP, S->w[0], G->need[r] - G->low[r], 1, &r, &one); }
-            if (G->low[r] > 0) { smap[IP->n] = 2 * r + 1; ip_col(IP, G->wlow, G->low[r], 1, &r, &one); }
-            smap[IP->n] = -1 - r; ip_col(IP, 0, INFINITY, 1, &r, &neg);
-        }
-        ns = IP->n;
-        for (int j = 0; j < G->nc; j++) ro_ip_col(G, IP, j);
-    }
-    int root = 1, stab = 0, sp = 0, found = 0, nch = 0, *bfix = bp ? malloc(sizeof(int) * N) : NULL, *chl = bp ? malloc(sizeof(int) * N) : NULL;
+    if (bp && !fr && G->ipm) IP = ro_ip_new(G, smap, &ns);
+    int root = 1, stab = 0, sp = 0, heavy = 0, found = 0, nch = 0, *bfix = bp ? malloc(sizeof(int) * N) : NULL, *chl = bp ? malloc(sizeof(int) * N) : NULL;
     // the branchings: nurse, day, her mask before, the other side's mask, whether that side was taken (day -1: the
     // nurse fixed to a column)
     int64_t (*stk)[5] = bp ? malloc(sizeof(int64_t[5]) * ((long)N * (e - a) * (1 + SK) + N + 1)) : NULL;
@@ -727,13 +743,16 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
 #define RO_CG_USED (G->ops + (G->T ? G->T->L->work : 0))
     while (nfree > 0) {
         Ln = -HUGE_VAL;
+        int nn0 = G->nc, ip0 = 0;    // the node's first column, its interior point's index
+        double *xv = NULL, zi = 0;   // a node priced by the interior point: its columns' values, its objective
+        if (heavy) { IP = ro_ip_new(G, smap, &ns); ieps = RO_IPE; ip0 = IP->n; }
         for (int round = 0; RO_CG_USED < limw; round++) {   // pricing rounds
             Mt *L = G->T->L;
             double z = 0, *yl = L->y;
             for (int k = 0; k < L->n; k++) z += L->cost[k] * mt_val(L, k);
             int added = 0, nc0 = G->nc;
             if (bp && root && round == 0) cut = z - RO_BPD;
-            if (IP && root) {
+            if (IP) {
                 int64_t w0 = IP->work;
                 ip_solve(IP, ieps, 300);
                 G->ops += (IP->work - w0) / RO_IPW;
@@ -768,42 +787,66 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
                 if (Lag > Ln) Ln = Lag;
                 if ((added && !(IP && root)) || al == 0) break;
             }
-            if (IP && root && !added && ieps > RO_IPMIN && Ln < cut && z - Lb >= 1e-4 * fabs(z)) { ieps = fmax(RO_IPMIN, ieps / RO_IPD); continue; }
+            if (IP && !added && ieps > RO_IPMIN && Ln < cut && z - Ln >= 1e-4 * fabs(z)) { ieps = fmax(RO_IPMIN, ieps / RO_IPD); continue; }
             if (!added || (bp && Ln >= cut)) break;
-            if (IP && root) {
+            if (IP) {
                 ip_restore(IP);
                 for (int j = nc0; j < G->nc; j++) ro_ip_col(G, IP, j);
-                ieps = fmin(ieps, fmax(RO_IPMIN, (z - Lb) / (RO_IPD * fabs(z))));
+                ieps = fmin(ieps, fmax(RO_IPMIN, (z - Ln) / (RO_IPD * fabs(z))));
             } else ro_cg_lp(G, limw - G->ops);
             if ((root && z - Lb < 1e-4 * fabs(z)) || (!root && round + 1 >= (bp ? RO_BPR : RO_CGR))) break;
         }
-        if (IP) {
+        if (IP && root) {
             int64_t w0 = IP->work;
             ip_solve(IP, RO_IPX, 100);
             ro_cg_cross(G, IP, ns, smap, limw - G->ops);
             G->ops += (IP->work - w0) / RO_IPW;
-            ip_free(IP); IP = NULL; free(smap);
+            ip_free(IP); IP = NULL;
             ro_cg_purge(G, RO_IPP, limw - G->ops);
+        } else if (IP) {   // the interior point's values closed to RO_IPMIN; the node's columns above RO_IPS kept
+            int64_t w0 = IP->work;
+            ip_solve(IP, RO_IPMIN, 300);
+            G->ops += (IP->work - w0) / RO_IPW;
+            xv = malloc(sizeof(double) * G->nc);
+            for (int j = 0, q = ns; j < nn0; j++) xv[j] = ro_cg_open(G, j) ? IP->x[q++] : 0;
+            int k = nn0;
+            for (int j = nn0; j < G->nc; j++) {
+                int q = ip0 + j - nn0;
+                if (q < IP->n && IP->x[q] <= RO_IPS) continue;
+                if (k != j) { G->cn[k] = G->cn[j]; G->cc[k] = G->cc[j]; memcpy(G->cx + (long)k * D, G->cx + (long)j * D, sizeof(int) * D); }
+                xv[k++] = q < IP->n ? IP->x[q] : 0;
+            }
+            G->nc = k; zi = IP->pobj;
+            ip_free(IP); IP = NULL;
         }
         Mt *L = G->T->L;
         root = 0;
-        // each free nurse's largest column; the whole ones fixed and, of the rest, the one closest to whole
-        for (int n = 0; n < N; n++) { val[n] = -1; top[n] = -1; }
-        for (int j = 0; j < G->nc; j++) {
-            int n = G->cn[j]; double v = mt_val(L, 2 * mc + j);
-            if (G->fix[n] < 0 && v > val[n]) { val[n] = v; top[n] = j; }
+        // each free nurse's largest column; the whole ones fixed and, of the rest, the one closest to whole (the
+        // simplex taken up again where the interior point's values look whole)
+        for (int pass = 0; pass < 2; pass++) {
+            for (int n = 0; n < N; n++) { val[n] = -1; top[n] = -1; }
+            for (int j = 0; j < G->nc; j++) {
+                int n = G->cn[j]; double v = xv ? xv[j] : mt_val(L, 2 * mc + j);
+                if (G->fix[n] < 0 && v > val[n]) { val[n] = v; top[n] = j; }
+            }
+            int whole = xv != NULL;
+            for (int n = 0; n < N && whole; n++) if (G->fix[n] < 0 && val[n] <= 1 - 1e-3) whole = 0;
+            if (!whole) break;
+            free(xv); xv = NULL;
+            ro_cg_lp(G, limw - G->ops);
+            L = G->T->L;
         }
         if (bp) {   // branch-and-price, depth first: a node whose bound reaches the cutoff or whose LP is whole ends
             int P = G->P, Lw = e - a, integ = 1, bn = -1, bi = -1;
-            double zl = 0, *cv = G->cv;
-            for (int k = 0; k < L->n; k++) zl += L->cost[k] * mt_val(L, k);
+            double zl = zi, *cv = G->cv;
+            if (!xv) for (int k = 0; k < L->n; k++) zl += L->cost[k] * mt_val(L, k);
             for (int n = 0; n < N; n++) if (G->fix[n] < 0 && val[n] <= 1 - 1e-6) integ = 0;
             int prune = Ln >= cut || RO_CG_USED >= limw;
             if (!prune && integ) {
                 if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = G->fix[n] >= 0 ? G->fix[n] : top[n]; cut = zl - RO_BPD; found = 1; limw = lim0; }
                 prune = 1;
             }
-            int cf = 0;   // on the whole horizon past the share, each free nurse whose largest column is whole fixed to it
+            int sp0 = sp, cf = 0;   // on the whole horizon past the share, each free nurse whose largest column is whole fixed to it
             if (!fr && !prune && RO_CG_USED >= lim0) for (int n = 0; n < N; n++) if (G->fix[n] < 0 && val[n] > 1 - 1e-6) {
                 int64_t *t = stk[sp++];
                 t[0] = n; t[1] = -1; t[4] = 1;
@@ -816,7 +859,7 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
                 Q = lv ? 1 + SK : P;
                 memset(cv, 0, sizeof(double) * N * Lw * Q);
                 for (int j = 0; j < G->nc; j++) {
-                    double u = mt_val(L, 2 * mc + j);
+                    double u = xv ? xv[j] : mt_val(L, 2 * mc + j);
                     if (u < 1e-9 || G->fix[G->cn[j]] >= 0) continue;
                     for (int d = a; d < e; d++) { int t = G->cx[(long)j * D + d]; cv[((long)G->cn[j] * Lw + d - a) * Q + (t < 0 ? 0 : 1 + (lv ? t : t / S->K))] += u; }
                 }
@@ -829,10 +872,11 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
             nch = 0;
             if (bn >= 0) nch = ro_bp_push(G, stk, &sp, chl, 0, bn, a + bi / Q, ro_bp_mask(S, Q, bi % Q), 0);
             if (bn >= 0 && !fr) {   // on the whole horizon, closed: every other fractional one of at least RO_BPB or among
-                                    // the largest 1 / RO_BPF of them, none below RO_BPL
+                                    // the largest 1 / RO_BPF of them, none below RO_BPL (on the interior point's values,
+                                    // fractional nearly everywhere, RO_BPB only)
                 int nf = 0;
                 double *fv = G->fv, th = RO_BPB;
-                for (int i = 0; i < N * Lw * Q; i++) if (G->fix[i / (Lw * Q)] < 0 && cv[i] > 1e-6 && cv[i] < 1 - 1e-6) fv[nf++] = -cv[i];
+                for (int i = 0; i < N * Lw * Q && !xv; i++) if (G->fix[i / (Lw * Q)] < 0 && cv[i] > 1e-6 && cv[i] < 1 - 1e-6) fv[nf++] = -cv[i];
                 if (nf / RO_BPF > 0) {
                     qsort(fv, nf, sizeof(double), ro_dcmp);
                     if (-fv[nf / RO_BPF - 1] < th) th = -fv[nf / RO_BPF - 1];
@@ -861,8 +905,10 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
                 }
                 if (nch == 0) break;
             }
+            free(xv);
             if ((nch == 0 && !cf) || RO_CG_USED >= limw) break;
-            ro_cg_lp(G, limw - G->ops);
+            heavy = !fr && G->ipm && sp - sp0 >= RO_IPK * N;   // the next node priced by the interior point, else by the simplex
+            if (!heavy) ro_cg_lp(G, limw - G->ops);
             continue;
         }
         int nb = -1;
@@ -877,7 +923,7 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
     }
     for (int i = 0; i < sp; i++) if (stk[i][1] < 0) G->fix[stk[i][0]] = -1;   // the dive's column fixes undone
     if (bp) for (int n = 0; n < N; n++) if (G->fix[n] < 0) G->fix[n] = found ? bfix[n] : fr ? n : -1;   // column n: her first
-    free(bfix); free(chl); free(stk);
+    free(bfix); free(chl); free(stk); free(smap);
     G->ops = RO_CG_USED;
 #undef RO_CG_USED
     mt_del(G->T); G->T = NULL;

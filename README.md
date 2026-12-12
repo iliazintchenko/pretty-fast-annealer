@@ -585,9 +585,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   and block swaps between two nurses annealed under the loop; when its expected work from the size fits its share of
   the budget, the first walk goes on from a column-generation master (whole rows priced by an exact shortest path,
   the LP by mipt.c's dual simplex; the whole horizon's root, where the simplex's would not fit, by ipm.c's interior
-  point method and a crossover) solved by branch-and-price on assignments with batch fixing (whole columns too once
-  past its share, up to twice that until its first roster; dived on a rolling horizon when the whole does not fit),
-  and the run ends on large neighbourhoods of its best solved the same way.
+  point method and a crossover, and its nodes after a batch of fixes by that method alone) solved by branch-and-price
+  on assignments with batch fixing (whole columns too once past its share, up to twice that until its first roster;
+  dived on a rolling horizon when the whole does not fit), and the run ends on large neighbourhoods of its best solved
+  the same way.
 - `pfa.timetable(days, periods_per_day, capacities, teachers, lectures, min_days, students, curricula, unavailable,
   *, num_steps, seed, cpu_limit, target, books)`: curriculum-based course timetabling (ITC2007 track 3): the soft
   penalty, each lecture's period and room. Every state keeps the hard constraints; a lecture that cannot be placed
