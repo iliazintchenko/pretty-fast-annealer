@@ -4202,9 +4202,10 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     (each next city the best path's when it may come next, with probability WALK_SHARE, else one of the three nearest
     that may), descended. Both run in the loop's lanes: a new lane, opened when the newest stalls, works from a best of
     its own (from an unbiased walk, again after KICK_LANE_STALL pulls without a lower one), and its new best is the run's
-    when lower. num_steps is the budget in pulls;
-    cpu_limit > 0 also ends the run after that many seconds of process CPU (read every 16 kicks). Returns the
-    path (int64).
+    when lower. Without precedences beyond the ends, the path is atsp()'s tour of n - 1 cities, city n - 1 merged into
+    city 0 (the arcs into it those into n - 1, the arcs out those out of 0). num_steps is the budget in pulls (atsp()'s
+    chains when it tours); cpu_limit > 0 also ends the run after that many seconds of process CPU (read every 16
+    kicks). Returns the path (int64).
     """
     t0 = time.process_time()
     C = np.array(matrix, dtype=np.float64)
@@ -4213,6 +4214,11 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
         raise ValueError("matrix must be n x n with n at least 4")
     A = (C == -1)   # A[i, j]: j before i
     np.fill_diagonal(A, False)
+    A[1:, 0] = False; A[n - 1, :] = False
+    if n > 4 and not A.any():   # no precedence but the ends': a tour of n - 1 cities, city n - 1 merged into city 0
+        D = C[:n - 1, :n - 1].copy(); D[1:, 0] = C[1:n - 1, n - 1]
+        q = atsp(D, num_steps, seed, cpu_limit)
+        return np.append(np.roll(q, -int(np.flatnonzero(q == 0)[0])), n - 1).astype(np.int64)
     A[1:, 0] = True; A[n - 1, :n - 1] = True
     while True:   # the transitive closure
         A2 = A | ((A.astype(np.float32) @ A.astype(np.float32)) > 0)

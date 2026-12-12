@@ -1,5 +1,5 @@
 """sop(): on small random instances (9 cities, random precedences in TSPLIB's form: matrix[i, j] = -1 when j must come
-before i) the path runs from city 0 to city 8, keeps every precedence, and its length is the optimum found by
+before i; one with none but the ends', toured by atsp()) the path runs from city 0 to city 8, keeps every precedence, and its length is the optimum found by
 enumeration of the feasible orders; a seed gives the same path.
 Usage: PYTHONPATH=. python tests/test_sop.py"""
 import itertools
@@ -11,12 +11,12 @@ import pfa
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 n = 9
-for seed in range(5):
+for seed in range(6):
     rng = np.random.default_rng(seed)
     C = rng.integers(1, 100, (n, n)).astype(float)
     np.fill_diagonal(C, 0)
     C[1:, 0] = -1; C[n - 1, :n - 1] = -1
-    for _ in range(4 + seed):   # j before i for a random pair i > j in the middle (no cycles)
+    for _ in range(4 + seed if seed < 5 else 0):   # j before i, a random pair i > j in the middle (seed 5: none)
         i, j = sorted(rng.choice(np.arange(1, n - 1), 2, replace=False))[::-1]
         C[i, j] = -1
     before = [(i, j) for i in range(n) for j in range(n) if C[i, j] == -1]
