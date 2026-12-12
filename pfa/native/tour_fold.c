@@ -12,7 +12,8 @@ typedef struct {
     int n, K, round_mode;
     const double *x, *y;
     const int *nn;
-    int *label, *size, *member;           // subtours: per city its subtour, per subtour its size and one member
+    int *label, *size, *member, *id;      // subtours: per city its subtour's id; in the order of their least city, each
+                                          // one's size, least city and id
     int *adj;                             // 2n, the child under construction
     double best;
     int *best_adj;
@@ -30,7 +31,7 @@ static int fold_subtours(Fold *F) {
     for (int s = 0; s < n; s++) {
         if (F->label[s] >= 0) continue;
         int prev = -1, cur = s, sz = 0;
-        F->member[cnt] = s;
+        F->member[cnt] = s; F->id[cnt] = cnt;
         for (;;) {
             F->label[cur] = cnt; sz++;
             int a = F->adj[2 * cur], b = F->adj[2 * cur + 1], nxt = a != prev ? a : b;
@@ -51,6 +52,7 @@ static void fold_merge(Fold *F) {
     while (cnt > 1) {
         int s = 0;
         for (int i = 1; i < cnt; i++) if (F->size[i] < F->size[s]) s = i;
+        const int ls = F->id[s];
         double best = INFINITY;
         int bu = -1, bv = -1, bp = -1, bq = -1;
         int prev = -1, u = F->member[s];
@@ -58,7 +60,7 @@ static void fold_merge(Fold *F) {
             int a = F->adj[2 * u], b = F->adj[2 * u + 1], v = a != prev ? a : b;
             for (int k = 0; k < K; k++) {
                 int p = F->nn[u * K + k];
-                if (F->label[p] == s) continue;
+                if (F->label[p] == ls) continue;
                 for (int j = 0; j < 2; j++) {
                     int qq = F->adj[2 * p + j];
                     double base = -tour_dist(x, y, rm, u, v) - tour_dist(x, y, rm, p, qq);
@@ -74,10 +76,20 @@ static void fold_merge(Fold *F) {
             int other = s == 0 ? 1 : 0;
             bu = F->member[s]; bv = F->adj[2 * bu]; bp = F->member[other]; bq = F->adj[2 * bp];
         }
+        // s joins bp's subtour t: its cities take t's id, the earlier of the two places keeps the joined subtour
+        int t = 0;
+        while (F->id[t] != F->label[bp]) t++;
+        for (int q = 0, prev = -1, u = F->member[s]; q < F->size[s]; q++) {
+            int a = F->adj[2 * u], b = F->adj[2 * u + 1], v = a != prev ? a : b;
+            F->label[u] = F->id[t]; prev = u; u = v;
+        }
+        const int lo = s < t ? s : t, hi = s < t ? t : s;
+        F->size[lo] = F->size[s] + F->size[t]; F->id[lo] = F->id[t];
+        for (int i = hi; i + 1 < cnt; i++) { F->size[i] = F->size[i + 1]; F->member[i] = F->member[i + 1]; F->id[i] = F->id[i + 1]; }
+        cnt--;
         // remove (bu, bv) and (bp, bq), add (bu, bp) and (bv, bq)
         fold_replace(F->adj, bu, bv, bp); fold_replace(F->adj, bv, bu, bq);
         fold_replace(F->adj, bp, bq, bu); fold_replace(F->adj, bq, bp, bv);
-        cnt = fold_subtours(F);
     }
 }
 
@@ -106,7 +118,7 @@ double pfa_tour_fold(int n, const double *x, const double *y, int round_mode, in
         adjB[2 * b[p]] = pb; adjB[2 * b[p] + 1] = nb_;
     }
     Fold F = {n, K, round_mode, x, y, nn, malloc(sizeof(int) * n), malloc(sizeof(int) * n), malloc(sizeof(int) * n),
-              malloc(sizeof(int) * 2 * n), INFINITY, malloc(sizeof(int) * 2 * n)};
+              malloc(sizeof(int) * n), malloc(sizeof(int) * 2 * n), INFINITY, malloc(sizeof(int) * 2 * n)};
     PfaEdge *GA = malloc(sizeof(PfaEdge) * n), *GB = malloc(sizeof(PfaEdge) * n);
     int na = 0, nb = 0, *order = malloc(sizeof(int) * n);
     for (int v = 0; v < n; v++)
@@ -131,6 +143,6 @@ double pfa_tour_fold(int n, const double *x, const double *y, int round_mode, in
         }
     }
     double best = F.best;
-    free(adjA); free(adjB); free(GA); free(GB); free(order); free(F.label); free(F.size); free(F.member); free(F.adj); free(F.best_adj);
+    free(adjA); free(adjB); free(GA); free(GB); free(order); free(F.label); free(F.size); free(F.member); free(F.id); free(F.adj); free(F.best_adj);
     return best;
 }

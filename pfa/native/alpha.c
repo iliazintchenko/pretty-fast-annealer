@@ -25,35 +25,65 @@
 #define ALPHA_STEPS 100   // the ascent's iterations at most
 #endif
 
+// The cities not yet in alpha_tree's tree, in index order, each with its key, parent and penalty beside it, so that a
+// step reads them in order and without branches
+typedef struct { int *city, *parent; double *key, *pi; } AlphaRest;
+
+static AlphaRest alpha_rest_new(int n) {
+    return (AlphaRest){malloc(sizeof(int) * n), malloc(sizeof(int) * n), malloc(sizeof(double) * n), malloc(sizeof(double) * n)};
+}
+
+static void alpha_rest_free(AlphaRest *R) { free(R->city); free(R->parent); free(R->key); free(R->pi); }
+
+// the keys of the nr cities rc lowered by u's row of the matrix (pu its penalty); returns the least key. Branch-free and
+// out of line (its pointers restrict), so that it vectorises.
+static __attribute__((noinline)) double alpha_lower(int nr, const double *restrict row, double pu, int u,
+                                                    const int *restrict rc, const double *restrict rq,
+                                                    double *restrict rk, int *restrict rp) {
+    double m = INFINITY;
+    for (int q = 0; q < nr; q++) {
+        const float d = (float)row[rc[q]];
+        const double w = d + pu + rq[q], o = rk[q];
+        const int lower = w < o;
+        const double k = lower ? w : o;
+        rk[q] = k; rp[q] = lower ? u : rp[q]; m = fmin(m, k);
+    }
+    return m;
+}
+
 // Prim over the cities but s from (s + 1) % n, then s's two cheapest edges. order: the insertion order of the n - 1
-// cities; parent[u] and key[u], its tree edge and that edge's penalised length; deg: the 1-tree degrees; rest: n ints,
-// the cities not yet in the tree (each step reads only those; the next city the least key, the lower index on a tie).
+// cities; parent[u] and key[u], its tree edge and that edge's penalised length; deg: the 1-tree degrees; R: scratch
+// of n (each step reads only the cities not yet in the tree; the next city the least key, the lower index on a tie).
 // Returns the 1-tree's penalised length.
 static double alpha_tree(int n, const double *x, const double *y, int round_mode, const double *pi, int s, int *parent,
-                         int *order, double *key, int *deg, int *rest) {
+                         int *order, double *key, int *deg, AlphaRest *R) {
     const int r = (s + 1) % n;
-    int nr = 0;
+    int nr = 0, *rc = R->city, *rp = R->parent;
+    double *rk = R->key, *rq = R->pi;
     for (int j = 0; j < n; j++) {
-        key[j] = INFINITY; deg[j] = 0; parent[j] = -1;
-        if (j != s && j != r) rest[nr++] = j;
+        deg[j] = 0;
+        if (j != s && j != r) { rc[nr] = j; rp[nr] = -1; rk[nr] = INFINITY; rq[nr] = pi[j]; nr++; }
     }
-    key[r] = 0.0;
+    key[s] = INFINITY; parent[s] = -1; key[r] = 0.0; parent[r] = -1;
     double L = 0.0;
     for (int it = 0, u = r; it < n - 1; it++) {
         order[it] = u;
         if (parent[u] >= 0) { deg[u]++; deg[parent[u]]++; L += key[u]; }
-        int next = -1, at = -1;
-        double kn = INFINITY;
+        if (nr == 0) break;
         const double pu = pi[u];
-        for (int q = 0; q < nr; q++) {   // keys lowered from u
-            const int j = rest[q];
-            const float d = (float)tour_dist(x, y, round_mode, u, j);
-            const double w = d + pu + pi[j];
-            if (w < key[j]) { key[j] = w; parent[j] = u; }
-            if (next < 0 || key[j] < kn || (key[j] == kn && j < next)) { next = j; kn = key[j]; at = q; }
+        double m = INFINITY;
+        if (round_mode == 4) m = alpha_lower(nr, x + (long)u * (y - x), pu, u, rc, rq, rk, rp);
+        else for (int q = 0; q < nr; q++) {   // keys lowered from u, the least kept
+            const double w = (float)tour_dist(x, y, round_mode, u, rc[q]) + pu + rq[q], o = rk[q];
+            const int lower = w < o;
+            rk[q] = lower ? w : o; rp[q] = lower ? u : rp[q]; m = fmin(m, rk[q]);
         }
-        if (next >= 0) rest[at] = rest[--nr];
-        u = next;
+        int at = 0;
+        while (at < nr - 1 && rk[at] != m) at++;   // the first of the least key: the lower index
+        u = rc[at]; key[u] = rk[at]; parent[u] = rp[at];
+        nr--;
+        memmove(rc + at, rc + at + 1, sizeof(int) * (nr - at)); memmove(rp + at, rp + at + 1, sizeof(int) * (nr - at));
+        memmove(rk + at, rk + at + 1, sizeof(double) * (nr - at)); memmove(rq + at, rq + at + 1, sizeof(double) * (nr - at));
     }
     int j1 = -1, j2 = -1;
     for (int j = 0; j < n; j++) {
@@ -71,14 +101,14 @@ static double alpha_tree(int n, const double *x, const double *y, int round_mode
 // tree holds the twin edges, so Prim runs over the h units (unit u the twins u and h + u; unit 0 only h, s's twin), a
 // unit's key its least edge to the tree either way round: O(h^2) a tree in place of O(n^2), on float copies of the
 // two blocks (cx: exit u to entry j, cn: entry u to exit h + j, s's entry and entry 0 at infinity) and of the penalties
-// (pe entries, px exits).
-typedef struct { int h; float *cx, *cn, *uk, *pe, *px, *blk; int *uf, *ud; } AlphaPairs;
+// (pe entries, px exits; a unit's both at infinity once it is in the tree) and of the twin edges (tw, by either end).
+typedef struct { int h; float *cx, *cn, *uk, *pe, *px, *tw; int *uc; } AlphaPairs;
 
 static AlphaPairs alpha_pairs_new(int n, const double *x) {
     const int h = n / 2;
     const size_t f = sizeof(float) * h;
-    AlphaPairs A = {h, malloc(f * h), malloc(f * h), malloc(f), malloc(f), malloc(f), malloc(f), malloc(sizeof(int) * h),
-                    malloc(sizeof(int) * h)};
+    AlphaPairs A = {h, malloc(f * h), malloc(f * h), malloc(f), malloc(f), malloc(f), malloc(2 * f), malloc(sizeof(int) * h)};
+    for (int i = 0; i < n; i++) A.tw[i] = (float)x[(long)i * n + (i < h ? i + h : i - h)];
     for (int u = 0; u < h; u++)
         for (int j = 0; j < h; j++) {
             A.cx[(long)u * h + j] = j ? (float)x[(long)(h + u) * n + j] : INFINITY;
@@ -88,24 +118,30 @@ static AlphaPairs alpha_pairs_new(int n, const double *x) {
 }
 
 static void alpha_pairs_free(AlphaPairs *A) {
-    free(A->cx); free(A->cn); free(A->uk); free(A->pe); free(A->px); free(A->blk); free(A->uf); free(A->ud);
+    free(A->cx); free(A->cn); free(A->uk); free(A->pe); free(A->px); free(A->tw); free(A->uc);
 }
 
 // unit u joined the tree: each unit's key lowered to its least edge to u either way round (w1: exit u to entry j), the
-// tree's units held at infinity by blk; returns the first unit of the least key. Branch-free (fminf, masks), so that
-// the loop vectorises.
+// tree's units held at infinity by their penalties, and its edge's code uc: 2 u, plus 1 for exit u to entry j; returns
+// the first unit of the least key, found by blocks each tested whole. Branch-free (fminf, masks), so that the loops
+// vectorise.
 static int alpha_pairs_lower(int h, const float *restrict r1, const float *restrict r2, float a1, float a2,
-                             const float *restrict pe, const float *restrict px, const float *restrict blk,
-                             float *restrict uk, int *restrict uf, int *restrict ud, int u) {
+                             const float *restrict pe, const float *restrict px, float *restrict uk, int *restrict uc,
+                             int u) {
     float m = INFINITY;
     for (int j = 0; j < h; j++) {
-        const float w1 = r1[j] + a1 + pe[j], w2 = r2[j] + a2 + px[j], w = fminf(w1, w2) + blk[j], o = uk[j];
+        const float w1 = r1[j] + a1 + pe[j], w2 = r2[j] + a2 + px[j], w = fminf(w1, w2), o = uk[j];
         const float k = fminf(w, o);
-        const int lower = -(w < o), d = -(w1 <= w2);
-        uk[j] = k; uf[j] ^= (uf[j] ^ u) & lower; ud[j] ^= (ud[j] ^ d) & lower;
+        const int lower = -(w < o), c = 2 * u | (w1 <= w2);
+        uk[j] = k; uc[j] ^= (uc[j] ^ c) & lower;
         m = fminf(m, k);
     }
     int j = 0;
+    for (; j + 16 <= h; j += 16) {
+        int hit = 0;
+        for (int q = 0; q < 16; q++) hit |= uk[j + q] == m;
+        if (hit) break;
+    }
     while (uk[j] != m) j++;
     return j;
 }
@@ -113,26 +149,26 @@ static int alpha_pairs_lower(int h, const float *restrict r1, const float *restr
 static double alpha_tree_pairs(int n, const double *x, const double *pi, int *parent, int *order, double *key,
                                int *deg, AlphaPairs *A) {
     const int h = A->h, s = 0;
-    float *uk = A->uk, *pe = A->pe, *px = A->px, *blk = A->blk;   // key; blk: infinity once in the tree
-    int *uf = A->uf, *ud = A->ud;   // from, the edge's way round
+    float *uk = A->uk, *pe = A->pe, *px = A->px;   // key; penalties, infinity once in the tree
+    int *uc = A->uc;   // the edge's code: from uc[j] >> 1, exit to entry when uc[j] & 1
     for (int j = 0; j < n; j++) { deg[j] = 0; parent[j] = -1; }
-    for (int j = 0; j < h; j++) { uk[j] = INFINITY; blk[j] = 0.0f; pe[j] = (float)pi[j]; px[j] = (float)pi[h + j]; }
-    uf[1] = -1;   // the root, city 1, as alpha_tree's
+    for (int j = 0; j < h; j++) { uk[j] = INFINITY; pe[j] = (float)pi[j]; px[j] = (float)pi[h + j]; }
+    uc[1] = -1;   // the root, city 1, as alpha_tree's
     double L = 0.0;
     float ku = 0.0f;
     for (int it = 0, u = 1, no = 0; it < h; it++) {
-        uk[u] = blk[u] = INFINITY;
-        const int b = uf[u] < 0 || ud[u] ? u : h + u, a = uf[u] < 0 ? -1 : ud[u] ? h + uf[u] : uf[u];   // the tree edge (a, b)
+        const float a1 = px[u], a2 = pe[u];
+        uk[u] = pe[u] = px[u] = INFINITY;
+        const int c = uc[u], b = c < 0 || c & 1 ? u : h + u, a = c < 0 ? -1 : c & 1 ? h + (c >> 1) : c >> 1;   // the tree edge (a, b)
         if (a >= 0) { parent[b] = a; key[b] = ku; deg[b]++; deg[a]++; L += ku; }
         order[no++] = b;
         if (u) {   // the twin edge
             const int t = b < h ? b + h : b - h;
-            parent[t] = b; key[t] = (float)x[(long)b * n + t] + pi[b] + pi[t]; deg[t]++; deg[b]++; L += key[t];
+            parent[t] = b; key[t] = A->tw[b] + pi[b] + pi[t]; deg[t]++; deg[b]++; L += key[t];
             order[no++] = t;
         }
         if (it == h - 1) break;
-        const int next = alpha_pairs_lower(h, A->cx + (long)u * h, A->cn + (long)u * h, px[u], pe[u], pe, px, blk, uk,
-                                           uf, ud, u);
+        const int next = alpha_pairs_lower(h, A->cx + (long)u * h, A->cn + (long)u * h, a1, a2, pe, px, uk, uc, u);
         ku = uk[next]; u = next;
     }
     int j1 = -1, j2 = -1;
@@ -152,7 +188,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     int *parent = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
     unsigned char *in = malloc(n);
     float *B = malloc(sizeof(float) * n);   // tree path maxima
-    int *rest = malloc(sizeof(int) * n);
+    AlphaRest rest = alpha_rest_new(n);
     // an upper bound for the step sizes: the nearest-neighbour tour from city 0
     double UB = 0.0;
     {
@@ -170,7 +206,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     int noimp = 0, later = 0;   // later: a step after the first raised the bound
     AlphaPairs A = schedule == 2 ? alpha_pairs_new(n, x) : (AlphaPairs){0};   // schedule 2: the trees by alpha_tree_pairs
 #define ALPHA_TREE(p) (schedule == 2 ? alpha_tree_pairs(n, x, p, parent, order, key, deg, &A) \
-                                     : alpha_tree(n, x, y, round_mode, p, s, parent, order, key, deg, rest))
+                                     : alpha_tree(n, x, y, round_mode, p, s, parent, order, key, deg, &rest))
     if (schedule) {   // steps by a schedule, not by the bound's gap (Volgenant and Jonker's, as in Helsgaun's LKH: an
         // import): the step doubles while the bound rises in the first period, then step and period halve together
         // and a rise in a period's last step doubles that period. Polyak steps overshoot on matrices with many equal
@@ -199,7 +235,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
         }
     }
     for (int it = 0; !schedule && it < ALPHA_STEPS; it++) {   // Polyak steps on the subgradient deg - 2, with Helsgaun's 0.7 / 0.3 momentum
-        double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, rest), sum = 0.0, norm = 0.0;
+        double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
         for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
         double W = L - 2.0 * sum;
         if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; if (it > 0) later = 1; }
@@ -213,7 +249,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
         memset(pi, 0, sizeof(double) * n); memset(pi_best, 0, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n);
         Wbest = -INFINITY; lambda = 2.0; noimp = 0;
         for (int it = 0; it < ALPHA_STEPS; it++) {
-            double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, rest), sum = 0.0, norm = 0.0;
+            double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
             for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
             double W = L - 2.0 * sum;
             int halved = 0;
@@ -265,7 +301,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     }
     memcpy(pi_out, pi_best, sizeof(double) * n);
     free(cs); free(ct); free(stk); free(from); free(pi); free(pi_best);
-    free(vprev); free(key); free(parent); free(order); free(deg); free(in); free(B); free(rest);
+    free(vprev); free(key); free(parent); free(order); free(deg); free(in); free(B); alpha_rest_free(&rest);
     free(ba); free(bd);
     return Wbest;
 }

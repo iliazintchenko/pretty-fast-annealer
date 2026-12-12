@@ -4121,8 +4121,8 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
     r = np.random.default_rng(seed).random((n, n))
     Cf = np.ascontiguousarray(C)
     big = np.where(off, Cf, np.inf)
-    out = np.lexsort((r, big), axis=1)[:, :K].astype(np.int32).ravel()
-    inn = np.lexsort((r.T, big.T), axis=1)[:, :K].astype(np.int32).ravel()
+    out = _least(big, r, K).astype(np.int32).ravel()
+    inn = _least(big.T, r.T, K).astype(np.int32).ravel()
 
     def or3(energy, best, rng):
         o = order(best)
@@ -4508,6 +4508,13 @@ def _ttp_cost(D, S):
             viol += run > 3
             viol += opp[i, r] == opp[i, r - 1]
     return travel, int(viol)
+
+
+def _least(big, r, K):
+    """Each row's K least entries of big, ties by r (np.lexsort((r, big), axis=1)[:, :K]): by partitions, the K sorted"""
+    kth = np.partition(big, K - 1, axis=1)[:, K - 1:K]
+    sel = np.argpartition(np.where(big < kth, r - 2.0, np.where(big == kth, r, np.inf)), K - 1, axis=1)[:, :K]
+    return np.take_along_axis(sel, np.lexsort((np.take_along_axis(r, sel, 1), np.take_along_axis(big, sel, 1)), axis=1), 1)
 
 
 def _atsp_order(t, n):
