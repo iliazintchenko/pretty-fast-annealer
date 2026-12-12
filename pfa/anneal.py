@@ -1431,13 +1431,14 @@ def _lp_tree(node, ub, found, rng=None):
     reaches ub()), the choices of the next step in the dive's order (its own first), and leaf (cost, state) when the
     LP's optimum is a solution (handed to found). Pass d visits depth first the nodes reached with at most d
     discrepancies (a choice of rank r counts r); nodes are kept, so a later pass solves no LP twice. With rng, pass
-    TREE_DIVE_FROM is not made: random dives from the root follow instead (_lp_dives). A generator: yields after each
+    node.dive_from (else TREE_DIVE_FROM) is not made: random dives from the root follow instead (_lp_dives). A
+    generator: yields after each
     LP solve; returns once a pass left out no node by its discrepancy, True when no node's LP failed either (the tree
     searched whole), or once the dives end."""
     seen, d, failed = {}, -1, False
     while True:
         d += 1
-        if rng is not None and d >= TREE_DIVE_FROM:
+        if rng is not None and d >= getattr(node, "dive_from", TREE_DIVE_FROM):
             yield from _lp_dives(node, ub, found, rng)
             return False
         skipped, stack = False, [((), 0)]
@@ -1472,7 +1473,9 @@ TREE_DIVE_FROM = 3   # _lp_tree with rng: its passes before this one, then the r
 def _lp_dives(node, ub, found, rng):
     """_lp_tree's random dives from the root: each node's LP solved afresh (node(path) again: its perturbation and
     starting basis differ, so a degenerate LP may turn to another optimum), its choice of rank r drawn with weight
-    TREE_DRAW^r; a dive ends at a pruned node or a leaf. Yields after each LP solve; returns once the root is pruned."""
+    TREE_DRAW^r; a dive ends at a pruned node or a leaf. With node.give_way, a node's children are drawn in turn
+    without replacement: a pruned child gives way to the next drawn, and the dive ends once all are pruned. Yields
+    after each LP solve; returns once the root is pruned."""
     while True:
         path = ()
         while True:
@@ -1484,14 +1487,21 @@ def _lp_dives(node, ub, found, rng):
             if bound >= ub():
                 if not path:
                     return
-                break
+                if not rest:
+                    break
+                path = path[:-1] + (rest.pop(0),)
+                continue
             if leaf is not None:
                 found(*leaf)
                 break
             if not kids:
                 break
             w = TREE_DRAW ** np.arange(len(kids))
-            path = path + (kids[int(rng.choice(len(kids), p=w / w.sum()))],)
+            if getattr(node, "give_way", False):
+                o = rng.choice(len(kids), len(kids), replace=False, p=w / w.sum())
+                path, rest = path + (kids[int(o[0])],), [kids[int(i)] for i in o[1:]]
+            else:
+                path, rest = path + (kids[int(rng.choice(len(kids), p=w / w.sum()))],), []
 
 
 def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None):
@@ -10396,7 +10406,8 @@ BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besid
 BIN_COVER = 0.1         # with cpu_limit: binpack()'s share of it for the root LP's optimum and _bin_cover
 BIN_ENUM = 20000        # _bin_cover: the most patterns enumerated
 BIN_ENUM_NODES = 10**5  # _bin_cover: the most steps of each of its searches
-BIN_LP_STEEP = 256      # the LP and its dive with this many sizes or more: dual steepest edge and the smoothed pricing
+BIN_LP_STEEP = 256      # the LP and its dive with this many sizes or more, or sizes filling whole bins exactly
+                        # (their sum a multiple of the capacity): dual steepest edge and the smoothed pricing
 BIN_LP_SMOOTH = 0.8     # the pricing's prices: this share those of the best Farley bound, the rest the LP's (Wentges)
 BIN_LP_MORE = 5         # with the smoothing: the most patterns a pricing round adds besides the smoothed one
 BIN_LP_CHUNK = 64       # the simplex's pivots between reads of the clock
@@ -10535,11 +10546,13 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     (counts that fit a bin). Its dual (a price per size, every pattern priced at most 1, the demands' price maximised)
     is solved by a simplex on a dictionary over the prices: from the slack basis of the singletons and first fit
     decreasing's bins, primal simplex (Dantzig's column), then the dual simplex after each added pattern (the leaving
-    row the most negative; with BIN_LP_STEEP sizes or more, in the LP and its dive, by dual steepest edge read on the
-    dictionary's rows), both in C (pfa_lp_primal, pfa_lp_dual; the right-hand sides and the objective perturbed by 1e-7,
-    Bland's rule after 2m pivots of a call; after 8m the dictionary is built afresh). The pricing oracle is the bounded
-    knapsack (pfa_lp_knap) of the prices (with BIN_LP_STEEP sizes or more, in the LP and its dive, smoothed toward the
-    prices of the best Farley bound so far, BIN_LP_SMOOTH of those and the rest the LP's: Wentges); its best pattern is
+    row the most negative; with BIN_LP_STEEP sizes or more, or a total size that is a multiple of C (every packing at
+    the size bound then fills its bins and the prices s / C are optimal wherever the LP reaches that bound: a
+    degenerate LP), in the LP and its dive, by dual steepest edge read on the dictionary's rows), both in C
+    (pfa_lp_primal, pfa_lp_dual; the right-hand sides and the objective perturbed by 1e-7, Bland's rule after 2m
+    pivots of a call; after 8m the dictionary is built afresh). The pricing oracle is the bounded knapsack
+    (pfa_lp_knap) of the prices (on the LPs that take the steepest edge, smoothed toward the prices of the best
+    Farley bound so far, BIN_LP_SMOOTH of those and the rest the LP's: Wentges); its best pattern is
     added when it prices above 1 at the LP's prices (else the pricing is tried again nearer the LP's, halving that
     share, and with the LP's own a pattern that does not price out ends the LP; with the smoothing, up to BIN_LP_MORE
     more join it while they price out: the best at the LP's own prices, Farley's bound read at those prices too, then
@@ -10549,14 +10562,17 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     first LP's bins rounded up or every item has a bin; when the LP uses none whole, its BIN_DIVE_TRY most used are
     tried in turn, one bin each, the first kept whose rest's LP still rounds up to the first LP's bins (else the last);
     the tree (_lp_tree over node) searches from there, its first root solve from the LP's dictionary as it stood before
-    the dive. At most `rounds` pricing rounds in all and, with stop, until that process time (the dive of a root LP
-    solved by then until end instead). Bins are kept as (pattern, count); out(bins) -> (bins used, the state)
-    completes a dive's bins (the rest by first fit decreasing). once: first fit decreasing's distinct patterns enter
-    the dictionary once each (else one row a bin). end: the process time at which a tree node's solve stops (None:
-    none). node.prices(until): the root LP solved on toward its optimum (on a copy of its dictionary as it stood
-    before the dive) until that process time, its prices divided by the most a pattern is worth at them (Farley's:
-    no pattern prices above 1), or None when its simplex gave up. Returns (Farley's lower bound, the dive's (bins,
-    state), the tree's node, the LP's work; None for the last three when the knapsack table would be too large)."""
+    the dive. Where the sizes fill whole bins exactly and number BIN_LP_STEEP or more, a dead end of a perfect packing
+    shows only many bins below the step that made it, past the reach of the tree's later passes in the budget: every
+    root solve starts from that dictionary, the random dives follow the first pass (node.dive_from 1) and a pruned child
+    gives way to the next drawn (node.give_way). At most `rounds` pricing rounds in all and, with stop, until that
+    process time (the dive of a root LP solved by then until end instead). Bins are kept as (pattern, count); out(bins)
+    -> (bins used, the state) completes a dive's bins (the rest by first fit decreasing). once: first fit decreasing's
+    distinct patterns enter the dictionary once each (else one row a bin). end: the process time at which a tree node's
+    solve stops (None: none). node.prices(until): the root LP solved on toward its optimum (on a copy of its dictionary
+    as it stood before the dive) until that process time, its prices divided by the most a pattern is worth at them
+    (Farley's: no pattern prices above 1), or None when its simplex gave up. Returns (Farley's lower bound, the dive's
+    (bins, state), the tree's node, the LP's work; None for the last three when the knapsack table would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
     if (C + 1) * m > 5e7: return float(sz @ d) / C, None, None, None
@@ -10603,7 +10619,10 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
 
     primal = lambda: simplex(_lib.pfa_lp_primal)
     dual = lambda: simplex(_lib.pfa_lp_dual, int(cold[0]))
-    cold = [m >= BIN_LP_STEEP]   # the LP and its dive (dual steepest edge, smoothed pricing); False in the tree's nodes
+    exact = int(sz @ d) % C == 0
+    steep = m >= BIN_LP_STEEP or exact
+    redive = exact and m >= BIN_LP_STEEP
+    cold = [steep]   # the LP and its dive (dual steepest edge, smoothed pricing); False in the tree's nodes
 
     def ffd(dem):   # first fit decreasing's bins of the demands, a row each (once: each distinct pattern once)
         g = _ffd_types(sz, dem, C)
@@ -10664,8 +10683,9 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
 
     def node(path):   # the tree's node (_lp_tree): the patterns of `path` fixed (a bin each, cut to what is left)
         left[0], lim[0], cold[0] = rounds, end, False
-        if not path and root:   # the root's first solve: its dictionary as the LP left it, before the dive
-            st.update(root); root.clear()
+        if not path and root:   # the root's first solve (with redive each): its dictionary before the dive
+            st.update({k: (v.copy() if hasattr(v, "copy") else v) for k, v in root.items()})
+            if not redive: root.clear()
         res, fixed = d.copy(), []
         for ch in path:
             for key, c in ch:
@@ -10736,7 +10756,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
 
     def prices(until):   # node.prices; the draws as they were (the tree's perturbations unchanged)
         st.update({k: (v.copy() if hasattr(v, "copy") else v) for k, v in root.items()})
-        state, left[0], lim[0], cold[0] = rng.bit_generator.state, rounds, until, m >= BIN_LP_STEEP
+        state, left[0], lim[0], cold[0] = rng.bit_generator.state, rounds, until, steep
         ok = solve(d, True)[1]
         rng.bit_generator.state = state
         if not ok: return None
@@ -10747,6 +10767,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
                              np.zeros(m, dtype=np.int64))
         return p / max(K, 1.0)
     node.prices = prices
+    if redive: node.dive_from, node.give_way = 1, True
     return lb, out(fixed), (node if ok else None), (lambda: work[0])
 
 
@@ -10840,7 +10861,9 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     children fix the LP's whole patterns together, else one bin of one of its BIN_DIVE_TRY most used; a node whose
     rest first fit decreasing packs at its bound is a leaf; a node is pruned once its fixed bins plus its rest's LP
     bound rounded up reach the run's best; from its pass TREE_DIVE_FROM the tree gives way to random dives from the
-    root (a child of rank r drawn with weight TREE_DRAW^r).
+    root (a child of rank r drawn with weight TREE_DRAW^r); where the sizes fill whole bins exactly and number
+    BIN_LP_STEEP or more, from its second pass, each from the root LP's own dictionary, a pruned child giving way to
+    the next drawn.
     num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default the
     larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each item in
