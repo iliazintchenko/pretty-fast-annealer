@@ -22,9 +22,11 @@
 // the root; a removed path's prizes are its loss, a new path's vertices pay their prizes back (an edge into one
 // costs its weight less the prize, at least 0); a vertex with one tree neighbour may go in; the first state is
 // Mehlhorn's tree over the prized vertices (on noisy lanes those above a random share of the largest prize); a state
-// level with the walk's best replaces it; a share of the kicks are region kicks (a ball of the best re-solved by a
-// walk on the sub-graph, the tree outside contracted); before its first kick a walk may build trees anew (the
-// shortest-path construction under noise from a random prized root, then the descent), its best kept.
+// level with the walk's best replaces it; the descents under the true weights read the weights and prizes times
+// 1 + U(0, ST_TIE), so ties go either way at random (a level path, or a branch worth exactly its edge, kept or
+// not); a share of the kicks are region kicks (a ball of the best re-solved by a walk on the sub-graph, the tree
+// outside contracted); before its first kick a walk may build trees anew (the shortest-path construction under
+// noise from a random prized root, then the descent), its best kept.
 // The work clock counts heap operations and edges scanned.
 #include <math.h>
 #include <stdint.h>
@@ -56,7 +58,7 @@ typedef struct {
     int *mk; int mks;
     int *uf, *cand, *lst, *lst2, *comp;
     int kb_lo, kb_hi, srcB;
-    double *tw; int *ord;
+    double *tw; int *ord, *usz;
     double sigma;
     uint8_t *dirty; int *dq, ndq, dl, force;   // don't-look bits: vertices near a change; the passes read only candidates touching one (dl)
     double *pz, *pzt, *pzn;               // prizes (NULL: plain Steiner); those read now (pz, or pzn: noisy)
@@ -69,8 +71,9 @@ typedef struct {
     int pkind, ppos, pn, pany; // the descent under way: the move of its pass, the next candidate, their count, a gain in this round
     long steps, kicks, gains[3];
     int stale; uint64_t rbw;   // the tree is not the state's spanning tree (an exchange made in place); the last rebuild's work
-    int kvc, kvtop, kvnb, kvp[64], kvs[64];   // key-vertex elimination on a large tree: the part joining, the parts' union-find and sizes
-    uint8_t *onj;                             // and the vertices on its joins made
+    int kvc, kvtop, kvnb, kvp[64], kvs[64];   // key-vertex elimination on a large tree: the part joining, the parts' union-find and sizes,
+    uint8_t kvok[64], *onj;                   // the parts not yet joined to it, the vertices on its joins made
+    int *kvst, *kvl, kvn;                     // and each tree vertex's part, kept for the elimination kvn (kvst[v] == kvn)
 } StW;
 
 #define ST_LARGE 100000   // a large tree: its rebuild costs more counted work (about 1 ms)
@@ -342,25 +345,31 @@ static int st_try_keypath(StW *W, int v) {
 }
 
 // On a large tree, key-vertex elimination's parts (0 the part above, q + 1 the subtree at bot[q] = ord[q]) by preorder
-// ranges, no marks on the tree; a vertex on a join made (onj) has mk = mks + the part it joined.
+// ranges, no marks on the tree (a vertex's part kept once found); a vertex on a join made (onj) has mk = mks + the
+// part it joined.
 static int st_kv_part(StW *W, int v) {
-    int t = W->tin[W->loc[v]];
-    if (t < W->tin[W->kvtop] || t > W->tout[W->kvtop]) return 0;
-    for (int q = 0; q < W->kvnb; q++) if (t >= W->tin[W->ord[q]] && t <= W->tout[W->ord[q]]) return q + 1;
-    abort();
+    if (W->kvst[v] == W->kvn) return W->kvl[v];
+    int t = W->tin[W->loc[v]], p = 0;
+    if (t >= W->tin[W->kvtop] && t <= W->tout[W->kvtop]) {
+        while (p < W->kvnb && !(t >= W->tin[W->ord[p]] && t <= W->tout[W->ord[p]])) p++;
+        if (p++ == W->kvnb) abort();
+    }
+    W->kvst[v] = W->kvn; W->kvl[v] = p;
+    return p;
 }
 static int st_kv_find(StW *W, int p) { while (W->kvp[p] != p) p = W->kvp[p]; return p; }
 static int st_kv_label(StW *W, int v) {   // the part of v (a tree vertex not removed, or on a join), -1 if neither
     if (W->onj[v]) return W->mk[v] - W->mks;
     return W->in[v] && W->mk[v] != W->mks - 1 ? st_kv_part(W, v) : -1;
 }
-static int st_tgt_kv(StW *W, int v) { int p = st_kv_label(W, v); return p >= 0 && st_kv_find(W, p) != W->kvc; }
+static int st_tgt_kv(StW *W, int v) { int p = st_kv_label(W, v); return p >= 0 && W->kvok[p]; }
 
 // Key-vertex elimination on a large tree or with prizes: the parts joined one at a time, each by the shortest path
 // from the smallest joined set to any other (the sources a small set, not the whole part above); 1 if made.
 static int st_keyvertex_small(StW *W, int s, int top, int nb, int ni, double c) {
     int k = W->k, *bot = W->ord, *path = W->uf, added = 0;
     W->kvtop = top; W->kvnb = nb;
+    if (++W->kvn == 0x7fffffff) { memset(W->kvst, 0, sizeof(int) * W->n); W->kvn = 1; }
     W->kvp[0] = 0; W->kvs[0] = k - (W->tout[top] - W->tin[top] + 1);
     for (int q = 0; q < nb; q++) { W->kvp[q + 1] = q + 1; W->kvs[q + 1] = W->tout[bot[q]] - W->tin[bot[q]] + 1; }
     double spent = 0;
@@ -375,6 +384,7 @@ static int st_keyvertex_small(StW *W, int s, int top, int nb, int ni, double c) 
         for (int q = 0; q < added; q++) if (st_kv_find(W, W->mk[path[q]] - s) == C) W->comp[ns++] = path[q];
         W->work += ns + nb;
         W->kvc = C;
+        for (int p = 0; p <= nb; p++) W->kvok[p] = st_kv_find(W, p) != C;
         double d = st_dijkstra(W, W->comp, ns, st_tgt_kv, c - spent - st_eps(W->cost), &hit);
         if (d == INFINITY) { for (int q = 0; q < added; q++) W->onj[path[q]] = 0; return 0; }
         spent += d;
@@ -475,8 +485,8 @@ static int st_try_insert(StW *W, int u) {
     int hope = W->tw[0] < pu;
     for (int r = 2; r <= d && !hope; r++) { sum += W->tw[r - 1]; if (sum - pu < (r - 1) * maxw) { hope = 1; break; } }
     if (!hope) return 0;
-    int *uf = W->uf;   // Kruskal over the tree's edges and u's (u is local index k)
-    for (int i = 0; i <= k; i++) uf[i] = i;
+    int *uf = W->uf, *sz = W->usz;   // Kruskal over the tree's edges and u's (u is local index k), union by size
+    for (int i = 0; i <= k; i++) { uf[i] = i; sz[i] = 1; }
     double c = 0; int ia = 0, ib = 0, joined = 0;
     while (joined < k) {
         int fromu = ib < d && (ia >= W->nte || W->tw[ib] < W->wt[W->ord[ia]]);
@@ -485,7 +495,8 @@ static int st_try_insert(StW *W, int u) {
         else { int e = W->ord[ia++]; a = W->loc[W->eu[e]]; b = W->loc[W->ev[e]]; x = W->wt[e]; }
         int ra = uf_find(uf, a), rb = uf_find(uf, b);
         if (ra == rb) continue;
-        uf[ra] = rb; c += x; joined++;
+        if (sz[ra] > sz[rb]) { int t = ra; ra = rb; rb = t; }
+        uf[ra] = rb; sz[rb] += sz[ra]; c += x; joined++;
         if (c >= W->ecost + pu - st_eps(W->cost)) break;
     }
     W->work += (uint64_t)(ia + ib) * 2 + k;
@@ -654,6 +665,8 @@ static void st_noise(StW *W, double sigma) {
     }
 }
 static inline void st_true(StW *W) { W->wt = W->w; W->wat = W->wa; W->pzt = W->pz; }
+#define ST_TIE 1e-5   // with prizes: the descents under the true weights read them (and the prizes) times 1 + U(0, ST_TIE)
+static void st_tie(StW *W) { st_true(W); if (W->pz) st_noise(W, ST_TIE); }
 
 // The state, under the true weights, to the walk's best if lower; with prizes also if level (the kicks' base drifts
 // over a plateau).
@@ -667,7 +680,7 @@ static void st_keep(StW *W) {
 // The local kick: from the walk's best, 1 to 3 key paths drawn at random are each replaced by the shortest path
 // that avoids their interior, longer or not; the descent that follows reads only candidates near the changes.
 static void st_kick_local(StW *W) {
-    memcpy(W->in, W->bin, W->n); st_true(W); st_rebuild(W); st_clean(W);
+    memcpy(W->in, W->bin, W->n); st_tie(W); st_rebuild(W); st_clean(W);
     int r = 1 + rng_below(&W->rng, 3);
     for (int t = 0; t < r && W->k > 1; t++) {
         int i = rng_below(&W->rng, W->k), tries = 0;
@@ -710,6 +723,7 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
     W->hcap = 1024; W->heap = malloc(sizeof(StH) * W->hcap);
     if (!W->heap || !W->tw || !W->ord || !W->lst || !W->comp) abort();
     W->dirty = calloc(N, 1); W->dq = malloc(sizeof(int) * N); W->onj = calloc(N, 1);
+    W->kvst = calloc(N, sizeof(int)); W->kvl = malloc(sizeof(int) * N); W->usz = malloc(sizeof(int) * N);
     W->wt = W->w; W->wat = W->wa; W->mks = 64; W->local = 0; W->moves = 7; W->root = -1;
     if (pz) {
         W->pz = malloc(sizeof(double) * N); W->pzn = malloc(sizeof(double) * N); W->pzt = W->pz;
@@ -735,7 +749,7 @@ void pfa_steiner_free(StW *W) {
     void *p[] = {W->off, W->to, W->eid, W->eu, W->ev, W->w, W->noisy, W->term, W->terms, W->in, W->bin, W->vl, W->loc, W->te, W->toff, W->tnb,
                  W->ted, W->par, W->pe, W->tin, W->tout, W->pre, W->dist, W->pred, W->st, W->mk, W->uf, W->cand,
                  W->comp, W->lst, W->lst2, W->ord, W->tw, W->heap, W->dirty, W->dq, W->pz, W->pzn, W->sub,
-                 W->tot, W->kp, W->onj, W->wa, W->wan};
+                 W->tot, W->kp, W->onj, W->wa, W->wan, W->kvst, W->kvl, W->usz};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(W);
 }
@@ -746,7 +760,7 @@ double pfa_steiner_slice(StW *W, long left, int noise);
 // the part and prized above any tree of the sub-graph; a walk on the sub-graph from the best's
 // restriction for rwork work per sub-graph edge; its best put back, then the descent near the changes.
 static void st_kick_region(StW *W) {
-    memcpy(W->in, W->bin, W->n); st_true(W); st_rebuild(W); st_clean(W);
+    memcpy(W->in, W->bin, W->n); st_tie(W); st_rebuild(W); st_clean(W);
     int n = W->n, *id = malloc(sizeof(int) * n), *q = W->cand, qt = 0;
     for (int v = 0; v < n; v++) id[v] = -1;
     int c = W->vl[rng_below(&W->rng, W->k)];
@@ -801,10 +815,9 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
         case 0:
             if (W->has && W->built < W->nbuild) {   // a tree built anew: the shortest-path construction under noise
                 st_true(W); st_noise(W, W->sigma); st_seeds(W, 0); st_tm(W);
-                st_true(W); st_rebuild(W); W->phase = 2;
+                st_tie(W); st_rebuild(W); W->phase = 2;
             } else if (!W->has) {
-                st_true(W);
-                if (noise) st_noise(W, W->sigma);
+                if (noise) { st_true(W); st_noise(W, W->sigma); } else st_tie(W);
                 if (W->pz) st_seeds(W, noise);
                 st_mehlhorn(W); st_rebuild(W); W->phase = noise ? 1 : 2;
             } else if (W->pz && rng_below(&W->rng, 1000) < W->region) {
@@ -820,7 +833,7 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
             break;
         case 1:
             if (!st_descend(W)) break;
-            st_true(W); st_rebuild(W); W->phase = 2; st_descent_new(W);
+            st_tie(W); st_rebuild(W); W->phase = 2; st_descent_new(W);
             break;
         default: {
             W->dl = W->phase == 3; int done = st_descend(W); W->dl = 0;
@@ -845,7 +858,7 @@ double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
     W->stop = W->work + (uint64_t)(left > 0 ? left : 1);
     W->phase = 0; st_clean(W);
     for (int v = 0; v < W->n; v++) W->in[v] = a[v] | b[v] | W->term[v];
-    st_true(W); st_rebuild(W);
+    st_tie(W); st_rebuild(W);
     st_descent_new(W); st_descend(W);
     st_keep(W);
     return st_true_cost(W);

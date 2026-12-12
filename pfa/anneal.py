@@ -13694,7 +13694,7 @@ STEINER_ELITE = 8              # the fold's elite: distinct vertex sets, the low
 STEINER_PROBE = 64             # the presolve's long-edge test: vertices settled per edge (0: no test)
 STEINER_ROUNDS = 4             # the presolve's rounds of degree tests and the long-edge test
 STEINER_PRESOLVE = 0.5         # with cpu_limit, the presolve stops at this share of it (the graph as reduced then kept)
-STEINER_REGION = 0.25          # with prizes, the share of region kicks (a ball of the best re-solved by its own walk)
+STEINER_REGION = 0.1           # with prizes, the share of region kicks (a ball of the best re-solved by its own walk)
 STEINER_BALL = 256             # the region kick's ball: vertices
 STEINER_RWORK = 1000           # the region kick's walk: counted work per edge of its sub-graph
 STEINER_BUILD = 32             # with prizes, the trees lane 0's walk builds before its first kick (TM under noise, descended)
@@ -13889,7 +13889,9 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     costs its weight less the prize, at least 0); key-vertex elimination joins the parts smallest first, each from the
     smallest joined set, as steiner() on a large tree; a vertex with one tree neighbour may be inserted. The first
     state is Mehlhorn's tree over the prized vertices (on later lanes those above a random share of the largest
-    prize). A state level with the walk's best replaces it (the kicks drift over a plateau). A share of the kicks
+    prize). A state level with the walk's best replaces it (the kicks drift over a plateau), and the descents under
+    the true weights read the weights and prizes times 1 + U(0, 1e-5): ties go either way at random (a level path,
+    or a branch worth exactly its edge, kept or not), the plateau walked within a descent. A share of the kicks
     (STEINER_REGION) are region kicks: a ball of STEINER_BALL vertices about a random vertex of the best, breadth
     first, the best's tree outside it contracted to one vertex per part (joined to each ball vertex by its lightest
     edge into the part, prized above any tree of the sub-graph), re-solved by a walk of its own from the best's

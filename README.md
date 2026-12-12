@@ -774,7 +774,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   lighter than its prize; each tree is strongly pruned (the subtree of most prize less weight kept); key-path exchange
   and key-vertex elimination price the prizes they drop and the prizes their new paths collect (key-vertex
   elimination joins the parts smallest first, as on a large tree); a vertex with one tree neighbour may be inserted;
-  Mehlhorn's start over the prized vertices; a state level with the walk's best replaces it (a plateau drift); region
+  Mehlhorn's start over the prized vertices; a state level with the walk's best replaces it (a plateau drift), and
+  the descents under the true weights break ties at random (weights and prizes times 1 + U(0, 1e-5)); region
   kicks re-solve a ball of the best by a walk of their own, the tree outside contracted to one prized vertex per part;
   kicks, the fold and lanes as in steiner().
 - `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin. k
