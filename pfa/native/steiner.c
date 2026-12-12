@@ -80,6 +80,8 @@ typedef struct {
 
 static inline int st_over(StW *W) { return W->work >= W->stop; }
 static inline double st_eps(double c) { return 1e-9 * (c > 1 ? c : 1); }
+// the rounding a rebuilt cost may carry (with prizes, ecost + ptot less the prizes taken cancels to ~k ulps of ptot)
+static inline double st_slack(StW *W) { return W->pz ? 1e-15 * W->ptot * (W->k + 2) : 0; }
 
 static void st_push(StW *W, double d, int v) {
     if (W->hn == W->hcap) { W->hcap *= 2; W->heap = realloc(W->heap, sizeof(StH) * W->hcap); if (!W->heap) abort(); }
@@ -183,9 +185,7 @@ static void st_frame(StW *W, int r) {
     for (int p = k - 1; p >= 0; p--) { int i = W->pre[p], j = W->par[i]; if (j >= 0 && W->tout[i] > W->tout[j]) W->tout[j] = W->tout[i]; }
     W->work += 4 * (uint64_t)k;
     W->ecost = W->cost;
-    // the prizes left out, summed directly: the prize total less those taken cancels to ~1e-9 under noisy prizes,
-    // as large as the gains the moves' checks require
-    if (W->pz) for (int v = 0; v < W->n; v++) if (!W->in[v]) W->cost += W->pzt[v];
+    if (W->pz) { W->cost += W->ptot; for (int i = 0; i < k; i++) W->cost -= W->pzt[W->vl[i]]; }
 }
 
 // With prizes: Prim's forest over `in` (the root's part first), each vertex's best subtree below it (sub: its prize
@@ -341,7 +341,7 @@ static int st_try_keypath(StW *W, int v) {
         st_frame(W, W->terms[0]);
     } else st_rebuild(W);
     if (W->force) return 1;
-    if (!(W->cost < c0 - st_eps(c0))) abort();   // a shorter join always gives a shorter tree
+    if (!(W->cost < c0 - st_eps(c0) + st_slack(W))) abort();   // a shorter join always gives a shorter tree
     W->gains[0]++;
     return 1;
 }
@@ -397,7 +397,7 @@ static int st_keyvertex_small(StW *W, int s, int top, int nb, int ni, double c) 
     for (int q = 0; q < ni; q++) { int u = W->vl[W->cand[q]]; W->in[u] = 0; st_touch(W, u); }
     for (int q = 0; q < added; q++) { W->in[path[q]] = 1; W->onj[path[q]] = 0; st_touch(W, path[q]); }
     double c0 = W->cost; st_rebuild(W);
-    if (!(W->cost < c0 - st_eps(c0))) abort();
+    if (!(W->cost < c0 - st_eps(c0) + st_slack(W))) abort();
     W->gains[1]++;
     return 1;
 }
@@ -456,7 +456,7 @@ static int st_try_keyvertex(StW *W, int v) {
     for (int q = 0; q < ni; q++) { int u = W->vl[W->cand[q]]; W->in[u] = 0; st_touch(W, u); }
     for (int q = 0; q < added; q++) { W->in[path[q]] = 1; st_touch(W, path[q]); }
     double c0 = W->cost; st_rebuild(W);
-    if (!(W->cost < c0 - st_eps(c0))) abort();
+    if (!(W->cost < c0 - st_eps(c0) + st_slack(W))) abort();
     W->gains[1]++;
     return 1;
 }
@@ -509,7 +509,7 @@ static int st_try_insert(StW *W, int u) {
         if (!W->in[y] && W->pzt[y] > W->wat[a]) { W->in[y] = 1; st_touch(W, y); }
     }
     double c0 = W->cost; st_rebuild(W);
-    if (!(W->cost < c0 - st_eps(c0))) abort();
+    if (!(W->cost < c0 - st_eps(c0) + st_slack(W))) abort();
     W->gains[2]++;
     st_sort_tree(W);
     return 1;
