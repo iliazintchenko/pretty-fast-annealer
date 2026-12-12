@@ -19,6 +19,7 @@
 // ejection search, any left put back into the others; an infeasible member's ruin within its fleet). The pool's cost is
 // the length plus `fixed` per route, fixed above any solution's length: vehicles first, then length; the infeasible
 // pool takes no result of fewer routes than one below the best's.
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,8 +40,9 @@ typedef struct {
     PRoute *R, T;            // the routes; T scratch (a route with a pair taken out)
     int *rof, *pof, clock, *mark, tag, *last, *last2, *buf, *sv1, *sv2;   // sv1, sv2: two routes as they were before a move
     double *rc; int *rst;    // regret insertion: per pending pair and route its least cost and the route's stamp then
-    int *pc;                 // ejection search: per customer the times its pair found no feasible place
-    long moves;
+    int *pc, low;            // ejection search: per customer the times its pair found no feasible place; the least stack it reached
+    unsigned char *cf; int *cc;   // route minimisation: 1 for two pickups whose pairs fit no route together; per route its pickups in conflict with the pair popped
+    long moves, *work;       // work: places priced and customers summarised, the clock of route minimisation's share
 } PS;
 
 static inline double pr_d(const PS *S, int i, int j) { return S->D[(long)i * (S->nc + 1) + j]; }
@@ -79,44 +81,52 @@ static void pr_update(PS *S, PRoute *R, int r) {
     R->ex = pr_exc(S, R->lf[L].mx);
     R->cost = R->dist + S->lam * R->ex + S->mu * R->warp;
     R->stamp = ++S->clock;
+    *S->work += L;
 }
 
 // The least change of R's penalised cost by the pair (p, d) put in it, p before index i and d before index j >= i,
 // into *bi, *bj; a change at or above `best` is not looked for (INFINITY returned, *bi -1, when none is below it).
-static double pr_ins(const PS *S, const PRoute *R, int p, int d, double best, int *bi, int *bj) {
+// With rnd, a place drawn uniformly among those below `best` instead, and its change.
+static inline double pr_ins_(const PS *S, const PRoute *R, int p, int d, double best, int *bi, int *bj, uint64_t *rnd) {
     const int L = R->len;
     *bi = -1;
     const Seg sp = pr_seg(S, p), sd = pr_seg(S, d);
     const LSeg lp = lg_c(S->dem[p]), ld = lg_c(S->dem[d]);
     const double lam = S->lam, mu = S->mu, base = -S->lam * R->ex - S->mu * R->warp;
+    long w = 0, nf = 0;
+    double got = INFINITY;
     for (int i = 0; i <= L; i++) {
+        w++;
         const int a = i ? R->seq[i - 1] : 0, b = i < L ? R->seq[i] : 0;
         const double dab = pr_d(S, a, b), dap = pr_d(S, a, p), dp = dap + pr_d(S, p, b) - dab;
         if (dp + base >= best) continue;   // the delivery adds no length, and no penalty falls by an insertion
         const Seg T = sg_join(R->fw[i], sp, dap);
+        if (mu * T.warp + base >= best) break;   // the time warp up to p only grows with i (triangle inequality)
         const LSeg LT = lg_join(R->lf[i], lp);
         {   // d right after p
             const double dpd = pr_d(S, p, d), ddb = pr_d(S, d, b);
             const Seg X = sg_join(sg_join(T, sd, dpd), R->bw[i], ddb);
             const LSeg LX = lg_join(lg_join(LT, ld), R->lb[i]);
             const double g = dap + dpd + ddb - dab + lam * pr_exc(S, LX.mx) + mu * X.warp + base;
-            if (g < best) { best = g; *bi = i; *bj = i; }
+            if (g < best) { if (!rnd) { best = g; *bi = i; *bj = i; } else if (!rng_mod(rnd, ++nf)) { got = g; *bi = i; *bj = i; } }
         }
         Seg M = T; LSeg LM = LT; int prev = p;
         for (int j = i + 1; j <= L; j++) {   // d before index j: the stretch i .. j - 1 walked after p
             const int c = R->seq[j - 1], nx = j < L ? R->seq[j] : 0;
-            M = sg_join(M, pr_seg(S, c), pr_d(S, prev, c)); LM = lg_join(LM, lg_c(S->dem[c])); prev = c;
+            M = sg_join(M, pr_seg(S, c), pr_d(S, prev, c)); LM = lg_join(LM, lg_c(S->dem[c])); prev = c; w++;
             const double pen = lam * pr_exc(S, LM.mx) + mu * M.warp + base;
             if (dp + pen >= best) break;   // what is walked only grows
             const double dcd = pr_d(S, c, d), ddn = pr_d(S, d, nx);
             const Seg X = sg_join(sg_join(M, sd, dcd), R->bw[j], ddn);
             const LSeg LX = lg_join(lg_join(LM, ld), R->lb[j]);
             const double g = dp + dcd + ddn - pr_d(S, c, nx) + lam * pr_exc(S, LX.mx) + mu * X.warp + base;
-            if (g < best) { best = g; *bi = i; *bj = j; }
+            if (g < best) { if (!rnd) { best = g; *bi = i; *bj = j; } else if (!rng_mod(rnd, ++nf)) { got = g; *bi = i; *bj = j; } }
         }
     }
-    return *bi < 0 ? INFINITY : best;
+    *S->work += w;
+    return *bi < 0 ? INFINITY : rnd ? got : best;
 }
+static double pr_ins(const PS *S, const PRoute *R, int p, int d, double best, int *bi, int *bj) { return pr_ins_(S, R, p, d, best, bi, bj, NULL); }
 
 // R's sequence with the pair put in (p before index i, d before index j of the sequence without them)
 static void pr_put(PRoute *R, int p, int d, int i, int j) {
@@ -127,6 +137,14 @@ static void pr_put(PRoute *R, int p, int d, int i, int j) {
 static void pr_without(PS *S, const PRoute *R, int p, int d) {
     int k = 0;
     for (int q = 0; q < R->len; q++) if (R->seq[q] != p && R->seq[q] != d) S->T.seq[k++] = R->seq[q];
+    S->T.len = k;
+    pr_update(S, &S->T, -1);
+}
+// T: R without the pairs of pickups a and b
+static void pr_without2(PS *S, const PRoute *R, int a, int b) {
+    const int a2 = S->sib[a], b2 = S->sib[b];
+    int k = 0;
+    for (int q = 0; q < R->len; q++) { const int c = R->seq[q]; if (c != a && c != a2 && c != b && c != b2) S->T.seq[k++] = c; }
     S->T.len = k;
     pr_update(S, &S->T, -1);
 }
@@ -355,45 +373,95 @@ static int pr_drawn(const PS *S, int rr, uint64_t *rng) {
 // pairs of ps on a stack. A pair popped goes to its least-length feasible place in another used route; where there is
 // none, its count rises and, of the pairs whose removal from a route leaves it a feasible place, the one of least count
 // is ejected onto the stack and the pair takes its route; then `kick` pairs drawn move to their best feasible places
-// in another, both routes drawn among those in use. Ends when the stack is empty or after `cap` ejection steps without
-// it shrinking. Feasible: priced with penalties above `fixed` (above any length), so a change below fixed adds none.
-// Returns the pairs left (in ps); the penalties are lam and mu again at the end.
-static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fixed, uint64_t *rng) {
+// in another, both routes drawn among those in use. With ages (route minimisation's form, Sartori-Buriol's): the
+// routes in use in a drawn order each step; the pair popped goes to a place drawn among the feasible ones of the first
+// route that has one; the ejection takes the first pair of count 1 found (else the least), and where no single pair
+// makes room, two pairs of one route (the first of summed count 2, else the least), the pair put at a drawn feasible
+// place; the kicks take a drawn pair not on the stack to a drawn feasible place in the first route, its own included,
+// that has one; routes and pairs in conflict with the pair popped (S->cf) are passed over. Ends when the stack is
+// empty, after `cap` ejection steps without it shrinking, once the work reaches wlim or once it has spent wfar with the
+// stack never down to a third of n. Feasible: priced with penalties above `fixed` (above any length), so a change
+// below fixed adds none. Returns the pairs left (in ps); the penalties
+// are lam and mu again at the end, S->low the least stack reached.
+static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fixed, int ages, long wlim, long wfar, uint64_t *rng) {
     const double lam = S->lam, mu = S->mu;
     pr_prices(S, fixed, fixed * 1e9);
     for (int c = 0; c <= S->nc; c++) S->pc[c] = 1;
-    int i, j, low = n;
-    for (int stall = 0; n > 0 && stall < cap; ) {
+    int i, j, low = n, nu = 0, *ul = S->buf;   // with ages: the routes in use but rr, in a drawn order
+    const int n0 = n;
+    const long w0 = *S->work;
+    for (int stall = 0; n > 0 && stall < cap && *S->work < wlim && (3 * low <= n0 || *S->work - w0 < wfar); ) {
         const int p = ps[--n], d = S->sib[p];
         double best = fixed;
         int br = -1, bi = 0, bj = 0;
-        for (int r = 0; r < S->m; r++) {
-            if (r == rr || !S->R[r].len) continue;
-            const double g = pr_ins(S, &S->R[r], p, d, best, &i, &j);
-            if (g < best) { best = g; br = r; bi = i; bj = j; }
+        const unsigned char *cp = ages ? S->cf + (long)p * (S->nc + 1) : NULL;
+        if (ages) {
+            nu = 0;
+            for (int r = 0; r < S->m; r++) if (r != rr && S->R[r].len) ul[nu++] = r;
+            for (int z = nu - 1; z > 0; z--) { const int y = rng_mod(rng, z + 1), tt = ul[z]; ul[z] = ul[y]; ul[y] = tt; }
+            for (int z = 0; z < nu; z++) { const int r = ul[z]; S->cc[r] = 0; for (int q = 0; q < S->R[r].len; q++) S->cc[r] += cp[S->R[r].seq[q]]; }
+            for (int z = 0; z < nu && br < 0; z++) {
+                const int r = ul[z];
+                if (!S->cc[r] && pr_ins_(S, &S->R[r], p, d, fixed, &i, &j, rng) < fixed) { br = r; bi = i; bj = j; }
+            }
         }
-        if (br < 0) {   // ejection: the pair of least count whose removal makes room (then the least length)
-            S->pc[p]++; stall++;
-            int ba = -1, bpc = 1 << 30;
+        else
             for (int r = 0; r < S->m; r++) {
                 if (r == rr || !S->R[r].len) continue;
-                for (int q = 0; q < S->R[r].len; q++) {
+                const double g = pr_ins(S, &S->R[r], p, d, best, &i, &j);
+                if (g < best) { best = g; br = r; bi = i; bj = j; }
+            }
+        if (br < 0) {   // ejection: the pair of least count whose removal makes room (then the least length)
+            S->pc[p]++; stall++;
+            int ba = -1, ba2 = 0, bb = 0, bpc = 1 << 30;
+            for (int y = 0; y < (ages ? nu : S->m) && bpc > ages; y++) {
+                const int r = ages ? ul[y] : y;
+                if (r == rr || !S->R[r].len || (ages && S->cc[r] > 1)) continue;
+                for (int q = 0; q < S->R[r].len && bpc > ages; q++) {
                     const int a = S->R[r].seq[q];
-                    if (S->sib[a] < 0 || S->pc[a] > bpc) continue;
+                    if (S->sib[a] < 0 || S->pc[a] > bpc || (ages && (S->pc[a] == bpc || S->cc[r] > cp[a]))) continue;
                     pr_without(S, &S->R[r], a, S->sib[a]);
-                    const double g = pr_ins(S, &S->T, p, d, S->pc[a] < bpc ? fixed : best, &i, &j);
+                    const double g = pr_ins_(S, &S->T, p, d, ages || S->pc[a] < bpc ? fixed : best, &i, &j, ages ? rng : NULL);
                     if (i >= 0 && g < fixed) { bpc = S->pc[a]; best = g; br = r; ba = a; bi = i; bj = j; }
                 }
             }
-            if (ba < 0) ps[n++] = p;
+            for (int y = 0; ages && ba < 0 && y < nu && bpc > 2; y++) {   // ages pairs of a route, ended by a summed count of 2
+                const int r = ul[y];
+                if (r == rr || !S->R[r].len || S->cc[r] > 2) continue;
+                const PRoute *R = &S->R[r];
+                for (int q = 0; q < R->len && bpc > 2; q++) {
+                    const int a = R->seq[q];
+                    if (S->sib[a] < 0 || S->pc[a] + 1 >= bpc) continue;
+                    for (int z = q + 1; z < R->len && bpc > 2; z++) {
+                        const int c = R->seq[z], sc = S->pc[a] + S->pc[c];
+                        if (S->sib[c] < 0 || sc >= bpc || S->cc[r] > cp[a] + cp[c]) continue;
+                        pr_without2(S, R, a, c);
+                        if (pr_ins_(S, &S->T, p, d, fixed, &i, &j, rng) < fixed) { bpc = sc; br = r; ba2 = a; bb = c; bi = i; bj = j; }
+                    }
+                }
+            }
+            if (ba < 0 && !bb) ps[n++] = p;
             else {
                 PRoute *R = &S->R[br];
-                pr_without(S, R, ba, S->sib[ba]);
+                if (bb) { pr_without2(S, R, ba2, bb); ps[n++] = ba2; ps[n++] = bb; }
+                else { pr_without(S, R, ba, S->sib[ba]); ps[n++] = ba; }
                 memcpy(R->seq, S->T.seq, sizeof(int) * S->T.len); R->len = S->T.len;
                 pr_put(R, p, d, bi, bj); pr_update(S, R, br);
-                ps[n++] = ba;
             }
-            for (int z = 0; z < kick; z++) {   // a drawn pair to its best feasible place in a drawn other route
+            for (int z = 0, tries = 0; ages && nu && z < kick && tries < 4 * kick; tries++) {
+                const int a = 1 + rng_mod(rng, S->nc), pa = S->sib[a] > 0 ? a : -S->sib[a], r1 = S->rof[pa];
+                if (r1 == rr || S->pof[pa] >= S->R[r1].len || S->R[r1].seq[S->pof[pa]] != pa) continue;
+                PRoute *A = &S->R[r1];
+                pr_without(S, A, pa, S->sib[pa]);
+                memcpy(A->seq, S->T.seq, sizeof(int) * S->T.len); A->len = S->T.len; pr_update(S, A, r1); z++;
+                for (int y = 0, y0 = rng_mod(rng, nu); y < nu; y++) {
+                    const int r2 = ul[(y0 + y) % nu];
+                    if (pr_ins_(S, &S->R[r2], pa, S->sib[pa], fixed, &i, &j, rng) >= fixed) continue;
+                    pr_put(&S->R[r2], pa, S->sib[pa], i, j); pr_update(S, &S->R[r2], r2);
+                    break;
+                }
+            }
+            for (int z = 0; !ages && z < kick; z++) {   // a drawn pair to its best feasible place in a drawn other route
                 const int r1 = pr_drawn(S, rr, rng), r2 = pr_drawn(S, rr, rng);
                 if (r1 == r2) continue;
                 PRoute *A = &S->R[r1], *B = &S->R[r2];
@@ -407,6 +475,7 @@ static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fix
         if (n < low) { low = n; stall = 0; }
     }
     pr_prices(S, lam, mu);
+    S->low = low;
     return n;
 }
 
@@ -416,8 +485,15 @@ static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fix
 // elimination (the second move), the least and most share of pairs a member's ruin takes out, PS's fresh, PS's shut for
 // route elimination's descents, 1: an infeasible member's ruin keeps its fleet, PS's vc, the largest k of the children's
 // insertion (k drawn from 1 .. it: 1 in the drawn order, else by regret-k), route elimination's ejection steps without
-// progress and its share of pairs moved per step (pr_eject). fixed: the pool's cost per
-// route. Returns the restarts after which the best fell.
+// progress and its share of pairs moved per step (pr_eject); route minimisation's work, its ejection steps without
+// progress, its share of pairs moved per step and an attempt's most work, as a share of its own, before its stack is
+// down to a third of the route's pairs. fixed: the pool's cost per route. st[5] gains the work (places
+// priced, customers summarised). Route elimination 2 (par[5]): before the restarts, route minimisation (Nagata-
+// Braysy's, as in Sartori-Buriol's AGES; an import): from the pool's best, its shortest route emptied and its pairs
+// placed by ejection search (pr_eject's ages form), again from each success; after a failure whose stack fell to a third
+// of the route's pairs the next shortest; until every route failed in a row, a failure stays above that third or the
+// work is spent; the last success, if any, after a descent within the capacity and windows, offered to the pool.
+// Returns the restarts after which the best fell.
 int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *demand, const int *sib, int Q, double lambda, int K,
                   const int *nn, int restarts, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *dist, int repair,
                   const double *par, double *st, int *ipool, double *ilen, double *iex, const double *tw, double *itw, double fixed) {
@@ -450,9 +526,50 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
     if (diverse) div_open(&V, P, nc, m, pool, plen);
 #define offer(t_, l_) (diverse ? pool_offer_div(&V, P, nc, m, pool, plen, t_, l_, cnt) : pool_offer(P, nc, m, pool, plen, t_, l_, cnt))
     int *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n);
+    long work = 0;
+    S.work = &work;
+    uint64_t rng = seed | 1;
+    if (par[5] > 1 && plen[pool_best(PT, plen)] < INFINITY) {   // route minimisation
+        const long wlim = (long)par[15], wfar = (long)(par[18] * par[15]);
+        const int mcap = (int)par[16], mkick = (int)ceil(par[17] * np);
+        double l0, x0, w0;
+        S.cf = calloc((size_t)(nc + 1) * (nc + 1), 1); S.cc = malloc(sizeof(int) * m);
+        pr_prices(&S, fixed, fixed * 1e9);
+        for (int q = 0; q < np; q++) for (int z = q + 1; z < np; z++) {   // two pairs in conflict: no order of the four in one route is feasible
+            const int a = picks[q], b = picks[z], A = sb[a], B = sb[b];
+            const int ord4[6][4] = {{a, A, b, B}, {a, b, A, B}, {a, b, B, A}, {b, a, A, B}, {b, a, B, A}, {b, B, a, A}};
+            int ok = 0;
+            for (int o = 0; o < 6 && !ok; o++) { memcpy(S.T.seq, ord4[o], sizeof(int) * 4); S.T.len = 4; pr_update(&S, &S.T, -1); ok = !S.T.ex && S.T.warp <= 0; }
+            S.cf[(long)a * (nc + 1) + b] = S.cf[(long)b * (nc + 1) + a] = !ok;
+        }
+        pr_load(&S, pool + (long)pool_best(PT, plen) * n);
+        int used = pr_write(&S, t, &l0, &x0, &w0), won = 0;
+        for (int fails = 0; used > 1 && fails < used && work < wlim; ) {   // t: the last success
+            int rr = -1;   // the shortest route in use, after `fails` failures the (fails mod used)-th shortest
+            for (int k = 0; k <= fails % used; k++) {
+                int b0 = -1;
+                for (int r = 0; r < m; r++) if (S.R[r].len && !S.mark[r] && (b0 < 0 || S.R[r].len < S.R[b0].len)) b0 = r;
+                S.mark[rr = b0] = 1;
+            }
+            for (int r = 0; r < m; r++) S.mark[r] = 0;
+            int nps = 0;
+            for (int i = 0; i < S.R[rr].len; i++) if (sb[S.R[rr].seq[i]] > 0) ps[nps++] = S.R[rr].seq[i];
+            S.R[rr].len = 0; pr_update(&S, &S.R[rr], rr);
+            if (!pr_eject(&S, rr, ps, nps, mcap, mkick, fixed, 1, wlim, wfar, &rng)) { used = pr_write(&S, t, &l0, &x0, &w0); fails = 0; won = 1; }
+            else if (3 * S.low > nps) break;   // more than a third of the route's pairs never placed: the routes are likely at their least
+            else { pr_load(&S, t); fails++; }
+        }
+        if (won) {
+            pr_load(&S, t);
+            pr_prices(&S, fixed, fixed * 1e9); S.shut = 1;
+            pr_descend(&S);
+            const int nr = pr_write(&S, t, &l0, &x0, &w0);
+            if (x0 == 0 && w0 == 0) offer(t, l0 + fixed * nr);
+        }
+        free(S.cf); free(S.cc);
+    }
     unsigned char *used = malloc(PT);
     double *was = malloc(sizeof(double) * PT);
-    uint64_t rng = seed | 1;
     int improved = 0;
     double fmax = 10, len, ex, wp;
     for (int q = 0; q < repair; q++) fmax *= 10;
@@ -496,7 +613,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             for (int i = 0; i < S.R[rr].len; i++) if (sb[S.R[rr].seq[i]] > 0) ps[nps++] = S.R[rr].seq[i];
             S.R[rr].len = 0; pr_update(&S, &S.R[rr], rr);
             pr_shuffle(ps, nps, &rng);
-            nps = pr_eject(&S, rr, ps, nps, ecap, ekick, fixed, &rng);   // the pairs left put back with penalty
+            nps = pr_eject(&S, rr, ps, nps, ecap, ekick, fixed, 0, LONG_MAX, LONG_MAX, &rng);   // the pairs left put back with penalty
             pr_insert_all(&S, ps, nps, 0, kreg);
         } else if (rx) {   // route exchange: k neighbouring routes of one parent (by the angle of their centre) replace b's nearest; missing pairs put back
             GSet A, B;
@@ -596,6 +713,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
     }
 #undef offer
     if (diverse) div_close(&V);
+    st[5] += work;
     for (int r = 0; r < m; r++) pr_free(&S.R[r]);
     pr_free(&S.T);
     free(S.R); free(S.rof); free(S.pof); free(S.mark); free(S.last); free(S.last2); free(S.buf); free(S.sv1); free(S.sv2); free(S.rc); free(S.rst); free(S.pc);

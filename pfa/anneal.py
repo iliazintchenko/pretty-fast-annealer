@@ -6130,6 +6130,7 @@ PAIR_KEEP = 1           # pdptw(): 1: the ruin of a member of the infeasible poo
 PAIR_VC = 5.0           # pdptw(): the descent's cost of a route in use, in units of the longest distance
 PAIR_REGRET = 4         # pdptw(): a child's pairs put back by regret-k, k drawn from 1 .. PAIR_REGRET (1: in a drawn order)
 PAIR_EJECT = (30, 0.02) # pdptw(): route elimination's ejection search: steps without progress, share of pairs moved per step
+PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: its earliest start and its most share in restarts, its work per restart's, ejection steps without progress, share of pairs moved per step, an attempt's most share of its work before its stack is down to a third
 
 
 def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndarray, windows: np.ndarray | None = None,
@@ -6144,8 +6145,12 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     no pair spans, priced in O(1) per place by time-window and load segments; the loop's pool, penalties and group fold;
     children by route exchange and by a member's ruin, missing pairs put back at their best places in a drawn order or
     by regret-k (Ropke-Pisinger's; PAIR_REGRET), and route elimination as the second move, its route's pairs placed by
-    ejection search (Nagata-Braysy's; PAIR_EJECT); the descent charges a route in use (PAIR_VC). num_steps is the budget
-    in restarts.
+    ejection search (Nagata-Braysy's; PAIR_EJECT); the descent charges a route in use (PAIR_VC). Once the restarts have
+    gone twice as long as they took to their best, and not before a share of the budget, route minimisation
+    (Nagata-Braysy's, as in Sartori-Buriol's AGES; PAIR_AGES): the best's routes emptied one at a time, shortest first,
+    by ejection search, within a share of the budget taken off its end, ended by an attempt whose stack stays above a
+    third of its route's pairs (cut once it has spent a share of the phase's work so), on a stream of its own (a phase
+    that removes no route leaves the run as it was, shorter by its work). num_steps is the budget in restarts.
     Returns the routes as lists of indices into points.
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
@@ -6165,7 +6170,26 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
         raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
     problem = _Pairs(points, demands, int(capacity), pairs, windows)
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
+    moves, spent, fell = _route_moves(problem, min(10, num_steps)), [0], [np.inf, 0]
+
+    def counted(go):   # the clock, the best's last fall and route minimisation, once, its work in restarts on the clock
+        def f(energy, state, r):
+            energy, state, work = go(energy, state, r)
+            spent[0] += work
+            if fell[1] >= 0 and np.isfinite(problem.plen).any():
+                b = float(problem.plen.min())
+                if b < fell[0]:
+                    fell[:] = [b, spent[0]]
+                elif spent[0] >= max(2 * fell[1], PAIR_AGES[0] * num_steps):
+                    unit, w0 = PAIR_AGES[2] * problem.st[5] / spent[0], problem.st[5]
+                    problem.minimise(PAIR_AGES[1] * num_steps * unit, rng.spawn(1)[0])
+                    work += int((problem.st[5] - w0) / unit)
+                    fell[1] = -1
+            return energy, state, work
+        return f
+    for m in moves:
+        m.go = counted(m.go)
+    _drive((np.inf, None, 0), moves, num_steps, rng)
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity and the windows were found in num_steps restarts")
     return problem.best_routes()
@@ -6184,7 +6208,14 @@ class _Pairs(_Routes):
         self.sib[pairs[:, 1] - 1] = -pairs[:, 0]
         self.fixed = float(2 * (nc + 1) * self.D.max() + 1.0)
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, self.par[2], ROUTE_DIVERSE, PAIR_SREX, 0, PAIR_RUIN[0], PAIR_RUIN[1],
-                             PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max(), PAIR_REGRET, PAIR_EJECT[0], PAIR_EJECT[1]], dtype=np.float64)
+                             PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max(), PAIR_REGRET, PAIR_EJECT[0], PAIR_EJECT[1],
+                             0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5]], dtype=np.float64)
+        self.st = np.append(self.st, 0.0)   # the work: places priced, customers summarised
+
+    def minimise(self, work, rng):
+        """route minimisation from the pool's best within `work` (places priced, customers summarised)"""
+        self.par[15] = work
+        self.loop(0, rng, elim=2)
 
     def loop(self, restarts, rng, elim=False):
         self.par[5] = float(elim)
