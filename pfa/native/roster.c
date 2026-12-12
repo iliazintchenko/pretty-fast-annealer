@@ -244,7 +244,7 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 #define RO_CGNO (1L << 40)   // a forbidden succession into the days after a window
 #define RO_CGOPS 8      // the paths' and the LP's counted operations in a unit of the walk's work
 #define RO_CGK 92       // the whole master's and its dive's work in units of N^2 times one row's path, RO_CGKI N times
-#define RO_CGKI 1000    // it with the interior point root, the windows' RO_CGKW N times their paths (pfa_ro_cgwork)
+#define RO_CGKI 900     // it with the interior point root, the windows' RO_CGKW N times their paths (pfa_ro_cgwork)
 #define RO_CGKW 2002
 #define RO_LNSW 14      // a large neighbourhood's days (pfa_ro_lns)
 
