@@ -4024,22 +4024,24 @@ def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: st
 
 def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
-    The shortest closed tour through n cities under an asymmetric distance matrix (n x n, matrix[i, j] the length from
-    i to j; the diagonal is not read). By the symmetric transform on 2n cities (Jonker and Volgenant): each city an
-    entry and an exit joined by an edge of length -M, the exit of i to the entry of j at matrix[i, j] (less the least
-    entry), two entries or two exits at M, M above any tour's length, so that a tour shorter than (1 - n) M joins each
-    entry to its exit. tour()'s candidates (up to ATSP_SCHEDULE cities ATSP_SCHEDULE_K of them, their Held-Karp
-    ascent by a step schedule: steps by the bound's gap overshoot on many equal lengths; above, CANDIDATES by the
-    same schedule on trees over the twin pairs, at most ATSP_ASCENT of cpu_limit), kernel, restarts and fold then
-    run on the 2n cities, each walk going from an entry to its exit (LKH's fixed edges, an import) above
-    ATSP_SCHEDULE; beside the restarts the loop shares by falls a native move on the n cities, ATSP_OR3 kicks of an
-    iterated local search from the best (double bridge, then the orientation-preserving 3-opt: two adjacent segments
-    swapped, priced in O(1) on the matrix, never reversed), its counted work charged as chains at ATSP_OR3_WORK a
-    chain, and a region move (ATSP_REGION): the cities nearest a random one and the tour's stretches between them as
-    a small instance. The three run in the loop's lanes: a new lane, opened when the newest stalls, works from a
-    best of its own (its first restart an unbiased walk), and each new best of a lane is folded into the run's.
-    num_steps is the budget in chains; cpu_limit > 0 also ends the run after the move that passes that many
-    seconds of process CPU. Returns the order of the cities (int64), each followed by the next.
+    The shortest closed tour through n cities under an asymmetric distance matrix (n x n, matrix[i, j] the length
+    from i to j; the diagonal is not read). By the symmetric transform on 2n cities (Jonker and Volgenant): each
+    city an entry and an exit joined by an edge of length -M, the exit of i to the entry of j at matrix[i, j] (less
+    the least entry), two entries or two exits at M, M above any tour's length, so that a tour shorter than (1 - n)
+    M joins each entry to its exit. A symmetric matrix (of more than ATSP_SCHEDULE_K cities) needs no transform: its
+    n cities are toured as they are, the chains' reversals free. tour()'s candidates (up to ATSP_SCHEDULE cities
+    ATSP_SCHEDULE_K of them, their Held-Karp ascent by a step schedule: steps by the bound's gap overshoot on many
+    equal lengths; above, CANDIDATES by the same schedule, on the transform over the twin pairs, at most ATSP_ASCENT
+    of cpu_limit), kernel, restarts and fold then run on the 2n cities, each walk going from an entry to its exit
+    (LKH's fixed edges, an import) above ATSP_SCHEDULE; beside the restarts the loop shares by falls a native move
+    on the n cities, ATSP_OR3 kicks of an iterated local search from the best (double bridge, then the
+    orientation-preserving 3-opt: two adjacent segments swapped, priced in O(1) on the matrix, never reversed), its
+    counted work charged as chains at ATSP_OR3_WORK a chain, and a region move (ATSP_REGION): the cities nearest a
+    random one and the tour's stretches between them as a small instance. The three run in the loop's lanes: a new
+    lane, opened when the newest stalls, works from a best of its own (its first restart an unbiased walk), and each
+    new best of a lane is folded into the run's. num_steps is the budget in chains; cpu_limit > 0 also ends the run
+    after the move that passes that many seconds of process CPU. Returns the order of the cities (int64), each
+    followed by the next.
     """
     return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE)
 
@@ -4054,16 +4056,30 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
         raise ValueError("matrix must be n x n with n at least 4")
     off = ~np.eye(n, dtype=bool)
     C -= C[off].min()   # lengths from 0: every tour shorter by n times the least entry
-    M = float(np.ceil(np.where(off, C, 0.0).max(axis=1).sum())) + 1.0   # above any tour's length, integral
-    D = np.full((2 * n, 2 * n), M)   # cities 0..n-1 the entries, n..2n-1 the exits
-    D[n:, :n] = C
-    D[:n, n:] = C.T
-    D[np.arange(n), n + np.arange(n)] = D[n + np.arange(n), np.arange(n)] = -M
-    D[np.arange(2 * n), np.arange(2 * n)] = 0.0
+    sym = n > ATSP_SCHEDULE_K and np.array_equal(C, C.T)   # a symmetric matrix: toured on its n cities, no transform
+    if sym:
+        D, base = np.where(off, C, 0.0), 0.0
+        lift = lambda o: o
+        order = lambda t: np.array(t, dtype=np.int32)   # a copy: or3 changes its order in place
+    else:
+        M = float(np.ceil(np.where(off, C, 0.0).max(axis=1).sum())) + 1.0   # above any tour's length, integral
+        D, base = np.full((2 * n, 2 * n), M), n * M   # cities 0..n-1 the entries, n..2n-1 the exits
+        D[n:, :n] = C
+        D[:n, n:] = C.T
+        D[np.arange(n), n + np.arange(n)] = D[n + np.arange(n), np.arange(n)] = -M
+        D[np.arange(2 * n), np.arange(2 * n)] = 0.0
+
+        def lift(o):   # the 2n tour of an order: each entry followed by its exit
+            t = np.empty(2 * n, dtype=np.int32); t[0::2] = o; t[1::2] = o + n
+            return t
+
+        def order(t):
+            return _atsp_order(t, n)
     if n <= schedule:
         problem = _Tour(D, 4, ATSP_SCHEDULE_K, 1)
     elif schedule:
-        problem = _Tour(D, 4, CANDIDATES, 2, n, t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
+        problem = _Tour(D, 4, CANDIDATES, 1 if sym else 2, 0 if sym else n,
+                        t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
     else:
         problem = _Tour(D, 4)
     # the native asymmetric move on the n cities: the best read as an order, kicked and descended
@@ -4075,18 +4091,17 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
     inn = np.lexsort((r.T, big.T), axis=1)[:, :K].astype(np.int32).ravel()
 
     def or3(energy, best, rng):
-        o = _atsp_order(best, n)
+        o = order(best)
         work = ctypes.c_long(0)
         L = _lib.pfa_tour_or3(n, Cf.ravel(), K, out, inn, o, float(Cf[o, np.roll(o, -1)].sum()), ATSP_OR3,
                               int(rng.integers(1, 2**63)), ctypes.byref(work))
         used = max(1, work.value // ATSP_OR3_WORK)
-        e = L - n * M
+        e = L - base
         if e < energy:
-            t = np.empty(2 * n, dtype=np.int32); t[0::2] = o; t[1::2] = o + n
-            return e, t, used
+            return e, lift(o), used
         return energy, best, used
     def near(energy, best, rng):   # the cities nearest a random one, the tour's stretches between them as single nodes
-        o = _atsp_order(best, n)
+        o = order(best)
         k = min(region, n // 3)
         c = int(rng.integers(n))
         inS = np.zeros(n, dtype=bool)
@@ -4103,9 +4118,7 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
         new = float(S[q, np.roll(q, -1)].sum())
         if new >= old - 1e-9:
             return energy, best, ATSP_REGION_STEPS
-        o3 = np.concatenate([nodes[i] for i in q]).astype(np.int32)
-        t = np.empty(2 * n, dtype=np.int32); t[0::2] = o3; t[1::2] = o3 + n
-        return energy - old + new, t, ATSP_REGION_STEPS
+        return energy - old + new, lift(np.concatenate([nodes[i] for i in q])), ATSP_REGION_STEPS
     fs = [or3] + ([near] if region and n // 3 >= 20 else [])
     rng = np.random.default_rng(seed)
     best = problem.walk(rng)
@@ -4131,7 +4144,7 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
         return [go(restart)] + [go(f) for f in fs]
 
     t = _drive((energy, best, spent), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1]
-    return _atsp_order(t, n).astype(np.int64)
+    return order(t).astype(np.int64)
 
 
 SOP_KICKS = 2000  # sop()'s kicks per pull of its iterated segment-swap descent

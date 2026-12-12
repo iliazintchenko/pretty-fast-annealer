@@ -1,6 +1,7 @@
 """atsp(): on small random asymmetric matrices (9 cities, with and without the triangle inequality, one with negative
-lengths) the order visits every city once and its length is the optimum found by enumeration (every order from city
-0); a seed gives the same order, under any process clock; the transform's tour reads the same length on the matrix as its own.
+lengths; two symmetric, toured on their own cities) the order visits every city once and its length is the optimum
+found by enumeration (every order from city 0); a seed gives the same order, under any process clock; the
+transform's tour reads the same length on the matrix as its own.
 Usage: PYTHONPATH=. python tests/test_atsp.py"""
 import itertools
 import os
@@ -21,7 +22,7 @@ def optimum(C):
     return min(length(C, np.array((0,) + p)) for p in itertools.permutations(range(1, n)))
 
 
-for seed in range(6):
+for seed in range(8):
     rng = np.random.default_rng(seed)
     n = 9
     C = rng.integers(0, 1000, (n, n)).astype(float)
@@ -30,6 +31,8 @@ for seed in range(6):
             C = np.minimum(C, C[:, k:k + 1] + C[k:k + 1, :])
     if seed % 3 == 2:   # negative lengths
         C -= 500
+    if seed >= 6:   # symmetric
+        C = C + C.T
     o = pfa.atsp(C, num_steps=2000, seed=seed)
     assert sorted(o) == list(range(n)), f"seed {seed}: not a permutation: {o}"
     L, opt = length(C, o), optimum(C)
