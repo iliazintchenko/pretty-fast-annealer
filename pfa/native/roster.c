@@ -216,12 +216,13 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 // horizon a node branches on the (nurse, day, code) instead when every class is whole, and fixes in the same node, with
 // no other side, every other fractional one of value at least RO_BPB or among the largest 1 / RO_BPF of them, none
 // below RO_BPL; there the branch-and-price may take RO_BPX times its share until its first leaf, its nodes past the
-// share also fixing each free nurse whose largest column is whole to it (pricing her no more). Where the root is the
-// interior point's, a node after a branching of at least RO_IPK restrictions per nurse is priced by it too (cold at
-// the node, warm across its rounds, the tolerance as at the root), its values closed to RO_IPMIN branched on with no
-// simplex (the closed fixes at RO_BPB only: those values are fractional nearly everywhere), its own columns of value
-// at most RO_IPS dropped; the simplex goes on from its last basis at the next node, or at once where those values
-// look whole.
+// share also fixing each free nurse whose largest column is whole to it (pricing her no more); a root whose measured
+// work and the gate's whole expected work (pfa_ro_cgwork, about the dive's on the interior point's root) pass that
+// cap keeps nothing. Where the root is the interior point's, a node after a branching of at least RO_IPK
+// restrictions per nurse is priced by it too (cold at the node, warm across its rounds, the tolerance as at the
+// root), its values closed to RO_IPMIN branched on with no simplex (the closed fixes at RO_BPB only: those values are
+// fractional nearly everywhere), its own columns of value at most RO_IPS dropped; the simplex goes on from its last
+// basis at the next node, or at once where those values look whole.
 #define RO_CGM 100
 #define RO_CGA 0.8
 #define RO_CGR 3
@@ -690,8 +691,9 @@ static int ro_bp_push(RoCG *G, int64_t (*stk)[5], int *sp, int *chl, int nch, in
 // within limw of the counted operations: X holds each nurse's days before a, the walk's state her days of the window
 // (her first column) and after it; nurses with fr[n] == 0 keep their first column fixed (fr NULL: all free); each
 // nurse's column into G->fix (branch-and-price: of the best roster found below her first columns' cost, else her first
-// or, on the whole horizon, whose purge may drop it, -1: her days kept)
-static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *fr, int bp, int64_t limw) {
+// or, on the whole horizon, whose purge may drop it, -1: her days kept); 0 when the whole horizon's root left no room
+// for its dive (every nurse -1)
+static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *fr, int bp, int64_t limw) {
     RO *S = G->S;
     int N = S->N, D = S->D, SK = S->S * S->K, lm = G->lm, *col = G->col, *top = G->top;
     double *pr = G->pr, *y = G->y, *ys = G->ys, *val = G->val;
@@ -735,7 +737,7 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
     int *smap = bp && !fr ? malloc(sizeof(int) * 3 * mc) : NULL, ns = 0;
     double ieps = RO_IPE;
     if (bp && !fr && G->ipm) IP = ro_ip_new(G, smap, &ns);
-    int root = 1, stab = 0, sp = 0, heavy = 0, found = 0, nch = 0, *bfix = bp ? malloc(sizeof(int) * N) : NULL, *chl = bp ? malloc(sizeof(int) * N) : NULL;
+    int root = 1, stab = 0, sp = 0, heavy = 0, found = 0, kept = 1, nch = 0, *bfix = bp ? malloc(sizeof(int) * N) : NULL, *chl = bp ? malloc(sizeof(int) * N) : NULL;
     // the branchings: nurse, day, her mask before, the other side's mask, whether that side was taken (day -1: the
     // nurse fixed to a column)
     int64_t (*stk)[5] = bp ? malloc(sizeof(int64_t[5]) * ((long)N * (e - a) * (1 + SK) + N + 1)) : NULL;
@@ -819,6 +821,7 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
             G->nc = k; zi = IP->pobj;
             ip_free(IP); IP = NULL;
         }
+        if (root && bp && !fr && RO_CG_USED + pfa_ro_cgwork(S, D) * (int64_t)RO_CGOPS > RO_BPX * lim0) { kept = 0; break; }
         Mt *L = G->T->L;
         root = 0;
         // each free nurse's largest column; the whole ones fixed and, of the rest, the one closest to whole (the
@@ -927,23 +930,25 @@ static void ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *
     G->ops = RO_CG_USED;
 #undef RO_CG_USED
     mt_del(G->T); G->T = NULL;
+    return kept;
 }
 
 // the column generation and its dive over windows keeping C days each (C = D: its branch-and-price), within `left` of
-// the walk's work (each window an equal share of what is left); the walk's state becomes its roster
-void pfa_ro_cg(void *h, long left, int C) {
+// the walk's work (each window an equal share of what is left); the walk's state becomes its roster; 0 when the whole
+// horizon's root left no room for its dive (nothing kept)
+int pfa_ro_cg(void *h, long left, int C) {
     RO *S = h;
     int N = S->N, D = S->D, Lw = C + RO_CGH < D ? C + RO_CGH : D;
     ro_restore(S);
     RoCG *G = ro_cg_new(S, Lw);
     G->ipm = C == D && ro_cg_big(S, left);
-    int *X = malloc(sizeof(int) * (long)N * D);
+    int *X = malloc(sizeof(int) * (long)N * D), kept = 1;
     memcpy(X, S->x, sizeof(int) * (long)N * D);
     int64_t lim = (int64_t)left * RO_CGOPS;
     for (int a = 0; a < D; a += C) {
         int e = a + Lw < D ? a + Lw : D, nw = 1;
         for (int b = a + C; b + Lw - C < D; b += C) nw++;   // windows from this one on
-        ro_cg_win(G, X, a, e, NULL, C == D, G->ops + (lim - G->ops) / nw);
+        kept = ro_cg_win(G, X, a, e, NULL, C == D, G->ops + (lim - G->ops) / nw);
         int b = e == D ? D : a + C;
         for (int n = 0; n < N; n++) if (G->fix[n] >= 0) memcpy(X + (long)n * D + a, G->cx + (long)G->fix[n] * D + a, sizeof(int) * (b - a));
         if (b == D) break;
@@ -953,6 +958,7 @@ void pfa_ro_cg(void *h, long left, int C) {
     ro_keep(S);
     if (!S->c.cycles) S->c.cycles = 1;   // the walk on from the dive's roster at a later cycle's temperature
     free(X); ro_cg_del(G);
+    return kept;
 }
 
 // large neighbourhoods of roster x (the walk's state from it) within `left` of the walk's work: each round frees k
