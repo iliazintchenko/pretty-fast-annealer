@@ -106,7 +106,7 @@ void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, doub
     free(sum);
     P->T = Tp * (mean / ((double)n * (n > 1 ? n - 1 : 1)) + 1e-9);
     memcpy(P->rem, P->ord, sizeof(int) * n);
-    perm_start(P, P->rem);
+    perm_start(P, P->rem, 0);
     return L;
 }
 

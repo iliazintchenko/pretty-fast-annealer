@@ -239,10 +239,12 @@ static void perm_accept(Perm *P, long s) {
     }
 }
 
-// cur <- the items of order put one by one at their best positions, then the descent; best <- cur
-static void perm_start(Perm *P, const int *order) {
-    long s = P->cost(P, P->cur, 0);
-    perm_build(P, P->cur, 0, order, P->n, &s);
+// cur <- the first keep items of order as they stand, the rest put one by one at their best positions, then the
+// descent; best <- cur
+static void perm_start(Perm *P, const int *order, int keep) {
+    memcpy(P->cur, order, sizeof(int) * keep);
+    long s = P->cost(P, P->cur, keep);
+    perm_build(P, P->cur, keep, order + keep, P->n - keep, &s);
     if (P->dl) memset(P->dl, 0, P->n);
     perm_descend(P, P->cur, &s);
     P->cc = P->bc = s;

@@ -214,9 +214,39 @@ static long flow_move(Perm *P, const int *seq, int at, int *to) {
 static long flow_out(Perm *P, const int *seq, int k, int at, long base) { (void)P; (void)seq; (void)k; (void)at; return base; }
 static long flow_cost(Perm *P, const int *seq, int k) { (void)P; (void)seq; (void)k; return 0; }
 
+// profile fitting under blocking (McCormick et al.; Ronconi): from the job of least total time (ties by index), each next
+// job the one whose departures leave the least idle and blocked time on the machines (the sum over machines of its
+// departure less the previous departure less its time), ties by index; into out. a, c, b: m ints each of scratch
+static void flow_pf(Flow *F, int n, const long *tj, int *out, int *a, int *c, int *b) {
+    int m = F->m, x = 0;
+    unsigned char *used = calloc(n, 1);
+    for (int j = 1; j < n; j++) if (tj[j] < tj[x]) x = j;
+    memset(a, 0, sizeof(int) * m);
+    for (int k = 0; k < n; k++) {
+        if (k) {
+            long bs = LONG_MAX;
+            for (int j = 0; j < n; j++) {
+                if (used[j]) continue;
+                const int *pj = F->p + (long)j * m;
+                flow_row(m, 1, pj, a, c);
+                long s = 0;
+                for (int i = 0; i < m; i++) s += c[i] - a[i] - pj[i];
+                if (s < bs) { bs = s; x = j; memcpy(b, c, sizeof(int) * m); }
+            }
+            memcpy(a, b, sizeof(int) * m);
+        } else {
+            flow_row(m, 1, F->p + (long)x * m, a, a);
+        }
+        used[x] = 1; out[k] = x;
+    }
+    free(used);
+    F->P.work += (long)n * n / 2 * m;
+}
+
 // NEH: jobs by decreasing total time (by increasing for the flowtime, sum), ties by index, each put at its best
-// position; then the descent. reach > 0: the descent by moves with don't-look bits, a move clearing the bits within
-// reach positions of its ends
+// position; under blocking above 200 jobs PF_NEH(20) (IG_RIS's start): the profile-fitting order, its last 19 jobs put
+// back one by one at their best positions; then the descent. reach > 0: the descent by moves with don't-look bits, a
+// move clearing the bits within reach positions of its ends
 void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, int blocking, int reach, int sum) {
     Flow *F = calloc(1, sizeof(Flow));
     Perm *P = &F->P;
@@ -234,18 +264,23 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
     long tot = 0;
     long *tj = malloc(sizeof(long) * n);
     for (int j = 0; j < n; j++) { tj[j] = 0; for (int i = 0; i < m; i++) tj[j] += p[(long)j * m + i]; tot += tj[j]; }
-    for (int j = 0; j < n; j++) P->ord[j] = j;
-    for (int a = 1; a < n; a++) {   // insertion sort: decreasing total (increasing with sum), stable
-        int x = P->ord[a], b = a;
-        while (b > 0 && (sum ? tj[P->ord[b - 1]] > tj[x] : tj[P->ord[b - 1]] < tj[x])) {
-            P->ord[b] = P->ord[b - 1]; b--;
+    P->T = Tp * (double)tot / (10.0 * n * m);
+    int keep = 0;
+    if (blocking && n > 200) {
+        flow_pf(F, n, tj, P->rem, F->e, F->e + m, F->e + 2 * m);
+        keep = n - 19;
+    } else {
+        for (int j = 0; j < n; j++) P->rem[j] = j;
+        for (int a = 1; a < n; a++) {   // insertion sort: decreasing total (increasing with sum), stable
+            int x = P->rem[a], b = a;
+            while (b > 0 && (sum ? tj[P->rem[b - 1]] > tj[x] : tj[P->rem[b - 1]] < tj[x])) {
+                P->rem[b] = P->rem[b - 1]; b--;
+            }
+            P->rem[b] = x;
         }
-        P->ord[b] = x;
     }
     free(tj);
-    P->T = Tp * (double)tot / (10.0 * n * m);
-    memcpy(P->rem, P->ord, sizeof(int) * n);
-    perm_start(P, P->rem);
+    perm_start(P, P->rem, keep);
     return F;
 }
 

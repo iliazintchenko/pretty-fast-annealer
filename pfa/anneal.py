@@ -8714,8 +8714,10 @@ def bfsp(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, 
     longest path from each machine's free time to the end) price every insertion position of a job exactly in O(n m).
     The kick takes BFSP_D jobs out, accepted at BFSP_TP; the descent moves a job to its best position with don't-look
     bits (a job that gained nothing skipped until a move lands within BFSP_REACH positions; after a kick it looks first
-    near the jobs put back). One walk, no fold. Same arguments, books and return as flowshop():
-    (makespan, order), the makespan recomputed with blocking.
+    near the jobs put back). One walk, no fold. Above 200 jobs the walk starts from PF_NEH(20) (IG_RIS's start): the
+    profile-fitting order (each next job the one leaving the least idle and blocked time), its last 19 jobs put back
+    by NEH, then the descent. Same arguments, books and return as flowshop(): (makespan, order), the makespan
+    recomputed with blocking.
     """
     return _flow(p, 1, num_steps, seed, cpu_limit, target, books)
 

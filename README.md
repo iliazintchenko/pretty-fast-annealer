@@ -735,7 +735,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   destruction and construction the kick (an import); lanes and the fold of two orders run in the loop.
 - `pfa.bfsp(p, *, num_steps, seed, cpu_limit, target, books)`: the blocking flow shop's makespan and job order (no
   buffers: a job holds its machine until the next one is free): `flowshop()`'s driver with departure-time tables,
-  every insertion position priced exactly, the descent with don't-look bits.
+  every insertion position priced exactly, the descent with don't-look bits; above 200 jobs it starts from PF_NEH
+  (IG_RIS's start: profile fitting, its last 19 jobs reinserted by NEH).
 - `pfa.flowtime(p, *, num_steps, seed, cpu_limit, target, books)`: the permutation flow shop's total flowtime and
   job order: `flowshop()`'s kernel, each insertion priced exactly by the delays it passes down the sequence (their
   least bounds the rest, equal delays close it), the descent with don't-look bits.

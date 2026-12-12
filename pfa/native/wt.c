@@ -341,7 +341,7 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
         }
     }
     memcpy(P->rem, P->ord, sizeof(int) * n);
-    perm_start(P, P->rem);
+    perm_start(P, P->rem, 0);
     return W;
 }
 
