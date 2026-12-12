@@ -177,7 +177,7 @@ _lib.pfa_anneal_sparse_swap.argtypes = [
     _f64_2d,  # F (updated in place)
 ] + _swap_args[11:]
 _lib.pfa_anneal_sparse_swap.restype = None
-_lib.pfa_swap_deadline.argtypes = [ctypes.c_double]   # the sparse exchange walk's process-CPU deadline (0: none)
+_lib.pfa_swap_deadline.argtypes = [ctypes.c_double]   # the exchange walks' process-CPU deadline (0: none)
 _lib.pfa_swap_deadline.restype = None
 # couplings, table, fields, n, q, two states as the value of each variable
 _lib.pfa_fold_swap.argtypes = [_f64_2d, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]
@@ -2926,14 +2926,14 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     cold = problem.q == 2 and counts.min() > 0 and (SWAP_COLD == 1 or SWAP_COLD == 2 and not _cut_table(table) and
                                                     not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs))   # its work: array steps
     more = (lambda problem, rng: _swap_cold_move(problem, rng, end)) if cold else None
-    if RUN_LEVELS and more is None and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
-        _lib.pfa_swap_deadline(until)   # a slice of the levels' walks stops there
-        try:
+    _lib.pfa_swap_deadline(until)   # a slice of the walks stops there
+    try:
+        if RUN_LEVELS and more is None and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
             return _levels(problem, num_steps, np.random.default_rng(seed), until=until).astype(np.int64)
-        finally:
-            _lib.pfa_swap_deadline(0.0)
-    return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
-                  start=None if start is None else start.astype(np.int32), end=end).astype(np.int64)
+        return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
+                      start=None if start is None else start.astype(np.int32), end=end).astype(np.int64)
+    finally:
+        _lib.pfa_swap_deadline(0.0)
 
 
 RUN_LEVELS = 1       # 1: run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: off

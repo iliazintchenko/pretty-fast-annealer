@@ -337,10 +337,6 @@ static void ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
     }
 }
 
-static double ss_cpu_end;   // the process CPU time past which a walk stops, read every 256 steps (0: none)
-
-void pfa_swap_deadline(double cpu_end) { ss_cpu_end = cpu_end; }
-
 static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps, double beta_start, double beta_max,
                              double *E_io, double *best_io, int *best_pos, double *late_io, int *late_pos,
                              double *marks, uint64_t seed, double lambda) {
@@ -402,7 +398,7 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
     }
     if (at_best) KEEP_BEST
 #undef KEEP_BEST
-    if (step <= nsteps / 2) { *best_io = best; best = __builtin_inf(); }   // stopped in the first half: no second
+    if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }   // stopped in the first half: its lowest stands for both
     *E_io = E; *late_io = best;
 }
 

@@ -31,6 +31,7 @@ static inline float swap_sc(double d, float p1, float p2, float g, float T) {
     return FMAF(g, T, (-(p1 + p2)) - (float)d);
 }
 
+#include "common.c"
 #include SWAP_PASS   // swap_chunk(): 64 pairs of one row
 
 typedef struct {
@@ -207,6 +208,10 @@ static void swap_tabu(Swap *S, Tabu *tb, long *out, int t, int u, long step, dou
         if (tabu_push(tb, left[i], from[i], step)) swap_pen(S, left[i], from[i], (float)(lambda / beta));
 }
 
+static double ss_cpu_end;   // the process CPU time past which an exchange walk stops, read every 256 steps (0: none)
+
+void pfa_swap_deadline(double cpu_end) { ss_cpu_end = cpu_end; }
+
 ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noise, long nsteps, double beta_start,
                                   double beta_max, double *E_io, double *best_io, int *best_pos, double *late_io,
                                   int *late_pos, double *marks, uint64_t seed, double lambda) {
@@ -215,7 +220,9 @@ ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noi
     double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
     uint64_t x = seed | 1;
     int at_best = 0;   // the current state is the best one of this half, not yet in best_pos
-    for (long step = 0; step < nsteps; step++) {
+    long step = 0;
+    for (; step < nsteps; step++) {
+        if (ss_cpu_end > 0 && step % 256 == 255 && cpu_now() >= ss_cpu_end) break;
         if (step == 3 * nsteps / 4) marks[1] = best;   // the half's lowest at three quarters
         if (step == nsteps / 2) {   // the second half starts: its lowest state so far is the current one
             marks[0] = E;   // the energy at the half
@@ -235,6 +242,7 @@ ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noi
         if (E < best) { best = E; at_best = 1; }
     }
     if (at_best) __builtin_memcpy(best_pos, S->pos, sizeof(int) * n);
+    if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }   // stopped in the first half: its lowest stands for both
     swap_settle(S);
     *E_io = E; *late_io = best;
 }
