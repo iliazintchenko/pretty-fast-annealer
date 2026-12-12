@@ -559,7 +559,8 @@ returns the lowest state found: ±1 spins (int8), or with `sizes`, `counts` or `
 - `cpu_limit` (0): with `counts` or `labels`, seconds of process CPU after which the run ends (with `counts` read
   after each restart, and within the exchanges' cold move after every 2^25 entries it reads; by levels a cycle begins
   only while one more fits the cycles' share of the time, the regions' solves are cut to the time left, and the
-  coarsest's solve, a level's anneal and fragment moves and a slice of the sparse exchange walk stop at the limit).
+  coarsest's solve, a level's anneal, fragment moves and flows and a slice of the sparse exchange walk stop at the
+  limit).
 
 `pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the
 variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(x, groups)` converts back.

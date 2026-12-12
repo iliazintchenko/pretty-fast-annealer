@@ -185,6 +185,16 @@ _lib.pfa_fold_swap.restype = ctypes.c_double
 # the same with the couplings in compressed rows: row starts, columns, values
 _lib.pfa_fold_sparse_swap.argtypes = [_i64, _i32, _f64, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.pfa_fold_sparse_swap.restype = ctypes.c_double
+# a level's pairing by stages (pairing.c): n, row starts, columns, attractions, an order, the partners (in place)
+_lib.pfa_pair_attract.argtypes = [ctypes.c_int, _i64, _i32, _f64, _i64, _i64]
+_lib.pfa_pair_attract.restype = None
+_lib.pfa_pair_greedy.argtypes = [ctypes.c_int64, _i64, _i64, _i64]
+_lib.pfa_pair_greedy.restype = None
+_lib.pfa_pair_augment.argtypes = [ctypes.c_int, _i64, _i32, _f64, ctypes.c_int64, _i64, _i64, ctypes.c_int]
+_lib.pfa_pair_augment.restype = None
+_lib.pfa_pair_near.argtypes = [ctypes.c_int, _i64, _i32, ctypes.c_int64, _i64, _i64, _i32, ctypes.c_int,
+                               ctypes.c_int]
+_lib.pfa_pair_near.restype = None
 # the cold move for exchanges of two values (swap_cold.c): couplings (n x n), table (2 x 2), n, M, F (n x 2, in place),
 # x (in place), the tabu's ends (in place), the step count (in place), energy, the trajectory's lowest, its state (out),
 # steps, seed, the tenure's least and span, scratch (n doubles, 2 n ints), the entries read (added to)
@@ -2939,85 +2949,36 @@ def _cut_table(table):
     return q > 1 and np.all(off == off[0]) and np.all(np.diag(table) == table[0, 0]) and off[0] > table[0, 0]
 
 
-def _augment(u, ptr, col, key, mate, depth):
-    """Pairs the free variable u by an augmenting path of attracting couplings (key > 0), at most depth exchanges
-    long, found breadth first: each pair on the path gives up its member to the variable before it. Returns
-    whether a path was found."""
-    parent, seen, frontier = {u: None}, {u}, [u]
-    for _ in range(depth):
-        nxt = []
-        for x in frontier:
-            for v, k in zip(col[ptr[x]:ptr[x + 1]].tolist(), key[ptr[x]:ptr[x + 1]].tolist()):
-                if k <= 0 or v in seen:
-                    continue
-                seen.add(v)
-                if mate[v] < 0:   # free: the path's end
-                    while True:
-                        before = parent[x]
-                        mate[x], mate[v] = v, x
-                        if before is None:
-                            return True
-                        x, v = before
-                w = int(mate[v])
-                if w not in seen:
-                    seen.add(w)
-                    parent[w] = (x, v)
-                    nxt.append(w)
-        frontier = nxt
-    return False
-
-
 def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False):
     """Every variable paired with one other but for len(odd) singles: first each variable, in random order, with
     the free neighbour it attracts most (coupling times bar, ties at random; greedy: each two free variables in the
     order of their attraction, the most first, a global greedy matching); then each free one by an augmenting
-    path (_augment); then with the nearest free variable over any coupling; then the rest at random. The singles
+    path of attracting couplings, at most LEVEL_DEPTH exchanges long, each pair on it giving up its member to the
+    variable before it; then with the nearest free variable over any coupling; then the rest at random. The singles
     are the free variables of least weight. With x, a state, only variables at the same value in x are paired, and
     the single for value v is at v in x. Returns (pairs, an m x 2 array; singles, in the order of odd)."""
     row, col, data = _entries(A)
-    ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n))))
+    ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n)))).astype(np.int64)
     key = data * bar * (1.0 + 1e-9 * rng.random(len(data)))
     if x is not None:
         key = np.where(x[row] == x[col], key, 0.0)
+    key = np.ascontiguousarray(key, dtype=np.float64)
+    cols = np.ascontiguousarray(col, dtype=np.int32)
     mate = np.full(n, -1, dtype=np.int64)
     if greedy:
         up = np.flatnonzero((row < col) & (key > 0))
         up = up[np.argsort(-key[up], kind="stable")]
-        free = [True] * n
-        for u, v in zip(row[up].tolist(), col[up].tolist()):
-            if free[u] and free[v]:
-                free[u] = free[v] = False
-                mate[u], mate[v] = v, u
+        _lib.pfa_pair_greedy(len(up), np.ascontiguousarray(row[up], dtype=np.int64),
+                             np.ascontiguousarray(col[up], dtype=np.int64), mate)
     else:
-        for u in rng.permutation(n):
-            if mate[u] >= 0:
-                continue
-            c, k = col[ptr[u]:ptr[u + 1]], key[ptr[u]:ptr[u + 1]]
-            ok = (mate[c] < 0) & (k > 0) & (c != u)
-            if ok.any():
-                v = c[ok][np.argmax(k[ok])]
-                mate[u], mate[v] = v, u
+        _lib.pfa_pair_attract(n, ptr, cols, key, rng.permutation(n).astype(np.int64), mate)
     first = np.count_nonzero(mate >= 0) // 2
-    for u in rng.permutation(np.flatnonzero(mate < 0)):   # augmenting paths over attracting couplings
-        if mate[u] < 0:
-            _augment(u, ptr, col, key, mate, LEVEL_DEPTH)
+    order = rng.permutation(np.flatnonzero(mate < 0)).astype(np.int64)   # augmenting paths over attracting couplings
+    _lib.pfa_pair_augment(n, ptr, cols, key, len(order), order, mate, LEVEL_DEPTH)
     second = np.count_nonzero(mate >= 0) // 2
-    for u in rng.permutation(np.flatnonzero(mate < 0)):   # the nearest free variable over any coupling
-        if mate[u] >= 0:
-            continue
-        seen, frontier = {u}, [u]
-        for _ in range(2 * LEVEL_DEPTH):
-            nxt = np.unique(np.concatenate([col[ptr[v]:ptr[v + 1]] for v in frontier] + [np.empty(0, dtype=col.dtype)]))
-            nxt = nxt[[v not in seen for v in nxt]] if len(nxt) else nxt
-            if not len(nxt):
-                break
-            free = nxt[(mate[nxt] < 0) & ((x[nxt] == x[u]) if x is not None else True)]
-            if len(free):
-                v = free[0]
-                mate[u], mate[v] = v, u
-                break
-            seen.update(nxt.tolist())
-            frontier = nxt
+    order = rng.permutation(np.flatnonzero(mate < 0)).astype(np.int64)   # the nearest free variable over any coupling
+    same = np.ascontiguousarray(x if x is not None else np.zeros(1), dtype=np.int32)
+    _lib.pfa_pair_near(n, ptr, cols, len(order), order, mate, same, int(x is not None), 2 * LEVEL_DEPTH)
     if x is None:
         while np.count_nonzero(mate < 0) < len(odd):   # too few free for the singles: a pair broken
             u = rng.choice(np.flatnonzero(mate >= 0))
@@ -3154,7 +3115,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None):
             if LEVEL_MEND:
                 x = _mended(p, x, until)
             if LEVEL_FLOW and top and root is not problem:
-                x = _flowed(p, x, rng)
+                x = _flowed(p, x, rng, until)
             if LEVEL_RING and root is problem:   # with slack, single moves are made already
                 x = _cycled_seq(p, x) if LEVEL_RING == 2 else _cycled(p, x)
         if len(x) != problem.n:   # back to the counts, then cyclic exchanges
@@ -3201,11 +3162,12 @@ def _bisected(problem, rng):
     return _balanced(problem, value[x])
 
 
-def _flowed(problem, x, rng):
+def _flowed(problem, x, rng, until=0.0):
     """x lowered by hypart()'s flow refinement of pairs of values on the couplings as 2-pin nets (a region around the
     pair's cut, its most balanced minimum cut), at most LEVEL_FLOW rounds while one lowers the cut. The free variables
     (no couplings, constant fields) weigh nothing, a value's others at most its count; the free ones then even the
-    counts. Kept when its energy is no higher. Returns the state."""
+    counts. Kept when its energy is no higher. until > 0, a process CPU time: no pair's flow runs past it. Returns the
+    state."""
     row, col, data = _entries(problem.A)
     up = row < col
     r, c, w = row[up], col[up], data[up]
@@ -3225,6 +3187,7 @@ def _flowed(problem, x, rng):
     h = _lib.pfa_hp_new(n, m, eptr, pins, (~free).astype(np.int64), np.maximum(1, ew), q, lmax, lmax, seed,
                         HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, 1, HP_PAIR, n)
     _lib.pfa_hp_set(h, int(HP_RATE), 0, float(LEVEL_ALPHA), int(HP_ROUNDS), 0, lmax - room)
+    _lib.pfa_hp_deadline(h, until, 0)
     y = np.ascontiguousarray(x, dtype=np.int32)
     _lib.pfa_hp_flows(h, y, np.ascontiguousarray(problem.counts, dtype=np.int64), int(LEVEL_FLOW))
     _lib.pfa_hp_free(h)
@@ -3397,8 +3360,17 @@ def _mended(problem, x, until=0.0):
     A.data = np.where(A.data > 0, A.data, 0.0)
     A.eliminate_zeros()
     ptr, col, w = A.indptr, A.indices, A.data
+    row = np.repeat(np.arange(problem.n), np.diff(ptr))
     x = x.copy()
     energy = problem.fields_of(x)[1]
+    to_value = {}   # value -> each variable's coupling to it in x, and its number of couplings to it
+
+    def coupling(a):
+        if a not in to_value:
+            at = x[col] == a
+            to_value[a] = (np.bincount(row[at], weights=w[at], minlength=problem.n),
+                           np.bincount(row[at], minlength=problem.n))
+        return to_value[a]
     for _ in range(LEVEL_MEND):
         kept = 0
         pieces = []
@@ -3427,15 +3399,19 @@ def _mended(problem, x, until=0.0):
                 continue
             y = x.copy()
             y[C] = b
-            gain, heap, taken = {}, [], 0
+            taken = 0
             def conn(v):
                 c, ww = col[ptr[v]:ptr[v + 1]], w[ptr[v]:ptr[v + 1]]
                 return float(ww[y[c] == a].sum() - ww[y[c] == b].sum())
-            Sa = np.flatnonzero(y == a)
-            front = np.unique(np.concatenate([col[ptr[v]:ptr[v + 1]] for v in Sa])) if len(Sa) else np.empty(0, dtype=col.dtype)
-            for v in front[(y[front] == b) & (x[front] == b)].tolist():
-                gain[v] = conn(v)
-                heapq.heappush(heap, (-gain[v], v))
+            (wa, na), (wb, _) = coupling(a), coupling(b)   # in y: the fragment's couplings moved from a to b
+            wa, na, wb = wa.copy(), na.copy(), wb.copy()
+            np.subtract.at(wa, rows, wts)
+            np.subtract.at(na, rows, 1)
+            np.add.at(wb, rows, wts)
+            front = np.flatnonzero((na > 0) & (y == b) & (x == b))   # b's variables coupled to a
+            gain = dict(zip(front.tolist(), (wa[front] - wb[front]).tolist()))
+            heap = [(-g, v) for v, g in gain.items()]
+            heapq.heapify(heap)
             while taken < size and heap:
                 g, v = heapq.heappop(heap)
                 if y[v] != b or -g != gain[v]:
@@ -3451,6 +3427,7 @@ def _mended(problem, x, until=0.0):
             e = problem.fields_of(y)[1]
             if e < energy:
                 x, energy, kept = y, e, kept + 1
+                to_value.clear()
         if not kept:
             break
     return x

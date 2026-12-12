@@ -288,6 +288,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "maxsat_loop.c"
 #include "eliminate.c"
 #include "fold.c"
+#include "pairing.c"
 #include "project.c"
 #include "flowshop.c"
 #include "lop.c"
