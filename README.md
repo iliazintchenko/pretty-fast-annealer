@@ -811,7 +811,7 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   type at a time with bins of equal content one pattern and count, dives fixing the LP's patterns with their
   multiplicity. Few pieces go to `binpack()`'s walks; many stay on the types: the dive's bins of most waste are
   released and their pieces repacked by `binpack()` aiming at the bound, then the tree over the dives runs.
-- `pfa.clique(edges, weights=None, num_steps, seed, vertices, books)`: the largest (or heaviest) clique's size or
+- `pfa.clique(edges, weights, num_steps, seed, vertices, books)`: the largest (or heaviest) clique's size or
   weight and the clique (0/1 per vertex). One loop runs `cover()`'s moves on the complement beside a clique walk
   (add, swap, drop; LSCC's move set, an import); a peeling bound (FastWClq's, an import) reduces the graph first.
 - `pfa.cluster_edit(edges, n, *, num_steps, seed, cpu_limit)`: cluster editing, the fewest edge edits to disjoint
