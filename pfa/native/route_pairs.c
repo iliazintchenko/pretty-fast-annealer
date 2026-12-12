@@ -386,6 +386,32 @@ static void pr_ruin(PS *S, const int *picks, int np, int nps, int *ord, double *
     pr_shuffle(ps, nps, rng);
 }
 
+// strings taken out (SISR's adjacent string removal, pair-closed; an import): from a drawn customer's nearest
+// customers, in order, the routes not yet cut each lose a string of 1 .. lmax customers about that customer, until
+// 1 .. 3 routes are cut; each customer's sibling goes with it; returns the pairs out (pickups in ps)
+static int pr_ruin_strings(PS *S, int lmax, int *ps, unsigned char *out, uint64_t *rng) {
+    memset(out, 0, S->nc + 1);
+    const int c0 = 1 + rng_mod(rng, S->nc), ks = 1 + rng_mod(rng, 3);
+    int cut = 0;
+    S->tag++;
+    for (int z = -1; z < S->K && cut < ks; z++) {
+        const int c = z < 0 ? c0 : S->nn[(long)(c0 - 1) * S->K + z], r = S->rof[c];
+        if (S->mark[r] == S->tag) continue;
+        S->mark[r] = S->tag; cut++;
+        const PRoute *R = &S->R[r];
+        const int l = 1 + rng_mod(rng, lmax < R->len ? lmax : R->len);
+        int st = S->pof[c] - rng_mod(rng, l);
+        if (st < 0) st = 0;
+        if (st + l > R->len) st = R->len - l;
+        for (int i = st; i < st + l; i++) { const int a = R->seq[i], s = S->sib[a]; out[a] = 1; out[s > 0 ? s : -s] = 1; }
+    }
+    int nps = 0;
+    for (int c = 1; c <= S->nc; c++) if (out[c] && S->sib[c] > 0) ps[nps++] = c;
+    pr_drop(S, out);
+    pr_shuffle(ps, nps, rng);
+    return nps;
+}
+
 // Route elimination by ejection search (Nagata-Braysy's, as in Sartori-Buriol's AGES; an import): route rr emptied, the
 // pairs of ps on a stack. A pair popped goes to its least-length feasible place in another used route; where there is
 // none, its count rises and, of the pairs whose removal from a route leaves it a feasible place, the one of least count
@@ -512,8 +538,12 @@ static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fix
 // stays above that share or the work is spent; the last success, if any, after a descent within the capacity and
 // windows, offered to the pool. 3: an LNS from the pool's best within the work par[15] (Sartori-Buriol's; an import):
 // 2 .. par[20] x the pairs (related or drawn) out and put back by regret-k within the routes, a child within the
-// capacity and windows kept if no worse than the cost par[19] steps ago or below the best, else back to the best; its
-// best, after a descent, offered to the pool.
+// capacity and windows kept if no worse than the cost par[19] steps ago plus a slack or below the best, else back to
+// the best; once its best has not fallen for par[19] steps, a share par[21] of the ruins cut strings of at most par[22]
+// customers instead (pr_ruin_strings); its best, after a descent, offered to the pool. The slack (own): after a block
+// of par[25] steps without a new best that kept under par[23] of its children worse than the current, while the best
+// has not fallen for as many steps as it took to reach it, multiplied by par[24] and at least the block's least rise;
+// after any other block, divided by par[24].
 // Returns the restarts after which the best fell.
 int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *demand, const int *sib, int Q, double lambda, int K,
                   const int *nn, int restarts, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *dist, int repair,
@@ -600,20 +630,33 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         double bc = l0 + fixed * nr0;
         memcpy(t, cur, sizeof(int) * n);
         for (int i = 0; i < lh; i++) hist[i] = bc;
+        const double xs = par[21];
+        const int wblk = (int)par[25];
+        double cc = bc, warm = 0, rise = INFINITY;
+        long ib = 0, nup = 0, nkept = 0;   // ib: the step of the last new best
+        int fell = 0;
         for (long it = 0; work < wlim; it++) {   // 2 .. qmax pairs, related or drawn, out and put back by regret-k
-            const int q = 2 + rng_mod(&rng, qmax - 1), nps = q > np ? np : q;
-            pr_ruin(&S, picks, np, nps, ord, rel, out, ps, &rng);
+            const int q = 2 + rng_mod(&rng, qmax - 1);
+            int nps = q > np ? np : q;
+            if (it - ib >= lh && rng_unit(&rng) < xs) nps = pr_ruin_strings(&S, (int)par[22], ps, out, &rng);
+            else pr_ruin(&S, picks, np, nps, ord, rel, out, ps, &rng);
             pr_insert_all(&S, ps, nps, 0, 1 + rng_mod(&rng, kmax));
             work += (long)nps * (nps + 3) / 2 * m;   // the depot slots the insertion scanned
             const int nr = pr_write(&S, child, &l0, &x0, &w0);
             if (x0 == 0 && w0 == 0) {   // feasible: kept if no worse than lh steps ago or below the best, else the best
                 const double c = l0 + fixed * nr, h = hist[it % lh];
-                const int keep = c <= h || c < bc - 1e-9;
-                if (c < bc - 1e-9) { bc = c; memcpy(t, child, sizeof(int) * n); }
+                const int keep = c <= h + warm || c < bc - 1e-9;
+                if (c > cc + 1e-9) { nup++; nkept += keep; rise = fmin(rise, c - cc); }
+                if (c < bc - 1e-9) { bc = c; memcpy(t, child, sizeof(int) * n); ib = it; fell = 1; }
+                cc = keep ? c : bc;
                 memcpy(cur, keep ? child : t, sizeof(int) * n);
                 hist[it % lh] = fmin(h, keep ? c : bc);
             }
             pr_load(&S, cur);
+            if ((it + 1) % wblk == 0) {   // the slack warmed while the LNS is stalled and keeps (almost) no worse child
+                warm = !fell && it >= 2 * ib && nup && nkept < par[23] * nup ? fmax(warm * par[24], rise) : warm / par[24];
+                nup = nkept = 0; rise = INFINITY; fell = 0;
+            }
         }
         pr_load(&S, t);
         S.shut = 1;

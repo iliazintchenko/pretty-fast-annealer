@@ -6133,6 +6133,8 @@ PAIR_VC = 5.0           # pdptw(): the descent's cost of a route in use, in unit
 PAIR_REGRET = 4         # pdptw(): a child's pairs put back by regret-k, k drawn from 1 .. PAIR_REGRET (1: in a drawn order)
 PAIR_EJECT = (30, 0.02) # pdptw(): route elimination's ejection search: steps without progress, share of pairs moved per step
 PAIR_LNS = (0.25, 1540, 0.2)   # pdptw(): the LNS after the restarts: its share of the budget, its late acceptance's length, the most share of the pairs out
+PAIR_STRINGS = (0.3, 10)   # pdptw(): once the LNS stalls, the share of its ruins that cut strings (SISR's) and their most customers
+PAIR_WARM = (0.01, 1.5, 64)   # pdptw(): the LNS's slack: warmed after a stalled block that kept under this share of its worse children, by this factor, the block in steps
 PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: its earliest start and its most share in restarts, its work per restart's, ejection steps without progress, share of pairs moved per step, an attempt's most share of its work since its stack last fell, while above a third
 
 
@@ -6158,8 +6160,11 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     minimisation is timed on the whole, and runs at their end where the whole would have reached it); the work they
     would have done, at the rate of their last third, goes to an LNS from the best (Sartori-Buriol's, an import):
     related or drawn pairs out and put back by regret-k within the routes, a child within the capacity and windows
-    kept if no worse than the current cost a fixed number of steps ago (late acceptance) or below the best, else the
-    search goes back to the best. num_steps is the budget in restarts.
+    kept if no worse than the current cost a fixed number of steps ago (late acceptance) plus a slack or below the
+    best, else the search goes back to the best; the slack warms while the LNS is stalled and keeps almost no worse
+    child, and cools otherwise (PAIR_WARM); once its best stalls, a share of its ruins cut strings from neighbouring
+    routes (Christiaens-Vanden Berghe's SISR, pair-closed, an import; PAIR_STRINGS). num_steps is the budget in
+    restarts.
     Returns the routes as lists of indices into points.
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
@@ -6231,7 +6236,7 @@ class _Pairs(_Routes):
         self.fixed = float(2 * (nc + 1) * self.D.max() + 1.0)
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, self.par[2], ROUTE_DIVERSE, PAIR_SREX, 0, PAIR_RUIN[0], PAIR_RUIN[1],
                              PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max(), PAIR_REGRET, PAIR_EJECT[0], PAIR_EJECT[1],
-                             0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5], PAIR_LNS[1], PAIR_LNS[2]], dtype=np.float64)
+                             0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5], PAIR_LNS[1], PAIR_LNS[2], *PAIR_STRINGS, *PAIR_WARM], dtype=np.float64)
         self.st = np.append(self.st, 0.0)   # the work: places priced, customers summarised
 
     def minimise(self, work, rng):
