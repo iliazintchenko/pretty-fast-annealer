@@ -692,7 +692,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then distance. Pairs
   move to their best two places by time-window and load segments; ruined pairs put back by regret-k (Ropke-Pisinger),
   route elimination by ejection search (Nagata-Bräysy; both imports) and `route()`'s loop and pool; once the restarts
-  stall, route minimisation (Sartori-Buriol's AGES, an import), ended by a failure far from a fit.
+  stall, route minimisation (Sartori-Buriol's AGES, an import), ended by a failure far from a fit; the last quarter of
+  the budget a late-acceptance LNS from the best (Sartori-Buriol's, an import).
 - `pfa.carp(edges, demands, capacity, depot, num_steps, seed)`: routes as lists of (from, to) node pairs, the required
   edges in service order and direction, for `edges` (E × 3: end, end, cost) and a demand per edge (> 0: required);
   the number of routes is free. `num_steps` is restarts.
