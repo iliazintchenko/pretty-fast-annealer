@@ -658,7 +658,8 @@ _lib.pfa_steiner_reduce_pc.restype = _I
 del _a
 _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _V),   # n, m, u, v, w, terminal, seed, sigma
       ("free", [_V]), ("slice", [_V, _L, _I], _D),   # work, noise on the first state
-      ("fold", [_V, _u8, _u8, _L], _D), ("state", [_V, _u8], _D), ("best", [_V, _u8], _D),
+      ("fold", [_V, _u8, _u8, _L], _D), ("polish", [_V, _u8, _L], _D),   # a vertex set's polish for work
+      ("state", [_V, _u8], _D), ("best", [_V, _u8], _D),
       ("mode", [_V, _I, _I, _I, _I, _D, _I]),   # local and region kicks in 1/1000, moves on (bits), ball, work per edge,
                                                 # trees built anew before the first kick
       ("work", [_V], ctypes.c_uint64), ("books", [_V, _i64]), ("tree", [_V, _u8, _i32], _I),
@@ -13767,6 +13768,8 @@ STEINER_REGION = 0.1           # with prizes, the share of region kicks (a ball 
 STEINER_BALL = 256             # the region kick's ball: vertices
 STEINER_RWORK = 1000           # the region kick's walk: counted work per edge of its sub-graph
 STEINER_BUILD = 32             # with prizes, the trees lane 0's walk builds before its first kick (TM under noise, descended)
+STEINER_POLISH = 1 / 16        # with prizes, the polish of the best and the elite (descent and hub pass): its work in
+                               # all, a share of a nominal second or of num_steps if less
 
 
 def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -13867,10 +13870,11 @@ def _one_tree(Ec, vs):   # the edges Ec over the vertices vs (sorted) form one c
     return connected_components(G, directed=False)[0] == 1
 
 
-def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0):
+def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, polish=0):
     """steiner()'s and pcstp()'s search on the reduced graph: walks and the fold in lanes under the loop; new(s) a
-    walk's handle for seed s; lane 0's walk builds `build` trees anew before its first kick. Returns the best's cost,
-    its tree's edges and vertex mask, the loop's books, the walks'."""
+    walk's handle for seed s; lane 0's walk builds `build` trees anew before its first kick; the best, then the fold's
+    elite, polished for `polish` work in all (with prizes), the lowest kept. Returns the best's cost, its tree's edges
+    and vertex mask, the loop's books, the walks'."""
     hs, owns, elite = [], [], []
     rr = np.random.default_rng([int(seed), 7])
 
@@ -13934,6 +13938,16 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0):
     try:
         e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=info, lanes=lane,
                       **_clock(STEINER_UNIT, cpu_limit, t0))
+        left = int(polish)
+        for y in [x] + [s for _, s in elite if not np.array_equal(s, x)] if polish else []:
+            w0 = _lib.pfa_steiner_work(hs[0])
+            b = _lib.pfa_steiner_polish(hs[0], y, left)
+            left -= int(_lib.pfa_steiner_work(hs[0]) - w0)
+            if b < e:
+                e, x = b, np.zeros(nn, dtype=np.uint8)
+                _lib.pfa_steiner_state(hs[0], x)
+            if left <= 0:
+                break
         out = np.zeros(max(nn, 1), dtype=np.int32)
         nte = _lib.pfa_steiner_tree(hs[0], x, out)
         mask = np.zeros(max(nn, 1), dtype=np.uint8); _lib.pfa_steiner_state(hs[0], mask)
@@ -13967,8 +13981,14 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     restriction for STEINER_RWORK work per sub-graph edge, its best put back. Before its first kick lane 0's walk
     builds STEINER_BUILD trees anew (an import of SCIP-Jack's construction for prizes, Takahashi and Matsuyama's: from
     a random prized vertex under noise, the nearest vertex outside whose prize exceeds its distance to the tree joined
-    by its path until none does; then the descent under the true weights), the best kept. Other kicks, the fold, lanes
-    and the budget as in steiner().
+    by its path until none does; then the descent under the true weights), the best kept. The run's best, then the
+    fold's elite, are polished for STEINER_POLISH of a nominal second's work in all (or of num_steps if less), the
+    lowest kept: the descent alternating with the hub pass while it gains (for each tree path between key or prized
+    vertices, sides A and B once it is out, the outside vertex v of least dA(v) + dB(v) - hang(v) below the path's
+    weight; dA, dB: paths from each side priced as the moves price them; hang(v): the subtree of most prize less weight
+    rooted at v in its shortest-path tree over the vertices outside; the path re-routed through v with the hang's
+    vertices, kept when lower: a new Steiner node carrying a prized chain no single vertex of which pays its own path).
+    Other kicks, the fold, lanes and the budget as in steiner().
     Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
     and its cost are checked. books as in steiner().
     """
@@ -14011,7 +14031,8 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     offset = total - int(rpz.sum())   # the edges the presolve joined, always taken with their vertex
     tg = None if target is None else int(target) - offset
     new = lambda s: _lib.pfa_steiner_new_pc(nn, mm, ru, rv, rw, rpz, s, float(STEINER_SIGMA))
-    e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0, STEINER_BUILD)
+    e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0, STEINER_BUILD,
+                                                STEINER_POLISH * min(STEINER_UNIT, num_steps))
     inside = np.flatnonzero(mask)
     parts = [cids[coff[r]:coff[r + 1]] for r in out] + [aids[aoff[r]:aoff[r + 1]] for r in inside]
     chosen = np.sort(kept[np.concatenate(parts)] if parts else np.zeros(0, dtype=np.int64)).astype(np.int64)

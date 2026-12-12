@@ -785,7 +785,9 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   Mehlhorn's start over the prized vertices; a state level with the walk's best replaces it (a plateau drift), and
   the descents under the true weights break ties at random (weights and prizes times 1 + U(0, 1e-5)); region
   kicks re-solve a ball of the best by a walk of their own, the tree outside contracted to one prized vertex per part;
-  kicks, the fold and lanes as in steiner().
+  kicks, the fold and lanes as in steiner(). The run's best and the fold's elite are polished by the descent
+  alternating with a hub pass (a tree path re-routed through an outside vertex carrying the prized subtree hanging
+  from it, strongly pruned in its shortest-path tree).
 - `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin. k
   bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack); at
   zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;

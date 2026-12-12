@@ -26,7 +26,9 @@
 // 1 + U(0, ST_TIE), so ties go either way at random (a level path, or a branch worth exactly its edge, kept or
 // not); a share of the kicks are region kicks (a ball of the best re-solved by a walk on the sub-graph, the tree
 // outside contracted); before its first kick a walk may build trees anew (the shortest-path construction under
-// noise from a random prized root, then the descent), its best kept.
+// noise from a random prized root, then the descent), its best kept; the polish of a final tree alternates the descent
+// with the hub pass (a tree path re-routed through an outside vertex that carries the prized subtree hanging from it,
+// the subtree of most prize less weight in its shortest-path tree over the vertices outside).
 // The work clock counts heap operations and edges scanned.
 #include <math.h>
 #include <stdint.h>
@@ -74,6 +76,8 @@ typedef struct {
     int kvc, kvtop, kvnb, kvp[64], kvs[64];   // key-vertex elimination on a large tree: the part joining, the parts' union-find and sizes,
     uint8_t kvok[64], *onj;                   // the parts not yet joined to it, the vertices on its joins made
     int *kvst, *kvl, kvn;                     // and each tree vertex's part, kept for the elimination kvn (kvst[v] == kvn)
+    double *hd[2], *hval, *hw; int *hp[2], *hs[2], *hvs, *hord, *hpr, hgen;   // with prizes, the hub pass: its sides' searches, the hangs
+    uint8_t *hsave;
 } StW;
 
 #define ST_LARGE 100000   // a large tree: its rebuild costs more counted work (about 1 ms)
@@ -695,6 +699,109 @@ static void st_kick_local(StW *W) {
     }
 }
 
+#define ST_HUBSET 256   // the hang's search: vertices settled at most
+// The hang of outside vertex v: the shortest-path tree from v over the vertices outside the tree (an edge into a prized
+// vertex costs its weight less the prize, at least 0), at most ST_HUBSET settled, and in it the subtree rooted at v of
+// most prize less weight (the strong pruning's sums); returns that value (v's prize included). With take, its
+// vertices go in.
+static double st_hang(StW *W, int v, int take) {
+    int s = ++W->stamp, L = 0, *st = W->st, *pr = W->hpr, *ord = W->hord; double *d = W->dist, *sub = W->tot;
+    W->hn = 0; st[v] = s; d[v] = 0; pr[v] = -1; st_push(W, 0, v);
+    while (W->hn && L < ST_HUBSET) {
+        StH h = st_pop(W); int u = h.v;
+        if (st[u] != s || h.d > d[u]) continue;
+        st[u] = -s; ord[L++] = u;
+        W->work += W->off[u + 1] - W->off[u];
+        for (int a = W->off[u]; a < W->off[u + 1]; a++) {
+            int y = W->to[a];
+            if (W->in[y] || st[y] == -s) continue;
+            double x = h.d + W->wat[a] - W->pzt[y]; if (x < h.d) x = h.d;
+            if (st[y] != s || x < d[y]) { st[y] = s; d[y] = x; pr[y] = u; W->hw[y] = W->wat[a]; st_push(W, x, y); }
+        }
+    }
+    for (int i = 0; i < L; i++) sub[ord[i]] = W->pzt[ord[i]];
+    for (int i = L - 1; i > 0; i--) { int u = ord[i]; double g = sub[u] - W->hw[u]; if (g > 0) sub[pr[u]] += g; }
+    if (take) {
+        uint8_t *kp = W->kp; for (int i = 0; i < L; i++) kp[ord[i]] = 0;
+        kp[v] = 1; W->in[v] = 1;
+        for (int i = 1; i < L; i++) { int u = ord[i]; if (kp[pr[u]] && sub[u] - W->hw[u] > 0) { kp[u] = 1; W->in[u] = 1; } }
+    }
+    W->work += 2 * (uint64_t)L;
+    return sub[v];
+}
+
+// One side of a tree path for the hub pass: Dijkstra from the tree vertices of side t (0: outside the subtree lo .. hi,
+// 1: inside it; the path's interior, marked rm, neither) over the vertices outside the tree, priced as the moves price
+// a path, under bound; the outside vertices settled from side 0 listed in lst.
+static int st_hub_side(StW *W, int t, int lo, int hi, int rm, double bound) {
+    int s = ++W->stamp, *st = W->hs[t], *pr = W->hp[t], n0 = 0; double *d = W->hd[t];
+    W->hn = 0;
+    for (int p = 0; p < W->k; p++) {
+        if ((p >= lo && p <= hi) != t) continue;
+        int u = W->vl[W->pre[p]]; if (W->mk[u] == rm) continue;
+        st[u] = s; d[u] = 0; pr[u] = -1; st_push(W, 0, u);
+    }
+    while (W->hn) {
+        StH h = st_pop(W); int u = h.v;
+        if (st[u] != s || h.d > d[u]) continue;
+        if (h.d >= bound) break;
+        st[u] = -s;
+        if (!W->in[u] && !t) W->lst[n0++] = u;
+        W->work += W->off[u + 1] - W->off[u];
+        for (int a = W->off[u]; a < W->off[u + 1]; a++) {
+            int y = W->to[a];
+            if (W->in[y] || st[y] == -s) continue;
+            double x = h.d + W->wat[a] - W->pzt[y]; if (x < h.d) x = h.d;
+            if (x < bound && (st[y] != s || x < d[y])) { st[y] = s; d[y] = x; pr[y] = u; st_push(W, x, y); }
+        }
+    }
+    return n0;
+}
+
+static inline int st_hkey(StW *W, int i) { return st_key(W, i) || W->pz[W->vl[i]] > 0; }
+// The hub pass (with prizes): for each tree path between key or prized vertices (sides A and B once it is out, c its
+// weight), the searches from A and from B bounded by c plus the largest prize, and the outside vertex v of least
+// dA(v) + dB(v) + 2 p(v) - hang(v) below c (a path from each side to v, v's prize counted once, the hang's other
+// vertices with it): the path re-routed through a new Steiner node that carries the prized subtree hanging from it.
+// Made when the tree rebuilt is lower, else undone; 1 if made.
+static int st_hub(StW *W) {
+    if (W->stale) st_rebuild(W);
+    int k = W->k, nc = 0, *bl = W->lst2;
+    for (int i = 0; i < k; i++) if (W->par[i] >= 0 && st_hkey(W, i)) bl[nc++] = W->vl[i];
+    if (++W->hgen == 0x7fffffff) { memset(W->hvs, 0, sizeof(int) * W->n); W->hgen = 1; }
+    W->work += k;
+    for (int q0 = 0; q0 < nc && !st_over(W); q0++) {
+        int b = W->loc[bl[q0]], j = b, ni = 0;
+        double c = W->wt[W->pe[j]]; j = W->par[j];
+        while (!st_hkey(W, j)) { W->cand[ni++] = j; c += W->wt[W->pe[j]]; j = W->par[j]; }
+        int s = st_newmark(W, 64);
+        for (int q = 0; q < ni; q++) W->mk[W->vl[W->cand[q]]] = s - 1;
+        double bd = c + W->pz[W->pbest];
+        int na = st_hub_side(W, 0, W->tin[b], W->tout[b], s - 1, bd);
+        if (!na) continue;
+        st_hub_side(W, 1, W->tin[b], W->tout[b], s - 1, bd);
+        int best = -1, sB = W->hs[1][W->vl[b]]; double bv = c - st_eps(W->cost);
+        for (int i = 0; i < na; i++) {
+            int u = W->lst[i];
+            if (W->hs[1][u] != sB) continue;
+            double e = W->hd[0][u] + W->hd[1][u] + 2 * W->pzt[u];
+            if (W->hvs[u] != W->hgen) { W->hvs[u] = W->hgen; W->hval[u] = st_hang(W, u, 0); }
+            if (W->hval[u] > W->pzt[u] && e - W->hval[u] < bv) { bv = e - W->hval[u]; best = u; }
+        }
+        W->work += na;
+        if (best < 0) continue;
+        int r0 = W->root; double c0 = W->cost;
+        memcpy(W->hsave, W->in, W->n); W->work += W->n;
+        for (int q = 0; q < ni; q++) W->in[W->vl[W->cand[q]]] = 0;
+        for (int t = 0; t < 2; t++) for (int u = W->hp[t][best]; u >= 0 && !W->in[u]; u = W->hp[t][u]) W->in[u] = 1;
+        st_hang(W, best, 1);
+        st_rebuild(W);
+        if (W->cost < c0 - st_eps(c0) + st_slack(W)) return 1;
+        memcpy(W->in, W->hsave, W->n); W->root = r0; st_rebuild(W);
+    }
+    return 0;
+}
+
 static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, const uint8_t *term, const double *pz,
                    uint64_t seed, double sigma) {
     StW *W = calloc(1, sizeof *W); if (!W) abort();
@@ -732,6 +839,11 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
         W->sub = malloc(sizeof(double) * N); W->tot = malloc(sizeof(double) * N); W->kp = calloc(N, 1);
         memcpy(W->pz, pz, sizeof(double) * n);
         for (int v = 0; v < n; v++) { W->ptot += pz[v]; if (pz[v] > pz[W->pbest]) W->pbest = v; }
+        for (int t = 0; t < 2; t++) {
+            W->hd[t] = malloc(sizeof(double) * N); W->hp[t] = malloc(sizeof(int) * N); W->hs[t] = calloc(N, sizeof(int));
+        }
+        W->hval = malloc(sizeof(double) * N); W->hw = malloc(sizeof(double) * N); W->hvs = calloc(N, sizeof(int));
+        W->hord = malloc(sizeof(int) * N); W->hpr = malloc(sizeof(int) * N); W->hsave = malloc(N);
     }
     return W;
 }
@@ -751,7 +863,8 @@ void pfa_steiner_free(StW *W) {
     void *p[] = {W->off, W->to, W->eid, W->eu, W->ev, W->w, W->noisy, W->term, W->terms, W->in, W->bin, W->vl, W->loc, W->te, W->toff, W->tnb,
                  W->ted, W->par, W->pe, W->tin, W->tout, W->pre, W->dist, W->pred, W->st, W->mk, W->uf, W->cand,
                  W->comp, W->lst, W->lst2, W->ord, W->tw, W->heap, W->dirty, W->dq, W->pz, W->pzn, W->sub,
-                 W->tot, W->kp, W->onj, W->wa, W->wan, W->kvst, W->kvl, W->usz};
+                 W->tot, W->kp, W->onj, W->wa, W->wan, W->kvst, W->kvl, W->usz, W->hd[0], W->hd[1], W->hp[0],
+                 W->hp[1], W->hs[0], W->hs[1], W->hval, W->hw, W->hvs, W->hord, W->hpr, W->hsave};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(W);
 }
@@ -866,7 +979,20 @@ double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
     return st_true_cost(W);
 }
 
-// The state now (after a fold) or the walk's best, as a 0/1 mask; returns its true cost.
+// The polish (with prizes): a vertex set's tree under the true weights, the descent, then the hub pass and the descent
+// again while it gains, for at most `left` work; returns the true cost of the state it ends in.
+double pfa_steiner_polish(StW *W, const uint8_t *x, long left) {
+    W->stop = W->work + (uint64_t)(left > 0 ? left : 1);
+    W->phase = 0; st_clean(W);
+    for (int v = 0; v < W->n; v++) W->in[v] = x[v] | W->term[v];
+    st_tie(W); st_rebuild(W);
+    st_descent_new(W); st_descend(W);
+    while (!st_over(W) && st_hub(W)) { st_descent_new(W); st_descend(W); }
+    if (W->stale) st_rebuild(W);
+    return st_true_cost(W);
+}
+
+// The state now (after a fold or the polish) or the walk's best, as a 0/1 mask; returns its true cost.
 double pfa_steiner_state(StW *W, uint8_t *out) { memcpy(out, W->in, W->n); return st_true_cost(W); }
 double pfa_steiner_best(StW *W, uint8_t *out) { if (!W->has) return INFINITY; memcpy(out, W->bin, W->n); return W->bcost; }
 void pfa_steiner_mode(StW *W, int local, int moves, int region, int ball, double rwork, int build) {
