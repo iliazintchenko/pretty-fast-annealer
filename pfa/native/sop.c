@@ -116,10 +116,11 @@ static double sop_deep(int n, const double *C, int K, const int *out, const int 
 // and swapped, redrawn up to 100 times while infeasible), descended, kept when not longer or else with probability
 // exp(-rise / temp) (temp > 0), each new best of the walk deepened (sop_deep), the walk's best returned in t_io;
 // kicks = 0: one deep descent of t_io. ps, pv: immediate predecessors; ss, sv: immediate successors. out, in: n x K
-// by C ascending. work: added to. cpu_end > 0: the kicks end once the process CPU reaches it (read every SOP_TICK).
+// by C ascending. work: added to. worse: the kicks that lengthened the path, and of those the kept, added to.
+// cpu_end > 0: the kicks end once the process CPU reaches it (read every SOP_TICK).
 double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in, const int *ps, const int *pv,
                    const int *ss, const int *sv, int *t_io, double L, int kicks, double temp, uint64_t seed, long *work,
-                   double cpu_end) {
+                   long *worse, double cpu_end) {
     SopFeas F = {ps, pv, ss, sv};
     int *t = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n), *queue = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
     int *pos0 = malloc(sizeof(int) * n), *bt = malloc(sizeof(int) * n);
@@ -147,7 +148,10 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
         double Lt = 0.0;
         for (int i = 0; i + 1 < n; i++) Lt += C[(long)t[i] * n + t[i + 1]];
         Lt += sop_local(n, C, K, out, in, t, pos, &F, queue, active, buf, work);
-        if (Lt <= L + 1e-9 || (double)(rng_next(&rng) >> 11) * 0x1.0p-53 < exp((L - Lt) / temp)) {
+        const int up = Lt > L + 1e-9;
+        worse[0] += up;
+        if (!up || (double)(rng_next(&rng) >> 11) * 0x1.0p-53 < exp((L - Lt) / temp)) {
+            worse[1] += up;
             L = Lt; memcpy(t_io, t, sizeof(int) * n); memcpy(pos0, pos, sizeof(int) * n);
             if (L < Lb - 1e-9) {   // a new best of the walk: deepened by the chain
                 L += sop_deep(n, C, K, out, in, t, pos, &F, queue, active, buf, work);

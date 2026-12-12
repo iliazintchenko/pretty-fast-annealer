@@ -244,7 +244,7 @@ _lib.pfa_gtsp_ils_close.restype = None
 _lib.pfa_gtsp_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_gtsp_ils.restype = ctypes.c_double
 _lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int,
-                             ctypes.c_double, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long), ctypes.c_double]
+                             ctypes.c_double, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long), _i64, ctypes.c_double]
 _lib.pfa_sop_ils.restype = ctypes.c_double
 _lib.pfa_sdvrp_rr.argtypes = [ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
                                ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_uint64,
@@ -4126,6 +4126,8 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
 
 SOP_KICKS = 2000  # sop()'s kicks per pull of its iterated segment-swap descent
 SOP_TEMP = 0.1    # a kick that lengthens the path by d is kept with probability exp(-d / T), T this times the mean edge
+SOP_KEEP = 0.01   # once the run is stalled, a kick pull that ends on no shorter path and keeps fewer of its lengthening
+SOP_WARM = 1.5    # kicks than this share warms T by SOP_WARM; any other cools it back towards SOP_TEMP's
 
 
 def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
@@ -4137,7 +4139,9 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     exhaustive or-opt pass (up to three cities moved either way, each city passed over checked once); a new best is
     deepened by chains of two such swaps, the first allowed to lengthen the path, the pair to shorten it.
     Loop, two moves shared by falls: kicks of the best (a feasible double bridge, descended, kept when not longer or
-    else at a constant temperature, SOP_TEMP; SOP_KICKS a pull, the walk's best returned) and tour()'s walk restart
+    else at a temperature, SOP_TEMP times the mean edge, warmed by SOP_WARM after each pull that found no shorter path and
+    kept less than SOP_KEEP of its lengthening kicks while the run's best has not fallen for as many pulls as it took to
+    reach it, else cooled back; SOP_KICKS a pull, the walk's best returned) and tour()'s walk restart
     (each next city the best path's when it may come next, with probability WALK_SHARE, else one of the three nearest
     that may), descended. Both run in the loop's lanes: a new lane, opened when the newest stalls, works from a best of
     its own (from an unbiased walk, again after KICK_LANE_STALL pulls without a lower one), and its new best is the run's
@@ -4176,6 +4180,7 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     inn = np.lexsort((r.T, W.T), axis=1)[:, :K].astype(np.int32).ravel()
     npred = imm.sum(axis=1)
     work = ctypes.c_long(0)
+    heat, run = [1.0], {"e": np.inf, "pulls": 0, "fall": 0}
 
     def walk(rng, best=None):   # a feasible path: from city 0, the best's next city or one of the three nearest ready
         nxt = None
@@ -4200,9 +4205,16 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
         return float(W[t[:-1], t[1:]].sum())
 
     def descend(t, kicks, rng):
-        L = length(t)
-        return _lib.pfa_sop_ils(n, W.ravel(), K, out, inn, ps, pv, ss, sv, t, L, kicks, SOP_TEMP * L / n,
-                                int(rng.integers(1, 2**63)), ctypes.byref(work), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        L, worse = length(t), np.zeros(2, dtype=np.int64)
+        e = _lib.pfa_sop_ils(n, W.ravel(), K, out, inn, ps, pv, ss, sv, t, L, kicks, SOP_TEMP * heat[0] * L / n,
+                             int(rng.integers(1, 2**63)), ctypes.byref(work), worse, t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        run["pulls"] += 1
+        if e < run["e"]:
+            run["e"], run["fall"] = e, run["pulls"]
+        if kicks:
+            cold = run["pulls"] >= 2 * run["fall"] and e > L - 1e-9 and worse[1] < SOP_KEEP * worse[0]
+            heat[0] = heat[0] * SOP_WARM if cold else max(1.0, heat[0] / SOP_WARM)
+        return e
 
     best = walk(rng)
     energy = descend(best, 0, rng)
