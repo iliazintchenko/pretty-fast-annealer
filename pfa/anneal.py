@@ -10565,8 +10565,11 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
     the dive. Where the sizes fill whole bins exactly and number BIN_LP_STEEP or more, a dead end of a perfect packing
     shows only many bins below the step that made it, past the reach of the tree's later passes in the budget: every
     root solve starts from that dictionary, the random dives follow the first pass (node.dive_from 1) and a pruned child
-    gives way to the next drawn (node.give_way). At most `rounds` pricing rounds in all and, with stop, until that
-    process time (the dive of a root LP solved by then until end instead). Bins are kept as (pattern, count); out(bins)
+    gives way to the next drawn (node.give_way); there the dive's step and the tree's children are the LP's patterns
+    (most used first, at most BIN_DIVE_TRY) holding the size above C / 2 whose bin's gap has the fewest exact
+    completions by the sizes up to C / 2 left (subsets summing to it, counted over the loads): the exact cover's most
+    constrained first, as the gaps with many completions, filled first, spend the small sizes the others need. At most
+    `rounds` pricing rounds in all and, with stop, until that process time (the dive of a root LP solved by then until end instead). Bins are kept as (pattern, count); out(bins)
     -> (bins used, the state) completes a dive's bins (the rest by first fit decreasing). once: first fit decreasing's
     distinct patterns enter the dictionary once each (else one row a bin). end: the process time at which a tree node's
     solve stops (None: none). node.prices(until): the root LP solved on toward its optimum (on a copy of its dictionary
@@ -10678,6 +10681,23 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
         return x
 
     nb = lambda fixed: sum(c for _, c in fixed)
+    big = np.flatnonzero(2 * sz > C)   # sizes above C / 2: a bin each
+
+    def tight(res):   # with redive: the size above C / 2 left whose bins can be completed exactly in the fewest ways
+        on = big[res[big] > 0]          # (subsets of the sizes up to C / 2 left summing to its gap; None: none left)
+        if not len(on): return None
+        N = np.zeros(C + 1); N[0] = 1.0
+        for j in np.flatnonzero((2 * sz <= C) & (res > 0)):
+            s, M = int(sz[j]), N.copy()
+            for t in range(1, int(min(res[j], C // sz[j])) + 1):
+                M[t * s:] += N[:C + 1 - t * s]
+            N = M
+        return int(on[np.argmin(N[C - sz[on]])])
+
+    def mrv(x, res):   # with redive: the LP's patterns holding tight()'s size, most used first; None: no such size
+        j = tight(res)
+        if j is None: return None
+        return [int(r) for r in np.argsort(-x, kind="stable") if x[r] > 1e-6 and st["pats"][r][j] > 0][:BIN_DIVE_TRY]
 
     pats = {}   # the tree's patterns by their bytes
 
@@ -10716,6 +10736,8 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
         def key(r):
             a = np.minimum(st["pats"][r], res); k = a.tobytes(); pats[k] = a
             return k
+        tops = mrv(x, res) if redive else None
+        if tops is not None: return bound, [((key(r), 1),) for r in tops], None
         kids = []
         whole = [(key(r), int(np.floor(x[r] + 1e-6))) for r in on if x[r] >= 1 - 1e-6]
         if whole: kids.append(tuple(whole))
@@ -10737,9 +10759,11 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None):
             dive_ok = build(res, [a for a in seeds if a.any()]) and solve(res)[1]
             if not dive_ok: break
         x = used()
+        tops = mrv(x, res) if redive else None
         whole = [(r, int(np.floor(x[r] + 1e-6))) for r in np.flatnonzero(x >= 1 - 1e-6)]
         top = np.argsort(-x, kind="stable")[:BIN_DIVE_TRY]
-        cands = [whole] if whole else [[(int(r), 1)] for r in top if x[r] > 1e-6]
+        if tops is not None: cands = [[(r, 1)] for r in tops]
+        else: cands = [whole] if whole else [[(int(r), 1)] for r in top if x[r] > 1e-6]
         took = False
         for t, cand in enumerate(cands):   # the first whose rest still rounds up to the LP's bins, else the last
             put, rest = [], res.copy()
@@ -10863,7 +10887,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     bound rounded up reach the run's best; from its pass TREE_DIVE_FROM the tree gives way to random dives from the
     root (a child of rank r drawn with weight TREE_DRAW^r); where the sizes fill whole bins exactly and number
     BIN_LP_STEEP or more, from its second pass, each from the root LP's own dictionary, a pruned child giving way to
-    the next drawn.
+    the next drawn, and there the dive and the tree fix a bin of the size above C / 2 whose gap has the fewest exact
+    completions, by the LP's patterns holding it.
     num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default the
     larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each item in

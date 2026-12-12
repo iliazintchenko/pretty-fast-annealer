@@ -794,7 +794,9 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   root from the LP before the dive); from its `TREE_DIVE_FROM`th pass random dives from the root instead, each node's
   LP re-solved from another basis and a choice of rank r drawn with weight `TREE_DRAW`^r (sizes filling whole bins
   exactly, `BIN_LP_STEEP` of them or more: from the second pass, each root from the LP before the dive, a pruned
-  choice giving way to the next drawn). The run ends at the larger of L2 and the LP bound, or `target`.
+  choice giving way to the next drawn; there the dive and the tree fix first a bin of the size above half the
+  capacity whose gap has the fewest exact completions by the small sizes left, by the LP's patterns holding it).
+  The run ends at the larger of L2 and the LP bound, or `target`.
 - `pfa.cutstock(sizes, demands, capacity, *, num_steps, seed, cpu_limit, target, books)`: one-dimensional cutting
   stock, the fewest rolls cutting each size's demand; returns the rolls, the distinct patterns and the rolls cut by
   each. Held by item type throughout: `binpack()`'s LP and knapsack pricing over the types, first fit decreasing a
