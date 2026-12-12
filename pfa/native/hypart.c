@@ -66,6 +66,7 @@ typedef struct {
     double cpu_end; long tick; int late, need;   // the deadline (0: none), hp_late's reads, past it, a best needed
     double pend;   // the end of the current phase's share of the time (0: none)
     double fpin;   // the last flow pair's time per pin of its hypergraph
+    int direct;    // the flow networks give a net of two pins one arc each way, not Lawler's two nodes (pfa_hp_flows)
     double tf, t0;   // the last fresh cycle's time, the first cycle's start
 } Hyp;
 
@@ -1038,10 +1039,11 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
 // search from the pair's cut nets, each side at most what the other block may take under (1 + alpha eps) ceil(W / k);
 // the rest of a is the source, the rest of b the sink. The nets with pins in the region are Lawler's two nodes and an
 // arc of the net's weight (a net touching both the rest of a and the rest of b is cut whatever the region does, and
-// left out), the region's pins joined to them both ways without limit. A minimum cut (wcover.c's Dinic, given up at
-// the deadline) splits the region, the most balanced one under the bounds (mbc); alpha halves while none fits. The
-// split is kept when it lowers the cost, or keeps it and lightens the heavier block. With per-block bounds (s->lim)
-// each side's room grows past its bound by as much as under lmax. Returns 1 when it lowered the cost.
+// left out), the region's pins joined to them both ways without limit; with H->direct a net of two pins is an arc of
+// its weight each way between its pins in the region, or from the source or to the sink. A minimum cut (wcover.c's
+// Dinic, given up at the deadline) splits the region, the most balanced one under the bounds (mbc); alpha halves while
+// none fits. The split is kept when it lowers the cost, or keeps it and lightens the heavier block. With per-block
+// bounds (s->lim) each side's room grows past its bound by as much as under lmax. Returns 1 when it lowered the cost.
 static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int *rid, int *nid, int *q, int *list) {
     HG *g = s->g;
     double eps = (double)H->lmax / H->avgw - 1;
@@ -1093,6 +1095,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int 
                 H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_LINE;
                 nets[nn++] = e;
                 if ((hs && ht) || (in == 1 && !hs && !ht)) { nid[e] = -2; continue; }
+                if (H->direct && g->eptr[e + 1] - g->eptr[e] == 2) { nid[e] = -3; M += 2; continue; }
                 nid[e] = N; N += 2;
                 M += 2 * (1 + 2 * in + hs + ht);
             }
@@ -1105,6 +1108,13 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int 
         for (int x = 0; x < N; x++) deg[x] = 0;
         for (int i = 0; i < nn; i++) {
             int e = nets[i], x = nid[e];
+            if (x == -3) {   // a net of two pins: one end each, in the region, or at the source or the sink
+                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                    int u = g->pins[p];
+                    deg[rid[u] >= 0 ? rid[u] : s->part[u] == a ? src : snk]++;
+                }
+                continue;
+            }
             if (x < 0) continue;
             deg[x]++; deg[x + 1]++;
             int hs = 0, ht = 0;
@@ -1124,6 +1134,16 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, int 
         const int64_t INF = INT64_MAX / 4;
         for (int i = 0; i < nn; i++) {
             int e = nets[i], x = nid[e];
+            if (x == -3) {
+                int u = g->pins[g->eptr[e]], v = g->pins[g->eptr[e] + 1];
+                int nu = rid[u] >= 0 ? rid[u] : s->part[u] == a ? src : snk;
+                int nv = rid[v] >= 0 ? rid[v] : s->part[v] == a ? src : snk;
+                if (nu == snk || nv == src) { int t_ = nu; nu = nv; nv = t_; }
+                int p_ = fill[nu]++, r_ = fill[nv]++;
+                F->ato[p_] = nv; F->cap[p_] = g->ew[e]; F->rev[p_] = r_;
+                F->ato[r_] = nu; F->cap[r_] = nu == src || nv == snk ? 0 : g->ew[e]; F->rev[r_] = p_;
+                continue;
+            }
             if (x < 0) continue;
             HP_ARC(x, x + 1, g->ew[e]);
             int hs = 0, ht = 0;
@@ -1768,6 +1788,7 @@ void pfa_hp_follow(void *h, void *h0) {
 // bounded by lim[b]; returns the cost
 long pfa_hp_flows(void *h, int *part, const long *lim, int rounds) {
     Hyp *H = h;
+    H->direct = 1;
     St s; st_init(&s, &H->g0, H->k, part, H->lmax);
     s.lim = lim;
     for (int r = 0; r < rounds; r++) {

@@ -115,9 +115,10 @@ global greedy matching, the most strongly coupled pairs first) down to a coarses
 more couplings a variable, grows with the part count (`LEVEL_GROW`: a value holds `LEVEL_MIN` times the root of half
 the count), solves it with its own scan and restarts (or by `hypart()`'s recursive bisection of `LEVEL_POOL` rounds of
 flat starts and 2-way FM, when lower), then projects back and refines each level with the exchange kernel and
-`hypart()`'s minimum-cut flows on pairs of parts (`LEVEL_FLOW`); the budget buys independent cycles, merged by the
-fold. The levels run with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the finest
-state returns to exact counts by cheapest paths, then cyclic exchanges along runs of parts descend (`LEVEL_RING`).
+`hypart()`'s minimum-cut flows on pairs of parts (`LEVEL_FLOW`; a coupling is one arc each way, not a net's two
+nodes); the budget buys independent cycles, merged by the fold. The levels run with a slack of `LEVEL_SLACK` of the
+largest count (free variables a swap can take); the finest state returns to exact counts by cheapest paths, then
+cyclic exchanges along runs of parts descend (`LEVEL_RING`).
 
 **Labels with low-rank terms** (`labels=q`, `factors=U`). Each variable takes one of `q` values; the energy is the
 couplings between variables at the same value plus half the squared norm, per value, of the summed rows of `U`. The

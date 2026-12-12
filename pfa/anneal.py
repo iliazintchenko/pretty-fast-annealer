@@ -195,6 +195,11 @@ _lib.pfa_pair_augment.restype = None
 _lib.pfa_pair_near.argtypes = [ctypes.c_int, _i64, _i32, ctypes.c_int64, _i64, _i64, _i32, ctypes.c_int,
                                ctypes.c_int]
 _lib.pfa_pair_near.restype = None
+# a fragment move's take (pairing.c): row starts, columns, couplings, x, y (in place), a, b, size, the front's count,
+# variables and gains, scratch (n doubles); returns the number taken
+_lib.pfa_mend_take.argtypes = [_i64, _i32, _f64, _i32, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64,
+                               _i64, _f64, _f64]
+_lib.pfa_mend_take.restype = ctypes.c_int64
 # the cold move for exchanges of two values (swap_cold.c): couplings (n x n), table (2 x 2), n, M, F (n x 2, in place),
 # x (in place), the tabu's ends (in place), the step count (in place), energy, the trajectory's lowest, its state (out),
 # steps, seed, the tenure's least and span, scratch (n doubles, 2 n ints), the entries read (added to)
@@ -3174,10 +3179,10 @@ def _bisected(problem, rng):
 
 def _flowed(problem, x, rng, until=0.0):
     """x lowered by hypart()'s flow refinement of pairs of values on the couplings as 2-pin nets (a region around the
-    pair's cut, its most balanced minimum cut), at most LEVEL_FLOW rounds while one lowers the cut. The free variables
-    (no couplings, constant fields) weigh nothing, a value's others at most its count; the free ones then even the
-    counts. Kept when its energy is no higher. until > 0, a process CPU time: no pair's flow runs past it. Returns the
-    state."""
+    pair's cut, its most balanced minimum cut; a coupling one arc each way in the network), at most LEVEL_FLOW rounds
+    while one lowers the cut. The free variables (no couplings, constant fields) weigh nothing, a value's others at
+    most its count; the free ones then even the counts. Kept when its energy is no higher. until > 0, a process CPU
+    time: no pair's flow runs past it. Returns the state."""
     row, col, data = _entries(problem.A)
     up = row < col
     r, c, w = row[up], col[up], data[up]
@@ -3369,10 +3374,11 @@ def _mended(problem, x, until=0.0):
     A = csr_matrix(problem.A, copy=True)   # its own index arrays: eliminate_zeros() below compacts them in place
     A.data = np.where(A.data > 0, A.data, 0.0)
     A.eliminate_zeros()
-    ptr, col, w = A.indptr, A.indices, A.data
+    ptr, col, w = A.indptr.astype(np.int64), A.indices.astype(np.int32), A.data
     row = np.repeat(np.arange(problem.n), np.diff(ptr))
     x = x.copy()
     energy = problem.fields_of(x)[1]
+    scratch = np.empty(problem.n)
     to_value = {}   # value -> each variable's coupling to it in x, and its number of couplings to it
 
     def coupling(a):
@@ -3409,30 +3415,14 @@ def _mended(problem, x, until=0.0):
                 continue
             y = x.copy()
             y[C] = b
-            taken = 0
-            def conn(v):
-                c, ww = col[ptr[v]:ptr[v + 1]], w[ptr[v]:ptr[v + 1]]
-                return float(ww[y[c] == a].sum() - ww[y[c] == b].sum())
             (wa, na), (wb, _) = coupling(a), coupling(b)   # in y: the fragment's couplings moved from a to b
             wa, na, wb = wa.copy(), na.copy(), wb.copy()
             np.subtract.at(wa, rows, wts)
             np.subtract.at(na, rows, 1)
             np.add.at(wb, rows, wts)
             front = np.flatnonzero((na > 0) & (y == b) & (x == b))   # b's variables coupled to a
-            gain = dict(zip(front.tolist(), (wa[front] - wb[front]).tolist()))
-            heap = [(-g, v) for v, g in gain.items()]
-            heapq.heapify(heap)
-            while taken < size and heap:
-                g, v = heapq.heappop(heap)
-                if y[v] != b or -g != gain[v]:
-                    continue
-                y[v] = a
-                taken += 1
-                for u in col[ptr[v]:ptr[v + 1]].tolist():
-                    if y[u] == b and x[u] == b:
-                        gain[u] = conn(u)
-                        heapq.heappush(heap, (-gain[u], u))
-            if taken < size:
+            g = wa[front] - wb[front]
+            if _lib.pfa_mend_take(ptr, col, w, x, y, a, b, size, len(front), front, g, scratch) < size:
                 continue
             e = problem.fields_of(y)[1]
             if e < energy:

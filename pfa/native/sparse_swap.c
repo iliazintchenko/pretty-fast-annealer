@@ -27,7 +27,11 @@
 
 #include "common.c"
 
-typedef struct { Sums s; double *mx[SUMS_LEVELS]; long cnt[SUMS_LEVELS]; } Tree;   // sums, and maxima of the x's
+// sums, and maxima of the x's; the leaves set since the last flush, and per entry the flush that last computed it
+typedef struct {
+    Sums s; double *mx[SUMS_LEVELS]; long cnt[SUMS_LEVELS];
+    long *set, nset; int *at[SUMS_LEVELS], tick;
+} Tree;
 
 static inline double max8(const double *m) {
     double v = m[0];
@@ -41,24 +45,43 @@ static void tree_new(Tree *t, long n) {
     for (int l = 0; l <= t->s.top; l++) {
         t->cnt[l] = cnt;
         t->mx[l] = malloc(sizeof(double) * cnt);
+        t->at[l] = calloc(cnt, sizeof(int));
         for (long i = 0; i < cnt; i++) t->mx[l][i] = -__builtin_inf();
         cnt = ((cnt >> 3) + 7) & ~7L;
     }
+    t->set = malloc(sizeof(long) * t->cnt[0]); t->nset = 0; t->tick = 0;
 }
 
 static void tree_free(Tree *t) {
     sums_free(&t->s);
-    for (int l = 0; l <= t->s.top; l++) free(t->mx[l]);
+    for (int l = 0; l <= t->s.top; l++) { free(t->mx[l]); free(t->at[l]); }
+    free(t->set);
 }
 
-// Leaf k gets weight w and value x, and the entries above it follow.
+// Leaf k gets weight w and value x; the entries above it follow at the next flush. Each leaf is set at most once
+// between flushes.
 static inline void tree_set(Tree *t, long k, double w, double x) {
     t->s.w[0][k] = w; t->mx[0][k] = x;
+    t->set[t->nset++] = k;
+}
+
+// The entries above the leaves set since the last flush, each computed once from its 8 entries below.
+static void tree_flush(Tree *t) {
+    long m = t->nset, *c = t->set;
+    t->tick++;
     for (int l = 1; l <= t->s.top; l++) {
-        const long c = k >> (3 * l);
-        t->s.w[l][c] = sums_8(t->s.w[l - 1] + 8 * c);
-        t->mx[l][c] = max8(t->mx[l - 1] + 8 * c);
+        long kept = 0;
+        for (long i = 0; i < m; i++) {
+            const long p = c[i] >> 3;
+            if (t->at[l][p] == t->tick) continue;
+            t->at[l][p] = t->tick;
+            c[kept++] = p;
+            t->s.w[l][p] = sums_8(t->s.w[l - 1] + 8 * p);
+            t->mx[l][p] = max8(t->mx[l - 1] + 8 * p);
+        }
+        m = kept;
     }
+    t->nset = 0;
 }
 
 // All entries above the leaves, after the leaves were set directly.
@@ -91,7 +114,7 @@ static inline long tree_walk(const Tree *t, int l, long c, double r) {
 
 // The weight of x relative to x0 at beta: 0 for a move that does not exist (x = -inf), at any beta.
 static inline double ss_w(double beta, double x, double x0) {
-    return x > -__builtin_inf() ? exp(beta * (x - x0)) : 0.0;
+    return x > -__builtin_inf() ? sums_weight(beta * (x - x0)) : 0.0;
 }
 
 typedef struct {
@@ -370,8 +393,11 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
         if (tabu_push(tb, s, b, step)) S->tab[(long)s * q + b] = lambda / beta;
         for (int i = 0; i < S->nlist; i++) S->Fcur[S->list[i]] = S->F[(long)S->list[i] * q + S->x[S->list[i]]];
         for (int i = 0; i < S->nlist; i++) ss_var(S, S->list[i]);
+        tree_flush(&S->L);
         for (int i = 0; i < S->nlist; i++) ss_pairs(S, S->list[i]);
+        tree_flush(&S->C);
         for (int i = 0; i < S->nblist; i++) ss_block(S, S->blist[i]);
+        tree_flush(&S->K);
         if (E < best) { best = E; at_best = 1; }
     }
     if (at_best) KEEP_BEST
