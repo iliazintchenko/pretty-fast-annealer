@@ -2939,7 +2939,7 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
             return _drive(first, [_swap_cold_move(problem, rng, end, start)], num_steps, rng, unit=W * n, end=end,
                           piece=W * n / 16 if end else 0)[1].astype(np.int64)
         if RUN_LEVELS and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
-            return _levels(problem, num_steps, rng, until=until).astype(np.int64)
+            return _levels(problem, num_steps, rng, until=until, alt=_unlinked(problem)).astype(np.int64)
         return _solve(problem, num_steps, rng, start=start, end=end).astype(np.int64)
     finally:
         _lib.pfa_swap_deadline(0.0)
@@ -2965,6 +2965,45 @@ LEVEL_GREEDY = 1380  # on problems of more than two values held, this many varia
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
+def _unlinked(problem):
+    """The problem with its small connected components unlinked, and the way back: every component but the largest, of
+    at most the levels' slack of variables (LEVEL_SLACK of the largest count) and with constant fields, loses its
+    couplings, so its variables are free ones that fill the values' counts. A state of it goes back by giving each such
+    component whole, largest first, to the value holding the most of its free variables not yet given, then to the
+    counts (_balanced): the components' own couplings are paid only where one cannot go whole. None but at two values
+    held, and when no such component holds two variables or more or they hold no more variables than the slack gives."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+    if np.count_nonzero(problem.counts) != 2:
+        return None
+    A = csr_matrix(problem.A)
+    k, lab = connected_components(A, directed=False)
+    size = np.bincount(lab)
+    F = problem.fields
+    slack = np.ceil(LEVEL_SLACK * problem.counts.max())
+    small = (size <= slack) & (np.arange(k) != np.argmax(size))
+    small &= np.bincount(lab, weights=~np.all(F == F[:, :1], axis=1), minlength=k) == 0
+    fill = small[lab]
+    if not np.any(small & (size > 1)) or np.count_nonzero(fill) <= slack * np.count_nonzero(problem.counts):
+        return None
+    order = sorted(np.flatnonzero(small), key=lambda c: -size[c])
+    C = A.tocoo()
+    kept = ~fill[C.row]   # a component's couplings all lie within it
+
+    def back(x):
+        x = x.copy()
+        room = np.bincount(x[fill], minlength=problem.q)
+        to = np.zeros(k, dtype=x.dtype)
+        for c in order:
+            to[c] = np.argmax(room)
+            room[to[c]] -= size[c]
+        x[fill] = to[lab[fill]]
+        return _balanced(problem, x)
+    B = csr_matrix((C.data[kept], (C.row[kept], C.col[kept])), shape=A.shape)
+    B.sum_duplicates()
+    return _Swap(B, problem.table, F, problem.counts, problem.lam, problem.tabu_tenure), back
+
+
 def _cut_table(table):
     """Whether the table is a cut's, c (1 - I) + d for some c > 0: every two different values cost the same, more than two
     equal ones. Levels run only there."""
@@ -2973,12 +3012,13 @@ def _cut_table(table):
     return q > 1 and np.all(off == off[0]) and np.all(np.diag(table) == table[0, 0]) and off[0] > table[0, 0]
 
 
-def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False):
+def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False):
     """Every variable paired with one other but for len(odd) singles: first each variable, in random order, with
     the free neighbour it attracts most (coupling times bar, ties at random; greedy: each two free variables in the
     order of their attraction, the most first, a global greedy matching); then each free one by an augmenting
     path of attracting couplings, at most LEVEL_DEPTH exchanges long, each pair on it giving up its member to the
-    variable before it; then with the nearest free variable over any coupling; then the rest at random. The singles
+    variable before it; then with the nearest free variable over any coupling; then the rest at random (apart: those
+    with couplings among themselves, those without among themselves). The singles
     are the free variables of least weight. With x, a state, only variables at the same value in x are paired, and
     the single for value v is at v in x. Returns (pairs, an m x 2 array; singles, in the order of odd)."""
     row, col, data = _entries(A)
@@ -3019,13 +3059,18 @@ def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False):
             singles = dict(zip(odd.tolist(), free[:w].tolist()))
         elif w:
             singles[v] = int(free[0])
-        rest = rng.permutation(free[w:])
+        rest = free[w:]
+        if apart:
+            alone = ptr[rest + 1] == ptr[rest]
+            rest = np.concatenate((rng.permutation(rest[~alone]), rng.permutation(rest[alone])))
+        else:
+            rest = rng.permutation(rest)
         mate[rest[0::2]], mate[rest[1::2]] = rest[1::2], rest[0::2]
     a = np.flatnonzero(mate > np.arange(n))
     return np.stack([a, mate[a]], axis=1), np.array([singles[v] for v in odd.tolist()], dtype=np.int64)
 
 
-def _coarse(problem, rng, x=None, greedy=False):
+def _coarse(problem, rng, x=None, greedy=False, apart=False):
     """The problem with each pair of _pairing() (with x: pairs at the same value in x; greedy: its global greedy stage) one variable at the pair's
     value, and the singles fixed: one at each value of odd count. Its couplings are the sums over the pairs' members; a pair's own coupling and its couplings
     to the singles go into its fields, so a coarse state's energy is that of the state it projects to, up to a
@@ -3034,7 +3079,7 @@ def _coarse(problem, rng, x=None, greedy=False):
     odd = np.flatnonzero(problem.counts % 2)
     off = ~np.eye(q, dtype=bool)
     bar = float(problem.kappa[off].mean()) if q > 1 else 0.0   # attraction of a pair: coupling times the mean exchange table
-    pairs, singles = _pairing(A, n, bar, problem.weight, odd, rng, x, greedy)
+    pairs, singles = _pairing(A, n, bar, problem.weight, odd, rng, x, greedy, apart)
     a, b = pairs[:, 0], pairs[:, 1]
     Ac = _sub(A, a, a) + _sub(A, a, b) + _sub(A, b, a) + _sub(A, b, b)
     inner = np.asarray(A[a, b]).ravel()
@@ -3089,7 +3134,7 @@ def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
     return _folded(problem.fold, states)[1]
 
 
-def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None):
+def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
     until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
@@ -3099,14 +3144,20 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None):
     REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). until > 0, a
     process CPU time: a cycle begins only while half of one more at the cycles' mean CPU ends within the cycles' share
     of the time to it (all of it without regions), and the regions run to it. greedy: _coarse's, by default where more
-    than two values are held and LEVEL_GREEDY variables a value or more. Returns the best state."""
+    than two values are held and LEVEL_GREEDY variables a value or more. alt: a second form of the problem and the way
+    back from its states (_unlinked): the first four cycles alternate the forms (on the second: its pairing apart, its
+    flows' regions scaled by the slack's free variables alone), later cycles take the form whose cycles ended lower.
+    Returns the best state."""
     top, regions = regions, regions and REGION_SHARE > 0
     work = int(budget * (1.0 - REGION_SHARE)) if regions else budget
     cycles = max(1, work // (LEVEL_CYCLE * problem.n))
     cycle = work // cycles
     first = int(cycle * LEVEL_SHARE)
     best = None
-    root = _slacked(problem, LEVEL_SLACK) if LEVEL_SLACK > 0 else problem
+    forms = [problem] if alt is None else [problem, alt[0]]
+    roots = [_slacked(p, LEVEL_SLACK) if LEVEL_SLACK > 0 else p for p in forms]
+    lows = [np.inf] * len(forms)   # each form's lowest cycle
+    shares = [1.0] + [(r.n - problem.n) / np.count_nonzero(np.diff(r.A.indptr) == 0) for r in roots[1:]]   # the slack's share of the free variables
     dense = top and _count(problem.A) >= LEVEL_DENSE * problem.n
     floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
     if greedy is None:
@@ -3119,9 +3170,11 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
             break
+        f = done % len(forms) if done < 2 * len(forms) else int(np.argmin(lows))
+        form, root = forms[f], roots[f]
         levels, maps = [root], []
         while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor:
-            coarse, pairs, singles, values = _coarse(levels[-1], rng, greedy=greedy)
+            coarse, pairs, singles, values = _coarse(levels[-1], rng, greedy=greedy, apart=f > 0)
             levels.append(coarse)
             maps.append((pairs, singles, values))
         x = _solve(levels[-1], first, rng, end=end)
@@ -3138,14 +3191,17 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None):
             x = _refine(p, y, int((cycle - first) * p.n / total), rng, _level_scale, LEVEL_FROM, until)
             if LEVEL_MEND:
                 x = _mended(p, x, until)
-            if LEVEL_FLOW and top and root is not problem:
-                x = _flowed(p, x, rng, until)
-            if LEVEL_RING and root is problem:   # with slack, single moves are made already
+            if LEVEL_FLOW and top and root is not form:
+                x = _flowed(p, x, rng, until, shares[f])
+            if LEVEL_RING and root is form:   # with slack, single moves are made already
                 x = _cycled_seq(p, x) if LEVEL_RING == 2 else _cycled(p, x)
-        if len(x) != problem.n:   # back to the counts, then cyclic exchanges
-            x = _balanced(problem, x[:problem.n])
+        if len(x) != form.n:   # back to the counts, then cyclic exchanges
+            x = _balanced(form, x[:form.n])
             if LEVEL_RING:
-                x = _cycled_seq(problem, x) if LEVEL_RING == 2 else _cycled(problem, x)
+                x = _cycled_seq(form, x) if LEVEL_RING == 2 else _cycled(form, x)
+        if f:
+            x = alt[1](x)
+        lows[f] = min(lows[f], problem.fields_of(x)[1])
         if best is None:
             best = x
         else:
@@ -3186,12 +3242,13 @@ def _bisected(problem, rng):
     return _balanced(problem, value[x])
 
 
-def _flowed(problem, x, rng, until=0.0):
+def _flowed(problem, x, rng, until=0.0, share=1.0):
     """x lowered by hypart()'s flow refinement of pairs of values on the couplings as 2-pin nets (a region around the
     pair's cut, its most balanced minimum cut; a coupling one arc each way in the network), at most LEVEL_FLOW rounds
     while one lowers the cut. The free variables (no couplings, constant fields) weigh nothing, a value's others at
     most its count; the free ones then even the counts. Kept when its energy is no higher. until > 0, a process CPU
-    time: no pair's flow runs past it. Returns the state."""
+    time: no pair's flow runs past it. share: of the free variables, the share the regions' scale counts. Returns the
+    state."""
     row, col, data = _entries(problem.A)
     up = row < col
     r, c, w = row[up], col[up], data[up]
@@ -3201,7 +3258,7 @@ def _flowed(problem, x, rng, until=0.0):
     F = problem.fields
     free = (np.bincount(row, minlength=n) == 0) & np.all(F == F[:, :1], axis=1)
     held = np.count_nonzero(problem.counts)
-    room = max(1, int(np.count_nonzero(free)) // held)
+    room = max(1, int(share * np.count_nonzero(free)) // held)
     m = len(w)
     eptr = np.arange(0, 2 * m + 1, 2, dtype=np.int32)
     pins = np.ascontiguousarray(np.stack([r, c], axis=1).ravel(), dtype=np.int32)
