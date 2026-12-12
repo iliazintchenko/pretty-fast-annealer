@@ -473,10 +473,10 @@ plunge; an import of method), pseudocost branching (in a tree given no point, re
 branching from its first point on: the candidates of too few samples strong-branched by both children's LPs for a few
 dual simplex pivots from the node's basis, the product of the gains, in at most a tenth of the tree's work; SCIP's, an
 import), plunges with the other child on a best-bound heap. It runs past `BINARY_LPTREE`
-of the run while its last point came in the first half of its time, at most `BINARY_LPTREE_CAP`, its root's LP at most
-`BINARY_LPTREE` (on packing structure at most the cap, the tree then running at least as long again; unsolved by
-then, the walk takes the run); exhausted, it ends
-the run with its optimum; else, when it holds a point, `BINARY_RENS` of what it leaves goes to RENS below that point
+of the run while its last point came in the first half of its time (given no point, half that), at most
+`BINARY_LPTREE_CAP`, its root's LP at most `BINARY_LPTREE` (on packing structure at most the cap, the tree then
+running at least as long again; unsolved by then, the walk takes the run); exhausted, it ends
+the run with its optimum; else `BINARY_RENS` of what it leaves goes to RENS, below its point when it holds one
 (the integers integral at the root LP's point fixed with propagation, the program under them presolved and searched,
 under half of them each time it is searched through; an import), and the walk follows. After a tree that branched
 past its root, the walk ends at 1 - `BINARY_RINS` of the run once it holds a point, or, given the tree's point, past
@@ -980,7 +980,7 @@ Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAI
 | `BINARY_LPTREE_UNIT` | 4.0 | the LP tree's work per unit of the walk's |
 | `BINARY_RINS`, `_ROUNDS`, `_FREE` | 0.1, 8, 0.8 | the tree below the walk's best, RINS's integers fixed, in rounds |
 | `BINARY_RINS_CUTS` | 20 | rounds of cuts (Gomory, c-MIR, flow and knapsack cover, implied bound) at each RINS root |
-| `BINARY_RENS` | 0.1 | the share of what the LP tree leaves that RENS takes below its point |
+| `BINARY_RENS` | 0.1 | the share of what the LP tree leaves that RENS takes (below its point, else its patience) |
 | `BINARY_PROBE` | 0.1 | the walk's probation: without a point below the LP tree's by then, the rounds take the rest |
 | `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
 | `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |

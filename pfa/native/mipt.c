@@ -1637,7 +1637,7 @@ static void mt_rcf(Mtree *T, const double *dj, const double *nb, double zc, doub
 // n variables of costs `cost` in [lo, up] (isint: integer), m rows rlo <= a x <= rup (CSR rb, rc, rv); the best
 // known point (best its cost, +inf: none; x0 the point, read for the plunges' direction) given. Runs until wlim of
 // counted work (entries read and written) or secs of CPU (0: no limit), or the tree is exhausted, or it has run past
-// wpat of work (spat of CPU, when > 0) and twice the work (CPU) at which it found its last point, or its root's LP has
+// wpat of work (spat of CPU, when > 0; half of it while it holds no point) and twice the work (CPU) at which it found its last point, or its root's LP has
 // run past that patience. delta: a point must be
 // this much below the best. The root first takes up to `rounds` rounds of cuts (mt_cuts) until MT_STALL rounds in a row
 // leave its LP's value where it was, in at most MT_CUTTIME of the time and the work; each round drops the cuts slack at
@@ -1726,7 +1726,8 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     for (;;) {
         clock_t now = clock();
         if ((end && now > end) || (wlim && L->work > wlim)) break;
-        if (!root && ((spat > 0 && now - c0 > 2 * (cpt - c0) && now - c0 > (clock_t)(spat * CLOCKS_PER_SEC)) || (wpat && L->work > 2 * wpt && L->work > wpat))) break;
+        double pf = found ? 1.0 : 0.5;
+        if (!root && ((spat > 0 && now - c0 > 2 * (cpt - c0) && now - c0 > (clock_t)(pf * spat * CLOCKS_PER_SEC)) || (wpat && L->work > 2 * wpt && L->work > (int64_t)(pf * wpat)))) break;
         int64_t wl = L->wlim;
         clock_t rend = c0 + (clock_t)(spat * CLOCKS_PER_SEC), lend = root && spat > 0 && isinf(pe) && (!end || rend < end) ? rend : end;
         if (root && wpat && isinf(pe) && (!wl || wpat < wl)) L->wlim = wpat;
@@ -1848,8 +1849,11 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
                 if ((end && clock() >= end) || (wl && used >= wl)) break;
                 memcpy(bl, P->lo, sizeof(double) * n2); memcpy(bu, P->up, sizeof(double) * n2);
                 for (int t = 0; t < k; t++) bl[fix[2 * t]] = bu[fix[2 * t]] = fix[2 * t + 1];
-                int s3 = mp_solve(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, bl, bu, P->isint, out[0], x02, delta, wl ? wl - used : 0, wpat,
-                                  end ? fmax((double)(end - clock()) / CLOCKS_PER_SEC, 1e-3) : 0, spat, rounds, 0, seed, x2, NULL, o);
+                double el = (double)(clock() - c0) / CLOCKS_PER_SEC;   // RENS's time so far counts against the patience (twice:
+                                                                      // a tree holding no point stops at half of it)
+                int s3 = mp_solve(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, bl, bu, P->isint, out[0], x02, delta, wl ? wl - used : 0,
+                                  wpat ? (wpat > 2 * used ? wpat - 2 * used : 1) : 0, end ? fmax((double)(end - clock()) / CLOCKS_PER_SEC, 1e-3) : 0,
+                                  spat > 0 ? fmax(spat - 2 * el, 1e-3) : 0, rounds, 0, seed, x2, NULL, o);
                 out[1] += o[1]; out[2] += o[2]; out[4] += o[4];
                 if (o[0] < out[0]) { out[0] = o[0]; out[5] = (double)used + o[5]; st = 1; memcpy(x02 ? x02 : (x02 = malloc(sizeof(double) * n2)), x2, sizeof(double) * n2); }
                 if (s3 != 2 || k == 0) break;
