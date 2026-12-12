@@ -467,19 +467,24 @@ dropped, singleton rows to bounds, coefficient tightening on one-sided rows, fix
 parallel rows merged; an import of method; points carried back), then a bounded dual simplex on a sparse LU of the
 basis (product-form updates, dual steepest edge), each node warm from the basis the last one left (a node taken from
 the heap, in a tree given a point, from its parent's: up to 8192 bases kept), bound propagation over the rows (with
-the same groups) and the cost cutoff at every node, pseudocost branching (in a tree given no point, reliability
+the same groups) and the cost cutoff at every node, on packing structure (no row's lower side or negative coefficient,
+0-1 integers, no cost above 0) reduced-cost fixing (the root LP's for the tree at each new point, a node's for its
+plunge; an import of method), pseudocost branching (in a tree given no point, reliability
 branching from its first point on: the candidates of too few samples strong-branched by both children's LPs for a few
 dual simplex pivots from the node's basis, the product of the gains, in at most a tenth of the tree's work; SCIP's, an
 import), plunges with the other child on a best-bound heap. It runs past `BINARY_LPTREE`
 of the run while its last point came in the first half of its time, at most `BINARY_LPTREE_CAP`, its root's LP at most
-`BINARY_LPTREE` (unsolved by then, the walk takes the run); exhausted, it ends
+`BINARY_LPTREE` (on packing structure at most the cap, the tree then running at least as long again; unsolved by
+then, the walk takes the run); exhausted, it ends
 the run with its optimum; else, when it holds a point, `BINARY_RENS` of what it leaves goes to RENS below that point
 (the integers integral at the root LP's point fixed with propagation, the program under them presolved and searched,
 under half of them each time it is searched through; an import), and the walk follows. After a tree that branched
 past its root, the walk ends at 1 - `BINARY_RINS` of the run once it holds a point, or, given the tree's point, past
 `BINARY_PROBE` of the run from its start while it holds none below it (the rounds then take the rest); the rest goes
 to rounds of the tree below the better point with the integers it shares with the root LP fixed (RINS's neighbourhood,
-an import), each fixed with a probability that falls after a round searched through and rises after one that runs out
+an import), each fixed with a probability (on packing structure that share of them, the farthest from the root LP's
+threshold by |reduced cost| times a factor drawn in 0.5-1.5: Puchinger, Raidl and Pferschy's core, an import) that
+falls after a round searched through and rises after one that runs out
 (by `BINARY_RINS_FREE`, or halfway to the last round of the other kind since the last point when that lies on the
 way), each round at most 1/`BINARY_RINS_ROUNDS` of that share. Each round's root first takes
 `BINARY_RINS_CUTS` rounds of Gomory mixed-integer cuts from the optimal tableau, and complemented MIR cuts (Marchand

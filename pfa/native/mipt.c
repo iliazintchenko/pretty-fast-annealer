@@ -1616,6 +1616,24 @@ static void mt_basis(Mtree *T, int64_t id) {
     if (!mt_factor(L)) mt_slack(L);
 }
 
+// reduced-cost fixing (an import of method): an integer whose move by t steps off the bound b it holds in an LP of
+// perturbed value zc (reduced costs dj; nb: the bounds held, NULL: the LP now) raises that value past the cutoff plus
+// pe (the perturbation's most on any point) gets fewer steps, in lo, up; node: the LP's bounds follow and the rows queue
+static void mt_rcf(Mtree *T, const double *dj, const double *nb, double zc, double pe, double *lo, double *up, int node) {
+    Mt *L = T->L;
+    double room = T->best - T->delta - zc + pe + 1e-6 * (1 + fabs(zc));
+    if (!(room > 0 && room < INFINITY)) return;
+    for (int j = 0; j < T->n; j++) {
+        double d = dj[j], b = nb ? nb[j] : mt_nb(L, j);
+        if (!T->isint[j] || fabs(d) <= 1e-7 || (!nb && L->pos[j] >= 0) || fabs(b) >= MT_BIG) continue;
+        double t = ceil(room / fabs(d) - 1e-9) - 1;
+        if (d > 0 ? b + t >= up[j] : b - t <= lo[j]) continue;
+        if (d > 0) up[j] = b + t; else lo[j] = b - t;
+        if (node) { L->lb[j] = lo[j]; L->ub[j] = up[j]; mt_enq(T, j); }
+    }
+    L->work += 2 * (int64_t)T->n;
+}
+
 // n variables of costs `cost` in [lo, up] (isint: integer), m rows rlo <= a x <= rup (CSR rb, rc, rv); the best
 // known point (best its cost, +inf: none; x0 the point, read for the plunges' direction) given. Runs until wlim of
 // counted work (entries read and written) or secs of CPU (0: no limit), or the tree is exhausted, or it has run past
@@ -1624,10 +1642,13 @@ static void mt_basis(Mtree *T, int64_t id) {
 // this much below the best. The root first takes up to `rounds` rounds of cuts (mt_cuts) until MT_STALL rounds in a row
 // leave its LP's value where it was, in at most MT_CUTTIME of the time and the work; each round drops the cuts slack at
 // the LP's point. Below a known best, the cuts are kept only when they close MT_CLOSE of the gap between the LP's value
-// and it. With fix, the run stops at the root: its RENS fixings (mt_rens) to fix, their count to *nfix.
+// and it. With fix, the run stops at the root: its RENS fixings (mt_rens) to fix, their count to *nfix. On a program
+// of packing structure (no row's lower side, no negative coefficient, every variable a 0-1 integer, no cost above 0)
+// reduced costs fix integers (mt_rcf): the root LP's in the root's bounds whenever the best improves, a node's for its
+// plunge; its root's LP is not cut at the patience, and a root that ends past it counts as a point then.
 // Returns 2 exhausted (out[0] the best's cost, x the point; +inf: none), 1 a point found below the given best, 0 none;
 // out[1..): nodes, pivots, the root's value (-inf when not solved), counted work, the counted work at the last point,
-// the cuts kept. xlp (when given): the root LP's point.
+// the cuts kept. xlp (when given, 2n): the root LP's point, then its reduced costs.
 #define MT_CUTTIME 0.1
 #define MT_CLOSE 0.1
 #define MT_STALL 10
@@ -1637,7 +1658,12 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
                   double *out, int *fix, int *nfix) {
     clock_t c0 = clock(), end = secs > 0 ? c0 + (clock_t)(secs * CLOCKS_PER_SEC) : 0, cpt = c0;
     int64_t wpt = 0;   // the clock and the work at the last point
-    Mtree *T = mt_new(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, seed), *T0 = T;   // T0: without cuts
+    double *glo = malloc(sizeof(double) * n), *gup = malloc(sizeof(double) * n), pe = 0;   // the root's bounds; pe: mt_rcf's
+    memcpy(glo, lo, sizeof(double) * n); memcpy(gup, up, sizeof(double) * n);
+    for (int r = 0; r < m; r++) for (int q = rb[r]; q < rb[r + 1]; q++) pe = isinf(rlo[r]) && rv[q] >= 0 ? pe : INFINITY;
+    for (int j = 0; j < n; j++) pe += isint[j] && lo[j] >= 0 && up[j] <= 1 && cost[j] <= 0 ? 2e-6 * (1 + fabs(cost[j])) : INFINITY;
+    double *rdj = NULL, *rnb = NULL, rzc = 0;   // the root LP's reduced costs, bounds held and perturbed value
+    Mtree *T = mt_new(n, m, rb, rc, rv, rlo, rup, cost, glo, gup, isint, best, x0, delta, wlim, seed), *T0 = T;   // T0: without cuts
     Mt *L = T->L;
     int ok = mt_load(T, NULL, 0);
     MtRows W = {0};
@@ -1663,7 +1689,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         int ncu = more ? mt_cuts(T, &W, m) : 0;
         if (!ncu && !nd) break;
         mr_keep(&W, map, mo);
-        Mtree *T2 = mt_new(n, W.m, W.b, W.c, W.v, W.lo, W.up, cost, lo, up, isint, T->best, x0, delta, wlim, seed);
+        Mtree *T2 = mt_new(n, W.m, W.b, W.c, W.v, W.lo, W.up, cost, glo, gup, isint, T->best, x0, delta, wlim, seed);
         Mt *L2 = T2->L;   // the last basis less the dropped cuts' logicals, the new cuts' logicals basic
         int p2 = 0;
         for (int k = 0; k < n + W.m; k++) L2->pos[k] = -1;
@@ -1702,14 +1728,20 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         if ((end && now > end) || (wlim && L->work > wlim)) break;
         if (!root && ((spat > 0 && now - c0 > 2 * (cpt - c0) && now - c0 > (clock_t)(spat * CLOCKS_PER_SEC)) || (wpat && L->work > 2 * wpt && L->work > wpat))) break;
         int64_t wl = L->wlim;
-        clock_t rend = c0 + (clock_t)(spat * CLOCKS_PER_SEC), lend = root && spat > 0 && (!end || rend < end) ? rend : end;
-        if (root && wpat && (!wl || wpat < wl)) L->wlim = wpat;
+        clock_t rend = c0 + (clock_t)(spat * CLOCKS_PER_SEC), lend = root && spat > 0 && isinf(pe) && (!end || rend < end) ? rend : end;
+        if (root && wpat && isinf(pe) && (!wl || wpat < wl)) L->wlim = wpat;
         int st = ok ? mt_lp(T, lend, &z) : 2;
         L->wlim = wl;
         lost |= st == -1;
         if (root) {
             root = 0;
-            if (st == 0) { rootz = z; if (xlp) for (int j = 0; j < n; j++) xlp[j] = mt_val(L, j); }
+            if (st == 0) { rootz = z; if (xlp) for (int j = 0; j < n; j++) { xlp[j] = mt_val(L, j); xlp[n + j] = L->dj[j]; } }
+            if (!isinf(pe) && spat > 0 && clock() - c0 > (clock_t)(spat * CLOCKS_PER_SEC)) cpt = clock();   // a root past the patience: as long again
+            if (st == 0 && !L->loose && !isinf(pe) && !fix) {
+                rdj = malloc(sizeof(double) * n); rnb = malloc(sizeof(double) * n);
+                for (int j = 0; j < n; j++) { rdj[j] = L->dj[j]; rnb[j] = mt_nb(L, j); rzc += L->c[j] * mt_val(L, j); }
+                mt_rcf(T, rdj, rnb, rzc, pe, glo, gup, 0);
+            }
             if (fix) { *nfix = st == 0 && !L->loose ? mt_rens(T, fix, end) : 0; break; }
         }
         if (st == 1) break;
@@ -1729,7 +1761,8 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
                 cj[nc] = j; cx[nc] = v; cs[nc++] = fmax(f * dn, 1e-6) * fmax((1 - f) * upc, 1e-6);
             }
             L->work += 4 * (int64_t)n;
-            if (!L->loose && mt_point(T, m, rb, rc, rv, rlo, rup)) { found = 1; cpt = clock(); wpt = L->work; }
+            if (!L->loose && mt_point(T, m, rb, rc, rv, rlo, rup)) { found = 1; cpt = clock(); wpt = L->work; if (rdj) mt_rcf(T, rdj, rnb, rzc, pe, glo, gup, 0); }
+            if (!L->loose && !isinf(pe)) { double zc = 0; for (int j = 0; j < n; j++) zc += L->c[j] * mt_val(L, j); mt_rcf(T, L->dj, NULL, zc, pe, L->blo, L->bup, 1); }
             lost |= L->loose && !nc;   // an integral point at a box: not a proof
             int k = -2;
             if (nc && !L->loose && z < T->best - T->delta && !isinf(T->best) && !x0) k = mt_rel(T, &S, nc, cj, cx, cs, z, end, &force);
@@ -1769,6 +1802,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     out[0] = T->best; out[1] = (double)T->nodes; out[2] = (double)L->piv; out[3] = rootz; out[4] = (double)L->work; out[5] = (double)wpt; out[6] = ncut;
     if (!isinf(T->best)) memcpy(x, T->inc, sizeof(double) * n);
     free(path); mt_del(T);
+    free(glo); free(gup); free(rdj); free(rnb);
     free(cj); free(cx); free(cs); free(S.head); free(S.pos); free(S.st); free(S.xb); free(S.dj); free(S.dse);
     free(W.b); free(W.c); free(W.v); free(W.lo); free(W.up);
     return done ? 2 : found;
@@ -1797,7 +1831,7 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
         mp_free(P);
         return mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, secs, spat, rounds, seed, x, xlp, out, NULL, NULL);
     } else {
-        double *x02 = NULL, *x2 = malloc(sizeof(double) * n2), *xl2 = malloc(sizeof(double) * n2);
+        double *x02 = NULL, *x2 = malloc(sizeof(double) * n2), *xl2 = malloc(sizeof(double) * 2 * n2);
         for (int j = 0; j < n2; j++) xl2[j] = NAN;
         if (x0) { x02 = malloc(sizeof(double) * n2); for (int j = 0; j < n; j++) if (P->cmap[j] >= 0) x02[P->cmap[j]] = x0[j]; }
         if (!rens) st = mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, wpat, left, spat,
@@ -1830,7 +1864,7 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
             for (int j = 0; j < n; j++) v += cost[j] * x[j];
             out[0] = v;
         } else out[0] = best;
-        if (xlp && !isnan(xl2[0])) mp_post(P, n, xl2, xlp);
+        if (xlp && !isnan(xl2[0])) { mp_post(P, n, xl2, xlp); for (int j = 0; j < n; j++) xlp[n + j] = P->cmap[j] >= 0 ? xl2[n2 + P->cmap[j]] : INFINITY; }
         free(x02); free(x2); free(xl2);
     }
     out[4] += (double)pw; out[5] += out[0] < best ? (double)pw : 0;

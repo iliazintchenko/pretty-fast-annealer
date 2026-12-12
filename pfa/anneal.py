@@ -12097,6 +12097,7 @@ BINARY_LPTREE = 0.05    # > 0: an integer program or a 0-1 program of packing st
 BINARY_LPTREE_CAP = 0.5
 BINARY_RINS = 0.1       # > 0: with the LP tree, this share of the run (once the walk holds a point) goes to the tree below the best,
 BINARY_RINS_ROUNDS = 8  # in rounds of at most 1/BINARY_RINS_ROUNDS of it, each with the integers the best shares with the root LP fixed
+                        # (packing structure: the share of them farthest from the root LP's threshold by |reduced cost|, the core)
 BINARY_RINS_FREE = 0.8  # with a probability scaled by this after a round that searches its neighbourhood through (by its inverse after one that runs out),
                         # or set halfway to the last of the other kind since the last point when that lies on the way
 BINARY_RENS = 0.1       # > 0: with a point from the LP tree, this share of what it leaves goes to RENS below it (mipt.c)
@@ -12169,12 +12170,14 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
     and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
     of the basis, each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
-    bound propagation over the rows (the same groups) and the cutoff,
+    bound propagation over the rows (the same groups) and the cutoff, on packing structure reduced-cost fixing (the root
+    LP's for the whole tree at each new point, a node's for its plunge; an import of method),
     pseudocost branching (in a tree given no point, reliability branching from its first point on: strong branching by
     a few dual simplex pivots until the pseudocosts hold enough samples; SCIP's, an import), plunges, the other child on
     a best-bound heap) past
     BINARY_LPTREE of the run while its last point came in the first half of its time, at most BINARY_LPTREE_CAP (its
-    root's LP at most BINARY_LPTREE; unsolved by then, the walk takes the run); exhausted,
+    root's LP at most BINARY_LPTREE, on packing structure at most the cap and the tree then at least as long again;
+    unsolved by then, the walk takes the run); exhausted,
     it ends the run (books "path" "lptree", the bound the optimum when the costs are integers), else, when it holds a point,
     BINARY_RENS of what it leaves goes to RENS below that point (the integers integral at the root LP's point fixed with
     propagation, the presolved program searched under them, then under half of them each time it is searched through;
@@ -12183,8 +12186,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     past its root, the walk ends at 1 - BINARY_RINS of the run once it holds a point, or, given the tree's point, past
     BINARY_PROBE of the run from its start while it holds none below it (books "probed"; the rest of the run then goes
     to the rounds); the rest goes to
-    rounds of the tree below the best with each integer the best shares with the root LP fixed with probability f (1
-    at first; after a round that searches its neighbourhood through, halfway to the f of the last round since the last
+    rounds of the tree below the best with each integer the best shares with the root LP fixed with probability f (on
+    packing structure the share f of them farthest from the root LP's threshold by |reduced cost| times a factor drawn
+    in 0.5-1.5: Puchinger, Raidl and Pferschy's core, an import) (1 at first; after a round that searches its neighbourhood through, halfway to the f of the last round since the last
     point that ran out when that is lower, else times BINARY_RINS_FREE; after one that runs out, halfway to the f of the
     last searched through when higher, else divided by it), each at most 1/BINARY_RINS_ROUNDS of that share, its root
     first cut by BINARY_RINS_CUTS rounds of Gomory mixed-integer cuts from the tableau, c-MIR and flow cover cuts on
@@ -12302,7 +12306,12 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         work, rounds, frac, rng = rins * num_steps * BINARY_LPTREE_UNIT, [], 1.0, np.random.default_rng(seed)
         wide, narrow = 0.0, 2.0   # since the last point: the share fixed in the last round that ran out, in the last searched through
         while work > 0 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit):
-            fix = (problem.cont == 0) & (np.abs(x - lp[4]) < 1e-6) & (rng.random(problem.n) < frac)
+            fix = (problem.cont == 0) & (np.abs(x - lp[4]) < 1e-6)
+            if problem.packing:   # the core: the shared integers farthest from the root LP's threshold (|reduced cost|, jittered) fixed
+                far = np.where(fix, np.abs(lp[5]) * (0.5 + rng.random(problem.n)), -1.0)
+                fix = np.zeros(problem.n, dtype=bool); fix[np.argsort(-far, kind="stable")[:int(frac * (far >= 0).sum())]] = True
+            else:
+                fix &= rng.random(problem.n) < frac
             left = cpu_limit - (time.process_time() - t0)
             sub = problem.lptree(min(work, rins * num_steps * BINARY_LPTREE_UNIT / BINARY_RINS_ROUNDS), 0,
                                  max(min(left, rins * cpu_limit / BINARY_RINS_ROUNDS), 1e-3) if cpu_limit > 0 else 0.0, 0.0,
@@ -12557,25 +12566,25 @@ class _Binary:
         a known point, its cutoff and guide; bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
         (Gomory's from the tableau, c-MIR and flow covers on the rows and their aggregates, lifted knapsack covers,
         implied bounds from probing); rens: RENS's neighbourhood of the root LP's point alone (no proof follows but the
-        presolve's): (cost, x, books, work, root LP point), cost and x None when no point (below start); books "exhausted" (the point optimal, or none exists), "nodes", "pivots",
+        presolve's): (cost, x, books, work, root LP point, its reduced costs (inf: fixed by the presolve)), cost and x None when no point (below start); books "exhausted" (the point optimal, or none exists), "nodes", "pivots",
         "root" (the root LP's value, its cuts in), "last" (the counted work at its last point), "cuts" (the cuts kept)"""
         rlo, rup = np.where(self.sense == 0, -np.inf, self.rhs), np.where(self.sense == 1, np.inf, self.rhs)
         whole = bool(np.all(self.cost == np.floor(self.cost)) and not np.any(self.cost[self.cont == 1]))
         lo, up = (self.lo, self.up) if bounds is None else (np.ascontiguousarray(bounds[0], dtype=np.float64), np.ascontiguousarray(bounds[1], dtype=np.float64))
         best = np.inf if start is None else float(start[0])
         x0 = None if start is None else np.ascontiguousarray(start[1], dtype=np.float64)
-        x, xlp, out = np.zeros(self.n), np.full(self.n, np.nan), np.zeros(7)
+        x, xlp, out = np.zeros(self.n), np.full(2 * self.n, np.nan), np.zeros(7)
         st = _lib.pfa_mipt(self.n, self.m, self.rb, self.rc, self.rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
                            best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),
                            secs, spat, int(cuts), int(rens), seed, x, xlp, out)
         books = dict(exhausted=st == 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=int(out[5]), cuts=int(out[6]))
-        xlp = None if np.isnan(xlp[0]) else xlp
+        xlp, dlp = (None, None) if np.isnan(xlp[0]) else (xlp[:self.n], xlp[self.n:])
         if out[0] >= best:
-            return None, None, books, out[4], xlp
+            return None, None, books, out[4], xlp, dlp
         x = np.where(self.cont, x, np.rint(x))
         self.check(x)
         cost = float(self.cost @ x)
-        return (int(cost) if whole else cost), (x if self.cont.any() else x.astype(np.int64)), books, out[4], xlp
+        return (int(cost) if whole else cost), (x if self.cont.any() else x.astype(np.int64)), books, out[4], xlp, dlp
 
     def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None, soft=0.0, probe=None):
         """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books);
