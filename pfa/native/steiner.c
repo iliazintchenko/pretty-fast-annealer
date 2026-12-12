@@ -14,7 +14,8 @@
 // 1 + U(0, sigma)) and again under the true weights. A descent cut at a slice's end goes on at the next. The first state is
 // Mehlhorn's distance-network tree (one Dijkstra from every terminal), with noise on every lane but the first.
 // On a large tree (a rebuild above ST_LARGE work) a key-path exchange updates the tree in place, the spanning tree
-// rebuilt at each pass's start and when a state is kept, and key-vertex elimination joins the parts smallest first.
+// rebuilt at each pass's start and when a state is kept; there and with prizes key-vertex elimination joins the parts
+// smallest first.
 // The fold: the union of two vertex sets, its spanning tree, pruned, then the descent.
 // With prizes (pz; the prize-collecting tree): a vertex left out costs its prize. The tree is Prim's forest over
 // the state, then the subtree of most prize less weight in it (strong pruning); key vertices are also leaves and
@@ -40,6 +41,7 @@ typedef struct {
     uint8_t *term; int *terms;
     uint64_t rng, work, stop;
     double *wt, *noisy;           // the weights the search reads now (w or noisy)
+    double *wa, *wan, *wat;       // the same by arc, in adjacency order: true, noisy, read now
     // the state and its tree
     uint8_t *in; int *vl, k;      // tree vertices: mask, list, count
     int *loc;                     // a tree vertex's index in vl
@@ -83,9 +85,9 @@ static void st_push(StW *W, double d, int v) {
     W->heap[i].d = d; W->heap[i].v = v; W->work++;
 }
 static StH st_pop(StW *W) {
-    StH top = W->heap[0], x = W->heap[--W->hn]; int i = 0, n = W->hn;
-    while (1) { int c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && W->heap[c + 1].d < W->heap[c].d) c++; if (W->heap[c].d >= x.d) break; W->heap[i] = W->heap[c]; i = c; }
-    if (n) W->heap[i] = x;
+    StH *H = W->heap, top = H[0], x = H[--W->hn]; int i = 0, n = W->hn;
+    while (1) { int c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && H[c + 1].d < H[c].d) c++; if (H[c].d >= x.d) break; H[i] = H[c]; i = c; }
+    if (n) H[i] = x;
     W->work++;
     return top;
 }
@@ -110,7 +112,7 @@ static void st_rebuild(StW *W) {
         for (int a = W->off[v]; a < W->off[v + 1]; a++) {
             int u = W->to[a]; W->work++;
             if (!W->in[u] || W->st[u] == -s) continue;
-            double c = W->wt[W->eid[a]];
+            double c = W->wat[a];
             if (W->st[u] != s || c < W->dist[u]) { W->st[u] = s; W->dist[u] = c; W->pred[u] = W->eid[a]; st_push(W, c, u); }
         }
     }
@@ -200,7 +202,7 @@ static void st_rebuild_pc(StW *W) {
             for (int a = W->off[v]; a < W->off[v + 1]; a++) {
                 int u = W->to[a]; W->work++;
                 if (!W->in[u] || W->st[u] == -s) continue;
-                double c = W->wt[W->eid[a]];
+                double c = W->wat[a];
                 if (W->st[u] != s || c < W->dist[u]) {
                     W->st[u] = s; W->dist[u] = c; W->pred[u] = W->eid[a]; st_push(W, c, u);
                 }
@@ -255,21 +257,25 @@ static double st_true_cost(StW *W) {
 }
 
 // Dijkstra from the vertices marked source (mk == s) to the first vertex `target` accepts, under bound; returns the
-// distance (INFINITY: none below bound) and the vertex in *hit; pred holds the path.
-static double st_dijkstra(StW *W, const int *src, int ns, int (*target)(StW *, int), double bound, int *hit) {
-    int s = ++W->stamp; W->hn = 0;
-    for (int i = 0; i < ns; i++) { int v = src[i]; W->st[v] = s; W->dist[v] = 0; W->pred[v] = -1; st_push(W, 0, v); }
+// distance (INFINITY: none below bound) and the vertex in *hit; pred holds the path. Inlined: one copy per target.
+static inline __attribute__((always_inline)) double st_dijkstra(StW *W, const int *src, int ns,
+                                                                int (*target)(StW *, int), double bound, int *hit) {
+    int s = ++W->stamp, *st = W->st, *pred = W->pred, rm = W->force ? W->mks - 1 : -1;
+    const int *off = W->off, *to = W->to, *mk = W->mk; const double *wa = W->wat, *pzt = W->pz ? W->pzt : NULL;
+    double *dist = W->dist;
+    W->hn = 0;
+    for (int i = 0; i < ns; i++) { int v = src[i]; st[v] = s; dist[v] = 0; pred[v] = -1; st_push(W, 0, v); }
     while (W->hn) {
         StH h = st_pop(W); int v = h.v;
-        if (h.d > W->dist[v] || W->st[v] != s) continue;
+        if (h.d > dist[v] || st[v] != s) continue;
         if (h.d >= bound) break;
         if (target(W, v)) { *hit = v; return h.d; }
-        W->st[v] = s; W->dist[v] = h.d;
-        for (int a = W->off[v]; a < W->off[v + 1]; a++) {
-            int u = W->to[a]; double d = h.d + W->wt[W->eid[a]]; W->work++;
-            if (W->pz && !target(W, u)) { d -= W->pzt[u]; if (d < h.d) d = h.d; }
-            if (d >= bound || (W->force && W->mk[u] == W->mks - 1)) continue;
-            if (W->st[u] != s || d < W->dist[u]) { W->st[u] = s; W->dist[u] = d; W->pred[u] = v; st_push(W, d, u); }
+        W->work += off[v + 1] - off[v];
+        for (int a = off[v]; a < off[v + 1]; a++) {
+            int u = to[a]; double d = h.d + wa[a];
+            if (pzt && pzt[u] > 0 && !target(W, u)) { d -= pzt[u]; if (d < h.d) d = h.d; }
+            if (d >= bound || mk[u] == rm) continue;
+            if (st[u] != s || d < dist[u]) { st[u] = s; dist[u] = d; pred[u] = v; st_push(W, d, u); }
         }
     }
     return INFINITY;
@@ -350,8 +356,8 @@ static int st_kv_label(StW *W, int v) {   // the part of v (a tree vertex not re
 }
 static int st_tgt_kv(StW *W, int v) { int p = st_kv_label(W, v); return p >= 0 && st_kv_find(W, p) != W->kvc; }
 
-// Key-vertex elimination on a large tree: the parts joined one at a time, each by the shortest path from the smallest
-// joined set to any other (the sources a small set, not the whole part above); 1 if made.
+// Key-vertex elimination on a large tree or with prizes: the parts joined one at a time, each by the shortest path
+// from the smallest joined set to any other (the sources a small set, not the whole part above); 1 if made.
 static int st_keyvertex_small(StW *W, int s, int top, int nb, int ni, double c) {
     int k = W->k, *bot = W->ord, *path = W->uf, added = 0;
     W->kvtop = top; W->kvnb = nb;
@@ -406,7 +412,7 @@ static int st_try_keyvertex(StW *W, int v) {
     if (nb + 1 > 60) return 0;
     if (W->pz) for (int q = 0; q < ni; q++) c -= W->pzt[W->vl[W->cand[q]]];
     for (int q = 0; q < ni; q++) W->mk[W->vl[W->cand[q]]] = s - 1;
-    if (!W->pz && W->rbw > ST_LARGE) return st_keyvertex_small(W, s, top, nb, ni, c);
+    if (W->pz || W->rbw > ST_LARGE) return st_keyvertex_small(W, s, top, nb, ni, c);
     int ns = 0;
     for (int p = 0; p < k; p++) {
         int i = W->pre[p], u = W->vl[i];
@@ -457,7 +463,7 @@ static int st_try_insert(StW *W, int u) {
     if (W->in[u]) return 0;
     int k = W->k, d = 0; double pu = W->pz ? W->pzt[u] : 0;
     for (int a = W->off[u]; a < W->off[u + 1]; a++) {
-        int y = W->to[a]; double x = W->wt[W->eid[a]];
+        int y = W->to[a]; double x = W->wat[a];
         if (W->in[y]) { W->comp[d] = W->loc[y]; W->tw[d++] = x; }
         else if (W->pz && W->pzt[y] > x) pu += W->pzt[y] - x;   // an outside neighbour worth its edge comes along
     }
@@ -487,7 +493,7 @@ static int st_try_insert(StW *W, int u) {
     W->in[u] = 1; st_touch(W, u);
     if (W->pz) for (int a = W->off[u]; a < W->off[u + 1]; a++) {
         int y = W->to[a];
-        if (!W->in[y] && W->pzt[y] > W->wt[W->eid[a]]) { W->in[y] = 1; st_touch(W, y); }
+        if (!W->in[y] && W->pzt[y] > W->wat[a]) { W->in[y] = 1; st_touch(W, y); }
     }
     double c0 = W->cost; st_rebuild(W);
     if (!(W->cost < c0 - st_eps(c0))) abort();
@@ -575,7 +581,7 @@ static void st_mehlhorn(StW *W) {
         StH h = st_pop(W); int v = h.v;
         if (h.d > W->dist[v]) continue;
         for (int a = W->off[v]; a < W->off[v + 1]; a++) {
-            int u = W->to[a]; double d = h.d + W->wt[W->eid[a]]; W->work++;
+            int u = W->to[a]; double d = h.d + W->wat[a]; W->work++;
             if (W->st[u] != s || d < W->dist[u]) { W->st[u] = s; W->dist[u] = d; W->pred[u] = v; base[u] = base[v]; st_push(W, d, u); }
         }
     }
@@ -628,7 +634,7 @@ static void st_tm(StW *W) {
             if (h.d >= pmax) break;
             if (!W->in[v] && W->pzt[v] > h.d) { hit = v; break; }
             for (int a = W->off[v]; a < W->off[v + 1]; a++) {
-                int u = W->to[a]; double d = h.d + W->wt[W->eid[a]]; W->work++;
+                int u = W->to[a]; double d = h.d + W->wat[a]; W->work++;
                 if (d < pmax && (W->st[u] != s || d < W->dist[u])) { W->st[u] = s; W->dist[u] = d; W->pred[u] = v; st_push(W, d, u); }
             }
         }
@@ -639,14 +645,15 @@ static void st_tm(StW *W) {
 
 static void st_noise(StW *W, double sigma) {
     for (int e = 0; e < W->m; e++) W->noisy[e] = W->w[e] * (1.0 + sigma * rng_unit(&W->rng));
+    for (int a = 0; a < 2 * W->m; a++) W->wan[a] = W->noisy[W->eid[a]];
     W->work += W->m;
-    W->wt = W->noisy;
+    W->wt = W->noisy; W->wat = W->wan;
     if (W->pz) {   // the prizes too
         for (int v = 0; v < W->n; v++) W->pzn[v] = W->pz[v] * (1.0 + sigma * rng_unit(&W->rng));
         W->work += W->n; W->pzt = W->pzn;
     }
 }
-static inline void st_true(StW *W) { W->wt = W->w; W->pzt = W->pz; }
+static inline void st_true(StW *W) { W->wt = W->w; W->wat = W->wa; W->pzt = W->pz; }
 
 // The state, under the true weights, to the walk's best if lower; with prizes also if level (the kicks' base drifts
 // over a plateau).
@@ -688,6 +695,8 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
     int *f = malloc(sizeof(int) * (n + 1)); memcpy(f, W->off, sizeof(int) * (n + 1));
     for (int e = 0; e < m; e++) { W->to[f[eu[e]]] = ev[e]; W->eid[f[eu[e]]++] = e; W->to[f[ev[e]]] = eu[e]; W->eid[f[ev[e]]++] = e; }
     free(f);
+    W->wa = malloc(sizeof(double) * 2 * (size_t)m + 1); W->wan = malloc(sizeof(double) * 2 * (size_t)m + 1);
+    for (int a = 0; a < 2 * m; a++) W->wa[a] = w[W->eid[a]];
     for (int v = 0; v < n; v++) if (term[v]) W->terms[W->nt++] = v;
     if (W->nt < 2 && !pz) abort();
     size_t N = (size_t)n + 1, M = (size_t)(m > n ? m : n) + 1;
@@ -701,7 +710,7 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
     W->hcap = 1024; W->heap = malloc(sizeof(StH) * W->hcap);
     if (!W->heap || !W->tw || !W->ord || !W->lst || !W->comp) abort();
     W->dirty = calloc(N, 1); W->dq = malloc(sizeof(int) * N); W->onj = calloc(N, 1);
-    W->wt = W->w; W->mks = 64; W->local = 0; W->moves = 7; W->root = -1;
+    W->wt = W->w; W->wat = W->wa; W->mks = 64; W->local = 0; W->moves = 7; W->root = -1;
     if (pz) {
         W->pz = malloc(sizeof(double) * N); W->pzn = malloc(sizeof(double) * N); W->pzt = W->pz;
         W->sub = malloc(sizeof(double) * N); W->tot = malloc(sizeof(double) * N); W->kp = calloc(N, 1);
@@ -726,7 +735,7 @@ void pfa_steiner_free(StW *W) {
     void *p[] = {W->off, W->to, W->eid, W->eu, W->ev, W->w, W->noisy, W->term, W->terms, W->in, W->bin, W->vl, W->loc, W->te, W->toff, W->tnb,
                  W->ted, W->par, W->pe, W->tin, W->tout, W->pre, W->dist, W->pred, W->st, W->mk, W->uf, W->cand,
                  W->comp, W->lst, W->lst2, W->ord, W->tw, W->heap, W->dirty, W->dq, W->pz, W->pzn, W->sub,
-                 W->tot, W->kp, W->onj};
+                 W->tot, W->kp, W->onj, W->wa, W->wan};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(W);
 }

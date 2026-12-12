@@ -13882,17 +13882,18 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     edge is lighter than its prize (the neighbour takes the prize less the edge). Each state's tree is Prim's forest
     over its vertices strongly pruned (the subtree of most prize less weight kept); key-path exchange and key-vertex
     elimination lose the prizes of what they remove, and their new paths' vertices pay theirs back (an edge into one
-    costs its weight less the prize, at least 0); a vertex with one tree neighbour may be inserted. The first state is
-    Mehlhorn's tree over the prized vertices (on later lanes those above a random share of the largest prize). A state
-    level with the walk's best replaces it (the kicks drift over a plateau). A share of the kicks (STEINER_REGION)
-    are region kicks: a ball of STEINER_BALL vertices about a random vertex of the best, breadth first, the best's
-    tree outside it contracted to one vertex per part (joined to each ball vertex by its lightest edge into the part,
-    prized above any tree of the sub-graph), re-solved by a walk of its own from the best's restriction for
-    STEINER_RWORK work per sub-graph edge, its best put back. Before its first kick lane 0's walk builds
-    STEINER_BUILD trees anew (an import of SCIP-Jack's construction for prizes, Takahashi and Matsuyama's: from a random
-    prized vertex under noise, the nearest vertex outside whose prize exceeds its distance to the tree joined by its
-    path until none does; then the descent under the true weights), the best kept. Other kicks, the fold, lanes and
-    the budget as in steiner().
+    costs its weight less the prize, at least 0); key-vertex elimination joins the parts smallest first, each from the
+    smallest joined set, as steiner() on a large tree; a vertex with one tree neighbour may be inserted. The first
+    state is Mehlhorn's tree over the prized vertices (on later lanes those above a random share of the largest
+    prize). A state level with the walk's best replaces it (the kicks drift over a plateau). A share of the kicks
+    (STEINER_REGION) are region kicks: a ball of STEINER_BALL vertices about a random vertex of the best, breadth
+    first, the best's tree outside it contracted to one vertex per part (joined to each ball vertex by its lightest
+    edge into the part, prized above any tree of the sub-graph), re-solved by a walk of its own from the best's
+    restriction for STEINER_RWORK work per sub-graph edge, its best put back. Before its first kick lane 0's walk
+    builds STEINER_BUILD trees anew (an import of SCIP-Jack's construction for prizes, Takahashi and Matsuyama's: from
+    a random prized vertex under noise, the nearest vertex outside whose prize exceeds its distance to the tree joined
+    by its path until none does; then the descent under the true weights), the best kept. Other kicks, the fold, lanes
+    and the budget as in steiner().
     Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
     and its cost are checked. books as in steiner().
     """
