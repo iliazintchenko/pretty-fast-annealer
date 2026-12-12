@@ -183,7 +183,9 @@ static void st_frame(StW *W, int r) {
     for (int p = k - 1; p >= 0; p--) { int i = W->pre[p], j = W->par[i]; if (j >= 0 && W->tout[i] > W->tout[j]) W->tout[j] = W->tout[i]; }
     W->work += 4 * (uint64_t)k;
     W->ecost = W->cost;
-    if (W->pz) { W->cost += W->ptot; for (int i = 0; i < k; i++) W->cost -= W->pzt[W->vl[i]]; }
+    // the prizes left out, summed directly: the prize total less those taken cancels to ~1e-9 under noisy prizes,
+    // as large as the gains the moves' checks require
+    if (W->pz) for (int v = 0; v < W->n; v++) if (!W->in[v]) W->cost += W->pzt[v];
 }
 
 // With prizes: Prim's forest over `in` (the root's part first), each vertex's best subtree below it (sub: its prize
