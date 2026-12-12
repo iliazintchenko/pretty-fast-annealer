@@ -594,7 +594,7 @@ for seed in range(5):
                     ey = swap_energy(J, T, y)
                     if not tabu or ey < lo0 - 1e-9:
                         moves.append(ey)
-        anneal._lib.pfa_swap_cold(J, T, n, Mx, F, x, until, it, ctypes.byref(ec), ctypes.byref(lo), xb, 1, 7 + step, 1, 3, d, cand, ops)
+        anneal._lib.pfa_swap_cold(J, T, n, Mx, F, x, until, it, ctypes.byref(ec), ctypes.byref(lo), xb, 1, 7 + step, 1, 15, d, cand, ops)
         assert np.bincount(x, minlength=2).tolist() == counts.tolist(), (seed, step)
         assert abs(ec.value - swap_energy(J, T, x)) < 1e-6, (seed, step)
         assert abs(ec.value - min(moves)) < 1e-6, (seed, step)
@@ -611,7 +611,7 @@ for seed in range(3):
     assert abs(swap_energy(J, T, x) - best) < 1e-9, seed
 anneal.SWAP_COLD = 2
 print("swap cold: run() with SWAP_COLD 1 keeps the counts and reaches the optimum (3 problems): ok", flush=True)
-# at the least budget the cold move can spend it all before the scan's first doubling: run() still returns its state
+# at the least budget the cold move alone still returns a state with the counts
 anneal.SWAP_COLD = 1
 rng = np.random.default_rng(0)
 A = rng.standard_normal((200, 200)); A = (A + A.T) / 2; np.fill_diagonal(A, 0)
@@ -619,7 +619,7 @@ for steps in (3200, 4000):
     x = pfa.run(A, counts=[100, 100], table=1.0 - np.eye(2), num_steps=steps, seed=1)
     assert np.bincount(x, minlength=2).tolist() == [100, 100], steps
 anneal.SWAP_COLD = 2
-print("swap cold: at the least budget run() ends without a schedule and keeps the counts: ok", flush=True)
+print("swap cold: at the least budget run() keeps the counts: ok", flush=True)
 # a run with SWAP_COLD 1 in between leaves the default run unchanged
 J, counts, T = swap_problem(30, 10, 4)
 a = pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5)

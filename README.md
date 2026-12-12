@@ -184,9 +184,12 @@ No penalty holds the counts. The tabu is on the value a variable left, for `tabu
 steps between two moves of a variable at that value. Recombination also joins the differing variables along the cycles
 of their exchanges, so every cluster keeps the counts. Elimination does not apply.
 
-**The cold move for exchanges** (`SWAP_COLD`, 2 by default). On exchanges of two values the loop runs first, beside
-the scan and restarts, spins' cold move carried to exchanges: every step the exchange of lowest ΔE, a drawn tabu
-tenure on the two variables, aspiration below its own lowest, and a fresh random start when it stalls. With 2 it runs
+**The cold move for exchanges** (`SWAP_COLD`, 2 by default). On exchanges of two values the run is spins' cold move
+carried to exchanges, alone (beside it the scan's first doubling, seconds of the array kernel on large problems, only
+took its time): every step the exchange of lowest ΔE, a tabu on the two variables, aspiration below its own lowest,
+and a fresh random start every `SWAP_WALK` steps a variable (the first from `start` when given). The tenure
+is OBMA's (an import; Zhou, Hao and Duval 2017): `SWAP_TENURE` steps times 1, 2, 4 or 8 by the step's place in each
+`SWAP_PERIOD` steps (strategic oscillation), 0.7 of it for the variable taking value 1. With 2 it runs
 where the table is not a cut's (cut tables go to levels) and the scan reads the array (its work is counted in array
 steps; on a sparse scan it would take many times the CPU of the steps it is charged). With 1 it runs on every exchange
 of two values; with 0 the run is the run without it, bit for bit.

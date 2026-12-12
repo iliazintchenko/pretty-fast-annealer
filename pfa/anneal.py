@@ -202,7 +202,7 @@ _lib.pfa_mend_take.argtypes = [_i64, _i32, _f64, _i32, _i32, ctypes.c_int, ctype
 _lib.pfa_mend_take.restype = ctypes.c_int64
 # the cold move for exchanges of two values (swap_cold.c): couplings (n x n), table (2 x 2), n, M, F (n x 2, in place),
 # x (in place), the tabu's ends (in place), the step count (in place), energy, the trajectory's lowest, its state (out),
-# steps, seed, the tenure's least and span, scratch (n doubles, 2 n ints), the entries read (added to)
+# steps, seed, the tenure and its period, scratch (n doubles, 2 n ints), the entries read (added to)
 _lib.pfa_swap_cold.argtypes = [_f64_2d, _f64_2d, ctypes.c_int, ctypes.c_double, _f64_2d, _i32, _i64, _i64,
                                ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), _i32, ctypes.c_int64,
                                ctypes.c_uint64, ctypes.c_int, ctypes.c_int, _f64, _i32, _u64]
@@ -1039,8 +1039,11 @@ RUN_TAIL = 1      # 1: a scan the budget cuts may end with a cold tail (_profile
 TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge, over its K slices
 TAIL_FIRED = [0]  # count of cold tails run, for tests
 TAIL_HEAT = 0.6   # the tail runs only if c = b dE / (n ln 2) is at most this: b the scan's edge, dE the lowest's fall over the last doubling
-SWAP_COLD = 2     # 2: on exchanges of two values whose table is not a cut's and whose scan reads the array, the cold move (_swap_cold_move)
-                  # runs first in the loop, beside the scan and restarts; 1: on every exchange of two values; 0: off
+SWAP_COLD = 2     # 2: on exchanges of two values whose table is not a cut's and whose scan reads the array, the run is the cold move
+                  # (_swap_cold_move) alone; 1: on every exchange of two values; 0: off
+SWAP_TENURE = 15  # the exchanges' cold move, OBMA's tabu (an import): the tenure, times 1, 2, 4 or 8 by the step's place
+SWAP_PERIOD = 1500  # in a period of this many steps
+SWAP_WALK = 25    # the steps a variable after which the exchanges' cold move restarts from a random state
 RUN_FIT = 1       # 1: a budget under FIT_UNDER doublings of the scan runs a scan of FIT_W sweeps a slice, then restarts (_solve); 0: off
 FIT_W = 2         # sweeps per slice of the fitted scan
 FIT_UNDER = 16    # RUN_FIT's gate: a budget under FIT_UNDER * K * W steps per variable
@@ -1566,15 +1569,15 @@ def _pool_step(problem, restarts):
     return go
 
 
-def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=False, end=None):
+def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None):
     """run()'s search on a problem object (_Spins, _Cats, _Swap), driven by _drive. The scan runs from a random
     state (or `start`) one doubling of beta per slice; then come restarts of the scan's length, each melted from the
     best state and annealed on the scan's schedule, its lowest states folded into the best and the variables that
     still differ annealed again. A restart is made only if it fits in what is left of the budget. more(problem, rng),
-    when given, is a further move (or a list of moves) run beside the scan (first in the table if more_first); carry then
+    when given, is a further move (or a list of moves) run beside the scan; carry then
     repays the restarts' late ends. partial: restart depths (num, den) as fractions of the grid, each run as its own move.
 
-    With RUN_FIT and no `more` (or `more` run first), a budget under FIT_UNDER * K * W steps a variable runs the scan
+    With RUN_FIT and no `more`, a budget under FIT_UNDER * K * W steps a variable runs the scan
     at FIT_W sweeps a slice with no cold tail, its length scaled by W / FIT_W; the restarts then split what is left of
     the budget, each from the best state at the grid's first edge (no melt slice), with slices where the scan saw the
     weight freeze, and the re-anneals take only what is left after their restart. end(), when given, ends the run once
@@ -1586,7 +1589,7 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
     if start is not None:
         x0 = start
     spent = [0]   # the run's work so far (scan and restarts), against which a restart's fit is read
-    fit = bool(RUN_FIT) and (more is None or more_first) and budget < FIT_UNDER * K * W * problem.n
+    fit = bool(RUN_FIT) and more is None and budget < FIT_UNDER * K * W * problem.n
     scan_from = (lambda x: problem.walk(x, rng, FIT_W)) if fit else walk_from
     scan = _profile(scan_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None and not fit)   # no tail beside a cold move
     after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
@@ -1617,7 +1620,7 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
                     continue
                 except StopIteration as end:
                     betas, mob, (e, xb), L = end.value
-                if not mob:   # the budget ended before one doubling (spent by a move run first): no schedule, no restarts
+                if not mob:   # the budget ended before one doubling: no schedule, no restarts
                     after.update(empty=True)
                     if e < energy:
                         energy, x = e, xb
@@ -1662,7 +1665,7 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, more_first=F
             spent[0] += w
             return taken, w
 
-        moves.insert((0 if more_first else 1) + i, _Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
+        moves.insert(1 + i, _Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
     moves += [_Move(lambda e, x, r, left, d=d: go(e, x, r, left, d), cut=True) for d in partial]   # partial restarts, if given
     return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if len(moves) > 1 else 0, end=end,
                   piece=W * problem.n / 16 if end else 0)[1]
@@ -2925,13 +2928,18 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
     cold = problem.q == 2 and counts.min() > 0 and (SWAP_COLD == 1 or SWAP_COLD == 2 and not _cut_table(table) and
                                                     not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs))   # its work: array steps
-    more = (lambda problem, rng: _swap_cold_move(problem, rng, end)) if cold else None
+    rng = np.random.default_rng(seed)
+    if start is not None:
+        start = start.astype(np.int32)
     _lib.pfa_swap_deadline(until)   # a slice of the walks stops there
     try:
-        if RUN_LEVELS and more is None and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
-            return _levels(problem, num_steps, np.random.default_rng(seed), until=until).astype(np.int64)
-        return _solve(problem, num_steps, np.random.default_rng(seed), more=more, more_first=True,
-                      start=None if start is None else start.astype(np.int32), end=end).astype(np.int64)
+        if cold:   # the cold move alone: beside it the scan's first doublings only took its time
+            first = (np.inf, None, 0) if start is None else (problem.fields_of(start)[1], start, 0)
+            return _drive(first, [_swap_cold_move(problem, rng, end, start)], num_steps, rng, unit=W * n, end=end,
+                          piece=W * n / 16 if end else 0)[1].astype(np.int64)
+        if RUN_LEVELS and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
+            return _levels(problem, num_steps, rng, until=until).astype(np.int64)
+        return _solve(problem, num_steps, rng, start=start, end=end).astype(np.int64)
     finally:
         _lib.pfa_swap_deadline(0.0)
 
@@ -3689,17 +3697,17 @@ def _cycled_seq(problem, x):
     return R.x
 
 
-def _swap_cold_move(problem, rng, end=None):
-    """The cold move for exchanges of two values (SWAP_COLD), the loop's first move: a zero-temperature trajectory
-    taking each step the exchange of lowest dE (swap_cold.c), the two variables exchanged then tabu for a tenure drawn
-    in n/100 + 1 .. n/100 + 10 steps, lifted when the exchange goes below the trajectory's own lowest (aspiration).
+def _swap_cold_move(problem, rng, end=None, start=None):
+    """The cold move for exchanges of two values (SWAP_COLD), the loop's only move: a zero-temperature trajectory
+    taking each step the exchange of lowest dE (swap_cold.c), the two variables exchanged then tabu for OBMA's
+    oscillating tenure (SWAP_TENURE steps times 1, 2, 4 or 8 by the step's place in a period of SWAP_PERIOD; 0.7 of it
+    for the variable taking value 1), lifted when the exchange goes below the trajectory's own lowest (aspiration).
     It runs slice after slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel
-    (problem.pairs + 7 n entries each). By the record law (its work since its last new lowest at least its work to that
-    lowest) it restarts from a random state. end(), when given, is read after each call of at most 2^25 entries and
+    (problem.pairs + 7 n entries each). The first trajectory starts at `start` when given; after SWAP_WALK n steps a
+    trajectory restarts from a random state. end(), when given, is read after each call of at most 2^25 entries and
     ends the slice once true (a slice is sized in the scan's steps: seconds of the walk on large problems)."""
     n, A, T = problem.n, problem.A_arr, np.ascontiguousarray(problem.table, dtype=np.float64)
     M = abs(2.0 * T[0, 1] - T[0, 0] - T[1, 1]) * float(np.abs(A).max())
-    tmin, tspan = n // 100 + 1, 10
     per_step = problem.pairs + 7 * n                     # the entries a step of the scan's kernel reads
     d, cand, ops = np.empty(n), np.empty(2 * n, dtype=np.int32), np.zeros(1, dtype=np.uint64)
     w = {}
@@ -3709,46 +3717,37 @@ def _swap_cold_move(problem, rng, end=None):
         w.update(x=x.astype(np.int32), F=F, until=np.zeros(n, dtype=np.int64), it=np.zeros(1, dtype=np.int64),
                  e=ctypes.c_double(e), xb=x.astype(np.int32))
 
-    reset(problem.start(rng))
+    reset(problem.start(rng) if start is None else start)
     own = [np.inf]   # the lowest energy the trajectory has found itself
-    age, low_at, carry = [0], [0], [0]   # work since start or last take; age at the last new lowest; entries not yet charged
+    carry = [0]   # entries not yet charged
     rate = [7.0 * n]   # entries per step of the walk, in the last chunk
 
     def go(energy, state, rng, left):
         done = 0
         while done < max(left, 1):
-            k = max(1, min(10 * n, int((max(left, 1) - done) * per_step / rate[0])))   # record law checked at least every 10 n steps
+            k = max(1, min(SWAP_WALK * n - int(w["it"][0]), int((max(left, 1) - done) * per_step / rate[0])))
             if end is not None:   # end() read after at most 2^25 entries
                 k = max(1, min(k, int(2**25 / rate[0])))
             lo = ctypes.c_double(own[0])
             o0, i0 = int(ops[0]), int(w["it"][0])
             _lib.pfa_swap_cold(A, T, n, M, w["F"], w["x"], w["until"], w["it"], ctypes.byref(w["e"]), ctypes.byref(lo), w["xb"], k,
-                               int(rng.integers(1, 2**63)), tmin, tspan, d, cand, ops)
+                               int(rng.integers(1, 2**63)), SWAP_TENURE, SWAP_PERIOD, d, cand, ops)
             got = int(ops[0]) - o0 + carry[0]
             rate[0] = max(1.0, (int(ops[0]) - o0) / max(1, int(w["it"][0]) - i0))
             c, carry[0] = divmod(got, per_step)
             done += c
-            age[0] += c
             if lo.value < own[0]:
-                own[0], low_at[0] = lo.value, age[0]
+                own[0] = lo.value
                 if lo.value < energy:
                     energy, state = lo.value, w["xb"].copy()
-            elif low_at[0] > 0 and age[0] - low_at[0] >= low_at[0]:   # record law: restart from a random state
+            if w["it"][0] >= SWAP_WALK * n:   # the trajectory's end: a restart from a random state
                 reset(problem.start(rng))
-                own[0], age[0], low_at[0] = np.inf, 0, 0
+                own[0] = np.inf
             if end is not None and end():
                 break
         return energy, state, done
 
-    def take(energy, state, rng):
-        if own[0] == np.inf or not energy < own[0]:   # before its first slice it keeps its own start
-            return False, 0
-        reset(state)
-        own[0] = energy
-        age[0] = low_at[0] = 0
-        return True, max(1, n * n // per_step)   # the fields read again: n x n entries
-
-    return _Move(go, take=take, cut=True)
+    return _Move(go, cut=True)
 
 
 class _Swap:

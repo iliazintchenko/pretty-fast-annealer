@@ -1,6 +1,8 @@
 // The cold move for exchanges of two values (anneal.py _swap_cold_move). One trajectory at zero temperature: every step makes the exchange of lowest dE, ties drawn, but for a
-// tabu on the two variables just exchanged, each for a tenure drawn at the exchange; a tabu exchange is made when it
-// takes the trajectory below its own lowest (the aspiration). Dense couplings, q = 2.
+// tabu on the two variables just exchanged; a tabu exchange is made when it takes the trajectory below its own lowest
+// (the aspiration). The tenure oscillates (OBMA's): `tenure` steps times 1, 2, 4 or 8 by the step's place in each
+// `period` (fifteen equal parts, the factor of part i the largest power of two dividing i + 1), 0.7 of it for the
+// variable that takes value 1. Dense couplings, q = 2.
 // With d_r = F[r, 1 - x_r] - F[r, x_r], the change of r's move alone, an exchange of i (at 0) and j (at 1) changes the
 // energy by d_i + d_j + kappa A_ij (kappa = 2 T01 - T00 - T11), so a pair can be the lowest only if each of its d is
 // within 2 M of the least d on its side (M = max |kappa A_ij|): the lowest exchange is found exactly over that window.
@@ -8,8 +10,9 @@
 #include "common.c"
 
 void pfa_swap_cold(const double *A, const double *T, int n, double M, double *F, int *x, int64_t *until, int64_t *it,
-                   double *energy, double *best, int *xbest, int64_t steps, uint64_t seed, int tmin, int tspan,
+                   double *energy, double *best, int *xbest, int64_t steps, uint64_t seed, int tenure, int period,
                    double *d, int *cand, uint64_t *ops) {
+    static const int ruler[15] = {1, 2, 1, 4, 1, 2, 1, 8, 1, 2, 1, 4, 1, 2, 1};
     uint64_t s = seed | 1;
     const double kappa = 2.0 * T[1] - T[0] - T[3];
     const double t0 = T[1] - T[0], t1 = T[3] - T[2];   // F[r, k]'s change per unit of A_r,i when i goes from 0 to 1
@@ -61,8 +64,9 @@ void pfa_swap_cold(const double *A, const double *T, int n, double M, double *F,
         work += 4 * (uint64_t)n;
         x[bi] = 1; x[bj] = 0;
         e += bd;
-        until[bi] = t + 1 + tmin + rng_below(&s, tspan);
-        until[bj] = t + 1 + tmin + rng_below(&s, tspan);
+        const int64_t tp = t % period, ten = tenure * (tp > 0 ? ruler[(tp - 1) * 15 / period] : 1);
+        until[bi] = t + 1 + (int64_t)llround(0.7 * (double)ten);
+        until[bj] = t + 1 + ten;
         if (e < lo) {
             lo = e;
             for (int r = 0; r < n; r++) xbest[r] = x[r];
