@@ -11755,6 +11755,29 @@ RO_LNS = 0.8            # after a master, the walks end at this share of the bud
 RO_LNSR = 1.0           # take the rest, a neighbourhood's branch-and-price at most this many nominal seconds
 
 
+def _ro_parts(nsk):
+    """A roster's independent parts: skills joined through a nurse who has both, each part its nurses and skills (a
+    nurse with no skill and a skill no nurse has in the first part), the parts by their nurses, fewest first; [] for one."""
+    N, K = nsk.shape
+    up = list(range(K))
+
+    def root(k):
+        while up[k] != k:
+            k = up[k]
+        return k
+    for n in range(N):
+        ks = np.flatnonzero(nsk[n])
+        for k in ks[1:]:
+            up[root(int(k))] = root(int(ks[0]))
+    has = nsk.any(axis=0)
+    roots = sorted({root(k) for k in range(K) if has[k]})
+    if len(roots) < 2:
+        return []
+    of = np.array([roots.index(root(k)) if has[k] else 0 for k in range(K)])
+    part = np.array([of[np.flatnonzero(nsk[n])[0]] if nsk[n].any() else 0 for n in range(N)])
+    return sorted(((np.flatnonzero(part == p), np.flatnonzero(of == p)) for p in range(len(roots))), key=lambda q: q[0].size)
+
+
 def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work, max_consec_work,
            min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, requests=None,
            hist_last_shift=None, hist_consec_shift=None, hist_consec_work=None, hist_consec_off=None, hist_total=None,
@@ -11796,10 +11819,25 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     until its first roster) and keeping that roster's first RO_CGC days. After a master the walks stop at RO_LNS of the
     budget and large neighbourhoods of the best take the rest: k nurses over 14 days, the rest fixed, solved by
     branch-and-price on (nurse, day, shift) in at most RO_LNSR nominal seconds each, a better roster kept (k sized to
-    that time). num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
-    process CPU. target: the run ends once the penalty reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1
-    off; the penalty recomputed.
+    that time). When the whole horizon's does not fit and the nurses fall into independent parts (no nurse has skills
+    of two), each part is solved alone in turn, fewest nurses first, in a share of what is left by the square of its
+    nurses: each but the largest by its whole horizon's master, the largest by the plan the whole was given (the
+    rolling horizon's or the walk alone); target is then unused. num_steps is the budget in counted work; cpu_limit > 0
+    also ends the run after that many seconds of process CPU. target: the run ends once the penalty reaches it. Returns
+    (penalty, x) with x[n, d] = s * K + k or -1 off; the penalty recomputed.
     """
+    return _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
+                   max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt,
+                   requests, hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends,
+                   weights=weights, end_min=end_min, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target,
+                   books=books)
+
+
+def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
+            max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, requests,
+            hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends, *, weights,
+            end_min, num_steps, seed, cpu_limit, target, books, plan=None):
+    """roster(); plan: the master's (days kept a window, share of the budget) instead of the gate's (a part's)."""
     a = lambda v, n=None: np.ascontiguousarray(v, dtype=np.int32).ravel()
     smin, smax = a(shift_min_consec), a(shift_max_consec)
     Sn = smin.size
@@ -11832,6 +11870,7 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     data = (N, D, Sn, K, rq.size // 3, smin, smax, forb.ravel(), nsk.ravel(), con, a(cmin), a(copt), rq, hist, w)
     goal = 0 if target is None else int(target)
     horizon = min(int(num_steps), int(cpu_limit * RO_UNIT)) if cpu_limit > 0 else int(num_steps)
+    parts = [] if plan else _ro_parts(nsk)
     t0 = time.process_time()
     hs, owns = [], []
     NONE = 1 << 60
@@ -11867,43 +11906,63 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     log = {}
     try:
         h0 = lane(0)
-        C, part = next(((c, f) for c, f in ((D, RO_CG), (D, RO_CGW), (RO_CGC, RO_CG))
-                        if RO_CG > 0 and _lib.pfa_ro_cgwork(hs[0], c) <= f * horizon), (0, 0))
-        if C:
-            _lib.pfa_ro_slice(hs[0], max(1, int((RO_CGAT if C == D else RO_CGCAT) * horizon)))
-            dl = t0 + cpu_limit if cpu_limit > 0 else 0.0
-            if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, 1, dl):   # the whole horizon's root left no room
-                _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0, 0.0)
-            elif C == D > 7:   # the days after each week re-solved, in the master's share and not past the walks' stop
-                left = part * horizon
-                if cpu_limit > 0:
-                    left = min(left, (RO_LNS * cpu_limit - (time.process_time() - t0)) * RO_UNIT)
-                if left >= 1:
-                    _lib.pfa_ro_suffix(hs[0], int(left))
-        bx = np.empty(N * D, dtype=np.int32)
-        b = _lib.pfa_ro_best(hs[0], bx)
-        e, x = (np.inf, None) if b >= NONE else (float(b), bx)
-        if e > goal:
-            share = RO_LNS if C else 1.0
-            stop = int(num_steps if cpu_limit > 0 else share * num_steps)
-            e, x = _drive((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, stop, None, target=float(goal), books=log,
-                          lanes=lane, **_clock(RO_UNIT, share * cpu_limit, t0))
-            spent = int(log["spent"])
-            while C and x is not None and e > goal:   # under cpu_limit, again while a sixteenth of a second is left
-                left = int(num_steps) - spent
-                if cpu_limit > 0:
-                    left = min(left, int((cpu_limit - (time.process_time() - t0)) * RO_UNIT))
-                if left < RO_UNIT / 16:
-                    break
-                w0 = _lib.pfa_ro_work(hs[0])
-                _lib.pfa_ro_lns(hs[0], x, left, int(RO_LNSR * RO_UNIT))
-                spent += _lib.pfa_ro_work(hs[0]) - w0
-                b = _lib.pfa_ro_best(hs[0], bx)
-                e, x = (float(b), bx.copy()) if b < e else (e, x)
-        walks = []
-        for g in hs:
-            b7 = np.zeros(7, dtype=np.int64); _lib.pfa_ro_books(g, b7)
-            walks.append(dict(zip(("moves", "accepted", "folds", "fold_falls", "cycles", "work", "missing"), map(int, b7))))
+        C, part = plan or next(((c, f) for c, f in ((D, RO_CG), (D, RO_CGW), (RO_CGC, RO_CG))
+                                if RO_CG > 0 and _lib.pfa_ro_cgwork(hs[0], c) <= f * horizon), (0, 0))
+        if C < D and parts:   # each part alone, its share by the square of its nurses (as the master's work grows)
+            x = np.full((N, D), -1, dtype=np.int32)
+            walks, spent, sq = [], 0, sum(nu.size ** 2 for nu, _ in parts)
+            for nu, sk in parts:
+                sh = nu.size ** 2 / sq
+                sq -= nu.size ** 2
+                rp = rq.reshape(-1, 3)[np.isin(rq[0::3], nu)]
+                rp[:, 0] = np.searchsorted(nu, rp[:, 0])
+                bp = {}
+                _, xp = _roster(smin, smax, forb, nsk[nu][:, sk], *con.reshape(N, 8)[nu].T, cmin[:, :, sk], copt[:, :, sk], rp,
+                                *hist.reshape(N, 6)[nu].T, weights=weights, end_min=end_min,
+                                num_steps=max(1, int(sh * (num_steps - spent))), seed=seed,
+                                cpu_limit=sh * (cpu_limit - (time.process_time() - t0)) if cpu_limit > 0 else 0.0,
+                                target=None, books=bp, plan=(C, part) if sq == 0 else (D, RO_CGW))
+                spent += int(bp["spent"])
+                walks += bp["walks"]
+                x[nu] = np.where(xp >= 0, xp // sk.size * K + sk[xp % sk.size], -1)
+            x = x.ravel()
+            e, log = float(_lib.pfa_ro_check(*data, x)), {"spent": spent}
+        else:
+            if C:
+                _lib.pfa_ro_slice(hs[0], max(1, int((RO_CGAT if C == D else RO_CGCAT) * horizon)))
+                dl = t0 + cpu_limit if cpu_limit > 0 else 0.0
+                if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, 1, dl):   # the whole horizon's root left no room
+                    _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0, 0.0)
+                elif C == D > 7:   # the days after each week re-solved, in the master's share and not past the walks' stop
+                    left = part * horizon
+                    if cpu_limit > 0:
+                        left = min(left, (RO_LNS * cpu_limit - (time.process_time() - t0)) * RO_UNIT)
+                    if left >= 1:
+                        _lib.pfa_ro_suffix(hs[0], int(left))
+            bx = np.empty(N * D, dtype=np.int32)
+            b = _lib.pfa_ro_best(hs[0], bx)
+            e, x = (np.inf, None) if b >= NONE else (float(b), bx)
+            if e > goal:
+                share = RO_LNS if C else 1.0
+                stop = int(num_steps if cpu_limit > 0 else share * num_steps)
+                e, x = _drive((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, stop, None, target=float(goal), books=log,
+                              lanes=lane, **_clock(RO_UNIT, share * cpu_limit, t0))
+                spent = int(log["spent"])
+                while C and x is not None and e > goal:   # under cpu_limit, again while a sixteenth of a second is left
+                    left = int(num_steps) - spent
+                    if cpu_limit > 0:
+                        left = min(left, int((cpu_limit - (time.process_time() - t0)) * RO_UNIT))
+                    if left < RO_UNIT / 16:
+                        break
+                    w0 = _lib.pfa_ro_work(hs[0])
+                    _lib.pfa_ro_lns(hs[0], x, left, int(RO_LNSR * RO_UNIT))
+                    spent += _lib.pfa_ro_work(hs[0]) - w0
+                    b = _lib.pfa_ro_best(hs[0], bx)
+                    e, x = (float(b), bx.copy()) if b < e else (e, x)
+            walks = []
+            for g in hs:
+                b7 = np.zeros(7, dtype=np.int64); _lib.pfa_ro_books(g, b7)
+                walks.append(dict(zip(("moves", "accepted", "folds", "fold_falls", "cycles", "work", "missing"), map(int, b7))))
     finally:
         for g in hs:
             _lib.pfa_ro_free(g)

@@ -1,6 +1,6 @@
 """roster()'s tests: optima by enumeration on small random instances (every assignment of every nurse and day), every
 returned roster checked against the hard constraints and its penalty recomputed here, determinism for a seed and a
-budget, an instance with no roster meeting the minimum cover, validation.
+budget, a roster of independent parts, an instance with no roster meeting the minimum cover, validation.
 Usage: PYTHONPATH=. python tests/test_roster.py"""
 import itertools
 
@@ -120,6 +120,15 @@ a = pfa.roster(**d, num_steps=2 * 10**8, seed=5)
 b = pfa.roster(**d, num_steps=2 * 10**8, seed=5)
 assert penalty(d, a[1]) == a[0]
 assert a[0] == b[0] and (a[1] == b[1]).all(), "not deterministic for a seed and a budget"
+
+# independent parts (no nurse has skills of two) at a budget the whole horizon's master does not fit: each part solved
+# alone, the joined roster's hard constraints hold and its penalty recomputes
+d = draw(rng, 12, 2, 2, D=14)
+d["nurse_skills"] = np.arange(12)[:, None] % 2 == np.arange(2)
+d["cover_min"] = (rng.random((14, 2, 2)) < 0.3).astype(int)
+d["forbidden"][:] = False
+pen, x = pfa.roster(**d, num_steps=10**6, seed=3)
+assert penalty(d, x) == pen
 
 # no roster meets the cover: two nurses needed, one nurse
 bad = draw(rng, 1, 1, 1)
