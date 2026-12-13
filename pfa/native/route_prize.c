@@ -270,6 +270,75 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
     return improved;
 }
 
+// The routes of the cycle t as pz_load reads them: route r's customers (0 .. nc - 1) at seq + r nc, len[r] of them.
+static void pz_routes(int nc, int m, const int *t, int *seq, int *len, int *buf) {
+    const int n = nc + m + 2;
+    int p0 = 0, nr = 0, L = 0, marked = 0;
+    while (t[p0] <= nc) p0++;
+    for (int q = 1; q <= n; q++) {
+        const int c = t[(p0 + q) % n];
+        if (c == nc) { marked = 1; continue; }
+        if (c < nc) { buf[L++] = c; continue; }
+        if (L && !marked) { memcpy(seq + (long)nr * nc, buf, sizeof(int) * L); len[nr++] = L; }
+        L = marked = 0;
+    }
+    for (; nr < m; nr++) len[nr] = 0;
+}
+
+// A child of the cycles a and b (m >= 2) by whole routes (Nagata and Braysy's SREX, its idea): 1 .. m - 1 of a's
+// routes at random, then while a vehicle is free b's route of greatest prize among the customers not yet taken (those
+// left out, b's order kept: no longer by the triangle inequality), descended at the loop's mu (st[0]) and again at ten,
+// a hundred, ... times it (par[1] more) while over the limit; a result within it offered to the pool. t: the child as
+// pz_store writes it. Returns its cost (infinite when over the limit).
+double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D, const double *tw,
+                     const double *pzc, const double *par, const double *st, const int *a, const int *b, uint64_t seed,
+                     int P, int *pool, double *plen, int *cnt, int *t) {
+    const int repair = (int)par[1];
+    int *sa = malloc(sizeof(int) * 2 * (size_t)m * nc), *sb = sa + (long)m * nc, *la = malloc(sizeof(int) * 3 * m), *lb = la + m, *pick = lb + m;
+    int *buf = malloc(sizeof(int) * nc), *dem = calloc(nc, sizeof(int));
+    unsigned char *in = calloc(nc + m, 1), *done = in + nc;
+    double *pzl = malloc(sizeof(double) * (nc + 1));
+    pzl[0] = 0.0;
+    for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
+    pz_routes(nc, m, a, sa, la, buf); pz_routes(nc, m, b, sb, lb, buf);
+    uint64_t rng = seed | 1;
+    for (int r = 0; r < m; r++) pick[r] = r;
+    for (int r = m - 1; r > 0; r--) { const int j = rng_mod(&rng, r + 1), w = pick[r]; pick[r] = pick[j]; pick[j] = w; }
+    const int ka = 1 + rng_mod(&rng, m - 1);
+    int k = 0;
+    for (int q = 0; q < ka; q++) {
+        const int r = pick[q];
+        t[k++] = nc + 1 + q;
+        for (int i = 0; i < la[r]; i++) { const int c = sa[(long)r * nc + i]; t[k++] = c; in[c] = 1; }
+    }
+    for (int q = ka; q < m; q++) {
+        int rb = -1;
+        double bs = -1.0;
+        for (int r = 0; r < m; r++) {
+            if (done[r]) continue;
+            double s = 0.0;
+            for (int i = 0; i < lb[r]; i++) if (!in[sb[(long)r * nc + i]]) s += pzc[sb[(long)r * nc + i]];
+            if (s > bs) { bs = s; rb = r; }
+        }
+        done[rb] = 1;
+        t[k++] = nc + 1 + q;
+        for (int i = 0; i < lb[rb]; i++) { const int c = sb[(long)rb * nc + i]; if (!in[c]) { t[k++] = c; in[c] = 1; } }
+    }
+    t[k++] = nc + 1 + m; t[k++] = nc;
+    for (int c = 0; c < nc; c++) if (!in[c]) t[k++] = c;
+    double wp, cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
+    for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
+    if (wp > 0) cost = INFINITY;
+    else if (par[2] > 0) {
+        DivPool V;
+        div_open(&V, P, nc + 1, m + 1, pool, plen);
+        pool_offer_div(&V, P, nc + 1, m + 1, pool, plen, t, cost, cnt);
+        div_close(&V);
+    } else pool_offer(P, nc + 1, m + 1, pool, plen, t, cost, cnt);
+    free(sa); free(la); free(buf); free(dem); free(in); free(pzl);
+    return cost;
+}
+
 // Route r's order (k = len + 1 cities, the depot 0; its distances symmetric) cut at three random places and
 // reconnected A C B D (a double bridge), then descended by the tour kernel's chains (pfa_tour_descent, 5-opt basis)
 // over each city's 8 nearest in the route, none starting at an edge of the order before the kick (LKH's repair of a
@@ -325,8 +394,8 @@ out:
 // descends (only the customers the changes touched retested) at its own mu (ist: from a thousand times the loop's, steered
 // towards par[4] of the descents within the limit), again at ten, a hundred, ... times it (par[1] more) while over
 // the limit; a result within the limit is offered to the pool and kept when its cost is below the current one's plus
-// T ln(1 / u), u uniform (SISR's annealed acceptance, T = par[6]), others undone. cur persists across calls. Returns the
-// iterations after which the pool's best fell.
+// T ln(1 / u), u uniform (SISR's annealed acceptance, T = par[6]), others undone. cur persists across calls, ist[3] the
+// least cost it has held. Returns the iterations after which the pool's best fell.
 int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const int *nn, int iters, uint64_t seed, int kmax,
                 int *cur, int P, int *pool, double *plen, int *cnt, const double *D,
                 const double *tw, const double *pzc, const double *par, const double *st, double *ist) {
@@ -350,6 +419,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     pz_load(&S, cur);
     memset(S.prom, 0, nc + 1);
     double wp, now = pz_store(&S, t, &wp);
+    if (now < ist[3]) ist[3] = now;
     DivPool V;
     if (diverse) div_open(&V, P, nc1, m1, pool, plen);
     uint64_t rng = seed | 1;
@@ -438,7 +508,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
             for (int r = 0; r < m; r++) if (S.R[r].stamp == -1) ls_update(&S, r);
             for (int c = 1; c <= nc; c++) if (srof[c] < 0) S.rof[c] = -1;
         }
-        if (take) now = cost;
+        if (take) { now = cost; if (cost < ist[3]) ist[3] = cost; }
         improved += plen[pool_best(P, plen)] < best0 - 1e-9;
     }
     if (diverse) div_close(&V);

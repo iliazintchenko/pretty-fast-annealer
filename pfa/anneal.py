@@ -303,6 +303,9 @@ _lib.pfa_top_loop.restype = ctypes.c_int
 _lib.pfa_top_ils.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_int,
                              _i32, ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64]
 _lib.pfa_top_ils.restype = ctypes.c_int
+_lib.pfa_top_cross.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _f64, _f64, _f64, _f64, _f64, _i32, _i32,
+                               ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _i32]
+_lib.pfa_top_cross.restype = ctypes.c_double
 _lib.pfa_pair_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, _i32, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, ctypes.c_int,
                                _f64, _f64, _i32, _f64, _f64, _f64, _f64, ctypes.c_double]
@@ -6526,8 +6529,9 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     routes near it out in place of the customers; or, TOP_RETOUR of all when the routes start and end at one point, a
     route's order kicked by a double bridge and descended by tour()'s chains), a descent from what changed (an
     unvisited customer inserted only beside a visited candidate) under a penalty of its own (ROUTE_ILS_TARGET), SISR's
-    annealed acceptance (a temperature from TOP_T0 to TOP_TF mean prizes over the run). The strings and the acceptance
-    are imports of method.
+    annealed acceptance (a temperature from TOP_T0 to TOP_TF mean prizes over the run), in TOP_LANES lanes of their
+    own current solutions, a stalled lane of highest cost replaced by a child of whole routes of the lowest and its
+    own (SREX's idea). The strings and the acceptance are imports of method.
     num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many CPU seconds.
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
@@ -6589,6 +6593,8 @@ TOP_T0, TOP_TF = 3.0, 0.01   # the iterated local search's temperature, in mean 
 TOP_RESEED = 0.4         # the share of its iterations from an unvisited customer that empty a route and grow it from there
 TOP_STRINGS = 0.5        # the share of the other iterations that take strings out of routes near it (SISR's ruin)
 TOP_RETOUR = 0.1         # the share of its iterations that kick a route's order and descend it by the tour kernel (start = end)
+TOP_LANES = 3            # its lanes (with two vehicles or more), each its own current solution, called in turn
+TOP_LANE_STALL = 4       # a lane's calls without a fall of its least cost before a child of whole routes may replace it
 
 
 class _Top:
@@ -6634,8 +6640,11 @@ class _Top:
                              TOP_RETOUR * closed], dtype=np.float64)
         self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
         self.made = None   # restarts made so far, when the pool grows with them
-        self.cur = np.full(n, -1, dtype=np.int32)
-        self.ils_low, self.ist = np.inf, np.zeros(3)   # the pool's best after the last iterated local search; its penalty
+        # the search's lanes: each its current solution (from the pool's best at -1) and its penalty's state, the
+        # least cost it has held last; their calls in turn; each lane's calls since its least cost last fell
+        self.lanes = [(np.full(n, -1, dtype=np.int32), np.array([0.0, 0.0, 0.0, np.inf])) for _ in range(TOP_LANES if m > 1 else 1)]
+        self.turn, self.calm = 0, [0] * len(self.lanes)
+        self.ils_low = np.inf   # the pool's best after the last iterated local search
 
     def fitted(self):   # growing: the members fitted to the restarts made, as num_steps fits them (slots past it stay empty)
         if self.made is not None and ROUTE_FIT:
@@ -6652,14 +6661,35 @@ class _Top:
                                  self.par, self.st)
 
     def ils(self, iters, rng):
-        """iters iterations of the iterated local search beside the pool (pfa_top_ils), its current solution kept, from
-        the pool's best when another move has lowered it since the last call."""
+        """iters iterations of the iterated local search beside the pool (pfa_top_ils) in the next lane, its current
+        solution kept. When another move has lowered the pool's best since the last call, the lane of highest least
+        cost starts again from it. After each round of the lanes, the lane of highest least cost, when above another's
+        and its least cost has not fallen in TOP_LANE_STALL of its calls, is replaced by a child of the lowest lane's
+        solution and its own by whole routes (pfa_top_cross) when that child is within the limit."""
+        L = len(self.lanes)
         if self.plen.min() < self.ils_low:
-            self.cur[0] = -1
+            w = max(range(L), key=lambda i: self.lanes[i][1][3])
+            self.lanes[w][0][0], self.lanes[w][1][3], self.calm[w] = -1, np.inf, 0
+        k = self.turn % L
+        self.turn += 1
+        cur, ist = self.lanes[k]
+        low = ist[3]
         try:
-            return _lib.pfa_top_ils(self.nc, self.m, self.x, self.y, self.K, self.nn, iters, int(rng.integers(1, 2**63)), ROUTE_ILS_K,
-                                    self.cur, self.fitted(), self.pool, self.plen, self.cnt, self.D, self.tw,
-                                    self.pz, self.par, self.st, self.ist)
+            fell = _lib.pfa_top_ils(self.nc, self.m, self.x, self.y, self.K, self.nn, iters, int(rng.integers(1, 2**63)), ROUTE_ILS_K,
+                                    cur, self.fitted(), self.pool, self.plen, self.cnt, self.D, self.tw,
+                                    self.pz, self.par, self.st, ist)
+            self.calm[k] = 0 if ist[3] < low else self.calm[k] + 1
+            if k == L - 1 and L > 1:
+                least = [lane[1][3] for lane in self.lanes]
+                w, b = int(np.argmax(least)), int(np.argmin(least))
+                if least[w] > least[b] and self.calm[w] >= TOP_LANE_STALL:
+                    t = np.zeros(self.n, dtype=np.int32)
+                    c = _lib.pfa_top_cross(self.nc, self.m, self.x, self.y, self.K, self.nn, self.D, self.tw, self.pz, self.par,
+                                           self.st, self.lanes[b][0], self.lanes[w][0], int(rng.integers(1, 2**63)),
+                                           self.fitted(), self.pool, self.plen, self.cnt, t)
+                    if np.isfinite(c):
+                        self.lanes[w][0][:], self.lanes[w][1][3], self.calm[w] = t, np.inf, 0
+            return fell
         finally:
             self.ils_low = float(self.plen.min())
 
