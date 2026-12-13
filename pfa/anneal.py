@@ -2615,6 +2615,8 @@ LABEL_PAIRS = 4     # without factors, a cycle ends in chains on every two coupl
 LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowest energy
 LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
 LABEL_KICKS = 20.0      # kicks per variable after a cycle's chains (_Labels.kicks), at most the cycle's steps before them
+LABEL_BIG = 1250000   # from this many variables no cycle ends in chains or kicks (the run's end still does); from
+# twice as many a lane's first cycle starts with a sweep in index order
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
 LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
@@ -2872,20 +2874,24 @@ def _ranks(x):
     return (np.cumsum(held) - 1)[x]
 
 
-def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False):
+def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, first=False):
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
     then coarsened by clusters within its values (_Labels.split) until nothing merges or the coarse level would end past
-    the levels' end; then level by level the state projected and moved again.
-    With the chains, unless the end is past, the cycle ends in kicks (with one factor, kicks and evolve steps,
-    _Labels.tail), until they took as many steps as the cycle before them (held: x is from the lane holding the run's
-    best; on past that while their last slice fell and they fall faster per CPU second than whole cycles,
-    _Labels.ahead) or stop(the cycle's steps) holds.
+    the levels' end; then level by level the state projected and moved again. first (x a lane's first state) with at
+    least 2 LABEL_BIG variables: the finest level's queue follows a sweep in index order, each variable to its lowest
+    value (the memory's order: on a large level the queue from singletons is bound by its random reads).
+    With the chains, unless the end is past or the level has at least LABEL_BIG variables, the cycle ends in kicks
+    (with one factor, kicks and evolve steps, _Labels.tail), until they took as many steps as the cycle before them
+    (held: x is from the lane holding the run's best; on past that while their last slice fell and they fall faster per
+    CPU second than whole cycles, _Labels.ahead) or stop(the cycle's steps) holds.
     Returns the state and the steps, at every level."""
     levels, maps, steps = [top], [], 0
     while True:
         p = levels[-1]
         if sweeps and len(levels) > (0 if top.ties else LABEL_LEVEL):
             steps += p.move(x, rng, sweeps, LABEL_FROM, LABEL_TO)
+        elif first and p is top and top.n >= 2 * LABEL_BIG:
+            steps += p.move(x, rng, 1, np.inf, np.inf)
         steps += p.move(x, rng, 0)
         if p.late():
             break
@@ -2904,7 +2910,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False):
     for p, m in zip(levels[-2::-1], maps[::-1]):
         x = np.ascontiguousarray(x[m])
         steps += p.move(x, rng, 0)
-    if LABEL_PAIRS and top.chained and not top.late():
+    if LABEL_PAIRS and top.chained and not top.late() and top.n < LABEL_BIG:
         if top.u is None:
             steps += top.pairs(x)
         share = steps
@@ -2917,7 +2923,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     """run() with labels, on validated input; cpu_limit > 0 also ends it before a cycle that would end past that many
     seconds of process CPU from clock (default: now), at the last cycle's length, and ends every move at it (_Labels'
     end). With at most one factor each cycle ends in kicks (_Labels chained; without factors after pair chains, with one
-    in _Labels.tail).
+    in _Labels.tail), below LABEL_BIG variables.
     Cycles run in lanes: a lane's first cycle starts from every variable at a value of its own (q >= n) or at random
     values (without factors every other lane from greedy joins; with ties, _Labels.ties, from a plateau walk,
     _Labels.plateau), each later one from the lane's best state (or the latest state level with it) with an anneal on
@@ -2944,7 +2950,8 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         stop = lambda s: spent + s >= num_steps or bool(cpu_limit and time.process_time() - clock > cpu_limit)
         if lane is None and top.ties:
             spent += top.plateau(x, rng, stop)
-        x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS, stop, lane is not None and lane_low <= low)
+        x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS, stop,
+                            lane is not None and lane_low <= low, lane is None)
         spent += s
         e = top.energy(x)
         last = time.process_time() - begun
