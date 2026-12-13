@@ -597,9 +597,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   enrolment, *, num_steps, seed, cpu_limit, books)`: university course timetabling with time patterns (ITC2019): each
   class takes one of its times (week and day bitsets, start, length) and rooms; rooms never double-booked, an
   unplaceable class unassigned and placed by insert-and-eject; hard and soft distributions as weighted penalties in
-  the move pricing, a Same* distribution's classes moved together; student pairs first at their expected counts
-  (sections spread), then the students sectioned against the walk's best, their pairs priced and each moved between
-  sections with his classes under the moved one; `timetable()`'s walk and loop.
+  the move pricing, a Same* distribution's classes moved together; a walk still infeasible after a share of the budget
+  goes on from UniTime's iterative forward search with conflict-based statistics (an import); student pairs first at
+  their expected counts (sections spread), then the students sectioned against the walk's best, their pairs priced and
+  each moved between sections with his classes under the moved one; `timetable()`'s walk and loop.
 - `pfa.exams(students, durations, period_days, period_durations, room_capacities, *, ...)`: examination timetabling
   (ITC2007 track 1): `timetable()`'s machinery with period constraints (after, exclusion, coincidence), room-exclusive
   exams and the track's soft terms; coinciding exams move together.

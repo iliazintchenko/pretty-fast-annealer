@@ -11720,11 +11720,12 @@ CS_PASSES = 3           # passes over the students at each sectioning against th
 CS_BEAM = 16            # class choices a course's configuration keeps while sectioning, subpart by subpart
 CS_PHASES = (0.4, 0.7, 1.0)   # the budget's shares at which the students are sectioned again against the best
 CS_EXPECT = 10          # the first phase weighs student pairs at their expected counts in this unit
+CS_FEAS = 0.02          # a lane whose best is infeasible after this share of the budget (its work) runs the forward search
 _CS_KINDS = ("SameStart", "SameTime", "DifferentTime", "SameDays", "DifferentDays", "SameWeeks", "DifferentWeeks", "Overlap",
              "NotOverlap", "SameRoom", "DifferentRoom", "SameAttendees", "Precedence", "WorkDay", "MinGap", "MaxDays",
              "MaxDayLoad", "MaxBreaks", "MaxBlock")
 _CS_DATA = [_I] * 4 + [_i32, _u64] + [_i32] * 8 + [_u64] + [_i32] * 4 + [_I] + [_i32] * 7 + [_i32] * 4 + [_I] + [_i32] * 8
-_bind("cs", ("new", _CS_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
+_bind("cs", ("new", _CS_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", [_V, _i32, _i32, _i64], None),
       ("load", [_V, _i32, _i32], None), ("sections", [_V, _i32], _L))
 
@@ -11873,7 +11874,11 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     alone until feasible), and anneals over a class's time or room (the classes in its way moved to free rooms at
     their times, or the one in its way to its old place), a class with the members of a SameStart, SameTime,
     SameDays or SameWeeks its time would violate and, with share CS_SWAP, a time taken from the one class in its way
-    in the room, which takes the old time; cycles, the fold and lanes as timetable()'s. Returns (cost, time, room,
+    in the room, which takes the old time; cycles, the fold and lanes as timetable()'s. A lane whose best is still
+    infeasible after its share CS_FEAS of the budget goes on from UniTime's iterative forward search (an import) from
+    that best: the classes breaking a required distribution unassigned, then the hardest of a few drawn unassigned
+    takes its value of fewest conflicts weighted by conflict-based statistics, the conflicts unassigned, until all
+    are placed. Returns (cost, time, room,
     sections): the option chosen per class (room -1: none), the classes of each student; raises when no feasible
     timetable is found. books as timetable()'s.
     """
@@ -11950,7 +11955,8 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
         data, hs, owns = students(secs) if x is not None else expected(), [], []
 
         def lane(k, data=data, hs=hs, owns=owns, x0=x):
-            h = _lib.pfa_cs_new(*data, int(seed) + (int(k) << 32), CS_T0, CS_T1, CS_TR, CS_SWAP, max(1, int(CS_CYCLE * horizon)))
+            h = _lib.pfa_cs_new(*data, int(seed) + (int(k) << 32), CS_T0, CS_T1, CS_TR, CS_SWAP, max(1, int(CS_CYCLE * horizon)),
+                                max(1, int(CS_FEAS * horizon)))
             if k == 0 and x0 is not None:
                 _lib.pfa_cs_load(h, x0[0], x0[1])
             return _lane("cs", hs, owns, h, _tt_best("cs", n), _tt_fold("cs"))
@@ -11980,7 +11986,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
         late = time.process_time() - t1
     bt, br = x
     data = students(secs)[:-9] + none + tail   # held while the walk reads it
-    h = _lib.pfa_cs_new(*data, 1, 1.0, 1.0, 1.0, 0.0, 1)
+    h = _lib.pfa_cs_new(*data, 1, 1.0, 1.0, 1.0, 0.0, 1, 0)
     chk = np.zeros(4, dtype=np.int64)
     _lib.pfa_cs_check(h, bt, br, chk)
     _lib.pfa_cs_free(h)

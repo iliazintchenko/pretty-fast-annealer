@@ -16,8 +16,9 @@
 // room kept when free, else its free room of least penalty) or its room, the classes in its way there moved to free
 // rooms at their times (or the one in its way to its old place), or a class with the members of a Same* distribution
 // its time would violate; insert-and-eject places the unassigned (the place
-// with the fewest classes in the way, which leave, tabu there for a while). The walk, its cycles and fold are
-// timetabling.c's. pfa_cs_*().
+// with the fewest classes in the way, which leave, tabu there for a while). A walk whose best still breaks a hard
+// constraint when its work passes a share of the budget goes on from UniTime's iterative forward search (an import)
+// from that best. The walk, its cycles and fold are timetabling.c's. pfa_cs_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -27,6 +28,8 @@
 #define CS_H 10000L     // the weight of a hard distribution's violation
 #define CS_BUMP 4096    // moves between raises of the broken hard distributions' weights
 #define CS_GROUP 0.1    // the share of class moves that move a class with the members of one of its Same* distributions
+#define CS_WALK 0.02    // the forward search's share of drawn values (its random walk)
+#define CS_IFS 20       // the forward search's rounds per class
 
 enum { D_SAMESTART, D_SAMETIME, D_DIFFTIME, D_SAMEDAYS, D_DIFFDAYS, D_SAMEWEEKS, D_DIFFWEEKS, D_OVERLAP, D_NOTOVERLAP,
        D_SAMEROOM, D_DIFFROOM, D_SAMEATT, D_PREC, D_WORKDAY, D_MINGAP, D_MAXDAYS, D_MAXDAYLOAD, D_MAXBREAKS, D_MAXBLOCK };
@@ -54,6 +57,9 @@ typedef struct {
     long obj, hard, nhard;               // the objective, hard violations weighted and counted
     int *buf; int bufn;                  // intervals for blocks
     int *gj, *gt, *gr;                   // a group move's members, their new times and old rooms
+    long ifs;                            // the work at which a walk whose best is infeasible runs the forward search
+    uint64_t *hk; int *hv; long hcap, hn; // conflict-based statistics: (time, displaced time) -> count, open addressing
+    int *qj; double *hd;                 // the forward search's conflicts; each class's values per required distribution
 } CS;
 
 static inline long cs_energy(const CS *S) { return S->obj + CS_H * S->nhard + CS_U * S->c.nun; }
@@ -348,12 +354,14 @@ static void cs_student(CS *S) {
 }
 
 static void cs_move(void *h);
+static void cs_ifs(CS *S);
 
 // a student move at its share when no hard constraint is broken, else a class move; every 4096 moves the share follows
 // the two kinds' falls per work; every CS_BUMP moves the broken hard distributions weigh more
 static void cs_step(void *h) {
     CS *S = h;
     long w0 = S->c.work;
+    if (S->ifs && w0 >= S->ifs) { S->ifs = 0; if (S->c.beste >= CS_H) { cs_ifs(S); return; } }
     if (S->ns && !S->nhard && rng_unit(&S->c.rng) < S->smix) { cs_student(S); S->swork += S->c.work - w0 + 1; }
     else {
         long e0 = cs_energy(S);
@@ -585,6 +593,140 @@ static void cs_restore(void *h) {   // the best timetable and sections
         for (int k = S->stoff[s]; k < S->stoff[s + 1]; k++) if (S->scl[k] != S->bscl[k]) cs_reslot(S, s, k, S->bscl[k]);
     cs_set(S, S->c.bp, S->c.br);
 }
+
+// the slot of key in the statistics' table: its own, or the empty one where it goes
+static long cs_hslot(const CS *S, uint64_t key) {
+    long y = (long)((key * 0x9E3779B97F4A7C15ULL) >> 20) & (S->hcap - 1);
+    while (S->hk[y] && S->hk[y] != key) y = (y + 1) & (S->hcap - 1);
+    return y;
+}
+
+// the count of time u displacing time v (conflict-based statistics), raised by add
+static int cs_cbs(CS *S, int u, int v, int add) {
+    if (add && 2 * (S->hn + 1) > S->hcap) {   // the table doubled
+        uint64_t *k0 = S->hk; int *v0 = S->hv; long c0 = S->hcap;
+        S->hcap = c0 ? 2 * c0 : 1 << 16; S->hn = 0;
+        S->hk = calloc(S->hcap, sizeof(uint64_t)); S->hv = calloc(S->hcap, sizeof(int));
+        for (long x = 0; x < c0; x++)
+            if (k0[x]) { long y = cs_hslot(S, k0[x]); S->hk[y] = k0[x]; S->hv[y] = v0[x]; S->hn++; }
+        free(k0); free(v0);
+    }
+    if (!S->hcap) return 0;
+    uint64_t key = ((uint64_t)u << 32 | (uint32_t)v) + 1;
+    long y = cs_hslot(S, key);
+    S->c.work++;
+    if (!S->hk[y]) { if (!add) return 0; S->hk[y] = key; S->hn++; }
+    return S->hv[y] += add;
+}
+
+// the assigned classes that i at time t (part 1: the required distributions not reading rooms) or at t in room option r
+// (part 2: the room's classes overlapping t, the required SameRoom, DifferentRoom and SameAttendees) would break a hard
+// constraint with, appended to S->qj at *nq
+static void cs_hits(CS *S, int i, int t, int r, int part, int *nq) {
+    int ra = r < 0 ? -1 : S->rid[r];
+    if (part == 2 && r >= 0) {
+        const int *L = S->rm + S->rmoff[ra];
+        for (int k = 0; k < S->rmn[ra]; k++) if (L[k] != i && cs_ovl(S, S->ct[L[k]], t)) S->qj[(*nq)++] = L[k];
+        S->c.work += 1 + S->rmn[ra];
+    }
+    for (int k = S->cdoff[i]; k < S->cdoff[i + 1]; k++) {
+        int c = S->cd[k], ty = S->dtype[c];
+        if (!S->dreq[c] || ty >= D_MAXDAYS || (part == 2) != (ty == D_SAMEROOM || ty == D_DIFFROOM || ty == D_SAMEATT)) continue;
+        const int *M = S->dmem + S->doff[c]; int nm = S->doff[c + 1] - S->doff[c];
+        for (int x = 0; x < nm; x++) {
+            int j = M[x], b = S->ct[j];
+            if (j != i && b >= 0 && cs_viol(S, ty, t, ra, b, cs_room(S, j), S->cdpos[k], x, S->dp1[c])) S->qj[(*nq)++] = j;
+        }
+        S->c.work += nm;
+    }
+}
+
+// the weight of the conflicts qj[q0, q1) of time t: each one plus the times t displaced its present time before
+static long cs_qw(CS *S, int t, int q0, int q1) {
+    long w = 0;
+    for (int x = q0; x < q1; x++) w += 1 + cs_cbs(S, t, S->ct[S->qj[x]], 0);
+    return w;
+}
+
+// i takes time t in room option r (-1: none): its conflicts unassigned, counted against t; then the other assigned
+// members of a required distribution of its other kinds that it breaks, drawn, until none is broken (i itself last)
+static void cs_take(CS *S, int i, int t, int r) {
+    int nq = 0;
+    cs_hits(S, i, t, -1, 1, &nq); cs_hits(S, i, t, r, 2, &nq);
+    for (int x = 0; x < nq; x++) { int j = S->qj[x]; if (S->ct[j] >= 0) { cs_cbs(S, t, S->ct[j], 1); cs_lift(S, j); } }
+    cs_put(S, i, t, r);
+    for (int k = S->cdoff[i]; k < S->cdoff[i + 1]; k++) {
+        int c = S->cd[k];
+        if (!S->dreq[c] || S->dtype[c] < D_MAXDAYS) continue;
+        const int *M = S->dmem + S->doff[c]; int nm = S->doff[c + 1] - S->doff[c];
+        while (S->dval[c] > 0) {
+            int j = -1, nj = 0;
+            for (int x = 0; x < nm; x++) if (M[x] != i && S->ct[M[x]] >= 0 && rng_below(&S->c.rng, ++nj) == 0) j = M[x];
+            if (j < 0) { cs_lift(S, i); return; }
+            cs_cbs(S, t, S->ct[j], 1); cs_lift(S, j);
+        }
+    }
+}
+
+// UniTime's iterative forward search (an import): from the walk's best, the classes breaking a required distribution
+// unassigned; then, until every class is placed (CS_IFS rounds a class at most, or the deadline), the hardest of
+// a drawn few unassigned classes (fewest values per required distribution) takes its value of the least conflict
+// weight (cs_qw), ties to the lowest time and room penalty, at share CS_WALK a drawn value, its conflicts unassigned
+static void cs_ifs(CS *S) {
+    int n = S->n;
+    if (!S->qj) {
+        S->qj = malloc(sizeof(int) * (n + S->doff[S->m] + 1)); S->hd = malloc(sizeof(double) * n);
+        for (int i = 0; i < n; i++) {
+            int h = 0;
+            for (int k = S->cdoff[i]; k < S->cdoff[i + 1]; k++) h += S->dreq[S->cd[k]];
+            int nr = S->roff[i + 1] - S->roff[i];
+            S->hd[i] = (double)(S->toff[i + 1] - S->toff[i]) * (nr ? nr : 1) / (1 + h);
+        }
+    }
+    cs_restore(S);
+    for (int c = 0; c < S->m; c++) {
+        if (!S->dreq[c] || !S->dval[c]) continue;
+        const int *M = S->dmem + S->doff[c]; int nm = S->doff[c + 1] - S->doff[c];
+        for (int x = 0; x < nm && S->dval[c]; x++) {
+            int i = M[x], a = S->ct[i], v = 0;
+            if (a < 0) continue;
+            if (S->dtype[c] >= D_MAXDAYS) { cs_lift(S, i); continue; }
+            for (int y = 0; y < nm && !v; y++)
+                v = y != x && S->ct[M[y]] >= 0 && cs_viol(S, S->dtype[c], a, cs_room(S, i), S->ct[M[y]], cs_room(S, M[y]), x, y, S->dp1[c]);
+            if (v) cs_lift(S, i);
+        }
+    }
+    for (long it = 0; it < (long)CS_IFS * n && S->c.nun && ((it & 63) || !tc_late()); it++) {
+        int i = -1;
+        for (int d = 0; d < 8; d++) { int j = S->c.un[rng_below(&S->c.rng, S->c.nun)]; if (i < 0 || S->hd[j] < S->hd[i]) i = j; }
+        int nt = S->toff[i + 1] - S->toff[i], nr = S->roff[i + 1] - S->roff[i], bt = -1, br = -1;
+        long be = 0;
+        if (rng_unit(&S->c.rng) < CS_WALK) {
+            bt = S->toff[i] + rng_below(&S->c.rng, nt);
+            br = nr ? S->roff[i] + rng_below(&S->c.rng, nr) : -1;
+            if (br >= 0 && cs_unavail(S, S->rid[br], bt)) bt = -1;
+        } else
+            for (int t = S->toff[i]; t < S->toff[i + 1]; t++) {
+                int nq = 0;
+                cs_hits(S, i, t, -1, 1, &nq);
+                long w1 = cs_qw(S, t, 0, nq);
+                if (bt >= 0 && (w1 << 24) > be) continue;
+                for (int r = nr ? S->roff[i] : -1; r < (nr ? S->roff[i + 1] : 0); r++) {
+                    if (r >= 0 && cs_unavail(S, S->rid[r], t)) continue;
+                    int nq2 = nq;
+                    cs_hits(S, i, t, r, 2, &nq2);
+                    long soft = S->wt * S->tpen[t] + (r >= 0 ? S->wr * S->rpen[r] : 0);
+                    if (soft >= 1 << 19) soft = (1 << 19) - 1;
+                    long e = ((w1 + cs_qw(S, t, nq, nq2)) << 24) + (soft << 4) + rng_below(&S->c.rng, 16);
+                    if (bt < 0 || e < be) { bt = t; br = r; be = e; }
+                }
+            }
+        S->c.moves++;
+        if (bt >= 0) cs_take(S, i, bt, br);
+    }
+    cs_keep(S);
+}
+
 static double cs_search(void *h) { return cs_energy(h); }
 static long cs_book(void *h) { return cs_energy(h); }
 
@@ -614,8 +756,9 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
                  const int *dreq, const int *dpen, const int *dp1, const int *dp2, const int *doff, const int *dmem,
                  const int *soff, const int *sj, const int *sw, const int *wts, int ns, const int *stoff, const int *scl,
                  const int *gid, const int *goff, const int *gmem, const int *par, const int *lim, const int *sub, uint64_t seed,
-                 double T0, double T1, double TR, double mix, long cycle) {
+                 double T0, double T1, double TR, double mix, long cycle, long ifs) {
     CS *S = calloc(1, sizeof(CS));
+    S->ifs = ifs;
     S->n = n; S->R = R; S->W = W; S->D = D;
     S->toff = toff; S->tw = tw; S->td = td; S->ts = ts; S->tl = tl; S->tpen = tpen; S->roff = roff; S->rid = rid; S->rpen = rpen;
     S->uoff = uoff; S->uw = uw; S->ud = ud; S->us = us; S->ul = ul; S->trav = trav;
@@ -694,7 +837,7 @@ void pfa_cs_free(void *h) {
     free(S->aj); free(S->aw); free(S->an); free(S->acap); free(S->scl); free(S->bscl); free(S->cnt);
     for (int i = 0; i < S->n; i++) free(S->sl[i]);
     free(S->sl); free(S->sln); free(S->slcap); free(S->spos); free(S->sst);
-    free(S->choff); free(S->ch); free(S->pk); free(S->pc); free(S->sc);
+    free(S->choff); free(S->ch); free(S->pk); free(S->pc); free(S->sc); free(S->hk); free(S->hv); free(S->qj); free(S->hd);
     tc_free(&S->c); free(S);
 }
 
