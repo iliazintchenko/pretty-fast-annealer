@@ -3146,10 +3146,10 @@ def _level_scale(problem, rng, samples=1 << 16):
 def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
     """x annealed from beta beta_from to LEVEL_TO times scale(problem, rng) (the level's scale, or a random state's),
     geometric over slices of LEVEL_SWEEPS sweeps, within the budget; the halves' lowest states folded into x. until > 0,
-    a process CPU time: no slice after the first begins past it. Returns the state."""
+    a process CPU time: no slice begins past it. Returns the state."""
     n = problem.n
     slices = budget // (LEVEL_SWEEPS * n)
-    if slices < 2:
+    if slices < 2 or until and time.process_time() >= until:
         return x
     betas = scale(problem, rng) * beta_from * (LEVEL_TO / beta_from) ** (np.arange(slices + 1) / slices)
     walk = problem.walk(x, rng, LEVEL_SWEEPS)
@@ -3174,10 +3174,11 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     sizes. The cycles are independent; each cycle's state is folded into the best. With regions, the cycles take all but
     REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). until > 0, a
     process CPU time: a cycle begins only while half of one more at the cycles' mean CPU ends within the cycles' share
-    of the time to it (all of it without regions), and the regions run to it. greedy: _coarse's, by default where more
-    than two values are held and LEVEL_GREEDY variables a value or more. alt: a second form of the problem and the way
-    back from its states (_unlinked): the first four cycles alternate the forms (on the second: its pairing apart, its
-    flows' regions scaled by the slack's free variables alone), later cycles take the form whose cycles ended lower.
+    of the time to it (all of it without regions), no level is coarsened, bisected, refined or exchanged past it (the
+    counts then met directly, _balanced), and the regions run to it. greedy: _coarse's, by default where more than two
+    values are held and LEVEL_GREEDY variables a value or more. alt: a second form of the problem and the way back from
+    its states (_unlinked): the first four cycles alternate the forms (on the second: its pairing apart, its flows'
+    regions scaled by the slack's free variables alone), later cycles take the form whose cycles ended lower.
     Returns the best state."""
     top, regions = regions, regions and REGION_SHARE > 0
     work = int(budget * (1.0 - REGION_SHARE)) if regions else budget
@@ -3205,14 +3206,14 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         f = done % len(forms) if done < 2 * len(forms) else int(np.argmin(lows))
         form, root = forms[f], roots[f]
         levels, maps = [root], []
-        while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor:
+        while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor and not (end and end()):
             coarse, pairs, singles, values = _coarse(levels[-1], rng, greedy=greedy, apart=f > 0,
                                                      rate=rated and len(levels) == 1)
             levels.append(coarse)
             maps.append((pairs, singles, values))
         x = _solve(levels[-1], first, rng, end=end)
-        if LEVEL_POOL and top:
-            y = _bisected(levels[-1], rng)
+        if LEVEL_POOL and top and not (end and end()):
+            y = _bisected(levels[-1], rng, until)
             if y is not None and levels[-1].fields_of(y)[1] < levels[-1].fields_of(x)[1]:
                 x = y
         total = float(sum(p.n for p in levels[:-1]))
@@ -3227,11 +3228,11 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
             if LEVEL_FLOW and top and root is not form:
                 x = _flowed(p, x, rng, until, shares[f])
             if LEVEL_RING and root is form:   # with slack, single moves are made already
-                x = _cycled_seq(p, x) if LEVEL_RING == 2 else _cycled(p, x)
+                x = _cycled_seq(p, x, until) if LEVEL_RING == 2 else _cycled(p, x)
         if len(x) != form.n:   # back to the counts, then cyclic exchanges
-            x = _balanced(form, x[:form.n])
+            x = _balanced(form, x[:form.n], until)
             if LEVEL_RING:
-                x = _cycled_seq(form, x) if LEVEL_RING == 2 else _cycled(form, x)
+                x = _cycled_seq(form, x, until) if LEVEL_RING == 2 else _cycled(form, x)
         if f:
             x = alt[1](x)
         lows[f] = min(lows[f], problem.fields_of(x)[1])
@@ -3240,18 +3241,18 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         else:
             best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
             if LEVEL_RING:
-                best = _cycled_seq(problem, best) if LEVEL_RING == 2 else _cycled(problem, best)
+                best = _cycled_seq(problem, best, until) if LEVEL_RING == 2 else _cycled(problem, best)
     if regions:
         pace = (time.process_time() - begun, cycles * cycle)   # the cycles' CPU and steps
         best = _regioned(problem, best, budget - cycles * cycle, rng, until, pace, greedy)
     return best
 
 
-def _bisected(problem, rng):
+def _bisected(problem, rng, until=0.0):
     """A state of the problem by hypart()'s initial partitioning on its couplings as 2-pin nets: recursive bisection,
     each the best of LEVEL_POOL rounds of KaHyPar's flat starts refined by 2-way FM, then the cold move at q; the blocks given to
-    the values by size, then brought to the counts (_balanced). None when the couplings repel or the values held are
-    not a power of two up to 64."""
+    the values by size, then brought to the counts (_balanced). until > 0, a process CPU time: no round begins past it
+    but a bisection's first. None when the couplings repel or the values held are not a power of two up to 64."""
     row, col, data = _entries(problem.A)
     up = row < col
     r, c, w = row[up], col[up], data[up]
@@ -3267,12 +3268,13 @@ def _bisected(problem, rng):
     h = _lib.pfa_hp_new(n, m, eptr, pins, np.ones(n, dtype=np.int64), ew, k, lmax, lmax, seed,
                         HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, 1, HP_PAIR, n)
     _lib.pfa_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA), int(HP_ROUNDS), int(LEVEL_POOL), -(-n // k))
+    _lib.pfa_hp_deadline(h, until, 1)
     x = np.empty(n, dtype=np.int32)
     _lib.pfa_hp_initial(h, x)
     _lib.pfa_hp_free(h)
     value = np.empty(k, dtype=np.int32)
     value[np.argsort(-np.bincount(x, minlength=k), kind="stable")] = held[np.argsort(-problem.counts[held], kind="stable")]
-    return _balanced(problem, value[x])
+    return _balanced(problem, value[x], until)
 
 
 def _flowed(problem, x, rng, until=0.0, share=1.0):
@@ -3282,6 +3284,8 @@ def _flowed(problem, x, rng, until=0.0, share=1.0):
     most its count; the free ones then even the counts. Kept when its energy is no higher. until > 0, a process CPU
     time: no pair's flow runs past it. share: of the free variables, the share the regions' scale counts. Returns the
     state."""
+    if until and time.process_time() >= until:
+        return x
     row, col, data = _entries(problem.A)
     up = row < col
     r, c, w = row[up], col[up], data[up]
@@ -3324,9 +3328,11 @@ def _regioned(problem, x, budget, rng, until=0.0, pace=(0.0, 1), greedy=False):
     the cuts among them (breadth first) solved by levels on REGION_STEPS steps a variable, the others fixed into the
     fields, the region's counts kept. The solve's state is spliced into x when its energy is no higher. until > 0, a
     process CPU time: a region's steps are cut to what the CPU left buys at the regions' mean CPU a step (before the
-    first, pace: the cycles' CPU and steps), and none begins under one cycle of its levels; greedy: the levels'
-    pairing (_coarse). Returns the state."""
+    first, pace: the cycles' CPU and steps), and none begins under one cycle of its levels or past it; greedy: the
+    levels' pairing (_coarse). Returns the state."""
     from scipy.sparse import csr_matrix
+    if until and time.process_time() >= until:
+        return x
     A = csr_matrix(problem.A)
     W = abs(A)   # the coupling weights: values are drawn and regions grown by them
     q, T = problem.q, problem.table
@@ -3406,11 +3412,12 @@ def _slacked(problem, share):
     return _Swap(A, problem.table, F, counts + more, problem.lam, problem.tabu_tenure)
 
 
-def _balanced(problem, x):
+def _balanced(problem, x, until=0.0):
     """x brought to the problem's counts by paths of single moves: while a value holds more than its count, the
     cheapest path (Bellman-Ford over the q x q gains of each pair of values' best single move, read from the fields)
-    from a value over its count to one under it is made, one variable leaving each value on it for the next.
-    Returns the state."""
+    from a value over its count to one under it is made, one variable leaving each value on it for the next. until > 0,
+    a process CPU time: past it each value over its count gives its excess directly, to each value under its count in
+    turn its variables of the least rise there. Returns the state."""
     n, q = problem.n, problem.q
     R = _Ring(problem, x)
     rows = np.arange(n)
@@ -3418,6 +3425,17 @@ def _balanced(problem, x):
         have = np.bincount(R.x, minlength=q)
         over, under = have > problem.counts, have < problem.counts
         if not over.any():
+            break
+        if until and time.process_time() >= until:
+            for a in np.flatnonzero(over):
+                for b in np.flatnonzero(under):
+                    k = min(have[a] - problem.counts[a], problem.counts[b] - have[b])
+                    if k > 0:
+                        idx = np.flatnonzero(R.x == a)
+                        for v in idx[np.argsort(R.F[idx, b] - R.F[idx, a], kind="stable")[:k]].tolist():
+                            R.move(v, b)
+                        have[a] -= k
+                        have[b] += k
             break
         G = R.F - R.F[rows, R.x][:, None]
         G[rows, R.x] = np.inf
@@ -3470,6 +3488,8 @@ def _mended(problem, x, until=0.0):
     none is kept. until > 0, a process CPU time: no fragment is tried past it. Returns the state."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import connected_components
+    if until and time.process_time() >= until:
+        return x
     A = csr_matrix(problem.A, copy=True)   # its own index arrays: eliminate_zeros() below compacts them in place
     A.data = np.where(A.data > 0, A.data, 0.0)
     A.eliminate_zeros()
@@ -3668,13 +3688,12 @@ class _Ring:
         RING_STOP moves after its best, or at RING_CAP. Returns (best gain with one variable more at b, its moves;
         best gain with the counts unchanged, its moves), the moves as (variable, value) pairs."""
         x, F, ptr, col = self.x, self.F, self.ptr, self.col
-        heaps = {a: [], b: []}             # by the value the variable is at: (-gain to the other, v)
-        for v in starts:
-            s = int(x[v])
-            o = b if s == a else a
-            heaps[s].append((float(F[v, o] - F[v, s]), int(v)))
-        heapq.heapify(heaps[a])
-        heapq.heapify(heaps[b])
+        at = x[starts] == a
+        g = np.where(at, F[starts, b] - F[starts, a], F[starts, a] - F[starts, b])
+        heaps = {}                         # by the value the variable is at: (-gain to the other, v), sorted (a heap)
+        for s, m in ((a, at), (b, ~at)):
+            o = np.lexsort((starts[m], g[m]))
+            heaps[s] = list(zip(g[m][o].tolist(), starts[m][o].tolist()))
         moved, done, total = set(), [], 0.0
         best1, best0, since = (np.inf, 0), (0.0, 0), 0
         side = a
@@ -3712,11 +3731,11 @@ class _Ring:
         return (best1[0], seq[:best1[1]]), (best0[0], seq[:best0[1]])
 
 
-def _pair_gains(R, row):
+def _pair_gains(R, row, until=0.0):
     """For each ordered pair of values (a, b) next to each other, a local search between them (_Ring.pair_run) from
     R's state: W[a, b] the best gain of a run of moves leaving one variable more at b (inf where none), seqs[a, b] its
     moves. The first run found that keeps the counts and lowers the energy is made at once and the search stops.
-    Returns (W, seqs, whether a run was made)."""
+    until > 0, a process CPU time: no pair is searched past it. Returns (W, seqs, whether a run was made)."""
     q, xs, col = R.q, R.x, R.col
     cross = xs[row] != xs[col]
     r, c = row[cross], col[cross]
@@ -3730,6 +3749,8 @@ def _pair_gains(R, row):
             starts = np.unique(np.concatenate((r[cuts[a * q + b]:cuts[a * q + b + 1]], r[cuts[b * q + a]:cuts[b * q + a + 1]])))
             if len(starts) == 0:
                 continue
+            if until and time.process_time() >= until:
+                return W, seqs, False
             (g1, s1), (g0, s0) = R.pair_run(a, b, starts)
             if g0 < -1e-9 * max(1.0, abs(R.energy)):   # the counts kept: made now
                 for v, t in s0:
@@ -3757,17 +3778,21 @@ def _runs_made(R, path, seqs):
     return True
 
 
-def _cycled_seq(problem, x):
+def _cycled_seq(problem, x, until=0.0):
     """x lowered by cyclic exchanges of runs: the pairs' local searches (_pair_gains) make a run that keeps the counts
     and lowers the energy at once; otherwise the most negative cycle of the q x q gains (_ring_search) is made run by
     run (_runs_made), and rolled back unless it lowers the energy (its edges then barred until the next success).
-    Ends when nothing lowers the energy. Returns the state."""
+    Ends when nothing lowers the energy, or past until > 0 (a process CPU time). Returns the state."""
+    if until and time.process_time() >= until:
+        return x
     R = _Ring(problem, x)
     row = np.repeat(np.arange(problem.n), np.diff(R.ptr))
     for _ in range(problem.n):
-        W, seqs, made = _pair_gains(R, row)
+        W, seqs, made = _pair_gains(R, row, until)
         if made:
             continue
+        if until and time.process_time() >= until:
+            break
         while True:
             cyc = _ring_search(W, RING_LONGEST)
             if cyc is None:
@@ -5849,7 +5874,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
 IRP_PHASE = 20000   # irp(): the outer search's moves between two route polishes of its best
 IRP_DAY = 20        # irp(): route()'s restarts per day in a polish
 IRP_WORK = 100      # irp(): a restart's work in outer moves
-IRP_LP = 100        # irp(): moves between two reads of a state over the capacity by the linear program
+IRP_LP = 100        # irp(): moves between two clock reads, and reads of a state over the capacity by the linear program
 IRP_TEMPS = (0.05, 0.2, 0.5)   # irp(): the walk's first temperature in turn by phase, times the mean distance
                                # from the supplier
 IRP_GROUP = 0.02    # irp(): the share of moves that open a day to a customer and its nearest, IRP_GROUP_SIZE in all
@@ -5886,6 +5911,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     t0 = time.process_time()
     _check_budget(num_steps, seed, cpu_limit)
     from scipy.optimize import linprog
+    from scipy.sparse import csr_matrix
     pts = np.ascontiguousarray(points, dtype=np.float64)
     n, H, K, Q = len(pts), int(days), int(vehicles), float(capacity)
     r, I0, U, h = (np.asarray(a, dtype=np.float64) for a in (demands, start, maximum, holding))
@@ -6020,32 +6046,23 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         vis = [(i, t) for t in range(H) for rt in R[t] for i in rt]
         col = {v: j for j, v in enumerate(vis)}
         c = np.array([wt[t] * (h[i] - h[0]) for i, t in vis])
-        A, b = [], []
+        rows, cols, vals, b = [], [], [], []   # the constraints' entries and each row's bound
+
+        def row(js, v, rhs):
+            rows.extend([len(b)] * len(js)); cols.extend(js); vals.extend([v] * len(js)); b.append(rhs)
         for i in range(1, n):
             for t in range(H):
-                row = np.zeros(len(vis))   # inventory at day t's end at least zero: -sum q <= start - (t+1) r
-                for s in range(t + 1):
-                    if (i, s) in col:
-                        row[col[i, s]] = -1
-                A.append(row); b.append(I0[i] - (t + 1) * r[i])
+                js = [col[i, s] for s in range(t + 1) if (i, s) in col]
+                row(js, -1.0, I0[i] - (t + 1) * r[i])   # inventory at day t's end >= 0: -sum q <= start - (t+1) r
                 if (i, t) in col:   # before day t's delivery plus it at most the maximum
-                    row = np.zeros(len(vis))
-                    for s in range(t + 1):
-                        if (i, s) in col:
-                            row[col[i, s]] = 1
-                    A.append(row); b.append(U[i] - I0[i] + t * r[i])
+                    row(js, 1.0, U[i] - I0[i] + t * r[i])
         for t in range(H):
             for rt in R[t]:
                 if rt:
-                    row = np.zeros(len(vis))
-                    row[[col[i, t] for i in rt]] = 1
-                    A.append(row); b.append(Q)
-            row = np.zeros(len(vis))
-            for (i, s), j in col.items():
-                if s <= t:
-                    row[j] = 1
-            A.append(row); b.append(supply[t])
-        lp = linprog(c, A_ub=np.array(A), b_ub=np.array(b), bounds=(0, None), method="highs")
+                    row([col[i, t] for i in rt], 1.0, Q)
+            row([j for (i, s), j in col.items() if s <= t], 1.0, supply[t])
+        A = csr_matrix((vals, (rows, cols)), shape=(len(b), len(vis)))
+        lp = linprog(c, A_ub=A, b_ub=np.array(b), bounds=(0, None), method="highs")
         if lp.status != 0:
             return None
         out = [[[(i, float(lp.x[col[i, t]])) for i in rt if lp.x[col[i, t]] > 1e-9] for rt in R[t]] for t in range(H)]
@@ -6212,11 +6229,11 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                 feas_n += 1
                 if cost < best[0] - 1e-9:
                     best[:] = [cost, list(mask), [[list(rt) for rt in Rt] for Rt in R]]
-            if s % 500 == 499:   # the penalty steered towards half the states feasible; the clock read
+            if s % 500 == 499:   # the penalty steered towards half the states feasible
                 a = a * 1.2 if feas_n < 250 else a / 1.2
                 feas_n = 0
-                if cpu_limit > 0 and time.process_time() - t0 >= cpu_limit:
-                    break
+            if cpu_limit > 0 and s % IRP_LP == 0 and time.process_time() - t0 >= cpu_limit:   # the clock read
+                break
         alpha[0] = a
         spent[0] += s + 1
         if cand[1] is not None and left():   # the phase's cheapest state over the capacity, its days within the
@@ -11826,6 +11843,7 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     ends once the penalty reaches it. Returns (penalty, period, room) per exam, the penalty recomputed. books, a dict
     when given, gets "spent", "log", "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
     """
+    t0 = time.process_time()
     E = len(students)
     dur = np.ascontiguousarray(durations, dtype=np.int32)
     pday = np.ascontiguousarray(period_days, dtype=np.int32)
@@ -11844,18 +11862,12 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     ex_of = np.repeat(np.arange(E), size)
     st = np.concatenate(studs) if E else np.zeros(0, np.int64)
     o = np.lexsort((ex_of, st)); st, ex_of = st[o], ex_of[o]
-    bounds = np.flatnonzero(np.diff(st)) + 1
-    us, vs = [], []
-    for grp in np.split(ex_of, bounds):
-        if grp.size > 1:
-            a, b = np.triu_indices(grp.size, 1)
-            us.append(grp[a]); vs.append(grp[b])
-    if us:
-        key = np.concatenate(us).astype(np.int64) * E + np.concatenate(vs)
-        key, cnt = np.unique(key, return_counts=True)
-        u, v = key // E, key % E
-    else:
-        u = v = cnt = np.zeros(0, np.int64)
+    ends = np.concatenate((np.flatnonzero(np.diff(st)) + 1, [st.size]))
+    later = np.repeat(ends, np.diff(ends, prepend=0)) - np.arange(st.size) - 1   # the later exams of its student
+    first = np.repeat(np.arange(st.size), later)
+    second = first + 1 + np.arange(first.size) - np.repeat(np.cumsum(later) - later, later)
+    key, cnt = np.unique(ex_of[first] * np.int64(E) + ex_of[second], return_counts=True)
+    u, v = key // E, key % E
     uu, vv, ww = np.concatenate((u, v)), np.concatenate((v, u)), np.concatenate((cnt, cnt))
     o = np.argsort(uu, kind="stable")
     adj_off = np.ascontiguousarray(np.concatenate(([0], np.cumsum(np.bincount(uu, minlength=E)))), dtype=np.int32)
@@ -11904,7 +11916,6 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
             g_of, g_off, g_mem, excl, large, w)
     goal = 0 if target is None else int(target)
     horizon = min(int(num_steps), int(cpu_limit * EX_UNIT)) if cpu_limit > 0 else int(num_steps)
-    t0 = time.process_time()
     hs, owns = [], []
 
     _lib.pfa_ex_weigh(int(EX_WEIGH))
