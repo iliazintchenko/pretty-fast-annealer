@@ -2965,6 +2965,7 @@ LEVEL_POOL = 128     # a cycle's coarsest is also partitioned by _bisected with 
 LEVEL_FLOW = 2       # each level's refined state of a cycle then gets at most this many rounds of minimum-cut flows on its pairs of values (_flowed); 0: not
 LEVEL_ALPHA = 32.0   # a flow region's first scale: each side up to its value's free variables and alpha - 1 times their mean count more
 LEVEL_GREEDY = 1380  # on problems of more than two values held, this many variables a value or more: the pairing's attraction stage is a global greedy matching
+LEVEL_RATE = 1       # 1: on dense problems (LEVEL_DENSE) of more than two values held a cycle's first coarsening rates a pair's attraction inner/outer, the coupling over the two variables' coupling weights less it; 0: the coupling
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -3015,18 +3016,22 @@ def _cut_table(table):
     return q > 1 and np.all(off == off[0]) and np.all(np.diag(table) == table[0, 0]) and off[0] > table[0, 0]
 
 
-def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False):
+def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False, rate=False):
     """Every variable paired with one other but for len(odd) singles: first each variable, in random order, with
     the free neighbour it attracts most (coupling times bar, ties at random; greedy: each two free variables in the
     order of their attraction, the most first, a global greedy matching); then each free one by an augmenting
     path of attracting couplings, at most LEVEL_DEPTH exchanges long, each pair on it giving up its member to the
     variable before it; then with the nearest free variable over any coupling; then the rest at random (apart: those
-    with couplings among themselves, those without among themselves). The singles
+    with couplings among themselves, those without among themselves). rate: the attraction divided by the two
+    variables' coupling weights less their own coupling (inner/outer). The singles
     are the free variables of least weight. With x, a state, only variables at the same value in x are paired, and
     the single for value v is at v in x. Returns (pairs, an m x 2 array; singles, in the order of odd)."""
     row, col, data = _entries(A)
     ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n)))).astype(np.int64)
     key = data * bar * (1.0 + 1e-9 * rng.random(len(data)))
+    if rate:
+        out = np.bincount(row, weights=np.abs(data), minlength=n)
+        key = key / (out[row] + out[col] - np.abs(data))
     if x is not None:
         key = np.where(x[row] == x[col], key, 0.0)
     key = np.ascontiguousarray(key, dtype=np.float64)
@@ -3073,8 +3078,8 @@ def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False):
     return np.stack([a, mate[a]], axis=1), np.array([singles[v] for v in odd.tolist()], dtype=np.int64)
 
 
-def _coarse(problem, rng, x=None, greedy=False, apart=False):
-    """The problem with each pair of _pairing() (with x: pairs at the same value in x; greedy: its global greedy stage) one variable at the pair's
+def _coarse(problem, rng, x=None, greedy=False, apart=False, rate=False):
+    """The problem with each pair of _pairing() (with x: pairs at the same value in x; greedy: its global greedy stage; rate: its inner/outer attraction) one variable at the pair's
     value, and the singles fixed: one at each value of odd count. Its couplings are the sums over the pairs' members; a pair's own coupling and its couplings
     to the singles go into its fields, so a coarse state's energy is that of the state it projects to, up to a
     constant. Returns (the coarse problem, pairs, singles, their values)."""
@@ -3082,7 +3087,7 @@ def _coarse(problem, rng, x=None, greedy=False, apart=False):
     odd = np.flatnonzero(problem.counts % 2)
     off = ~np.eye(q, dtype=bool)
     bar = float(problem.kappa[off].mean()) if q > 1 else 0.0   # attraction of a pair: coupling times the mean exchange table
-    pairs, singles = _pairing(A, n, bar, problem.weight, odd, rng, x, greedy, apart)
+    pairs, singles = _pairing(A, n, bar, problem.weight, odd, rng, x, greedy, apart, rate)
     a, b = pairs[:, 0], pairs[:, 1]
     Ac = _sub(A, a, a) + _sub(A, a, b) + _sub(A, b, a) + _sub(A, b, b)
     inner = np.asarray(A[a, b]).ravel()
@@ -3139,7 +3144,8 @@ def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
 
 def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
-    until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
+    (with regions, on a dense problem of more than two values held, the first coarsening by inner/outer attraction,
+    LEVEL_RATE) until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
     (_solve) on LEVEL_SHARE of the cycle's budget (with regions, _bisected's state when lower), then level by level
     projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
@@ -3163,8 +3169,9 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     shares = [1.0] + [(r.n - problem.n) / np.count_nonzero(np.diff(r.A.indptr) == 0) for r in roots[1:]]   # the slack's share of the free variables
     dense = top and _count(problem.A) >= LEVEL_DENSE * problem.n
     floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
+    held = np.count_nonzero(problem.counts)
+    rated = bool(LEVEL_RATE) and dense and held > 2
     if greedy is None:
-        held = np.count_nonzero(problem.counts)
         greedy = held > 2 and problem.n >= LEVEL_GREEDY * held
     begun = time.process_time()
     stop = begun + (until - begun) * (1.0 - REGION_SHARE if regions else 1.0)
@@ -3177,7 +3184,8 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         form, root = forms[f], roots[f]
         levels, maps = [root], []
         while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor:
-            coarse, pairs, singles, values = _coarse(levels[-1], rng, greedy=greedy, apart=f > 0)
+            coarse, pairs, singles, values = _coarse(levels[-1], rng, greedy=greedy, apart=f > 0,
+                                                     rate=rated and len(levels) == 1)
             levels.append(coarse)
             maps.append((pairs, singles, values))
         x = _solve(levels[-1], first, rng, end=end)
