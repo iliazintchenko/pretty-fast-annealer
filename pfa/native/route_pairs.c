@@ -29,7 +29,8 @@ typedef struct { int net, mx; } LSeg;   // a load segment: its net load, its hig
 static inline LSeg lg_join(LSeg A, LSeg B) { const int t = A.net + B.mx; return (LSeg){A.net + B.net, A.mx > t ? A.mx : t}; }
 static inline LSeg lg_c(int d) { return (LSeg){d, d > 0 ? d : 0}; }
 
-typedef struct { int *seq, len, stamp, ex, *open; double dist, warp, cost, *dpre, *dsuf; Seg *fw, *bw; LSeg *lf, *lb; } PRoute;
+// a route; leg[i]: the arc into index i (from the depot at 0, to it at len)
+typedef struct { int *seq, len, stamp, ex, *open; double dist, warp, cost, *dpre, *dsuf, *leg; Seg *fw, *bw; LSeg *lf, *lb; } PRoute;
 typedef struct {
     int nc, m, K, Q;
     const double *D, *tw;    // (nc + 1)^2 distances, (nc + 1) x 3 windows, the depot at 0, customers 1 .. nc
@@ -43,6 +44,7 @@ typedef struct {
     int *pc, low;            // ejection search: per customer the times its pair found no feasible place; the least stack it reached
     unsigned char *cf; int *cc;   // route minimisation: 1 for two pickups whose pairs fit no route together; per route its pickups in conflict with the pair popped
     long moves, *work;       // work: places priced and customers summarised, the clock of route minimisation's share
+    double tol, dtol, *qw;   // tol, dtol: above the rounding of any time warp and of three arcs' sum; qw: pr_ins_'s scratch
 } PS;
 
 static inline double pr_d(const PS *S, int i, int j) { return S->D[(long)i * (S->nc + 1) + j]; }
@@ -51,75 +53,104 @@ static inline int pr_exc(const PS *S, int mx) { return mx > S->Q ? mx - S->Q : 0
 
 static void pr_alloc(PRoute *R, int nc) {
     R->seq = malloc(sizeof(int) * (nc + 2)); R->open = malloc(sizeof(int) * (nc + 3));
-    R->dpre = malloc(sizeof(double) * (nc + 3)); R->dsuf = malloc(sizeof(double) * (nc + 3));
+    R->dpre = malloc(sizeof(double) * (nc + 3)); R->dsuf = malloc(sizeof(double) * (nc + 3)); R->leg = malloc(sizeof(double) * (nc + 3));
     R->fw = malloc(sizeof(Seg) * (nc + 3)); R->bw = malloc(sizeof(Seg) * (nc + 3));
     R->lf = malloc(sizeof(LSeg) * (nc + 3)); R->lb = malloc(sizeof(LSeg) * (nc + 3)); R->len = 0;
 }
-static void pr_free(PRoute *R) { free(R->seq); free(R->open); free(R->dpre); free(R->dsuf); free(R->fw); free(R->bw); free(R->lf); free(R->lb); }
+static void pr_free(PRoute *R) { free(R->seq); free(R->open); free(R->dpre); free(R->dsuf); free(R->leg); free(R->fw); free(R->bw); free(R->lf); free(R->lb); }
 
-// the summaries of R from its sequence; r >= 0 a route of S (its customers' places noted), -1 scratch
-static void pr_update(PS *S, PRoute *R, int r) {
+// the summaries of R from its sequence, those of its first f customers forward and of those from index g on backward
+// already made; r >= 0 a route of S (its customers' places noted from f on), -1 scratch
+static void pr_sum(PS *S, PRoute *R, int r, int f, int g) {
     const int L = R->len;
-    R->fw[0] = R->bw[L] = pr_seg(S, 0); R->lf[0] = R->lb[L] = (LSeg){0, 0}; R->dpre[0] = 0.0; R->open[0] = 0;
-    for (int i = 0; i < L; i++) {
+    if (!f) { R->fw[0] = pr_seg(S, 0); R->lf[0] = (LSeg){0, 0}; R->dpre[0] = 0.0; R->open[0] = 0; }
+    if (g == L) { R->bw[L] = pr_seg(S, 0); R->lb[L] = (LSeg){0, 0}; R->dsuf[L] = 0.0; }
+    for (int i = f; i < L; i++) {
         const int c = R->seq[i], a = i ? R->seq[i - 1] : 0;
-        R->fw[i + 1] = sg_join(R->fw[i], pr_seg(S, c), pr_d(S, a, c));
+        R->leg[i] = pr_d(S, a, c);
+        R->fw[i + 1] = sg_join(R->fw[i], pr_seg(S, c), R->leg[i]);
         R->lf[i + 1] = lg_join(R->lf[i], lg_c(S->dem[c]));
-        R->dpre[i + 1] = R->dpre[i] + pr_d(S, a, c);
+        R->dpre[i + 1] = R->dpre[i] + R->leg[i];
         R->open[i + 1] = R->open[i] + (S->sib[c] > 0 ? 1 : -1);
         if (r >= 0) { S->rof[c] = r; S->pof[c] = i; }
     }
-    R->dsuf[L] = 0.0;
-    for (int i = L - 1; i >= 0; i--) {
+    for (int i = g - 1; i >= 0; i--) {
         const int c = R->seq[i], b = i + 1 < L ? R->seq[i + 1] : 0;
         R->bw[i] = sg_join(pr_seg(S, c), R->bw[i + 1], pr_d(S, c, b));
         R->lb[i] = lg_join(lg_c(S->dem[c]), R->lb[i + 1]);
         R->dsuf[i] = R->dsuf[i + 1] + pr_d(S, c, b);
     }
-    R->dist = L ? R->dpre[L] + pr_d(S, R->seq[L - 1], 0) : 0.0;
-    R->warp = L ? sg_join(R->fw[L], R->bw[L], pr_d(S, R->seq[L - 1], 0)).warp : 0.0;
+    R->leg[L] = pr_d(S, L ? R->seq[L - 1] : 0, 0);
+    R->dist = L ? R->dpre[L] + R->leg[L] : 0.0;
+    R->warp = L ? sg_join(R->fw[L], R->bw[L], R->leg[L]).warp : 0.0;
     R->ex = pr_exc(S, R->lf[L].mx);
     R->cost = R->dist + S->lam * R->ex + S->mu * R->warp;
     R->stamp = ++S->clock;
     *S->work += L;
 }
+static void pr_update(PS *S, PRoute *R, int r) { pr_sum(S, R, r, 0, R->len); }
 
 // The least change of R's penalised cost by the pair (p, d) put in it, p before index i and d before index j >= i,
 // into *bi, *bj; a change at or above `best` is not looked for (INFINITY returned, *bi -1, when none is below it).
-// With rnd, a place drawn uniformly among those below `best` instead, and its change.
+// With rnd, a place drawn uniformly among those below `best` instead, and its change. Putting a customer in never
+// shortens a route nor lowers its time warp (triangle inequality), so a place's time warp is at least that of R with
+// p alone at i (zw) and with d alone at j (qw[j], made at the first need), less S->tol for the rounding, and at least
+// the walked stretch's; a place is summarised only if its change at that bound is below `best`, and none of p at i
+// when p's own length and time warp there reach it. Distances from p's and d's rows (symmetric to the bit).
 static inline double pr_ins_(const PS *S, const PRoute *R, int p, int d, double best, int *bi, int *bj, uint64_t *rnd) {
-    const int L = R->len;
+    const int L = R->len, *sq = R->seq;
     *bi = -1;
+    const double *Dp = S->D + (long)p * (S->nc + 1), *Dd = S->D + (long)d * (S->nc + 1), *leg = R->leg;
     const Seg sp = pr_seg(S, p), sd = pr_seg(S, d);
     const LSeg lp = lg_c(S->dem[p]), ld = lg_c(S->dem[d]);
-    const double lam = S->lam, mu = S->mu, base = -S->lam * R->ex - S->mu * R->warp;
+    const double lam = S->lam, mu = S->mu, base = -S->lam * R->ex - S->mu * R->warp, dpd = Dp[d], tol = S->tol;
+    double *qw = S->qw;
     long w = 0, nf = 0;
+    int qd = 0;
     double got = INFINITY;
     for (int i = 0; i <= L; i++) {
         w++;
-        const int a = i ? R->seq[i - 1] : 0, b = i < L ? R->seq[i] : 0;
-        const double dab = pr_d(S, a, b), dap = pr_d(S, a, p), dp = dap + pr_d(S, p, b) - dab;
+        const int a = i ? sq[i - 1] : 0, b = i < L ? sq[i] : 0;
+        const double dab = leg[i], dap = Dp[a], dp = dap + Dp[b] - dab;
         if (dp + base >= best) continue;   // the delivery adds no length, and no penalty falls by an insertion
         const Seg T = sg_join(R->fw[i], sp, dap);
         if (mu * T.warp + base >= best) break;   // the time warp up to p only grows with i (triangle inequality)
         const LSeg LT = lg_join(R->lf[i], lp);
-        {   // d right after p
-            const double dpd = pr_d(S, p, d), ddb = pr_d(S, d, b);
-            const Seg X = sg_join(sg_join(T, sd, dpd), R->bw[i], ddb);
-            const LSeg LX = lg_join(lg_join(LT, ld), R->lb[i]);
-            const double g = dap + dpd + ddb - dab + lam * pr_exc(S, LX.mx) + mu * X.warp + base;
-            if (g < best) { if (!rnd) { best = g; *bi = i; *bj = i; } else if (!rng_mod(rnd, ++nf)) { got = g; *bi = i; *bj = i; } }
+        const double zw = fmax(sg_join(T, R->bw[i], Dp[b]).warp - tol, T.warp);
+        Seg M = T; LSeg LM = LT;
+        if (dp - S->dtol + lam * pr_exc(S, LT.mx) + mu * zw + base >= best) {   // no place of p at i: the stretch walked to the stop
+            for (int j = i + 1; j <= L; j++) {
+                const int c = sq[j - 1];
+                M = sg_join(M, pr_seg(S, c), j > i + 1 ? leg[j - 1] : Dp[c]); LM = lg_join(LM, lg_c(S->dem[c])); w++;
+                if (dp + (lam * pr_exc(S, LM.mx) + mu * M.warp + base) >= best) break;
+            }
+            continue;
         }
-        Seg M = T; LSeg LM = LT; int prev = p;
+        if (!qd) {
+            qd = 1;
+            for (int q = 0; q <= L; q++) qw[q] = sg_join(sg_join(R->fw[q], sd, Dd[q ? sq[q - 1] : 0]), R->bw[q], Dd[q < L ? sq[q] : 0]).warp - tol;
+        }
+        {   // d right after p
+            const double ddb = Dd[b], s = dap + dpd + ddb - dab;
+            const LSeg LX = lg_join(lg_join(LT, ld), R->lb[i]);
+            const double lx = lam * pr_exc(S, LX.mx);
+            if (s + lx + mu * fmax(zw, qw[i]) + base < best) {
+                const Seg X = sg_join(sg_join(T, sd, dpd), R->bw[i], ddb);
+                const double g = s + lx + mu * X.warp + base;
+                if (g < best) { if (!rnd) { best = g; *bi = i; *bj = i; } else if (!rng_mod(rnd, ++nf)) { got = g; *bi = i; *bj = i; } }
+            }
+        }
         for (int j = i + 1; j <= L; j++) {   // d before index j: the stretch i .. j - 1 walked after p
-            const int c = R->seq[j - 1], nx = j < L ? R->seq[j] : 0;
-            M = sg_join(M, pr_seg(S, c), pr_d(S, prev, c)); LM = lg_join(LM, lg_c(S->dem[c])); prev = c; w++;
-            const double pen = lam * pr_exc(S, LM.mx) + mu * M.warp + base;
-            if (dp + pen >= best) break;   // what is walked only grows
-            const double dcd = pr_d(S, c, d), ddn = pr_d(S, d, nx);
-            const Seg X = sg_join(sg_join(M, sd, dcd), R->bw[j], ddn);
+            const int c = sq[j - 1], nx = j < L ? sq[j] : 0;
+            M = sg_join(M, pr_seg(S, c), j > i + 1 ? leg[j - 1] : Dp[c]); LM = lg_join(LM, lg_c(S->dem[c])); w++;
+            const double pm = lam * pr_exc(S, LM.mx), wm = mu * M.warp;
+            if (dp + (pm + wm + base) >= best) break;   // what is walked only grows
+            const double dcd = Dd[c], ddn = Dd[nx], s = dp + dcd + ddn - leg[j];
             const LSeg LX = lg_join(lg_join(LM, ld), R->lb[j]);
-            const double g = dp + dcd + ddn - pr_d(S, c, nx) + lam * pr_exc(S, LX.mx) + mu * X.warp + base;
+            const double lx = lam * pr_exc(S, LX.mx);
+            if (s + lx + mu * fmax(fmax(zw, qw[j]), M.warp) + base >= best) continue;
+            const Seg X = sg_join(sg_join(M, sd, dcd), R->bw[j], ddn);
+            const double g = s + lx + mu * X.warp + base;
             if (g < best) { if (!rnd) { best = g; *bi = i; *bj = j; } else if (!rng_mod(rnd, ++nf)) { got = g; *bi = i; *bj = j; } }
         }
     }
@@ -133,20 +164,29 @@ static void pr_put(PRoute *R, int p, int d, int i, int j) {
     memmove(R->seq + j + 1, R->seq + j, sizeof(int) * (R->len - j)); R->seq[j] = d; R->len++;
     memmove(R->seq + i + 1, R->seq + i, sizeof(int) * (R->len - i)); R->seq[i] = p; R->len++;
 }
+// T (its sequence made): R without k customers, the first at index f, the last at l; its summaries before f and
+// after l copied from R's
+static void pr_rest(PS *S, const PRoute *R, int f, int l, int k) {
+    PRoute *T = &S->T;
+    const int L = T->len = R->len - k, g = l + 1 - k;
+    memcpy(T->fw, R->fw, sizeof(Seg) * (f + 1)); memcpy(T->lf, R->lf, sizeof(LSeg) * (f + 1));
+    memcpy(T->dpre, R->dpre, sizeof(double) * (f + 1)); memcpy(T->open, R->open, sizeof(int) * (f + 1)); memcpy(T->leg, R->leg, sizeof(double) * f);
+    memcpy(T->bw + g, R->bw + g + k, sizeof(Seg) * (L - g + 1)); memcpy(T->lb + g, R->lb + g + k, sizeof(LSeg) * (L - g + 1));
+    memcpy(T->dsuf + g, R->dsuf + g + k, sizeof(double) * (L - g + 1));
+    pr_sum(S, T, -1, f, g);
+}
 // T: R without the pair
 static void pr_without(PS *S, const PRoute *R, int p, int d) {
-    int k = 0;
-    for (int q = 0; q < R->len; q++) if (R->seq[q] != p && R->seq[q] != d) S->T.seq[k++] = R->seq[q];
-    S->T.len = k;
-    pr_update(S, &S->T, -1);
+    int k = 0, f = -1, l = 0;
+    for (int q = 0; q < R->len; q++) if (R->seq[q] != p && R->seq[q] != d) S->T.seq[k++] = R->seq[q]; else { if (f < 0) f = q; l = q; }
+    pr_rest(S, R, f, l, R->len - k);
 }
 // T: R without the pairs of pickups a and b
 static void pr_without2(PS *S, const PRoute *R, int a, int b) {
     const int a2 = S->sib[a], b2 = S->sib[b];
-    int k = 0;
-    for (int q = 0; q < R->len; q++) { const int c = R->seq[q]; if (c != a && c != a2 && c != b && c != b2) S->T.seq[k++] = c; }
-    S->T.len = k;
-    pr_update(S, &S->T, -1);
+    int k = 0, f = -1, l = 0;
+    for (int q = 0; q < R->len; q++) { const int c = R->seq[q]; if (c != a && c != a2 && c != b && c != b2) S->T.seq[k++] = c; else { if (f < 0) f = q; l = q; } }
+    pr_rest(S, R, f, l, R->len - k);
 }
 
 static inline double pr_used(const PS *S, const PRoute *R) { return R->cost + (R->len ? S->vc : 0.0); }
@@ -566,6 +606,11 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
     for (int c = 0; c < nc; c++) { dem[c + 1] = demand[c]; sb[c + 1] = sib[c] >= 0 ? sib[c] + 1 : sib[c]; }
     for (int i = 0; i < nc * K; i++) cnn[i] = nn[i] + 1;
     S.dem = dem; S.sib = sb; S.nn = cnn; S.fresh = par[8] > 0; S.vc = par[11];
+    double span = 0.0, dmax = 0.0;   // a bound of any time in a route: the windows, every service and nc + 1 longest arcs
+    for (int c = 0; c <= nc; c++) span = fmax(span, fmax(fabs(tw[3 * c]), fabs(tw[3 * c + 1])));
+    for (int c = 0; c <= nc; c++) span += tw[3 * c + 2];
+    for (long q = 0; q < (long)(nc + 1) * (nc + 1); q++) dmax = fmax(dmax, dist[q]);
+    S.tol = 1e-9 * (span + (nc + 1) * dmax); S.dtol = 1e-9 * dmax; S.qw = malloc(sizeof(double) * (nc + 3));
     S.R = malloc(sizeof(PRoute) * m);
     for (int r = 0; r < m; r++) pr_alloc(&S.R[r], nc);
     pr_alloc(&S.T, nc);
@@ -811,7 +856,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
     st[5] += work;
     for (int r = 0; r < m; r++) pr_free(&S.R[r]);
     pr_free(&S.T);
-    free(S.R); free(S.rof); free(S.pof); free(S.mark); free(S.last); free(S.last2); free(S.buf); free(S.sv1); free(S.sv2); free(S.rc); free(S.rst); free(S.pc);
+    free(S.R); free(S.rof); free(S.pof); free(S.mark); free(S.last); free(S.last2); free(S.buf); free(S.sv1); free(S.sv2); free(S.rc); free(S.rst); free(S.pc); free(S.qw);
     free(dem); free(sb); free(cnn); free(picks); free(ps); free(ord); free(rel); free(out); free(t); free(child); free(used); free(was);
     return improved;
 }
