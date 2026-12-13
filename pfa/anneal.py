@@ -137,6 +137,11 @@ _lib.pfa_labels_kicks.argtypes = [
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
 _lib.pfa_labels_kicks.restype = ctypes.c_long
+_lib.pfa_labels_inner.argtypes = [
+    ctypes.c_int, _i32, _i32, _f64, _i32,  # variables; the couplings as CSR; value of each variable
+    _i32, _i32, _f64,  # the couplings within the values as CSR (written)
+]
+_lib.pfa_labels_inner.restype = ctypes.c_long
 _lib.pfa_labels_coarse.argtypes = [
     ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR
     _i32, ctypes.c_int, _i32, _i32, _f64,  # value of each variable, values; the coarse couplings as CSR (written)
@@ -2635,13 +2640,16 @@ class _Labels:
         self.U, self.q, self.n, self.end = np.ascontiguousarray(U, dtype=np.float64), q, A.shape[0], end
         self.chained = self.U.shape[1] <= 1
         self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 else None
-        self.ptr, self.idx = A.indptr.astype(np.int32), A.indices.astype(np.int32)
+        self.ptr, self.idx = np.asarray(A.indptr, dtype=np.int32), np.asarray(A.indices, dtype=np.int32)
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
-        self.scale = 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
         self.all = q <= LABEL_ALL   # every value a candidate of every move
         self.yields = np.zeros((3, 2))   # (fall, CPU seconds) of kicks' and evolve steps' slices (tail), and of whole
         # cycles from a lane's state (ties), decayed
         self.fell = False   # whether the tail's last slice lowered the energy
+
+    @functools.cached_property
+    def scale(self):
+        return 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
 
     @functools.cached_property
     def ties(self):
@@ -2828,9 +2836,10 @@ class _Labels:
     def split(self, x, rng):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
         couplings between variables at the same value only. Returns the clusters, a value per variable."""
-        keep = np.repeat(x, np.diff(self.ptr)) == x[self.idx]
         from scipy.sparse import csr_matrix
-        inner = csr_matrix((self.w[keep], self.idx[keep], np.r_[0, np.cumsum(keep)][self.ptr]), shape=(self.n, self.n))
+        ptr, idx, w = np.empty(self.n + 1, dtype=np.int32), np.empty(len(self.idx), dtype=np.int32), np.empty(len(self.w))
+        k = _lib.pfa_labels_inner(self.n, self.ptr, self.idx, self.w, x, ptr, idx, w)
+        inner = csr_matrix((w[:k], idx[:k], ptr), shape=(self.n, self.n))
         inner.sum_duplicates()   # rows in index order, as the level's need not be
         inner = _Labels(inner, self.U, self.n, self.end)
         inner.scale, inner.all = self.scale, False   # a cluster takes a coupled cluster's value or an unused one, never another value's

@@ -25,7 +25,22 @@ static inline double lab_dot(const double *a, const double *b, int f) {
 #define LAB_CLOCK (1L << 18)
 #define LAB_EDGES 16   // couplings of a variable ahead whose data is prefetched
 
-typedef struct { long seen; double acc; } lab_acc;   // a value's coupling sum to the variable of step seen
+// a value's coupling sum to the variable of step seen and, with one factor, its factor sum: two records a cache line
+typedef struct { long seen; double acc, sig, pad; } lab_acc;
+
+// A Gumbel draw -log(-log(u)) for u from the 53 random bits z lies between lab_glb and lab_gub at z >> LAB_GSHIFT,
+// its bucket's ends, so a candidate that cannot beat the key draws without its logs, and the stay's key is taken
+// exactly only once a candidate might beat it.
+#define LAB_GBITS 12
+#define LAB_GSHIFT (53 - LAB_GBITS)
+static double lab_glb[1 << LAB_GBITS], lab_gub[1 << LAB_GBITS];
+__attribute__((constructor)) static void lab_gumbel_init(void) {
+    const int k = 1 << LAB_GBITS;
+    for (int j = 0; j < k; j++) {
+        lab_glb[j] = j ? -log(-log((double)j / k)) : -INFINITY;
+        lab_gub[j] = j < k - 1 ? -log(-log((j + 1.0) / k)) : INFINITY;
+    }
+}
 
 // x: n values in 0 .. q - 1 (updated in place); Sig, cnt: per value sums of U and counts (updated in place); E_io: the
 // energy, updated; best, best_io: the lowest state at a sweep's end, or the end, and its energy (sweeps > 0). Returns
@@ -34,13 +49,17 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
                 double *Sig, int *cnt, int sweeps, double b0, double b1, uint64_t seed, int all, long cap,
                 double *E_io, int *best, double *best_io, double cpu_end) {
     uint64_t rng = seed | 1;
-    lab_acc *va = malloc(sizeof(lab_acc) * q);
+    lab_acc *va = aligned_alloc(64, (sizeof(lab_acc) * q + 63) & ~(size_t)63);
     int *list = malloc(sizeof(int) * (all ? q : n + 1));
     int *empty = malloc(sizeof(int) * q), *order = malloc(sizeof(int) * n);
     char *queued = calloc(n, 1);
     double *uu = malloc(sizeof(double) * n);
     int top = 0;
     for (int v = q - 1; v >= 0; v--) { va[v].seen = -1; va[v].acc = 0.0; if (cnt[v] == 0) empty[top++] = v; }
+    // value v's factor sums at S + v * ss: in its record with one factor, else in Sig
+    double *S = Sig;
+    long ss = f;
+    if (f == 1) { for (int v = 0; v < q; v++) va[v].sig = Sig[v]; S = &va[0].sig; ss = sizeof(lab_acc) / sizeof(double); }
     for (int r = 0; r < n; r++) { uu[r] = lab_dot(U + (long)r * f, U + (long)r * f, f); order[r] = r; }
     double E = *E_io, best_E = *best_io;
     long steps = 0, total = sweeps > 0 ? (long)sweeps * n : cap;
@@ -76,10 +95,10 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
             if ((u = LAB_UP(4)) >= 0)
                 for (int e = ptr[u], z = ptr[u + 1] < ptr[u] + LAB_EDGES ? ptr[u + 1] : ptr[u] + LAB_EDGES; e < z; e++) __builtin_prefetch(x + idx[e]);
             if ((u = LAB_UP(2)) >= 0) {
-                __builtin_prefetch(Sig + (long)x[u] * f); __builtin_prefetch(cnt + x[u]);
+                __builtin_prefetch(S + x[u] * ss); __builtin_prefetch(cnt + x[u]);
                 for (int e = ptr[u], z = ptr[u + 1] < ptr[u] + LAB_EDGES ? ptr[u + 1] : ptr[u] + LAB_EDGES; e < z; e++) {
                     const int b = x[idx[e]];
-                    __builtin_prefetch(va + b); __builtin_prefetch(Sig + (long)b * f); __builtin_prefetch(cnt + b);
+                    __builtin_prefetch(va + b); __builtin_prefetch(S + b * ss); __builtin_prefetch(cnt + b);
                 }
             }
         }
@@ -98,28 +117,35 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
             va[b].acc += w[e];
         }
         const double wa = va[a].seen == t ? va[a].acc : 0.0;
-        const double base = -wa - lab_dot(Ur, Sig + (long)a * f, f) + uu[r];
+        const double base = -wa - lab_dot(Ur, S + a * ss, f) + uu[r];
         int pick = a, tied = 1;
         double low = 0.0;   // the stay's dE
-        double key = beta > 0.0 ? -log(-log(((double)(rng_next(&rng) >> 11) + 0.5) * 0x1.0p-53)) : 0.0;
+        const uint64_t zs = beta > 0.0 ? rng_next(&rng) >> 11 : 0;   // the stay's draw
+        double key = beta > 0.0 ? lab_glb[zs >> LAB_GSHIFT] : 0.0;
+        int exact = 0;   // whether key is the stay's key itself (or a candidate's), not its bucket's lower end
 #define LAB_TRY(b, dE) { \
             const double d_ = (dE); \
             if (beta > 0.0) { \
-                const double k_ = -beta * d_ - log(-log(((double)(rng_next(&rng) >> 11) + 0.5) * 0x1.0p-53)); \
-                if (k_ > key) { key = k_; pick = (b); low = d_; } \
+                const uint64_t z_ = rng_next(&rng) >> 11; \
+                const double t_ = -beta * d_, h_ = t_ + lab_gub[z_ >> LAB_GSHIFT] + 1e-6 * (1.0 + fabs(t_)); \
+                if (h_ > key && !exact) { key = -log(-log(((double)zs + 0.5) * 0x1.0p-53)); exact = 1; } \
+                if (h_ > key) { \
+                    const double k_ = t_ - log(-log(((double)z_ + 0.5) * 0x1.0p-53)); \
+                    if (k_ > key) { key = k_; pick = (b); low = d_; } \
+                } \
             } else if (d_ < low - 1e-12) { low = d_; pick = (b); tied = 1; } \
             else if (ties && d_ <= low + 1e-12 && rng_next(&rng) % (uint64_t)++tied == 0) pick = (b); }
         if (all) {
             for (int b = 0; b < q; b++) {
                 if (b == a) continue;
                 const double J = va[b].seen == t ? va[b].acc : 0.0;
-                LAB_TRY(b, J + lab_dot(Ur, Sig + (long)b * f, f) + base)
+                LAB_TRY(b, J + lab_dot(Ur, S + b * ss, f) + base)
             }
         } else {
             for (int i = 0; i < m; i++) {
                 const int b = list[i];
                 if (b == a) continue;
-                LAB_TRY(b, va[b].acc + lab_dot(Ur, Sig + (long)b * f, f) + base)
+                LAB_TRY(b, va[b].acc + lab_dot(Ur, S + b * ss, f) + base)
             }
             if (top > 0 && cnt[a] > 1) LAB_TRY(empty[top - 1], base)
         }
@@ -129,7 +155,7 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
         if (cnt[b] == 0) top--;   // b is the unused value on top
         x[r] = b; cnt[a]--; cnt[b]++;
         if (cnt[a] == 0) empty[top++] = a;
-        double *Sa = Sig + (long)a * f, *Sb = Sig + (long)b * f;
+        double *Sa = S + a * ss, *Sb = S + b * ss;
         for (int i = 0; i < f; i++) { Sa[i] -= Ur[i]; Sb[i] += Ur[i]; }
         E += low;
         if (sweeps == 0)
@@ -139,9 +165,26 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
             }
     }
     if (sweeps > 0 && E < best_E) { best_E = E; __builtin_memcpy(best, x, sizeof(int) * n); }
+    if (f == 1) for (int v = 0; v < q; v++) Sig[v] = va[v].sig;
     *E_io = E; *best_io = best_E;
     free(va); free(list); free(empty); free(order); free(queued); free(uu);
     return steps;
+}
+
+// The couplings of A (CSR) between variables at the same value of x, in A's order, into iptr (n + 1), iidx, iw.
+// Returns the entries.
+long pfa_labels_inner(int n, const int *ptr, const int *idx, const double *w, const int *x, int *iptr, int *iidx, double *iw) {
+    long k = 0;
+    iptr[0] = 0;
+    for (int r = 0; r < n; r++) {
+        const int a = x[r];
+        for (int e = ptr[r], z = ptr[r + 1]; e < z; e++) {
+            if (e + LAB_EDGES < z) __builtin_prefetch(x + idx[e + LAB_EDGES]);
+            if (x[idx[e]] == a) { iidx[k] = idx[e]; iw[k] = w[e]; k++; }
+        }
+        iptr[r + 1] = (int)k;
+    }
+    return k;
 }
 
 // The couplings between the values of x (n variables onto c values), C = P^T A P for P the 0/1 matrix of x, summed in
