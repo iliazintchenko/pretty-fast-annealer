@@ -133,6 +133,74 @@ double pfa_gtsp_kick(int m, const double *x, const double *y, int rm, const int 
     return gtsp_len(m, x, y, rm, t);
 }
 
+// Group g at distance d offered to a list of the c <= K nearest groups (ld, lg: nearest first, ties by the lower group;
+// at[g]: g's slot, -1 when not listed), kept when it comes before the K-th, moved up when listed farther.
+static inline void near_put(int g, double d, int K, int *c, double *ld, int *lg, int *at) {
+    int p = at[g];
+    if (p >= 0) { if (d >= ld[p]) return; }
+    else if (*c == K) {
+        if (d > ld[K - 1] || (d == ld[K - 1] && g > lg[K - 1])) return;
+        at[lg[K - 1]] = -1; p = K - 1;
+    } else p = (*c)++;
+    for (; p > 0 && (ld[p - 1] > d || (ld[p - 1] == d && lg[p - 1] > g)); p--) { ld[p] = ld[p - 1]; lg[p] = lg[p - 1]; at[lg[p]] = p; }
+    ld[p] = d; lg[p] = g; at[g] = p;
+}
+
+// Each point's K nearest groups but its own (K < groups), a group's distance its nearest point's (rounded as tour_dist),
+// nearest first, ties by the lower group: exact, by rings of square grid cells (two points a cell on uniform points)
+// until no point beyond the ring can come before the K-th. grp: each point's group of ng (NULL: each point its own,
+// ng = n); nn: n x K groups; nd: their distances (NULL: not kept).
+void pfa_near_groups(int n, const double *x, const double *y, int rm, const int *grp, int ng, int K, int *nn, double *nd) {
+    double x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
+    for (int i = 1; i < n; i++) { x0 = fmin(x0, x[i]); x1 = fmax(x1, x[i]); y0 = fmin(y0, y[i]); y1 = fmax(y1, y[i]); }
+    const double W = x1 - x0, H = y1 - y0;
+    double h = fmax(sqrt(W * H * 2.0 / n), fmax(W, H) * 2.0 / n);
+    if (!(h > 0.0)) h = 1.0;
+    const double slack = 1e-6 * h + 1e-12 * (fabs(x0) + fabs(y0) + W + H);   // cells found by division: a margin
+    const int GX = (int)(W / h) + 1, GY = (int)(H / h) + 1;
+    int *cell = malloc(sizeof(int) * n), *cs = calloc((size_t)GX * GY + 1, sizeof(int)), *cp = malloc(sizeof(int) * n);
+    for (int i = 0; i < n; i++) {
+        int cx = (int)((x[i] - x0) / h), cy = (int)((y[i] - y0) / h);
+        cx = cx < GX ? cx : GX - 1; cy = cy < GY ? cy : GY - 1;
+        cell[i] = cy * GX + cx; cs[cell[i] + 1]++;
+    }
+    for (long c = 0; c < (long)GX * GY; c++) cs[c + 1] += cs[c];
+    int *fill = malloc(sizeof(int) * GX * GY);
+    memcpy(fill, cs, sizeof(int) * GX * GY);
+    for (int i = 0; i < n; i++) cp[fill[cell[i]]++] = i;
+    int *at = malloc(sizeof(int) * ng), *lg = malloc(sizeof(int) * K);
+    double *ld = malloc(sizeof(double) * K);
+    for (int g = 0; g < ng; g++) at[g] = -1;
+    const int rmax = GX > GY ? GX : GY;
+    for (int a = 0; a < n; a++) {
+        const int ga = grp ? grp[a] : a, cx = cell[a] % GX, cy = cell[a] / GX;
+        int c = 0;
+        for (int r = 0; r <= rmax; r++) {
+            for (int gy = cy - r; gy <= cy + r; gy++) {
+                if (gy < 0 || gy >= GY) continue;
+                const int step = gy == cy - r || gy == cy + r ? 1 : 2 * r;
+                for (int gx = cx - r; gx <= cx + r; gx += step) {
+                    if (gx < 0 || gx >= GX) continue;
+                    for (int q = cs[gy * GX + gx]; q < cs[gy * GX + gx + 1]; q++) {
+                        const int b = cp[q], gb = grp ? grp[b] : b;
+                        if (gb != ga) near_put(gb, tour_dist(x, y, rm, a, b), K, &c, ld, lg, at);
+                    }
+                }
+            }
+            if (c == K) {   // every point beyond ring r is farther than r cells
+                const double s = r * h - slack, bound = rm == 1 ? floor(s + 0.5) : rm == 2 ? ceil(s) : rm == 3 ? floor(s) : s;
+                if (ld[K - 1] < bound) break;
+            }
+        }
+        for (int j = 0; j < c; j++) {
+            nn[(size_t)a * K + j] = lg[j];
+            if (nd) nd[(size_t)a * K + j] = ld[j];
+            at[lg[j]] = -1;
+        }
+    }
+    free(cell); free(cs); free(cp); free(fill); free(at); free(lg); free(ld);
+}
+
 // The iterated local search, its state kept across calls (pfa_gtsp_ils_open): a current tour and its own best. An
 // iteration takes k <= kmax clusters near a random one out, puts a random city of each back beside the chosen city of a
 // random one of that city's nearest clusters, and descends only from the clusters it touched (a queue): the cities of three consecutive clusters by a shortest path
@@ -163,31 +231,29 @@ static void gi_push(Gils *G, int c) {
 }
 static void gi_pos(Gils *G) { for (int p = 0; p < G->m; p++) G->pos[G->cl[G->t[p]]] = p; }
 
+// cn, cd: each city's K nearest other clusters and their distances (pfa_near_groups); R <= K.
 void *pfa_gtsp_ils_open(int m, int n, const double *x, const double *y, int rm, const int *cs, const int *cv, const int *cl,
-                        int K, int R, const int *rn, int H, int kmax, int stall, int kick, const int *t0) {
+                        int K, const int *cn, const double *cd, int R, int H, int kmax, int stall, int kick, const int *t0) {
     Gils *G = calloc(1, sizeof(Gils));
-    G->m = m; G->n = n; G->rm = rm; G->K = K = K < m - 1 ? K : m - 1; G->R = R; G->H = H; G->kmax = kmax; G->stall = stall; G->kick = kick;
+    G->m = m; G->n = n; G->rm = rm; G->K = K; G->R = R; G->H = H; G->kmax = kmax; G->stall = stall; G->kick = kick;
     G->x = malloc(sizeof(double) * n); memcpy(G->x, x, sizeof(double) * n);
     G->y = malloc(sizeof(double) * n); memcpy(G->y, y, sizeof(double) * n);
     G->cs = malloc(sizeof(int) * (m + 1)); memcpy(G->cs, cs, sizeof(int) * (m + 1));
     G->cv = malloc(sizeof(int) * n); memcpy(G->cv, cv, sizeof(int) * n);
     G->cl = malloc(sizeof(int) * n); memcpy(G->cl, cl, sizeof(int) * n);
-    G->rn = malloc(sizeof(int) * (size_t)m * R); memcpy(G->rn, rn, sizeof(int) * (size_t)m * R);
-    G->cn = malloc(sizeof(int) * (size_t)n * K); G->cd = malloc(sizeof(double) * (size_t)n * K);
-    double *dc = malloc(sizeof(double) * m);
-    for (int a = 0; a < n; a++) {   // the K nearest other clusters of city a, by insertion into a sorted list
-        for (int c = 0; c < m; c++) dc[c] = INFINITY;
-        for (int b = 0; b < n; b++) { double d = GI_D(a, b); if (d < dc[cl[b]]) dc[cl[b]] = d; }
-        int *L = G->cn + (size_t)a * K; double *Ld = G->cd + (size_t)a * K; int nl = 0;
-        for (int c = 0; c < m; c++) {
-            if (c == cl[a]) continue;
-            if (nl == K && dc[c] >= Ld[K - 1]) continue;
-            int j = nl < K ? nl++ : K - 1;
-            while (j > 0 && Ld[j - 1] > dc[c]) { L[j] = L[j - 1]; Ld[j] = Ld[j - 1]; j--; }
-            L[j] = c; Ld[j] = dc[c];
-        }
+    G->cn = malloc(sizeof(int) * (size_t)n * K); memcpy(G->cn, cn, sizeof(int) * (size_t)n * K);
+    G->cd = malloc(sizeof(double) * (size_t)n * K); memcpy(G->cd, cd, sizeof(double) * (size_t)n * K);
+    G->rn = malloc(sizeof(int) * (size_t)m * R);   // a cluster's nearest: the nearest over its cities' lists (exact for R <= K)
+    int *at = malloc(sizeof(int) * m);
+    double *ld = malloc(sizeof(double) * R);
+    for (int c = 0; c < m; c++) at[c] = -1;
+    for (int c = 0; c < m; c++) {
+        int nl = 0, *lg = G->rn + (size_t)c * R;
+        for (int k = cs[c]; k < cs[c + 1]; k++)
+            for (int j = 0; j < K; j++) near_put(G->cn[(size_t)cv[k] * K + j], G->cd[(size_t)cv[k] * K + j], R, &nl, ld, lg, at);
+        for (int j = 0; j < nl; j++) at[lg[j]] = -1;
     }
-    free(dc);
+    free(at); free(ld);
     G->t = malloc(sizeof(int) * m); memcpy(G->t, t0, sizeof(int) * m);
     G->pos = malloc(sizeof(int) * m); G->sv = malloc(sizeof(int) * m); G->bt = malloc(sizeof(int) * m);
     G->q = malloc(sizeof(int) * m); G->rem = malloc(sizeof(int) * m);
@@ -370,8 +436,9 @@ static void gi_perturb(Gils *G, int k, int near) {
 }
 
 // iters iterations from the kept state. best: in, the run's best (taken as the current tour when shorter than the
-// own best); out, the own best. Returns the own best's length; work: distances read, added to.
-double pfa_gtsp_ils(void *h, int iters, uint64_t seed, int *best, double best_len, long *work) {
+// own best); out, the own best. Returns the own best's length; work: distances read, added to. Ends early once the
+// process CPU passes cpu_end (> 0).
+double pfa_gtsp_ils(void *h, int iters, uint64_t seed, int *best, double best_len, long *work, double cpu_end) {
     Gils *G = h;
     const int m = G->m;
     G->rng ^= seed | 1;
@@ -380,7 +447,12 @@ double pfa_gtsp_ils(void *h, int iters, uint64_t seed, int *best, double best_le
         G->cur = G->best = best_len; gi_pos(G);
     }
     const long w0 = G->work;
+    long tick = w0;
     for (int i = 0; i < iters; i++) {
+        if (cpu_end > 0 && G->work >= tick) {   // the process CPU read every 2^16 work and after a cluster optimisation
+            tick = G->work + (1L << 16);
+            if (cpu_now() >= cpu_end) break;
+        }
         if (G->stall && G->idle >= G->stall) {   // a stall: the own best kicked by G->kick clusters anywhere, the history reset
             memcpy(G->t, G->bt, sizeof(int) * m); gi_pos(G);
             gi_perturb(G, G->kick, 0);
@@ -397,6 +469,7 @@ double pfa_gtsp_ils(void *h, int iters, uint64_t seed, int *best, double best_le
             L = pfa_gtsp_co(m, G->x, G->y, G->rm, G->cs, G->cv, G->cl, G->t);
             gi_pos(G);
             G->best = L; memcpy(G->bt, G->t, sizeof(int) * m); G->idle = -1;
+            tick = G->work;
         }
         G->idle++;
         const int hv = (int)(G->it++ % G->H);
