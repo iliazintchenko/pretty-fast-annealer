@@ -151,7 +151,7 @@ typedef struct {
     int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
     size_t ndep, nodep, *odep, norow, *orow, m1, *db, *dv, *cdl, ncl, *cy, ny; unsigned char *dep, *hasdep; double *cdd, *cyd; uint32_t *cdm, *cym, cdtok;   // the dependent variables (par[12])
     int quad; size_t *qb, *qc; double *qv, *c0, *gg;   // a quadratic objective: the couplings' CSR, the linear costs, mp_gkick's own field
-    double cpu_end, cpu_start, now; unsigned tick; int late;   // the caller's CPU deadline (process CPU seconds; 0: none), the clock when it was set and at the last read; read every 16 calls; past it
+    double cpu_end, cpu_start, now; unsigned tick; int late, held;   // the caller's CPU deadline (process CPU seconds; 0: none), the clock when it was set and at the last read; read every 16 calls; past it; held: it binds only once a point is found
     size_t *tb; unsigned char *tbx; uint64_t until;   // pg_tabu: each variable's tabu end, the walk's best; the slice's end
     double *gs, gsv;   // the ratio greedy's point and its cost (pfa_mip01_first), the answer while the walk's best is above it
     size_t *fb, *fl; int best_carry;   // the carry (par[15]): literal 2 v + value's forced literals fl[fb[L]..fb[L+1]); the best move carries them
@@ -162,8 +162,13 @@ static int mp_late(MpS *s, unsigned every) {
     if (s->cpu_end == 0 || s->late) return s->late;
     if (++s->tick % every) return 0;
     s->now = cpu_now();
-    s->late = s->now >= s->cpu_end;
+    s->late = s->now >= s->cpu_end && (!s->held || s->found);
     return s->late;
+}
+// the deadline read in a long move, mp_late's sampling (tick, now) left as it is: the run before the deadline unchanged
+static int mp_past(MpS *s) {
+    if (s->cpu_end == 0 || s->late) return s->late;
+    return s->late = cpu_now() >= s->cpu_end && (!s->held || s->found);
 }
 // the run's end in counted work: end, or under a CPU deadline, when less, the work so far at the clock's rate up to it
 static uint64_t mp_end(const MpS *s) {
@@ -828,6 +833,7 @@ static int mp_swap_lift(MpS *s) {
     s->work += s->nj;
     for (size_t j = 0; j < s->nj; j++) { if (s->ad[s->agt_of[s->one[j]]]) s->jd[j] = 1; if (s->jd[j]) s->dl[nd++] = j; }
     for (size_t j = 0; j < s->nj; j++) {
+        if (!(j & 63) && mp_past(s)) return 0;   // past the CPU deadline: the run is over
         if (s->sk_all || s->jd[j] || (s->bk[j] != SIZE_MAX && s->jd[s->bk[j]])) {
             s->bgain[j] = MP_OPT; s->bk[j] = SIZE_MAX; s->bage[j] = SIZE_MAX;
             for (size_t k = 0; k < s->nj; k++) mp_sk_try(s, j, k, &s->bgain[j], &s->bage[j], &s->bk[j]);
@@ -875,9 +881,9 @@ static int mp_kick(MpS *s) {
 // then 100 lam). A result within every capacity becomes the state.
 #define PK_COUNT 2   // counted work per move priced in the descent (two loads and two costs read)
 static long pk_ex(const MpS *s, size_t i, long l) { long e = l - s->lcap[i]; return e > 0 ? e : 0; }
-static void pk_descent(MpS *s, int *asg, int *load, double lam) {
+static void pk_descent(MpS *s, int *asg, int *load, double lam) {   // ends at the CPU deadline too
     const size_t nj = s->nj, na = s->na; const int *C = s->pc, *A = s->pw;
-    for (int any = 1; any;) {
+    for (int any = 1; any && !mp_past(s);) {
         any = 0;
         for (size_t j = 0; j < nj; j++) {   // shifts: j's best
             size_t a = asg[j]; double bd = -1e-9; size_t bb = SIZE_MAX;
@@ -889,6 +895,7 @@ static void pk_descent(MpS *s, int *asg, int *load, double lam) {
             if (bb != SIZE_MAX) { load[a] -= A[j * na + a]; load[bb] += A[j * na + bb]; asg[j] = (int)bb; any = 1; }
         }
         for (size_t j = 0; j < nj; j++) {   // exchanges: j's best partner
+            if (!(j & 63) && mp_past(s)) return;
             size_t a = asg[j]; double bd = -1e-9; size_t bk = SIZE_MAX;
             for (size_t k = j + 1; k < nj; k++) { size_t b = asg[k]; if (b == a) continue;
                 long la = load[a] - A[j * na + a] + A[k * na + a], lb = load[b] - A[k * na + b] + A[j * na + b];
@@ -1510,10 +1517,11 @@ uint64_t pfa_mip01_slice(void *h, uint64_t until) {
     while (!s->done && s->work < until && !mp_late(s, 16)) if (!mp_iterate(s)) s->done = 1;
     return s->work;
 }
-// the caller's CPU deadline, in process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
-void pfa_mip01_deadline(void *h, double cpu_end) {
+// the caller's CPU deadline, in process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none.
+// held: the deadline ends nothing until the search holds a feasible point
+void pfa_mip01_deadline(void *h, double cpu_end, int held) {
     MpS *s = h;
-    s->cpu_end = cpu_end; s->late = 0; s->cpu_start = s->now = cpu_now();
+    s->cpu_end = cpu_end; s->late = 0; s->held = held; s->cpu_start = s->now = cpu_now();
 }
 // the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
 // registered best counts as the best (a dive's point not yet registered); the ratio greedy's point when below both. Read only.

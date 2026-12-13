@@ -641,10 +641,11 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
 
 // The first state: the latest-finish-time priority list (among the eligible, the one whose latest finish, from the
 // critical path backward, is least) into list, decoded once into start; the makespan returned, the decode's counted
-// work into *work (one schedule, counted by the caller).
+// work into *work (one schedule, counted by the caller). end: the process-CPU deadline (0: none); -1 when a decode
+// with lags ends past it with no schedule within them (cut).
 int pfa_project_first(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
                       const int *sl, const int *as, const int *al, const int *lag, int *list, int *start,
-                      long *work) {
+                      long *work, double end) {
     int *ef = malloc(sizeof(int) * n), *lf = malloc(sizeof(int) * n), *np = malloc(sizeof(int) * n), *done = calloc(n, sizeof(int)), T = 0;
     for (int a = 0; a < n; a++) { ef[a] = 0; for (int e = ps[a]; e < ps[a + 1]; e++) if (ef[pl[e]] > ef[a]) ef[a] = ef[pl[e]]; ef[a] += dur[a]; if (ef[a] > T) T = ef[a]; }
     for (int a = n - 1; a >= 0; a--) { lf[a] = T; for (int e = ss[a]; e < ss[a + 1]; e++) if (lf[sl[e]] - dur[sl[e]] < lf[a]) lf[a] = lf[sl[e]] - dur[sl[e]]; }
@@ -660,11 +661,11 @@ int pfa_project_first(int n, int K, const int *dur, const int *req, const int *c
     PjP p = {n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &r, as, al, malloc(sizeof(int) * n)};
     for (int a = 0; a < n; a++) p.H += dur[a];
     if (lag) pj_lag_on(&p, lag);
-    p.use = calloc((size_t)K * (p.H + 1), sizeof(int));
+    p.use = calloc((size_t)K * (p.H + 1), sizeof(int)); p.end = end;
     int *fi = malloc(sizeof(int) * n);
     int mk = pj_ssgs(&p, list, ps, pl, start, fi);
     *work = p.work; free(p.use); free(fi); free(p.res); free(p.lb); free(p.sch);
-    return mk;
+    return lag && mk >= 2 * p.H && pj_late(&p) ? -1 : mk;
 }
 
 // One list's schedule: start times into start, with alternatives each one's resource into res; the makespan.

@@ -570,7 +570,7 @@ _lib.pfa_project_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_long
 _lib.pfa_project_slice.restype = ctypes.c_int
 _lib.pfa_project_take.argtypes = [ctypes.c_void_p, _i32]
 _lib.pfa_project_take.restype = ctypes.c_int
-_lib.pfa_project_first.argtypes = _PJ + [ctypes.c_void_p] * 3 + [_i32, _i32, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_project_first.argtypes = _PJ + [ctypes.c_void_p] * 3 + [_i32, _i32, ctypes.POINTER(ctypes.c_long), ctypes.c_double]
 _lib.pfa_project_first.restype = ctypes.c_int
 _lib.pfa_project_decode.argtypes = _PJ[:7] + [ctypes.c_void_p] * 3 + [_i32, _i32, ctypes.c_void_p]
 _lib.pfa_project_decode.restype = ctypes.c_int
@@ -757,7 +757,7 @@ _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32,
 _bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, tenure, exact solves a step
       ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _D), ("load", [_V, _u8n], None), ("random", [_V], None),
       ("flows", [_V, _u8n, _i64], _D), ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
-      ("kick", [_V, _I, _I], _I))
+      ("kick", [_V, _I, _I], _I), ("deadline", [_V, _D], None))
 _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None), ("solve", [_V, _I, _D], _D),   # the LP's Lagrangian
       ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L),
       ("deadline", [_V, _D], None))
@@ -775,7 +775,7 @@ _lib.pfa_mipt.restype = ctypes.c_int
 _lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_first.restype = ctypes.c_uint64
 _lib.pfa_mip01_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-_lib.pfa_mip01_deadline.argtypes = [ctypes.c_void_p, ctypes.c_double]
+_lib.pfa_mip01_deadline.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_int]
 _lib.pfa_mip01_deadline.restype = None
 _lib.pfa_mip01_slice.restype = ctypes.c_uint64
 _lib.pfa_mip01_best.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -8773,8 +8773,8 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12
     simplified), at most 2 + n / 5 times, then the violation is the decode's penalty. Lists keep the arcs of positive
     longest path. No relaxed decodes.
     num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds
-    of process CPU from the call, read within each decode. target: None stops at the longest-path bound; an integer
-    lower bound the caller guarantees stops at the larger of the two.
+    of process CPU from the call, read within each decode (the first list's decode cut by it: RuntimeError). target:
+    None stops at the longest-path bound; an integer lower bound the caller guarantees stops at the larger of the two.
     Returns (makespan, starts), checked against every lag and resource. Raises ValueError on a positive cycle of lags,
     RuntimeError when no schedule within the lags is found.
     """
@@ -8784,11 +8784,17 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12
     n = len(dur)
     if arcs.dtype.kind not in "iu" or (arcs[:, :2] < 0).any() or (arcs[:, :2] >= n).any():
         raise ValueError("lags must be integer (a, b, l) with a and b activity indices")
-    D = np.full((n, n), -np.inf); np.fill_diagonal(D, 0)
-    np.maximum.at(D, (arcs[:, 0], arcs[:, 1]), arcs[:, 2].astype(float))
-    for k in range(n):
-        np.maximum(D, D[:, k:k + 1] + D[k:k + 1, :], out=D)
-    if (np.diag(D) > 0).any():
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import NegativeCycleError, shortest_path
+    loop = arcs[:, 0] == arcs[:, 1]
+    a, b, l = arcs[~loop].T
+    o = np.lexsort((l, a * n + b))   # each pair's largest lag
+    o = o[np.append((a * n + b)[o][1:] != (a * n + b)[o][:-1], True)]
+    try:   # the longest paths: Johnson's shortest paths on the negated lags (exact on integers, as Floyd-Warshall's)
+        D = -shortest_path(csr_matrix((-l[o].astype(float), (a[o], b[o])), shape=(n, n)), method="J")
+    except NegativeCycleError:
+        D = None
+    if D is None or (arcs[loop, 2] > 0).any():
         raise ValueError("the lags hold a positive cycle: no schedule exists")
     succ = [[] for _ in range(n)]
     for a, b in {(int(a), int(b)) for a, b, _ in arcs if a != b and D[a, b] > 0}:
@@ -8892,7 +8898,8 @@ class _Project:
     def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK, modes=None, lag=None, t0=None):
         """The GA under the one loop in lanes, until num_steps schedules over all lanes, cpu_limit > 0 seconds of
         process CPU since t0 (None: the call; the search ends early by the first decode's CPU, the best's decode
-        after it), or the best at target (None: no target). alt: (as, al), the alternatives' CSR in inner labels.
+        after it unless the best is the first list with lags; with lags the first decode reads the limit, RuntimeError
+        when it cuts it), or the best at target (None: no target). alt: (as, al), the alternatives' CSR in inner labels.
         modes: (ms, mdur, mreq, mnr, stock, m0) in inner labels, the modes' CSR and tables and the first modes, which
         self.dur and self.req hold; the loop's state is then the list followed by the modes.
         lag: the n x n time lags in inner labels (project.c's head); the starts are then checked by the caller.
@@ -8913,8 +8920,10 @@ class _Project:
         lag = np.ascontiguousarray(lag, dtype=np.int32) if lag is not None else None
         lv = lag.ctypes.data if lag is not None else None
         c = time.process_time()
-        mk0 = _lib.pfa_project_first(*a, *av, lv, first, st, ctypes.byref(w))
-        end = t0 + cpu_limit - (time.process_time() - c) if cpu_limit > 0 else 0.0
+        mk0 = _lib.pfa_project_first(*a, *av, lv, first, st, ctypes.byref(w), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        if mk0 < 0:
+            raise RuntimeError("no schedule within the lags and capacities found")
+        end = max(t0 + cpu_limit - (time.process_time() - c), 1e-9) if cpu_limit > 0 else 0.0   # 0 would be no deadline
         if modes is not None:
             first = np.concatenate([first, md[5]])
         hs, owns = [], []   # the lanes' GA handles, and each lane's own best
@@ -8968,8 +8977,11 @@ class _Project:
             self.req = np.ascontiguousarray(md[2].reshape(-1, self.K)[m].ravel(), dtype=np.int32)
             info["modes"] = m
             a = (self.n, self.K, self.dur, self.req) + a[4:]
-        mk = _lib.pfa_project_decode(*a[:7], *av, lv, np.ascontiguousarray(x[:n], dtype=np.int32), start,
-                                     res.ctypes.data)
+        if lag is not None and x is first:   # the first list, decoded already (no resource choices with lags)
+            mk, start = mk0, st
+        else:
+            mk = _lib.pfa_project_decode(*a[:7], *av, lv, np.ascontiguousarray(x[:n], dtype=np.int32), start,
+                                         res.ctypes.data)
         info["res"] = res
         if mk != int(e) or (lag is None and self.check(start) != mk):
             raise RuntimeError(f"the best list decodes to {mk}, its check to {self.check(start)}, the loop's best {e}")
@@ -12645,7 +12657,8 @@ def _sp_duals(m, n, coff, crow, c, iters):
     return ub
 
 
-BINARY_GRACE = 17_587_500   # counted work run past cpu_limit when the setup alone outlasts it (a sixteenth of BINARY_UNIT)
+BINARY_GRACE = 17_587_500   # counted work run past cpu_limit when the setup alone outlasts it (a sixteenth of BINARY_UNIT; once
+                            # it holds a point, at most cpu_limit more CPU)
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)
 BINARY_SENSES = {"<=": 0, ">=": 1, "=": 2}
 BINARY_TARGET = 0.2     # > 0: on assignment structure the kick is a descent under an excess-load penalty adapted towards this share of feasible results
@@ -12775,7 +12788,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     point, else the search follows and the better point is returned (books "tree": (exhausted, counted work)).
     With BINARY_LPTREE a program off assignment structure (no Q; a 0-1 program off packing structure only past BINARY_TREE
     variables and with fewer rows than variables, once its root LP solves within BINARY_LPTREE_ROOT of the run: books
-    "lproot") first runs the LP tree (mipt.c: the program presolved (activity bounds, with a row's terms on the members of an exactly-one
+    "lproot"), while the setup has not spent cpu_limit, first runs the LP tree (mipt.c: the program presolved (activity
+    bounds, with a row's terms on the members of an exactly-one
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
     and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
     of the basis, each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
@@ -12833,7 +12847,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
     or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
     "lanes" (searches opened), and "late_setup" True only when cpu_limit passed before the search began (the first lane then
-    runs BINARY_GRACE counted work past it, so its first descent is returned, and no loop); "steps", "over" and "dives" are the best lane's.
+    runs BINARY_GRACE counted work past it, at most cpu_limit more CPU once it holds a point, so its first descent, as far
+    as that goes, is returned, and no loop); "steps", "over" and "dives" are the best lane's.
     """
     t0 = time.process_time()   # cpu_limit counts the whole call
     problem = _Binary(c, rows, bounds, continuous, Q)
@@ -12914,7 +12929,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             return (None, None, None) if tree is None else (*tree, tree[0] if done else None)
         num_steps = max(1, num_steps - work)
     share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing or problem.n > max(BINARY_TREE, problem.m)) \
-        and not problem.scope and problem.Q is None and problem.m > 0 else 0.0
+        and not problem.scope and problem.Q is None and problem.m > 0 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit) else 0.0
     if share and problem.binary and not problem.packing:   # off packing: the pipeline only when its root LP solves within BINARY_LPTREE_ROOT
         left, unit = cpu_limit - (time.process_time() - t0), BINARY_LPTREE_ROOT * num_steps * BINARY_LPTREE_UNIT
         pr = problem.lptree(unit, unit, max(BINARY_LPTREE_ROOT * left, 1e-3) if cpu_limit > 0 else 0.0, BINARY_LPTREE_ROOT * left if cpu_limit > 0 else 0.0, seed)
@@ -13188,27 +13203,34 @@ class _Binary:
         self.lo, self.up, self.cont = lo, up, cont
         self.binary = bool(np.all(lo == 0) and np.all(up == 1) and not cont.any())
         cost = np.where(np.abs(cost) < 1e-9, 0.0, cost)
-        rb, rc, rv, sense, rhs = [0], [], [], [], []
-        for r, row in enumerate(rows):
-            cols, coef, sn, b = row
-            cols, coef = np.asarray(cols), np.asarray(coef, dtype=np.float64)
-            if cols.ndim != 1 or coef.shape != cols.shape or (len(cols) and cols.dtype.kind not in "iu"):
-                raise ValueError(f"row {r}: columns must be variable indices and coefficients one number each")
-            if len(cols) and (cols.min() < 0 or cols.max() >= n):
-                raise ValueError(f"row {r}: a variable index outside 0..{n - 1}")
-            if len(np.unique(cols)) != len(cols):
-                raise ValueError(f"row {r}: a variable named twice")
-            if sn not in BINARY_SENSES or not np.isfinite(coef).all() or not np.isfinite(float(b)):
-                raise ValueError(f"row {r}: sense must be '<=', '>=' or '=', and the coefficients and right-hand side finite")
-            keep = np.abs(coef) >= 1e-9
-            o = np.argsort(cols[keep], kind="stable")
-            if keep.sum() < 2:
-                raise ValueError(f"row {r} has {int(keep.sum())} terms: Local-MIP's presolve would delete it")
-            rc.extend(cols[keep][o].tolist()); rv.extend(coef[keep][o].tolist()); rb.append(len(rc))
-            sense.append(BINARY_SENSES[sn]); rhs.append(float(b))
+        rows = [(np.asarray(cols), np.asarray(coef, dtype=np.float64), sn, float(b)) for cols, coef, sn, b in rows]   # every row's checks at once
+        m = len(rows)
+        shaped = np.array([cols.ndim == 1 and coef.shape == cols.shape and (not len(cols) or cols.dtype.kind in "iu") for cols, coef, _, _ in rows], dtype=bool)
+        sensed = np.array([sn in BINARY_SENSES for _, _, sn, _ in rows], dtype=bool)
+        lens = np.array([len(cols) if ok else 0 for (cols, _, _, _), ok in zip(rows, shaped)], dtype=np.int64)
+        terms = [(cols, coef) for (cols, coef, _, _), ok in zip(rows, shaped) if ok and len(cols)]
+        cc = np.concatenate([t[0] for t in terms], dtype=np.int64) if terms else np.zeros(0, dtype=np.int64)
+        cv = np.concatenate([t[1] for t in terms]) if terms else np.zeros(0)
+        rid = np.repeat(np.arange(m), lens)
+        o = np.lexsort((cc, rid))
+        same = (rid[o][1:] == rid[o][:-1]) & (cc[o][1:] == cc[o][:-1])
+        keep = np.abs(cv) >= 1e-9
+        nkeep = np.bincount(rid, weights=keep, minlength=m).astype(np.int64)
+        fails = [~shaped, np.bincount(rid, weights=(cc < 0) | (cc >= n), minlength=m) > 0, np.bincount(rid[o][1:][same], minlength=m) > 0,
+                 ~sensed | (np.bincount(rid, weights=~np.isfinite(cv), minlength=m) > 0) | ~np.isfinite(np.array([r[3] for r in rows], dtype=np.float64)),
+                 nkeep < 2]
+        bad = np.flatnonzero(np.any(fails, axis=0))
+        if len(bad):
+            r = int(bad[0])
+            raise ValueError([f"row {r}: columns must be variable indices and coefficients one number each", f"row {r}: a variable index outside 0..{n - 1}",
+                              f"row {r}: a variable named twice", f"row {r}: sense must be '<=', '>=' or '=', and the coefficients and right-hand side finite",
+                              f"row {r} has {nkeep[r]} terms: Local-MIP's presolve would delete it"][next(k for k, f in enumerate(fails) if f[r])])
+        o = o[keep[o]]   # the kept terms, each row's by variable
+        rc, rv, rb = cc[o], cv[o], np.concatenate([[0], np.cumsum(nkeep)])
+        sense, rhs = [BINARY_SENSES[sn] for _, _, sn, _ in rows], [b for _, _, _, b in rows]
         if len(rc) + n >= 2**31:
             raise ValueError("more than 2^31 terms")
-        self.n, self.m, self.cost = n, len(sense), cost
+        self.n, self.m, self.cost = n, m, cost
         self.lin, self.Q, self.quad = cost, None, (0, np.zeros(n + 1, dtype=np.int32), np.zeros(1, dtype=np.int32), np.zeros(1))
         if Q is not None:   # x Q x on 0-1 variables: the diagonal joins the costs, Q + Q' off it the couplings (CSR, symmetric)
             from scipy.sparse import csr_matrix
@@ -13448,7 +13470,7 @@ class _Binary:
             hs.append(_lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, kv, ks, kr, kc, self.lo, self.up, self.cont, sd,
                                          int(self.scope), num_steps, stop, sw, *self.quad))
             if cpu_limit > 0:   # the kernel reads the limit inside its slices and long moves
-                _lib.pfa_mip01_deadline(hs[-1], t0 + cpu_limit)
+                _lib.pfa_mip01_deadline(hs[-1], t0 + cpu_limit, 0)
             clocks.append(int(_lib.pfa_mip01_first(hs[-1])))
             i, h = len(hs) - 1, hs[-1]
 
@@ -13471,8 +13493,8 @@ class _Binary:
             books, lanes = {}, BINARY_LANES and not self.scope
             clk = _clock(BINARY_UNIT, cpu_limit, t0); cpu = clk.pop("end")
             late = bool(cpu_limit > 0 and cpu())   # the limit passed in the setup: one short slice past it, no loop
-            if late:
-                _lib.pfa_mip01_deadline(hs[0], 0.0)
+            if late:   # at most cpu_limit more CPU once it holds a point
+                _lib.pfa_mip01_deadline(hs[0], time.process_time() + cpu_limit, 1)
                 clocks[0] = int(_lib.pfa_mip01_slice(hs[0], clocks[0] + min(int(num_steps), BINARY_GRACE)))
                 books["log"], j = [], 0
             else:
@@ -13926,8 +13948,8 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
     below are the edges of a conflict graph, and m items with none of its edges between them are an independent set,
     the complement of a vertex cover of n - m vertices. cover()'s two-stage exchange (cover.c, NuMVC's, at a fixed
     size, failure weights on the edges) runs at n - m from the best set's complement; at a cover the rank rises to the
-    new set's least, the graph grows by the pairs up to it (the pairs sorted by rank once, so the graph is a prefix
-    and the edges' weights carry over), the state kept. A walk starts from the farthest-first set from a random item;
+    new set's least, the graph grows by the pairs up to it (the pairs sorted by rank, ties by index, in chunks as the
+    walks reach them, so the graph is a prefix and the edges' weights carry over), the state kept. A walk starts from the farthest-first set from a random item;
     it ends at the bound (the m-th largest over the items of each one's (m-1)-th largest rank), which proves its best.
     Lanes as locate()'s, the loop's clock and cpu_limit as pcenter()'s; MAXMIN_UNIT counted work is the loop's nominal
     second.
@@ -13936,6 +13958,7 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
     dict when given, gets "spent", "log" ((work, -rank) at each rise), "lanes", "walks" (covers found, steps per walk)
     and "optimal" (the bound reached).
     """
+    t0 = time.process_time()   # cpu_limit counts the whole call
     d = np.asarray(dist)
     if d.ndim != 2 or d.shape[0] != d.shape[1] or d.shape[0] < 2:
         raise ValueError("dist must be an n x n array, n >= 2")
@@ -13947,41 +13970,44 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
     if not isinstance(m, (int, np.integer)) or isinstance(m, bool) or not 2 <= m <= n:
         raise ValueError(f"m must be an integer in 2 .. n = {n}")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
-    iu, ju = np.triu_indices(n, 1)
-    if d.dtype.kind in "iu" and np.abs(d).max() < 2**31:   # integers are their own ranks
-        vals, rk = None, d[iu, ju].astype(np.int64)
-        order = np.argsort(rk, kind="stable")
-    else:   # one stable sort of the values orders the ranks of their distinct values as well
-        flat = d[iu, ju]
-        order = np.argsort(flat, kind="stable")
-        srt = flat[order]
-        new = np.concatenate([[True], srt[1:] != srt[:-1]])
-        vals, rk = srt[new], np.empty(len(flat), dtype=np.int64)
-        rk[order] = np.cumsum(new) - 1
-        del flat, srt, new
-    low = np.iinfo(np.int64).min
-    R2 = np.full((n, n), low, dtype=np.int64)   # the diagonal below every rank
-    R2[iu, ju] = rk; R2[ju, iu] = rk
-    eu, ev, rs = np.ascontiguousarray(iu[order], dtype=np.int32), np.ascontiguousarray(ju[order], dtype=np.int32), rk[order]
-    del iu, ju, order
-    kth = np.partition(R2, n - m + 1, axis=1)[:, n - m + 1]   # each item's (m-1)-th largest rank
-    ub = int(np.partition(kth, n - m)[n - m])                 # the m-th largest: no m items all reach above it
+    ints = d.dtype.kind in "iu" and np.abs(d).max() < 2**31   # integers are their own ranks, other values ranks of their distinct values
+    W = d.copy() if d.dtype.kind == "f" else d.astype(np.int64, casting="same_kind" if ints else "safe")   # keys in the ranks' order
+    np.fill_diagonal(W, -np.inf if d.dtype.kind == "f" else np.iinfo(np.int64).min)   # the diagonal below every rank
+    kth = np.partition(W, n - m + 1, axis=1)[:, n - m + 1]   # each item's (m-1)-th largest key
+    top = np.partition(kth, n - m)[n - m]                    # the m-th largest: no m items all reach above it
+    del kth
+    up = np.triu(np.ones((n, n), dtype=bool), 1)
+    srt = np.sort(W[up])   # the pairs' keys in order: the ranks of distinct values, and the counts below a key
+    vals = None if ints else srt[np.concatenate([[True], srt[1:] != srt[:-1]])]
+    rank = int if ints else lambda v: int(np.searchsorted(vals, v))
+    tot = int(np.searchsorted(srt, top, side="right"))   # the pairs a walk can reach
+    eu, ev, rs = np.empty(tot, dtype=np.int32), np.empty(tot, dtype=np.int32), np.empty(tot, dtype=np.int64)
+    have = [0, None]   # the pairs sorted so far, each by (key, row-major index), and the key they reach
+
+    def sort_to(key):   # the prefix of the pairs' order through key, extended to twice its count at least
+        if have[1] is not None and key <= have[1]:
+            return
+        hi = srt[min(tot, max(int(np.searchsorted(srt, key, side="right")), 2 * have[0])) - 1]
+        iu, ju = np.nonzero(up & (W <= hi) if have[1] is None else up & (W <= hi) & (W > have[1]))
+        kv = W[iu, ju]; o = np.argsort(kv, kind="stable"); a, b = have[0], have[0] + len(o)
+        eu[a:b], ev[a:b], rs[a:b] = iu[o], ju[o], kv[o] if ints else np.searchsorted(vals, kv[o])
+        have[:] = b, hi
+
+    ub = rank(top)
     if target is None:
         stop = ub
     else:
         stop = min(ub, int(np.ceil(target)) if vals is None else int(np.searchsorted(vals, float(target), side="left")))
-    del kth
-    least = lambda S: int(R2[np.ix_(S, S)][np.triu_indices(len(S), 1)].min())
+    least = lambda S: rank(W[np.ix_(S, S)][np.triu_indices(len(S), 1)].min())
     hs, walks = [], []
 
     def lanes(k):
         g = np.random.default_rng([int(seed), int(k)])
         S = [int(g.integers(n))]
-        near = R2[S[0]].copy()
+        near = W[S[0]].copy()
         for _ in range(m - 1):   # farthest-first: the item whose least rank to the set is greatest
             v = int(np.argmax(near)); S.append(v)
-            near = np.minimum(near, R2[v])   # the chosen stay at the diagonal's low
+            near = np.minimum(near, W[v])   # the chosen stay at the diagonal's low
         S = np.array(S)
         st = dict(r=least(S), inc=np.ones(n, dtype=np.int32), w=np.ones(0, dtype=np.uint64), best=np.empty(n, dtype=np.int32),
                   low=np.empty(n, dtype=np.int32), h=None, told=0, covers=0, steps=0, seed=int(g.integers(1, 2**63)), done=False)
@@ -13999,7 +14025,8 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
                 if st["h"] is None:   # the exchange at the walk's rank: the prefix of pairs at it or below
                     if st["r"] >= stop:
                         st["done"] = True; break
-                    E = int(np.searchsorted(rs, st["r"], side="right"))
+                    sort_to(st["r"] if ints else vals[st["r"]])
+                    E = int(np.searchsorted(rs[:have[0]], st["r"], side="right"))
                     st["w"] = np.concatenate([st["w"], np.ones(E - len(st["w"]), dtype=np.uint64)])   # new pairs at weight 1
                     st["h"] = _lib.pfa_cover_open(n, E, eu, ev, st["inc"], st["w"], n - m, st["seed"] + st["covers"], st["best"], st["low"])
                     hs.append(st["h"]); st["told"] = 0   # its opening is counted with its first slice
@@ -14243,8 +14270,8 @@ def _cflp_lp(f, s, d, c, ss, seed, stop):
     """cflp's LP: its Lagrangian dual (cflp.c) for the bound, dives from its prices to open sets, each made a state
     (single source: the transportation's flows, each customer at its largest, descended) and the best kept. A facility
     whose opening raises the bound above the best (less one when single source) is dropped unless the best opens it.
-    stop (process CPU, or None) ends the volume steps and the dives. Returns (bound, (cost, best state over all
-    facilities), the facilities kept)."""
+    stop (process CPU, or None) ends the volume steps and the dives (past it none begins). Returns (bound, (cost, best
+    state over all facilities), the facilities kept)."""
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c)
@@ -14252,12 +14279,13 @@ def _cflp_lp(f, s, d, c, ss, seed, stop):
     if stop is not None:
         _lib.pfa_cflg_deadline(hl, stop)
     hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (17 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
+    _lib.pfa_cflms_deadline(hm, 0.0 if stop is None else stop)
     hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (19 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
     best = (np.inf, None)
     try:
         lb = _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, np.inf)
         for q in range(CFLP_DIVES):   # after the first dive the root solved again toward its cost
-            if q and stop is not None and time.process_time() >= stop:
+            if stop is not None and time.process_time() >= stop:   # the first too: past stop the walks start greedy
                 break
             if q == 1:
                 lb = _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, best[0])
@@ -14306,9 +14334,10 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     current flows, the CFLP_EXACT best admissible solved exactly, the best taken, from the greedy open set. Lane 1 is
     the kick (random flips from the run's best, a descent); no fold.
     Before the walks, the LP (cflp.c's pfa_cflg_*): its Lagrangian dual (the assignment rows relaxed, each facility a
-    continuous knapsack) by a volume algorithm, its best value the bound; CFLP_DIVES dives from its prices (facilities
-    fixed open or closed by the averaged y, the dual solved again), each open set made a state (single source: the
-    transportation's flows, each customer at its largest, descended) and the best walk 0's start. A facility whose
+    continuous knapsack) by a volume algorithm, its best value the bound; CFLP_DIVES dives from its prices, each begun
+    within CFLP_LP_CPU of cpu_limit (facilities fixed open or closed by the averaged y, the dual solved again), each
+    open set made a state (single source: the transportation's flows, each customer at its largest, descended) and
+    the best walk 0's start. A facility whose
     opening lifts the bound above that start (less one, single source) is dropped unless the start opens it; the
     bound, rounded up when single source, is the run's target. Single source, the start is then improved by its open
     set's exchanges (_cflp_exchange: up to two facilities closed and two opened, each set bounded by its exact
@@ -14353,8 +14382,14 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c)
     if ss and start[1] is not None:
         start = _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, start, num_steps, seed)
+
+    def ms(k):   # a multi-source walk, its steps ending at the run's end
+        h = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
+        _lib.pfa_cflms_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        return h
+
     new = (lambda k: _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET)) if ss \
-        else (lambda k: _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT))
+        else ms
 
     def state(h):
         if ss:
@@ -14386,7 +14421,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
                 L("descend")(h, CFLP_STALL if ss else CFLP_MSTALL, CFLP_CAP); v, y = state(h)
                 if v < be:
                     be, bx = v, y
-                if L("work")(h) - w0 >= left:
+                if L("work")(h) - w0 >= left or 0 < cpu_limit <= time.process_time() - t0:
                     break
             owns[i] = min(owns[i], be)
             return be, bx, int(L("work")(h) - w0)
@@ -14427,7 +14462,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         return [_Move(go, cut=True, own=lambda: owns[i])]
 
     def relaxer():   # the multi-source walk's best open set, its flows rounded (each customer to its largest), descended single-source
-        hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (11 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
+        hm = ms(11)
         _lib.pfa_cflms_random(hm); hms.append(hm)
         h, i = opened(13)
         st = dict(open=None, bx=None, be=np.inf)
@@ -14457,7 +14492,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     def diver():   # dives from the kept facilities' LP prices, each made a state; its cost the next dives' target
         hl = _lib.pfa_cflg_new(n, m, f, s, d, C)
         _lib.pfa_cflg_deadline(hl, t0 + cpu_limit if cpu_limit > 0 else 0.0)   # a solve or dive ends at the run's end
-        hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (23 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
+        hm = ms(23)
         hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (29 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
         gone.append(lambda: (_lib.pfa_cflg_free(hl), _lib.pfa_cflms_free(hm), hc is not None and _lib.pfa_cflp_free(hc)))
         st = dict(q=0, root=False)

@@ -73,6 +73,11 @@ static int hfs_pos(Perm *P, const int *seq, int k, int x, long base, long *val) 
     Hfs *H = (Hfs *)P;
     int *ins = H->ins, bp = 0;
     (void)base;
+    if (P->late) {   // past the deadline (perm_build's last item): the end, one decode
+        memcpy(ins, seq, sizeof(int) * k); ins[k] = x;
+        *val = hfs_cost(P, ins, k + 1);
+        return k;
+    }
     ins[0] = x; memcpy(ins + 1, seq, sizeof(int) * k);
     long bc = hfs_cost(P, ins, k + 1);
     for (int pos = 1; pos <= k; pos++) {

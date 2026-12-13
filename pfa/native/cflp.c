@@ -341,7 +341,8 @@ static double tr_solve(Tr *t, const unsigned char *open) {   // nodes: facilitie
 // i: its units to each customer's next cheapest open facility; opening i: units pulled from dearer facilities up to its
 // capacity), solves the R best admissible ones exactly and takes the best of those; the flipped facility tabu for a
 // tenure uniform in [tmin, tmax]. A set whose capacity is below the demand is never made.
-typedef struct { Cf *u; Tr t; unsigned char *open, *bopen; double cost, best, *est; int *ftabu, *ix; long step, tot, capo; int R; } Ms;
+typedef struct { Cf *u; Tr t; unsigned char *open, *bopen; double cost, best, *est, end; int *ftabu, *ix; long step, tot, capo; int R; } Ms;   // end: the process CPU deadline (0: none)
+static int ms_late(const Ms *M) { return M->end > 0 && cpu_now() >= M->end; }
 void *pfa_cflms_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *byf, uint64_t seed, int tmin, int tmax, int R) {
     Ms *M = calloc(1, sizeof(Ms)); Cf *u = calloc(1, sizeof(Cf)); M->u = u; M->R = R;
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->byf = byf; u->tmin = tmin; u->tmax = tmax;
@@ -401,7 +402,7 @@ static void ms_step(Ms *M) {
     for (int i = 0; i < n; i++) if (M->est[i] < INFINITY) M->ix[k++] = i;
     for (int a = 1; a < k; a++) { int v = M->ix[a], q = a; while (q > 0 && M->est[M->ix[q - 1]] > M->est[v]) { M->ix[q] = M->ix[q - 1]; q--; } M->ix[q] = v; }
     int pick = -1, tried = 0; double bv = INFINITY;
-    for (int a = 0; a < k && tried < M->R; a++) {
+    for (int a = 0; a < k && tried < M->R && !ms_late(M); a++) {   // past the deadline no further set is solved
         int i = M->ix[a]; M->open[i] ^= 1; double v = ms_eval(M, M->open); M->open[i] ^= 1;
         if (M->ftabu[i] > M->step && v >= M->best - 1e-9) continue;
         tried++; if (v < bv - 1e-9 || (fabs(v - bv) <= 1e-9 && rng_mod(&u->rs, 2) == 0)) { bv = v; pick = i; }
@@ -413,10 +414,11 @@ static void ms_step(Ms *M) {
     }
     M->step++;
 }
-double pfa_cflms_slice(void *h, long left) { Ms *M = h; long until = M->u->work + left; do ms_step(M); while (M->u->work < until); return M->best; }
+double pfa_cflms_slice(void *h, long left) { Ms *M = h; long until = M->u->work + left; while (!ms_late(M)) { ms_step(M); if (M->u->work >= until) break; } return M->best; }
+void pfa_cflms_deadline(void *h, double end) { ((Ms *)h)->end = end; }
 double pfa_cflms_descend(void *h, int stall, int cap) {
     Ms *M = h; long s0 = M->step, last = M->step; double b = M->best;
-    while (M->step - last < stall && M->step - s0 < cap && !CF_STOPPED(M->u)) { ms_step(M); if (M->best < b - 1e-9) { b = M->best; last = M->step; } }
+    while (M->step - last < stall && M->step - s0 < cap && !CF_STOPPED(M->u) && !ms_late(M)) { ms_step(M); if (M->best < b - 1e-9) { b = M->best; last = M->step; } }
     return b;
 }
 int pfa_cflms_kick(void *h, int kmin, int kmax) {   // L random flips that keep the capacity, then the walk's best reset to the result
