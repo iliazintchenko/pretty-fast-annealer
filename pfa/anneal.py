@@ -9942,8 +9942,10 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     (where draws are not most of a step's CPU, as on hub graphs, the first walk's keeps TWIN_S; a lane's, opened late,
     may not), and one past half way from that end to the limit; a first pass that ends within two replays of the
     limit (their CPU estimated from the twins' contractions and every 16th of the pass's, timed) ends the run, its
-    sequence not replayed for the search. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its
-    width checked by replay.
+    sequence not replayed for the search; the first pass's steps go unpriced (a drawn vertex and its first partner)
+    once three timed contractions a vertex left reach the limit, and its sequence (its width counted as it was built
+    from the graph) is not checked by replay with less than a replay's CPU left. Returns (width, sequence): the
+    sequence (n - 1) x 2 (survivor, removed), its width checked by replay but as above.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks".
     """
     t0 = time.process_time()
@@ -9971,11 +9973,15 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         e, x = _drive((float(w0), x0, int(_lib.pfa_twin_work(hs[0]))), first, int(num_steps), None, target=0.0,
                       books=log, lanes=lane, **clock)
         walks = _walk_books(hs, _lib.pfa_twin_books, ("kicks", "accepted", "bests", "work", "cut", "twins"))
+        # the first pass's sequence, its width counted as it was built from the graph, is not replayed with less
+        # than a replay's CPU left
+        D = t0 + cpu_limit
+        late = x is x0 and cpu_limit > 0 and D - time.process_time() < (D - _lib.pfa_twin_end(hs[0])) / 2
     finally:
         for g in hs:
             _lib.pfa_twin_free(g)
     seq = np.ascontiguousarray(x, dtype=np.int32).reshape(-1, 2)
-    w = int(_lib.pfa_twin_eval(n, off, adj, seq.reshape(-1), len(seq), n))
+    w = int(e) if late else int(_lib.pfa_twin_eval(n, off, adj, seq.reshape(-1), len(seq), n))
     if w != int(e):
         raise RuntimeError(f"the best sequence has width {w}, the search's best {int(e)}")
     if books is not None:

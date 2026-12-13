@@ -35,6 +35,8 @@
 #define TWIN_PACE 4096 // steps between two sizings of the draws of a pass that may not be cut, or
 #define TWIN_PACE_CPU 0.05   // seconds of CPU
 #define TWIN_PASS 0.8  // such a pass is sized to end within this share of the CPU left at its greedy's start
+#define TWIN_RUSH 3.0  // and ends unpriced (twn_rush) once this many timed contractions a vertex left (their CPU
+                       // averaged as a step's) reach the deadline
 #define TWIN_SMOOTH 0.5 // seconds of CPU its windows' CPU per step is averaged over (the first window 10x as long)
 #define TWIN_SWEEPN 10000   // below this many vertices left after the twins, sweeps only (GUTHM's rule)
 #define TWIN_SWEEPW 64      // and below this first width with fewer than TWIN_SWEEPM vertices left,
@@ -278,9 +280,26 @@ static inline uint64_t twn_mix(uint64_t x) {
     x ^= x >> 31; x *= 0x7FB5D329728EA185ULL; x ^= x >> 27; x *= 0x81DADEF4BC2DD44DULL; return x ^ (x >> 33);
 }
 
-static int twn_cmp(const void *a, const void *b) {
-    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-    return x < y ? -1 : x > y;
+// k[0 .. m) ascending, v (when given) carried along: a stable radix sort by bytes from the lowest, a byte on which
+// every key agrees skipped (the order of a stable comparison sort)
+static void twn_rsort(uint64_t *k, int *v, int m) {
+    uint64_t *a = k, *a2 = malloc(sizeof(uint64_t) * ((size_t)m + 1));
+    int *b = v, *b2 = malloc(sizeof(int) * ((size_t)m + 1));
+    size_t (*cnt)[256] = calloc(8, sizeof *cnt);
+    for (int i = 0; i < m; i++) for (int d = 0; d < 8; d++) cnt[d][(k[i] >> (8 * d)) & 255]++;
+    for (int d = 0; d < 8 && m > 0; d++) {
+        if (cnt[d][(a[0] >> (8 * d)) & 255] == (size_t)m) continue;
+        for (size_t x = 0, s = 0; x < 256; x++) { size_t c = cnt[d][x]; cnt[d][x] = s; s += c; }
+        for (int i = 0; i < m; i++) {
+            size_t at = cnt[d][(a[i] >> (8 * d)) & 255]++;
+            a2[at] = a[i]; if (v) b2[at] = b[i];
+        }
+        uint64_t *t = a; a = a2; a2 = t;
+        int *u = b; b = b2; b2 = u;
+    }
+    if (a != k) { memcpy(k, a, sizeof(uint64_t) * m); if (v) memcpy(v, b, sizeof(int) * m); free(a); free(b); }
+    else { free(a2); free(b2); }
+    free(cnt);
 }
 
 // the near-twin orders over the drawable vertices, from their current lists: vertices with similar neighbourhoods
@@ -302,7 +321,7 @@ static void twn_sig(Twn *T) {
             T->work += l;
             kv[i] = (twn_mix(a + 3 * b) & ~0xFFFFFFFFULL) | (uint32_t)v;   // the key's high half, then the vertex
         }
-        qsort(kv, m, sizeof(uint64_t), twn_cmp);
+        twn_rsort(kv, NULL, m);
         int *o = T->ord + (long)k * T->n, *ps = T->pos + (long)k * T->n;
         for (int i = 0; i < m; i++) { o[i] = (int)(uint32_t)kv[i]; ps[o[i]] = i; T->sk[(long)k * T->n + o[i]] = kv[i] >> 32; }
         T->work += m;
@@ -358,6 +377,20 @@ static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable 
     if (T->ctime) { double t = cpu_now(); twn_contract(T, bu, bv); T->csum += cpu_now() - t; T->ccn++; }
     else twn_contract(T, bu, bv);
     return 1;
+}
+
+// the greedy's steps unpriced, to end a pass that may not be cut by the deadline: a drawn vertex (the lower degree of
+// two draws) contracted with its first partner (a near twin, else a neighbour)
+static void twn_rush(Twn *T) {
+    while (T->np > 0) {
+        int u = T->pv[rng_below(&T->rng, T->np)], u2 = T->pv[rng_below(&T->rng, T->np)];
+        if (T->dg[u2] < T->dg[u]) u = u2;
+        if (T->dg[u] == 0) { twn_out(T, u); T->iso[T->ni++] = u; continue; }
+        int v = twn_cand(T, u, 3);
+        if (v < 0) continue;
+        if (T->dg[v] > T->dg[u]) { int t = u; u = v; v = t; }
+        twn_contract(T, u, v);
+    }
 }
 
 // up to K live vertices sharing the most neighbours with u, counted over up to 32 of u's neighbours and up to 256
@@ -506,7 +539,7 @@ static void twn_snap(Twn *T) {
 // TWIN_TICK steps; cut: whether it may be; if not, the last greedy's draws per step are sized every TWIN_PACE steps or
 // TWIN_PACE_CPU seconds, at most S, to end it by TWIN_PASS, a step's CPU read as F + D x draws from the windows at S
 // and at fewer draws, averaged over TWIN_SMOOTH; with none at fewer, F 0; every TWIN_TICK-th contraction timed, for
-// twn_replay), 2 once its cost passes cap
+// twn_replay and TWIN_RUSH), 2 once its cost passes cap
 static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, long cap) {
     int b = -1;
     for (int i = 0; i < T->nsn; i++)   // sn[0], the input, holds for any src; the rest for cur
@@ -530,7 +563,8 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
     if (T->sweep >= 0 && !twn_sweep(T, T->sweep, cut)) return 0;
     const int S = T->S;
     double tw = T->cpu_end > 0 ? cpu_now() : 0, end = tw + TWIN_PASS * (T->cpu_end - tw), ch = 0, cl = 0, sl = 0;
-    long iw = 0;   // ch, cl: the CPU per step at S, and at sl < S draws
+    double cr = 0, s0 = T->csum;   // cr: a timed contraction's CPU, averaged as ch
+    long iw = 0, n0 = T->ccn;      // ch, cl: the CPU per step at S, and at sl < S draws
     for (long i = 0;; i++) {
         T->ctime = T->cpu_end > 0 && !cut && i % TWIN_TICK == 0;
         if (!twn_greedy(T)) break;
@@ -542,6 +576,9 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
         if (i - iw < TWIN_PACE && now - tw < (iw ? 1 : 10) * TWIN_PACE_CPU) continue;
         double c = (now - tw) / (i - iw), a = (now - tw) / TWIN_SMOOTH;   // the window's CPU per step and weight
         if (a > 1) a = 1;
+        if (T->ccn > n0) { double r = (T->csum - s0) / (T->ccn - n0); cr = cr > 0 ? cr + a * (r - cr) : r; }
+        s0 = T->csum; n0 = T->ccn;
+        if (now + TWIN_RUSH * T->np * cr >= T->cpu_end) { twn_rush(T); break; }
         if (T->S == S) ch = ch > 0 ? ch + a * (c - ch) : c;
         else { cl = cl > 0 ? cl + a * (c - cl) : c; sl = sl > 0 ? sl + a * (T->S - sl) : T->S; }
         double D = cl > 0 ? (ch - cl) / (S - sl) : ch / S, F, d;
@@ -591,20 +628,9 @@ static void twn_twins(Twn *T) {   // pairs of equal open, then closed, neighbour
             for (int i = T->off[v]; i < T->off[v + 1]; i++) s += z[T->adj[i]];
             h[v] = s * 0x9E3779B97F4A7C15ULL + (uint64_t)(T->off[v + 1] - T->off[v]); o[v] = v;
         }
-        int *tmp = malloc(sizeof(int) * n);
-        for (int width = 1; width < n; width *= 2) {   // bottom-up merge sort on h
-            for (int lo = 0; lo < n; lo += 2 * width) {
-                int mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
-                int a = lo, b = mid, t = lo;
-                while (a < mid && b < hi) tmp[t++] = h[o[a]] <= h[o[b]] ? o[a++] : o[b++];
-                while (a < mid) tmp[t++] = o[a++];
-                while (b < hi) tmp[t++] = o[b++];
-            }
-            int *q = o; o = tmp; tmp = q;
-        }
-        free(tmp);
+        twn_rsort(h, o, n);   // h[i] becomes o[i]'s
         for (int i = 1; i < n; i++) {
-            if (h[o[i]] != h[o[i - 1]]) continue;
+            if (h[i] != h[i - 1]) continue;
             int a = twn_find(T, o[i - 1]), b = twn_find(T, o[i]);
             if (a == b) continue;
             par[b] = a;
