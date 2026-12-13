@@ -678,7 +678,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 - `pfa.mdvrp(points, demands, capacity, depots, fleet, num_steps, seed, duration, service)`: routes as (depot,
   customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route duration.
   Each route carries its depot, so moving a customer between depots is priced like any move; Split picks each
-  route's cheapest depot with a free vehicle; the loop, pool and fold are `route()`'s.
+  route's cheapest depot with a free vehicle; the loop, pool and fold are `route()`'s, and above 370 customers its
+  iterated local search runs beside the restarts.
 - `pfa.lrp(points, demands, capacity, depots, depot_capacities, open_costs, vehicle_cost, rounding, num_steps, seed,
   cpu_limit)`: capacitated location-routing, routes as (depot, customers) from the depots it opens (the first `depots`
   points), each depot's routes within its capacity, opening, vehicle and length costs summed. The depot set is an

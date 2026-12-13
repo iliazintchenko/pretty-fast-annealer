@@ -539,12 +539,12 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 // candidate of its own, then descends: only the customers of changed routes are tested again (the kernel's stamps),
 // SWAP* only on pairs with a changed route. Late acceptance over H penalised costs (strict: the history advances only
 // past a lower current cost, PyVRP's rule; an import); a rejected result's changed routes are put back. A feasible
-// result is offered to the pool. The penalties are the loop's (st), steered as there.
+// result is offered to the pool. The penalties are the loop's (st), steered as there. md: depots (pfa_route_ls's).
 typedef struct { LS S; int *pair, *mark, *save, *slen, *t, H, kmax, strict; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
 void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
-                         const double *dist, const short *d16, int second, const double *tw, int H, int kmax, int strict) {
+                         const double *dist, const short *d16, int second, const double *tw, int H, int kmax, int strict, int md) {
     RIls *I = calloc(1, sizeof(RIls));
-    ls_open(&I->S, nc, m, x, y, round_mode, demand, Q, 1.0, K, nn, dist, d16, second, tw, 1.0, NULL, 0);
+    ls_open(&I->S, nc, m, x, y, round_mode, demand, Q, 1.0, K, nn, dist, d16, second, tw, 1.0, NULL, md);
     I->S.prom = calloc(nc + 1, 1);
     I->pair = calloc((size_t)m * m, sizeof(int)); I->mark = malloc(sizeof(int) * m);
     I->save = malloc(sizeof(int) * (size_t)m * (nc + 1)); I->slen = malloc(sizeof(int) * m); I->t = malloc(sizeof(int) * (nc + m));
@@ -575,7 +575,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         const int *t = pool + (long)pool_best(P, plen) * n;
         int p0 = 0; while (t[p0] < nc) p0++;
         for (int r = 0; r < m; r++) S->R[r].len = 0;
-        for (int q = 0, r = -1; q < n; q++) { const int c = t[(p0 + q) % n]; if (c >= nc) r++; else S->R[r].seq[S->R[r].len++] = c + 1; }
+        for (int q = 0, r = -1; q < n; q++) { const int c = t[(p0 + q) % n]; if (c >= nc) r = S->md ? c - nc : r + 1; else S->R[r].seq[S->R[r].len++] = c + 1; }
         for (int r = 0; r < m; r++) ls_update(S, r);
         memset(S->prom, 1, nc + 1);
         S->lambda = st[0]; S->mu = S->tw ? st[3] : 0.0;
