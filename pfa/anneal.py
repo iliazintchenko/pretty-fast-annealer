@@ -540,6 +540,8 @@ _lib.pfa_project_work.argtypes = [ctypes.c_void_p]
 _lib.pfa_project_work.restype = ctypes.c_long
 _lib.pfa_project_count.argtypes = [ctypes.c_void_p]
 _lib.pfa_project_count.restype = ctypes.c_long
+_lib.pfa_project_deadline.argtypes = [ctypes.c_void_p, ctypes.c_double]   # process CPU seconds (0: none)
+_lib.pfa_project_deadline.restype = None
 _lib.pfa_project_slice.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_long, _i32]   # work, the schedules to stop at, the best list out
 _lib.pfa_project_slice.restype = ctypes.c_int
 _lib.pfa_project_take.argtypes = [ctypes.c_void_p, _i32]
@@ -6221,7 +6223,7 @@ PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: it
 
 
 def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndarray, windows: np.ndarray | None = None,
-          num_steps: int = 1000, seed: int = 42) -> list[list[int]]:
+          num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
     Pickup and delivery with time windows: points (n x 2, the depot first), demands (n: a pickup's positive, its
     delivery's the negative of it, zero at the depot), the capacity, pairs (P x 2: pickup, delivery, indices into
@@ -6246,9 +6248,13 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     best, else the search goes back to the best; the slack warms while the LNS is stalled and keeps almost no worse
     child, and cools otherwise (PAIR_WARM); once its best stalls, a share of its ruins cut strings from neighbouring
     routes (Christiaens-Vanden Berghe's SISR, pair-closed, an import; PAIR_STRINGS). num_steps is the budget in
-    restarts.
+    restarts. cpu_limit > 0: the run also ends after that many seconds of process CPU, its shares read on that clock
+    too (the restarts end at 1 - PAIR_LNS[0] of it, route minimisation's work at most that of its share of the
+    seconds at the run's rate so far), each stage reading the deadline inside.
     Returns the routes as lists of indices into points.
     """
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = np.asarray(demands, dtype=np.int64)
     pairs = np.asarray(pairs, dtype=np.int64)
@@ -6267,11 +6273,19 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     problem = _Pairs(points, demands, int(capacity), pairs, windows)
     rng = np.random.default_rng(seed)
     lns = int(round(PAIR_LNS[0] * num_steps))   # the restarts given to the LNS at the end
-    moves, spent, fell, rate = _route_moves(problem, min(10, num_steps - lns)), [0], [np.inf, 0], [(0, 0.0)]
+    moves, spent, fell, rate = _route_moves(problem, min(10, num_steps - lns)), [0], [np.inf, 0, 0.0], [(0, 0.0)]
+    clock = lambda: (time.process_time() - t0) / cpu_limit   # the run's share by CPU (with cpu_limit > 0)
+    stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    problem.cpu_end = t0 + (1 - PAIR_LNS[0]) * cpu_limit if cpu_limit > 0 else 0.0   # the restarts'
 
     def minimise():   # route minimisation, once; its work in restarts
-        unit, w0 = PAIR_AGES[2] * problem.st[5] / spent[0], problem.st[5]
-        problem.minimise(PAIR_AGES[1] * num_steps * unit, rng.spawn(1)[0])
+        unit, w0, end = PAIR_AGES[2] * problem.st[5] / spent[0], problem.st[5], problem.cpu_end
+        work = PAIR_AGES[1] * num_steps * unit
+        if cpu_limit > 0:
+            work = min(work, PAIR_AGES[1] * PAIR_AGES[2] * cpu_limit * problem.st[5] / (time.process_time() - t0))
+        problem.cpu_end = stop
+        problem.minimise(work, rng.spawn(1)[0])
+        problem.cpu_end = end
         fell[1] = -1
         return int((problem.st[5] - w0) / unit)
 
@@ -6284,23 +6298,26 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
             if fell[1] >= 0 and np.isfinite(problem.plen).any():
                 b = float(problem.plen.min())
                 if b < fell[0]:
-                    fell[:] = [b, spent[0]]
-                elif spent[0] >= max(2 * fell[1], PAIR_AGES[0] * num_steps):
+                    fell[:] = [b, spent[0], clock() if cpu_limit > 0 else 0.0]
+                elif spent[0] >= max(2 * fell[1], PAIR_AGES[0] * num_steps) \
+                        or cpu_limit > 0 and clock() >= max(2 * fell[2], PAIR_AGES[0]):
                     work += minimise()
             return energy, state, work
         return f
     for m in moves:
         m.go = counted(m.go)
-    _drive((np.inf, None, 0), moves, num_steps - lns, rng)
+    _drive((np.inf, None, 0), moves, num_steps - lns, rng,
+           end=(lambda: clock() >= 1 - PAIR_LNS[0]) if cpu_limit > 0 else None)
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity and the windows were found in num_steps restarts")
+    problem.cpu_end = stop
     if lns:   # route minimisation if the whole budget would have reached it, then the LNS: the work of the restarts
-        # it replaces, at the rate of their last third
-        if fell[1] >= 0 and 2 * fell[1] <= num_steps:
+        # it replaces, at the rate of their last third (with cpu_limit, at most to its end)
+        if fell[1] >= 0 and (2 * fell[1] <= num_steps or cpu_limit > 0 and 2 * fell[2] <= 1):
             lns -= minimise()
         k, w = max((x for x in rate if x[0] <= 2 * rate[-1][0] / 3), key=lambda x: x[0])
         if lns > 0:
-            problem.lns(lns * (rate[-1][1] - w) / max(rate[-1][0] - k, 1), rng.spawn(1)[0])
+            problem.lns(min(lns * (rate[-1][1] - w) / max(rate[-1][0] - k, 1), 2.0 ** 62), rng.spawn(1)[0])
     return problem.best_routes()
 
 
@@ -6333,9 +6350,13 @@ class _Pairs(_Routes):
 
     def loop(self, restarts, rng, elim=False):
         self.par[5] = float(elim)
-        return _lib.pfa_pair_loop(self.nc, self.m, self.x, self.y, self.demand, self.sib, self.Q, self.lam, self.K, self.nn,
-                                  restarts, int(rng.integers(1, 2**63)), self.P, self.pool, self.plen, self.cnt, self.D.reshape(-1),
-                                  ROUTE_REPAIR, self.par, self.st, self.ipool, self.ilen, self.iex, self.tw.reshape(-1), self.itw, self.fixed)
+        _lib.pfa_route_deadline(self.cpu_end)
+        try:
+            return _lib.pfa_pair_loop(self.nc, self.m, self.x, self.y, self.demand, self.sib, self.Q, self.lam, self.K, self.nn,
+                                      restarts, int(rng.integers(1, 2**63)), self.P, self.pool, self.plen, self.cnt, self.D.reshape(-1),
+                                      ROUTE_REPAIR, self.par, self.st, self.ipool, self.ilen, self.iex, self.tw.reshape(-1), self.itw, self.fixed)
+        finally:
+            _lib.pfa_route_deadline(0.0)
 
     def best_cost(self):
         """(routes, length) of the best"""
@@ -8459,11 +8480,12 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12
     simplified), at most 2 + n / 5 times, then the violation is the decode's penalty. Lists keep the arcs of positive
     longest path. No relaxed decodes.
     num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds
-    of process CPU, read within slices. target: None stops at the longest-path bound; an integer lower bound the
-    caller guarantees stops at the larger of the two.
+    of process CPU from the call, read within each decode. target: None stops at the longest-path bound; an integer
+    lower bound the caller guarantees stops at the larger of the two.
     Returns (makespan, starts), checked against every lag and resource. Raises ValueError on a positive cycle of lags,
     RuntimeError when no schedule within the lags is found.
     """
+    t0 = time.process_time()
     dur, req, cap = np.asarray(durations), np.asarray(requests), np.asarray(capacities)
     arcs = np.asarray(lags).reshape(-1, 3)
     n = len(dur)
@@ -8481,18 +8503,16 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12
     problem = _Project(dur, req, cap, [sorted(x) for x in succ])
     N, inner = problem.n, problem.lab[problem.o:problem.o + n]
     E = np.full((N, N), -np.inf); np.fill_diagonal(E, 0)   # in inner labels, with the added source and sink
-    E[np.ix_(inner, inner)] = D
-    if problem.src:
-        E[0, :] = np.maximum(E[0, :], 0)
-    if problem.sink:
-        E[:, N - 1] = np.maximum(E[:, N - 1], problem.dur)
-    for k in range(N):
-        np.maximum(E, E[:, k:k + 1] + E[k:k + 1, :], out=E)
+    E[np.ix_(inner, inner)] = D   # closed: a path through the source or the sink ends there
+    if problem.src:   # 0 to each activity, then its longest path
+        E[0, 1:] = E[1:, 1:].max(axis=0)
+    if problem.sink:   # each activity's longest path through some activity's duration
+        E[:, N - 1] = (E + problem.dur).max(axis=1)
     es = np.maximum(E.max(axis=0), 0)
     lb = int((es + problem.dur).max())
     lag = np.where(np.isfinite(E), E, -(1 << 29)).astype(np.int32)
     t = lb if target is None else max(lb, int(target))
-    mk, start, _ = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, slack=0, lag=lag)
+    mk, start, _ = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, slack=0, lag=lag, t0=t0)
     st = problem.starts(start)
     d = dur.astype(np.int64)
     fin = st + d
@@ -8576,16 +8596,17 @@ class _Project:
             ef[a] = max([ef[p] for p in pl[a]] or [0]) + int(self.dur[a])
         self.cp = max(ef)
 
-    def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK, modes=None, lag=None):
+    def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK, modes=None, lag=None, t0=None):
         """The GA under the one loop in lanes, until num_steps schedules over all lanes, cpu_limit > 0 seconds of
-        process CPU, or the best at target (None: no target). alt: (as, al), the alternatives' CSR in inner labels.
+        process CPU since t0 (None: the call; the search ends early by the first decode's CPU, the best's decode
+        after it), or the best at target (None: no target). alt: (as, al), the alternatives' CSR in inner labels.
         modes: (ms, mdur, mreq, mnr, stock, m0) in inner labels, the modes' CSR and tables and the first modes, which
         self.dur and self.req hold; the loop's state is then the list followed by the modes.
         lag: the n x n time lags in inner labels (project.c's head); the starts are then checked by the caller.
         Returns (makespan, starts in inner labels, {schedules, falls, lanes, res, modes}), res each activity's resource."""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1, the first state's decode")
-        t0 = time.process_time()
+        t0 = time.process_time() if t0 is None else t0
         n, a = self.n, (self.n, self.K, self.dur, self.req, self.cap, self.ps, self.pl, self.ss, self.sl)
         alt = tuple(np.ascontiguousarray(v, dtype=np.int32) for v in alt) if alt is not None else None
         av = (alt[0].ctypes.data, alt[1].ctypes.data) if alt is not None else (None, None)
@@ -8598,7 +8619,9 @@ class _Project:
         first, st, w = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int32), ctypes.c_long(0)
         lag = np.ascontiguousarray(lag, dtype=np.int32) if lag is not None else None
         lv = lag.ctypes.data if lag is not None else None
+        c = time.process_time()
         mk0 = _lib.pfa_project_first(*a, *av, lv, first, st, ctypes.byref(w))
+        end = t0 + cpu_limit - (time.process_time() - c) if cpu_limit > 0 else 0.0
         if modes is not None:
             first = np.concatenate([first, md[5]])
         hs, owns = [], []   # the lanes' GA handles, and each lane's own best
@@ -8610,6 +8633,7 @@ class _Project:
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32
             h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), pop, PROJECT_PMUT, PROJECT_PEAK, slack,
                                      PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
+            _lib.pfa_project_deadline(h, end)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 
@@ -8637,7 +8661,7 @@ class _Project:
         try:
             e, x = _drive((float(mk0), first, w.value), [lane(0)], 10**18, np.random.default_rng(seed),
                           target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
-                          end=lambda: total() >= num_steps - 1 or _end(cpu_limit, t0)(), lanes=lambda k: [lane(k)],
+                          end=lambda: total() >= num_steps - 1 or 0 < end <= time.process_time(), lanes=lambda k: [lane(k)],
                           piece=PROJECT_UNIT * w.value / 16 if cpu_limit > 0 else 0)
             info = dict(schedules=total() + 1, falls=len(books["log"]),
                         lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o)) for g, o in zip(hs, owns)])

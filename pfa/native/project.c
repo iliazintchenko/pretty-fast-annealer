@@ -59,7 +59,11 @@ typedef struct {
     int *res;                         // n: the resource each activity with alternatives holds
     const int *ms, *mdur, *mreq, *mnr, *stock; int Kn;   // modes (CSR, NULL: none): durations, requests, nonrenewable use
     const int *lag; int *lb, *sch;    // time lags (NULL: none), scratch of n each
+    double end;                       // the process-CPU deadline (0: none); a decode with lags past it is cut
 } PjP;
+
+#define PJ_CUT (1 << 28)
+static inline int pj_late(const PjP *p) { return p->end > 0 && cpu_now() >= p->end; }
 
 #define PJ_NOLAG (-(1 << 29))
 
@@ -80,6 +84,7 @@ static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finis
     int n = p->n, K = p->K, H = p->H, mk = 0, *lb = p->lb, *sch = p->sch, tries = 2 + n / 5; long viol = 0;
     for (int a = 0; a < n; a++) lb[a] = 0;
     for (int r = 0;; r++) {
+        if (pj_late(p)) { p->count++; return 2 * H + PJ_CUT; }   // read before each pass: cut, above any decode
         int ns = 0, again = 0; mk = 0; viol = 0;
         memset(p->use, 0, sizeof(int) * K * (H + 1)); p->work += K * (H + 1);
         for (int i = 0; i < n && !again; i++) {
@@ -129,7 +134,7 @@ static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finis
         if (!again) break;
     }
     p->count++;
-    return viol ? 2 * H + (int)(viol < (1 << 28) ? viol : 1 << 28) : mk;
+    return viol ? 2 * H + (int)(viol < PJ_CUT ? viol : PJ_CUT) : mk;
 }
 
 static int pj_ssgs(PjP *p, const int *list, const int *bs, const int *bl, int *start, int *finish) {
@@ -490,6 +495,7 @@ void pfa_project_free(void *h) {
     free(g->last); free(g->nu); free(g->p.lb); free(g->p.sch); free(g);
 }
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
+void pfa_project_deadline(void *h, double t) { ((PjGA *)h)->p.end = t; }   // process CPU seconds; 0: none
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
 
 static void pj_survive(PjGA *g, int tot) {   // the best `pop` lists of distinct schedules of tot kept (a stable rank: children win ties)
@@ -553,14 +559,15 @@ static int pj_back_child(PjGA *g, const int *rev, int *out, int relax) {
 }
 
 // A slice: children until the counted work has grown by `left` or the schedules generated reach `cap` (the initial
-// population first, in the first slice), then survival; the best makespan, its list into best_list.
+// population first, in the first slice), then survival; the best makespan, its list into best_list. Past the
+// deadline no further list is begun.
 int pfa_project_slice(void *h, long left, long cap, int *best_list) {
     PjGA *g = h; PjP *p = &g->p; int n = p->n; long until = p->work + left;
     PjP pr = *p; pr.ps = p->ss; pr.pl = p->sl; pr.ss = p->ps; pr.sl = p->pl;   // the reversed project, for the moves' windows
     int *rm = malloc(sizeof(int) * n), *rf = malloc(sizeof(int) * n), *rc = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n);
     if (!g->started) {
         g->started = 1;
-        for (int i = 0; i < g->pop && p->count < cap; i++) {
+        for (int i = 0; i < g->pop && p->count < cap && !pj_late(p); i++) {
             int *l = g->L + (long)i * n;
             if (g->M) {   // the first list keeps the given modes, the others draw theirs and are repaired
                 int *m = g->M + (long)i * n;
@@ -578,9 +585,9 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             g->np = i + 1;
         }
     }
-    while (p->work < until && p->count < cap) {
+    while (p->work < until && p->count < cap && !pj_late(p)) {
         int nc = 0, back = g->gen & 1;
-        for (int c = 0; c < g->pop && p->work < until && p->count < cap; c++) {
+        for (int c = 0; c < g->pop && p->work < until && p->count < cap && !pj_late(p); c++) {
             int jm = pj_below(p, g->np), jf = pj_below(p, g->np), *m = g->L + (long)jm * n, *f = g->L + (long)jf * n, *ch = g->L + (long)(g->np + nc) * n, v;
             int peak = g->peak && pj_below(p, 100) < g->peak;
             if (g->M) { pj_child_modes(g, jm, jf, g->np + nc); pj_on(g, jf); }   // the father's requests for the peak

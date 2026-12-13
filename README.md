@@ -710,13 +710,14 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   (n × 2 ready and due times) and `service` (n service times), team orienteering with time windows: travel times
   are the distances, a route leaves the start at its ready time and returns by `limit`; lateness is time warp under
   the same penalty, and the split of a giant tour keeps the windows.
-- `pfa.pdptw(points, demands, capacity, pairs, windows, num_steps, seed)`: routes for pickup and delivery with time
-  windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then distance. Pairs
-  move to their best two places by time-window and load segments; ruined pairs put back by regret-k (Ropke-Pisinger),
-  route elimination by ejection search (Nagata-Bräysy; both imports) and `route()`'s loop and pool; once the restarts
-  stall, route minimisation (Sartori-Buriol's AGES, an import), ended by a failure far from a fit; the last quarter of
-  the budget a late-acceptance LNS from the best (Sartori-Buriol's, an import), cutting strings once it stalls
-  (SISR's, an import), its threshold loosened while it stalls and keeps almost no worse child (own).
+- `pfa.pdptw(points, demands, capacity, pairs, windows, num_steps, seed, cpu_limit)`: routes for pickup and delivery
+  with time windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then
+  distance. Pairs move to their best two places by time-window and load segments; ruined pairs put back by regret-k
+  (Ropke-Pisinger), route elimination by ejection search (Nagata-Bräysy; both imports) and `route()`'s loop and pool;
+  once the restarts stall, route minimisation (Sartori-Buriol's AGES, an import), ended by a failure far from a fit;
+  the last quarter of the budget a late-acceptance LNS from the best (Sartori-Buriol's, an import), cutting strings
+  once it stalls (SISR's, an import), its threshold loosened while it stalls and keeps almost no worse child (own).
+  `num_steps` is restarts; with `cpu_limit` the shares are also read on the process CPU, every stage ending at it.
 - `pfa.carp(edges, demands, capacity, depot, num_steps, seed)`: routes as lists of (from, to) node pairs, the required
   edges in service order and direction, for `edges` (E × 3: end, end, cost) and a demand per edge (> 0: required);
   the number of routes is free. `num_steps` is restarts.

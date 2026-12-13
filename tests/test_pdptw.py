@@ -2,12 +2,14 @@
 each pair on one route with its pickup first, within the windows and the capacity at every point, and they are the
 optimum found by enumeration (fewest routes, then the least length: every order of the customers cut into routes);
 a seed gives the same routes; at budgets too short for a descent to end feasible (25 pairs without windows, 20 with,
-one or three restarts) the routes are still feasible. No data; with PDPTW_LILIM, a directory of Li & Lim's files, also lc106 at seed 2, whose
+one or three restarts) the routes are still feasible; cpu_limit (alone, or with a num_steps it cuts) ends a run of
+100 pairs within 0.1 s of it, the routes feasible. No data; with PDPTW_LILIM, a directory of Li & Lim's files, also lc106 at seed 2, whose
 descent once cycled on moves priced below zero within the rounding of a high time-warp penalty (the strict-improvement
 guard ends it): it must return, feasible, within two minutes. Usage: PYTHONPATH=. python tests/test_pdptw.py"""
 import itertools
 import os
 import signal
+import time
 
 import numpy as np
 
@@ -96,6 +98,16 @@ for npairs, timed, steps in ((25, False, 1), (25, False, 3), (20, True, 1)):
         before = {int(d): int(p) for p, d in pairs}
         assert all(route_ok(r, dem, tw, D, cap, before) is not None for r in routes), ("infeasible", npairs, seed, routes)
     print(f"{npairs} pairs, {'windows' if timed else 'no windows'}, num_steps {steps}: 6 seeds feasible")
+pts, dem, pairs, tw, D = instance(100, 0)
+before = {int(d): int(p) for p, d in pairs}
+for kw in (dict(cpu_limit=1.0), dict(num_steps=10**6, cpu_limit=1.0)):
+    t0 = time.process_time()
+    routes = pfa.pdptw(pts, dem, cap, pairs, tw, seed=1, **kw)
+    cpu = time.process_time() - t0
+    assert cpu <= 1.1, (kw, cpu)
+    assert sorted(c for r in routes for c in r) == list(range(1, len(pts))), kw
+    assert all(route_ok(r, dem, tw, D, cap, before) is not None for r in routes), ("infeasible", kw)
+    print(f"100 pairs, {kw}: {len(routes)} routes in {cpu:.2f} s CPU")
 if os.environ.get("PDPTW_LILIM"):
     rows = [l.split() for l in open(os.path.join(os.environ["PDPTW_LILIM"], "lc106.txt")) if l.strip()]
     R = np.array([[float(z) for z in r] for r in rows[1:]])

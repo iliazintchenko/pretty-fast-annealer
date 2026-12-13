@@ -1,8 +1,10 @@
 """lagproject()'s tests: an independent check of every schedule (every lag, the capacities at every time, the
 makespan), optima by enumeration of start times on small random instances with minimal and maximal lags, the bound
-ending the run, determinism for a seed and a budget, validation.
+ending the run, determinism for a seed and a budget, cpu_limit ending a run of 600 activities within 0.1 s of it,
+validation.
 Usage: PYTHONPATH=. python tests/test_lagproject.py"""
 import itertools
+import time
 
 import numpy as np
 
@@ -73,6 +75,20 @@ r1 = pfa.lagproject(dur, req, cap, lags, num_steps=2000, seed=1)
 r2 = pfa.lagproject(dur, req, cap, lags, num_steps=2000, seed=1)
 check((dur, req, cap, lags), *r1)
 assert r1[0] == r2[0] and (r1[1] == r2[1]).all(), "not deterministic"
+
+n = 600   # forward lags, maximal lags 80-160 above the longest path back: decodes that restart
+dur, req = r.integers(1, 10, n), r.integers(0, 3, (n, 2))
+lags = [(a, int(b), int(dur[a] + r.integers(-2, 3))) for a in range(n - 1) for b in set(r.integers(a + 1, min(n, a + 30), 2))]
+L = np.full((n, n), -10**6)
+for a, b, l in lags:
+    L[a, b] = max(L[a, b], l)
+for k in range(n):
+    L = np.maximum(L, L[:, k:k + 1] + L[k:k + 1, :])
+lags += [(b, a, -int(L[a, b] + r.integers(80, 161))) for a, b, _ in lags[::3]]
+t0 = time.process_time()
+mk, st = pfa.lagproject(dur, req, cap, lags, seed=1, cpu_limit=1.0)
+assert time.process_time() - t0 <= 1.1, time.process_time() - t0
+check((dur, req, cap, lags), mk, st)
 
 mk, st = pfa.lagproject([2, 3], [[1], [1]], [2], [(0, 1, 1), (1, 0, -1)])   # no resource conflict: the bound returns
 assert mk == 4 and list(st) == [0, 1], (mk, st)

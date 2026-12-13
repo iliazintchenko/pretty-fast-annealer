@@ -422,10 +422,10 @@ static int pr_ruin_strings(PS *S, int lmax, int *ps, unsigned char *out, uint64_
 // makes room, two pairs of one route (the first of summed count 2, else the least), the pair put at a drawn feasible
 // place; the kicks take a drawn pair not on the stack to a drawn feasible place in the first route, its own included,
 // that has one; routes and pairs in conflict with the pair popped (S->cf) are passed over. Ends when the stack is
-// empty, after `cap` ejection steps without it shrinking, once the work reaches wlim or once it has spent wfar since
-// the stack last fell to a new least while above a third of n. Feasible: priced with penalties above `fixed` (above
-// any length), so a change below fixed adds none. Returns the pairs left (in ps); the penalties are lam and mu again at
-// the end, S->low the least stack reached.
+// empty, after `cap` ejection steps without it shrinking, once the work reaches wlim, once it has spent wfar since
+// the stack last fell to a new least while above a third of n, or at the route deadline (route_late). Feasible:
+// priced with penalties above `fixed` (above any length), so a change below fixed adds none. Returns the pairs left
+// (in ps); the penalties are lam and mu again at the end, S->low the least stack reached.
 static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fixed, int ages, long wlim, long wfar, uint64_t *rng) {
     const double lam = S->lam, mu = S->mu;
     pr_prices(S, fixed, fixed * 1e9);
@@ -433,7 +433,7 @@ static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fix
     int i, j, low = n, nu = 0, *ul = S->buf;   // with ages: the routes in use but rr, in a drawn order
     const int n0 = n;
     long wl = *S->work;   // the work when the stack last fell to a new least
-    for (int stall = 0; n > 0 && stall < cap && *S->work < wlim && (3 * low <= n0 || *S->work - wl < wfar); ) {
+    for (int stall = 0; n > 0 && stall < cap && *S->work < wlim && (3 * low <= n0 || *S->work - wl < wfar) && !route_late(); ) {
         const int p = ps[--n], d = S->sib[p];
         double best = fixed;
         int br = -1, bi = 0, bj = 0;
@@ -544,6 +544,7 @@ static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fix
 // of par[25] steps without a new best that kept under par[23] of its children worse than the current, while the best
 // has not fallen for as many steps as it took to reach it, multiplied by par[24] and at least the block's least rise;
 // after any other block, divided by par[24].
+// Every stage stops at the route deadline (route_late, read before each restart, attempt, ejection step and LNS step).
 // Returns the restarts after which the best fell.
 int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *demand, const int *sib, int Q, double lambda, int K,
                   const int *nn, int restarts, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *dist, int repair,
@@ -595,7 +596,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         }
         pr_load(&S, pool + (long)pool_best(PT, plen) * n);
         int used = pr_write(&S, t, &l0, &x0, &w0), won = 0;
-        for (int fails = 0; used > 1 && fails < used && work < wlim; ) {   // t: the last success
+        for (int fails = 0; used > 1 && fails < used && work < wlim && !route_late(); ) {   // t: the last success
             int rr = -1;   // the shortest route in use, after `fails` failures the (fails mod used)-th shortest
             for (int k = 0; k <= fails % used; k++) {
                 int b0 = -1;
@@ -635,7 +636,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         double cc = bc, warm = 0, rise = INFINITY;
         long ib = 0, nup = 0, nkept = 0;   // ib: the step of the last new best
         int fell = 0;
-        for (long it = 0; work < wlim; it++) {   // 2 .. qmax pairs, related or drawn, out and put back by regret-k
+        for (long it = 0; work < wlim && !route_late(); it++) {   // 2 .. qmax pairs, related or drawn, out and put back by regret-k
             const int q = 2 + rng_mod(&rng, qmax - 1);
             int nps = q > np ? np : q;
             if (it - ib >= lh && rng_unit(&rng) < xs) nps = pr_ruin_strings(&S, (int)par[22], ps, out, &rng);
@@ -670,7 +671,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
     int improved = 0;
     double fmax = 10, len, ex, wp;
     for (int q = 0; q < repair; q++) fmax *= 10;
-    for (int r = 0; r < restarts; r++) {
+    for (int r = 0; r < restarts && !route_late(); r++) {
         int filled = 0, ifilled = 0;
         double ins = INFINITY;
         for (int i = 0; i < PT; i++) filled += plen[i] < INFINITY;
