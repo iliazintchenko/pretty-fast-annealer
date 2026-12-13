@@ -108,7 +108,7 @@ _lib.pfa_labels.argtypes = [
     ctypes.c_int, _f64,  # factors per variable, the factors (n x f, row by row)
     ctypes.c_int, _i32, _f64, _i32,  # values; value of each variable, per value sums of the factors and counts (in place)
     ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_uint64,  # sweeps (0: zero temperature, a queue), betas, seed
-    ctypes.c_int, ctypes.c_long,  # every value a candidate; the step cap of a queue
+    ctypes.c_int, ctypes.c_void_p, ctypes.c_long,  # every value a candidate; runs of the order or None; a queue's step cap
     ctypes.POINTER(ctypes.c_double), _i32, ctypes.POINTER(ctypes.c_double),  # energy; lowest state and energy (in place)
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
@@ -139,12 +139,14 @@ _lib.pfa_labels_kicks.argtypes = [
 _lib.pfa_labels_kicks.restype = ctypes.c_long
 _lib.pfa_labels_inner.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, _i32,  # variables; the couplings as CSR; value of each variable
+    ctypes.c_void_p, ctypes.c_void_p,  # the variables renumbered by value, new to old and old to new (written), or None
     _i32, _i32, _f64,  # the couplings within the values as CSR (written)
 ]
 _lib.pfa_labels_inner.restype = ctypes.c_long
 _lib.pfa_labels_coarse.argtypes = [
     ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR
-    _i32, ctypes.c_int, _i32, _i32, _f64,  # value of each variable, values; the coarse couplings as CSR (written)
+    _i32, ctypes.c_int, ctypes.c_int,  # value of each variable, values; rows read as columns
+    _i32, _i32, _f64,  # the coarse couplings as CSR (written)
 ]
 _lib.pfa_labels_coarse.restype = ctypes.c_long
 _lib.pfa_anneal_swap.argtypes = [
@@ -2616,7 +2618,9 @@ LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowe
 LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
 LABEL_KICKS = 20.0      # kicks per variable after a cycle's chains (_Labels.kicks), at most the cycle's steps before them
 LABEL_BIG = 1250000   # from this many variables no cycle ends in chains or kicks (the run's end still does); from
-# twice as many a lane's first cycle starts with a sweep in index order
+# twice as many a lane's first cycle starts with a sweep in index order and one pass of its queue, the finest queues
+# start in index order, the split reads one value at a time and its queue makes one pass, and the coarse level reads
+# rows as columns
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
 LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
@@ -2649,6 +2653,7 @@ class _Labels:
         self.yields = np.zeros((3, 2))   # (fall, CPU seconds) of kicks' and evolve steps' slices (tail), and of whole
         # cycles from a lane's state (ties), decayed
         self.fell = False   # whether the tail's last slice lowered the energy
+        self.read = 0.0   # the process CPU of the last energy reading
 
     @functools.cached_property
     def scale(self):
@@ -2659,17 +2664,21 @@ class _Labels:
         return self.u is not None and bool(np.all(self.u == np.round(self.u)) and np.all(self.w == np.round(self.w)))
 
     def energy(self, x):
+        t = time.process_time()
         same = np.empty(len(self.w))
         k = _lib.pfa_labels_same(self.n, self.ptr, self.idx, self.w, x, same)
         sig = np.zeros((self.q, self.U.shape[1]))
         for j in range(self.U.shape[1]):
             sig[:, j] = np.bincount(x, weights=self.U[:, j], minlength=self.q)
-        return 0.5 * float(same[:k].sum()) + 0.5 * float((sig * sig).sum())
+        e = 0.5 * float(same[:k].sum()) + 0.5 * float((sig * sig).sum())
+        self.read = time.process_time() - t
+        return e
 
-    def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=0):
+    def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=0, runs=None):
         """x moved by the kernel in place: sweeps at beta b0 to b1 times the scale (sweeps > 0; b0 infinite: each
-        variable in index order to its lowest value, ties at random), or a zero-temperature queue. Returns the steps;
-        x holds the lowest state, self.fall its energy below x's (sweeps > 0)."""
+        variable in index order to its lowest value, ties at random), or a zero-temperature queue of at most cap steps
+        (default 64 n). runs: starts of runs of variables (the last n), each run's random order in turn (pfa_labels).
+        Returns the steps; x holds the lowest state, self.fall its energy below x's (sweeps > 0)."""
         n, f, q = self.n, self.U.shape[1], self.q
         sig = np.zeros(q * f)
         for j in range(f):
@@ -2679,7 +2688,8 @@ class _Labels:
         best = x.copy()
         steps = _lib.pfa_labels(n, self.ptr, self.idx, self.w, f, self.U.reshape(-1), q, x, sig, cnt, sweeps,
                                 b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)), int(self.all),
-                                cap or 64 * n, ctypes.byref(energy), best, ctypes.byref(low), self.end)
+                                None if runs is None else runs.ctypes.data, cap or 64 * n, ctypes.byref(energy), best,
+                                ctypes.byref(low), self.end)
         if sweeps > 0:
             x[:] = best
         self.fall = -low.value
@@ -2736,15 +2746,15 @@ class _Labels:
     def evolve(self, x, rng, stop, until=np.inf):
         """x moved in place by steps of a mutation of the whole state (mutated) and a plateau walk of at most
         LABEL_EVOLVE_SWEEPS sweeps cut once it cannot reach x's energy, each kept unless it ends higher, until
-        stop(steps so far) holds or a step ends past until (process CPU); a step cut by the end is dropped. Returns the
-        steps."""
+        stop(steps so far) holds or a step ends past until (process CPU); a step cut by the end, or ending nearer to it
+        than an energy reading, is dropped. Returns the steps."""
         e, steps = self.energy(x), 0
         while not stop(steps) and time.process_time() < until:
             y = self.mutated(x, rng)
             if y is None:
                 break
             steps += self.plateau(y, rng, lambda s: stop(steps + s), LABEL_EVOLVE_SWEEPS, e)
-            if self.late():
+            if self.late(self.read):
                 break
             f = self.energy(y)
             if f <= e + 1e-9 * abs(e):
@@ -2789,7 +2799,7 @@ class _Labels:
         """x moved in place by slices of LABEL_TAIL_SLICE seconds of process CPU, each of kicks or of evolve steps:
         the one whose slices fell faster per second (sums decayed by LABEL_TAIL_DECAY a slice of their own; an untried
         one first; the other at random on LABEL_TAIL_TRY of the slices), until stop(steps so far) holds or the end is
-        past. Returns the steps."""
+        nearer than an energy reading. Returns the steps."""
         e, steps = self.energy(x), 0
         while not stop(steps):
             rate = [f / c if c > 0 else np.inf for f, c in self.yields[:2]]
@@ -2800,7 +2810,7 @@ class _Labels:
                 steps += self.evolve(x, rng, lambda s: stop(steps + s), t + LABEL_TAIL_SLICE)
             else:
                 steps += self.kicks(x, rng, lambda s: stop(steps + s) or time.process_time() - t > LABEL_TAIL_SLICE)
-            if self.late():
+            if self.late(self.read):
                 break
             f = self.energy(x)
             self.yields[j] = LABEL_TAIL_DECAY * self.yields[j] + (e - f, time.process_time() - t)
@@ -2838,19 +2848,33 @@ class _Labels:
 
     def split(self, x, rng):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
-        couplings between variables at the same value only. Returns the clusters, a value per variable."""
+        couplings between variables at the same value only. From 2 LABEL_BIG variables the variables are renumbered by
+        value, each value a run of the moves' order (no coupling joins two values, so the moves are the same in law and
+        each value is read in turn), and the queue makes one pass. Returns the clusters, a value per variable."""
         from scipy.sparse import csr_matrix
         ptr, idx, w = np.empty(self.n + 1, dtype=np.int32), np.empty(len(self.idx), dtype=np.int32), np.empty(len(self.w))
-        k = _lib.pfa_labels_inner(self.n, self.ptr, self.idx, self.w, x, ptr, idx, w)
+        perm = inv = runs = None
+        if self.n >= 2 * LABEL_BIG:
+            perm, inv = np.empty(self.n, dtype=np.int32), np.empty(self.n, dtype=np.int32)
+        k = _lib.pfa_labels_inner(self.n, self.ptr, self.idx, self.w, x, None if perm is None else perm.ctypes.data,
+                                  None if inv is None else inv.ctypes.data, ptr, idx, w)
         inner = csr_matrix((w[:k], idx[:k], ptr), shape=(self.n, self.n))
-        inner.sum_duplicates()   # rows in index order, as the level's need not be
-        inner = _Labels(inner, self.U, self.n, self.end)
+        if perm is None:
+            inner.sum_duplicates()   # rows in index order, as the level's need not be
+        else:
+            cnt = np.bincount(x)
+            runs = np.r_[0, np.cumsum(cnt[cnt > 0])].astype(np.int32)
+        inner = _Labels(inner, self.U if perm is None else self.U[perm], self.n, self.end)
         inner.scale, inner.all = self.scale, False   # a cluster takes a coupled cluster's value or an unused one, never another value's
         y = np.arange(self.n, dtype=np.int32)
         if LABEL_SPLIT_SWEEPS:
-            inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO)
-        inner.move(y, rng, 0)
-        return y
+            inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO, runs=runs)
+        inner.move(y, rng, 0, cap=0 if perm is None else self.n, runs=runs)
+        if perm is None:
+            return y
+        z = np.empty_like(y)
+        z[perm] = y
+        return z
 
     def coarse(self, x):
         """The level with each value of x one variable: couplings and factors summed over its members. Returns the
@@ -2859,7 +2883,7 @@ class _Labels:
         x = _ranks(x).astype(np.int32)
         c = int(x.max()) + 1
         ptr, idx, w = np.empty(c + 1, dtype=np.int32), np.empty(len(self.idx), dtype=np.int32), np.empty(len(self.w))
-        k = _lib.pfa_labels_coarse(self.n, self.ptr, self.idx, self.w, x, c, ptr, idx, w)
+        k = _lib.pfa_labels_coarse(self.n, self.ptr, self.idx, self.w, x, c, int(self.n >= 2 * LABEL_BIG), ptr, idx, w)
         Ac = csr_matrix((w[:k], idx[:k], ptr), shape=(c, c))
         Uc = np.zeros((c, self.U.shape[1]))
         for j in range(self.U.shape[1]):
@@ -2877,22 +2901,25 @@ def _ranks(x):
 def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, first=False):
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
     then coarsened by clusters within its values (_Labels.split) until nothing merges or the coarse level would end past
-    the levels' end; then level by level the state projected and moved again. first (x a lane's first state) with at
-    least 2 LABEL_BIG variables: the finest level's queue follows a sweep in index order, each variable to its lowest
-    value (the memory's order: on a large level the queue from singletons is bound by its random reads).
+    the levels' end; then level by level the state projected and moved again. With at least 2 LABEL_BIG variables
+    (where a level's moves are bound by their random reads) the finest level's queues make their first pass in index
+    order (the memory's), and with first (x a lane's first state) its first queue is that one pass after a sweep in
+    index order, each variable to its lowest value.
     With the chains, unless the end is past or the level has at least LABEL_BIG variables, the cycle ends in kicks
     (with one factor, kicks and evolve steps, _Labels.tail), until they took as many steps as the cycle before them
     (held: x is from the lane holding the run's best; on past that while their last slice fell and they fall faster per
     CPU second than whole cycles, _Labels.ahead) or stop(the cycle's steps) holds.
     Returns the state and the steps, at every level."""
     levels, maps, steps = [top], [], 0
+    ordered = np.arange(top.n + 1, dtype=np.int32) if top.n >= 2 * LABEL_BIG else None   # runs of one: index order
     while True:
         p = levels[-1]
         if sweeps and len(levels) > (0 if top.ties else LABEL_LEVEL):
             steps += p.move(x, rng, sweeps, LABEL_FROM, LABEL_TO)
-        elif first and p is top and top.n >= 2 * LABEL_BIG:
+        elif first and p is top and ordered is not None:
             steps += p.move(x, rng, 1, np.inf, np.inf)
-        steps += p.move(x, rng, 0)
+        steps += p.move(x, rng, 0, cap=top.n if first and p is top and ordered is not None else 0,
+                        runs=ordered if p is top else None)
         if p.late():
             break
         t = time.process_time()
@@ -2909,7 +2936,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         x = z
     for p, m in zip(levels[-2::-1], maps[::-1]):
         x = np.ascontiguousarray(x[m])
-        steps += p.move(x, rng, 0)
+        steps += p.move(x, rng, 0, runs=ordered if p is top else None)
     if LABEL_PAIRS and top.chained and not top.late() and top.n < LABEL_BIG:
         if top.u is None:
             steps += top.pairs(x)
@@ -2970,8 +2997,8 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
             best, low = x, e
     if LABEL_PAIRS and top.chained and spent < num_steps and not top.late():   # a cycle's overrun: the tail on the best
         best = best.copy()
-        (top.tail if top.u is not None else top.kicks)(
-            best, rng, lambda s: spent + s >= num_steps or time.process_time() - clock > cpu_limit)
+        (top.tail if top.u is not None else top.kicks)(   # ended an energy reading before the limit, for its last
+            best, rng, lambda s: spent + s >= num_steps or time.process_time() - clock > cpu_limit - top.read)
         low = top.energy(best)
     return best, low
 

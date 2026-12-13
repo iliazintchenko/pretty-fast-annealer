@@ -13,6 +13,9 @@
 //   - sweeps == 0: zero temperature from a queue: every variable once in random order, then each variable a neighbour
 //     of which moved, until none is left or the step cap is reached.
 // With cpu_end > 0 either ends once the process CPU reaches cpu_end (read at the start and every LAB_CLOCK couplings).
+// With runs (starts of runs of variables, ascending, the last n), the random order is each run's in turn, beta from b0
+// to b1 over each run's own sweeps: a level whose runs are uncoupled to each other (the split's, one run a value) moves
+// the same in law and reads one run at a time; runs of one variable each give index order.
 
 #include "common.c"
 
@@ -42,11 +45,22 @@ __attribute__((constructor)) static void lab_gumbel_init(void) {
     }
 }
 
+static void lab_shuffle(int *order, int n, const int *runs, uint64_t *rng) {
+    if (!runs) {
+        for (int i = n - 1; i > 0; i--) { int j = (int)(rng_next(rng) % (uint64_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
+        return;
+    }
+    for (int k = 0; runs[k] < n; k++)
+        for (int s = runs[k], i = runs[k + 1] - 1; i > s; i--) {
+            int j = s + (int)(rng_next(rng) % (uint64_t)(i - s + 1)), t = order[i]; order[i] = order[j]; order[j] = t;
+        }
+}
+
 // x: n values in 0 .. q - 1 (updated in place); Sig, cnt: per value sums of U and counts (updated in place); E_io: the
-// energy, updated; best, best_io: the lowest state at a sweep's end, or the end, and its energy (sweeps > 0). Returns
-// the steps.
+// energy, updated; best, best_io: the lowest state at a sweep's end, or the end, and its energy (sweeps > 0); runs:
+// NULL or as above. Returns the steps.
 long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, const double *U, int q, int *x,
-                double *Sig, int *cnt, int sweeps, double b0, double b1, uint64_t seed, int all, long cap,
+                double *Sig, int *cnt, int sweeps, double b0, double b1, uint64_t seed, int all, const int *runs, long cap,
                 double *E_io, int *best, double *best_io, double cpu_end) {
     uint64_t rng = seed | 1;
     lab_acc *va = aligned_alloc(64, (sizeof(lab_acc) * q + 63) & ~(size_t)63);
@@ -66,7 +80,8 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     const int ties = sweeps > 0 && isinf(b0);   // the lowest value, ties at random
     // the queue (sweeps == 0) is a ring over order: head, tail, length
     long head = 0, tail = 0, qlen = 0, work = 0;
-    if (!ties) for (int i = n - 1; i > 0; i--) { int j = (int)(rng_next(&rng) % (uint64_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
+    int run = 0;   // the run holding sweep position i (runs)
+    if (!ties) lab_shuffle(order, n, runs, &rng);
     if (sweeps == 0) { qlen = n; tail = 0; for (int r = 0; r < n; r++) queued[r] = 1; }
     for (long t = 0; t < total; t++) {
         int r;
@@ -76,10 +91,17 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
             i = t % n;
             if (i == 0 && t > 0) {
                 if (E < best_E) { best_E = E; __builtin_memcpy(best, x, sizeof(int) * n); }
-                if (!ties) for (int a = n - 1; a > 0; a--) { int j = (int)(rng_next(&rng) % (uint64_t)(a + 1)), s = order[a]; order[a] = order[j]; order[j] = s; }
+                if (!ties) lab_shuffle(order, n, runs, &rng);
             }
             r = order[i];
-            beta = ties ? -1.0 : b0 + (b1 - b0) * (double)t / (double)(total > 1 ? total - 1 : 1);
+            if (ties) beta = -1.0;
+            else if (!runs) beta = b0 + (b1 - b0) * (double)t / (double)(total > 1 ? total - 1 : 1);
+            else {
+                if (i == 0) run = 0;
+                while (runs[run + 1] <= i) run++;
+                const long len = runs[run + 1] - runs[run], at = t / n * len + i - runs[run], end = (long)sweeps * len - 1;
+                beta = b0 + (b1 - b0) * (double)at / (double)(end > 1 ? end : 1);
+            }
         } else {
             if (qlen == 0) break;
             r = order[head]; head = head + 1 == n ? 0 : head + 1; qlen--; queued[r] = 0;
@@ -171,18 +193,30 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     return steps;
 }
 
-// The couplings of A (CSR) between variables at the same value of x, in A's order, into iptr (n + 1), iidx, iw.
-// Returns the entries.
-long pfa_labels_inner(int n, const int *ptr, const int *idx, const double *w, const int *x, int *iptr, int *iidx, double *iw) {
+// The couplings of A (CSR) between variables at the same value of x, in A's order, into iptr (n + 1), iidx, iw; with
+// perm and inv (n each, written), the variables renumbered by value (ascending, ties by index): variable i of the
+// result is perm[i] of A, inv[perm[i]] = i. Returns the entries.
+long pfa_labels_inner(int n, const int *ptr, const int *idx, const double *w, const int *x, int *perm, int *inv,
+                      int *iptr, int *iidx, double *iw) {
     long k = 0;
+    if (perm) {
+        int q = 0;
+        for (int r = 0; r < n; r++) if (x[r] >= q) q = x[r] + 1;
+        int *at = calloc(q + 1, sizeof(int));
+        for (int r = 0; r < n; r++) at[x[r] + 1]++;
+        for (int v = 0; v < q; v++) at[v + 1] += at[v];
+        for (int r = 0; r < n; r++) { const int i = at[x[r]]++; perm[i] = r; inv[r] = i; }
+        free(at);
+    }
     iptr[0] = 0;
-    for (int r = 0; r < n; r++) {
-        const int a = x[r];
+    for (int i = 0; i < n; i++) {
+        const int r = perm ? perm[i] : i, a = x[r];
+        if (perm && i + 4 < n) __builtin_prefetch(ptr + perm[i + 4]);
         for (int e = ptr[r], z = ptr[r + 1]; e < z; e++) {
-            if (e + LAB_EDGES < z) __builtin_prefetch(x + idx[e + LAB_EDGES]);
-            if (x[idx[e]] == a) { iidx[k] = idx[e]; iw[k] = w[e]; k++; }
+            if (e + LAB_EDGES < z) { __builtin_prefetch(x + idx[e + LAB_EDGES]); if (inv) __builtin_prefetch(inv + idx[e + LAB_EDGES]); }
+            if (x[idx[e]] == a) { iidx[k] = inv ? inv[idx[e]] : idx[e]; iw[k] = w[e]; k++; }
         }
-        iptr[r + 1] = (int)k;
+        iptr[i + 1] = (int)k;
     }
     return k;
 }
@@ -190,18 +224,22 @@ long pfa_labels_inner(int n, const int *ptr, const int *idx, const double *w, co
 // The couplings between the values of x (n variables onto c values), C = P^T A P for P the 0/1 matrix of x, summed in
 // the order scipy's (P^T A) P sums them, so equal to it bit for bit: M[j, v] = the sum over r at v (ascending) of
 // A[r, j], C[v, d] = the sum over j at d (ascending) of M[j, v], a zero sum dropped at each stage; the diagonal
-// dropped. C's rows (columns ascending) into cptr (c + 1), cidx, cw (ptr[n] entries at most). Returns the entries.
-long pfa_labels_coarse(int n, const int *ptr, const int *idx, const double *w, const int *x, int c, int *cptr, int *cidx,
-                       double *cw) {
+// dropped. C's rows (columns ascending) into cptr (c + 1), cidx, cw (ptr[n] entries at most). sym: A's rows are read
+// as its columns (A symmetric, rows ascending: the same sums up to their rounding). Returns the entries.
+long pfa_labels_coarse(int n, const int *ptr, const int *idx, const double *w, const int *x, int c, int sym, int *cptr,
+                       int *cidx, double *cw) {
     const long nnz = ptr[n];
-    int *tp = calloc(n + 1, sizeof(int)), *tr = malloc(sizeof(int) * nnz), *mp = calloc(c + 1, sizeof(int));
+    int *tp = (int *)ptr, *tr = (int *)idx, *mp = calloc(c + 1, sizeof(int));
     int *mem = malloc(sizeof(int) * n), *fill = malloc(sizeof(int) * (n > c ? n : c) + sizeof(int));
-    double *tw = malloc(sizeof(double) * nnz);
-    for (long e = 0; e < nnz; e++) tp[idx[e] + 1]++;   // A's columns, rows ascending (scipy's tocsc)
-    for (int j = 0; j < n; j++) tp[j + 1] += tp[j];
-    for (int j = 0; j < n; j++) fill[j] = tp[j];
-    for (int r = 0; r < n; r++)
-        for (int e = ptr[r]; e < ptr[r + 1]; e++) { const int k = fill[idx[e]]++; tr[k] = r; tw[k] = w[e]; }
+    double *tw = (double *)w;
+    if (!sym) {
+        tp = calloc(n + 1, sizeof(int)); tr = malloc(sizeof(int) * nnz); tw = malloc(sizeof(double) * nnz);
+        for (long e = 0; e < nnz; e++) tp[idx[e] + 1]++;   // A's columns, rows ascending (scipy's tocsc)
+        for (int j = 0; j < n; j++) tp[j + 1] += tp[j];
+        for (int j = 0; j < n; j++) fill[j] = tp[j];
+        for (int r = 0; r < n; r++)
+            for (int e = ptr[r]; e < ptr[r + 1]; e++) { const int k = fill[idx[e]]++; tr[k] = r; tw[k] = w[e]; }
+    }
     for (int j = 0; j < n; j++) mp[x[j] + 1]++;   // each value's variables, ascending
     for (int v = 0; v < c; v++) mp[v + 1] += mp[v];
     for (int v = 0; v < c; v++) fill[v] = mp[v];
@@ -217,7 +255,14 @@ long pfa_labels_coarse(int n, const int *ptr, const int *idx, const double *w, c
         for (int i = mp[d]; i < mp[d + 1]; i++) {
             const int j = mem[i];
             int nt = 0;
+            // the members 8, 4 and 2 ahead: their column starts, their columns, then the values of their rows
+            if (i + 8 < n) __builtin_prefetch(tp + mem[i + 8]);
+            if (i + 4 < n) { const int u = mem[i + 4]; __builtin_prefetch(tr + tp[u]); __builtin_prefetch(tw + tp[u]); }
+            if (i + 2 < n)
+                for (int u = mem[i + 2], e = tp[u], z = tp[u + 1] < tp[u] + LAB_EDGES ? tp[u + 1] : tp[u] + LAB_EDGES; e < z; e++)
+                    __builtin_prefetch(x + tr[e]);
             for (int e = tp[j]; e < tp[j + 1]; e++) {
+                if (e + LAB_EDGES < tp[j + 1]) __builtin_prefetch(x + tr[e + LAB_EDGES]);
                 const int v = x[tr[e]];
                 if (tm[v] != j) { tm[v] = j; t[v] = 0.0; tl[nt++] = v; }
                 t[v] += tw[e];
@@ -237,7 +282,8 @@ long pfa_labels_coarse(int n, const int *ptr, const int *idx, const double *w, c
     for (int v = 0; v < c; v++) cptr[v + 1] += cptr[v];
     for (int v = 0; v < c; v++) fill[v] = cptr[v];
     for (long i = 0; i < k; i++) { const int a = fill[rv[i]]++; cidx[a] = rd[i]; cw[a] = rs[i]; }
-    free(tp); free(tr); free(tw); free(mp); free(mem); free(fill); free(tm); free(sm); free(tl); free(sl); free(t); free(sv);
+    if (!sym) { free(tp); free(tr); free(tw); }
+    free(mp); free(mem); free(fill); free(tm); free(sm); free(tl); free(sl); free(t); free(sv);
     free(rd); free(rv); free(rs);
     return k;
 }

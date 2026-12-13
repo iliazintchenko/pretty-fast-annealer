@@ -134,8 +134,10 @@ import of Leiden's refinement idea; the clusters drawn by a one-sweep anneal, `L
 coarse levels move different pieces), the coarse level annealed, and lanes. With no factors (or `cluster_edit()`'s
 one) each cycle ends in pair chains and kicks repaired at zero temperature, `LABEL_KICKS` a variable at most as many
 steps as the cycle's own; a run cut by `cpu_limit` spends the time a cycle would overrun on kicks of the best. From
-`LABEL_BIG` variables only the run's end has kicks (more cycles pay there), and from twice as many a lane's first
-queue from singletons follows a sweep in index order (the queue's random reads bound it at that size). With
+`LABEL_BIG` variables only the run's end has kicks (more cycles pay there); from twice as many, where random reads
+bound every pass, a lane's first queue is one pass after a sweep in index order, the finest queues start in index
+order, the split renumbers the variables by value and moves each value's in turn (the same moves in law, as no
+coupling joins two values, read in cache) with one pass of its queue, and the coarse level reads rows as columns. With
 `cluster_edit()`'s factor each lane starts from a plateau walk (sweeps in index order to each variable's best value,
 ties drawn at random, while a chunk of `LABEL_PLATEAU` lowers the energy, `LABEL_PLATEAU_MAX` sweeps at most), later
 cycles anneal the finest level too, and the kicks' time is shared by slices of `LABEL_TAIL_SLICE` seconds with evolve
