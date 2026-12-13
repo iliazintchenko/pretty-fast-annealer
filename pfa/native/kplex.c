@@ -61,7 +61,9 @@ static void kp_saturated(KPlex *R) {
 // v outside S may enter: it misses at most k - 1 members and is adjacent to every saturated one (kp_saturated read)
 static int kp_addable(KPlex *R, int v) {
     if (R->nc - R->cnt[v] > R->k - 1) return 0;
-    for (int i = 0; i < R->nsat; i++) if (!kp_adj(R, R->sat[i], v)) return 0;
+    if (R->cnt[v] < R->nc) {
+        for (int i = 0; i < R->nsat; i++) if (!kp_adj(R, R->sat[i], v)) return 0;
+    } else if (!R->bits) R->work += 8 * (uint64_t)R->nsat;   // v meets every member: the tests counted, not run
     R->work += R->nsat;
     return 1;
 }

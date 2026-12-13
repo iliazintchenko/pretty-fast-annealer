@@ -9323,13 +9323,14 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     descent runs from the items whose neighbours changed and from those a move passed over (their pair with it turned),
     a result kept when not above the current (CIMAT's acceptance, an import); perm.c's fold with the run's best up to OCM_FOLD_N vertices; lanes of the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
-    process CPU, read at slice ends. Returns (crossings, order): order the free vertices in sequence, its crossings
-    recounted. books, a dict when given, gets "spent", "log" ((work, crossings) at each fall), "lanes" and "walks".
+    process CPU from the call, read at slice ends. Returns (crossings, order): order the free vertices in sequence, its
+    crossings recounted. books, a dict when given, gets "spent", "log" ((work, crossings) at each fall), "lanes" and "walks".
     """
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     if n_fixed < 0 or n_free < 0 or (len(E) and (E[:, 0].min() < 0 or E[:, 0].max() >= n_fixed or E[:, 1].min() < 0 or E[:, 1].max() >= n_free)):
         raise ValueError("edges must be (fixed, free) pairs with fixed in 0 .. n_fixed - 1 and free in 0 .. n_free - 1")
     _check_budget(num_steps, seed, cpu_limit)
+    t0 = time.process_time()
     E = np.unique(E, axis=0) if len(E) else E
     o = np.lexsort((E[:, 0], E[:, 1]))
     fx, fr = E[o, 0], E[o, 1]
@@ -9347,7 +9348,6 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     sub_st = np.zeros(n + 1, dtype=np.int64); sub_st[1:] = np.cumsum(deg[rep])
     sub_adj = np.ascontiguousarray(np.concatenate([fx[st[v]:st[v + 1]] for v in rep]) if n else np.zeros(0), dtype=np.int32)
     sub_st = np.ascontiguousarray(sub_st, dtype=np.int32)
-    t0 = time.process_time()
     hs, owns, log, walks = [], [], {"spent": 0, "log": [], "lanes": None}, None
     if n >= 2:
         med = fx[st[rep] + (deg[rep] - 1) // 2].astype(np.float64)
@@ -13941,13 +13941,18 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
     iu, ju = np.triu_indices(n, 1)
     if d.dtype.kind in "iu" and np.abs(d).max() < 2**31:   # integers are their own ranks
         vals, rk = None, d[iu, ju].astype(np.int64)
-    else:
-        vals, rk = np.unique(d[iu, ju], return_inverse=True)
-        rk = rk.astype(np.int64)
+        order = np.argsort(rk, kind="stable")
+    else:   # one stable sort of the values orders the ranks of their distinct values as well
+        flat = d[iu, ju]
+        order = np.argsort(flat, kind="stable")
+        srt = flat[order]
+        new = np.concatenate([[True], srt[1:] != srt[:-1]])
+        vals, rk = srt[new], np.empty(len(flat), dtype=np.int64)
+        rk[order] = np.cumsum(new) - 1
+        del flat, srt, new
     low = np.iinfo(np.int64).min
     R2 = np.full((n, n), low, dtype=np.int64)   # the diagonal below every rank
     R2[iu, ju] = rk; R2[ju, iu] = rk
-    order = np.argsort(rk, kind="stable")
     eu, ev, rs = np.ascontiguousarray(iu[order], dtype=np.int32), np.ascontiguousarray(ju[order], dtype=np.int32), rk[order]
     del iu, ju, order
     kth = np.partition(R2, n - m + 1, axis=1)[:, n - m + 1]   # each item's (m-1)-th largest rank

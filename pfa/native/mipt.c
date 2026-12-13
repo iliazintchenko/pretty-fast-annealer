@@ -25,6 +25,7 @@
 #define MT_REFAC 64
 #define MT_BIG 1e7
 #define MT_COLW 0.4
+#define MT_LHEAP 8
 
 typedef struct {
     int m, n;
@@ -129,6 +130,26 @@ static void mt_duals(Mt *L) {
     L->fresh = 1;
 }
 
+static void mt_hpush(int32_t *h, int *hn, int32_t v) {   // a min-heap of ints
+    int i = (*hn)++;
+    while (i > 0 && h[(i - 1) / 2] > v) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
+    h[i] = v;
+}
+
+static int32_t mt_hpop(int32_t *h, int *hn) {
+    int32_t top = h[0], v = h[--*hn];
+    int i = 0, n = *hn;
+    for (;;) {
+        int c = 2 * i + 1;
+        if (c >= n) break;
+        if (c + 1 < n && h[c + 1] < h[c]) c++;
+        if (h[c] >= v) break;
+        h[i] = h[c]; i = c;
+    }
+    if (n) h[i] = v;
+    return top;
+}
+
 static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 when singular
     int m = L->m, n = L->n;
     double *x = L->wa;
@@ -152,6 +173,7 @@ static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 
     for (int i = 0; i < m; i++) { rinv[i] = -1; mark[i] = 0; }
     int64_t nl = 0, nu = 0, ops = 0;
     int ok = 1;
+    int32_t *heap = malloc(sizeof(int32_t) * (m + 1));
     for (int t = 0; t < m && ok; t++) {
         int p = ord[t], k = L->head[p];
         L->Lp[t] = (int32_t)nl; L->Up[t] = (int32_t)nu; L->pcol[t] = p;
@@ -161,17 +183,26 @@ static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 
         mt_scatter(L, k, x);
         if (k >= n) pat[np++] = k - n;
         else for (int q = L->cb[k]; q < L->cb[k + 1]; q++) pat[np++] = L->ci[q];
-        for (int i = 0; i < np; i++) mark[pat[i]] = 1;
-        for (int s = 0; s < t; s++) {   // L solve: the entries in pivoted rows go to U
+        int hn = 0, s = 0;
+        for (int i = 0; i < np; i++) { mark[pat[i]] = 1; if (rinv[pat[i]] >= 0) mt_hpush(heap, &hn, rinv[pat[i]]); }
+        int pushed = hn;
+        // L solve: the entries in pivoted rows go to U, pivot by pivot in order; the pivots the pattern reaches by a
+        // heap while it has taken at most t / MT_LHEAP of them, then every later pivot scanned
+        for (;;) {
+            int scan = (int64_t)pushed * MT_LHEAP > t;
+            if (!scan && !hn) break;
+            if (scan) { if (s >= t) break; } else s = mt_hpop(heap, &hn);
             int pr = L->prow[s]; double v = x[pr];
-            if (v == 0) continue;
-            x[pr] = 0; L->Ui[nu] = s; L->Ux[nu++] = v;
-            for (int32_t e = L->Lp[s]; e < L->Lp[s + 1]; e++) {
-                int i = L->Li[e];
-                if (!mark[i]) { mark[i] = 1; pat[np++] = i; }
-                x[i] -= L->Lx[e] * v;
+            if (v != 0) {
+                x[pr] = 0; L->Ui[nu] = s; L->Ux[nu++] = v;
+                for (int32_t e = L->Lp[s]; e < L->Lp[s + 1]; e++) {
+                    int i = L->Li[e];
+                    if (!mark[i]) { mark[i] = 1; pat[np++] = i; if (rinv[i] >= 0 && !scan) { mt_hpush(heap, &hn, rinv[i]); pushed++; } }
+                    x[i] -= L->Lx[e] * v;
+                }
+                ops += L->Lp[s + 1] - L->Lp[s];
             }
-            ops += L->Lp[s + 1] - L->Lp[s];
+            s++;
         }
         ops += t + np;
         double amax = 0;
@@ -193,6 +224,7 @@ static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 
         }
         for (int a = 0; a < np; a++) { x[pat[a]] = 0; mark[pat[a]] = 0; }
     }
+    free(heap);
     L->Lp[m] = (int32_t)nl; L->Up[m] = (int32_t)nu;
     L->work += ops + 4 * (int64_t)m;
     if (!ok) return 0;
