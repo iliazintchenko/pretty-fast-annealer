@@ -433,8 +433,8 @@ int pfa_cflms_kick(void *h, int kmin, int kmax) {   // L random flips that keep 
 // facilities open or closed by y-bar and solves again from the best prices. pfa_cflg_*().
 typedef struct {
     int n, m; const long *f, *s, *d, *c;
-    double *u, *ub, *x, *xb, *yb, *v, *vb, *g, *it; int *ix; unsigned char *fix; double best, D, cap; long work;
-} Lg;
+    double *u, *ub, *x, *xb, *yb, *v, *vb, *g, *it; int *ix; unsigned char *fix; double best, D, cap, end; long work;
+} Lg;   // end: the process CPU deadline (0: none)
 // the knapsack's fill: items it[0..k) (ratio, index) taken least ratio first up to room, by weighted selection; the
 // taken fractions into xi, the value added to *val
 static void lg_fill(Lg *L, double *it, int k, double room, double *xi, double *val) {
@@ -494,16 +494,19 @@ void *pfa_cflg_new(int n, int m, const long *f, const long *s, const long *d, co
     for (int i = 0; i < n; i++) L->yb[i] = L->fix[i] == 1 || L->vb[i] < 0;
     return L;
 }
+void pfa_cflg_deadline(void *h, double end) { ((Lg *)h)->end = end; }
 void pfa_cflg_free(void *h) { Lg *L = h; free(L->u); free(L->ub); free(L->g); free(L->x); free(L->xb); free(L->yb); free(L->v); free(L->vb); free(L->it); free(L->ix); free(L->fix); free(L); }
 // `iters` volume steps from the best prices (the averages restarted there), toward ub (a cost reached; 1 per cent above
-// the best L when not above it); returns the best L.
+// the best L when not above it), or until the deadline; returns the best L.
 double pfa_cflg_solve(void *h, int iters, double ub) {
     Lg *L = h; int n = L->n, m = L->m, red = 0; double sc = 0.1, a = 0.1;
     L->best = lg_eval(L, L->ub, L->xb, L->vb);
     for (int i = 0; i < n; i++) L->yb[i] = L->fix[i] == 1 || (L->fix[i] == 0 && L->vb[i] < 0);
-    for (int t = 0; t < iters; t++) {
+    for (int t = 0; t < iters && !(L->end > 0 && cpu_now() >= L->end); t++) {
         double gg = 0;
-        for (int j = 0; j < m; j++) { double s = 1; for (int i = 0; i < n; i++) s -= L->xb[(long)i * m + j]; L->g[j] = s; gg += s * s; }
+        for (int j = 0; j < m; j++) L->g[j] = 1;
+        for (int i = 0; i < n; i++) { const double *xi = L->xb + (long)i * m; for (int j = 0; j < m; j++) L->g[j] -= xi[j]; }
+        for (int j = 0; j < m; j++) gg += L->g[j] * L->g[j];
         if (gg < 1e-12) break;
         double gap = isfinite(ub) && ub > L->best + 1e-4 * fabs(L->best) ? ub - L->best : 0.01 * fabs(L->best) + 1e-9, st = sc * gap / gg;
         for (int j = 0; j < m; j++) L->u[j] = L->ub[j] + st * L->g[j];
@@ -523,14 +526,15 @@ void pfa_cflg_read(void *h, double *out) { Lg *L = h; int n = L->n; memcpy(out, 
 // A dive from the current prices: each round, `iters` volume steps, then the free facilities with y-bar >= hi fixed
 // open, those <= lo closed while the capacity not closed covers the demand; when none is, one drawn among the `top`
 // free ones of largest y-bar opened. Until every facility is fixed or the open capacity covers the demand and every
-// free y-bar is below lo. open: 1 on the facilities fixed open (then by y-bar while the capacity is short). Returns the
-// rounds.
+// free y-bar is below lo, or past the deadline. open: 1 on the facilities fixed open (then by y-bar while the capacity
+// is short). Returns the rounds.
 int pfa_cflg_dive(void *h, int iters, double ub, double lo, double hi, int top, uint64_t seed, unsigned char *open) {
     Lg *L = h; size_t n = (size_t)L->n; int rounds = 0; uint64_t rs = seed * 0x9E3779B97F4A7C15ULL + 3; if (!rs) rs = 1;
     double *u0 = malloc(sizeof(double) * L->m); memcpy(u0, L->ub, sizeof(double) * L->m);
     memset(L->fix, 0, n);
     for (;;) {
         pfa_cflg_solve(L, iters, ub); rounds++;
+        if (L->end > 0 && cpu_now() >= L->end) break;
         double up = 0, op = 0; int any = 0, nf = 0;
         for (size_t i = 0; i < n; i++) { if (L->fix[i] != 2) up += (double)L->s[i]; if (L->fix[i] == 1) op += (double)L->s[i]; }
         for (int i = 0; i < n; i++) if (!L->fix[i] && L->yb[i] >= hi) { L->fix[i] = 1; op += (double)L->s[i]; any = 1; }

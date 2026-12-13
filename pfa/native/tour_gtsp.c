@@ -75,14 +75,20 @@ static double gtsp_place(int mm, const double *x, const double *y, int rm, const
 }
 
 // The insertion descent: each cluster in turn taken out and put back at its best place with its best city, while that
-// shortens the tour. Returns the length; work: places priced, added to.
+// shortens the tour, or until the process CPU passes cpu_end (> 0; read every 2^16 places). Returns the length; work:
+// places priced, added to.
 double pfa_gtsp_insert(int m, const double *x, const double *y, int rm, const int *cs, const int *cv, const int *cl, int *t,
-                       long *work) {
-    int *r = malloc(sizeof(int) * m);
+                       long *work, double cpu_end) {
+    int *r = malloc(sizeof(int) * m), late = 0;
+    long tick = *work;
     double L = gtsp_len(m, x, y, rm, t);
-    for (int improved = 1; improved;) {
+    for (int improved = 1; improved && !late;) {
         improved = 0;
         for (int i = 0; i < m; i++) {
+            if (cpu_end > 0 && *work >= tick) {
+                tick = *work + (1L << 16);
+                if ((late = cpu_now() >= cpu_end)) break;
+            }
             const int v = t[i], p = t[i == 0 ? m - 1 : i - 1], s = t[i + 1 == m ? 0 : i + 1];
             const double gain = GD(p, v) + GD(v, s) - GD(p, s);
             const int mm = m - 1;

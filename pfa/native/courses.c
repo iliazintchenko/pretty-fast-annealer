@@ -538,10 +538,10 @@ static int cs_place(CS *S, int i) {
 }
 
 // insert-and-eject: an unassigned class into the (time, room) with the fewest classes in the way, which leave, tabu
-// at their times for a while; `iters` rounds or none left
+// at their times for a while; `iters` rounds, none left or the deadline (read every 64 rounds)
 static void cs_eject(void *h, long iters) {
     CS *S = h;
-    for (long it = 0; it < iters && S->c.nun > 0; it++) {
+    for (long it = 0; it < iters && S->c.nun > 0 && ((it & 63) || !tc_late()); it++) {
         int i = S->c.un[rng_below(&S->c.rng, S->c.nun)];
         if (cs_place(S, i)) continue;
         int bt = -1, br = -1; long bd = 0;
@@ -678,7 +678,7 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
         while (j > 0 && (long)(toff[ord[j - 1] + 1] - toff[ord[j - 1]]) * (roff[ord[j - 1] + 1] - roff[ord[j - 1]] + 1) > kx) { ord[j] = ord[j - 1]; j--; }
         ord[j] = x;
     }
-    for (int k = 0; k < n; k++) cs_place(S, ord[k]);
+    for (int k = 0; k < n && ((k & 63) || !tc_late()); k++) cs_place(S, ord[k]);   // to the deadline
     free(ord);
     S->c.beste = CS_U * (n + 1);
     cs_eject(S, 200L * n);

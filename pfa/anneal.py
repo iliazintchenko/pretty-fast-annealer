@@ -232,7 +232,8 @@ _lib.pfa_tour_or3.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32
 _lib.pfa_tour_or3.restype = ctypes.c_double
 _lib.pfa_gtsp_co.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32]
 _lib.pfa_gtsp_co.restype = ctypes.c_double
-_lib.pfa_gtsp_insert.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_gtsp_insert.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.POINTER(ctypes.c_long),
+                                 ctypes.c_double]
 _lib.pfa_gtsp_insert.restype = ctypes.c_double
 _lib.pfa_gtsp_kick.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.c_int, ctypes.c_uint64]
 _lib.pfa_gtsp_kick.restype = ctypes.c_double
@@ -287,6 +288,8 @@ _lib.pfa_route_deadline.argtypes = [ctypes.c_double]
 _lib.pfa_route_deadline.restype = None
 _lib.pfa_perm_deadline.argtypes = [ctypes.c_double]   # perm.c's process-CPU deadline (0: none)
 _lib.pfa_perm_deadline.restype = None
+_lib.pfa_tc_deadline.argtypes = [ctypes.c_double]   # timetabling.c's process-CPU deadline for greedy starts and ejections
+_lib.pfa_tc_deadline.restype = None
 _lib.pfa_route_types.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_types.restype = None
 _lib.pfa_route_depots.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
@@ -739,7 +742,8 @@ _bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _
       ("flows", [_V, _u8n, _i64], _D), ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
       ("kick", [_V, _I, _I], _I))
 _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None), ("solve", [_V, _I, _D], _D),   # the LP's Lagrangian
-      ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L))
+      ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L),
+      ("deadline", [_V, _D], None))
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _u8, ctypes.c_uint64, ctypes.c_int,
@@ -4582,7 +4586,8 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     (the distance of two clusters their closest cities; the child's cities by the cluster optimisation, then
     descended). From GTSP_ILS_MIN clusters the loop's one move is instead an iterated local search kept between slices
     (pfa_gtsp_ils: a few nearby clusters out and back, a descent only around them, late acceptance, a kick of the own
-    best on a stall). num_steps is the budget in restarts (slices of GTSP_ILS iterations on that path); cpu_limit > 0 also ends the run after the restart that passes that many seconds of process CPU.
+    best on a stall). num_steps is the budget in restarts (slices of GTSP_ILS iterations on that path); cpu_limit > 0
+    also ends the run after the restart that passes that many seconds of process CPU, the descents stopping there.
     rounding as for tour(). Returns the cities in tour order (int64), one per cluster.
     """
     t0 = time.process_time()
@@ -4598,14 +4603,22 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     cs = np.concatenate([[0], np.cumsum(np.bincount(cl, minlength=m))]).astype(np.int32)
     rng = np.random.default_rng(seed)
 
-    def dist(a, b):   # the distances between cities a (k) and b (l), k x l, rounded as the kernel
-        r = np.sqrt((x[a][:, None] - x[b][None, :]) ** 2 + (y[a][:, None] - y[b][None, :]) ** 2)
+    def rounded(r2):   # squared distances as the kernel's lengths (monotone: the least length is the least square's)
+        r = np.sqrt(r2)
         return np.floor(r + 0.5) if rm == 1 else np.ceil(r) if rm == 2 else r
+
+    def dist(a, b):   # the distances between cities a (k) and b (l), k x l, rounded as the kernel
+        return rounded((x[a][:, None] - x[b][None, :]) ** 2 + (y[a][:, None] - y[b][None, :]) ** 2)
 
     Dc = np.full((m, m), np.inf)   # clusters' distances: their closest cities
     for c in range(m):
-        Dc[c] = np.minimum.reduceat(dist(cv[cs[c]:cs[c + 1]], cv).min(axis=0), cs[:-1])
+        a = cv[cs[c]:cs[c + 1]]
+        r2 = (x[a][:, None] - x[cv][None, :]) ** 2 + (y[a][:, None] - y[cv][None, :]) ** 2
+        Dc[c] = np.minimum.reduceat(r2.min(axis=0), cs[:-1])
+    Dc = rounded(Dc)
     np.fill_diagonal(Dc, 0.0)
+    end = t0 + cpu_limit if cpu_limit > 0 else 0.0   # the descents stop there
+    near = np.broadcast_to(np.arange(m) / m, (m, m))   # ties to the lower index
     clusters_tour = _Tour(Dc, 4) if m >= 8 else None
     work = ctypes.c_long(0)
     K = min(GTSP_NEAR, m - 1)
@@ -4613,20 +4626,21 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
 
     def kernel(t):   # tour()'s chains on the tour's m cities, their nearest as candidates
         px, py = np.ascontiguousarray(x[t]), np.ascontiguousarray(y[t])
-        nn = np.argsort(dist(t, t) + np.diag(np.full(m, np.inf)), axis=1, kind="stable")[:, :K].astype(np.int32).ravel()
+        nn = _least(dist(t, t) + np.diag(np.full(m, np.inf)), near, K).astype(np.int32).ravel()
         o = np.arange(m, dtype=np.int32)
         chains = ctypes.c_long(0)
         _lib.pfa_tour_descent(m, px, py, rm, K, nn, pi0, o, BASIS, ctypes.byref(chains), None)
         return np.ascontiguousarray(t[o])
 
-    def local(t):   # the three descents in turn until none shortens the tour
+    def local(t):   # the three descents in turn until none shortens the tour or the deadline passes
         L = np.inf
         while True:
-            Li = _lib.pfa_gtsp_insert(m, x, y, rm, cs, cv, cl, t, ctypes.byref(work))
-            if m >= 8:
+            Li = _lib.pfa_gtsp_insert(m, x, y, rm, cs, cv, cl, t, ctypes.byref(work), end)
+            late = end and time.process_time() >= end
+            if m >= 8 and not late:
                 t = kernel(t)
             Lc = _lib.pfa_gtsp_co(m, x, y, rm, cs, cv, cl, t)
-            if Lc >= L - 1e-9 and Li >= L - 1e-9:
+            if Lc >= L - 1e-9 and Li >= L - 1e-9 or late:
                 return Lc, t
             L = min(Lc, Li)
 
@@ -4661,7 +4675,7 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     moves = _kick_walk(kick, walked if clusters_tour else None, fold)
     if GTSP_ILS and m >= GTSP_ILS_MIN:
         R = min(GTSP_ILS_NEAR, m - 1)
-        rn = np.ascontiguousarray(np.argsort(Dc + np.diag(np.full(m, np.inf)), axis=1, kind="stable")[:, :R], dtype=np.int32).ravel()
+        rn = np.ascontiguousarray(_least(Dc + np.diag(np.full(m, np.inf)), near, R), dtype=np.int32).ravel()
         h = _lib.pfa_gtsp_ils_open(m, n, x, y, rm, cs, cv, cl, GTSP_ILS_CAND, R, rn, GTSP_ILS_H, GTSP_ILS_K,
                                      GTSP_ILS_STALL, k, best)
 
@@ -9168,17 +9182,20 @@ PMS_UNIT = 2e7          # counted work (positions and pairs priced) in the loop'
 RCMAX_LP_ITERS = 300    # rcmax's LP: volume steps per target of the bisection
 RCMAX_DIVES = 4         # assignments from the LP's prices, each descended by a walk
 RCMAX_DIVE_NOISE = 0.05  # after the first, the prices perturbed by exp(N(0, this)) each
+RCMAX_LP_CPU = 0.5      # with cpu_limit, the LP's volume steps, bisection and dives stop at this share of it
 
 
-def _rcmax_vol(W, F, lam, iters, goal):
+def _rcmax_vol(W, F, lam, iters, goal, end=0.0):
     """The load rows' Lagrangian dual of R||Cmax's LP: L(lam) = lam . F + sum_j min_i lam_i W[j, i], lam on the simplex
     (W inf on pairs left out; F the fixed loads). Volume steps from lam: the direction the averaged primal's loads less
     their mean, the step toward goal (1 per cent above the best L when not above it), its scale up 1.1 on a rise, down
-    0.66 after 20 steps without. Returns (best L, its prices, x-bar)."""
+    0.66 after 20 steps without, until the process CPU passes end (> 0). Returns (best L, its prices, x-bar)."""
     nf, m = W.shape
     r, Wz = np.arange(nf), np.where(np.isfinite(W), W, 0.0)
     best, lb, xb, sc, red, lc = -np.inf, lam, None, 0.1, 0, lam
     for _ in range(iters):
+        if end and time.process_time() >= end:
+            break
         V = W * lc
         a = V.argmin(axis=1)
         val = float(V[r, a].sum() + F @ lc)
@@ -9200,34 +9217,40 @@ def _rcmax_vol(W, F, lam, iters, goal):
     return best, lb, xb
 
 
-def _rcmax_lp(P, lo, hi, seed, load, best):
+def _rcmax_lp(P, lo, hi, seed, load, best, end=0.0):
     """R||Cmax's LP with the pairs p_ij > T left out (the Lenstra-Shmoys-Tardos LP): a T whose dual value exceeds T is
     below the optimum, so a bisection on T in [lo, hi] lifts lo. At the least T not refuted, the jobs by regret (the
     second least lam_i p_ij less the least), each at its machine of least lam_i p_ij with room under T, else of least
     load (the LP's integral part by complementary slackness, made to fit); the prices perturbed after the first; each
     assignment given to load (a walk's descent). Then a pair whose reduced cost lifts the dual above the best less one
-    is left out. Returns (lo, the pairs left out, n x m)."""
+    is left out. The process CPU passing end (> 0) ends the volume steps, the bisection (a T cut short stays open)
+    and the dives after the first. Returns (lo, the pairs left out, n x m)."""
     n, m = P.shape
     Pf = P.astype(np.float64)
     lam = np.full(m, 1.0 / m)
     at = None
-    while lo < hi:
+    late = lambda: end and time.process_time() >= end
+    while lo < hi and not late():
         T = (lo + hi) // 2
         A = P <= T
         if not A.any(axis=1).all():
             lo = T + 1; continue
-        v, lam, xb = _rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam, RCMAX_LP_ITERS, T + 1.0)
+        v, lam, xb = _rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam, RCMAX_LP_ITERS, T + 1.0, end)
         if v > T + 1e-7 * T:
             lo = T + 1
+        elif late():
+            break
         else:
             hi, at = T, (T, lam, xb)
     if at is None:
         A = P <= hi
-        at = (hi, *_rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam, RCMAX_LP_ITERS, hi + 1.0)[1:])
+        at = (hi, *_rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam, RCMAX_LP_ITERS, hi + 1.0, end)[1:])
     T, lam0, _ = at
     W = np.where(P <= T, Pf, np.inf)
     rr = np.random.default_rng([int(seed), 17])
     for k in range(RCMAX_DIVES):   # by regret, each job at its least priced machine with room under T, else its least load
+        if k and late():
+            break
         lam = lam0 if k == 0 else lam0 * np.exp(rr.normal(0.0, RCMAX_DIVE_NOISE, m))
         V = W * lam
         o = np.sort(V, axis=1)
@@ -9242,7 +9265,7 @@ def _rcmax_lp(P, lo, hi, seed, load, best):
     if lo >= ub:
         return lo, np.zeros((n, m), dtype=bool)
     A = P <= ub - 1
-    v, lam, _ = _rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam0, RCMAX_LP_ITERS, float(ub))
+    v, lam, _ = _rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam0, RCMAX_LP_ITERS, float(ub), end)
     if v > ub - 1 + 1e-7 * ub:   # the best is optimal
         return ub, np.zeros((n, m), dtype=bool)
     V = np.where(A, Pf * lam, np.inf)
@@ -9340,7 +9363,8 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     by a walk, the best walk 0's start; a pair whose reduced cost lifts the dual above that start less one is priced at
     the start's makespan or more. In the walks each machine's overflow is weighted: a kick whose descent ends with
     machines over the target raises their weights (all back to 1 at each new best), and a pair split that gained nothing
-    is not tried again on the same jobs, weights and target. The run ends when the best reaches the bound.
+    is not tried again on the same jobs, weights and target. The run ends when the best reaches the bound. With
+    cpu_limit the LP stops at RCMAX_LP_CPU of it.
     num_steps, seed, cpu_limit, target and books as in pmsetup(). Returns (makespan, jobs): jobs[i] machine i's jobs.
     """
     P = np.asarray(p)
@@ -9367,7 +9391,8 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     try:
         ub = int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32)))
         bound, out = _rcmax_lp(P, bound, ub, seed, lambda a: _lib.pfa_pms_load(hr, seq_of(a)),
-                               lambda: int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32))))
+                               lambda: int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32))),
+                               t0 + RCMAX_LP_CPU * cpu_limit if cpu_limit > 0 else 0.0)
         x0 = np.empty(L, dtype=np.int32); ub = int(_lib.pfa_pms_best(hr, x0))
     finally:
         _lib.pfa_pms_free(hr)
@@ -9389,12 +9414,14 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
                      _lib.pfa_pms_take if k == 0 else None)
 
     log = {}
+    _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # perm.c's walks stop there
     try:
         e, x = _drive((float(ub), x0, 0), lane(0), int(num_steps), None,
                       target=float(max(bound, -1 if target is None else int(target))), books=log,
                       lanes=lane, **_clock(PMS_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_pms_books, ("kicks", "folds", "fold_falls", "bests", "work"))
     finally:
+        _lib.pfa_perm_deadline(0.0)
         for g in hs:
             _lib.pfa_pms_free(g)
     seq = np.asarray(x, dtype=np.int64)
@@ -11411,6 +11438,7 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
         return _lane("tt", hs, owns, h, _tt_best("tt", L), _tt_fold("tt"))
 
     log = {}
+    _lib.pfa_tc_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # a walk's greedy start and ejections stop there
     try:
         h0 = lane(0)
         e, x = _tt_best("tt", L)(hs[0])
@@ -11420,6 +11448,7 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
                           lanes=lane, **_clock(TT_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_tt_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
     finally:
+        _lib.pfa_tc_deadline(0.0)
         for g in hs:
             _lib.pfa_tt_free(g)
     bp, br = x
@@ -11452,12 +11481,13 @@ _bind("cs", ("new", _CS_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WAL
       ("load", [_V, _i32, _i32], None), ("sections", [_V, _i32], _L))
 
 
-def _cs_section(courses, parent, limit, enrol, rng, conf=None, prev=None):
+def _cs_section(courses, parent, limit, enrol, rng, conf=None, prev=None, end=0.0):
     """Each student's courses sectioned in a random order of students: per course and configuration a beam of CS_BEAM
     class choices built subpart by subpart (parents first; a class only under its parent when one is taken), priced by
     their conflicts (conf, a class x class table) with the student's other classes and among themselves, 1000 a full
     class, ties to the most seats left; the configuration of the cheapest. With prev (the sections before) each
-    student's seats are freed and the new sections kept only when they conflict less."""
+    student's seats are freed and the new sections kept only when they conflict less; the students not reached when the
+    process CPU passes end (> 0) keep theirs."""
     n = len(parent)
     depth = np.zeros(n, dtype=np.int64)
     for i in range(n):
@@ -11475,6 +11505,8 @@ def _cs_section(courses, parent, limit, enrol, rng, conf=None, prev=None):
     for cl in out: left[cl] -= 1
     cost = (lambda X: 0) if conf is None else (lambda X: int(conf[np.ix_(X, X)].sum()) // 2)
     for s in rng.permutation(len(enrol)):
+        if prev is not None and end and time.process_time() >= end:
+            break
         old = out[s]
         left[old] += 1
         base = list(old)
@@ -11597,6 +11629,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     sections): the option chosen per class (room -1: none), the classes of each student; raises when no feasible
     timetable is found. books as timetable()'s.
     """
+    t0 = time.process_time()
     n, R = len(times), int(np.asarray(travel).shape[0])
     T = [np.asarray(t, dtype=np.int64).reshape(-1, 5) for t in times]
     Rm = [np.asarray(r, dtype=np.int64).reshape(-1, 2) for r in rooms]
@@ -11659,9 +11692,13 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
 
     _check_budget(num_steps, seed, cpu_limit)
     horizon = min(int(num_steps), int(cpu_limit * CS_UNIT)) if cpu_limit > 0 else int(num_steps)
-    t0 = time.process_time()
+    stop = t0 + cpu_limit if cpu_limit > 0 else 0.0   # the sectionings, greedy starts and ejections stop there
+    over = lambda: stop and time.process_time() >= stop
+    _lib.pfa_tc_deadline(stop)
     x, log, walks, done, late = None, {}, [], 0.0, 0.0   # late: a sectioning's CPU; the last phase ends that early
     for frac in CS_PHASES:   # walks on fixed sections, the students sectioned again against each phase's best
+        if x is not None and over():
+            break
         data, hs, owns = students(secs) if x is not None else expected(), [], []
 
         def lane(k, data=data, hs=hs, owns=owns, x0=x):
@@ -11687,9 +11724,11 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             for g in hs:
                 _lib.pfa_cs_free(g)
         done = frac
+        if over():
+            break
         conf, t1 = _cs_conflicts(Tall, Rall, trav, x[0], x[1]), time.process_time()
         for _ in range(CS_PASSES):
-            secs = _cs_section(courses_, par, limit, enrolment, rng, conf, secs)
+            secs = _cs_section(courses_, par, limit, enrolment, rng, conf, secs, stop)
         late = time.process_time() - t1
     bt, br = x
     data = students(secs)[:-9] + none + tail   # held while the walk reads it
@@ -11697,6 +11736,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     chk = np.zeros(4, dtype=np.int64)
     _lib.pfa_cs_check(h, bt, br, chk)
     _lib.pfa_cs_free(h)
+    _lib.pfa_tc_deadline(0.0)
     if chk[1] or chk[2] or chk[3]:
         raise RuntimeError(f"no feasible timetable found: {chk[2]} classes unplaced, {chk[1]} hard violations, {chk[3]} clashes")
     tidx = bt.astype(np.int64) - off(T)[:-1]
@@ -13987,11 +14027,14 @@ def _cflp_lp(f, s, d, c, ss, seed, stop):
     """cflp's LP: its Lagrangian dual (cflp.c) for the bound, dives from its prices to open sets, each made a state
     (single source: the transportation's flows, each customer at its largest, descended) and the best kept. A facility
     whose opening raises the bound above the best (less one when single source) is dropped unless the best opens it.
-    Returns (bound, (cost, best state over all facilities), the facilities kept)."""
+    stop (process CPU, or None) ends the volume steps and the dives. Returns (bound, (cost, best state over all
+    facilities), the facilities kept)."""
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c)
     hl = _lib.pfa_cflg_new(n, m, f, s, d, C)
+    if stop is not None:
+        _lib.pfa_cflg_deadline(hl, stop)
     hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (17 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
     hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (19 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
     best = (np.inf, None)
@@ -14197,6 +14240,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
 
     def diver():   # dives from the kept facilities' LP prices, each made a state; its cost the next dives' target
         hl = _lib.pfa_cflg_new(n, m, f, s, d, C)
+        _lib.pfa_cflg_deadline(hl, t0 + cpu_limit if cpu_limit > 0 else 0.0)   # a solve or dive ends at the run's end
         hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (23 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
         hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (29 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
         gone.append(lambda: (_lib.pfa_cflg_free(hl), _lib.pfa_cflms_free(hm), hc is not None and _lib.pfa_cflp_free(hc)))

@@ -113,10 +113,11 @@ static int tt_place(TT *S, int l) {
 }
 
 // insert-and-eject: an unassigned lecture into the place whose ejections (the occupant, the lectures of the period in
-// conflict with it) are fewest, (lecture, period) pairs ejected tabu for a while; `iters` rounds or none left
+// conflict with it) are fewest, (lecture, period) pairs ejected tabu for a while; `iters` rounds, none left or the
+// deadline (read every 64 rounds)
 static void tt_eject(void *h, long iters) {
     TT *S = h;
-    for (long it = 0; it < iters && S->c.nun > 0; it++) {
+    for (long it = 0; it < iters && S->c.nun > 0 && ((it & 63) || !tc_late()); it++) {
         int l = S->c.un[rng_below(&S->c.rng, S->c.nun)], c = S->lc[l];
         if (tt_place(S, l)) continue;
         int bp = -1, br = -1; long bd = 0;
@@ -245,9 +246,10 @@ static void tt_cross(void *h) {
     S->c.work += S->L;
 }
 
-void *pfa_tt_new(int C, int R, int D, int H, int Q, const int *teacher, const int *nlec, const int *mwd, const int *stud,
-                 const int *cap, const int *q_off, const int *q_courses, const unsigned char *avail, uint64_t seed,
-                 double T0, double T1, double TR, double kempe, long cycle) {
+// the walk's structures, every lecture unassigned
+static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const int *nlec, const int *mwd, const int *stud,
+                    const int *cap, const int *q_off, const int *q_courses, const unsigned char *avail, uint64_t seed,
+                    double T0, double T1, double TR, double kempe, long cycle) {
     TT *S = calloc(1, sizeof(TT));
     S->C = C; S->R = R; S->D = D; S->H = H; S->P = D * H; S->Q = Q;
     S->teacher = teacher; S->nlec = nlec; S->mwd = mwd; S->stud = stud; S->cap = cap;
@@ -280,8 +282,16 @@ void *pfa_tt_new(int C, int R, int D, int H, int Q, const int *teacher, const in
     tc_items(&S->c, L, S->lp, S->lr, P);
     // minimum working days counted from zero days: 5 per day short
     for (int c = 0; c < C; c++) S->soft += 5L * mwd[c];
-    // the greedy start: the lecture with the fewest feasible periods first, at its place of least cost
-    while (S->c.nun > 0) {
+    return S;
+}
+
+void *pfa_tt_new(int C, int R, int D, int H, int Q, const int *teacher, const int *nlec, const int *mwd, const int *stud,
+                 const int *cap, const int *q_off, const int *q_courses, const unsigned char *avail, uint64_t seed,
+                 double T0, double T1, double TR, double kempe, long cycle) {
+    TT *S = tt_alloc(C, R, D, H, Q, teacher, nlec, mwd, stud, cap, q_off, q_courses, avail, seed, T0, T1, TR, kempe, cycle);
+    const int P = S->P, L = S->L;
+    // the greedy start: the lecture with the fewest feasible periods first, at its place of least cost (to the deadline)
+    while (S->c.nun > 0 && !tc_late()) {
         int bl = -1, bf = 0;
         for (int i = 0; i < S->c.nun; i++) {
             int l = S->c.un[i], c = S->lc[l], f = 0;
@@ -324,8 +334,7 @@ int pfa_tt_fold(void *h, const int *P, const int *R, long left) { return tc_fold
 // the soft penalty of a complete timetable, -1 when a lecture has no place or a hard constraint fails
 long pfa_tt_check(int C, int R, int D, int H, int Q, const int *teacher, const int *nlec, const int *mwd, const int *stud,
                   const int *cap, const int *q_off, const int *q_courses, const unsigned char *avail, const int *P, const int *Rm) {
-    TT *S = pfa_tt_new(C, R, D, H, Q, teacher, nlec, mwd, stud, cap, q_off, q_courses, avail, 1, 1, 1, 1, 0, 1);
-    for (int l = 0; l < S->L; l++) if (S->lp[l] >= 0) tt_lift(S, l);
+    TT *S = tt_alloc(C, R, D, H, Q, teacher, nlec, mwd, stud, cap, q_off, q_courses, avail, 1, 1, 1, 1, 0, 1);
     long e = 0;
     for (int l = 0; l < S->L && e == 0; l++) {
         if (P[l] < 0 || P[l] >= S->P || Rm[l] < 0 || Rm[l] >= R || !tt_fits(S, S->lc[l], P[l], Rm[l])) e = -1;

@@ -52,6 +52,12 @@ static void tc_init(Tc *W, int n, int two, uint64_t seed, double T0, double T1, 
     for (int i = 0; i < n; i++) { W->bp[i] = -1; if (two) W->br[i] = -1; }
 }
 
+// a deadline in process CPU seconds (Python's time.process_time; 0: none) for a class's greedy start and
+// insert-and-eject, set by its caller for one run
+static double tc_cpu_end;
+void pfa_tc_deadline(double t) { tc_cpu_end = t; }
+static int tc_late(void) { return tc_cpu_end > 0 && cpu_now() >= tc_cpu_end; }
+
 static void tc_list(Tc *W, int i) { W->unpos[i] = W->nun; W->un[W->nun++] = i; }
 static void tc_unlist(Tc *W, int i) { int k = W->unpos[i], m = W->un[--W->nun]; W->un[k] = m; W->unpos[m] = k; W->unpos[i] = -1; }
 
