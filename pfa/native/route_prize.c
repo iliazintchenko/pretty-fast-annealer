@@ -12,11 +12,13 @@
 // One pass of the prize moves over the customers (in the iterated local search an insertion only beside a candidate);
 // returns those applied. ck, cm (or NULL; with prom): per customer the clock of its last test that failed (negative:
 // unvisited then) and the mu of it; a test whose routes have not changed since, at that mu, is not made again (it reads
-// only c's route, or its candidates' routes and the empty ones: it fails again).
-static int pz_pass(LS *S, int *ck, double *cm) {
+// only c's route, or its candidates' routes and the empty ones: it fails again). ord (or NULL: by index): the
+// customers in the order they are taken.
+static int pz_pass(LS *S, int *ck, double *cm, const int *ord) {
     int applied = 0;
     const double mu = S->mu;
-    for (int c = 1; c <= S->nc; c++) {
+    for (int q = 0; q < S->nc; q++) {
+        const int c = ord ? ord[q] : q + 1;
         if (S->rof[c] >= 0) {   // c removed
             const int r = S->rof[c], i = S->pof[c];
             Route *R = &S->R[r];
@@ -136,7 +138,7 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
     pz_load(&S, t);
     S.clock = 1;
     for (int r = 0; r < m; r++) S.R[r].stamp = 1;
-    do ls_run(&S); while (pz_pass(&S, NULL, NULL));
+    do ls_run(&S); while (pz_pass(&S, NULL, NULL, NULL));
     const double cost = pz_store(&S, t, warp);
     ls_close(&S);
     return cost;
@@ -391,7 +393,8 @@ out:
 // route and puts it and k of its unvisited candidates in that route: a route moved across the map; else with
 // probability par[7] takes strings out in place of the k customers: SISR's string removal, an import; or, with
 // probability par[8], 0 unless the routes' distances are symmetric, kicks a random route's order: pz_retour), then
-// descends (only the customers the changes touched retested) at its own mu (ist: from a thousand times the loop's, steered
+// descends (only the customers the changes touched retested; the prize moves taken by prize, largest first: SISR's
+// recreate order, an import) at its own mu (ist: from a thousand times the loop's, steered
 // towards par[4] of the descents within the limit), again at ten, a hundred, ... times it (par[1] more) while over
 // the limit; a result within the limit is offered to the pool and kept when its cost is below the current one's plus
 // T ln(1 / u), u uniform (SISR's annealed acceptance, T = par[6]), others undone. cur persists across calls, ist[3] the
@@ -410,7 +413,12 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     int *slen = malloc(sizeof(int) * m), *srof = malloc(sizeof(int) * (nc + 1)), *pick = malloc(sizeof(int) * 2 * (kmax + 1));
     int *pair = calloc((size_t)m * m, sizeof(int)), *mark = malloc(sizeof(int) * m), *rd = malloc(sizeof(int) * m);
     Ins3 *I1 = malloc(sizeof(Ins3) * (nc + 1)), *I2 = malloc(sizeof(Ins3) * (nc + 1));
-    int *ck = calloc(nc + 1, sizeof(int));
+    int *ck = calloc(nc + 1, sizeof(int)), *ord = malloc(sizeof(int) * nc);
+    for (int a = 0; a < nc; a++) {   // the customers by prize, largest first
+        int b = a;
+        for (; b > 0 && pzc[ord[b - 1] - 1] < pzc[a]; b--) ord[b] = ord[b - 1];
+        ord[b] = a + 1;
+    }
     double *cm = malloc(sizeof(double) * (nc + 1));
     LS S;
     pz_open(&S, nc, m, x, y, K, nn, D, tw, pzl, dem, mu);
@@ -484,7 +492,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
             }
             ls_insert(&S.R[br], bp + 1, &c, 1); ls_update(&S, br); ls_promote(&S, c);
         }
-        do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm));
+        do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm, ord));
         double cost = pz_store(&S, t, &wp);
         ist[1] += wp == 0; ist[2] += 1;
         if (ist[2] >= 20) {   // steered as the loop's, towards par[4] within the limit
@@ -494,7 +502,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         }
         for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) {
             S.mu = fm * mu;
-            do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm));
+            do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm, ord));
             cost = pz_store(&S, t, &wp);
         }
         S.mu = mu;
@@ -514,6 +522,6 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     if (diverse) div_close(&V);
     free(S.prom); S.prom = NULL;
     ls_close(&S);
-    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); free(pair); free(mark); free(rd); free(I1); free(I2); free(ck); free(cm);
+    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); free(pair); free(mark); free(rd); free(I1); free(I2); free(ck); free(cm); free(ord);
     return improved;
 }

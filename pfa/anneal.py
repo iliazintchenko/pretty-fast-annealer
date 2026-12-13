@@ -6538,10 +6538,11 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     random one is unvisited, a route emptied and grown again from it; TOP_STRINGS of the others, SISR's strings of
     routes near it out in place of the customers; or, TOP_RETOUR of all when the routes start and end at one point, a
     route's order kicked by a double bridge and descended by tour()'s chains), a descent from what changed (an
-    unvisited customer inserted only beside a visited candidate) under a penalty of its own (ROUTE_ILS_TARGET), SISR's
-    annealed acceptance (a temperature from TOP_T0 to TOP_TF mean prizes over the run), in TOP_LANES lanes of their
-    own current solutions, a stalled lane of highest cost replaced by a child of whole routes of the lowest and its
-    own (SREX's idea). The strings and the acceptance are imports of method.
+    unvisited customer inserted only beside a visited candidate; its prize moves taken by prize, largest first) under
+    a penalty of its own (ROUTE_ILS_TARGET), SISR's annealed acceptance (a temperature from TOP_T0 to TOP_TF mean
+    prizes over the run), in TOP_LANES lanes of their own current solutions, a stalled lane of highest cost replaced by
+    a child of whole routes of the lowest and its own (SREX's idea). The strings, the prize order (SISR's recreate by
+    prize) and the acceptance are imports of method.
     num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many CPU seconds.
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
