@@ -8,11 +8,13 @@
 // of most misses. A vertex taken out may not re-enter for KP_TABU steps plus a draw below the swap set's size, unless
 // the result would beat the best; after KP_STALL steps without a new best the walk restarts from a drawn vertex.
 // Reductions (pfa_kp_reduce): greedy k-plexes grown from the vertices of highest core number give a size L; a vertex
-// of degree below L + 1 - k lies in no larger k-plex and is peeled, iteratively (the (L + 1 - k)-core).
+// of degree below L + 1 - k lies in no larger k-plex and is peeled, iteratively (the (L + 1 - k)-core). Past end (process
+// CPU seconds; 0: none) no further start begins.
 // pfa_kp_*().
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "common.c"
 
 #define KP_TABU 7
 #define KP_SAMPLE 64
@@ -200,7 +202,7 @@ void pfa_kp_best(void *p, int32_t *x) {
 // Reductions: greedy k-plexes from the `starts` vertices of highest core number (each grown by the addable vertex of
 // most neighbours in S), then peeling to the (L + 1 - k)-core, repeated while L rises. keep out (0/1), the best greedy
 // k-plex in best (its size returned).
-int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, int32_t *keep, int32_t *best) {
+int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, double end, int32_t *keep, int32_t *best) {
     int *deg = malloc(sizeof(int) * V), *core = malloc(sizeof(int) * V), *ord = malloc(sizeof(int) * V);
     int maxd = 0;
     for (int v = 0; v < V; v++) { deg[v] = (int)(off[v + 1] - off[v]); if (deg[v] > maxd) maxd = deg[v]; }
@@ -225,7 +227,7 @@ int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int star
     }
     KPlex *R = pfa_kp_open(V, k, off, adj, seed);
     int L = 0;
-    for (int s = 0; s < starts && s < V; s++) {
+    for (int s = 0; s < starts && s < V && !(s && end > 0 && cpu_now() >= end); s++) {
         while (R->nc > 0) kp_drop(R, R->S[R->nc - 1]);
         kp_add(R, ord[s]);
         for (;;) {

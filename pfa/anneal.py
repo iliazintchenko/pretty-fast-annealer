@@ -615,7 +615,7 @@ _bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64, ctypes.c_double],
 _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]),
-      ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
+      ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_double, _i32, _i32], ctypes.c_int))
 # maximum k-defective clique, gamma-quasi-clique (kdc.c): the clique walk with the missing edges priced against a budget
 # by size, the reductions
 _bind("kd", ("open", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
@@ -757,7 +757,7 @@ _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32,
 _bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, tenure, exact solves a step
       ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _D), ("load", [_V, _u8n], None), ("random", [_V], None),
       ("flows", [_V, _u8n, _i64], _D), ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
-      ("kick", [_V, _I, _I], _I), ("deadline", [_V, _D], None))
+      ("kick", [_V, _I, _I], _I), ("deadline", [_V, _D, _I], None), ("held", [_V, _i64], _D))
 _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None), ("solve", [_V, _I, _D], _D),   # the LP's Lagrangian
       ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L),
       ("deadline", [_V, _D], None))
@@ -7574,8 +7574,8 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     """
     Maximum k-plex: the largest vertex set in which every member is adjacent to all but at most k - 1 other members
     (k = 1: a maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the largest index).
-    The reductions grow greedy k-plexes from the KPLEX_STARTS vertices of highest core number (size L) and peel every
-    vertex of degree below L + 1 - k, which lies in no larger k-plex; on the kernel left, clique()'s walk with the
+    The reductions grow greedy k-plexes from the KPLEX_STARTS vertices of highest core number (size L; past cpu_limit no
+    further start) and peel every vertex of degree below L + 1 - k, which lies in no larger k-plex; on the kernel left, clique()'s walk with the
     missing counts priced in (kplex.c: adds, swaps and drops, a vertex addable when it misses at most k - 1 members and
     meets every member already missing k - 1) runs under the loop, fresh walks as lanes, until num_steps
     of counted work, cpu_limit seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
@@ -7592,10 +7592,11 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     e = _edges(edges)
-    off, adj = _kp_csr(V, e[:, 0], e[:, 1])
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     g = np.random.default_rng(seed)
     keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
-    L = int(_lib.pfa_kp_reduce(V, int(k), off, adj, KPLEX_STARTS, int(g.integers(1, 2**63)), keep, best))
+    L = int(_lib.pfa_kp_reduce(V, int(k), off, adj, KPLEX_STARTS, int(g.integers(1, 2**63)), t0 + cpu_limit if cpu_limit > 0 else 0.0,
+                               keep, best))
     x = np.zeros(V, dtype=np.int32)
     x[best[:L]] = 1
     K = np.flatnonzero(keep)
@@ -7607,7 +7608,7 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
         pos[K] = np.arange(nk)
         pu, pv = pos[e[:, 0]], pos[e[:, 1]]
         inner = (pu >= 0) & (pv >= 0)
-        koff, kadj = _kp_csr(nk, pu[inner], pv[inner])
+        koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
         hs, owns = [], []
 
         def kbest(h):
@@ -7668,7 +7669,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     e = _edges(edges)
-    off, adj = _kp_csr(V, e[:, 0], e[:, 1])
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     g = np.random.default_rng(seed)
     keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
     kb = np.full(V + 2, int(k), dtype=np.int64)   # the missing edges allowed at each size
@@ -7684,7 +7685,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
         pos[K] = np.arange(nk)
         pu, pv = pos[e[:, 0]], pos[e[:, 1]]
         inner = (pu >= 0) & (pv >= 0)
-        koff, kadj = _kp_csr(nk, pu[inner], pv[inner])
+        koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
         hs, owns = [], []
 
         def kbest(h):
@@ -7741,7 +7742,7 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     e = _edges(edges)
-    off, adj = _kp_csr(V, e[:, 0], e[:, 1])
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     pairs = np.arange(V + 2, dtype=np.int64) * np.arange(-1, V + 1, dtype=np.int64) // 2
     kb = pairs - np.ceil(float(gamma) * pairs - 1e-9).astype(np.int64)   # missing edges allowed at each size
     g = np.random.default_rng(seed)
@@ -7758,7 +7759,7 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
         pos[K] = np.arange(nk)
         pu, pv = pos[e[:, 0]], pos[e[:, 1]]
         inner = (pu >= 0) & (pv >= 0)
-        koff, kadj = _kp_csr(nk, pu[inner], pv[inner])
+        koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
         kk = np.ascontiguousarray(kb[:nk + 2])
         hs, owns = [], []
 
@@ -7822,7 +7823,7 @@ def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int |
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     e = _edges(edges) if len(edges) else edges.astype(np.int64).reshape(0, 2)
-    off, adj = _kp_csr(V, e[:, 0], e[:, 1])
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     fix = np.zeros(V, dtype=np.int32)
     if _lib.pfa_cds_cuts(V, off, adj, fix) != V:
         raise ValueError("the graph must be connected")
@@ -7860,24 +7861,15 @@ def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int |
     sub = np.zeros(len(m), dtype=np.int32)
     pos = np.full(V, -1, dtype=np.int64)
     pos[m] = np.arange(len(m))
-    so, sa = _kp_csr(len(m), pos[e[inner, 0]], pos[e[inner, 1]])
+    so, sa = _clique_csr(len(m), pos[e[inner, 0]], pos[e[inner, 1]])
     if not len(m) or (dom_ == 0).any() or _lib.pfa_cds_cuts(len(m), so, sa, sub) != len(m):
         raise RuntimeError("the best set is not a connected dominating set")
     return float(w[m].sum()), x
 
 
-def _kp_csr(V, u, v):
-    """Both directions of the edges (u[i], v[i]) as CSR over V vertices, each list sorted: (offsets, neighbours)."""
-    a = np.concatenate([np.asarray(u, dtype=np.int64), np.asarray(v, dtype=np.int64)])
-    b = np.concatenate([np.asarray(v, dtype=np.int64), np.asarray(u, dtype=np.int64)])
-    key = np.sort(a * V + b)   # by vertex, then neighbour
-    off = np.zeros(V + 1, dtype=np.int64)
-    off[1:] = np.bincount(a, minlength=V)
-    return np.cumsum(off), np.ascontiguousarray(key % V, dtype=np.int32)
-
-
 def _clique_csr(V, u, v):
-    """Both directions of the edges (u[i], v[i]) as CSR over V vertices: (offsets, neighbours)."""
+    """Both directions of the edges (u[i], v[i]) as CSR over V vertices: (offsets, neighbours). Each list is sorted when
+    the edges rise (u < v, in lexicographic order, as _edges gives them)."""
     off, adj = np.empty(V + 1, dtype=np.int64), np.empty(2 * len(u), dtype=np.int32)
     _lib.pfa_clique_csr(V, len(u), np.ascontiguousarray(u, dtype=np.int32), np.ascontiguousarray(v, dtype=np.int32), off, adj)
     return off, adj
@@ -14197,10 +14189,12 @@ CFLP_XWORK, CFLP_XSHARE = 3 * 10**7, 0.1   # single source: the start's exchange
                                            # is at most CFLP_XWORK and CFLP_XSHARE of num_steps
 
 
-def _cflp_arrays(f, s, d, c):
-    """the single-source walk's lists: each customer's CFLP_NEAR cheapest facilities, their reverse CSR by facility then
-    cost, each facility's customers by cost a unit"""
+def _cflp_arrays(f, s, d, c, ss):
+    """the walks' lists: single source (ss), each customer's CFLP_NEAR cheapest facilities and their reverse CSR by
+    facility then cost (else None); each facility's customers by cost a unit"""
     n, m = c.shape
+    if not ss:
+        return None, None, None, None, None, np.ascontiguousarray(np.argsort(c / d[None, :], axis=1, kind="stable").ravel(), dtype=np.int32)
     K, Ks = min(n, CFLP_NEAR), min(n, CFLP_SWAPK)
     order = np.argsort(c, axis=0, kind="stable")[:K].T   # m x K: each customer's K cheapest
     near = np.ascontiguousarray(order.ravel(), dtype=np.int32)
@@ -14274,12 +14268,12 @@ def _cflp_lp(f, s, d, c, ss, seed, stop):
     state over all facilities), the facilities kept)."""
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
-    near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c)
+    near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c, ss)
     hl = _lib.pfa_cflg_new(n, m, f, s, d, C)
     if stop is not None:
         _lib.pfa_cflg_deadline(hl, stop)
     hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (17 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
-    _lib.pfa_cflms_deadline(hm, 0.0 if stop is None else stop)
+    _lib.pfa_cflms_deadline(hm, 0.0 if stop is None else stop, 0)
     hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (19 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
     best = (np.inf, None)
     try:
@@ -14343,7 +14337,9 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     set's exchanges (_cflp_exchange: up to two facilities closed and two opened, each set bounded by its exact
     transportation cost) while they are few. A dive lane keeps diving from the kept facilities' LP.
     Both run under the one loop in lanes (fresh walks open as in locate). num_steps: the budget in counted work; a run
-    is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU.
+    is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU
+    (multi-source: no walk begins an exact transportation while less is left than its last one took; each walk keeps
+    its best set's flows, so the answer's are not solved again).
     target: ends the run at the end of the slice in which the best reaches it.
     Returns, single source, (cost, assign): assign[j] customer j's facility; multi-source, (cost, open, flows): flows an
     n x m array of units of demand, cost a float (a unit's cost is fractional). Both are checked: loads within the
@@ -14376,16 +14372,18 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         start = (start[0], np.ascontiguousarray(inv[start[1]], dtype=np.int32) if ss else np.ascontiguousarray(start[1][keep]))
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
-    hs, owns, elite, hms, gone = [], [], [], [], []
+    hs, owns, elite, hms, gone, held = [], [], [], [], [], []
     pre = "pfa_cflp_" if ss else "pfa_cflms_"
     L = lambda nm: getattr(_lib, pre + nm)
-    near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c)
+    near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c, ss)
     if ss and start[1] is not None:
         start = _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, start, num_steps, seed)
 
-    def ms(k):   # a multi-source walk, its steps ending at the run's end
+    def ms(k):   # a multi-source walk, its solves ending at the run's end (walk 0's once its start is solved)
         h = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
-        _lib.pfa_cflms_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        if k:
+            _lib.pfa_cflms_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, 1)
+        held.append(h)
         return h
 
     new = (lambda k: _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET)) if ss \
@@ -14408,6 +14406,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             (_lib.pfa_cflp_load if ss else _lib.pfa_cflms_load)(h, start[1])
         elif not ss:
             _lib.pfa_cflms_random(h)
+        if k == 0 and not ss:
+            _lib.pfa_cflms_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, 1)
         return _lane(pre[4:-1], hs, owns, h, state)
 
     def kicker():
@@ -14534,8 +14534,10 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
                    **_clock(CFLP_UNIT * n * m, cpu_limit, t0))
         if x is None:
             raise RuntimeError("no feasible state found within the budget")
-        if not ss:
-            flows = np.zeros(n * m, dtype=np.int64); cost = _lib.pfa_cflms_flows(hs[0], np.ascontiguousarray(x, dtype=np.uint8), flows)
+        if not ss:   # the best's flows as a walk kept them, else solved
+            flows, o = np.zeros(n * m, dtype=np.int64), np.zeros(n, dtype=np.uint8)
+            g = next((g for g in held if _lib.pfa_cflms_best(g, o.ctypes.data) == e and np.array_equal(o, x)), None)
+            cost = _lib.pfa_cflms_held(g, flows) if g is not None else _lib.pfa_cflms_flows(hs[0], np.ascontiguousarray(x, dtype=np.uint8), flows)
     finally:
         for g in hs:
             L("free")(g)

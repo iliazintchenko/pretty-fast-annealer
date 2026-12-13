@@ -155,6 +155,8 @@ typedef struct {
     size_t *tb; unsigned char *tbx; uint64_t until;   // pg_tabu: each variable's tabu end, the walk's best; the slice's end
     double *gs, gsv;   // the ratio greedy's point and its cost (pfa_mip01_first), the answer while the walk's best is above it
     size_t *fb, *fl; int best_carry;   // the carry (par[15]): literal 2 v + value's forced literals fl[fb[L]..fb[L+1]); the best move carries them
+    int lt, ltall; size_t lp, *lta, *ltl, nlt; uint32_t *ltn; double *lts; unsigned char *ltd;   // the lift's tree (mp_lt_*)
+    int bxl; size_t *bxv, nbx, cbx; double *bxo;   // bx held lazily (mp_bx)
 } MpS;
 
 // the CPU deadline: read every `every` calls (1: each); once past it the slice and the long moves end
@@ -232,9 +234,51 @@ static void mp_refresh_dirty(MpS *s) {   // Local-MIP's refresh_dirty_activities
     }
     s->nd = 0; s->hits = 0; s->adirty = 0;
 }
+// The lift's choice from a tree (lt: no Q, every variable 0-1, every cost an integer, at least MP_LIFT_TREE
+// objective terms). Each score -cost * delta is then an integer, so the scan's rule (a score above the
+// best by MP_OPT, or at least the best and older) picks the highest score, then the oldest, then the first term, over
+// the terms of score at least 0: the tree's root. A leaf is redone when its delta or its variable's age changes.
+#define MP_LIFT_TREE 1024
+static uint32_t mp_lt_pick(const MpS *s, uint32_t a, uint32_t b) {
+    if (a == UINT32_MAX) return b;
+    if (b == UINT32_MAX) return a;
+    if (s->lts[a] != s->lts[b]) return s->lts[a] > s->lts[b] ? a : b;
+    if (s->lta[a] != s->lta[b]) return s->lta[a] < s->lta[b] ? a : b;
+    return a < b ? a : b;
+}
+static size_t mp_age(const MpS *s, size_t v);
+static void mp_lt_leaf(MpS *s, size_t t) {
+    size_t v = s->cv[s->cb[0] + t]; s->lts[t] = -s->cost[v] * s->ld[t]; s->lta[t] = mp_age(s, v);
+    s->ltn[s->lp + t] = s->lts[t] >= 0 ? (uint32_t)t : UINT32_MAX;
+}
+static void mp_lt_mark(MpS *s, size_t t) {   // a leaf to redo before the next choice; past nobj / 8 of them the tree is rebuilt
+    if (!s->lt || s->ltall || s->ltd[t]) return;
+    if (s->nlt >= s->nobj / 8 + 16) { s->ltall = 1; return; }
+    s->ltd[t] = 1; s->ltl[s->nlt++] = t;
+}
+static void mp_lt_sync(MpS *s) {
+    if (s->ltall) {
+        for (size_t t = 0; t < s->nobj; t++) mp_lt_leaf(s, t);
+        for (size_t i = s->lp - 1; i >= 1; i--) s->ltn[i] = mp_lt_pick(s, s->ltn[2 * i], s->ltn[2 * i + 1]);
+        for (size_t k = 0; k < s->nlt; k++) s->ltd[s->ltl[k]] = 0;
+    } else for (size_t k = 0; k < s->nlt; k++) {
+        size_t t = s->ltl[k]; s->ltd[t] = 0; mp_lt_leaf(s, t);
+        for (size_t i = (s->lp + t) >> 1; i; i >>= 1) s->ltn[i] = mp_lt_pick(s, s->ltn[2 * i], s->ltn[2 * i + 1]);
+    }
+    s->nlt = 0; s->ltall = 0;
+}
+// bx held lazily: at a new best (mp_update_best) x as it stands, each change after it logged (variable, value before);
+// made whole before it is read or x is replaced, or when the log is full
+static void mp_bx(MpS *s) {
+    if (!s->bxl) return;
+    memcpy(s->bx, s->x, s->nv * sizeof *s->x);
+    for (size_t k = s->nbx; k-- > 0;) s->bx[s->bxv[k]] = s->bxo[k];
+    s->bxl = 0; s->nbx = 0;
+}
 static void mp_apply(MpS *s, size_t v, double d) {
     if (v == SIZE_MAX || d == 0) return;
     if (!(s->lo[v] - MP_FEAS <= s->x[v] + d && s->x[v] + d <= s->up[v] + MP_FEAS)) { double lo = s->lo[v] - s->x[v], hi = s->up[v] - s->x[v]; d = d < lo ? lo : d > hi ? hi : d; }
+    if (s->bxl) { if (s->nbx == s->cbx) mp_bx(s); else { s->bxv[s->nbx] = v; s->bxo[s->nbx++] = s->x[v]; } }
     s->x[v] += d;
     for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
         size_t c = s->vc[k]; double co = s->cc[s->cb[c] + s->vpc[k]];
@@ -253,6 +297,7 @@ static void mp_apply(MpS *s, size_t v, double d) {
     size_t off = mp_next(&s->rng) % 7;
     if (d > 0) { s->linc[v] = s->step; s->adec[v] = s->step + 4 + off; }
     else { s->ldec[v] = s->step; s->ainc[v] = s->step + 4 + off; }
+    if (s->obj_term[v] != SIZE_MAX) mp_lt_mark(s, s->obj_term[v]);
 #ifdef MIP01_TRACE   // trace build only: every applied move, in the format of Local-MIP's patched trace
     printf("t %zu %zu %.17g\n", s->step, v, d);
 #endif
@@ -264,7 +309,7 @@ static void mp_reset_op(MpS *s, int positive) {
     s->best_var = SIZE_MAX; s->best_delta = 0; s->best_age = SIZE_MAX; s->best_carry = 0;
 }
 static void mp_update_best(MpS *s) {
-    s->last_improve = s->step; memcpy(s->bx, s->x, s->nv * sizeof *s->x);
+    s->last_improve = s->step; s->bxl = 1; s->nbx = 0;
     s->best_obj = s->act[0]; s->cst[0] = s->best_obj - MP_OPT; s->breakthrough = 0;
 }
 static size_t mp_age(const MpS *s, size_t v) { return s->ldec[v] > s->linc[v] ? s->ldec[v] : s->linc[v]; }
@@ -693,8 +738,12 @@ static double mp_lift_op(MpS *s, size_t t, size_t v) {
 static int mp_lift(MpS *s) {
     mp_reset_op(s, 1);
     size_t t0 = s->cb[0];
-    if (!s->keep_feas) for (size_t t = 0; t < s->nobj; t++) s->ld[t] = mp_lift_op(s, t, s->cv[t0 + t]);
-    for (size_t t = 0; t < s->nobj; t++) {
+    if (!s->keep_feas) { for (size_t t = 0; t < s->nobj; t++) s->ld[t] = mp_lift_op(s, t, s->cv[t0 + t]); s->ltall = 1; }
+    if (s->lt) {
+        mp_lt_sync(s);
+        uint32_t t = s->ltn[1];
+        if (t != UINT32_MAX) { s->best_var = s->cv[t0 + t]; s->best_delta = s->ld[t]; s->best_lift = s->lts[t]; s->best_age = s->lta[t]; }
+    } else for (size_t t = 0; t < s->nobj; t++) {
         size_t v = s->cv[t0 + t]; double d = s->ld[t];
         double sc = -s->cost[v] * d; size_t age = mp_age(s, v);
         if (s->best_lift + MP_OPT < sc || (s->best_lift <= sc && age < s->best_age)) { s->best_var = v; s->best_delta = d; s->best_lift = sc; s->best_age = age; }
@@ -702,7 +751,7 @@ static int mp_lift(MpS *s) {
     if (s->best_var == SIZE_MAX || s->best_delta == 0.0) { s->keep_feas = 0; return 0; }
     size_t bv = s->best_var;
     mp_apply(s, bv, s->best_delta);
-    if (s->obj_term[bv] != SIZE_MAX) s->ld[s->obj_term[bv]] = mp_lift_op(s, s->obj_term[bv], bv);
+    if (s->obj_term[bv] != SIZE_MAX) { s->ld[s->obj_term[bv]] = mp_lift_op(s, s->obj_term[bv], bv); mp_lt_mark(s, s->obj_term[bv]); }
     s->keep_feas = 1;
     s->ntouch = 0;
     for (size_t k = s->vb[bv]; k < s->vb[bv + 1]; k++) {
@@ -712,7 +761,7 @@ static int mp_lift(MpS *s) {
     }
     for (size_t i = 0; i < s->ntouch; i++) {
         size_t u = s->touched[i]; s->touch[u] = 0;
-        if (s->obj_term[u] != SIZE_MAX) s->ld[s->obj_term[u]] = mp_lift_op(s, s->obj_term[u], u);
+        if (s->obj_term[u] != SIZE_MAX) { s->ld[s->obj_term[u]] = mp_lift_op(s, s->obj_term[u], u); mp_lt_mark(s, s->obj_term[u]); }
     }
     return 1;
 }
@@ -854,7 +903,7 @@ static int mp_swap_lift(MpS *s) {
 // KICK: x to the best, activities recomputed, then three random exchanges of two jobs on different agents that keep
 // both agents within capacity (up to 100 tries each)
 static int mp_kick(MpS *s) {
-    memcpy(s->x, s->bx, s->nv * sizeof *s->x); mp_refresh(s); s->work += s->cb[s->nc] + s->nv;
+    mp_bx(s); memcpy(s->x, s->bx, s->nv * sizeof *s->x); mp_refresh(s); s->work += s->cb[s->nc] + s->nv;
     for (size_t j = 0; j < s->nj; j++) { size_t e = s->jrow[j];
         for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) if (s->x[s->cv[k]] > 0.5) { s->one[j] = s->cv[k]; break; } }
     s->work += s->nj;
@@ -921,6 +970,7 @@ static void pk_build(MpS *s) {
     s->lam = s->lam0 = sw > 0 && sc > 0 ? sc / sw : 1.0;
 }
 static int mp_pkick(MpS *s) {
+    mp_bx(s);
     size_t nj = s->nj, na = s->na; int *asg = s->pa, *load = s->pl;
     int from = s->ipn && (mp_next(&s->rng) & 1u), cross = from && s->par[3] > 0 && (double)mp_next(&s->rng) / 4294967296.0 < s->par[3];
     const int *mem = from ? s->ip + (size_t)(mp_next(&s->rng) % (uint32_t)s->ipn) * nj : NULL;
@@ -1063,6 +1113,7 @@ static void pg_acts(MpS *s, const unsigned char *xb, double *act) {
     }
 }
 static int mp_gkick(MpS *s) {
+    mp_bx(s);
     size_t n = s->nv; unsigned char *xb = s->gx; double *act = s->gact;
     int from = s->ipn && (mp_next(&s->rng) & 1u), cross = from && s->par[3] > 0 && (double)mp_next(&s->rng) / 4294967296.0 < s->par[3];
     const unsigned char *mem = from ? s->gp + (size_t)(mp_next(&s->rng) % (uint32_t)s->ipn) * n : NULL;
@@ -1257,6 +1308,7 @@ static long dv_run(MpDv *D, double U, int *asg, int *feas, double *bound) {
 // run, and none past half; each fitted to the room left to half the run (the first subgradient a third of it, each dive
 // step's iterations the steps left's share of the rest, the repair stopped there); the best replaces the state if lower
 static void mp_dives(MpS *s) {
+    mp_bx(s);
     size_t nj = s->nj, na = s->na;
     MpDv D; memset(&D, 0, sizeof D);
     D.m = (int)na; D.n = (int)nj; D.b = s->lcap;
@@ -1298,10 +1350,11 @@ static int mp_iterate(MpS *s) {
     if (brief && s->par[8] > 0) stall = (size_t)s->par[8];
     else if (brief) { stall = (size_t)(-s->par[8] * (double)(s->last_improve - s->rs)); if (stall < 1000) stall = 1000; }
     if (s->step > s->last_improve + stall) {   // best restart (random before a feasible point)
+        mp_bx(s);
         for (size_t v = 0; v < s->nv; v++) s->x[v] = s->found ? s->bx[v] : mp_clamp(s, v, (double)(mp_next(&s->rng) & 1u));
         for (size_t c = 0; c < s->nc; c++) s->w[c] = !brief || s->par[11] == 0 ? 1 : s->par[11] == 2 ? (s->w[c] + 1) / 2 : s->w[c];   // par[11]: kept (1), halved (2)
         memset(s->ainc, 0, s->nv * sizeof *s->ainc); memset(s->adec, 0, s->nv * sizeof *s->adec);
-        memset(s->linc, 0, s->nv * sizeof *s->linc); memset(s->ldec, 0, s->nv * sizeof *s->ldec);
+        memset(s->linc, 0, s->nv * sizeof *s->linc); memset(s->ldec, 0, s->nv * sizeof *s->ldec); s->ltall = 1;
         s->last_improve = s->rs = s->step; mp_refresh(s);
         int ej = s->par[9] >= 100, kk = (int)(ej ? s->par[9] - 100 : s->par[9]);
         if (brief && s->nc > 1 && (!ej || s->nobj)) for (int q = 0; q < kk; q++) {
@@ -1418,6 +1471,15 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     s->ainc = calloc(n, sizeof(size_t)); s->adec = calloc(n, sizeof(size_t)); s->linc = calloc(n, sizeof(size_t)); s->ldec = calloc(n, sizeof(size_t));
     s->stamp = calloc(n, sizeof(uint32_t));
     s->lbd = calloc(nobj + 1, sizeof(double)); s->ubd = calloc(nobj + 1, sizeof(double)); s->ld = calloc(nobj + 1, sizeof(double));
+    s->lt = !quad && !s->gen && nobj >= MP_LIFT_TREE;
+    for (size_t q = 0; q < nobj && s->lt; q++) s->lt = s->cost[s->cv[s->cb[0] + q]] == floor(s->cost[s->cv[s->cb[0] + q]]);
+    if (s->lt) {
+        for (s->lp = 1; s->lp < nobj; s->lp <<= 1) ;
+        s->ltn = malloc(2 * s->lp * sizeof(uint32_t)); for (size_t i = 0; i < 2 * s->lp; i++) s->ltn[i] = UINT32_MAX;
+        s->lts = malloc(nobj * sizeof(double)); s->lta = malloc(nobj * sizeof(size_t)); s->ltd = calloc(nobj, 1);
+        s->ltl = malloc((nobj / 8 + 16) * sizeof(size_t)); s->ltall = 1;
+    }
+    s->cbx = n / 8 + 16; s->bxv = malloc(s->cbx * sizeof(size_t)); s->bxo = malloc(s->cbx * sizeof(double));
     s->opv = malloc((4 * nz + nobj + 16) * sizeof(size_t)); s->opd = malloc((4 * nz + nobj + 16) * sizeof(double));
     size_t big = (nc > (size_t)n ? nc : (size_t)n) + 1;
     s->bms = malloc(big * sizeof(size_t)); s->rmv = malloc(big * sizeof(size_t)); s->rms = calloc(big, sizeof(size_t));
@@ -1511,10 +1573,16 @@ uint64_t pfa_mip01_first(void *h) {
     mp_refresh(s); return s->work;
 }
 // a start of the caller's (before pfa_mip01_first, in place of the zero start): x clamped to the bounds
-// steps until the clock reads `until` or the run is over; the clock after
+// steps until the clock reads `until` or the run is over; the clock after. A step of more than MP_PAST_WORK counted
+// work (a scan of every term, a kick) reads the deadline after it (mp_past), not only every 16th.
+#define MP_PAST_WORK 100000
 uint64_t pfa_mip01_slice(void *h, uint64_t until) {
     MpS *s = h; s->until = until;
-    while (!s->done && s->work < until && !mp_late(s, 16)) if (!mp_iterate(s)) s->done = 1;
+    while (!s->done && s->work < until && !mp_late(s, 16)) {
+        uint64_t w = s->work;
+        if (!mp_iterate(s)) s->done = 1;
+        else if (s->work - w > MP_PAST_WORK) mp_past(s);
+    }
     return s->work;
 }
 // the caller's CPU deadline, in process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none.
@@ -1526,7 +1594,7 @@ void pfa_mip01_deadline(void *h, double cpu_end, int held) {
 // the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
 // registered best counts as the best (a dive's point not yet registered); the ratio greedy's point when below both. Read only.
 double pfa_mip01_best(void *h, double *x) {
-    MpS *s = h;
+    MpS *s = h; mp_bx(s);
     int cur = !s->nu && !s->adirty && (!s->found || s->act[0] <= s->best_obj - MP_OPT);
     const double *p = cur ? s->x : s->bx; double v = cur ? s->act[0] : s->found ? s->best_obj : HUGE_VAL;
     if (s->gs && s->gsv < v - MP_OPT) { p = s->gs; v = s->gsv; }
@@ -1552,7 +1620,8 @@ void pfa_mip01_free(void *h) {
                  s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
                  s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
                  s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact, s->lo, s->up, s->jq, s->cont,
-                 s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->qb, s->qc, s->qv, s->c0, s->gg, s->gs, s->tb, s->tbx, s->rmag, s->fb, s->fl};
+                 s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->qb, s->qc, s->qv, s->c0, s->gg, s->gs, s->tb, s->tbx, s->rmag, s->fb, s->fl,
+                 s->ltn, s->lts, s->lta, s->ltd, s->ltl, s->bxv, s->bxo};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(s);
 }

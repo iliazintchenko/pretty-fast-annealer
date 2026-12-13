@@ -340,9 +340,13 @@ static double tr_solve(Tr *t, const unsigned char *open) {   // nodes: facilitie
 // The multi-source walk: the open set under a flip tabu search. Each step screens every flip by an estimate (closing
 // i: its units to each customer's next cheapest open facility; opening i: units pulled from dearer facilities up to its
 // capacity), solves the R best admissible ones exactly and takes the best of those; the flipped facility tabu for a
-// tenure uniform in [tmin, tmax]. A set whose capacity is below the demand is never made.
-typedef struct { Cf *u; Tr t; unsigned char *open, *bopen; double cost, best, *est, end; int *ftabu, *ix; long step, tot, capo; int R; } Ms;   // end: the process CPU deadline (0: none)
-static int ms_late(const Ms *M) { return M->end > 0 && cpu_now() >= M->end; }
+// tenure uniform in [tmin, tmax]. A set whose capacity is below the demand is never made. The best set's flows are
+// kept (its nonzero x) as they are solved, so they are read back without a solve.
+// end: the process CPU deadline (0: none). A hard one (the run's end) also holds back any exact solve while less CPU is
+// left than the walk's last solve took, and a load, a random start or a kick past it keeps its set unsolved (cost inf).
+typedef struct { int *i; long *x, n, cap; } Kf;   // flows kept: nonzero entries (index i * m + j, units)
+typedef struct { Cf *u; Tr t; unsigned char *open, *bopen; double cost, best, *est, end, last; int *ftabu, *ix, hard; long step, tot, capo; int R; Kf kf[2]; } Ms;   // kf[0] the best's, kf[1] a step's pick
+static int ms_late(const Ms *M) { return M->end > 0 && cpu_now() + (M->hard ? M->last : 0) >= M->end; }
 void *pfa_cflms_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *byf, uint64_t seed, int tmin, int tmax, int R) {
     Ms *M = calloc(1, sizeof(Ms)); Cf *u = calloc(1, sizeof(Cf)); M->u = u; M->R = R;
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->byf = byf; u->tmin = tmin; u->tmax = tmax;
@@ -355,15 +359,29 @@ void *pfa_cflms_new(int n, int m, const long *f, const long *s, const long *d, c
     return M;
 }
 void pfa_cflms_free(void *h) { Ms *M = h; Tr *t = &M->t; free(t->x); free(t->L); free(t->pi); free(t->dist); free(t->prev); free(t->done); free(t->heap); free(t->hp); free(t->opl);
-    free(M->open); free(M->bopen); free(M->est); free(M->ftabu); free(M->ix); free(M->u); free(M); }
+    free(M->open); free(M->bopen); free(M->est); free(M->ftabu); free(M->ix); for (int k = 0; k < 2; k++) { free(M->kf[k].i); free(M->kf[k].x); } free(M->u); free(M); }
 static double ms_eval(Ms *M, const unsigned char *open) {
-    double F = 0; for (int i = 0; i < M->u->n; i++) if (open[i]) F += (double)M->u->f[i];
-    long w0 = M->t.work; double v = F + tr_solve(&M->t, open); M->u->work += M->t.work - w0; return v;
+    double F = 0, t0 = M->hard && M->end > 0 ? cpu_now() : 0; for (int i = 0; i < M->u->n; i++) if (open[i]) F += (double)M->u->f[i];
+    long w0 = M->t.work; double v = F + tr_solve(&M->t, open); M->u->work += M->t.work - w0;
+    if (M->hard && M->end > 0) M->last = cpu_now() - t0;
+    return v;
+}
+static void ms_keep(Ms *M, int k) {   // the flows just solved (t.x) into kf[k]
+    Tr *t = &M->t; Kf *K = &M->kf[k]; int m = M->u->m; K->n = 0;
+    for (int q = 0; q < t->no; q++) { long b = (long)t->opl[q] * m;
+        for (int j = 0; j < m; j++) if (t->x[b + j]) {
+            if (K->n == K->cap) { K->cap = 2 * K->cap + M->u->n + m; K->i = realloc(K->i, sizeof(int) * K->cap); K->x = realloc(K->x, sizeof(long) * K->cap); }
+            K->i[K->n] = (int)(b + j); K->x[K->n++] = t->x[b + j]; } }
+}
+static void ms_best(Ms *M) {   // the current set solved (unless late under a hard deadline) and made the walk's best
+    int n = M->u->n; memcpy(M->bopen, M->open, n); memset(M->ftabu, 0, sizeof(int) * n); M->step = 0;
+    if (M->hard && ms_late(M)) { M->cost = M->best = INFINITY; M->kf[0].n = 0; return; }
+    M->cost = M->best = ms_eval(M, M->open); ms_keep(M, 0);
 }
 void pfa_cflms_load(void *h, const unsigned char *open) {   // an open set (capacity covering the demand) loaded as the walk's best
     Ms *M = h; int n = M->u->n; memcpy(M->open, open, n); M->capo = 0; for (int i = 0; i < n; i++) if (open[i]) M->capo += M->u->s[i];
     if (M->capo < M->tot) abort();
-    M->cost = M->best = ms_eval(M, M->open); memcpy(M->bopen, M->open, n); memset(M->ftabu, 0, sizeof(int) * n); M->step = 0;
+    ms_best(M);
 }
 void pfa_cflms_random(void *h) {   // cf_pick's open set
     Ms *M = h; Cf *u = M->u; int n = u->n; unsigned char *o = calloc(n, 1);
@@ -373,6 +391,9 @@ long pfa_cflms_work(void *h) { return ((Ms *)h)->u->work; }
 double pfa_cflms_best(void *h, unsigned char *out) { Ms *M = h; if (out) memcpy(out, M->bopen, M->u->n); return M->best; }
 double pfa_cflms_flows(void *h, const unsigned char *open, long *x) {   // the exact transportation of an open set: cost (opening included), x n x m
     Ms *M = h; double v = ms_eval(M, open); memcpy(x, M->t.x, sizeof(long) * (size_t)M->u->n * M->u->m); return v;
+}
+double pfa_cflms_held(void *h, long *x) {   // the best set's kept flows into x (n x m, zero elsewhere): its cost
+    Ms *M = h; memset(x, 0, sizeof(long) * (size_t)M->u->n * M->u->m); for (long k = 0; k < M->kf[0].n; k++) x[M->kf[0].i[k]] = M->kf[0].x[k]; return M->best;
 }
 static void ms_estimate(Ms *M) {   // from the current solution's flows (t.x for M->open)
     Cf *u = M->u; Tr *t = &M->t; int n = u->n, m = u->m;
@@ -405,17 +426,17 @@ static void ms_step(Ms *M) {
     for (int a = 0; a < k && tried < M->R && !ms_late(M); a++) {   // past the deadline no further set is solved
         int i = M->ix[a]; M->open[i] ^= 1; double v = ms_eval(M, M->open); M->open[i] ^= 1;
         if (M->ftabu[i] > M->step && v >= M->best - 1e-9) continue;
-        tried++; if (v < bv - 1e-9 || (fabs(v - bv) <= 1e-9 && rng_mod(&u->rs, 2) == 0)) { bv = v; pick = i; }
+        tried++; if (v < bv - 1e-9 || (fabs(v - bv) <= 1e-9 && rng_mod(&u->rs, 2) == 0)) { bv = v; pick = i; if (v < M->best - 1e-9) ms_keep(M, 1); }
     }
     if (pick >= 0) {
         M->open[pick] ^= 1; M->capo += M->open[pick] ? u->s[pick] : -u->s[pick]; M->cost = bv;
         M->ftabu[pick] = (int)(M->step + u->tmin + rng_mod(&u->rs, u->tmax - u->tmin + 1));
-        if (bv < M->best - 1e-9) { M->best = bv; memcpy(M->bopen, M->open, n); }
+        if (bv < M->best - 1e-9) { M->best = bv; memcpy(M->bopen, M->open, n); Kf sw = M->kf[0]; M->kf[0] = M->kf[1]; M->kf[1] = sw; }
     }
     M->step++;
 }
 double pfa_cflms_slice(void *h, long left) { Ms *M = h; long until = M->u->work + left; while (!ms_late(M)) { ms_step(M); if (M->u->work >= until) break; } return M->best; }
-void pfa_cflms_deadline(void *h, double end) { ((Ms *)h)->end = end; }
+void pfa_cflms_deadline(void *h, double end, int hard) { Ms *M = h; M->end = end; M->hard = hard; }
 double pfa_cflms_descend(void *h, int stall, int cap) {
     Ms *M = h; long s0 = M->step, last = M->step; double b = M->best;
     while (M->step - last < stall && M->step - s0 < cap && !CF_STOPPED(M->u) && !ms_late(M)) { ms_step(M); if (M->best < b - 1e-9) { b = M->best; last = M->step; } }
@@ -424,7 +445,7 @@ double pfa_cflms_descend(void *h, int stall, int cap) {
 int pfa_cflms_kick(void *h, int kmin, int kmax) {   // L random flips that keep the capacity, then the walk's best reset to the result
     Ms *M = h; Cf *u = M->u; int n = u->n, len = kmin + rng_mod(&u->rs, kmax - kmin + 1);
     for (int t = 0; t < len; t++) { int i = rng_mod(&u->rs, n); if (M->open[i] && M->capo - u->s[i] < M->tot) continue; M->open[i] ^= 1; M->capo += M->open[i] ? u->s[i] : -u->s[i]; }
-    M->cost = M->best = ms_eval(M, M->open); memcpy(M->bopen, M->open, n); memset(M->ftabu, 0, sizeof(int) * n); M->step = 0; return len;
+    ms_best(M); return len;
 }
 // The LP (y_i in [0, 1], x_ij <= y_i, sum_j d_j x_ij <= s_i y_i, sum_i x_ij = 1) as its Lagrangian dual: the assignment
 // rows relaxed at prices u_j, each facility is a continuous knapsack (customers with c_ij - u_j < 0 by that over d_j,
