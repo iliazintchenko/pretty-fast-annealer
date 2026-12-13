@@ -1,6 +1,7 @@
 """maxsat()'s tests: the first model of the hard clauses from the flip move of the first stage (random 3-SAT, hard
 clauses alone, found within a nominal second and checked clause by clause), and the whole loop against brute force on
 small formulas with hard and soft clauses, weighted and not, satisfiable or not. No data. Run: PYTHONPATH=. python3 tests/test_maxsat.py"""
+import ctypes
 import itertools
 import os
 
@@ -70,4 +71,21 @@ for t in range(60):
         assert sum(wi for c, wi in zip(soft, w) if not holds(c, x)) == cost, t
     unsat += want < 0; checked += 1
 print(f"brute force: {checked} formulas at the optimum ({unsat} with no model of the hard clauses)")
+
+# soft clauses of one weight above 1, the weights given to the loop's entry as they are (as the Max-SAT harness gives
+# them), on each side alone and both: the count of falsified ones is solved and the cost given out times the weight
+for n, hard, soft, wt, want in ((7, [[3, -2], [2, -4], [4, 1], [-1, 5], [-5, -3], [-5, 7], [1, 3], [3, 6], [5, 3], [7, 1],
+                                     [-3, -6, 4], [-6, 7, -1], [-3, -1, -5]], [[-7, 5], [-1], [-5]], 7, 7),
+                                (5, [[2, -3], [3, -2], [-5, -1], [1, 2], [-2, 3], [-3, 5], [2, 1], [-4, -3, 2]], [[2]], 8, 0)):
+    assert brute(n, hard, soft, [wt] * len(soft)) == want
+    off, lits, w, _ = pfa.anneal._clauses(hard + soft, [0] * len(hard) + [wt] * len(soft))
+    sw = np.ascontiguousarray(w[len(hard):], dtype=np.int64)
+    for flags in (0, 1, 2):
+        x, st = np.zeros(n, dtype=np.uint8), np.zeros(20)
+        cost = pfa.anneal._lib.pfa_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p),
+                                                300_000_000, 0.0, 0, 1, flags, x, None, 0, st)
+        assert cost == want and all(holds(c, x) for c in hard), (n, flags, cost, want)
+        assert sum(wt for c in soft if not holds(c, x)) == cost, (n, flags)
+    assert pfa.maxsat(hard, soft, weights=[wt] * len(soft), num_steps=50_000_000, seed=1, variables=n)[0] == want
+print("one weight above 1 on every soft clause: the optimum, times the weight")
 print("ok")

@@ -7955,11 +7955,6 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     nh = int(np.count_nonzero(w == 0))
     best, st = np.zeros(max(n, 1), dtype=np.uint8), np.zeros(20)
     rng = int(np.random.default_rng(seed).integers(1, 2**63))
-    unit = int(w[nh]) if nh < len(w) else 1
-    if np.all(w[nh:] == unit):   # every soft clause the same weight: the count of falsified ones
-        _lib.pfa_loop_yield(LOOP_YIELD)
-        cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, None, int(num_steps), 0.0, int(target) // unit, rng, 0, best, None, 0, st)
-        return int(cost) * unit if cost >= 0 else -1, best
     sw = np.ascontiguousarray(w[nh:], dtype=np.int64)
     _lib.pfa_loop_yield(LOOP_YIELD)
     cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, int(target), rng, 0, best, None, 0, st)

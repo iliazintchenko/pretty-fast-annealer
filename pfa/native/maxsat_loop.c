@@ -59,6 +59,7 @@ typedef struct {
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
     int64_t gcd0, nleaf0, cub, res_max, lv_no; int coarse;   // the bound's resolution (lp_level): gcd and nleaf as first computed; the coarse cost bound; the resolution refuted (0: none); the best at which no level fitted (-1: none); gcd is coarser than gcd0
     const int64_t *sw; int weighted; int64_t lb;        // the soft clauses' weights (NULL: all one), whether they differ; the cores' lower bound
+    int64_t unit;                                       // the soft clauses' one weight where they share one (sw then NULL), else 1: costs given out are times it
     int64_t gcd, nleaf;                                 // the weights' greatest common divisor (1 without weights); the totalizer's leaves, a soft clause weight/gcd of them
     uint64_t core_end, call_end;                        // the work the stage ends at (0: not begun); the work a conflict-driven call ends at (UINT64_MAX: the run's)
     uint64_t until, cd_open, probe_w, open[2]; int cut; // the conflict-driven slice's until (UINT64_MAX outside one); the move's opening (twice the work
@@ -118,7 +119,7 @@ static void lp_bsat(LP *P) { if (!P->bsat_ok) { lp_mask(P, P->bx, P->bsat); P->b
 // The cost to pfa_maxsat_on_best if it is below the last one given. The flip kernel calls it at each of its improvements.
 static void lp_show(void *ctx, int64_t cost) {
     LP *P = ctx;
-    if (pfa_maxsat_on_best && (P->shown < 0 || cost < P->shown)) { P->shown = cost; pfa_maxsat_on_best(cost); }
+    if (pfa_maxsat_on_best && (P->shown < 0 || cost < P->shown)) { P->shown = cost; pfa_maxsat_on_best(cost * P->unit); }
 }
 
 // who: 0 first model, 1 flip, 2 Polosat, 3 pass, 4 bound, 5 cores, 6 a lucky assignment, 7 the fold; at, work: the time (reported only) and the work it was found at
@@ -134,7 +135,7 @@ static int lp_record_at(LP *P, int64_t cost, const uint8_t *x, int who, double a
     P->best = cost; memcpy(P->bx, x, (size_t)P->n); P->bsat_ok = P->pref_ok = 0; P->t_best = at; P->w_best = work;
     P->lwork += LP_W_VAR * (uint64_t)P->n;
     if (P->el && who != 1 && who != 7) el_replay(P->el, P->bx);   // a model of the kernel's: the eliminated variables set (no soft clause holds one)
-    if (P->ktrace < P->ntrace) { double *t = P->trace + 3 * P->ktrace; t[0] = P->t_best; t[1] = (double)cost; t[2] = who; }
+    if (P->ktrace < P->ntrace) { double *t = P->trace + 3 * P->ktrace; t[0] = P->t_best; t[1] = (double)(cost * P->unit); t[2] = who; }
     P->ktrace++;
     return 1;
 }
@@ -653,10 +654,11 @@ static int lp_by_weight(const void *a, const void *b) {   // heavier first, then
 
 // n variables, m clauses, the nh hard ones first, as literal ranges off[m + 1] into lits (a literal is 2 v + negated);
 // sw the soft clauses' positive weights in their order, NULL when every one is 1; no clause empty or with a repeated
-// variable. The cost is the weight of the soft clauses falsified. With weights that differ the bound's totalizer
-// counts a soft clause as many times as its weight over the weights' greatest common divisor (so the bound exists
-// where the weights are small integers), the passes hold the heaviest soft clauses first and come before the bound,
-// the flip kernel runs its weighted rules, and a core adds its lightest clause to the lower bound.
+// variable. The cost is the weight of the soft clauses falsified; where every soft clause has the same weight, the
+// count of those falsified is minimised and the costs given out are times that weight. With weights that differ the
+// bound's totalizer counts a soft clause as many times as its weight over the weights' greatest common divisor (so
+// the bound exists where the weights are small integers), the passes hold the heaviest soft clauses first and come
+// before the bound, the flip kernel runs its weighted rules, and a core adds its lightest clause to the lower bound.
 // Runs until `work` units of work are counted (0: no limit), the deadline `seconds` from the call (0: none), a
 // feasible assignment of cost at most target, or the proof that the best is optimal; writes the best
 // assignment to best_out (0/1 per variable) and returns its cost, -1 if no assignment satisfying the hard clauses was
@@ -672,6 +674,11 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     int ns = m - nh;
     P->n = n; P->nh = nh; P->ns = ns; P->off = off; P->lits = lits; P->target = target; P->sw = sw;
     for (int s = 0; sw && s < ns; s++) if (sw[s] != sw[0]) P->weighted = 1;
+    P->unit = 1;
+    if (sw && !P->weighted) {   // one weight: the unweighted formula, its target floored in units of that weight
+        if (ns) P->unit = sw[0];
+        P->sw = sw = NULL; P->target = target / P->unit - (target % P->unit < 0);
+    }
     P->gcd = 1; P->nleaf = ns; P->lv_no = -1;
     if (P->weighted) {   // the totalizer's leaves: a soft clause counted weight/gcd times
         int64_t g = 0; double leaves = 0;
@@ -804,10 +811,10 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
         double st[20] = {(double)P->flips, (double)S->conflicts, (double)S->props, done || P->best == 0 || refuted, P->t_best, (double)lp_work(P), F ? (double)F->work : 0,
                          (double)S->work, (double)P->lwork, (double)P->w_best, (double)P->slices, (double)P->calls, (double)P->models, (double)P->jumps,
                          F ? (double)(F->tries + (uint64_t)(F->in_try || F->hard)) : 0, F ? (double)F->nrandom : 0,
-                         F && F->status != 3 ? (double)F->best_cost : -1, P->t_flip, P->t_cd, (double)P->ktrace};
+                         F && F->status != 3 ? (double)(F->best_cost * (uint64_t)P->unit) : -1, P->t_flip, P->t_cd, (double)P->ktrace};
         memcpy(stats, st, sizeof st);
     }
-    int64_t best = P->best;
+    int64_t best = P->best >= 0 ? P->best * P->unit : -1;
     if (P->ms) ms_close(P->ms);
     pfa_cd_free(S);
     if (E) el_free(E);
