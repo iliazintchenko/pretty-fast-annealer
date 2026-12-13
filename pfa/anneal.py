@@ -218,6 +218,8 @@ _lib.pfa_tour_alpha_sparse.restype = ctypes.c_double
 _lib.pfa_tour_descent.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_int,
                                   ctypes.POINTER(ctypes.c_long), ctypes.c_void_p]
 _lib.pfa_tour_descent.restype = ctypes.c_double
+_lib.pfa_tour_deadline.argtypes = [ctypes.c_double]
+_lib.pfa_tour_deadline.restype = None
 # n, x, y, rounding, K, the candidates, a tour to keep edges of or None, the share kept, the twins' offset, seed, the tour out
 _lib.pfa_tour_walk.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, ctypes.c_void_p, ctypes.c_double,
                                ctypes.c_int, ctypes.c_uint64, _i32]
@@ -247,6 +249,8 @@ _lib.pfa_gtsp_ils.restype = ctypes.c_double
 _lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int,
                              ctypes.c_double, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long), _i64, ctypes.c_double]
 _lib.pfa_sop_ils.restype = ctypes.c_double
+_lib.pfa_sop_closure.argtypes = [ctypes.c_int, _u8]
+_lib.pfa_sop_closure.restype = ctypes.c_int
 _lib.pfa_sdvrp_rr.argtypes = [ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
                                ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_uint64,
                                _i32, _i32, _i32, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_long)]
@@ -4109,10 +4113,11 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE)
 
 
-def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
+def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
     """atsp()'s search; region: the region move's size (0: off); schedule: up to this many cities the candidates' ascent
-    by a step schedule and ATSP_SCHEDULE_K of them, above it by the schedule over the twin pairs (0: never, the gap's)."""
-    t0 = time.process_time()
+    by a step schedule and ATSP_SCHEDULE_K of them, above it by the schedule over the twin pairs (0: never, the gap's);
+    t0: the process CPU cpu_limit counts from (None: the call's)."""
+    t0 = time.process_time() if t0 is None else t0
     C = np.array(matrix, dtype=np.float64)
     n = len(C)
     if C.ndim != 2 or C.shape != (n, n) or n < 4:
@@ -4144,7 +4149,8 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule):
         problem = _Tour(D, 4, CANDIDATES, 1 if sym else 2, 0 if sym else n,
                         t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
     else:
-        problem = _Tour(D, 4)
+        problem = _Tour(D, 4, CANDIDATES, 0, 0, t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
+    problem.stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
     # the native asymmetric move on the n cities: the best read as an order, kicked and descended
     K = min(ATSP_OR3_K, n - 1)
     r = np.random.default_rng(seed).random((n, n))
@@ -4249,14 +4255,10 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
         q = atsp(D, num_steps, seed, cpu_limit)
         return np.append(np.roll(q, -int(np.flatnonzero(q == 0)[0])), n - 1).astype(np.int64)
     A[1:, 0] = True; A[n - 1, :n - 1] = True
-    while True:   # the transitive closure
-        A2 = A | ((A.astype(np.float32) @ A.astype(np.float32)) > 0)
-        if (A2 == A).all():
-            break
-        A = A2
-    if A.diagonal().any():
+    imm = A.astype(np.uint8)   # in place: the immediate predecessors
+    if _lib.pfa_sop_closure(n, imm.ravel()) < 0:
         raise ValueError("the precedences have a cycle")
-    imm = A & ~((A.astype(np.float32) @ A.astype(np.float32)) > 0)   # immediate predecessors
+    imm = imm.view(bool)
     ps = np.concatenate([[0], np.cumsum(imm.sum(axis=1))]).astype(np.int32)
     pv = np.ascontiguousarray(np.nonzero(imm)[1], dtype=np.int32)
     ss = np.concatenate([[0], np.cumsum(imm.sum(axis=0))]).astype(np.int32)   # immediate successors
@@ -4268,8 +4270,8 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     K = min(ATSP_OR3_K, n - 1)
     rng = np.random.default_rng(seed)
     r = rng.random((n, n))
-    out = np.lexsort((r, W), axis=1)[:, :K].astype(np.int32).ravel()
-    inn = np.lexsort((r.T, W.T), axis=1)[:, :K].astype(np.int32).ravel()
+    out = _least(W, r, K).astype(np.int32).ravel()
+    inn = _least(W.T, r.T, K).astype(np.int32).ravel()
     npred = imm.sum(axis=1)
     work = ctypes.c_long(0)
     heat, run = [1.0], {"e": np.inf, "pulls": 0, "fall": 0}
@@ -4710,11 +4712,12 @@ def _tour_loop(problem, num_steps, seed):
 
 class _Tour:
     """A tour problem: the coordinates, the candidates, the kernel's calls. Tours are the city at each position."""
+    stop = 0.0   # the descents' process-CPU deadline (pfa_tour_deadline); 0: none
 
     def __init__(self, points, round_mode, K=CANDIDATES, schedule=0, pairs=0, end=0.0):   # round_mode 4: points is the
         # n x n distance matrix; schedule 1: the dense ascent's steps by a schedule, not by the bound's gap; 2: the same
-        # on the asymmetric transform's graph, ended at process CPU end (> 0); pairs > 0: city i and i + pairs are
-        # twins, each walk going from one to the other
+        # on the asymmetric transform's graph; end > 0: the ascent ended at that process CPU; pairs > 0: city i and
+        # i + pairs are twins, each walk going from one to the other
         self.n = n = len(points)
         self.K = K
         self.pairs = pairs
@@ -4746,10 +4749,14 @@ class _Tour:
 
     def descend(self, t, ref=None):
         """The kernel from tour t (changed in place): chains to a local optimum, none started by removing an edge of
-        ref (the best tour) when one is given. Returns the length and the chains."""
+        ref (the best tour) when one is given, or until process CPU stop (> 0). Returns the length and the chains."""
         chains = ctypes.c_long(0)
-        length = _lib.pfa_tour_descent(self.n, self.x, self.y, self.round_mode, self.K, self.nn, self.pi, t, BASIS,
-                                       ctypes.byref(chains), None if ref is None else ref.ctypes.data)
+        _lib.pfa_tour_deadline(self.stop)
+        try:
+            length = _lib.pfa_tour_descent(self.n, self.x, self.y, self.round_mode, self.K, self.nn, self.pi, t, BASIS,
+                                           ctypes.byref(chains), None if ref is None else ref.ctypes.data)
+        finally:
+            _lib.pfa_tour_deadline(0.0)
         return length, chains.value
 
     def fold(self, energy, best, e, t, rng):
@@ -4775,6 +4782,8 @@ ROUTE_REPAIRED = 0.5    # the share of the results over the capacity that are re
 ROUTE_INFEASIBLE = 25   # the infeasible pool's size: results over the capacity kept as parents
 ROUTE_DIVERSE = 1       # 1: a full pool keeps its members by cost and diversity (Vidal's biased fitness)
 ROUTE_PER = 8           # with time windows the fleet is also at least customers / ROUTE_PER + 3 (windows shorten routes)
+ROUTE_MATRIX_TW = 6000  # route() with time windows keeps the distance matrix up to this many customers (else 3000): the
+                        # greedy fleet and the window-aware candidates read it (without, restarts ran 3x slower)
 ROUTE_ELIM = 1          # 1: with time windows a second move beside the restarts, route elimination (one of a member's
                         # shortest routes emptied, its customers reinserted with time warp penalised, then descended)
 ROUTE_ILS = 300         # with time windows and long routes (ROUTE_ILS_LONG) the loop's move is an iterated local search from
@@ -5293,7 +5302,8 @@ class _Routes:
         self.y = np.ascontiguousarray(np.concatenate([points[1:, 1], np.full(m, points[0, 1])]))
         self.demand = np.ascontiguousarray(np.concatenate([demands[1:], np.zeros(m, dtype=np.int64)]).astype(np.int32))
         self.D16 = None
-        if nc <= 3000:   # a distance matrix; beyond that the kernel computes distances
+        if nc <= 3000 or greedy and windows is not None and pickups is None and nc <= ROUTE_MATRIX_TW:   # a distance
+            # matrix; beyond that the kernel computes distances
             d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
             self.D = np.ascontiguousarray(np.floor(d + 0.5) if round_mode == 1 else np.ceil(d) if round_mode == 2 else np.floor(d) if round_mode == 3 else d)
             maxd = self.D.max()
@@ -8860,13 +8870,14 @@ def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) 
         raise ValueError("p must be an n x m array with at least three jobs and one machine")
     if P.dtype.kind not in "iu" or (P < 0).any() or int(P.sum()) >= 2**52:
         raise ValueError("p must hold non-negative integers whose sum stays below 2^52")
+    t0 = time.process_time()
     P = P.astype(np.int64)
     n = len(P)
     done, before = np.cumsum(P, axis=1), np.cumsum(P, axis=1) - P   # a job's time to each machine's end, to its start
     C = np.zeros((n + 1, n + 1), dtype=np.int64)
     C[1:, 1:] = (done[:, None, :] - before[None, :, :]).max(axis=2)
     C[1:, 0] = done[:, -1]
-    t = _atsp(C, num_steps, seed, cpu_limit, ATSP_REGION, 0)
+    t = _atsp(C, num_steps, seed, cpu_limit, ATSP_REGION, 0, t0)
     t = np.roll(t, -int(np.flatnonzero(t == 0)[0]))
     order = t[1:] - 1
     if sorted(order.tolist()) != list(range(n)):
@@ -8879,13 +8890,9 @@ def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) 
 
 def _nwfsp_span(P, order):
     """the no-wait makespan of an order, each job started as early as no machine overlaps"""
-    start, mk, prev = 0, 0, None
-    for j in order:
-        if prev is not None:
-            start += int((np.cumsum(P[prev]) - (np.cumsum(P[j]) - P[j])).max())
-        mk = max(mk, start + int(P[j].sum()))
-        prev = j
-    return mk
+    done = np.cumsum(P[order], axis=1)
+    start = np.concatenate([[0], np.cumsum((done[:-1] - (done[1:] - P[order][1:])).max(axis=1))])
+    return int((start + done[:, -1]).max())
 
 
 def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):

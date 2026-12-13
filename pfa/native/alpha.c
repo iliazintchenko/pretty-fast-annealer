@@ -16,7 +16,7 @@
 // When no step after the first raises the bound (the first step can overshoot past recovery), the ascent is run again
 // from pi = 0 with the penalties returned to the best whenever lambda halves. schedule != 0: steps by a schedule
 // instead (below), about 5n trees; schedule 2: on the asymmetric transform's graph, its trees by alpha_tree_pairs.
-// end > 0: the schedule stops once the process CPU passes end (seconds).
+// end > 0: the ascent (either kind) stops once the process CPU passes end (seconds).
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -234,7 +234,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
             lambda *= 0.5;
         }
     }
-    for (int it = 0; !schedule && it < ALPHA_STEPS; it++) {   // Polyak steps on the subgradient deg - 2, with Helsgaun's 0.7 / 0.3 momentum
+    for (int it = 0; !schedule && it < ALPHA_STEPS && !(end > 0 && cpu_now() >= end); it++) {   // Polyak steps on the subgradient deg - 2, with Helsgaun's 0.7 / 0.3 momentum
         double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
         for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
         double W = L - 2.0 * sum;
@@ -244,11 +244,11 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
         double t = lambda * (UB - W) / norm;
         for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
     }
-    if (!later) {   // no step after the first raised the bound: the ascent again from pi = 0, and whenever lambda
+    if (!later && !(end > 0 && cpu_now() >= end)) {   // no step after the first raised the bound: the ascent again from pi = 0, and whenever lambda
         // halves the penalties go back to the best and the momentum to 0
         memset(pi, 0, sizeof(double) * n); memset(pi_best, 0, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n);
         Wbest = -INFINITY; lambda = 2.0; noimp = 0;
-        for (int it = 0; it < ALPHA_STEPS; it++) {
+        for (int it = 0; it < ALPHA_STEPS && !(end > 0 && cpu_now() >= end); it++) {
             double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
             for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
             double W = L - 2.0 * sum;

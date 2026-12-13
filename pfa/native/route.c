@@ -710,8 +710,10 @@ static void ls_promote(LS *S, int c) {
     if (i + 1 < R->len) S->prom[R->seq[i + 1]] = 1;
 }
 
+static int route_late(void);   // the route deadline (route_fold.c)
+
 // The descent: the moves over the candidates until none improves, then SWAP* over the route pairs, again while SWAP*
-// improves. Returns the moves applied.
+// improves, or until the route deadline (route_late, read before each pass). Returns the moves applied.
 static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2);
 static long ls_run(LS *S) {
     int *pair_tested = calloc((size_t)S->m * S->m, sizeof(int)), *mark = malloc(sizeof(int) * S->m);
@@ -728,6 +730,7 @@ static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
     for (;;) {
         int improved = 1;
         while (improved) {
+            if (route_late()) return S->moves - moves0;
             improved = 0;
             for (int u = 1; u <= nc; u++) {
                 if (S->pz && S->rof[u] < 0) continue;   // unvisited

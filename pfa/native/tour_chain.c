@@ -303,11 +303,16 @@ static double kopt_chain(Tour *T, int t1, int t2, int depth, Chain *C, int *buf,
     return 0.0;
 }
 
+static double tour_cpu_end;   // the descent's process-CPU deadline (pfa_tour_deadline); 0: none
+void pfa_tour_deadline(double t) { tour_cpu_end = t; }
+#define TOUR_TICK 256   // the cities the descent takes from its queue between two reads of the deadline
+
 // The descent with don't-look bits: chains from both edges of every active city, a city made inactive when no chain
 // from it shortens the tour and active again when a chain touches it. Ends at a local optimum of the chained
 // neighbourhood. x, y: coordinates; nn: n x K candidates; pi: the ascent's penalties; tour_io: the city at each
 // position, in and out; chains: the number of chains run, added to; ref: a tour (the city at each position) none of
-// whose edges a chain starts by removing, or NULL. Returns the length.
+// whose edges a chain starts by removing, or NULL. Ends early at the deadline (pfa_tour_deadline, read every TOUR_TICK
+// cities taken from the queue). Returns the length.
 double pfa_tour_descent(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const double *pi,
                         int *tour_io, int depth, long *chains, const int *ref) {
     Tour T = tour_new(n, K, round_mode, x, y, nn, tour_io, pi);
@@ -322,7 +327,8 @@ double pfa_tour_descent(int n, const double *x, const double *y, int round_mode,
     }
     int head = 0, count = n;
     for (int a = 0; a < n; a++) { queue[a] = a; active[a] = 1; }
-    while (count > 0) {
+    for (long pop = 0; count > 0; pop++) {
+        if (tour_cpu_end > 0 && pop % TOUR_TICK == 0 && cpu_now() >= tour_cpu_end) break;
         const int t1 = queue[head]; head = head + 1 == n ? 0 : head + 1; count--; active[t1] = 0;
         for (int i = 0; i < 2 && !active[t1]; i++) {
             if (rn && (rn[2 * t1] == T.nb[2 * t1 + i] || rn[2 * t1 + 1] == T.nb[2 * t1 + i])) continue;

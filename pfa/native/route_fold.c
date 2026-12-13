@@ -13,7 +13,7 @@
 #define ROUTE_CPU_END
 static double route_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
 void pfa_route_deadline(double t) { route_cpu_end = t; }
-static int route_late(void) {   // read before each restart and each iteration of the local search
+static int route_late(void) {   // read before each restart, each iteration of the local search and each descent pass
     if (route_cpu_end <= 0.0) return 0;
     return cpu_now() >= route_cpu_end;
 }

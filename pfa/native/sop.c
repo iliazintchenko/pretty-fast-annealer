@@ -11,7 +11,8 @@
 #include <string.h>
 #include "common.c"
 
-#define SOP_TICK 16   // kicks between two reads of the CPU deadline
+#define SOP_TICK 16              // kicks between two reads of the CPU deadline, or fewer once
+#define SOP_TICK_WORK (1L << 16)  // this much counted work has passed since the last read
 
 typedef struct { const SopFeas *F; const int *t, *pos; } SopScan;   // the or-opt scan's pricer: precedences, plain length
 
@@ -89,27 +90,80 @@ static double sop_chain(int n, const double *C, int K, const int *out, const int
     return total;
 }
 
-// The two descents in turn (the candidates' swaps, then the or-opt pass) until neither shortens the path.
+// The two descents in turn (the candidates' swaps, then the or-opt pass) until neither shortens the path, or until the
+// process CPU passes cpu_end (> 0), read after a round once SOP_TICK_WORK work has passed since the last read.
 static double sop_local(int n, const double *C, int K, const int *out, const int *in, int *t, int *pos, SopFeas *F,
-                        int *queue, unsigned char *active, int *buf, long *work) {
+                        int *queue, unsigned char *active, int *buf, long *work, double cpu_end) {
     double total = 0.0;
+    long wread = *work;
     for (;;) {
         double d = seg_descend(n, C, K, out, in, F, t, pos, queue, active, buf, work);
         d += sop_oropt(n, C, t, pos, F, buf, work);
         total += d;
         if (d > -1e-9) return total;
+        if (cpu_end > 0 && *work - wread >= SOP_TICK_WORK) {
+            wread = *work;
+            if (cpu_now() >= cpu_end) return total;
+        }
     }
 }
 
-// sop_local, then the chain, until neither shortens the path.
+// sop_local, then the chain, until neither shortens the path, or until the process CPU passes cpu_end (> 0).
 static double sop_deep(int n, const double *C, int K, const int *out, const int *in, int *t, int *pos, SopFeas *F,
-                       int *queue, unsigned char *active, int *buf, long *work) {
-    double total = sop_local(n, C, K, out, in, t, pos, F, queue, active, buf, work);
+                       int *queue, unsigned char *active, int *buf, long *work, double cpu_end) {
+    double total = sop_local(n, C, K, out, in, t, pos, F, queue, active, buf, work, cpu_end);
     for (;;) {
+        if (cpu_end > 0 && cpu_now() >= cpu_end) return total;
         const double d = sop_chain(n, C, K, out, in, F, t, pos, buf, work);
         if (d > -1e-9) return total;
-        total += d + sop_local(n, C, K, out, in, t, pos, F, queue, active, buf, work);
+        total += d + sop_local(n, C, K, out, in, t, pos, F, queue, active, buf, work, cpu_end);
     }
+}
+
+// The immediate predecessors of a precedence relation: a (n x n, a[i n + j] = 1: j before i) in, the immediate pairs
+// out (j before i with no k between). The cities in a topological order (Kahn's), each city's closure the bits of its
+// direct predecessors and their closures, taken latest first: a predecessor already in the closure is not immediate.
+// Returns 0, or -1 when the relation has a cycle (a unchanged).
+int pfa_sop_closure(int n, unsigned char *a) {
+    const long w = (n + 63) / 64;
+    int *indeg = calloc(n, sizeof(int)), *ord = malloc(sizeof(int) * n);
+    int *succ = malloc(sizeof(int) * (n + 1)), *sv = NULL;
+    long ne = 0;
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) if (a[(long)i * n + j]) { indeg[i]++; ne++; }
+    for (int j = 0; j <= n; j++) succ[j] = 0;   // the successors of j: the i with a[i n + j], by j
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) if (a[(long)i * n + j]) succ[j + 1]++;
+    for (int j = 0; j < n; j++) succ[j + 1] += succ[j];
+    sv = malloc(sizeof(int) * (ne + 1));
+    {
+        int *at = malloc(sizeof(int) * n);
+        memcpy(at, succ, sizeof(int) * n);
+        for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) if (a[(long)i * n + j]) sv[at[j]++] = i;
+        free(at);
+    }
+    int no = 0;
+    for (int i = 0; i < n; i++) if (!indeg[i]) ord[no++] = i;
+    for (int h = 0; h < no; h++)
+        for (int e = succ[ord[h]]; e < succ[ord[h] + 1]; e++) if (--indeg[sv[e]] == 0) ord[no++] = sv[e];
+    int ret = no < n ? -1 : 0;
+    if (!ret) {
+        uint64_t *cl = calloc((size_t)n * w, sizeof(uint64_t));
+        for (int h = 0; h < n; h++) {
+            const int i = ord[h];
+            unsigned char *row = a + (long)i * n;
+            uint64_t *ci = cl + (long)i * w;
+            for (int g = h - 1; g >= 0; g--) {   // the direct predecessors, latest first
+                const int j = ord[g];
+                if (!row[j]) continue;
+                if (ci[j >> 6] >> (j & 63) & 1) { row[j] = 0; continue; }
+                const uint64_t *cj = cl + (long)j * w;
+                for (long q = 0; q < w; q++) ci[q] |= cj[q];
+                ci[j >> 6] |= 1ULL << (j & 63);
+            }
+        }
+        free(cl);
+    }
+    free(indeg); free(ord); free(succ); free(sv);
+    return ret;
 }
 
 // kicks iterations from the path t_io (length L on C): a feasible double bridge (two adjacent segments drawn at random
@@ -117,7 +171,8 @@ static double sop_deep(int n, const double *C, int K, const int *out, const int 
 // exp(-rise / temp) (temp > 0), each new best of the walk deepened (sop_deep), the walk's best returned in t_io;
 // kicks = 0: one deep descent of t_io. ps, pv: immediate predecessors; ss, sv: immediate successors. out, in: n x K
 // by C ascending. work: added to. worse: the kicks that lengthened the path, and of those the kept, added to.
-// cpu_end > 0: the kicks end once the process CPU reaches it (read every SOP_TICK).
+// cpu_end > 0: the kicks end once the process CPU reaches it (read every SOP_TICK kicks or SOP_TICK_WORK work), and
+// the descents (sop_local, sop_deep).
 double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in, const int *ps, const int *pv,
                    const int *ss, const int *sv, int *t_io, double L, int kicks, double temp, uint64_t seed, long *work,
                    long *worse, double cpu_end) {
@@ -127,12 +182,16 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
     unsigned char *active = malloc(n);
     uint64_t rng = seed | 1;
     for (int i = 0; i < n; i++) pos[t_io[i]] = i;
-    if (kicks == 0) L += sop_deep(n, C, K, out, in, t_io, pos, &F, queue, active, buf, work);
+    if (kicks == 0) L += sop_deep(n, C, K, out, in, t_io, pos, &F, queue, active, buf, work, cpu_end);
     for (int i = 0; i < n; i++) pos0[t_io[i]] = i;
     double Lb = L;
     memcpy(bt, t_io, sizeof(int) * n);
-    for (int it = 0; it < kicks && n >= 5; it++) {
-        if (cpu_end > 0 && it % SOP_TICK == 0 && cpu_now() >= cpu_end) break;
+    long wread = *work;   // the work at the last read of the deadline
+    for (int it = 0, last = -SOP_TICK; it < kicks && n >= 5; it++) {
+        if (cpu_end > 0 && (it - last >= SOP_TICK || *work - wread >= SOP_TICK_WORK)) {
+            last = it; wread = *work;
+            if (cpu_now() >= cpu_end) break;
+        }
         memcpy(t, t_io, sizeof(int) * n); memcpy(pos, pos0, sizeof(int) * n);
         int ok = 0;
         for (int tries = 0; tries < 100 && !ok; tries++) {   // positions 1 .. n - 2 movable: p0 < p1 < p2 <= n - 1
@@ -147,14 +206,14 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
         if (!ok) continue;
         double Lt = 0.0;
         for (int i = 0; i + 1 < n; i++) Lt += C[(long)t[i] * n + t[i + 1]];
-        Lt += sop_local(n, C, K, out, in, t, pos, &F, queue, active, buf, work);
+        Lt += sop_local(n, C, K, out, in, t, pos, &F, queue, active, buf, work, cpu_end);
         const int up = Lt > L + 1e-9;
         worse[0] += up;
         if (!up || (double)(rng_next(&rng) >> 11) * 0x1.0p-53 < exp((L - Lt) / temp)) {
             worse[1] += up;
             L = Lt; memcpy(t_io, t, sizeof(int) * n); memcpy(pos0, pos, sizeof(int) * n);
             if (L < Lb - 1e-9) {   // a new best of the walk: deepened by the chain
-                L += sop_deep(n, C, K, out, in, t, pos, &F, queue, active, buf, work);
+                L += sop_deep(n, C, K, out, in, t, pos, &F, queue, active, buf, work, cpu_end);
                 memcpy(t_io, t, sizeof(int) * n); memcpy(pos0, pos, sizeof(int) * n);
                 Lb = L; memcpy(bt, t, sizeof(int) * n);
             }

@@ -245,10 +245,15 @@ static int pr_twoopt(PS *S, int u) {
     return pr_keep(S, ru, brv, before, st1, st2);
 }
 
+// the descent (pair relocations, then tail exchanges) until a pass moves nothing, or until the route deadline
+// (route_late, read before each relocation)
 static void pr_descend(PS *S) {
     for (int any = 1; any; ) {
         any = 0;
-        for (int p = 1; p <= S->nc; p++) if (S->sib[p] > 0 && pr_relocate(S, p)) any = 1;
+        for (int p = 1; p <= S->nc; p++) {
+            if (route_late()) return;
+            if (S->sib[p] > 0 && pr_relocate(S, p)) any = 1;
+        }
         for (int u = 1; u <= S->nc; u++) if (pr_twoopt(S, u)) any = 1;
     }
 }
@@ -281,12 +286,14 @@ static void pr_place(PS *S, int p, int newr) {
 
 // the pairs of the pickups ps put in at their best places (pr_place): in the given order when k < 2, else the pair of
 // largest regret first (Ropke-Pisinger's regret-k: the sum over its 2nd .. k-th best routes of the excess over its best
-// route's cost; per pair and route the cost kept until the route changes)
+// route's cost; per pair and route the cost kept until the route changes); past the route deadline (route_late) the
+// pairs left in the given order
 static void pr_insert_all(PS *S, int *ps, int np, int newr, int k) {
     if (k < 2) { for (int q = 0; q < np; q++) pr_place(S, ps[q], newr); return; }
     const int m = S->m;
     for (int q = 0; q < np * m; q++) S->rst[q] = -1;
     for (int left = np; left > 0; left--) {
+        if (route_late()) { for (int q = 0; q < left; q++) pr_place(S, ps[q], newr); return; }
         int bq = 0, used = 0;
         double breg = -1.0, top[PAIR_KMAX];
         for (int r = 0; r < m; r++) used += S->R[r].len > 0;
