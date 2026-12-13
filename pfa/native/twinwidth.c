@@ -34,7 +34,7 @@
 #define TWIN_TICK 16   // greedy steps or sweep vertices between two reads of the deadline
 #define TWIN_PACE 4096 // steps between two sizings of the draws of a pass that may not be cut, or
 #define TWIN_PACE_CPU 0.05   // seconds of CPU
-#define TWIN_PASS 0.85 // such a pass is sized to end within this share of the CPU left at its greedy's start
+#define TWIN_PASS 0.8  // such a pass is sized to end within this share of the CPU left at its greedy's start
 #define TWIN_SMOOTH 0.5 // seconds of CPU its windows' CPU per step is averaged over (the first window 10x as long)
 #define TWIN_SWEEPN 10000   // below this many vertices left after the twins, sweeps only (GUTHM's rule)
 #define TWIN_SWEEPW 64      // and below this first width with fewer than TWIN_SWEEPM vertices left,

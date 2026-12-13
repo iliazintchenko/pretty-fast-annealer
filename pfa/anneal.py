@@ -632,7 +632,7 @@ _bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("schedule", [_I, _I, _i32, _i32, _i32, _i32, _i32], _L))
 # directed feedback vertex set (dfvs.c): reductions, an acyclicity check, walks of annealing over a topological order
 _bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _I, _I, _i32, _i32, _i32], _I),
+      ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _I, _I, _D, _i32, _i32, _i32], _I),
       ("acyclic", [_I, _i32, _i32, _i32], _I))
 # undirected feedback vertex set (fvs.c): reductions, a forest check, walks of annealing over a rooted forest
 _bind("fvs", ("new", [_I, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I], _V), *_WALK, ("best", [_V, _i32], _L),
@@ -8051,7 +8051,7 @@ def _setcover_presolve(m, n, c, ri, cj, mutant=0, cap=0, cpu_end=0.0):
     mutant 1 (tests only): row domination removes the dominating row. cap > 0: the tests stop once presolve.c's work
     reaches it (the reductions made so far); cpu_end > 0: they stop at that process CPU time (time.process_time())."""
     rcol = cj.astype(np.int32)
-    o = np.argsort(cj, kind="stable")
+    o = _order(cj)
     roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
     crow = ri[o].astype(np.int32)
     coff = np.zeros(n + 1, dtype=np.int32); coff[1:] = np.cumsum(np.bincount(cj, minlength=n))
@@ -8256,7 +8256,9 @@ def _dom_twins(n, ri, cj):
     run = np.cumsum(new) - 1
     rep = v[np.flatnonzero(new)][run]   # each vertex's first in its run
     k = deg[v]
-    same = np.bincount(np.repeat(np.arange(len(v)), k), weights=co[at(v)] != co[at(rep)], minlength=len(v)) == 0
+    same = np.ones(len(v), dtype=bool)   # a run's first is its own rep; the later ones are compared with it
+    d = np.flatnonzero(~new)
+    same[d] = np.bincount(np.repeat(np.arange(len(d)), k[d]), weights=co[at(v[d])] != co[at(rep[d])], minlength=len(d)) == 0
     run = np.where(same, run, -1)   # a hash collision: not a twin
     size = np.bincount(run[run >= 0], minlength=run.max() + 1)
     cand = (run >= 0) & (size[np.maximum(run, 0)] >= k) & (k >= 1)
@@ -8310,7 +8312,8 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     one of them or adjacent to one.
     Read as unit set cover (a row and a column per vertex, the row its closed neighbourhood); the rows of open twins
     replaced by one row of their neighbourhood where the twins are at least as many (_dom_twins), then reduced by
-    setcover()'s exact presolve (DOM_PRESOLVE; with cpu_limit, within DOM_PRESOLVE_CPU of it). The kernel is searched by
+    setcover()'s exact presolve (DOM_PRESOLVE; with cpu_limit, within DOM_PRESOLVE_CPU of it, and none when that share
+    is spent before it). The kernel is searched by
     setcover()'s exchange (setcover_swap.c: Root's joint pair move and row weights, an import) as one walk in slices of
     the loop (dom.c). The walk keeps its best per connected part of the kernel and takes the decision form per part (when
     a step lowers a part's record, a column of that part leaves; at a cover of every row, any column); a part left short
@@ -8335,8 +8338,12 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     pairs = pairs[np.concatenate(([True], pairs[1:] != pairs[:-1]))]   # repeats dropped
     ri, cj = pairs // n, pairs % n
     tm, tri, tcj = _dom_twins(n, ri, cj)
-    km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(tm, n, np.ones(n, dtype=np.int64), tri, tcj, cap=DOM_PRESOLVE,
-                                                              cpu_end=t0 + DOM_PRESOLVE_CPU * cpu_limit if cpu_limit > 0 else 0.0)
+    end = t0 + DOM_PRESOLVE_CPU * cpu_limit if cpu_limit > 0 else 0.0
+    if end and time.process_time() >= end:   # the presolve's share of cpu_limit spent before it: no presolve
+        km, kn, kri, kcj, cols, fixed, folds = tm, n, tri, tcj, np.arange(n), np.zeros(n, dtype=bool), np.zeros((0, 3), dtype=np.int64)
+    else:
+        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(tm, n, np.ones(n, dtype=np.int64), tri, tcj, cap=DOM_PRESOLVE,
+                                                                  cpu_end=end)
     x, log, walks = fixed.copy(), {"spent": 0, "log": []}, None
     if km > 0:
         bx, walks = _dom_walk(km, kn, kri, kcj, seed, int(num_steps), cpu_limit, t0, log)
@@ -8815,8 +8822,10 @@ def bfsp(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, 
     bits (a job that gained nothing skipped until a move lands within BFSP_REACH positions; after a kick it looks first
     near the jobs put back). One walk, no fold. Above 200 jobs the walk starts from PF_NEH(20) (IG_RIS's start): the
     profile-fitting order (each next job the one leaving the least idle and blocked time), its last 19 jobs put back
-    by NEH, then the descent. Same arguments, books and return as flowshop(): (makespan, order), the makespan
-    recomputed with blocking.
+    by NEH, then the descent; at 200 jobs and below from PF_NEH(n) (every job after the profile-fitting order's first
+    put back by NEH) where the jobs' total times have a standard deviation below a tenth of their mean (the order by
+    total time, NEH's, then separates the jobs little), else from NEH. Same arguments, books and return as
+    flowshop(): (makespan, order), the makespan recomputed with blocking.
     """
     return _flow(p, 1, num_steps, seed, cpu_limit, target, books)
 
@@ -9623,7 +9632,7 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         for g in hs:
             _lib.pfa_tw_free(g)
     order = np.ascontiguousarray(x, dtype=np.int32)
-    if sorted(order.tolist()) != list(range(n)):
+    if not np.array_equal(np.sort(order), np.arange(n)):
         raise RuntimeError("the best order is not a permutation of the vertices")
     w = int(e)
     if books is not None:
@@ -9687,7 +9696,7 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     Fresh walks open as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that
     many seconds of process CPU (from the call), read inside every pass after the first, less the CPU of two replays of
     a whole sequence (one after a new best, one for the check); the first pass draws as many vertices a step (at most
-    TWIN_S) as end it in 0.85 of the time left at its start, a step's CPU read as a part per draw and a fixed part
+    TWIN_S) as end it in 0.8 of the time left at its start, a step's CPU read as a part per draw and a fixed part
     (where draws are not most of a step's CPU, as on hub graphs, the first walk's keeps TWIN_S; a lane's, opened late,
     may not), and one past half way from that end to the limit. Returns (width, sequence): the sequence (n - 1) x 2
     (survivor, removed), its width checked by replay.
@@ -9791,29 +9800,30 @@ def _td_kernel(n, off, adj):
         if p != q:
             nb[p].add(q); nb[q].add(p)
         st += tips
-    out = np.frombuffer(out, dtype=np.uint8) != 0
+    ob, out = out, np.frombuffer(out, dtype=np.uint8) != 0
     if not out.any():
         return out, None
     T = np.zeros(n, dtype=bool); T[list(nb)] = True   # a vertex untouched has every neighbour kept
     src = np.repeat(np.arange(n), deg)
     KE = np.stack([src, adj], axis=1)
     KE = KE[~T[src] & ~T[adj] & (src < adj)]
-    new = [(v, u) for v, s in nb.items() if not out[v] for u in s if not T[u] or u > v]
-    return out, np.concatenate([KE, np.array(new, dtype=np.int64).reshape(-1, 2)])
+    ks = [v for v in nb if not ob[v]]   # the kept touched vertices' edges, each once
+    vs = np.repeat(np.array(ks, dtype=np.int64), [len(nb[v]) for v in ks])
+    us = np.fromiter(itertools.chain.from_iterable(nb[v] for v in ks), dtype=np.int64, count=len(vs))
+    return out, np.concatenate([KE, np.stack([vs, us], axis=1)[~T[us] | (us > vs)]])
 
 
 def _td_levels(par):
-    """Each vertex's level (a root's 1) and root in the forest of parents par."""
-    p = par.tolist()
-    lev, root = [0] * len(p), [0] * len(p)
-    for v in range(len(p)):
-        path = []
-        while v >= 0 and not lev[v]:
-            path.append(v); r = v; v = p[v]
-        d, r = (lev[v], root[v]) if v >= 0 else (0, r)
-        for u in reversed(path):
-            d += 1; lev[u] = d; root[u] = r
-    return np.array(lev), np.array(root)
+    """Each vertex's level (a root's 1) and root in the forest of parents par, by pointer doubling."""
+    p = np.asarray(par, dtype=np.int64)
+    up = np.where(p >= 0, p, np.arange(len(p)))   # a root its own
+    d = (p >= 0).astype(np.int64)   # the levels from each vertex up to up[v]
+    while True:
+        nxt = up[up]
+        if np.array_equal(nxt, up):
+            return d + 1, up
+        d += d[up]
+        up = nxt
 
 
 def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
@@ -9879,15 +9889,16 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         h = _lib.pfa_tdp_new(len(rid), roff, radj, int(seed), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA, TD_BANDS,
                              t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps), None)
         px = np.empty(len(rid), dtype=np.int32); _lib.pfa_tdp_best(h, px); _lib.pfa_tdp_free(h)
-        root = _td_levels(px)[1].tolist()
-        att, deep = [-1] * len(rid), [0] * len(rid)
-        o, a, lv = off.tolist(), adj.tolist(), lev.tolist()
-        for i, v in enumerate(rid.tolist()):
-            r = root[i]
-            for u in a[o[v]:o[v + 1]]:
-                if lv[u] > deep[r]:
-                    deep[r], att[r] = lv[u], u
-        lift[rid] = np.where(px >= 0, rid[px], np.array(att))
+        deg = np.diff(off)[rid]   # each piece's root hangs under its deepest kernel neighbour, the first in rid's lists
+        at = np.repeat(off[rid] - np.cumsum(deg) + deg, deg) + np.arange(int(deg.sum()))
+        u = adj[at].astype(np.int64)
+        r, lu = _td_levels(px)[1][np.repeat(np.arange(len(rid)), deg)], lev[u]
+        o = np.lexsort((-lu, r))   # by root, deepest first, then in list order
+        o = o[lu[o] > 0]
+        att = np.full(len(rid), -1, dtype=np.int64)
+        first = o[np.diff(r[o], prepend=-1) != 0]
+        att[r[first]] = u[first]
+        lift[rid] = np.where(px >= 0, rid[px], att)
         lift = np.ascontiguousarray(lift, dtype=np.int32)
         ld = int(_lib.pfa_tdp_check(n, off, adj, lift))
         if ld < 1:
@@ -9932,9 +9943,18 @@ DFVS_CORE = 16          # CORE on vertices of at most this many neighbours; 0 of
 DFVS_DOME = 4000        # DOME on arcs whose ends have at most this many arcs; 0 off
 
 
+def _order(u):
+    """np.argsort(u, kind="stable") for integers in 0 .. 2^32 - 1, by two stable passes on 16-bit digits (numpy's
+    radix sort): the same permutation, about three times faster on millions."""
+    o = np.argsort((u & 0xFFFF).astype(np.uint16), kind="stable")
+    if not len(u) or u.max() < 1 << 16:
+        return o
+    return o[np.argsort((u[o] >> 16).astype(np.uint16), kind="stable")]
+
+
 def _csr(n, u, v):
     """Arcs u[i] -> v[i] as (offsets, targets), int32."""
-    o = np.argsort(u, kind="stable")
+    o = _order(u)
     off = np.zeros(n + 1, dtype=np.int32)
     np.cumsum(np.bincount(u, minlength=n), out=off[1:])
     return off, np.ascontiguousarray(v[o], dtype=np.int32)
@@ -9961,8 +9981,10 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     reordering, as in Pearce and Kelly). After DFVS_FAIL stages without a smaller best the walk goes back to its best and
     reheats. Fresh walks (own seeds) open as lanes of the loop.
     num_steps is the budget in counted work (arcs read) over all lanes; cpu_limit > 0 also ends the run after that many
-    seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best
-    size reaches it. Returns (size, vertices): the set, sorted, checked to leave the graph acyclic.
+    seconds of process CPU, read at slice ends and in the reductions, which stop five times the CPU of the arcs' CSR
+    before it (what they leave goes to the search, a vertex left on a loop to the set). target: an integer ends the run
+    at the end of the slice in which the best size reaches it. Returns (size, vertices): the set, sorted, checked to
+    leave the graph acyclic.
     books, a dict when given, gets "spent", "log" ((work, size) at each fall), "lanes", "walks" (moves, accepted, restarts,
     work per walk), "reduced" (vertices and arcs left for the search) and "forced" (vertices put in the set by reductions).
     """
@@ -9979,9 +10001,12 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     src = np.ascontiguousarray(A[:, 0], dtype=np.int32)
     dst = np.ascontiguousarray(A[:, 1], dtype=np.int32)
     m = len(A)
+    c = time.process_time()
+    o_off, o_adj = _csr(n, src.astype(np.int64), dst)   # the check's CSR, first: 5x its CPU is left for what follows the reductions
+    end = max(t0, t0 + cpu_limit - 5 * (time.process_time() - c)) if cpu_limit > 0 else 0.0
     mark = np.empty(n, dtype=np.int32)
     rs, rd = np.empty(max(m, 1), dtype=np.int32), np.empty(max(m, 1), dtype=np.int32)
-    k = int(_lib.pfa_dfvs_reduce(n, m, src, dst, DFVS_CORE, DFVS_DOME, mark, rs, rd))
+    k = int(_lib.pfa_dfvs_reduce(n, m, src, dst, DFVS_CORE, DFVS_DOME, end, mark, rs, rd))
     forced = np.flatnonzero(mark == 1)
     keep = np.flatnonzero(mark == 2)
     log, walks = {"spent": 0, "log": [], "lanes": None}, []
@@ -10017,7 +10042,6 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
         chosen = np.sort(np.concatenate([forced, keep[x == 1]]))
     removed = np.zeros(n, dtype=np.int32)
     removed[chosen] = 1
-    o_off, o_adj = _csr(n, src.astype(np.int64), dst)
     if not _lib.pfa_dfvs_acyclic(n, o_off, o_adj, removed):
         raise RuntimeError("the set found leaves a cycle")
     if books is not None:
@@ -10133,7 +10157,8 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
     solved as a dense linear ordering by lop()'s kernel at the temperature FAS_TP (their arcs to the rest keep their
     direction), spliced back when lower. Fresh walks (a random first order) open as lanes of the loop. num_steps is the
     budget in counted work (arcs read) over all lanes; cpu_limit > 0 also ends the run after that many seconds of
-    process CPU, read by every stage (the reductions, each descent, kick and region move). target: an integer ends
+    process CPU, read by every stage (the reductions, each descent, kick and region move; none of the reductions runs
+    where building their graph is projected to take half of it). target: an integer ends
     the run at the end of the slice in which the best weight reaches it. Returns (weight, arcs): the indices of the
     arcs removed, sorted, checked to leave the graph acyclic. books, a dict when given, gets "spent", "log", "lanes",
     "walks" (kicks, accepted, region moves, region moves that lowered the order, work per walk) and "reduced"
@@ -10163,14 +10188,23 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
     out, inn = [{} for _ in range(n)], [{} for _ in range(n)]
     d = f != b
     x, y, a = key[d] // n, key[d] % n, (f - b)[d]
-    for s, t, c in zip(np.where(a > 0, x, y).tolist(), np.where(a > 0, y, x).tolist(), np.abs(a).tolist()):
-        out[s][t] = inn[t][s] = c
-    prep = time.process_time() - t0   # the search's arrays come from the arcs left at about this cost per arc
+    ps, pt, pc = np.where(a > 0, x, y), np.where(a > 0, y, x), np.abs(a)   # the arcs left: ps -> pt of weight pc
+    tb, step = time.process_time(), 1 << 16
+    for i in range(0, len(ps), step):   # with cpu_limit, given up once projected to end past half of it
+        if cpu_limit > 0 and i and tb - t0 + (time.process_time() - tb) * len(ps) / i >= cpu_limit / 2:
+            out = inn = None
+            break
+        for s, t, c in zip(ps[i:i + step].tolist(), pt[i:i + step].tolist(), pc[i:i + step].tolist()):
+            out[s][t] = inn[t][s] = c
+    if out is None:   # _fas_reduce would stop at its first read of the clock (prep past half the limit): none run
+        keep, ev = np.arange(n), []
+    else:
+        prep = time.process_time() - t0   # the search's arrays come from the arcs left at about this cost per arc
 
-    def late(share):
-        return cpu_limit > 0 and time.process_time() - t0 >= cpu_limit - prep * share
+        def late(share):
+            return cpu_limit > 0 and time.process_time() - t0 >= cpu_limit - prep * share
 
-    keep, ev, const = _fas_reduce(n, out, inn, const, int(d.sum()), late)
+        keep, ev, const = _fas_reduce(n, out, inn, const, int(d.sum()), late)
     cut = [i for i, e in enumerate(ev) if e[0] == 4]
     undo = []   # the reductions to undo, last first: a pass's components (or None), the events before it
     for lo, hi in list(zip([0] + [i + 1 for i in cut], cut + [len(ev)]))[::-1]:
@@ -10202,14 +10236,20 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
     log, walks, seq = {"spent": 0, "log": [], "lanes": None}, [], keep
     if N:
         idx = np.full(n, -1, dtype=np.int64); idx[keep] = np.arange(N)
-        ks = keep.tolist()
-        src = np.repeat(keep, np.fromiter((len(out[a]) for a in ks), dtype=np.int64, count=N))
-        dst = np.fromiter(itertools.chain.from_iterable(out[a] for a in ks), dtype=np.int64, count=src.size)
-        w = np.fromiter(itertools.chain.from_iterable(out[a].values() for a in ks), dtype=np.int64, count=src.size)
+        if out is None:
+            src, dst, w = ps, pt, pc
+        else:
+            ks = keep.tolist()
+            src = np.repeat(keep, np.fromiter((len(out[a]) for a in ks), dtype=np.int64, count=N))
+            dst = np.fromiter(itertools.chain.from_iterable(out[a] for a in ks), dtype=np.int64, count=src.size)
+            w = np.fromiter(itertools.chain.from_iterable(out[a].values() for a in ks), dtype=np.int64, count=src.size)
         u, v = np.concatenate([src, dst]), np.concatenate([dst, src])
         out = inn = None   # freed before the search, not after it
-        off, adj = _csr(N, idx[u], idx[v])
-        o = np.argsort(idx[u], kind="stable")
+        iu = idx[u]
+        o = _order(iu)   # _csr's order, shared with the weights
+        off = np.zeros(N + 1, dtype=np.int32)
+        np.cumsum(np.bincount(iu, minlength=N), out=off[1:])
+        adj = np.ascontiguousarray(idx[v][o], dtype=np.int32)
         wd = np.ascontiguousarray(np.concatenate([w, -w])[o], dtype=np.int32)
         hs, owns, lim = [], [], 0.0
         if cpu_limit > 0:   # the search ends early by the finishing's CPU, measured once on the order of the vertices

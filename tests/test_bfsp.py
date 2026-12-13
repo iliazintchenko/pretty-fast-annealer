@@ -59,6 +59,9 @@ def test_larger():
     big = r.integers(1, 100, size=(240, 5))   # above 200 jobs: the PF_NEH start
     mk, order = pfa.bfsp(big, num_steps=1, seed=1)
     check(big, mk, order)
+    flat = r.integers(1, 100, size=(30, 60))   # totals' sd below a tenth of their mean: the PF_NEH(n) start
+    mk, order = pfa.bfsp(flat, num_steps=1, seed=1)
+    check(flat, mk, order)
     one = r.integers(1, 9, size=(6, 1))   # one machine: no blocking, the sum
     assert pfa.bfsp(one, num_steps=10**5)[0] == int(one.sum())
 

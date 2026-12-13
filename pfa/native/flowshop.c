@@ -244,8 +244,9 @@ static void flow_pf(Flow *F, int n, const long *tj, int *out, int *a, int *c, in
 }
 
 // NEH: jobs by decreasing total time (by increasing for the flowtime, sum), ties by index, each put at its best
-// position; under blocking above 200 jobs PF_NEH(20) (IG_RIS's start): the profile-fitting order, its last 19 jobs put
-// back one by one at their best positions; then the descent. reach > 0: the descent by moves with don't-look bits, a
+// position; under blocking PF_NEH (IG_RIS's start) above 200 jobs, or where the totals' standard deviation is below a
+// tenth of their mean (the total-time order separates the jobs little): the profile-fitting order, its jobs after the
+// first (above 200 jobs its last 19) put back one by one at their best positions; then the descent. reach > 0: the descent by moves with don't-look bits, a
 // move clearing the bits within reach positions of its ends
 void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, int blocking, int reach, int sum) {
     Flow *F = calloc(1, sizeof(Flow));
@@ -265,10 +266,12 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
     long *tj = malloc(sizeof(long) * n);
     for (int j = 0; j < n; j++) { tj[j] = 0; for (int i = 0; i < m; i++) tj[j] += p[(long)j * m + i]; tot += tj[j]; }
     P->T = Tp * (double)tot / (10.0 * n * m);
-    int keep = 0;
-    if (blocking && n > 200) {
+    double sq = 0;
+    for (int j = 0; j < n; j++) sq += (double)tj[j] * tj[j];
+    int keep = 0, flat = 100.0 * (n * sq - (double)tot * tot) < (double)tot * tot;   // sd / mean of the totals below 0.1
+    if (blocking && (n > 200 || flat)) {
         flow_pf(F, n, tj, P->rem, F->e, F->e + m, F->e + 2 * m);
-        keep = n - 19;
+        keep = n > 200 ? n - 19 : 1;
     } else {
         for (int j = 0; j < n; j++) P->rem[j] = j;
         for (int a = 1; a < n; a++) {   // insertion sort: decreasing total (increasing with sum), stable

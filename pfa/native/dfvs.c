@@ -29,7 +29,12 @@ typedef struct {
     int *stamp, st, *q, qh, qn;
     int *stamp2, st2;
     int core;                // CORE on vertices of at most this many neighbours, all on 2-cycles; 0 off
+    double end; int tick;    // the deadline in process CPU seconds (0: none), and reads skipped since the last
 } DfRed;
+
+static int dfred_late(DfRed *R, int every) {   // past the deadline, read on every `every`-th call (a power of two)
+    return R->end > 0 && !(++R->tick & (every - 1)) && cpu_now() >= R->end;
+}
 
 static void dfred_push(DfRed *R, int v) {
     if (!R->alive[v] || R->inq[v]) return;
@@ -108,12 +113,13 @@ static void dfvec_drop(DfVec *L, int x) {   // the first x out of L
 
 // DOME (Lin and Jou): an arc u -> v on no 2-cycle is dropped when every predecessor of u not on a 2-cycle with u is a
 // predecessor of v, or every successor of v not on a 2-cycle with v is a successor of u; one at a time, on the graph
-// as it stands, skipping pairs whose lists exceed cap. Returns the arcs dropped.
+// as it stands, skipping pairs whose lists exceed cap. Returns the arcs dropped (none when past the deadline at the start).
 static long dfred_dome(DfRed *R, int cap) {
     int n = R->n;
+    if (dfred_late(R, 1)) return 0;
     long dropped = 0;
     for (int v = 0; v < n; v++) if (R->alive[v]) { dfred_compact(R, &R->out[v], v); dfred_compact(R, &R->in[v], v); }
-    for (int u = 0; u < n; u++) {
+    for (int u = 0; u < n && !dfred_late(R, 1024); u++) {
         if (!R->alive[u] || R->in[u].len + R->out[u].len > cap) continue;
         for (int i = 0; i < R->out[u].len;) {
             int v = R->out[u].a[i];
@@ -140,7 +146,7 @@ static long dfred_dome(DfRed *R, int cap) {
 }
 
 static void dfred_run(DfRed *R) {
-    while (R->qn) {
+    while (R->qn && !dfred_late(R, 1024)) {
         int v = R->q[R->qh];
         R->qh = (R->qh + 1) % R->n; R->qn--; R->inq[v] = 0;
         dfred_examine(R, v);
@@ -148,9 +154,10 @@ static void dfred_run(DfRed *R) {
 }
 
 // arcs between strongly connected components dropped (pie: of the graph without its 2-cycles, 2-cycle arcs kept);
-// returns the arcs dropped
+// returns the arcs dropped (none when the deadline cuts the search of components)
 static long dfred_scc(DfRed *R, int pie) {
     int n = R->n;
+    if (dfred_late(R, 1)) return 0;
     for (int v = 0; v < n; v++) if (R->alive[v]) { dfred_compact(R, &R->out[v], v); dfred_compact(R, &R->in[v], v); }
     long m = 0;
     int *off = malloc(sizeof(int) * (n + 1));
@@ -168,12 +175,12 @@ static long dfred_scc(DfRed *R, int pie) {
     int *stk = malloc(sizeof(int) * n), *call = malloc(sizeof(int) * n), *comp = malloc(sizeof(int) * n);
     char *on = calloc(n, 1);
     for (int v = 0; v < n; v++) idx[v] = -1;
-    int cnt = 0, nc = 0, sp = 0;
-    for (int s = 0; s < n; s++) {
+    int cnt = 0, nc = 0, sp = 0, cut = 0;
+    for (int s = 0; s < n && !cut; s++) {
         if (!R->alive[s] || idx[s] >= 0) continue;
         int cs = 0;
         idx[s] = low[s] = cnt++; stk[sp++] = s; on[s] = 1; it[s] = 0; call[cs++] = s;
-        while (cs) {
+        while (cs && !(cut = dfred_late(R, 1 << 16))) {
             int v = call[cs - 1];
             if (it[v] < R->out[v].len) {
                 int e = it[v]++;
@@ -193,7 +200,7 @@ static long dfred_scc(DfRed *R, int pie) {
         }
     }
     long dropped = 0;
-    for (int v = 0; v < n; v++) {
+    for (int v = 0; v < n && !cut; v++) {
         if (!R->alive[v]) continue;
         DfVec *O = &R->out[v];
         int k = 0;
@@ -212,10 +219,12 @@ static long dfred_scc(DfRed *R, int pie) {
 }
 
 // the reductions on arcs src[i] -> dst[i]: mark[v] 0 out of the set, 1 in it, 2 left for the search; the arcs left
-// among the vertices marked 2 written to osrc, odst (at most m); returns their count
-int pfa_dfvs_reduce(int n, int m, const int *src, const int *dst, int core, int dome, int *mark, int *osrc, int *odst) {
+// among the vertices marked 2 written to osrc, odst (at most m); returns their count. end > 0: the reductions stop at
+// that process CPU time, a vertex then left on a loop put in the set
+int pfa_dfvs_reduce(int n, int m, const int *src, const int *dst, int core, int dome, double end, int *mark, int *osrc,
+                    int *odst) {
     DfRed R = {0};
-    R.n = n; R.core = core; R.stamp2 = calloc(n, sizeof(int));
+    R.n = n; R.core = core; R.end = end; R.stamp2 = calloc(n, sizeof(int));
     R.out = calloc(n, sizeof(DfVec)); R.in = calloc(n, sizeof(DfVec));
     R.alive = malloc(n); R.forced = calloc(n, 1); R.inq = calloc(n, 1);
     R.stamp = calloc(n, sizeof(int)); R.q = malloc(sizeof(int) * n);
@@ -227,9 +236,13 @@ int pfa_dfvs_reduce(int n, int m, const int *src, const int *dst, int core, int 
         long d = dfred_scc(&R, 0);
         d += dfred_scc(&R, 1);
         if (!d && dome) { d = dfred_dome(&R, dome); if (d) d += dfred_scc(&R, 0) + dfred_scc(&R, 1); }
-        if (!d) break;
+        if (!d || dfred_late(&R, 1)) break;
         for (int v = 0; v < n; v++) dfred_push(&R, v);
     }
+    if (end > 0)   // a vertex the deadline left on a loop (on its own out-list) goes in the set
+        for (int v = 0; v < n; v++)
+            for (int i = 0; R.alive[v] && i < R.out[v].len; i++)
+                if (R.out[v].a[i] == v) { R.forced[v] = 1; R.alive[v] = 0; }
     int k = 0;
     for (int v = 0; v < n; v++) {
         mark[v] = R.alive[v] ? 2 : R.forced[v];
