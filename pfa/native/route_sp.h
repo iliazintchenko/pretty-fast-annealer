@@ -57,6 +57,7 @@
 #define ls_d RS_(ls_d)
 #define ls_dpen2 RS_(ls_dpen2)
 #define ls_dpen2r RS_(ls_dpen2r)
+#define ls_flat RS_(ls_flat)
 #define ls_fx RS_(ls_fx)
 #define ls_ins3 RS_(ls_ins3)
 #define ls_ins3c RS_(ls_ins3c)
@@ -167,6 +168,7 @@
 #undef ls_d
 #undef ls_dpen2
 #undef ls_dpen2r
+#undef ls_flat
 #undef ls_fx
 #undef ls_ins3
 #undef ls_ins3c

@@ -10,25 +10,39 @@
 // route()'s descent and a pass of these until neither improves.
 
 // One pass of the prize moves over the customers (in the iterated local search an insertion only beside a candidate);
-// returns those applied.
-static int pz_pass(LS *S) {
+// returns those applied. ck, cm (or NULL; with prom): per customer the clock of its last test that failed (negative:
+// unvisited then) and the mu of it; a test whose routes have not changed since, at that mu, is not made again (it reads
+// only c's route, or its candidates' routes and the empty ones: it fails again).
+static int pz_pass(LS *S, int *ck, double *cm) {
     int applied = 0;
     const double mu = S->mu;
     for (int c = 1; c <= S->nc; c++) {
         if (S->rof[c] >= 0) {   // c removed
             const int r = S->rof[c], i = S->pof[c];
             Route *R = &S->R[r];
-            double g = S->pz[c] + ls_d(S, ls_city(R, i - 1), ls_city(R, i + 1)) - R->e[i] - R->e[i + 1];
-            if (g - mu * R->warp >= -S->eps) continue;   // the time warp falls at most to zero
-            g += mu * (sg_movein(S, R, i, 0, 0) - R->warp);
-            if (g < -S->eps) { if (S->prom) ls_promote(S, c); ls_remove(R, i, 1); ls_update(S, r); S->rof[c] = -1; S->moves++; applied++; }
+            if (ck && ck[c] > 0 && cm[c] == mu && R->stamp <= ck[c]) continue;
+            const double d = ls_d(S, ls_city(R, i - 1), ls_city(R, i + 1));
+            double g = S->pz[c] + d - R->e[i] - R->e[i + 1];
+            if (g - mu * R->warp < -S->eps && !ls_flat(S, R, g, d - R->e[i] - R->e[i + 1], R->warp, -S->eps)) {   // the time warp falls at most to zero
+                g += mu * (sg_movein(S, R, i, 0, 0) - R->warp);
+                if (g < -S->eps) { if (S->prom) ls_promote(S, c); ls_remove(R, i, 1); ls_update(S, r); S->rof[c] = -1; S->moves++; applied++; continue; }
+            }
+            if (ck) { ck[c] = S->clock; cm[c] = mu; }
             continue;
+        }
+        if (ck && ck[c] < 0 && cm[c] == mu) {
+            int same = 1;
+            for (int k = 0; k < S->K && same; k++) { const int r = S->rof[S->nn[(c - 1) * S->K + k]]; same = r < 0 || S->R[r].stamp <= -ck[c]; }
+            for (int r = 0; r < S->m && same; r++) same = S->R[r].len || S->R[r].stamp <= -ck[c];
+            if (same) continue;
         }
         double best = -S->eps;
         int br = -1, bp = -2, bv = 0, empty = 0;
 #define try_in(r, p) do { Route *R = &S->R[r]; \
-            double g = -S->pz[c] + ls_d(S, ls_city(R, p), c) + ls_d(S, c, ls_city(R, (p) + 1)) - R->e[(p) + 1]; \
-            if (g < best) { g += mu * (sg_movein(S, R, -1, p, c) - R->warp); if (g < best) { best = g; br = r; bp = p; bv = 0; } } \
+            const double d1 = ls_d(S, ls_city(R, p), c), d2 = ls_d(S, c, ls_city(R, (p) + 1)); \
+            double g = -S->pz[c] + d1 + d2 - R->e[(p) + 1]; \
+            if (g < best && !ls_flat(S, R, g, d1 + d2 - R->e[(p) + 1], R->warp, best)) { \
+                g += mu * (sg_movein(S, R, -1, p, c) - R->warp); if (g < best) { best = g; br = r; bp = p; bv = 0; } } \
         } while (0)   /* an insertion adds no less than zero time warp: priced only when its length gain beats the best */
         if (S->prom) {   // the iterated local search: c beside a visited candidate, or alone in an empty route
             for (int k = 0; k < S->K; k++) {
@@ -47,12 +61,13 @@ static int pz_pass(LS *S) {
             if (r < 0) continue;
             Route *R = &S->R[r];
             const int j = S->pof[v], P = ls_city(R, j - 1), N = ls_city(R, j + 1);
-            double g = S->pz[v] - S->pz[c] + ls_d(S, P, c) + ls_d(S, c, N) - R->e[j] - R->e[j + 1];
-            if (g - mu * R->warp >= best) continue;
+            const double d1 = ls_d(S, P, c), d2 = ls_d(S, c, N);
+            double g = S->pz[v] - S->pz[c] + d1 + d2 - R->e[j] - R->e[j + 1];
+            if (g - mu * R->warp >= best || ls_flat(S, R, g, d1 + d2 - R->e[j] - R->e[j + 1], R->warp, best)) continue;
             g += mu * (sg_cat(S, sg_add(S, R->fw[j], c), R->bw[j + 1]).warp - R->warp);
             if (g < best) { best = g; br = r; bp = j; bv = v; }
         }
-        if (br < 0) continue;
+        if (br < 0) { if (ck) { ck[c] = -S->clock; cm[c] = mu; } continue; }
         Route *R = &S->R[br];
         if (bv) R->seq[bp] = c; else ls_insert(R, bp + 1, &c, 1);
         ls_update(S, br);
@@ -63,11 +78,15 @@ static int pz_pass(LS *S) {
     return applied;
 }
 
-// The kernel's state for prizes (S.pz the weighted prizes, pzl[0] 0), its routes empty.
+// The kernel's state for prizes (S.pz the weighted prizes, pzl[0] 0), its routes empty; flat (route.c) without
+// windows.
 static void pz_open(LS *S, int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D,
                     const double *tw, const double *pzl, const int *dem, double mu) {
     ls_open(S, nc, m, x, y, 0, dem, 1 << 30, 0.0, K, nn, D, NULL, 1, tw, mu, NULL, 0);
     S->pz = pzl;
+    int flat = tw[0] == 0 && tw[2] == 0;
+    for (int c = 1; c <= nc && flat; c++) flat = tw[3 * c] == 0 && tw[3 * c + 1] == tw[1] && tw[3 * c + 2] == 0;
+    S->flat = flat ? tw[1] : 0.0;
     free(S->ang); S->ang = NULL;   // routes from a start to another end: no sectors about one point
 }
 
@@ -117,7 +136,7 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
     pz_load(&S, t);
     S.clock = 1;
     for (int r = 0; r < m; r++) S.R[r].stamp = 1;
-    do ls_run(&S); while (pz_pass(&S));
+    do ls_run(&S); while (pz_pass(&S, NULL, NULL));
     const double cost = pz_store(&S, t, warp);
     ls_close(&S);
     return cost;
@@ -322,6 +341,8 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     int *slen = malloc(sizeof(int) * m), *srof = malloc(sizeof(int) * (nc + 1)), *pick = malloc(sizeof(int) * 2 * (kmax + 1));
     int *pair = calloc((size_t)m * m, sizeof(int)), *mark = malloc(sizeof(int) * m), *rd = malloc(sizeof(int) * m);
     Ins3 *I1 = malloc(sizeof(Ins3) * (nc + 1)), *I2 = malloc(sizeof(Ins3) * (nc + 1));
+    int *ck = calloc(nc + 1, sizeof(int));
+    double *cm = malloc(sizeof(double) * (nc + 1));
     LS S;
     pz_open(&S, nc, m, x, y, K, nn, D, tw, pzl, dem, mu);
     S.prom = malloc(nc + 1);
@@ -393,7 +414,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
             }
             ls_insert(&S.R[br], bp + 1, &c, 1); ls_update(&S, br); ls_promote(&S, c);
         }
-        do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S));
+        do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm));
         double cost = pz_store(&S, t, &wp);
         ist[1] += wp == 0; ist[2] += 1;
         if (ist[2] >= 20) {   // steered as the loop's, towards par[4] within the limit
@@ -403,7 +424,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         }
         for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) {
             S.mu = fm * mu;
-            do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S));
+            do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm));
             cost = pz_store(&S, t, &wp);
         }
         S.mu = mu;
@@ -423,6 +444,6 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     if (diverse) div_close(&V);
     free(S.prom); S.prom = NULL;
     ls_close(&S);
-    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); free(pair); free(mark); free(rd); free(I1); free(I2);
+    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); free(pair); free(mark); free(rd); free(I1); free(I2); free(ck); free(cm);
     return improved;
 }

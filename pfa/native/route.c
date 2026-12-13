@@ -68,6 +68,9 @@ typedef struct {
     const double *rf;      // and its fixed cost, paid while it serves a customer
     const double *ra;      // and its cost per unit of length, or NULL (1): e and dist are then scaled by it
     unsigned char *prom;   // or NULL: the customers the descent tests (the iterated local search's; a move marks its ends)
+    double flat;           // > 0: no window but the limit (ready times 0, every due time flat, no service): a route's time
+                           // warp is then max(0, length - flat), a bound that rejects a move far from gaining unpriced
+                           // (a move within the bound's margin priced by the segments: the moves made are the same)
     int *ang;              // per city its angle about the depot in 2^16 units, or NULL (depots, orientations): SWAP* then
                            // skips route pairs whose sectors do not overlap (Vidal's circle sectors; an import)
     const int *dd, *dk;    // depot capacities (with types), or NULL: per route its depot, per depot its capacity
@@ -286,6 +289,13 @@ static inline double ls_ddep(const LS *S, int ra, int rb, int x) {
 }
 static inline double ls_dpen2r(const LS *S, int ra, int rb, int la, int lb, int d) { if (!S->rq) return ls_dpen2(S, la, lb, d); return ls_penr(S, ra, la - d) - ls_penr(S, ra, la) + ls_penr(S, rb, lb + d) - ls_penr(S, rb, lb) + ls_ddep(S, ra, rb, d); }
 
+// With flat: whether a move changing the route R's length by dl, g its gain before the time warp, fails to beat best by
+// the warp of R's new length (w0 the warp it replaces), a margin past the rounding of the segments' sums (a move
+// nearer than that priced by the segments)
+static inline int ls_flat(const LS *S, const Route *R, double g, double dl, double w0, double best) {
+    return S->flat > 0 && g + S->mu * (fmax(0.0, R->dist + dl - S->flat) - w0 - 1e-9 * (S->flat + R->dist)) >= best;
+}
+
 // u (route ru, index i) against the place after index j of route rv (j = -1 the start; v the city there, 0 at the
 // start). Returns 1 when a move was applied.
 static int ls_try_(LS *S, int u, int rv, int j) {
@@ -306,6 +316,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
 #define W1(a) (mu * ((a) - w0))
 #define W2(a, b) (mu * ((a) + (b) - w0))
 #define TWOK(gg) ((gg) - mu * w0 < -S->eps)   // the time warp can at most fall to zero: below this bound no move gains
+#define FLAT(gg) ls_flat(S, RU, gg, gg, w0, -S->eps)   // within u's route: the warp of its length rejects it
+#define FLAT2(lu, lv) (S->flat > 0 && g + mu * (fmax(0.0, (lu) - S->flat) + fmax(0.0, (lv) - S->flat) - w0 \
+                       - 1e-9 * (2 * S->flat + RU->dist + RV->dist)) >= -S->eps)   // across: the routes' new lengths (segments' durations) reject it
     // relocate u after v
     if (!(ru == rv && (j == i || j == i - 1))) {
         g = ls_d(S, P, N) - EU[i] - EU[i + 1] + ls_d(S, v, u) + ls_d(S, u, Nv) - EV[j + 1];
@@ -314,6 +327,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (T) {
             if (!TWOK(g)) g = 0.0;
             else if (inter) g += W2(sg_movein(S, RU, i, 0, 0), sg_movein(S, RV, -1, j, u));
+            else if (FLAT(g)) g = 0.0;
             else if (j < i) { mid[0] = u; memcpy(mid + 1, RU->seq + j + 1, sizeof(int) * (i - j - 1)); g += W1(sg_mid(S, RU, j + 1, i, mid)); }
             else { memcpy(mid, RU->seq + i + 1, sizeof(int) * (j - i)); mid[j - i] = u; g += W1(sg_mid(S, RU, i, j, mid)); }
         }
@@ -331,7 +345,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (T) for (int o = 0; o < 2; o++) {   // o = 0 as is, 1 reversed
             const int b0 = o ? x : u, b1 = o ? u : x;
             double w;
-            if (!TWOK(o ? g2 : g1)) { if (o) g2 = 0.0; else g1 = 0.0; continue; }
+            if (!TWOK(o ? g2 : g1) || (!inter && FLAT(o ? g2 : g1))) { if (o) g2 = 0.0; else g1 = 0.0; continue; }
             if (inter) {
                 Seg A = sg_add(S, sg_add(S, RV->fw[j + 1], b0), b1);
                 w = W2(sg_cat(S, RU->fw[i], RU->bw[i + 2]).warp, sg_cat(S, A, RV->bw[j + 1]).warp);
@@ -363,7 +377,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (S->rf) g += ls_fx(S, rv, RV->len, RV->len + RU->len - i - 1);
         if (S->ra) g += (aU - 1.0) * ls_d(S, u, RU->dep) + (aV - 1.0) * (ls_d(S, N, Nv) + (N != RU->dep ? ls_d(S, RU->dep, lastU) - ls_d(S, lastU, RU->dep) : 0.0))
                         + (aV - aU) * ls_tail(S, ru, i + 2);
-        if (T && TWOK(g)) {
+        if (T && TWOK(g) && !(N != RU->dep && FLAT2(RU->fw[i + 1].dur + ls_d(S, u, RU->dep),
+                                                     ls_d(S, RU->dep, lastU) + RU->bw[i + 1].dur - ls_d(S, lastU, RU->dep) + ls_d(S, N, Nv) + RV->bw[0].dur))) {
             Seg A = RV->fw[0];
             for (int q = RU->len - 1; q > i; q--) A = sg_add(S, A, RU->seq[q]);
             g += W2(sg_cat(S, RU->fw[i + 1], RU->bw[RU->len]).warp, sg_cat(S, A, RV->bw[0]).warp);
@@ -385,6 +400,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (T) {
             if (!TWOK(g)) g = 0.0;
             else if (inter) g += W2(sg_cat(S, sg_add(S, RU->fw[i], v), RU->bw[i + 1]).warp, sg_cat(S, sg_add(S, RV->fw[j], u), RV->bw[j + 1]).warp);
+            else if (FLAT(g)) g = 0.0;
             else {
                 const int lo = i < j ? i : j, hi = i < j ? j : i;
                 memcpy(mid, RU->seq + lo, sizeof(int) * (hi - lo + 1)); mid[0] = RU->seq[hi]; mid[hi - lo] = RU->seq[lo];
@@ -401,6 +417,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (T) {
             if (!TWOK(g)) g = 0.0;
             else if (inter) g += W2(sg_cat(S, sg_add(S, RU->fw[i], v), RU->bw[i + 2]).warp, sg_cat(S, sg_add(S, sg_add(S, RV->fw[j], u), x), RV->bw[j + 1]).warp);
+            else if (FLAT(g)) g = 0.0;
             else if (i < j) { mid[0] = v; memcpy(mid + 1, RU->seq + i + 2, sizeof(int) * (j - i - 2)); mid[j - i - 1] = u; mid[j - i] = x; g += W1(sg_mid(S, RU, i, j, mid)); }
             else { mid[0] = u; mid[1] = x; memcpy(mid + 2, RU->seq + j + 1, sizeof(int) * (i - j - 1)); mid[i - j + 1] = v; g += W1(sg_mid(S, RU, j, i + 1, mid)); }
         }
@@ -415,6 +432,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (T) {
             if (!TWOK(g)) g = 0.0;
             else if (inter) g += W2(sg_cat(S, sg_add(S, sg_add(S, RU->fw[i], v), y), RU->bw[i + 2]).warp, sg_cat(S, sg_add(S, sg_add(S, RV->fw[j], u), x), RV->bw[j + 2]).warp);
+            else if (FLAT(g)) g = 0.0;
             else {
                 const int lo = i < j ? i : j, hi = i < j ? j : i, a0 = RU->seq[lo], a1 = RU->seq[lo + 1], c0 = RU->seq[hi], c1 = RU->seq[hi + 1];
                 mid[0] = c0; mid[1] = c1; memcpy(mid + 2, RU->seq + lo + 2, sizeof(int) * (hi - lo - 2)); mid[hi - lo] = a0; mid[hi - lo + 1] = a1;
@@ -429,7 +447,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         int ca = RU->seq[a], cb = RU->seq[b], na = RU->seq[a + 1], nb = ls_city(RU, b + 1);
         g = ls_d(S, ca, cb) + ls_d(S, na, nb) - EU[a + 1] - EU[b + 1];
         if (S->ra) g += (aU - 1.0) * (ls_d(S, ca, cb) + ls_d(S, na, nb));
-        if (T && TWOK(g)) { Seg A = RU->fw[a + 1]; for (int q = b; q > a; q--) A = sg_add(S, A, RU->seq[q]); g += W1(sg_cat(S, A, RU->bw[b + 1]).warp); }
+        if (T && TWOK(g) && !FLAT(g)) { Seg A = RU->fw[a + 1]; for (int q = b; q > a; q--) A = sg_add(S, A, RU->seq[q]); g += W1(sg_cat(S, A, RU->bw[b + 1]).warp); }
         else if (T) g = 0.0;
         if (g < -S->eps) {
             for (int lo = a + 1, hi = b; lo < hi; lo++, hi--) { int t = RU->seq[lo]; RU->seq[lo] = RU->seq[hi]; RU->seq[hi] = t; }
@@ -456,7 +474,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (S->ra) g += (aU - 1.0) * (ls_d(S, u, v) + ls_d(S, RV->seq[0], RV->dep) - ls_d(S, RV->dep, RV->seq[0]))
                         + (aV - 1.0) * (ls_d(S, N, Nv) + (N != RU->dep ? ls_d(S, RU->dep, RU->seq[RU->len - 1]) - ls_d(S, RU->seq[RU->len - 1], RU->dep) : 0.0))
                         + (aU - aV) * RV->dc[j + 1] / aV + (aV - aU) * ls_tail(S, ru, i + 2);
-        if (T && TWOK(g)) {   // u's head, v's head reversed; the depot, u's tail reversed, v's tail
+        if (T && TWOK(g) && !(N != RU->dep && FLAT2(RU->fw[i + 1].dur + ls_d(S, u, v) + RV->fw[j + 1].dur - ls_d(S, RV->dep, RV->seq[0]) + ls_d(S, RV->seq[0], RV->dep),
+                                                     ls_d(S, RU->dep, RU->seq[RU->len - 1]) + RU->bw[i + 1].dur - ls_d(S, RU->seq[RU->len - 1], RU->dep) + ls_d(S, N, Nv) + RV->bw[j + 1].dur))) {
+            // u's head, v's head reversed; the depot, u's tail reversed, v's tail
             Seg A = RU->fw[i + 1], B = RV->fw[0];
             for (int q = j; q >= 0; q--) A = sg_add(S, A, RV->seq[q]);
             for (int q = RU->len - 1; q > i; q--) B = sg_add(S, B, RU->seq[q]);
@@ -474,6 +494,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
 #undef W1
 #undef W2
 #undef TWOK
+#undef FLAT
+#undef FLAT2
     return 0;
 }
 
