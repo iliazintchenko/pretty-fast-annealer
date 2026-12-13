@@ -12251,10 +12251,12 @@ BINARY_COVER = 1        # 1: a 0-1 program whose every row is ">=" 1 over unit c
                         # covering: solved by setcover(); 0: Local-MIP's search
 BINARY_TREE = 256       # > 0: a 0-1 program of at most this many variables is first searched depth first with bound propagation
 BINARY_TREE_SHARE = 0.125   # for this share of the run (num_steps, cpu_limit); an exhausted search ends the run with its optimum
-BINARY_LPTREE = 0.05    # > 0: an integer program or a 0-1 program of packing structure, off assignment structure (no Q), first runs the LP tree
+BINARY_LPTREE = 0.05    # > 0: a program off assignment structure (no Q; a 0-1 program off packing structure past BINARY_TREE variables and with fewer
+                        # rows than variables, so its LP's basic points hold at most m of the n fractional) first runs the LP tree
                         # (mipt.c) past this share of the run while its last point came in the first half of its time (half that given none), at most
                         # BINARY_LPTREE_CAP of the run; the search follows from the zero start, the better point kept
 BINARY_LPTREE_CAP = 0.5
+BINARY_LPTREE_ROOT = 0.01   # a 0-1 program off packing structure takes the LP tree only when its root LP solves within this share of the run
 BINARY_RINS = 0.1       # > 0: with the LP tree, this share of the run (once the walk holds a point) goes to the tree below the best,
 BINARY_RINS_ROUNDS = 8  # in rounds of at most 1/BINARY_RINS_ROUNDS of it, each with the integers the best shares with the root LP fixed
                         # (packing structure: the share of them farthest from the root LP's threshold by |reduced cost|, the core)
@@ -12325,8 +12327,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     (a row's activity range fixes the free variables it allows one value; the objective a row below the best) for
     BINARY_TREE_SHARE of the run; an exhausted search returns its optimum (books "path" "tree", the bound the cost) or no
     point, else the search follows and the better point is returned (books "tree": (exhausted, counted work)).
-    With BINARY_LPTREE an integer program (a variable outside 0-1 or continuous; no Q), or a 0-1 program of packing structure, first
-    runs the LP tree (mipt.c: the program presolved (activity bounds, with a row's terms on the members of an exactly-one
+    With BINARY_LPTREE a program off assignment structure (no Q; a 0-1 program off packing structure only past BINARY_TREE
+    variables and with fewer rows than variables, once its root LP solves within BINARY_LPTREE_ROOT of the run: books
+    "lproot") first runs the LP tree (mipt.c: the program presolved (activity bounds, with a row's terms on the members of an exactly-one
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
     and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
     of the basis, each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
@@ -12428,7 +12431,19 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 books.update(path="tree", work=work)
             return (None, None, None) if tree is None else (*tree, tree[0] if done else None)
         num_steps = max(1, num_steps - work)
-    share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing) and not problem.scope and problem.Q is None and problem.m > 0 else 0.0
+    share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing or problem.n > max(BINARY_TREE, problem.m)) \
+        and not problem.scope and problem.Q is None and problem.m > 0 else 0.0
+    if share and problem.binary and not problem.packing:   # off packing: the pipeline only when its root LP solves within BINARY_LPTREE_ROOT
+        left, unit = cpu_limit - (time.process_time() - t0), BINARY_LPTREE_ROOT * num_steps * BINARY_LPTREE_UNIT
+        pr = problem.lptree(unit, unit, max(BINARY_LPTREE_ROOT * left, 1e-3) if cpu_limit > 0 else 0.0, BINARY_LPTREE_ROOT * left if cpu_limit > 0 else 0.0, seed)
+        if books is not None:
+            books.update(lproot=pr[2])
+        if pr[2]["exhausted"]:   # its point optimal, or none exists
+            if books is not None:
+                books.update(path="lptree", work=int(pr[3]))
+            return pr[0], pr[1], pr[0] if isinstance(pr[0], int) else None
+        num_steps = max(1, int(num_steps - pr[3] / BINARY_LPTREE_UNIT))
+        share = share if pr[4] is not None else 0.0
     lp = None
     if share:
         left = cpu_limit - (time.process_time() - t0)

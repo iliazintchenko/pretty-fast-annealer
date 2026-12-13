@@ -300,14 +300,17 @@ pfa.binary_program(c, rows, num_steps=50_000_000, seed=4, books=bk)
 assert len(bk["dives"]) >= 1 and bk["path"] == "assignment"
 print(f"state: a run after the others equal to a fresh process's (cost {here[0]}, {d1} dives); the threads' runs dived ({len(bk['dives'])})")
 
-# nothing feasible: (None, None, None); the tree proves it at once, without it the walk spends the budget
-bk, bk1 = {}, {}
+# nothing feasible: (None, None, None); the tree proves it at once, without it the LP tree, without both the walk spends the budget
+bk, bk1, bk0 = {}, {}, {}
 rows = [([0, 1], [1, 1], "=", 1), ([0, 1], [1, 1], ">=", 2)]
 r = pfa.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk1)
 assert r == (None, None, None) and bk1["path"] == "tree" and bk1["tree"][0] and bk1["work"] < 2_000_000
 anneal.BINARY_TREE = 0
+r0 = pfa.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk0)
+anneal.BINARY_LPTREE = 0.0
 r = pfa.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk)
-anneal.BINARY_TREE = 256
+anneal.BINARY_TREE, anneal.BINARY_LPTREE = 256, 0.05
+assert r0 == (None, None, None) and bk0["path"] == "lptree" and bk0["lproot"]["exhausted"]
 assert r == (None, None, None) and bk["work"] >= 2_000_000 and bk["path"] == "general"
 pool = [[0, 1], [1, 2], [0, 2, 3], [1, 3]]   # elements 0-3: no exact cover
 part = [([j for j, s_ in enumerate(pool) if i in s_], [1] * sum(i in s_ for s_ in pool), "=", 1) for i in range(4)]
@@ -320,7 +323,7 @@ bk3 = {}
 r3 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=bk3)
 anneal.SETPART_TREE = 1
 assert r3 == (None, None, None) and not bk3["proven"] and bk3["work"] >= 2_000_000 and bk3["path"] == "partition"
-print(f"nothing feasible: (None, None, None), proven by the depth-first tree in {bk1['work']} counts, the walk's work spent without it, {bk['work']}; a pool with no exact cover proven by the tree "
+print(f"nothing feasible: (None, None, None), proven by the depth-first tree in {bk1['work']} counts, without it by the LP tree's root probe, the walk's work spent without both, {bk['work']}; a pool with no exact cover proven by the tree "
       f"in {bk2['work']} counts, {bk3['work']} without it")
 
 # small budgets: the dives fitted to the room left to half the run, so the run ends within 1 % of its budget (a step
