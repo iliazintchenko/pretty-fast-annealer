@@ -10247,7 +10247,10 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     tardy at their old ends with no gap changes by the delay times its weight) until a job keeps its old end; the
     dynasearch's moves are priced whole by the same re-timing; the descent moves a job within WT_WIN positions of its
     own, with don't-look bits (WT_REACH). A walk starts from the jobs by earliest due date (then release) put one by
-    one at their best positions (fresh lanes: a random order). Each
+    one at their best positions (fresh lanes: a random order); with release dates the first walk starts from the best
+    of that, the order of a dispatch (at each start the released job of most w/p exp(-slack / 2 mean p), Vepsalainen
+    and Morton's apparent tardiness cost) as it stands, and the jobs of a dispatch with idle (among all jobs left,
+    w / (p + idle)) put at their best positions, each descended. Each
     lane also holds the fold of its order with the run's best (by predecessors); fresh walks open as lanes of the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best reaches it.

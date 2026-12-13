@@ -303,9 +303,36 @@ static void wt_blocks_r(Perm *P, const int *seq, long *delta, unsigned char *kin
     }
 }
 
+// with release dates, a dispatch into ord: at each start t (the previous end, or the first release left when later) the
+// job of most w / (p + its idle) exp(-max(0, d - p - its start) / (2 pm)) (Vepsalainen and Morton's apparent tardiness
+// cost; Smith's ratio when d = 0), among the released jobs, or with idle among all jobs left (its idle max(0, r - t),
+// its start t plus that); pm the mean processing time
+static void wt_dispatch(Wt *W, int *ord, double pm, int idle) {
+    int n = W->P.n;
+    char *done = calloc(n, 1);
+    long t = 0;
+    for (int k = 0; k < n; k++) {
+        long rn = LONG_MAX;
+        for (int j = 0; j < n; j++) if (!done[j] && W->r[j] < rn) rn = W->r[j];
+        if (rn > t) t = rn;
+        int b = -1;
+        double bv = 0;
+        for (int j = 0; j < n; j++) {
+            if (done[j] || (!idle && W->r[j] > t)) continue;
+            long st = W->r[j] > t ? W->r[j] : t, sl = W->d[j] - W->p[j] - st;
+            double v = (double)W->w[j] / (W->p[j] + st - t) * (sl > 0 ? exp(-sl / (2 * pm)) : 1);
+            if (b < 0 || v > bv) { b = j; bv = v; }
+        }
+        done[b] = 1; ord[k] = b; t = (W->r[b] > t ? W->r[b] : t) + W->p[b];
+    }
+    W->P.work += 2L * n * n;
+    free(done);
+}
+
 // a walk: the jobs by earliest due date (or in a random order when shuffle), each put at its best position, then the
-// descent. dyna: the dynasearch as the descent's second neighbourhood (1: after an insertion pass gains nothing; 2: to
-// its end before each insertion pass).
+// descent; with release dates (not shuffled) the best of that, the dispatch's order as it stands and the jobs in the
+// dispatch with idle's order put at their best positions, each descended. dyna: the dynasearch as the descent's second
+// neighbourhood (1: after an insertion pass gains nothing; 2: to its end before each insertion pass).
 void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, const int *r,
                  int release, uint64_t seed, int d_kick, double Tp, int shuffle, int dyna, int seg, int span, int reach,
                  int win) {
@@ -342,6 +369,19 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
     }
     memcpy(P->rem, P->ord, sizeof(int) * n);
     perm_start(P, P->rem, 0);
+    if (release && !shuffle) {
+        int *keep = malloc(sizeof(int) * n);
+        long kc = P->bc;
+        memcpy(keep, P->best, sizeof(int) * n);
+        for (int idle = 0; idle < 2; idle++) {
+            wt_dispatch(W, P->rem, mp / n, idle);
+            perm_start(P, P->rem, idle ? 0 : n);
+            if (P->bc < kc) { kc = P->bc; memcpy(keep, P->best, sizeof(int) * n); }
+        }
+        memcpy(P->cur, keep, sizeof(int) * n); memcpy(P->best, keep, sizeof(int) * n);
+        P->cc = P->bc = kc;
+        free(keep);
+    }
     return W;
 }
 
