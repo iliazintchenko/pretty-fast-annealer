@@ -153,6 +153,7 @@ typedef struct {
     int quad; size_t *qb, *qc; double *qv, *c0, *gg;   // a quadratic objective: the couplings' CSR, the linear costs, mp_gkick's own field
     double cpu_end, cpu_start, now; unsigned tick; int late;   // the caller's CPU deadline (process CPU seconds; 0: none), the clock when it was set and at the last read; read every 16 calls; past it
     size_t *tb; unsigned char *tbx; uint64_t until;   // pg_tabu: each variable's tabu end, the walk's best; the slice's end
+    double *gs, gsv;   // the ratio greedy's point and its cost (pfa_mip01_first), the answer while the walk's best is above it
     size_t *fb, *fl; int best_carry;   // the carry (par[15]): literal 2 v + value's forced literals fl[fb[L]..fb[L+1]); the best move carries them
 } MpS;
 
@@ -1460,8 +1461,38 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
 // the zero start (Local-MIP's init_state): every variable 0, the objective's bound +inf; the clock after it
 // With the steered penalty on assignment structure, the start is instead each job at its cheapest agent, descended
 // under the penalty at lam, 10 lam, ... (at most 8 times) until within every capacity; the zero start if never.
+// With a quadratic objective on packing structure, the greedy by gain per unit of weight (Gallo, Hammer and Simeone's) is
+// built aside: from zero, each step the variable that fits every row and lowers the objective most per unit of its
+// weight (its coefficients over the rows' right-hand sides, summed) goes to 1, its couplings moved into the field, until
+// none does. Its point is the answer while the walk's best is above it; the walk keeps the zero start.
 uint64_t pfa_mip01_first(void *h) {
     MpS *s = h; s->cst[0] = MP_INF;
+    if (s->pack && s->quad) {
+        size_t n = s->nv, nl = 0, *cand = malloc(n * sizeof(size_t)); double *act = s->gact, *g = s->gg;
+        s->gs = calloc(n, sizeof(double)); s->gsv = 0;
+        for (size_t v = 0; v < n; v++) { g[v] = s->c0[v]; cand[nl++] = v; }
+        memset(act, 0, s->nc * sizeof(double));
+        while (!mp_late(s, 1)) {   // a variable at 1 or that no longer fits leaves the candidates for good: the rows only fill
+            size_t b = SIZE_MAX, k = 0; double br = 0;
+            for (size_t i = 0; i < nl; i++) { size_t v = cand[i]; double wt = 0; int fit = 1;
+                for (size_t q = s->vb[v]; q < s->vb[v + 1] && fit; q++) { size_t c = s->vc[q]; if (!c) continue; double co = s->cc[s->cb[c] + s->vpc[q]];
+                    fit = act[c] + co - s->cst[c] <= MP_FEAS; wt += co / s->cst[c]; }
+                s->work += s->vb[v + 1] - s->vb[v];
+                if (!fit) continue;
+                cand[k++] = v;
+                double r = g[v] >= 0 ? 0 : wt > 0 ? -g[v] / wt : HUGE_VAL;
+                if (r > br) { br = r; b = v; }
+            }
+            nl = k;
+            if (b == SIZE_MAX) break;
+            s->gs[b] = 1; s->gsv += g[b];
+            for (size_t q = s->vb[b]; q < s->vb[b + 1]; q++) { size_t c = s->vc[q]; if (c) act[c] += s->cc[s->cb[c] + s->vpc[q]]; }
+            for (size_t q = s->qb[b]; q < s->qb[b + 1]; q++) g[s->qc[q]] += s->qv[q];
+            s->work += s->qb[b + 1] - s->qb[b];
+            for (size_t i = 0; i < nl; i++) if (cand[i] == b) { cand[i] = cand[--nl]; break; }
+        }
+        free(cand);
+    }
     if (s->scope && s->par[0] > 0) {
         size_t nj = s->nj, na = s->na; int *asg = s->pa, *load = s->pl; long ex = 1;
         for (size_t j = 0; j < nj; j++) { size_t b = 0; for (size_t i = 1; i < na; i++) if (s->pc[j * na + i] < s->pc[j * na + b]) b = i; asg[j] = (int)b; }
@@ -1485,13 +1516,14 @@ void pfa_mip01_deadline(void *h, double cpu_end) {
     s->cpu_end = cpu_end; s->late = 0; s->cpu_start = s->now = cpu_now();
 }
 // the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
-// registered best counts as the best (a dive's point not yet registered). Read only.
+// registered best counts as the best (a dive's point not yet registered); the ratio greedy's point when below both. Read only.
 double pfa_mip01_best(void *h, double *x) {
     MpS *s = h;
     int cur = !s->nu && !s->adirty && (!s->found || s->act[0] <= s->best_obj - MP_OPT);
-    const double *p = cur ? s->x : s->bx;
+    const double *p = cur ? s->x : s->bx; double v = cur ? s->act[0] : s->found ? s->best_obj : HUGE_VAL;
+    if (s->gs && s->gsv < v - MP_OPT) { p = s->gs; v = s->gsv; }
     if (x) memcpy(x, p, s->nv * sizeof *x);
-    return cur ? s->act[0] : s->found ? s->best_obj : HUGE_VAL;
+    return v;
 }
 // the Lagrangian bound (-HUGE_VAL: none, off assignment structure or before the dives)
 double pfa_mip01_bound(void *h) { return ((MpS *)h)->lbest; }
@@ -1512,7 +1544,7 @@ void pfa_mip01_free(void *h) {
                  s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
                  s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
                  s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact, s->lo, s->up, s->jq, s->cont,
-                 s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->qb, s->qc, s->qv, s->c0, s->gg, s->tb, s->tbx, s->rmag, s->fb, s->fl};
+                 s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->qb, s->qc, s->qv, s->c0, s->gg, s->gs, s->tb, s->tbx, s->rmag, s->fb, s->fl};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     free(s);
 }

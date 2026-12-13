@@ -12462,8 +12462,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     Q, an n x n array or scipy.sparse matrix, makes the objective quadratic: c x + x Q x (0-1 variables only; Q's diagonal is
     read as costs, Q + Q' off it as the couplings). Every move then reads its change of objective from a field kept per
     variable, its cost plus its couplings to the variables at 1, moved along a variable's couplings when it moves (a
-    coupling touched is counted work); the assignment moves are off. On packing structure with BINARY_TABU the steered
-    descent is a tabu walk over flips and candidate swaps, its penalty steered by the walk's last states, its best kept.
+    coupling touched is counted work); the assignment moves are off. On packing structure the greedy by gain per unit of
+    weight is built first (from zero, the variable that fits and lowers the objective most per unit of its weight, its
+    coefficients over the rows' right-hand sides summed, until none does; Gallo, Hammer and Simeone's), its point the
+    answer while the walk's best is above it, and with BINARY_TABU the steered descent is a tabu walk over flips and
+    candidate swaps, its penalty steered by the walk's last states, its best kept.
     Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
     integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target

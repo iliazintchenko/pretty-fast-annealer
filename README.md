@@ -460,9 +460,10 @@ prices, whose bound ends the run when reached. All of it is one move of the loop
 With `bounds`, the variables are integers in their bounds: a variable outside 0-1 also moves one unit, to a
 bound, or by Feasibility Jump's jump (its value of least violated row weight). With `Q` (sparse, symmetric) the
 objective is quadratic: each variable keeps a field (its cost plus its couplings to the variables at 1) so every move
-scores its exact change; on packing structure a tabu walk over flips and swaps replaces the steered descent
-(`BINARY_TABU`). With `continuous`, flagged variables are real and move exactly. Where a variable is outside 0-1 the
-walk restarts from the best after a stall fitted to its last descent, three objective variables first made one unit
+scores its exact change; on packing structure the greedy by gain per unit of weight is its answer while the walk's
+best is above it, and a tabu walk over flips and swaps replaces the steered descent (`BINARY_TABU`). With
+`continuous`, flagged variables are real and move exactly. Where a variable is outside 0-1 the walk restarts from the
+best after a stall fitted to its last descent, three objective variables first made one unit
 cheaper (`BINARY_STALL`, `BINARY_KICKS`). A program of parity rows (each "=" with one slack of coefficient ±2 in no
 other row, the rest 0-1 terms) is solved exactly by elimination mod 2 (`BINARY_PARITY`); a cover whose variables are
 0-1 or fixed by their bounds goes to `setcover()` like any other, and an independent set (every row x_u + x_v <= 1,
