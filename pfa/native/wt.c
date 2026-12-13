@@ -305,28 +305,40 @@ static void wt_blocks_r(Perm *P, const int *seq, long *delta, unsigned char *kin
 
 // with release dates, a dispatch into ord: at each start t (the previous end, or the first release left when later) the
 // job of most w / (p + its idle) exp(-max(0, d - p - its start) / (2 pm)) (Vepsalainen and Morton's apparent tardiness
-// cost; Smith's ratio when d = 0), among the released jobs, or with idle among all jobs left (its idle max(0, r - t),
-// its start t plus that); pm the mean processing time
+// cost; Smith's ratio when d = 0), the first in index order of ties, among the released jobs, or with idle among all
+// jobs left (its idle max(0, r - t), its start t plus that); pm the mean processing time. The jobs left are read in
+// index order from a list, the first release left from the jobs by release, and exp only where w / (p + idle) is above
+// the best so far (the factor is at most 1).
+static int wt_lcmp(const void *a, const void *b) {
+    long x = *(const long *)a, y = *(const long *)b;
+    return (x > y) - (x < y);
+}
+
 static void wt_dispatch(Wt *W, int *ord, double pm, int idle) {
-    int n = W->P.n;
+    int n = W->P.n, q = 0, *nx = malloc(sizeof(int) * (n + 1)), *pv = malloc(sizeof(int) * (n + 1));
+    long *byr = malloc(sizeof(long) * n), t = 0;   // release << 32 | job, rising
     char *done = calloc(n, 1);
-    long t = 0;
+    for (int j = 0; j < n; j++) { byr[j] = (long)W->r[j] << 32 | j; nx[j] = j + 1; pv[j + 1] = j; }
+    nx[n] = 0; pv[0] = n;   // n: the list's head
+    qsort(byr, n, sizeof(long), wt_lcmp);
     for (int k = 0; k < n; k++) {
-        long rn = LONG_MAX;
-        for (int j = 0; j < n; j++) if (!done[j] && W->r[j] < rn) rn = W->r[j];
-        if (rn > t) t = rn;
+        while (done[byr[q] & 0xffffffff]) q++;
+        if (byr[q] >> 32 > t) t = byr[q] >> 32;
         int b = -1;
         double bv = 0;
-        for (int j = 0; j < n; j++) {
-            if (done[j] || (!idle && W->r[j] > t)) continue;
+        for (int j = nx[n]; j != n; j = nx[j]) {
+            if (!idle && W->r[j] > t) continue;
             long st = W->r[j] > t ? W->r[j] : t, sl = W->d[j] - W->p[j] - st;
-            double v = (double)W->w[j] / (W->p[j] + st - t) * (sl > 0 ? exp(-sl / (2 * pm)) : 1);
+            double a = (double)W->w[j] / (W->p[j] + st - t);
+            if (b >= 0 && a <= bv) continue;
+            double v = a * (sl > 0 ? exp(-sl / (2 * pm)) : 1);
             if (b < 0 || v > bv) { b = j; bv = v; }
         }
-        done[b] = 1; ord[k] = b; t = (W->r[b] > t ? W->r[b] : t) + W->p[b];
+        done[b] = 1; ord[k] = b; nx[pv[b]] = nx[b]; pv[nx[b]] = pv[b];
+        t = (W->r[b] > t ? W->r[b] : t) + W->p[b];
     }
     W->P.work += 2L * n * n;
-    free(done);
+    free(done); free(nx); free(pv); free(byr);
 }
 
 // a walk: the jobs by earliest due date (or in a random order when shuffle), each put at its best position, then the
@@ -373,8 +385,11 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
         int *keep = malloc(sizeof(int) * n);
         long kc = P->bc;
         memcpy(keep, P->best, sizeof(int) * n);
+        double end = perm_cpu_end;   // with a deadline, the first dispatch's descent leaves room for the second
         for (int idle = 0; idle < 2; idle++) {
+            double t = end > 0 ? cpu_now() : 0;
             wt_dispatch(W, P->rem, mp / n, idle);
+            if (end > 0) perm_cpu_end = idle ? end : end - (cpu_now() - t);
             perm_start(P, P->rem, idle ? 0 : n);
             if (P->bc < kc) { kc = P->bc; memcpy(keep, P->best, sizeof(int) * n); }
         }

@@ -24,6 +24,7 @@
 #define CDS_STALL 20000
 #define CDS_PWMAX 64
 #define CDS_ADDS 4
+#define CDS_TICK (1 << 16)   // work between reads of the CPU deadline
 
 typedef struct {
     int V;
@@ -44,7 +45,8 @@ typedef struct {
     int *disc, *low, *par, *stk;   // Tarjan over D; the BFS queue reuses stk
     int64_t *it;
     uint32_t *mark, stamp;
-    uint64_t rng, work, step, last, restarts;
+    uint64_t rng, work, step, last, restarts, tick;
+    double end;                  // the process CPU deadline (0: none)
 } CDS;
 
 static inline uint64_t cds_rand(uint64_t *s) {
@@ -246,11 +248,12 @@ static void cds_restart(CDS *R) {   // from the best, the failure weights reset
     R->last = R->step; R->restarts++;
 }
 
-// V vertices (a connected graph), CSR adjacency (off, adj), weights w > 0, fix 1 on the vertices every set holds
+// V vertices (a connected graph), CSR adjacency (off, adj), weights w > 0, fix 1 on the vertices every set holds; the
+// slices stop at process CPU end (0: none)
 void *pfa_cds_open(int V, const int64_t *off, const int32_t *adj, const double *w, const int32_t *fix,
-                   uint64_t seed) {
+                   uint64_t seed, double end) {
     CDS *R = calloc(1, sizeof(CDS));
-    R->V = V; R->off = off; R->adj = adj; R->w = w; R->fix = fix; R->rng = seed;
+    R->V = V; R->off = off; R->adj = adj; R->w = w; R->fix = fix; R->rng = seed; R->end = end;
     R->in = calloc(V, 1); R->cut = calloc(V, 1);
     R->D = malloc(sizeof(int) * V); R->pos = malloc(sizeof(int) * V);
     R->U = malloc(sizeof(int) * V); R->upos = malloc(sizeof(int) * V);
@@ -279,12 +282,16 @@ void pfa_cds_close(void *p) {
 
 uint64_t pfa_cds_work(void *p) { return ((CDS *)p)->work; }
 
-// steps until `left` more work is counted; returns the best set's weight
+// steps until `left` more work is counted or the deadline (read every CDS_TICK work); returns the best set's weight
 double pfa_cds_slice(void *p, uint64_t left) {
     CDS *R = p;
     uint64_t end = R->work + left;
     double eps = 1e-9 * (R->wbest < 1e300 ? R->wbest : 1.0);
     while (R->work < end) {
+        if (R->end > 0 && R->work >= R->tick) {
+            R->tick = R->work + CDS_TICK;
+            if (cpu_now() >= R->end) break;
+        }
         R->step++;
         if (R->step - R->last > CDS_STALL) cds_restart(R);
         int64_t st = (int64_t)R->step;

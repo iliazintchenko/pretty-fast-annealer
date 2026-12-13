@@ -357,9 +357,10 @@ void *pfa_tw_new(int n, const int *off, const int *adj, uint64_t seed, int C, in
     td_build(W, W->inw, 0, n, 0);
     td_cur(W);
     td_check(W);
-    // the second start: the whole graph by nested dissection, taken when no wider
-    td_reset(W, 0);
+    // the second start: the whole graph by nested dissection, taken when no wider (none past the CPU deadline)
     W->lcap = off[n] > 16 ? off[n] : 16; W->ladj = malloc(sizeof(int) * W->lcap);
+    if (cpu_end > 0 && cpu_now() >= cpu_end) return W;
+    td_reset(W, 0);
     memcpy(W->loff, off, sizeof(int) * (n + 1)); memcpy(W->ladj, adj, sizeof(int) * off[n]);
     for (int v = 0; v < n; v++) { W->gl[v] = v; W->lg[v] = v; }
     W->nr = n;

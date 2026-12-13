@@ -68,6 +68,8 @@ typedef struct {
     int cv, *kst, kstamp; uint8_t *kc;                       // a vertex whose colours are cached: stamps, colours
     int *sw, sweep;                                          // the sweep's buffers; a pass's sweep (-1: none)
     int S, C, back; double win, Tp, cpu_end, rp;   // rp: the CPU of the last whole replay (twn_retarget), with cpu_end
+    double ctw, csum; long ccn; int ctime;   // with cpu_end: the twins' contractions' CPU; an uncut pass's contractions
+                                            // timed (ctime: the next one), their CPU and count
     uint64_t rng;
     long work, kicks, accepted, improved, aborted;
     long ew0, ewf, eb; int ew, sit;   // the current start's work at its start and at its last fall, its build's work,
@@ -353,7 +355,8 @@ static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable 
     }
     if (bu < 0) return T->np > 0;
     if (T->dg[bv] > T->dg[bu]) { int t = bu; bu = bv; bv = t; }
-    twn_contract(T, bu, bv);
+    if (T->ctime) { double t = cpu_now(); twn_contract(T, bu, bv); T->csum += cpu_now() - t; T->ccn++; }
+    else twn_contract(T, bu, bv);
     return 1;
 }
 
@@ -447,6 +450,9 @@ static int twn_find(Twn *T, int x) {
     return r;
 }
 
+// a whole replay's CPU, estimated with cpu_end: the twins' contractions and the rest at the timed contractions' mean
+static double twn_replay(const Twn *T) { return T->ctw + (T->ccn ? T->csum / T->ccn : 0) * (T->n - 1 - T->ntwin); }
+
 // past the deadline less two replays (one after a new best, one for the caller's check); with no deadline never
 static int twn_late(Twn *T) {
     if (T->cpu_end == 0) return 0;
@@ -499,7 +505,8 @@ static void twn_snap(Twn *T) {
 // through the merges made, the greedy to the end, the isolated merged; returns 0 when cut by the deadline (read every
 // TWIN_TICK steps; cut: whether it may be; if not, the last greedy's draws per step are sized every TWIN_PACE steps or
 // TWIN_PACE_CPU seconds, at most S, to end it by TWIN_PASS, a step's CPU read as F + D x draws from the windows at S
-// and at fewer draws, averaged over TWIN_SMOOTH; with none at fewer, F 0), 2 once its cost passes cap
+// and at fewer draws, averaged over TWIN_SMOOTH; with none at fewer, F 0; every TWIN_TICK-th contraction timed, for
+// twn_replay), 2 once its cost passes cap
 static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, long cap) {
     int b = -1;
     for (int i = 0; i < T->nsn; i++)   // sn[0], the input, holds for any src; the rest for cur
@@ -524,7 +531,10 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
     const int S = T->S;
     double tw = T->cpu_end > 0 ? cpu_now() : 0, end = tw + TWIN_PASS * (T->cpu_end - tw), ch = 0, cl = 0, sl = 0;
     long iw = 0;   // ch, cl: the CPU per step at S, and at sl < S draws
-    for (long i = 0; twn_greedy(T); i++) {
+    for (long i = 0;; i++) {
+        T->ctime = T->cpu_end > 0 && !cut && i % TWIN_TICK == 0;
+        if (!twn_greedy(T)) break;
+        T->ctime = 0;
         if (T->cost > cap) { T->S = S; return 2; }
         if (i % TWIN_TICK != TWIN_TICK - 1 || T->cpu_end == 0) continue;
         if (cut) { if (twn_late(T)) { T->S = S; return 0; } continue; }
@@ -542,7 +552,7 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
         T->S = 2 * now >= end + T->cpu_end ? 1 : d >= S ? S : d >= 1 ? (int)d : D * S > F || !T->keep ? 1 : S;
         tw = now; iw = i;
     }
-    T->S = S;
+    T->ctime = 0; T->S = S;
     int j = 0;
     for (int i = 0; i < T->ni; i++) if (T->alive[T->iso[i]]) T->iso[j++] = T->iso[i];
     for (T->ni = j; j > 1; j--) twn_contract(T, T->iso[j - 2], T->iso[j - 1]);
@@ -643,13 +653,16 @@ void *pfa_twin_new(int n, const int *off, const int *adj, uint64_t seed, int S, 
     T->msn = TWIN_SNAPMEM / sb < TWIN_SNAPS ? (int)(TWIN_SNAPMEM / sb) : TWIN_SNAPS;
     if (T->msn > 0) { T->sn = calloc(T->msn, sizeof(TwnSnap)); twn_save(T, &T->sn[T->nsn++]); }
     twn_sig(T);
+    double tc = cpu_end > 0 ? cpu_now() : 0;
     for (int i = 0; i < T->ntwin; i++) twn_contract(T, T->twin[2 * i], T->twin[2 * i + 1]);
+    if (cpu_end > 0) T->ctw = cpu_now() - tc;
     int s = T->ns;
     memcpy(T->cur, T->seq, sizeof(int) * 2 * s);
     long w0 = T->work;
     twn_pass(T, T->cur, s, s, 0, 0, LONG_MAX);
     twn_keep(T);
-    twn_retarget(T);
+    if (cpu_end > 0 && cpu_now() >= cpu_end - 2 * twn_replay(T)) T->rp = twn_replay(T);   // no search can follow
+    else twn_retarget(T);
     T->ew = T->bw; T->ew0 = T->ewf = T->work; T->eb = T->work - w0; T->sit = 1;
     int left = n - T->ntwin;
     T->so = left < TWIN_SWEEPN ? 1 : left < TWIN_SWEEPM && T->bw < TWIN_SWEEPW ? 2 : 0;

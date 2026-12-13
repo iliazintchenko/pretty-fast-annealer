@@ -628,7 +628,7 @@ _bind("kd", ("open", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_uint64], ctypes.c
       ("best", [ctypes.c_void_p, _i32]), ("deadline", [ctypes.c_void_p, ctypes.c_double]),
       ("reduce", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
 # minimum (weighted) connected dominating set (cds.c): the walk holding D connected, the graph's cut vertices
-_bind("cds", ("open", [_I, _i64, _i32, _f64, _i32, ctypes.c_uint64], _V), ("close", [_V]),
+_bind("cds", ("open", [_I, _i64, _i32, _f64, _i32, ctypes.c_uint64, _D], _V), ("close", [_V]),
       ("work", [_V], ctypes.c_uint64), ("slice", [_V, ctypes.c_uint64], _D), ("best", [_V, _i32]),
       ("books", [_V, _i64]), ("cuts", [_I, _i64, _i32, _i32], _I))
 # set partitioning (setpart.c): the partial form, rows left out weighted, insertion with ejection
@@ -691,10 +691,10 @@ _lib.pfa_steiner_reduce_pc.argtypes = _a[:5] + [_i64] + _a[6:] + [_i64, _i32, _i
 _lib.pfa_steiner_reduce_pc.restype = _I
 del _a
 _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _V),   # n, m, u, v, w, terminal, seed, sigma
-      ("free", [_V]), ("slice", [_V, _L, _I], _D),   # work, noise on the first state
+      ("free", [_V]), ("slice", [_V, _L, _I, _D], _D),   # work, noise on the first state, CPU end
       ("fold", [_V, _u8, _u8, _L], _D), ("polish", [_V, _u8, _L, _D], _D),   # a vertex set's polish for work, CPU end
       ("plateau", [_V, _u8, _L, _D], _D),   # a vertex set's plateau walk for work or until a process CPU time
-      ("state", [_V, _u8], _D), ("best", [_V, _u8], _D),
+      ("state", [_V, _u8], _D), ("best", [_V, _u8], _D), ("late", [_V], _I),
       ("mode", [_V, _I, _I, _I, _I, _D, _I]),   # local and region kicks in 1/1000, moves on (bits), ball, work per edge,
                                                 # trees built anew before the first kick
       ("work", [_V], ctypes.c_uint64), ("books", [_V, _i64]), ("tree", [_V, _u8, _i32], _I),
@@ -7818,10 +7818,11 @@ def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int |
     when no cut vertex of D, a vertex enters only next to D), undominated vertices weighted by failure, D held lighter
     than the record (the decision form), swaps (a neighbour of D in first, then members out priced with it in, by
     weighted gain and loss per unit of weight), restarts from the best; under the loop, fresh walks as lanes, until
-    num_steps of counted work, cpu_limit seconds of process CPU, or the cut vertices' weight. Returns (weight, x), x
-    one 0/1 per vertex, checked connected and dominating. books gets "cds" (vertices, cut vertices, the greedy
-    weight), "spent", "log", "lanes".
+    num_steps of counted work, cpu_limit seconds of process CPU from the call (read inside the walks' slices), or the
+    cut vertices' weight. Returns (weight, x), x one 0/1 per vertex, checked connected and dominating. books gets "cds"
+    (vertices, cut vertices, the greedy weight), "spent", "log", "lanes".
     """
+    t0 = time.process_time()
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or (edges < 0).any() or edges.dtype.kind not in "iu":
         raise ValueError("edges must be E x 2 non-negative integer vertex indices")
@@ -7832,7 +7833,6 @@ def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int |
     if w.shape != (V,) or not (np.isfinite(w) & (w > 0)).all():
         raise ValueError("weights must be one finite positive weight per vertex")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     e = _edges(edges) if len(edges) else edges.astype(np.int64).reshape(0, 2)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     fix = np.zeros(V, dtype=np.int32)
@@ -7847,7 +7847,7 @@ def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int |
         return float(w[bx != 0].sum()), bx
 
     def lane(i):   # a walk of its own seed
-        h = _lib.pfa_cds_open(V, off, adj, w, fix, int(g.integers(1, 2**63)))
+        h = _lib.pfa_cds_open(V, off, adj, w, fix, int(g.integers(1, 2**63)), t0 + cpu_limit if cpu_limit > 0 else 0.0)
         return _lane("cds", hs, owns, h, cbest)
 
     log = {}
@@ -9933,8 +9933,10 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     a whole sequence (one after a new best, one for the check); the first pass draws as many vertices a step (at most
     TWIN_S) as end it in 0.8 of the time left at its start, a step's CPU read as a part per draw and a fixed part
     (where draws are not most of a step's CPU, as on hub graphs, the first walk's keeps TWIN_S; a lane's, opened late,
-    may not), and one past half way from that end to the limit. Returns (width, sequence): the sequence (n - 1) x 2
-    (survivor, removed), its width checked by replay.
+    may not), and one past half way from that end to the limit; a first pass that ends within two replays of the
+    limit (their CPU estimated from the twins' contractions and every 16th of the pass's, timed) ends the run, its
+    sequence not replayed for the search. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its
+    width checked by replay.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks".
     """
     t0 = time.process_time()
@@ -10444,9 +10446,10 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
         adj = np.ascontiguousarray(idx[v][o], dtype=np.int32)
         wd = np.ascontiguousarray(np.concatenate([w, -w])[o], dtype=np.int32)
         hs, owns, lim = [], [], 0.0
-        if cpu_limit > 0:   # the search ends early by the finishing's CPU, measured once on the order of the vertices
+        if cpu_limit > 0:   # the search ends early by the finishing's CPU, measured once on a random order
+            shuffled = np.random.default_rng(seed).permutation(keep)
             c = time.process_time()
-            finish(keep)
+            finish(shuffled)
             lim = max(cpu_limit - (time.process_time() - c), 1e-9)
 
         def best(h):
@@ -14109,11 +14112,13 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     pseudo-peripheral vertex (scipy), lane k from Cuthill-McKee from a random vertex; lanes and the loop's clock as
     maxmin(); a walk ends at the bound max over vertices of ceil(degree / 2), which proves its best.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
-    process CPU, read at slice ends. target: ends the run at the end of the slice in which the bandwidth is at most it.
+    process CPU from the call, read at slice ends. target: ends the run at the end of the slice in which the bandwidth
+    is at most it.
     Returns (bandwidth, order): order the vertices by position, the bandwidth recomputed. books, a dict when given, gets
     "spent", "log" ((work, bandwidth) at each fall), "lanes", "walks" (steps, weight rises, work per walk) and
     "optimal" (the bound reached).
     """
+    t0 = time.process_time()
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     if len(E) and E.min() < 0:
         raise ValueError("vertices must be non-negative integers")
@@ -14126,7 +14131,6 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     m = len(E)
     if m == 0:
         return 0, np.arange(n, dtype=np.int64)
-    t0 = time.process_time()
     eu, ev = np.ascontiguousarray(E[:, 0], dtype=np.int32), np.ascontiguousarray(E[:, 1], dtype=np.int32)
     ends = np.concatenate([eu, ev]); other = np.concatenate([ev, eu]); ids = np.concatenate([np.arange(m)] * 2)
     o = np.argsort(ends, kind="stable")
@@ -14623,12 +14627,15 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     It runs under the one loop in lanes: a fresh walk (own seed, noise on its first state) opens when the newest has
     gone as long without a fall as it took to reach its last one, while the table has room.
     num_steps: the budget in counted work (heap operations, edges scanned) over all lanes; a run is a function of the
-    seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU, read at slice ends;
-    the presolve stops at STEINER_PRESOLVE of it, and the first slice runs however little is left (a tree at least).
+    seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU from the call, read at
+    slice ends and inside the walks' slices, which end early by the longest gap between two reads in a slice so far (a
+    step in progress cut, as at a slice's end; the run then ends); the presolve stops at STEINER_PRESOLVE of it, and the
+    first slice runs however little is left (a tree at least).
     target: an integer ends the run at the end of the slice in which the best reaches it.
     Returns (cost, chosen): chosen the indices of the tree's edges in `edges`, ascending; the tree and its cost are
     checked. books, a dict when given, gets "presolve" (n, m after it), "spent", "log", "lanes" and "walks".
     """
+    t0 = time.process_time()
     E = np.asarray(edges)
     W = np.asarray(weights)
     if not isinstance(n, (int, np.integer)) or isinstance(n, bool) or n < 1 or n >= 2**31:
@@ -14643,7 +14650,6 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     _check_budget(num_steps, seed, cpu_limit)
     if len(T) <= 1:
         return 0, np.zeros(0, dtype=np.int64)
-    t0 = time.process_time()
     u0, v0, kept = _simple_edges(E, W)
     m = len(kept)
     term = np.zeros(n, dtype=np.uint8); term[T] = 1
@@ -14662,20 +14668,25 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     rterm = np.zeros(nn, dtype=np.uint8); rterm[vmap[T]] = 1
     new = lambda s: _lib.pfa_steiner_new(nn, mm, ru, rv, rw, rterm, s, float(STEINER_SIGMA))
     e, out, _, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0)
-    ids = np.concatenate([cids[coff[r]:coff[r + 1]] for r in out]) if len(out) else np.zeros(0, np.int64)
-    chosen = np.sort(kept[ids])
+    chosen = np.sort(kept[_spans(coff, cids, out)])
     cost = int(W[chosen].astype(np.int64).sum())
     if cost != int(round(e)):
         raise RuntimeError(f"the best tree costs {cost}, the search's best {e}")
     # a tree joining every terminal: edges one fewer than its vertices, one component
-    vs = np.unique(E[chosen].ravel())
-    if len(chosen) != len(vs) - 1 or not np.isin(T, vs).all():
+    deg = np.bincount(E[chosen].ravel().astype(np.int64), minlength=n)
+    vs = np.flatnonzero(deg)
+    if len(chosen) != len(vs) - 1 or not deg[T].all():
         raise RuntimeError("the best edge set is not a tree over the terminals")
     if not _one_tree(E[chosen], vs):
         raise RuntimeError("the best edge set is not connected")
     if books is not None:
         books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks)
     return cost, chosen.astype(np.int64)
+
+
+def _spans(off, ids, rows):   # ids[off[r]:off[r + 1]] for each r of rows, concatenated in order
+    lo, ln = off[rows], off[rows + 1] - off[rows]
+    return ids[np.repeat(lo - np.cumsum(ln) + ln, ln) + np.arange(int(ln.sum()))]
 
 
 def _steiner_presolve_end(cpu_limit, t0):   # the presolve's deadline: STEINER_PRESOLVE of the limit (0: none)
@@ -14740,6 +14751,8 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
                 first[2] = time.process_time()
             return need[0] is not None and left - (time.process_time() - now) <= need[0]
         clock["end"] = end
+    cut, ends = [False], clock["end"]
+    clock["end"] = lambda: cut[0] or ends()   # a walk's slice has ended at the limit (pfa_steiner_late)
 
     def handle(k):
         h = new(int(seed) + (int(k) << 32))
@@ -14760,8 +14773,9 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
 
         def go(e, x, rng, left):
             w0 = _lib.pfa_steiner_work(h)
-            b = _lib.pfa_steiner_slice(h, max(1, int(left)), int(k > 0))
+            b = _lib.pfa_steiner_slice(h, max(1, int(left)), int(k > 0), t0 + cpu_limit if cpu_limit > 0 else 0.0)
             work = int(_lib.pfa_steiner_work(h) - w0)
+            cut[0] = cut[0] or bool(_lib.pfa_steiner_late(h))
             if b < owns[i]:
                 owns[i] = b
                 s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_best(h, s); offer(b, s)
@@ -14779,7 +14793,7 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
             w0 = _lib.pfa_steiner_work(h); bx, be = x, e
             while _lib.pfa_steiner_work(h) - w0 < left:
                 if len(elite) < 2:   # its own walk until the elite has two
-                    b = _lib.pfa_steiner_slice(h, max(1, int(left - (_lib.pfa_steiner_work(h) - w0))), 1)
+                    b = _lib.pfa_steiner_slice(h, max(1, int(left - (_lib.pfa_steiner_work(h) - w0))), 1, 0.0)
                     s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_best(h, s)
                 else:
                     a, c = rr.choice(len(elite), 2, replace=False)
@@ -14876,6 +14890,7 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
     and its cost are checked. books as in steiner().
     """
+    t0 = time.process_time()
     E = np.asarray(edges)
     W = np.asarray(weights)
     P = np.asarray(prizes)
@@ -14893,7 +14908,6 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     single = (total - int(P[top]), np.zeros(0, dtype=np.int64), np.array([top], dtype=np.int64))   # one vertex alone
     if total == 0:
         return single
-    t0 = time.process_time()
     from scipy.sparse.csgraph import connected_components   # _one_tree's, loaded inside the limit, not after the search
     u0, v0, kept = _simple_edges(E, W)
     m = len(kept)
@@ -14919,9 +14933,9 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
                                                 STEINER_POLISH * min(STEINER_UNIT, num_steps),
                                                 STEINER_PLATEAU * min(STEINER_UNIT, num_steps))
     inside = np.flatnonzero(mask)
-    parts = [cids[coff[r]:coff[r + 1]] for r in out] + [aids[aoff[r]:aoff[r + 1]] for r in inside]
-    chosen = np.sort(kept[np.concatenate(parts)] if parts else np.zeros(0, dtype=np.int64)).astype(np.int64)
-    vs = np.unique(E[chosen].ravel()) if len(chosen) else np.flatnonzero(np.isin(vmap, inside)).astype(np.int64)
+    chosen = np.sort(kept[np.concatenate([_spans(coff, cids, out), _spans(aoff, aids, inside)])]).astype(np.int64)
+    vs = (np.flatnonzero(np.bincount(E[chosen].ravel().astype(np.int64), minlength=n)) if len(chosen)
+          else np.flatnonzero(np.isin(vmap, inside)).astype(np.int64))
     cost = int(W[chosen].astype(np.int64).sum()) + total - int(P[vs].sum())
     if cost > int(round(e)) + offset:
         raise RuntimeError(f"the best tree costs {cost}, the search's best {e + offset}")

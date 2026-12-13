@@ -81,11 +81,29 @@ typedef struct {
     uint8_t *hsave;
     struct StP *pw;   // with prizes, the plateau walk's state (made on its first call)
     double cend;      // the polish's end in process CPU (0: none)
+    double send, sread, sgap; uint64_t stick; int slate;   // a slice's CPU end (0: none), read once the work passes
+                      // stick: the last read, the longest gap between reads; slate: a slice ended by it
 } StW;
 
 #define ST_LARGE 100000   // a large tree: its rebuild costs more counted work (about 1 ms)
+#define ST_TICK 65536     // a slice's work between reads of its CPU end
 
-static inline int st_over(StW *W) { return W->work >= W->stop; }
+// a slice's read of its CPU end: past it less the longest gap between two reads in a slice so far (a step that cannot
+// be cut, as a rebuild, ends within one), the slice ends (the stop moved here)
+static int st_tick(StW *W) {
+    double now = cpu_now();
+    W->stick = W->work + ST_TICK;
+    if (W->sread > 0 && now - W->sread > W->sgap) W->sgap = now - W->sread;
+    W->sread = now;
+    if (now + W->sgap < W->send) return 0;
+    W->stop = W->work; W->slate = 1;
+    return 1;
+}
+
+static inline int st_over(StW *W) {   // past the work's stop or, in a slice, its CPU end
+    if (W->work >= W->stop) return 1;
+    return W->send > 0 && W->work >= W->stick && st_tick(W);
+}
 static inline double st_eps(double c) { return 1e-9 * (c > 1 ? c : 1); }
 // the rounding a rebuilt cost may carry (with prizes, ecost + ptot less the prizes taken cancels to ~k ulps of ptot)
 static inline double st_slack(StW *W) { return W->pz ? 1e-15 * W->ptot * (W->k + 2) : 0; }
@@ -817,8 +835,24 @@ typedef struct StP {
 
 #define ST_TENURE 10   // the plateau walk: a vertex moved stays put for ST_TENURE to 2 ST_TENURE - 1 moves
 
-static int st_pw_cmp(const void *a, const void *b) {
-    const double *x = a, *y = b; return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1];
+// the edges 0 .. m - 1 into ord by rising weight, then index: a stable radix sort on the bits of the weights (>= 0, so
+// their bits rise with them) by bytes from the lowest, a byte on which every weight agrees skipped
+static void st_pw_order(const double *w, int m, int *ord) {
+    uint64_t *k = malloc(sizeof(uint64_t) * ((size_t)m + 1)), *k2 = malloc(sizeof(uint64_t) * ((size_t)m + 1));
+    int *o2 = malloc(sizeof(int) * ((size_t)m + 1));
+    size_t (*cnt)[256] = calloc(8, sizeof *cnt);
+    if (!k || !k2 || !o2 || !cnt) abort();
+    for (int e = 0; e < m; e++) {
+        memcpy(&k[e], &w[e], sizeof(uint64_t)); ord[e] = e;
+        for (int b = 0; b < 8; b++) cnt[b][(k[e] >> (8 * b)) & 255]++;
+    }
+    for (int b = 0; b < 8 && m > 0; b++) {
+        if (cnt[b][(k[0] >> (8 * b)) & 255] == (size_t)m) continue;
+        for (size_t d = 0, s = 0; d < 256; d++) { size_t c = cnt[b][d]; cnt[b][d] = s; s += c; }
+        for (int i = 0; i < m; i++) { size_t at = cnt[b][(k[i] >> (8 * b)) & 255]++; k2[at] = k[i]; o2[at] = ord[i]; }
+        memcpy(k, k2, sizeof(uint64_t) * m); memcpy(ord, o2, sizeof(int) * m);
+    }
+    free(k); free(k2); free(o2); free(cnt);
 }
 // a[0 .. n) by key[a[i]]: insertion below 16, else heap sort (one copy per key type)
 #define ST_PW_SORT(name, T) \
@@ -954,20 +988,16 @@ static void st_pw_new(StW *W, const uint8_t *x) {
     P->up = malloc(sizeof(int) * LK); P->mx = malloc(sizeof(double) * LK); P->dep = malloc(sizeof(int) * N); P->vi = malloc(sizeof(int) * N);
     P->vx = malloc(sizeof(int) * D); P->vy = malloc(sizeof(int) * D); P->vf = malloc(sizeof(int) * D); P->vu = malloc(sizeof(int) * D);
     P->vv = malloc(sizeof(int) * D); P->vo = malloc(sizeof(int) * D); P->vw = malloc(sizeof(double) * D);
-    double *ws = malloc(sizeof(double) * 2 * M);
     if (!P->tabu || !P->nb || !P->cv || !P->cpos || !P->rank || !P->ie || !P->ie2 || !P->up || !P->mx || !P->dep || !P->vi
-        || !P->vx || !P->vy || !P->vf || !P->vu || !P->vv || !P->vo || !P->vw || !ws) abort();
-    for (int e = 0; e < m; e++) { ws[2 * e] = W->w[e]; ws[2 * e + 1] = e; }
-    qsort(ws, m, 2 * sizeof(double), st_pw_cmp);
-    for (int r = 0; r < m; r++) P->rank[(int)ws[2 * r + 1]] = r;
-    free(ws);
+        || !P->vx || !P->vy || !P->vf || !P->vu || !P->vv || !P->vo || !P->vw) abort();
+    st_pw_order(W->w, m, P->ie2);   // the edges by rank
+    for (int r = 0; r < m; r++) P->rank[P->ie2[r]] = r;
     W->work += (uint64_t)m * 20;
     st_true(W); W->k = 0;
     for (int v = 0; v < n; v++) { W->in[v] = x[v]; P->cpos[v] = -1; if (x[v]) { W->loc[v] = W->k; W->vl[W->k++] = v; } }
     for (int v = 0; v < n; v++) if (W->in[v]) for (int a = W->off[v]; a < W->off[v + 1]; a++) P->nb[W->to[a]]++;
     for (int v = 0; v < n; v++) if (W->in[v] || P->nb[v]) st_pw_cand(P, v, 1);
-    for (int e = 0; e < m; e++) P->ie2[P->rank[e]] = e;   // the edges by rank; those among the tree's vertices kept
-    P->ni = 0;
+    P->ni = 0;   // the edges among the tree's vertices, by rank
     for (int r = 0; r < m; r++) { int e = P->ie2[r]; if (W->in[W->eu[e]] && W->in[W->ev[e]]) P->ie[P->ni++] = e; }
     W->work += 4 * (uint64_t)m + 2 * (uint64_t)W->off[n];
     st_pw_tree(W, P);
@@ -1000,16 +1030,18 @@ static void st_pw_move(StW *W, StP *P, int v) {
     st_pw_tree(W, P);
 }
 
-// The plateau walk (with prizes) until the work clock's stop or cpu_end: single-vertex moves, the candidates read in a random
-// order, the first not rising taken (a vertex added, or dropped with the rest still joined, priced by the spanning tree
-// of the new set under the true weights less the prizes taken), else the least rising; a vertex moved is tabu for
-// ST_TENURE to 2 ST_TENURE - 1 moves unless its move goes below the walk's best.
+// The plateau walk (with prizes) until the work clock's stop or cpu_end (read before each move and every 64 candidates,
+// the move then not made): single-vertex moves, the candidates read in a random order, the first not rising taken (a
+// vertex added, or dropped with the rest still joined, priced by the spanning tree of the new set under the true
+// weights less the prizes taken), else the least rising; a vertex moved is tabu for ST_TENURE to 2 ST_TENURE - 1 moves
+// unless its move goes below the walk's best.
 static void st_plateau(StW *W, double cpu_end) {
     StP *P = W->pw; long *tabu = P->tabu;
     while (!st_over(W) && !(cpu_end > 0 && cpu_now() >= cpu_end)) {
-        int k = W->k, bv = -1; long t = ++W->steps;
+        int k = W->k, bv = -1, late = 0; long t = ++W->steps;
         double c0 = W->cost, eps = st_eps(W->bcost), bd = INFINITY; int q = 0;
         for (; q < P->nc; q++) {   // a random order, drawn as it is read
+            if (cpu_end > 0 && (q & 63) == 63 && cpu_now() >= cpu_end) { late = 1; break; }
             int j = q + rng_below(&W->rng, P->nc - q), v = P->cv[j];
             P->cv[j] = P->cv[q]; P->cpos[P->cv[j]] = j; P->cv[q] = v; P->cpos[v] = q;
             double lim = bd < INFINITY ? bd + eps : INFINITY;
@@ -1021,7 +1053,7 @@ static void st_plateau(StW *W, double cpu_end) {
             if (dv < bd) { bd = dv; bv = v; }
         }
         W->work += q;
-        if (bv < 0) break;
+        if (bv < 0 || late) break;
         tabu[bv] = t + ST_TENURE + rng_below(&W->rng, ST_TENURE);
         st_pw_move(W, P, bv);
         if (W->cost < W->bcost - eps) { W->bcost = W->cost; memcpy(W->bin, W->in, W->n); }
@@ -1102,7 +1134,7 @@ void pfa_steiner_free(StW *W) {
     free(W);
 }
 
-double pfa_steiner_slice(StW *W, long left, int noise);
+double pfa_steiner_slice(StW *W, long left, int noise, double cpu_end);
 // The region kick (with prizes): a ball of `ball` vertices about a random vertex of the walk's best (breadth first),
 // the best's tree outside it contracted to one vertex per part, joined to each ball vertex by its lightest edge into
 // the part and prized above any tree of the sub-graph; a walk on the sub-graph from the best's
@@ -1147,17 +1179,19 @@ static void st_kick_region(StW *W) {
     for (int i = 0; i < b; i++) S->in[i] = W->in[q[i]];
     for (int j = b; j < nb; j++) S->in[j] = 1;
     st_rebuild(S); st_keep(S); S->phase = 2; st_descent_new(S);
-    pfa_steiner_slice(S, (long)(W->rwork * ms) + 1, 0);
+    pfa_steiner_slice(S, (long)(W->rwork * ms) + 1, 0, 0);
     for (int i = 0; i < b; i++) if (W->in[q[i]] != S->bin[i]) { W->in[q[i]] = S->bin[i]; st_touch(W, q[i]); }
     W->work += S->work;
     pfa_steiner_free(S); free(id); free(su); free(sv); free(at); free(sw); free(spz);
     st_rebuild(W);
 }
 
-// The walk for `left` counted work (a step in progress is cut at the slice's end, its state kept): the first state
-// (Mehlhorn's tree, under noise when `noise`), then descents and kicks. Returns the walk's best (true weights).
-double pfa_steiner_slice(StW *W, long left, int noise) {
+// The walk for `left` counted work or until cpu_end (process CPU, read every ST_TICK work once a first state is built,
+// st_tick; 0: none; a step in progress is cut at the slice's end, its state kept): the first state (Mehlhorn's tree,
+// under noise when `noise`), then descents and kicks. Returns the walk's best (true weights).
+double pfa_steiner_slice(StW *W, long left, int noise, double cpu_end) {
     W->stop = W->work + (uint64_t)(left > 0 ? left : 1);
+    W->send = W->has ? cpu_end : 0; W->stick = W->work; W->sread = 0;
     while (!st_over(W)) {
         switch (W->phase) {
         case 0:
@@ -1168,6 +1202,7 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
                 if (noise) { st_true(W); st_noise(W, W->sigma); } else st_tie(W);
                 if (W->pz) st_seeds(W, noise);
                 st_mehlhorn(W); st_rebuild(W); W->phase = noise ? 1 : 2;
+                W->send = cpu_end; W->stick = W->work;
             } else if (W->pz && rng_below(&W->rng, 1000) < W->region) {
                 st_kick_region(W); W->phase = 3;
             } else if (rng_below(&W->rng, 1000) < W->local) {
@@ -1195,6 +1230,7 @@ double pfa_steiner_slice(StW *W, long left, int noise) {
         }
         }
     }
+    W->send = 0;
     if (!W->has) {   // a slice too short for the first descent still leaves a state: the tree under the true weights
         st_true(W); st_rebuild(W); st_keep(W); W->phase = 2; st_descent_new(W);
     }
@@ -1237,6 +1273,8 @@ double pfa_steiner_plateau(StW *W, const uint8_t *x, long left, double cpu_end) 
     return W->bcost;
 }
 
+// Whether a slice of the walk has ended at its CPU end.
+int pfa_steiner_late(StW *W) { return W->slate; }
 // The state now (after a fold or the polish) or the walk's best, as a 0/1 mask; returns its true cost.
 double pfa_steiner_state(StW *W, uint8_t *out) { memcpy(out, W->in, W->n); return st_true_cost(W); }
 double pfa_steiner_best(StW *W, uint8_t *out) { if (!W->has) return INFINITY; memcpy(out, W->bin, W->n); return W->bcost; }
