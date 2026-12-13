@@ -5012,11 +5012,14 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     (Euclidean). Each route starts and ends at the depot with load at most the capacity; the battery is full at the
     depot and after each station visited (a route may visit stations, each any number of times); between two charges
     the travel uses at most the battery; every customer on one route; the fleet free; the least total length.
-    mtvrp()'s machinery with charge as its trips' resource: the stations' copies (EVRP_COPIES) as reload cities at
-    their coordinates, a trip's load its travel, so every move, Split, the fold and the iterated local search price a
-    trip over the battery as time warp; the copies and two of the depot's are at zero distance from each other, so
-    the unused ones park in a route of their own at no cost, and a hop between two of them in a route with a customer
-    is priced as a trip one battery over (none is in an answer: no two stations in a row).
+    mtvrp()'s machinery with charge as its trips' resource: the stations' copies as reload cities at their
+    coordinates, a trip's load its travel, so every move, Split, the fold and the iterated local search price a trip
+    over the battery as time warp; the copies and two of the depot's are at zero distance from each other, so the
+    unused ones park in a route of their own at no cost, and a hop between two of them in a route with a customer is
+    priced as a trip one battery over (none is in an answer: no two stations in a row). A constructed answer
+    (_charge_routes) sets each station's copies (at least its visits there plus one, and EVRP_COPIES' share) and is
+    the pool's first member; after each pull of restarts the infeasible members are repaired into the pool
+    (_charge_repair).
     num_steps is the budget in restarts; cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns the routes, each the points it visits in order without the depot: a customer as its index (1 .. n - 1),
     station j as n + j.
@@ -5035,13 +5038,18 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
                          "below 2^28")
     reach = float(battery) / float(consumption)   # the travel between two charges
     hubs = np.concatenate([points[:1], stations])
-    dh = np.sqrt(((points[1:, None, :] - hubs[None, :, :]) ** 2).sum(-1)).min(1)
-    if not reach > 0 or (2 * dh > reach * (1 + 1e-9)).any():
+    back = np.concatenate([[0.0], np.sqrt(((points[1:, None, :] - hubs[None, :, :]) ** 2).sum(-1)).min(1)])
+    if not reach > 0 or (2 * back > reach * (1 + 1e-9)).any():   # back: the travel to the nearest charge
         raise ValueError("every customer must lie within half the battery's travel of the depot or a station")
-    k = int(np.ceil(EVRP_COPIES * demands.sum() / capacity / ns)) + 1   # copies per station
-    if n + ns * k > 3001:
+    made = _charge_routes(points, demands, capacity, stations, reach, back)   # station j as -1 - j; or None
+    k = np.full(ns, int(np.ceil(EVRP_COPIES * demands.sum() / capacity / ns)) + 1)   # copies per station
+    if made is not None:
+        k = np.maximum(k, np.bincount([-1 - c for r in made for c in r if c < 0], minlength=ns) + 1)
+    if n + k.sum() > 3001:
         raise ValueError("at most 3000 customers and station copies")
-    pts = np.concatenate([points, np.repeat(stations, k, 0), points[[0, 0]]])   # and two of the depot, last
+    owner = np.repeat(np.arange(ns), k)   # each copy's station
+    first = n + np.concatenate([[0], np.cumsum(k)[:-1]])   # each station's first copy
+    pts = np.concatenate([points, stations[owner], points[[0, 0]]])   # and two of the depot, last
     N = len(pts)
     dem = np.concatenate([demands, np.zeros(N - n, dtype=demands.dtype)]).astype(np.int64)
     ext = pts.max(0) - pts.min(0)
@@ -5054,8 +5062,18 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     problem.K = min(ROUTE_CANDIDATES, N - 2)
     near = np.argsort(problem.D[0, 1:n])[:problem.K]   # the depot's copies: the customers nearest the depot
     near = np.concatenate([near, np.repeat(near[-1:], problem.K - len(near))])
-    problem.nn = np.concatenate([_charge_candidates(pts[:-2], n - 1, k, problem.K), near, near]).astype(np.int32)
+    problem.nn = np.concatenate([_charge_candidates(pts[:-2], n - 1, stations, k, problem.K), near, near]).astype(np.int32)
     problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    if made is not None:
+        taken = first.copy()
+        _charge_offer(problem, n, [[c if c > 0 else _next_copy(taken, -1 - c) for c in r] for r in made])
+    pull = problem.loop
+
+    def loop(restarts, rng, elim=False):
+        r = pull(restarts, rng, elim)
+        _charge_repair(problem, n, owner, first, reach, back)
+        return r
+    problem.loop = loop
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
@@ -5068,27 +5086,164 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
                 if any(x < n for x in cur): out.append(cur)
                 cur = []
             else:
-                cur.append(c if c < n else n + (c - n) // k)
+                cur.append(c if c < n else n + int(owner[c - n]))
     return out
 
 
-EVRP_COPIES = 1.0   # copies of each station: this times the routes the total demand needs over the stations, plus one
+EVRP_COPIES = 1.0   # copies of each station at least this times the routes the total demand needs over the stations, plus one
 
 
-def _charge_candidates(points, nc, k, K):
+def _next_copy(nxt, j):   # station j's next copy
+    nxt[j] += 1
+    return int(nxt[j] - 1)
+
+
+def _charge_seq(cs, xy, st, left, reach, back):
+    """Customers cs (indices into xy, the depot 0) in their order as routes with charges (Zhang, Gajpal and Appadoo's
+    insertion; an import): before a customer whose nearest charge the battery left would not reach after it, the charge
+    within the battery left from which that customer and its nearest charge are, the least detour, else the charge
+    nearest it (at most 4 a gap); a charge is a station (xy index st[j]) with copies left (left[j], taken) or the depot
+    (the route ends and the next starts); never two stations in a row. Returns the routes, station j as -1 - j, or
+    None."""
+    full = reach * (1.0 - 1e-9)
+    hubs = np.concatenate([[0], st])
+    out, seq, pos, bat, at = [], [], 0, full, False   # at: standing at a station
+    for c in cs + [0]:
+        for _ in range(4):
+            if bat - np.hypot(*(xy[c] - xy[pos])) >= back[c]:
+                break
+            dp, dc = np.hypot(*(xy[hubs] - xy[pos]).T), np.hypot(*(xy[hubs] - xy[c]).T)
+            ok = dp <= bat
+            ok[0] &= pos != 0
+            ok[1:] &= (left > 0) & (not at)
+            if not ok.any():
+                return None
+            safe = ok & (dc + back[c] <= full)
+            h = int(np.argmin(np.where(safe, dp + dc, np.inf))) if safe.any() else int(np.argmin(np.where(ok, dc, np.inf)))
+            if h:
+                seq.append(-h); left[h - 1] -= 1; pos, at = hubs[h], True
+            else:
+                out.append(seq); seq, pos, at = [], 0, False
+            bat = full
+        else:
+            return None
+        if c:
+            seq.append(c)
+            bat -= np.hypot(*(xy[c] - xy[pos])); pos = c; at = False
+    return out + [seq]
+
+
+def _charge_routes(points, demands, capacity, stations, reach, back):
+    """evrp()'s constructed answer: routes by a sweep about the depot cut at the capacity, each out from the depot by
+    every second customer in order of distance and back by the others (short hops both ways), charged by _charge_seq
+    (copies without limit). Returns the routes (station j as -1 - j), or None."""
+    n, ns = len(points), len(stations)
+    d0 = np.hypot(*(points[1:] - points[0]).T)
+    order = 1 + np.argsort(np.arctan2(points[1:, 1] - points[0, 1], points[1:, 0] - points[0, 0]), kind="stable")
+    routes, cur, load = [], [], 0
+    for c in order.tolist():
+        if load + demands[c] > capacity:
+            routes.append(cur); cur, load = [], 0
+        cur.append(c); load += int(demands[c])
+    routes.append(cur)
+    xy, st, left, out = np.concatenate([points, stations]), n + np.arange(ns), np.full(ns, np.inf), []
+    for r in routes:
+        r = sorted(r, key=lambda c: d0[c - 1])
+        rs = _charge_seq(r[0::2] + r[1::2][::-1], xy, st, left, reach, back)
+        if rs is None:
+            return None
+        out += rs
+    return out
+
+
+def _charge_offer(problem, n, routes):
+    """evrp()'s routes (the points' cities: customers below n, then the stations' copies, the depot's two last) offered
+    to the pool as a member, the unused copies parked between the depot's: to an empty slot, else in place of the
+    costliest member when that costs more."""
+    nc, m, D = problem.nc, problem.m, problem.D
+    N, nm = nc + 1, nc + m
+    if len(routes) >= m:
+        return
+    used = np.zeros(N, dtype=bool)
+    member, L = [], 0.0
+    for q, r in enumerate(routes):
+        member += [nc + q] + [p - 1 for p in r]
+        used[r] = True
+        L += D[0, r[0]] + sum(D[a, b] for a, b in zip(r, r[1:])) + D[r[-1], 0]
+    member += [nc + len(routes), N - 3] + [p - 1 for p in range(n, N - 2) if not used[p]] + [N - 2]
+    member += list(range(nc + len(routes) + 1, nm))
+    s = int(np.argmax(problem.plen))
+    if problem.plen[s] <= L or np.abs(problem.plen[np.isfinite(problem.plen)] - L).min(initial=np.inf) < 1e-9:
+        return
+    problem.pool[s * nm:(s + 1) * nm] = member
+    problem.plen[s] = L
+    problem.cnt[2 * s:2 * s + 2] = 0
+
+
+def _charge_repair(problem, n, owner, first, reach, back):
+    """evrp()'s repair of the infeasible pool's members within the capacity, least time warp first, each offered to the
+    pool (_charge_offer) when it succeeds: the routes split at the depot's copies; a route over the battery or with two
+    stations in a row loses its stations and gets them again from the free copies by _charge_seq."""
+    nc, m, D = problem.nc, problem.m, problem.D
+    nm, N, ns = nc + m, nc + 1, len(first)
+    full = reach * (1.0 - 1e-9)
+    xy = np.stack([np.concatenate([problem.x[nc:nc + 1], problem.x[:nc]]), np.concatenate([problem.y[nc:nc + 1], problem.y[:nc]])], 1)
+
+    def within(r):
+        pos, bat = 0, full
+        for p in r + [0]:
+            bat -= D[pos, p]
+            if bat < 0.0 or (pos >= n and p >= n):
+                return False
+            if p >= n or p == 0:
+                bat = full
+            pos = p
+        return True
+
+    order = np.argsort(np.where(np.isfinite(problem.ilen) & (problem.iex == 0), problem.itw, np.inf), kind="stable")
+    for i in order:
+        if not (np.isfinite(problem.ilen[i]) and problem.iex[i] == 0):
+            break
+        t = problem.ipool[i * nm:(i + 1) * nm]
+        routes, cur, free = [], [], [[] for _ in range(ns)]
+        for v in np.roll(t, -int(np.flatnonzero(t >= nc)[0]))[1:].tolist() + [nc]:
+            if v >= nc or v + 1 >= N - 2:   # a route's end: its marker or a depot's copy
+                if any(p < n for p in cur):
+                    routes.append(cur)
+                else:
+                    for p in cur: free[owner[p - n]].append(p)
+                cur = []
+            else:
+                cur.append(v + 1)
+        bad = [not within(r) for r in routes]
+        for r, b in zip(routes, bad):
+            for p in r:
+                if b and p >= n: free[owner[p - n]].append(p)
+        left = np.array([len(f) for f in free], dtype=float)
+        out = []
+        for r, b in zip(routes, bad):
+            rs = _charge_seq([p for p in r if p < n], xy, first, left, reach, back) if b else [r]
+            if rs is None:
+                break
+            out += [[c if c > 0 else free[-1 - c].pop() for c in q] for q in rs]
+        if rs is not None:
+            _charge_offer(problem, n, out)
+
+
+def _charge_candidates(points, nc, stations, k, K):
     """evrp()'s candidates: for a customer its two nearest stations, two copies of each (drawn by the customer's
     index), and its nearest customers, in order of distance; for a station's copy the customers that list it, nearest
-    first, then its nearest customers."""
+    first, then its nearest customers. k: the copies of each station, in order after the customers."""
     from scipy.spatial import cKDTree
-    pts, ns = points[1:], (len(points) - 1 - nc) // k
-    st = pts[nc::k]
+    pts, ns = points[1:], len(stations)
+    at = nc + np.concatenate([[0], np.cumsum(k)[:-1]])   # each station's first copy
     dd, q = cKDTree(pts[:nc]).query(pts[:nc], k=min(K + 1, nc))
-    sd, sq = cKDTree(st).query(pts[:nc], k=min(2, ns))
+    sd, sq = cKDTree(stations).query(pts[:nc], k=min(2, ns))
     sd, sq = sd.reshape(nc, -1), sq.reshape(nc, -1)
     nn = np.empty((len(pts), K), dtype=np.int32)
     seen = [[] for _ in range(len(pts) - nc)]   # per copy: (distance, customer) listing it
     for i in range(nc):
-        cps = [(d, nc + j * k + t) for d, j in zip(sd[i], sq[i]) for t in sorted({i % k, (i + k // 2) % k})]
+        cps = [(d, int(at[j]) + t) for d, j in zip(sd[i], sq[i]) for t in sorted({i % k[j], (i + k[j] // 2) % k[j]})]
         for d, c in cps:
             seen[c - nc].append((d, i))
         row = [(d, c) for d, c in zip(dd[i], q[i]) if c != i][:K - len(cps)] + cps

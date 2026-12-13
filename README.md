@@ -666,7 +666,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   two charges (the depot, a station) within the battery. `mtvrp()`'s machinery with charge as the trips' resource:
   copies of the stations are reload cities at their places and a trip's load is its travel; the copies and two of
   the depot's sit at distance zero from each other, so unused ones park free in a route of their own, and a hop
-  between two of them in a route with a customer is priced as a trip one battery over.
+  between two of them in a route with a customer is priced as a trip one battery over. A constructed answer (sweep
+  routes, each charged along the way as Zhang, Gajpal and Appadoo insert stations; an import) sets each station's
+  copies (its visits there plus one at least) and is the pool's first member; after each pull of restarts the
+  infeasible members' routes over the battery are charged again the same way from the free copies.
 - `pfa.ccvrp(points, demands, capacity, vehicles, num_steps, seed, cpu_limit)`: cumulative routes, at most
   `vehicles` of them, each within the capacity, of the least sum of the customers' arrival times (the return to the
   depot uncounted). `route()`'s kernel compiled once more: each time-window segment carries its customers and the
