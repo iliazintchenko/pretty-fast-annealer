@@ -382,9 +382,10 @@ published algorithms with no SAT solver linked, as moves of the loop on one assi
 
 - **The flip** (`maxsat.c`) is noSAT-MaxSATv3 with SPB-MaxSAT-c's pick and bandit for unit weights; built with the
   same generator it reproduces the reference's flip sequence.
-- **The conflict-driven move** (`cd.c`, `cd_elim.c`, `cd_xor.c` for parities) is MiniSat's structure with Glucose's
-  restarts, started from the best assignment, under Polosat's, Mrs. Beaver's and a totalizer cost bound's assumptions
-  in TT-Open-WBO-Inc's order; the bound is a move of its own once Polosat is over.
+- **The conflict-driven move** (`cd.c`; `cd_elim.c`'s equivalent literals, variable elimination and subsumption and
+  `cd_xor.c`'s parities before it) is MiniSat's structure with Glucose's restarts, started from the best assignment,
+  under Polosat's, Mrs. Beaver's and a totalizer cost bound's assumptions in TT-Open-WBO-Inc's order; the bound is a
+  move of its own once Polosat is over.
 - **The core move** runs core-guided rounds once where the bound's encoding would be large or the weights unequal.
 - **Around them**, CaDiCaL's lucky assignments and an ordered search look for a first model; tries of flips restart
   from the best with growing lengths; an exact fold of good assignments is a third group. With unequal weights the

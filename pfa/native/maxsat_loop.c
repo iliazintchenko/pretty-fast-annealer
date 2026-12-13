@@ -14,8 +14,9 @@
 // a try that did not improve is followed by one from the best, the tries growing from LP_GEO to LP_TRY flips.
 // pfa_maxsat_on_best, when set, is called with every new best cost the moment it is found.
 // The hard clauses are preprocessed once (cd_xor.c: parity constraints by Gaussian elimination; cd_elim.c: units,
-// variable elimination, subsumption; no variable of a soft clause is eliminated). The conflict-driven side's variables
-// are the kn left, then the relaxation variables, then the totalizer's; the flip side keeps the original formula.
+// equivalent literals, variable elimination, subsumption; no variable of a soft clause is eliminated or replaced). The
+// conflict-driven side's variables are the kn left, then the relaxation variables, then the totalizer's; the flip side
+// keeps the original formula.
 
 #include "loop.c"
 
@@ -44,7 +45,7 @@
 #define LP_GEO 100000              // the flip trajectory: the shortest try in flips,
 #define LP_TRY 10000000            // the longest
 #define LP_KFLAGS (MS_F_STAY | MS_F_NOISE | MS_F_BANDIT)   // the flip kernel's rules
-#define LP_ELIM (EL_BVE | EL_SUB)  // the preprocessing's mode
+#define LP_ELIM (EL_EQ | EL_BVE | EL_SUB)   // the preprocessing's mode
 #define LP_F_FLIP 1                // flags: the flip side alone after the first model
 #define LP_F_CD 2                  // the conflict-driven side alone
 

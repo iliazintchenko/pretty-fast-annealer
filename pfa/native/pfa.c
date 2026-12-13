@@ -57,7 +57,7 @@
 //   maxsat.c               weighted partial Max-SAT: noSAT-MaxSATv3 local search
 //   cd.c                   conflict-driven clause learning with assumptions and cores: pfa_cd_solve()
 //   cd_xor.c               preprocessing: parity constraints solved by Gaussian elimination
-//   cd_elim.c              preprocessing: bounded variable elimination and subsumption, with reconstruction
+//   cd_elim.c              preprocessing: equivalent literals, bounded variable elimination and subsumption, with reconstruction
 //   maxsat_loop.c          weighted partial Max-SAT through loop.c: pfa_maxsat_solve()
 //   eliminate.c            categorical variables: pfa_eliminate()
 //   fold.c                 pfa_fold_spin/sparse_spin/categorical/swap(): one state takes every lower part of another

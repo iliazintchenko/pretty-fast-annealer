@@ -1,6 +1,6 @@
-// Preprocessing of the hard clauses before the conflict-driven kernel is loaded: unit propagation at level 0, bounded
-// variable elimination by clause distribution (Davis and Putnam's resolution step as SatELite bounds it: Eén and
-// Biere, SAT 2005), backward subsumption and self-subsuming resolution.
+// Preprocessing of the hard clauses before the conflict-driven kernel is loaded: unit propagation at level 0,
+// equivalent-literal substitution, bounded variable elimination by clause distribution (Davis and Putnam's resolution
+// step as SatELite bounds it: Eén and Biere, SAT 2005), backward subsumption and self-subsuming resolution.
 // A literal is 2·variable + (1 if negated), as in cd.c. The clauses live in one arena of 32-bit words: a header (size
 // and flags), a signature (the set of the clause's variables mod 32), the literals; a clause that loses a literal
 // leaves a filler word behind it, so the arena can still be walked. Every literal has the list of the clauses holding
@@ -14,9 +14,17 @@
 // The work is counted in literals read and written (ticks; the loop charges them to its clock) and stops at el_effort
 // times the formula's literals and clauses and at el_cap whatever the size, or earlier when a stretch of it equal to
 // the formula's size has removed fewer than one variable in el_yield.
+// Equivalent literals (MaxPre's and Lingeling's substitution): the strongly connected components of the implication
+// graph of the two-literal clauses (Tarjan's) are classes of equal literals; each variable of a class but one, a
+// frozen one where the class has one, is replaced in every clause by the class's literal (a frozen variable is never
+// replaced). Made before the elimination and again after it, while it replaces any, up to el_rounds times; the
+// first round only where it replaces one variable in el_eqshare or more, a later one in el_yield, and only on
+// formulas of el_eqlits literals or more (on smaller ones the conflict-driven side is fast already, and the
+// substitution only moves its path).
 // Reconstruction: for an eliminated variable the clauses of its side with fewer literals go on a stack, the variable's
-// literal first, then the unit of the other literal. el_replay reads the stack from the end and makes the first
-// literal of every clause the assignment falsifies true: a model of what is left becomes one of the original clauses.
+// literal first, then the unit of the other literal; for a replaced variable y equal to the literal r, the clauses
+// y or not r and not y or r, y's literal first. el_replay reads the stack from the end and makes the first literal of
+// every clause the assignment falsifies true: a model of what is left becomes one of the original clauses.
 // Every clause left is implied by the original ones, so an assignment satisfying those satisfies what is left.
 #include <assert.h>
 #include <stdint.h>
@@ -29,6 +37,7 @@
 #define EL_FILL UINT32_MAX         // the word a removed literal leaves; no header has this value
 #define EL_BVE 1                   // mode: elimination
 #define EL_SUB 2                   // backward subsumption and self-subsuming resolution
+#define EL_EQ 4                    // equivalent-literal substitution
 
 static const int el_grow = 0;         // clauses an elimination may add
 static const int el_len = 100;         // the longest resolvent
@@ -39,6 +48,9 @@ static const uint64_t el_floor = 20000000, el_cap = 500000000;   // and at least
 static const double el_subshare = 0.5; // the share of the limit the backward checks may take
 static const int el_yield = 1000;      // elimination stops when work equal to the formula's size removed fewer than one variable in this many
 static const int el_sublen = 100;      // a clause longer than this is not read by a backward check (its signature has every bit set)
+static const int el_rounds = 3;        // the substitution's rounds, each followed by the elimination
+static const int64_t el_eqlits = 1 << 21;   // the substitution is made on formulas of this many literals or more
+static const int64_t el_eqshare = 5;   // its first round only where it replaces one variable in this many or more
 
 typedef struct { uint64_t at; uint32_t n, cap; } ELOcc;
 
@@ -255,6 +267,102 @@ static int el_try(EL *E, int v) {
     return 1;
 }
 
+// ---- equivalent literals ----------------------------------------------------------------------------------------
+// The literal p replaced by r in every clause holding it: a clause holding not r dies, one holding r loses p (a unit
+// left is made true), any other takes r in p's place.
+static void el_replace(EL *E, int32_t p, int32_t r) {
+    ELOcc *o = &E->occ[p];
+    for (uint32_t i = 0; i < o->n; i++) {
+        uint32_t c = E->pool[E->occ[p].at + i], *h = E->arena + c, n = h[0] >> EL_SHIFT, has = 0; int32_t *l = (int32_t *)(h + 2);
+        if (h[0] & EL_DEAD) continue;
+        E->ticks += n;
+        for (uint32_t k = 0; k < n; k++) has |= l[k] == r ? 1u : l[k] == (r ^ 1) ? 2u : 0u;
+        if (has & 2) { el_kill(E, c); continue; }
+        if (has) {
+            el_drop(E, c, p);
+            if (n == 2) el_unit(E, l[0]); else el_queue(E, c);
+            continue;
+        }
+        uint32_t k = 0;
+        while (l[k] != p) k++;
+        l[k] = r; h[1] = el_sig(l, n);
+        E->cnt[p]--; E->cnt[r]++; el_occ_push(E, r, c);
+        el_touch(E, r >> 1); el_queue(E, c);
+    }
+    E->occ[p].n = 0;
+    assert(E->cnt[p] == 0);
+}
+// One round: the classes of the live two-literal clauses' implication graph found, every variable that is not its
+// class's representative replaced. Called with nothing left to propagate. Returns the variables replaced; a round
+// that replaces none charges no ticks, so the formula keeps the path it has without the substitution.
+static int64_t el_equiv(EL *E, int64_t den) {
+    int n2 = 2 * E->n; uint64_t nb = 0, heads = 0, t0 = E->ticks;
+    uint32_t *deg = calloc((size_t)n2 + 1, sizeof *deg);
+    for (uint64_t at = 0; at < E->na; ) {   // the implications: a clause a or b gives not a -> b and not b -> a
+        uint32_t *h = E->arena + at;
+        if (*h == EL_FILL) { at++; heads++; continue; }
+        uint32_t k = h[0] >> EL_SHIFT;
+        if (k == 2 && !(h[0] & EL_DEAD)) { deg[h[2] ^ 1]++; deg[h[3] ^ 1]++; nb++; }
+        at += 2 + k; heads++;
+    }
+    // a replaced variable is in two two-literal clauses: fewer than one in den of the variables gives no round
+    if ((int64_t)nb * den < E->n) { free(deg); return 0; }
+    E->ticks += heads;
+    for (int p = 0, sum = 0; p <= n2; p++) { int d = (int)deg[p]; deg[p] = (uint32_t)sum; sum += d; }
+    int32_t *to = malloc(2 * nb * sizeof *to);
+    uint32_t *fill = malloc((size_t)n2 * sizeof *fill); memcpy(fill, deg, (size_t)n2 * sizeof *fill);
+    for (uint64_t at = 0; at < E->na; ) {
+        uint32_t *h = E->arena + at;
+        if (*h == EL_FILL) { at++; continue; }
+        uint32_t k = h[0] >> EL_SHIFT;
+        if (k == 2 && !(h[0] & EL_DEAD)) { to[fill[h[2] ^ 1]++] = (int32_t)h[3]; to[fill[h[3] ^ 1]++] = (int32_t)h[2]; }
+        at += 2 + k;
+    }
+    E->ticks += heads;
+    // Tarjan's components, iteratively: idx 0 unvisited; comp the component's representative literal once closed
+    int32_t *idx = calloc((size_t)n2, sizeof *idx), *low = malloc((size_t)n2 * sizeof *low), *comp = malloc((size_t)n2 * sizeof *comp);
+    int32_t *st = malloc((size_t)n2 * sizeof *st), *cs = malloc((size_t)n2 * sizeof *cs); uint32_t *ce = fill;
+    int nst = 0, ncs = 0, next = 0;
+    for (int s = 0; s < n2; s++) {
+        if (idx[s] || deg[s] == deg[s + 1]) continue;
+        cs[ncs++] = s; idx[s] = low[s] = ++next; st[nst++] = s; comp[s] = -1; ce[s] = deg[s];
+        while (ncs) {
+            int v = cs[ncs - 1];
+            if (ce[v] < deg[v + 1]) {
+                int w = to[ce[v]++];
+                if (!idx[w]) { idx[w] = low[w] = ++next; st[nst++] = w; comp[w] = -1; ce[w] = deg[w]; cs[ncs++] = w; }
+                else if (comp[w] < 0 && idx[w] < low[v]) low[v] = idx[w];
+                continue;
+            }
+            ncs--;
+            if (ncs && low[v] < low[cs[ncs - 1]]) low[cs[ncs - 1]] = low[v];
+            if (low[v] != idx[v]) continue;
+            int at = nst, rep = -1;   // the component: the frozen variable of least index, else the variable of least index
+            do { int w = st[--at]; if (rep < 0 || E->frozen[w >> 1] > E->frozen[rep >> 1] || (E->frozen[w >> 1] == E->frozen[rep >> 1] && w < rep)) rep = w; } while (st[at] != v);
+            for (int j = at; j < nst; j++) comp[st[j]] = rep;
+            nst = at;
+        }
+    }
+    E->ticks += (uint64_t)n2 + 2 * nb;
+    int64_t done = 0, can = 0;   // the variables a substitution would replace: made only if one in den of all or more
+    for (int v = 0; v < E->n; v++) can += idx[2 * v] && el_can(E, v) && (comp[2 * v] >> 1) != v;
+    E->ticks += (uint64_t)E->n;
+    if (can * den < E->n) E->ticks = t0;
+    for (int v = 0; can * den >= E->n && v < E->n && E->ok; v++) {
+        int32_t p = 2 * v;
+        if (!idx[p] || !el_can(E, v)) continue;
+        if (comp[p] == comp[p ^ 1]) { E->ok = 0; break; }   // v equal to its negation: refuted
+        int32_t r = comp[p];
+        if ((r >> 1) == v) continue;
+        int32_t a[2] = {p, r ^ 1}, b[2] = {p ^ 1, r};
+        el_ext(E, a, 2, p); el_ext(E, b, 2, p ^ 1);
+        el_replace(E, p, r); el_replace(E, p ^ 1, r ^ 1);
+        E->gone[v] = 1; done++;
+    }
+    free(deg); free(to); free(fill); free(idx); free(low); free(comp); free(st); free(cs);
+    return done;
+}
+
 // ---- backward subsumption ---------------------------------------------------------------------------------------
 // The clause c against every clause holding its least occurring variable: d dies if it holds every literal of c, and
 // loses a literal if it holds all of c but that one, negated. A clause shortened is queued; one left with a single
@@ -338,7 +446,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     if (E->budget > el_cap) E->budget = el_cap;
     E->sub_budget = (uint64_t)(el_subshare * (double)E->budget);
     E->end_ticks = end_ticks;   // in none of the budget's sums: the budget and the backward checks' share do not depend on it
-    uint64_t unit = (uint64_t)(E->lits + E->live), check_at = 0; int64_t check_removed = 0;
+    uint64_t unit = (uint64_t)(E->lits + E->live), check_at = 0; int64_t check_removed = 0, lits0 = E->lits;
 
     E->sub = 0;   // the clauses the first propagation shortens are not queued for the backward check
     el_propagate(E);
@@ -346,25 +454,36 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     if (E->ok && (mode & EL_BVE)) {
         for (int v = 0; v < n; v++) if (el_can(E, v)) el_touch(E, v);
     }
-    while (E->ok && E->ticks < E->budget && E->ticks <= E->end_ticks) {
-        if (E->qhead < E->ntrail) { el_propagate(E); continue; }
-        if (E->qat < E->nq && E->sub_ticks < E->sub_budget) {
-            uint64_t t = E->ticks;
-            el_backward(E, E->queue[E->qat++]);
-            E->sub_ticks += E->ticks - t;
-            continue;
+    int64_t open = E->ntouched;   // the variables the substitution could replace (the touch's count): it is made only if
+                                  // they reach one in el_yield, and only on a formula of el_eqlits literals or more
+    for (int round = 0; E->ok && round < el_rounds && E->ticks < E->budget && E->ticks <= E->end_ticks; round++) {
+        // a round: the substitution, then the elimination and the backward checks; the next round only if this one's
+        // substitution replaced a variable
+        el_propagate(E);
+        int64_t got = (mode & EL_EQ) && E->ok && lits0 >= el_eqlits && open * el_yield >= n ? el_equiv(E, round ? el_yield : el_eqshare) : 0;
+        if (round && !got) break;
+        check_at = 0;
+        while (E->ok && E->ticks < E->budget && E->ticks <= E->end_ticks) {
+            if (E->qhead < E->ntrail) { el_propagate(E); continue; }
+            if (E->qat < E->nq && E->sub_ticks < E->sub_budget) {
+                uint64_t t = E->ticks;
+                el_backward(E, E->queue[E->qat++]);
+                E->sub_ticks += E->ticks - t;
+                continue;
+            }
+            E->nq = E->qat = 0;
+            if (!(mode & EL_BVE)) break;
+            if (E->ticks - E->sub_ticks >= check_at) {   // a stretch of work the size of the formula, the backward checks not counted: it must have removed one variable in el_yield
+                int64_t removed = E->eliminated + E->fixed;
+                if (check_at && (removed - check_removed) * el_yield < n) break;
+                check_at = E->ticks - E->sub_ticks + unit; check_removed = removed;
+            }
+            el_flush(E);
+            if (!E->nheap) break;
+            int v = el_pop(E);
+            if (el_can(E, v)) el_try(E, v);
         }
-        E->nq = E->qat = 0;
-        if (!(mode & EL_BVE)) break;
-        if (E->ticks - E->sub_ticks >= check_at) {   // a stretch of work the size of the formula, the backward checks not counted: it must have removed one variable in el_yield
-            int64_t removed = E->eliminated + E->fixed;
-            if (check_at && (removed - check_removed) * el_yield < n) break;
-            check_at = E->ticks - E->sub_ticks + unit; check_removed = removed;
-        }
-        el_flush(E);
-        if (!E->nheap) break;
-        int v = el_pop(E);
-        if (el_can(E, v)) el_try(E, v);
+        if (!got) break;
     }
     el_propagate(E);
 
