@@ -137,6 +137,11 @@ _lib.pfa_labels_kicks.argtypes = [
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
 _lib.pfa_labels_kicks.restype = ctypes.c_long
+_lib.pfa_labels_coarse.argtypes = [
+    ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR
+    _i32, ctypes.c_int, _i32, _i32, _f64,  # value of each variable, values; the coarse couplings as CSR (written)
+]
+_lib.pfa_labels_coarse.restype = ctypes.c_long
 _lib.pfa_anneal_swap.argtypes = [
     _f64_2d,  # couplings between the variables, n x n
     _f64_2d,  # table between the values, q x q
@@ -2627,7 +2632,7 @@ class _Labels:
     tie and plateaus are walked. end > 0: the process CPU at which the kernel's moves end."""
 
     def __init__(self, A, U, q, end=0.0):
-        self.A, self.U, self.q, self.n, self.end = A, np.ascontiguousarray(U, dtype=np.float64), q, A.shape[0], end
+        self.U, self.q, self.n, self.end = np.ascontiguousarray(U, dtype=np.float64), q, A.shape[0], end
         self.chained = self.U.shape[1] <= 1
         self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 else None
         self.ptr, self.idx = A.indptr.astype(np.int32), A.indices.astype(np.int32)
@@ -2823,11 +2828,11 @@ class _Labels:
     def split(self, x, rng):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
         couplings between variables at the same value only. Returns the clusters, a value per variable."""
-        row = np.repeat(np.arange(self.n), np.diff(self.ptr))
-        keep = x[row] == x[self.idx]
+        keep = np.repeat(x, np.diff(self.ptr)) == x[self.idx]
         from scipy.sparse import csr_matrix
-        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n,
-                        self.end)
+        inner = csr_matrix((self.w[keep], self.idx[keep], np.r_[0, np.cumsum(keep)][self.ptr]), shape=(self.n, self.n))
+        inner.sum_duplicates()   # rows in index order, as the level's need not be
+        inner = _Labels(inner, self.U, self.n, self.end)
         inner.scale, inner.all = self.scale, False   # a cluster takes a coupled cluster's value or an unused one, never another value's
         y = np.arange(self.n, dtype=np.int32)
         if LABEL_SPLIT_SWEEPS:
@@ -2839,17 +2844,22 @@ class _Labels:
         """The level with each value of x one variable: couplings and factors summed over its members. Returns the
         level and x renumbered."""
         from scipy.sparse import csr_matrix
-        _, x = np.unique(x, return_inverse=True)
+        x = _ranks(x).astype(np.int32)
         c = int(x.max()) + 1
-        P = csr_matrix((np.ones(self.n), (np.arange(self.n), x)), shape=(self.n, c))
-        Ac = (P.T @ self.A @ P).tocsr()
-        Ac.setdiag(0.0)
-        Ac.eliminate_zeros()
-        Ac.sort_indices()
+        ptr, idx, w = np.empty(c + 1, dtype=np.int32), np.empty(len(self.idx), dtype=np.int32), np.empty(len(self.w))
+        k = _lib.pfa_labels_coarse(self.n, self.ptr, self.idx, self.w, x, c, ptr, idx, w)
+        Ac = csr_matrix((w[:k], idx[:k], ptr), shape=(c, c))
         Uc = np.zeros((c, self.U.shape[1]))
         for j in range(self.U.shape[1]):
             Uc[:, j] = np.bincount(x, weights=self.U[:, j], minlength=c)
-        return _Labels(Ac, Uc, self.q if self.q < self.n else c, self.end), x.astype(np.int32)
+        return _Labels(Ac, Uc, self.q if self.q < self.n else c, self.end), x
+
+
+def _ranks(x):
+    """Each value of x (non-negative integers) by its rank among the values held: np.unique's inverse, by counting."""
+    held = np.zeros(int(x.max()) + 1, dtype=bool)
+    held[x] = True
+    return (np.cumsum(held) - 1)[x]
 
 
 def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False):
@@ -2877,7 +2887,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False):
         if c.n == p.n or c.n == 1:
             break
         z = np.empty(c.n, dtype=np.int32)
-        z[y] = np.unique(x, return_inverse=True)[1]
+        z[y] = _ranks(x)
         levels.append(c)
         maps.append(y)
         x = z

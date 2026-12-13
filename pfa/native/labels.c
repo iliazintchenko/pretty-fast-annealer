@@ -23,6 +23,9 @@ static inline double lab_dot(const double *a, const double *b, int f) {
 }
 
 #define LAB_CLOCK (1L << 18)
+#define LAB_EDGES 16   // couplings of a variable ahead whose data is prefetched
+
+typedef struct { long seen; double acc; } lab_acc;   // a value's coupling sum to the variable of step seen
 
 // x: n values in 0 .. q - 1 (updated in place); Sig, cnt: per value sums of U and counts (updated in place); E_io: the
 // energy, updated; best, best_io: the lowest state at a sweep's end, or the end, and its energy (sweeps > 0). Returns
@@ -31,14 +34,13 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
                 double *Sig, int *cnt, int sweeps, double b0, double b1, uint64_t seed, int all, long cap,
                 double *E_io, int *best, double *best_io, double cpu_end) {
     uint64_t rng = seed | 1;
-    double *acc = calloc(q, sizeof(double));
-    long *seen = malloc(sizeof(long) * q);
+    lab_acc *va = malloc(sizeof(lab_acc) * q);
     int *list = malloc(sizeof(int) * (all ? q : n + 1));
     int *empty = malloc(sizeof(int) * q), *order = malloc(sizeof(int) * n);
     char *queued = calloc(n, 1);
     double *uu = malloc(sizeof(double) * n);
     int top = 0;
-    for (int v = q - 1; v >= 0; v--) { seen[v] = -1; if (cnt[v] == 0) empty[top++] = v; }
+    for (int v = q - 1; v >= 0; v--) { va[v].seen = -1; va[v].acc = 0.0; if (cnt[v] == 0) empty[top++] = v; }
     for (int r = 0; r < n; r++) { uu[r] = lab_dot(U + (long)r * f, U + (long)r * f, f); order[r] = r; }
     double E = *E_io, best_E = *best_io;
     long steps = 0, total = sweeps > 0 ? (long)sweeps * n : cap;
@@ -49,9 +51,10 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     if (sweeps == 0) { qlen = n; tail = 0; for (int r = 0; r < n; r++) queued[r] = 1; }
     for (long t = 0; t < total; t++) {
         int r;
+        long i = 0;
         double beta = -1.0;
         if (sweeps > 0) {
-            const long i = t % n;
+            i = t % n;
             if (i == 0 && t > 0) {
                 if (E < best_E) { best_E = E; __builtin_memcpy(best, x, sizeof(int) * n); }
                 if (!ties) for (int a = n - 1; a > 0; a--) { int j = (int)(rng_next(&rng) % (uint64_t)(a + 1)), s = order[a]; order[a] = order[j]; order[j] = s; }
@@ -62,6 +65,25 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
             if (qlen == 0) break;
             r = order[head]; head = head + 1 == n ? 0 : head + 1; qlen--; queued[r] = 0;
         }
+        // the variables 16, 8, 4 and 2 steps ahead (the rest of this sweep, or of the queue as it stands): their rows,
+        // their neighbours' values, then those values' sums, each fetched a stage before it is read
+#define LAB_UP(k) (sweeps > 0 ? (i + (k) < n ? order[i + (k)] : -1) \
+                   : ((k) <= qlen ? order[head + (k) - 1 < n ? head + (k) - 1 : head + (k) - 1 - n] : -1))
+        {
+            int u = LAB_UP(16);
+            if (u >= 0) { __builtin_prefetch(ptr + u); __builtin_prefetch(x + u); __builtin_prefetch(uu + u); __builtin_prefetch(U + (long)u * f); }
+            if ((u = LAB_UP(8)) >= 0) { __builtin_prefetch(idx + ptr[u]); __builtin_prefetch(w + ptr[u]); }
+            if ((u = LAB_UP(4)) >= 0)
+                for (int e = ptr[u], z = ptr[u + 1] < ptr[u] + LAB_EDGES ? ptr[u + 1] : ptr[u] + LAB_EDGES; e < z; e++) __builtin_prefetch(x + idx[e]);
+            if ((u = LAB_UP(2)) >= 0) {
+                __builtin_prefetch(Sig + (long)x[u] * f); __builtin_prefetch(cnt + x[u]);
+                for (int e = ptr[u], z = ptr[u + 1] < ptr[u] + LAB_EDGES ? ptr[u + 1] : ptr[u] + LAB_EDGES; e < z; e++) {
+                    const int b = x[idx[e]];
+                    __builtin_prefetch(va + b); __builtin_prefetch(Sig + (long)b * f); __builtin_prefetch(cnt + b);
+                }
+            }
+        }
+#undef LAB_UP
         if (cpu_end > 0 && (work -= ptr[r + 1] - ptr[r] + (all ? q : 1)) < 0) {
             if (cpu_now() >= cpu_end) break;
             work = LAB_CLOCK;
@@ -72,10 +94,10 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
         int m = 0;
         for (int e = ptr[r]; e < ptr[r + 1]; e++) {
             const int b = x[idx[e]];
-            if (seen[b] != t) { seen[b] = t; acc[b] = 0.0; list[m++] = b; }
-            acc[b] += w[e];
+            if (va[b].seen != t) { va[b].seen = t; va[b].acc = 0.0; list[m++] = b; }
+            va[b].acc += w[e];
         }
-        const double wa = seen[a] == t ? acc[a] : 0.0;
+        const double wa = va[a].seen == t ? va[a].acc : 0.0;
         const double base = -wa - lab_dot(Ur, Sig + (long)a * f, f) + uu[r];
         int pick = a, tied = 1;
         double low = 0.0;   // the stay's dE
@@ -90,14 +112,14 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
         if (all) {
             for (int b = 0; b < q; b++) {
                 if (b == a) continue;
-                const double J = seen[b] == t ? acc[b] : 0.0;
+                const double J = va[b].seen == t ? va[b].acc : 0.0;
                 LAB_TRY(b, J + lab_dot(Ur, Sig + (long)b * f, f) + base)
             }
         } else {
             for (int i = 0; i < m; i++) {
                 const int b = list[i];
                 if (b == a) continue;
-                LAB_TRY(b, acc[b] + lab_dot(Ur, Sig + (long)b * f, f) + base)
+                LAB_TRY(b, va[b].acc + lab_dot(Ur, Sig + (long)b * f, f) + base)
             }
             if (top > 0 && cnt[a] > 1) LAB_TRY(empty[top - 1], base)
         }
@@ -118,8 +140,63 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     }
     if (sweeps > 0 && E < best_E) { best_E = E; __builtin_memcpy(best, x, sizeof(int) * n); }
     *E_io = E; *best_io = best_E;
-    free(acc); free(seen); free(list); free(empty); free(order); free(queued); free(uu);
+    free(va); free(list); free(empty); free(order); free(queued); free(uu);
     return steps;
+}
+
+// The couplings between the values of x (n variables onto c values), C = P^T A P for P the 0/1 matrix of x, summed in
+// the order scipy's (P^T A) P sums them, so equal to it bit for bit: M[j, v] = the sum over r at v (ascending) of
+// A[r, j], C[v, d] = the sum over j at d (ascending) of M[j, v], a zero sum dropped at each stage; the diagonal
+// dropped. C's rows (columns ascending) into cptr (c + 1), cidx, cw (ptr[n] entries at most). Returns the entries.
+long pfa_labels_coarse(int n, const int *ptr, const int *idx, const double *w, const int *x, int c, int *cptr, int *cidx,
+                       double *cw) {
+    const long nnz = ptr[n];
+    int *tp = calloc(n + 1, sizeof(int)), *tr = malloc(sizeof(int) * nnz), *mp = calloc(c + 1, sizeof(int));
+    int *mem = malloc(sizeof(int) * n), *fill = malloc(sizeof(int) * (n > c ? n : c) + sizeof(int));
+    double *tw = malloc(sizeof(double) * nnz);
+    for (long e = 0; e < nnz; e++) tp[idx[e] + 1]++;   // A's columns, rows ascending (scipy's tocsc)
+    for (int j = 0; j < n; j++) tp[j + 1] += tp[j];
+    for (int j = 0; j < n; j++) fill[j] = tp[j];
+    for (int r = 0; r < n; r++)
+        for (int e = ptr[r]; e < ptr[r + 1]; e++) { const int k = fill[idx[e]]++; tr[k] = r; tw[k] = w[e]; }
+    for (int j = 0; j < n; j++) mp[x[j] + 1]++;   // each value's variables, ascending
+    for (int v = 0; v < c; v++) mp[v + 1] += mp[v];
+    for (int v = 0; v < c; v++) fill[v] = mp[v];
+    for (int j = 0; j < n; j++) mem[fill[x[j]]++] = j;
+    int *tm = malloc(sizeof(int) * c), *sm = malloc(sizeof(int) * c), *tl = malloc(sizeof(int) * c), *sl = malloc(sizeof(int) * c);
+    double *t = malloc(sizeof(double) * c), *sv = malloc(sizeof(double) * c);
+    for (int v = 0; v < c; v++) tm[v] = sm[v] = -1;
+    int *rd = malloc(sizeof(int) * nnz), *rv = malloc(sizeof(int) * nnz);   // C's entries by d: (d, v, sum)
+    double *rs = malloc(sizeof(double) * nnz);
+    long k = 0;
+    for (int d = 0; d < c; d++) {
+        int ns = 0;
+        for (int i = mp[d]; i < mp[d + 1]; i++) {
+            const int j = mem[i];
+            int nt = 0;
+            for (int e = tp[j]; e < tp[j + 1]; e++) {
+                const int v = x[tr[e]];
+                if (tm[v] != j) { tm[v] = j; t[v] = 0.0; tl[nt++] = v; }
+                t[v] += tw[e];
+            }
+            for (int a = 0; a < nt; a++) {
+                const int v = tl[a];
+                if (t[v] == 0) continue;
+                if (sm[v] != d) { sm[v] = d; sv[v] = 0.0; sl[ns++] = v; }
+                sv[v] += t[v];
+            }
+        }
+        for (int a = 0; a < ns; a++)
+            if (sl[a] != d && sv[sl[a]] != 0) { rd[k] = d; rv[k] = sl[a]; rs[k] = sv[sl[a]]; k++; }
+    }
+    for (int v = 0; v <= c; v++) cptr[v] = 0;   // by rows v, columns d ascending
+    for (long i = 0; i < k; i++) cptr[rv[i] + 1]++;
+    for (int v = 0; v < c; v++) cptr[v + 1] += cptr[v];
+    for (int v = 0; v < c; v++) fill[v] = cptr[v];
+    for (long i = 0; i < k; i++) { const int a = fill[rv[i]]++; cidx[a] = rd[i]; cw[a] = rs[i]; }
+    free(tp); free(tr); free(tw); free(mp); free(mem); free(fill); free(tm); free(sm); free(tl); free(sl); free(t); free(sv);
+    free(rd); free(rv); free(rs);
+    return k;
 }
 
 // A heap of moves by dE (lazy: an entry whose version is not its variable's is stale).
