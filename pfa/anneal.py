@@ -754,6 +754,9 @@ _lib.pfa_mip01_bound.restype = ctypes.c_double
 _lib.pfa_mip01_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_mip01_info.restype = ctypes.c_int
 _lib.pfa_mip01_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_pbw_run.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _u8, _i64, ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64,
+                             ctypes.c_double, _u8, _f64]   # 0-1 programs as clauses: NuPBO's search (pbw.c)
+_lib.pfa_pbw_run.restype = ctypes.c_int
 _lib.pfa_from_one_hot.argtypes = [
     _f64_2d,  # one-hot couplings over all slots
     _f64,  # one-hot fields
@@ -12321,6 +12324,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     With BINARY_COVER a program whose every row is ">=" 1 over unit coefficients (">=" 0 or less: always met; a row of -1s
     under "<=" read negated), integer costs, is set covering: variables of cost at most 0 at 1 and their rows met, the rest
     solved by setcover() (books "path" "cover"; no bound).
+    An independent set (every variable 0-1, every row x_u + x_v <= 1 or its negation, every cost one negative value or 0)
+    whose conflict graph's complement has at most CLIQUE_DENSE edges is solved by kplex() at k = 1 on that complement, a
+    maximum clique of it (books "path" "clique"; no bound).
     With BINARY_PARITY a program of parity rows (every row "=" over integers, one term +-2 times a slack: a variable outside 0-1
     of cost 0 in no other row; the rest on 0-1 variables) is solved exactly: its rows mod 2 by Gauss-Jordan elimination, every
     point of a solution space of dimension at most BINARY_PARITY tried, the cheapest whose slacks are in their bounds kept
@@ -12366,6 +12372,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     (a variable with its switch), moved together; on a feasible point an objective variable may move with them too.
     With BINARY_EXCHANGE, there, where the lifts find nothing on a feasible point, an objective variable may move to its cheaper
     value that breaks one row together with a variable of that row moved to repair it, when every row of the two holds.
+    A 0-1 program off packing and assignment structure, of integer coefficients, right-hand sides and costs, that the LP
+    tree does not run on (at most BINARY_TREE variables, no fewer rows than variables, or a root LP its probe leaves
+    unsolved) is searched by NuPBO's search in place of Local-MIP's (pbw.c, an import: the rows as pseudo-Boolean
+    clauses, every variable's score kept as moves apply, clause weights; one search, no lanes; books "path" "clauses",
+    "steps", "work" in literals touched).
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
     seed and the budget; cpu_limit > 0 also ends it after that many seconds of process CPU, counted from the call and read inside the kernel's slices. The dives run between a tenth and a half of the run (num_steps, or cpu_limit's CPU when it ends the run first): the first at the first descent's end
     past a tenth, none past half, each one's subgradients fitted to the room left to half. seed: 0 to 2^32 - 1.
@@ -12423,6 +12434,21 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         problem.check(x)
         cost = problem.cost @ x
         return int(cost), x, None
+    ind = problem.independent()
+    if ind is not None:   # an independent set: a maximum clique of the complement by kplex() at k = 1
+        w, on, e = ind
+        x = np.zeros(problem.n, dtype=np.int64)
+        x[on[0]] = 1
+        b = {}
+        if len(e):
+            _, y = kplex(e, 1, vertices=len(on), num_steps=max(1, int(num_steps * KPLEX_UNIT / BINARY_UNIT)), seed=seed,
+                         cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0, books=b)
+            x[on] = y
+        if books is not None:
+            books.update(path="clique", work=int(b.get("spent", 0) * BINARY_UNIT / KPLEX_UNIT))   # no walk when the reductions settle it
+        problem.check(x)
+        cost = problem.cost @ x
+        return (int(cost) if w == np.floor(w) else float(cost)), x, None
     tree = None
     if BINARY_TREE and problem.binary and problem.Q is None and problem.n <= BINARY_TREE:
         done, tree, work = problem.tree(int(BINARY_TREE_SHARE * num_steps), t0 + BINARY_TREE_SHARE * cpu_limit if cpu_limit > 0 else 0.0)
@@ -12473,10 +12499,15 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     if rins and lp[0] is not None and BINARY_PROBE > 0:
         probe = (lp[0], BINARY_PROBE * num_steps if cpu_limit == 0 else 0,
                  time.process_time() - t0 + BINARY_PROBE * cpu_limit if cpu_limit > 0 else 0)
-    cost, x, bound, info = problem.run(int((1 - rins) * num_steps) if cpu_limit == 0 else int(num_steps), seed, target, cpu_limit, t0,
-                                       (1 - rins) * cpu_limit, probe)
+    pb = problem.clauses() if lp is None and problem.binary and not problem.packing and not problem.scope and problem.m else None
+    if pb is not None:   # a 0-1 program the LP pipeline does not take: NuPBO's search over its clauses
+        cost, x, info = problem.pbw(pb, num_steps, seed, t0 + cpu_limit if cpu_limit > 0 else 0.0, target)
+        bound = None
+    else:
+        cost, x, bound, info = problem.run(int((1 - rins) * num_steps) if cpu_limit == 0 else int(num_steps), seed, target, cpu_limit, t0,
+                                           (1 - rins) * cpu_limit, probe)
     if books is not None:
-        books.update(info, path="assignment" if problem.scope else "general")
+        books.update(info, path="assignment" if problem.scope else "clauses" if pb is not None else "general")
     if lp is not None and lp[0] is not None and (cost is None or lp[0] < cost):
         cost, x = lp[0], lp[1]
     if rins and cost is not None:   # rounds of the tree below the best with a share of the integers it shares with the root LP fixed
@@ -12692,6 +12723,72 @@ class _Binary:
         met = np.bincount(row, weights=x[self.rc], minlength=self.m) > 0
         free = (x == 0) & ~fixed
         return x, [r[free[r]] for r in (self.rc[self.rb[r]:self.rb[r + 1]] for r in np.flatnonzero((rhs > 0) & ~met))]
+
+    def clauses(self):
+        """the program as NuPBO's clauses (opb2wecnf's): each ">=" row, each "<=" row negated, an "=" row as both, as
+        sum w l >= d over literals of positive weights (a negative coefficient a on x read as |a| on not x, d raised by
+        |a|), rows of d <= 0 dropped, each row's literals heaviest first; then one unit soft clause per variable of
+        nonzero cost (x for a negative cost, not x for a positive one, weight |cost|). Returns (nh, cb, cv, cw, cs, deg),
+        or None when a coefficient, right-hand side or cost is not an integer or the program has a Q."""
+        if self.Q is not None or np.any(self.rv != np.floor(self.rv)) or np.any(self.rhs != np.floor(self.rhs)) \
+                or np.any(self.cost != np.floor(self.cost)):
+            return None
+        row = np.repeat(np.arange(self.m), np.diff(self.rb))
+        ids, a, terms = [], [], []
+        for keep, sg in ((self.sense != 0, 1.0), (self.sense != 1, -1.0)):   # ">=" and "=" as they are, "<=" and "=" negated
+            t = keep[row]
+            ids.append(row[t] + (0 if sg > 0 else self.m)); a.append(sg * self.rv[t]); terms.append(self.rc[t])
+        ids, a, terms = np.concatenate(ids), np.concatenate(a), np.concatenate(terms)
+        deg = np.concatenate([self.rhs, -self.rhs]) + np.bincount(ids, weights=np.maximum(-a, 0), minlength=2 * self.m)
+        live = np.concatenate([self.sense != 0, self.sense != 1]) & (deg > 0)
+        t = live[ids]
+        ids, a, terms = ids[t], a[t], terms[t]
+        o = np.lexsort((-np.abs(a), ids))
+        ids, a, terms = ids[o], a[o], terms[o]
+        kept = np.flatnonzero(live)
+        nh = len(kept)
+        sv = np.flatnonzero(self.cost != 0)
+        cb = np.concatenate([[0], np.cumsum(np.bincount(np.searchsorted(kept, ids), minlength=nh)), len(ids) + np.arange(1, len(sv) + 1)])
+        return (nh, cb.astype(np.int32), np.concatenate([terms, sv]).astype(np.int32), np.concatenate([np.abs(a), np.abs(self.cost[sv])]).astype(np.int64),
+                np.concatenate([a > 0, self.cost[sv] < 0]).astype(np.uint8), np.concatenate([deg[kept], np.ones(len(sv))]).astype(np.int64))
+
+    def pbw(self, pb, num_steps, seed, cpu_end, target=None):
+        """NuPBO's search (pbw.c) over the clauses pb (clauses()) until num_steps of counted work, the process CPU reads
+        cpu_end (0: none) or the cost reaches target (None: the least the costs allow): (cost, x, books), cost and x None
+        when no point was found"""
+        nh, cb, cv, cw, cs, deg = pb
+        best, out = np.zeros(self.n, dtype=np.uint8), np.zeros(3)
+        stop = 0 if target is None else max(0, int(target) - int(self.cost[self.cost < 0].sum()))   # the soft weight unmet at target
+        found = _lib.pfa_pbw_run(self.n, len(cb) - 1, nh, cb, cv, cw, cs, deg, stop, int(seed), int(min(num_steps, 2**63)), cpu_end, best, out)
+        info = dict(steps=int(out[0]), work=int(out[1]), lanes=1, over=bool(found and out[2] <= stop))
+        if not found:
+            return None, None, info
+        x = best.astype(np.int64)
+        self.check(x)
+        return int(self.cost @ x), x, info
+
+    def independent(self):
+        """independent set: every variable 0-1, no Q, every row x_u + x_v <= 1 (or its negation), every cost one negative
+        value or 0. Returns (cost, on, edges): that value, the variables of that cost, and the edges of the complement of
+        the rows' graph on them (on's positions; a maximum clique of it is the optimum), when the complement has at most
+        CLIQUE_DENSE edges; else None."""
+        if not (self.binary and self.Q is None and self.m and np.all(np.diff(self.rb) == 2) and np.all(self.cost <= 0)):
+            return None
+        neg = self.sense == 1
+        if not (np.all(self.sense != 2) and np.all(np.where(neg, -self.rhs, self.rhs) == 1)
+                and np.all(self.rv == np.repeat(np.where(neg, -1.0, 1.0), 2))):
+            return None
+        on = np.flatnonzero(self.cost < 0)
+        if len(on) < 2 or np.any(self.cost[on] != self.cost[on[0]]) or len(on) * (len(on) - 1) // 2 - self.m > CLIQUE_DENSE:
+            return None
+        at = np.full(self.n, -1); at[on] = np.arange(len(on))
+        u, v = at[self.rc[0::2]], at[self.rc[1::2]]
+        A = np.zeros((len(on), len(on)), dtype=bool)
+        A[u[(u >= 0) & (v >= 0)], v[(u >= 0) & (v >= 0)]] = True
+        A |= A.T
+        np.fill_diagonal(A, True)
+        cu, cv = np.nonzero(np.triu(~A, 1))
+        return float(self.cost[on[0]]), on, np.stack([cu, cv], 1)
 
     def _assignment(self):
         """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1

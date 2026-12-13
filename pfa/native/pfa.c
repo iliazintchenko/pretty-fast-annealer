@@ -307,6 +307,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "cflp.c"
 #include "steiner.c"
 #include "mip01.c"
+#include "pbw.c"
 #include "tree01.c"
 #include "mipt.c"
 #include "ipm.c"

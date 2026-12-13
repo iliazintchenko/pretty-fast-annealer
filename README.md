@@ -464,10 +464,11 @@ scores its exact change; on packing structure a tabu walk over flips and swaps r
 walk restarts from the best after a stall fitted to its last descent, three objective variables first made one unit
 cheaper (`BINARY_STALL`, `BINARY_KICKS`). A program of parity rows (each "=" with one slack of coefficient ±2 in no
 other row, the rest 0-1 terms) is solved exactly by elimination mod 2 (`BINARY_PARITY`); a cover whose variables are
-0-1 or fixed by their bounds goes to `setcover()` like any other. A 0-1 program of at most `BINARY_TREE` variables is
-first searched depth first with bound propagation (`tree01.c`: a row's activity range fixes each free variable it
-allows one value, the objective a row below the best) for `BINARY_TREE_SHARE` of the run; exhausted, it ends the run
-with its optimum, else the walk follows and the better point is returned.
+0-1 or fixed by their bounds goes to `setcover()` like any other, and an independent set (every row x_u + x_v <= 1,
+one negative cost) to `kplex()` at k = 1 on its conflict graph's complement. A 0-1 program of at most `BINARY_TREE`
+variables is first searched depth first with bound propagation (`tree01.c`: a row's activity range fixes each free
+variable it allows one value, the objective a row below the best) for `BINARY_TREE_SHARE` of the run; exhausted, it
+ends the run with its optimum, else the walk follows and the better point is returned.
 A program off assignment structure (no `Q`; a 0-1 program off packing structure only past `BINARY_TREE` variables
 and with fewer rows m than variables n: a basic point of its LP has at most m of the n fractional; on more rows the
 root can be fractional throughout and the walk keeps the run; and only once its root LP solves within
@@ -506,7 +507,11 @@ lifted by Gu, Nemhauser and Savelsbergh's superadditive function, and implied-bo
 binary at 0 and 1 through the rows' propagation, imports of method, until ten rounds in a row leave its bound where it
 was: each round the hundred of most efficacy, at most five of them dense (over half the variables, as Gomory cuts of
 large programs are), the cuts slack at the LP's point dropped, all of them unless they close a tenth of the gap to the
-best.
+best. A 0-1 program off packing and assignment structure with integer data that the LP tree does not run on (at most
+`BINARY_TREE` variables, no fewer rows than variables, or a root its probe leaves unsolved) is searched by NuPBO's
+search in place of Local-MIP's (`pbw.c`, an import: Chu, Cai, Luo, Lei and Peng's, the rows as pseudo-Boolean
+clauses, every variable's score kept as moves apply, a move from the positive scores by best-from-multiple-selection,
+clause weights raised where stuck, the objective's from zero).
 
 ### Facility location
 

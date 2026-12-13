@@ -300,7 +300,7 @@ pfa.binary_program(c, rows, num_steps=50_000_000, seed=4, books=bk)
 assert len(bk["dives"]) >= 1 and bk["path"] == "assignment"
 print(f"state: a run after the others equal to a fresh process's (cost {here[0]}, {d1} dives); the threads' runs dived ({len(bk['dives'])})")
 
-# nothing feasible: (None, None, None); the tree proves it at once, without it the LP tree, without both the walk spends the budget
+# nothing feasible: (None, None, None); the tree proves it at once, without it the LP tree, without both NuPBO's search spends the budget
 bk, bk1, bk0 = {}, {}, {}
 rows = [([0, 1], [1, 1], "=", 1), ([0, 1], [1, 1], ">=", 2)]
 r = pfa.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk1)
@@ -311,7 +311,7 @@ anneal.BINARY_LPTREE = 0.0
 r = pfa.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk)
 anneal.BINARY_TREE, anneal.BINARY_LPTREE = 256, 0.05
 assert r0 == (None, None, None) and bk0["path"] == "lptree" and bk0["lproot"]["exhausted"]
-assert r == (None, None, None) and bk["work"] >= 2_000_000 and bk["path"] == "general"
+assert r == (None, None, None) and bk["work"] >= 2_000_000 and bk["path"] == "clauses"
 pool = [[0, 1], [1, 2], [0, 2, 3], [1, 3]]   # elements 0-3: no exact cover
 part = [([j for j, s_ in enumerate(pool) if i in s_], [1] * sum(i in s_ for s_ in pool), "=", 1) for i in range(4)]
 bk2 = {}
@@ -323,8 +323,29 @@ bk3 = {}
 r3 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=bk3)
 anneal.SETPART_TREE = 1
 assert r3 == (None, None, None) and not bk3["proven"] and bk3["work"] >= 2_000_000 and bk3["path"] == "partition"
-print(f"nothing feasible: (None, None, None), proven by the depth-first tree in {bk1['work']} counts, without it by the LP tree's root probe, the walk's work spent without both, {bk['work']}; a pool with no exact cover proven by the tree "
+print(f"nothing feasible: (None, None, None), proven by the depth-first tree in {bk1['work']} counts, without it by the LP tree's root probe, NuPBO's search's work spent without both, {bk['work']}; a pool with no exact cover proven by the tree "
       f"in {bk2['work']} counts, {bk3['work']} without it")
+
+# an independent set (x_u + x_v <= 1 rows, one negative cost, a variable of cost 0) goes to kplex() on the complement;
+# a 0-1 program of more rows than variables, past the tree, to NuPBO's search: each the optimum by brute force
+for t in range(10):
+    g = np.random.default_rng(200 + t); n = 14
+    E = [(u, v) for u in range(n) for v in range(u + 1, n) if g.random() < 0.3]
+    R = [([u, v], [1, 1], "<=", 1) if k % 2 else ([u, v], [-1, -1], ">=", -1) for k, (u, v) in enumerate(E)]
+    C = np.full(n, -3); C[t % n] = 0
+    bk = {}
+    k, xx, _ = pfa.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
+    opt = min(C @ y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y))
+    assert bk["path"] == "clique" and k == opt and feasible(C, R, xx) == k, (t, k, opt)
+    R = [(sorted(g.choice(n, 4, replace=False).tolist()), g.choice([-5, -3, -1, 1, 2, 4, 7], 4).tolist(), ">=<="[2 * (k % 2):2 * (k % 2) + 2], int(g.integers(-2, 6)))
+         for k in range(n + 2)]
+    C = g.integers(-6, 9, n)
+    opt = min((C @ y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y)), default=None)
+    anneal.BINARY_TREE = 0
+    k, xx, _ = pfa.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
+    anneal.BINARY_TREE = 256
+    assert bk["path"] == "clauses" and k == opt and (k is None or feasible(C, R, xx) == k), (t, k, opt)
+print("independent sets by kplex() and 0-1 programs of more rows than variables by NuPBO's search: the optimum on 10 each")
 
 # small budgets: the dives fitted to the room left to half the run, so the run ends within 1 % of its budget (a step
 # ends past it); the cost at or below every feasible dive's point
