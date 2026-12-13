@@ -539,7 +539,8 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 // candidate of its own, then descends: only the customers of changed routes are tested again (the kernel's stamps),
 // SWAP* only on pairs with a changed route. Late acceptance over H penalised costs (strict: the history advances only
 // past a lower current cost, PyVRP's rule; an import); a rejected result's changed routes are put back. A feasible
-// result is offered to the pool. The penalties are the loop's (st), steered as there. md: depots (pfa_route_ls's).
+// result is offered to the pool. The penalties are the loop's (st), steered as there. md: depots (pfa_route_ls's), with
+// vehicle types (pfa_route_types, read at the open) priced by each route's capacity and fixed cost.
 typedef struct { LS S; int *pair, *mark, *save, *slen, *t, H, kmax, strict; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
 void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
                          const double *dist, const short *d16, int second, const double *tw, int H, int kmax, int strict, int md) {
@@ -558,7 +559,10 @@ void pfa_route_ils_close(void *h) {
 }
 static double ils_cost(const LS *S, double *ex, double *wp) {
     double L = 0.0, X = 0.0, W = 0.0;
-    for (int r = 0; r < S->m; r++) { L += S->R[r].dist; X += S->R[r].load > S->Q ? S->R[r].load - S->Q : 0; W += S->R[r].warp; }
+    for (int r = 0; r < S->m; r++) {   // with vehicle types each route's capacity, and its fixed cost while it serves
+        const int q = S->rq ? S->rq[r] : S->Q;
+        L += S->rq && S->R[r].len ? S->R[r].dist + S->rf[r] : S->R[r].dist; X += S->R[r].load > q ? S->R[r].load - q : 0; W += S->R[r].warp;
+    }
 #ifdef ROUTE_CC
     *ex = X; *wp = 0.0;   // the cumulative cost (mu 1)
     return W + S->lambda * X;
@@ -635,7 +639,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         if (ex == 0 && wp == 0) {
             int q = 0;
             double len = 0.0;
-            for (int r = 0; r < m; r++) { I->t[q++] = nc + r; for (int i = 0; i < S->R[r].len; i++) I->t[q++] = S->R[r].seq[i] - 1; len += S->R[r].dist; }
+            for (int r = 0; r < m; r++) { I->t[q++] = nc + r; for (int i = 0; i < S->R[r].len; i++) I->t[q++] = S->R[r].seq[i] - 1; len += S->rq && S->R[r].len ? S->R[r].dist + S->rf[r] : S->R[r].dist; }
 #ifdef ROUTE_CC
             for (int r = 0; r < m; r++) len += S->R[r].warp;
 #endif

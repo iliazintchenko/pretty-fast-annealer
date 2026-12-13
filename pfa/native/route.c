@@ -75,6 +75,8 @@ typedef struct {
                            // skips route pairs whose sectors do not overlap (Vidal's circle sectors; an import)
     const int *dd, *dk;    // depot capacities (with types), or NULL: per route its depot, per depot its capacity
     int *dl;               // and per depot the load of its routes, kept by ls_update
+    int *ecl, *emk, etk;   // with depots: per route the first route of its class (one depot place, one type: its empty
+                           // routes test alike); per class the scan that last tried one, and the scans' count
 } LS;
 // vehicle types, set by pfa_route_types() for the next calls (with depots): per copy its capacity, fixed cost and cost per
 // unit of length (NULL: 1), or NULL
@@ -759,8 +761,8 @@ static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
                 if (!moved && S->pass) {   // one empty route, as the depot candidate (any empty route tests the same)
                     const int ru = S->rof[u];
                     if (!(S->ort[u] == ru && S->eck[u] >= S->R[ru].stamp))
-                        for (int r = 0; r < S->m; r++) if (S->R[r].len == 0) {   // with depots: the first empty route of each depot
-                            if (S->md) { int seen = 0; for (int q = 0; q < r && !seen; q++) seen = S->R[q].len == 0 && (!S->rq || (S->rq[q] == S->rq[r] && S->rf[q] == S->rf[r] && (!S->ra || S->ra[q] == S->ra[r]))) && ls_samedep(S, &S->R[q], &S->R[r]); if (seen) continue; }
+                        for (int r = 0, t = ++S->etk; r < S->m; r++) if (S->R[r].len == 0) {   // with depots: the first empty route of each class
+                            if (S->md) { if (S->emk[S->ecl[r]] == t) continue; S->emk[S->ecl[r]] = t; }
                             S->eck[u] = S->clock;
                             if (ls_try(S, u, r, -1)) { moved = 1; break; }
                             if (!S->md) break;
@@ -831,6 +833,12 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     S->buf = malloc(sizeof(int) * 2 * (nc + 1));
     S->dck = calloc((size_t)nc * K, sizeof(int)); S->drt = malloc(sizeof(int) * nc * K);
     S->ock = calloc(nc + 1, sizeof(int)); S->ort = malloc(sizeof(int) * (nc + 1)); S->eck = calloc(nc + 1, sizeof(int));
+    S->ecl = md ? malloc(sizeof(int) * m) : NULL; S->emk = md ? calloc(m, sizeof(int)) : NULL; S->etk = 0;
+    for (int r = 0; md && r < m; r++) {
+        int q = 0;
+        while (q < r && !((!S->rq || (S->rq[q] == S->rq[r] && S->rf[q] == S->rf[r] && (!S->ra || S->ra[q] == S->ra[r]))) && ls_samedep(S, &S->R[q], &S->R[r]))) q++;
+        S->ecl[r] = q < r ? S->ecl[q] : r;
+    }
     const long nim = (long)(nc + 1) * m;   // the insertion cache, up to 2^22 entries
     S->ick = nim <= (1L << 22) ? calloc(nim, sizeof(int)) : NULL;
     S->ins = S->ick ? malloc(sizeof(Ins3) * nim) : NULL;
@@ -839,7 +847,7 @@ static void ls_close(LS *S) {
     free(S->m ? S->R[0].fw : NULL); free(S->ori); free(S->m ? S->R[0].dc : NULL);
     free((void *)S->x); free((void *)S->y); free((void *)S->dem); free((void *)S->nn); free(S->m ? S->R[0].seq : NULL); free(S->m ? S->R[0].e : NULL); free(S->R);
     free(S->sw); free(S->ang); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
-    free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins); free(S->dl);
+    free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins); free(S->dl); free(S->ecl); free(S->emk);
 }
 
 // From the cycle with depot copies (customers 0 .. nc - 1, copies nc .. nc + m - 1) to routes, the descent, and back.
