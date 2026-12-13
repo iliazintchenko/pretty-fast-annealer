@@ -28,7 +28,8 @@
 // outside contracted); before its first kick a walk may build trees anew (the shortest-path construction under
 // noise from a random prized root, then the descent), its best kept; the polish of a final tree alternates the descent
 // with the hub pass (a tree path re-routed through an outside vertex that carries the prized subtree hanging from it,
-// the subtree of most prize less weight in its shortest-path tree over the vertices outside).
+// the subtree of most prize less weight in its shortest-path tree over the vertices outside); the plateau walk is a
+// tabu search over single vertices added or dropped, each set priced by its minimum spanning tree.
 // The work clock counts heap operations and edges scanned.
 #include <math.h>
 #include <stdint.h>
@@ -78,6 +79,8 @@ typedef struct {
     int *kvst, *kvl, kvn;                     // and each tree vertex's part, kept for the elimination kvn (kvst[v] == kvn)
     double *hd[2], *hval, *hw; int *hp[2], *hs[2], *hvs, *hord, *hpr, hgen;   // with prizes, the hub pass: its sides' searches, the hangs
     uint8_t *hsave;
+    struct StP *pw;   // with prizes, the plateau walk's state (made on its first call)
+    double cend;      // the polish's end in process CPU (0: none)
 } StW;
 
 #define ST_LARGE 100000   // a large tree: its rebuild costs more counted work (about 1 ms)
@@ -764,13 +767,14 @@ static inline int st_hkey(StW *W, int i) { return st_key(W, i) || W->pz[W->vl[i]
 // dA(v) + dB(v) + 2 p(v) - hang(v) below c (a path from each side to v, v's prize counted once, the hang's other
 // vertices with it): the path re-routed through a new Steiner node that carries the prized subtree hanging from it.
 // Made when the tree rebuilt is lower, else undone; 1 if made.
+static inline int st_late(StW *W) { return W->cend > 0 && cpu_now() >= W->cend; }
 static int st_hub(StW *W) {
     if (W->stale) st_rebuild(W);
     int k = W->k, nc = 0, *bl = W->lst2;
     for (int i = 0; i < k; i++) if (W->par[i] >= 0 && st_hkey(W, i)) bl[nc++] = W->vl[i];
     if (++W->hgen == 0x7fffffff) { memset(W->hvs, 0, sizeof(int) * W->n); W->hgen = 1; }
     W->work += k;
-    for (int q0 = 0; q0 < nc && !st_over(W); q0++) {
+    for (int q0 = 0; q0 < nc && !st_over(W) && !st_late(W); q0++) {
         int b = W->loc[bl[q0]], j = b, ni = 0;
         double c = W->wt[W->pe[j]]; j = W->par[j];
         while (!st_hkey(W, j)) { W->cand[ni++] = j; c += W->wt[W->pe[j]]; j = W->par[j]; }
@@ -800,6 +804,228 @@ static int st_hub(StW *W) {
         memcpy(W->in, W->hsave, W->n); W->root = r0; st_rebuild(W);
     }
     return 0;
+}
+
+
+// The plateau walk's state: each vertex's tabu end (in moves) and tree neighbours; the candidates (the tree's vertices
+// and the outside vertices with a tree neighbour) and each one's place; the edges among the tree's vertices by rank
+// (true weight, then index); the tree's binary lifting (2^j-th ancestor, heaviest edge up to it); an add's scratch.
+typedef struct StP {
+    long *tabu; int *nb, *cv, *cpos, nc, *rank, *ie, *ie2, ni, L, *up, *dep, *vx, *vy, *vi, *vf, *vu, *vv, *vo;
+    double *mx, *vw, wmax;   // wmax: the tree's heaviest edge
+} StP;
+
+#define ST_TENURE 10   // the plateau walk: a vertex moved stays put for ST_TENURE to 2 ST_TENURE - 1 moves
+
+static int st_pw_cmp(const void *a, const void *b) {
+    const double *x = a, *y = b; return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1];
+}
+// a[0 .. n) by key[a[i]]: insertion below 16, else heap sort (one copy per key type)
+#define ST_PW_SORT(name, T) \
+static void name(int *a, int n, const T *key) { \
+    if (n < 16) { for (int i = 1; i < n; i++) { int z = a[i], b = i - 1; T x = key[z]; while (b >= 0 && key[a[b]] > x) { a[b + 1] = a[b]; b--; } a[b + 1] = z; } return; } \
+    for (int i = n / 2 - 1; i >= 0; i--) { int r = i; while (1) { int c = 2 * r + 1; if (c >= n) break; if (c + 1 < n && key[a[c + 1]] > key[a[c]]) c++; if (key[a[c]] <= key[a[r]]) break; int t = a[c]; a[c] = a[r]; a[r] = t; r = c; } } \
+    for (int e = n - 1; e > 0; e--) { int t = a[0]; a[0] = a[e]; a[e] = t; int r = 0; while (1) { int c = 2 * r + 1; if (c >= e) break; if (c + 1 < e && key[a[c + 1]] > key[a[c]]) c++; if (key[a[c]] <= key[a[r]]) break; t = a[c]; a[c] = a[r]; a[r] = t; r = c; } } \
+}
+ST_PW_SORT(st_pw_sorti, int)
+ST_PW_SORT(st_pw_sortd, double)
+static inline int st_anc(StW *W, int a, int b) { return W->tin[a] <= W->tin[b] && W->tin[b] <= W->tout[a]; }
+static int st_lca(StW *W, StP *P, int a, int b) {
+    if (st_anc(W, a, b)) return a;
+    if (st_anc(W, b, a)) return b;
+    for (int j = P->L - 1; j >= 0; j--) { int c = P->up[j * W->k + a]; if (!st_anc(W, c, b)) a = c; }
+    return P->up[a];
+}
+// the heaviest edge on the tree path from local vertex x up s levels
+static double st_upmax(StW *W, StP *P, int x, int s) {
+    double m = 0;
+    for (int j = 0; s; j++, s >>= 1) if (s & 1) { if (P->mx[j * W->k + x] > m) m = P->mx[j * W->k + x]; x = P->up[j * W->k + x]; }
+    return m;
+}
+static void st_pw_cand(StP *P, int v, int on) {   // v into or out of the candidates
+    if (on && P->cpos[v] < 0) { P->cpos[v] = P->nc; P->cv[P->nc++] = v; }
+    else if (!on && P->cpos[v] >= 0) { int q = P->cpos[v], z = P->cv[--P->nc]; P->cv[q] = z; P->cpos[z] = q; P->cpos[v] = -1; }
+}
+// The tree of the state: Kruskal over its edges by rank (the state is joined), framed from its first vertex, lifted.
+static void st_pw_tree(StW *W, StP *P) {
+    int k = W->k, *uf = W->uf; W->nte = 0;
+    for (int i = 0; i < k; i++) uf[i] = i;
+    for (int p = 0; p < P->ni && W->nte < k - 1; p++) {
+        int e = P->ie[p], x = uf_find(uf, W->loc[W->eu[e]]), y = uf_find(uf, W->loc[W->ev[e]]);
+        if (x != y) { uf[x] = y; W->te[W->nte++] = e; }
+    }
+    if (W->nte != k - 1) abort();
+    W->work += (uint64_t)P->ni + k;
+    st_frame(W, W->vl[0]);
+    int L = 1; while ((1 << L) < k) L++;
+    P->L = L;
+    P->wmax = 0;
+    for (int p = 0; p < k; p++) {
+        int i = W->pre[p], q = W->par[i];
+        if (q >= 0 && W->w[W->pe[i]] > P->wmax) P->wmax = W->w[W->pe[i]];
+        P->dep[i] = q < 0 ? 0 : P->dep[q] + 1; P->up[i] = q < 0 ? i : q; P->mx[i] = q < 0 ? 0 : W->w[W->pe[i]];
+    }
+    for (int j = 1; j < L; j++)
+        for (int i = 0; i < k; i++) {
+            int h = P->up[(j - 1) * k + i]; double a = P->mx[(j - 1) * k + i], b = P->mx[(j - 1) * k + h];
+            P->up[j * k + i] = P->up[(j - 1) * k + h]; P->mx[j * k + i] = a > b ? a : b;
+        }
+    W->work += (uint64_t)k * L;
+}
+// The price of dropping tree vertex i: its parts (children's subtrees, the rest) joined again by the lightest edges
+// among the tree's other vertices, less its tree edges, plus its prize; INFINITY when they cannot be joined or above lim.
+static double st_pw_drop(StW *W, StP *P, int i, double lim) {
+    int v = W->vl[i], t = st_tdeg(W, i), nch = 0, *ch = P->vx, *uf = P->vi;
+    double out = 0;
+    for (int a = W->toff[i]; a < W->toff[i + 1]; a++) { out += W->w[W->ted[a]]; if (W->tnb[a] != W->par[i]) ch[nch++] = W->tnb[a]; }
+    if (t == 1) return W->pz[v] - out;
+    for (int a = 1; a < nch; a++) { int x = ch[a], b = a - 1; while (b >= 0 && W->tin[ch[b]] > W->tin[x]) { ch[b + 1] = ch[b]; b--; } ch[b + 1] = x; }
+    for (int a = 0; a < t; a++) uf[a] = a;
+    double top = out - W->pz[v] + lim, c = 0; int joined = 0, p = 0, lo = W->tin[i], hi = W->tout[i];
+    for (; p < P->ni && joined < t - 1 && c <= top; p++) {
+        int e = P->ie[p], x = W->loc[W->eu[e]], y = W->loc[W->ev[e]], px = nch, py = nch;
+        if (x == i || y == i) continue;
+        int tx = W->tin[x], ty = W->tin[y];
+        if (tx >= lo && tx <= hi) { px = 0; while (px + 1 < nch && W->tin[ch[px + 1]] <= tx) px++; }
+        if (ty >= lo && ty <= hi) { py = 0; while (py + 1 < nch && W->tin[ch[py + 1]] <= ty) py++; }
+        if (px == py) continue;
+        px = uf_find(uf, px); py = uf_find(uf, py);
+        if (px == py) continue;
+        uf[px] = py; c += W->w[e]; joined++;
+    }
+    W->work += (uint64_t)p + t;
+    return joined == t - 1 && c <= top ? c - out + W->pz[v] : INFINITY;
+}
+// The price of adding outside vertex u: the spanning tree of the tree and u's edges into it, less the tree's, less u's
+// prize; on the virtual tree of u's tree neighbours (them and their consecutive common ancestors, each virtual edge
+// the heaviest of its tree path), Kruskal over its edges and u's.
+static double st_pw_add(StW *W, StP *P, int u, double lim) {
+    int d = 0, *y = P->vx, *x = P->vy, *ix = P->vi, *eu = P->vu, *ev = P->vv, *o = P->vo; double *ew = P->vw, cmin = INFINITY, sv = 0;
+    for (int a = W->off[u]; a < W->off[u + 1]; a++) if (W->in[W->to[a]]) {
+        double c = W->wa[a]; y[d] = W->loc[W->to[a]]; ew[d++] = c;
+        if (c < cmin) cmin = c;
+        if (c < P->wmax) sv += c - P->wmax;
+    }
+    W->work += W->off[u + 1] - W->off[u];
+    if (!d) return INFINITY;
+    if (d == 1) return ew[0] - W->pz[u];
+    // each edge of u's past its lightest saves at most the tree's heaviest edge less its own weight
+    if (cmin - W->pz[u] + sv - (cmin < P->wmax ? cmin - P->wmax : 0) > lim) return INFINITY;
+    int nx = 0;   // the virtual tree's vertices by preorder: u's tree neighbours and their consecutive common ancestors
+    for (int a = 0; a < d; a++) x[nx++] = y[a];
+    st_pw_sorti(x, nx, W->tin);
+    for (int a = 0; a + 1 < d; a++) x[nx++] = st_lca(W, P, x[a], x[a + 1]);
+    st_pw_sorti(x, nx, W->tin);
+    int m = 0, ne = 0, sp = 0, *stk = o; double vs = 0, c = 0;
+    for (int a = 0; a < nx; a++) if (!m || x[m - 1] != x[a]) x[m++] = x[a];
+    for (int a = 0; a < m; a++) ix[x[a]] = a;
+    for (int a = 0; a < m; a++) {   // virtual edges by a stack of ancestors
+        while (sp && !st_anc(W, x[stk[sp - 1]], x[a])) sp--;
+        if (sp) { int t = stk[sp - 1]; double h = st_upmax(W, P, x[a], P->dep[x[a]] - P->dep[x[t]]); eu[ne] = t; ev[ne] = a; ew[d + ne] = h; vs += h; ne++; }
+        stk[sp++] = a;
+    }
+    for (int a = 0; a < d; a++) { eu[ne + a] = m; ev[ne + a] = ix[y[a]]; }
+    // u's edges sit at ew[0 .. d), the virtual ones at ew[d .. d + ne): an order of all by weight
+    int nall = d + ne;
+    for (int a = 0; a < nall; a++) o[a] = a;
+    st_pw_sortd(o, nall, ew);
+    int *uf = P->vf, joined = 0;
+    for (int a = 0; a <= m; a++) uf[a] = a;
+    for (int a = 0; a < nall && joined < m; a++) {
+        int q = o[a], pu = q < d ? eu[ne + q] : eu[q - d], pv = q < d ? ev[ne + q] : ev[q - d];
+        int rx = uf_find(uf, pu), ry = uf_find(uf, pv);
+        if (rx == ry) continue;
+        uf[rx] = ry; c += ew[q]; joined++;
+    }
+    W->work += (uint64_t)nall * (P->L + 4);
+    return c - vs - W->pz[u];
+}
+
+// The plateau walk from the vertex set x (made on the first call; a joined set): its tree, the candidates, the edges.
+static void st_pw_new(StW *W, const uint8_t *x) {
+    int n = W->n, m = W->m, dmax = 1;
+    StP *P = calloc(1, sizeof *P); if (!P) abort();
+    W->pw = P;
+    for (int v = 0; v < n; v++) if (W->off[v + 1] - W->off[v] > dmax) dmax = W->off[v + 1] - W->off[v];
+    int lm = 1; while ((1 << lm) < n) lm++;
+    size_t N = (size_t)n + 1, M = (size_t)m + 1, D = 3 * (size_t)dmax + 3, LK = (size_t)lm * N;
+    P->tabu = calloc(N, sizeof(long)); P->nb = calloc(N, sizeof(int)); P->cv = malloc(sizeof(int) * N); P->cpos = malloc(sizeof(int) * N);
+    P->rank = malloc(sizeof(int) * M); P->ie = malloc(sizeof(int) * M); P->ie2 = malloc(sizeof(int) * M);
+    P->up = malloc(sizeof(int) * LK); P->mx = malloc(sizeof(double) * LK); P->dep = malloc(sizeof(int) * N); P->vi = malloc(sizeof(int) * N);
+    P->vx = malloc(sizeof(int) * D); P->vy = malloc(sizeof(int) * D); P->vf = malloc(sizeof(int) * D); P->vu = malloc(sizeof(int) * D);
+    P->vv = malloc(sizeof(int) * D); P->vo = malloc(sizeof(int) * D); P->vw = malloc(sizeof(double) * D);
+    double *ws = malloc(sizeof(double) * 2 * M);
+    if (!P->tabu || !P->nb || !P->cv || !P->cpos || !P->rank || !P->ie || !P->ie2 || !P->up || !P->mx || !P->dep || !P->vi
+        || !P->vx || !P->vy || !P->vf || !P->vu || !P->vv || !P->vo || !P->vw || !ws) abort();
+    for (int e = 0; e < m; e++) { ws[2 * e] = W->w[e]; ws[2 * e + 1] = e; }
+    qsort(ws, m, 2 * sizeof(double), st_pw_cmp);
+    for (int r = 0; r < m; r++) P->rank[(int)ws[2 * r + 1]] = r;
+    free(ws);
+    W->work += (uint64_t)m * 20;
+    st_true(W); W->k = 0;
+    for (int v = 0; v < n; v++) { W->in[v] = x[v]; P->cpos[v] = -1; if (x[v]) { W->loc[v] = W->k; W->vl[W->k++] = v; } }
+    for (int v = 0; v < n; v++) if (W->in[v]) for (int a = W->off[v]; a < W->off[v + 1]; a++) P->nb[W->to[a]]++;
+    for (int v = 0; v < n; v++) if (W->in[v] || P->nb[v]) st_pw_cand(P, v, 1);
+    for (int e = 0; e < m; e++) P->ie2[P->rank[e]] = e;   // the edges by rank; those among the tree's vertices kept
+    P->ni = 0;
+    for (int r = 0; r < m; r++) { int e = P->ie2[r]; if (W->in[W->eu[e]] && W->in[W->ev[e]]) P->ie[P->ni++] = e; }
+    W->work += 4 * (uint64_t)m + 2 * (uint64_t)W->off[n];
+    st_pw_tree(W, P);
+    W->bcost = W->cost; memcpy(W->bin, W->in, n); W->has = 1;
+}
+
+// Vertex v in or out of the state: the tree's list, its neighbours' counts and the candidates, the edges among the
+// tree's vertices (v's merged in by rank, or dropped), then the tree.
+static void st_pw_move(StW *W, StP *P, int v) {
+    int on = !W->in[v], ni = 0, d = 0, *es = P->vx;
+    W->in[v] = on;
+    if (on) { W->loc[v] = W->k; W->vl[W->k++] = v; }
+    else { int i = W->loc[v], z = W->vl[--W->k]; W->vl[i] = z; W->loc[z] = i; }
+    for (int a = W->off[v]; a < W->off[v + 1]; a++) {
+        int y = W->to[a]; P->nb[y] += on ? 1 : -1;
+        if (!W->in[y]) st_pw_cand(P, y, P->nb[y] > 0);
+        else if (on) {   // v's edges into the tree by rank
+            int e = W->eid[a], b = d++; while (b > 0 && P->rank[es[b - 1]] > P->rank[e]) { es[b] = es[b - 1]; b--; } es[b] = e;
+        }
+    }
+    st_pw_cand(P, v, on || P->nb[v] > 0);
+    if (on) {
+        for (int p = 0, q = 0; p < P->ni || q < d; )
+            P->ie2[ni++] = q >= d || (p < P->ni && P->rank[P->ie[p]] < P->rank[es[q]]) ? P->ie[p++] : es[q++];
+    } else {
+        for (int p = 0; p < P->ni; p++) { int e = P->ie[p]; if (W->eu[e] != v && W->ev[e] != v) P->ie2[ni++] = e; }
+    }
+    int *t = P->ie; P->ie = P->ie2; P->ie2 = t; P->ni = ni;
+    W->work += (uint64_t)(W->off[v + 1] - W->off[v]) + ni;
+    st_pw_tree(W, P);
+}
+
+// The plateau walk (with prizes) until the work clock's stop or cpu_end: single-vertex moves, the candidates read in a random
+// order, the first not rising taken (a vertex added, or dropped with the rest still joined, priced by the spanning tree
+// of the new set under the true weights less the prizes taken), else the least rising; a vertex moved is tabu for
+// ST_TENURE to 2 ST_TENURE - 1 moves unless its move goes below the walk's best.
+static void st_plateau(StW *W, double cpu_end) {
+    StP *P = W->pw; long *tabu = P->tabu;
+    while (!st_over(W) && !(cpu_end > 0 && cpu_now() >= cpu_end)) {
+        int k = W->k, bv = -1; long t = ++W->steps;
+        double c0 = W->cost, eps = st_eps(W->bcost), bd = INFINITY; int q = 0;
+        for (; q < P->nc; q++) {   // a random order, drawn as it is read
+            int j = q + rng_below(&W->rng, P->nc - q), v = P->cv[j];
+            P->cv[j] = P->cv[q]; P->cpos[P->cv[j]] = j; P->cv[q] = v; P->cpos[v] = q;
+            double lim = bd < INFINITY ? bd + eps : INFINITY;
+            double dv = W->in[v] ? (k > 1 ? st_pw_drop(W, P, W->loc[v], lim) : INFINITY) : st_pw_add(W, P, v, lim);
+            if (dv == INFINITY) continue;
+            int asp = c0 + dv < W->bcost - eps;
+            if (tabu[v] > t && !asp) continue;
+            if (asp || dv <= eps) { bv = v; break; }
+            if (dv < bd) { bd = dv; bv = v; }
+        }
+        W->work += q;
+        if (bv < 0) break;
+        tabu[bv] = t + ST_TENURE + rng_below(&W->rng, ST_TENURE);
+        st_pw_move(W, P, bv);
+        if (W->cost < W->bcost - eps) { W->bcost = W->cost; memcpy(W->bin, W->in, W->n); }
+    }
 }
 
 static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, const uint8_t *term, const double *pz,
@@ -866,6 +1092,13 @@ void pfa_steiner_free(StW *W) {
                  W->tot, W->kp, W->onj, W->wa, W->wan, W->kvst, W->kvl, W->usz, W->hd[0], W->hd[1], W->hp[0],
                  W->hp[1], W->hs[0], W->hs[1], W->hval, W->hw, W->hvs, W->hord, W->hpr, W->hsave};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
+    if (W->pw) {
+        StP *P = W->pw;
+        void *q[] = {P->tabu, P->nb, P->cv, P->cpos, P->rank, P->ie, P->ie2, P->up, P->mx, P->dep, P->vi, P->vx, P->vy, P->vf,
+                     P->vu, P->vv, P->vo, P->vw};
+        for (size_t i = 0; i < sizeof q / sizeof *q; i++) free(q[i]);
+        free(P);
+    }
     free(W);
 }
 
@@ -980,16 +1213,28 @@ double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
 }
 
 // The polish (with prizes): a vertex set's tree under the true weights, the descent, then the hub pass and the descent
-// again while it gains, for at most `left` work; returns the true cost of the state it ends in.
-double pfa_steiner_polish(StW *W, const uint8_t *x, long left) {
-    W->stop = W->work + (uint64_t)(left > 0 ? left : 1);
+// again while it gains, for at most `left` work and, the hub pass, until cpu_end (process CPU; 0: none); returns the
+// true cost of the state it ends in.
+double pfa_steiner_polish(StW *W, const uint8_t *x, long left, double cpu_end) {
+    W->stop = W->work + (uint64_t)(left > 0 ? left : 1); W->cend = cpu_end;
     W->phase = 0; st_clean(W);
     for (int v = 0; v < W->n; v++) W->in[v] = x[v] | W->term[v];
     st_tie(W); st_rebuild(W);
     st_descent_new(W); st_descend(W);
-    while (!st_over(W) && st_hub(W)) { st_descent_new(W); st_descend(W); }
+    while (!st_over(W) && !st_late(W) && st_hub(W)) { st_descent_new(W); st_descend(W); }
     if (W->stale) st_rebuild(W);
+    W->cend = 0;
     return st_true_cost(W);
+}
+
+// The plateau walk (with prizes) for `left` counted work or until cpu_end (process CPU; 0: none): from the vertex set
+// x on the first call, then on from where it stopped; returns the true cost of the lowest state seen (its spanning
+// tree, unpruned), kept as the walk's best.
+double pfa_steiner_plateau(StW *W, const uint8_t *x, long left, double cpu_end) {
+    if (!W->pw) st_pw_new(W, x);
+    W->stop = W->work + (uint64_t)(left > 0 ? left : 1);
+    st_plateau(W, cpu_end);
+    return W->bcost;
 }
 
 // The state now (after a fold or the polish) or the walk's best, as a 0/1 mask; returns its true cost.

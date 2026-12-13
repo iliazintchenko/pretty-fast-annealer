@@ -803,7 +803,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   kicks re-solve a ball of the best by a walk of their own, the tree outside contracted to one prized vertex per part;
   kicks, the fold and lanes as in steiner(). The run's best and the fold's elite are polished by the descent
   alternating with a hub pass (a tree path re-routed through an outside vertex carrying the prized subtree hanging
-  from it, strongly pruned in its shortest-path tree).
+  from it, strongly pruned in its shortest-path tree), then walked by a tabu search of single-vertex adds and drops
+  priced by the new set's spanning tree (STEINER_PLATEAU nominal seconds of work). With cpu_limit the run fits it:
+  the loop ends early by the polish's CPU and, once the run's best has stood half the CPU it took to reach it, by the
+  walk's (measured by a probe of the walk, at most STEINER_RESERVE of the limit); the polish and the walk end at it.
 - `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin. k
   bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack); at
   zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;

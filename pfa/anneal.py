@@ -658,7 +658,8 @@ _lib.pfa_steiner_reduce_pc.restype = _I
 del _a
 _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _V),   # n, m, u, v, w, terminal, seed, sigma
       ("free", [_V]), ("slice", [_V, _L, _I], _D),   # work, noise on the first state
-      ("fold", [_V, _u8, _u8, _L], _D), ("polish", [_V, _u8, _L], _D),   # a vertex set's polish for work
+      ("fold", [_V, _u8, _u8, _L], _D), ("polish", [_V, _u8, _L, _D], _D),   # a vertex set's polish for work, CPU end
+      ("plateau", [_V, _u8, _L, _D], _D),   # a vertex set's plateau walk for work or until a process CPU time
       ("state", [_V, _u8], _D), ("best", [_V, _u8], _D),
       ("mode", [_V, _I, _I, _I, _I, _D, _I]),   # local and region kicks in 1/1000, moves on (bits), ball, work per edge,
                                                 # trees built anew before the first kick
@@ -14042,6 +14043,13 @@ STEINER_RWORK = 1000           # the region kick's walk: counted work per edge o
 STEINER_BUILD = 32             # with prizes, the trees lane 0's walk builds before its first kick (TM under noise, descended)
 STEINER_POLISH = 1 / 16        # with prizes, the polish of the best and the elite (descent and hub pass): its work in
                                # all, a share of a nominal second or of num_steps if less
+STEINER_PLATEAU = 3            # with prizes, the plateau walk from the polished best: its work, in nominal seconds or
+                               # a share of num_steps if less (about a second of CPU)
+STEINER_RESERVE = 1 / 16       # with prizes and cpu_limit: the loop ends early by the CPU the plateau walk's work takes
+                               # (measured by a probe once this share of the limit is left), at most this share
+STEINER_PROBE_SHARE = 64       # the probe's work: the plateau walk's divided by this
+STEINER_STALL = 0.5            # the loop ends early only once the run's best has stood this share of the CPU it took
+                               # to reach it
 
 
 def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -14142,13 +14150,45 @@ def _one_tree(Ec, vs):   # the edges Ec over the vertices vs (sorted) form one c
     return connected_components(G, directed=False)[0] == 1
 
 
-def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, polish=0):
+def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, polish=0, plateau=0):
     """steiner()'s and pcstp()'s search on the reduced graph: walks and the fold in lanes under the loop; new(s) a
     walk's handle for seed s; lane 0's walk builds `build` trees anew before its first kick; the best, then the fold's
-    elite, polished for `polish` work in all (with prizes), the lowest kept. Returns the best's cost, its tree's edges
-    and vertex mask, the loop's books, the walks'."""
+    elite, polished for `polish` work in all (with prizes), the lowest kept; then the plateau walk from it for `plateau`
+    work, its lowest kept when lower. With polish and cpu_limit the whole run fits the limit: the loop ends early by
+    the longest of its last 16 pieces (it reads its end between pieces) and the polish's work at its own CPU per work
+    so far, and, once the run's best has stood STEINER_STALL of the CPU it took to reach it and at most
+    STEINER_RESERVE of the limit is left, by the walk's CPU too (measured by a probe: a handle of its own from the
+    elite's best for 1/STEINER_PROBE_SHARE of the walk's work; at most STEINER_RESERVE of the limit); the polish's hub
+    pass and the walk end at the limit, and neither starts past it.
+    Returns the best's cost, its tree's edges and vertex mask, the loop's books, the walks'."""
     hs, owns, elite = [], [], []
     rr = np.random.default_rng([int(seed), 7])
+    clock, fell = _clock(STEINER_UNIT, cpu_limit, t0), [t0]   # fell: the CPU at the run's best's last fall
+    if polish and cpu_limit > 0:   # the loop ends early by the CPU of what follows it: its longest of the last 16
+        first, need, gaps = [], [None], []   # pieces, the polish's work at its CPU per work, the walk's once it may cut
+
+        def end():
+            now, done = time.process_time(), sum(int(_lib.pfa_steiner_work(h)) for h in hs)
+            if first:
+                gaps.append(now - first[2]); del gaps[:-16]
+            else:
+                first.extend((now, done, now))
+            first[2] = now
+            rate = (now - first[0]) / (done - first[1]) if done > first[1] else 0.0
+            left = t0 + cpu_limit - now - max(gaps, default=0.0) - rate * polish
+            if left <= 0:
+                return True
+            if left > STEINER_RESERVE * cpu_limit or now - fell[0] < STEINER_STALL * (fell[0] - t0):
+                return False   # too early for the walk, or the loop's best still falls
+            if need[0] is None and elite:
+                hp, c0 = new(int(seed) + (1 << 40)), time.process_time()
+                _lib.pfa_steiner_plateau(hp, elite[0][1], max(1, int(plateau) // STEINER_PROBE_SHARE), 0.0)
+                need[0] = min(STEINER_RESERVE * cpu_limit,
+                              (time.process_time() - c0) / max(1, int(_lib.pfa_steiner_work(hp))) * plateau)
+                _lib.pfa_steiner_free(hp)
+                first[2] = time.process_time()
+            return need[0] is not None and left - (time.process_time() - now) <= need[0]
+        clock["end"] = end
 
     def handle(k):
         h = new(int(seed) + (int(k) << 32))
@@ -14175,6 +14215,7 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
                 owns[i] = b
                 s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_best(h, s); offer(b, s)
                 if b < e:
+                    fell[0] = time.process_time()
                     return b, s, work
             return e, x, work
 
@@ -14197,6 +14238,8 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
                 owns[i] = min(owns[i], b)
                 if b < be:
                     be, bx = b, s
+            if be < e:
+                fell[0] = time.process_time()
             return be, bx, int(_lib.pfa_steiner_work(h) - w0)
 
         return [_Move(go, cut=True, own=lambda: owns[i])]
@@ -14208,18 +14251,25 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
 
     info = {}
     try:
-        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=info, lanes=lane,
-                      **_clock(STEINER_UNIT, cpu_limit, t0))
-        left = int(polish)
+        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=info, lanes=lane, **clock)
+        left, stop = int(polish), t0 + cpu_limit if cpu_limit > 0 else 0.0
+        late = lambda: stop and time.process_time() >= stop
         for y in [x] + [s for _, s in elite if not np.array_equal(s, x)] if polish else []:
+            if late():
+                break
             w0 = _lib.pfa_steiner_work(hs[0])
-            b = _lib.pfa_steiner_polish(hs[0], y, left)
+            b = _lib.pfa_steiner_polish(hs[0], y, left, stop)
             left -= int(_lib.pfa_steiner_work(hs[0]) - w0)
             if b < e:
                 e, x = b, np.zeros(nn, dtype=np.uint8)
                 _lib.pfa_steiner_state(hs[0], x)
             if left <= 0:
                 break
+        if plateau and not late():   # the costs are integers: a lower one is lower by 1 at least
+            b = _lib.pfa_steiner_plateau(hs[0], x, int(plateau), stop)
+            if b < e - 0.5:
+                e, x = b, np.zeros(nn, dtype=np.uint8)
+                _lib.pfa_steiner_best(hs[0], x)
         out = np.zeros(max(nn, 1), dtype=np.int32)
         nte = _lib.pfa_steiner_tree(hs[0], x, out)
         mask = np.zeros(max(nn, 1), dtype=np.uint8); _lib.pfa_steiner_state(hs[0], mask)
@@ -14260,6 +14310,17 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     weight; dA, dB: paths from each side priced as the moves price them; hang(v): the subtree of most prize less weight
     rooted at v in its shortest-path tree over the vertices outside; the path re-routed through v with the hang's
     vertices, kept when lower: a new Steiner node carrying a prized chain no single vertex of which pays its own path).
+    Then the plateau walk from the polished best for STEINER_PLATEAU nominal seconds of work (or that share of
+    num_steps if less), its lowest kept when lower; with cpu_limit the run fits it: the loop ends early by the
+    polish's work at the loop's CPU per work, and by the walk's CPU on this instance (a probe of 1/STEINER_PROBE_SHARE
+    of its work; at most STEINER_RESERVE of the limit) once the run's best has stood STEINER_STALL of the CPU it took
+    to reach it; the polish's hub pass and the walk end at the limit. The walk: a tabu search over single vertices
+    (each tree vertex and each outside vertex with a tree neighbour read in a random order, the first move not rising
+    taken, else the least rising; a vertex added, or dropped with the rest still joined, priced by the minimum
+    spanning tree of the new set under the true weights less the prizes taken; a moved vertex tabu for 10 to 19 moves
+    unless its move goes below the walk's best). An add is priced on the virtual tree of the vertex's tree neighbours
+    (each compressed path weighted by its heaviest edge), a drop by joining its parts over the edges among the tree's
+    vertices kept by weight.
     Other kicks, the fold, lanes and the budget as in steiner().
     Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
     and its cost are checked. books as in steiner().
@@ -14304,7 +14365,8 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     tg = None if target is None else int(target) - offset
     new = lambda s: _lib.pfa_steiner_new_pc(nn, mm, ru, rv, rw, rpz, s, float(STEINER_SIGMA))
     e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0, STEINER_BUILD,
-                                                STEINER_POLISH * min(STEINER_UNIT, num_steps))
+                                                STEINER_POLISH * min(STEINER_UNIT, num_steps),
+                                                STEINER_PLATEAU * min(STEINER_UNIT, num_steps))
     inside = np.flatnonzero(mask)
     parts = [cids[coff[r]:coff[r + 1]] for r in out] + [aids[aoff[r]:aoff[r + 1]] for r in inside]
     chosen = np.sort(kept[np.concatenate(parts)] if parts else np.zeros(0, dtype=np.int64)).astype(np.int64)
