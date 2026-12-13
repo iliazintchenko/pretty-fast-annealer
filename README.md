@@ -467,10 +467,15 @@ best after a stall fitted to its last descent, three objective variables first m
 cheaper (`BINARY_STALL`, `BINARY_KICKS`). A program of parity rows (each "=" with one slack of coefficient ±2 in no
 other row, the rest 0-1 terms) is solved exactly by elimination mod 2 (`BINARY_PARITY`); a cover whose variables are
 0-1 or fixed by their bounds goes to `setcover()` like any other, and an independent set (every row x_u + x_v <= 1,
-one negative cost) to `kplex()` at k = 1 on its conflict graph's complement. A 0-1 program of at most `BINARY_TREE`
-variables is first searched depth first with bound propagation (`tree01.c`: a row's activity range fixes each free
-variable it allows one value, the objective a row below the best) for `BINARY_TREE_SHARE` of the run; exhausted, it
-ends the run with its optimum, else the walk follows and the better point is returned.
+one negative cost) to `kplex()` at k = 1 on its conflict graph's complement. An integer program with a variable
+outside 0-1 of nonzero cost in an "=" row of integers has its defined integers (a variable outside 0-1 fixed by such
+a row whose other coefficients and side its coefficient divides) first substituted out of the cost and the other
+rows, their costs moved onto the variables defining them (`BINARY_AGGREGATE`; SCIP's multi-aggregation, an import of
+method), so the walk and the LP tree both search the program without them; points are carried back exactly.
+A 0-1 program of at most `BINARY_TREE` variables is first searched depth first with bound propagation (`tree01.c`: a
+row's activity range fixes each free variable it allows one value, the objective a row below the best) for
+`BINARY_TREE_SHARE` of the run; exhausted, it ends the run with its optimum, else the walk follows and the better
+point is returned.
 A program off assignment structure (no `Q`; a 0-1 program off packing structure only past `BINARY_TREE` variables
 and with fewer rows m than variables n: a basic point of its LP has at most m of the n fractional; on more rows the
 root can be fractional throughout and the walk keeps the run; and only once its root LP solves within

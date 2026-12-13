@@ -131,4 +131,42 @@ for t in range(20):
     hit += abs(cost - opt) < 1e-6
 assert hit >= 18, hit
 print(f"continuous slacks: the optimum on {hit} of 20 mixed programs (18 required), none below it")
+
+# defined integers: z_k = sum a y (some z_k's bounds tighter than the sum's range), an objective integer o = sum w z + sum d y
+# carrying the only cost besides some y's, side rows; o and the priced z_k are substituted out, the optimum unchanged
+rng = np.random.default_rng(12)
+hit = tried = 0
+for t in range(30):
+    nb, nz = int(rng.integers(3, 6)), int(rng.integers(1, 3))
+    n, o = nb + nz + 1, nb + nz
+    lo, up, c, rows = np.zeros(n), np.ones(n), np.zeros(n), []
+    for k in range(nz):
+        ys = rng.choice(nb, int(rng.integers(2, 4)), replace=False); a = rng.integers(1, 4, len(ys)) * rng.choice([1, -1], len(ys))
+        lo[nb + k], up[nb + k] = a[a < 0].sum() + rng.integers(0, 2), a[a > 0].sum()
+        q = int(rng.choice([1, 2]))
+        rows.append((np.r_[ys, nb + k], np.r_[a * q, -q].astype(float), "=", 0.0))
+    w, d = rng.integers(1, 4, nz), rng.integers(-2, 3, nb)
+    rows.append((np.r_[np.flatnonzero(d), nb + np.arange(nz), o], np.r_[-d[d != 0], -w, 1].astype(float), "=", 0.0))
+    lo[o], up[o], c[o], c[:nb] = -40, 40, 1.0, rng.integers(-2, 3, nb) * (rng.random() < 0.5)
+    cols = np.sort(rng.choice(nb + nz, 3, replace=False)); a = rng.integers(1, 4, 3).astype(float)
+    rows.append((cols, a, ">=", float(rng.integers(1, 4))))
+    pts = []   # every point: the y's enumerated, the z's and o as they define them, kept within their bounds
+    for y in itertools.product((0, 1), repeat=nb):
+        p = np.zeros(n); p[:nb] = y
+        for k in range(nz):
+            p[nb + k] = -(rows[k][1][:-1] @ p[rows[k][0][:-1]]) / rows[k][1][-1]
+        p[o] = -(rows[nz][1][:-1] @ p[rows[nz][0][:-1]])
+        if np.all(p >= lo) and np.all(p <= up):
+            pts.append(p)
+    opt = min((v for p in pts if (v := value(c, rows, p)) is not None), default=None)
+    assert opt is None or pfa.anneal._aggregate(c, rows, lo, up, np.zeros(n, np.uint8)) is not None, t
+    cost, x, _ = pfa.binary_program(c, rows, bounds=(lo, up), num_steps=1_000_000, seed=t)
+    if opt is None:
+        assert cost is None, (t, cost)
+        continue
+    tried += 1
+    assert cost is not None and np.all(x >= lo) and np.all(x <= up) and value(c, rows, x) == cost and cost >= opt, (t, cost, opt)
+    hit += cost == opt
+assert hit == tried, (hit, tried)
+print(f"defined integers substituted out: the optimum on {hit} of {tried} feasible programs")
 print("test_integer_program: all passed")

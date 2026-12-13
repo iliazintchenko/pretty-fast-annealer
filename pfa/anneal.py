@@ -12350,6 +12350,10 @@ BINARY_PROBE = 0.1      # > 0: with a point from the LP tree, the walk ends past
 BINARY_RINS_CUTS = 20   # rounds of cuts at the root of each round's tree (mipt.c: Gomory's from the tableau, c-MIR and flow
                         # covers on the rows and their aggregates, lifted knapsack covers, implied bounds from probing)
 BINARY_LPTREE_UNIT = 4.0   # the tree's counted work per unit of the search's
+BINARY_AGGREGATE = 8    # >= 0: an integer program with a variable outside 0-1 of nonzero cost in an "=" row of integers has its defined
+                        # integers (outside 0-1, fixed by an "=" row of integers whose other coefficients and side their coefficient
+                        # divides) substituted out first, each while the terms added exceed those removed by at most this
+                        # (multi-aggregation, SCIP's; the walk, the LP tree and RENS see the program without them); < 0: off
 BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term +-2 x a slack, the rest on 0-1 variables) is solved
                         # by elimination mod 2, every point of the solution space enumerated when its dimension is at most this; 0: off
 
@@ -12375,7 +12379,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     bounds, (lower, upper) one integer each per variable (+-inf allowed), makes the program an integer one: a variable
     outside 0-1 also moves one unit either way, to its bounds, and by the jump (Feasibility Jump's: the value leaving
     the least row weight violated), and starts at 0 or its nearer bound; the assignment and packing moves need every
-    variable 0-1.
+    variable 0-1. With BINARY_AGGREGATE, when an "=" row of integers holds a variable outside 0-1 of nonzero cost, the
+    program's defined integers (a variable outside 0-1 fixed by an "=" row of integers whose other coefficients and side
+    its coefficient divides) are first substituted out of the cost and the other rows, their costs moved onto the
+    variables defining them (SCIP's multi-aggregation, an import of method), and every search below runs on that
+    program; the point is carried back exactly.
     Once a feasible point is known (BINARY_STALL, BINARY_KICKS, BINARY_RESTART01) the walk restarts from the best after twice
     the steps the last restart took to its best, its row weights kept (BINARY_REWEIGH), and three variables of the objective
     are first made one unit cheaper (ejected), the rows they break left to the walk. With BINARY_DEPEND a continuous variable
@@ -12476,6 +12484,19 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     """
     t0 = time.process_time()   # cpu_limit counts the whole call
     problem = _Binary(c, rows, bounds, continuous, Q)
+    agg = _aggregate(problem.cost, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
+    if agg is not None:   # the search on the program without its defined integers, its point carried back
+        c2, rows2, bounds2, cont2, off, post = agg
+        cost, x, bound = binary_program(c2, rows2, num_steps=num_steps, seed=seed, target=None if target is None else int(np.ceil(target - off - 1e-9)),
+                                        books=books, bounds=bounds2, cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0,
+                                        continuous=cont2)
+        if x is None:
+            return None, None, None
+        x = post(x)
+        problem.check(x)
+        cost = float(problem.cost @ x)
+        whole = np.all(problem.cost == np.floor(problem.cost)) and not problem.cont.any()
+        return (int(round(cost)) if whole else cost), x, None if bound is None else bound + (int(round(off)) if whole else off)
     par = _parity_solve(problem) if BINARY_PARITY else None
     if par is not None:
         if books is not None:
@@ -12621,6 +12642,117 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     if tree is not None and (cost is None or tree[0] < cost):
         cost, x = tree
     return cost, x, bound
+
+
+def _aggregate(c, rows, lo, up, cont):
+    """multi-aggregation of defined integers (SCIP's linear presolve, an import of method), on a program where one of
+    nonzero cost may be: on an "=" row of integers, a variable outside 0-1 whose coefficient divides the others' and the
+    side is substituted out of the cost and its other rows, its cost landing on the variables that define it (the one
+    in fewest rows; only while the terms added exceed those removed by at most BINARY_AGGREGATE); the row goes when the
+    rest implies its bounds, else stays as the rest's range. Rows in order, one pass (binary_program repeats it on the
+    result). None when no "=" row of integers holds a variable outside 0-1 of nonzero cost, nothing is substituted, or
+    the result has no point, else (c, rows, (lo, up), continuous, offset, post): the program over the columns kept (a row
+    left with one term a bound), post(x) the point of the program as given (exact: every substituted
+    variable is the side less an integer combination of the rest)."""
+    n, gen = len(c), (cont == 0) & ((lo != 0) | (up != 1))
+    paid = gen & (c != 0)
+    if not any(r[2] == "=" and paid[np.asarray(r[0])].any() and not cont[np.asarray(r[0])].any() for r in rows):
+        return None
+    R = [{j: v for j, v in zip(np.asarray(r[0]).tolist(), np.asarray(r[1], dtype=np.float64).tolist()) if abs(v) >= 1e-9} for r in rows]
+    side = [[float(r[3]) if r[2] != "<=" else -np.inf, float(r[3]) if r[2] != ">=" else np.inf] for r in rows]
+    at = [set() for _ in range(n)]
+    for r, d in enumerate(R):
+        for j in d:
+            at[j].add(r)
+    cost, off, subs, dead = np.asarray(c, dtype=np.float64).copy(), 0.0, [], np.zeros(n, dtype=bool)
+    for r, d in enumerate(R):
+        if d is None or side[r][0] != side[r][1] or any(cont[j] for j in d):
+            continue
+        b, amin, amax = side[r][0], min(abs(v) for v in d.values()), max(abs(v) for v in d.values())
+        q = b / amin   # a divisor of every coefficient and the side has the least magnitude
+        if amax > 1e6 * amin or abs(q - round(q)) > 1e-9 * (1 + abs(q)) \
+                or any(abs(v / amin - round(v / amin)) > 1e-9 * (1 + abs(v / amin)) for v in d.values()):
+            continue
+        lw = [v * (lo[k] if v > 0 else up[k]) for k, v in d.items()]   # each term's least and greatest value
+        hi = [v * (up[k] if v > 0 else lo[k]) for k, v in d.items()]
+        mn, nmn = sum(t for t in lw if np.isfinite(t)), sum(1 for t in lw if not np.isfinite(t))
+        mx, nmx = sum(t for t in hi if np.isfinite(t)), sum(1 for t in hi if not np.isfinite(t))
+        best = None
+        for (j, a), tl, th in zip(d.items(), lw, hi):
+            if not gen[j] or abs(a) != amin:
+                continue
+            rmn = -np.inf if nmn - (not np.isfinite(tl)) else mn - (tl if np.isfinite(tl) else 0.0)   # the rest's range
+            rmx = np.inf if nmx - (not np.isfinite(th)) else mx - (th if np.isfinite(th) else 0.0)
+            xl, xu = ((b - rmx) / a, (b - rmn) / a) if a > 0 else ((b - rmn) / a, (b - rmx) / a)
+            imp = xl >= lo[j] - 1e-9 * (1 + abs(lo[j])) and xu <= up[j] + 1e-9 * (1 + abs(up[j]))
+            k = len(at[j]) - 1
+            if k * (len(d) - 1) - k - (len(d) if imp else 1) <= BINARY_AGGREGATE and (best is None or k < best[2]):
+                best = (j, a, k, imp)
+        if best is None:
+            continue
+        j, a, _, imp = best
+        bj, rest = round(b / a), [(k, round(v / a)) for k, v in d.items() if k != j]
+        subs.append((j, bj, rest))
+        off += cost[j] * bj
+        for k, q in rest:
+            cost[k] -= cost[j] * q
+        cost[j], dead[j] = 0.0, True
+        del d[j]
+        at[j].discard(r)
+        if imp:
+            R[r] = None
+            for k in d:
+                at[k].discard(r)
+        else:   # j's bounds on the rest: lo <= (b - rest) / a <= up
+            side[r] = sorted([b - a * lo[j], b - a * up[j]])
+        for i in at[j]:   # row i: e x_j replaced by e (bj - sum q x_k)
+            e = R[i].pop(j)
+            side[i] = [side[i][0] - e * bj, side[i][1] - e * bj]
+            for k, q in rest:
+                v = R[i].get(k, 0.0) - e * q
+                if abs(v) < 1e-9:
+                    R[i].pop(k, None); at[k].discard(i)
+                else:
+                    R[i][k] = v; at[k].add(i)
+        at[j] = set()
+    if not subs:
+        return None
+    keep = np.flatnonzero(~dead)
+    pos = np.full(n, -1); pos[keep] = np.arange(len(keep))
+    lo2, up2, out = lo[keep].copy(), up[keep].copy(), []
+    for r, d in enumerate(R):
+        if d is None:
+            continue
+        (L, U), d = side[r], {k: v for k, v in d.items() if abs(v) >= 1e-9}
+        if not d:
+            if L > 1e-6 or U < -1e-6:   # no point: the program as given proves it
+                return None
+            continue
+        if len(d) == 1:   # a bound
+            (k, v), = d.items()
+            lb, ub = (L / v, U / v) if v > 0 else (U / v, L / v)
+            if not cont[k]:
+                lb, ub = np.ceil(lb - 1e-9), np.floor(ub + 1e-9)
+            lo2[pos[k]], up2[pos[k]] = max(lo2[pos[k]], lb), min(up2[pos[k]], ub)
+            continue
+        cols = np.array(sorted(d)); coef = np.array([d[k] for k in cols])
+        if L == U:
+            out.append((pos[cols], coef, "=", L))
+            continue
+        if np.isfinite(L):
+            out.append((pos[cols], coef, ">=", L))
+        if np.isfinite(U):
+            out.append((pos[cols], coef, "<=", U))
+    if (lo2 > up2).any():
+        return None
+
+    def post(x):
+        full = np.zeros(n, dtype=np.float64); full[keep] = x
+        for j, bj, rest in reversed(subs):
+            full[j] = bj - sum(q * full[k] for k, q in rest)
+        return full if cont.any() else np.rint(full).astype(np.int64)
+
+    return cost[keep], out, (lo2, up2), cont[keep], off, post
 
 
 def _parity_solve(problem):
