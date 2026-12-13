@@ -717,7 +717,7 @@ _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
 _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("check", _RO_DATA + [_i32], _L),
-      ("cg", [_V, _L, _I, _I, _D], _I), ("cgwork", [_V, _I], _L), ("suffix", [_V, _L]), ("lns", [_V, _i32, _L, _L]))
+      ("cg", [_V, _L, _I, _I, _D, _D], _I), ("cgwork", [_V, _I], _L), ("suffix", [_V, _L]), ("lns", [_V, _i32, _L, _L]))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
@@ -11761,6 +11761,7 @@ RO_CGAT = 0.05          # the first walk's slice before the whole horizon's colu
 RO_CG = 0.5             # the column generation and its dive at most this share of the budget, run only when their
                         # expected work on a window (pfa_ro_cgwork) fits in it (0: none)
 RO_CGW = 1.0            # the whole horizon's master at this share where its work fits in it but not in RO_CG
+RO_CGT = 0.6            # under cpu_limit, its tree after its first roster may go on until this share of the clock
 RO_CGC = 7              # a rolling horizon's days kept a window, when the whole horizon's master does not fit
 RO_CGCAT = 0.5          # the first walk's slice before the rolling horizon's, a share of the budget
 RO_LNS = 0.8            # after a master, the walks end at this share of the budget and large neighbourhoods of the best
@@ -11824,7 +11825,11 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     takes that share. Where the root's measured work and that expected work exceed the cap of twice the share, the master
     is left and the rolling horizon's below takes RO_CG of the budget, its windows dived (the time left is short: each
     step fixes the nurses whose largest column is whole and the one nearest whole, then re-prices). Under cpu_limit the
-    master is not left: its branch-and-price with no roster at the cap goes on until the clock's end.
+    master is not left: its branch-and-price with no roster at the cap goes on until the clock's end, and where its
+    first roster leaves time to RO_CGT of the clock for twice the time that roster took, the tree after it is searched
+    best first with dives until then (the schedulers' node order: an infeasible dive backtracks within itself, any other
+    end goes to the open node of least LP value, restarted from its parent's basis), or until as many nodes as that
+    roster took pass with no better one.
     When the whole horizon's does not fit, a rolling horizon's may (its largest window's work fitting), after RO_CGCAT
     of the budget: windows of RO_CGC days and 7 more, each priced from the state the days kept before leave her and
     ended by the walk's best days after it, solved by branch-and-price as the whole horizon's (up to twice its share
@@ -11943,8 +11948,9 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
             if C:
                 _lib.pfa_ro_slice(hs[0], max(1, int((RO_CGAT if C == D else RO_CGCAT) * horizon)))
                 dl = t0 + cpu_limit if cpu_limit > 0 else 0.0
-                if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, 1, dl):   # the whole horizon's root left no room
-                    _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0, 0.0)
+                dl2 = t0 + RO_CGT * cpu_limit if cpu_limit > 0 else 0.0
+                if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, 1, dl, dl2):   # the whole horizon's root left no room
+                    _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0, 0.0, 0.0)
                 elif C == D > 7:   # the days after each week re-solved, in the master's share and not past the walks' stop
                     left = part * horizon
                     if cpu_limit > 0:

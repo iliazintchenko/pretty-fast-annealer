@@ -226,7 +226,12 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 // closed to RO_IPMIN branched on with no simplex (the closed fixes at RO_BPB only: those values are fractional nearly
 // everywhere), its own columns of value at most RO_IPS dropped; the simplex goes on from its last basis at the next
 // node, or at once where those values look whole. Given a clock, the whole horizon's root past the cap is kept and its
-// branch-and-price with no leaf at the cap goes on, a share's room a node, until the clock's end.
+// branch-and-price with no leaf at the cap goes on, a share's room a node, until the clock's end. Given a second clock
+// second with room before it for RO_BPT more of the time its first leaf took, the whole horizon's tree after that leaf
+// is searched best first with dives (the branch-and-price schedulers' node order) until that second: each branching's
+// other side is an open node (its restrictions and fixes, its parent's LP value, bound and basis), a dive ended by a
+// nurse with no row backtracks depth first within it, any other end goes to the open node of least LP value below the
+// cutoff (its LP from that basis), until as many nodes as the first leaf took pass with no better leaf.
 #define RO_CGM 100
 #define RO_CGA 0.8
 #define RO_CGR 3
@@ -246,6 +251,8 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 #define RO_BPF 8
 #define RO_BPL 0.5
 #define RO_BPX 2
+#define RO_BPT 2        // the whole horizon's tree goes on best first where the time to its second clock holds this many
+                        // times the time to its first leaf
 #define RO_CGNO (1L << 40)   // a forbidden succession into the days after a window
 #define RO_CGOPS 8      // the paths' and the LP's counted operations in a unit of the walk's work
 #define RO_CGK 92       // the whole master's and its dive's work in units of N^2 times one row's path, RO_CGKI N times
@@ -271,6 +278,7 @@ typedef struct {
     int64_t ops;                   // counted operations outside the LP and in the windows before
     double wlow;                   // a nurse missing below a minimum cover in the master
     double dl;                     // > 0: the whole horizon's branch-and-price with no leaf ends at this CPU second
+    double dl2, t0;                // > 0: after its first leaf, at this CPU second; t0: the CPU second it started
     uint64_t *rest; int nrest;     // per nurse and day the codes her columns may take (bit 0 off, 1 + s * K + k), whether
     double *cv, *fv;               // any is restricted; the LP's value of each (nurse, day, class or code)
     double *pr, *y, *ys, *val; int *col, *top;   // prices, duals, the stability centre; the dive's largest columns
@@ -578,23 +586,23 @@ static void ro_cg_purge(RoCG *G, double th, int64_t wlim) {
     ro_cg_free(&A); free(map);
 }
 
-// the master's LP from the last LP's basis (the columns since appended nonbasic), solved until wlim of its counted work
-static void ro_cg_lp(RoCG *G, int64_t wlim) {
+// the master's LP from a basis over its first n0 structurals (st, head, dse; the columns since appended nonbasic),
+// solved until wlim of its counted work
+static void ro_cg_lpb(RoCG *G, int64_t wlim, int n0, const uint8_t *st, const int32_t *head, const double *dse) {
     RoMaster A;
     ro_cg_master(G, &A);
     int n = A.n, m = A.m;
     Mtree *T = mt_new(n, m, A.rb, A.rc, A.rv, A.rlo, A.rup, A.cost, A.lo, A.up, A.isint, INFINITY, NULL, 0, wlim > 1 ? wlim : 1, 1);
     Mt *L = T->L;
-    if (G->T) {   // the last basis: the columns since appended nonbasic
+    if (G->T) {
         Mt *O = G->T->L;
-        int n0 = O->n;
         for (int k = 0; k < n + m; k++) L->pos[k] = -1;
-        memcpy(L->st, O->st, n0);
-        memcpy(L->st + n, O->st + n0, m);
+        memcpy(L->st, st, n0);
+        memcpy(L->st + n, st + n0, m);
         for (int p = 0; p < m; p++) {
-            int k = O->head[p];
+            int k = head[p];
             if (k >= n0) k += n - n0;
-            L->head[p] = k; L->pos[k] = p; L->dse[p] = O->dse[p];
+            L->head[p] = k; L->pos[k] = p; L->dse[p] = dse[p];
         }
         L->work = O->work; L->piv = O->piv;
         mt_del(G->T);
@@ -603,6 +611,12 @@ static void ro_cg_lp(RoCG *G, int64_t wlim) {
     G->T = T;
     mt_solve(L, 0);
     ro_cg_free(&A);
+}
+
+// the master's LP from the last LP's basis
+static void ro_cg_lp(RoCG *G, int64_t wlim) {
+    Mt *O = G->T ? G->T->L : NULL;
+    ro_cg_lpb(G, wlim, O ? O->n : 0, O ? O->st : NULL, O ? O->head : NULL, O ? O->dse : NULL);
 }
 
 // the paths' run lengths: kept up to every bound; a shift's maximum only up to the longest maximum work run
@@ -677,6 +691,35 @@ static uint64_t ro_bp_mask(const RO *S, int Q, int q) {
     return (((uint64_t)1 << S->K) - 1) << (1 + (q - 1) * S->K);
 }
 
+// an open side of the whole horizon's tree: its parent's LP value and Lagrangian bound, its restrictions and fixes (rest
+// NULL: on the stack only), the parent's basis; id its open node's
+typedef struct { double z, lb; uint64_t *rest; int *fix, id, n0; uint8_t *st; int32_t *head; double *dse; } RoOpen;
+
+static void ro_open_free(RoOpen *o) {
+    free(o->rest); free(o->fix); free(o->st); free(o->head); free(o->dse);
+    o->rest = NULL; o->fix = NULL; o->st = NULL; o->head = NULL; o->dse = NULL;
+}
+
+// the basis of L into o
+static void ro_open_basis(RoOpen *o, const Mt *L) {
+    o->n0 = L->n;
+    o->st = malloc(L->n + L->m); o->head = malloc(sizeof(int32_t) * L->m); o->dse = malloc(sizeof(double) * L->m);
+    memcpy(o->st, L->st, L->n + L->m); memcpy(o->head, L->head, sizeof(int32_t) * L->m); memcpy(o->dse, L->dse, sizeof(double) * L->m);
+}
+
+// a new open node (its id the next) with the restrictions and fixes now, nurse n's day d restricted to mask instead
+static RoOpen *ro_open_new(RoCG *G, RoOpen **op, int *nop, int *cop, int *nid, int n, int d, uint64_t mask) {
+    long ND = (long)G->S->N * G->S->D;
+    if (*nop == *cop) { *cop = *cop ? 2 * *cop : 64; *op = realloc(*op, sizeof(RoOpen) * *cop); }
+    RoOpen *o = *op + (*nop)++;
+    memset(o, 0, sizeof(RoOpen));
+    o->id = ++*nid;
+    o->rest = malloc(sizeof(uint64_t) * ND); o->fix = malloc(sizeof(int) * G->S->N);
+    memcpy(o->rest, G->rest, sizeof(uint64_t) * ND); memcpy(o->fix, G->fix, sizeof(int) * G->S->N);
+    o->rest[(long)n * G->S->D + d] = mask;
+    return o;
+}
+
 static int ro_dcmp(const void *p, const void *q) { double a = *(const double *)p, b = *(const double *)q; return (a > b) - (a < b); }
 
 // restricts nurse n's day d to the codes in mask, pushed as a branching (closed: no other side); chl lists the nurses
@@ -745,7 +788,14 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
     int root = 1, stab = 0, sp = 0, heavy = 0, found = 0, kept = 1, nch = 0, *bfix = bp ? malloc(sizeof(int) * N) : NULL, *chl = bp ? malloc(sizeof(int) * N) : NULL;
     // the branchings: nurse, day, her mask before, the other side's mask, whether that side was taken (day -1: the
     // nurse fixed to a column)
-    int64_t (*stk)[5] = bp ? malloc(sizeof(int64_t[5]) * ((long)N * (e - a) * (1 + SK) + N + 1)) : NULL;
+    long nstk = (long)N * (e - a) * (1 + SK) + N + 1;
+    int64_t (*stk)[5] = bp ? malloc(sizeof(int64_t[5]) * nstk) : NULL;
+    // the whole horizon: each branching's other side (ob, by the stack's rows) keeps its node's values and basis; from
+    // the first leaf on, every open side is also an open node (op) and a dive's end other than by a nurse with no row
+    // goes to the open node of least LP value below the cutoff, until as many nodes as the first leaf took pass with no
+    // better leaf
+    int full = bp && !fr && e - a == D && G->dl2 > 0, bf = 0, nop = 0, cop = 0, nid = 0, nodes = 0, nl1 = 0, nlast = 0, jmp = 0;
+    RoOpen *ob = full ? calloc(nstk, sizeof(RoOpen)) : NULL, *op = NULL, jo;
     double Lb = -HUGE_VAL, Ln = -HUGE_VAL, cut = HUGE_VAL;
 #define RO_CG_USED (G->ops + (G->T ? G->T->L->work : 0))
     while (nfree > 0) {
@@ -853,9 +903,29 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                 int64_t on = RO_CG_USED + lim0;
                 limw = (double)clock() / CLOCKS_PER_SEC >= G->dl ? 0 : on > RO_BPX * lim0 ? on : RO_BPX * lim0;
             }
+            nodes++;
+            double now = (double)clock() / CLOCKS_PER_SEC;
+            if (bf) limw = now >= G->dl2 ? 0 : INT64_MAX / 4;
             int prune = Ln >= cut || RO_CG_USED >= limw;
             if (!prune && integ) {
-                if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = G->fix[n] >= 0 ? G->fix[n] : top[n]; cut = zl - RO_BPD; found = 1; limw = lim0; }
+                if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = G->fix[n] >= 0 ? G->fix[n] : top[n]; cut = zl - RO_BPD; found = 1; limw = lim0; nlast = nodes; }
+                // the first leaf, with room for RO_BPT more of its time: the open sides on the stack become open nodes,
+                // the stack empty
+                if (full && found && !bf && G->dl2 - now >= RO_BPT * (now - G->t0)) {
+                    bf = 1; nl1 = nodes;
+                    for (int p = sp - 1; p >= 0; p--) {
+                        int64_t *t = stk[p];
+                        if (t[1] >= 0 && !t[4]) {
+                            RoOpen *o = ro_open_new(G, &op, &nop, &cop, &nid, t[0], t[1], t[3]);
+                            o->z = ob[p].z; o->lb = ob[p].lb; o->n0 = ob[p].n0; o->st = ob[p].st; o->head = ob[p].head; o->dse = ob[p].dse;
+                            ob[p].st = NULL; ob[p].head = NULL; ob[p].dse = NULL;
+                        }
+                        ro_open_free(ob + p);
+                        if (t[1] < 0) G->fix[t[0]] = -1; else G->rest[(long)t[0] * D + t[1]] = t[2];
+                    }
+                    sp = 0;
+                }
+                if (bf) limw = INT64_MAX / 4;
                 prune = 1;
             }
             int sp0 = sp, cf = 0;   // with no nurse fixed, past the share, each free nurse whose largest column is whole fixed to it
@@ -882,7 +952,15 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                 }
             }
             nch = 0;
-            if (bn >= 0) nch = ro_bp_push(G, stk, &sp, chl, 0, bn, a + bi / Q, ro_bp_mask(S, Q, bi % Q), 0);
+            if (bn >= 0) {
+                nch = ro_bp_push(G, stk, &sp, chl, 0, bn, a + bi / Q, ro_bp_mask(S, Q, bi % Q), 0);
+                if (full) {
+                    RoOpen *o = ob + sp - 1, *u = o;
+                    if (bf) { u = ro_open_new(G, &op, &nop, &cop, &nid, bn, a + bi / Q, stk[sp - 1][3]); o->id = u->id; }
+                    u->z = zl; u->lb = Ln;
+                    ro_open_basis(u, L);
+                }
+            }
             if (bn >= 0 && !fr) {   // with no nurse fixed, closed: every other fractional one of at least RO_BPB or among
                                     // the largest 1 / RO_BPF of them, none below RO_BPL (on the interior point's values,
                                     // fractional nearly everywhere, RO_BPB only)
@@ -907,20 +985,44 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                     else ro_cg_add(G, chl[i], col);
                 }
                 if (!bad) break;
+                int none = nch > 0;   // a nurse with no row
                 nch = 0; cf = 0;
-                while (sp > 0) {
-                    int64_t *t = stk[sp - 1];
-                    if (t[1] < 0) { G->fix[t[0]] = -1; sp--; continue; }
-                    uint64_t *r = G->rest + (long)t[0] * D + t[1];
-                    if (!t[4]) { t[4] = 1; *r = t[3]; chl[nch++] = t[0]; break; }
-                    *r = t[2]; sp--;
+                if (!bf || none) {
+                    while (sp > 0) {
+                        int64_t *t = stk[sp - 1];
+                        RoOpen *o = ob ? ob + sp - 1 : NULL;
+                        if (o && !t[4])   // the side taken: after the first leaf its open node dropped
+                            for (int i = 0; bf && t[1] >= 0 && i < nop; i++) if (op[i].id == o->id) { ro_open_free(op + i); op[i] = op[--nop]; break; }
+                        if (o) ro_open_free(o);
+                        if (t[1] < 0) { G->fix[t[0]] = -1; sp--; continue; }
+                        uint64_t *r = G->rest + (long)t[0] * D + t[1];
+                        if (!t[4]) { t[4] = 1; *r = t[3]; chl[nch++] = t[0]; break; }
+                        *r = t[2]; sp--;
+                    }
+                    if (nch > 0 || !bf) { if (nch == 0) break; continue; }
                 }
-                if (nch == 0) break;
+                int k = 0, bo = -1;   // the open node of least LP value below the cutoff
+                for (int i = 0; i < nop; i++) {
+                    if (op[i].lb >= cut) { ro_open_free(op + i); continue; }
+                    op[k] = op[i];
+                    if (bo < 0 || op[k].z <= op[bo].z) bo = k;
+                    k++;
+                }
+                nop = k;
+                if (bo < 0 || nodes - nlast > nl1 || RO_CG_USED >= limw) break;
+                if (jmp) ro_open_free(&jo);
+                jo = op[bo]; jmp = 1;
+                op[bo] = op[--nop];
+                for (int n = 0; n < N; n++)   // a column for each free nurse whose restrictions or fix changed
+                    if (jo.fix[n] < 0 && (jo.fix[n] != G->fix[n] || memcmp(jo.rest + (long)n * D, G->rest + (long)n * D, sizeof(uint64_t) * D))) chl[nch++] = n;
+                memcpy(G->rest, jo.rest, sizeof(uint64_t) * N * D); memcpy(G->fix, jo.fix, sizeof(int) * N);
+                sp = 0; cf = 1;
             }
             free(xv);
             if ((nch == 0 && !cf) || RO_CG_USED >= limw) break;
             heavy = !fr && G->ipm && sp - sp0 >= RO_IPK * N;   // the next node priced by the interior point, else by the simplex
-            if (!heavy) ro_cg_lp(G, limw - G->ops);
+            if (jmp) { ro_cg_lpb(G, limw - G->ops, jo.n0, jo.st, jo.head, jo.dse); ro_open_free(&jo); jmp = 0; }   // from its parent's basis
+            else if (!heavy) ro_cg_lp(G, limw - G->ops);
             continue;
         }
         int nb = -1;
@@ -934,6 +1036,11 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
         if (nfree > 0) ro_cg_lp(G, limw - G->ops);
     }
     for (int i = 0; i < sp; i++) if (stk[i][1] < 0) G->fix[stk[i][0]] = -1;   // the dive's column fixes undone
+    if (bf) for (int n = 0; n < N; n++) G->fix[n] = -1;
+    for (int i = 0; ob && i < sp; i++) ro_open_free(ob + i);
+    for (int i = 0; i < nop; i++) ro_open_free(op + i);
+    if (jmp) ro_open_free(&jo);
+    free(ob); free(op);
     if (bp) for (int n = 0; n < N; n++) if (G->fix[n] < 0) G->fix[n] = found ? bfix[n] : fr ? n : -1;   // column n: her first
     free(bfix); free(chl); free(stk); free(smap);
     G->ops = RO_CG_USED;
@@ -945,14 +1052,16 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
 // the column generation and its dive over windows keeping C days each (C = D or bp: its branch-and-price), within
 // `left` of the walk's work (each window an equal share of what is left); the walk's state becomes its roster; 0 when the whole
 // horizon's root left no room for its dive (nothing kept); secs > 0: the process CPU second the whole horizon's
-// branch-and-price with no leaf at its cap goes on until
-int pfa_ro_cg(void *h, long left, int C, int bp, double secs) {
+// branch-and-price with no leaf at its cap goes on until; secs2 > 0: the one it may go on until after its first leaf
+int pfa_ro_cg(void *h, long left, int C, int bp, double secs, double secs2) {
     RO *S = h;
     int N = S->N, D = S->D, Lw = C + RO_CGH < D ? C + RO_CGH : D;
     ro_restore(S);
     RoCG *G = ro_cg_new(S, Lw);
     G->ipm = C == D && ro_cg_big(S, left);
     G->dl = C == D ? secs : 0;
+    G->dl2 = C == D ? secs2 : 0;
+    G->t0 = (double)clock() / CLOCKS_PER_SEC;
     int *X = malloc(sizeof(int) * (long)N * D), kept = 1;
     memcpy(X, S->x, sizeof(int) * (long)N * D);
     int64_t lim = (int64_t)left * RO_CGOPS;
