@@ -715,9 +715,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   with time windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then
   distance. Pairs move to their best two places by time-window and load segments; ruined pairs put back by regret-k
   (Ropke-Pisinger), route elimination by ejection search (Nagata-Bräysy; both imports) and `route()`'s loop and pool;
-  once the restarts stall, route minimisation (Sartori-Buriol's AGES, an import), ended by a failure far from a fit;
-  the last quarter of the budget a late-acceptance LNS from the best (Sartori-Buriol's, an import), cutting strings
-  once it stalls (SISR's, an import), its threshold loosened while it stalls and keeps almost no worse child (own).
+  once the restarts stall, route minimisation (Sartori-Buriol's AGES, an import), ended by a failure far from a fit,
+  and where they are too few to stall, once from their first routes (Sartori-Buriol's schedule); the last quarter of
+  the budget a late-acceptance LNS from the best (Sartori-Buriol's, an import), cutting strings once it stalls
+  (SISR's, an import), its threshold loosened while it stalls and keeps almost no worse child (own).
   `num_steps` is restarts; with `cpu_limit` the shares are also read on the process CPU, every stage ending at it.
 - `pfa.carp(edges, demands, capacity, depot, num_steps, seed)`: routes as lists of (from, to) node pairs, the required
   edges in service order and direction, for `edges` (E × 3: end, end, cost) and a demand per edge (> 0: required);

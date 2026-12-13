@@ -6222,7 +6222,8 @@ PAIR_EJECT = (30, 0.02) # pdptw(): route elimination's ejection search: steps wi
 PAIR_LNS = (0.25, 1540, 0.2)   # pdptw(): the LNS after the restarts: its share of the budget, its late acceptance's length, the most share of the pairs out
 PAIR_STRINGS = (0.3, 10)   # pdptw(): once the LNS stalls, the share of its ruins that cut strings (SISR's) and their most customers
 PAIR_WARM = (0.01, 1.5, 64)   # pdptw(): the LNS's slack: warmed after a stalled block that kept under this share of its worse children, by this factor, the block in steps
-PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: its earliest start and its most share in restarts, its work per restart's, ejection steps without progress, share of pairs moved per step, an attempt's most share of its work since its stack last fell, while above a third
+PAIR_FIRST = 0.05       # pdptw(): route minimisation from the first routes where their restarts took at least this share of the budget
+PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: its earliest start where the restarts idle and its most share in restarts (each), its work per restart's, ejection steps without progress, share of pairs moved per step, an attempt's most share of its work since its stack last fell, while above a third
 
 
 def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndarray, windows: np.ndarray | None = None,
@@ -6243,7 +6244,10 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     by ejection search, within a share of the budget taken off its end, ended by an attempt whose stack stays above a
     third of its route's pairs (half until a route is removed; an attempt is cut once it has spent a share of the
     phase's work since its stack last fell, while above a third), on a stream of its own (a phase that removes no route
-    leaves the run as it was, shorter by its work). The restarts stop a share of the budget early (PAIR_LNS; route
+    leaves the run as it was, shorter by its work). Where the first block of restarts with routes took a share of the
+    budget (PAIR_FIRST: too few restarts to idle), route minimisation also runs once from those routes, as
+    Sartori-Buriol's AGES opens its run (an import), each failed attempt passing to the next route until every route
+    has failed in a row or its work is spent. The restarts stop a share of the budget early (PAIR_LNS; route
     minimisation is timed on the whole, and runs at their end where the whole would have reached it); the work they
     would have done, at the rate of their last third, goes to an LNS from the best (Sartori-Buriol's, an import):
     related or drawn pairs out and put back by regret-k within the routes, a child within the capacity and windows
@@ -6281,15 +6285,16 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
     problem.cpu_end = t0 + (1 - PAIR_LNS[0]) * cpu_limit if cpu_limit > 0 else 0.0   # the restarts'
 
-    def minimise():   # route minimisation, once; its work in restarts
+    def minimise(first=False):   # route minimisation; its work in restarts
         unit, w0, end = PAIR_AGES[2] * problem.st[5] / spent[0], problem.st[5], problem.cpu_end
         work = PAIR_AGES[1] * num_steps * unit
         if cpu_limit > 0:
             work = min(work, PAIR_AGES[1] * PAIR_AGES[2] * cpu_limit * problem.st[5] / (time.process_time() - t0))
         problem.cpu_end = stop
-        problem.minimise(work, rng.spawn(1)[0])
+        problem.minimise(work, rng.spawn(1)[0], first)
         problem.cpu_end = end
-        fell[1] = -1
+        if not first:
+            fell[1] = -1
         return int((problem.st[5] - w0) / unit)
 
     def counted(go):   # the clock, the restarts' work, the best's last fall; route minimisation once they idle
@@ -6299,6 +6304,8 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
             rate.append((rate[-1][0] + work, rate[-1][1] + problem.st[5] - w))
             spent[0] += work
             if fell[1] >= 0 and np.isfinite(problem.plen).any():
+                if fell[0] == np.inf and (spent[0] >= PAIR_FIRST * num_steps or cpu_limit > 0 and clock() >= PAIR_FIRST):
+                    work += minimise(True)   # the restarts too few to idle: once from their first routes
                 b = float(problem.plen.min())
                 if b < fell[0]:
                     fell[:] = [b, spent[0], clock() if cpu_limit > 0 else 0.0]
@@ -6338,12 +6345,13 @@ class _Pairs(_Routes):
         self.fixed = float(2 * (nc + 1) * self.D.max() + 1.0)
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, self.par[2], ROUTE_DIVERSE, PAIR_SREX, 0, PAIR_RUIN[0], PAIR_RUIN[1],
                              PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max(), PAIR_REGRET, PAIR_EJECT[0], PAIR_EJECT[1],
-                             0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5], PAIR_LNS[1], PAIR_LNS[2], *PAIR_STRINGS, *PAIR_WARM], dtype=np.float64)
+                             0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5], PAIR_LNS[1], PAIR_LNS[2], *PAIR_STRINGS, *PAIR_WARM, 0], dtype=np.float64)
         self.st = np.append(self.st, 0.0)   # the work: places priced, customers summarised
 
-    def minimise(self, work, rng):
-        """route minimisation from the pool's best within `work` (places priced, customers summarised)"""
-        self.par[15] = work
+    def minimise(self, work, rng, persist=False):
+        """route minimisation from the pool's best within `work` (places priced, customers summarised); persist: a
+        failed attempt is never the last while routes remain untried"""
+        self.par[15], self.par[26] = work, float(persist)
         self.loop(0, rng, elim=2)
 
     def lns(self, work, rng):

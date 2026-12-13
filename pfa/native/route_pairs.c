@@ -534,17 +534,17 @@ static int pr_eject(PS *S, int rr, int *ps, int n, int cap, int kick, double fix
 // priced, customers summarised). Route elimination 2 (par[5]): before the restarts, route minimisation (Nagata-
 // Braysy's, as in Sartori-Buriol's AGES; an import): from the pool's best, its shortest route emptied and its pairs
 // placed by ejection search (pr_eject's ages form), again from each success; after a failure whose stack fell to a third
-// of the route's pairs (half until a route is removed) the next shortest; until every route failed in a row, a failure
-// stays above that share or the work is spent; the last success, if any, after a descent within the capacity and
-// windows, offered to the pool. 3: an LNS from the pool's best within the work par[15] (Sartori-Buriol's; an import):
-// 2 .. par[20] x the pairs (related or drawn) out and put back by regret-k within the routes, a child within the
-// capacity and windows kept if no worse than the cost par[19] steps ago plus a slack or below the best, else back to
-// the best; once its best has not fallen for par[19] steps, a share par[21] of the ruins cut strings of at most par[22]
-// customers instead (pr_ruin_strings); its best, after a descent, offered to the pool. The slack (own): after a block
-// of par[25] steps without a new best that kept under par[23] of its children worse than the current, while the best
-// has not fallen for as many steps as it took to reach it, multiplied by par[24] and at least the block's least rise;
-// after any other block, divided by par[24].
-// Every stage stops at the route deadline (route_late, read before each restart, attempt, ejection step and LNS step).
+// of the route's pairs (half until a route is removed; any failure with par[26]) the next shortest; until every route
+// failed in a row, a failure stays above that share or the work is spent; the last success, if any, after a descent
+// within the capacity and windows, offered to the pool. 3: an LNS from the pool's best within the work par[15]
+// (Sartori-Buriol's; an import): 2 .. par[20] x the pairs (related or drawn) out and put back by regret-k within the
+// routes, a child within the capacity and windows kept if no worse than the cost par[19] steps ago plus a slack or
+// below the best, else back to the best; once its best has not fallen for par[19] steps, a share par[21] of the ruins
+// cut strings of at most par[22] customers instead (pr_ruin_strings); its best, after a descent, offered to the pool.
+// The slack (own): after a block of par[25] steps without a new best that kept under par[23] of its children worse than
+// the current, while the best has not fallen for as many steps as it took to reach it, multiplied by par[24] and at
+// least the block's least rise; after any other block, divided by par[24]. Every stage stops at the route deadline
+// (route_late, read before each restart, attempt, ejection step and LNS step).
 // Returns the restarts after which the best fell.
 int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *demand, const int *sib, int Q, double lambda, int K,
                   const int *nn, int restarts, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *dist, int repair,
@@ -583,7 +583,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
     uint64_t rng = seed | 1;
     if (par[5] == 2 && plen[pool_best(PT, plen)] < INFINITY) {   // route minimisation
         const long wlim = (long)par[15], wfar = (long)(par[18] * par[15]);
-        const int mcap = (int)par[16], mkick = (int)ceil(par[17] * np);
+        const int mcap = (int)par[16], mkick = (int)ceil(par[17] * np), persist = par[26] > 0;
         double l0, x0, w0;
         S.cf = calloc((size_t)(nc + 1) * (nc + 1), 1); S.cc = malloc(sizeof(int) * m);
         pr_prices(&S, fixed, fixed * 1e9);
@@ -608,7 +608,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             for (int i = 0; i < S.R[rr].len; i++) if (sb[S.R[rr].seq[i]] > 0) ps[nps++] = S.R[rr].seq[i];
             S.R[rr].len = 0; pr_update(&S, &S.R[rr], rr);
             if (!pr_eject(&S, rr, ps, nps, mcap, mkick, fixed, 1, wlim, wfar, &rng)) { used = pr_write(&S, t, &l0, &x0, &w0); fails = 0; won = 1; }
-            else if (S.low * (won ? 3 : 2) > nps) break;   // more than a third (half before a success) of the route's pairs never placed
+            else if (!persist && S.low * (won ? 3 : 2) > nps) break;   // more than a third (half before a success) of the route's pairs never placed
             else { pr_load(&S, t); fails++; }
         }
         if (won) {
