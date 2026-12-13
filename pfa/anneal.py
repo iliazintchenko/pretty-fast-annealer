@@ -4871,7 +4871,7 @@ ROUTE_REGION_STEPS = 300  # the region's restarts a pull
 ROUTE_CILS = 1600       # > 0: without windows a further loop move, the iterated local search (ROUTE_ILS's) kept
                         # between pulls, this many iterations a pull, reopened from the pool's best when another
                         # move lowers the best; the loop asks its moves a pull each in turn, so the pull is its share
-ROUTE_ILS_PULL = 400    # ccvrp() and top(): their search's iterations a pull
+ROUTE_ILS_PULL = 400    # ccvrp(), top() and vrpb(): their search's iterations a pull
 ROUTE_CILS_WORK = 0.025 # its iteration's work in restarts
 
 
@@ -5429,11 +5429,12 @@ def _sd_cost(d, routes):   # the length of routes given as dicts customer -> amo
     return sum(float(d[0, s[0]] + d[s[-1], 0] + d[s[:-1], s[1:]].sum()) for s in (np.array(list(a)) for a in routes) if len(s))
 
 
-def _route_moves(problem, restarts, region=False):
+def _route_moves(problem, restarts, region=False, fixed=False):
     """route()'s moves for the loop: the pool's restarts (on long routes the iterated local search) and, with time
     windows (ROUTE_ELIM), route elimination; with region (route()): without windows the iterated local search
     (ROUTE_CILS), and on a large enough instance (ROUTE_REGION) the region move; with the cumulative objective
-    (ccvrp()) the restarts and that search alone. Then each move's energy is the pool's best."""
+    (ccvrp()) the restarts and that search alone; with fixed (a fixed count of routes, so a route fewer never pays)
+    the restarts and that search, windows or not. Then each move's energy is the pool's best."""
     tw, cum = problem.tw is not None, getattr(problem, "cum", False)   # cum: route()'s moves but the region's
     if region and ROUTE_REGION and not cum and getattr(problem, "long", False) \
             and problem.nc // 3 >= ROUTE_REGION_MIN_TW:
@@ -5443,23 +5444,23 @@ def _route_moves(problem, restarts, region=False):
         return [_Move(lambda energy, state, rng: out(energy, state, (problem.ils(ROUTE_ILS_REGION, rng, strict=True) if np.isfinite(problem.plen).any() else problem.loop(restarts, rng), restarts)[1])),
                 _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
     big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
-    cils = region and ROUTE_CILS and (not tw or cum) and problem.nc > 5
-    if region and (ROUTE_REGION and big or cils) and not getattr(problem, "long", False):
+    cils = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed) and problem.nc > 5
+    if (region and ROUTE_REGION and big or cils) and not getattr(problem, "long", False):
         def out(energy, state, work):
             b = float(problem.plen.min())
             return (b, state, work) if b < energy else (energy, state, work)
         moves = [_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng), restarts)[1]))]
-        if tw and ROUTE_ELIM and not cum:
+        if tw and ROUTE_ELIM and not cum and not fixed:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng, elim=True), restarts)[1])))
         if cils:
             def ils(energy, state, rng):
                 if not np.isfinite(problem.plen).any():
                     return out(energy, state, (problem.loop(restarts, rng), restarts)[1])
-                iters = ROUTE_ILS_PULL if cum else ROUTE_CILS
+                iters = ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS
                 problem.ils(iters, rng)
                 return out(energy, state, max(1, int(round(iters * ROUTE_CILS_WORK))))
             moves.append(_Move(ils, take=lambda energy, state, rng: (True, 0)))   # the hand-over: ils() reopens itself
-        if ROUTE_REGION and big:
+        if region and ROUTE_REGION and big:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, problem.region(rng))))
         return moves
     moves = [_Move(_pool_step(problem, restarts))]
@@ -6634,8 +6635,9 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     (S above any route's length) with the depot due back by H + S (Q + 1) - 1, so a backhaul load over Q is time warp;
     the kernel's load is the linehaul load; the arc from the depot to a backhaul costs a route's length bound more,
     so a route of backhauls alone is never the best. With vehicles, as many copies, and every arc between customers
-    costs 2 (longest arc + 1) more (n - 1 - routes such arcs), so a solution with fewer routes is never the best. The
-    time-warp penalty starts at the load penalty over S.
+    costs 2 (longest arc + 1) more (n - 1 - routes such arcs), so a solution with fewer routes is never the best, and
+    the moves are the restarts and the iterated local search (no route elimination). The time-warp penalty starts at
+    the load penalty over S.
     num_steps is the budget in restarts; end() (when given), read after each slice, ends the run when it returns true.
     Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
@@ -6668,7 +6670,7 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     problem.D16 = None
     problem.st[3] = problem.lam / S
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=end)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), fixed=vehicles is not None), num_steps, rng, end=end)
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity and the order were found in num_steps restarts")
     return problem.best_routes()

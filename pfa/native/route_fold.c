@@ -415,7 +415,8 @@ static void route_elim(int nc, int m, const double *x, const double *y, int roun
 // capacity and lowered by 15 per cent when more than par[0] + 0.05 did (st[1], st[2]: those descents, all descents).
 // With time windows (tw, see pfa_route_ls): a result is feasible within the capacity and without time warp; the
 // infeasible pool keeps each member's time warp in itw, its penalised cost adding mu per unit; the loop's time-warp
-// penalty is st[3], adapted as the load's towards the same target share (st[4]: the descents without time warp).
+// penalty is st[3], adapted as the load's towards the same target share (st[4]: the descents without time warp), its
+// floor 0.01 or its value when that is lower (a penalty that starts below the floor is never raised to it).
 static void ipool_offer(int PI, int n, int *ipool, double *ilen, double *iex, const int *t, double len, double ex, double lam,
                         double *itw, double wp, double mu) {
 #define IPC(i) (itw ? ilen[i] + lam * iex[i] + mu * itw[i] : ilen[i] + lam * iex[i])
@@ -500,7 +501,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
                     const double fw = st[4] / st[2];
 #ifndef ROUTE_CC
                     if (fw < target - 0.05) { st[3] *= 1.2; if (st[3] > 1e5) st[3] = 1e5; }
-                    else if (fw > target + 0.05) { st[3] *= 0.85; if (st[3] < 0.01) st[3] = 0.01; }
+                    else if (fw > target + 0.05) { const double lo = st[3] < 0.01 ? st[3] : 0.01; st[3] *= 0.85; if (st[3] < lo) st[3] = lo; }
 #endif
                     (void)fw;
                     st[4] = 0;
@@ -623,7 +624,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
                     const double fw = st[4] / st[2];
 #ifndef ROUTE_CC
                     if (fw < par[0] - 0.05) { st[3] *= 1.2; if (st[3] > 1e5) st[3] = 1e5; }
-                    else if (fw > par[0] + 0.05) { st[3] *= 0.85; if (st[3] < 0.01) st[3] = 0.01; }
+                    else if (fw > par[0] + 0.05) { const double lo = st[3] < 0.01 ? st[3] : 0.01; st[3] *= 0.85; if (st[3] < lo) st[3] = lo; }
 #endif
                     (void)fw;
                     st[4] = 0;
