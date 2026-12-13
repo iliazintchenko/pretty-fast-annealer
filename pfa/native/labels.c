@@ -152,11 +152,11 @@ static lab_item lab_pop(lab_item *h, long *len) {
 // energy (or none free) it is rolled back to its lowest prefix, and repeated while that lowers the energy (at most
 // passes chains a pair). With a factor, dE adds u_r (Sig[b] - Sig[a]) + u_r^2 and every move at the pair's values changes
 // the others' dE: a popped move is priced again and pushed back when it rose. x, cnt (Sig) in place; E_io the energy,
-// updated. Returns the steps.
+// updated. With cpu_end > 0 no pair starts once the process CPU reaches it (read every 256 pairs). Returns the steps.
 static int lab_cmp_long(const void *a, const void *b) { long u = *(const long *)a, v = *(const long *)b; return (u > v) - (u < v); }
 
 long pfa_labels_pairs(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
-                      double *Sig, int passes, int stall, double *E_io) {
+                      double *Sig, int passes, int stall, double *E_io, double cpu_end) {
     long npairs = 0, *pairs = malloc(sizeof(long) * (ptr[n] + 1));
     for (int r = 0; r < n; r++)
         for (int e = ptr[r]; e < ptr[r + 1]; e++) if (x[r] < x[idx[e]]) pairs[npairs++] = (long)x[r] * q + x[idx[e]];
@@ -181,6 +181,7 @@ long pfa_labels_pairs(int n, const int *ptr, const int *idx, const double *w, co
     int fresh = -1;
     for (int v = 0; v < q; v++) if (cnt[v] == 0) { fresh = v; break; }
     for (long p = 0; p < npairs; p++) {
+        if (cpu_end > 0 && !(p & 255) && cpu_now() >= cpu_end) break;
         const int A = (int)(pairs[p] / q), B = (int)(pairs[p] % q);
         if (cnt[A] == 0 || cnt[B] == 0) continue;
         if (fresh >= 0 && cnt[fresh] != 0) { fresh = -1; for (int v = 0; v < q; v++) if (cnt[v] == 0) { fresh = v; break; } }
@@ -488,4 +489,15 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
     *done = k;
     free(acc); free(seen); free(list); free(logr); free(loga); free(queue); free(queued); free(empty); free(was); free(kicked);
     return steps;
+}
+
+// the couplings w of the pairs at the same value (x[r] == x[idx[j]] in r's row), in CSR order into same; returns their
+// number
+long pfa_labels_same(int n, const int *ptr, const int *idx, const double *w, const int *x, double *same) {
+    long k = 0;
+    for (int r = 0; r < n; r++) {
+        int a = x[r];
+        for (int j = ptr[r]; j < ptr[r + 1]; j++) if (x[idx[j]] == a) same[k++] = w[j];
+    }
+    return k;
 }

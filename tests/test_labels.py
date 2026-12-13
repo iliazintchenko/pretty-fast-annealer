@@ -115,7 +115,7 @@ for t in range(20):
     e0 = energy(J, x)
     cnt = np.bincount(x, minlength=40).astype(np.int32)
     e = ctypes.c_double(e0)
-    anneal._lib.pfa_labels_pairs(40, level.ptr, level.idx, level.w, None, 40, x, cnt, None, 4, 64, ctypes.byref(e))
+    anneal._lib.pfa_labels_pairs(40, level.ptr, level.idx, level.w, None, 40, x, cnt, None, 4, 64, ctypes.byref(e), 0.0)
     assert abs(e.value - energy(J, x)) < 1e-9 and e.value <= e0 + 1e-12, (e.value, energy(J, x), e0)
     assert np.array_equal(cnt, np.bincount(x, minlength=40))
 print("pair chains: energy and counts ok")

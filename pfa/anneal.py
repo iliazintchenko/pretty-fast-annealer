@@ -113,10 +113,13 @@ _lib.pfa_labels.argtypes = [
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
 _lib.pfa_labels.restype = ctypes.c_long
+_lib.pfa_labels_same.argtypes = [ctypes.c_int, _i32, _i32, _f64, _i32, _f64]   # the couplings at one value, in order
+_lib.pfa_labels_same.restype = ctypes.c_long
 _lib.pfa_labels_pairs.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
     ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double),  # chains a pair; steps without a new lowest; energy (in place)
+    ctypes.c_double,  # the process CPU no pair starts at (0: none)
 ]
 _lib.pfa_labels_pairs.restype = ctypes.c_long
 _lib.pfa_labels_joins.argtypes = [
@@ -662,6 +665,7 @@ _bind("twin", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I],
 # treedepth (tdepth.c): a walk of region and Hall moves on a nested-dissection forest under the decision form
 _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _D, _L, ctypes.c_void_p], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("check", [_I, _i32, _i32, _i32], _L))
+_bind("td", ("kernel", [_I, _i32, _i32, _u8, _i32], _L))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
 _bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
@@ -2639,12 +2643,12 @@ class _Labels:
         return self.u is not None and bool(np.all(self.u == np.round(self.u)) and np.all(self.w == np.round(self.w)))
 
     def energy(self, x):
-        row = np.repeat(np.arange(self.n), np.diff(self.ptr))
-        same = x[row] == x[self.idx]
+        same = np.empty(len(self.w))
+        k = _lib.pfa_labels_same(self.n, self.ptr, self.idx, self.w, x, same)
         sig = np.zeros((self.q, self.U.shape[1]))
         for j in range(self.U.shape[1]):
             sig[:, j] = np.bincount(x, weights=self.U[:, j], minlength=self.q)
-        return 0.5 * float(self.w[same].sum()) + 0.5 * float((sig * sig).sum())
+        return 0.5 * float(same[:k].sum()) + 0.5 * float((sig * sig).sum())
 
     def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=0):
         """x moved by the kernel in place: sweeps at beta b0 to b1 times the scale (sweeps > 0; b0 infinite: each
@@ -2689,7 +2693,7 @@ class _Labels:
         """A copy of x with a share p ~ U(LABEL_EVOLVE_P) of it changed by one of three mutations drawn evenly: variables
         not alone at their value each to an unused value (while one is left); variables each to a random neighbour's
         value; values held by more than two variables each split, a random member and one of its neighbours at the value
-        to an unused one."""
+        to an unused one. None when the end passes during the splits (read every 256 values)."""
         p, kind = rng.uniform(*LABEL_EVOLVE_P), int(rng.integers(3))
         y, cnt = x.copy(), np.bincount(x, minlength=self.q)
         free = np.flatnonzero(cnt == 0)
@@ -2702,7 +2706,9 @@ class _Labels:
             y[s] = x[self.idx[self.ptr[s] + (rng.random(len(s)) * deg[s]).astype(np.int64)]]
         else:
             order, start = np.argsort(x, kind="stable"), np.r_[0, np.cumsum(cnt)]
-            for c, f in zip(np.flatnonzero((cnt > 2) & (rng.random(self.q) < p)), free):
+            for i, (c, f) in enumerate(zip(np.flatnonzero((cnt > 2) & (rng.random(self.q) < p)), free)):
+                if not i & 255 and self.late():
+                    return None
                 u = order[start[c] + rng.integers(cnt[c])]
                 nb = self.idx[self.ptr[u]:self.ptr[u + 1]]
                 nb = nb[x[nb] == c]
@@ -2719,6 +2725,8 @@ class _Labels:
         e, steps = self.energy(x), 0
         while not stop(steps) and time.process_time() < until:
             y = self.mutated(x, rng)
+            if y is None:
+                break
             steps += self.plateau(y, rng, lambda s: stop(steps + s), LABEL_EVOLVE_SWEEPS, e)
             if self.late():
                 break
@@ -2728,13 +2736,14 @@ class _Labels:
         return steps
 
     def pairs(self, x):
-        """x moved in place by chains on every two coupled values (pfa_labels_pairs; no factors). Returns the steps."""
+        """x moved in place by chains on every two coupled values (pfa_labels_pairs; no factors), none begun past the
+        end. Returns the steps."""
         cnt = np.bincount(x, minlength=self.q).astype(np.int32)
         energy = ctypes.c_double(0.0)
         u, sig = self.u, None if self.u is None else np.bincount(x, weights=self.u, minlength=self.q)
         return _lib.pfa_labels_pairs(self.n, self.ptr, self.idx, self.w, None if u is None else u.ctypes.data, self.q, x, cnt,
                                      None if sig is None else sig.ctypes.data, LABEL_PAIRS, LABEL_CHAIN_STALL,
-                                     ctypes.byref(energy))
+                                     ctypes.byref(energy), self.end)
 
     def kicks(self, x, rng, stop):
         """x moved in place by LABEL_KICKS kicks per variable, each repaired at zero temperature and kept unless it
@@ -9948,70 +9957,20 @@ TD_BANDS = 4            # minimum cuts per BFS round, their ends' shares spread 
 TD_GAMMA = 0.5          # a separator's price: its size over the drop of the part size's power gamma (0: its log)
 TD_UNIT = 2e8           # counted work (adjacency entries read) in the loop's nominal second
 TD_KERNEL = 0.75        # the share of the budget the kernel's walk gets when the kernel is smaller than the graph
+TD_LIFT = 2.0           # with cpu_limit, the kernel's walk ends earlier by this many times the CPU spent before it (the lift
+                        # and the whole graph's walk setup cost about that)
 
 
 def _td_kernel(n, off, adj):
-    """The kernel of treedepth(), to its fixpoint: a leaf peeled while its tree keeps a vertex (dangling trees), a chain
-    of degree-2 vertices between two others taken out and an edge joining its ends (one already there lowers both
-    degrees), until neither applies (cycles of degree-2 vertices stay). Every piece taken out (a connected part of the
-    vertices out) meets at most two kernel vertices, two joined by a kernel edge. Returns (out, the kernel's edges; None
-    when no vertex is out)."""
-    deg = np.diff(off)
-    st = np.flatnonzero((deg >= 1) & (deg <= 2)).tolist()
-    if not st:
-        return np.zeros(n, dtype=bool), None
-    o, a = off.tolist(), adj.tolist()
-    nb = {}   # the neighbour sets of the vertices touched; the others' are their rows of adj
-
-    def N(v):
-        s = nb.get(v)
-        if s is None:
-            s = nb[v] = set(a[o[v]:o[v + 1]])
-        return s
-    out, cyc = bytearray(n), bytearray(n)
-    while st:
-        v = st.pop()
-        if out[v] or cyc[v] or not 1 <= len(N(v)) <= 2:
-            continue
-        if len(nb[v]) == 1:
-            u = nb[v].pop(); N(u).discard(v); out[v] = 1; st.append(u)
-            continue
-        chain, tips = [v], []
-        for w in nb[v]:
-            prev, cur = v, w
-            while len(N(cur)) == 2 and cur != v:
-                chain.append(cur)
-                x, y = nb[cur]
-                prev, cur = cur, (y if x == prev else x)
-            tips.append(cur)
-        if tips[0] == v:   # a cycle of degree-2 vertices
-            for u in chain:
-                cyc[u] = 1
-            continue
-        if len(nb[tips[0]]) == 1 or len(nb[tips[1]]) == 1:   # a dangling path: peeled from its leaf
-            st += tips
-            continue
-        for u in chain:
-            out[u] = 1
-            for w in nb[u]:
-                if w in tips:
-                    nb[w].discard(u)
-            nb[u] = set()
-        p, q = tips
-        if p != q:
-            nb[p].add(q); nb[q].add(p)
-        st += tips
-    ob, out = out, np.frombuffer(out, dtype=np.uint8) != 0
-    if not out.any():
-        return out, None
-    T = np.zeros(n, dtype=bool); T[list(nb)] = True   # a vertex untouched has every neighbour kept
-    src = np.repeat(np.arange(n), deg)
-    KE = np.stack([src, adj], axis=1)
-    KE = KE[~T[src] & ~T[adj] & (src < adj)]
-    ks = [v for v in nb if not ob[v]]   # the kept touched vertices' edges, each once
-    vs = np.repeat(np.array(ks, dtype=np.int64), [len(nb[v]) for v in ks])
-    us = np.fromiter(itertools.chain.from_iterable(nb[v] for v in ks), dtype=np.int64, count=len(vs))
-    return out, np.concatenate([KE, np.stack([vs, us], axis=1)[~T[us] | (us > vs)]])
+    """The kernel of treedepth(), to its fixpoint (pfa_td_kernel; the vertices of degree 1 or 2 taken from the highest
+    index, a chain walked first toward the smaller neighbour): a leaf peeled while its tree keeps a vertex (dangling
+    trees), a chain of degree-2 vertices between two others taken out and an edge joining its ends (one already there
+    lowers both degrees), until neither applies (cycles of degree-2 vertices stay). Every piece taken out (a connected
+    part of the vertices out) meets at most two kernel vertices, two joined by a kernel edge. Returns (out, the kernel's
+    edges; None when no vertex is out)."""
+    out, ke = np.zeros(n, dtype=np.uint8), np.empty(len(adj), dtype=np.int32)
+    m = _lib.pfa_td_kernel(n, off, adj, out, ke)
+    return out != 0, (ke[:2 * m].reshape(-1, 2) if m >= 0 else None)
 
 
 def _td_levels(par):
@@ -10059,8 +10018,10 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     build whose depth has not fallen for twice the work its last fall and its build took starts again from a fresh one. The
     degeneracy plus one is a lower bound; a walk at it
     ends the run. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
-    process CPU (from the call), read between region moves and between the construction's parts (past it, a part's rest
-    is its DFS tree). Returns (depth, parent): parent[v] the parent of v, -1 for a root.
+    process CPU (from the call), read between region moves, between the construction's parts and a separator's cuts
+    (past it, a part's rest is its DFS tree, a region's rebuild is dropped); the kernel's walk ends TD_LIFT times the CPU
+    spent before it earlier, the whole graph's walk earlier by the lifted forest's check. Returns (depth, parent):
+    parent[v] the parent of v, -1 for a root.
     books, a dict when given, gets "spent", "log" ((work, depth) at each fall), "lanes", "walks" and "lower".
     """
     t0 = time.process_time()
@@ -10077,11 +10038,13 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     hs, owns = [], []
     out, KE = _td_kernel(n, off, adj)
     kb = {"spent": 0, "lower": 0}
+    limit = cpu_limit   # the whole graph's walk's: less the lifted forest's check's CPU (the final check costs as much)
     if out.any():   # the kernel's walk, its forest lifted: each piece taken out built alone, under its deepest neighbour
         keep, rid = np.flatnonzero(~out), np.flatnonzero(out)
         loc = np.empty(n, dtype=np.int64); loc[keep] = np.arange(len(keep)); loc[rid] = np.arange(len(rid))
         _, kx = treedepth(len(keep), loc[KE], num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
-                          cpu_limit=max(1e-3, TD_KERNEL * cpu_limit - (time.process_time() - t0)) if cpu_limit > 0 else 0.0)
+                          cpu_limit=max(1e-3, TD_KERNEL * cpu_limit - (1 + TD_LIFT) * (time.process_time() - t0))
+                          if cpu_limit > 0 else 0.0)
         lift = np.full(n, -1, dtype=np.int64)
         lift[keep] = np.where(kx >= 0, keep[kx], -1)
         lev = np.zeros(n, dtype=np.int64); lev[keep] = _td_levels(kx)[0]
@@ -10101,7 +10064,10 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         att[r[first]] = u[first]
         lift[rid] = np.where(px >= 0, rid[px], att)
         lift = np.ascontiguousarray(lift, dtype=np.int32)
+        c = time.process_time()
         ld = int(_lib.pfa_tdp_check(n, off, adj, lift))
+        if cpu_limit > 0:
+            limit = max(1e-3, cpu_limit - (time.process_time() - c))
         if ld < 1:
             raise RuntimeError(f"the lifted kernel forest does not check ({ld})")
 
@@ -10110,7 +10076,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
 
     def lane(k):   # a walk of seed + k * 2^32; the first from the lifted kernel forest when there is one
         h = _lib.pfa_tdp_new(n, off, adj, int(seed) + (int(k) << 32), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA,
-                             TD_BANDS, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps),
+                             TD_BANDS, t0 + limit if cpu_limit > 0 else 0.0, int(num_steps),
                              lift.ctypes.data if k == 0 and out.any() else None)
         return _lane("tdp", hs, owns, h, best, None, _lib.pfa_tdp_take if k == 0 else None)
 
@@ -10121,7 +10087,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     try:
         e, x = _drive((float(d0), x0, int(_lib.pfa_tdp_work(hs[0]))), first, max(1, int(num_steps) - kb["spent"]), None,
                       target=float(lower),
-                      books=log, lanes=lane, **_clock(TD_UNIT, cpu_limit, t0))
+                      books=log, lanes=lane, **_clock(TD_UNIT, limit, t0))
         walks = _walk_books(hs, _lib.pfa_tdp_books, ("kicks", "accepted", "bests", "work", "lower"))
     finally:
         for g in hs:

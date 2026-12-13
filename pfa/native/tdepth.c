@@ -59,6 +59,10 @@ static int dp_late(Dp *D) {
     return D->late = cpu_now() >= D->cpu_end;
 }
 
+// whether the CPU deadline is past (a separator's cuts and hubs are skipped then, a cut under way given up, a
+// region's rebuild dropped)
+static int dp_past(Dp *D) { return D->cpu_end > 0 && cpu_now() >= D->cpu_end; }
+
 // BFS within the vertices stamped `in`, skipping x, from s: q gets the order, dist the levels; returns the count
 static int dp_bfs(Dp *D, int s, int x) {
     int st = ++D->sst, a = 0, b = 0;
@@ -76,7 +80,8 @@ static int dp_bfs(Dp *D, int s, int x) {
 }
 
 // the least vertex separator between the vertices of side 0 and of side 2 in sd (a minimum cut on side 1, each vertex
-// split by an arc of 1, the cut nearest side 0); its vertices stamped in fsep; *a the low side's size
+// split by an arc of 1, the cut nearest side 0); its vertices stamped in fsep; *a the low side's size. 0 when the CPU
+// deadline ends the cut first
 static int dp_flow(Dp *D, const int *v, int c, int *a) {
     int nm = 0, M = 0, low = 0;
     for (int i = 0; i < c; i++) {
@@ -123,7 +128,9 @@ static int dp_flow(Dp *D, const int *v, int c, int *a) {
         }
         #undef DP_ARC
     }
+    F->end = D->cpu_end;
     D->work += (long)wflow_cut(F, N, s, t);
+    if (!F->cut) return 0;
     int k = 0, st = ++D->fst;
     for (int i = 0; i < c; i++) {
         int u = v[i], du = D->sd[u];
@@ -214,7 +221,8 @@ static int dp_hubs(Dp *D, const int *v, int c, double *price) {
 // a connected part v[0 .. c) (stamped `in`): its separator written first in v, its size returned. Candidates priced by
 // size over what they take off the largest remaining part: the best cut vertex, and per round (TD_ROUNDS, BFS levels
 // from a far vertex of a random start) the best level kept to its vertices with a neighbour in the next (levels within
-// the noise share drawn at random) and the least separator of a band about the middle by a minimum cut
+// the noise share drawn at random) and the least separator of a band about the middle by a minimum cut; past the CPU
+// deadline the best so far
 static int dp_separator(Dp *D, int *v, int c) {
     if (c <= 2) return c;
     int h = -1, hl = dp_cut_vertex(D, v, c, &h);
@@ -262,7 +270,7 @@ static int dp_separator(Dp *D, int *v, int c) {
         // for `bands` shares spread from narrow ends (an unbalanced least cut) to wide ones (a balanced cut)
         double u0 = rng_unit(&D->rng);
         int nb = c > D->big ? 1 : D->bands;   // one cut on the largest parts, so the first build ends in time
-        for (int bnd = 0; bnd < nb; bnd++) {
+        for (int bnd = 0; bnd < nb && !dp_past(D); bnd++) {
             double al = 0.02 + 0.38 * (bnd + u0) / nb;
             int lo = 0, hi = md, cum = D->lc[0], fa = 0;
             while (lo + 1 <= md && cum + D->lc[lo + 1] <= al * c) cum += D->lc[++lo];
@@ -278,7 +286,7 @@ static int dp_separator(Dp *D, int *v, int c) {
         }
     }
     double hp;
-    int hk = dp_hubs(D, v, c, &hp);
+    int hk = dp_past(D) ? 0 : dp_hubs(D, v, c, &hp);
     if (hk >= 1 && hp < best) {
         best = hp; bst = ++D->sepst;
         for (int i = 0; i < hk; i++) D->sepm[D->co[i]] = bst;
@@ -451,7 +459,8 @@ static int dp_pieces(Dp *D, int *v, int c, int *core) {
 // a forest on set[0 .. k) under parent p of depth pl, by nested dissection: tpar, tsz, tlev per vertex, tpre its
 // preorder; returns its deepest level. A connected part's pendant pieces are built after the rest, so the elimination
 // tree hangs each under its cut vertex rather than putting the cut vertex above the rest. A part that would start
-// below level lim stops the build, which returns lim + 1 (the elimination tree could still be shallower)
+// below level lim, or past the CPU deadline when lim < n (a region's), stops the build, which returns lim + 1 (the
+// elimination tree could still be shallower)
 static int dp_build(Dp *D, const int *set, int k, int p, int pl, int lim) {
     int *buf = D->buf, *job = D->job, nj = 0, np = 0;
     memcpy(buf, set, sizeof(int) * k);
@@ -480,6 +489,7 @@ static int dp_build(Dp *D, const int *set, int k, int p, int pl, int lim) {
         }
         if (jl >= lim) return lim + 1;
         if (c <= D->exact) { D->tpar[v[0]] = jp; np = dp_exact(D, v, c, np); continue; }
+        if (lim < D->n && dp_past(D)) return lim + 1;   // a region's rebuild past the CPU deadline is dropped
         if (dp_late(D)) { np = dp_dfs(D, v[0], jp, np); continue; }
         int core, pn = D->piece ? dp_pieces(D, v, c, &core) : 0;
         if (pn) {   // the pieces' jobs below the rest's, so they come off after the rest's whole build
@@ -827,4 +837,175 @@ long pfa_tdp_check(int n, const int *off, const int *adj, const int *x) {
 done:
     free(co); free(ch); free(st); free(pos); free(sz); free(lev); free(pre);
     return res;
+}
+
+// The kernel's neighbour sets: open addressing with linear probing (KS_EMPTY, KS_DUMMY a removed member), a table
+// at half fill rebuilt at four times its members. The kernel reads a set's members in no order but its two members'
+// sorted, so its result does not depend on the tables.
+typedef struct { long at; int mask, fill, used; } Ks;   // at: the table's place in the pool, -1 untouched
+typedef struct { int *pool; long np, cap; Ks *s; } Kp;
+#define KS_EMPTY (-1)
+#define KS_DUMMY (-2)
+
+static long ks_alloc(Kp *P, long size) {
+    if (P->np + size > P->cap) {
+        while (P->np + size > P->cap) P->cap *= 2;
+        P->pool = realloc(P->pool, sizeof(int) * P->cap);
+    }
+    long at = P->np;
+    P->np += size;
+    for (long i = 0; i < size; i++) P->pool[at + i] = KS_EMPTY;
+    return at;
+}
+
+static inline size_t ks_slot(int x, size_t mask) { return ((size_t)(unsigned)x * 2654435761u) & mask; }
+
+static void ks_resize(Kp *P, Ks *s) {
+    long size = 8, old = s->at, om = s->mask;
+    while (size <= 4L * s->used) size <<= 1;
+    long at = ks_alloc(P, size);
+    int *t = P->pool + at;
+    for (long i = 0; i <= om; i++) {
+        int x = P->pool[old + i];
+        if (x < 0) continue;
+        size_t j = ks_slot(x, size - 1);
+        while (t[j] != KS_EMPTY) j = (j + 1) & (size - 1);
+        t[j] = x;
+    }
+    s->at = at; s->mask = (int)(size - 1); s->fill = s->used;
+}
+
+static void ks_add(Kp *P, Ks *s, int x) {
+    size_t mask = s->mask, j = ks_slot(x, mask);
+    int *t = P->pool + s->at;
+    long free = -1;
+    for (; t[j] != KS_EMPTY; j = (j + 1) & mask) {
+        if (t[j] == x) return;
+        if (t[j] == KS_DUMMY && free < 0) free = (long)j;
+    }
+    if (free >= 0) t[free] = x;
+    else { t[j] = x; s->fill++; }
+    s->used++;
+    if (2 * s->fill >= s->mask + 1) ks_resize(P, s);
+}
+
+static void ks_discard(Kp *P, Ks *s, int x) {
+    size_t mask = s->mask, j = ks_slot(x, mask);
+    int *t = P->pool + s->at;
+    for (; t[j] != KS_EMPTY; j = (j + 1) & mask)
+        if (t[j] == x) { t[j] = KS_DUMMY; s->used--; return; }
+}
+
+// v's set, built from its row of adj on first use
+static Ks *ks_of(Kp *P, const int *off, const int *adj, int v) {
+    Ks *s = &P->s[v];
+    if (s->at < 0) {
+        s->at = ks_alloc(P, 8); s->mask = 7; s->fill = s->used = 0;
+        for (int i = off[v]; i < off[v + 1]; i++) ks_add(P, s, adj[i]);
+    }
+    return s;
+}
+
+// the two members of a set of two, the smaller first
+static void ks_two(Kp *P, Ks *s, int *a, int *b) {
+    int *t = P->pool + s->at, k = 0, m[2];
+    for (int i = 0; k < 2; i++) if (t[i] >= 0) m[k++] = t[i];
+    *a = m[0] < m[1] ? m[0] : m[1]; *b = m[0] < m[1] ? m[1] : m[0];
+}
+
+// treedepth()'s kernel, to its fixpoint (the vertices of degree 1 or 2 on a stack, by index, popped from the end; a
+// degree-2 vertex's chain walked first toward its smaller neighbour, its two tips pushed in that order): a leaf peeled
+// while its tree keeps a vertex, a chain of degree-2 vertices between two others taken out and its ends joined (an edge
+// already there lowers both degrees), a cycle of degree-2 vertices kept.
+// out[v] = 1 for the vertices taken out; ke gets the kernel's edges (each once, at most off[n] ints). Returns the number
+// of kernel edges, -1 when no vertex is out.
+long pfa_td_kernel(int n, const int *off, const int *adj, unsigned char *out, int *ke) {
+    Kp P = {malloc(sizeof(int) * 1024), 0, 1024, malloc(sizeof(Ks) * (n + 1))};
+    unsigned char *cyc = calloc(n + 1, 1);
+    long sc = 1024, sp = 0, cc = 1024, nout = 0;
+    int *stk = malloc(sizeof(int) * sc), *chain = malloc(sizeof(int) * cc);
+    for (int v = 0; v < n; v++) {
+        P.s[v].at = -1;
+        int d = off[v + 1] - off[v];
+        if (d >= 1 && d <= 2) {
+            if (sp == sc) stk = realloc(stk, sizeof(int) * (sc *= 2));
+            stk[sp++] = v;
+        }
+    }
+#define TDK_PUSH(u) do { if (sp == sc) stk = realloc(stk, sizeof(int) * (sc *= 2)); stk[sp++] = (u); } while (0)
+    while (sp) {
+        int v = stk[--sp];
+        if (out[v] || cyc[v]) continue;
+        Ks *s = ks_of(&P, off, adj, v);
+        if (s->used < 1 || s->used > 2) continue;
+        if (s->used == 1) {   // a leaf: its one neighbour loses it
+            int u = -1, *t = P.pool + s->at;
+            for (int i = 0; u < 0; i++) if (t[i] >= 0) { u = t[i]; t[i] = KS_DUMMY; }
+            s->used = 0;
+            ks_discard(&P, ks_of(&P, off, adj, u), v);
+            out[v] = 1; nout++;
+            TDK_PUSH(u);
+            continue;
+        }
+        long len = 0;
+        int tips[2], w[2];
+        chain[len++] = v;
+        ks_two(&P, s, &w[0], &w[1]);
+        for (int k = 0; k < 2; k++) {
+            int prev = v, cur = w[k];
+            for (;;) {
+                Ks *c = ks_of(&P, off, adj, cur);
+                if (c->used != 2 || cur == v) break;
+                if (len == cc) chain = realloc(chain, sizeof(int) * (cc *= 2));
+                chain[len++] = cur;
+                int x, y;
+                ks_two(&P, c, &x, &y);
+                int nx = x == prev ? y : x;
+                prev = cur; cur = nx;
+            }
+            tips[k] = cur;
+            if (k == 0 && cur == v) break;   // a cycle of degree-2 vertices: the walk came back
+        }
+        if (tips[0] == v) {
+            for (long i = 0; i < len; i++) cyc[chain[i]] = 1;
+            continue;
+        }
+        if (P.s[tips[0]].used == 1 || P.s[tips[1]].used == 1) {   // a dangling path: peeled from its leaf
+            TDK_PUSH(tips[0]); TDK_PUSH(tips[1]);
+            continue;
+        }
+        for (long i = 0; i < len; i++) {
+            int u = chain[i], *t;
+            Ks *c = &P.s[u];
+            out[u] = 1; nout++;
+            for (int j = 0; j <= c->mask; j++) {
+                t = P.pool + c->at;
+                int x = t[j];
+                if (x >= 0 && (x == tips[0] || x == tips[1])) ks_discard(&P, &P.s[x], u);
+            }
+            c->used = 0;
+        }
+        if (tips[0] != tips[1]) {
+            ks_add(&P, &P.s[tips[0]], tips[1]);
+            ks_add(&P, &P.s[tips[1]], tips[0]);
+        }
+        TDK_PUSH(tips[0]); TDK_PUSH(tips[1]);
+    }
+#undef TDK_PUSH
+    long m = -1;
+    if (nout) {
+        m = 0;
+        for (int v = 0; v < n; v++) {
+            if (out[v]) continue;
+            if (P.s[v].at >= 0) {
+                int *t = P.pool + P.s[v].at;
+                for (int j = 0; j <= P.s[v].mask; j++)
+                    if (t[j] >= 0 && (P.s[t[j]].at < 0 || t[j] > v)) { ke[2 * m] = v; ke[2 * m + 1] = t[j]; m++; }
+            } else
+                for (int i = off[v]; i < off[v + 1]; i++)
+                    if (adj[i] > v && P.s[adj[i]].at < 0) { ke[2 * m] = v; ke[2 * m + 1] = adj[i]; m++; }
+        }
+    }
+    free(P.pool); free(P.s); free(cyc); free(stk); free(chain);
+    return m;
 }
