@@ -69,10 +69,22 @@ struct Perm {
     double T;                // the acceptance's temperature
     uint64_t rng;
     long work, kicks, folds, fold_falls;
+    long tick;               // the work at which perm_late next reads the clock
+    int late;                // the deadline has passed
 };
 
+static double perm_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
+void pfa_perm_deadline(double t) { perm_cpu_end = t; }
+
+// whether the deadline has passed, the clock read once the work has grown by 2^16 since the last read
+static int perm_late(Perm *P) {
+    if (perm_cpu_end <= 0.0 || P->work < P->tick) return P->late;
+    P->tick = P->work + (1L << 16);
+    return P->late = cpu_now() >= perm_cpu_end;
+}
+
 static void perm_init(Perm *P, int n, int d, uint64_t seed) {
-    P->n = n; P->mov = n; P->d = d < n ? d : n - 1; P->rng = seed * 2 + 1;
+    P->n = n; P->mov = n; P->d = d < n ? d : n - 1; P->rng = seed * 2 + 1; P->tick = 0; P->late = 0;
     for (int i = 0; i < 4; i++) rng_next(&P->rng);
     P->cur = malloc(sizeof(int) * n); P->best = malloc(sizeof(int) * n); P->tmp = malloc(sizeof(int) * n);
     P->rem = malloc(sizeof(int) * n); P->ord = malloc(sizeof(int) * n);
@@ -169,9 +181,15 @@ static void perm_put(int *seq, int k, int pos, int x) {   // x into seq[0 .. k) 
     seq[pos] = x;
 }
 
-// the items of add[0 .. r) put one by one at their best positions into seq[0 .. k) of cost *c
+// the items of add[0 .. r) put one by one at their best positions into seq[0 .. k) of cost *c; past the deadline the
+// rest but the last go last, the last to its best position (a class's pos may price the whole sequence, its cost not)
 static void perm_build(Perm *P, int *seq, int k, const int *add, int r, long *c) {
     for (int i = 0; i < r; i++) {
+        if (i < r - 1 && perm_late(P)) {
+            memcpy(seq + k, add + i, sizeof(int) * (r - 1 - i));
+            k += r - 1 - i; i = r - 1;
+            *c = P->cost(P, seq, k);
+        }
         int pos = P->pos(P, seq, k, add[i], *c, c);
         perm_put(seq, k, pos, add[i]);
         k++;
@@ -184,7 +202,8 @@ static void perm_look(Perm *P, const int *seq, int lo, int hi) {
     for (int t = lo; t <= hi; t++) P->dl[seq[t]] = 0;
 }
 
-// the insertion descent on seq (n items) of cost *c: passes in a random order of items until one gains nothing
+// the insertion descent on seq (n items) of cost *c: passes in a random order of items until one gains nothing or the
+// deadline passes
 static void perm_descend(Perm *P, int *seq, long *c) {
     int n = P->n, *ord = P->ord, mov = P->mov;
     for (int gain = 1; gain;) {
@@ -194,6 +213,7 @@ static void perm_descend(Perm *P, int *seq, long *c) {
         rng_shuffle(&P->rng, ord, mov);
         for (int i = 0; i < mov; i++) {
             int x = ord[i], at = 0;
+            if (perm_late(P)) return;
             if (P->move && P->dl && P->dl[x]) continue;
             while (seq[at] != x) at++;
             if (P->move) {
@@ -252,11 +272,11 @@ static void perm_start(Perm *P, const int *order, int keep) {
 }
 
 // kicks (d items out at random, put back one by one at their best positions), each followed by the descent and the
-// acceptance, until `left` more counted work; returns the best cost
+// acceptance, until `left` more counted work or the deadline; returns the best cost
 static long perm_slice(Perm *P, long left) {
     int n = P->n;
     long until = P->work + (left > 0 ? left : 1);
-    while (P->work < until) {
+    while (P->work < until && !perm_late(P)) {
         memcpy(P->tmp, P->cur, sizeof(int) * n);
         if (P->swap_kick) {
             long s = P->cc;
@@ -303,8 +323,9 @@ static long perm_slice(Perm *P, long left) {
 
 // the fold of cur with other (a permutation): the items whose predecessor differs taken out of cur, put back in a
 // random order at their best positions, the descent, the acceptance. Returns the items taken out (0: the same
-// predecessors throughout, nothing done).
+// predecessors throughout or past the deadline, nothing done).
 static int perm_fold(Perm *P, const int *other) {
+    if (perm_late(P)) return 0;
     int n = P->n, *pa = P->pa, *pb = P->pb;
     for (int j = 0; j < n; j++) { pa[P->cur[j]] = j ? P->cur[j - 1] : -1; pb[other[j]] = j ? other[j - 1] : -1; }
     int k = 0, r = 0;

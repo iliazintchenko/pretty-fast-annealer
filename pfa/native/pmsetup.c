@@ -494,7 +494,7 @@ long pfa_pms_best(void *h, int *out) {
 long pfa_pms_slice(void *h, long left) {
     Pms *M = h;
     long until = M->P.work + (left > 0 ? left : 1);
-    while (M->P.work < until) {
+    while (M->P.work < until && !perm_late(&M->P)) {
         perm_slice(&M->P, 1);
         pms_check(M);
         if (!M->s && M->form == 1) pms_weigh(M);

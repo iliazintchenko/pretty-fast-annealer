@@ -199,7 +199,7 @@ long pfa_hfs_best(void *h, int *out) {
 long pfa_hfs_slice(void *h, long left) {
     Hfs *H = h;
     long until = H->P.work + (left > 0 ? left : 1);
-    while (H->P.work < until) { perm_slice(&H->P, 1); hfs_check(H); }
+    while (H->P.work < until && !perm_late(&H->P)) { perm_slice(&H->P, 1); hfs_check(H); }
     return H->bestC;
 }
 

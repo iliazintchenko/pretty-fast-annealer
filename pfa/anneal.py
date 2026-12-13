@@ -285,6 +285,8 @@ _lib.pfa_route_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, c
 _lib.pfa_route_ils.restype = ctypes.c_int
 _lib.pfa_route_deadline.argtypes = [ctypes.c_double]
 _lib.pfa_route_deadline.restype = None
+_lib.pfa_perm_deadline.argtypes = [ctypes.c_double]   # perm.c's process-CPU deadline (0: none)
+_lib.pfa_perm_deadline.restype = None
 _lib.pfa_route_types.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_types.restype = None
 _lib.pfa_route_depots.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
@@ -898,7 +900,7 @@ def run(
             raise ValueError("labels must be at least 1")
         if num_steps < n:
             raise ValueError("num_steps must be at least one step per variable")
-        return _run_labels(A, U, min(int(labels), n), num_steps, seed, cpu_limit)[0].astype(np.int64)
+        return _run_labels(A, U, min(int(labels), n), num_steps, seed, cpu_limit, t0)[0].astype(np.int64)
     if counts is not None:
         if sizes is not None:
             raise ValueError("sizes and counts cannot both be given")
@@ -1568,8 +1570,11 @@ def _perm_fold(pre):
     def go(h, e, x, left):
         w0 = work(h)
         while work(h) - w0 < left:
+            w1 = work(h)
             if x is None or not fold(h, np.ascontiguousarray(x, dtype=np.int32)):
                 slice_(h, left - (work(h) - w0))
+            if work(h) == w1:   # past perm.c's deadline nothing is done
+                break
     return go
 
 
@@ -2867,10 +2872,11 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False):
     return x, steps
 
 
-def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0):
+def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     """run() with labels, on validated input; cpu_limit > 0 also ends it before a cycle that would end past that many
-    seconds of process CPU, at the last cycle's length, and ends every move at it (_Labels' end). With at most one
-    factor each cycle ends in kicks (_Labels chained; without factors after pair chains, with one in _Labels.tail).
+    seconds of process CPU from clock (default: now), at the last cycle's length, and ends every move at it (_Labels'
+    end). With at most one factor each cycle ends in kicks (_Labels chained; without factors after pair chains, with one
+    in _Labels.tail).
     Cycles run in lanes: a lane's first cycle starts from every variable at a value of its own (q >= n) or at random
     values (without factors every other lane from greedy joins; with ties, _Labels.ties, from a plateau walk,
     _Labels.plateau), each later one from the lane's best state (or the latest state level with it) with an anneal on
@@ -2880,7 +2886,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0):
     run ended by cpu_limit spends the rest of it on kicks (with one factor, _Labels.tail) of the best state.
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
-    clock = time.process_time()
+    clock = time.process_time() if clock is None else clock
     top = _Labels(A, U, q, clock + cpu_limit if cpu_limit else 0.0)
     n = top.n
     best, low, spent, last = None, np.inf, 0, 0.0
@@ -6543,9 +6549,11 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     prizes over the run), in TOP_LANES lanes of their own current solutions, a stalled lane of highest cost replaced by
     a child of whole routes of the lowest and its own (SREX's idea). The strings, the prize order (SISR's recreate by
     prize) and the acceptance are imports of method.
-    num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many CPU seconds.
+    num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of process CPU, its
+    setup included, read inside each restart and iteration (a run whose restarts reach no solution in time visits none).
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
+    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     scores = np.asarray(scores, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2 or len(scores) != len(points) or not 0 <= end < len(points) or vehicles < 1:
@@ -6569,7 +6577,6 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     if problem.nc == 0:
         return 0.0, [[] for _ in range(vehicles)]
     rng = np.random.default_rng(seed)
-    t0 = time.process_time()
     stop = _end(cpu_limit, t0)
     if cpu_limit > 0:   # the limit, read after every restart, bounds the restarts: the pool grows as they are made
         problem.made = 0
@@ -6595,7 +6602,11 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
         spent[0] += work
         return out(work)
     plain = windows is None and service is None   # with windows the restarts alone (route()'s choice too)
-    _drive((np.inf, None, 0), [_Move(restart)] + [_Move(ils)] * plain, num_steps, rng, end=stop)
+    _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
+    try:
+        _drive((np.inf, None, 0), [_Move(restart)] + [_Move(ils)] * plain, num_steps, rng, end=stop)
+    finally:
+        _lib.pfa_route_deadline(0.0)
     return problem.best()
 
 
@@ -6706,6 +6717,8 @@ class _Top:
 
     def best(self):
         nc, n = self.nc, self.n
+        if not np.isfinite(self.plen).any():   # no restart reached a solution: no customer visited
+            return 0.0, [[] for _ in range(self.m)]
         t = self.pool[int(np.argmin(self.plen)) * n:][:n]
         first = int(np.flatnonzero(t > nc)[0])
         routes, cur, skip = [], [], False
@@ -7620,10 +7633,10 @@ def _kp_csr(V, u, v):
     """Both directions of the edges (u[i], v[i]) as CSR over V vertices, each list sorted: (offsets, neighbours)."""
     a = np.concatenate([np.asarray(u, dtype=np.int64), np.asarray(v, dtype=np.int64)])
     b = np.concatenate([np.asarray(v, dtype=np.int64), np.asarray(u, dtype=np.int64)])
-    o = np.lexsort((b, a))
+    key = np.sort(a * V + b)   # by vertex, then neighbour
     off = np.zeros(V + 1, dtype=np.int64)
-    np.add.at(off, a + 1, 1)
-    return np.cumsum(off), np.ascontiguousarray(b[o], dtype=np.int32)
+    off[1:] = np.bincount(a, minlength=V)
+    return np.cumsum(off), np.ascontiguousarray(key % V, dtype=np.int32)
 
 
 def _clique_csr(V, u, v):
@@ -8876,11 +8889,13 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
                      _lib.pfa_flow_take if k == 0 else None)
 
     log = {}
+    _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # perm.c's walks stop there
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
                       books=log, lanes=lane if plain else None, **_clock(FLOW_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_flow_books, ("kicks", "folds", "fold_falls", "work"))
     finally:
+        _lib.pfa_perm_deadline(0.0)
         for g in hs:
             _lib.pfa_flow_free(g)
     order = np.ascontiguousarray(x, dtype=np.int32)
@@ -9102,8 +9117,9 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     t0 = time.process_time()
     hs, owns, log, walks = [], [], {"spent": 0, "log": [], "lanes": None}, None
     if n >= 2:
-        med = np.array([fx[st[v] + (deg[v] - 1) // 2] for v in rep], dtype=np.float64)
-        bar = np.array([fx[st[v]:st[v + 1]].mean() for v in rep], dtype=np.float64)
+        med = fx[st[rep] + (deg[rep] - 1) // 2].astype(np.float64)
+        cum = np.concatenate([[0], np.cumsum(fx)])
+        bar = (cum[st[rep + 1]] - cum[st[rep]]) / deg[rep]   # the neighbours' mean position (integer sums: exact)
 
         cx = None
         if n <= OCM_DENSE_N and int(deg.max()) ** 2 < 2**31:
@@ -9285,11 +9301,13 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
         return _lane("pms", hs, owns, h, best, _perm_fold("pms"), _lib.pfa_pms_take if k == 0 else None)
 
     log = {}
+    _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # perm.c's walks stop there
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
                       books=log, lanes=lane, **_clock(PMS_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_pms_books, ("kicks", "folds", "fold_falls", "bests", "work"))
     finally:
+        _lib.pfa_perm_deadline(0.0)
         for g in hs:
             _lib.pfa_pms_free(g)
     seq = np.ascontiguousarray(x, dtype=np.int32)
@@ -9456,8 +9474,11 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     def fold(h, e, x, left):   # perm.c's fold with the run's best of the walk's own direction, else the walk's slice
         w0 = _lib.pfa_hfs_work(h)
         while _lib.pfa_hfs_work(h) - w0 < left:
+            w1 = _lib.pfa_hfs_work(h)
             if not same(h, x) or not _lib.pfa_hfs_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
                 _lib.pfa_hfs_slice(h, left - (_lib.pfa_hfs_work(h) - w0))
+            if _lib.pfa_hfs_work(h) == w1:   # past perm.c's deadline nothing is done
+                break
 
     def walk(k, rev):   # a walk of seed + k * 2^32 (+ 2^31 backwards): the kick move and the fold move
         h = _lib.pfa_hfs_new(n, s, pf, mf, int(seed) + (int(k) << 32) + (rev << 31), HFS_D, HFS_TP, int(k > 0), HFS_WIN, HFS_LOOK, rev)
@@ -9470,6 +9491,7 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     dirs = {}
 
     log = {}
+    _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # perm.c's walks stop there
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(lb), books=log,
                       lanes=lane, **_clock(HFS_UNIT, cpu_limit, t0))
@@ -9477,6 +9499,7 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
             e, x = best(hs[0])
         walks = _walk_books(hs, _lib.pfa_hfs_books, ("kicks", "folds", "fold_falls", "bests", "cuts", "work"))
     finally:
+        _lib.pfa_perm_deadline(0.0)
         for g in hs:
             _lib.pfa_hfs_free(g)
     order, rev = np.ascontiguousarray(x[:n], dtype=np.int32), int(x[n])
@@ -10366,11 +10389,13 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
         return _lane("wt", hs, owns, h, best, _perm_fold("wt"), _lib.pfa_wt_take if k == 0 else None)
 
     log = {}
+    _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # perm.c's walks stop there
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
                       books=log, lanes=lane, **_clock(WT_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_wt_books, ("kicks", "folds", "fold_falls", "dynas", "dyna_moves", "work"))
     finally:
+        _lib.pfa_perm_deadline(0.0)
         for g in hs:
             _lib.pfa_wt_free(g)
     order = np.ascontiguousarray(x, dtype=np.int32)

@@ -129,8 +129,8 @@ static double pz_store(const LS *S, int *t, double *warp) {
     return cost;
 }
 
-// The descent of the cycle t at mu per unit of time warp; t rewritten (pz_store's). Returns the cost, the time warp in
-// *warp.
+// The descent of the cycle t at mu per unit of time warp, its passes stopped at the route deadline (route_late); t
+// rewritten (pz_store's). Returns the cost, the time warp in *warp.
 static double pz_descend(int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D,
                          const double *tw, const double *pzl, const int *dem, double mu, int *t, double *warp) {
     LS S;
@@ -138,7 +138,7 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
     pz_load(&S, t);
     S.clock = 1;
     for (int r = 0; r < m; r++) S.R[r].stamp = 1;
-    do ls_run(&S); while (pz_pass(&S, NULL, NULL, NULL));
+    do ls_run(&S); while (!route_late() && pz_pass(&S, NULL, NULL, NULL));
     const double cost = pz_store(&S, t, warp);
     ls_close(&S);
     return cost;
@@ -204,7 +204,7 @@ static void pz_split(int nc, int m, const int *order, const double *D, const dou
 // x, y: nc + 1 (the customers, then the depot); nn: nc x K candidates, nnw: the same with a row for the marker (the
 // walk's); D: (nc + 1)^2, the depot first (its row from the start, its column to the end); Dg: D with the marker last;
 // tw: (nc + 1) x 3, ready, due and service times, the depot first (its due time the limit); pzc: nc + 1 weighted
-// prizes, the marker's 0. Returns the restarts after which
+// prizes, the marker's 0. Restarts stop at the route deadline (route_late). Returns the restarts after which
 // the best fell.
 int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const int *nn, const int *nnw, int restarts, uint64_t seed,
                  double share, int P, int *pool, double *plen, int *cnt, const double *D, const double *Dg,
@@ -223,7 +223,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
 #define offer(t_, l_) (diverse ? pool_offer_div(&V, P, nc1, m1, pool, plen, t_, l_, cnt) : pool_offer(P, nc1, m1, pool, plen, t_, l_, cnt))
     uint64_t rng = seed | 1;
     int improved = 0;
-    for (int r = 0; r < restarts; r++) {
+    for (int r = 0; r < restarts && !route_late(); r++) {
         int filled = 0;
         for (int i = 0; i < P; i++) filled += plen[i] < INFINITY;
         const double best0 = plen[pool_best(P, plen)];
@@ -250,7 +250,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
                 st[1] = st[2] = 0;
             }
         }
-        for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
+        for (int q = 0, fm = 10; wp > 0 && q <= repair && !route_late(); q++, fm *= 10) len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
         if (wp == 0) {
             offer(t, len);
             if (filled)
