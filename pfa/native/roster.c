@@ -225,7 +225,8 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 // nurse is priced by it too (cold at the node, warm across its rounds, the tolerance as at the root), its values
 // closed to RO_IPMIN branched on with no simplex (the closed fixes at RO_BPB only: those values are fractional nearly
 // everywhere), its own columns of value at most RO_IPS dropped; the simplex goes on from its last basis at the next
-// node, or at once where those values look whole.
+// node, or at once where those values look whole. Given a clock, the whole horizon's root past the cap is kept and its
+// branch-and-price with no leaf at the cap goes on, a share's room a node, until the clock's end.
 #define RO_CGM 100
 #define RO_CGA 0.8
 #define RO_CGR 3
@@ -269,6 +270,7 @@ typedef struct {
     Mtree *T;                      // the LP now
     int64_t ops;                   // counted operations outside the LP and in the windows before
     double wlow;                   // a nurse missing below a minimum cover in the master
+    double dl;                     // > 0: the whole horizon's branch-and-price with no leaf ends at this CPU second
     uint64_t *rest; int nrest;     // per nurse and day the codes her columns may take (bit 0 off, 1 + s * K + k), whether
     double *cv, *fv;               // any is restricted; the LP's value of each (nurse, day, class or code)
     double *pr, *y, *ys, *val; int *col, *top;   // prices, duals, the stability centre; the dive's largest columns
@@ -824,7 +826,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
             G->nc = k; zi = IP->pobj;
             ip_free(IP); IP = NULL;
         }
-        if (root && bp && !fr && e - a == D && RO_CG_USED + pfa_ro_cgwork(S, D) * (int64_t)RO_CGOPS > RO_BPX * lim0) { kept = 0; break; }
+        if (root && bp && !fr && e - a == D && G->dl <= 0 && RO_CG_USED + pfa_ro_cgwork(S, D) * (int64_t)RO_CGOPS > RO_BPX * lim0) { kept = 0; break; }
         Mt *L = G->T->L;
         root = 0;
         // each free nurse's largest column; the whole ones fixed and, of the rest, the one closest to whole (the
@@ -847,6 +849,10 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
             double zl = zi, *cv = G->cv;
             if (!xv) for (int k = 0; k < L->n; k++) zl += L->cost[k] * mt_val(L, k);
             for (int n = 0; n < N; n++) if (G->fix[n] < 0 && val[n] <= 1 - 1e-6) integ = 0;
+            if (G->dl > 0 && !found) {   // no leaf yet: past the cap, a share's room a node until the clock's end
+                int64_t on = RO_CG_USED + lim0;
+                limw = (double)clock() / CLOCKS_PER_SEC >= G->dl ? 0 : on > RO_BPX * lim0 ? on : RO_BPX * lim0;
+            }
             int prune = Ln >= cut || RO_CG_USED >= limw;
             if (!prune && integ) {
                 if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = G->fix[n] >= 0 ? G->fix[n] : top[n]; cut = zl - RO_BPD; found = 1; limw = lim0; }
@@ -938,13 +944,15 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
 
 // the column generation and its dive over windows keeping C days each (C = D or bp: its branch-and-price), within
 // `left` of the walk's work (each window an equal share of what is left); the walk's state becomes its roster; 0 when the whole
-// horizon's root left no room for its dive (nothing kept)
-int pfa_ro_cg(void *h, long left, int C, int bp) {
+// horizon's root left no room for its dive (nothing kept); secs > 0: the process CPU second the whole horizon's
+// branch-and-price with no leaf at its cap goes on until
+int pfa_ro_cg(void *h, long left, int C, int bp, double secs) {
     RO *S = h;
     int N = S->N, D = S->D, Lw = C + RO_CGH < D ? C + RO_CGH : D;
     ro_restore(S);
     RoCG *G = ro_cg_new(S, Lw);
     G->ipm = C == D && ro_cg_big(S, left);
+    G->dl = C == D ? secs : 0;
     int *X = malloc(sizeof(int) * (long)N * D), kept = 1;
     memcpy(X, S->x, sizeof(int) * (long)N * D);
     int64_t lim = (int64_t)left * RO_CGOPS;

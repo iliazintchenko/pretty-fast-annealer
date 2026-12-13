@@ -716,7 +716,7 @@ _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
 _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("check", _RO_DATA + [_i32], _L),
-      ("cg", [_V, _L, _I, _I], _I), ("cgwork", [_V, _I], _L), ("suffix", [_V, _L]), ("lns", [_V, _i32, _L, _L]))
+      ("cg", [_V, _L, _I, _I, _D], _I), ("cgwork", [_V, _I], _L), ("suffix", [_V, _L]), ("lns", [_V, _i32, _L, _L]))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
@@ -11785,7 +11785,8 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     master's share again and not past the walks' stop. Where that work fits only in RO_CGW of the budget, the master
     takes that share. Where the root's measured work and that expected work exceed the cap of twice the share, the master
     is left and the rolling horizon's below takes RO_CG of the budget, its windows dived (the time left is short: each
-    step fixes the nurses whose largest column is whole and the one nearest whole, then re-prices).
+    step fixes the nurses whose largest column is whole and the one nearest whole, then re-prices). Under cpu_limit the
+    master is not left: its branch-and-price with no roster at the cap goes on until the clock's end.
     When the whole horizon's does not fit, a rolling horizon's may (its largest window's work fitting), after RO_CGCAT
     of the budget: windows of RO_CGC days and 7 more, each priced from the state the days kept before leave her and
     ended by the walk's best days after it, solved by branch-and-price as the whole horizon's (up to twice its share
@@ -11867,8 +11868,9 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
                         if RO_CG > 0 and _lib.pfa_ro_cgwork(hs[0], c) <= f * horizon), (0, 0))
         if C:
             _lib.pfa_ro_slice(hs[0], max(1, int((RO_CGAT if C == D else RO_CGCAT) * horizon)))
-            if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, 1):   # the whole horizon's root left no room
-                _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0)
+            dl = t0 + cpu_limit if cpu_limit > 0 else 0.0
+            if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, 1, dl):   # the whole horizon's root left no room
+                _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0, 0.0)
             elif C == D > 7:   # the days after each week re-solved, in the master's share and not past the walks' stop
                 left = part * horizon
                 if cpu_limit > 0:
