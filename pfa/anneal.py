@@ -270,7 +270,7 @@ _lib.pfa_ttp_anneal.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_double,
 _lib.pfa_ttp_anneal.restype = ctypes.c_long
 _lib.pfa_ttp_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_double]
 _lib.pfa_ttp_take.restype = ctypes.c_int
-_lib.pfa_ttp_beam_new.argtypes = [ctypes.c_int, _f64]
+_lib.pfa_ttp_beam_new.argtypes = [ctypes.c_int, _f64, ctypes.c_double]
 _lib.pfa_ttp_beam_new.restype = ctypes.c_void_p
 _lib.pfa_ttp_beam_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_ttp_beam_free.restype = None
@@ -4447,8 +4447,8 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     The state is the schedule. The moves are TTSA's (swap homes, swap rounds, swap teams, partial swap rounds, partial
     swap teams; shares TTP_P), each re-pricing only the rows of the teams it touches; the two constraints are counted
     (a run of L home or away games counts L - 3, a repeater one for each team) under a penalty that each walk steers
-    towards TTP_TARGET of its states keeping them all. With n <= 16 a beam construction (beam.c) first builds schedules
-    round by round, team by team, keyed by the travel so far plus each team's bound on its travel left (the trips of
+    towards TTP_TARGET of its states keeping them all. With n <= 18 (its bound tables built within TTP_BEAM of
+    cpu_limit) a beam construction (beam.c) first builds schedules round by round, team by team, keyed by the travel so far plus each team's bound on its travel left (the trips of
     at most three venues covering the venues it has still to visit, a capacitated VRP over their subsets, over the trip
     counts its home games left allow), each child ranked with a noise of deviation TTP_NOISE of the root's bound, its
     width doubled from BEAM_FIRST while TTP_BEAM of the budget lasts, then beams of the last width while one more fits
@@ -4473,7 +4473,7 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     t0 = time.process_time()
     hs = []
     first = (np.inf, None, 0)
-    bh = _lib.pfa_ttp_beam_new(n, Df)
+    bh = _lib.pfa_ttp_beam_new(n, Df, t0 + TTP_BEAM * cpu_limit if cpu_limit > 0 else 0.0)
     if bh:   # the beam construction's best is the walk's start and the run's first best
         def beam(width, k):
             out, wk, c0 = np.empty(n * R, dtype=np.int32), ctypes.c_long(0), time.process_time()

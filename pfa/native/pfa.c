@@ -28,6 +28,7 @@
 //   route_prize.c          prizes (team orienteering): unvisited customers, their moves, split and loop, pfa_top_loop()
 //   tsptw.c                the TSP with time windows on route.c's segments, pfa_tsptw_ils()
 //   ttp.c                  the traveling tournament problem: annealing over double round robins, pfa_ttp_*()
+//   ttp_beam.c             (included twice by ttp.c) its beam construction, for n <= 16 and for n 17-18
 //   shop.c                 job shop: Giffler-Thompson start pfa_shop_gt(); N7 tabu search
 //   shop_loop.c            path relinking over a pool of schedules: pfa_shop_relink_*()
 //   fjsp.c                 flexible job shop: N7 and reassignment tabu search, the relink over machines and orders, pfa_fjsp_*()

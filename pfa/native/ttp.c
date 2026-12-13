@@ -11,6 +11,7 @@
 // in the walk's best where another schedule (the run's best) holds it in the other half of the season, keeping the
 // flips that do not raise the penalised travel. pfa_ttp_*().
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -315,55 +316,20 @@ int pfa_ttp_take(void *h, const int *x, double s) {
 // far each team's bound on its travel left: with S the venues it has still to visit, at home g(S, k), the least travel
 // of k trips of at most three venues from home covering S (a capacitated VRP solved over the subsets of S); away at loc
 // after j games, the least of going home or extending the trip by up to 3 - j venues of S, then g of the rest; the
-// least over the trip counts k its home games left allow (the specialist's CVRP-H bound). n <= TTP_BEAM_MAX (bit masks
-// and subset tables).
-#define TTP_BEAM_MAX 16
-
-typedef struct {
-    double cost, hsum;              // travel so far, the teams' bounds summed
-    int fill;                       // the round's teams already placed (bits)
-    int8_t loc[TTP_BEAM_MAX], run[TTP_BEAM_MAX], last[TTP_BEAM_MAX];   // venue, +k home / -k away run, last opponent
-    uint16_t home[TTP_BEAM_MAX], away[TTP_BEAM_MAX];                      // opponents still to host, venues still to visit
-    float h[TTP_BEAM_MAX];
-    int8_t S[];                     // the schedule so far (n R)
-} TtpNode;
-
-typedef struct {
-    int n, R;
-    const double *D;
-    long ns;                        // 2^(n-1): a team's subsets of the other venues
-    float *g, *a1, *a2;             // per team g[S][k]; per team and venue a1[loc][S][k], a2[loc][S][k] (one or two away games made)
-    Beam B;
-} TtpBeam;
-
+// least over the trip counts k its home games left allow (the specialist's CVRP-H bound). Two copies (ttp_beam.c):
+// n <= 16 in 16-bit masks; n 17-18 in 32-bit masks with the a1/a2 rows over the subsets without loc (1 GB at n 18);
+// none above.
 #define TTP_TRIPS 6                 // the trip counts k told apart: 0 .. TTP_TRIPS - 2 exactly, the last at least that many
 
 static inline long tb_sub(int t, unsigned s) { return (long)((s & ((1u << t) - 1)) | ((s >> (t + 1)) << t)); }   // drop bit t
 static inline unsigned tb_full(int t, long c) { return (unsigned)((c & ((1L << t) - 1)) | ((c >> t) << (t + 1))); }
+// the index of c (a subset of the venues other than t's) in t's a1/a2 rows at loc: c itself, or without loc when half
+static inline long tb_ai(int half, int t, int loc, long c) { return half ? tb_sub(loc - (loc > t), (unsigned)c) : c; }
 
 // the travel of k - 1 trips (k counting the one under way) from a row v[] of trip counts
 static inline float tb_less(const float *v, int k) {
     if (k <= 0) return INFINITY;
     return k < TTP_TRIPS - 1 ? v[k - 1] : fminf(v[TTP_TRIPS - 2], v[TTP_TRIPS - 1]);
-}
-
-// team t's bound with H home games left: the least over the trip counts its home games allow (stands of at most three
-// between trips, at most H + 1 trips)
-static float tb_bound(const TtpBeam *T, int t, int loc, int run, unsigned s, int H) {
-    const long c = tb_sub(t, s), ns = T->ns, n = T->n;
-    const float *v, *g = T->g + (t * ns + c) * TTP_TRIPS;
-    float add = 0.0f;
-    int lo = (H + 2) / 3, hi = H + 1;
-    if (run >= 0) { v = g; lo = (run + H + 2) / 3 - 1; }
-    else if (run == -1) v = T->a1 + ((t * n + loc) * ns + c) * TTP_TRIPS;
-    else if (run == -2) v = T->a2 + ((t * n + loc) * ns + c) * TTP_TRIPS;
-    else { v = g; add = (float)T->D[(long)loc * n + t]; lo--; hi--; }
-    if (lo < 0) lo = 0;
-    if (lo > TTP_TRIPS - 1) lo = TTP_TRIPS - 1;
-    if (hi > TTP_TRIPS - 1) hi = TTP_TRIPS - 1;
-    float b = v[lo];
-    for (int k = lo + 1; k <= hi; k++) b = fminf(b, v[k]);
-    return add + b;
 }
 
 // home H and away A games left can follow a run (+k home, -k away) with no run above three
@@ -373,139 +339,42 @@ static inline int tb_counts(int H, int A, int run) {
     return H <= 3 * (A + 1) && A <= 3 * (H + 1);
 }
 
-// h may host a now: a game left there, no fourth home (h) or away (a) game in a row, no repeater, counts that can alternate
-static inline int tb_game(const TtpNode *x, const int *H, const int *A, int h, int a) {
-    if (!(x->home[h] >> a & 1) || x->run[h] >= 3 || x->run[a] <= -3 || x->last[h] == a) return 0;
-    return tb_counts(H[h] - 1, A[h], x->run[h] > 0 ? x->run[h] + 1 : 1) && tb_counts(H[a], A[a] - 1, x->run[a] < 0 ? x->run[a] - 1 : -1);
-}
-
-// a node's children: none when some team not yet placed in the round has no opponent left to meet in it
-static int tb_kids(void *ctx, const void *node, int *mv, double *key) {
-    const TtpBeam *T = ctx;
-    const TtpNode *x = node;
-    const int n = T->n;
-    const double *D = T->D;
-    int H[TTP_BEAM_MAX], A[TTP_BEAM_MAX];
-    for (int t = 0; t < n; t++) { H[t] = __builtin_popcount(x->home[t]); A[t] = __builtin_popcount(x->away[t]); }
-    const unsigned open = ((1u << n) - 1) & ~(unsigned)x->fill;
-    for (unsigned u = open; u; u &= u - 1) {
-        const int t = __builtin_ctz(u);
-        int ok = 0;
-        for (unsigned v = open & ~(1u << t); v && !ok; v &= v - 1) { const int o = __builtin_ctz(v); ok = tb_game(x, H, A, t, o) || tb_game(x, H, A, o, t); }
-        if (!ok) return 0;
-    }
-    const int i = __builtin_ctz(open);
-    int c = 0;
-    for (int o = 0; o < n; o++) {
-        if (o == i || !(open >> o & 1)) continue;
-        for (int ih = 0; ih < 2; ih++) {   // ih: i hosts o
-            const int at = ih ? i : o;
-            if (!(ih ? tb_game(x, H, A, i, o) : tb_game(x, H, A, o, i))) continue;
-            const int ri = ih ? (x->run[i] > 0 ? x->run[i] + 1 : 1) : (x->run[i] < 0 ? x->run[i] - 1 : -1);
-            const int ro = ih ? (x->run[o] < 0 ? x->run[o] - 1 : -1) : (x->run[o] > 0 ? x->run[o] + 1 : 1);
-            const unsigned si = ih ? x->away[i] : x->away[i] & ~(1u << o), so = ih ? x->away[o] & ~(1u << i) : x->away[o];
-            const double hi = tb_bound(T, i, at, ri, si, H[i] - ih), ho = tb_bound(T, o, at, ro, so, H[o] - !ih);
-            if (!isfinite(hi + ho)) continue;
-            key[c] = x->cost + D[(long)x->loc[i] * n + at] + D[(long)x->loc[o] * n + at] + x->hsum - x->h[i] - x->h[o] + hi + ho;
-            mv[c++] = o * 2 + ih;
-        }
-    }
-    return c;
-}
-
-static void tb_make(void *ctx, const void *node, int mv, void *out) {
-    const TtpBeam *T = ctx;
-    const int n = T->n, R = T->R, o = mv >> 1, ih = mv & 1;
-    TtpNode *y = out;
-    memcpy(y, node, T->B.size);
-    int i = 0;
-    while (y->fill >> i & 1) i++;
-    int r = 0;   // the round: games placed by i so far
-    while (r < R && y->S[i * R + r]) r++;
-    const int at = ih ? i : o;
-    y->cost += T->D[(long)y->loc[i] * n + at] + T->D[(long)y->loc[o] * n + at];
-    if (ih) { y->home[i] &= ~(1u << o); y->away[o] &= ~(1u << i); y->run[i] = y->run[i] > 0 ? y->run[i] + 1 : 1; y->run[o] = y->run[o] < 0 ? y->run[o] - 1 : -1; }
-    else { y->away[i] &= ~(1u << o); y->home[o] &= ~(1u << i); y->run[i] = y->run[i] < 0 ? y->run[i] - 1 : -1; y->run[o] = y->run[o] > 0 ? y->run[o] + 1 : 1; }
-    y->loc[i] = y->loc[o] = (int8_t)at;
-    y->last[i] = (int8_t)o; y->last[o] = (int8_t)i;
-    y->S[i * R + r] = (int8_t)(ih ? o + 1 : -(o + 1)); y->S[o * R + r] = (int8_t)(ih ? -(i + 1) : i + 1);
-    const float hi = tb_bound(T, i, at, y->run[i], y->away[i], __builtin_popcount(y->home[i])),
-                ho = tb_bound(T, o, at, y->run[o], y->away[o], __builtin_popcount(y->home[o]));
-    y->hsum += (double)hi + ho - y->h[i] - y->h[o];
-    y->h[i] = hi; y->h[o] = ho;
-    y->fill |= (1 << i) | (1 << o);
-    if (y->fill == (1 << n) - 1) y->fill = 0;
-}
-
-void *pfa_ttp_beam_new(int n, const double *D) {
-    if (n > TTP_BEAM_MAX) return NULL;
-    TtpBeam *T = calloc(1, sizeof(TtpBeam));
-    T->n = n; T->R = 2 * (n - 1); T->D = D; T->ns = 1L << (n - 1);
-    const long ns = T->ns;
-    const int K = TTP_TRIPS;
-    T->g = malloc(sizeof(float) * n * ns * K); T->a1 = malloc(sizeof(float) * n * n * ns * K); T->a2 = malloc(sizeof(float) * n * n * ns * K);
-    for (int t = 0; t < n; t++) {
-        float *g = T->g + t * ns * K;
-        const double *Dt = D + (long)t * n;
-        for (int k = 0; k < K; k++) g[k] = k ? INFINITY : 0.0f;
-        for (long c = 1; c < ns; c++) {   // the trip holding the lowest venue v, then k - 1 trips over the rest
-            const unsigned s = tb_full(t, c);
-            const int v = __builtin_ctz(s);
-            const unsigned r1 = s & ~(1u << v);
-            float b[TTP_TRIPS];
-            for (int k = 0; k < K; k++) b[k] = (float)(Dt[v] + D[(long)v * n + t]) + tb_less(g + tb_sub(t, r1) * K, k);
-            for (unsigned a = r1; a; a &= a - 1) {
-                const int w = __builtin_ctz(a);
-                const unsigned r2 = r1 & ~(1u << w);
-                const double vw = fmin(Dt[v] + D[(long)v * n + w] + D[(long)w * n + t], Dt[w] + D[(long)w * n + v] + D[(long)v * n + t]);
-                for (int k = 1; k < K; k++) b[k] = fminf(b[k], (float)vw + tb_less(g + tb_sub(t, r2) * K, k));
-                for (unsigned e = a & (a - 1); e; e &= e - 1) {
-                    const int z = __builtin_ctz(e);
-                    const int q[3] = {v, w, z};
-                    double best = INFINITY;
-                    for (int p = 0; p < 6; p++) {
-                        const int x0 = q[p / 2], x1 = q[(p / 2 + 1 + p % 2) % 3], x2 = q[(p / 2 + 2 - p % 2) % 3];
-                        const double l = Dt[x0] + D[(long)x0 * n + x1] + D[(long)x1 * n + x2] + D[(long)x2 * n + t];
-                        if (l < best) best = l;
-                    }
-                    for (int k = 1; k < K; k++) b[k] = fminf(b[k], (float)best + tb_less(g + tb_sub(t, r2 & ~(1u << z)) * K, k));
-                }
-            }
-            memcpy(g + c * K, b, sizeof(b));
-        }
-        for (int pass = 2; pass >= 1; pass--) {   // a2: home now or one more venue; a1: home now or one more, then a2
-            float *a = (pass == 2 ? T->a2 : T->a1) + (long)t * n * ns * K;
-            const float *nx = T->a2 + (long)t * n * ns * K;
-            for (int l = 0; l < n; l++) {
-                if (l == t) continue;
-                const double *Dl = D + (long)l * n;
-                for (long c = 0; c < ns; c++) {
-                    const unsigned s = tb_full(t, c);
-                    if (s >> l & 1) continue;
-                    float *b = a + ((long)l * ns + c) * K;
-                    for (int k = 0; k < K; k++) b[k] = (float)Dl[t] + tb_less(g + c * K, k);
-                    for (unsigned e = s; e; e &= e - 1) {
-                        const int v = __builtin_ctz(e);
-                        const long cv = tb_sub(t, s & ~(1u << v));
-                        for (int k = 1; k < K; k++)
-                            b[k] = fminf(b[k], pass == 2 ? (float)(Dl[v] + D[(long)v * n + t]) + tb_less(g + cv * K, k)
-                                                         : (float)Dl[v] + nx[((long)v * ns + cv) * K + k]);
-                    }
-                }
-            }
-        }
-    }
-    T->B.size = sizeof(TtpNode) + (size_t)n * T->R;
-    T->B.size = (T->B.size + 7) & ~(size_t)7;
-    T->B.depth = n * (n - 1);
-    T->B.maxkids = 2 * n;
-    T->B.kids = tb_kids; T->B.make = tb_make;
-    return T;
-}
+typedef struct {
+    int n, R;
+    const double *D;
+    long ns;                        // 2^(n-1): a team's subsets of the other venues
+    float *g, *a1, *a2;             // per team g[S][k]; per team and venue a1[loc][S][k], a2[loc][S][k] (one or two away games made)
+    size_t so;                      // the schedule's offset in a node
+    Beam B;
+} TtpBeam;
 
 void pfa_ttp_beam_free(void *h) {
     TtpBeam *T = h;
     free(T->g); free(T->a1); free(T->a2); free(T);
+}
+
+#define TB_(x) x##16
+#define TB_MAX 16
+#define TB_MASK uint16_t
+#define TB_HALF 0
+#include "ttp_beam.c"
+#undef TB_
+#undef TB_MAX
+#undef TB_MASK
+#undef TB_HALF
+#define TB_(x) x##18
+#define TB_MAX 18
+#define TB_MASK uint32_t
+#define TB_HALF 1
+#include "ttp_beam.c"
+#undef TB_
+#undef TB_MAX
+#undef TB_MASK
+#undef TB_HALF
+
+// the beam's tables for n teams (NULL above 18, or when the process CPU passes cpu_end > 0 while they are built)
+void *pfa_ttp_beam_new(int n, const double *D, double cpu_end) {
+    return n <= 16 ? tb_new16(n, D, cpu_end) : n <= 18 ? tb_new18(n, D, cpu_end) : NULL;
 }
 
 // one beam of the given width, equal keys ordered by draws from seed; its schedule into out (n R) when it completes
@@ -513,16 +382,12 @@ void pfa_ttp_beam_free(void *h) {
 double pfa_ttp_beam(void *h, long width, double noise, uint64_t seed, int *out, long *work) {
     TtpBeam *T = h;
     const int n = T->n, R = T->R;
-    TtpNode *x = calloc(1, T->B.size), *b = calloc(1, T->B.size);
-    for (int t = 0; t < n; t++) {
-        x->loc[t] = (int8_t)t; x->last[t] = -1;
-        x->home[t] = x->away[t] = (uint16_t)(((1u << n) - 1) & ~(1u << t));
-        x->h[t] = tb_bound(T, t, t, 0, x->away[t], n - 1);
-        x->hsum += x->h[t];
-    }
+    void *x = calloc(1, T->B.size), *b = calloc(1, T->B.size);
+    const double hsum = n <= 16 ? tb_root16(T, x) : tb_root18(T, x);
     uint64_t rng = seed | 1;
-    const double c = beam_run(&T->B, T, x, width, noise * x->hsum, &rng, b, work);
-    if (c < INFINITY) for (long q = 0; q < (long)n * R; q++) out[q] = b->S[q];
+    const double c = beam_run(&T->B, T, x, width, noise * hsum, &rng, b, work);
+    const int8_t *S = (const int8_t *)b + T->so;
+    if (c < INFINITY) for (long q = 0; q < (long)n * R; q++) out[q] = S[q];
     free(x); free(b);
     return c;
 }
