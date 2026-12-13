@@ -1,9 +1,11 @@
 """fas()'s tests: optima by enumeration of orders on small random weighted multigraphs (with self-loops, parallel
 arcs and 2-cycles), named graphs (a cycle, a DAG, parallel arcs on a 2-cycle, self-loops), a graph the reductions
 solve alone, a graph larger than the region move's window, determinism for a seed and a budget, the target,
-validation. Every returned set is checked here to leave an acyclic graph and to weigh what is returned.
+cpu_limit on a graph whose reductions alone take longer (the run ends within 0.1 s of it), validation. Every
+returned set is checked here to leave an acyclic graph and to weigh what is returned.
 Usage: PYTHONPATH=. python tests/test_fas.py"""
 import itertools
+import time
 
 import numpy as np
 
@@ -75,6 +77,13 @@ assert [x[1] for x in b["log"]] == sorted((x[1] for x in b["log"]), reverse=True
 
 c3, _ = solve(n, E, w, num_steps=10**12, seed=3, target=c1 + 50)   # the target ends the run
 assert c3 <= c1 + 50
+
+n = 100_000   # every stage reads the limit: the reductions and the first descent alone take longer
+E = r.integers(0, n, (4 * n, 2))
+t0 = time.process_time()
+c, out = pfa.fas(n, E, cpu_limit=0.5)
+cpu = time.process_time() - t0
+assert cpu <= 0.6 and acyclic(n, E, out) and c == len(out), (cpu, c)
 
 for bad in (lambda: pfa.fas(0, [(0, 0)]), lambda: pfa.fas(3, [(0, 3)]), lambda: pfa.fas(3, [(0, 1)], [0]),
             lambda: pfa.fas(3, [(0, 1)], [1, 1]), lambda: pfa.fas(3, [(0.5, 1)])):

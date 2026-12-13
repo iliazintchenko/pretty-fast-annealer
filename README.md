@@ -857,7 +857,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   removed arcs' weight and indices: reductions (self-loops, parallel arcs, 2-cycles, in- or out-degree 0, glued
   vertices, arcs between strong components), then one order on `lop()`'s insertion read sparsely, a kick of up to
   `FAS_D` items (an import: the flywire-mfas ILS's kick) and a region move solving `FAS_W` consecutive items by
-  `lop()`'s kernel; lanes and the loop.
+  `lop()`'s kernel; lanes and the loop. Every stage reads `cpu_limit` (the reductions, each descent, kick and region
+  move).
 - `pfa.fvs(n, edges, *, num_steps, seed, cpu_limit, target, books)`: undirected feedback vertex set on a multigraph:
   reductions (self-loops, degree at most 2, multiplicities capped at 2), then annealing over rooted trees: a vertex
   goes in as a root, keeping one forest neighbour per tree re-rooted below it and sending the rest out; lanes and the

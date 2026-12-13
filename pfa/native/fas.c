@@ -5,7 +5,8 @@
 // are looked at again. The kick puts 1 .. d drawn items at drawn places, held there through a first descent, then
 // free; the result is kept when not worse, else undone from a log. The region move: a window of W consecutive items
 // is a dense linear ordering of its own (arcs to the rest keep their direction), run by lop.c's kernel from the
-// window's order and spliced back into the same keys when lower. pfa_fas_*().
+// window's order and spliced back into the same keys when lower. A deadline in process CPU seconds (0: none) ends
+// the descents, kicks and region moves once past. pfa_fas_*().
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"   // and lop.c before it (pfa.c)
@@ -23,6 +24,7 @@ typedef struct {
     int d; double T;
     uint64_t rng;
     long work, kicks, accepted, regions, region_falls;
+    double end; int tick;          // the deadline, and calls since its last read
     Lop L; int *Dm, *ATm, *win, *loc, *mark, stamp; long *wkey;
 } Fas;
 
@@ -96,8 +98,13 @@ static void fa_push(Fas *F, int x) {
     F->inq[x] = 1; F->q[(F->qh + F->qn++) % F->n] = x;
 }
 
-static void fa_descend(Fas *F) {   // the queue's items moved to their best positions until none gains
+static int fa_late(Fas *F, int every) {   // past the deadline, read on every `every`-th call (a power of two)
+    return F->end > 0 && !(++F->tick & (every - 1)) && cpu_now() >= F->end;
+}
+
+static void fa_descend(Fas *F) {   // the queue's items moved to their best positions until none gains or the deadline
     while (F->qn) {
+        if (fa_late(F, 1024)) return;
         int x = F->q[F->qh]; F->qh = (F->qh + 1) % F->n; F->qn--; F->inq[x] = 0;
         if (F->held[x]) continue;
         int p;
@@ -158,10 +165,22 @@ static void fa_all(Fas *F) {   // every item into the queue, in a random order
     free(t);
 }
 
+// a, n items, sorted stably by decreasing sum (t a buffer of n)
+static void fa_msort(int *a, int *t, int n, const long *sum) {
+    if (n < 2) return;
+    int h = n / 2;
+    fa_msort(a, t, h, sum); fa_msort(a + h, t, n - h, sum);
+    int i = 0, j = h, k = 0;
+    while (i < h && j < n) t[k++] = sum[a[j]] > sum[a[i]] ? a[j++] : a[i++];
+    while (i < h) t[k++] = a[i++];
+    while (j < n) t[k++] = a[j++];
+    memcpy(a, t, sizeof(int) * n);
+}
+
 void *pfa_fas_new(int n, const int *off, const int *adj, const int *wd, uint64_t seed, int d, double Tp, int W,
-                  int shuffle) {
+                  int shuffle, double end) {
     Fas *F = calloc(1, sizeof(Fas));
-    F->n = n; F->off = off; F->adj = adj; F->wd = wd; F->d = d; F->W = W < n ? W : n;
+    F->n = n; F->off = off; F->adj = adj; F->wd = wd; F->d = d; F->W = W < n ? W : n; F->end = end;
     F->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&F->rng);
     F->gap = (1L << 61) / (n + 2);
@@ -184,11 +203,9 @@ void *pfa_fas_new(int n, const int *off, const int *adj, const int *wd, uint64_t
     if (shuffle) {
         rng_shuffle(&F->rng, o, n);
     } else {   // decreasing out-weight less in-weight, stable
-        for (int a = 1; a < n; a++) {
-            int x = o[a], b = a;
-            while (b > 0 && sum[o[b - 1]] < sum[x]) { o[b] = o[b - 1]; b--; }
-            o[b] = x;
-        }
+        int *t = malloc(sizeof(int) * n);
+        fa_msort(o, t, n, sum);
+        free(t);
     }
     free(sum);
     fa_load(F, o);
@@ -241,7 +258,7 @@ long pfa_fas_slice(void *h, long left) {
     Fas *F = h;
     long until = F->work + (left > 0 ? left : 1);
     int kk[64];
-    while (F->work < until) {
+    while (F->work < until && !fa_late(F, 64)) {
         long c0 = F->cc;
         F->nu = 0; F->logging = 1; F->spread = 0;
         int K = 1 + rng_below(&F->rng, F->d < 64 ? F->d : 64), nk = 0;
@@ -279,7 +296,7 @@ long pfa_fas_region(void *h, long left, double reps) {
     if (!F->Dm) return pfa_fas_slice(h, left);
     Perm *P = &F->L.P;
     int w = F->W;
-    while (F->work < until) {
+    while (F->work < until && !fa_late(F, 1)) {
         int s = rng_below(&F->rng, F->n), k = 0;
         for (int x = s; x >= 0 && k < w; x = F->nx[x]) F->win[k++] = x;
         if (k < w) {   // the tail reached: the window extended to the left
@@ -335,6 +352,38 @@ int pfa_fas_take(void *h, const int *x, long s) {
     if (F->cc != s) return 0;
     if (s < F->bc) fa_save(F);
     return 1;
+}
+
+// the reductions undone on a list over n items (nxt, prv; n its sentinel), events in the order given: kind 0, v
+// first; 1, v last; 2, v right after a; 3, v right before a
+void pfa_fas_undo(int n, long k, const int64_t *kind, const int64_t *v, const int64_t *a, int64_t *nxt, int64_t *prv) {
+    for (long i = 0; i < k; i++) {
+        int64_t x = v[i], p = kind[i] == 0 ? n : kind[i] == 1 ? prv[n] : kind[i] == 2 ? a[i] : prv[a[i]], s = nxt[p];
+        nxt[p] = x; prv[x] = p; nxt[x] = s; prv[s] = x;
+    }
+}
+
+// the list stably sorted by pos: the k items keep[i] at pos comp[i] (0 ..), every other item at -1, so first
+void pfa_fas_sorted(int n, int64_t *nxt, int64_t *prv, long k, const int64_t *keep, const int64_t *comp) {
+    int64_t *pos = malloc(sizeof(int64_t) * n), *at = malloc(sizeof(int64_t) * n), top = 0;
+    for (int x = 0; x < n; x++) pos[x] = -1;
+    for (long i = 0; i < k; i++) { pos[keep[i]] = comp[i]; if (comp[i] > top) top = comp[i]; }
+    long *start = calloc(top + 3, sizeof(long));
+    for (int64_t x = nxt[n]; x != n; x = nxt[x]) start[pos[x] + 2]++;
+    for (int64_t c = 1; c < top + 3; c++) start[c] += start[c - 1];
+    for (int64_t x = nxt[n]; x != n; x = nxt[x]) at[start[pos[x] + 1]++] = x;
+    long m = start[top + 1];
+    int64_t p = n;
+    for (long i = 0; i < m; i++) { nxt[p] = at[i]; prv[at[i]] = p; p = at[i]; }
+    nxt[p] = n; prv[n] = p;
+    free(pos); free(at); free(start);
+}
+
+// the list's items from the head (n the sentinel) into out; returns their count
+long pfa_fas_listed(int n, const int64_t *nxt, int64_t *out) {
+    long t = 0;
+    for (int64_t x = nxt[n]; x != n; x = nxt[x]) out[t++] = x;
+    return t;
 }
 
 // strongly connected components of the graph (CSR), numbered in a topological order of the condensation; returns
