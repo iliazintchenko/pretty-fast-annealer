@@ -2977,10 +2977,15 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
 
 
 def _sparse_swap_is_faster(d, n, q, pairs):
-    """Whether a sparse exchange step is faster than an array step. The array kernel streams every pair, updates the
-    n q entries of F and does O(n) work besides; a sparse step refreshes (2d + 2)(q - 1) single moves, as many blocks,
-    and (2d + 2) d coupled pairs. The constants are seconds per unit of work on one core."""
-    return (2 * d + 2) * (120e-9 * (q - 1) + 18e-9 * d) < 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
+    """Whether a sparse exchange step is faster than an array step. The array kernel streams every pair and does O(n)
+    work besides; a sparse step has a fixed part, then refreshes (2d + 2)(q - 1) single moves, as many blocks, and
+    (2d + 2) d coupled pairs. The constants are seconds per unit of work on one core (Neoverse V2). Two values keep an
+    earlier fit (Apple M4), which leaves problems of a hundred variables or so to the array kernel: there the sparse
+    kernel's one block holds every uncoupled pair, its weight a difference of products that at cold beta can cancel
+    below its rounding, and the walk then draws coupled pairs alone."""
+    if q == 2:
+        return (2 * d + 2) * (120e-9 * (q - 1) + 18e-9 * d) < 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
+    return 580e-9 + (2 * d + 2) * (15e-9 * (q - 1) + 7e-9 * d) < 0.9e-9 * pairs + 13e-9 * n
 
 
 def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
