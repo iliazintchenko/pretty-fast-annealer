@@ -23,6 +23,7 @@ _f32 = np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS")
 _f64_2d = np.ctypeslib.ndpointer(dtype=np.float64, ndim=2, flags="C_CONTIGUOUS")
 _i32 = np.ctypeslib.ndpointer(dtype=np.int32, ndim=1, flags="C_CONTIGUOUS")
 _i64 = np.ctypeslib.ndpointer(dtype=np.int64, ndim=1, flags="C_CONTIGUOUS")
+_i64_2d = np.ctypeslib.ndpointer(dtype=np.int64, ndim=2, flags="C_CONTIGUOUS")
 _u64 = np.ctypeslib.ndpointer(dtype=np.uint64, flags="C_CONTIGUOUS")
 _u8 = np.ctypeslib.ndpointer(dtype=np.uint8, ndim=1, flags="C_CONTIGUOUS")
 _lib.pfa_anneal_spin.argtypes = [
@@ -219,10 +220,13 @@ _lib.pfa_pair_near.restype = None
 _lib.pfa_pair_support.argtypes = [ctypes.c_int, _i64, _i32, _u8]   # n, row starts, columns, the flags out
 _lib.pfa_pair_support.restype = None
 # a fragment move's take (pairing.c): row starts, columns, couplings, x, y (in place), a, b, size, the front's count,
-# variables and gains, scratch (n doubles); returns the number taken
+# variables and gains, scratch (n doubles), the variables taken (out); returns the number taken
 _lib.pfa_mend_take.argtypes = [_i64, _i32, _f64, _i32, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64,
-                               _i64, _f64, _f64]
+                               _i64, _f64, _f64, _i64]
 _lib.pfa_mend_take.restype = ctypes.c_int64
+# the best single move between each two values (pairing.c): n, q, F (n x q), x, W and B (q x q each, out)
+_lib.pfa_balance_best.argtypes = [ctypes.c_int64, ctypes.c_int, _f64_2d, _i32, _f64_2d, _i64_2d]
+_lib.pfa_balance_best.restype = None
 # a pair run of the cyclic exchanges (pairing.c): q, row starts, columns, couplings, table (q x q), x and F (in place,
 # rolled back), the energy (in place), a, b, the starts' count and starts, stop, cap, the moves' variables and values
 # left (cap each, out), the best gains (2, out) and their moves' counts (2, out), scratch (n bytes, zero); returns the
@@ -3311,6 +3315,7 @@ LEVEL_VEE = 1        # 1: on problems of more than two values held and under LEV
 LEVEL_BIG = 32768   # at two values held on this many variables or more, a cycle's coarsest is _bisected's state alone (_levels)
 LEVEL_FEW = 4       # at two values held on dense problems under a CPU limit: the cycles shrink so that at least this many fit (_levels)
 LEVEL_CAP = 150     # under LEVEL_DENSE couplings a variable at more than two values held: a cycle's coarsest gets at most this many steps a variable of it (_levels); 0: no cap
+LEVEL_SCAN = 0.5    # more than two values held, under a CPU limit: a coarsest's scan ends within this share of the cycles' time (_levels); 0: no end
 LEVEL_SKIP = 0.1    # dense, more than two values held: a first cycle whose bisected coarsest ends over this share (of |E|) above the scan's refines the scan's state and later cycles skip the bisection (_levels); 0: not
 LEVEL_SKIP_UNDER = 75     # LEVEL_SKIP only where the first cycle's scan had under this many steps a coarsest variable
 LEVEL_SKIP_SHARE = 0.33   # the coarsest level's share of a cycle's budget once LEVEL_SKIP has held
@@ -3595,7 +3600,8 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     sizes (at two values held on a problem of LEVEL_DENSE couplings a variable or more, with until: before the first
     cycle's last two levels its CPU is judged from its CPU so far and its refined levels' CPU a step; when the cycles'
     share of the time buys fewer than LEVEL_FEW such cycles, the rest of it and every later cycle shrink so that
-    LEVEL_FEW fit). At more than two values held, with regions: under LEVEL_DENSE couplings a variable the coarsest's
+    LEVEL_FEW fit). At more than two values held with until, a coarsest's scan ends within LEVEL_SCAN of the
+    cycles' time. At more than two values held, with regions: under LEVEL_DENSE couplings a variable the coarsest's
     budget is at most LEVEL_CAP steps a variable of it (the refinements share the rest); at LEVEL_DENSE or more, when
     the first cycle's scan had under LEVEL_SKIP_UNDER steps a coarsest variable and its bisected coarsest ends over
     LEVEL_SKIP above the scan's, the scan's state is refined (_refine) up to LEVEL_SKIP_SHARE of the cycle, and every
@@ -3639,6 +3645,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     capped = bool(LEVEL_CAP) and top and held > 2 and not dense
     skip, skipped = bool(LEVEL_SKIP) and dense and held > 2, False   # the first cycle may settle that later ones skip the bisection
     planted = bool(LEVEL_PLANT) and top and _planted(problem)
+    allow = LEVEL_SCAN * (stop - begun) if until and held > 2 and LEVEL_SCAN else 0.0   # a coarsest scan's CPU at most
     for done in range(cycles):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
@@ -3665,6 +3672,11 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
             first = min(int(cycle * share), int(LEVEL_CAP * levels[-1].n))
         if vee:
             x = _refine(levels[-1], x, first, rng, _level_scale, LEVEL_FROM, until)
+        elif allow:   # the scan's walks stop at its own end, then the run's again
+            scan = min(until, time.process_time() + allow)
+            _lib.pfa_swap_deadline(scan)
+            x = _solve(levels[-1], first, rng, end=lambda: time.process_time() >= scan)
+            _lib.pfa_swap_deadline(until)
         elif not big:
             x = _solve(levels[-1], first, rng, end=end)
         if LEVEL_POOL and top and not vee and not skipped and not (end and end()):
@@ -3892,7 +3904,6 @@ def _balanced(problem, x, until=0.0):
     turn its variables of the least rise there. Returns the state."""
     n, q = problem.n, problem.q
     R = _Ring(problem, x)
-    rows = np.arange(n)
     while True:
         have = np.bincount(R.x, minlength=q)
         over, under = have > problem.counts, have < problem.counts
@@ -3909,14 +3920,8 @@ def _balanced(problem, x, until=0.0):
                         have[a] -= k
                         have[b] += k
             break
-        G = R.F - R.F[rows, R.x][:, None]
-        G[rows, R.x] = np.inf
-        W, B = np.full((q, q), np.inf), np.zeros((q, q), dtype=np.int64)
-        for a in range(q):
-            idx = np.flatnonzero(R.x == a)
-            if len(idx):
-                j = G[idx].argmin(axis=0)
-                B[a], W[a] = idx[j], G[idx[j], np.arange(q)]
+        W, B = np.empty((q, q)), np.empty((q, q), dtype=np.int64)
+        _lib.pfa_balance_best(n, q, R.F, np.ascontiguousarray(R.x, dtype=np.int32), W, B)
         path = _cheapest_path(W, over, under)
         if path is None:   # a negative cycle on the way: the cheapest direct move
             D = np.where(over[:, None] & under[None, :], W, np.inf)
@@ -3952,6 +3957,44 @@ def _cheapest_path(W, over, under):
     return path[::-1]
 
 
+def _whole_rise(problem):
+    """Where the couplings, fields and table are whole numbers and their energies stay under 2^52 (then every energy
+    fields_of() reads is exact), a function (x, y, S) -> E(y) - E(x), S the variables that differ, read from their
+    rows and columns, exact and equal to the difference of the two full energies; else None."""
+    from scipy.sparse import csr_matrix
+    A, F, T = csr_matrix(problem.A), problem.fields, problem.table
+    if not A.has_canonical_format:
+        A = A.copy()
+        A.sum_duplicates()
+    whole = lambda a: bool(np.all(a == np.rint(a)))
+    if not (whole(A.data) and whole(F) and whole(T)):
+        return None
+    if np.abs(A.data).sum() * np.abs(T).max() + np.abs(F).max(axis=1).sum() >= 2.0**52:
+        return None
+    At = A.T.tocsr()
+    n = problem.n
+
+    def entries(M, S):   # the entries of rows S of M: (row, column, coupling)
+        lo, hi = M.indptr[S], M.indptr[S + 1]
+        k = hi - lo
+        at = np.repeat(lo - np.concatenate(([0], np.cumsum(k)[:-1])), k) + np.arange(k.sum())
+        return np.repeat(S, k), M.indices[at], M.data[at]
+
+    inside = np.zeros(n, dtype=bool)
+
+    def rise(x, y, S):   # S: the variables at which x and y differ, each once
+        inside[S] = True
+        r, c, w = entries(A, S)   # couplings from the moved variables: all of them
+        d = float(np.sum(w * (T[y[r], y[c]] - T[x[r], x[c]])))
+        c2, r2, w2 = entries(At, S)   # couplings into them from the others
+        out = ~inside[r2]
+        r2, c2, w2 = r2[out], c2[out], w2[out]
+        d += float(np.sum(w2 * (T[y[r2], y[c2]] - T[x[r2], x[c2]])))
+        inside[S] = False
+        return float(np.sum(F[S, y[S]] - F[S, x[S]])) + 0.5 * d
+    return rise
+
+
 def _mended(problem, x, until=0.0):
     """x with its fragments moved: a fragment, a connected piece of a value's variables (over attracting couplings) other
     than its largest, goes whole to the value it couples to most, and as many variables of that value go back, chosen
@@ -3970,7 +4013,11 @@ def _mended(problem, x, until=0.0):
     x = x.copy()
     energy = problem.fields_of(x)[1]
     scratch = np.empty(problem.n)
+    rise = _whole_rise(problem)
     to_value = {}   # value -> each variable's coupling to it in x, and its number of couplings to it
+    edge = {}   # (a, b) -> the variables at b in x coupled to a, ascending
+    hit, wa_y, wb_y = np.zeros(problem.n, dtype=np.int64), np.empty(problem.n), np.empty(problem.n)   # hit: zero
+    took = np.empty(problem.n, dtype=np.int64)
 
     def coupling(a):
         if a not in to_value:
@@ -3978,6 +4025,11 @@ def _mended(problem, x, until=0.0):
             to_value[a] = (np.bincount(row[at], weights=w[at], minlength=problem.n),
                            np.bincount(row[at], minlength=problem.n))
         return to_value[a]
+
+    def bordering(a, b):
+        if (a, b) not in edge:
+            edge[a, b] = np.flatnonzero((coupling(a)[1] > 0) & (x == b))
+        return edge[a, b]
     for _ in range(LEVEL_MEND):
         kept = 0
         pieces = []
@@ -4007,18 +4059,23 @@ def _mended(problem, x, until=0.0):
             y = x.copy()
             y[C] = b
             (wa, na), (wb, _) = coupling(a), coupling(b)   # in y: the fragment's couplings moved from a to b
-            wa, na, wb = wa.copy(), na.copy(), wb.copy()
-            np.subtract.at(wa, rows, wts)
-            np.subtract.at(na, rows, 1)
-            np.add.at(wb, rows, wts)
-            front = np.flatnonzero((na > 0) & (y == b) & (x == b))   # b's variables coupled to a
-            g = wa[front] - wb[front]
-            if _lib.pfa_mend_take(ptr, col, w, x, y, a, b, size, len(front), front, g, scratch) < size:
+            np.add.at(hit, rows, 1)   # the fragment's couplings to each variable; read only at rows
+            wa_y[rows], wb_y[rows] = wa[rows], wb[rows]
+            np.subtract.at(wa_y, rows, wts)
+            np.add.at(wb_y, rows, wts)
+            front = bordering(a, b)
+            front = front[na[front] - hit[front] > 0]   # b's variables coupled to a in y
+            near = hit[front] > 0
+            g = np.where(near, wa_y[front], wa[front]) - np.where(near, wb_y[front], wb[front])
+            hit[rows] = 0
+            t = _lib.pfa_mend_take(ptr, col, w, x, y, a, b, size, len(front), front, g, scratch, took)
+            if t < size:
                 continue
-            e = problem.fields_of(y)[1]
+            e = problem.fields_of(y)[1] if rise is None else energy + rise(x, y, np.concatenate((C, took[:t])))
             if e < energy:
                 x, energy, kept = y, e, kept + 1
                 to_value.clear()
+                edge.clear()
         if not kept:
             break
     return x

@@ -121,7 +121,9 @@ strong couplings) down to a coarsest that, on graphs that dense, grows with the 
 (or by `hypart()`'s recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower; in two parts
 on `LEVEL_BIG` variables or more by that alone, so the cycles cost less and more of them run; in two parts on graphs
 that dense under a CPU limit the cycles shrink so that `LEVEL_FEW` fit, as the first one's CPU tells before its last
-two levels; in more parts on sparser graphs the coarsest gets at most `LEVEL_CAP` steps a variable of it, and on
+two levels; in more parts under a CPU limit a coarsest's scan ends within `LEVEL_SCAN` of the cycles' time, as a
+hub-merged dense coarsest's array steps can cost a thousand times a fine one's; in more parts on sparser graphs the
+coarsest gets at most `LEVEL_CAP` steps a variable of it, and on
 graphs that dense, where its scan had under `LEVEL_SKIP_UNDER` steps a variable, once the first cycle's bisection ends
 over `LEVEL_SKIP` above the scan, the scan's state is refined to `LEVEL_SKIP_SHARE` of the cycle and later cycles skip
 the bisection), then projects back and refines each level with the exchange kernel and `hypart()`'s minimum-cut flows

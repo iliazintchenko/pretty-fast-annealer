@@ -154,9 +154,10 @@ static MendItem mend_pop(MendItem *h, int64_t *nh) {
 // y: the state with a fragment moved from value a to b. Variables at b in x and y go to a, the most gain first (their
 // coupling to a less their coupling to b, in y; equal gains, the least index), until size are taken or none is left:
 // first those of front[0 .. nf) at gains g, then each taken variable's neighbours at b in x and y at their gains then.
-// gain: n doubles of scratch. Returns the number taken.
+// gain: n doubles of scratch. The variables taken go to took (size of them at most), in the order taken. Returns the
+// number taken.
 int64_t pfa_mend_take(const int64_t *ptr, const int *col, const double *w, const int *x, int *y, int a, int b,
-                      int64_t size, int64_t nf, const int64_t *front, const double *g, double *gain) {
+                      int64_t size, int64_t nf, const int64_t *front, const double *g, double *gain, int64_t *took) {
     int64_t nh = 0, cap = nf + 16, taken = 0, room = 0;
     MendItem *h = malloc(cap * sizeof(MendItem));
     double *wa = NULL, *wb = NULL;
@@ -166,7 +167,7 @@ int64_t pfa_mend_take(const int64_t *ptr, const int *col, const double *w, const
         int64_t v = it.v;
         if (y[v] != b || -it.k != gain[v]) continue;
         y[v] = a;
-        taken++;
+        took[taken++] = v;
         for (int64_t e = ptr[v]; e < ptr[v + 1]; e++) {
             int64_t u = col[e];
             if (y[u] != b || x[u] != b) continue;
@@ -185,6 +186,31 @@ int64_t pfa_mend_take(const int64_t *ptr, const int *col, const double *w, const
     }
     free(h); free(wa); free(wb);
     return taken;
+}
+
+// The best single move between each two values: for each value a held and each b, the variable at a of the least
+// gain F[r][b] - F[r][a] (the least index among equal ones) into B[a][b], that gain into W[a][b]; W[a][a] is inf and
+// B[a][a] the least variable at a. Values not held keep W inf and B 0. One pass over the variables in order: the
+// first variable at a value sets its row, a later one replaces an entry only when strictly lower.
+void pfa_balance_best(int64_t n, int q, const double *F, const int *x, double *W, int64_t *B) {
+    char *seen = calloc(q, 1);
+    for (int64_t i = 0; i < (int64_t)q * q; i++) { W[i] = __builtin_inf(); B[i] = 0; }
+    for (int64_t r = 0; r < n; r++) {
+        const int a = x[r];
+        const double *Fr = F + r * q, fa = Fr[a];
+        double *Wa = W + (int64_t)a * q; int64_t *Ba = B + (int64_t)a * q;
+        if (!seen[a]) {
+            seen[a] = 1;
+            for (int b = 0; b < q; b++) { Wa[b] = b == a ? __builtin_inf() : Fr[b] - fa; Ba[b] = r; }
+            continue;
+        }
+        for (int b = 0; b < q; b++) {
+            if (b == a) continue;
+            const double g = Fr[b] - fa;
+            if (g < Wa[b]) { Wa[b] = g; Ba[b] = r; }
+        }
+    }
+    free(seen);
 }
 
 // A heap of (gain, variable) ordered as Python's tuples, by gain then variable, made and read as Python's heapq makes
