@@ -12316,10 +12316,10 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     assignments, each node also fixing the fractional assignments nearest whole in a batch, re-priced at every node;
     where the root is the interior point's, a node after a batch of at least one fix per nurse priced and branched by it
     alone; up to twice that share until its first roster, its nodes past the share also fixing the nurses whose column
-    is whole), and goes on from its best roster, whose days after each week, when it misses no minimum cover, are then
-    re-solved in turn by the same branch-and-price (all nurses free, the days before kept, a better roster taken), in the
-    master's share again and not past the walks' stop. Where that work fits only in RO_CGW of the budget, the master
-    takes that share. Where the root's measured work and that expected work exceed the cap of twice the share, the master
+    is whole), and goes on from its best roster, whose days after each week and then its days before the last week, when
+    it misses no minimum cover, are re-solved in turn by the same branch-and-price (all nurses free, the other days kept,
+    a better roster taken), in the master's share again and not past the walks' stop. Where that work fits only in
+    RO_CGW of the budget, the master takes that share. Where the root's measured work and that expected work exceed the cap of twice the share, the master
     is left and the rolling horizon's below takes RO_CG of the budget, its windows dived (the time left is short: each
     step fixes the nurses whose largest column is whole and the one nearest whole, then re-prices). Under cpu_limit the
     master is not left: its branch-and-price with no roster at the cap goes on until the clock's end, and where its
@@ -12450,7 +12450,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                 dl2 = t0 + RO_CGT * cpu_limit if cpu_limit > 0 else 0.0
                 if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, 1, dl, dl2):   # the whole horizon's root left no room
                     _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0, 0.0, 0.0)
-                elif C == D > 7:   # the days after each week re-solved, in the master's share and not past the walks' stop
+                elif C == D > 7:   # the days after each week, then before the last, re-solved in its share, not past the walks' stop
                     left = part * horizon
                     if cpu_limit > 0:
                         left = min(left, (RO_LNS * cpu_limit - (time.process_time() - t0)) * RO_UNIT)

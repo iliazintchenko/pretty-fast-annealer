@@ -11,7 +11,7 @@
 // roster at the start of a cycle. The first walk, after a short slice, goes on from a column-generation master over
 // its best, solved by branch-and-price on the whole horizon or, when the whole does not fit, on a rolling horizon's
 // windows (dived when it takes over from a whole horizon's root that left no room) (pfa_ro_cg), the whole horizon's
-// roster then re-solved after each week (pfa_ro_suffix); the run's best at the end, large neighbourhoods of it re-solved by branch-and-price (pfa_ro_lns).
+// roster then re-solved after each week and before the last (pfa_ro_suffix); the run's best at the end, large neighbourhoods of it re-solved by branch-and-price (pfa_ro_lns).
 // pfa_ro_*().
 #include <stdlib.h>
 #include <string.h>
@@ -1082,8 +1082,9 @@ int pfa_ro_cg(void *h, long left, int C, int bp, double secs, double secs2) {
 }
 
 // the walk's state (the master's roster), when it misses no minimum cover, re-solved over the days after each week in
-// turn ([7, D), [14, D), ...) by the branch-and-price, all nurses free, the days before kept and a better roster taken,
-// each within an equal part of what is left of `left` of the walk's work; the walk's state becomes the roster
+// turn ([7, D), [14, D), ...), each within an equal part of what is left of `left` of the walk's work, and then over
+// the days before the last week ([0, D - 7)) in the rest, by the branch-and-price, all nurses free, the other days
+// kept and a better roster taken; the walk's state becomes the roster
 void pfa_ro_suffix(void *h, long left) {
     RO *S = h;
     int N = S->N, D = S->D;
@@ -1093,10 +1094,12 @@ void pfa_ro_suffix(void *h, long left) {
     int *X = malloc(sizeof(int) * (long)N * D);
     memcpy(X, S->x, sizeof(int) * (long)N * D);
     int64_t lim = (int64_t)left * RO_CGOPS;
-    for (int a = 7; a < D; a += 7) {
-        ro_cg_win(G, X, a, D, NULL, 1, G->ops + (lim - G->ops) / ((D - 1 - a) / 7 + 1));
+    for (int a = 7; a <= D; a += 7) {
+        int b = a < D ? a : 0, e = a < D ? D : D - 7;
+        if (a == D && G->ops >= lim) break;
+        ro_cg_win(G, X, b, e, NULL, 1, a < D ? G->ops + (lim - G->ops) / ((D - 1 - a) / 7 + 1) : lim);
         for (int n = 0; n < N; n++) {
-            if (G->fix[n] >= 0) memcpy(X + (long)n * D + a, G->cx + (long)G->fix[n] * D + a, sizeof(int) * (D - a));
+            if (G->fix[n] >= 0) memcpy(X + (long)n * D + b, G->cx + (long)G->fix[n] * D + b, sizeof(int) * (e - b));
             ro_set_row(S, n, X + (long)n * D);
         }
         ro_keep(S);
