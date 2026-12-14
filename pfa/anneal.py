@@ -576,6 +576,8 @@ _lib.pfa_setcover_deadline.argtypes = [ctypes.c_double]   # the exchange's proce
 _lib.pfa_setcover_deadline.restype = None
 _lib.pfa_setcover_largest_part.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32]   # the most columns in one part
 _lib.pfa_setcover_largest_part.restype = ctypes.c_long
+_lib.pfa_setcover_small_parts.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, _i32, _i32, ctypes.c_int, ctypes.c_long, ctypes.c_long, _i32]
+_lib.pfa_setcover_small_parts.restype = ctypes.c_long   # parts of at most k columns solved exactly
 _lib.pfa_shop_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, ctypes.c_int, _i32]
 _lib.pfa_shop_start.restype = ctypes.c_int
 _lib.pfa_shop_tabu_win.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.c_long, ctypes.c_long, _f64, _i64]
@@ -8951,6 +8953,10 @@ SETCOVER_RATE = (130, 10)  # one loop unit is RATE[0] / RATE[1] exchange units (
 SETCOVER_SPLIT = (1, 4)   # the loop's share of the budget when the exchange runs: num_steps * SPLIT[0] // SPLIT[1]
 SETCOVER_PART = 0.9    # on the no-loop band, dom()'s walk searches a kernel whose largest connected part holds at most this
                        # share of its columns; the exchange alone searches the rest
+SETCOVER_EXACT = 64    # on dom()'s walk, connected parts of at most this many columns (at most 64) are solved exactly first and
+                       # leave the walk; 0: none
+SETCOVER_EXACT_NODES = (2**16, 2**24)   # a part whose search passes NODES[0] nodes stays in the walk; no part is searched past
+                                       # NODES[1] nodes in all
 SETCOVER_LOOPLESS_RHO = 4.0   # the no-loop band: on a kernel of equal column costs with entries per row above SETCOVER_SWAP_RHO and
                               # at most this, no loop runs and the exchange starts from its own greedy cover with the whole budget,
                               # num_steps * SETCOVER_RATE; set to SETCOVER_SWAP_RHO, the band is empty
@@ -9058,7 +9064,8 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     loop's cover (setcover_swap.c: Root's joint pair move with row weights bumped as in Root's hitting-set search); a
     loop that proves its cover optimal or meets target returns it.
     In the no-loop band (SETCOVER_LOOPLESS_RHO) no loop runs: on a kernel of many connected parts (the largest at most
-    SETCOVER_PART of the columns) dom()'s walk (_dom_walk: the exchange with a best per part), else the
+    SETCOVER_PART of the columns) its parts of at most SETCOVER_EXACT columns solved exactly (pfa_setcover_small_parts, not
+    counted in the budget) and dom()'s walk (_dom_walk: the exchange with a best per part) on the rest, else the
     exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with
     no cover hands the run to the exchange (unit or weighted) from its greedy start, so a run always returns a cover.
     num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. cpu_limit > 0
@@ -9114,8 +9121,20 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)
         if swap and loopless and _lib.pfa_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
                                                                 np.ascontiguousarray(kcj, dtype=np.int32)) <= SETCOVER_PART * kn:
-            bx, _ = _dom_walk(km, kn, kri, kcj, seed, hx, cpu_limit, t0, {}, target=kt // unit if kt > 0 else None)
-            x[cols[np.asarray(bx).astype(bool)]] = True
+            done = np.zeros(kn, dtype=np.int32)
+            if SETCOVER_EXACT:
+                _lib.pfa_setcover_small_parts(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
+                                              np.ascontiguousarray(kcj, dtype=np.int32), int(SETCOVER_EXACT), int(SETCOVER_EXACT_NODES[0]),
+                                              int(SETCOVER_EXACT_NODES[1]), done)
+            x[cols[done == 1]] = True
+            live = (done == 0)[kcj]   # a row's columns lie in one part: its entries are all open or all closed
+            orow = np.unique(kri[live]); ocol = np.flatnonzero(done == 0)
+            if len(orow):
+                rmap = np.zeros(km, dtype=np.int64); rmap[orow] = np.arange(len(orow))
+                cmap = np.zeros(kn, dtype=np.int64); cmap[ocol] = np.arange(len(ocol))
+                bx, _ = _dom_walk(len(orow), len(ocol), rmap[kri[live]], cmap[kcj[live]], seed, hx, cpu_limit, t0, {},
+                                  target=kt // unit - int((done == 1).sum()) if kt > 0 else None)
+                x[cols[ocol[np.asarray(bx).astype(bool)]]] = True
             x = _setcover_unfold(x, folds)
             return int(c[x].sum()), x.astype(np.int32)
         wswap = bool(SETCOVER_WSWAP) and not swap and not loopless and not np.all(kc == unit) \

@@ -526,3 +526,74 @@ long pfa_setcover_largest_part(int m, int n, long nnz, const int *ri, const int 
     free(up); free(first); free(size);
     return most;
 }
+
+// Small parts solved exactly (Root's exact solve of small components, an import, by depth-first search): each connected part of at
+// most k <= 64 columns, its rows as bit masks over its columns. A node takes the uncovered row with the fewest columns still allowed
+// and branches on each (a column tried is barred from its later siblings); it is cut when its size plus a bound (uncovered rows
+// pairwise disjoint in their allowed columns, scanned fewest-first) reaches the best. A part whose search passes `nodes` nodes stays
+// open, and no part is searched once the parts' nodes pass `total`. out[j]: 0 open, 1 closed and in its part's optimum, 2 closed
+// and out. Returns the parts closed.
+typedef struct { const uint64_t *mk; int nr; long nodes, cap; int best; uint64_t bestc; } Sxp;
+static void sxp_dfs(Sxp *X, uint64_t C, uint64_t F, int k) {
+    if (++X->nodes > X->cap) return;
+    int pick = -1, pc = 65, lb = 0; uint64_t used = 0;
+    for (int r = 0; r < X->nr; r++) {
+        if (X->mk[r] & C) continue;
+        uint64_t av = X->mk[r] & ~F;
+        if (!av) return;   // a row no allowed column covers
+        int c = __builtin_popcountll(av);
+        if (c < pc) { pc = c; pick = r; }
+        if (!(av & used)) { lb++; used |= av; }
+    }
+    if (pick < 0) { if (k < X->best) { X->best = k; X->bestc = C; } return; }
+    if (k + lb >= X->best) return;
+    for (uint64_t av = X->mk[pick] & ~F; av && X->nodes <= X->cap; av &= av - 1) {
+        uint64_t b = av & -av;
+        sxp_dfs(X, C | b, F, k + 1);
+        F |= b;
+    }
+}
+long pfa_setcover_small_parts(int m, int n, long nnz, const int *ri, const int *cj, int k, long nodes, long total, int *out) {
+    int *up = malloc((n ? n : 1) * sizeof(int)), *first = malloc((m ? m : 1) * sizeof(int));
+    for (int j = 0; j < n; j++) { up[j] = j; out[j] = 0; }
+    for (int i = 0; i < m; i++) first[i] = -1;
+    for (long e = 0; e < nnz; e++) {
+        int r = scs_root(up, cj[e]);
+        if (first[ri[e]] < 0) { first[ri[e]] = r; continue; }
+        int q = scs_root(up, first[ri[e]]);
+        if (q != r) up[r] = q;
+    }
+    long *cs = calloc((size_t)n + 1, sizeof(long)), *rs = calloc((size_t)n + 1, sizeof(long));   // per root: columns, rows (offsets)
+    for (int j = 0; j < n; j++) cs[scs_root(up, j) + 1]++;
+    for (int i = 0; i < m; i++) if (first[i] >= 0) rs[scs_root(up, first[i]) + 1]++;
+    for (int j = 0; j < n; j++) { cs[j + 1] += cs[j]; rs[j + 1] += rs[j]; }
+    int *pc = malloc((n ? n : 1) * sizeof(int)), *pr = malloc((m ? m : 1) * sizeof(int)), *loc = malloc((n ? n : 1) * sizeof(int));
+    long *ac = malloc(((size_t)n + 1) * sizeof(long)), *ar = malloc(((size_t)n + 1) * sizeof(long));
+    memcpy(ac, cs, ((size_t)n + 1) * sizeof(long)); memcpy(ar, rs, ((size_t)n + 1) * sizeof(long));
+    for (int j = 0; j < n; j++) { int r = scs_root(up, j); loc[j] = (int)(ac[r] - cs[r]); pc[ac[r]++] = j; }
+    for (int i = 0; i < m; i++) if (first[i] >= 0) { int r = scs_root(up, first[i]); pr[ar[r]++] = i; }
+    long *roff = calloc((size_t)m + 1, sizeof(long));
+    for (long e = 0; e < nnz; e++) roff[ri[e] + 1]++;
+    for (int i = 0; i < m; i++) roff[i + 1] += roff[i];   // entries ascending by row: row i is [roff[i], roff[i + 1])
+    uint64_t *mk = malloc(((size_t)m + 1) * sizeof(uint64_t));
+    long closed = 0, spent = 0;
+    for (int r = 0; r < n && spent <= total; r++) {
+        long nc = cs[r + 1] - cs[r], nr = rs[r + 1] - rs[r];
+        if (nc == 0 || nc > k || nc > 64) continue;
+        for (long t = 0; t < nr; t++) {   // the part's rows as masks, fewest columns first (insertion)
+            int i = pr[rs[r] + t]; uint64_t v = 0;
+            for (long e = roff[i]; e < roff[i + 1]; e++) v |= 1ULL << loc[cj[e]];
+            long s = t;
+            while (s > 0 && __builtin_popcountll(mk[s - 1]) > __builtin_popcountll(v)) { mk[s] = mk[s - 1]; s--; }
+            mk[s] = v;
+        }
+        Sxp X = { mk, (int)nr, 0, nodes, (int)nc + 1, 0 };
+        sxp_dfs(&X, 0, 0, 0);
+        spent += X.nodes;
+        if (X.nodes > X.cap || X.best > nc) continue;
+        for (long t = 0; t < nc; t++) out[pc[cs[r] + t]] = (X.bestc >> t & 1) ? 1 : 2;
+        closed++;
+    }
+    free(up); free(first); free(cs); free(rs); free(pc); free(pr); free(loc); free(ac); free(ar); free(roff); free(mk);
+    return closed;
+}

@@ -238,12 +238,32 @@ def parted(rows, n, c):
 
 
 def walked(rows, n, c, N, seed):
-    """the band's composition on a kernel of many parts: _dom_walk at N x RATE, no target, no clock: (cost, x as bool, its books)"""
-    K = kernel(rows, n, c)
-    log = {}
-    kb, _ = anneal._dom_walk(K[0], K[1], K[2], K[3], seed, int(N) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1], 0.0, 0.0, log)
-    x = lift(K, np.asarray(kb).astype(bool))
+    """the band's composition on a kernel of many parts: its parts of at most SETCOVER_EXACT columns solved exactly, _dom_walk on
+    the rest at N x RATE, no target, no clock: (cost, x as bool, the walk's books)"""
+    km, kn, kri, kcj = kernel(rows, n, c)[:4]
+    done = small_parts(km, kn, kri, kcj)
+    live = (done == 0)[kcj]
+    orow, ocol = np.unique(kri[live]), np.flatnonzero(done == 0)
+    kx, log = done == 1, {}
+    if len(orow):
+        rmap, cmap = np.zeros(km, dtype=np.int64), np.zeros(kn, dtype=np.int64)
+        rmap[orow], cmap[ocol] = np.arange(len(orow)), np.arange(len(ocol))
+        kb, _ = anneal._dom_walk(len(orow), len(ocol), rmap[kri[live]], cmap[kcj[live]], seed,
+                                 int(N) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1], 0.0, 0.0, log)
+        kx[ocol[np.asarray(kb).astype(bool)]] = True
+    x = lift(kernel(rows, n, c), kx)
     return int(c[x].sum()), x, log
+
+
+def small_parts(km, kn, kri, kcj, k=None, nodes=None):
+    """pfa_setcover_small_parts on a kernel: per column 0 open, 1 in its closed part's optimum, 2 closed and out"""
+    k = anneal.SETCOVER_EXACT if k is None else k
+    nodes = anneal.SETCOVER_EXACT_NODES if nodes is None else nodes
+    done = np.zeros(kn, dtype=np.int32)
+    if k:
+        anneal._lib.pfa_setcover_small_parts(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
+                                             np.ascontiguousarray(kcj, dtype=np.int32), int(k), int(nodes[0]), int(nodes[1]), done)
+    return done
 
 
 class Spy:
@@ -907,6 +927,39 @@ def exchange():
         assert same(got, cost, x), f"hx band case {t}: refused and not the loop alone at the whole budget"
     print(f"exchange: the gate; {len(offc)} gated-off runs the loop alone; {len(ond)} gated-on instances the composition "
           f"(bump in {bumped}); {seen} small never below the optimum; target; the swap alone; the floor (control differs on {ctl})")
+
+
+# the band's exact parts (pfa_setcover_small_parts): each part of at most k columns closed at its optimum (brute force per part),
+# parts past the node cap left open (setcover()'s use of it: the band parts case, through walked())
+@section()
+def exact_parts():
+    g = np.random.default_rng(9301)
+    for t in range(120):
+        ri, cj, m, n, spans = [], [], 0, 0, []
+        for _ in range(int(g.integers(1, 5))):
+            nc, nr = int(g.integers(1, 15)), int(g.integers(1, 20))
+            for _ in range(nr):
+                for j in sorted(g.choice(nc, int(g.integers(1, min(nc, 4) + 1)), replace=False) + n):
+                    ri.append(m); cj.append(int(j))
+                m += 1
+            spans.append((n, n + nc)); n += nc
+        ri, cj = np.array(ri), np.array(cj)
+        k = int(g.integers(1, 15))
+        done = small_parts(m, n, ri, cj, k=k, nodes=(1 << 20, 1 << 30))
+        for a, b in spans:
+            rows = [set(cj[ri == i].tolist()) for i in sorted(set(ri[(cj >= a) & (cj < b)].tolist()))]
+            if b - a > k and not (done[a:b] > 0).all():   # a block over k may still fall apart into parts of at most k
+                continue
+            best = next(q for q in range(b - a + 1) if any(all(r & set(S) for r in rows) for S in itertools.combinations(range(a, b), q)))
+            got = set((np.flatnonzero(done[a:b] == 1) + a).tolist())
+            assert (done[a:b] > 0).all() and len(got) == best and all(r & got for r in rows), f"exact parts case {t}: not the optimum"
+    # a part past the node cap stays open; k 0 closes nothing
+    rows = [[i, (i + 1) % 40] for i in range(40)] + [[i, (i + 7) % 40, (i + 13) % 40] for i in range(40)]
+    ri = np.repeat(np.arange(len(rows)), [len(r) for r in rows]); cj = np.concatenate([sorted(r) for r in rows])
+    assert (small_parts(len(rows), 40, ri, cj, k=64, nodes=(4, 1 << 30)) == 0).all(), "exact parts: a part past its node cap closed"
+    assert (small_parts(len(rows), 40, ri, cj, k=64, nodes=(1 << 20, 1 << 30)) > 0).all(), "exact parts: the ring not closed"
+    assert (small_parts(len(rows), 40, ri, cj, k=0) == 0).all(), "exact parts: k 0 closed a part"
+    print("exact parts: 120 random kernels at their parts' optima; the node cap and k 0 leave parts open")
 
 
 print("ok: every test passed")

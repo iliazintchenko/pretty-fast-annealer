@@ -459,8 +459,9 @@ When every kernel column costs the same and rows hold at most `SETCOVER_SWAP_RHO
 entries on average, the loop takes the `SETCOVER_SPLIT` share of the budget and the rest, converted by the fitted
 `SETCOVER_RATE`, goes to team Root's pair exchange from the loop's cover (`setcover_swap.c`). Between the two (the
 band) no loop runs: on a kernel of many connected parts (the largest at most `SETCOVER_PART` of its columns) `dom()`'s
-walk (the exchange with a best per part), else the exchange alone, search it from their greedy cover with the whole
-budget. An exchange budget under `SETCOVER_SWAP_FLOOR` times its set-up leaves the run to the loop.
+walk (the exchange with a best per part; parts of at most `SETCOVER_EXACT` columns solved exactly first, team Root's
+small components), else the exchange alone, search it from their greedy cover with the whole budget. An exchange
+budget under `SETCOVER_SWAP_FLOOR` times its set-up leaves the run to the loop.
 `SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO` empties the band (every equal-cost kernel then gets the loop and the
 exchange). When kernel columns cost differently (`SETCOVER_WSWAP`), the loop takes the same share and a weighted
 exchange the rest from its cover: the decision form on cost (each step adds the column of an uncovered row with the
