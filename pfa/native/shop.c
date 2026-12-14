@@ -12,6 +12,8 @@
 #include <time.h>
 #include "common.c"
 
+typedef struct { long p, f, g, b; } ShopRun;   // shop_price's run of a block order
+
 typedef struct {
     int n, m, N;                 // jobs, machines, operations
     const int *mach, *dur;       // per operation
@@ -19,6 +21,8 @@ typedef struct {
     int *seq, *pos;              // seq[k*n + p]: job; pos[o]: position of o on its machine
     int *mpred, *msucc;          // the machine predecessor and successor of every operation (-1 at the ends), kept with seq
     int *r, *q, *topo, *indeg;   // heads, tails, a topological order, work
+    int *jpa, *jsa;              // the job predecessor and successor of every operation (-1 at the ends)
+    ShopRun *runs; int *apc;     // shop_price's runs of a block, its operations' a, p, c
     int *mark, stamp;            // a window's stamps
     int cmax;
     uint64_t rng;
@@ -73,8 +77,8 @@ uint64_t pfa_shop_start_work(int n, int m, int draws) { return (uint64_t)draws *
 
 static inline uint64_t shop_seed(uint64_t seed) { return (seed << 1) | 1; }   // an odd state per seed, distinct for distinct seeds
 
-static inline int shop_jp(const Shop *S, int o) { return o % S->m ? o - 1 : -1; }
-static inline int shop_js(const Shop *S, int o) { return (o + 1) % S->m ? o + 1 : -1; }
+static inline int shop_jp(const Shop *S, int o) { return S->jpa[o]; }
+static inline int shop_js(const Shop *S, int o) { return S->jsa[o]; }
 static inline int shop_mp(const Shop *S, int o) { return S->mpred[o]; }
 static inline int shop_ms(const Shop *S, int o) { return S->msucc[o]; }
 static inline int shop_end(const Shop *S, int o) { return o < 0 ? 0 : S->r[o] + S->dur[o]; }          // r + p, 0 for none
@@ -82,10 +86,10 @@ static inline int shop_tail(const Shop *S, int o) { return o < 0 ? 0 : S->q[o] +
 
 // Heads, tails and the makespan by one topological pass; returns 0 when the orders are cyclic.
 static int shop_eval(Shop *S) {
-    const int N = S->N, m = S->m;
+    const int N = S->N;
     *S->work += SHOP_C_PASS * (uint64_t)N;
     int *indeg = S->indeg, *topo = S->topo, head = 0, tail = 0;
-    for (int o = 0; o < N; o++) { indeg[o] = (o % m ? 1 : 0) + (S->pos[o] ? 1 : 0); if (!indeg[o]) topo[tail++] = o; }
+    for (int o = 0; o < N; o++) { indeg[o] = (S->jpa[o] >= 0) + (S->pos[o] ? 1 : 0); if (!indeg[o]) topo[tail++] = o; }
     while (head < tail) {
         int o = topo[head++], jp = shop_jp(S, o), mp = shop_mp(S, o);
         int t = shop_end(S, jp), t2 = shop_end(S, mp);
@@ -127,12 +131,15 @@ static Shop *shop_new(int n, int m, const int *mach, const int *dur, const int *
     S->mpred = malloc(sizeof(int) * n * m); S->msucc = malloc(sizeof(int) * n * m);
     S->r = malloc(sizeof(int) * n * m); S->q = malloc(sizeof(int) * n * m); S->topo = malloc(sizeof(int) * n * m); S->indeg = malloc(sizeof(int) * n * m);
     S->mark = calloc(n * m, sizeof(int)); S->stamp = 0;
+    S->jpa = malloc(sizeof(int) * n * m); S->jsa = malloc(sizeof(int) * n * m);
+    for (int o = 0; o < n * m; o++) { S->jpa[o] = o % m ? o - 1 : -1; S->jsa[o] = (o + 1) % m ? o + 1 : -1; }
+    S->runs = malloc(sizeof(ShopRun) * 5 * (n + 2)); S->apc = malloc(sizeof(int) * 3 * n);
     for (int o = 0; o < n * m; o++) S->opof[mach[o] * n + o / m] = o;
     if (seq) { memcpy(S->seq, seq, sizeof(int) * n * m); shop_index(S); }
     return S;
 }
 
-static void shop_free(Shop *S) { free(S->opof); free(S->seq); free(S->pos); free(S->mpred); free(S->msucc); free(S->r); free(S->q); free(S->topo); free(S->indeg); free(S->mark); free(S); }
+static void shop_free(Shop *S) { free(S->opof); free(S->seq); free(S->pos); free(S->mpred); free(S->msucc); free(S->r); free(S->q); free(S->topo); free(S->indeg); free(S->mark); free(S->jpa); free(S->jsa); free(S->runs); free(S->apc); free(S); }
 
 // The makespan of the machine orders, or -1 when cyclic. r_out, q_out (n*m each) may be NULL.
 int pfa_shop_makespan(int n, int m, const int *mach, const int *dur, const int *seq, int *r_out, int *q_out) {
@@ -237,13 +244,14 @@ static int shop_critical(const Shop *S, int *path_out) {
 typedef struct { int k, pb, len, from, to, est; } ShopMove;
 
 // The estimate of the makespan after the move: heads forward and tails backward along the block's new order from
-// the stored values of everything outside it. order[] is work of length len.
+// the stored values of everything outside it. order[] is work of length len; blocks of SHOP_PRICED operations or more
+// are priced by shop_price instead.
+#define SHOP_PRICED 8
 static int shop_estimate(const Shop *S, const int *blk, int len, int from, int to, int *order) {
     int w = 0;
     for (int i = 0; i < len; i++) if (i != from) { if (w == to) order[w++] = blk[from]; order[w++] = blk[i]; }
     if (w == to) order[w++] = blk[from];
-    int rr[64], qq[64];   // blocks longer than 64 are evaluated on the heap
-    int *R = len <= 64 ? rr : malloc(sizeof(int) * len), *Q = len <= 64 ? qq : malloc(sizeof(int) * len);
+    int R[SHOP_PRICED], Q[SHOP_PRICED];
     int prev = shop_end(S, shop_mp(S, blk[0]));
     for (int i = 0; i < len; i++) {
         int o = order[i], t = shop_end(S, shop_jp(S, o));
@@ -259,8 +267,52 @@ static int shop_estimate(const Shop *S, const int *blk, int len, int from, int t
     int est = 0;
     *S->work += SHOP_C_EST(len);
     for (int i = 0; i < len; i++) { int c = R[i] + S->dur[order[i]] + Q[i]; if (c > est) est = c; }
-    if (len > 64) { free(R); free(Q); }
     return est;
+}
+
+// The estimate as the longest stretch: with the operation before the block and the one after it as two ends of
+// duration 0 (the first entered at its end r0, the last left with its tail q0), and each block operation entered at
+// its job predecessor's end a and left with its job successor's tail c, the estimate of an order is the largest
+// a_i + (durations i .. j) + c_j over i <= j in it (the heads and tails unrolled). A run of the order sums to
+// (durations, best a + durations to its end, best durations from its start + c, best inside); runs join in O(1). Every
+// move of a block (one operation to the front or the back, the first operation later, the last earlier) is the join
+// of at most five runs of the block's order, so after O(len) prefix and suffix runs each move is priced in O(1), the
+// same integer as shop_estimate's.
+#define SHOP_NONE (-(1L << 50))
+static inline long shop_lmax(long x, long y) { return x > y ? x : y; }
+static inline ShopRun shop_join(ShopRun x, ShopRun y) {
+    return (ShopRun){x.p + y.p, shop_lmax(x.f + y.p, y.f), shop_lmax(x.g, x.p + y.g), shop_lmax(shop_lmax(x.b, y.b), x.f + y.g)};
+}
+static inline ShopRun shop_run1(long a, long p, long c) { return (ShopRun){p, a + p, p + c, a + p + c}; }
+// The block's runs into U (5 (len + 2) runs): a, p, c per block operation, r0 and q0 the ends.
+static void shop_price_open(ShopRun *U, int len, const int *a, const int *p, const int *c, int r0, int q0) {
+    ShopRun *s = U, *A1 = U + (len + 2), *A2 = A1 + (len + 2), *Z = A2 + (len + 2), *Z2 = Z + (len + 2);
+    const ShopRun id = {0, SHOP_NONE, SHOP_NONE, SHOP_NONE};
+    s[0] = shop_run1(r0, 0, SHOP_NONE); s[len + 1] = shop_run1(SHOP_NONE, 0, q0);
+    for (int i = 1; i <= len; i++) s[i] = shop_run1(a[i - 1], p[i - 1], c[i - 1]);
+    A1[0] = id; for (int i = 1; i <= len; i++) A1[i] = shop_join(A1[i - 1], s[i]);            // s[1 .. i]
+    A2[1] = id; for (int i = 2; i <= len; i++) A2[i] = shop_join(A2[i - 1], s[i]);            // s[2 .. i]
+    Z[len + 1] = id; for (int i = len; i >= 1; i--) Z[i] = shop_join(s[i], Z[i + 1]);         // s[i .. len]
+    Z2[len] = id; for (int i = len - 1; i >= 1; i--) Z2[i] = shop_join(s[i], Z2[i + 1]);      // s[i .. len - 1]
+}
+static inline int shop_price(const ShopRun *U, int len, int from, int to) {   // the block operation at from moved to to
+    const ShopRun *s = U, *A1 = U + (len + 2), *A2 = A1 + (len + 2), *Z = A2 + (len + 2), *Z2 = Z + (len + 2);
+    ShopRun x;
+    if (from == 0) x = shop_join(shop_join(A2[to + 1], s[1]), Z[to + 2]);                // block[1 .. to], block[0], the rest
+    else if (from == len - 1) x = shop_join(shop_join(A1[to], s[len]), Z2[to + 1]);      // block[.. to), the last, block[to ..]
+    else if (to == 0) x = shop_join(shop_join(s[from + 1], A1[from]), Z[from + 2]);      // block[from] first
+    else x = shop_join(shop_join(A1[from], Z[from + 2]), s[from + 1]);                   // block[from] last
+    return (int)shop_join(shop_join(s[0], x), s[len + 1]).b;
+}
+static void shop_price_block(const Shop *S, const int *blk, int len) {
+    int *a = S->apc, *p = a + len, *c = p + len;
+    for (int i = 0; i < len; i++) { int o = blk[i]; a[i] = shop_end(S, shop_jp(S, o)); p[i] = S->dur[o]; c[i] = shop_tail(S, shop_js(S, o)); }
+    shop_price_open(S->runs, len, a, p, c, shop_end(S, shop_mp(S, blk[0])), shop_tail(S, shop_ms(S, blk[len - 1])));
+}
+static inline int shop_est(const Shop *S, const int *blk, int len, int from, int to, int *order) {   // after shop_price_block for long blocks
+    if (len < SHOP_PRICED) return shop_estimate(S, blk, len, from, to, order);
+    *S->work += SHOP_C_EST(len);
+    return shop_price(S->runs, len, from, to);
 }
 
 // Balas and Vazacopoulos: u moved right after v (u before v on the machine) leaves the graph acyclic when
@@ -304,16 +356,31 @@ static inline int shop_after(const Shop *S, const ShopMove *M, int pos) {   // t
     if (M->to > M->from) return pos < hi ? s[pos + 1] : s[lo];
     return pos > lo ? s[pos - 1] : s[hi];
 }
-static int shop_z_tabu(const Shop *S, const ShopZ *Z, const ShopMove *M, long it) {
-    for (int i = 0; i < Z->count; i++) {
+// An iteration's view of the ring: the entries in force, newest first, listed per machine, each with its place in
+// the newest-first scan; and how many entries that scan reads when nothing matches (the live ones and the first
+// expired). A move's test reads only its machine's list and counts what the scan would have read.
+typedef struct { int *head, *next, *rank; long *stamp; long cur; int reads; } ShopZView;
+static void shop_z_view(const ShopZ *Z, long it, ShopZView *V) {
+    int live = 0;
+    while (live < Z->count && it - Z->e[(Z->head - 1 - live + Z->cap) % Z->cap].added <= Z->max_tenure) live++;
+    V->reads = live < Z->count ? live + 1 : live;
+    V->cur++;
+    for (int i = live - 1; i >= 0; i--) {   // oldest first, each put in front of its machine's list
         const int idx = (Z->head - 1 - i + Z->cap) % Z->cap; const ShopStretch *E = &Z->e[idx];
-        *S->work += SHOP_C_ZRD;
-        if (it - E->added > Z->max_tenure) break;   // everything older has expired
-        if (E->until <= it || E->k != M->k) continue;
-        const int *q = Z->seq + (long)idx * Z->n; int same = 1;
-        for (int j = 0; j < E->len && same; j++) { *S->work += SHOP_C_ZJOB; same = shop_after(S, M, E->lo + j) == q[j]; }
-        if (same) return 1;
+        if (E->until <= it) continue;
+        if (V->stamp[E->k] != V->cur) { V->stamp[E->k] = V->cur; V->head[E->k] = -1; }
+        V->next[idx] = V->head[E->k]; V->rank[idx] = i; V->head[E->k] = idx;
     }
+}
+static int shop_z_tabu(const Shop *S, const ShopZ *Z, const ShopZView *V, const ShopMove *M) {
+    if (V->stamp[M->k] == V->cur)
+        for (int idx = V->head[M->k]; idx >= 0; idx = V->next[idx]) {
+            const ShopStretch *E = &Z->e[idx];
+            const int *q = Z->seq + (long)idx * Z->n; int same = 1;
+            for (int j = 0; j < E->len && same; j++) { *S->work += SHOP_C_ZJOB; same = shop_after(S, M, E->lo + j) == q[j]; }
+            if (same) { *S->work += SHOP_C_ZRD * (uint64_t)(V->rank[idx] + 1); return 1; }
+        }
+    *S->work += SHOP_C_ZRD * (uint64_t)V->reads;
     return 0;
 }
 static void shop_z_add(const Shop *S, ShopZ *Z, const ShopMove *M, long until, long it) {   // before the move is applied
@@ -337,11 +404,10 @@ static ShopTabu *shop_tabu_new(int n, long max_tenure, int stretch) {
 }
 static void shop_tabu_free(ShopTabu *T) { if (T->Z) { free(T->Z->e); free(T->Z->seq); free(T->Z); } free(T); }
 
-// Is the move tabu? Under the stretch tabu: would it put a held stretch back. Under the arc tabu: does it create an arc
-// that is forbidden (moving the job at `from` to `to` creates, for every position strictly between, the arc (that job,
-// moved job) when to > from and (moved job, that job) when to < from).
+// Is the move tabu under the arc tabu: does it create an arc that is forbidden (moving the job at `from` to `to`
+// creates, for every position strictly between, the arc (that job, moved job) when to > from and (moved job, that
+// job) when to < from). (The stretch tabu's test is shop_z_tabu.)
 static int shop_move_tabu(const Shop *S, const ShopTabu *T, const ShopMove *M, long it) {
-    if (T->stretch) return shop_z_tabu(S, T->Z, M, it);
     const int k = M->k, *s = S->seq + k * S->n + M->pb, x = s[M->from];
     if (M->to > M->from) { for (int i = M->from + 1; i <= M->to; i++) if (tabu_has(T, k, s[i], x, it, S->work)) return 1; }
     else { for (int i = M->to; i < M->from; i++) if (tabu_has(T, k, x, s[i], it, S->work)) return 1; }
@@ -380,17 +446,18 @@ static int shop_moves(const Shop *S, const int *path, int plen, ShopMove *moves,
             // Nowicki and Smutnicki: a change at the front of the path's first block or at the back of its last block
             // cannot shorten the path, so those are left out (both allowed when the path is one block)
             const int front = shop_all_ends || i > 0 || j == plen - 1, back = shop_all_ends || j < plen - 1 || i == 0;
+            if (len >= SHOP_PRICED) shop_price_block(S, blk, len);
             for (int t = 1; t < len - 1; t++) {   // inner operations to the front and to the back
                 if (front && shop_ok_before(S, blk[0], blk[t]))
-                    moves[nm++] = (ShopMove){k, pb, len, t, 0, shop_estimate(S, blk, len, t, 0, work)};
+                    moves[nm++] = (ShopMove){k, pb, len, t, 0, shop_est(S, blk, len, t, 0, work)};
                 if (back && shop_ok_after(S, blk[t], blk[len - 1]))
-                    moves[nm++] = (ShopMove){k, pb, len, t, len - 1, shop_estimate(S, blk, len, t, len - 1, work)};
+                    moves[nm++] = (ShopMove){k, pb, len, t, len - 1, shop_est(S, blk, len, t, len - 1, work)};
             }
             for (int t = 1; t < len; t++) if (front && shop_ok_after(S, blk[0], blk[t]))   // the first operation after an inner one or the last
-                moves[nm++] = (ShopMove){k, pb, len, 0, t, shop_estimate(S, blk, len, 0, t, work)};
+                moves[nm++] = (ShopMove){k, pb, len, 0, t, shop_est(S, blk, len, 0, t, work)};
             for (int t = 0; t < len - 1; t++)   // the last operation before an inner one or the first (for a block of two, the one swap once)
                 if (back && !(len == 2 && front) && shop_ok_before(S, blk[t], blk[len - 1]))
-                    moves[nm++] = (ShopMove){k, pb, len, len - 1, t, shop_estimate(S, blk, len, len - 1, t, work)};
+                    moves[nm++] = (ShopMove){k, pb, len, len - 1, t, shop_est(S, blk, len, len - 1, t, work)};
         }
         i = j + 1;
     }
@@ -702,7 +769,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
 // where it stops changes nothing it does.
 typedef struct {
     Shop *S; ShopTabu *T; int L;
-    int *path, *work, *seq_io, *best_seq; ShopMove *moves;
+    int *path, *work, *seq_io, *best_seq; ShopMove *moves; ShopZView V;
     int best; long since, it, iters, cutoff, st[8]; clock_t t_end;
 } ShopSearch;
 
@@ -718,6 +785,8 @@ static ShopSearch *shop_search_new(int n, int m, const int *mach, const int *dur
     X->T = shop_tabu_new(n, X->L + X->L / 2 + 1, 1);   // the stretch tabu
     X->path = malloc(sizeof(int) * S->N); X->work = malloc(sizeof(int) * S->N);
     X->moves = malloc(sizeof(ShopMove) * 4 * S->N);
+    const int cap = X->T->Z->cap;
+    X->V.head = malloc(sizeof(int) * m); X->V.stamp = calloc(m, sizeof(long)); X->V.next = malloc(sizeof(int) * cap); X->V.rank = malloc(sizeof(int) * cap);
     X->best = S->cmax; X->best_seq = best_seq; X->seq_io = seq_io;
     memcpy(best_seq, S->seq, sizeof(int) * S->N);
     X->iters = iters; X->cutoff = cutoff; X->t_end = t_end;
@@ -740,8 +809,9 @@ static int shop_search_run(ShopSearch *X, uint64_t until) {
         st[1] += nm; st[6] += plen;
         if (nm == 0) break;   // one block of length one everywhere: no move (cannot happen with n, m > 1)
         int pick = -1, bestest = 0, ties = 0, admissible = 0;
+        shop_z_view(T->Z, it, &X->V);
         for (int i = 0; i < nm; i++) {
-            if (shop_move_tabu(S, T, &moves[i], it) && !(moves[i].est < best)) continue;   // aspiration: a tabu move that beats the best is allowed
+            if (shop_z_tabu(S, T->Z, &X->V, &moves[i]) && !(moves[i].est < best)) continue;   // aspiration: a tabu move that beats the best is allowed
             admissible++;
             if (pick < 0 || moves[i].est < bestest) { pick = i; bestest = moves[i].est; ties = 1; }
             else if (moves[i].est == bestest && rng_mod(&S->rng, ++ties) == 0) pick = i;
@@ -771,6 +841,7 @@ static int shop_search_end(ShopSearch *X, int status, long *stats) {
         memcpy(X->seq_io, S->seq, sizeof(int) * S->N);
         if (stats) memcpy(stats, X->st, sizeof(X->st));
     }
-    shop_free(S); shop_tabu_free(X->T); free(X->path); free(X->work); free(X->moves); free(X);
+    shop_free(S); shop_tabu_free(X->T); free(X->path); free(X->work); free(X->moves);
+    free(X->V.head); free(X->V.stamp); free(X->V.next); free(X->V.rank); free(X);
     return status < 0 ? -2 : best;
 }
