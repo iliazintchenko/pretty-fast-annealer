@@ -31,6 +31,11 @@ struct Tc {
     long cyc_len, cyc_at;                // this cycle's length and the work into it
     uint64_t rng;
     long work, moves, accepted, folds, fold_falls, cycles;
+    // the run's end (common.c's cap): the count a slice may reach (LONG_MAX outside one) and whether a unit was refused
+    // there (the slice stops); the class's most work of a unit, set when its walk is made: the restore to the best, the
+    // fold's cross, one round of insert-and-eject, one move of either kind
+    long end; int capped;
+    long most_restore, most_cross, most_round, most_move;
     // the class: an item placed and lifted; the energy moves are priced by; the best kept; the state set to the walk's
     // best at a cycle's start; the fold; insert-and-eject; the two moves; the room of period p an item of a Kempe chain
     // takes, r its old one (-1: none fits); the books' last entry; the items of period p linked to x marked on a side
@@ -43,6 +48,7 @@ struct Tc {
 
 // the walk's settings and generator; its best and the fold's arrays for n items, two arrays each when two
 static void tc_init(Tc *W, int n, int two, uint64_t seed, double T0, double T1, double TR, double mix, long cycle) {
+    W->end = LONG_MAX;
     W->n = n; W->T0 = T0; W->T1 = T1; W->TR = TR; W->mix = mix; W->scale = 1.0; W->cyc_len = cycle > 0 ? cycle : 1;
     W->low = HUGE_VAL; W->light = 0;
     W->rng = seed * 2 + 1;
@@ -57,6 +63,12 @@ static void tc_init(Tc *W, int n, int two, uint64_t seed, double T0, double T1, 
 static _Thread_local double tc_cpu_end;
 void pfa_tc_deadline(double t) { tc_cpu_end = t; }
 static int tc_late(void) { return tc_cpu_end > 0 && cpu_now() >= tc_cpu_end; }
+
+// whether a unit of at most `most` work fits under the slice's end; once one does not, none does until the next slice
+static int tc_fits(Tc *W, long most) {
+    if (!W->capped && !cap_fits(W->work, most, W->end)) W->capped = 1;
+    return !W->capped;
+}
 
 static void tc_list(Tc *W, int i) { W->unpos[i] = W->nun; W->un[W->nun++] = i; }
 static void tc_unlist(Tc *W, int i) { int k = W->unpos[i], m = W->un[--W->nun]; W->un[k] = m; W->unpos[m] = k; W->unpos[i] = -1; }
@@ -153,9 +165,11 @@ static void tc_unmark(Tc *W) {
 }
 
 // a step of the walk: at a cycle's end the next starts (from the walk's best, or its fold); insert-and-eject every 64
-// moves while items are unassigned; move2 at its share, else move
+// moves while items are unassigned; move2 at its share, else move. Each part is made only if its most work fits under
+// the slice's end (a class's insert-and-eject reads tc_fits before each round).
 static void tc_step(Tc *W) {
     if (W->cyc_at >= W->cyc_len) {
+        if (!tc_fits(W, W->most_restore + (W->fpend ? W->most_cross : 0))) return;
         W->cycles++; W->cyc_at = 0; W->cyc_len *= 2;
         W->restore(W);
         if (W->fcyc && W->beste < W->fb0) W->fold_falls++;
@@ -167,6 +181,7 @@ static void tc_step(Tc *W) {
         double T0 = (W->cycles ? W->TR : W->T0) * W->scale, T1 = fmin(W->T1 * W->scale, TC_END * fmax(W->low, W->light));
         W->temp = T0 * pow(T1 / T0, (double)W->cyc_at / W->cyc_len);
     }
+    if (!tc_fits(W, 1 + W->most_move + (W->nun && ((W->moves + 1) & 63) == 0 ? W->most_round : 0))) return;
     long w0 = W->work;
     W->moves++; W->work++;
     if (W->nun && (W->moves & 63) == 0) W->eject(W, 1);
@@ -174,11 +189,14 @@ static void tc_step(Tc *W) {
     W->cyc_at += W->work - w0;
 }
 
-// the walk for `left` work or to a best of zero
+// the walk for `left` work or to a best of zero, no step past the run's end (common.c's cap)
 static long tc_slice(Tc *W, long left) {
-    long until = W->work + (left > 0 ? left : 1);
-    while (W->work < until && W->beste > 0) tc_step(W);
-    if (W->work < until) W->work = until;
+    long until = W->work + (left > 0 ? left : 1), w0 = W->work;
+    W->end = cap_open(W->work); W->capped = 0;
+    while (W->work < until && W->beste > 0 && !W->capped) tc_step(W);
+    if (W->work < until && !W->capped) W->work = until < W->end ? until : W->end;
+    cap_close(W->work - w0);
+    W->end = LONG_MAX;
     return W->beste;
 }
 

@@ -6,6 +6,15 @@
 //     neighbours, the flipped spin and a spin leaving the tabu list get a new x_j.
 //   - The lowest state of each half is kept up to date from a list of the spins flipped since it was last written.
 
+// The next call's room (pfa_sparse_room: work in flips, a computation of the weights and a rejected draw at the given
+// costs; room < 0: none), used once; after a call, the flips it made and whether it ended at the room.
+static _Thread_local double sparse_room = -1, sparse_cb, sparse_cr;
+static _Thread_local long sparse_done;
+static _Thread_local int sparse_out;
+void pfa_sparse_room(double room, double cb, double cr) { sparse_room = room; sparse_cb = cb; sparse_cr = cr; }
+long pfa_sparse_done(void) { return sparse_done; }
+int pfa_sparse_out(void) { return sparse_out; }
+
 // pen, last, recent: as in the spin kernel. moved: spins flipped since sbest last held the state.
 PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                         long nflips, double beta_start, double beta_max, double *E_io, double *best_io, float *sbest,
@@ -24,7 +33,8 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
         nmoved = 0; at_best = 0; }
 #define NEW_X(J) { sums->x[J] = 4.0 * (double)s[J] * phi[J]; sums_refresh(sums, J, (J) + 1); }
     for (int j = 0; j < n; j++) sums->x[j] = 4.0 * (double)s[j] * phi[j];
-    for (long t = 0; t < nflips; t++) {
+    long t = 0;
+    for (; t < nflips; t++) {
         if (t == 3 * nflips / 4) marks[1] = best;   // the half's lowest at three quarters
         if (t == nflips / 2) {   // the second half starts: its lowest state so far is the current one
             marks[0] = E;   // the energy at the half
@@ -34,6 +44,7 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
         }
         beta += dbeta;
         const int i = sums_draw(sums, beta, &rng);
+        if (i < 0) break;   // the call's end (a room): no flip past it
         const double si = (double)s[i];
         const double phii = phi[i] + si * pen[i];   // true local field of i
         const double dE = -4.0 * si * phii;
@@ -78,11 +89,14 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
 #undef NEW_X
     for (int j = 0; j < n; j++) phi[j] += (double)s[j] * pen[j];   // leave the true local fields
     *E_io = E; *late_io = best;
+    if (t < nflips / 2) { *best_io = best; *late_io = HUGE_VAL; }   // ended in the first half: its lowest, no second
+    sparse_done = t;
 }
 
 // ptr, idx, val: the couplings by row, row i in idx/val[ptr[i] .. ptr[i + 1]); seed: for the draws. No noise buffer
 // and no first spin; everything else as pfa_anneal_spin. marks[2] gets the times the tree of weights was computed in
 // full and marks[3] the draws rejected, for the caller's clock (the work a flip's count does not hold).
+// With a room (pfa_sparse_room) the flips stop where the next draw's most work would pass it.
 PINNED void pfa_anneal_sparse_spin(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                             long nflips, double beta_start, double beta_max, double *E_io, double *best_io,
                             float *sbest, double *late_io, float *slate, double *marks, uint64_t seed, double lambda,
@@ -94,10 +108,12 @@ PINNED void pfa_anneal_sparse_spin(const int64_t *ptr, const int *idx, const dou
     int *rcnt = tenure < 0 ? calloc(R, sizeof(int)) : NULL; long *rat = tenure < 0 ? malloc(sizeof(long) * 10 * R) : NULL;
     Sums sums;
     sums_new(&sums, n);
+    sums.room = sparse_room; sums.cb = sparse_cb; sums.cr = sparse_cr; sparse_room = -1;
     for (int j = 0; j < n; j++) last[j] = -1;
     sparse_loop(ptr, idx, val, phi, s, n, nflips, beta_start, beta_max, E_io, best_io, sbest, late_io, slate, marks,
                 seed, lambda, tenure, pen, last, recent, rat, rcnt, moved, &sums);
     marks[2] = (double)sums.builds; marks[3] = (double)sums.rejections;   // for the caller's clock
+    sparse_out = sums.out;
     sums_free(&sums);
     free(pen); free(last); free(recent); free(moved); free(rat); free(rcnt);
 }

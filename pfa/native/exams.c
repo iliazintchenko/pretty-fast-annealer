@@ -211,7 +211,7 @@ static void ex_eject_group(EX *S, int x, int p) {   // x's group unassigned, (ex
 // broken) are fewest, then each exam into its best room, a room's exams ejected when none has room; `iters` rounds
 static void ex_eject(void *h, long iters) {
     EX *S = h;
-    for (long it = 0; it < iters && S->c.nun > 0; it++) {
+    for (long it = 0; it < iters && S->c.nun > 0 && tc_fits(&S->c, S->c.most_round); it++) {
         int e = S->c.un[rng_below(&S->c.rng, S->c.nun)], e2 = S->c.un[rng_below(&S->c.rng, S->c.nun)];
         if (S->size[e2] > S->size[e]) e = e2;   // the larger of two drawn
         int g = S->g_of[e];
@@ -339,6 +339,28 @@ static EX *ex_make(int E, int P, int R, int ND, int G, const int *size, const in
     S->load = calloc(PR, sizeof(int)); S->cnt = calloc(PR, sizeof(int)); S->dcnt = calloc(PR * ND, sizeof(int)); S->exc = calloc(PR, sizeof(int));
     S->plist = malloc(sizeof(int) * (long)P * E); S->pn = calloc(P, sizeof(int)); S->ppos = malloc(sizeof(int) * E);
     tc_items(&S->c, E, S->ep, S->er, P);
+    // the most work of a unit (tc_fits), over A, the exams' shared-student links: a put or lift of x is 2 plus its
+    // links d, a period check 1 + d, a room choice R, a scan of a period's exams at most E. A move: a Kempe chain's
+    // sides are exams of its two periods, each linked, lifted, homed (period check and room), put and undone (2 of the
+    // log) once; a group's move does no more than that for its own exams and a room move (4 puts or lifts) is in it.
+    // A round of insert-and-eject: for each exam of the group, every period's check and its rooms' scans (each of the
+    // period's exams once a room, E a room over all periods), then two room choices, R + 1 scans of the period, a check,
+    // a put and a lift back; each other exam is lifted at most once. The restore lifts every exam and checks, puts and
+    // lifts back each; the cross puts each exam at most once and lifts it at most twice, checks it, chooses its room
+    // and counts E.
+    long A = adj_off[E], gmax = 0;
+    for (int g = 0; g < G; g++) {
+        long s = 0;
+        for (int k = g_off[g]; k < g_off[g + 1]; k++) {
+            long d = adj_off[g_mem[k] + 1] - adj_off[g_mem[k]];
+            s += (P + 1L) * (1 + d) + 2 * (2 + d) + 2L * R + (2L * R + 1) * E;
+        }
+        if (s > gmax) gmax = s;
+    }
+    S->c.most_move = (10L + R) * E + 6 * A;
+    S->c.most_round = gmax + 2L * E + A;
+    S->c.most_restore = 7L * E + 4 * A;
+    S->c.most_cross = (8L + R) * E + 4 * A;
     return S;
 }
 

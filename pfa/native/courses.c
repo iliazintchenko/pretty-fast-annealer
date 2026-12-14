@@ -58,6 +58,8 @@ typedef struct {
     int *buf; int bufn;                  // intervals for blocks
     int *gj, *gt, *gr;                   // a group move's members, their new times and old rooms
     long ifs;                            // the work at which a walk whose best is infeasible runs the forward search
+    long rslot, rtail, ifs0, ifsr;       // the most work of a section moved back by the restore and what must stay
+                                         // for the restore's rest; of the forward search's start and of its round
     uint64_t *hk; int *hv; long hcap, hn; // conflict-based statistics: (time, displaced time) -> count, open addressing
     int *qj; double *hd;                 // the forward search's conflicts; each class's values per required distribution
 } CS;
@@ -361,7 +363,11 @@ static void cs_ifs(CS *S);
 static void cs_step(void *h) {
     CS *S = h;
     long w0 = S->c.work;
-    if (S->ifs && w0 >= S->ifs) { S->ifs = 0; if (S->c.beste >= CS_H) { cs_ifs(S); return; } }
+    if (S->ifs && w0 >= S->ifs) {   // the forward search starts only if its start fits (its rounds read their own)
+        if (S->c.beste >= CS_H && !tc_fits(&S->c, S->ifs0)) return;
+        S->ifs = 0;
+        if (S->c.beste >= CS_H) { cs_ifs(S); return; }
+    }
     if (S->ns && !S->nhard && rng_unit(&S->c.rng) < S->smix) { cs_student(S); S->swork += S->c.work - w0 + 1; }
     else {
         long e0 = cs_energy(S);
@@ -546,10 +552,10 @@ static int cs_place(CS *S, int i) {
 }
 
 // insert-and-eject: an unassigned class into the (time, room) with the fewest classes in the way, which leave, tabu
-// at their times for a while; `iters` rounds, none left or the deadline (read every 64 rounds)
+// at their times for a while; `iters` rounds, none left, the deadline (read every 64 rounds) or a round not fitting
 static void cs_eject(void *h, long iters) {
     CS *S = h;
-    for (long it = 0; it < iters && S->c.nun > 0 && ((it & 63) || !tc_late()); it++) {
+    for (long it = 0; it < iters && S->c.nun > 0 && ((it & 63) || !tc_late()) && tc_fits(&S->c, S->c.most_round); it++) {
         int i = S->c.un[rng_below(&S->c.rng, S->c.nun)];
         if (cs_place(S, i)) continue;
         int bt = -1, br = -1; long bd = 0;
@@ -586,11 +592,14 @@ static void cs_set(CS *S, const int *T, const int *Rm) {   // the timetable beco
     for (int i = 0; i < S->n; i++) if (T[i] >= 0 && cs_fits(S, i, T[i], Rm[i], -1)) cs_put(S, i, T[i], Rm[i]);
 }
 
-static void cs_restore(void *h) {   // the best timetable and sections
+// the best timetable and sections; a section moved back only if it fits with what the rest needs (a slot not moved
+// back keeps its class, the pairs following it)
+static void cs_restore(void *h) {
     CS *S = h;
     for (int i = 0; i < S->n; i++) if (S->ct[i] >= 0) cs_lift(S, i);
     for (int s = 0; s < S->ns; s++)
-        for (int k = S->stoff[s]; k < S->stoff[s + 1]; k++) if (S->scl[k] != S->bscl[k]) cs_reslot(S, s, k, S->bscl[k]);
+        for (int k = S->stoff[s]; k < S->stoff[s + 1]; k++)
+            if (S->scl[k] != S->bscl[k] && tc_fits(&S->c, S->rslot + S->rtail)) cs_reslot(S, s, k, S->bscl[k]);
     cs_set(S, S->c.bp, S->c.br);
 }
 
@@ -671,7 +680,8 @@ static void cs_take(CS *S, int i, int t, int r) {
 // UniTime's iterative forward search (an import): from the walk's best, the classes breaking a required distribution
 // unassigned; then, until every class is placed (CS_IFS rounds a class at most, or the deadline), the hardest of
 // a drawn few unassigned classes (fewest values per required distribution) takes its value of the least conflict
-// weight (cs_qw), ties to the lowest time and room penalty, at share CS_WALK a drawn value, its conflicts unassigned
+// weight (cs_qw), ties to the lowest time and room penalty, at share CS_WALK a drawn value, its conflicts unassigned;
+// a round only if it fits with the last keep
 static void cs_ifs(CS *S) {
     int n = S->n;
     if (!S->qj) {
@@ -696,7 +706,7 @@ static void cs_ifs(CS *S) {
             if (v) cs_lift(S, i);
         }
     }
-    for (long it = 0; it < (long)CS_IFS * n && S->c.nun && ((it & 63) || !tc_late()); it++) {
+    for (long it = 0; it < (long)CS_IFS * n && S->c.nun && ((it & 63) || !tc_late()) && tc_fits(&S->c, S->ifsr); it++) {
         int i = -1;
         for (int d = 0; d < 8; d++) { int j = S->c.un[rng_below(&S->c.rng, S->c.nun)]; if (i < 0 || S->hd[j] < S->hd[i]) i = j; }
         int nt = S->toff[i + 1] - S->toff[i], nr = S->roff[i + 1] - S->roff[i], bt = -1, br = -1;
@@ -748,6 +758,116 @@ static void cs_cross(void *h) {
         if (cs_fits(S, i, T[i], Rm[i], -1)) cs_put(S, i, T[i], Rm[i]);
     }
     S->c.work += S->n;
+}
+
+static inline long cs_max(long x, long y) { return x > y ? x : y; }
+
+// class i's room checks: the most of one (1 + the classes listing the room), their sum (a free room), the most classes
+// a room of it holds (a room's list holds at most the classes that list it)
+static void cs_rooms(const CS *S, int i, long *fm, long *fr, long *cm) {
+    *fm = *fr = *cm = 0;
+    for (int r = S->roff[i]; r < S->roff[i + 1]; r++) {
+        long q = S->rmoff[S->rid[r] + 1] - S->rmoff[S->rid[r]];
+        *fr += 1 + q; *fm = cs_max(*fm, 1 + q); *cm = cs_max(*cm, q);
+    }
+}
+
+// the most work of a unit (tc_fits), from the instance alone. A put or lift of class i: 2 + its student pairs + the
+// members of its pairwise distributions + its non-pairwise ones' recount (members, and per member its weeks x days).
+// Its student pairs: without students the given ones; with them a slot keeps its subpart (a sibling shares it, a
+// carried class takes one of the same), so i pairs only with its given classes and the classes of the subparts that a
+// student holding i's subpart holds in another slot. A room check: 1 + the room's classes; a free room: the sum over
+// i's rooms. A class move: i lifted, a room check, a free room, a room cleared (its classes scanned and lifted), i and
+// the lifted put (each after a free room and a check), then the keep (cs_keep's copy of the sections) or the undo of
+// every logged lift and put; a group move: the members' times scanned and lifted, each put after a check and a free
+// room, kept or undone; the swap: a room scanned, two lifted, checked, put, kept or undone; a student move: at most
+// pcap planned slots, each a class's children scanned over a student's slots, four schedules priced, each planned slot
+// moved (four pair-list searches over the student's other slots) and the keep. A round of insert-and-eject: the
+// sampled places (a free room, a put and a lift each) and the put, or the samples, every (time, room) scanned, the
+// room's classes lifted and the put. The restore: every class lifted, then checked and put; each section moved back
+// is read on its own (cs_restore). The cross: each class lifted at most twice, checked and put once, and n. The
+// forward search's start: the restore, the breaking classes lifted, the keep; its round: each time priced (its
+// required distributions' members, a statistic each) in each room (the room's classes and the room kinds' members,
+// a statistic each), then the conflicts lifted (a statistic each), the put, the group distributions' members lifted.
+static void cs_most(CS *S, const int *soff, const int *sj) {
+    int n = S->n, ns = S->ns;
+    long Mm = S->pcap / 2, *a = malloc(sizeof(long) * (n + 1)), *u = malloc(sizeof(long) * (n + 1)),
+         *P = malloc(sizeof(long) * (n + 1)), *gq = malloc(sizeof(long) * (n + 1));
+    for (int i = 0; i < n; i++) a[i] = soff[i + 1] - soff[i];
+    if (ns) {
+        int nk = 1, ny = S->stoff[ns];
+        for (int i = 0; i < n; i++) if (S->sub[i] >= nk) nk = S->sub[i] + 1;
+        int *ko = calloc(nk + 1, sizeof(int)), *co = calloc(nk + 1, sizeof(int)), *at = malloc(sizeof(int) * nk),
+            *mark = malloc(sizeof(int) * nk), *ks = malloc(sizeof(int) * (ny + 1)), *kc = malloc(sizeof(int) * (n + 1));
+        for (int k = 0; k < ny; k++) ko[S->sub[S->scl[k]] + 1]++;
+        for (int i = 0; i < n; i++) co[S->sub[i] + 1]++;
+        for (int K = 0; K < nk; K++) { ko[K + 1] += ko[K]; co[K + 1] += co[K]; mark[K] = -1; }
+        memcpy(at, ko, sizeof(int) * nk);
+        for (int k = 0; k < ny; k++) ks[at[S->sub[S->scl[k]]]++] = k;
+        memcpy(at, co, sizeof(int) * nk);
+        for (int i = 0; i < n; i++) kc[at[S->sub[i]]++] = i;
+        for (int K = 0; K < nk; K++) {   // the subparts held besides a slot of subpart K, and their classes
+            long z = 0;
+            for (int y = ko[K]; y < ko[K + 1]; y++)
+                for (int k = ks[y], s = S->sst[k], x = S->stoff[s]; x < S->stoff[s + 1]; x++) {
+                    int K2 = S->sub[S->scl[x]];
+                    if (x != k && mark[K2] != K) { mark[K2] = K; z += co[K2 + 1] - co[K2]; }
+                }
+            for (int y = co[K]; y < co[K + 1]; y++) {   // and the given pairs outside them
+                int b = kc[y]; long e = z;
+                for (int x = soff[b]; x < soff[b + 1]; x++) e += mark[S->sub[sj[x]]] != K;
+                a[b] = e < n ? e : n;
+            }
+        }
+        free(ko); free(co); free(at); free(mark); free(ks); free(kc);
+    }
+    for (int i = 0; i < n; i++) {
+        gq[i] = 0;
+        for (int t = S->toff[i]; t < S->toff[i + 1]; t++)
+            gq[i] = cs_max(gq[i], (long)__builtin_popcountll(S->tw[t]) * __builtin_popcount((unsigned)S->td[t]));
+    }
+    long U = 0, Ax = 0, Fx = 0, FRx = 0, Cx = 0, CHm = 0, su = 0, sf = 0, KP = ns ? S->stoff[ns] / 64 : 0;
+    for (int i = 0; i < n; i++) {
+        long p = 0, g = 0, fm, fr, cm;
+        for (int k = S->cdoff[i]; k < S->cdoff[i + 1]; k++) {
+            int c = S->cd[k];
+            if (S->dtype[c] < D_MAXDAYS) { p += S->doff[c + 1] - S->doff[c]; continue; }
+            g += S->doff[c + 1] - S->doff[c];
+            if (S->dtype[c] != D_MAXDAYS) for (int x = S->doff[c]; x < S->doff[c + 1]; x++) g += gq[S->dmem[x]];
+        }
+        P[i] = p; u[i] = 2 + a[i] + p + g;
+        cs_rooms(S, i, &fm, &fr, &cm);
+        U = cs_max(U, u[i]); Ax = cs_max(Ax, a[i]); Fx = cs_max(Fx, fm); FRx = cs_max(FRx, fr); Cx = cs_max(Cx, cm);
+        CHm = cs_max(CHm, S->choff[i + 1] - S->choff[i]);
+        su += u[i]; sf += fm + u[i];
+    }
+    long mv = 0, rd = 0, fs = 0, RS = 4 * (Mm - 1) * (1 + Ax);
+    for (int i = 0; i < n; i++) {
+        long fm, fr, cm, nt = S->toff[i + 1] - S->toff[i], nr = S->roff[i + 1] - S->roff[i], samp = nt < 32 ? nt : 32;
+        long sm = 0, ng = 0;
+        cs_rooms(S, i, &fm, &fr, &cm);
+        for (int k = S->cdoff[i]; k < S->cdoff[i + 1]; k++) {
+            int c = S->cd[k], ty = S->dtype[c], nm = S->doff[c + 1] - S->doff[c];
+            if (ty == D_SAMESTART || ty == D_SAMETIME || ty == D_SAMEDAYS || ty == D_SAMEWEEKS) sm = cs_max(sm, nm);
+            if (S->dreq[c] && ty >= D_MAXDAYS) ng += nm;
+        }
+        mv = cs_max(mv, 2 * u[i] + fm + fr + cm * (1 + 2 * U + FRx + Fx) + cs_max(KP, (2 + 2 * cm) * U));
+        mv = cs_max(mv, sm * (S->maxt + U) + sm * (Fx + FRx + U) + cs_max(KP, 2 * sm * U));
+        rd = cs_max(rd, cs_max(samp * (fr + 2 * u[i]) + u[i], samp * fr + nt * fr + cm * U + u[i]));
+        fs = cs_max(fs, nt * (2 * P[i] + 2 * fr + 2 * cs_max(nr, 1) * P[i]) + P[i] + 1 + cm + (cm + P[i]) * (1 + U) + u[i]
+                        + ng * (1 + U) + U);
+    }
+    mv = cs_max(mv, Cx + 4 * U + 2 * Fx + cs_max(KP, 4 * U));
+    if (ns) mv = cs_max(mv, S->pcap * CHm * Mm + 4 * (1 + Mm * Mm / 2) + S->pcap * RS + KP);
+    S->c.most_move = mv;
+    S->c.most_round = rd;
+    S->c.most_restore = su + sf;
+    S->c.most_cross = 2 * su + sf + n;
+    S->rslot = RS;
+    S->rtail = sf + cs_max(S->c.most_cross, su + KP);
+    S->ifs0 = S->c.most_restore + su + KP;
+    S->ifsr = fs + KP;
+    free(a); free(u); free(P); free(gq);
 }
 
 void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw, const int *td, const int *ts,
@@ -813,6 +933,7 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
     S->ct = malloc(sizeof(int) * n); S->cr = malloc(sizeof(int) * n);
     S->gj = malloc(sizeof(int) * n); S->gt = malloc(sizeof(int) * n); S->gr = malloc(sizeof(int) * n);
     tc_items(&S->c, n, S->ct, S->cr, S->maxt);
+    cs_most(S, soff, sj);   // the most work of each unit, set before insert-and-eject reads it
     // the greedy start: classes with the fewest times first, each at its place of least energy
     int *ord = malloc(sizeof(int) * n);
     for (int i = 0; i < n; i++) ord[i] = i;

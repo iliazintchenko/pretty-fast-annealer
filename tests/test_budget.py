@@ -2,8 +2,9 @@
 was given. A run may pass num_steps only by its first state's work (a run always has one); any step, pull, slice or
 lane start past the budget fails. Then each with cpu_limit alone at a few small limits: a call takes at most SLACK
 times its limit in process CPU, its setup included, and at least FLOOR of it (num_steps left at its default is
-unbounded) unless it ends at a bound. No data.
+unbounded) unless it ends at a bound or a proof its books report. No data.
 Usage: PYTHONPATH=. python tests/test_budget.py [--steps|--cpu] [names...]"""
+import inspect
 import os
 import sys
 import time
@@ -35,8 +36,15 @@ def spy(first, moves, budget, rng, *a, **k):
     return r
 
 
+proof = [None]   # with cpu_limit (clocked): the outermost call's books, given where it takes them (PROVEN reads them)
+
+
 def entered(f):
+    takes = "books" in inspect.signature(f).parameters
+
     def g(*a, **k):
+        if depth[0] == 0 and takes and proof[0] is not None:
+            k["books"] = proof[0] = k.get("books") if k.get("books") is not None else {}
         depth[0] += 1
         try:
             return f(*a, **k)
@@ -139,6 +147,10 @@ for _ in range(30):
 
 RESTARTS = (1, 3, 7, 12)   # budgets in restarts
 WORK = lambda N: (N // 10 + 3, N // 3 + 1, N)
+sp_n = 600   # spins on a ring with chords (4 neighbours each): run() takes the sparse kernel
+sp_J = np.zeros((sp_n, sp_n)); _i = np.arange(sp_n)
+for _d, _s in ((1, 81), (7, 82)):
+    _v = R(_s).choice([-1.0, 1.0], sp_n); sp_J[_i, (_i + _d) % sp_n] = _v; sp_J[(_i + _d) % sp_n, _i] = _v
 CASES = {   # name: (call(num_steps), budgets)
     "route": (lambda **k: anneal.route(P30, D30, 30, **k, seed=1), RESTARTS),
     "route-tw": (lambda **k: anneal.route(P30, D30, 60, **k, seed=1, windows=tw30), RESTARTS),
@@ -199,8 +211,10 @@ CASES = {   # name: (call(num_steps), budgets)
     "clique": (lambda **k: anneal.clique(graph(120, 0.3, 55), **k, seed=1), (300, 3000, 20000)),
     "colour": (lambda **k: anneal.colour(graph(60, 0.3, 56), 8, **k, seed=1), (300, 3000, 10000)),
     "colour-5": (lambda **k: anneal.colour(graph(60, 0.3, 56), 5, **k, seed=1), (300, 3000, 10000)),   # no legal colouring
+    "wcover": (lambda **k: anneal.cover(graph(120, 0.1, 54), weights=R(58).integers(1, 10, 120), **k, seed=1), (300, 3000, 20000)),
     "spins": (lambda **k: anneal.run(np.triu(R(57).normal(0, 1, (40, 40)), 1) + np.triu(R(57).normal(0, 1, (40, 40)), 1).T,
                                 **k, seed=1), (2000, 7001, 20000)),
+    "spins-sparse": (lambda **k: anneal.run(sp_J, **k, seed=1), (20000, 70001, 200000)),   # the sparse kernel
 }
 
 
@@ -457,33 +471,37 @@ def spend(name):
     return out
 
 
-STEPS_OPEN = {"timetable", "courses", "exams", "roster",   # pass num_steps by under one per cent: open, not checked
-              "colour-5"}   # a generation's work is not known before it is made: passes num_steps by one (open)
 LIMITS = (0.25, 1.0)   # cpu_limit given alone, in seconds of process CPU
 SLACK = 1.05           # a call may take this many times its cpu_limit, its setup included
 FLOOR = 0.9            # and at least this share of it: num_steps left at its default does not end the run
 BOUND = {"colour", "openshop", "hfs", "msproject", "mmproject", "cutstock", "cutstock-types"}   # end at a proven bound,
 # a legal colouring or a target (their small instances solved in a few ms): FLOOR not read
+PROVEN = {   # nor where the call's books show it ended at a proof: pcstp's dual ascent bound met the walk's tree
+    "pcstp": lambda b: bool(b.get("da")) and b["da"][-1][1] >= b["da"][-1][2]}
 
 
 def clocked(name):
-    """The process CPU of a call with cpu_limit alone, over the limit, at each of LIMITS; after a first call at the
-    case's smallest num_steps, so that imports and first-call setup are not counted."""
+    """The process CPU of a call with cpu_limit alone, over the limit, and whether its books report a proven end, at
+    each of LIMITS; after a first call at the case's smallest num_steps, so that imports and first-call setup are not
+    counted."""
     f, budgets = CASES[name]
     out = []
-    for L in (None,) + LIMITS:
-        t = time.process_time()
-        try:
-            f(num_steps=budgets[0]) if L is None else f(cpu_limit=L)
-        except RuntimeError as e:   # no answer within the limit: its time still counts
-            if "found" not in str(e) and "within" not in str(e):
-                raise
-        except (TypeError, ValueError) as e:   # an entry point (or form of run()) that does not take a cpu_limit
-            if "cpu_limit" not in str(e):
-                raise
-            return None
-        if L is not None:
-            out.append((L, (time.process_time() - t) / L))
+    try:
+        for L in (None,) + LIMITS:
+            t, proof[0] = time.process_time(), {}
+            try:
+                f(num_steps=budgets[0]) if L is None else f(cpu_limit=L)
+            except RuntimeError as e:   # no answer within the limit: its time still counts
+                if "found" not in str(e) and "within" not in str(e):
+                    raise
+            except (TypeError, ValueError) as e:   # an entry point (or form of run()) that does not take a cpu_limit
+                if "cpu_limit" not in str(e):
+                    raise
+                return None
+            if L is not None:
+                out.append((L, (time.process_time() - t) / L, name in PROVEN and PROVEN[name](proof[0])))
+    finally:
+        proof[0] = None
     return out
 
 
@@ -491,7 +509,7 @@ args = sys.argv[1:]
 parts = {a for a in args if a.startswith("--")} or {"--steps", "--cpu"}
 bad = []
 for name in [a for a in args if not a.startswith("--")] or CASES:
-    if "--steps" in parts and name not in STEPS_OPEN:
+    if "--steps" in parts:
         rows = spend(name)
         over = max(r[4] for r in rows)
         print(f"{name}: " + ", ".join(f"{N}: {S} of {B}" + (f" (first {B + F})" if F else "") for N, B, S, F, _ in rows[1:])
@@ -503,8 +521,8 @@ for name in [a for a in args if not a.startswith("--")] or CASES:
         if rows is None:
             print(f"{name} cpu_limit: not taken", flush=True)
             continue
-        print(f"{name} cpu_limit: " + ", ".join(f"{L}: {r:.3f}" for L, r in rows), flush=True)
-        if max(r for _, r in rows) > SLACK or (name not in BOUND and min(r for _, r in rows) < FLOOR):
+        print(f"{name} cpu_limit: " + ", ".join(f"{L}: {r:.3f}" + (" (proven)" if p else "") for L, r, p in rows), flush=True)
+        if max(r for _, r, _ in rows) > SLACK or (name not in BOUND and min((r for _, r, p in rows if not p), default=1) < FLOOR):
             bad.append((name, "cpu", rows))
 assert not bad, bad
 print("ok")

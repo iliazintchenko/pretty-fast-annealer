@@ -117,7 +117,7 @@ static int tt_place(TT *S, int l) {
 // deadline (read every 64 rounds)
 static void tt_eject(void *h, long iters) {
     TT *S = h;
-    for (long it = 0; it < iters && S->c.nun > 0 && ((it & 63) || !tc_late()); it++) {
+    for (long it = 0; it < iters && S->c.nun > 0 && ((it & 63) || !tc_late()) && tc_fits(&S->c, S->c.most_round); it++) {
         int l = S->c.un[rng_below(&S->c.rng, S->c.nun)], c = S->lc[l];
         if (tt_place(S, l)) continue;
         int bp = -1, br = -1; long bd = 0;
@@ -280,6 +280,16 @@ static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const
     S->cd = calloc((long)C * D, sizeof(int)); S->cr = calloc((long)C * R, sizeof(int));
     S->cdays = calloc(C, sizeof(int)); S->crooms = calloc(C, sizeof(int));
     tc_items(&S->c, L, S->lp, S->lr, P);
+    // the most work of a unit (tc_fits): a put or lift is 4 plus the course's curricula, at most U; a move logs at
+    // most 4 of them and undoes them; a Kempe chain links at most R lectures of each period (R each) and its swap
+    // lifts, homes (R each), puts and undoes them; a round of insert-and-eject prices every place twice and lifts up
+    // to R; the restore lifts and puts every lecture; the cross lifts at most every lecture and each it puts
+    long U = 0;
+    for (int c = 0; c < C; c++) if (4L + S->cq_off[c + 1] - S->cq_off[c] > U) U = 4L + S->cq_off[c + 1] - S->cq_off[c];
+    S->c.most_move = 8 * U > 4L * R * R + 8L * R * U ? 8 * U : 4L * R * R + 8L * R * U;
+    S->c.most_round = 3L * P * R + (R + 1L) * U;
+    S->c.most_restore = 2L * L * U;
+    S->c.most_cross = 3L * L * U + L;
     // minimum working days counted from zero days: 5 per day short
     for (int c = 0; c < C; c++) S->soft += 5L * mwd[c];
     return S;

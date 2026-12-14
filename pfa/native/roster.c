@@ -1342,6 +1342,10 @@ void *pfa_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const int
     tc_init(&S->c, ND, 0, seed, T0, T1, TR, swapshare, cycle);
     S->c.keep = ro_keep; S->c.restore = ro_restore; S->c.cross = ro_cross; S->c.move = ro_change; S->c.move2 = ro_swap;
     S->c.book = ro_book;
+    // the most work of a unit (tc_fits): a nurse's row costs D; a change or an assignment's move prices one row, the
+    // swap two; the restore and the cross set at most every row. No insert-and-eject: no cell is ever unassigned.
+    S->c.most_move = 2L * D;
+    S->c.most_restore = S->c.most_cross = ND;
     S->rq_off = calloc(N + 1, sizeof(int)); S->rq = malloc(sizeof(int) * (NR + 1));
     for (int i = 0; i < NR; i++) S->rq_off[req[3 * i] + 1]++;
     for (int n = 0; n < N; n++) S->rq_off[n + 1] += S->rq_off[n];

@@ -50,10 +50,14 @@ long pfa_colour_start(int V, int k, const int *off, const int *nbr, uint64_t see
 }
 
 // The move: one generation from the pool, the best so far given and the best after it returned (best_out replaced when
-// it fell); st[5] the duet's stall after it. count: kernel iterations, elite swaps and kicks, each added to.
+// it fell); st[5] the duet's stall after it. count: kernel iterations, elite swaps and kicks, each added to. A
+// generation's two searches take at most 2 L iterations: it is made only if they fit under the run's end (common.c).
 long pfa_colour_gen(int V, int k, const int *off, const int *nbr, int *pop_, long *fit, uint64_t *st, long best, int *best_out, double *count) {
+    long L = (long)st[3];
+    if (!cap_fits(0, 2 * L, cap_open(0))) return best;
     uint64_t rng = st[0];
-    long gen = (long)st[1] + 1, L = (long)st[3];
+    long gen = (long)st[1] + 1;
+    const double c0 = count[0];
     int elite = (int)st[2], seuil = (int)(0.99 * V);
     int *pop[4], *child[2], *tmp = malloc(V * sizeof(int)), *work = malloc((size_t)k * k * sizeof(int));
     long cfit[2];
@@ -73,6 +77,7 @@ long pfa_colour_gen(int V, int k, const int *off, const int *nbr, int *pop_, lon
     }
     st[5] = col_proxi(V, k, pop[0], pop[1], work) >= seuil;
     st[0] = rng; st[1] = (uint64_t)gen;
+    cap_close((long)(count[0] - c0));
     free(child[0]); free(child[1]); free(tmp); free(work);
     return best;
 }

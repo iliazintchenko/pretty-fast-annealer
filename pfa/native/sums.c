@@ -25,6 +25,8 @@ typedef struct {
     long rejected;            // draws rejected since all weights were computed
     long builds;              // the times all weights were computed (each n weights), and the draws rejected in all:
     long rejections;          // the work of a draw that a flip's count does not hold (the kernels' clock charges it)
+    double room, cb, cr;      // the work left to the call in flips (< 0: no end), a computation's and a rejection's
+    int out;                  // a draw not made: its most work (a computation, a rejection or the flip) passed room
 } Sums;
 
 static inline double sums_8(const double *w) {
@@ -79,14 +81,21 @@ static inline double sums_uniform(uint64_t *rng) {   // in [0, 1), from a xorshi
     return (double)((x * 2685821657736338717ULL) >> 11) * 0x1p-53;
 }
 
-// A candidate drawn with probability proportional to exp(beta x[k]); beta >= the beta of every earlier draw.
+// A candidate drawn with probability proportional to exp(beta x[k]); beta >= the beta of every earlier draw. With a
+// room (>= 0), each computation of the weights, each rejection and the accepted draw's flip is first checked to fit in
+// it and taken off it; -1 (out set) when one does not fit: nothing more is made.
 PINNED static inline int sums_draw(Sums *t, double beta, uint64_t *rng) {
     for (;;) {
         double total = sums_8(t->w[t->top]);
         if (t->rejected * (t->top + 2) >= t->n || !(total > 0.0 && total < __builtin_inf())) {
+            if (t->room >= 0) {
+                if (t->cb > t->room) { t->out = 1; return -1; }
+                t->room -= t->cb;
+            }
             sums_build(t, beta);
             total = sums_8(t->w[t->top]);
         }
+        if (t->room >= 0 && 1.0 + t->cr > t->room) { t->out = 1; return -1; }   // a flip if taken, else a rejection
         double r = sums_uniform(rng) * total;
         long c = 0;
         for (int l = t->top; l >= 0; l--) {   // the entry of this group that r falls in
@@ -100,8 +109,12 @@ PINNED static inline int sums_draw(Sums *t, double beta, uint64_t *rng) {
             if (k == 8) { k = last; r = 0.0; }   // rounding took r past the end
             c = 8 * c + k;
         }
-        if (beta == t->beta0 || sums_uniform(rng) < exp((beta - t->beta0) * (t->x[c] - t->xmax))) return (int)c;
+        if (beta == t->beta0 || sums_uniform(rng) < exp((beta - t->beta0) * (t->x[c] - t->xmax))) {
+            if (t->room >= 0) t->room -= 1.0;
+            return (int)c;
+        }
         t->rejected++; t->rejections++;
+        if (t->room >= 0) t->room -= t->cr;
     }
 }
 
@@ -109,6 +122,7 @@ PINNED static inline int sums_draw(Sums *t, double beta, uint64_t *rng) {
 static void sums_new(Sums *t, long n) {
     long cnt = (n + 7) & ~7L;
     t->n = n; t->top = 0; t->rejected = n; t->builds = 0; t->rejections = 0;   // the first draw computes the weights
+    t->room = -1; t->cb = t->cr = 0; t->out = 0;
     t->x = malloc(sizeof(double) * n);
     t->w[0] = calloc(cnt, sizeof(double));
     while (cnt > 8) {

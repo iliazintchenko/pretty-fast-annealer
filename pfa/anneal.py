@@ -77,6 +77,10 @@ _lib.pfa_anneal_sparse_spin.argtypes = [
     _f64,  # value of each stored coupling
 ] + _spin_args[1:3] + _spin_args[4:8] + _spin_args[9:]
 _lib.pfa_anneal_sparse_spin.restype = None
+_lib.pfa_sparse_room.argtypes = [ctypes.c_double] * 3   # the next sparse spin call's room in flips (< 0: none),
+_lib.pfa_sparse_room.restype = None   # and the flips of a computation of the weights and of a rejected draw
+_lib.pfa_sparse_done.restype = ctypes.c_long            # the flips the last call made
+_lib.pfa_sparse_out.restype = ctypes.c_int              # whether it ended at its room
 _lib.pfa_anneal_sparse_categorical.argtypes = [
     _i32,  # first row of each variable, and the number of rows
     _i32,  # where each variable's neighbours start
@@ -1796,14 +1800,15 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None):
     weight freeze, and the re-anneals take only what is left after their restart. end(), when given, ends the run once
     true, read after each restart (_drive's end, in pieces of a sixteenth of a nominal slice). Returns the best state as
     the kernels hold it."""
-    walk_from = lambda x: problem.walk(x, rng)
+    counted = {"counted": True} if isinstance(problem, _Spins) else {}   # spin walks' steps stop at the run's end
+    walk_from = lambda x: problem.walk(x, rng, **counted)
     x0 = problem.start(rng)
     scale = problem.scale(x0)   # from the random state even with a start, so the temperatures do not depend on it
     if start is not None:
         x0 = start
     spent = [0]   # the run's work so far (scan and restarts), against which a restart's fit is read
     fit = bool(RUN_FIT) and more is None and budget < FIT_UNDER * K * W * problem.n
-    scan_from = (lambda x: problem.walk(x, rng, FIT_W)) if fit else walk_from
+    scan_from = (lambda x: problem.walk(x, rng, FIT_W, **counted)) if fit else walk_from
     scan = _profile(scan_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None and not fit)   # no tail beside a cold move
     after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
 
@@ -1964,7 +1969,10 @@ class _Spins:
 
     fields_of = half_fields   # the name the levels read (_refine)
 
-    def walk(self, spins, rng, sweeps=W):
+    def walk(self, spins, rng, sweeps=W, counted=False):
+        """A _Slicer of the kernel from spins. counted: each step's work is taken off what is left of the run's
+        budget (_cap_count), and the sparse kernel makes no flip, computation of the weights or rejected draw past
+        what is left (less one for the charge's rounding): a step cut there is a refusal, charged what it made."""
         n, w = self.n, sweeps * self.n
         phi, energy = self.half_fields(spins)
         energy_c = ctypes.c_double(energy)
@@ -1975,14 +1983,28 @@ class _Spins:
         def step(b0, b1, flips=w):
             if _walk_over():   # past the walks' end (_walks_until): no slice, the state as it stands
                 return energy_c.value, s.copy()
+            if counted:
+                c0 = math.floor(charged[0])
+                out = sliced(b0, b1, flips)
+                _cap_count(flips + math.floor(charged[0]) - c0)
+                return out
+            return sliced(b0, b1, flips)
+
+        def sliced(b0, b1, flips):
             # the kernels' contract: the first half's lowest starts as the state and energy the slice starts from
             first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.zeros(4)
             s_first, s_late = s.copy(), np.empty(n, dtype=np.float32)
             args = (ctypes.byref(energy_c), ctypes.byref(first_c), s_first, ctypes.byref(late_c), s_late, marks,
                     int(rng.integers(1, 2**63)), self.lam, self.tenure)
             if self.sparse:
+                if counted:   # no flip, computation or rejection past what is left of the run (common.c's cap)
+                    left = _lib.pfa_cap_get()
+                    _lib.pfa_sparse_room(max(0.0, left - 1.0) if left >= 0 else -1.0, rebuild, reject)
                 _lib.pfa_anneal_sparse_spin(*self.stored, phi, s, n, flips, b0, b1, *args)
                 charged[0] += marks[2] * rebuild + marks[3] * reject
+                if counted and _lib.pfa_sparse_out():   # the flips not made are not charged; a refusal
+                    charged[0] -= flips - _lib.pfa_sparse_done()
+                    _lib.pfa_cap_refuse()
             else:
                 noise_vec = -np.log(-np.log(rng.random(n)))
                 noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
@@ -1990,7 +2012,7 @@ class _Spins:
                 _lib.pfa_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args)
             return (first_c.value, s_first) if first_c.value <= late_c.value else (late_c.value, s_late)
 
-        return _Slicer(step, lambda: energy_c.value, w, lambda: int(charged[0]))
+        return _Slicer(step, lambda: energy_c.value, w, lambda: math.floor(charged[0]))
 
     def sub(self, S, x):
         """The spins S as a problem of their own, the others fixed as in x and their couplings folded into the fields;
@@ -2048,7 +2070,7 @@ def _cold_move(problem, rng):
     cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; negative: drawn tenure
     x0 = problem.start(rng)
     beta = 1e6 * problem.scale(x0)
-    walk = [cold.walk(x0, rng)]
+    walk = [cold.walk(x0, rng, counted=True)]
     own = [np.inf]   # the lowest energy the trajectory has found itself
     age, low_at = [0], [0]   # its own work since its start or its last take, and that work at its last new lowest
     # flips of the next step, sized so that a step is charged one slice's work; the sparse kernel also charges tree
@@ -2062,12 +2084,11 @@ def _cold_move(problem, rng):
             f = flips[0]
             if rate[0] > 0:   # no more flips than the rest of the slice buys at the last step's work a flip
                 f = max(2, min(f, int((max(left, 1) - done) / rate[0]) + 1))
-            if not _cap_fits(f):   # no step past the run's end (a dense kernel's step is its flips)
-                break
-            w0 = walk[0].spent()
-            e, s = walk[0].step(beta, beta, f)
+            if not _cap_fits(f):   # no step past the run's end (a dense kernel's step is its flips; the sparse
+                break              # kernel's draws stop at it)
+            w0, r0 = walk[0].spent(), _lib.pfa_cap_refused()
+            e, s = walk[0].step(beta, beta, f)   # its work taken off what is left (counted)
             c = walk[0].spent() - w0
-            _cap_count(c)
             rate[0] = c / f
             done += c
             age[0] += c
@@ -2076,12 +2097,14 @@ def _cold_move(problem, rng):
                 own[0], low_at[0] = e, age[0]
             if e < energy:
                 energy, state = e, s.copy()
+            if _lib.pfa_cap_refused() > r0:
+                break
         return energy, state, done
 
     def take(energy, state, rng):
         if own[0] == np.inf or not energy < own[0] or not _cap_fits(problem.n):   # before its first slice it keeps its own start
             return False, 0
-        walk[0] = cold.walk(state, rng)
+        walk[0] = cold.walk(state, rng, counted=True)
         age[0] = low_at[0] = 0
         return True, problem.n
 
@@ -7993,9 +8016,10 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     Two duets race: one crosses by the largest classes, the other by random classes (Moalic and Gondran's random-class
     form). The first runs to its stall, then the second, which leaves the race if, after patience generations, its best
     is not a tenth below the first's at as many generations; then each run to a stall goes to the duet in the race with
-    the lower best (ties to the one with fewer generations). num_steps is the budget in kernel iterations; cpu_limit > 0
-    also ends the run after that many seconds of process CPU from the call, read after each generation; a legal
-    colouring returns early. Returns (conflicts, colours), colours one per vertex in 0 .. k - 1.
+    the lower best (ties to the one with fewer generations). num_steps is the budget in kernel iterations, no
+    generation or fresh start made whose searches could pass it; cpu_limit > 0 also ends the run after that many
+    seconds of process CPU from the call, read after each generation; a legal colouring returns early. Returns
+    (conflicts, colours), colours one per vertex in 0 .. k - 1.
     """
     _check_cpu(cpu_limit)
     t0 = time.process_time()
@@ -8044,7 +8068,10 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
         d["c"], _ = _drive((d["c"], None, spent), [generation(d, duets[1 - i])], num_steps, None, target=0, patience=patience,
                            giveup=1, books=books, end=_end(cpu_limit, t0))
         spent, d["stalls"] = books["spent"], d["stalls"] + 1
-        if books["why"] != 3 or d["c"] <= 0 or spent >= num_steps or _end(cpu_limit, t0)():
+        # the fresh start's searches (the eliminated elite's, the kick's) take at most L iterations each: made only if
+        # they fit in what is left
+        if books["why"] != 3 or d["c"] <= 0 or spent >= num_steps or _end(cpu_limit, t0)() or \
+                not _fits((1 + (COLOUR_ELIM > 0 and k > 1)) * int(d["state"][3]), num_steps - spent):
             w = min(duets, key=lambda d: d["c"])
             return int(w["c"]), w["best"]
         before = count[0]
