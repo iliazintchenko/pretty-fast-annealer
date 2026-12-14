@@ -3062,6 +3062,7 @@ LEVEL_ALPHA = 32.0   # a flow region's first scale: each side up to its value's 
 LEVEL_GREEDY = 1380  # on problems of more than two values held, this many variables a value or more: the pairing's attraction stage is a global greedy matching
 LEVEL_RATE = 1       # 1: on dense problems (LEVEL_DENSE) of more than two values held a cycle's first coarsening rates a pair's attraction inner/outer, the coupling over the two variables' coupling weights less it; 0: the coupling
 LEVEL_VEE = 1        # 1: on problems of more than two values held and under LEVEL_DENSE couplings a variable every other cycle is a V-cycle from the best (_levels); 0: none
+LEVEL_BIG = 32768   # at two values held on this many variables or more, a cycle's coarsest is _bisected's state alone (_levels)
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -3243,7 +3244,8 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     (with regions, on a dense problem of more than two values held, the first coarsening by inner/outer attraction,
     LEVEL_RATE) until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
-    (_solve) on LEVEL_SHARE of the cycle's budget (with regions, _bisected's state when lower), then level by level
+    (_solve) on LEVEL_SHARE of the cycle's budget (with regions, _bisected's state when lower; at two values held on
+    LEVEL_BIG variables or more, _bisected's alone: cheaper cycles, more of them), then level by level
     projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
     sizes. Each cycle's state is folded into the best. With regions, on a problem of more than two values held and
     under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best (LEVEL_VEE): the pairing only
@@ -3277,6 +3279,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     stop = begun + (until - begun) * (1.0 - REGION_SHARE if regions else 1.0)
     end = (lambda: time.process_time() >= until) if until else None
     vees = bool(LEVEL_VEE) and top and not dense and held > 2
+    big = bool(LEVEL_POOL) and top and held == 2 and problem.n >= LEVEL_BIG
     for done in range(cycles):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
@@ -3298,12 +3301,14 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
                 x = np.ascontiguousarray(x[pairs[:, 0]])
         if vee:
             x = _refine(levels[-1], x, first, rng, _level_scale, LEVEL_FROM, until)
-        else:
+        elif not big:
             x = _solve(levels[-1], first, rng, end=end)
         if LEVEL_POOL and top and not vee and not (end and end()):
             y = _bisected(levels[-1], rng, until)
-            if y is not None and levels[-1].fields_of(y)[1] < levels[-1].fields_of(x)[1]:
+            if y is not None and (x is None or levels[-1].fields_of(y)[1] < levels[-1].fields_of(x)[1]):
                 x = y
+        if x is None:
+            x = _solve(levels[-1], first, rng, end=end)
         total = float(sum(p.n for p in levels[:-1]))
         for p, (pairs, singles, values) in zip(levels[-2::-1], maps[::-1]):
             y = np.empty(p.n, dtype=np.int32)

@@ -115,8 +115,9 @@ global greedy matching, the most strongly coupled pairs first; on graphs of `LEV
 in more than two parts the first level rates a pair's coupling over the two variables' coupling weights less it,
 kaffpa's inner/outer, `LEVEL_RATE`) down to a coarsest that, on graphs that dense, grows with the part count
 (`LEVEL_GROW`: a value holds `LEVEL_MIN` times the root of half the count), solves it with its own scan and restarts
-(or by `hypart()`'s recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower), then projects
-back and refines each level with the exchange kernel and `hypart()`'s minimum-cut flows on pairs of parts
+(or by `hypart()`'s recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower; in two parts
+on `LEVEL_BIG` variables or more by that alone, so the cycles cost less and more of them run), then projects back and
+refines each level with the exchange kernel and `hypart()`'s minimum-cut flows on pairs of parts
 (`LEVEL_FLOW`; a coupling is one arc each way, not a net's two nodes); the budget buys cycles, merged by the fold; on
 graphs under `LEVEL_DENSE` couplings a variable in more than two parts every other cycle is a V-cycle from the best
 (`LEVEL_VEE`: pairs only within its parts, the coarsest refined from its projection). The levels run with a slack of
