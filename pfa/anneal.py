@@ -2632,6 +2632,8 @@ LABEL_BIG = 1250000   # from this many variables no cycle ends in chains or kick
 # pass of its queue, the finest queues start in index order, the split reads one value at a time and its queue makes
 # one pass, and the coarse level reads rows as columns
 LABEL_WIDE = 32000000
+LABEL_LONE = 4.0   # from LABEL_BIG variables, below wide, with this many couplings a variable or more, a cycle after a
+# lane's first splits its coarse levels by Leiden's refinement (_label_cycle)
 LABEL_COARSE_PASSES = 2   # on such a level a lane's first cycle caps the first coarse level's first queue at this many
 LABEL_COARSE_SHARE = 0.25   # passes where that level holds at least this share of the variables (the split merged little)
 LABEL_SNOW = 0.25   # where a lane's first index sweep (from singletons, one factor) leaves a value this share of the
@@ -2868,9 +2870,11 @@ class _Labels:
         x[move] = free[z]
         return int(split.sum())
 
-    def split(self, x, rng):
+    def split(self, x, rng, lone=False):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
-        couplings between variables at the same value only. On a wide level (_Labels.wide) the variables are renumbered
+        couplings between variables at the same value only: an anneal of LABEL_SPLIT_SWEEPS sweeps, then the queue; with
+        lone, one pass of the queue in which a variable moves only while it is alone at its value (Leiden's refinement:
+        singletons join clusters, no cluster sheds a member). On a wide level (_Labels.wide) the variables are renumbered
         by value, each value a run of the moves' order (no coupling joins two values, so the moves are the same in law and
         each value is read in turn), and the queue makes one pass. Returns the clusters, a value per variable."""
         from scipy.sparse import csr_matrix
@@ -2889,9 +2893,13 @@ class _Labels:
         inner = _Labels(inner, self.U if perm is None else self.U[perm], self.n, self.end)
         inner.scale, inner.all = self.scale, False   # a cluster takes a coupled cluster's value or an unused one, never another value's
         y = np.arange(self.n, dtype=np.int32)
-        if LABEL_SPLIT_SWEEPS:
-            inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO, runs=runs)
-        inner.move(y, rng, 0, cap=0 if perm is None else self.n, runs=runs)
+        if lone:
+            inner.all = 2   # the kernel moves a variable only while it is alone at its value
+            inner.move(y, rng, 0, cap=self.n, runs=runs)
+        else:
+            if LABEL_SPLIT_SWEEPS:
+                inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO, runs=runs)
+            inner.move(y, rng, 0, cap=0 if perm is None else self.n, runs=runs)
         if perm is None:
             return y
         z = np.empty_like(y)
@@ -2929,6 +2937,9 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     index order, each variable to its lowest value (with one factor and q >= n, done again from x at LABEL_RES times the
     factor term where it leaves a value LABEL_SNOW of the factor's mass or more), and the first coarse level's first
     queue, where that level holds LABEL_COARSE_SHARE of the variables or more, at most LABEL_COARSE_PASSES passes.
+    From LABEL_BIG variables, on a finest level that is not wide and holds LABEL_LONE couplings a variable or more, a
+    cycle with an anneal (sweeps > 0) splits its coarse levels lone (_Labels.split: Leiden's refinement), so the levels
+    above them move small pieces of their values.
     With the chains, unless the end is past or the level has at least LABEL_BIG variables, the cycle ends in kicks
     (with one factor, kicks and evolve steps, _Labels.tail), until they took as many steps as the cycle before them
     (held: x is from the lane holding the run's best; on past that while their last slice fell and they fall faster per
@@ -2936,6 +2947,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     Returns the state and the steps, at every level."""
     levels, maps, steps = [top], [], 0
     ordered = np.arange(top.n + 1, dtype=np.int32) if top.wide else None   # runs of one: index order
+    lone = bool(sweeps) and LABEL_BIG <= top.n and not top.wide and len(top.idx) >= LABEL_LONE * top.n
     while True:
         p = levels[-1]
         if sweeps and len(levels) > (0 if top.ties else LABEL_LEVEL):
@@ -2954,7 +2966,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         if p.late():
             break
         t = time.process_time()
-        y = p.split(x, rng)
+        y = p.split(x, rng, lone and p is not top)
         if p.late(time.process_time() - t):   # a level's coarse takes about its split's time
             break
         c, y = p.coarse(y)

@@ -4,7 +4,8 @@
 // same value, held as one running sum per value and factor (Sig, q x f). A move of r from a to b changes the energy by
 //     dE = J(r, b) - J(r, a) + U[r] . (Sig[b] - Sig[a]) + |U[r]|^2,
 // J(r, v) the couplings of r to the variables at v, Sig[a] including r. The candidates of r are the values of its
-// neighbours and one unused value (every value when all is set); r draws its next value among them and its own by
+// neighbours and one unused value (every value when all is 1; with all 2, r moves only while alone at its value: a
+// singleton joins a cluster, a cluster never sheds a member); r draws its next value among them and its own by
 // Gumbel-max at beta, or at beta < 0 takes the lowest when it is below 0; at an infinite beta it takes the lowest, ties
 // (its own value among them) drawn uniformly. The low-rank term couples every variable, so the draw is per variable,
 // not over all moves at once.
@@ -63,6 +64,8 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
                 double *Sig, int *cnt, int sweeps, double b0, double b1, uint64_t seed, int all, const int *runs, long cap,
                 double *E_io, int *best, double *best_io, double cpu_end) {
     uint64_t rng = seed | 1;
+    const int lone = all == 2;
+    if (lone) all = 0;
     lab_acc *va = aligned_alloc(64, (sizeof(lab_acc) * q + 63) & ~(size_t)63);
     int *list = malloc(sizeof(int) * (all ? q : n + 1));
     int *empty = malloc(sizeof(int) * q), *order = malloc(sizeof(int) * n);
@@ -131,6 +134,7 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
         }
         steps++;
         const int a = x[r];
+        if (lone && cnt[a] > 1) continue;
         const double *Ur = U + (long)r * f;
         int m = 0;
         for (int e = ptr[r]; e < ptr[r + 1]; e++) {
