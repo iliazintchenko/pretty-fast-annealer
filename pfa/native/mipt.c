@@ -18,6 +18,10 @@
 // once, the other kept on a heap by its parent's value; a plunge's end pops the heap's deepest node until a point is
 // known, then its least bound. Every program is presolved first (mp_presolve) and its points carried back; RENS
 // (mt_rens) searches the presolved program under the root LP's integral values.
+// The LP changed in place (a column generation's master): columns appended nonbasic at their lower bounds (mt_grow) or
+// nonbasic ones dropped (mt_drop), the basis and its LU kept; a basis set (mt_setbasis); appended columns priced in by
+// the bounded primal simplex (mt_primal: devex, Harris, bound flips, the basic variables' bounds widened against
+// degenerate steps), the dual simplex after it (mt_resolve).
 // pfa_mipt().
 #include <math.h>
 #include <time.h>
@@ -49,6 +53,9 @@ typedef struct {
     int64_t plim, nfac;         // plim > 0: the dual simplex stops (out of time) at this many pivots; nfac: LUs made
     double *sc;                 // the rows' scales: 1 / largest |coefficient|
     uint8_t *rint;              // a row of integer variables and integer coefficients (its logical takes integer values)
+    int keep;                   // mt_duals leaves the nonbasic variables where st puts them (the primal simplex)
+    int nodse, stale;           // pivots leave the dual steepest-edge weights as they are; the weights are stale
+    uint64_t prs;               // the cost perturbations' stream, for columns appended (mt_grow)
 } Mt;
 
 static inline double mt_nb(const Mt *L, int k) { return L->st[k] ? L->ub[k] : L->lb[k]; }
@@ -118,7 +125,7 @@ static void mt_duals(Mt *L) {
         if (k < n) { d = L->c[k]; for (int q = L->cb[k]; q < L->cb[k + 1]; q++) d -= L->cv[q] * L->y[L->ci[q]]; }
         else d = L->y[k - n];
         L->dj[k] = d;
-        if (L->lb[k] < L->ub[k]) { if (d < -1e-7) L->st[k] = 1; else if (d > 1e-7) L->st[k] = 0; }
+        if (L->lb[k] < L->ub[k]) { if (!L->keep) { if (d < -1e-7) L->st[k] = 1; else if (d > 1e-7) L->st[k] = 0; } }
         else L->st[k] = 0;
         double v = mt_nb(L, k);
         if (v == 0) continue;
@@ -244,11 +251,13 @@ static void mt_slack(Mt *L) {   // the basis of the logicals
 // the etas updated; the LU afresh every MT_REFAC pivots; 0 when it finds the basis singular
 static int mt_pivot(Mt *L, int r, int q, double bv) {
     int m = L->m; double *al = L->al, *rho = L->rho, *w = L->dse, a = al[r];
-    memcpy(L->wa, rho, sizeof(double) * m);
-    mt_ftran(L, L->wa, L->tau);
-    memset(L->wa, 0, sizeof(double) * m);
     double wr = 0;
-    for (int i = 0; i < m; i++) wr += rho[i] * rho[i];
+    if (!L->nodse) {
+        memcpy(L->wa, rho, sizeof(double) * m);
+        mt_ftran(L, L->wa, L->tau);
+        memset(L->wa, 0, sizeof(double) * m);
+        for (int i = 0; i < m; i++) wr += rho[i] * rho[i];
+    }
     double th = (L->xb[r] - bv) / a;
     if (L->es[L->neta] + m > L->xcap) {
         L->xcap = 2 * (L->es[L->neta] + m);
@@ -258,12 +267,12 @@ static int mt_pivot(Mt *L, int r, int q, double bv) {
     for (int i = 0; i < m; i++) {
         double v = al[i];
         if (i == r || v == 0) continue;
-        double k = v / a, nw = w[i] - 2 * k * L->tau[i] + k * k * wr;
+        double k = v / a, nw = L->nodse ? w[i] : w[i] - 2 * k * L->tau[i] + k * k * wr;
         w[i] = nw > 1e-4 ? nw : 1e-4;
         L->xb[i] -= th * v;
         if (fabs(v) > 1e-12) { L->ei[e] = i; L->ex[e++] = v; }
     }
-    w[r] = wr / (a * a) > 1e-4 ? wr / (a * a) : 1e-4;
+    if (!L->nodse) w[r] = wr / (a * a) > 1e-4 ? wr / (a * a) : 1e-4;
     L->xb[r] = mt_nb(L, q) + th;
     L->er[L->neta] = r; L->ea[L->neta] = a; L->es[++L->neta] = e;
     int out = L->head[r];
@@ -387,6 +396,238 @@ static int mt_solve(Mt *L, clock_t end) {   // from the basis now; a numerical f
     if (st == -1) { mt_slack(L); st = mt_dual(L, end); }
     if (st == -1) mt_slack(L);
     return st;
+}
+
+// ---- the LP changed in place (a column generation's master) ----
+
+// the row-wise copy (and each column entry's place in it) from the columns
+static void mt_rows(Mt *L) {
+    int m = L->m, n = L->n, nz = L->cb[n];
+    L->rc = realloc(L->rc, sizeof(int) * (nz + 1)); L->rv = realloc(L->rv, sizeof(double) * (nz + 1));
+    for (int r = 0; r <= m; r++) L->rb[r] = 0;
+    for (int q = 0; q < nz; q++) L->rb[L->ci[q] + 1]++;
+    for (int r = 0; r < m; r++) L->rb[r + 1] += L->rb[r];
+    int *fill = malloc(sizeof(int) * (m + 1));
+    memcpy(fill, L->rb, sizeof(int) * (m + 1));
+    for (int j = 0; j < n; j++) for (int q = L->cb[j]; q < L->cb[j + 1]; q++) {
+        int a = fill[L->ci[q]]++;
+        L->rc[a] = j; L->rv[a] = L->cv[q]; L->ca[q] = a;
+    }
+    free(fill);
+    L->work += 3 * (int64_t)nz + 2 * m;
+}
+
+// the variables' arrays resized from n structurals to n2 (the logicals moved after them; the scratch zeroed)
+static void mt_resize(Mt *L, int n2) {
+    int m = L->m, n = L->n, N2 = n2 + m, W = N2 > m ? N2 : m;
+    if (n2 < n) {
+        memmove(L->lb + n2, L->lb + n, sizeof(double) * m); memmove(L->ub + n2, L->ub + n, sizeof(double) * m);
+        memmove(L->st + n2, L->st + n, m); memmove(L->pos + n2, L->pos + n, sizeof(int32_t) * m); memmove(L->dj + n2, L->dj + n, sizeof(double) * m);
+    }
+    L->lb = realloc(L->lb, sizeof(double) * N2); L->ub = realloc(L->ub, sizeof(double) * N2); L->st = realloc(L->st, N2);
+    L->pos = realloc(L->pos, sizeof(int32_t) * N2); L->dj = realloc(L->dj, sizeof(double) * N2);
+    if (n2 > n) {
+        memmove(L->lb + n2, L->lb + n, sizeof(double) * m); memmove(L->ub + n2, L->ub + n, sizeof(double) * m);
+        memmove(L->st + n2, L->st + n, m); memmove(L->pos + n2, L->pos + n, sizeof(int32_t) * m); memmove(L->dj + n2, L->dj + n, sizeof(double) * m);
+    }
+    for (int r = 0; r < m; r++) if (L->head[r] >= n) L->head[r] += n2 - n;
+    free(L->wa); free(L->ar); free(L->cnd); free(L->tl); free(L->cl); free(L->tin);
+    L->wa = calloc(W, sizeof(double)); L->ar = calloc(N2, sizeof(double)); L->cnd = malloc(sizeof(double) * 2 * (N2 + 1));
+    L->tl = malloc(sizeof(int32_t) * (N2 + 1)); L->cl = malloc(sizeof(int32_t) * (N2 + 1)); L->tin = calloc(N2, 1);
+    L->cb = realloc(L->cb, sizeof(int) * (n2 + 1));
+    L->cost = realloc(L->cost, sizeof(double) * (n2 + 1)); L->c = realloc(L->c, sizeof(double) * (n2 + 1));
+    L->blo = realloc(L->blo, sizeof(double) * (n2 + 1)); L->bup = realloc(L->bup, sizeof(double) * (n2 + 1));
+    L->n = n2;
+    L->work += 4 * (int64_t)N2;
+}
+
+// k structurals appended in place (column t: rows ci[cb[t] .. cb[t + 1]) and their unscaled values cv, costs, bounds
+// lo, up), nonbasic at their lower bounds: the basis and its LU kept (x_B with it), the logicals renumbered after
+// them, their reduced costs from y where the duals are fresh
+static void mt_grow(Mt *L, int k, const int *cb, const int *ci, const double *cv, const double *cost, const double *lo, const double *up) {
+    int n = L->n, nz = L->cb[n], nz2 = nz + cb[k];
+    mt_resize(L, n + k);
+    L->ci = realloc(L->ci, sizeof(int) * (nz2 + 1)); L->cv = realloc(L->cv, sizeof(double) * (nz2 + 1)); L->ca = realloc(L->ca, sizeof(int) * (nz2 + 1));
+    for (int t = 0; t < k; t++) {
+        int j = n + t;
+        double d = 0;
+        for (int q = cb[t]; q < cb[t + 1]; q++) {
+            int a = nz + q, r = ci[q];
+            L->ci[a] = r; L->cv[a] = cv[q] * L->sc[r];
+            d += L->cv[a] * L->y[r];
+        }
+        L->cb[j + 1] = nz + cb[t + 1];
+        L->cost[j] = cost[t]; L->c[j] = cost[t] + 1e-6 * (1 + fabs(cost[t])) * (1 + (double)(split_next(&L->prs) >> 11) / 9007199254740992.0);
+        L->blo[j] = lo[t]; L->bup[j] = up[t];
+        L->lb[j] = isinf(lo[t]) ? -MT_BIG : lo[t]; L->ub[j] = isinf(up[t]) ? MT_BIG : up[t];
+        L->st[j] = 0; L->pos[j] = -1; L->dj[j] = L->c[j] - d;
+        if (L->lb[j] != 0) L->fresh = 0;   // x_B moves with it
+    }
+    mt_rows(L);
+    L->work += 2 * (int64_t)cb[k];
+}
+
+// the nonbasic structurals j with drop[j] taken out in place (the basis and its LU kept, renumbered); x_B recomputed
+// at the next solve when one was away from 0
+static void mt_drop(Mt *L, const uint8_t *drop) {
+    int n = L->n, m = L->m, k = 0, q = 0, *map = malloc(sizeof(int) * (n + m));
+    for (int j = 0; j < n; j++) {
+        if (drop[j] && L->pos[j] < 0) { map[j] = -1; if (mt_nb(L, j) != 0) L->fresh = 0; continue; }
+        map[j] = k;
+        int b = L->cb[j], e = L->cb[j + 1];
+        L->cb[k] = q;
+        for (int a = b; a < e; a++, q++) { L->ci[q] = L->ci[a]; L->cv[q] = L->cv[a]; }
+        L->cost[k] = L->cost[j]; L->c[k] = L->c[j]; L->blo[k] = L->blo[j]; L->bup[k] = L->bup[j];
+        L->lb[k] = L->lb[j]; L->ub[k] = L->ub[j]; L->st[k] = L->st[j]; L->pos[k] = L->pos[j]; L->dj[k] = L->dj[j];
+        k++;
+    }
+    L->cb[k] = q;
+    for (int r = 0; r < m; r++) if (L->head[r] < n) L->head[r] = map[L->head[r]];
+    free(map);
+    L->work += 2 * (int64_t)n + q;
+    mt_resize(L, k);
+    mt_rows(L);
+}
+
+// the basis given over the first n0 structurals and the logicals (st, head, dse; the structurals past n0 nonbasic at
+// their lower bounds), its LU afresh; the logicals' basis where it is singular
+static void mt_setbasis(Mt *L, int n0, const uint8_t *st, const int32_t *head, const double *dse) {
+    int n = L->n, m = L->m;
+    for (int k = 0; k < n + m; k++) L->pos[k] = -1;
+    memcpy(L->st, st, n0); memset(L->st + n0, 0, n - n0); memcpy(L->st + n, st + n0, m);
+    for (int p = 0; p < m; p++) {
+        int k = head[p];
+        if (k >= n0) k += n - n0;
+        L->head[p] = k; L->pos[k] = p; L->dse[p] = dse[p];
+    }
+    if (!mt_factor(L)) mt_slack(L);
+}
+
+// the dual steepest-edge weights afresh: each row of B^-1's squared norm
+static void mt_dsefresh(Mt *L) {
+    int m = L->m;
+    for (int i = 0; i < m; i++) {
+        memset(L->tau, 0, sizeof(double) * m);
+        L->tau[i] = 1;
+        mt_btran(L, L->tau, L->rho);
+        double w = 0;
+        for (int r = 0; r < m; r++) w += L->rho[r] * L->rho[r];
+        L->dse[i] = w > 1e-4 ? w : 1e-4;
+    }
+    L->work += 2 * (int64_t)m * m;
+    L->stale = 0;
+}
+
+// the bounded primal simplex from a primal feasible basis, the nonbasic variables where st puts them: the basic
+// variables' bounds that are not fixed widened by 1e-6 to 2e-6 (1 + |bound|), drawn (against degenerate steps; put back
+// at the end), devex pricing over the variables whose reduced cost breaks their bound's side by 1e-7, Harris's two
+// passes, the entering variable's own box a bound flip; the duals and x_B recomputed at the end and on any LU. 0
+// optimal, 1 out of time (wlim or plim pivots past the ones made), -1 numerical trouble
+static int mt_primal(Mt *L, int64_t plim) {
+    int m = L->m, n = L->n, N = n + m, ret = 0, np = 0, *pk = malloc(sizeof(int) * m);
+    int64_t p0 = L->piv;
+    double *w = malloc(sizeof(double) * N), *pb = malloc(sizeof(double) * 2 * m);
+    uint64_t rs = 0x9e3779b97f4a7c15ULL + (uint64_t)L->piv;
+    for (int k = 0; k < N; k++) w[k] = 1;
+    for (int i = 0; i < m; i++) {
+        int k = L->head[i];
+        if (L->lb[k] == L->ub[k]) continue;
+        pk[np] = k; pb[2 * np] = L->lb[k]; pb[2 * np + 1] = L->ub[k]; np++;
+        double u = 1 + (double)(split_next(&rs) >> 11) / 9007199254740992.0;
+        if (L->lb[k] > -MT_BIG) L->lb[k] -= 1e-6 * u * (1 + fabs(L->lb[k]));
+        if (L->ub[k] < MT_BIG) L->ub[k] += 1e-6 * u * (1 + fabs(L->ub[k]));
+    }
+    L->keep = 1; L->nodse = 1;
+    if (!L->fresh) mt_duals(L);
+    for (;;) {
+        if ((L->wlim && L->work > L->wlim) || L->piv - p0 >= plim) { ret = 1; break; }
+        int q = -1; double best = 0;
+        for (int k = 0; k < N; k++) {
+            if (L->pos[k] >= 0 || L->lb[k] == L->ub[k]) continue;
+            double d = L->dj[k];
+            if (L->st[k] ? d > 1e-7 : d < -1e-7) { double v = d * d / w[k]; if (v > best) { best = v; q = k; } }
+        }
+        L->work += N;
+        if (q < 0) {
+            if (L->fresh) break;
+            mt_duals(L);
+            continue;
+        }
+        double dir = L->st[q] ? -1 : 1, *al = L->al, tmax = L->ub[q] - L->lb[q];
+        mt_scatter(L, q, L->wa);
+        mt_ftran(L, L->wa, al);
+        for (int i = 0; i < m; i++) {   // Harris: the largest step within the bounds loosened by 1e-7
+            double a = dir * al[i];
+            if (fabs(a) <= 1e-7) continue;
+            int k = L->head[i];
+            double t = a > 0 ? (L->xb[i] - L->lb[k] + 1e-7) / a : (L->ub[k] - L->xb[i] + 1e-7) / -a;
+            if (t < tmax) tmax = t;
+        }
+        int r = -1; double ba = 0;
+        for (int i = 0; i < m; i++) {   // of the rows within that step, the largest |alpha|
+            double a = dir * al[i];
+            if (fabs(a) <= 1e-7) continue;
+            int k = L->head[i];
+            double t = a > 0 ? (L->xb[i] - L->lb[k]) / a : (L->ub[k] - L->xb[i]) / -a;
+            if (t <= tmax && fabs(a) > ba) { ba = fabs(a); r = i; }
+        }
+        L->work += 4 * (int64_t)m;
+        if (r < 0 || L->ub[q] - L->lb[q] <= tmax) {   // q crosses its box: a bound flip
+            double th = L->ub[q] - L->lb[q];
+            if (th >= MT_BIG) { ret = -1; break; }   // unbounded: a box at MT_BIG
+            for (int i = 0; i < m; i++) L->xb[i] -= dir * th * al[i];
+            L->st[q] ^= 1;
+            continue;
+        }
+        int lk = L->head[r];
+        double bv = dir * al[r] > 0 ? L->lb[lk] : L->ub[lk];
+        if (dir * al[r] > 0 ? L->xb[r] < bv : L->xb[r] > bv) L->xb[r] = bv;   // a leaving variable past its bound (within
+                                                                            // the tolerance) leaves at it: no step back
+        memset(L->tau, 0, sizeof(double) * m);
+        L->tau[r] = 1;
+        mt_btran(L, L->tau, L->rho);
+        int nt = mt_row(L, 1);
+        double arq = L->ar[q];
+        if (fabs(al[r]) < 1e-9 || fabs(al[r] - arq) > 1e-6 * (1 + fabs(arq))) {
+            if (L->fresh == 2 || !mt_factor(L)) { ret = -1; break; }
+            continue;
+        }
+        double f = L->dj[q] / al[r], wq = w[q] > 1 ? w[q] : 1;
+        for (int t = 0; t < nt; t++) {
+            int j = L->tl[t];
+            double g = L->ar[j] / al[r];
+            L->dj[j] -= f * L->ar[j];
+            if (j != q && g * g * wq > w[j]) w[j] = g * g * wq;
+        }
+        L->dj[q] = 0; L->dj[lk] = -f;
+        w[lk] = wq / (al[r] * al[r]) > 1 ? wq / (al[r] * al[r]) : 1;
+        if (!mt_pivot(L, r, q, bv)) { ret = -1; break; }
+    }
+    L->keep = 0; L->nodse = 0; L->stale |= L->piv > p0;
+    for (int i = 0; i < np; i++) { L->lb[pk[i]] = pb[2 * i]; L->ub[pk[i]] = pb[2 * i + 1]; }
+    L->fresh = 0;
+    free(w); free(pk); free(pb);
+    return ret;
+}
+
+// the LP after columns appended at their lower bounds: the primal simplex for at most plim pivots (they keep x_B
+// feasible), then the dual simplex for what its bounds put back left; past the cap, the dual simplex from the basis
+// before it (the columns pricing in at their upper bounds)
+static int mt_resolve(Mt *L, int64_t plim, clock_t end) {
+    int m = L->m, n = L->n;
+    int32_t *h0 = malloc(sizeof(int32_t) * m); uint8_t *s0 = malloc(n + m); double *d0 = malloc(sizeof(double) * m);
+    memcpy(h0, L->head, sizeof(int32_t) * m); memcpy(s0, L->st, n + m); memcpy(d0, L->dse, sizeof(double) * m);
+    int st = mt_primal(L, plim);
+    if (st == -1) mt_slack(L);
+    else if (st == 1 && L->wlim && L->work > L->wlim) st = 2;
+    else if (st == 1) {
+        for (int k = 0; k < n + m; k++) L->pos[k] = -1;
+        memcpy(L->head, h0, sizeof(int32_t) * m); memcpy(L->st, s0, n + m); memcpy(L->dse, d0, sizeof(double) * m);
+        for (int p = 0; p < m; p++) L->pos[L->head[p]] = p;
+        if (!mt_factor(L)) mt_slack(L);
+    }
+    free(h0); free(s0); free(d0);
+    return st == 2 ? 1 : mt_solve(L, end);
 }
 
 // ---- the tree ----
@@ -620,6 +861,7 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     L->cost = malloc(sizeof(double) * n); L->c = malloc(sizeof(double) * n);
     uint64_t s = seed;
     for (int j = 0; j < n; j++) { L->cost[j] = cost[j]; L->c[j] = cost[j] + 1e-6 * (1 + fabs(cost[j])) * (1 + (double)(split_next(&s) >> 11) / 9007199254740992.0); }
+    L->prs = s;
     L->lb = malloc(sizeof(double) * N); L->ub = malloc(sizeof(double) * N);
     L->blo = malloc(sizeof(double) * n); L->bup = malloc(sizeof(double) * n);
     for (int r = 0; r < m; r++) {
