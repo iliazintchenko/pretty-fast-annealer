@@ -1,14 +1,17 @@
 // Single-machine total weighted tardiness, with optional sequence-dependent setups (1||sum wT, 1|sij|sum wT). The state
-// is the order of the n jobs; perm.c's insertion kernel runs on it. Without setups an item's every position is priced in
-// O(k) from suffix sums of the later jobs' tardiness shifted by its processing time; with setups each position's shift
-// differs: the later jobs are summed only when a bound (their tardy jobs' weight times the shift) leaves room below the
-// best so far, and until the partial cost reaches it. Block moves (the ends of positions i .. j exchanged, or a segment of
-// 1 .. seg jobs carried from one end to the other; seg 1 is Grosso, Della Croce and Tadei's insertions) feed perm_dyna,
-// the dynasearch of Congram, Potts and van de Velde; without setups a block move leaves every other job's completion
-// unchanged, so the changes of disjoint blocks add. With release dates (1|r_j|sum wT; d = 0 gives sum wC) a job starts
-// at max(the previous end + its setup, its release); a delay shrinks by each idle gap it meets, so a position's later
-// jobs are re-timed by runs: within a run of jobs tardy at their old ends with no gap the change is the delay times the
-// run's weight, and the re-timing stops where a job keeps its old end. pfa_wt_*().
+// is the order of the n jobs; perm.c's insertion kernel runs on it. Without setups an item's every position is priced
+// in O(k) from suffix sums of the later jobs' tardiness shifted by its processing time; with setups each position's
+// shift differs: the later jobs are summed only when a bound (their tardy jobs' weight times the shift) leaves room
+// below the best so far, and until the partial cost reaches it. Block moves (the ends of positions i .. j exchanged, or
+// a segment of 1 .. seg jobs carried from one end to the other; seg 1 is Grosso, Della Croce and Tadei's insertions)
+// feed perm_dyna, the dynasearch of Congram, Potts and van de Velde; without setups a block move leaves every other
+// job's completion unchanged, so the changes of disjoint blocks add. With setups a longer pass (segments up to seg2)
+// runs when the dynasearch gains nothing, while it gains often enough on the walk; its moves shift two runs of jobs and
+// the later jobs, each by one amount, priced in O(log n) from each suffix's lateness sorted (after Ergun and Orlin's
+// fast pricing). With release dates (1|r_j|sum wT; d = 0 gives sum wC) a job starts at max(the previous end + its
+// setup, its release); a delay shrinks by each idle gap it meets, so a position's later jobs are re-timed by runs:
+// within a run of jobs tardy at their old ends with no gap the change is the delay times the run's weight, and the
+// re-timing stops where a job keeps its old end. pfa_wt_*().
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +29,13 @@ typedef struct {
     int win, plo, phi;       // with release dates: a move's positions within win of its own (0: any); wt_pos's range
     long *C, *pc, *G;        // per position: completion, cost of the prefix before it, shifted suffix cost from it
     long *Ws;                // per position: the weight of the tardy jobs from it on (bounds a shifted suffix's change)
+    long *Le, *Lw, *Lv;      // with setups, row q (n + 1 wide) for the jobs from position q on: their lateness C - d
+                             // falling, the running sums of their weights and of weight times lateness
     int seg;                 // block moves carry segments of 1 .. seg jobs from one end to the other
+    int seg2;                // with setups, above seg: the longer pass's segments (wt_more)
+    double gate;             // the longer pass's share of recent runs that lowered the cost below which it pauses
+    long chances, n_runs;    // times the longer pass could have run, ran
+    double runs, gains;      // its runs and the runs that lowered the cost, each decayed by 0.97 a run
     int span;                // blocks of at most span positions (0: any)
 } Wt;
 
@@ -127,6 +136,37 @@ static inline long wt_lb(const Wt *W, int lo, int hi, long sh) {
     if (sh >= 0) return sh * (W->Ws[lo] - W->Ws[hi]);
     long a = -sh * (W->Ws[lo] - W->Ws[hi]), b = W->pc[hi] - W->pc[lo];
     return -(a < b ? a : b);
+}
+
+// with setups, after wt_scan of seq (a whole order): the rows of Le, Lw and Lv, each from the next by one insertion
+static void wt_late(Wt *W, const int *seq) {
+    int n = W->P.n, S = n + 1;
+    long *Le = W->Le, *Lw = W->Lw, *Lv = W->Lv;
+    Lw[(long)n * S] = Lv[(long)n * S] = 0;
+    for (int q = n - 1; q >= 0; q--) {
+        int x = seq[q], L = n - 1 - q, m = 0;
+        long e = W->C[q] - W->d[x], wx = W->w[x];
+        const long *e1 = Le + (long)(q + 1) * S, *w1 = Lw + (long)(q + 1) * S, *v1 = Lv + (long)(q + 1) * S;
+        long *e0 = Le + (long)q * S, *w0 = Lw + (long)q * S, *v0 = Lv + (long)q * S;
+        while (m < L && e1[m] > e) m++;
+        memcpy(e0, e1, sizeof(long) * m); e0[m] = e; memcpy(e0 + m + 1, e1 + m, sizeof(long) * (L - m));
+        memcpy(w0, w1, sizeof(long) * (m + 1)); memcpy(v0, v1, sizeof(long) * (m + 1));
+        for (int t = m + 1; t <= L + 1; t++) { w0[t] = w1[t - 1] + wx; v0[t] = v1[t - 1] + wx * e; }
+    }
+    W->P.work += (long)n * n / 2;
+}
+
+// with setups, after wt_late: the change of the tardiness of the jobs from position q on, all shifted by sh (the jobs
+// whose lateness rises above 0 found by bisection)
+static long wt_suf(Wt *W, int q, long sh) {
+    int S = W->P.n + 1, a = 0, b = W->P.n - q;
+    const long *e = W->Le + (long)q * S;
+    while (a < b) {
+        int m = (a + b) >> 1;
+        if (e[m] + sh > 0) a = m + 1; else b = m;
+    }
+    W->P.work += 2;
+    return W->Lv[(long)q * S + a] + sh * W->Lw[(long)q * S + a] - (W->pc[W->P.n] - W->pc[q]);
 }
 
 static long wt_cost(Perm *P, const int *seq, int k) { return wt_scan((Wt *)P, seq, k); }
@@ -264,6 +304,70 @@ static void wt_blocks(Perm *P, const int *seq, long *delta, unsigned char *kind)
     }
 }
 
+// with setups, after wt_blocks on seq (delta and kind as it left them): every block's best move among those and the
+// segments of seg + 1 .. seg2 jobs carried from one end to the other. Such a move puts two runs of the block, each kept
+// in order, one after the other; each run and the later jobs move by one shift, set by the setup before the run's first
+// job. The shifts cost O(1); the move is bounded by wt_lb on each, then priced by wt_suf (a run is the difference of
+// two suffixes) only when the bound leaves room below the block's best so far.
+static void wt_blocks_long(Perm *P, const int *seq, long *delta, unsigned char *kind) {
+    Wt *W = (Wt *)P;
+    int n = P->n;
+    const long *C = W->C, *pc = W->pc;
+    wt_scan(W, seq, n);
+    wt_wsuf(W, seq, n);
+    wt_late(W, seq);
+    for (int i = 0; i < n; i++) {
+        long C0 = i ? C[i - 1] : 0;
+        int a = i ? seq[i - 1] : -1;
+        for (int j = i + 1 + W->seg; j < n; j++) {
+            if (W->span && j - i >= W->span) break;
+            long best = delta[(long)i * n + j];
+            int bk = kind[(long)i * n + j], kinds = 1 + 2 * (j - i < W->seg2 ? j - i : W->seg2);
+            for (int k = 1 + 2 * W->seg; k < kinds; k++) {
+                int l = (k + 1) / 2, r0[2], r1[2];   // runs r0 .. r1 - 1 (positions in seq) in their new order
+                if (k & 1) { r0[0] = i + l; r1[0] = j + 1; r0[1] = i; r1[1] = i + l; }
+                else { r0[0] = j + 1 - l; r1[0] = j + 1; r0[1] = i; r1[1] = j + 1 - l; }
+                long Ct = C0, sh[2], lb = 0, v = 0;
+                int prev = a;
+                for (int r = 0; r < 2; r++) {
+                    int x = seq[r0[r]];
+                    sh[r] = Ct + wt_set(W, prev, x) + W->p[x] - C[r0[r]];
+                    Ct = C[r1[r] - 1] + sh[r]; prev = seq[r1[r] - 1];
+                    lb += wt_lb(W, r0[r], r1[r], sh[r]);
+                }
+                long sn = j + 1 < n ? Ct + wt_set(W, prev, seq[j + 1]) + W->p[seq[j + 1]] - C[j + 1] : 0;
+                lb += wt_lb(W, j + 1, n, sn);
+                P->work += 3;
+                if (lb >= best) continue;
+                for (int r = 0; r < 2; r++) {
+                    if (!sh[r]) continue;
+                    if (r1[r] - r0[r] == 1) v += wt_tard(W, seq[r0[r]], C[r0[r]] + sh[r]) - (pc[r1[r]] - pc[r0[r]]);
+                    else v += wt_suf(W, r0[r], sh[r]) - wt_suf(W, r1[r], sh[r]);
+                }
+                if (sn) v += wt_suf(W, j + 1, sn);
+                if (v < best) { best = v; bk = k; }
+            }
+            delta[(long)i * n + j] = best; kind[(long)i * n + j] = (unsigned char)bk;
+        }
+    }
+}
+
+// the descent's second neighbourhood with setups and no release dates: the dynasearch, then, when it gains nothing, the
+// dynasearch with segments of 1 .. seg2 (only the longer kinds priced, the others' bests kept); after its first 32 runs
+// that runs only while it lowered the cost in at least gate of its recent runs (counts decayed by 0.97 a run), else
+// at every 32nd chance
+static int wt_more(Perm *P, int *seq, long *c) {
+    Wt *W = (Wt *)P;
+    if (perm_dyna(P, seq, c)) return 1;
+    W->chances++;
+    if (W->n_runs >= 32 && W->gains < W->gate * W->runs && W->chances % 32) return 0;
+    P->blocks = wt_blocks_long;
+    int g = perm_dyna(P, seq, c);
+    P->blocks = wt_blocks;
+    W->n_runs++; W->runs = 0.97 * W->runs + 1; W->gains = 0.97 * W->gains + g;
+    return g;
+}
+
 // with release dates, every block's best move (wt_blocks' kinds) up to span positions: the head re-timed, the middle and
 // the later jobs re-timed by wt_ripple (the later jobs only while the change may stay below the block's best so far)
 static void wt_blocks_r(Perm *P, const int *seq, long *delta, unsigned char *kind) {
@@ -344,15 +448,18 @@ static void wt_dispatch(Wt *W, int *ord, double pm, int idle) {
 // a walk: the jobs by earliest due date (or in a random order when shuffle), each put at its best position, then the
 // descent; with release dates (not shuffled) the best of that, the dispatch's order as it stands and the jobs in the
 // dispatch with idle's order put at their best positions, each descended. dyna: the dynasearch as the descent's second
-// neighbourhood (1: after an insertion pass gains nothing; 2: to its end before each insertion pass).
+// neighbourhood (1: after an insertion pass gains nothing; 2: to its end before each insertion pass); seg2 and gate as
+// wt_more's (seg2 <= seg: none).
 void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, const int *r,
                  int release, uint64_t seed, int d_kick, double Tp, int shuffle, int dyna, int seg, int span, int reach,
-                 int win) {
+                 int win, int seg2, double gate) {
     Wt *W = calloc(1, sizeof(Wt));
     Perm *P = &W->P;
     perm_init(P, n, d_kick, seed);
     P->pos = wt_pos; P->out = wt_out; P->cost = wt_cost;
-    P->blocks = release ? wt_blocks_r : wt_blocks; P->more = dyna ? perm_dyna : NULL; P->more_first = dyna == 2;
+    int longer = dyna && setups && !release && seg2 > seg;   // the longer pass (wt_more)
+    P->blocks = release ? wt_blocks_r : wt_blocks;
+    P->more = longer ? wt_more : dyna ? perm_dyna : NULL; P->more_first = dyna == 2;
     P->additive = !setups && !release;   // with release dates a block's end moves the later jobs
     W->p = p; W->w = w; W->d = d; W->s = setups ? s : NULL; W->s0 = setups ? s0 : NULL;
     if (release) {   // the descent by moves with don't-look bits
@@ -362,7 +469,11 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
     }
     W->C = malloc(sizeof(long) * (n + 1)); W->pc = malloc(sizeof(long) * (n + 1)); W->G = malloc(sizeof(long) * (n + 1));
     W->Ws = malloc(sizeof(long) * (n + 1));
-    W->seg = seg < 1 ? 1 : seg > 8 ? 8 : seg; W->span = span;
+    if (longer) {
+        W->Le = malloc(sizeof(long) * (n + 1) * (n + 1)); W->Lw = malloc(sizeof(long) * (n + 1) * (n + 1));
+        W->Lv = malloc(sizeof(long) * (n + 1) * (n + 1));
+    }
+    W->seg = seg < 1 ? 1 : seg > 16 ? 16 : seg; W->span = span; W->seg2 = seg2 > 16 ? 16 : seg2; W->gate = gate;
     double mw = 0, mp = 0;
     for (int j = 0; j < n; j++) { mw += w[j]; mp += p[j]; P->ord[j] = j; }
     P->T = Tp * (mw / n) * (mp / n) + 1e-9;
@@ -402,7 +513,8 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
 
 void pfa_wt_free(void *h) {
     Wt *W = h;
-    free(W->C); free(W->pc); free(W->G); free(W->Ws); free(W->TW); free(W->nx); free(W->rs); perm_release(&W->P);
+    free(W->C); free(W->pc); free(W->G); free(W->Ws); free(W->TW); free(W->nx); free(W->rs);
+    free(W->Le); free(W->Lw); free(W->Lv); perm_release(&W->P);
     free(W);
 }
 

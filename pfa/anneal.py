@@ -663,7 +663,8 @@ _bind("fvs", ("new", [_I, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I], _V), *_W
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _i32, _i32, _i32], _I),
       ("forest", [_I, _I, _i32, _i32, _i32], _I))
 # single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent, dynasearch, kicks and folds
-_bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I, _I],
+_bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I, _I,
+                     _I, _D],
               _V), *_WALK,
       ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
@@ -10642,7 +10643,12 @@ WT_DYNA = 1             # the dynasearch (perm_dyna over exchanges and insertion
                         # gains nothing; 2 to its end before each insertion pass; 0 none
 WT_SEG = (1, 4, 2)      # plain, with setups, with release dates only: the dynasearch's block moves carry a segment of
                         # 1 .. WT_SEG jobs from one end of the block to the other (1: Grosso, Della Croce and Tadei's
-                        # insertions; at most 8)
+                        # insertions; at most 16)
+WT_SEG2 = (0, 13, 0)    # as WT_SEG's, above it (with setups only; at most 16): when the dynasearch gains nothing it
+                        # runs again with segments of 1 .. WT_SEG2
+WT_GATE = 0.1           # that longer dynasearch, after its first 32 runs on a walk, runs only while it lowered the cost
+                        # in at least this share of its recent runs (counts decayed by 0.97 a run), else at every 32nd
+                        # chance
 WT_SPAN = (0, 0, 20)    # as WT_SEG's: the dynasearch's blocks span at most this many positions (0: any)
 WT_REACH = 10           # with release dates: the descent's moves keep don't-look bits, a move clearing those within
                         # this many positions
@@ -10666,18 +10672,23 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     end to the other, then the set of disjoint blocks of least total change by a dynamic programme over positions
     (Congram, Potts and van de Velde; the insertions after Grosso, Della Croce and Tadei). Without setups the blocks'
     changes add, so the compound is exact; with setups it is priced whole, else the best single block move (a shifted
-    suffix is summed only when a bound by its tardy jobs' weight leaves room for a gain). The kick takes WT_D jobs out at
-    random and puts them back at their best positions, then the descent; without setups or release dates the order is
-    then crossed with the walk's best by parts (cut where both orders' first t jobs are one set, each part from the
-    order whose part costs less: a partition crossover), taken with a descent when it lowers that best; accepted at a
+    suffix is summed only when a bound by its tardy jobs' weight leaves room for a gain). With setups, when the
+    dynasearch gains nothing it runs again with segments of WT_SEG + 1 .. WT_SEG2 jobs (the specialists' long block
+    insertions): such a move shifts two runs of the block and the later jobs, each by one amount, so its change, when
+    the tardy-weight bound leaves room, is read in O(log n) from each suffix's lateness sorted with running sums of
+    weight and weighted lateness; on a walk that longer pass runs, after its first 32 runs, only while it lowered the
+    cost in at least WT_GATE of its recent runs (else at every 32nd chance). The kick takes WT_D jobs out at random
+    and puts them back at their best positions, then the descent; without setups or release dates the order is then
+    crossed with the walk's best by parts (cut where both orders' first t jobs are one set, each part from the order
+    whose part costs less: a partition crossover), taken with a descent when it lowers that best; accepted at a
     constant temperature (WT_TP);
-    WT_D, WT_TP, WT_SEG and WT_SPAN hold one value without setups, one with, and one with release dates only. With
-    release dates a delay shrinks by each idle gap it meets: a position's later jobs are re-timed by runs (a run of jobs
-    tardy at their old ends with no gap changes by the delay times its weight) until a job keeps its old end; the
-    dynasearch's moves are priced whole by the same re-timing; the descent moves a job within WT_WIN positions of its
-    own, with don't-look bits (WT_REACH). A walk starts from the jobs by earliest due date (then release) put one by
-    one at their best positions (fresh lanes: a random order); with release dates the first walk starts from the best
-    of that, the order of a dispatch (at each start the released job of most w/p exp(-slack / 2 mean p), Vepsalainen
+    WT_D, WT_TP, WT_SEG, WT_SEG2 and WT_SPAN hold one value without setups, one with, and one with release dates only.
+    With release dates a delay shrinks by each idle gap it meets: a position's later jobs are re-timed by runs (a run
+    of jobs tardy at their old ends with no gap changes by the delay times its weight) until a job keeps its old end;
+    the dynasearch's moves are priced whole by the same re-timing; the descent moves a job within WT_WIN positions of
+    its own, with don't-look bits (WT_REACH). A walk starts from the jobs by earliest due date (then release) put one
+    by one at their best positions (fresh lanes: a random order); with release dates the first walk starts from the
+    best of that, the order of a dispatch (at each start the released job of most w/p exp(-slack / 2 mean p), Vepsalainen
     and Morton's apparent tardiness cost) as it stands, and the jobs of a dispatch with idle (among all jobs left,
     w / (p + idle)) put at their best positions, each descended. Each
     lane also holds the fold of its order with the run's best (by predecessors); fresh walks open as lanes of the loop.
@@ -10717,7 +10728,7 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move
         h = _lib.pfa_wt_new(n, pf, wf, df, sf, ff, has, rf, rel, int(seed) + (int(k) << 32), WT_D[mode], WT_TP[mode],
                             int(k > 0),
-                            WT_DYNA, WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN)
+                            WT_DYNA, WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN, WT_SEG2[mode], WT_GATE)
         return _lane("wt", hs, owns, h, best, _perm_fold("wt"), _lib.pfa_wt_take if k == 0 else None)
 
     log = {}

@@ -39,7 +39,7 @@ typedef int (*perm_pick_fn)(Perm *P, const int *seq, int k);
 typedef long (*perm_swap_fn)(Perm *P, const int *seq, int i, int j);
 // optional, for perm_dyna: for every block i < j of a whole sequence the least change of cost of a move confined to
 // positions i .. j into delta[i n + j] (0 or above: none), the move into kind[i n + j]: 0 the ends exchanged; 2 l - 1 the
-// first l items put after seq[j]; 2 l the last l items put before seq[i] (l < j - i + 1, l <= 8). A move that would carry
+// first l items put after seq[j]; 2 l the last l items put before seq[i] (l < j - i + 1, l <= 16). A move that would carry
 // a fixed item is reported as none.
 typedef void (*perm_blocks_fn)(Perm *P, const int *seq, long *delta, unsigned char *kind);
 
@@ -99,7 +99,7 @@ static void perm_release(Perm *P) {
 
 static void perm_block(int *a, int i, int j, int kind) {   // a block move on a[i .. j] (kinds as perm_blocks_fn's)
     if (kind == 0) { int x = a[i]; a[i] = a[j]; a[j] = x; return; }
-    int l = (kind + 1) / 2, t[8];
+    int l = (kind + 1) / 2, t[16];
     size_t r = sizeof(int) * (j - i + 1 - l), b = sizeof(int) * l;
     if (kind & 1) { memcpy(t, a + i, b); memmove(a + i, a + i + l, r); memcpy(a + j + 1 - l, t, b); }
     else { memcpy(t, a + j + 1 - l, b); memmove(a + i + l, a + i, r); memcpy(a + i, t, b); }
