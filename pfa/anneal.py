@@ -2737,6 +2737,10 @@ class _Labels:
         self.fall = -low.value
         return steps
 
+    def project(self, coarse, m, x):
+        """A state of the coarser level as this level's: each variable at its cluster's value."""
+        return np.ascontiguousarray(x[m])
+
     def late(self, ahead=0.0):
         """Whether the process CPU ahead seconds from now is at or past the end (end > 0)."""
         return self.end > 0 and time.process_time() + ahead >= self.end
@@ -2963,12 +2967,13 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     (held: x is from the lane holding the run's best; on past that while their last slice fell and they fall faster per
     CPU second than whole cycles, _Labels.ahead) or stop(the cycle's steps) holds.
     Returns the state and the steps, at every level."""
-    levels, maps, steps = [top], [], 0
     ordered = np.arange(top.n + 1, dtype=np.int32) if top.wide else None   # runs of one: index order
     lone = bool(sweeps) and LABEL_BIG <= top.n and not top.wide and len(top.idx) >= LABEL_LONE * top.n
-    while True:
-        p = levels[-1]
-        if sweeps and len(levels) > (0 if top.ties else LABEL_LEVEL):
+    steps, depth, coarse1 = 0, 0, None   # x: the state at the level being coarsened
+
+    def coarsen(p):
+        nonlocal x, steps, depth, coarse1
+        if sweeps and depth + 1 > (0 if top.ties else LABEL_LEVEL):
             steps += p.move(x, rng, sweeps, LABEL_FROM, LABEL_TO)
         elif first and p is top and ordered is not None:
             start = x.copy()
@@ -2979,25 +2984,29 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
                     x[:] = start
                     steps += p.move(x, rng, 1, np.inf, np.inf, res=LABEL_RES)
         cap = 0 if not first or ordered is None else top.n if p is top else \
-            LABEL_COARSE_PASSES * p.n if p is levels[1] and p.n >= LABEL_COARSE_SHARE * top.n else 0
+            LABEL_COARSE_PASSES * p.n if p is coarse1 and p.n >= LABEL_COARSE_SHARE * top.n else 0
         steps += p.move(x, rng, 0, cap=cap, runs=ordered if p is top else None)
         if p.late():
-            break
+            return None
         t = time.process_time()
         y = p.split(x, rng, lone and (fine or p is not top))
         if p.late(time.process_time() - t):   # a level's coarse takes about its split's time
-            break
+            return None
         c, y = p.coarse(y)
         if c.n == p.n or c.n == 1:
-            break
+            return None
         z = np.empty(c.n, dtype=np.int32)
         z[y] = _ranks(x)
-        levels.append(c)
-        maps.append(y)
-        x = z
-    for p, m in zip(levels[-2::-1], maps[::-1]):
-        x = np.ascontiguousarray(x[m])
-        steps += p.move(x, rng, 0, runs=ordered if p is top else None)
+        x, depth = z, depth + 1
+        coarse1 = c if depth == 1 else coarse1
+        return c, y
+
+    def refine(p, y, _):   # labels refine by the queue, whatever the share
+        nonlocal steps
+        steps += p.move(y, rng, 0, runs=ordered if p is top else None)
+        return y
+    levels, maps = _ladder(top, coarsen)
+    x = _descend(levels, maps, x, 0, refine)
     if LABEL_PAIRS and top.chained and not top.late() and top.n < LABEL_BIG:
         if top.u is None:
             steps += top.pairs(x)
