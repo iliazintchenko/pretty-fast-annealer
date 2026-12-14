@@ -143,10 +143,11 @@ import of Leiden's refinement idea; the clusters drawn by a one-sweep anneal, `L
 coarse levels move different pieces), the coarse level annealed, and lanes. With no factors (or `cluster_edit()`'s
 one) each cycle ends in pair chains and kicks repaired at zero temperature, `LABEL_KICKS` a variable at most as many
 steps as the cycle's own; a run cut by `cpu_limit` spends the time a cycle would overrun on kicks of the best. From
-`LABEL_BIG` variables only the run's end has kicks (more cycles pay there), and below the wide rule, with
-`LABEL_LONE` couplings a variable or more, a cycle after a lane's first splits its coarse levels by Leiden's
-refinement itself (an import: a variable joins a cluster only while alone, smaller pieces for the levels above to
-move between values); from twice as many or `LABEL_WIDE`
+`LABEL_BIG` variables only the run's end has kicks (more cycles pay there) and the run's second cycle is forecast at
+`LABEL_FIT` of its first's CPU (the first, from singletons, is longer); below the wide rule, with `LABEL_LONE`
+couplings a variable or more, a cycle after a lane's first splits its coarse levels by Leiden's refinement itself (an
+import: a variable joins a cluster only while alone, smaller pieces for the levels above to move between values), and
+one after a cycle that did not lower the lane's best its finest level too; from twice as many or `LABEL_WIDE`
 couplings, where random reads bound every pass, a lane's first queue is one pass after a sweep in index order (from
 singletons, done again with the factor term `LABEL_RES` times heavier where it leaves a value `LABEL_SNOW` of the
 factor's mass: no snowball; on its first coarse level, if a quarter of the variables or more, `LABEL_COARSE_PASSES`

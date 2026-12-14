@@ -2641,7 +2641,10 @@ LABEL_BIG = 1250000   # from this many variables no cycle ends in chains or kick
 # one pass, and the coarse level reads rows as columns
 LABEL_WIDE = 32000000
 LABEL_LONE = 4.0   # from LABEL_BIG variables, below wide, with this many couplings a variable or more, a cycle after a
-# lane's first splits its coarse levels by Leiden's refinement (_label_cycle)
+# lane's first splits its coarse levels by Leiden's refinement (_label_cycle), and one after a cycle that did not lower
+# its lane's best splits the finest level so too
+LABEL_FIT = 0.7   # from LABEL_BIG variables, a run under cpu_limit forecasts its second cycle at this share of its
+# first's CPU (a later cycle, from the lane's state, takes about 0.7-0.85 of the first, from singletons)
 LABEL_COARSE_PASSES = 2   # on such a level a lane's first cycle caps the first coarse level's first queue at this many
 LABEL_COARSE_SHARE = 0.25   # passes where that level holds at least this share of the variables (the split merged little)
 LABEL_SNOW = 0.25   # where a lane's first index sweep (from singletons, one factor) leaves a value this share of the
@@ -2936,7 +2939,7 @@ def _ranks(x):
     return (np.cumsum(held) - 1)[x]
 
 
-def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, first=False):
+def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, first=False, fine=False):
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
     then coarsened by clusters within its values (_Labels.split) until nothing merges or the coarse level would end past
     the levels' end; then level by level the state projected and moved again. On a wide level (_Labels.wide: where
@@ -2947,7 +2950,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     queue, where that level holds LABEL_COARSE_SHARE of the variables or more, at most LABEL_COARSE_PASSES passes.
     From LABEL_BIG variables, on a finest level that is not wide and holds LABEL_LONE couplings a variable or more, a
     cycle with an anneal (sweeps > 0) splits its coarse levels lone (_Labels.split: Leiden's refinement), so the levels
-    above them move small pieces of their values.
+    above them move small pieces of their values; with fine there, the finest level too.
     With the chains, unless the end is past or the level has at least LABEL_BIG variables, the cycle ends in kicks
     (with one factor, kicks and evolve steps, _Labels.tail), until they took as many steps as the cycle before them
     (held: x is from the lane holding the run's best; on past that while their last slice fell and they fall faster per
@@ -2974,7 +2977,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         if p.late():
             break
         t = time.process_time()
-        y = p.split(x, rng, lone and p is not top)
+        y = p.split(x, rng, lone and (fine or p is not top))
         if p.late(time.process_time() - t):   # a level's coarse takes about its split's time
             break
         c, y = p.coarse(y)
@@ -2999,24 +3002,26 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
 
 def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     """run() with labels, on validated input; cpu_limit > 0 also ends it before a cycle that would end past that many
-    seconds of process CPU from clock (default: now), at the last cycle's length, and ends every move at it (_Labels'
-    end). With at most one factor each cycle ends in kicks (_Labels chained; without factors after pair chains, with one
-    in _Labels.tail), below LABEL_BIG variables.
+    seconds of process CPU from clock (default: now), at the last cycle's length (from LABEL_BIG variables, after the
+    run's first cycle, LABEL_FIT of it), and ends every move at it (_Labels' end). With at most one factor each cycle
+    ends in kicks (_Labels chained; without factors after pair chains, with one in _Labels.tail), below LABEL_BIG
+    variables.
     Cycles run in lanes: a lane's first cycle starts from every variable at a value of its own (q >= n) or at random
     values (without factors every other lane from greedy joins; with ties, _Labels.ties, from a plateau walk,
     _Labels.plateau), each later one from the lane's best state (or the latest state level with it) with an anneal on
     the levels from LABEL_LEVEL up (with ties, on every level, each such cycle's fall below the lane's best and its
     CPU added to _Labels.yields; its tail held on while it falls and outyields them when the lane holds the run's
-    best); after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane starts. With the kicks, a
-    run ended by cpu_limit spends the rest of it on kicks (with one factor, _Labels.tail) of the best state.
+    best); after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane starts; after one, the
+    next cycle splits its finest level lone where its coarse levels are (_label_cycle's fine). With the kicks, a run
+    ended by cpu_limit spends the rest of it on kicks (with one factor, _Labels.tail) of the best state.
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time() if clock is None else clock
     top = _Labels(A, U, q, clock + cpu_limit if cpu_limit else 0.0)
     n = top.n
-    best, low, spent, last = None, np.inf, 0, 0.0
+    best, low, spent, last, cast = None, np.inf, 0, 0.0, 0.0
     lane, lane_low, stall, lanes = None, np.inf, 0, 0
-    while best is None or (spent < num_steps and not (cpu_limit and time.process_time() - clock + last > cpu_limit)):
+    while best is None or (spent < num_steps and not (cpu_limit and time.process_time() - clock + cast > cpu_limit)):
         begun = time.process_time()
         if lane is None:
             x = np.arange(n, dtype=np.int32) if q >= n else rng.integers(0, q, n).astype(np.int32)
@@ -3029,10 +3034,11 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         if lane is None and top.ties:
             spent += top.plateau(x, rng, stop)
         x, s = _label_cycle(top, x, rng, 0 if lane is None else LABEL_SWEEPS, stop,
-                            lane is not None and lane_low <= low, lane is None)
+                            lane is not None and lane_low <= low, lane is None, lane is not None and stall > 0)
         spent += s
         e = top.energy(x)
         last = time.process_time() - begun
+        cast = LABEL_FIT * last if best is None and n >= LABEL_BIG else last
         if lane is not None and top.ties:
             top.yields[2] = LABEL_TAIL_DECAY * top.yields[2] + (lane_low - e, last)
         LABEL_LOG.append((time.process_time() - clock, e))
