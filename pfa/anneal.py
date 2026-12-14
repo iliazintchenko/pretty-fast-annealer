@@ -3093,6 +3093,7 @@ LEVEL_GREEDY = 1380  # on problems of more than two values held, this many varia
 LEVEL_RATE = 1       # 1: on dense problems (LEVEL_DENSE) of more than two values held a cycle's first coarsening rates a pair's attraction inner/outer, the coupling over the two variables' coupling weights less it; 0: the coupling
 LEVEL_VEE = 1        # 1: on problems of more than two values held and under LEVEL_DENSE couplings a variable every other cycle is a V-cycle from the best (_levels); 0: none
 LEVEL_BIG = 32768   # at two values held on this many variables or more, a cycle's coarsest is _bisected's state alone (_levels)
+LEVEL_FEW = 4       # at two values held on dense problems under a CPU limit: the cycles shrink so that at least this many fit (_levels)
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -3278,7 +3279,10 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     variable; with regions, _bisected's state when lower; at two values held on
     LEVEL_BIG variables or more, _bisected's alone: cheaper cycles, more of them), then level by level
     projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
-    sizes. Each cycle's state is folded into the best. With regions, on a problem of more than two values held and
+    sizes (at two values held on a problem of LEVEL_DENSE couplings a variable or more, with until: before the first
+    cycle's last two levels its CPU is judged from its CPU so far and its refined levels' CPU a step; when the cycles'
+    share of the time buys fewer than LEVEL_FEW such cycles, the rest of it and every later cycle shrink so that
+    LEVEL_FEW fit). Each cycle's state is folded into the best. With regions, on a problem of more than two values held and
     under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best (LEVEL_VEE): the pairing only
     within the best's values, the coarsest refined (_refine) from the best's projection; the others are fresh. With
     regions, the cycles take all but REGION_SHARE of the budget and the best is then lowered by regions solved on their
@@ -3300,7 +3304,8 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     lows = [np.inf] * len(forms)   # each form's lowest cycle
     shares = [1.0] + [(r.n - problem.n) / np.count_nonzero(np.diff(r.A.indptr) == 0) for r in roots[1:]]   # the slack's share of the free variables
     dense = top and _count(problem.A) >= LEVEL_DENSE * problem.n
-    first = int(cycle * (LEVEL_SHARE_ALT if alt is not None and not dense else LEVEL_SHARE))
+    share = LEVEL_SHARE_ALT if alt is not None and not dense else LEVEL_SHARE
+    first = int(cycle * share)
     floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
     held = np.count_nonzero(problem.counts)
     rated = bool(LEVEL_RATE) and dense and held > 2
@@ -3311,6 +3316,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     end = (lambda: time.process_time() >= until) if until else None
     vees = bool(LEVEL_VEE) and top and not dense and held > 2
     big = bool(LEVEL_POOL) and top and held == 2 and problem.n >= LEVEL_BIG
+    sized = not (LEVEL_FEW and until and dense and held == 2)   # the cycles' length settled
     for done in range(cycles):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
@@ -3341,12 +3347,22 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         if x is None:
             x = _solve(levels[-1], first, rng, end=end)
         total = float(sum(p.n for p in levels[:-1]))
-        for p, (pairs, singles, values) in zip(levels[-2::-1], maps[::-1]):
+        refined, made = time.process_time(), 0   # the refinements' start and steps
+        for i, (p, (pairs, singles, values)) in enumerate(zip(levels[-2::-1], maps[::-1])):
+            if not sized and i == len(maps) - 2 and made:   # the cycle's CPU judged before its last two levels
+                sized = True
+                now = time.process_time()
+                fit = (stop - begun) / (now - begun + (now - refined) / made * (cycle - first - made))
+                if fit < LEVEL_FEW:
+                    cycle = int(cycle * fit / LEVEL_FEW)
+                    first = int(cycle * share)
             y = np.empty(p.n, dtype=np.int32)
             y[pairs[:, 0]] = x
             y[pairs[:, 1]] = x
             y[singles] = values
-            x = _refine(p, y, int((cycle - first) * p.n / total), rng, _level_scale, LEVEL_FROM, until)
+            steps = int((cycle - first) * p.n / total)
+            made += steps
+            x = _refine(p, y, steps, rng, _level_scale, LEVEL_FROM, until)
             if LEVEL_MEND:
                 x = _mended(p, x, until)
             if LEVEL_FLOW and top and root is not form:
