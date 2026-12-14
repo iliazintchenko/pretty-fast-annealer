@@ -1232,8 +1232,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
            piece=0):
     """Run a class's moves under pfa_loop (loop.c) from `first`, (energy, state, work). The clock is the work the
     moves report; the run ends at `budget`, at an energy <= target, when end() returns true, or when a move with a
-    known cost would not fit in what is left. A move that is not cut runs a whole pull per slice (none once the
-    budget is spent and a best is held; with rest, a pull within what is left). unit: the work of a nominal second (a cycle is four). patience: slices in a row without a gain
+    known cost would not fit in what is left. No move is sliced once the budget is spent and a best is held. A move
+    that is not cut runs a whole pull per slice (with rest, a pull within what is left). unit: the work of a nominal second (a cycle is four). patience: slices in a row without a gain
     before a move counts as stalled.
     carry: loop.c's balance for slices that end late (0: forgiven at once). piece > 0: a cut move's slice is made in calls
     of at most `piece` work, end() read after each (a CPU limit then cuts a slice that the clock sized long); end() is
@@ -1256,6 +1256,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                 return 0.0
             try:
                 e0 = box["e"]
+                if box["spent"] >= budget and box["e"] < np.inf:   # the budget spent earlier in the cycle and a best
+                    return 0.0                                      # held: no slice past it
                 if m.cut and piece > 0:
                     total, work = max(0, int(until) - int(box["spent"])), 0
                     while True:
@@ -1265,8 +1267,6 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                             break
                 elif m.cut:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng, max(0, int(until) - int(box["spent"])))
-                elif box["spent"] >= budget and box["e"] < np.inf:   # the budget spent earlier in the cycle and a best
-                    return 0.0                                          # held: no whole pull past it
                 elif m.rest:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng, max(0, int(budget) - int(box["spent"])))
                 else:
@@ -1331,10 +1331,11 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
 
 def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, first):
     """_drive with lanes: lane k's moves fill table slots [k n, (k + 1) n) when loop.c opens it; each slot records
-    whether its slice lowered the lane's own best."""
+    whether its slice lowered the lane's own best. A lane is declined (no lane opens again) while a best is held and
+    what is left of the budget is under the newest lane's start: the most work one of its moves made in its first slice."""
     n = len(moves)
     cap = LOOP_TABLE - LOOP_TABLE % n
-    table, fell = list(moves) + [None] * (cap - n), [0] * cap
+    table, fell, start = list(moves) + [None] * (cap - n), [0] * cap, [-1] * (cap // n)
     assert all(m.own and not m.cost for m in moves)
     calls = {}
 
@@ -1345,10 +1346,13 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
         return calls[i, kind][1]
 
     def slot_slice(i):
+        sliced = []
         def f(ctx, until):
-            o0 = table[i].own()
+            o0, w0 = table[i].own(), box["spent"]
             g = call(i, 0)(ctx, until)
             fell[i] = int(box["error"] is None and table[i].own() < o0)
+            if not sliced:   # the slot's first slice: its lane's start
+                sliced.append(1); start[i // n] = max(start[i // n], box["spent"] - w0)
             return g
         return _L_SLICE(f)
 
@@ -1356,6 +1360,8 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
         if box["error"] is not None:
             return 0
         try:
+            if box["e"] < np.inf and budget - box["spent"] < start[k - 1]:
+                return 0
             new = list(lanes(k))
             if len(new) != n or not all(m.own and not m.cost and m.take is None
                                         and (m.stalled is not None) == (b.stalled is not None) for m, b in zip(new, moves)):
@@ -1644,11 +1650,18 @@ def _perm_fold(pre):
     return go
 
 
+def _within(size, left):
+    """A pull of `size` held to `left`, what is left of the budget (at least one)."""
+    return max(1, min(size, int(left)))
+
+
 def _pool_step(problem, restarts):
     """The move of a class whose state is a pool held by the problem object (routes, shops): a pull is `restarts`
-    pool steps; the energy is the pool's best cost, the work the restarts."""
-    def go(energy, state, rng):
-        return problem.loop(restarts, rng), state, restarts
+    pool steps, at most what is left of the budget when given (_Move rest); the energy is the pool's best cost, the
+    work the restarts."""
+    def go(energy, state, rng, left=restarts):
+        r = _within(restarts, left)
+        return problem.loop(r, rng), state, r
     return go
 
 
@@ -4476,7 +4489,8 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
         if e < energy:
             return e, lift(o), used
         return energy, best, used
-    def near(energy, best, rng):   # the cities nearest a random one, the tour's stretches between them as single nodes
+    def near(energy, best, rng, left):   # the cities nearest a random one, the tour's stretches between them as single nodes,
+        steps = _within(ATSP_REGION_STEPS, left)   # re-solved within what is left of the budget
         o = order(best)
         k = min(region, n // 3)
         c = int(rng.integers(n))
@@ -4488,13 +4502,13 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
         S = np.ascontiguousarray(Cf[np.ix_(last, first)])
         m = len(nodes)
         if m < 8:
-            return energy, best, ATSP_REGION_STEPS
+            return energy, best, steps
         old = float(S[np.arange(m), (np.arange(m) + 1) % m].sum())
-        q = _atsp(S, ATSP_REGION_STEPS, int(rng.integers(2**31)), 0.0, 0, 0)
+        q = _atsp(S, steps, int(rng.integers(2**31)), 0.0, 0, 0)
         new = float(S[q, np.roll(q, -1)].sum())
         if new >= old - 1e-9:
-            return energy, best, ATSP_REGION_STEPS
-        return energy - old + new, lift(np.concatenate([nodes[i] for i in q])), ATSP_REGION_STEPS
+            return energy, best, steps
+        return energy - old + new, lift(np.concatenate([nodes[i] for i in q])), steps
     fs = [or3] + ([near] if region and n // 3 >= 20 else [])
     rng = np.random.default_rng(seed)
     best = problem.walk(rng)
@@ -4509,14 +4523,14 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
         own = {"e": energy if k == 0 else np.inf, "x": best if k == 0 else None}
 
         def go(f):
-            def g(e, x, rng):
-                le, lx, w = (f if own["x"] is not None else restart)(own["e"], own["x"], rng)
+            def g(e, x, rng, *left):   # left: the region's pull within what is left of the budget (_Move rest)
+                le, lx, w = f(own["e"], own["x"], rng, *left) if own["x"] is not None else restart(own["e"], own["x"], rng)
                 if le < own["e"]:
                     own["e"], own["x"] = le, lx
                     if le >= e:
                         le, lx = problem.fold(e, x, le, lx, rng)
                 return (le, lx, w) if le < e else (e, x, w)
-            return _Move(g, own=lambda: own["e"])
+            return _Move(g, own=lambda: own["e"], rest=f is near)
         return [go(restart)] + [go(f) for f in fs]
 
     t = _drive((energy, best, spent), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1]
@@ -5251,7 +5265,7 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     rng = np.random.default_rng(seed)
     moves = _route_moves(problem, min(10, num_steps))
     if problem.long:   # while no answer: the iterated local search from the infeasible pool's best, not restarts alone
-        moves = [_Move(_mt_search(problem, min(10, num_steps)))]
+        moves = [_Move(_mt_search(problem, min(10, num_steps)), rest=True)]
     _drive((np.inf, None, 0), moves, num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no trips within the capacity and the duration were found in num_steps restarts")
@@ -5273,23 +5287,26 @@ MTVRP_RELOADS = 1.5   # reloads: this times the trips the total demand needs (at
 def _mt_search(problem, restarts):
     """mtvrp()'s move on long routes: once the pool holds an answer the iterated local search from its best (route()'s);
     before, restarts until the infeasible pool holds a member, then the search opened from the member of least penalised
-    cost (its first answer into the pool), so a tight duration is searched at the search's speed, not a restart's."""
+    cost (its first answer into the pool), so a tight duration is searched at the search's speed, not a restart's. A
+    pull is at most what is left of the budget (_Move rest), the search's iterations in proportion."""
     n = problem.nc + problem.m
     one = (np.zeros(n, dtype=np.int32), np.full(1, np.inf), np.ones(2, dtype=np.int32))   # cnt: a member that may leave
 
-    def step(energy, state, rng):   # (the kernel's count of falls in the energy's place, as _route_moves' long move)
+    def step(energy, state, rng, left):   # (the kernel's count of falls in the energy's place, as _route_moves' long move)
+        k = _within(restarts, left)
+        iters = max(1, ROUTE_ILS * k // restarts)
         if np.isfinite(problem.plen).any():
-            return problem.ils(ROUTE_ILS, rng), state, restarts
+            return problem.ils(iters, rng), state, k
         if not np.isfinite(problem.ilen).any():
-            return problem.loop(restarts, rng), state, restarts
+            return problem.loop(k, rng), state, k
         if problem.ih is None:
             b = int(np.argmin(problem.ilen + problem.st[0] * problem.iex + problem.st[3] * problem.itw))
             one[0][:] = problem.ipool[b * n:(b + 1) * n]
         one[1][0] = 1e300   # above any answer, so the first is taken
-        r = problem.ils(ROUTE_ILS, rng, start=one)
+        r = problem.ils(iters, rng, start=one)
         if one[1][0] < 1e300:
             problem.pool[:n] = one[0]; problem.plen[0] = one[1][0]
-        return r, state, restarts
+        return r, state, k
     return step
 
 
@@ -5426,8 +5443,11 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     rng = np.random.default_rng(seed)
     moves = _route_moves(problem, min(10, num_steps))
     if long:   # the iterated local search beside the restarts, elimination and repair, the loop sharing time by gains
-        moves.append(_Move(lambda energy, state, rng: (problem.ils(ROUTE_ILS, rng) if np.isfinite(problem.plen).any()
-                                                       else problem.loop(min(10, num_steps), rng), state, min(10, num_steps))))
+        def search(energy, state, rng, left, restarts=min(10, num_steps)):   # a pull within what is left
+            r = _within(restarts, left)
+            return (problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any()
+                    else problem.loop(r, rng)), state, r
+        moves.append(_Move(search, rest=True))
     _drive((np.inf, None, 0), moves, num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity and the battery were found in num_steps restarts")
@@ -5823,29 +5843,47 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     (ROUTE_CILS), and on a large enough instance (ROUTE_REGION) the region move; with the cumulative objective
     (ccvrp()) the restarts and that search alone; with fixed (a fixed count of routes, so a route fewer never pays)
     the restarts and that search, windows or not; with depots or vehicle types (mdvrp(), hfvrp()) the restarts, and that
-    search above ROUTE_MD_ILS customers. Then each move's energy is the pool's best."""
+    search above ROUTE_MD_ILS customers. Then each move's energy is the pool's best. A pull of restarts, or of the
+    search counted as restarts, is at most what is left of the budget (_Move rest)."""
     tw, cum = problem.tw is not None, getattr(problem, "cum", False)   # cum: route()'s moves but the region's
     md = problem.cdep is not None   # depots or types: no region move (one depot's angles), no route elimination
+    pull = lambda left: _within(restarts, left)
     if region and ROUTE_REGION and not cum and getattr(problem, "long", False) \
             and problem.nc // 3 >= ROUTE_REGION_MIN_TW:
         def out(energy, state, work):
             b = float(problem.plen.min())
             return (b, state, work) if b < energy else (energy, state, work)
-        return [_Move(lambda energy, state, rng: out(energy, state, (problem.ils(ROUTE_ILS_REGION, rng, strict=True) if np.isfinite(problem.plen).any() else problem.loop(restarts, rng), restarts)[1])),
-                _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
+
+        def search(energy, state, rng, left):
+            r = pull(left)
+            if np.isfinite(problem.plen).any():
+                problem.ils(max(1, ROUTE_ILS_REGION * r // restarts), rng, strict=True)
+            else:
+                problem.loop(r, rng)
+            return out(energy, state, r)
+        return [_Move(search, rest=True), _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
     big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
     cils = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed or md) and problem.nc > (ROUTE_MD_ILS if md else 5)
     if (region and ROUTE_REGION and big and not md or cils) and not getattr(problem, "long", False):
         def out(energy, state, work):
             b = float(problem.plen.min())
             return (b, state, work) if b < energy else (energy, state, work)
-        moves = [_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng), restarts)[1]))]
+
+        def restart(elim=False):
+            def go(energy, state, rng, left):
+                r = pull(left)
+                problem.loop(r, rng, elim=True) if elim else problem.loop(r, rng)
+                return out(energy, state, r)
+            return _Move(go, rest=True)
+        moves = [restart()]
         if tw and ROUTE_ELIM and not cum and not fixed and not md:
-            moves.append(_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng, elim=True), restarts)[1])))
+            moves.append(restart(elim=True))
         if cils:
             def ils(energy, state, rng, left):   # a pull's iterations within what is left of the budget
                 if not np.isfinite(problem.plen).any():
-                    return out(energy, state, (problem.loop(restarts, rng), restarts)[1])
+                    r = pull(left)
+                    problem.loop(r, rng)
+                    return out(energy, state, r)
                 iters = min(ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS, max(1, int(left / ROUTE_CILS_WORK)))
                 problem.ils(iters, rng)
                 return out(energy, state, max(1, int(round(iters * ROUTE_CILS_WORK))))
@@ -5853,12 +5891,17 @@ def _route_moves(problem, restarts, region=False, fixed=False):
         if region and ROUTE_REGION and big and not md:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, problem.region(rng))))
         return moves
-    moves = [_Move(_pool_step(problem, restarts))]
-    if problem.tw is not None and ROUTE_ELIM and not md:
-        moves.append(_Move(lambda energy, state, rng: (problem.loop(restarts, rng, elim=True), state, restarts)))
     if getattr(problem, "long", False):   # until the pool holds a solution, its restarts
-        return [_Move(lambda energy, state, rng: (problem.ils(ROUTE_ILS, rng) if np.isfinite(problem.plen).any() else problem.loop(restarts, rng),
-                                                  state, restarts))]
+        def search(energy, state, rng, left):
+            r = pull(left)
+            return (problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any() else problem.loop(r, rng)), state, r
+        return [_Move(search, rest=True)]
+    moves = [_Move(_pool_step(problem, restarts), rest=True)]
+    if problem.tw is not None and ROUTE_ELIM and not md:
+        def elim(energy, state, rng, left):
+            r = pull(left)
+            return problem.loop(r, rng, elim=True), state, r
+        moves.append(_Move(elim, rest=True))
     return moves
 
 
@@ -6349,8 +6392,12 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
             sets[S] = p
         return sets[S]
 
-    def run(S, restarts):
+    def run(S, restarts):   # at most what is left of num_steps, the first run at least one restart
         p = site(S)
+        restarts = min(restarts, num_steps - spent[0])
+        if restarts < 1 and spent[0] > 0:
+            return
+        restarts = max(restarts, 1)
         _lib.pfa_route_types(p.cq.ctypes.data, p.cf.ctypes.data, None)
         _lib.pfa_route_depots(p.cdep.ctypes.data, p.dk.ctypes.data, len(S), p.demand.ctypes.data)
         _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
@@ -6955,9 +7002,9 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
     problem.cpu_end = t0 + (1 - share) * cpu_limit if cpu_limit > 0 else 0.0   # the restarts'
 
-    def minimise(first=False):   # route minimisation; its work in restarts
+    def minimise(first=False, most=np.inf):   # route minimisation, at most `most` restarts of work; its work in restarts
         unit, w0, end = PAIR_AGES[2] * problem.st[5] / spent[0], problem.st[5], problem.cpu_end
-        work = PAIR_AGES[1] * num_steps * unit
+        work = min(PAIR_AGES[1] * num_steps, most) * unit
         if cpu_limit > 0:
             work = min(work, PAIR_AGES[1] * PAIR_AGES[2] * cpu_limit * problem.st[5] / (time.process_time() - t0))
         problem.cpu_end = stop
@@ -6967,21 +7014,22 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
             fell[1] = -1
         return int((problem.st[5] - w0) / unit)
 
-    def counted(go):   # the clock, the restarts' work, the best's last fall; route minimisation once they idle
-        def f(energy, state, r):
+    def counted(go):   # the clock, the restarts' work, the best's last fall; route minimisation once they idle, within
+        def f(energy, state, r, *left):   # what is left of the budget (a move's pull is sized to it: _Move rest)
             w = problem.st[5]
-            energy, state, work = go(energy, state, r)
+            energy, state, work = go(energy, state, r, *left)
+            left = left[0] if left else np.inf
             rate.append((rate[-1][0] + work, rate[-1][1] + problem.st[5] - w))
             spent[0] += work
             if fell[1] >= 0 and np.isfinite(problem.plen).any():
-                if fell[0] == np.inf and (spent[0] >= early * num_steps or cpu_limit > 0 and clock() >= early):
-                    work += minimise(True)   # the restarts too few to idle: once from their first routes
+                if fell[0] == np.inf and (spent[0] >= early * num_steps or cpu_limit > 0 and clock() >= early) and left > work:
+                    work += minimise(True, left - work)   # the restarts too few to idle: once from their first routes
                 b = float(problem.plen.min())
                 if b < fell[0]:
                     fell[:] = [b, spent[0], clock() if cpu_limit > 0 else 0.0]
-                elif spent[0] >= max(2 * fell[1], PAIR_AGES[0] * num_steps) \
-                        or cpu_limit > 0 and clock() >= max(2 * fell[2], PAIR_AGES[0]):
-                    work += minimise()
+                elif (spent[0] >= max(2 * fell[1], PAIR_AGES[0] * num_steps)
+                        or cpu_limit > 0 and clock() >= max(2 * fell[2], PAIR_AGES[0])) and left > work:
+                    work += minimise(most=left - work)
             return energy, state, work
         return f
     for m in moves:
@@ -6994,7 +7042,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     if lns:   # route minimisation if the whole budget would have reached it, then the LNS: the work of the restarts
         # it replaces, at the rate of their last third (with cpu_limit, at most to its end)
         if fell[1] >= 0 and (2 * fell[1] <= num_steps or cpu_limit > 0 and 2 * fell[2] <= 1):
-            lns -= minimise()
+            lns -= minimise(most=lns)
         k, w = max((x for x in rate if x[0] <= 2 * rate[-1][0] / 3), key=lambda x: x[0])
         if lns > 0:
             problem.lns(min(lns * (rate[-1][1] - w) / max(rate[-1][0] - k, 1), 2.0 ** 62), rng.spawn(1)[0], big)
@@ -7260,14 +7308,15 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
 
     spent = [0]   # the work made, in restarts
 
-    def restart(energy, state, rng):
-        problem.loop(restarts, rng)
-        spent[0] += restarts
-        return out(restarts)
+    def restart(energy, state, rng, left=restarts):   # a pull within what is left
+        r = _within(restarts, left)
+        problem.loop(r, rng)
+        spent[0] += r
+        return out(r)
 
     def ils(energy, state, rng, left):   # the iterated local search once the pool holds a solution, within what is left
         if not np.isfinite(problem.plen).any():
-            return restart(energy, state, rng)
+            return restart(energy, state, rng, left)
         done = min(1.0, max(spent[0] / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0))   # the run's share made
         problem.par[6] = problem.pz[:-1].mean() * TOP_T0 * (TOP_TF / TOP_T0) ** done   # the temperature
         iters = min(ROUTE_ILS_PULL, max(1, int(left / TOP_ILS_WORK)))
@@ -7278,7 +7327,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     plain = windows is None and service is None   # with windows the restarts alone (route()'s choice too)
     _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
     try:
-        _drive((np.inf, None, 0), [_Move(restart)] + [_Move(ils, rest=True)] * plain, num_steps, rng, end=stop)
+        _drive((np.inf, None, 0), [_Move(restart, rest=True)] + [_Move(ils, rest=True)] * plain, num_steps, rng, end=stop)
     finally:
         _lib.pfa_route_deadline(0.0)
     return problem.best()
@@ -7440,7 +7489,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     problem = _Shop(machines, durations, min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL)
     rng = np.random.default_rng(seed)
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
-        _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)))], num_steps, rng)
+        _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)), rest=True)], num_steps, rng)
     else:   # the relink, sliced by the loop at its counted work; ends with the num_steps-th restart
         problem.budget, problem.pull = num_steps, min(10, num_steps)
         problem.relink_open()

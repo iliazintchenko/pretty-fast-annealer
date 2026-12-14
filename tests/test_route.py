@@ -123,8 +123,8 @@ try:
 except RuntimeError as e:
     assert "no routes within the capacity" in str(e), e
 print("C5 ok: no routes within the capacity in the budget raises RuntimeError")
-# the iterated local search's pull fits what is left of num_steps: a run spends at most num_steps plus a restart pull's
-# rest (min(10, num_steps) - 1), the iterated local search included
+# every pull fits what is left of num_steps, the restarts' and the iterated local search's: a run spends at most
+# num_steps (every routing entry point at several budgets: tests/test_budget.py)
 drive, spent = anneal._drive, []
 def books_of(first, moves, budget, rng, *a, **k):
     k["books"] = b = k.get("books") if k.get("books") is not None else {}
@@ -137,12 +137,12 @@ try:
     for n, steps in ((6, 11), (30, 11), (100, 20)):
         pts = rng.random((n + 1, 2)) * 100; dem = np.r_[0, rng.integers(1, 10, n)]
         spent.clear(); anneal.route(pts, dem, 30, num_steps=steps, seed=1)
-        assert spent and all(w <= b + min(10, b) - 1 for b, w in spent), ("route", n, spent)
+        assert spent and all(w <= b for b, w in spent), ("route", n, spent)
         spent.clear(); anneal.ccvrp(pts, dem, 30, n, num_steps=steps, seed=1)
-        assert spent and all(w <= b + min(10, b) - 1 for b, w in spent), ("ccvrp", n, spent)
+        assert spent and all(w <= b for b, w in spent), ("ccvrp", n, spent)
         spent.clear(); anneal.top(pts, np.r_[0.0, rng.integers(1, 10, n)], 2, 150.0, num_steps=steps, seed=1)
-        assert spent and all(w <= b + min(10, b) - 1 for b, w in spent), ("top", n, spent)
+        assert spent and all(w <= b for b, w in spent), ("top", n, spent)
 finally:
     anneal._drive = drive
-print("C6 ok: route(), ccvrp() and top() spend at most num_steps plus a restart pull's rest")
+print("C6 ok: route(), ccvrp() and top() spend at most num_steps")
 print("ok")
