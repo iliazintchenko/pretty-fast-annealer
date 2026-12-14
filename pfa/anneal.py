@@ -7,6 +7,7 @@ import itertools
 import math
 import os
 import time
+import types
 
 import numpy as np
 
@@ -1814,8 +1815,10 @@ class _Spins:
         phi, _ = self.half_fields(spins)
         return 1.0 / np.mean(4.0 * np.abs(phi))
 
-    def walk(self, spins, rng):
-        n, w = self.n, W * self.n
+    fields_of = half_fields   # the name the levels read (_refine)
+
+    def walk(self, spins, rng, sweeps=W):
+        n, w = self.n, sweeps * self.n
         phi, energy = self.half_fields(spins)
         energy_c = ctypes.c_double(energy)
         s = spins.astype(np.float32)
@@ -1879,6 +1882,11 @@ class _Spins:
 
     def values(self, x):
         return x.astype(np.int8)
+
+    def project(self, coarse, at, x):
+        """A state of the coarser level (_spin_coarse) on this one: each spin its coarse spin's side times its sign."""
+        where, sign = at
+        return (sign * x[where]).astype(np.float32)
 
 
 def _cold_move(problem, rng):
@@ -2057,42 +2065,27 @@ def _spin_coarse(problem, rng):
     return coarse, where, sign, len(first)
 
 
-def _spin_refine(problem, x, budget, rng):
-    """x annealed from beta SPIN_LEVEL_FROM to LEVEL_TO times the scale of a random state, geometric over slices of
-    LEVEL_SWEEPS sweeps, within the budget; the halves' lowest states folded into x. Returns the state."""
-    n = problem.n
-    slices = budget // (LEVEL_SWEEPS * n)
-    if slices < 2:
-        return x
-    betas = problem.scale(problem.start(rng)) * SPIN_LEVEL_FROM * (LEVEL_TO / SPIN_LEVEL_FROM) ** (np.arange(slices + 1) / slices)
-    walk = problem.walk(x, rng)
-    lows = [walk.step(b0, b1, LEVEL_SWEEPS * n) for b0, b1 in zip(betas[:-1], betas[1:])]
-    k = len(lows)
-    states = [(e, st.copy()) for e, st in (min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0]))]
-    states.append((problem.half_fields(x)[1], x.astype(np.float32)))
-    return _folded(problem.fold, states)[1]
-
-
 def _spin_levels(problem, budget, rng):
     """run() on sparse spins by levels: coarsens (_spin_coarse) until a level would hold under SPIN_LEVEL_MIN spins, would
     not be sparse or would hold more than SPIN_LEVEL_DENSE times the problem's couplings a spin; solves the coarsest as
     run() solves spins (_solve, the cold move beside) on SPIN_LEVEL_SHARE of the budget; then level by level projects
-    the state (each spin its coarse spin's side times its sign) and refines it (_spin_refine), the levels sharing the
-    rest by their sizes. Returns the state."""
-    levels, maps = [problem], []
+    the state (_Spins.project) and refines it (_refine, from beta SPIN_LEVEL_FROM, the scale a random state's), the
+    levels sharing the rest by their sizes (_descend). Returns the state."""
     degree = len(problem.couplings[2]) / problem.n
-    while levels[-1].n >= 2 * SPIN_LEVEL_MIN:
-        got = _spin_coarse(levels[-1], rng)
+
+    def coarsen(p):
+        if p.n < 2 * SPIN_LEVEL_MIN:
+            return None
+        got = _spin_coarse(p, rng)
         if got is None or got[0].n < SPIN_LEVEL_MIN or not got[0].sparse or len(got[0].couplings[2]) > SPIN_LEVEL_DENSE * degree * got[0].n:
-            break
-        levels.append(got[0])
-        maps.append(got[1:3])
+            return None
+        return got[0], got[1:3]
+    levels, maps = _ladder(problem, coarsen)
     first = int(budget * SPIN_LEVEL_SHARE) if len(levels) > 1 else budget
     top = levels[-1]
     x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else ())
-    total = float(sum(p.n for p in levels[:-1]))
-    for p, (where, sign) in zip(levels[-2::-1], maps[::-1]):
-        x = _spin_refine(p, (sign * x[where]).astype(np.float32), int((budget - first) * p.n / total), rng)
+    refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, SPIN_LEVEL_FROM)
+    x = _descend(levels, maps, x, budget - first, refine)
     return x.astype(np.float32)
 
 
@@ -2366,7 +2359,7 @@ def _same_value_form(problem, kinds):
     kind cost w when at the same value, nothing otherwise, up to fields: their table between values 1 .. q - 1 is o off
     the diagonal and 2 o on it (value 0 has no rows), for some o.
     Levels run only there (the categorical analogue of _cut_table)."""
-    C = _cat_csr(problem).tocoo()
+    C = problem.csr.tocoo()
     st, grp, sizes = problem.starts, problem.grp, problem.sizes
     r, c = grp[C.row].astype(np.int64), grp[C.col].astype(np.int64)
     alike = kinds[r] == kinds[c]
@@ -2385,25 +2378,16 @@ def _same_value_form(problem, kinds):
     return bool(np.allclose(C.data, np.where(same, 2.0, 1.0) * o[inv]))
 
 
-def _cat_csr(problem):
-    """The couplings of a _Cats problem as a CSR matrix."""
-    from scipy.sparse import csr_matrix
-    C = problem.form.couplings
-    if isinstance(C, np.ndarray):
-        return csr_matrix(C)
-    row, col, data = C
-    return csr_matrix((data, (row, col)), shape=(problem.m, problem.m))
-
-
-def _cat_coarse(problem, C, rng):
+def _cat_coarse(problem, rng):
     """The problem with pairs of attracting variables merged, a pair one variable at one value: the pairs, heaviest
     attraction first (ties at random), among variables of one kind; a pair's attraction is the mean coupling of its two
     variables at different values less the mean at the same value. The coarse couplings are the sums over the pairs'
-    rows; a pair's coupling between its members at one value goes into the field. Returns (coarse problem, its CSR
-    couplings, the coarse variable of each variable), or None when under a fifth of the variables would pair or the
-    level would hold under CAT_LEVEL_MIN."""
+    rows; a pair's coupling between its members at one value goes into the field. Returns (coarse problem, the coarse
+    variable of each variable), or None when under a fifth of the variables would pair or the level would hold under
+    CAT_LEVEL_MIN."""
     from scipy.sparse import csr_matrix
     n, st, grp, sizes = problem.n, problem.starts, problem.grp, problem.sizes
+    C = problem.csr
     Ccoo = C.tocoo()
     r, c, d = grp[Ccoo.row].astype(np.int64), grp[Ccoo.col].astype(np.int64), Ccoo.data
     ok = (r < c) & (problem.kind[r] == problem.kind[c])
@@ -2445,39 +2429,28 @@ def _cat_coarse(problem, C, rng):
     coarse = _Cats(form, np.ascontiguousarray(fields, dtype=np.float64), problem.lam, problem.tenure / problem.n)
     coarse.kind = np.zeros(nc, dtype=np.int64)
     coarse.kind[to] = problem.kind
-    return coarse, Cc, to
+    coarse.csr = Cc
+    return coarse, to
 
 
 def _cat_levels(problem, budget, rng):
     """_levels for a categorical problem: cycles of CAT_LEVEL_CYCLE steps a variable (one at least), each coarsening by
     attracting pairs (_cat_coarse) until no level pairs enough, solving the coarsest as run() does on LEVEL_SHARE of
-    the cycle, then projecting and refining (_refine) level by level on the rest in proportion to their sizes; the
-    cycles' states folded into the best. Returns None when the first cycle does not coarsen."""
+    the cycle, then projecting (_Cats.project) and refining (_refine) level by level on the rest in proportion to their
+    sizes (_descend); the cycles' states folded into the best (_kept). Returns None when the first cycle does not
+    coarsen."""
     cycles = max(1, budget // (CAT_LEVEL_CYCLE * problem.n))
     cycle = budget // cycles
     first = int(cycle * LEVEL_SHARE)
-    best, C = None, _cat_csr(problem)
+    best = None
+    refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, CAT_LEVEL_FROM)
     for _ in range(cycles):
-        levels, maps, mats = [problem], [], [C]
-        while True:
-            got = _cat_coarse(levels[-1], mats[-1], rng)
-            if got is None:
-                break
-            levels.append(got[0])
-            mats.append(got[1])
-            maps.append(got[2])
+        levels, maps = _ladder(problem, lambda p: _cat_coarse(p, rng))
         if len(levels) == 1:   # no level: the cycles so far, or None
             return best
         x = _solve(levels[-1], first, rng)
-        total = float(sum(p.n for p in levels[:-1]))
-        for p, pc, to in zip(levels[-2::-1], levels[:0:-1], maps[::-1]):
-            v = np.where(x >= 0, x - pc.starts[:-1], -1)[to]
-            y = np.where(v >= 0, p.starts[:-1] + v, -1).astype(np.int32)
-            x = _refine(p, y, int((cycle - first) * p.n / total), rng, lambda q, r: q.scale(q.start(r)), CAT_LEVEL_FROM)
-        if best is None:
-            best = x
-        else:
-            best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
+        x = _descend(levels, maps, x, cycle - first, refine)
+        best = _kept(problem, best, x)
     return best
 
 
@@ -2502,6 +2475,21 @@ class _Cats:
         self.weight = np.bincount(self.grp, weights=per_row + np.abs(fields), minlength=V)
         self.fold = lambda a, b: _lib.pfa_fold_categorical(*form.lines, fields, a, b)
         self.lam, self.tenure = tabu_lambda, int(tabu_tenure * V)
+
+    @functools.cached_property
+    def csr(self):
+        """The couplings as a CSR matrix (a coarse level's are set by _cat_coarse)."""
+        from scipy.sparse import csr_matrix
+        C = self.form.couplings
+        if isinstance(C, np.ndarray):
+            return csr_matrix(C)
+        row, col, data = C
+        return csr_matrix((data, (row, col)), shape=(self.m, self.m))
+
+    def project(self, coarse, to, x):
+        """A state of the coarser level (_cat_coarse) on this one: each variable at its coarse variable's value."""
+        v = np.where(x >= 0, x - coarse.starts[:-1], -1)[to]
+        return np.where(v >= 0, self.starts[:-1] + v, -1).astype(np.int32)
 
     def start(self, rng):
         v = (rng.random(self.n) * self.sizes).astype(np.int64)   # a uniformly random value per variable
@@ -3337,6 +3325,44 @@ def _level_scale(problem, rng, samples=1 << 16):
     return 1.0 / de.mean() if len(de) else 1.0
 
 
+def _ladder(problem, coarsen):
+    """A multilevel cycle's levels: the problem, then coarsen(level) -> (the coarser level, its map) until it gives
+    None. Returns (levels, maps), the finest first; maps[i] leads from levels[i + 1] back to levels[i]."""
+    levels, maps = [problem], []
+    while True:
+        got = coarsen(levels[-1])
+        if got is None:
+            return levels, maps
+        levels.append(got[0])
+        maps.append(got[1])
+
+
+def _descend(levels, maps, x, budget, refine, before=None):
+    """A multilevel cycle's way back from x, the coarsest level's state: level by level x projected (the finer level's
+    project(coarser, map, x)) and refined (refine(level, state, steps) -> state), the levels sharing budget (a number,
+    or a function read at each level) in proportion to their sizes; before(i), when given, is called before the i-th
+    level's share is read. Returns the finest level's state."""
+    total = float(sum(p.n for p in levels[:-1]))
+    for i, (p, c, m) in enumerate(zip(levels[-2::-1], levels[:0:-1], maps[::-1])):
+        if before is not None:
+            before(i)
+        x = refine(p, p.project(c, m, x), int((budget() if callable(budget) else budget) * p.n / total))
+    return x
+
+
+def _kept(problem, best, x):
+    """A cycle's state x with the best of the cycles before (None: x is the first): the two folded (_folded). Returns
+    the new best."""
+    if best is None:
+        return x
+    return _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
+
+
+def _random_scale(problem, rng):
+    """The beta scale of a random state of the problem (a refinement's scale where the level has none of its own)."""
+    return problem.scale(problem.start(rng))
+
+
 def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
     """x annealed from beta beta_from to LEVEL_TO times scale(problem, rng) (the level's scale, or a random state's),
     geometric over slices of LEVEL_SWEEPS sweeps, within the budget; the halves' lowest states folded into x. until > 0,
@@ -3421,18 +3447,21 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         f = done % len(forms) if done < 2 * len(forms) else int(np.argmin(lows))
         vee = vees and done % 2 == 1
         form, root = forms[f], roots[f]
-        levels, maps = [root], []
         x = None
         if vee:
             more = root.counts - problem.counts
             x = np.concatenate((best, np.repeat(np.arange(problem.q), more))).astype(np.int32)
-        while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor and not (end and end()):
-            coarse, pairs, singles, values = _coarse(levels[-1], rng, x=x, greedy=greedy, apart=f > 0,
-                                                     rate=rated and len(levels) == 1, weak=planted)
-            levels.append(coarse)
-            maps.append((pairs, singles, values))
+
+        def coarsen(p):   # with vee, x follows the levels down
+            nonlocal x
+            if not (p.counts[p.counts > 0].min() >= 2 * floor and not (end and end())):
+                return None
+            coarse, pairs, singles, values = _coarse(p, rng, x=x, greedy=greedy, apart=f > 0, rate=rated and p is root,
+                                                     weak=planted)
             if vee:
                 x = np.ascontiguousarray(x[pairs[:, 0]])
+            return coarse, (pairs, singles, values)
+        levels, maps = _ladder(root, coarsen)
         if capped:
             first = min(int(cycle * share), int(LEVEL_CAP * levels[-1].n))
         if vee:
@@ -3452,9 +3481,10 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
                 x = y
         if x is None:
             x = _solve(levels[-1], first, rng, end=end)
-        total = float(sum(p.n for p in levels[:-1]))
         refined, made = time.process_time(), 0   # the refinements' start and steps
-        for i, (p, (pairs, singles, values)) in enumerate(zip(levels[-2::-1], maps[::-1])):
+
+        def size(i):
+            nonlocal sized, cycle, first
             if not sized and i == len(maps) - 2 and made:   # the cycle's CPU judged before its last two levels
                 sized = True
                 now = time.process_time()
@@ -3462,11 +3492,9 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
                 if fit < LEVEL_FEW:
                     cycle = int(cycle * fit / LEVEL_FEW)
                     first = int(cycle * share)
-            y = np.empty(p.n, dtype=np.int32)
-            y[pairs[:, 0]] = x
-            y[pairs[:, 1]] = x
-            y[singles] = values
-            steps = int((cycle - first) * p.n / total)
+
+        def refine(p, y, steps):
+            nonlocal made
             made += steps
             x = _refine(p, y, steps, rng, _level_scale, LEVEL_FROM, until)
             if LEVEL_MEND:
@@ -3475,6 +3503,8 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
                 x = _flowed(p, x, rng, until, shares[f])
             if LEVEL_RING and root is form:   # with slack, single moves are made already
                 x = _cycled_seq(p, x, until) if LEVEL_RING == 2 else _cycled(p, x)
+            return x
+        x = _descend(levels, maps, x, lambda: cycle - first, refine, size)
         if len(x) != form.n:   # back to the counts, then cyclic exchanges
             x = _balanced(form, x[:form.n], until)
             if LEVEL_RING:
@@ -3482,12 +3512,9 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         if f:
             x = alt[1](x)
         lows[f] = min(lows[f], problem.fields_of(x)[1])
-        if best is None:
-            best = x
-        else:
-            best = _folded(problem.fold, [(problem.fields_of(best)[1], best), (problem.fields_of(x)[1], x)])[1]
-            if LEVEL_RING:
-                best = _cycled_seq(problem, best, until) if LEVEL_RING == 2 else _cycled(problem, best)
+        again, best = best is not None, _kept(problem, best, x)
+        if again and LEVEL_RING:
+            best = _cycled_seq(problem, best, until) if LEVEL_RING == 2 else _cycled(problem, best)
     if regions:
         pace = (time.process_time() - begun, cycles * cycle)   # the cycles' CPU and steps
         best = _regioned(problem, best, budget - cycles * cycle, rng, until, pace, greedy)
@@ -4108,6 +4135,16 @@ class _Swap:
         self.pairs = _pairs(counts)
         self.lam, self.tabu_tenure = tabu_lambda, tabu_tenure
 
+    def project(self, coarse, at, x):
+        """A state of the coarser level (_coarse) on this one: a pair's members at the pair's value, the singles at
+        theirs."""
+        pairs, singles, values = at
+        y = np.empty(self.n, dtype=np.int32)
+        y[pairs[:, 0]] = x
+        y[pairs[:, 1]] = x
+        y[singles] = values
+        return y
+
     @functools.cached_property
     def A_arr(self):
         """The couplings as an n x n array (the cold move for exchanges reads it)."""
@@ -4150,31 +4187,11 @@ class _Swap:
         """A walk from x advanced a slice of `sweeps` sweeps (W unless given) at a time, on the kernel chosen for the
         problem; the slice's lowest state is returned as the value of each variable."""
         n, q, w = self.n, self.q, sweeps * self.n
-        counts, A, table = self.counts, self.A, self.table
-        order = np.argsort(counts, kind="stable")                # the values by count, the largest last
-        order = order[counts[order] > 0]
-        block = np.empty(q, dtype=np.int64)
-        block[order] = np.arange(len(order))
-        sizes = counts[order]
-        val = np.repeat(order, sizes).astype(np.int32)          # value of each position
-        e = np.repeat(np.cumsum(sizes), sizes).astype(np.int32)
-        pairs = int(np.sum(n - e))
-        sparse = _sparse_swap_is_faster(_count(A) / n, n, q, pairs)
-        if sparse:
-            row, col, data = _entries(A)
-            ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n)))).astype(np.int64)
-            key = np.minimum(row, col).astype(np.int64) * n + np.maximum(row, col)
-            uniq, pid = np.unique(key, return_inverse=True)
-            stored = (ptr, col.astype(np.int32), data, pid.astype(np.int32), len(uniq), (uniq // n).astype(np.int32),
-                      (uniq % n).astype(np.int32))
-        else:
-            A_arr = _array(A, n)
-            rs = np.concatenate(([0], np.cumsum((n - e + 63) // 64 * 64))).astype(np.int64)
-            P = int(rs[-1])
-            D = np.empty(P)
-        tenure = np.zeros(q, dtype=np.int64)
-        tenure[order] = (self.tabu_tenure * pairs / (n - sizes)).astype(np.int64)
-        pos = np.argsort(block[x], kind="stable").astype(np.int32)   # the variables by block of their value
+        table = self.table
+        lay = _swap_layout(self.A, self.counts, x, self.tabu_tenure)
+        val, pos, tenure, sparse = lay.val, lay.pos, lay.tenure, lay.sparse
+        if not sparse:
+            D = np.empty(lay.P)
         F, energy = self.fields_of(x)
         energy_c = ctypes.c_double(energy)
 
@@ -4184,11 +4201,11 @@ class _Swap:
             args = (ctypes.byref(energy_c), ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late, marks,
                     int(rng.integers(1, 2**63)), self.lam, tenure)
             if sparse:
-                _lib.pfa_anneal_sparse_swap(*stored, table, n, q, val, pos, F, w, b0, b1, *args)
+                _lib.pfa_anneal_sparse_swap(*lay.stored, table, n, q, val, pos, F, w, b0, b1, *args)
             else:
-                noise_vec = -np.log(-np.log(rng.random(P)))
+                noise_vec = -np.log(-np.log(rng.random(lay.P)))
                 noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
-                _lib.pfa_anneal_swap(A_arr, table, n, q, val, e, rs, pos, F, D, noise, w, b0, b1, *args)
+                _lib.pfa_anneal_swap(lay.A, table, n, q, val, lay.e, lay.rs, pos, F, D, noise, w, b0, b1, *args)
             value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
             y = np.empty(n, dtype=np.int32)
             y[p] = val
@@ -4204,6 +4221,40 @@ class _Swap:
     def steps_for(self, L):
         # the steps of a re-anneal: in proportion to the pairs of S at different values, read from the state annealed
         return lambda S, x: max(1, L * _pairs(np.bincount(x[S], minlength=self.q)) // self.pairs)
+
+
+def _swap_layout(A, counts, x, tabu_tenure):
+    """The exchange kernels' layout of a state x (the value of each of n variables, counts[v] of them at value v) on the
+    couplings A: the values by count, the largest last, each a block of positions; val, each position's value; e, the
+    first position of each position's next block; pos, the variables by block of their value; pairs, those at
+    different values; tenure at a value, tabu_tenure times the mean steps between moves of a variable (pairs over the
+    positions of other values); sparse, whether the sparse kernel is faster; then its stored entries (with each entry's
+    pair and the pairs), or for the array kernel the couplings A as an array, rs (rows padded to 64 pairs) and P."""
+    n, q = len(x), len(counts)
+    order = np.argsort(counts, kind="stable")
+    order = order[counts[order] > 0]
+    block = np.empty(q, dtype=np.int64)
+    block[order] = np.arange(len(order))
+    sizes = counts[order]
+    val = np.repeat(order, sizes).astype(np.int32)
+    e = np.repeat(np.cumsum(sizes), sizes).astype(np.int32)
+    pairs = int(np.sum(n - e))
+    lay = types.SimpleNamespace(val=val, e=e, pairs=pairs, sparse=_sparse_swap_is_faster(_count(A) / n, n, q, pairs))
+    if lay.sparse:
+        row, col, data = _entries(A)
+        ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n)))).astype(np.int64)
+        key = np.minimum(row, col).astype(np.int64) * n + np.maximum(row, col)
+        uniq, pid = np.unique(key, return_inverse=True)
+        lay.stored = (ptr, col.astype(np.int32), data, pid.astype(np.int32), len(uniq), (uniq // n).astype(np.int32),
+                      (uniq % n).astype(np.int32))
+    else:
+        lay.A = _array(A, n)
+        lay.rs = np.concatenate(([0], np.cumsum((n - e + 63) // 64 * 64))).astype(np.int64)
+        lay.P = int(lay.rs[-1])
+    lay.tenure = np.zeros(q, dtype=np.int64)
+    lay.tenure[order] = (tabu_tenure * pairs / (n - sizes)).astype(np.int64)
+    lay.pos = np.argsort(block[x], kind="stable").astype(np.int32)
+    return lay
 
 
 def _reannealed(anneal, fold, steps_for, energy, x, states):
@@ -4246,32 +4297,11 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
     if not isinstance(A_S, np.ndarray):
         A_S.sort_indices()
     f = np.ascontiguousarray(fields[S] + _sub(A, S, T) @ table[x0[T]])
-    counts = np.bincount(x0[S], minlength=q)
     m = len(S)
-    order = np.argsort(counts, kind="stable")                    # the values by count, the largest last
-    order = order[counts[order] > 0]
-    block = np.empty(q, dtype=np.int64)                         # block of each value
-    block[order] = np.arange(len(order))
-    sizes = counts[order]
-    val = np.repeat(order, sizes).astype(np.int32)              # value of each position
-    e = np.repeat(np.cumsum(sizes), sizes).astype(np.int32)     # first position of the next value
-    pairs = int(np.sum(m - e))
-    sparse = _sparse_swap_is_faster(_count(A_S) / m, m, q, pairs)
-    if sparse:
-        row, col, data = _entries(A_S)
-        ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=m)))).astype(np.int64)
-        key = np.minimum(row, col).astype(np.int64) * m + np.maximum(row, col)
-        uniq, pid = np.unique(key, return_inverse=True)
-        stored = (ptr, col.astype(np.int32), data, pid.astype(np.int32), len(uniq), (uniq // m).astype(np.int32),
-                  (uniq % m).astype(np.int32))
-    else:
-        A_S = _array(A_S, m)
-        rs = np.concatenate(([0], np.cumsum((m - e + 63) // 64 * 64))).astype(np.int64)   # rows padded to 64 pairs
-        P = int(rs[-1])
-    # tenure at value v: tabu_tenure times the mean steps between moves of a variable, pairs / (positions of other values)
-    tenure = np.zeros(q, dtype=np.int64)
-    tenure[order] = (tabu_tenure * pairs / (m - sizes)).astype(np.int64)
-    pos = np.argsort(block[x0[S]], kind="stable").astype(np.int32)   # the variables by block of their value
+    lay = _swap_layout(A_S, np.bincount(x0[S], minlength=q), x0[S], tabu_tenure)
+    val, pos, tenure, sparse = lay.val, lay.pos, lay.tenure, lay.sparse
+    if not sparse:
+        A_S = lay.A
     x = np.empty(m, dtype=np.int32)
     x[pos] = val
     rows = np.arange(m)
@@ -4285,15 +4315,15 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
     marks = np.empty(2)   # the energy at the half and the second half's lowest at three quarters
     if sparse:
         _lib.pfa_anneal_sparse_swap(
-            *stored, table, m, q, val, pos, F, num_steps, 0.0, beta_max, ctypes.byref(energy_c), *lowest,
+            *lay.stored, table, m, q, val, pos, F, num_steps, 0.0, beta_max, ctypes.byref(energy_c), *lowest,
             marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
         )
     else:
-        D = np.empty(P)
-        noise_vec = -np.log(-np.log(rng.random(P)))
+        D = np.empty(lay.P)
+        noise_vec = -np.log(-np.log(rng.random(lay.P)))
         noise_buffer = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
         _lib.pfa_anneal_swap(
-            A_S, table, m, q, val, e, rs, pos, F, D, noise_buffer, num_steps, 0.0, beta_max,
+            A_S, table, m, q, val, lay.e, lay.rs, pos, F, D, noise_buffer, num_steps, 0.0, beta_max,
             ctypes.byref(energy_c), *lowest, marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
         )
     states = []
