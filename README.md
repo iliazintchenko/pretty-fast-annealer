@@ -396,6 +396,9 @@ published algorithms with no SAT solver linked, as moves of the loop on one assi
   under Polosat's, Mrs. Beaver's and a totalizer cost bound's assumptions in TT-Open-WBO-Inc's order; the bound is a
   move of its own once Polosat is over.
 - **The core move** runs core-guided rounds once where the bound's encoding would be large or the weights unequal.
+- **Before them**, with unequal soft weights, a soft unit whose variable is in one hard clause, there negated, and in
+  no other clause is read back as the soft clause it relaxes (that clause's other literals), so the flip scores the
+  clause itself.
 - **Around them**, CaDiCaL's lucky assignments and an ordered search look for a first model; tries of flips restart
   from the best with growing lengths; an exact fold of good assignments is a third group. With unequal weights the
   bound is a totalizer where weights are small and of varying resolution where they are large.

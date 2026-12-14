@@ -16,7 +16,8 @@
 // The hard clauses are preprocessed once (cd_xor.c: parity constraints by Gaussian elimination; cd_elim.c: units,
 // equivalent literals, variable elimination, subsumption; no variable of a soft clause is eliminated or replaced). The
 // conflict-driven side's variables are the kn left, then the relaxation variables, then the totalizer's; the flip side
-// keeps the original formula.
+// keeps the original formula. Before all of it, where the soft weights are unequal, a soft unit that relaxes a hard
+// clause is read back as that soft clause (lp_relaxations).
 
 #include "loop.c"
 
@@ -48,6 +49,7 @@
 #define LP_ELIM (EL_EQ | EL_BVE | EL_SUB)   // the preprocessing's mode
 #define LP_F_FLIP 1                // flags: the flip side alone after the first model
 #define LP_F_CD 2                  // the conflict-driven side alone
+#define LP_F_ASIS 4                // the soft clauses as given (no relaxation read back as a soft clause)
 
 void (*pfa_maxsat_on_best)(int64_t cost);
 
@@ -669,8 +671,8 @@ static int lp_by_weight(const void *a, const void *b) {   // heavier first, then
 // slices, 11 conflict-driven calls, 12 their models, the flip trajectory's 13 moves to the other side's assignment,
 // 14 tries, 15 starts from a random assignment, 16 own best cost (-1: none), 17 seconds in flip slices, 18 in
 // conflict-driven calls, 19 improvements.
-int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *sw, uint64_t work, double seconds, int64_t target,
-                         uint64_t seed, int flags, uint8_t *best_out, double *trace, long ntrace, double *stats) {
+static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *sw, uint64_t work, double seconds, int64_t target,
+                      uint64_t seed, int flags, uint8_t *best_out, double *trace, long ntrace, double *stats) {
     LP L, *P = &L; memset(P, 0, sizeof L);
     int ns = m - nh;
     P->n = n; P->nh = nh; P->ns = ns; P->off = off; P->lits = lits; P->target = target; P->sw = sw;
@@ -822,5 +824,72 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     free(P->fx); free(P->xo); free(P->kw); free(P->dx); free(P->cx);
     free(P->bx); free(P->x); free(P->pref); free(P->bsat); free(P->xsat); free(P->csat); free(P->osat); free(P->as); free(P->rem);
     free(P->order); free(P->ord); free(P->held); free(P->tmp); free(P->relaxed); free(P->cas);
+    return best;
+}
+
+// The soft clauses given as relaxations: a soft unit u whose variable is in no other soft clause and in one hard
+// clause, there as not u, is that clause's other literals as a soft clause of u's weight (u true only where they
+// hold). rel[s] is the hard clause soft clause s stands for, -1 where none; returns how many. Read at no counted work.
+static int lp_relaxations(int n, int m, int nh, const int32_t *off, const int32_t *lits, int32_t *rel) {
+    uint8_t *cnt = calloc((size_t)n + 1, 1), *used = calloc((size_t)nh + 1, 1);
+    int32_t *hc = malloc(((size_t)n + 1) * sizeof *hc);
+    memset(hc, 0xff, ((size_t)n + 1) * sizeof *hc);
+    for (int c = 0; c < m; c++)
+        for (int32_t q = off[c]; q < off[c + 1]; q++) { int v = lits[q] >> 1; if (cnt[v] < 3) cnt[v]++; if (c < nh) hc[v] = c; }
+    int r = 0;
+    for (int s = 0; s < m - nh; s++) {
+        rel[s] = -1;
+        if (off[nh + s + 1] - off[nh + s] != 1) continue;
+        int32_t u = lits[off[nh + s]], c = hc[u >> 1];
+        if (cnt[u >> 1] != 2 || c >= nh || c < 0 || used[c] || off[c + 1] - off[c] < 2) continue;
+        int k = off[c];
+        while ((lits[k] >> 1) != (u >> 1)) k++;
+        if (lits[k] != (u ^ 1)) continue;
+        rel[s] = c; used[c] = 1; r++;
+    }
+    free(cnt); free(used); free(hc);
+    return r;
+}
+
+// The entry, as lp_run above: with unequal soft weights the relaxations read back first (not with LP_F_ASIS), the
+// variables set after the run; with equal weights lp_run on the formula as given
+int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *sw, uint64_t work, double seconds, int64_t target,
+                         uint64_t seed, int flags, uint8_t *best_out, double *trace, long ntrace, double *stats) {
+    int ns = m - nh, r = 0, weighted = 0;
+    for (int s = 0; sw && s < ns && !weighted; s++) weighted = sw[s] != sw[0];
+    if (!weighted || !nh || (flags & LP_F_ASIS))
+        return lp_run(n, m, nh, off, lits, sw, work, seconds, target, seed, flags, best_out, trace, ntrace, stats);
+    double t0 = seconds > 0 ? wall_now() : 0;
+    int32_t *rel = malloc((size_t)ns * sizeof *rel);
+    r = lp_relaxations(n, m, nh, off, lits, rel);
+    if (r == nh) r = 0;   // every hard clause a relaxation: kept as given, so the hard clauses' search can prove the optimum
+    if (seconds > 0) seconds = fmax(seconds - (wall_now() - t0), 1e-9);   // the scan's time comes out of the deadline
+    if (!r) { free(rel); return lp_run(n, m, nh, off, lits, sw, work, seconds, target, seed, flags, best_out, trace, ntrace, stats); }
+    // the formula with each relaxation's hard clause dropped and its soft unit replaced by the clause's other literals
+    int32_t *noff = malloc(((size_t)m - r + 1) * sizeof *noff), *nlits = malloc((size_t)off[m] * sizeof *nlits);
+    uint8_t *gone = calloc((size_t)nh + 1, 1);
+    for (int s = 0; s < ns; s++) if (rel[s] >= 0) gone[rel[s]] = 1;
+    int c2 = 0; int32_t q2 = 0;
+    noff[0] = 0;
+    for (int c = 0; c < nh; c++) {
+        if (gone[c]) continue;
+        for (int32_t q = off[c]; q < off[c + 1]; q++) nlits[q2++] = lits[q];
+        noff[++c2] = q2;
+    }
+    for (int s = 0; s < ns; s++) {
+        int c = rel[s] >= 0 ? rel[s] : nh + s;
+        int32_t v = lits[off[nh + s]] >> 1;
+        for (int32_t q = off[c]; q < off[c + 1]; q++) if (rel[s] < 0 || (lits[q] >> 1) != v) nlits[q2++] = lits[q];
+        noff[++c2] = q2;
+    }
+    int64_t best = lp_run(n, m - r, nh - r, noff, nlits, sw, work, seconds, target, seed, flags, best_out, trace, ntrace, stats);
+    if (best >= 0)   // each relaxation variable true where its clause holds
+        for (int s = 0; s < ns; s++) {
+            if (rel[s] < 0) continue;
+            int32_t u = lits[off[nh + s]], sat = 0;
+            for (int32_t q = noff[nh - r + s]; q < noff[nh - r + s + 1] && !sat; q++) sat = best_out[nlits[q] >> 1] == !(nlits[q] & 1);
+            best_out[u >> 1] = (uint8_t)(sat ? !(u & 1) : (u & 1));
+        }
+    free(rel); free(noff); free(nlits); free(gone);
     return best;
 }

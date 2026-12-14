@@ -199,7 +199,7 @@ def first_half(rows, n, c, N, seed, target=0, proof=None):
         cost = anneal._lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, int(N), 0.0, kt // unit, r, 0, best, None, 0, st)
     else:
         sw = np.ascontiguousarray(kc, dtype=np.int64)
-        cost = anneal._lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(N), 0.0, kt, r, 0, best,
+        cost = anneal._lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(N), 0.0, kt, r, anneal._LP_F_ASIS, best,
                                             None, 0, st)
     if proof is not None:
         proof.append(bool(st[3]))
@@ -360,14 +360,22 @@ def basics():
         refused += 1
     assert refused >= 3, f"composition: only {refused} cases refused by the gate"
 
-    # SETCOVER_PRESOLVE = 0: setcover() equals maxsat() on the same clauses
+    # SETCOVER_PRESOLVE = 0: setcover() equals maxsat()'s call on the same clauses, read as given (_LP_F_ASIS)
+    def maxsat_asis(hard, soft, weights, num_steps, seed, n):
+        off, lits, w, _ = anneal._clauses(hard + soft, [0] * len(hard) + weights)
+        best, st, sw = np.zeros(n, dtype=np.uint8), np.zeros(20), np.ascontiguousarray(w[len(hard):], dtype=np.int64)
+        rng = int(np.random.default_rng(seed).integers(1, 2**63))
+        anneal._lib.pfa_loop_yield(anneal.LOOP_YIELD)
+        cost = anneal._lib.pfa_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p), num_steps, 0.0, 0, rng,
+                                            anneal._LP_F_ASIS, best, None, 0, st)
+        return int(cost), best
     for t, (m, n, d, wmax) in enumerate([(200, 300, 0.02, 1), (200, 300, 0.02, 9)]):
         rows, A, c = dense(g, m, n, d, wmax)
         with pinned(SETCOVER_PRESOLVE=0, SETCOVER_WSWAP=0):
             got = pfa.setcover(rows, c, num_steps=20_000_000, seed=3 + t, columns=n)
         hard = [[j + 1 for j in sorted(set(r))] for r in rows]
         soft = [[-(j + 1)] for j in range(n)]
-        want = pfa.maxsat(hard, soft, weights=c.tolist(), num_steps=20_000_000, seed=3 + t, variables=n)
+        want = maxsat_asis(hard, soft, c.tolist(), 20_000_000, 3 + t, n)
         assert got[0] == want[0] and np.array_equal(np.asarray(got[1]), np.asarray(want[1][:n]).astype(np.int32)), f"presolve off case {t}"
 
     # unequal costs: the weighted exchange follows the loop from its cover, never above the loop's share alone; cpu_limit kept

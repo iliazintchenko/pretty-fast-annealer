@@ -8397,6 +8397,7 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     return int(cost), best
 
 
+_LP_F_ASIS = 4   # pfa_maxsat_solve's flag: the clauses as given (a column's cost not read as a relaxed row)
 SETCOVER_PRESOLVE = 1   # exact presolve before the search (mandatory columns, dominated rows, columns dominated by cost, and
                         # set folding as in setcoveringsolver); 0 hands the whole instance to the search
 SETCOVER_PRESOLVE_SHARE = 0.5   # the presolve's work at most this share of num_steps or SETCOVER_PRESOLVE_LEAST, the larger
@@ -8599,7 +8600,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         else:
             sw = np.ascontiguousarray(kc, dtype=np.int64)
             _lib.pfa_loop_yield(LOOP_YIELD)
-            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), ns, sec, kt, rng, 0, best, None, 0, st)
+            cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), ns, sec, kt, rng, _LP_F_ASIS, best, None, 0, st)
         if cost < 0 and not swap and not wswap:   # the loop found no cover: the exchange from its greedy start, under the deadline
             swap, wswap = bool(np.all(kc == unit)), not np.all(kc == unit)
         if wswap and not st[3] and not (kt > 0 and 0 <= cost <= kt):   # unless the loop proved optimality or met target
