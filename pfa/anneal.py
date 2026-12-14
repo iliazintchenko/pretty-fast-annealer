@@ -2631,6 +2631,8 @@ LABEL_BIG = 1250000   # from this many variables no cycle ends in chains or kick
 # pass of its queue, the finest queues start in index order, the split reads one value at a time and its queue makes
 # one pass, and the coarse level reads rows as columns
 LABEL_WIDE = 32000000
+LABEL_COARSE_PASSES = 2   # on such a level a lane's first cycle caps the first coarse level's first queue at this many
+LABEL_COARSE_SHARE = 0.25   # passes where that level holds at least this share of the variables (the split merged little)
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
 LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
@@ -2919,7 +2921,8 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     the levels' end; then level by level the state projected and moved again. On a wide level (_Labels.wide: where
     a level's moves are bound by their random reads) the finest level's queues make their first pass in index
     order (the memory's), and with first (x a lane's first state) its first queue is that one pass after a sweep in
-    index order, each variable to its lowest value.
+    index order, each variable to its lowest value, and the first coarse level's first queue, where that level holds
+    LABEL_COARSE_SHARE of the variables or more, at most LABEL_COARSE_PASSES passes.
     With the chains, unless the end is past or the level has at least LABEL_BIG variables, the cycle ends in kicks
     (with one factor, kicks and evolve steps, _Labels.tail), until they took as many steps as the cycle before them
     (held: x is from the lane holding the run's best; on past that while their last slice fell and they fall faster per
@@ -2933,8 +2936,9 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
             steps += p.move(x, rng, sweeps, LABEL_FROM, LABEL_TO)
         elif first and p is top and ordered is not None:
             steps += p.move(x, rng, 1, np.inf, np.inf)
-        steps += p.move(x, rng, 0, cap=top.n if first and p is top and ordered is not None else 0,
-                        runs=ordered if p is top else None)
+        cap = 0 if not first or ordered is None else top.n if p is top else \
+            LABEL_COARSE_PASSES * p.n if p is levels[1] and p.n >= LABEL_COARSE_SHARE * top.n else 0
+        steps += p.move(x, rng, 0, cap=cap, runs=ordered if p is top else None)
         if p.late():
             break
         t = time.process_time()
