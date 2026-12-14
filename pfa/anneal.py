@@ -240,6 +240,10 @@ _lib.pfa_tour_alpha.restype = ctypes.c_double
 # the same on a sparse graph, for many cities
 _lib.pfa_tour_alpha_sparse.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int]
 _lib.pfa_tour_alpha_sparse.restype = ctypes.c_double
+# the candidates of given penalties: n, x, y, rounding, K, the candidates out, the penalties (in, and the best
+# out), the Polyak steps from them, their first multiplier; returns the bound
+_lib.pfa_tour_alpha_given.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double]
+_lib.pfa_tour_alpha_given.restype = ctypes.c_double
 # n, x, y, rounding, K, the candidates (n x K), the tour (city at each position, in and out), the exchanges' depth,
 # the number of chains run (added to); returns the length
 _lib.pfa_tour_descent.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_int,
@@ -4514,6 +4518,12 @@ ATSP_REGION = 100     # > 0: a third move, a region of the best re-solved by ats
                       # min(this, n / 3) cities nearest a random one, each stretch of the tour between them one node (entered at
                       # its first city, left at its last), the new order spliced back when shorter
 ATSP_REGION_STEPS = 10000   # the region's budget in chains, charged as as many chains
+ATSP_SUBPI_STEPS = 30     # the region's sub-instance takes its candidates off the run's penalties (a stretch's
+                          # entry that of its first city, its exit that of its last), warmed by this many Polyak steps
+ATSP_SUBPI_LAMBDA = 0.5   # their first step's multiplier, halved after 5 steps without a rise of the bound
+ATSP_RUNS = 4             # above ATSP_SCHEDULE cities, independent runs on the same candidates when the CPU left
+ATSP_RUN_DESCENTS = 1800  # after the first walk and descent holds this many of them: that CPU split equally, each
+                          # run's best folded into the runs'
 ATSP_SCHEDULE = 400   # atsp() up to this many cities: the candidates' ascent by a step schedule (alpha.c: about 5n trees of
                       # O(n^2) each), not by the bound's gap, and ATSP_SCHEDULE_K candidates a city (one is its twin)
 ATSP_SCHEDULE_K = 8
@@ -4564,19 +4574,23 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     on the n cities, ATSP_OR3 kicks of an iterated local search from the best (double bridge, then the
     orientation-preserving 3-opt: two adjacent segments swapped, priced in O(1) on the matrix, never reversed), its
     counted work charged as chains at ATSP_OR3_WORK a chain, and a region move (ATSP_REGION): the cities nearest a
-    random one and the tour's stretches between them as a small instance. The three run in the loop's lanes: a new
-    lane, opened when the newest stalls, works from a best of its own (its first restart an unbiased walk), and each
-    new best of a lane is folded into the run's. num_steps is the budget in chains; cpu_limit > 0 also ends the run
-    after the move that passes that many seconds of process CPU. Returns the order of the cities (int64), each
+    random one and the tour's stretches between them as a small instance, its candidates read off the run's penalties
+    (ATSP_SUBPI_STEPS warm steps). The three run in the loop's lanes: a new lane, opened when the newest stalls, works
+    from a best of its own (its first restart an unbiased walk), and each new best of a lane is folded into the run's.
+    Above ATSP_SCHEDULE cities, when the CPU left after the first descent holds ATSP_RUN_DESCENTS of them, ATSP_RUNS
+    independent runs share the candidates and the rest of the CPU equally (LKH's runs, an import), each run's best
+    folded into the runs'. num_steps is the budget in chains; cpu_limit > 0 also ends the run after the move that
+    passes that many seconds of process CPU. Returns the order of the cities (int64), each
     followed by the next.
     """
     return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE)
 
 
-def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
+def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None):
     """atsp()'s search; region: the region move's size (0: off); schedule: up to this many cities the candidates' ascent
     by a step schedule and ATSP_SCHEDULE_K of them, above it by the schedule over the twin pairs (0: never, the gap's);
-    t0: the process CPU cpu_limit counts from (None: the call's)."""
+    t0: the process CPU cpu_limit counts from (None: the call's); pi: the transform's penalties (entries, then exits),
+    given: with schedule 0 on an asymmetric matrix, the candidates read off them (ATSP_SUBPI_STEPS warm steps)."""
     t0 = time.process_time() if t0 is None else t0
     C = np.array(matrix, dtype=np.float64)
     n = len(C)
@@ -4608,6 +4622,8 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
     elif schedule:
         problem = _Tour(D, 4, CANDIDATES, 1 if sym else 2, 0 if sym else n,
                         t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
+    elif pi is not None and not sym:
+        problem = _Tour(D, 4, CANDIDATES, pi=pi)
     else:
         problem = _Tour(D, 4, CANDIDATES, 0, 0, t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
     problem.stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
@@ -4644,20 +4660,20 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
         if m < 8:
             return energy, best, steps
         old = float(S[np.arange(m), (np.arange(m) + 1) % m].sum())
+        given = np.concatenate([pe[first], px[last]])   # a stretch's entry that of its first city, exit of its last
         outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
         _lib.pfa_cap(-1, 0)   # charged as steps, which fit: the region's own run ends at its own budget
         try:
-            q = _atsp(S, steps, int(rng.integers(2**31)), 0.0, 0, 0)
+            q = _atsp(S, steps, int(rng.integers(2**31)), 0.0, 0, 0, pi=given)
         finally:
             _lib.pfa_cap(*outer)
         new = float(S[q, np.roll(q, -1)].sum())
         if new >= old - 1e-9:
             return energy, best, steps
         return energy - old + new, lift(np.concatenate([nodes[i] for i in q])), steps
+    pe, px = (problem.pi, problem.pi) if sym else (problem.pi[:n], problem.pi[n:])
     fs = [or3] + ([near] if region and n // 3 >= 20 else [])
     rng = np.random.default_rng(seed)
-    best = problem.walk(rng)
-    energy, spent = problem.descend(best)
 
     def restart(energy, best, rng):   # a walk biased to the lane's best (its first: unbiased), descended and folded in
         t = problem.walk(rng, best)
@@ -4678,8 +4694,22 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
             return _Move(g, own=lambda: own["e"], rest=f is near)
         return [go(restart)] + [go(f) for f in fs]
 
-    t = _drive((energy, best, spent), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1]
-    return order(t).astype(np.int64)
+    t1, top, runs, r = time.process_time(), None, 1, 0
+    while r < runs:   # independent runs on the same candidates, each run's best folded into the runs' best
+        best = problem.walk(rng)
+        energy, spent = problem.descend(best)
+        if r == 0 and cpu_limit > 0 and n > ATSP_SCHEDULE and schedule and ATSP_RUNS > 1:
+            d = time.process_time() - t1   # the first walk and descent: the run's unit of CPU
+            if t0 + cpu_limit - time.process_time() >= ATSP_RUN_DESCENTS * d:
+                runs = ATSP_RUNS
+        stop = t1 + (r + 1) * (t0 + cpu_limit - t1) / runs
+        if runs > 1:
+            problem.stop = stop
+        end = (lambda: time.process_time() >= stop) if cpu_limit > 0 else _end(0, t0)
+        energy, best = _drive((energy, best, spent), lane(0), num_steps // runs, rng, end=end, lanes=lane)   # num_steps shared
+        top = (energy, best) if top is None else problem.fold(top[0], top[1], energy, best, rng)
+        r += 1
+    return order(top[1]).astype(np.int64)
 
 
 SOP_KICKS = 2000  # sop()'s kicks per pull of its iterated segment-swap descent
@@ -5198,10 +5228,11 @@ class _Tour:
     """A tour problem: the coordinates, the candidates, the kernel's calls. Tours are the city at each position."""
     stop = 0.0   # the descents' process-CPU deadline (pfa_tour_deadline); 0: none
 
-    def __init__(self, points, round_mode, K=CANDIDATES, schedule=0, pairs=0, end=0.0):   # round_mode 4: points is the
+    def __init__(self, points, round_mode, K=CANDIDATES, schedule=0, pairs=0, end=0.0, pi=None):   # round_mode 4: points is the
         # n x n distance matrix; schedule 1: the dense ascent's steps by a schedule, not by the bound's gap; 2: the same
         # on the asymmetric transform's graph; end > 0: the ascent ended at that process CPU; pairs > 0: city i and
-        # i + pairs are twins, each walk going from one to the other
+        # i + pairs are twins, each walk going from one to the other; pi: given penalties, the candidates read off them
+        # without an ascent
         self.n = n = len(points)
         self.K = K
         self.pairs = pairs
@@ -5215,7 +5246,10 @@ class _Tour:
         if sparse:
             self.K += TOUR_QUADRANT
         self.nn, self.pi = np.empty(n * self.K, dtype=np.int32), np.empty(n)
-        if sparse:   # returns the Held-Karp bound, not used
+        if pi is not None:
+            self.pi[:] = pi
+            _lib.pfa_tour_alpha_given(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, ATSP_SUBPI_STEPS, ATSP_SUBPI_LAMBDA)
+        elif sparse:   # returns the Held-Karp bound, not used
             _lib.pfa_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, TOUR_QUADRANT)
         else:
             _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, schedule, end)

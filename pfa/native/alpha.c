@@ -181,6 +181,9 @@ static double alpha_tree_pairs(int n, const double *x, const double *pi, int *pa
     return L + (float)x[j1] + pi[s] + pi[j1] + (float)x[j2] + pi[s] + pi[j2];
 }
 
+static void alpha_candidates(int n, const double *x, const double *y, int round_mode, int K, int *nn_out,
+                             const double *pi_best, const int *parent, const double *key, float *B);
+
 double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out,
                       int schedule, double end) {
     double *pi = calloc(n, sizeof(double)), *pi_best = calloc(n, sizeof(double)), *vprev = calloc(n, sizeof(double));
@@ -264,6 +267,59 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     ALPHA_TREE(pi_best);
 #undef ALPHA_TREE
     alpha_pairs_free(&A);
+    alpha_candidates(n, x, y, round_mode, K, nn_out, pi_best, parent, key, B);
+    memcpy(pi_out, pi_best, sizeof(double) * n);
+    free(pi); free(pi_best);
+    free(vprev); free(key); free(parent); free(order); free(deg); free(in); free(B); alpha_rest_free(&rest);
+    return Wbest;
+}
+
+// The candidates of the given penalties pi: up to steps Polyak steps from them (the bound's gap to the nearest-neighbour
+// tour, lambda from lambda0, halved after 5 steps without a rise; 0: none), then one minimum 1-tree on the best and
+// its K alpha-nearest a city, as pfa_tour_alpha's; pi gets the best penalties; returns their bound
+double pfa_tour_alpha_given(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi,
+                            int steps, double lambda0) {
+    double *key = malloc(sizeof(double) * n), *cur = malloc(sizeof(double) * n), *vprev = calloc(n, sizeof(double));
+    int *parent = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
+    float *B = malloc(sizeof(float) * n);
+    AlphaRest rest = alpha_rest_new(n);
+    double Wbest = -INFINITY;
+    if (steps > 0) {
+        unsigned char *in = calloc(n, 1);
+        double UB = 0.0, lambda = lambda0;
+        int u = 0, noimp = 0; in[0] = 1;
+        for (int it = 1; it < n; it++) {
+            int v = -1;
+            for (int j = 0; j < n; j++) if (!in[j] && (v < 0 || ALPHA_D(u, j) < ALPHA_D(u, v))) v = j;
+            UB += ALPHA_D(u, v); in[v] = 1; u = v;
+        }
+        UB += ALPHA_D(u, 0);
+        free(in);
+        memcpy(cur, pi, sizeof(double) * n);
+        for (int it = 0; it < steps; it++) {
+            double L = alpha_tree(n, x, y, round_mode, cur, 0, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
+            for (int i = 0; i < n; i++) { sum += cur[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
+            const double W = L - 2.0 * sum;
+            if (W > Wbest) { Wbest = W; memcpy(pi, cur, sizeof(double) * n); noimp = 0; }
+            else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; }
+            if (norm == 0.0 || UB <= W) break;
+            const double t = lambda * (UB - W) / norm;
+            for (int i = 0; i < n; i++) { double v = deg[i] - 2; cur[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
+        }
+    }
+    double sum = 0.0;
+    const double L = alpha_tree(n, x, y, round_mode, pi, 0, parent, order, key, deg, &rest);
+    for (int i = 0; i < n; i++) sum += pi[i];
+    alpha_candidates(n, x, y, round_mode, K, nn_out, pi, parent, key, B);
+    free(key); free(cur); free(vprev); free(parent); free(order); free(deg); free(B); alpha_rest_free(&rest);
+    return L - 2.0 * sum;
+}
+
+// the K candidates a city of least alpha (ties by length) under the 1-tree (parent, key) of penalties pi_best, rooted
+// as alpha_tree's with s = 0; B: scratch of n
+static void alpha_candidates(int n, const double *x, const double *y, int round_mode, int K, int *nn_out,
+                             const double *pi_best, const int *parent, const double *key, float *B) {
+    const int s = 0;
     // the tree's children (cs, ct), for the walks below; a tree edge's length is its child's key, as a float
     int *cs = calloc(n + 1, sizeof(int)), *ct = malloc(sizeof(int) * n), *stk = malloc(sizeof(int) * n);
     int *from = malloc(sizeof(int) * n);
@@ -299,11 +355,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
             ba[q] = a; bd[q] = d; bj[q] = j;
         }
     }
-    memcpy(pi_out, pi_best, sizeof(double) * n);
-    free(cs); free(ct); free(stk); free(from); free(pi); free(pi_best);
-    free(vprev); free(key); free(parent); free(order); free(deg); free(in); free(B); alpha_rest_free(&rest);
-    free(ba); free(bd);
-    return Wbest;
+    free(cs); free(ct); free(stk); free(from); free(ba); free(bd);
 }
 
 // The same ascent on a sparse graph, for many cities: each city's ALPHA_NEAR nearest and ALPHA_QUAD nearest in each
