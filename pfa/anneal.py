@@ -210,6 +210,8 @@ _lib.pfa_pair_augment.restype = None
 _lib.pfa_pair_near.argtypes = [ctypes.c_int, _i64, _i32, ctypes.c_int64, _i64, _i64, _i32, ctypes.c_int,
                                ctypes.c_int]
 _lib.pfa_pair_near.restype = None
+_lib.pfa_pair_support.argtypes = [ctypes.c_int, _i64, _i32, _u8]   # n, row starts, columns, the flags out
+_lib.pfa_pair_support.restype = None
 # a fragment move's take (pairing.c): row starts, columns, couplings, x, y (in place), a, b, size, the front's count,
 # variables and gains, scratch (n doubles); returns the number taken
 _lib.pfa_mend_take.argtypes = [_i64, _i32, _f64, _i32, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64,
@@ -3125,6 +3127,9 @@ LEVEL_CAP = 150     # under LEVEL_DENSE couplings a variable at more than two va
 LEVEL_SKIP = 0.1    # dense, more than two values held: a first cycle whose bisected coarsest ends over this share above the scan's refines the scan's state and later cycles skip the bisection (_levels); 0: not
 LEVEL_SKIP_UNDER = 75     # LEVEL_SKIP only where the first cycle's scan had under this many steps a coarsest variable
 LEVEL_SKIP_SHARE = 0.33   # the coarsest level's share of a cycle's budget once LEVEL_SKIP has held
+LEVEL_PLANT = 0.1    # where the couplings in a triangle form two parts of this share of the variables or more (_planted), the cycles' pairing breaks weak pairs and pairs by two-hop attraction (_two_hop); 0: never
+LEVEL_WEAK = 0.75    # a weak pair, and a two-hop link's floor: under this share of the strongest attraction (_two_hop)
+LEVEL_PATH = 0.5     # with _two_hop the augmenting paths take couplings of at least this share of the strongest
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -3175,14 +3180,16 @@ def _cut_table(table):
     return q > 1 and np.all(off == off[0]) and np.all(np.diag(table) == table[0, 0]) and off[0] > table[0, 0]
 
 
-def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False, rate=False):
+def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False, rate=False, weak=False):
     """Every variable paired with one other but for len(odd) singles: first each variable, in random order, with
     the free neighbour it attracts most (coupling times bar, ties at random; greedy: each two free variables in the
     order of their attraction, the most first, a global greedy matching); then each free one by an augmenting
     path of attracting couplings, at most LEVEL_DEPTH exchanges long, each pair on it giving up its member to the
     variable before it; then with the nearest free variable over any coupling; then the rest at random (apart: those
     with couplings among themselves, those without among themselves). rate: the attraction divided by the two
-    variables' coupling weights less their own coupling (inner/outer). The singles
+    variables' coupling weights less their own coupling (inner/outer). weak: between the first two stages the weak
+    pairs are broken and the free variables paired by two-hop attraction, and the augmenting paths take strong
+    couplings alone (_two_hop). The singles
     are the free variables of least weight. With x, a state, only variables at the same value in x are paired, and
     the single for value v is at v in x. Returns (pairs, an m x 2 array; singles, in the order of odd)."""
     row, col, data = _entries(A)
@@ -3203,6 +3210,8 @@ def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False, rat
                              np.ascontiguousarray(col[up], dtype=np.int64), mate)
     else:
         _lib.pfa_pair_attract(n, ptr, cols, key, rng.permutation(n).astype(np.int64), mate)
+    if weak:
+        key = _two_hop(n, row, ptr, cols, key, mate)
     first = np.count_nonzero(mate >= 0) // 2
     order = rng.permutation(np.flatnonzero(mate < 0)).astype(np.int64)   # augmenting paths over attracting couplings
     _lib.pfa_pair_augment(n, ptr, cols, key, len(order), order, mate, LEVEL_DEPTH)
@@ -3237,8 +3246,56 @@ def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False, rat
     return np.stack([a, mate[a]], axis=1), np.array([singles[v] for v in odd.tolist()], dtype=np.int64)
 
 
-def _coarse(problem, rng, x=None, greedy=False, apart=False, rate=False):
-    """The problem with each pair of _pairing() (with x: pairs at the same value in x; greedy: its global greedy stage; rate: its inner/outer attraction) one variable at the pair's
+def _two_hop(n, row, ptr, cols, key, mate):
+    """The attraction stage's weak pairs broken and the free variables paired by two-hop attraction, as KaHIP's GPA
+    matching leaves single a vertex it cannot pair strongly (import, kaffpa strong): a pair is weak when its attraction
+    is under LEVEL_WEAK times its members' strongest (the larger); two free variables with couplings attract by the
+    sum over their common neighbours of the product of the two attractions, each over a coupling of at least
+    LEVEL_WEAK times its free variable's strongest, the most first (a global greedy matching). mate in place. Returns
+    the attraction the augmenting paths go on: the couplings of at least LEVEL_PATH times the larger strongest of
+    their two variables."""
+    from scipy.sparse import csr_matrix
+    most = np.zeros(n)
+    np.maximum.at(most, row, key)
+    own = np.zeros(n)
+    at = mate[row] == cols
+    own[row[at]] = key[at]
+    u = np.flatnonzero(mate > np.arange(n))
+    broken = u[own[u] < LEVEL_WEAK * np.maximum(most[u], most[mate[u]])]
+    mate[mate[broken]] = -1
+    mate[broken] = -1
+    free = np.flatnonzero((mate < 0) & (most > 0))
+    S = csr_matrix((np.where(key >= LEVEL_WEAK * most[row], key, 0.0), cols.copy(), ptr.copy()), shape=(n, n))[free]
+    H = (S @ S.T).tocoo()
+    up = (H.row < H.col) & (H.data > 0)
+    r, c, d = H.row[up], H.col[up], H.data[up]
+    o = np.argsort(-d, kind="stable")
+    _lib.pfa_pair_greedy(len(o), np.ascontiguousarray(free[r[o]], dtype=np.int64),
+                         np.ascontiguousarray(free[c[o]], dtype=np.int64), mate)
+    return np.ascontiguousarray(np.where(key >= LEVEL_PATH * np.maximum(most[row], most[cols]), key, 0.0))
+
+
+def _planted(problem):
+    """Whether the couplings that lie in a triangle (their two variables share a neighbour) fall into two or more
+    parts of LEVEL_PLANT of the variables or more each: large blocks joined only by couplings in no triangle (two
+    meshes through a separator's vertices, graphs joined by random couplings), which a pairing over weak couplings
+    merges."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+    A = csr_matrix(problem.A)
+    n = problem.n
+    flag = np.zeros(A.nnz, dtype=np.uint8)
+    _lib.pfa_pair_support(n, np.ascontiguousarray(A.indptr, dtype=np.int64),
+                          np.ascontiguousarray(A.indices, dtype=np.int32), flag)
+    S = csr_matrix((flag, A.indices.copy(), A.indptr.copy()), shape=(n, n))
+    S.eliminate_zeros()
+    _, lab = connected_components(S, directed=False)
+    size = np.sort(np.bincount(lab))
+    return len(size) > 1 and size[-2] >= LEVEL_PLANT * n
+
+
+def _coarse(problem, rng, x=None, greedy=False, apart=False, rate=False, weak=False):
+    """The problem with each pair of _pairing() (with x: pairs at the same value in x; greedy: its global greedy stage; rate: its inner/outer attraction; weak: its two-hop stage) one variable at the pair's
     value, and the singles fixed: one at each value of odd count. Its couplings are the sums over the pairs' members; a pair's own coupling and its couplings
     to the singles go into its fields, so a coarse state's energy is that of the state it projects to, up to a
     constant. Returns (the coarse problem, pairs, singles, their values)."""
@@ -3246,7 +3303,7 @@ def _coarse(problem, rng, x=None, greedy=False, apart=False, rate=False):
     odd = np.flatnonzero(problem.counts % 2)
     off = ~np.eye(q, dtype=bool)
     bar = float(problem.kappa[off].mean()) if q > 1 else 0.0   # attraction of a pair: coupling times the mean exchange table
-    pairs, singles = _pairing(A, n, bar, problem.weight, odd, rng, x, greedy, apart, rate)
+    pairs, singles = _pairing(A, n, bar, problem.weight, odd, rng, x, greedy, apart, rate, weak)
     a, b = pairs[:, 0], pairs[:, 1]
     Ac = _sub(A, a, a) + _sub(A, a, b) + _sub(A, b, a) + _sub(A, b, b)
     inner = np.asarray(A[a, b]).ravel()
@@ -3317,7 +3374,9 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     budget is at most LEVEL_CAP steps a variable of it (the refinements share the rest); at LEVEL_DENSE or more, when
     the first cycle's scan had under LEVEL_SKIP_UNDER steps a coarsest variable and its bisected coarsest ends over
     LEVEL_SKIP above the scan's, the scan's state is refined (_refine) up to LEVEL_SKIP_SHARE of the cycle, and every
-    later cycle's coarsest is the scan's alone on that share. Each cycle's state is folded into the best. With regions, on a problem of more than two values held and
+    later cycle's coarsest is the scan's alone on that share. With regions, where the couplings in a triangle form
+    large parts (_planted), every pairing breaks its weak pairs and pairs by two-hop attraction (_two_hop). Each
+    cycle's state is folded into the best. With regions, on a problem of more than two values held and
     under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best (LEVEL_VEE): the pairing only
     within the best's values, the coarsest refined (_refine) from the best's projection; the others are fresh. With
     regions, the cycles take all but REGION_SHARE of the budget and the best is then lowered by regions solved on their
@@ -3354,6 +3413,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     sized = not (LEVEL_FEW and until and dense and held == 2)   # the cycles' length settled
     capped = bool(LEVEL_CAP) and top and held > 2 and not dense
     skip, skipped = bool(LEVEL_SKIP) and dense and held > 2, False   # the first cycle may settle that later ones skip the bisection
+    planted = bool(LEVEL_PLANT) and top and _planted(problem)
     for done in range(cycles):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
@@ -3368,7 +3428,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
             x = np.concatenate((best, np.repeat(np.arange(problem.q), more))).astype(np.int32)
         while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor and not (end and end()):
             coarse, pairs, singles, values = _coarse(levels[-1], rng, x=x, greedy=greedy, apart=f > 0,
-                                                     rate=rated and len(levels) == 1)
+                                                     rate=rated and len(levels) == 1, weak=planted)
             levels.append(coarse)
             maps.append((pairs, singles, values))
             if vee:

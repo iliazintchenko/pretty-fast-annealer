@@ -113,7 +113,10 @@ Spins, and budgets at or above the gate, run as without it. `pfa.anneal.RUN_FIT 
 strongly coupled variables level by level (with more than two parts and `LEVEL_GREEDY` or more variables a part, by a
 global greedy matching, the most strongly coupled pairs first; on graphs of `LEVEL_DENSE` or more couplings a variable
 in more than two parts the first level rates a pair's coupling over the two variables' coupling weights less it,
-kaffpa's inner/outer, `LEVEL_RATE`) down to a coarsest that, on graphs that dense, grows with the part count
+kaffpa's inner/outer, `LEVEL_RATE`; where the couplings in a triangle form two parts of `LEVEL_PLANT` of the
+variables or more, pairs under `LEVEL_WEAK` of the strongest are broken and re-paired by two-hop attraction over
+strong couplings, as kaffpa's matching leaves single what it cannot pair strongly; then the augmenting paths take
+strong couplings) down to a coarsest that, on graphs that dense, grows with the part count
 (`LEVEL_GROW`: a value holds `LEVEL_MIN` times the root of half the count), solves it with its own scan and restarts
 (or by `hypart()`'s recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower; in two parts
 on `LEVEL_BIG` variables or more by that alone, so the cycles cost less and more of them run; in two parts on graphs

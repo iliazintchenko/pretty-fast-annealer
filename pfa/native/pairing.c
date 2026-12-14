@@ -92,6 +92,26 @@ void pfa_pair_near(int n, const int64_t *ptr, const int *col, int64_t m, const i
     free(seen); free(front); free(next);
 }
 
+// flag[e] = 1 where coupling e's two variables share a neighbour (the coupling lies in a triangle), read once a
+// coupling: in the row of the variable of more couplings (the larger index on ties); the other entry and the
+// couplings in no triangle 0. Each coupling scans the shorter row.
+void pfa_pair_support(int n, const int64_t *ptr, const int *col, uint8_t *flag) {
+    int64_t *mark = malloc(n * sizeof(int64_t));
+    for (int i = 0; i < n; i++) mark[i] = -1;
+    for (int64_t u = 0; u < n; u++) {
+        const int64_t du = ptr[u + 1] - ptr[u];
+        for (int64_t e = ptr[u]; e < ptr[u + 1]; e++) mark[col[e]] = u;
+        for (int64_t e = ptr[u]; e < ptr[u + 1]; e++) {
+            const int64_t v = col[e], dv = ptr[v + 1] - ptr[v];
+            flag[e] = 0;
+            if (dv > du || (dv == du && v > u)) continue;
+            for (int64_t f = ptr[v]; f < ptr[v + 1]; f++)
+                if (col[f] != u && col[f] != v && mark[col[f]] == u) { flag[e] = 1; break; }
+        }
+    }
+    free(mark);
+}
+
 // numpy's sum of a[0 .. n) bit for bit (add.reduce of a contiguous double array: 0 plus a pairwise sum, its blocks
 // of at most 128 summed by 8 accumulators)
 static double np_pairwise(const double *a, int64_t n) {
