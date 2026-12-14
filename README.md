@@ -145,26 +145,27 @@ dense term is held as running sums, never as a matrix: modularity's null model i
 soft-balanced cuts are other cases; with `q` above n any move may open an empty label, which is correlation clustering
 (minimum-cost multicut) with signed couplings and no factors. Solved by levels (clusters within a value coarsened, an
 import of Leiden's refinement idea; the clusters drawn by a one-sweep anneal, `LABEL_SPLIT_SWEEPS`, so each cycle's
-coarse levels move different pieces), the coarse level annealed, and lanes. With no factors (or `cluster_edit()`'s
-one) each cycle ends in pair chains and kicks repaired at zero temperature, `LABEL_KICKS` a variable at most as many
-steps as the cycle's own; a run cut by `cpu_limit` spends the time a cycle would overrun on kicks of the best. From
-`LABEL_BIG` variables only the run's end has kicks (more cycles pay there) and the run's second cycle is forecast at
-`LABEL_FIT` of its first's CPU (the first, from singletons, is longer); below the wide rule, with `LABEL_LONE`
-couplings a variable or more, a cycle after a lane's first splits its coarse levels by Leiden's refinement itself (an
-import: a variable joins a cluster only while alone, smaller pieces for the levels above to move between values), and
-one after a cycle that did not lower the lane's best its finest level too; from twice as many or `LABEL_WIDE`
-couplings, where random reads bound every pass, a lane's first queue is one pass after a sweep in index order (from
-singletons, done again with the factor term `LABEL_RES` times heavier where it leaves a value `LABEL_SNOW` of the
-factor's mass: no snowball; on its first coarse level, if a quarter of the variables or more, `LABEL_COARSE_PASSES`
-passes at most), the finest queues start in index order, the split renumbers the variables by value and moves each
-value's in turn (the same moves in law, as no coupling joins two values, read in cache) with one pass of its queue,
-and the coarse level reads rows as columns. With `cluster_edit()`'s factor each lane starts from a plateau walk
-(sweeps in index order to each variable's best value, ties drawn at random, while a chunk of `LABEL_PLATEAU` lowers
-the energy, `LABEL_PLATEAU_MAX` sweeps at most), later cycles anneal the finest level too, and the kicks' time is
-shared by slices of `LABEL_TAIL_SLICE` seconds with evolve steps, each slice to the move that fell faster per second:
-a mutation of a share of the whole state (variables to new values, to a neighbour's, or a value split; KaPoCE's
-evolutionary step, an import) then a plateau walk of at most `LABEL_EVOLVE_SWEEPS` sweeps, cut once it cannot reach
-the state it started from, kept when not higher.
+coarse levels move different pieces), the coarse level annealed (the finest where none forms above it, as on a palette
+of repulsive couplings; with every value held a move also tries one held by no neighbour), and lanes. With no factors
+(or `cluster_edit()`'s one) each cycle ends in pair chains and kicks repaired at zero temperature, `LABEL_KICKS` a
+variable at most as many steps as the cycle's own; a run cut by `cpu_limit` spends the time a cycle would overrun on
+kicks of the best. From `LABEL_BIG` variables only the run's end has kicks (more cycles pay there) and the run's
+second cycle is forecast at `LABEL_FIT` of its first's CPU (the first, from singletons, is longer); below the wide
+rule, with `LABEL_LONE` couplings a variable or more, a cycle after a lane's first splits its coarse levels by
+Leiden's refinement itself (an import: a variable joins a cluster only while alone, smaller pieces for the levels
+above to move between values), and one after a cycle that did not lower the lane's best its finest level too; from
+twice as many or `LABEL_WIDE` couplings, where random reads bound every pass, a lane's first queue is one pass after a
+sweep in index order (from singletons, done again with the factor term `LABEL_RES` times heavier where it leaves a
+value `LABEL_SNOW` of the factor's mass: no snowball; on its first coarse level, if a quarter of the variables or
+more, `LABEL_COARSE_PASSES` passes at most), the finest queues start in index order, the split renumbers the variables
+by value and moves each value's in turn (the same moves in law, as no coupling joins two values, read in cache) with
+one pass of its queue, and the coarse level reads rows as columns. With `cluster_edit()`'s factor each lane starts
+from a plateau walk (sweeps in index order to each variable's best value, ties drawn at random, while a chunk of
+`LABEL_PLATEAU` lowers the energy, `LABEL_PLATEAU_MAX` sweeps at most), later cycles anneal the finest level too, and
+the kicks' time is shared by slices of `LABEL_TAIL_SLICE` seconds with evolve steps, each slice to the move that fell
+faster per second: a mutation of a share of the whole state (variables to new values, to a neighbour's, or a value
+split; KaPoCE's evolutionary step, an import) then a plateau walk of at most `LABEL_EVOLVE_SWEEPS` sweeps, cut once it
+cannot reach the state it started from, kept when not higher.
 
 **Restarts.** The first anneal is the scan. Each later one melts the best state in one slice from β = 0 to the hot
 edge of the range and anneals on the schedule. A restart costs what the scan cost; the rest of the budget buys their
@@ -331,7 +332,12 @@ use it too.
 rank-1 update and D Taillard's update, applied in the next selection pass. `sparse_swap.c` factors the weights of
 uncoupled pairs into per-value classes and draws from trees of sums, a step re-weighing only the leaves whose value
 changed (a variable that did not move reads only its pairs at different values); `run()` takes it where its fitted
-cost model says it is cheaper.
+cost model says it is cheaper. On dense couplings with few values (a variable coupled to `SWAP_SEP_DENSE` of the
+others) the separable draw in `swap.c` keeps no D: it draws a block of two values and one variable of each by their
+single-move weights, and keeps the pair with probability exp(−β (A_rs κ − m)), m the least A κ, so a kept pair has
+its exact weight; after 64 refused draws it enumerates the pairs that can reach e^−46 of the heaviest drawn. A step is
+O(n h) for h values held, not O(pairs): on maximum diversity (n 3000) 19-90 µs against 865; `run()` takes it where
+the model makes it `SWAP_SEP` times cheaper.
 
 ### Tours
 
@@ -620,7 +626,9 @@ returns the lowest state found: ±1 spins (int8), or with `sizes`, `counts` or `
   begins past it, read between the moves' calls; with `counts` read after each restart, and within the exchanges' cold
   move after about every 2^25 entries it reads (2^26 at most); by levels a cycle begins only while one more fits the
   cycles' share of the time, the regions' solves are cut to the time left, and the coarsest's solve, a level's anneal,
-  fragment moves and flows and a slice of the sparse exchange walk stop at the limit).
+  fragment moves and flows and a slice of the sparse exchange walk stop at the limit; with `counts` off the cold move
+  and the levels, a limit that buys fewer steps than a full scan at the kernel's modelled step cost makes those steps
+  the budget, so the scan and restarts fit the time).
 
 `pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the
 variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(x, groups)` converts back.

@@ -4,7 +4,8 @@
 //   huge.c                 large arrays on huge pages (Linux); first, so the kernels' malloc/calloc/realloc use it
 //   spin.c                 spins: pfa_anneal_spin()
 //   categorical.c          categorical variables: pfa_anneal_categorical(), pfa_from_one_hot()
-//   swap.c                 variables that exchange values, a fixed count per value: pfa_anneal_swap()
+//   swap.c                 variables that exchange values, a fixed count per value: pfa_anneal_swap(), and by
+//                          a separable draw for dense couplings, pfa_anneal_swap_sep()
 //   sums.c                 the tree of sums the sparse kernels draw from
 //   sparse_spin.c          spins, sparse couplings: pfa_anneal_sparse_spin()
 //   sparse_categorical.c   categorical variables, sparse couplings: pfa_anneal_sparse_categorical()

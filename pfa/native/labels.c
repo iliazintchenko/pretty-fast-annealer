@@ -4,7 +4,8 @@
 // same value, held as one running sum per value and factor (Sig, q x f). A move of r from a to b changes the energy by
 //     dE = J(r, b) - J(r, a) + U[r] . (Sig[b] - Sig[a]) + |U[r]|^2,
 // J(r, v) the couplings of r to the variables at v, Sig[a] including r. The candidates of r are the values of its
-// neighbours and one unused value (every value when all is 1; with all 2, r moves only while alone at its value: a
+// neighbours and one unused value, or while every value is held and r is not alone at its own, one held by no
+// neighbour, the first from a random one on (every value when all is 1; with all 2, r moves only while alone at its value: a
 // singleton joins a cluster, a cluster never sheds a member); r draws its next value among them and its own by
 // Gumbel-max at beta, or at beta < 0 takes the lowest when it is below 0; at an infinite beta it takes the lowest, ties
 // (its own value among them) drawn uniformly. The low-rank term couples every variable, so the draw is per variable,
@@ -174,6 +175,15 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
                 LAB_TRY(b, va[b].acc + lab_dot(Ur, S + b * ss, f) + base)
             }
             if (top > 0 && cnt[a] > 1) LAB_TRY(empty[top - 1], base)
+            else if (top == 0 && cnt[a] > 1) {   // no unused value: one held by no neighbour stands in for it
+                const int z = (int)(rng_next(&rng) % (uint64_t)q);
+                for (int k = 0; k < q; k++) {
+                    const int b = z + k < q ? z + k : z + k - q;
+                    if (b == a || va[b].seen == t) continue;
+                    LAB_TRY(b, lab_dot(Ur, S + b * ss, f) + base)
+                    break;
+                }
+            }
         }
 #undef LAB_TRY
         if (pick == a) continue;

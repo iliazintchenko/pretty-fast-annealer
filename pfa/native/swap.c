@@ -31,6 +31,8 @@ static inline float swap_sc(double d, float p1, float p2, float g, float T) {
     return FMAF(g, T, (-(p1 + p2)) - (float)d);
 }
 
+#include <math.h>
+
 #include "common.c"
 #include SWAP_PASS   // swap_chunk(): 64 pairs of one row
 
@@ -280,4 +282,182 @@ void pfa_anneal_swap(const double *A, const double *B, int n, int q, const int *
     free(S.at); free(S.Fcur); free(S.kappa); free(S.alpha); free(S.beta); free(S.ap); free(S.bp); free(S.Fa);
     free(S.Fb); free(start); free(S.R); free(S.C); free(out);
     tabu_free(&tb);
+}
+
+// The separable draw, for couplings too dense for sparse_swap.c and values few enough: the same moves, tabu and
+// schedule as above, with no table of pairs. The exchange of r at a and s at b has the weight exp(x_r(b) + x_s(a)
+// - beta A_rs kappa(a, b)), x_r(b) = -beta (F_r(b) - F_r(a)) - lambda [r tabu at b] the single move's; the first two
+// factor by classes (the variables at a, each by its x_r(b): the class a -> b, of sum Z(a -> b)), and A_rs kappa(a, b)
+// is at least m(a, b), kappa(a, b) times the least (kappa >= 0) or the largest coupling. A draw picks the block of
+// values {a, b} by Z(a -> b) Z(b -> a) exp(-beta m(a, b)), one variable from each class by its weight, and keeps the
+// pair with probability exp(-beta (A_rs kappa(a, b) - m(a, b))): rejection, so a kept pair has exactly the weight
+// above. After SWAP_SEP_TRIES draws none kept (cold: the classes' best few are coupled strongly), the step draws from
+// every pair by that weight but those that cannot reach e^-SWAP_SEP_CUT of the heaviest drawn: a variable whose x
+// with its other class's largest is under that is left out (its pairs weigh less than the sum's rounding). A step
+// is O(n h) for h values held (the classes' weights: an exponential a variable and other value; F) and the
+// enumeration's pairs where it runs.
+#define SWAP_SEP_TRIES 64
+#define SWAP_SEP_CUT 46.0   // e^-46: under 2^-66
+
+static _Thread_local long sep_stat[3];   // draws, steps enumerated, steps: summed over the calls since the last read
+
+void pfa_swap_sep_stats(long *out) { for (int i = 0; i < 3; i++) { out[i] = sep_stat[i]; sep_stat[i] = 0; } }
+
+// The index of the first entry of c[lo .. hi) (ascending) above z, hi - 1 at most.
+static inline int sep_find(const double *c, int lo, int hi, double z) {
+    int l = lo, h = hi - 1;
+    while (l < h) { const int m = (l + h) >> 1; if (c[m] > z) h = m; else l = m + 1; }
+    return l;
+}
+
+static inline long sep_find_l(const double *c, long hi, double z) {
+    long l = 0, h = hi - 1;
+    while (l < h) { const long m = (l + h) >> 1; if (c[m] > z) h = m; else l = m + 1; }
+    return l;
+}
+
+// As pfa_anneal_swap, without e, rs, D and noise.
+void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const int *val, int *pos, double *F,
+                         long nsteps, double beta_start, double beta_max, double *E_io, double *best_io, int *best_pos,
+                         double *late_io, int *late_pos, double *marks, uint64_t seed, double lambda,
+                         const int64_t *tenure) {
+    int *at = malloc(sizeof(int) * n), *vs = malloc(sizeof(int) * (q + 1)), *lo = malloc(sizeof(int) * q),
+        *hi = malloc(sizeof(int) * q);
+    int h = 0;   // the values held, in block order: vs[i] at positions lo[i] .. hi[i] - 1
+    for (int t = 0; t < n; t++) {
+        at[pos[t]] = t;
+        if (t == 0 || val[t] != val[t - 1]) { vs[h] = val[t]; lo[h] = t; h++; }
+        hi[h - 1] = t + 1;
+    }
+    double amin = 0.0, amax = 0.0;   // the least and largest coupling (the zero diagonal among them)
+    for (long i = 0; i < (long)n * n; i++) { if (A[i] < amin) amin = A[i]; if (A[i] > amax) amax = A[i]; }
+    const int nb = h * (h - 1) / 2;   // blocks of two values held, i < j
+    int *bi = malloc(sizeof(int) * (nb + 1)), *bj = malloc(sizeof(int) * (nb + 1));
+    double *kap = malloc(sizeof(double) * (nb + 1)), *mab = malloc(sizeof(double) * (nb + 1)),
+           *cb = malloc(sizeof(double) * (nb + 1));
+    for (int i = 0, k = 0; i < h; i++)
+        for (int j = i + 1; j < h; j++, k++) {
+            const int a = vs[i], b = vs[j];
+            bi[k] = i; bj[k] = j;
+            kap[k] = 2.0 * B[(long)a * q + b] - B[(long)a * q + a] - B[(long)b * q + b];
+            mab[k] = kap[k] >= 0.0 ? kap[k] * amin : kap[k] * amax;
+        }
+    // L[j n + t]: x of the variable at position t moving to value vs[j]; C the same as cumulative weights per class
+    double *L = malloc(sizeof(double) * (long)h * n), *C = malloc(sizeof(double) * (long)h * n);
+    double *lz = malloc(sizeof(double) * h * h), *mx = malloc(sizeof(double) * h * h);   // log Z and the largest x
+    // of the class i -> j at i h + j
+    int *sv = malloc(sizeof(int) * 2L * n * h);   // the enumeration's variables of each class
+    long np = 0, pcap = 1024;   // its pairs: log weight (then cumulative weight), positions, block
+    double *pv = malloc(sizeof(double) * pcap);
+    int *pt = malloc(sizeof(int) * pcap), *pu = malloc(sizeof(int) * pcap), *pk = malloc(sizeof(int) * pcap);
+    long *last = malloc(sizeof(long) * (long)n * q);   // the step at which variable v last left value c
+    for (long i = 0; i < (long)n * q; i++) last[i] = -1;
+    double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
+    uint64_t rng = seed | 1;
+    int at_best = 0;
+    long step = 0;
+    for (; step < nsteps && nb > 0; step++) {
+        if (ss_cpu_end > 0 && step % 256 == 255 && cpu_now() >= ss_cpu_end) break;
+        if (step == 3 * nsteps / 4) marks[1] = best;
+        if (step == nsteps / 2) {
+            marks[0] = E;
+            if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
+            *best_io = best; best = E; best_pos = late_pos; at_best = 1;
+        }
+        beta += dbeta;
+        sep_stat[2]++;
+        // the classes
+        for (int i = 0; i < h; i++) {
+            const int a = vs[i];
+            for (int j = 0; j < h; j++) {
+                if (j == i) continue;
+                const int b = vs[j];
+                const long tb = tenure[b];
+                double *Lj = L + (long)j * n, *Cj = C + (long)j * n, top = -__builtin_inf();
+                for (int t = lo[i]; t < hi[i]; t++) {
+                    const int r = pos[t];
+                    const long lt = last[(long)r * q + b];
+                    double x = -beta * (F[(long)r * q + b] - F[(long)r * q + a]);
+                    if (tb > 0 && lt >= 0 && step - lt <= tb) x -= lambda;
+                    Lj[t] = x;
+                    if (x > top) top = x;
+                }
+                double z = 0.0;
+                for (int t = lo[i]; t < hi[i]; t++) { z += exp(Lj[t] - top); Cj[t] = z; }
+                lz[i * h + j] = top + log(z);
+                mx[i * h + j] = top;
+            }
+        }
+        double top = -__builtin_inf();
+        for (int k = 0; k < nb; k++) {
+            cb[k] = lz[bi[k] * h + bj[k]] + lz[bj[k] * h + bi[k]] - beta * mab[k];
+            if (cb[k] > top) top = cb[k];
+        }
+        double zb = 0.0;
+        for (int k = 0; k < nb; k++) { zb += exp(cb[k] - top); cb[k] = zb; }
+        int t = -1, u = -1, k = 0;
+        double vbest = -__builtin_inf();   // the largest log weight of a pair drawn
+        for (int d = 0; d < SWAP_SEP_TRIES && t < 0; d++) {
+            sep_stat[0]++;
+            k = nb > 1 ? sep_find(cb, 0, nb, rng_unit(&rng) * zb) : 0;
+            const int i = bi[k], j = bj[k];
+            const double *Cj = C + (long)j * n, *Ci = C + (long)i * n;
+            const int tt = sep_find(Cj, lo[i], hi[i], rng_unit(&rng) * Cj[hi[i] - 1]);
+            const int uu = sep_find(Ci, lo[j], hi[j], rng_unit(&rng) * Ci[hi[j] - 1]);
+            const double c = A[(long)pos[tt] * n + pos[uu]] * kap[k] - mab[k];
+            if (c <= 0.0 || rng_unit(&rng) < exp(-beta * c)) { t = tt; u = uu; }
+            const double v = L[(long)j * n + tt] + L[(long)i * n + uu] - beta * (c + mab[k]);
+            if (v > vbest) vbest = v;
+        }
+        if (t < 0) {   // the pairs by their weights, each class's variables whose weight could reach e^-SWAP_SEP_CUT of
+            sep_stat[1]++;   // the largest drawn (the rest weigh less than the sum's rounding)
+            int m = 0;
+            for (int kk = 0; kk < nb; kk++) {
+                const int i = bi[kk], j = bj[kk];
+                const double fl = vbest - SWAP_SEP_CUT + beta * mab[kk];
+                const double *Lj = L + (long)j * n, *Li = L + (long)i * n;
+                const double ri = fl - mx[j * h + i], cj = fl - mx[i * h + j];
+                int *R = sv + m, nr = 0;
+                for (int x = lo[i]; x < hi[i]; x++) if (Lj[x] >= ri) R[nr++] = x;
+                int *Q = R + nr, nc = 0;
+                for (int y = lo[j]; y < hi[j]; y++) if (Li[y] >= cj) Q[nc++] = y;
+                for (int e = 0; e < nr; e++)
+                    for (int g = 0; g < nc; g++) {
+                        const int x = R[e], y = Q[g];
+                        pv[np] = Lj[x] + Li[y] - beta * A[(long)pos[x] * n + pos[y]] * kap[kk];
+                        pt[np] = x; pu[np] = y; pk[np] = kk;
+                        if (++np == pcap) {
+                            pcap *= 2;
+                            pv = realloc(pv, sizeof(double) * pcap); pt = realloc(pt, sizeof(int) * pcap);
+                            pu = realloc(pu, sizeof(int) * pcap); pk = realloc(pk, sizeof(int) * pcap);
+                        }
+                    }
+                m += nr + nc;
+            }
+            double top2 = -__builtin_inf(), tot = 0.0;
+            for (long e = 0; e < np; e++) if (pv[e] > top2) top2 = pv[e];
+            for (long e = 0; e < np; e++) { tot += exp(pv[e] - top2); pv[e] = tot; }
+            const long e = sep_find_l(pv, np, rng_unit(&rng) * tot);
+            t = pt[e]; u = pu[e]; k = pk[e]; np = 0;
+        }
+        const int r = pos[t], s = pos[u], a = val[t], b = val[u];
+        const double dE = (F[(long)r * q + b] - F[(long)r * q + a]) + (F[(long)s * q + a] - F[(long)s * q + b])
+                          + A[(long)r * n + s] * kap[k];
+        if (at_best && dE >= 0.0) { __builtin_memcpy(best_pos, pos, sizeof(int) * n); at_best = 0; }
+        E += dE;
+        pos[t] = s; pos[u] = r; at[s] = t; at[r] = u;
+        const double *Ar = A + (long)r * n, *As = A + (long)s * n, *Ba = B + (long)a * q, *Bb = B + (long)b * q;
+        for (int w = 0; w < n; w++) {
+            const double aw = Ar[w] - As[w];
+            double *Fw = F + (long)w * q;
+            for (int c = 0; c < q; c++) Fw[c] += aw * (Bb[c] - Ba[c]);
+        }
+        last[(long)r * q + a] = step; last[(long)s * q + b] = step;
+        if (E < best) { best = E; at_best = 1; }
+    }
+    if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
+    if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }
+    *E_io = E; *late_io = best;
+    free(at); free(vs); free(lo); free(hi); free(bi); free(bj); free(kap); free(mab); free(cb); free(L);
+    free(C); free(lz); free(mx); free(last); free(sv); free(pv); free(pt); free(pu); free(pk);
 }

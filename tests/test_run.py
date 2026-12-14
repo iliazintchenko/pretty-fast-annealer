@@ -749,4 +749,68 @@ anneal._mended(problem, problem.start(rng))
 x = pfa.run(A, counts=np.full(4, 150), table=1.0 - np.eye(4), num_steps=200 * 600, seed=0)
 check("levels signed sparse", {"couplings unchanged by the mend": all(np.array_equal(a, b) for a, b in zip(before, (A.indptr, A.indices, A.data))),
                                "counts held": np.array_equal(np.bincount(x, minlength=4), np.full(4, 150))}, f"nnz {A.nnz}")
+
+# ---- the separable exchange draw (pfa_anneal_swap_sep): energy and fields kept, counts held, and its law
+def sep_walk(A, T, f, x, steps, b0, b1, seed, lam=0.7, tenure=3):
+    n, q = len(x), len(T)
+    lay = anneal._swap_layout(A, np.bincount(x, minlength=q), x, 0.0)
+    pos, F = lay.pos.copy(), np.ascontiguousarray(f + A @ T[x])
+    e = ctypes.c_double(float(f[np.arange(n), x].sum() + 0.5 * np.sum(A * T[x][:, x])))
+    first, late, pf, pl = ctypes.c_double(e.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
+    anneal._lib.pfa_anneal_swap_sep(A, T, n, q, lay.val, pos, F, steps, b0, b1, ctypes.byref(e), ctypes.byref(first), pf,
+                                    ctypes.byref(late), pl, np.empty(2), seed, lam, np.full(q, tenure, dtype=np.int64))
+    y = np.empty(n, dtype=np.int64)
+    y[pos] = lay.val
+    return y, e.value, F
+
+
+rng = np.random.default_rng(11)
+for spread in (0.1, 30.0):   # draws kept, and steps that enumerate
+    n, q = 40, 3
+    A = np.triu(rng.normal(size=(n, n)) * spread, 1)
+    A = A + A.T
+    T = rng.normal(size=(q, q))
+    T = np.ascontiguousarray(T + T.T)
+    f = rng.normal(size=(n, q))
+    x = rng.permutation(np.repeat(np.arange(q), [15, 15, 10]))
+    y, e, F = sep_walk(A, T, f, x, 500, 0.1, 5.0, 12345)
+    check("swap sep walk", {"counts held": np.array_equal(np.bincount(y, minlength=q), [15, 15, 10]),
+                            "energy kept": abs(e - (f[np.arange(n), y].sum() + 0.5 * np.sum(A * T[y][:, y]))) < 1e-6,
+                            "fields kept": np.allclose(F, f + A @ T[y])}, f"spread {spread}")
+# two steps from one state at a fixed beta: the states' frequencies against the exact law (total variation)
+n, q = 6, 2
+A = np.triu(rng.normal(size=(n, n)), 1)
+A = A + A.T
+T = np.array([[0.4, -0.3], [-0.3, 1.0]])
+f = rng.normal(size=(n, q))
+x = np.array([0, 1, 0, 1, 0, 1])
+energy = lambda z: float(f[np.arange(n), z].sum() + 0.5 * np.sum(A * T[z][:, z]))
+
+
+def step_law(z, tabu, beta=1.0, lam=0.7):
+    out = []
+    for r, s in itertools.combinations(range(n), 2):
+        if z[r] != z[s]:
+            y = z.copy()
+            y[r], y[s] = z[s], z[r]
+            out.append((-beta * (energy(y) - energy(z)) - lam * (((r, z[s]) in tabu) + ((s, z[r]) in tabu)), y, {(r, z[r]), (s, z[s])}))
+    w = np.exp(np.array([k for k, _, _ in out]) - max(k for k, _, _ in out))
+    return w / w.sum(), out
+
+
+law = {}
+p1, m1 = step_law(x, set())
+for p, (_, y, left) in zip(p1, m1):
+    p2, m2 = step_law(y, left)
+    for pp, (_, z, _) in zip(p2, m2):
+        law[tuple(z)] = law.get(tuple(z), 0.0) + p * pp
+N, got = 6000, {}
+for seed in np.random.default_rng(3).integers(1, 2**63, N):
+    y = tuple(sep_walk(A, T, f, x, 2, 1.0, 1.0, int(seed))[0])
+    got[y] = got.get(y, 0) + 1
+tv = 0.5 * sum(abs(got.get(k, 0) / N - law.get(k, 0.0)) for k in set(law) | set(got))
+check("swap sep law", {"two steps' states as the exact law (total variation under 0.05)": tv < 0.05}, f"tv {tv:.4f}")
+check("swap sep gate", {"maximum diversity's shape takes it": anneal._sep_swap_is_faster(2999.0, 3000, 2, 2, 400 * 2600),
+                        "a sparse level does not": not anneal._sep_swap_is_faster(13.0, 354, 2, 2, 177 * 177),
+                        "nor a permutation (QAP)": not anneal._sep_swap_is_faster(99.0, 100, 100, 100, 4950)}, "three shapes")
 print("ok: every test passed")
