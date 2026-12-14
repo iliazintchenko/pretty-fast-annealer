@@ -6573,6 +6573,8 @@ PAIR_LNS = (0.25, 1540, 0.2)   # pdptw(): the LNS after the restarts: its share 
 PAIR_STRINGS = (0.3, 10)   # pdptw(): once the LNS stalls, the share of its ruins that cut strings (SISR's) and their most customers
 PAIR_WARM = (0.01, 1.5, 64)   # pdptw(): the LNS's slack: warmed after a stalled block that kept under this share of its worse children, by this factor, the block in steps
 PAIR_FIRST = 0.05       # pdptw(): route minimisation from the first routes where their restarts took at least this share of the budget
+PAIR_KICK = (970, 0.83)   # pdptw(): the LNS's runs: steps without a new best of the run that end it, the share of the pairs a perturbation moves
+PAIR_BIG = (150, 0.5, 0.0)   # pdptw(): from this many pairs the LNS's share of the budget and PAIR_FIRST's, its pairs put back at feasible places only, in runs (PAIR_KICK)
 PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: its earliest start where the restarts idle and its most share in restarts (each), its work per restart's, ejection steps without progress, share of pairs moved per step, an attempt's most share of its work since its stack last fell, while above a third
 
 
@@ -6602,12 +6604,18 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     would have done, at the rate of their last third, goes to an LNS from the best (Sartori-Buriol's, an import):
     related or drawn pairs out and put back by regret-k within the routes, a child within the capacity and windows
     kept if no worse than the current cost a fixed number of steps ago (late acceptance) plus a slack or below the
-    best, else the search goes back to the best; the slack warms while the LNS is stalled and keeps almost no worse
-    child, and cools otherwise (PAIR_WARM); once its best stalls, a share of its ruins cut strings from neighbouring
-    routes (Christiaens-Vanden Berghe's SISR, pair-closed, an import; PAIR_STRINGS). num_steps is the budget in
-    restarts. cpu_limit > 0: the run also ends after that many seconds of process CPU, its shares read on that clock
-    too (the restarts end at 1 - PAIR_LNS[0] of it, route minimisation's work at most that of its share of the
-    seconds at the run's rate so far), each stage reading the deadline inside.
+    run's best, else the search goes back to that best; the slack warms while the LNS is stalled and keeps almost no
+    worse child, and cools otherwise (PAIR_WARM); once the run's best stalls, a share of its ruins cut strings from
+    neighbouring routes (Christiaens-Vanden Berghe's SISR, pair-closed, an import; PAIR_STRINGS). From PAIR_BIG
+    pairs the LNS takes a larger share of the budget, route minimisation always runs once from the first routes, the
+    pairs go back at feasible places only (each walk stops at the first window or load violated; a child is dropped
+    once a pair has none), and the LNS runs in runs, each ended by a number of steps without a new best of its own;
+    after one that did not lower the LNS's best, most pairs are each moved to the least feasible place in the first
+    route, from a drawn one, that has one, from the LNS's best or the run's, and the next run starts there
+    (Sartori-Buriol's perturbation and outer loop, an import; PAIR_KICK). num_steps is the budget in restarts.
+    cpu_limit > 0: the run also ends after that many seconds of process CPU, its shares read on that clock too (the
+    restarts end at 1 less the LNS's share of it, route minimisation's work at most that of its share of the seconds
+    at the run's rate so far), each stage reading the deadline inside.
     Returns the routes as lists of indices into points.
     """
     _check_budget(num_steps, seed, cpu_limit)
@@ -6629,11 +6637,13 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
         raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
     problem = _Pairs(points, demands, int(capacity), pairs, windows)
     rng = np.random.default_rng(seed)
-    lns = int(round(PAIR_LNS[0] * num_steps))   # the restarts given to the LNS at the end
+    big = len(pairs) >= PAIR_BIG[0]
+    share, early = (PAIR_BIG[1], PAIR_BIG[2]) if big else (PAIR_LNS[0], PAIR_FIRST)   # the LNS's share, PAIR_FIRST
+    lns = int(round(share * num_steps))   # the restarts given to the LNS at the end
     moves, spent, fell, rate = _route_moves(problem, min(10, num_steps - lns)), [0], [np.inf, 0, 0.0], [(0, 0.0)]
     clock = lambda: (time.process_time() - t0) / cpu_limit   # the run's share by CPU (with cpu_limit > 0)
     stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
-    problem.cpu_end = t0 + (1 - PAIR_LNS[0]) * cpu_limit if cpu_limit > 0 else 0.0   # the restarts'
+    problem.cpu_end = t0 + (1 - share) * cpu_limit if cpu_limit > 0 else 0.0   # the restarts'
 
     def minimise(first=False):   # route minimisation; its work in restarts
         unit, w0, end = PAIR_AGES[2] * problem.st[5] / spent[0], problem.st[5], problem.cpu_end
@@ -6654,7 +6664,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
             rate.append((rate[-1][0] + work, rate[-1][1] + problem.st[5] - w))
             spent[0] += work
             if fell[1] >= 0 and np.isfinite(problem.plen).any():
-                if fell[0] == np.inf and (spent[0] >= PAIR_FIRST * num_steps or cpu_limit > 0 and clock() >= PAIR_FIRST):
+                if fell[0] == np.inf and (spent[0] >= early * num_steps or cpu_limit > 0 and clock() >= early):
                     work += minimise(True)   # the restarts too few to idle: once from their first routes
                 b = float(problem.plen.min())
                 if b < fell[0]:
@@ -6667,7 +6677,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     for m in moves:
         m.go = counted(m.go)
     _drive((np.inf, None, 0), moves, num_steps - lns, rng,
-           end=(lambda: clock() >= 1 - PAIR_LNS[0]) if cpu_limit > 0 else None)
+           end=(lambda: clock() >= 1 - share) if cpu_limit > 0 else None)
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity and the windows were found in num_steps restarts")
     problem.cpu_end = stop
@@ -6677,7 +6687,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
             lns -= minimise()
         k, w = max((x for x in rate if x[0] <= 2 * rate[-1][0] / 3), key=lambda x: x[0])
         if lns > 0:
-            problem.lns(min(lns * (rate[-1][1] - w) / max(rate[-1][0] - k, 1), 2.0 ** 62), rng.spawn(1)[0])
+            problem.lns(min(lns * (rate[-1][1] - w) / max(rate[-1][0] - k, 1), 2.0 ** 62), rng.spawn(1)[0], big)
     return problem.best_routes()
 
 
@@ -6695,7 +6705,7 @@ class _Pairs(_Routes):
         self.fixed = float(2 * (nc + 1) * self.D.max() + 1.0)
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, self.par[2], ROUTE_DIVERSE, PAIR_SREX, 0, PAIR_RUIN[0], PAIR_RUIN[1],
                              PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max(), PAIR_REGRET, PAIR_EJECT[0], PAIR_EJECT[1],
-                             0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5], PAIR_LNS[1], PAIR_LNS[2], *PAIR_STRINGS, *PAIR_WARM, 0], dtype=np.float64)
+                             0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5], PAIR_LNS[1], PAIR_LNS[2], *PAIR_STRINGS, *PAIR_WARM, 0, 0, 0, 0], dtype=np.float64)
         self.st = np.append(self.st, 0.0)   # the work: places priced, customers summarised
 
     def minimise(self, work, rng, persist=False):
@@ -6704,9 +6714,11 @@ class _Pairs(_Routes):
         self.par[15], self.par[26] = work, float(persist)
         self.loop(0, rng, elim=2)
 
-    def lns(self, work, rng):
-        """late-acceptance LNS from the pool's best within `work`, its best offered to the pool"""
+    def lns(self, work, rng, runs=False):
+        """late-acceptance LNS from the pool's best within `work`, its best offered to the pool; runs: its pairs put back
+        at feasible places only, in perturbed runs (PAIR_KICK)"""
         self.par[15] = work
+        self.par[27:30] = (*PAIR_KICK, 1.0) if runs else (0.0, 0.0, 0.0)
         self.loop(0, rng, elim=3)
 
     def loop(self, restarts, rng, elim=False):
