@@ -3061,6 +3061,7 @@ LEVEL_FLOW = 2       # each level's refined state of a cycle then gets at most t
 LEVEL_ALPHA = 32.0   # a flow region's first scale: each side up to its value's free variables and alpha - 1 times their mean count more
 LEVEL_GREEDY = 1380  # on problems of more than two values held, this many variables a value or more: the pairing's attraction stage is a global greedy matching
 LEVEL_RATE = 1       # 1: on dense problems (LEVEL_DENSE) of more than two values held a cycle's first coarsening rates a pair's attraction inner/outer, the coupling over the two variables' coupling weights less it; 0: the coupling
+LEVEL_VEE = 1        # 1: on problems of more than two values held and under LEVEL_DENSE couplings a variable every other cycle is a V-cycle from the best (_levels); 0: none
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -3244,8 +3245,11 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
     (_solve) on LEVEL_SHARE of the cycle's budget (with regions, _bisected's state when lower), then level by level
     projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
-    sizes. The cycles are independent; each cycle's state is folded into the best. With regions, the cycles take all but
-    REGION_SHARE of the budget and the best is then lowered by regions solved on their own (_regioned). until > 0, a
+    sizes. Each cycle's state is folded into the best. With regions, on a problem of more than two values held and
+    under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best (LEVEL_VEE): the pairing only
+    within the best's values, the coarsest refined (_refine) from the best's projection; the others are fresh. With
+    regions, the cycles take all but REGION_SHARE of the budget and the best is then lowered by regions solved on their
+    own (_regioned). until > 0, a
     process CPU time: a cycle begins only while half of one more at the cycles' mean CPU ends within the cycles' share
     of the time to it (all of it without regions), no level is coarsened, bisected, refined or exchanged past it (the
     counts then met directly, _balanced), and the regions run to it. greedy: _coarse's, by default where more than two
@@ -3272,20 +3276,31 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     begun = time.process_time()
     stop = begun + (until - begun) * (1.0 - REGION_SHARE if regions else 1.0)
     end = (lambda: time.process_time() >= until) if until else None
+    vees = bool(LEVEL_VEE) and top and not dense and held > 2
     for done in range(cycles):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
             break
         f = done % len(forms) if done < 2 * len(forms) else int(np.argmin(lows))
+        vee = vees and done % 2 == 1
         form, root = forms[f], roots[f]
         levels, maps = [root], []
+        x = None
+        if vee:
+            more = root.counts - problem.counts
+            x = np.concatenate((best, np.repeat(np.arange(problem.q), more))).astype(np.int32)
         while levels[-1].counts[levels[-1].counts > 0].min() >= 2 * floor and not (end and end()):
-            coarse, pairs, singles, values = _coarse(levels[-1], rng, greedy=greedy, apart=f > 0,
+            coarse, pairs, singles, values = _coarse(levels[-1], rng, x=x, greedy=greedy, apart=f > 0,
                                                      rate=rated and len(levels) == 1)
             levels.append(coarse)
             maps.append((pairs, singles, values))
-        x = _solve(levels[-1], first, rng, end=end)
-        if LEVEL_POOL and top and not (end and end()):
+            if vee:
+                x = np.ascontiguousarray(x[pairs[:, 0]])
+        if vee:
+            x = _refine(levels[-1], x, first, rng, _level_scale, LEVEL_FROM, until)
+        else:
+            x = _solve(levels[-1], first, rng, end=end)
+        if LEVEL_POOL and top and not vee and not (end and end()):
             y = _bisected(levels[-1], rng, until)
             if y is not None and levels[-1].fields_of(y)[1] < levels[-1].fields_of(x)[1]:
                 x = y

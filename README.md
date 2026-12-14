@@ -117,13 +117,15 @@ kaffpa's inner/outer, `LEVEL_RATE`) down to a coarsest that, on graphs that dens
 (`LEVEL_GROW`: a value holds `LEVEL_MIN` times the root of half the count), solves it with its own scan and restarts
 (or by `hypart()`'s recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower), then projects
 back and refines each level with the exchange kernel and `hypart()`'s minimum-cut flows on pairs of parts
-(`LEVEL_FLOW`; a coupling is one arc each way, not a net's two nodes); the budget buys independent cycles, merged by
-the fold. The levels run with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the
-finest state returns to exact counts by cheapest paths, then cyclic exchanges along runs of parts descend
-(`LEVEL_RING`). In two parts, where the connected components other than the largest that hold at most the slack (and
-no fields of their own) hold more variables than it, every other of the first four cycles solves the problem with
-those components unlinked, their variables free fillers, each component then going whole to the part holding the most
-of its fillers (`hypart()`'s component presolve on exact counts); later cycles take the form whose cycles ended lower.
+(`LEVEL_FLOW`; a coupling is one arc each way, not a net's two nodes); the budget buys cycles, merged by the fold; on
+graphs under `LEVEL_DENSE` couplings a variable in more than two parts every other cycle is a V-cycle from the best
+(`LEVEL_VEE`: pairs only within its parts, the coarsest refined from its projection). The levels run with a slack of
+`LEVEL_SLACK` of the largest count (free variables a swap can take); the finest state returns to exact counts by
+cheapest paths, then cyclic exchanges along runs of parts descend (`LEVEL_RING`). In two parts, where the connected
+components other than the largest that hold at most the slack (and no fields of their own) hold more variables than
+it, every other of the first four cycles solves the problem with those components unlinked, their variables free
+fillers, each component then going whole to the part holding the most of its fillers (`hypart()`'s component presolve
+on exact counts); later cycles take the form whose cycles ended lower.
 
 **Labels with low-rank terms** (`labels=q`, `factors=U`). Each variable takes one of `q` values; the energy is the
 couplings between variables at the same value plus half the squared norm, per value, of the summed rows of `U`. The
