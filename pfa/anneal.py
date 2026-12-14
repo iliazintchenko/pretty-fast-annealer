@@ -3115,6 +3115,10 @@ LEVEL_RATE = 1       # 1: on dense problems (LEVEL_DENSE) of more than two value
 LEVEL_VEE = 1        # 1: on problems of more than two values held and under LEVEL_DENSE couplings a variable every other cycle is a V-cycle from the best (_levels); 0: none
 LEVEL_BIG = 32768   # at two values held on this many variables or more, a cycle's coarsest is _bisected's state alone (_levels)
 LEVEL_FEW = 4       # at two values held on dense problems under a CPU limit: the cycles shrink so that at least this many fit (_levels)
+LEVEL_CAP = 150     # under LEVEL_DENSE couplings a variable at more than two values held: a cycle's coarsest gets at most this many steps a variable of it (_levels); 0: no cap
+LEVEL_SKIP = 0.1    # dense, more than two values held: a first cycle whose bisected coarsest ends over this share above the scan's refines the scan's state and later cycles skip the bisection (_levels); 0: not
+LEVEL_SKIP_UNDER = 75     # LEVEL_SKIP only where the first cycle's scan had under this many steps a coarsest variable
+LEVEL_SKIP_SHARE = 0.33   # the coarsest level's share of a cycle's budget once LEVEL_SKIP has held
 LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
@@ -3303,7 +3307,11 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     sizes (at two values held on a problem of LEVEL_DENSE couplings a variable or more, with until: before the first
     cycle's last two levels its CPU is judged from its CPU so far and its refined levels' CPU a step; when the cycles'
     share of the time buys fewer than LEVEL_FEW such cycles, the rest of it and every later cycle shrink so that
-    LEVEL_FEW fit). Each cycle's state is folded into the best. With regions, on a problem of more than two values held and
+    LEVEL_FEW fit). At more than two values held, with regions: under LEVEL_DENSE couplings a variable the coarsest's
+    budget is at most LEVEL_CAP steps a variable of it (the refinements share the rest); at LEVEL_DENSE or more, when
+    the first cycle's scan had under LEVEL_SKIP_UNDER steps a coarsest variable and its bisected coarsest ends over
+    LEVEL_SKIP above the scan's, the scan's state is refined (_refine) up to LEVEL_SKIP_SHARE of the cycle, and every
+    later cycle's coarsest is the scan's alone on that share. Each cycle's state is folded into the best. With regions, on a problem of more than two values held and
     under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best (LEVEL_VEE): the pairing only
     within the best's values, the coarsest refined (_refine) from the best's projection; the others are fresh. With
     regions, the cycles take all but REGION_SHARE of the budget and the best is then lowered by regions solved on their
@@ -3338,6 +3346,8 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     vees = bool(LEVEL_VEE) and top and not dense and held > 2
     big = bool(LEVEL_POOL) and top and held == 2 and problem.n >= LEVEL_BIG
     sized = not (LEVEL_FEW and until and dense and held == 2)   # the cycles' length settled
+    capped = bool(LEVEL_CAP) and top and held > 2 and not dense
+    skip, skipped = bool(LEVEL_SKIP) and dense and held > 2, False   # the first cycle may settle that later ones skip the bisection
     for done in range(cycles):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
@@ -3357,13 +3367,22 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
             maps.append((pairs, singles, values))
             if vee:
                 x = np.ascontiguousarray(x[pairs[:, 0]])
+        if capped:
+            first = min(int(cycle * share), int(LEVEL_CAP * levels[-1].n))
         if vee:
             x = _refine(levels[-1], x, first, rng, _level_scale, LEVEL_FROM, until)
         elif not big:
             x = _solve(levels[-1], first, rng, end=end)
-        if LEVEL_POOL and top and not vee and not (end and end()):
+        if LEVEL_POOL and top and not vee and not skipped and not (end and end()):
             y = _bisected(levels[-1], rng, until)
-            if y is not None and (x is None or levels[-1].fields_of(y)[1] < levels[-1].fields_of(x)[1]):
+            if (skip and not done and y is not None and x is not None and first < LEVEL_SKIP_UNDER * levels[-1].n
+                    and levels[-1].fields_of(y)[1] > (1.0 + LEVEL_SKIP) * levels[-1].fields_of(x)[1]):
+                skipped, share, scanned = True, LEVEL_SKIP_SHARE, first
+                first = int(cycle * share)
+                z = _refine(levels[-1], x, first - scanned, rng, _level_scale, LEVEL_FROM, until)
+                if levels[-1].fields_of(z)[1] < levels[-1].fields_of(x)[1]:
+                    x = z
+            elif y is not None and (x is None or levels[-1].fields_of(y)[1] < levels[-1].fields_of(x)[1]):
                 x = y
         if x is None:
             x = _solve(levels[-1], first, rng, end=end)

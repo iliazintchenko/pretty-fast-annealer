@@ -118,13 +118,16 @@ kaffpa's inner/outer, `LEVEL_RATE`) down to a coarsest that, on graphs that dens
 (or by `hypart()`'s recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower; in two parts
 on `LEVEL_BIG` variables or more by that alone, so the cycles cost less and more of them run; in two parts on graphs
 that dense under a CPU limit the cycles shrink so that `LEVEL_FEW` fit, as the first one's CPU tells before its last
-two levels), then projects back and refines each level with the exchange kernel and `hypart()`'s minimum-cut flows on
-pairs of parts (`LEVEL_FLOW`; a coupling is one arc each way, not a net's two nodes); the budget buys cycles, merged
-by the fold; on graphs under `LEVEL_DENSE` couplings a variable in more than two parts every other cycle is a V-cycle
-from the best (`LEVEL_VEE`: pairs only within its parts, the coarsest refined from its projection). The levels run
-with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the finest state returns to exact
-counts by cheapest paths, then cyclic exchanges along runs of parts descend (`LEVEL_RING`). In two parts, where the
-connected components other than the largest that hold at most the slack (and no fields of their own) hold more
+two levels; in more parts on sparser graphs the coarsest gets at most `LEVEL_CAP` steps a variable of it, and on
+graphs that dense, where its scan had under `LEVEL_SKIP_UNDER` steps a variable, once the first cycle's bisection ends
+over `LEVEL_SKIP` above the scan, the scan's state is refined to `LEVEL_SKIP_SHARE` of the cycle and later cycles skip
+the bisection), then projects back and refines each level with the exchange kernel and `hypart()`'s minimum-cut flows
+on pairs of parts (`LEVEL_FLOW`; a coupling is one arc each way, not a net's two nodes); the budget buys cycles,
+merged by the fold; on graphs under `LEVEL_DENSE` couplings a variable in more than two parts every other cycle is a
+V-cycle from the best (`LEVEL_VEE`: pairs only within its parts, the coarsest refined from its projection). The levels
+run with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the finest state returns to
+exact counts by cheapest paths, then cyclic exchanges along runs of parts descend (`LEVEL_RING`). In two parts, where
+the connected components other than the largest that hold at most the slack (and no fields of their own) hold more
 variables than it, every other of the first four cycles solves the problem with those components unlinked, their
 variables free fillers, each component then going whole to the part holding the most of its fillers (`hypart()`'s
 component presolve on exact counts); later cycles take the form whose cycles ended lower. On such graphs under
