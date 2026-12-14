@@ -20,7 +20,7 @@
 #include "common.c"
 #define SCS_W0 16   // every row's first weight (Root's ELEMENT_INITIAL_WEIGHT)
 #define JSCAN 16    // the most heap nodes step (iv) pops for one a before it stops looking for an unrelieved column
-static double scs_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
+static _Thread_local double scs_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
 void pfa_setcover_deadline(double t) { scs_cpu_end = t; }
 static int scs_late(void) {   // read every 1024 steps
     if (scs_cpu_end <= 0.0) return 0;

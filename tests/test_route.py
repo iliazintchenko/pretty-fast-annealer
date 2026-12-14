@@ -1,6 +1,6 @@
 """route()'s descent: the 16-bit distance matrix (ROUTE_COMPACT) gives the routes of the 64-bit one, and the repair
-switches (ROUTE_REPAIR, ROUTE_SECOND) give valid, deterministic routes, and on a tight instance fill the pool at least as
-far as the shipped repair; with time windows the routes are feasible and their cost, recounted from scratch, is the
+switches (ROUTE_REPAIR, ROUTE_SECOND) give valid, deterministic routes, and on a tight instance the shipped repair fills
+the pool at least as far as none; with time windows the routes are feasible and their cost, recounted from scratch, is the
 pool's. No data. Usage: PYTHONPATH=. python tests/test_route.py"""
 import os
 
@@ -59,15 +59,17 @@ print("C2 ok: ROUTE_REPAIR and ROUTE_SECOND valid and deterministic")
 # C3: the descent's own counts (the restarts feasible after repair) through the loop: with REPAIR 2 and SECOND 1 every
 # restart of a tight instance is feasible after its repair; the pool then holds a member for every slot
 pts, dem, cap = instance(400, 6, 0.99)
-filled = {}
-for rep, sec in ((0, 0), (2, 1)):
-    q = anneal._Routes(np.ascontiguousarray(pts, dtype=np.float64), dem.astype(np.int64), cap, 1)
-    anneal.ROUTE_REPAIR, anneal.ROUTE_SECOND = rep, sec
-    q.loop(40, np.random.default_rng(1))
-    filled[rep, sec] = int(np.isfinite(q.plen).sum())
-anneal.ROUTE_REPAIR, anneal.ROUTE_SECOND = 0, 0
+filled, was = {}, (anneal.ROUTE_REPAIR, anneal.ROUTE_SECOND)
+try:
+    for rep, sec in ((0, 0), (2, 1)):
+        q = anneal._Routes(np.ascontiguousarray(pts, dtype=np.float64), dem.astype(np.int64), cap, 1)
+        anneal.ROUTE_REPAIR, anneal.ROUTE_SECOND = rep, sec
+        q.loop(40, np.random.default_rng(1))
+        filled[rep, sec] = int(np.isfinite(q.plen).sum())
+finally:
+    anneal.ROUTE_REPAIR, anneal.ROUTE_SECOND = was
 assert filled[2, 1] >= filled[0, 0], filled
-print(f"C3 ok: pool members after 40 restarts, shipped {filled[0, 0]}, REPAIR 2 + SECOND 1 {filled[2, 1]}")
+print(f"C3 ok: pool members after 40 restarts, REPAIR 0 + SECOND 0 {filled[0, 0]}, shipped (REPAIR 2 + SECOND 1) {filled[2, 1]}")
 
 # C4: time windows. Random windows around a reference visit time; every returned route recounted from scratch (service
 # starts no earlier than the ready time, the vehicle waits; no customer and not the depot reached after its due time;

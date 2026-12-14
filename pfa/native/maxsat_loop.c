@@ -342,7 +342,7 @@ static inline uint32_t lp_rnd(LP *P, uint32_t n) { return (uint32_t)(((rng_next(
 // the front, the order reversed within each run of one weight and then adjacent clauses of weights found once there
 // swapped (the heaviest stay first), shuffled before every fourth in proportion to the weights. Returns 1 when the
 // pass is over.
-static const double *lp_sort_k;
+static _Thread_local const double *lp_sort_k;
 static int lp_by_key(const void *a, const void *b) { double x = lp_sort_k[*(const int32_t *)a], y = lp_sort_k[*(const int32_t *)b]; return x > y ? -1 : x < y; }
 static int lp_beaver(LP *P, uint64_t until) {
     int ns = P->ns, wr = P->wrules, front = P->pass % 4 < 2 && !wr;
@@ -689,7 +689,7 @@ static double lpf_ordered(void *ctx, uint64_t until) {
 static int lpf_stop(void *ctx) { LPFirst *F = ctx; return F->found || F->refuted || lp_hit(F->P) || lp_over(F->P); }   // a lucky assignment at the target ends it too
 static uint64_t lpf_clock(void *ctx) { return lp_work(((LPFirst *)ctx)->P); }
 
-static const int64_t *lp_sort_w;
+static _Thread_local const int64_t *lp_sort_w;
 static int lp_by_weight(const void *a, const void *b) {   // heavier first, then by index
     int32_t i = *(const int32_t *)a, j = *(const int32_t *)b; int64_t x = lp_sort_w[i], y = lp_sort_w[j];
     return x > y ? -1 : x < y ? 1 : (i > j) - (i < j);

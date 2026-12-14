@@ -11,7 +11,7 @@
 // and group-fold child is offered to the pool. The counts persist in cnt (2 per member: uses, falls).
 #ifndef ROUTE_CPU_END   // one deadline for every compiled copy
 #define ROUTE_CPU_END
-static double route_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
+static _Thread_local double route_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
 void pfa_route_deadline(double t) { route_cpu_end = t; }
 static int route_late(void) {   // read before each restart, each iteration of the local search and each descent pass
     if (route_cpu_end <= 0.0) return 0;

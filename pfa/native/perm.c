@@ -73,7 +73,7 @@ struct Perm {
     int late;                // the deadline has passed
 };
 
-static double perm_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
+static _Thread_local double perm_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
 void pfa_perm_deadline(double t) { perm_cpu_end = t; }
 
 // whether the deadline has passed, the clock read once the work has grown by 2^16 since the last read

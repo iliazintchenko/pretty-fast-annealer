@@ -78,15 +78,16 @@ typedef struct {
     int *ecl, *emk, etk;   // with depots: per route the first route of its class (one depot place, one type: its empty
                            // routes test alike); per class the scan that last tried one, and the scans' count
 } LS;
+// What the setters below set for the next calls is held per thread.
 // vehicle types, set by pfa_route_types() for the next calls (with depots): per copy its capacity, fixed cost and cost per
 // unit of length (NULL: 1), or NULL
-static const int *hf_cq;
-static const double *hf_cf, *hf_ca;
+static _Thread_local const int *hf_cq;
+static _Thread_local const double *hf_cf, *hf_ca;
 void pfa_route_types(const int *cq, const double *cf, const double *ca) { hf_cq = cq; hf_cf = cf; hf_ca = ca; }
 // depot capacities, set by pfa_route_depots() for the next calls (with types): per copy its depot, per depot its capacity
 // (nd depots), the demands; a depot's load over its capacity is penalised as a route's excess load, or NULL
-static const int *dc_dep, *dc_cap, *dc_dem;
-static int dc_nd;
+static _Thread_local const int *dc_dep, *dc_cap, *dc_dem;
+static _Thread_local int dc_nd;
 void pfa_route_depots(const int *dep, const int *cap, int nd, const int *dem) { dc_dep = dep; dc_cap = cap; dc_nd = nd; dc_dem = dem; }
 static inline double arc_e(const LS *S, int a, int b);
 
@@ -126,8 +127,8 @@ static inline int ls_samedep(const LS *S, const Route *A, const Route *B) { retu
 // delivers and picks up SP_M, so a segment holding both ends (a whole route) peaks at 2 SP_M plus its load and any other
 // at most SP_M plus its load: sp_top is 2 SP_M plus the capacity
 #define SP_M (1 << 29)
-static const int *sp_dl, *sp_pk;
-static int sp_n, sp_top;
+static _Thread_local const int *sp_dl, *sp_pk;
+static _Thread_local int sp_n, sp_top;
 void pfa_route_pickups(int n, int q, const int *dl, const int *pk) { sp_n = n; sp_top = 2 * SP_M + q; sp_dl = dl; sp_pk = pk; }
 static inline Seg sg_city(const double *tw, int c, int id) {
     const double *w = tw + 3 * c;
@@ -148,9 +149,9 @@ static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel 
 // unused ones park in a route of their own): a hop between two reloads in a route holding a customer costs one trip
 // q over; with s >= 0 the reloads up to s are stations, apart, those above s the depot's copies, at distance zero from
 // the stations, and only a hop between a station and a depot's copy costs that
-static const int *mt_dem;
-static int mt_n, mt_s;
-static double mt_q, mt_w, mt_k;
+static _Thread_local const int *mt_dem;
+static _Thread_local int mt_n, mt_s;
+static _Thread_local double mt_q, mt_w, mt_k;
 void pfa_route_trips(int n, double q, double w, const int *dem, double k, int s) {
     mt_n = n; mt_q = q; mt_w = w; mt_dem = dem; mt_k = k; mt_s = s;
 }

@@ -208,7 +208,7 @@ static void swap_tabu(Swap *S, Tabu *tb, long *out, int t, int u, long step, dou
         if (tabu_push(tb, left[i], from[i], step)) swap_pen(S, left[i], from[i], (float)(lambda / beta));
 }
 
-static double ss_cpu_end;   // the process CPU time past which an exchange walk stops, read every 256 steps (0: none)
+static _Thread_local double ss_cpu_end;   // the process CPU time past which an exchange walk stops, read every 256 steps (0: none)
 
 void pfa_swap_deadline(double cpu_end) { ss_cpu_end = cpu_end; }
 

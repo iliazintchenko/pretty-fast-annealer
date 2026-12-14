@@ -12,10 +12,14 @@
 //     classes (the pairs' weights are then as drawn, whatever the share of the coupled ones). The coupled pairs at
 //     different values are the leaves of a second tree with their full x, and are drawn from it with its share of the
 //     total. Together that is the distribution above.
-//   - The classes are the subtrees of one tree of sums (sums.c): the segment of value b holds the classes a -> b, each
-//     of P = 8^l leaves, P the smallest power of 8 at or above the largest count, so a class is one node at level l,
-//     its entry the class sum, and a draw within it walks down from that node. Variables sit in positions sorted by
-//     value as in swap.c; the leaf of a variable in a class is its position's offset in its value's block.
+//   - The classes are the subtrees of one tree of sums (sums.c): the class a -> b holds 8^l leaves, 8^l the smallest
+//     power of 8 at or above the count of a, from a first leaf aligned to that size (the classes by size, largest
+//     first), so a class is one node at level l, its entry the class sum, and a draw within it walks down from that
+//     node. The classes of a value of count 0 share one leaf of weight 0. Variables sit in positions sorted by value
+//     as in swap.c; the leaf of a variable in a class is its position's offset in its value's block. A draw in a
+//     class walks as it would from level lP, 8^lP the largest class, over the class's node and zeros (rounding that
+//     takes it past the class sum restarts it at 0), and the rebuild's rule below counts the leaves and levels of a
+//     tree of q (q - 1) classes of 8^lP leaves.
 //   - Weights are at the beta of the last rebuild, beta0, as exp(beta0 (x - x0)) with x0 the largest x of the class,
 //     a block's weight times exp(beta0 (x0(a -> b) + x0(b -> a) - X0)) and a coupled pair's exp(beta0 (x - X0)), X0
 //     the largest x of any pair then: every weight is then exp(beta0 (x - X0)) and none overflows. The draw is
@@ -47,7 +51,7 @@ static inline int same_bits(double a, double b) {
 }
 
 static void tree_new(Tree *t, long n) {
-    sums_new(&t->s, (int)n);
+    sums_new(&t->s, n);
     long cnt = (n + 7) & ~7L;
     for (int l = 0; l <= t->s.top; l++) {
         t->cnt[l] = cnt;
@@ -125,7 +129,8 @@ static inline double ss_w(double beta, double x, double x0) {
 }
 
 typedef struct {
-    int n, q, P, lP;                        // variables, values, class size 8^lP
+    int n, q, lP;                           // variables, values, the largest class size 8^lP
+    long *off; int *lc;                     // per class its first leaf and level
     const int64_t *ptr; const int *idx; const double *val; const int *pid;   // A, and the pair of each entry
     const int *pr, *ps; int np;             // the coupled pairs, r < s
     const double *B; double *kappa;
@@ -138,7 +143,7 @@ typedef struct {
     double *x0c, *fac, X0, beta0;           // see above
     double *S, *fterm; int *fblk;           // per block, the factorized weight of its coupled pairs; per pair, its
                                             // term in S and the block it is in
-    long leaves, rejected;                  // leaves of all trees; draws rejected since the rebuild
+    long leaves, rejected; int levels;      // leaves and levels of the rebuild's rule; draws rejected since the rebuild
     int *mark, tick;                        // mark[v] == tick: v is in list
     int *list, nlist;                       // the variables whose x changed this step
     int *bmark, *blist, nblist;             // the same for blocks
@@ -151,11 +156,21 @@ typedef struct {
 } SS;
 
 static inline int ss_cls(const SS *S, int a, int b) { return b * (S->q - 1) + (a < b ? a : a - 1); }
+static inline int ss_src(const SS *S, int c) {   // the value a of class c, a -> b
+    const int b = c / (S->q - 1), a = c % (S->q - 1);
+    return a < b ? a : a + 1;
+}
 static inline int ss_blk(const SS *S, int a, int b) {
     return a < b ? a * S->q - a * (a + 1) / 2 + (b - a - 1) : ss_blk(S, b, a);
 }
 static inline long ss_leaf(const SS *S, int w, int b) {
-    return (long)ss_cls(S, S->x[w], b) * S->P + (S->at[w] - S->start[S->x[w]]);
+    return S->off[ss_cls(S, S->x[w], b)] + (S->at[w] - S->start[S->x[w]]);
+}
+static inline double ss_Z(const SS *S, int c) { return S->L.s.w[S->lc[c]][S->off[c] >> 3 * S->lc[c]]; }   // class sum
+static inline double ss_M(const SS *S, int c) { return S->L.mx[S->lc[c]][S->off[c] >> 3 * S->lc[c]]; }    // its largest x
+static inline long ss_walk(const SS *S, int c, double r) {   // the leaf of class c that r, in [0, its sum), falls in
+    if (S->lc[c] < S->lP && !(r < ss_Z(S, c))) r = 0.0;
+    return tree_walk(&S->L, S->lc[c], S->off[c] >> 3 * S->lc[c], r);
 }
 static inline double ss_xleaf(const SS *S, int w, int b) {   // x of the single move of w to b
     return S->x[w] == b ? -__builtin_inf() : (S->Fcur[w] - S->F[(long)w * S->q + b]) - S->tab[(long)w * S->q + b];
@@ -193,7 +208,7 @@ static void ss_var(SS *S, int w) {
     for (int b = 0; b < S->q; b++) {
         if (b == a) continue;
         const int c = ss_cls(S, a, b);
-        const long k = (long)c * S->P + (S->at[w] - S->start[a]);
+        const long k = S->off[c] + (S->at[w] - S->start[a]);
         const double x = ss_xleaf(S, w, b);
         if (same_bits(x, S->L.s.x[k])) continue;   // its weight, the sums above and its block stand
         S->L.s.x[k] = x;
@@ -246,19 +261,19 @@ static void ss_cut(SS *S, int w) {
 
 static inline void ss_block(SS *S, int blk) {
     const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
-    const double ZZ = S->L.s.w[S->lP][ab] * S->L.s.w[S->lP][ba];
+    const double ZZ = ss_Z(S, ab) * ss_Z(S, ba);
     double rest = ZZ - S->S[blk];
     if (rest <= 0x1p-40 * ZZ) rest = 0.0;
-    tree_set(&S->K, blk, rest * S->fac[blk], S->L.mx[S->lP][ab] + S->L.mx[S->lP][ba]);
+    tree_set(&S->K, blk, rest * S->fac[blk], ss_M(S, ab) + ss_M(S, ba));
 }
 
 // All weights at beta, from the x's.
 static void ss_rebuild(SS *S, double beta) {
-    const int q = S->q, P = S->P;
+    const int q = S->q;
     S->beta0 = beta; S->rejected = 0; S->rblk = -1;
     for (int c = 0; c < q * (q - 1); c++) {
         double m = -__builtin_inf();
-        for (long k = (long)c * P; k < (long)(c + 1) * P; k++) if (S->L.s.x[k] > m) m = S->L.s.x[k];
+        for (long k = S->off[c]; k < S->off[c] + (1L << 3 * S->lc[c]); k++) if (S->L.s.x[k] > m) m = S->L.s.x[k];
         S->x0c[c] = m > -__builtin_inf() ? m : 0.0;
     }
     double X0 = -__builtin_inf();
@@ -269,7 +284,7 @@ static void ss_rebuild(SS *S, double beta) {
     for (int id = 0; id < S->np; id++) if (S->C.s.x[id] > X0) X0 = S->C.s.x[id];
     S->X0 = X0;
     for (int c = 0; c < q * (q - 1); c++)
-        for (long k = (long)c * P; k < (long)(c + 1) * P; k++) {
+        for (long k = S->off[c]; k < S->off[c] + (1L << 3 * S->lc[c]); k++) {
             S->L.s.w[0][k] = ss_w(beta, S->L.s.x[k], S->x0c[c]); S->L.mx[0][k] = S->L.s.x[k];
         }
     tree_levels(&S->L);
@@ -287,11 +302,11 @@ static void ss_rebuild(SS *S, double beta) {
     for (int blk = 0; blk < S->K.s.n; blk++) {
         const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
         S->fac[blk] = exp(beta * (S->x0c[ab] + S->x0c[ba] - X0));
-        const double ZZ = S->L.s.w[S->lP][ab] * S->L.s.w[S->lP][ba];
+        const double ZZ = ss_Z(S, ab) * ss_Z(S, ba);
         double rest = ZZ - S->S[blk];
         if (rest <= 0x1p-40 * ZZ) rest = 0.0;
         S->K.s.w[0][blk] = rest * S->fac[blk];
-        S->K.mx[0][blk] = S->L.mx[S->lP][ab] + S->L.mx[S->lP][ba];
+        S->K.mx[0][blk] = ss_M(S, ab) + ss_M(S, ba);
     }
     tree_levels(&S->K);
 }
@@ -299,12 +314,12 @@ static void ss_rebuild(SS *S, double beta) {
 // An uncoupled pair of block blk, drawn by the weights of its two variables; returns 0 when the block has none.
 static int ss_block_pair(SS *S, int blk, uint64_t *rng, int *r_out, int *s_out, double *xp) {
     const int a = S->ba[blk], b = S->bb[blk], ab = ss_cls(S, a, b), ba = ss_cls(S, b, a);
-    const double Zab = S->L.s.w[S->lP][ab], Zba = S->L.s.w[S->lP][ba];
+    const double Zab = ss_Z(S, ab), Zba = ss_Z(S, ba);
     for (int tries = 0; tries < 16; tries++) {
-        const long kr = tree_walk(&S->L, S->lP, ab, sums_uniform(rng) * Zab);
-        const long ks = tree_walk(&S->L, S->lP, ba, sums_uniform(rng) * Zba);
-        const int r = S->pos[S->start[a] + (int)(kr - (long)ab * S->P)];
-        const int s = S->pos[S->start[b] + (int)(ks - (long)ba * S->P)];
+        const long kr = ss_walk(S, ab, sums_uniform(rng) * Zab);
+        const long ks = ss_walk(S, ba, sums_uniform(rng) * Zba);
+        const int r = S->pos[S->start[a] + (int)(kr - S->off[ab])];
+        const int s = S->pos[S->start[b] + (int)(ks - S->off[ba])];
         if (ss_Ars(S, r, s) != 0.0) continue;
         *r_out = r; *s_out = s; *xp = S->L.s.x[kr] + S->L.s.x[ks];
         return 1;
@@ -350,7 +365,7 @@ static void ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
     S->rblk = -1;   // the state changed since the last draw
     for (;;) {
         double WK = tree_total(&S->K), WC = tree_total(&S->C), W = WK + WC;
-        if (S->rejected * (S->L.s.top + 2) >= S->leaves || !(W > 0.0 && W < __builtin_inf())) {
+        if (S->rejected * S->levels >= S->leaves || !(W > 0.0 && W < __builtin_inf())) {
             ss_rebuild(S, beta);
             WK = tree_total(&S->K); WC = tree_total(&S->C); W = WK + WC;
         }
@@ -475,7 +490,20 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
     for (int t = n - 1; t >= 0; t--) S.start[val_pos[t]] = t;
     int cmax = 0;
     for (int v = 0; v < q; v++) if (S.count[v] > cmax) cmax = S.count[v];
-    for (S.P = 1, S.lP = 0; S.P < cmax; S.P *= 8) S.lP++;
+    for (long P = 1; P < cmax; P *= 8) S.lP++;
+    const int nc = q * (q - 1);
+    S.off = malloc(sizeof(long) * nc); S.lc = malloc(sizeof(int) * nc);
+    for (int c = 0; c < nc; c++) {
+        S.lc[c] = 0;
+        for (long P = 1; P < S.count[ss_src(&S, c)]; P *= 8) S.lc[c]++;
+    }
+    long nL = 0;
+    for (int l = S.lP; l >= 0; l--)   // the classes by size, largest first, each from a multiple of its size
+        for (int c = 0; c < nc; c++)
+            if (S.lc[c] == l && S.count[ss_src(&S, c)] > 0) { S.off[c] = nL; nL += 1L << 3 * l; }
+    for (int c = 0; c < nc; c++)   // the classes of the values of count 0: the last leaf
+        if (S.count[ss_src(&S, c)] == 0) S.off[c] = nL;
+    nL++;
     for (int a = 0; a < q; a++)
         for (int b = 0; b < q; b++)
             S.kappa[(long)a * q + b] = 2.0 * B[(long)a * q + b] - B[(long)a * q + a] - B[(long)b * q + b];
@@ -489,8 +517,10 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
     S.x0c = malloc(sizeof(double) * q * (q - 1));
     S.fterm = malloc(sizeof(double) * (np + 1)); S.fblk = malloc(sizeof(int) * (np + 1));
     S.pmark = calloc(np + 1, sizeof(int));
-    tree_new(&S.L, (long)q * (q - 1) * S.P); tree_new(&S.K, nb); tree_new(&S.C, np > 0 ? np : 1);
-    S.leaves = (long)q * (q - 1) * S.P + nb + np;
+    tree_new(&S.L, nL); tree_new(&S.K, nb); tree_new(&S.C, np > 0 ? np : 1);
+    S.leaves = ((long)nc << 3 * S.lP) + nb + np;
+    S.levels = 2;
+    for (long cnt = (((long)nc << 3 * S.lP) + 7) & ~7L; cnt > 8; cnt = ((cnt >> 3) + 7) & ~7L) S.levels++;
     for (long k = 0; k < S.L.s.n; k++) S.L.s.x[k] = -__builtin_inf();
     for (int w = 0; w < n; w++)
         for (int b = 0; b < q; b++) if (b != S.x[w]) S.L.s.x[ss_leaf(&S, w, b)] = ss_xleaf(&S, w, b);
@@ -508,5 +538,5 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
     free(S.rweight);
     free(S.list); free(S.nmark); free(S.scratch); free(S.ba); free(S.bb); free(S.fac); free(S.S); free(S.bmark);
     free(S.blist); free(S.x0c); free(S.fterm); free(S.fblk); free(S.pmark); free(out); free(moved);
-    free(S.cut); free(S.cptr); free(S.mirror);
+    free(S.cut); free(S.cptr); free(S.mirror); free(S.off); free(S.lc);
 }

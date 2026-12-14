@@ -4127,8 +4127,14 @@ class _Swap:
         sample of them."""
         F, _ = self.fields_of(x)
         n = self.n
-        if self.pairs <= 2_000_000:
-            r, s = np.triu_indices(n, 1)
+        if self.pairs <= 2_000_000:   # every pair r < s at different values, in the order of (r, s)
+            v = np.argsort(x, kind="stable")   # the variables by value; each pairs with those of the later values
+            ends = np.cumsum(np.bincount(x, minlength=self.q))[x[v]]
+            later = n - ends
+            i = np.repeat(np.arange(n), later)
+            j = np.arange(len(i)) + np.repeat(ends - (np.cumsum(later) - later), later)
+            key = np.sort(np.minimum(v[i], v[j]) * n + np.maximum(v[i], v[j]))
+            r, s = key // n, key % n
         else:
             rng = np.random.default_rng(0)
             r, s = rng.integers(0, n, 2_000_000), rng.integers(0, n, 2_000_000)

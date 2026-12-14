@@ -303,7 +303,7 @@ static double kopt_chain(Tour *T, int t1, int t2, int depth, Chain *C, int *buf,
     return 0.0;
 }
 
-static double tour_cpu_end;   // the descent's process-CPU deadline (pfa_tour_deadline); 0: none
+static _Thread_local double tour_cpu_end;   // the descent's process-CPU deadline (pfa_tour_deadline); 0: none
 void pfa_tour_deadline(double t) { tour_cpu_end = t; }
 #define TOUR_TICK 256   // the cities the descent takes from its queue between two reads of the deadline
 

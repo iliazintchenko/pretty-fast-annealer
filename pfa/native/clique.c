@@ -22,7 +22,7 @@ void pfa_clique_csr(int V, int64_t E, const int32_t *eu, const int32_t *ev, int6
     free(at);
 }
 
-static int64_t *clq_key;
+static _Thread_local int64_t *clq_key;
 static int clq_by_key(const void *a, const void *b) {
     int64_t x = clq_key[*(const int *)a], y = clq_key[*(const int *)b];
     return x < y ? 1 : x > y ? -1 : 0;

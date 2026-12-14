@@ -148,7 +148,7 @@ long pfa_colour_conflicts(int V, const int *off, const int *nbr, const int *col)
     return t / 2;
 }
 
-static long col_target = -1;   // the parents' level (set by the duet), for the stats
+static _Thread_local long col_target = -1;   // the parents' level (set by the duet), for the stats
 
 // TabuCol from col_io for at most iters iterations or until no edge conflicts; col_io ends as the last state, best_out
 // as the best state (the most recent of the best when the search ends on one). stats: iterations run, best
