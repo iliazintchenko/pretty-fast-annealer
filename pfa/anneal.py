@@ -2627,9 +2627,10 @@ LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowe
 LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
 LABEL_KICKS = 20.0      # kicks per variable after a cycle's chains (_Labels.kicks), at most the cycle's steps before them
 LABEL_BIG = 1250000   # from this many variables no cycle ends in chains or kicks (the run's end still does); from
-# twice as many a lane's first cycle starts with a sweep in index order and one pass of its queue, the finest queues
-# start in index order, the split reads one value at a time and its queue makes one pass, and the coarse level reads
-# rows as columns
+# twice as many, or LABEL_WIDE couplings (_Labels.wide), a lane's first cycle starts with a sweep in index order and one
+# pass of its queue, the finest queues start in index order, the split reads one value at a time and its queue makes
+# one pass, and the coarse level reads rows as columns
+LABEL_WIDE = 32000000
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
 LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
@@ -2667,6 +2668,11 @@ class _Labels:
     @functools.cached_property
     def scale(self):
         return 1.0 / float(np.abs(self.w).mean()) if len(self.w) else 1.0
+
+    @functools.cached_property
+    def wide(self):
+        """Whether random reads bound the level's every pass: 2 LABEL_BIG variables or LABEL_WIDE couplings."""
+        return self.n >= 2 * LABEL_BIG or len(self.idx) >= LABEL_WIDE
 
     @functools.cached_property
     def ties(self):
@@ -2857,13 +2863,13 @@ class _Labels:
 
     def split(self, x, rng):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
-        couplings between variables at the same value only. From 2 LABEL_BIG variables the variables are renumbered by
-        value, each value a run of the moves' order (no coupling joins two values, so the moves are the same in law and
+        couplings between variables at the same value only. On a wide level (_Labels.wide) the variables are renumbered
+        by value, each value a run of the moves' order (no coupling joins two values, so the moves are the same in law and
         each value is read in turn), and the queue makes one pass. Returns the clusters, a value per variable."""
         from scipy.sparse import csr_matrix
         ptr, idx, w = np.empty(self.n + 1, dtype=np.int32), np.empty(len(self.idx), dtype=np.int32), np.empty(len(self.w))
         perm = inv = runs = None
-        if self.n >= 2 * LABEL_BIG:
+        if self.wide:
             perm, inv = np.empty(self.n, dtype=np.int32), np.empty(self.n, dtype=np.int32)
         k = _lib.pfa_labels_inner(self.n, self.ptr, self.idx, self.w, x, None if perm is None else perm.ctypes.data,
                                   None if inv is None else inv.ctypes.data, ptr, idx, w)
@@ -2892,7 +2898,7 @@ class _Labels:
         x = _ranks(x).astype(np.int32)
         c = int(x.max()) + 1
         ptr, idx, w = np.empty(c + 1, dtype=np.int32), np.empty(len(self.idx), dtype=np.int32), np.empty(len(self.w))
-        k = _lib.pfa_labels_coarse(self.n, self.ptr, self.idx, self.w, x, c, int(self.n >= 2 * LABEL_BIG), ptr, idx, w)
+        k = _lib.pfa_labels_coarse(self.n, self.ptr, self.idx, self.w, x, c, int(self.wide), ptr, idx, w)
         Ac = csr_matrix((w[:k], idx[:k], ptr), shape=(c, c))
         Uc = np.zeros((c, self.U.shape[1]))
         for j in range(self.U.shape[1]):
@@ -2910,8 +2916,8 @@ def _ranks(x):
 def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, first=False):
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps, then the zero-temperature queue),
     then coarsened by clusters within its values (_Labels.split) until nothing merges or the coarse level would end past
-    the levels' end; then level by level the state projected and moved again. With at least 2 LABEL_BIG variables
-    (where a level's moves are bound by their random reads) the finest level's queues make their first pass in index
+    the levels' end; then level by level the state projected and moved again. On a wide level (_Labels.wide: where
+    a level's moves are bound by their random reads) the finest level's queues make their first pass in index
     order (the memory's), and with first (x a lane's first state) its first queue is that one pass after a sweep in
     index order, each variable to its lowest value.
     With the chains, unless the end is past or the level has at least LABEL_BIG variables, the cycle ends in kicks
@@ -2920,7 +2926,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     CPU second than whole cycles, _Labels.ahead) or stop(the cycle's steps) holds.
     Returns the state and the steps, at every level."""
     levels, maps, steps = [top], [], 0
-    ordered = np.arange(top.n + 1, dtype=np.int32) if top.n >= 2 * LABEL_BIG else None   # runs of one: index order
+    ordered = np.arange(top.n + 1, dtype=np.int32) if top.wide else None   # runs of one: index order
     while True:
         p = levels[-1]
         if sweeps and len(levels) > (0 if top.ties else LABEL_LEVEL):

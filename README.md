@@ -138,16 +138,17 @@ import of Leiden's refinement idea; the clusters drawn by a one-sweep anneal, `L
 coarse levels move different pieces), the coarse level annealed, and lanes. With no factors (or `cluster_edit()`'s
 one) each cycle ends in pair chains and kicks repaired at zero temperature, `LABEL_KICKS` a variable at most as many
 steps as the cycle's own; a run cut by `cpu_limit` spends the time a cycle would overrun on kicks of the best. From
-`LABEL_BIG` variables only the run's end has kicks (more cycles pay there); from twice as many, where random reads
-bound every pass, a lane's first queue is one pass after a sweep in index order, the finest queues start in index
-order, the split renumbers the variables by value and moves each value's in turn (the same moves in law, as no
-coupling joins two values, read in cache) with one pass of its queue, and the coarse level reads rows as columns. With
-`cluster_edit()`'s factor each lane starts from a plateau walk (sweeps in index order to each variable's best value,
-ties drawn at random, while a chunk of `LABEL_PLATEAU` lowers the energy, `LABEL_PLATEAU_MAX` sweeps at most), later
-cycles anneal the finest level too, and the kicks' time is shared by slices of `LABEL_TAIL_SLICE` seconds with evolve
-steps, each slice to the move that fell faster per second: a mutation of a share of the whole state (variables to new
-values, to a neighbour's, or a value split; KaPoCE's evolutionary step, an import) then a plateau walk of at most
-`LABEL_EVOLVE_SWEEPS` sweeps, cut once it cannot reach the state it started from, kept when not higher.
+`LABEL_BIG` variables only the run's end has kicks (more cycles pay there); from twice as many or `LABEL_WIDE`
+couplings, where random reads bound every pass, a lane's first queue is one pass after a sweep in index order, the
+finest queues start in index order, the split renumbers the variables by value and moves each value's in turn (the
+same moves in law, as no coupling joins two values, read in cache) with one pass of its queue, and the coarse level
+reads rows as columns. With `cluster_edit()`'s factor each lane starts from a plateau walk (sweeps in index order to
+each variable's best value, ties drawn at random, while a chunk of `LABEL_PLATEAU` lowers the energy,
+`LABEL_PLATEAU_MAX` sweeps at most), later cycles anneal the finest level too, and the kicks' time is shared by slices
+of `LABEL_TAIL_SLICE` seconds with evolve steps, each slice to the move that fell faster per second: a mutation of a
+share of the whole state (variables to new values, to a neighbour's, or a value split; KaPoCE's evolutionary step, an
+import) then a plateau walk of at most `LABEL_EVOLVE_SWEEPS` sweeps, cut once it cannot reach the state it started
+from, kept when not higher.
 
 **Restarts.** The first anneal is the scan. Each later one melts the best state in one slice from β = 0 to the hot
 edge of the range and anneals on the schedule. A restart costs what the scan cost; the rest of the budget buys their
