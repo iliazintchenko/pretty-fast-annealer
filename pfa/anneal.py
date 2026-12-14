@@ -5155,8 +5155,10 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     customers only over a path of stations), stations in a row: the copies of different stations at their distance
     (a hop between two a trip of its own), the depot's copies one per station and one more, each at zero distance from
     every station's copy (the unused copies of a station parked after one of them), only a hop between a depot's copy
-    and a station's priced a battery over; the construction charges by the least path over the stations, and each
-    station's copies are at least EVRP_VISITS times its visits there plus one.
+    and a station's priced a battery over; the construction charges by the least path over the stations, each
+    station's copies are at least EVRP_VISITS times its visits there plus one; once a pull ends with no infeasible
+    member within the capacity and at most one answer in the pool, from then on the repair takes every member while
+    none is within the capacity, its routes over the capacity cut in order.
     num_steps is the budget in restarts; cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns the routes, each the points it visits in order without the depot: a customer as its index (1 .. n - 1),
     station j as n + j.
@@ -5213,10 +5215,11 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
         taken = first.copy()
         _charge_offer(problem, n, owner, [[c if c > 0 else _next_copy(taken, -1 - c) for c in r] for r in made])
     pull = problem.loop
+    cut = [False]   # the repair's cut at the capacity, on once the search is stuck (_charge_repair)
 
     def loop(restarts, rng, elim=False):
         r = pull(restarts, rng, elim)
-        _charge_repair(problem, n, owner, first, reach, back, chain)
+        _charge_repair(problem, n, owner, first, reach, back, chain, cut)
         return r
     problem.loop = loop
     rng = np.random.default_rng(seed)
@@ -5379,10 +5382,14 @@ def _charge_offer(problem, n, owner, routes):
     problem.cnt[2 * s:2 * s + 2] = 0
 
 
-def _charge_repair(problem, n, owner, first, reach, back, chain):
-    """evrp()'s repair of the infeasible pool's members within the capacity, least time warp first, each offered to the
-    pool (_charge_offer) when it succeeds: the routes split at the depot's copies; a route over the battery (or, without
-    chain, with two stations in a row) loses its stations and gets them again from the free copies by _charge_seq."""
+def _charge_repair(problem, n, owner, first, reach, back, chain, cut):
+    """evrp()'s repair of the infeasible pool's members within the capacity, least time warp plus lam times the excess
+    load first; cut[0] (set here, kept across pulls) is on from the first pull with chain, none within the capacity
+    and at most one feasible member in the pool, and then, while none is within the capacity, every member is
+    repaired. Each repair is offered to the pool (_charge_offer) when it succeeds: the routes split at the depot's
+    copies; a route over the battery or the capacity (or, without chain, with two stations in a row) loses its
+    stations, is cut in order where the next customer would put its load over the capacity, and each piece gets
+    stations again from the free copies by _charge_seq."""
     nc, m, D = problem.nc, problem.m, problem.D
     nm, N, ns = nc + m, nc + 1, len(first)
     s = n + len(owner)   # the depot's first copy
@@ -5400,9 +5407,23 @@ def _charge_repair(problem, n, owner, first, reach, back, chain):
             pos = p
         return True
 
-    order = np.argsort(np.where(np.isfinite(problem.ilen) & (problem.iex == 0), problem.itw, np.inf), kind="stable")
+    def pieces(cs):   # the customers in order, cut where the next would put the load over the capacity
+        out, cur, load = [], [], 0
+        for p in cs:
+            if cur and load + dm[p - 1] > Q:
+                out.append(cur); cur, load = [], 0
+            cur.append(p); load += int(dm[p - 1])
+        return out + [cur]
+
+    Q, dm = problem.Q, problem.demand
+    take = np.isfinite(problem.ilen) & (problem.iex == 0)
+    if chain and not take.any() and np.isfinite(problem.plen).sum() < 2:   # stuck: none within the capacity, one answer
+        cut[0] = True
+    if cut[0] and not take.any():   # every member, its routes over the capacity cut
+        take = np.isfinite(problem.ilen)
+    order = np.argsort(np.where(take, problem.itw + problem.lam * problem.iex, np.inf), kind="stable")
     for i in order:
-        if not (np.isfinite(problem.ilen[i]) and problem.iex[i] == 0):
+        if not take[i]:
             break
         t = problem.ipool[i * nm:(i + 1) * nm]
         routes, cur, free = [], [], [[] for _ in range(ns)]
@@ -5415,17 +5436,20 @@ def _charge_repair(problem, n, owner, first, reach, back, chain):
                 cur = []
             else:
                 cur.append(v + 1)
-        bad = [not within(r) for r in routes]
+        bad = [not within(r) or sum(int(dm[p - 1]) for p in r if p < n) > Q for r in routes]
         for r, b in zip(routes, bad):
             for p in r:
                 if b and p >= n: free[owner[p - n]].append(p)
         left = np.array([len(f) for f in free], dtype=float)
-        out = []
+        out, rs = [], []
         for r, b in zip(routes, bad):
-            rs = _charge_seq([p for p in r if p < n], xy, first, left, reach, back, chain) if b else [r]
+            for cs in pieces([p for p in r if p < n]) if b else [None]:
+                rs = _charge_seq(cs, xy, first, left, reach, back, chain) if b else [r]
+                if rs is None:
+                    break
+                out += [[c if c > 0 else free[-1 - c].pop() for c in q] for q in rs]
             if rs is None:
                 break
-            out += [[c if c > 0 else free[-1 - c].pop() for c in q] for q in rs]
         if rs is not None:
             _charge_offer(problem, n, owner, out)
 
