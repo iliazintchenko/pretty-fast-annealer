@@ -30,6 +30,8 @@
 // with the hub pass (a tree path re-routed through an outside vertex that carries the prized subtree hanging from it,
 // the subtree of most prize less weight in its shortest-path tree over the vertices outside); the plateau walk is a
 // tabu search over single vertices added or dropped, each set priced by its minimum spanning tree.
+// Reductions by dual ascent (with prizes): the prized vertices in every optimal tree (pfa_steiner_fix_pc), then Wong's
+// dual ascent on the arborescence rooted at one of them and its reduced-cost tests at a bound (pfa_steiner_da_pc).
 // The work clock counts heap operations and edges scanned.
 #include <math.h>
 #include <stdint.h>
@@ -319,7 +321,12 @@ static int st_tgt_side(StW *W, int v) {
     int t = W->tin[W->loc[v]], inB = t >= W->kb_lo && t <= W->kb_hi;
     return inB != W->srcB;
 }
-static int st_newmark(StW *W, int step) { W->mks += step; if (W->mks > 0x3fffffff || W->mks < 64) W->mks = 64; return W->mks; }
+// a fresh band of marks; on wrapping, every mark cleared first (a stale one would read as this band's)
+static int st_newmark(StW *W, int step) {
+    W->mks += step;
+    if (W->mks > 0x3fffffff || W->mks < 64) { W->mks = 64; memset(W->mk, 0, sizeof(int) * ((size_t)W->n + 1)); }
+    return W->mks;
+}
 static void st_touch(StW *W, int v) {   // v and its neighbours are near a change
     if (!W->dirty[v]) { W->dirty[v] = 1; W->dq[W->ndq++] = v; }
     for (int a = W->off[v]; a < W->off[v + 1]; a++) { int u = W->to[a]; if (!W->dirty[u]) { W->dirty[u] = 1; W->dq[W->ndq++] = u; } }
@@ -1468,4 +1475,164 @@ int pfa_steiner_reduce_pc(int n, int m, const int *eu0, const int *ev0, const in
                        aids, lost, lids);
     free(term);
     return nn;
+}
+
+// ---- reductions by dual ascent (with prizes) ----
+typedef struct { int64_t d; int v; } StHI;   // a binary heap of integer keys, the least first
+typedef struct { StHI *h; int n, cap; } StHeapI;
+static void sth_push(StHeapI *H, int64_t d, int v) {
+    if (H->n == H->cap) { H->cap = H->cap ? 2 * H->cap : 1024; H->h = realloc(H->h, sizeof(StHI) * H->cap); if (!H->h) abort(); }
+    int i = H->n++;
+    while (i > 0) { int p = (i - 1) >> 1; if (H->h[p].d <= d) break; H->h[i] = H->h[p]; i = p; }
+    H->h[i].d = d; H->h[i].v = v;
+}
+static StHI sth_pop(StHeapI *H) {
+    StHI *h = H->h, top = h[0], x = h[--H->n]; int i = 0, n = H->n;
+    while (1) { int c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && h[c + 1].d < h[c].d) c++; if (h[c].d >= x.d) break; h[i] = h[c]; i = c; }
+    if (n) h[i] = x;
+    return top;
+}
+// The vertices in every optimal tree: a prized vertex whose prize exceeds its distance to every vertex (tried in
+// order of prize, at most `tries`), then any prized vertex whose prize exceeds its distance to a vertex so fixed
+// (strict; one Dijkstra from the fixed set, each vertex fixed when settled becoming a source). Out: fixed (n, 1 if
+// fixed); returns their count.
+int pfa_steiner_fix_pc(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz, int tries,
+                       uint8_t *fixed) {
+    int *off = calloc(n + 1, sizeof(int)), *to = malloc(sizeof(int) * (2 * (size_t)m + 1));
+    int64_t *wa = malloc(sizeof(int64_t) * (2 * (size_t)m + 1)), *d = malloc(sizeof(int64_t) * (n + 1));
+    int *ord = malloc(sizeof(int) * (n + 1)), no = 0, nf = 0;
+    StHeapI H = {0};
+    for (int e = 0; e < m; e++) { off[eu[e] + 1]++; off[ev[e] + 1]++; }
+    for (int v = 0; v < n; v++) off[v + 1] += off[v];
+    int *f = malloc(sizeof(int) * (n + 1)); memcpy(f, off, sizeof(int) * (n + 1));
+    for (int e = 0; e < m; e++) { to[f[eu[e]]] = ev[e]; wa[f[eu[e]]++] = w[e]; to[f[ev[e]]] = eu[e]; wa[f[ev[e]]++] = w[e]; }
+    free(f);
+    memset(fixed, 0, n);
+    for (int v = 0; v < n; v++) if (pz[v] > 0) ord[no++] = v;
+    for (int i = 0; i < no && i < tries; i++) {   // the most prized first: selection, no sort of the rest
+        int b = i; for (int j = i + 1; j < no; j++) if (pz[ord[j]] > pz[ord[b]] || (pz[ord[j]] == pz[ord[b]] && ord[j] < ord[b])) b = j;
+        int t = ord[b]; ord[b] = ord[i]; ord[i] = t;
+        for (int v = 0; v < n; v++) d[v] = INT64_MAX;
+        d[t] = 0; H.n = 0; sth_push(&H, 0, t); int settled = 0;
+        while (H.n) {
+            StHI x = sth_pop(&H);
+            if (x.d > d[x.v]) continue;
+            if (x.d >= pz[t]) break;
+            settled++;
+            for (int a = off[x.v]; a < off[x.v + 1]; a++) { int64_t nd = x.d + wa[a]; if (nd < d[to[a]]) { d[to[a]] = nd; sth_push(&H, nd, to[a]); } }
+        }
+        if (settled == n) { fixed[t] = 1; nf = 1; break; }
+    }
+    if (nf) {   // distances to the fixed set, each prized vertex nearer than its prize fixed and a source
+        for (int v = 0; v < n; v++) d[v] = fixed[v] ? 0 : INT64_MAX;
+        H.n = 0; for (int v = 0; v < n; v++) if (fixed[v]) sth_push(&H, 0, v);
+        while (H.n) {
+            StHI x = sth_pop(&H);
+            if (x.d > d[x.v]) continue;
+            if (!fixed[x.v] && x.d < pz[x.v]) { fixed[x.v] = 1; nf++; d[x.v] = 0; sth_push(&H, 0, x.v); continue; }
+            for (int a = off[x.v]; a < off[x.v + 1]; a++) { int64_t nd = x.d + wa[a]; if (nd < d[to[a]]) { d[to[a]] = nd; sth_push(&H, nd, to[a]); } }
+        }
+    }
+    free(off); free(to); free(wa); free(d); free(ord); free(H.h);
+    return nf;
+}
+
+// With a fixed set (fixed, nonempty), rooted at its most prized vertex r, the problem is a Steiner arborescence:
+// each edge two arcs of its weight; each other fixed vertex a terminal; each prized vertex v not fixed a terminal v'
+// with arcs v -> v' of cost 0 and r -> v' of cost its prize. Wong's dual ascent on it (the active terminal of the
+// smallest cut first, by a lazy heap of the cuts' sizes last seen; a terminal is active while the vertices reaching it
+// over arcs of reduced cost 0 do not hold r) gives a bound lb and reduced costs rc. A vertex v is in no tree holding r
+// of cost at most ub when lb + dr(v) + dt(v) > ub (dr: the rc distance from r; dt: to the nearest terminal), an edge
+// u-v when lb + dr(u) + rc(u, v) + dt(v) > ub both ways (or an end is out); then what the kept edges do not join to
+// r. Out: vkeep (n), ekeep (m), 1 kept; returns lb. The ascent ends after `work` arcs read (its bound then valid).
+int64_t pfa_steiner_da_pc(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
+                          const uint8_t *fixed, int64_t ub, int64_t work, uint8_t *vkeep, uint8_t *ekeep) {
+    int r = -1, q = 0;
+    for (int v = 0; v < n; v++) {
+        if (fixed[v] && (r < 0 || pz[v] > pz[r])) r = v;
+        if (pz[v] > 0 && !fixed[v]) q++;
+    }
+    int N = n + q, A = 2 * m + 2 * q;
+    int *tl = malloc(sizeof(int) * (A + 1)), *hd = malloc(sizeof(int) * (A + 1));
+    int64_t *rc = malloc(sizeof(int64_t) * (A + 1));
+    for (int e = 0; e < m; e++) { tl[2 * e] = eu[e]; hd[2 * e] = ev[e]; tl[2 * e + 1] = ev[e]; hd[2 * e + 1] = eu[e]; rc[2 * e] = rc[2 * e + 1] = w[e]; }
+    int *terms = malloc(sizeof(int) * (N + 1)), nt = 0;
+    for (int v = 0, i = 0; v < n; v++) {
+        if (fixed[v] && v != r) terms[nt++] = v;
+        if (pz[v] > 0 && !fixed[v]) {
+            int a = 2 * m + 2 * i; tl[a] = v; hd[a] = n + i; rc[a] = 0; tl[a + 1] = r; hd[a + 1] = n + i; rc[a + 1] = pz[v];
+            terms[nt++] = n + i++;
+        }
+    }
+    int *io = calloc(N + 1, sizeof(int)), *ia = malloc(sizeof(int) * (A + 1)), *oo = calloc(N + 1, sizeof(int)), *oa = malloc(sizeof(int) * (A + 1));
+    for (int a = 0; a < A; a++) { io[hd[a] + 1]++; oo[tl[a] + 1]++; }
+    for (int v = 0; v < N; v++) { io[v + 1] += io[v]; oo[v + 1] += oo[v]; }
+    { int *fi = malloc(sizeof(int) * (N + 1)), *fo = malloc(sizeof(int) * (N + 1));
+      memcpy(fi, io, sizeof(int) * (N + 1)); memcpy(fo, oo, sizeof(int) * (N + 1));
+      for (int a = 0; a < A; a++) { ia[fi[hd[a]]++] = a; oa[fo[tl[a]]++] = a; }
+      free(fi); free(fo); }
+    // the ascent
+    int *mk = calloc(N + 1, sizeof(int)), stamp = 0, *S = malloc(sizeof(int) * (N + 1)), *cut = malloc(sizeof(int) * (A + 1));
+    int64_t lb = 0, read = 0;
+    StHeapI H = {0};
+    for (int i = 0; i < nt; i++) sth_push(&H, 0, terms[i]);
+    while (H.n && read < work) {
+        StHI x = sth_pop(&H);
+        int t = x.v, ns = 0, nc = 0, act = 1; stamp++;
+        mk[t] = stamp; S[ns++] = t;
+        for (int i = 0; i < ns && act; i++)   // the vertices reaching t over arcs of reduced cost 0
+            for (int j = io[S[i]]; j < io[S[i] + 1]; j++) {
+                int a = ia[j], u = tl[a]; read++;
+                if (rc[a] || mk[u] == stamp) continue;
+                if (u == r) { act = 0; break; }
+                mk[u] = stamp; S[ns++] = u;
+            }
+        if (!act) continue;   // joined to the root: inactive for good
+        int64_t dl = INT64_MAX;
+        for (int i = 0; i < ns; i++)
+            for (int j = io[S[i]]; j < io[S[i] + 1]; j++) { int a = ia[j]; read++; if (mk[tl[a]] != stamp) { cut[nc++] = a; if (rc[a] < dl) dl = rc[a]; } }
+        if (nc == 0) continue;   // nothing reaches t: no tree holds r and t; t left out
+        if (H.n && nc > H.h[0].d) { sth_push(&H, nc, t); continue; }   // no longer the smallest: seen again later
+        for (int i = 0; i < nc; i++) rc[cut[i]] -= dl;
+        lb += dl;
+        sth_push(&H, nc, t);
+    }
+    // the tests
+    int64_t *dr = malloc(sizeof(int64_t) * (N + 1)), *dt = malloc(sizeof(int64_t) * (N + 1));
+    for (int z = 0; z < 2; z++) {   // z 0: from r along arcs; 1: to the terminals against them
+        int64_t *d = z ? dt : dr; H.n = 0;
+        for (int v = 0; v < N; v++) d[v] = INT64_MAX / 4;
+        if (z) for (int i = 0; i < nt; i++) { d[terms[i]] = 0; sth_push(&H, 0, terms[i]); }
+        else { d[r] = 0; sth_push(&H, 0, r); }
+        while (H.n) {
+            StHI x = sth_pop(&H);
+            if (x.d > d[x.v]) continue;
+            int lo = z ? io[x.v] : oo[x.v], hi = z ? io[x.v + 1] : oo[x.v + 1];
+            for (int j = lo; j < hi; j++) {
+                int a = z ? ia[j] : oa[j], u = z ? tl[a] : hd[a]; int64_t nd = x.d + rc[a];
+                if (nd < d[u]) { d[u] = nd; sth_push(&H, nd, u); }
+            }
+        }
+    }
+    for (int v = 0; v < n; v++) vkeep[v] = fixed[v] || lb + dr[v] + dt[v] <= ub;
+    for (int e = 0; e < m; e++) {
+        int64_t b1 = lb + dr[eu[e]] + rc[2 * e] + dt[ev[e]], b2 = lb + dr[ev[e]] + rc[2 * e + 1] + dt[eu[e]];
+        ekeep[e] = vkeep[eu[e]] && vkeep[ev[e]] && (b1 <= ub || b2 <= ub);
+    }
+    // what the kept edges no longer join to r is out too (every tree holding r lies in its part)
+    for (int v = 0; v < n; v++) mk[v] = 0;
+    int *eo = calloc(n + 1, sizeof(int)), *ea = malloc(sizeof(int) * (2 * (size_t)m + 1)), ns = 0;
+    for (int e = 0; e < m; e++) if (ekeep[e]) { eo[eu[e] + 1]++; eo[ev[e] + 1]++; }
+    for (int v = 0; v < n; v++) eo[v + 1] += eo[v];
+    { int *fe = malloc(sizeof(int) * (n + 1)); memcpy(fe, eo, sizeof(int) * (n + 1));
+      for (int e = 0; e < m; e++) if (ekeep[e]) { ea[fe[eu[e]]++] = ev[e]; ea[fe[ev[e]]++] = eu[e]; }
+      free(fe); }
+    mk[r] = 1; S[ns++] = r;
+    for (int i = 0; i < ns; i++) for (int j = eo[S[i]]; j < eo[S[i] + 1]; j++) if (!mk[ea[j]]) { mk[ea[j]] = 1; S[ns++] = ea[j]; }
+    for (int v = 0; v < n; v++) vkeep[v] = vkeep[v] && mk[v];
+    for (int e = 0; e < m; e++) ekeep[e] = ekeep[e] && mk[eu[e]];
+    free(eo); free(ea);
+    free(tl); free(hd); free(rc); free(terms); free(io); free(ia); free(oo); free(oa); free(mk); free(S); free(cut);
+    free(dr); free(dt); free(H.h);
+    return lb;
 }

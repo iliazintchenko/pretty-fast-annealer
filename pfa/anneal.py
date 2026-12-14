@@ -708,6 +708,10 @@ _lib.pfa_steiner_reduce.restype = _I
 _a = _lib.pfa_steiner_reduce.argtypes
 _lib.pfa_steiner_reduce_pc.argtypes = _a[:5] + [_i64] + _a[6:] + [_i64, _i32, _i32, _i64, _i32]
 _lib.pfa_steiner_reduce_pc.restype = _I
+_lib.pfa_steiner_fix_pc.argtypes = [_I, _I, _i32, _i32, _i64, _i64, _I, _u8]   # n, m, u, v, w, prizes, tries, out
+_lib.pfa_steiner_fix_pc.restype = _I
+_lib.pfa_steiner_da_pc.argtypes = [_I, _I, _i32, _i32, _i64, _i64, _u8, ctypes.c_int64, ctypes.c_int64, _u8, _u8]
+_lib.pfa_steiner_da_pc.restype = ctypes.c_int64   # ... fixed, ub, work; out: vertices, edges kept; returns the bound
 del _a
 _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _V),   # n, m, u, v, w, terminal, seed, sigma
       ("free", [_V]), ("slice", [_V, _L, _I, _D], _D),   # work, noise on the first state, CPU end
@@ -15265,6 +15269,11 @@ STEINER_RESERVE = 1 / 16       # with prizes and cpu_limit: the loop ends early 
 STEINER_PROBE_SHARE = 64       # the probe's work: the plateau walk's divided by this
 STEINER_STALL = 0.5            # the loop ends early only once the run's best has stood this share of the CPU it took
                                # to reach it
+STEINER_FIX_TRIES = 16         # with prizes, the most prized vertices tried as in every optimal tree by eccentricity
+STEINER_DA_PROBE = 1 / 16      # with prizes and a fixed vertex, the walk giving the dual ascent's upper bound: its work,
+                               # a share of a nominal second or of num_steps if less
+STEINER_DA_WORK = 1            # the dual ascent's arcs read at most, in nominal seconds
+STEINER_DA_ROUNDS = 4          # rounds of the walk, the ascent and the presolve while the ascent takes something out
 
 
 def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -15547,8 +15556,18 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     (each compressed path weighted by its heaviest edge), a drop by joining its parts over the edges among the tree's
     vertices kept by weight.
     Other kicks, the fold, lanes and the budget as in steiner().
+    Reductions by dual ascent: a prized vertex is in every optimal tree when its prize exceeds its distance to every
+    vertex (the STEINER_FIX_TRIES most prized tried) or to a vertex so fixed. With one, in up to STEINER_DA_ROUNDS
+    rounds: a walk of STEINER_DA_PROBE of a nominal second's work (or of num_steps if less) bounds the tree (ub);
+    Wong's dual ascent on the arborescence rooted at the most prized fixed vertex (each other fixed vertex a terminal,
+    each other prized vertex v a terminal v' reached from v at 0 or from the root at v's prize; the active terminal of
+    the smallest cut first) gives a bound lb and reduced costs; vertices and edges whose lb plus reduced-cost paths
+    from the root and to a terminal exceed ub are taken out (no tree of cost at most ub uses them), the presolve run
+    again on what is left. lb >= ub ends the run with the walk's tree (optimal). When the first round takes something
+    out, the walks' work counts against num_steps and their trees are candidates; else the search is as without.
     Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
-    and its cost are checked. books as in steiner().
+    and its cost are checked. books as in steiner(), and "da" with the rounds (fixed vertices, lb, ub, vertices and
+    edges before, after) when a vertex is fixed.
     """
     t0 = time.process_time()
     E = np.asarray(edges)
@@ -15581,30 +15600,88 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
                                     int(STEINER_ROUNDS), _steiner_presolve_end(cpu_limit, t0), vmap, ru, rv, rw, coff, cids, ctypes.byref(mm), rpz, aoff,
                                     aids, lost, lids)
     mm = mm.value
-    if lost[0] > P[top]:   # a part the presolve joined, alone
+    ru, rv, rw, rpz = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].copy(), rpz[:nn].copy()
+
+    def alone(single):   # the lower of `single` and the part the presolve joined, alone, when worth more than one vertex
+        if lost[0] <= P[top]:
+            return single
         ch = np.sort(kept[lids[:lost[2]]]).astype(np.int64)
         vs = np.unique(E[ch].ravel()).astype(np.int64) if len(ch) else np.array([lost[1]], dtype=np.int64)
-        single = (total - int(lost[0]), ch, vs)
-    ru, rv, rw, rpz = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].astype(np.float64), rpz[:nn].astype(np.float64)
+        c = int(W[ch].astype(np.int64).sum()) + total - int(P[vs].sum())
+        return (c, ch, vs) if c < single[0] else single
+
+    single = alone(single)
+
+    def tree(kept, vmap, coff, cids, aoff, aids, out, inside):   # a reduced tree in `edges`: its cost, edges, vertices
+        chosen = np.sort(kept[np.concatenate([_spans(coff, cids, out), _spans(aoff, aids, inside)])]).astype(np.int64)
+        vs = (np.flatnonzero(np.bincount(E[chosen].ravel().astype(np.int64), minlength=n)) if len(chosen)
+              else np.flatnonzero(np.isin(vmap, inside)).astype(np.int64))
+        return int(W[chosen].astype(np.int64).sum()) + total - int(P[vs].sum()), chosen, vs
+
+    new = lambda s: _lib.pfa_steiner_new_pc(nn, mm, ru, rv, rw.astype(np.float64), rpz.astype(np.float64), s, float(STEINER_SIGMA))
+    probe, spent, da, P2 = None, 0, [], P.copy()
+    for r in range(STEINER_DA_ROUNDS):
+        fx = np.zeros(max(nn, 1), np.uint8)
+        if not mm or not _lib.pfa_steiner_fix_pc(nn, mm, ru, rv, rw, rpz, int(STEINER_FIX_TRIES), fx):
+            break
+        # a walk's best bounds the tree; the dual ascent rooted at a fixed vertex takes out what no tree below it uses
+        h = new(int(seed) + ((r + 1) << 41))
+        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES), int(round(1000 * STEINER_REGION)),
+                              int(STEINER_BALL), float(STEINER_RWORK), 0)
+        ub = _lib.pfa_steiner_slice(h, max(1, int(STEINER_DA_PROBE * min(STEINER_UNIT, num_steps))), 0,
+                                    t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        bx, out = np.zeros(nn, np.uint8), np.zeros(max(nn, 1), np.int32)
+        _lib.pfa_steiner_best(h, bx); nte = _lib.pfa_steiner_tree(h, bx, out); _lib.pfa_steiner_state(h, bx)
+        spent += int(_lib.pfa_steiner_work(h)); _lib.pfa_steiner_free(h)
+        t = tree(kept, vmap, coff, cids, aoff, aids, out[:nte], np.flatnonzero(bx))
+        probe = t if probe is None or t[0] < probe[0] else probe
+        vk, ek = np.zeros(nn, np.uint8), np.zeros(mm, np.uint8)
+        lb = _lib.pfa_steiner_da_pc(nn, mm, ru, rv, rw, rpz, fx, int(round(ub)), int(STEINER_DA_WORK * STEINER_UNIT), vk, ek)
+        off = total - int(rpz.sum())
+        da.append((int(fx.sum()), int(lb) + off, int(round(ub)) + off, nn, mm, int(vk.sum()), int(ek.sum())))
+        if lb >= round(ub) or (vk.all() and ek.all()):   # the walk's tree proved optimal, or nothing taken out
+            break
+        # the graph without them, presolved again
+        gone = np.flatnonzero(np.isin(vmap, np.flatnonzero(vk == 0)))
+        gone = np.union1d(gone, E[kept[_spans(aoff, aids, np.flatnonzero(vk == 0))]].ravel())
+        dead = np.zeros(m, bool); dead[_spans(coff, cids, np.flatnonzero(ek == 0))] = True
+        dead |= np.isin(u0[kept], gone) | np.isin(v0[kept], gone)
+        P2[gone] = 0
+        kept = kept[~dead]; m = len(kept); m1, mc = max(m, 1), ctypes.c_int()
+        ru, rv, rw = np.zeros(m1, i32), np.zeros(m1, i32), np.zeros(m1, np.int64)
+        coff, cids, aoff, aids = np.zeros(m + 1, i32), np.zeros(m1, i32), np.zeros(n + 1, i32), np.zeros(m1, i32)
+        rpz, lost, lids = np.zeros(n, np.int64), np.zeros(3, np.int64), np.zeros(m1, i32)
+        nn = _lib.pfa_steiner_reduce_pc(n, m, np.ascontiguousarray(u0[kept], dtype=i32),
+                                        np.ascontiguousarray(v0[kept], dtype=i32),
+                                        np.ascontiguousarray(W[kept], dtype=np.int64), P2, int(STEINER_PROBE),
+                                        int(STEINER_ROUNDS), _steiner_presolve_end(cpu_limit, t0), vmap, ru, rv, rw,
+                                        coff, cids, ctypes.byref(mc), rpz, aoff, aids, lost, lids)
+        mm = mc.value
+        ru, rv, rw, rpz = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].copy(), rpz[:nn].copy()
+        single = alone(single)
+    if len(da) and da[-1][1] >= da[-1][2]:   # proved on the reduced graph: the run ends with the walk's tree
+        if books is not None:
+            books.update(presolve=(nn, mm), spent=spent, log=[], lanes=None, walks=[], da=da)
+        cost, chosen, vs = min(probe, single, key=lambda q: q[0])
+        return cost, chosen, vs.astype(np.int64)
+    if len(da) and da[0][5:] == (da[0][3], da[0][4]):   # nothing taken out: the walk neither counted nor kept
+        probe, spent = None, 0
+    num_steps = max(1, num_steps - spent)
     offset = total - int(rpz.sum())   # the edges the presolve joined, always taken with their vertex
     tg = None if target is None else int(target) - offset
-    new = lambda s: _lib.pfa_steiner_new_pc(nn, mm, ru, rv, rw, rpz, s, float(STEINER_SIGMA))
     e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0, STEINER_BUILD,
                                                 STEINER_POLISH * min(STEINER_UNIT, num_steps),
                                                 STEINER_PLATEAU * min(STEINER_UNIT, num_steps))
-    inside = np.flatnonzero(mask)
-    chosen = np.sort(kept[np.concatenate([_spans(coff, cids, out), _spans(aoff, aids, inside)])]).astype(np.int64)
-    vs = (np.flatnonzero(np.bincount(E[chosen].ravel().astype(np.int64), minlength=n)) if len(chosen)
-          else np.flatnonzero(np.isin(vmap, inside)).astype(np.int64))
-    cost = int(W[chosen].astype(np.int64).sum()) + total - int(P[vs].sum())
+    cost, chosen, vs = tree(kept, vmap, coff, cids, aoff, aids, out, np.flatnonzero(mask))
     if cost > int(round(e)) + offset:
         raise RuntimeError(f"the best tree costs {cost}, the search's best {e + offset}")
     if len(vs) < 1 or len(chosen) != len(vs) - 1 or (len(chosen) and not _one_tree(E[chosen], vs)):
         raise RuntimeError("the best edge set is not a tree")
     if books is not None:
-        books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks)
-    if single[0] < cost:
-        return single
+        books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks, **({"da": da} if da else {}))
+    for alt in (probe, single):   # the walk that bounded the dual ascent, one vertex or a joined part alone
+        if alt is not None and alt[0] < cost:
+            cost, chosen, vs = alt
     return cost, chosen, vs.astype(np.int64)
 
 

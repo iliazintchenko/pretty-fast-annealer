@@ -867,6 +867,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   priced by the new set's spanning tree (STEINER_PLATEAU nominal seconds of work). With cpu_limit the run fits it:
   the loop ends early by the polish's CPU and, once the run's best has stood half the CPU it took to reach it, by the
   walk's (measured by a probe of the walk, at most STEINER_RESERVE of the limit); the polish and the walk end at it.
+  Before the search, reductions by dual ascent: a prized vertex whose prize exceeds its distance to every vertex, or
+  to one so fixed, is in every optimal tree; rooted at one, Wong's dual ascent (smallest cut first) bounds the tree
+  and its reduced costs take out what no tree below a short walk's best can use, the presolve run again, in rounds;
+  a bound reaching the walk's tree ends the run.
 - `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin. k
   bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack); at
   zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;
