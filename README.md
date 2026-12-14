@@ -701,7 +701,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   between a depot's copy and a station's priced; the construction charges by the least path over the stations (as
   VNS-EVRP; an import), each station gets twice its visits there plus one copies, and once the search is stuck (no
   infeasible member within the capacity, one answer) the repair takes every member while none is within it, their
-  routes over the capacity cut in order.
+  routes over the capacity cut in order. Where `route()`'s rule finds long routes (capacity over the mean demand),
+  its iterated local search is a move beside the restarts and the repair, not in their place once an answer is held.
 - `pfa.ccvrp(points, demands, capacity, vehicles, num_steps, seed, cpu_limit)`: cumulative routes, at most
   `vehicles` of them, each within the capacity, of the least sum of the customers' arrival times (the return to the
   depot uncounted). `route()`'s kernel compiled once more: each time-window segment carries its customers and the

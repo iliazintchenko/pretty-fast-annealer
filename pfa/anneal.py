@@ -5198,7 +5198,9 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     and a station's priced a battery over; the construction charges by the least path over the stations, each
     station's copies are at least EVRP_VISITS times its visits there plus one; once a pull ends with no infeasible
     member within the capacity and at most one answer in the pool, from then on the repair takes every member while
-    none is within the capacity, its routes over the capacity cut in order.
+    none is within the capacity, its routes over the capacity cut in order. Where _Routes finds long routes (route()'s
+    rule: the capacity over the mean demand, the copies counted), its iterated local search is a move beside the
+    restarts, route elimination and the repair rather than the only move once the pool holds an answer.
     num_steps is the budget in restarts; cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns the routes, each the points it visits in order without the depot: a customer as its index (1 .. n - 1),
     station j as n + j.
@@ -5238,6 +5240,7 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     ext = pts.max(0) - pts.min(0)
     tw = np.zeros((N, 3)); tw[:, 1] = (N + 1) * float(np.hypot(ext[0], ext[1]) + 1.0)   # longer than any route
     problem = _Routes(pts, dem, int(capacity), 0, tw, restarts=num_steps, ils=True)
+    long, problem.long = problem.long, False   # long routes: the search a move of its own (below), not the loop's only one
     lam = problem.lam   # travel in units of excess load: a unit over the battery costs about a unit of length
     problem.trip = (n - 1, reach / lam, np.zeros(n, dtype=np.int32), 1.0 / lam, N - nd - 1 if chain else -1)   # no load but its travel
     if chain:   # the depot's copies at zero distance from the stations', the stations' apart
@@ -5263,7 +5266,11 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
         return r
     problem.loop = loop
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=_end(cpu_limit, t0))
+    moves = _route_moves(problem, min(10, num_steps))
+    if long:   # the iterated local search beside the restarts, elimination and repair, the loop sharing time by gains
+        moves.append(_Move(lambda energy, state, rng: (problem.ils(ROUTE_ILS, rng) if np.isfinite(problem.plen).any()
+                                                       else problem.loop(min(10, num_steps), rng), state, min(10, num_steps))))
+    _drive((np.inf, None, 0), moves, num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity and the battery were found in num_steps restarts")
     out = []
