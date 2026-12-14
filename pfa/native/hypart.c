@@ -695,6 +695,147 @@ static void fm2(Hyp *H, St *s, int idle) {
     free(bar); free(ben); free(pen); free(tot); free(h);
 }
 
+// a hypergraph whose nets all have two distinct pins, read as a graph: per incidence of each vertex (in the order of
+// vnets) the net's other pin and its weight; oth NULL when some net is not so
+typedef struct { int *oth; long *ow; } GA;
+
+static void ga_make(const HG *g, GA *a) {
+    a->oth = NULL; a->ow = NULL;
+    for (int e = 0; e < g->m; e++)
+        if (g->eptr[e + 1] - g->eptr[e] != 2 || g->pins[g->eptr[e]] == g->pins[g->eptr[e] + 1]) return;
+    long np = g->vptr[g->n];
+    a->oth = malloc(sizeof(int) * (np + 1)); a->ow = malloc(sizeof(long) * (np + 1));
+    for (int v = 0; v < g->n; v++)
+        for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+            const int e = g->vnets[i], p = g->eptr[e];
+            a->oth[i] = g->pins[p] == v ? g->pins[p + 1] : g->pins[p];
+            a->ow[i] = g->ew[e];
+        }
+}
+
+static void ga_free(GA *a) { free(a->oth); free(a->ow); }
+
+// st_init on a graph without the nets' counters and sets (s->phi, s->mask NULL until st_recount): the cost, a net's
+// weight where its pins' blocks differ
+static void st_ginit(St *s, HG *g, int k, const int *part, long lmax) {
+    s->g = g; s->k = k; s->lmax = lmax; s->lim = NULL;
+    s->part = malloc(sizeof(int) * g->n); memcpy(s->part, part, sizeof(int) * g->n);
+    s->bw = calloc(k, sizeof(long));
+    s->phi = NULL; s->mask = NULL;
+    for (int v = 0; v < g->n; v++) s->bw[part[v]] += g->vw[v];
+    s->cost = 0;
+    for (int e = 0; e < g->m; e++) s->cost += g->ew[e] * (part[g->pins[g->eptr[e]]] != part[g->pins[g->eptr[e] + 1]]);
+    s->over = 0;
+    for (int b = 0; b < k; b++) s->over += s->bw[b] > lmax;
+}
+
+// st_move on a graph without the nets' counters and sets (s->phi, s->mask go stale until st_recount): the blocks'
+// weights, the part and the cost, which a net changes by its weight times whether it is cut after less before
+static inline void st_gmove(Hyp *H, St *s, const GA *a, int v, int to) {
+    HG *g = s->g;
+    int from = s->part[v];
+    long w = g->vw[v], dc = 0;
+    s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
+    s->bw[from] -= w; s->bw[to] += w;
+    s->over += (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
+    s->part[v] = to;
+    for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+        const int pu = s->part[a->oth[i]];
+        dc += a->ow[i] * ((pu != to) - (pu != from));
+    }
+    s->cost += dc;
+    H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+}
+
+// st_gmove with the cost's change dc already summed
+static inline void st_gmoved(Hyp *H, St *s, int v, int to, long dc) {
+    HG *g = s->g;
+    int from = s->part[v];
+    long w = g->vw[v];
+    s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
+    s->bw[from] -= w; s->bw[to] += w;
+    s->over += (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
+    s->part[v] = to;
+    s->cost += dc;
+    H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+}
+
+// the nets' counters and sets from the part (as st_init makes them)
+static void st_recount(St *s) {
+    HG *g = s->g;
+    const int k = s->k;
+    if (!s->phi) { s->phi = malloc(sizeof(int) * (size_t)g->m * k); s->mask = malloc(sizeof(uint64_t) * g->m); }
+    memset(s->phi, 0, sizeof(int) * (size_t)g->m * k);
+    memset(s->mask, 0, sizeof(uint64_t) * g->m);
+    for (int e = 0; e < g->m; e++)
+        for (int i = g->eptr[e]; i < g->eptr[e + 1]; i++) {
+            int b = s->part[g->pins[i]];
+            if (s->phi[(size_t)e * k + b]++ == 0) s->mask[e] |= 1ULL << b;
+        }
+}
+
+// fm2 on a graph (a->oth): the same moves, a net's pins read as the other pin of each incidence; a net of two pins
+// has at most one pin in a block, so every net of a moved vertex is critical and its other pin's gains change by its
+// weight. The nets' counters and sets are left stale (st_recount)
+static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
+    HG *g = s->g;
+    int n = g->n;
+    char *bar = malloc(n);
+    long *ben = malloc(sizeof(long) * n), *pen = malloc(sizeof(long) * n), *tot = calloc(n, sizeof(long));
+    for (int v = 0; v < n; v++) for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) tot[v] += g->ew[g->vnets[i]];
+    HE *h = NULL; long hn, hc = 0;
+    const int big = 2 > H->rate;   // the nets are above the rate: none is read for pushes
+#define FM_OPEN(u) (pen[u] < tot[u] && s->bw[!s->part[u]] + g->vw[u] <= s->lmax)
+    for (int pass = 0; pass < 8 && !H->late; pass++) {
+        memset(bar, 0, n);
+        hn = 0;
+        long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
+        H->logn = 0;
+        for (int v = 0; v < n; v++) {
+            int f = s->part[v];
+            long b = 0, p = 0;
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the other pin away from f: v is its last pin
+                if (s->part[a->oth[i]] != f) b += a->ow[i]; else p += a->ow[i];
+            }
+            ben[v] = b; pen[v] = p;
+            if (FM_OPEN(v)) heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, !f});
+        }
+        H->work += (long)g->vptr[n] * MEM_LINE;
+        int since = 0;
+        while (hn > 0 && since < idle && !hp_late(H)) {
+            HE x = heap_pop(h, &hn);
+            int v = x.v;
+            if (bar[v] || !FM_OPEN(v)) continue;
+            if (x.g != ben[v] - pen[v]) { heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, x.b}); continue; }
+            int from = s->part[v], to = !from;
+            long dc = 0;   // the move's change of the cost (st_gmove's)
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the gains of the other pins
+                const int u = a->oth[i];
+                const long w = a->ow[i];
+                if (s->part[u] == from) { dc += w; if (!bar[u]) { pen[u] -= w; ben[u] += w; } }
+                else { dc -= w; if (!bar[u]) { ben[u] -= w; pen[u] += w; } }
+            }
+            H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * 2 * MEM_SEQ;
+            log_push(H, v, from);
+            st_gmoved(H, s, v, to, dc);
+            bar[v] = 1;
+            since++;
+            if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
+            if (big) continue;
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the other pins back into the heap
+                const int u = a->oth[i];
+                if (bar[u] || g->vptr[u + 1] - g->vptr[u] > H->rate || !FM_OPEN(u)) continue;
+                heap_push(&h, &hn, &hc, (HE){ben[u] - pen[u], u, !s->part[u]});
+            }
+        }
+#undef FM_OPEN
+        if (bestc < LONG_MAX)
+            while (H->logn > 0) { H->logn--; st_gmove(H, s, a, H->logv[H->logn], H->logf[H->logn]); }
+        if (s->cost >= start) break;
+    }
+    free(bar); free(ben); free(pen); free(tot); free(h);
+}
+
 // a net's share of the score of its pin in block 1 for moving to block 0 (c0, c1 its pins in blocks 0 and 1): alg 1 the
 // cost saved, 2 its weight times c0, 3 its weight when c0 > 0
 static inline long gshare(int alg, int c0, int c1, long w) {
@@ -707,7 +848,7 @@ static inline long gshare(int alg, int c0, int c1, long w) {
 // empty) until it holds half the weight; 4 label propagation from a random vertex per block, each vertex in a random
 // order taking the block of the most net weight times pins among those with room, passes until none moves, the
 // vertices left unreached to the lighter block
-static void grow(Hyp *H, HG *g, int alg, long lm, int *cur) {
+static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
     int n = g->n;
     long W = 0;
     for (int v = 0; v < n; v++) W += g->vw[v];
@@ -730,10 +871,16 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur) {
             for (int i = 0; i < n; i++) {
                 int v = ord[i], from = cur[v];
                 long sc[2] = {0, 0};
-                for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
-                    int e = g->vnets[j];
-                    sc[0] += g->ew[e] * (c0[e] - (from == 0)); sc[1] += g->ew[e] * (c1[e] - (from == 1));
-                }
+                if (ga->oth)   // a net's pins in a block but v: its other pin's
+                    for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
+                        const int cu = cur[ga->oth[j]];
+                        sc[0] += ga->ow[j] * (cu == 0); sc[1] += ga->ow[j] * (cu == 1);
+                    }
+                else
+                    for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
+                        int e = g->vnets[j];
+                        sc[0] += g->ew[e] * (c0[e] - (from == 0)); sc[1] += g->ew[e] * (c1[e] - (from == 1));
+                    }
                 H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
                 int to = from;
                 for (int b = 0; b < 2; b++)
@@ -741,7 +888,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur) {
                 if (to == from) continue;
                 if (from >= 0) bw[from] -= g->vw[v];
                 bw[to] += g->vw[v]; cur[v] = to; moved = 1;
-                for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
+                if (!ga->oth) for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
                     int e = g->vnets[j];
                     if (from >= 0) (from ? c1 : c0)[e]--;
                     (to ? c1 : c0)[e]++;
@@ -781,6 +928,22 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur) {
         }
         if (cur[v] == 0 || w0 + g->vw[v] > lm) continue;
         cur[v] = 0; w0 += g->vw[v]; seen[v] = 1;
+        if (ga->oth) {   // a net's other pin u, the net counted by c0 and c1 only through cur[u]: at 1, 0 and 2
+            if (2 > H->rate) continue;
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+                const int u = ga->oth[i];
+                if (cur[u] != 0) {
+                    if (alg == 0) { if (!seen[u]) { seen[u] = 1; q[qt++] = u; } }
+                    else {
+                        const long d = gshare(alg, 1, 1, ga->ow[i]) - gshare(alg, 0, 2, ga->ow[i]);
+                        sc[u] += d;
+                        if (d || !seen[u]) { seen[u] = 1; heap_push(&h, &hn, &hc, (HE){sc[u], u, 0}); }
+                    }
+                }
+            }
+            H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * 2 * MEM_SEQ;
+            continue;
+        }
         for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
             int e = g->vnets[i];
             long w = g->ew[e];
@@ -809,11 +972,21 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
     int *ord = malloc(sizeof(int) * n), *cur = malloc(sizeof(int) * n);
     long bc = LONG_MAX;
     double t0 = H->pend ? cpu_now() : 0;
+    GA ga = {NULL, NULL};
+    if (pool) ga_make(g, &ga);
     for (int t = 0; t < 5 * pool && !(t && (hp_late_now(H) || hp_short(H, t0, t))); t++) {
-        grow(H, g, t % 5, lmax, cur);
-        St s; st_init(&s, g, 2, cur, lmax);
-        restore(H, &s, lmax);
-        if (H->idle) fm2(H, &s, H->idle);
+        grow(H, g, t % 5, lmax, cur, &ga);
+        St s;
+        if (ga.oth) {   // the counters only where restore reads them; fm2_graph leaves them stale, unread below
+            st_ginit(&s, g, 2, cur, lmax);
+            st_limit(&s, lmax);
+            if (s.over) { st_recount(&s); restore(H, &s, lmax); }
+            if (H->idle) fm2_graph(H, &s, H->idle, &ga);
+        } else {
+            st_init(&s, g, 2, cur, lmax);
+            restore(H, &s, lmax);
+            if (H->idle) fm2(H, &s, H->idle);
+        }
         long c = s.over ? LONG_MAX - 1 : s.cost;
         if (c < bc) { bc = c; memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
@@ -844,7 +1017,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
         if (c < bc) { bc = c; memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
     }
-    free(ord); free(cur);
+    free(ord); free(cur); ga_free(&ga);
 }
 
 static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound, int fl);

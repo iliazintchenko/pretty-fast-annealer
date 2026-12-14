@@ -1,6 +1,6 @@
 // The stages of a level's pairing (anneal.py's _pairing) on couplings in compressed rows (row starts, columns, the
 // attraction of each coupling); mate[v] is v's partner, -1 while free. The orders are drawn by the caller. Then the
-// take of a level's fragment moves (anneal.py's _mended).
+// take of a level's fragment moves (anneal.py's _mended), and the cyclic exchanges' pair runs (_Ring.pair_run).
 
 // Each free variable in order with its free neighbour of most attraction (> 0; the first in its row on ties).
 void pfa_pair_attract(int n, const int64_t *ptr, const int *col, const double *key, const int64_t *order,
@@ -165,4 +165,125 @@ int64_t pfa_mend_take(const int64_t *ptr, const int *col, const double *w, const
     }
     free(h); free(wa); free(wb);
     return taken;
+}
+
+// A heap of (gain, variable) ordered as Python's tuples, by gain then variable, made and read as Python's heapq makes
+// and reads a list: a push sifts the new last item up; a pop moves the last item to the root, takes the smaller child
+// up to a leaf, and sifts the item up from there. The same pushes and pops leave the same items in the same places.
+typedef struct { double g; int64_t v; } RingItem;
+static inline int ring_less(RingItem p, RingItem q) { return p.g == q.g ? p.v < q.v : p.g < q.g; }
+
+static void ring_down(RingItem *h, int64_t start, int64_t pos) {   // heapq's _siftdown
+    RingItem it = h[pos];
+    while (pos > start) {
+        int64_t par = (pos - 1) >> 1;
+        if (!ring_less(it, h[par])) break;
+        h[pos] = h[par]; pos = par;
+    }
+    h[pos] = it;
+}
+
+static void ring_push(RingItem **h, int64_t *nh, int64_t *cap, RingItem it) {
+    if (*nh == *cap) { *cap = 2 * *cap + 16; *h = realloc(*h, *cap * sizeof(RingItem)); }
+    (*h)[(*nh)++] = it;
+    ring_down(*h, 0, *nh - 1);
+}
+
+static RingItem ring_pop(RingItem *h, int64_t *nh) {   // heapq's heappop and _siftup
+    RingItem last = h[--*nh];
+    if (*nh == 0) return last;
+    RingItem top = h[0];
+    int64_t pos = 0, child = 1, end = *nh;
+    while (child < end) {
+        if (child + 1 < end && !ring_less(h[child], h[child + 1])) child++;
+        h[pos] = h[child]; pos = child; child = 2 * pos + 1;
+    }
+    h[pos] = last;
+    ring_down(h, 0, pos);
+    return top;
+}
+
+// _Ring.move: v to value t; F (n x q) of its neighbours by its couplings times the table's change, the energy by the
+// move's dE read before. Returns the dE.
+static double ring_move(int q, const int64_t *ptr, const int *col, const double *w, const double *T, int *x,
+                        double *F, double *energy, double *diff, int64_t v, int t) {
+    const int a = x[v];
+    const double de = F[v * q + t] - F[v * q + a];
+    for (int k = 0; k < q; k++) diff[k] = T[(int64_t)t * q + k] - T[(int64_t)a * q + k];
+    for (int64_t e = ptr[v]; e < ptr[v + 1]; e++) {
+        double *Fu = F + (int64_t)col[e] * q;
+        for (int k = 0; k < q; k++) Fu[k] += w[e] * diff[k];
+    }
+    x[v] = t;
+    *energy += de;
+    return de;
+}
+
+// _Ring.pair_run between values a and b from the state (x, F, energy; rolled back at its end, as _Ring.move rolls
+// back): moves alternate a -> b and b -> a, each the unmoved variable of most gain, from the ns starts (at a or b)
+// and their neighbours at a or b as they come, until stop moves after the last best or cap moves. The moves go into
+// done_v (variable) and done_s (the value it left), cap each; out: the best gain with one more variable at b, and the
+// best with the counts kept; lens: their moves' counts. moved: n bytes of scratch, zero, left zero. Returns the
+// moves made.
+int64_t pfa_ring_run(int q, const int64_t *ptr, const int *col, const double *w, const double *T, int *x, double *F,
+                     double *energy, int a, int b, int64_t ns, const int64_t *starts, int64_t stop, int64_t cap,
+                     int *done_v, int *done_s, double *out, int64_t *lens, uint8_t *moved) {
+    RingItem *h[2] = {NULL, NULL};
+    int64_t nh[2] = {0, 0}, hc[2] = {0, 0};
+    double *diff = malloc(sizeof(double) * q);
+    for (int side = 0; side < 2; side++) {   // the starts at a (then b) by gain then variable: a heap as it stands
+        const int s = side ? b : a, o = side ? a : b;
+        for (int64_t i = 0; i < ns; i++) {
+            const int64_t v = starts[i];
+            if ((x[v] == a) != !side) continue;
+            if (nh[side] == hc[side]) {
+                hc[side] = 2 * hc[side] + 16;
+                h[side] = realloc(h[side], hc[side] * sizeof(RingItem));
+            }
+            h[side][nh[side]++] = (RingItem){F[v * q + o] - F[v * q + s], v};
+        }
+        for (int64_t i = 1; i < nh[side]; i++) {   // insertion sort: stable, and the pairs are distinct
+            RingItem it = h[side][i];
+            int64_t j = i;
+            while (j > 0 && ring_less(it, h[side][j - 1])) { h[side][j] = h[side][j - 1]; j--; }
+            h[side][j] = it;
+        }
+    }
+    int64_t done = 0, since = 0, l1 = 0, l0 = 0;
+    double total = 0.0, best1 = __builtin_inf(), best0 = 0.0;
+    int side = 0;   // 0: a, 1: b
+    while (done < cap && since < stop) {
+        const int s = side ? b : a, o = side ? a : b;
+        int64_t v = -1;
+        while (nh[side]) {
+            RingItem it = ring_pop(h[side], &nh[side]);
+            const int64_t u = it.v;
+            if (moved[u] || x[u] != s) continue;
+            const double g = F[u * q + o] - F[u * q + s];
+            if (it.g != g) { ring_push(&h[side], &nh[side], &hc[side], (RingItem){g, u}); continue; }
+            v = u;
+            break;
+        }
+        if (v < 0) break;
+        total += ring_move(q, ptr, col, w, T, x, F, energy, diff, v, o);
+        moved[v] = 1;
+        done_v[done] = (int)v; done_s[done] = s; done++;
+        for (int64_t e = ptr[v]; e < ptr[v + 1]; e++) {
+            const int64_t u = col[e];
+            const int su = x[u];
+            if (!moved[u] && (su == a || su == b)) {
+                const int t = su == a ? b : a, k = su == a ? 0 : 1;
+                ring_push(&h[k], &nh[k], &hc[k], (RingItem){F[u * q + t] - F[u * q + su], u});
+            }
+        }
+        since++;
+        if (done % 2 == 1 && total < best1 - 1e-12) { best1 = total; l1 = done; since = 0; }
+        else if (done % 2 == 0 && total < best0 - 1e-12) { best0 = total; l0 = done; since = 0; }
+        side = !side;
+    }
+    for (int64_t i = done - 1; i >= 0; i--) ring_move(q, ptr, col, w, T, x, F, energy, diff, done_v[i], done_s[i]);
+    for (int64_t i = 0; i < done; i++) moved[done_v[i]] = 0;
+    out[0] = best1; out[1] = best0; lens[0] = l1; lens[1] = l0;
+    free(h[0]); free(h[1]); free(diff);
+    return done;
 }

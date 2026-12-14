@@ -317,8 +317,9 @@ use it too.
 
 **Exchanges.** `swap.c` keeps F_r(k) and D, the ΔE of every pair at different values; after an exchange F takes a
 rank-1 update and D Taillard's update, applied in the next selection pass. `sparse_swap.c` factors the weights of
-uncoupled pairs into per-value classes and draws from trees of sums; `run()` takes it where its fitted cost model says
-it is cheaper.
+uncoupled pairs into per-value classes and draws from trees of sums, a step re-weighing only the leaves whose value
+changed (a variable that did not move reads only its pairs at different values); `run()` takes it where its fitted
+cost model says it is cheaper.
 
 ### Tours
 

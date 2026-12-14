@@ -215,6 +215,14 @@ _lib.pfa_pair_near.restype = None
 _lib.pfa_mend_take.argtypes = [_i64, _i32, _f64, _i32, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64,
                                _i64, _f64, _f64]
 _lib.pfa_mend_take.restype = ctypes.c_int64
+# a pair run of the cyclic exchanges (pairing.c): q, row starts, columns, couplings, table (q x q), x and F (in place,
+# rolled back), the energy (in place), a, b, the starts' count and starts, stop, cap, the moves' variables and values
+# left (cap each, out), the best gains (2, out) and their moves' counts (2, out), scratch (n bytes, zero); returns the
+# moves made
+_lib.pfa_ring_run.argtypes = [ctypes.c_int, _i64, _i32, _f64, _f64_2d, _i32, _f64_2d, ctypes.POINTER(ctypes.c_double),
+                              ctypes.c_int, ctypes.c_int, ctypes.c_int64, _i64, ctypes.c_int64, ctypes.c_int64,
+                              _i32, _i32, _f64, _i64, _u8]
+_lib.pfa_ring_run.restype = ctypes.c_int64
 # the cold move for exchanges of two values (swap_cold.c): couplings (n x n), table (2 x 2), n, M, F (n x 2, in place),
 # x (in place), the tabu's ends (in place), the step count (in place), energy, the trajectory's lowest, its state (out),
 # steps, seed, the tenure and its period, scratch (n doubles, 2 n ints), the entries read (added to)
@@ -3819,10 +3827,15 @@ class _Ring:
     def __init__(self, problem, x):
         from scipy.sparse import csr_matrix
         A = csr_matrix(problem.A)
-        self.ptr, self.col, self.w = A.indptr, A.indices, A.data
-        self.T, self.q = problem.table, problem.q
+        if not A.has_canonical_format:   # a variable's neighbours once each, as fields_of reads them
+            A = A.copy()
+            A.sum_duplicates()
+        self.ptr, self.col = A.indptr.astype(np.int64), A.indices.astype(np.int32)
+        self.w = np.ascontiguousarray(A.data, dtype=np.float64)
+        self.T, self.q = np.ascontiguousarray(problem.table, dtype=np.float64), problem.q
         self.x = x.copy()
         self.F, self.energy = problem.fields_of(self.x)
+        self.moved = np.zeros(problem.n, dtype=np.uint8)   # pair_run's scratch: zero
 
     def move(self, v, b):
         """v to value b; returns dE."""
@@ -3839,49 +3852,17 @@ class _Ring:
         a -> b and b -> a, each the unmoved variable of most gain (fields read as they change), starting from
         `starts` (variables at a or b next to the other) and growing with each move's neighbours at a or b. Ends
         RING_STOP moves after its best, or at RING_CAP. Returns (best gain with one variable more at b, its moves;
-        best gain with the counts unchanged, its moves), the moves as (variable, value) pairs."""
-        x, F, ptr, col = self.x, self.F, self.ptr, self.col
-        at = x[starts] == a
-        g = np.where(at, F[starts, b] - F[starts, a], F[starts, a] - F[starts, b])
-        heaps = {}                         # by the value the variable is at: (-gain to the other, v), sorted (a heap)
-        for s, m in ((a, at), (b, ~at)):
-            o = np.lexsort((starts[m], g[m]))
-            heaps[s] = list(zip(g[m][o].tolist(), starts[m][o].tolist()))
-        moved, done, total = set(), [], 0.0
-        best1, best0, since = (np.inf, 0), (0.0, 0), 0
-        side = a
-        while len(done) < RING_CAP and since < RING_STOP:
-            h, o = heaps[side], (b if side == a else a)
-            v = -1
-            while h:
-                g, u = heapq.heappop(h)
-                if u in moved or x[u] != side:
-                    continue
-                if g != float(F[u, o] - F[u, side]):   # stale: pushed again at its gain now
-                    heapq.heappush(h, (float(F[u, o] - F[u, side]), u))
-                    continue
-                v = u
-                break
-            if v < 0:
-                break
-            total += self.move(v, o)
-            moved.add(v)
-            done.append((v, side))
-            for u in col[ptr[v]:ptr[v + 1]].tolist():
-                s = int(x[u])
-                if u not in moved and (s == a or s == b):
-                    t = b if s == a else a
-                    heapq.heappush(heaps[s], (float(F[u, t] - F[u, s]), u))
-            since += 1
-            if len(done) % 2 == 1 and total < best1[0] - 1e-12:
-                best1, since = (total, len(done)), 0
-            elif len(done) % 2 == 0 and total < best0[0] - 1e-12:
-                best0, since = (total, len(done)), 0
-            side = o
-        seq = [(v, b if s == a else a) for v, s in done]
-        for v, s in reversed(done):
-            self.move(v, s)
-        return (best1[0], seq[:best1[1]]), (best0[0], seq[:best0[1]])
+        best gain with the counts unchanged, its moves), the moves as (variable, value) pairs. The run is pairing.c's:
+        the candidates of each side in a heap of (gain, variable) as heapq keeps it, a candidate whose gain changed
+        pushed again at its gain now."""
+        dv, ds = np.empty(RING_CAP, dtype=np.int32), np.empty(RING_CAP, dtype=np.int32)
+        best, lens, energy = np.empty(2), np.empty(2, dtype=np.int64), ctypes.c_double(self.energy)
+        starts = np.ascontiguousarray(starts, dtype=np.int64)
+        done = _lib.pfa_ring_run(self.q, self.ptr, self.col, self.w, self.T, self.x, self.F, ctypes.byref(energy),
+                                 a, b, len(starts), starts, RING_STOP, RING_CAP, dv, ds, best, lens, self.moved)
+        self.energy = energy.value
+        seq = [(v, b if s == a else a) for v, s in zip(dv[:done].tolist(), ds[:done].tolist())]
+        return (float(best[0]), seq[:lens[0]]), (float(best[1]), seq[:lens[1]])
 
 
 def _pair_gains(R, row, until=0.0):

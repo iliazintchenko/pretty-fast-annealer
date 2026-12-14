@@ -33,10 +33,17 @@ typedef struct {
     long *set, nset; int *at[SUMS_LEVELS], tick;
 } Tree;
 
+// the largest of 8, as a tree of pairs, the earlier of two equal ones kept: the first largest, as a scan finds it
+static inline double max2(double a, double b) { return b > a ? b : a; }
 static inline double max8(const double *m) {
-    double v = m[0];
-    for (int i = 1; i < 8; i++) if (m[i] > v) v = m[i];
-    return v;
+    return max2(max2(max2(m[0], m[1]), max2(m[2], m[3])), max2(max2(m[4], m[5]), max2(m[6], m[7])));
+}
+
+// whether two doubles have the same bits
+static inline int same_bits(double a, double b) {
+    uint64_t u, v;
+    __builtin_memcpy(&u, &a, 8); __builtin_memcpy(&v, &b, 8);
+    return u == v;
 }
 
 static void tree_new(Tree *t, long n) {
@@ -137,6 +144,8 @@ typedef struct {
     int *bmark, *blist, nblist;             // the same for blocks
     int *pmark;                             // the same for pairs
     int *nmark, ntick; double *scratch;     // for the enumeration of a block
+    uint64_t *cut; int64_t *cptr, *mirror;  // per row of A a bit an entry: its two variables at different values
+                                            // (words cptr[w] ..); the entry of the same pair in the other's row
     double *rweight, rtotal; int rblk;      // the enumeration's weights of r and their sum for block rblk (-1: none),
                                             // kept while the state and the weights hold (within one draw)
 } SS;
@@ -178,7 +187,7 @@ static inline void ss_touch_block(SS *S, int blk) {
     if (S->bmark[blk] != S->tick) { S->bmark[blk] = S->tick; S->blist[S->nblist++] = blk; }
 }
 
-// New x for the leaves of variable w, and its blocks marked.
+// New x for the leaves of variable w, and the blocks of those that changed marked.
 static void ss_var(SS *S, int w) {
     const int a = S->x[w];
     for (int b = 0; b < S->q; b++) {
@@ -186,26 +195,52 @@ static void ss_var(SS *S, int w) {
         const int c = ss_cls(S, a, b);
         const long k = (long)c * S->P + (S->at[w] - S->start[a]);
         const double x = ss_xleaf(S, w, b);
+        if (same_bits(x, S->L.s.x[k])) continue;   // its weight, the sums above and its block stand
         S->L.s.x[k] = x;
         tree_set(&S->L, k, ss_w(S->beta0, x, S->x0c[c]), x);
         ss_touch_block(S, ss_blk(S, a, b));
     }
 }
 
-// New x and factorized weight for the coupled pairs of variable w, after the leaves of every changed variable.
-static void ss_pairs(SS *S, int w) {
-    for (int64_t e = S->ptr[w]; e < S->ptr[w + 1]; e++) {
-        const int id = S->pid[e], z = S->idx[e];
-        if (S->pmark[id] == S->tick) continue;
-        S->pmark[id] = S->tick;
-        const double x = ss_xpair(S, w, z, S->val[e]);
+// New x and factorized weight for the coupled pair of entry e of variable w's row, unless done this step.
+static inline void ss_pair(SS *S, int w, int64_t e) {
+    const int id = S->pid[e], z = S->idx[e];
+    if (S->pmark[id] == S->tick) return;
+    S->pmark[id] = S->tick;
+    const double x = ss_xpair(S, w, z, S->val[e]);
+    if (!same_bits(x, S->C.s.x[id])) {   // else its weight and the sums above stand
         S->C.s.x[id] = x;
         tree_set(&S->C, id, ss_w(S->beta0, x, S->X0), x);
-        S->S[S->fblk[id]] -= S->fterm[id]; ss_touch_block(S, S->fblk[id]);
-        if (S->x[w] != S->x[z]) {
-            S->fblk[id] = ss_blk(S, S->x[w], S->x[z]); S->fterm[id] = ss_fterm(S, w, z);
-            S->S[S->fblk[id]] += S->fterm[id]; ss_touch_block(S, S->fblk[id]);
-        } else S->fterm[id] = 0.0;
+    }
+    S->S[S->fblk[id]] -= S->fterm[id]; ss_touch_block(S, S->fblk[id]);
+    if (S->x[w] != S->x[z]) {
+        S->fblk[id] = ss_blk(S, S->x[w], S->x[z]); S->fterm[id] = ss_fterm(S, w, z);
+        S->S[S->fblk[id]] += S->fterm[id]; ss_touch_block(S, S->fblk[id]);
+    } else S->fterm[id] = 0.0;
+}
+
+// The same for every coupled pair of variable w, after the leaves of every changed variable; moved: w changed value
+// this step. A pair at one value both before and after the step has no move and no factorized weight, and keeps them:
+// of a variable that did not move only the pairs at different values (its row's cut bits) are read.
+static void ss_pairs(SS *S, int w, int moved) {
+    if (moved) {
+        for (int64_t e = S->ptr[w]; e < S->ptr[w + 1]; e++) ss_pair(S, w, e);
+        return;
+    }
+    const int64_t lo = S->ptr[w];
+    for (int64_t c = S->cptr[w]; c < S->cptr[w + 1]; c++)
+        for (uint64_t m = S->cut[c]; m; m &= m - 1) ss_pair(S, w, lo + 64 * (c - S->cptr[w]) + __builtin_ctzll(m));
+}
+
+// The cut bits of variable w's pairs, from both rows, after w changed value.
+static void ss_cut(SS *S, int w) {
+    for (int64_t e = S->ptr[w]; e < S->ptr[w + 1]; e++) {
+        const int z = S->idx[e];
+        const uint64_t on = S->x[z] != S->x[w];
+        const int64_t i = e - S->ptr[w], j = S->mirror[e] - S->ptr[z];
+        uint64_t *a = S->cut + S->cptr[w] + (i >> 6), *b = S->cut + S->cptr[z] + (j >> 6);
+        *a = (*a & ~(1ULL << (i & 63))) | on << (i & 63);
+        *b = (*b & ~(1ULL << (j & 63))) | on << (j & 63);
     }
 }
 
@@ -367,6 +402,7 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
         if (at_best && dE >= 0.0) KEEP_BEST   // leaving it
         E += dE;
         S->pos[t] = s; S->pos[u] = r; S->at[r] = u; S->at[s] = t; S->x[r] = b; S->x[s] = a;
+        ss_cut(S, r); ss_cut(S, s);
         if (nmoved < n) { moved[nmoved] = t; moved[nmoved + 1] = u; }
         nmoved += 2;
         // F of the neighbours: F_w(k) += A_wr (B(k, b) - B(k, a)) + A_ws (B(k, a) - B(k, b))
@@ -390,7 +426,7 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
         for (int i = 0; i < S->nlist; i++) S->Fcur[S->list[i]] = S->F[(long)S->list[i] * q + S->x[S->list[i]]];
         for (int i = 0; i < S->nlist; i++) ss_var(S, S->list[i]);
         tree_flush(&S->L);
-        for (int i = 0; i < S->nlist; i++) ss_pairs(S, S->list[i]);
+        for (int i = 0; i < S->nlist; i++) ss_pairs(S, S->list[i], S->list[i] == r || S->list[i] == s);
         tree_flush(&S->C);
         for (int i = 0; i < S->nblist; i++) ss_block(S, S->blist[i]);
         tree_flush(&S->K);
@@ -420,6 +456,22 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
     S.mark = calloc(n, sizeof(int)); S.list = malloc(sizeof(int) * n);
     S.nmark = calloc(n, sizeof(int)); S.scratch = malloc(sizeof(double) * n); S.rweight = malloc(sizeof(double) * n);
     for (int t = 0; t < n; t++) { S.count[val_pos[t]]++; S.at[pos[t]] = t; S.x[pos[t]] = val_pos[t]; }
+    S.cptr = malloc(sizeof(int64_t) * (n + 1)); S.mirror = malloc(sizeof(int64_t) * (ptr[n] + 1));
+    S.cptr[0] = 0;
+    for (int w = 0; w < n; w++) S.cptr[w + 1] = S.cptr[w] + (ptr[w + 1] - ptr[w] + 63) / 64;
+    S.cut = calloc(S.cptr[n] + 1, sizeof(uint64_t));
+    {   // the rows' columns ascend, so the entries (z, w) of row z come in the order of w
+        int64_t *next = malloc(sizeof(int64_t) * (n + 1));
+        for (int w = 0; w < n; w++) next[w] = ptr[w];
+        for (int w = 0; w < n; w++)
+            for (int64_t e = ptr[w]; e < ptr[w + 1]; e++) {
+                const int z = idx[e];
+                if (next[z] >= ptr[z + 1] || idx[next[z]] != w) __builtin_trap();   // A not symmetric in its pattern
+                S.mirror[e] = next[z]++;
+                if (S.x[z] != S.x[w]) S.cut[S.cptr[w] + (e - ptr[w]) / 64] |= 1ULL << ((e - ptr[w]) & 63);
+            }
+        free(next);
+    }
     for (int t = n - 1; t >= 0; t--) S.start[val_pos[t]] = t;
     int cmax = 0;
     for (int v = 0; v < q; v++) if (S.count[v] > cmax) cmax = S.count[v];
@@ -456,4 +508,5 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
     free(S.rweight);
     free(S.list); free(S.nmark); free(S.scratch); free(S.ba); free(S.bb); free(S.fac); free(S.S); free(S.bmark);
     free(S.blist); free(S.x0c); free(S.fterm); free(S.fblk); free(S.pmark); free(out); free(moved);
+    free(S.cut); free(S.cptr); free(S.mirror);
 }
