@@ -2633,6 +2633,8 @@ LABEL_BIG = 1250000   # from this many variables no cycle ends in chains or kick
 LABEL_WIDE = 32000000
 LABEL_COARSE_PASSES = 2   # on such a level a lane's first cycle caps the first coarse level's first queue at this many
 LABEL_COARSE_SHARE = 0.25   # passes where that level holds at least this share of the variables (the split merged little)
+LABEL_SNOW = 0.25   # where a lane's first index sweep (from singletons, one factor) leaves a value this share of the
+LABEL_RES = 4.0     # factor's mass, it is done again from that start with the factor term this many times: no snowball
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
 LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
@@ -2691,19 +2693,21 @@ class _Labels:
         self.read = time.process_time() - t
         return e
 
-    def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=0, runs=None):
+    def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=0, runs=None, res=1.0):
         """x moved by the kernel in place: sweeps at beta b0 to b1 times the scale (sweeps > 0; b0 infinite: each
         variable in index order to its lowest value, ties at random), or a zero-temperature queue of at most cap steps
         (default 64 n). runs: starts of runs of variables (the last n), each run's random order in turn (pfa_labels).
-        Returns the steps; x holds the lowest state, self.fall its energy below x's (sweeps > 0)."""
+        res: the factor term weighed this many times. Returns the steps; x holds the lowest state, self.fall its energy
+        below x's (sweeps > 0)."""
         n, f, q = self.n, self.U.shape[1], self.q
+        U = self.U if res == 1.0 else self.U * np.sqrt(res)
         sig = np.zeros(q * f)
         for j in range(f):
-            sig[j::f] = np.bincount(x, weights=self.U[:, j], minlength=q)
+            sig[j::f] = np.bincount(x, weights=U[:, j], minlength=q)
         cnt = np.bincount(x, minlength=q).astype(np.int32)
         energy, low = ctypes.c_double(0.0), ctypes.c_double(0.0)
         best = x.copy()
-        steps = _lib.pfa_labels(n, self.ptr, self.idx, self.w, f, self.U.reshape(-1), q, x, sig, cnt, sweeps,
+        steps = _lib.pfa_labels(n, self.ptr, self.idx, self.w, f, U.reshape(-1), q, x, sig, cnt, sweeps,
                                 b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)), int(self.all),
                                 None if runs is None else runs.ctypes.data, cap or 64 * n, ctypes.byref(energy), best,
                                 ctypes.byref(low), self.end)
@@ -2921,8 +2925,9 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     the levels' end; then level by level the state projected and moved again. On a wide level (_Labels.wide: where
     a level's moves are bound by their random reads) the finest level's queues make their first pass in index
     order (the memory's), and with first (x a lane's first state) its first queue is that one pass after a sweep in
-    index order, each variable to its lowest value, and the first coarse level's first queue, where that level holds
-    LABEL_COARSE_SHARE of the variables or more, at most LABEL_COARSE_PASSES passes.
+    index order, each variable to its lowest value (with one factor and q >= n, done again from x at LABEL_RES times the
+    factor term where it leaves a value LABEL_SNOW of the factor's mass or more), and the first coarse level's first
+    queue, where that level holds LABEL_COARSE_SHARE of the variables or more, at most LABEL_COARSE_PASSES passes.
     With the chains, unless the end is past or the level has at least LABEL_BIG variables, the cycle ends in kicks
     (with one factor, kicks and evolve steps, _Labels.tail), until they took as many steps as the cycle before them
     (held: x is from the lane holding the run's best; on past that while their last slice fell and they fall faster per
@@ -2935,7 +2940,13 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         if sweeps and len(levels) > (0 if top.ties else LABEL_LEVEL):
             steps += p.move(x, rng, sweeps, LABEL_FROM, LABEL_TO)
         elif first and p is top and ordered is not None:
+            start = x.copy()
             steps += p.move(x, rng, 1, np.inf, np.inf)
+            if p.u is not None and p.q >= p.n:
+                mass = np.bincount(x, weights=np.abs(p.u))
+                if mass.max() >= LABEL_SNOW * mass.sum():
+                    x[:] = start
+                    steps += p.move(x, rng, 1, np.inf, np.inf, res=LABEL_RES)
         cap = 0 if not first or ordered is None else top.n if p is top else \
             LABEL_COARSE_PASSES * p.n if p is levels[1] and p.n >= LABEL_COARSE_SHARE * top.n else 0
         steps += p.move(x, rng, 0, cap=cap, runs=ordered if p is top else None)
