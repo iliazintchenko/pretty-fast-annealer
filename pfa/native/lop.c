@@ -9,6 +9,12 @@
 typedef struct {
     Perm P;                  // first: a Perm * is a Lop *
     const int *D, *AT;       // D[x n + y] = a[x][y] - a[y][x]; AT[x n + y] = a[y][x]
+    int np, nc;              // the pool's size (0: no pool, the walk), children a generation
+    int *pool, *kid;         // np orders (lowest cost first), nc children
+    long *pc, *kc;           // their costs
+    int held, still;         // orders in the pool; generations with the pool's mean unchanged
+    double mean;
+    unsigned char *mk, *in;  // the crossover's chosen positions and items
 } Lop;
 
 static int lop_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
@@ -76,11 +82,97 @@ static long lop_cost(Perm *P, const int *seq, int k) {
     return c;
 }
 
+// MA-LOP's order-based crossover (Schiavinotto and Stuetzle, an import): son = father, then the items at 2 .. n - 2 drawn
+// positions (with repeats) put back at those positions in the mother's order
+static void lop_ob(Lop *L, const int *mother, const int *father, int *son) {
+    Perm *P = &L->P;
+    int n = P->n, fk = 2 + rng_below(&P->rng, n - 3);
+    memcpy(son, father, sizeof(int) * n);
+    memset(L->mk, 0, n); memset(L->in, 0, n);
+    for (int r = 0; r < fk; r++) L->mk[rng_below(&P->rng, n)] = 1;
+    for (int i = 0; i < n; i++) if (L->mk[i]) L->in[son[i]] = 1;
+    for (int i = 0, q = 0; i < n; i++) if (L->mk[i]) { while (!L->in[mother[q]]) q++; son[i] = mother[q++]; }
+    P->work += 2L * n;
+}
+
+// a random order and its full descent into seq; its cost
+static long lop_fresh(Lop *L, int *seq) {
+    Perm *P = &L->P;
+    int n = P->n;
+    for (int j = 0; j < n; j++) seq[j] = j;
+    rng_shuffle(&P->rng, seq, n);
+    long s = lop_cost(P, seq, n);
+    if (P->dl) memset(P->dl, 0, n);
+    perm_descend(P, seq, &s);
+    return s;
+}
+
+// x (cost s) into the pool when it differs from every member and beats the last (or the pool is not full); kept sorted
+static void lop_offer(Lop *L, const int *x, long s) {
+    int n = L->P.n, k = L->held;
+    for (int i = 0; i < k; i++) if (L->pc[i] == s && !memcmp(L->pool + (long)i * n, x, sizeof(int) * n)) return;
+    if (k == L->np) { if (s >= L->pc[k - 1]) return; k--; } else L->held++;
+    while (k > 0 && L->pc[k - 1] > s) {
+        memcpy(L->pool + (long)k * n, L->pool + (long)(k - 1) * n, sizeof(int) * n); L->pc[k] = L->pc[k - 1]; k--;
+    }
+    memcpy(L->pool + (long)k * n, x, sizeof(int) * n); L->pc[k] = s;
+}
+
+// the pool filled with random orders descended, up to np, the deadline, or np descents in a row that each ended on a
+// member
+static void lop_fill(Lop *L) {
+    Perm *P = &L->P;
+    for (int miss = 0; L->held < L->np && miss < L->np && !perm_late(P);) {
+        int k = L->held;
+        long s = lop_fresh(L, P->tmp);
+        lop_offer(L, P->tmp, s);
+        miss = L->held > k ? 0 : miss + 1;
+    }
+}
+
+// one generation of MA-LOP's memetic algorithm on the pool: nc children of two distinct members by the order-based
+// crossover, each descended; the np lowest distinct of members and children kept; after 30 generations with the same
+// mean, all but the lowest replaced by random orders descended. The walk takes the pool's lowest when below its own.
+static void lop_gen(Lop *L) {
+    Perm *P = &L->P;
+    int n = P->n;
+    lop_fill(L);
+    if (L->held < 2) return;
+    int c = 0;
+    for (; c < L->nc && !perm_late(P); c++) {
+        int j = rng_below(&P->rng, L->held), k;
+        do k = rng_below(&P->rng, L->held); while (k == j);
+        int *kid = L->kid + (long)c * n;
+        lop_ob(L, L->pool + (long)k * n, L->pool + (long)j * n, kid);
+        long s = lop_cost(P, kid, n);
+        if (P->dl) memset(P->dl, 0, n);
+        perm_descend(P, kid, &s);
+        L->kc[c] = s;
+    }
+    for (int i = 0; i < c; i++) lop_offer(L, L->kid + (long)i * n, L->kc[i]);
+    double m = 0;
+    for (int i = 0; i < L->held; i++) m += L->pc[i];
+    m /= L->held;
+    if (fabs(m - L->mean) < 1e-6) L->still++; else L->mean = m;
+    if (L->still > 30) { L->still = 0; L->held = 1; lop_fill(L); }
+    if (L->pc[0] < P->cc) perm_take(P, L->pool, L->pc[0]);
+}
+
+// generations until `left` more counted work or the deadline, the walk's best offered to the pool first; the best cost
+static long lop_gens(Lop *L, long left) {
+    Perm *P = &L->P;
+    long until = P->work + (left > 0 ? left : 1);
+    lop_offer(L, P->best, P->bc);
+    while (P->work < until && !perm_late(P)) lop_gen(L);
+    return P->bc;
+}
+
 // a walk: the items in order of decreasing sum of a[x][y] - a[y][x] (ties by index), or in a random order when
 // shuffle, each put at its best position, then the descent. swap_kick: the kick exchanges d drawn pairs. reach >= 0:
-// don't-look bits, a move clearing those within reach positions of its ends.
+// don't-look bits, a move clearing those within reach positions of its ends. np >= 2 (and n >= 8): the walk's slices
+// are generations of a pool of np orders with nc children each, the walk's start its first member.
 void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, double Tp, int shuffle, int swap_kick,
-                  int reach) {
+                  int reach, int np, int nc) {
     Lop *L = calloc(1, sizeof(Lop));
     Perm *P = &L->P;
     perm_init(P, n, d, seed);
@@ -107,11 +199,20 @@ void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, doub
     P->T = Tp * (mean / ((double)n * (n > 1 ? n - 1 : 1)) + 1e-9);
     memcpy(P->rem, P->ord, sizeof(int) * n);
     perm_start(P, P->rem, 0);
+    if (np >= 2 && n >= 8) {
+        L->np = np; L->nc = nc;
+        L->pool = malloc(sizeof(int) * n * np); L->kid = malloc(sizeof(int) * n * nc);
+        L->pc = malloc(sizeof(long) * np); L->kc = malloc(sizeof(long) * nc);
+        L->mk = malloc(n); L->in = malloc(n);
+        lop_offer(L, P->best, P->bc);
+    }
     return L;
 }
 
 void pfa_lop_free(void *h) {
-    perm_release(&((Lop *)h)->P);
+    Lop *L = h;
+    free(L->pool); free(L->kid); free(L->pc); free(L->kc); free(L->mk); free(L->in);
+    perm_release(&L->P);
     free(h);
 }
 
@@ -129,7 +230,17 @@ long pfa_lop_best(void *h, int *out) {
     return P->bc;
 }
 
-long pfa_lop_slice(void *h, long left) { return perm_slice(&((Lop *)h)->P, left); }
+long pfa_lop_slice(void *h, long left) {
+    Lop *L = h;
+    return L->np ? lop_gens(L, left) : perm_slice(&L->P, left);
+}
+
+// the pool's generations with x (cost s) offered first; the best cost
+long pfa_lop_gens(void *h, const int *x, long s, long left) {
+    Lop *L = h;
+    lop_offer(L, x, s);
+    return lop_gens(L, left);
+}
 
 int pfa_lop_fold(void *h, const int *other) { return perm_fold(&((Lop *)h)->P, other); }
 

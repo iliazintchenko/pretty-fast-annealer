@@ -602,8 +602,8 @@ _bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], _V), 
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _I], _I),
       ("flowtime", [_I, _I, _i32, _i32, _I], _L))
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
-_bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I))
+_bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("gens", [_V, _i32, _L, _L], _L))
 # feedback arc set (fas.c): a walk of the sparse insertion descent, kicks and window region moves; components
 _bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _D], _V), *_WALK,
       ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("region", [_V, _L, _D], _L),
@@ -1591,6 +1591,14 @@ def _idle(m):
     """A move that does nothing (its slot beside a tree in lanes other than the first), stalled, each slice taken whole at
     once; own() read from m."""
     return _Move(lambda e, x, rng, left: (e, x, max(1, left)), cut=True, stalled=lambda: True, own=m.own)
+
+
+def _lop_gens(h, e, x, left):
+    """lop's fold move with the pool: its generations with the run's best offered first (the slice before one)."""
+    if x is None:
+        _lib.pfa_lop_slice(h, max(1, int(left)))
+    else:
+        _lib.pfa_lop_gens(h, np.ascontiguousarray(x, dtype=np.int32), int(e), max(1, int(left)))
 
 
 def _perm_fold(pre):
@@ -9333,6 +9341,9 @@ LOP_D = 7               # the kick's size: pairs exchanged (LOP_SWAP 1) or items
 LOP_SWAP = 1            # 1: the kick exchanges LOP_D drawn pairs (an import: MA-LOP's mutation); 0: LOP_D items reinserted at their best
 LOP_TP = 2.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
 LOP_REACH = 30          # >= 0: don't-look bits, a move clearing those within LOP_REACH positions of its ends
+LOP_POOL_N = 370        # from this many items each lane runs MA-LOP's memetic pool (an import) in place of the walk
+LOP_POP = 25            # the pool: orders held
+LOP_KIDS = 11           # its children a generation
 LOP_UNIT = 3e7          # counted work (entries of the weight rows read) in the loop's nominal second, about 20 ms
 
 
@@ -9353,6 +9364,10 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     fold of its order with the run's best: the items whose predecessor differs between the two come out and go back one by
     one at their best positions, then the descent and the acceptance. Fresh walks open as lanes of the
     loop when the newest has gone as long without a fall as it took to reach its last one.
+    From LOP_POOL_N items each lane is MA-LOP's memetic algorithm instead (an import): a pool of LOP_POP distinct orders
+    (the walk's start, the rest random orders and the descent), a generation LOP_KIDS children of two members by its
+    order-based crossover, each descended, the LOP_POP lowest distinct kept, all but the lowest renewed after 30
+    generations with an unchanged mean; the fold move offers the run's best to the pool, then its generations.
     num_steps is the budget in counted work (entries of the weight rows read) over all lanes; cpu_limit > 0 also ends the
     run after that many seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the
     slice in which the best score reaches it. Returns (score, order): order the items in sequence, its score recomputed.
@@ -9377,9 +9392,13 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     def best(h):
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_lop_best(h, bx), bx
 
-    def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move
-        h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP, LOP_REACH)
-        return _lane("lop", hs, owns, h, best, _perm_fold("lop"), _lib.pfa_lop_take if k == 0 else None)
+    pool = n >= LOP_POOL_N
+
+    def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move (with the pool: its generations)
+        h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP, LOP_REACH,
+                             LOP_POP if pool else 0, LOP_KIDS)
+        return _lane("lop", hs, owns, h, best, _lop_gens if pool else _perm_fold("lop"),
+                     _lib.pfa_lop_take if k == 0 else None)
 
     log = {}
     try:

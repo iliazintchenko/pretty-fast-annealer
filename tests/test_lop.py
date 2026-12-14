@@ -1,6 +1,6 @@
 """lop()'s tests: optima by enumeration on small random instances (non-negative and signed weights), a hidden order
-recovered when every weight agrees with it, determinism for a seed and a budget, the target, validation. Every returned
-order's score is recomputed here.
+recovered when every weight agrees with it, determinism for a seed and a budget, the target, validation; a hidden
+order and determinism on the memetic pool's path (LOP_POOL_N items). Every returned order's score is recomputed here.
 Usage: PYTHONPATH=. python tests/test_lop.py"""
 import itertools
 
@@ -57,3 +57,17 @@ for bad in (np.zeros((3, 4), dtype=int), np.zeros((1, 1), dtype=int), np.ones((3
     except ValueError:
         pass
 print("determinism, target, diagonal, validation: ok")
+
+# from LOP_POOL_N items each lane is the memetic pool: a hidden order recovered; the same seed and budget twice
+n = pfa.anneal.LOP_POOL_N
+hidden = rng.permutation(n)
+rank = np.empty(n, dtype=int); rank[hidden] = np.arange(n)
+a = rng.integers(1, 1000, size=(n, n)) * (rank[:, None] < rank[None, :])
+s, order = pfa.lop(a, num_steps=200_000_000, seed=1)
+check(a, s, order)
+assert s == int(a.sum()) and (order == hidden).all(), "the pool: the hidden order not recovered"
+a = rng.integers(0, 100, size=(n, n))
+x, y = pfa.lop(a, num_steps=200_000_000, seed=2), pfa.lop(a, num_steps=200_000_000, seed=2)
+assert x[0] == y[0] and (x[1] == y[1]).all(), "the pool: the same seed twice"
+check(a, *x)
+print(f"the pool (n {n}): hidden order recovered, deterministic")
