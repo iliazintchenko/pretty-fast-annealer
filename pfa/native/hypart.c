@@ -87,6 +87,7 @@ typedef struct {
 #define HP_BEAMF 2.0     // while the finest's flow round keeps this many times its estimate and the levels left
 #define HP_BEAMM 3.0     // this many times theirs (see beam)
 #define HP_LAG 0.05      // a level's lag behind its share of the time (in shares) before its local searches shorten
+#define HP_PROF 1000     // the n-level's unit profiles leave out nets of more pins (read at each read of a gain)
 
 static int hp_late(Hyp *H) {
     if (!H->late && H->cpu_end > 0 && ++H->tick % HP_TICK == 0 && cpu_now() >= H->cpu_end) H->late = 1;
@@ -1404,16 +1405,21 @@ static void flows(Hyp *H, St *s) {
 
 // n-level uncoarsening: from level l + 1 to level l a cluster's children split off one at a time (a unit is a level-l
 // vertex split off, or the children of a level-(l + 1) vertex not yet split off, moved together); after each split a
-// local search from the two halves when either touches a cut net
+// local search from the two halves when either touches a cut net. A unit's gains are read from its profile: per block
+// the weight of its nets of at most HP_PROF pins touching it (C), the weight of those whose pins in its block are all
+// its own (ben), and of all its nets (tot); its larger nets are read at each read. A profile is made from the unit's
+// nets when first read after its unit forms (a level begins, a split) and kept by each move's changes to the nets of
+// the unit moved (a block leaving or joining a net, a unit coming to hold or ceasing to hold the net's pins in its
+// block); a read counts the work of reading all its nets.
 typedef struct {
     int *map, *coff, *ch, *idx, *sp;   // sp[c]: c's last children split off; idx[v]: v's place among its siblings
     int *cnt, *tch, *seen, *bar, *mc, *mt; int stamp;
+    int *unit;   // each vertex's unit
+    int mu, *mn, nmt, *uc, *ul, *bptr, *bnet; char *ok, *hb; long *C; uint64_t *A; long *ben, *tot, *cw, *wk;
+                 // the profiles, by a unit's first vertex: made (ok), C (k each), its blocks of C > 0 (A), ben, tot,
+                 // weight, work per read, holds a larger net (hb); each vertex's larger nets (bnet from bptr); mu the
+                 // most vertices a unit holds; the last move's nets in mt, its pins on each in mn (nmt of them)
 } NL;
-
-static inline int nl_unit(NL *X, int v) {
-    int c = X->map[v];
-    return X->idx[v] >= X->coff[c + 1] - X->coff[c] - X->sp[c] ? v : X->ch[X->coff[c]];
-}
 
 // the unit u's level-l vertices: *one holds u when it stands alone
 static inline const int *nl_mem(NL *X, int u, int *one, int *len) {
@@ -1423,36 +1429,74 @@ static inline const int *nl_mem(NL *X, int u, int *one, int *len) {
     return X->ch + X->coff[c];
 }
 
-// the best move of unit u to a block its nets touch with room under bound; the gain, *to = -1 when none
-static long nl_best(Hyp *H, St *s, NL *X, int u, long bound, int *to) {
+// unit u's profile from its nets (a vertex's own, else the members' once each, with their pins in cnt)
+static void nl_prof(Hyp *H, St *s, NL *X, int u) {
     HG *g = s->g;
-    int k = s->k, from = s->part[u], nt = 0, one, len;
-    const int *mem = nl_mem(X, u, &one, &len);
-    if (len == 1) return st_best(H, s, u, bound, to, 0);
-    long ben = 0, tot = 0, *conn = H->conn, pins = 0, cw = 0;
-    for (int i = 0; i < len; i++) {
-        int v = mem[i];
-        cw += g->vw[v];
-        for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) { int e = g->vnets[j]; if (X->cnt[e]++ == 0) X->tch[nt++] = e; }
-        pins += g->vptr[v + 1] - g->vptr[v];
+    int k = s->k, from = s->part[u], one, len, nt = 0;
+    const int *mem = nl_mem(X, u, &one, &len), *ns = g->vnets + g->vptr[u];
+    long *C = X->C + (size_t)u * k, ben = 0, tot = 0, pins = 0, cw = 0;
+    for (int b = 0; b < k; b++) C[b] = 0;
+    if (len == 1) { nt = pins = g->vptr[u + 1] - g->vptr[u]; cw = g->vw[u]; }
+    else {
+        for (int i = 0; i < len; i++) {
+            int v = mem[i];
+            cw += g->vw[v];
+            for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) { int e = g->vnets[j]; if (X->cnt[e]++ == 0) X->tch[nt++] = e; }
+            pins += g->vptr[v + 1] - g->vptr[v];
+        }
+        ns = X->tch;
     }
-    uint64_t adj = 0, fb = 1ULL << from;
+    uint64_t adj = 0;
+    int hb = 0;
     for (int t = 0; t < nt; t++) {
-        int e = X->tch[t];
+        int e = ns[t];
         long w = g->ew[e];
         tot += w;
-        if (s->phi[(size_t)e * k + from] == X->cnt[e]) ben += w;
-        X->cnt[e] = 0;
-        uint64_t mk = s->mask[e] & ~fb;
-        adj |= mk;
-        while (mk) { conn[__builtin_ctzll(mk)] += w; mk &= mk - 1; }
+        if (g->eptr[e + 1] - g->eptr[e] > HP_PROF) hb = 1;
+        else {
+            if (s->phi[(size_t)e * k + from] == (len == 1 ? 1 : X->cnt[e])) ben += w;
+            uint64_t mk = s->mask[e];
+            adj |= mk;
+            while (mk) { C[__builtin_ctzll(mk)] += w; mk &= mk - 1; }
+        }
+        if (len > 1) X->cnt[e] = 0;
     }
-    H->work += (pins + nt) * MEM_LINE;
-    long best = LONG_MIN;
+    X->A[u] = adj; X->ben[u] = ben; X->tot[u] = tot; X->cw[u] = cw; X->hb[u] = hb;
+    X->wk[u] = (len == 1 ? pins : pins + nt) * MEM_LINE;
+    X->ok[u] = 1;
+}
+
+// the best move of unit u to a block its nets touch with room under bound; the gain, *to = -1 when none
+static long nl_best(Hyp *H, St *s, NL *X, int u, long bound, int *to) {
+    if (!X->ok[u]) nl_prof(H, s, X, u);
+    H->work += X->wk[u];
+    int k = s->k, from = s->part[u];
+    const long *C = X->C + (size_t)u * k;
+    long ben = X->ben[u], tot = X->tot[u], cw = X->cw[u], best = LONG_MIN, *conn = H->conn;
+    uint64_t adj = X->A[u], fb = 1ULL << from;
+    if (X->hb[u]) {   // its larger nets, once each
+        int one, len, nt = 0;
+        const int *mem = nl_mem(X, u, &one, &len), *ns = X->bnet + X->bptr[u];
+        if (len == 1) nt = X->bptr[u + 1] - X->bptr[u];
+        else {
+            for (int i = 0; i < len; i++)
+                for (int j = X->bptr[mem[i]]; j < X->bptr[mem[i] + 1]; j++) { int e = X->bnet[j]; if (X->cnt[e]++ == 0) X->tch[nt++] = e; }
+            ns = X->tch;
+        }
+        for (int t = 0; t < nt; t++) {
+            int e = ns[t];
+            long w = s->g->ew[e];
+            if (s->phi[(size_t)e * k + from] == (len == 1 ? 1 : X->cnt[e])) ben += w;
+            if (len > 1) X->cnt[e] = 0;
+            uint64_t mk = s->mask[e] & ~fb;
+            adj |= mk;
+            while (mk) { conn[__builtin_ctzll(mk)] += w; mk &= mk - 1; }
+        }
+    }
     int bt = -1, ties = 0;
-    for (uint64_t a = adj; a; a &= a - 1) {
+    for (uint64_t a = adj & ~fb; a; a &= a - 1) {
         int b = __builtin_ctzll(a);
-        long gn = ben - (tot - conn[b]);
+        long gn = ben - (tot - C[b] - conn[b]);
         conn[b] = 0;
         if (s->bw[b] + cw > bound) continue;
         if (gn > best) { best = gn; bt = b; ties = 1; }
@@ -1462,10 +1506,52 @@ static long nl_best(Hyp *H, St *s, NL *X, int u, long bound, int *to) {
     return best;
 }
 
+// unit u moved to block to, the profiles made brought up to date and the unit's nets left in mt (its pins on each in
+// mn): on each net, every unit's C loses from when no pin is left there and gains to when it had none, a unit in from
+// gains ben when it holds all from's pins left, one in to loses it when it held all of to's
 static void nl_move(Hyp *H, St *s, NL *X, int u, int to) {
-    int one, len;
+    int one, len, from = s->part[u];
     const int *mem = nl_mem(X, u, &one, &len);
     for (int i = 0; i < len; i++) st_move(H, s, mem[i], to);
+    HG *g = s->g;
+    int k = s->k, nt = 0, mu = X->mu;
+    if (len == 1)
+        for (int j = g->vptr[u]; j < g->vptr[u + 1]; j++) { X->mt[nt] = g->vnets[j]; X->mn[nt++] = 1; }
+    else {
+        for (int i = 0; i < len; i++)
+            for (int j = g->vptr[mem[i]]; j < g->vptr[mem[i] + 1]; j++) { int e = g->vnets[j]; if (X->mc[e]++ == 0) X->mt[nt++] = e; }
+        for (int t = 0; t < nt; t++) { X->mn[t] = X->mc[X->mt[t]]; X->mc[X->mt[t]] = 0; }
+    }
+    for (int t = 0; t < nt; t++) {
+        int e = X->mt[t], ce = X->mn[t];
+        const int *ph = s->phi + (size_t)e * k;
+        int pf = ph[from], q = ph[to] - ce, fr = pf == 0, ta = q == 0;   // from's pins left, to's before
+        long w = g->ew[e];
+        if (g->eptr[e + 1] - g->eptr[e] > HP_PROF) continue;   // read at each read
+        if (X->ok[u]) {
+            long *C = X->C + (size_t)u * k;
+            if (fr && (C[from] -= w) == 0) X->A[u] &= ~(1ULL << from);
+            if (ta) { C[to] += w; X->A[u] |= 1ULL << to; }
+            X->ben[u] += w * (ta - fr);
+        }
+        if (!fr && !ta && pf > mu && q > mu) continue;   // no unit's profile changes on e
+        int nu = 0;
+        for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+            int x = X->unit[g->pins[p]];
+            if (x == u || !X->ok[x]) continue;
+            if (X->uc[x]++ == 0) X->ul[nu++] = x;
+        }
+        for (int i = 0; i < nu; i++) {
+            int x = X->ul[i], cx = X->uc[x], bx = s->part[x];
+            X->uc[x] = 0;
+            long *C = X->C + (size_t)x * k;
+            if (fr && (C[from] -= w) == 0) X->A[x] &= ~(1ULL << from);
+            if (ta) { C[to] += w; X->A[x] |= 1ULL << to; }
+            if (bx == from && cx == pf) X->ben[x] += w;
+            else if (bx == to && cx == q) X->ben[x] -= w;
+        }
+    }
+    X->nmt = nt;
 }
 
 // a local search from the units u0 and u1: the best move (lazily from a heap) even at a loss, each unit once; the
@@ -1495,17 +1581,13 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         X->bar[x.v] = sid;
         since++;
         if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
-        int mid = ++X->stamp, one, len, nt = 0;   // the moved unit's nets, with its pins on each
-        const int *mem = nl_mem(X, x.v, &one, &len);
-        for (int i = 0; i < len; i++)
-            for (int j = g->vptr[mem[i]]; j < g->vptr[mem[i] + 1]; j++) { int e = g->vnets[j]; if (X->mc[e]++ == 0) X->mt[nt++] = e; }
+        int mid = ++X->stamp, nt = X->nmt;   // the moved unit's nets, with its pins on each
         for (int t = 0; t < nt; t++) {
-            int e = X->mt[t], ce = X->mc[e];
-            X->mc[e] = 0;
+            int e = X->mt[t], ce = X->mn[t];
             const int *ph = s->phi + (size_t)e * s->k;
             if (g->eptr[e + 1] - g->eptr[e] > H->rate || __builtin_popcountll(s->mask[e]) < 2 || (ph[from] > 1 && ph[to] - ce > 1)) continue;
             for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
-                int c = nl_unit(X, g->pins[p]);
+                int c = X->unit[g->pins[p]];
                 if (X->bar[c] == sid || X->seen[c] == mid) continue;
                 X->seen[c] = mid;
                 int tu; long gu = nl_best(H, s, X, c, s->lmax, &tu);
@@ -1587,6 +1669,12 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
     X.mc = calloc(lv[0]->m + 1, sizeof(int)); X.mt = malloc(sizeof(int) * (lv[0]->m + 1));
     X.coff = malloc(sizeof(int) * (n0 + 1)); X.ch = malloc(sizeof(int) * (n0 + 1));
     X.sp = malloc(sizeof(int) * (n0 + 1)); X.idx = malloc(sizeof(int) * (n0 + 1));
+    X.unit = malloc(sizeof(int) * (n0 + 1)); X.mn = malloc(sizeof(int) * (lv[0]->m + 1));
+    X.uc = calloc(n0 + 1, sizeof(int)); X.ul = malloc(sizeof(int) * (n0 + 1)); X.ok = malloc(n0 + 1);
+    X.C = malloc(sizeof(long) * ((size_t)n0 * k + 1)); X.A = malloc(sizeof(uint64_t) * (n0 + 1));
+    X.ben = malloc(sizeof(long) * (n0 + 1)); X.tot = malloc(sizeof(long) * (n0 + 1));
+    X.cw = malloc(sizeof(long) * (n0 + 1)); X.wk = malloc(sizeof(long) * (n0 + 1));
+    X.hb = malloc(n0 + 1); X.bptr = malloc(sizeof(int) * (n0 + 1)); X.bnet = malloc(sizeof(int) * (hg_pins(lv[0]) + 1));
     int *ord = malloc(sizeof(int) * (n0 + 1)), *at = malloc(sizeof(int) * (n0 + 1)), *fp = malloc(sizeof(int) * n0);
     HE *h = NULL; long hc = 0;
     double end = H->pend;
@@ -1606,11 +1694,18 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
         for (int v = 0; v < g->n; v++) fp[v] = s->part[map[v]];
         st_free(s);
         st_init(s, g, k, fp, bound);
-        for (int v = 0; v < g->n; v++) X.seen[v] = X.bar[v] = 0;
-        X.stamp = 0;
+        X.bptr[0] = 0;
+        for (int v = 0; v < g->n; v++) {
+            X.seen[v] = X.bar[v] = 0; X.unit[v] = X.ch[X.coff[map[v]]]; X.ok[v] = 0;
+            int nb = X.bptr[v];
+            for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) { int e = g->vnets[j]; if (g->eptr[e + 1] - g->eptr[e] > HP_PROF) X.bnet[nb++] = e; }
+            X.bptr[v + 1] = nb;
+        }
+        X.stamp = 0; X.mu = 1;
         int no = 0;
         for (int c = 0; c < nc; c++) {
             X.sp[c] = 0;
+            if (X.coff[c + 1] - X.coff[c] > X.mu) X.mu = X.coff[c + 1] - X.coff[c];
             for (int j = 1; j < X.coff[c + 1] - X.coff[c]; j++) ord[no++] = c;
         }
         rng_shuffle(&H->rng, ord, no);
@@ -1624,6 +1719,7 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
             int c = ord[t];
             X.sp[c]++;
             int u0 = X.ch[X.coff[c]], u1 = X.ch[X.coff[c + 1] - X.sp[c]], to;
+            X.unit[u1] = u1; X.ok[u0] = X.ok[u1] = 0;
             nl_best(H, s, &X, u0, LONG_MAX, &to);
             int b0 = to >= 0;
             nl_best(H, s, &X, u1, LONG_MAX, &to);
@@ -1633,6 +1729,8 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
     }
     free(h); free(ord); free(at); free(fp);
     free(X.cnt); free(X.tch); free(X.seen); free(X.bar); free(X.mc); free(X.mt); free(X.coff); free(X.ch); free(X.sp); free(X.idx);
+    free(X.unit); free(X.mn); free(X.uc); free(X.ul); free(X.ok); free(X.C); free(X.A); free(X.ben); free(X.tot);
+    free(X.cw); free(X.wk); free(X.hb); free(X.bptr); free(X.bnet);
 }
 
 // each cluster's group of g's vertices (map: their clusters, nc of them; lab: their groups, below g0's size): the
