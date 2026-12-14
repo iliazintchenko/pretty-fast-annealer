@@ -398,7 +398,9 @@ published algorithms with no SAT solver linked, as moves of the loop on one assi
 - **The conflict-driven move** (`cd.c`; `cd_elim.c`'s equivalent literals, variable elimination and subsumption and
   `cd_xor.c`'s parities before it) is MiniSat's structure with Glucose's restarts, started from the best assignment,
   under Polosat's, Mrs. Beaver's and a totalizer cost bound's assumptions in TT-Open-WBO-Inc's order; the bound is a
-  move of its own once Polosat is over.
+  move of its own once Polosat is over. With unequal weights, once Polosat has improved the best and left it with at
+  most 32 soft clauses false (short passes), the passes take Aperture's weighted rules (each from the best, the
+  heaviest clauses first, shuffles in proportion to the weights).
 - **The core move** runs core-guided rounds once where the bound's encoding would be large or the weights unequal.
 - **Before them**, with unequal soft weights, a soft unit whose variable is in one hard clause, there negated, and in
   no other clause is read back as the soft clause it relaxes (that clause's other literals), so the flip scores the

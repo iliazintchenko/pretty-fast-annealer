@@ -36,6 +36,7 @@
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
 #define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
 #define LP_POLO_FROM 1.0           // nominal seconds Polosat runs in all before the rate is judged (see lp_polosat)
+#define LP_WR_FALSE 32             // soft clauses the best falsifies when Polosat ends, at most, for the passes' weighted rules (lp_moves)
 #define LP_SW(P, s) ((P)->sw ? (P)->sw[s] : 1)   // soft clause s's weight
 #define LP_UNITS(P) ((P)->coarse ? (P)->cub : (P)->best / (P)->gcd)   // the cost in the totalizer's units (at a coarse resolution: the bound's own count)
 #define LP_FITS(P) ((double)(P)->nleaf * (double)LP_UNITS(P) <= LP_TOT)   // the bound's totalizer can be built
@@ -49,7 +50,7 @@
 #define LP_ELIM (EL_EQ | EL_BVE | EL_SUB)   // the preprocessing's mode
 #define LP_F_FLIP 1                // flags: the flip side alone after the first model
 #define LP_F_CD 2                  // the conflict-driven side alone
-#define LP_F_ASIS 4                // the soft clauses as given (no relaxation read back as a soft clause)
+#define LP_F_ASIS 4                // the soft clauses as given (no relaxation read back as a soft clause) and the passes' unweighted rules
 
 void (*pfa_maxsat_on_best)(int64_t cost);
 
@@ -71,9 +72,11 @@ typedef struct {
     CD *cd; int root;                                   // the conflict-driven side; the totalizer's first output, -1 before it is built
     EL *el; int kn; uint8_t *xo;                        // the preprocessing (NULL: none), the kernel's count of original variables, the kernel's model over the original ones
     int64_t best; uint8_t *bx, *bsat; int bsat_ok, pref_ok;   // the best cost (-1: none) and assignment, the soft clauses it satisfies
+    int mfalse, bfalse;                                 // the soft clauses falsified by lp_mask's last assignment, by the best
     uint8_t *x, *xsat, *pref;                           // a model over the conflict-driven side's variables, the soft clauses it satisfies, the forced values
     int32_t *as, *rem;                                  // assumptions, Polosat's list
     int polo_off, pos, pass, nheld; int64_t bad;        // Polosat over; the pass under way: its position, passes done
+    int64_t polo_won;                                   // the best's improvements by Polosat
     int32_t *order, *ord, *held, *tmp; uint8_t *csat, *osat;   // the passes' order, this pass's, the clauses held; satisfied by the pass's model, by the best when Polosat ended
     MS *ms; int64_t *kw; uint8_t *fx; int64_t jumps;    // the flip trajectory, its weights (0 hard, 1 soft), its best assignment, its moves
     double *trace; long ntrace, ktrace;
@@ -85,6 +88,7 @@ typedef struct {
     int fold, dset; int64_t dcost; uint64_t dcopies; uint8_t *dx, *cx;
     int cycling;                                        // the main loop's cycle is under way: a flip try's start is held to its slice's end
     int alone;                                          // the flip move is the loop's only move after the first model (LP_F_FLIP)
+    int asis, wrules;                                   // LP_F_ASIS given; the passes' rules are Aperture's weighted ones (lp_beaver)
 } LP;
 
 // The loop's clock: the work counted by the two kernels and the loop itself.
@@ -108,16 +112,17 @@ static inline int lp_hit(const LP *P) { return P->best >= 0 && P->best <= P->tar
 
 // Which soft clauses x satisfies, into sat; returns the weight of those it does not (their count without weights).
 static int64_t lp_mask(LP *P, const uint8_t *x, uint8_t *sat) {
-    int64_t cost = 0;
+    int64_t cost = 0; int nf = 0;
     P->lwork += LP_W_LIT * (uint64_t)P->softlits;
     for (int s = 0; s < P->ns; s++) {
         int t = 0;
         for (int32_t p = P->off[P->nh + s]; p < P->off[P->nh + s + 1] && !t; p++) t = x[P->lits[p] >> 1] != (P->lits[p] & 1);
-        sat[s] = (uint8_t)t; if (!t) cost += LP_SW(P, s);
+        sat[s] = (uint8_t)t; if (!t) { cost += LP_SW(P, s); nf++; }
     }
+    P->mfalse = nf;
     return cost;
 }
-static void lp_bsat(LP *P) { if (!P->bsat_ok) { lp_mask(P, P->bx, P->bsat); P->bsat_ok = 1; } }
+static void lp_bsat(LP *P) { if (!P->bsat_ok) { lp_mask(P, P->bx, P->bsat); P->bfalse = P->mfalse; P->bsat_ok = 1; } }
 
 // The cost to pfa_maxsat_on_best if it is below the last one given. The flip kernel calls it at each of its improvements.
 static void lp_show(void *ctx, int64_t cost) {
@@ -312,7 +317,7 @@ static int lp_polosat(LP *P, uint64_t until) {
                 if (P->cut) break;   // cut at the slice's end: the next slice starts a new epoch
                 continue;
             }
-            if (lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 2)) { good = 1; models++; }
+            if (lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 2)) { good = 1; models++; P->polo_won++; }
             for (int j = k = 0; j < nrem; j++) if (!P->xsat[P->rem[j]]) P->rem[k++] = P->rem[j];
             nrem = k;
         }
@@ -330,12 +335,19 @@ static inline uint32_t lp_rnd(LP *P, uint32_t n) { return (uint32_t)(((rng_next(
 // the best, and held if a model comes back, which becomes the pass's model, given up otherwise; the pass ends when as
 // many are given up as the best costs. Passes 0 and 1 of every four start from the best and after each model move the
 // clauses it satisfies to the front; the others start from the best Polosat ended with. The order is reversed between
-// passes, shuffled before every fourth. Returns 1 when the pass is over.
+// passes, shuffled before every fourth. With unequal weights, once Polosat has improved the best and leaves it
+// falsifying at most LP_WR_FALSE soft clauses (a pass then makes few calls, so passes end and their order rules act;
+// not with LP_F_ASIS), Aperture's weighted rules instead (MrsBeaver, an import): every pass from the best, no clause moved to
+// the front, the order reversed within each run of one weight and then adjacent clauses of weights found once there
+// swapped (the heaviest stay first), shuffled before every fourth in proportion to the weights. Returns 1 when the
+// pass is over.
+static const double *lp_sort_k;
+static int lp_by_key(const void *a, const void *b) { double x = lp_sort_k[*(const int32_t *)a], y = lp_sort_k[*(const int32_t *)b]; return x > y ? -1 : x < y; }
 static int lp_beaver(LP *P, uint64_t until) {
-    int ns = P->ns, front = P->pass % 4 < 2;
+    int ns = P->ns, wr = P->wrules, front = P->pass % 4 < 2 && !wr;
     if (P->pos == 0) {
-        if (front) lp_bsat(P);
-        memcpy(P->csat, front ? P->bsat : P->osat, (size_t)ns);
+        if (front || wr) lp_bsat(P);
+        memcpy(P->csat, front || wr ? P->bsat : P->osat, (size_t)ns);
         memcpy(P->ord, P->order, (size_t)ns * sizeof *P->ord);
         P->nheld = 0; P->bad = 0;
     }
@@ -357,7 +369,22 @@ static int lp_beaver(LP *P, uint64_t until) {
     }
     if (P->pos < ns) return 0;
     P->pass++; P->pos = 0;
-    if ((P->pass - 1) % 4 || P->pass == 1)
+    int32_t *o = P->order; const int64_t *w = P->sw;
+    if (wr && ((P->pass - 1) % 4 || P->pass == 1)) {   // within each run of one weight reversed, then the lone weights' neighbours swapped
+        for (int a = 0, b; a < ns; a = b) {
+            for (b = a + 1; b < ns && w[o[b]] == w[o[a]]; b++) {}
+            for (int i = a, j = b - 1; i < j; i++, j--) { int32_t t = o[i]; o[i] = o[j]; o[j] = t; }
+        }
+#define LP_LONE(i) (((i) == 0 || w[o[(i) - 1]] != w[o[i]]) && ((i) + 1 == ns || w[o[(i) + 1]] != w[o[i]]))
+        for (int i = 0; i + 1 < ns; i++) if (LP_LONE(i) && LP_LONE(i + 1)) { int32_t t = o[i]; o[i] = o[i + 1]; o[i + 1] = t; i++; }
+#undef LP_LONE
+        P->lwork += LP_W_VAR * (uint64_t)ns;
+    } else if (wr) {   // a weight-proportional order: soft clause s first by the key log(u) / w (Efraimidis and Spirakis)
+        double *key = malloc((size_t)ns * sizeof *key);
+        for (int s = 0; s < ns; s++) key[s] = log(((double)(rng_next(&P->rng) >> 11) + 0.5) * 0x1.0p-53) / (double)w[s];
+        lp_sort_k = key; qsort(o, (size_t)ns, sizeof *o, lp_by_key); free(key);
+        P->lwork += LP_W_VAR * (uint64_t)ns * (uint64_t)(1 + log2((double)ns + 1));
+    } else if ((P->pass - 1) % 4 || P->pass == 1)
         for (int i = 0, j = ns - 1; i < j; i++, j--) { int32_t t = P->order[i]; P->order[i] = P->order[j]; P->order[j] = t; }
     else
         for (int i = ns - 1; i > 0; i--) { int j = (int)lp_rnd(P, (uint32_t)i + 1); int32_t t = P->order[i]; P->order[i] = P->order[j]; P->order[j] = t; }
@@ -445,7 +472,7 @@ static int lp_moves(LP *P, uint64_t until) {
     if (!P->polo_off) {
         int slow = lp_polosat(P, until);
         P->polo_off = slow || (lp_work(P) < until && !lp_over(P));   // too slow, or an epoch without gain: over for good
-        if (P->polo_off) { lp_bsat(P); memcpy(P->osat, P->bsat, (size_t)P->ns); }
+        if (P->polo_off) { lp_bsat(P); memcpy(P->osat, P->bsat, (size_t)P->ns); P->wrules = P->weighted && P->polo_won > 0 && P->bfalse <= LP_WR_FALSE && !P->asis; }
     }
     while (P->polo_off && lp_work(P) < until && !lp_over(P) && !lp_hit(P)) lp_beaver(P, until);
     return 1;
@@ -695,7 +722,7 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
     P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX; P->until = UINT64_MAX;
     size_t sz = (size_t)ns + 1;
     P->fold = !(flags & (LP_F_CD | LP_F_FLIP));   // the fold is a move where both kernels run
-    P->alone = (flags & LP_F_FLIP) != 0;
+    P->alone = (flags & LP_F_FLIP) != 0; P->asis = (flags & LP_F_ASIS) != 0;
     if (P->fold) { P->dx = malloc((size_t)n + 1); P->cx = malloc((size_t)n + 1); }
     P->bx = malloc((size_t)n + 1); P->fx = malloc((size_t)n + 1); P->xo = malloc((size_t)n + 1); P->x = malloc((size_t)n + sz); P->pref = malloc((size_t)n + sz);
     P->bsat = malloc(sz); P->xsat = malloc(sz); P->csat = malloc(sz); P->osat = malloc(sz);
