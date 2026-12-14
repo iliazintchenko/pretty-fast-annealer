@@ -594,13 +594,15 @@ static void cd_final(CD *S, int32_t p) {
 // The failed assumptions of the last call that returned 0, a core: their count (0: refuted without any) and the literals.
 int pfa_cd_core(CD *S, const int32_t **out) { *out = S->core; return S->ncore; }
 
-// The ordered search: with on = 1 every decision is the unassigned variable of least index and no activity is kept;
-// with 0 the decisions are by activity again, every activity zero. Suited to encodings that number the model's
-// variables before those that follow from them. Called at level 0; the learned clauses, the phases and the target stay.
-void pfa_cd_order(CD *S, int on) {
+// The ordered search: with on = 1 every decision is the unassigned variable of least index and no activity is kept,
+// the activities and their increment saved into keep[n + 1]; with 0 the decisions are by activity again, those in
+// keep. Suited to encodings that number the model's variables before those that follow from them. Called at level 0;
+// the learned clauses, the phases and the target stay.
+void pfa_cd_order(CD *S, int on, double *keep) {
     assert(S->nlim == 0);
-    S->order = on; S->inc = 1; S->nheap = 0;
-    for (int v = 0; v < S->n; v++) { S->act[v] = on ? -(double)v : 0; S->hpos[v] = -1; }
+    if (on) { memcpy(keep, S->act, (size_t)S->n * sizeof *keep); keep[S->n] = S->inc; }
+    S->order = on; S->inc = on ? 1 : keep[S->n]; S->nheap = 0;
+    for (int v = 0; v < S->n; v++) { S->act[v] = on ? -(double)v : keep[v]; S->hpos[v] = -1; }
     for (int v = 0; v < S->n; v++) if (S->val[2 * v] == 2) cd_hpush(S, v);
     CD_WORK(S, VAR, 2 * S->n);
 }

@@ -88,6 +88,7 @@ typedef struct {
     int fold, dset; int64_t dcost; uint64_t dcopies; uint8_t *dx, *cx;
     int cycling;                                        // the main loop's cycle is under way: a flip try's start is held to its slice's end
     int alone;                                          // the flip move is the loop's only move after the first model (LP_F_FLIP)
+    int bits;                                           // a binary cost: every soft clause a unit, the weights over their gcd distinct powers of two
     int asis, wrules;                                   // LP_F_ASIS given; the passes' rules are Aperture's weighted ones (lp_beaver)
 } LP;
 
@@ -596,8 +597,11 @@ static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && wall_no
 //            wait, doubled at each return that brings none); asked only while there is no assignment. Its model ends
 //            the stage, and the trajectory goes on from it.
 //   lucky    the lucky passes (cd.c), made once; its assignment does not end the stage.
-//   ordered  the search in index order for LP_ORDERED of work, made once and only while there is no assignment; a
-//            model ends the stage.
+//   ordered  the search in index order from every variable false, the target forgotten, for LP_ORDERED of work; the
+//            search's activities, and without a model its values and target, are put back after it. A model ends
+//            the stage. Made once while there is no assignment where the cost is binary (P->bits: the objective a
+//            number written in bits by the hard clauses, as a translation of an arithmetic model gives it, whose
+//            variables come before those that follow from them); elsewhere asked only until the best first falls.
 // The last two are asked once the search has had LP_LUCKY of work.
 // A model of a search, an assignment at the target, the budget, or the formula refuted ends the stage. With the flip move the cycle starts at two
 // LP_FIRST_SLICE and doubles after each slice of the search up to the main loop's (so the wait for a model either side
@@ -628,6 +632,7 @@ static double lpf_search(void *ctx, uint64_t until) {
 }
 static int lpf_search_stalled(void *ctx) { LPFirst *F = ctx; return F->r == -1 && !F->flips; }
 static int lpf_late_ready(void *ctx) { LPFirst *F = ctx; return !F->flips || F->cdw >= (uint64_t)LP_LUCKY; }
+static int lpf_ordered_ready(void *ctx) { LPFirst *F = ctx; return lpf_late_ready(ctx) && F->P->best < 0; }
 static double lpf_flips(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; MS *S = P->ms;
     if (!S) return 0;   // declined: its opening does not fit before the run's end
@@ -663,10 +668,18 @@ static double lpf_ordered(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd; (void)until;
     uint64_t o_end = S->work + (uint64_t)LP_ORDERED;
     if (F->end && F->end < o_end) o_end = F->end;
-    pfa_cd_order(S, 1);
+    int n = S->n, tl = S->target_len;
+    uint8_t *keep = malloc(2 * (size_t)n);   // the search's values and target, put back without a model
+    double *act = malloc((size_t)(n + 1) * sizeof *act);   // its activities, put back (pfa_cd_order)
+    memcpy(keep, S->phase, (size_t)n); memcpy(keep + n, S->target, (size_t)n);
+    memset(S->phase, 0, (size_t)n); memset(S->target, 2, (size_t)n); S->target_len = 0;
+    P->lwork += 3 * LP_W_VAR * (uint64_t)n;
+    pfa_cd_order(S, 1, act);
     S->run_end = lp_end_at(P, S->work);
     int r = pfa_cd_solve(S, NULL, 0, -1, o_end, P->deadline);
-    pfa_cd_order(S, 0);
+    pfa_cd_order(S, 0, act);
+    if (r != 1) { memcpy(S->phase, keep, (size_t)n); memcpy(S->target, keep + n, (size_t)n); S->target_len = tl; P->lwork += 2 * LP_W_VAR * (uint64_t)n; }
+    free(keep); free(act);
     if (r == 0) { F->refuted = 1; return 0; }
     if (r != 1) return 0;
     pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 0);
@@ -717,6 +730,11 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
         P->gcd = g; P->nleaf = leaves < 4e18 ? (int64_t)leaves : INT64_MAX / 4;
     }
     P->gcd0 = P->gcd; P->nleaf0 = P->nleaf;
+    if (P->weighted) {   // a binary cost (read at no counted work)
+        P->bits = ns <= 62;
+        for (int s = 0; s < ns && P->bits; s++) { int64_t q = sw[s] / P->gcd; P->bits = off[nh + s + 1] - off[nh + s] == 1 && (q & (q - 1)) == 0; }
+        for (int s = 0; s < ns && P->bits; s++) for (int t = s + 1; t < ns && P->bits; t++) P->bits = sw[s] != sw[t];
+    }
     P->t0 = wall_now(); P->deadline = seconds > 0 ? P->t0 + seconds : 0; P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
     P->softlits = off[m] - off[nh];
     P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX; P->until = UINT64_MAX;
@@ -815,7 +833,7 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
         LoopMove st[4] = {{"search", &F, lpf_search, NULL, lpf_search_stalled, 0, fl ? fmin((double)LP_LUCKY / LP_SEC, F.cmax) : (double)LP_LUCKY / LP_SEC},
                           {"flips", &F, lpf_flips, lpf_flips_take, lpf_flips_stalled, LP_FLIP_LEAST, LP_FIRST_SLICE, .ready = lpf_flips_ready, .opening = lpf_flips_opening},
                           {"lucky", &F, lpf_lucky, NULL, NULL, 0, 0, 1, 0, lpf_late_ready},
-                          {"ordered", &F, lpf_ordered, NULL, NULL, 0, 0, 1, 1, lpf_late_ready}};
+                          {"ordered", &F, lpf_ordered, NULL, NULL, 0, 0, 1, !P->bits, lpf_ordered_ready}};
         if (!fl) st[1] = st[2], st[2] = st[3];
         Loop Lf;
         loop_init(&Lf, lpf_clock, lpf_stop, &F, LP_SEC, P->wend, st, (LP_LUCKY ? 3 : 1) + fl);
