@@ -126,7 +126,8 @@ cheapest paths, then cyclic exchanges along runs of parts descend (`LEVEL_RING`)
 components other than the largest that hold at most the slack (and no fields of their own) hold more variables than
 it, every other of the first four cycles solves the problem with those components unlinked, their variables free
 fillers, each component then going whole to the part holding the most of its fillers (`hypart()`'s component presolve
-on exact counts); later cycles take the form whose cycles ended lower.
+on exact counts); later cycles take the form whose cycles ended lower. On such graphs under `LEVEL_DENSE` couplings a
+variable the coarsest takes `LEVEL_SHARE_ALT` of a cycle, not `LEVEL_SHARE`: the levels get the rest.
 
 **Labels with low-rank terms** (`labels=q`, `factors=U`). Each variable takes one of `q` values; the energy is the
 couplings between variables at the same value plus half the squared norm, per value, of the summed rows of `U`. The

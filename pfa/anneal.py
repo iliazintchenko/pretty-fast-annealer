@@ -3056,6 +3056,7 @@ LEVEL_MIN = 32       # coarsening stops before a level would hold under this man
 LEVEL_GROW = 0.5     # on dense problems the cycles' coarsest (not the regions') holds LEVEL_MIN (q / 2)^LEVEL_GROW a value at q values
 LEVEL_DENSE = 8.0    # dense: at least this many couplings a variable
 LEVEL_SHARE = 0.25   # the coarsest level's share of a cycle's budget; the refinements share the rest in proportion to their sizes
+LEVEL_SHARE_ALT = 0.1   # the same on problems under LEVEL_DENSE couplings a variable that have an unlinked form (_unlinked)
 LEVEL_FROM = 4.0     # a refinement anneals from beta LEVEL_FROM to LEVEL_TO times its level's scale
 LEVEL_TO = 64.0
 LEVEL_SWEEPS = 2     # sweeps per slice of a refinement
@@ -3252,7 +3253,8 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     (with regions, on a dense problem of more than two values held, the first coarsening by inner/outer attraction,
     LEVEL_RATE) until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
-    (_solve) on LEVEL_SHARE of the cycle's budget (with regions, _bisected's state when lower; at two values held on
+    (_solve) on LEVEL_SHARE of the cycle's budget (LEVEL_SHARE_ALT with alt on a problem under LEVEL_DENSE couplings a
+    variable; with regions, _bisected's state when lower; at two values held on
     LEVEL_BIG variables or more, _bisected's alone: cheaper cycles, more of them), then level by level
     projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
     sizes. Each cycle's state is folded into the best. With regions, on a problem of more than two values held and
@@ -3271,13 +3273,13 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     work = int(budget * (1.0 - REGION_SHARE)) if regions else budget
     cycles = max(1, work // (LEVEL_CYCLE * problem.n))
     cycle = work // cycles
-    first = int(cycle * LEVEL_SHARE)
     best = None
     forms = [problem] if alt is None else [problem, alt[0]]
     roots = [_slacked(p, LEVEL_SLACK) if LEVEL_SLACK > 0 else p for p in forms]
     lows = [np.inf] * len(forms)   # each form's lowest cycle
     shares = [1.0] + [(r.n - problem.n) / np.count_nonzero(np.diff(r.A.indptr) == 0) for r in roots[1:]]   # the slack's share of the free variables
     dense = top and _count(problem.A) >= LEVEL_DENSE * problem.n
+    first = int(cycle * (LEVEL_SHARE_ALT if alt is not None and not dense else LEVEL_SHARE))
     floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
     held = np.count_nonzero(problem.counts)
     rated = bool(LEVEL_RATE) and dense and held > 2
