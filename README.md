@@ -679,7 +679,11 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   between two of them in a route with a customer is priced as a trip one battery over. A constructed answer (sweep
   routes, each charged along the way as Zhang, Gajpal and Appadoo insert stations; an import) sets each station's
   copies (its visits there plus one at least) and is the pool's first member; after each pull of restarts the
-  infeasible members' routes over the battery are charged again the same way from the free copies.
+  infeasible members' routes over the battery are charged again the same way from the free copies. When no answer is
+  so constructed (some customers reached only over a path of stations), stations in a row: different stations' copies
+  at their distance, the depot's copies (one per station and one more) at zero from every station's, only a hop
+  between a depot's copy and a station's priced; the construction charges by the least path over the stations (as
+  VNS-EVRP; an import) and each station gets twice its visits there plus one copies.
 - `pfa.ccvrp(points, demands, capacity, vehicles, num_steps, seed, cpu_limit)`: cumulative routes, at most
   `vehicles` of them, each within the capacity, of the least sum of the customers' arrival times (the return to the
   depot uncounted). `route()`'s kernel compiled once more: each time-window segment carries its customers and the

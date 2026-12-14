@@ -1,7 +1,7 @@
 """evrp(): electric vehicle routes. On small random instances (6 customers, 3 stations, a battery that forces
 charging) every route keeps the capacity and the battery (full at the depot and after each station), every customer
 is served once, and the length is the optimum found by enumeration (every partition into routes, each route at its
-best order with at most one station between two stops, the stations placed by a dynamic program); with a battery
+best order with any path over the stations between two stops, placed by a dynamic program); with a battery
 that never binds the length is the optimum without stations; a seed gives the same routes. On a 60-customer instance
 every route is feasible; bad input raises ValueError.
 Usage: PYTHONPATH=. python tests/test_evrp.py"""
@@ -39,7 +39,7 @@ def check(routes, pts, q, Q, st, reach):   # capacity, battery, every customer o
     return total
 
 
-def best_route(seq, D, ns, reach):   # the least length of the order seq, at most one station between two stops
+def best_route(seq, D, ns, reach):   # the least length of the order seq, any path over the stations between two stops
     P, m = [0] + list(seq) + [0], len(seq)
     S = range(len(D) - ns, len(D))
     cum = np.concatenate([[0.0], np.cumsum([D[a, b] for a, b in zip(P, P[1:])])])   # cum[i]: P[0] to P[i]
@@ -59,6 +59,11 @@ def best_route(seq, D, ns, reach):   # the least length of the order seq, at mos
                 t = head + D[P[g], s]
                 if t <= reach + 1e-9 and L + t < best.get((g, s), np.inf):
                     best[(g, s)] = L + t
+        for _ in S:   # then on from station to station, each hop within the battery
+            for s in S:
+                for s2 in S:
+                    if (g, s) in best and D[s, s2] <= reach + 1e-9 and best[(g, s)] + D[s, s2] < best.get((g, s2), np.inf):
+                        best[(g, s2)] = best[(g, s)] + D[s, s2]
         starts = [(0, 0, 0.0)] + [(h, s, v) for (h, s), v in best.items()]
     for s in S:   # a station between the last customer and the depot
         if (m, s) in best and D[s, 0] <= reach + 1e-9:
