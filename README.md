@@ -230,8 +230,9 @@ decline; and a sign that it has stalled. The clock is counted work, so a run is 
 Each cycle gives every move a share in proportion to its gain (how often its slices lowered the best, over the time it
 held), with a floor under each; a move that joins late or returns from a stall starts at the others' mean. Moves a
 class declares as working on one state form a group rated together. With two moves or more a cycle is at most an
-eighth of the budget. A move whose step cannot be cut runs late against a balance. A stalled move returns when another
-lowers the best, after a wait that doubles each time it brings nothing.
+eighth of the budget. A move whose step cannot be cut runs late against a balance; one whose pull can shrink makes it
+within what is left of the budget. A stalled move returns when another lowers the best, after a wait that doubles each
+time it brings nothing.
 
 A class may also open its moves again as **lanes**: fresh copies credited with their own best's falls. When the newest
 lane has gone without a fall for as much work as it took to reach its last one, the next opens, while the loop's table

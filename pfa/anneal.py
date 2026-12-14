@@ -1218,13 +1218,14 @@ class _Move:
     go(energy, state, rng) -> (energy, state, work): one pull from the best state; with cut, go(energy, state, rng,
         left) works about `left` more.
     cost: a pull's work if known in advance (0: unknown); the pull is then made only if it fits in what is left.
+    rest: not cut, go(energy, state, rng, left) is a whole pull of at most `left` work, what is left of the budget.
     take(energy, state, rng) -> (taken, work): moves the move's own state to the best, or declines (offered again
         at its next slice); offered at the move's first slice and whenever another move has lowered the best.
     stalled() -> bool: the move brings nothing more; the loop gives its time to the others until the best falls.
     own() -> the best of the move's lane after its last slice (inf before), in a run with lanes (_drive)."""
 
-    def __init__(self, go, cost=0, take=None, cut=False, stalled=None, own=None):
-        self.go, self.cost, self.take, self.cut, self.stalled, self.own = go, cost, take, cut, stalled, own
+    def __init__(self, go, cost=0, take=None, cut=False, stalled=None, own=None, rest=False):
+        self.go, self.cost, self.take, self.cut, self.stalled, self.own, self.rest = go, cost, take, cut, stalled, own, rest
 
 
 def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None,
@@ -1232,7 +1233,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     """Run a class's moves under pfa_loop (loop.c) from `first`, (energy, state, work). The clock is the work the
     moves report; the run ends at `budget`, at an energy <= target, when end() returns true, or when a move with a
     known cost would not fit in what is left. A move that is not cut runs a whole pull per slice (none once the
-    budget is spent and a best is held). unit: the work of a nominal second (a cycle is four). patience: slices in a row without a gain
+    budget is spent and a best is held; with rest, a pull within what is left). unit: the work of a nominal second (a cycle is four). patience: slices in a row without a gain
     before a move counts as stalled.
     carry: loop.c's balance for slices that end late (0: forgiven at once). piece > 0: a cut move's slice is made in calls
     of at most `piece` work, end() read after each (a CPU limit then cuts a slice that the clock sized long); end() is
@@ -1266,6 +1267,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng, max(0, int(until) - int(box["spent"])))
                 elif box["spent"] >= budget and box["e"] < np.inf:   # the budget spent earlier in the cycle and a best
                     return 0.0                                          # held: no whole pull past it
+                elif m.rest:
+                    box["e"], box["x"], work = m.go(box["e"], box["x"], rng, max(0, int(budget) - int(box["spent"])))
                 else:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng)
                 box["spent"] += work
@@ -5184,11 +5187,11 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
 
         def go(m):
-            def g(energy, state, rng):
-                work = m.go(energy, state, rng)[2]
+            def g(energy, state, rng, *left):
+                work = m.go(energy, state, rng, *left)[2]
                 own = float(p.plen.min())
                 return (own, p.best_routes(), work) if own < energy else (energy, state, work)
-            return _Move(g, take=m.take if k == 0 else None, own=lambda: float(p.plen.min()))
+            return _Move(g, take=m.take if k == 0 else None, own=lambda: float(p.plen.min()), rest=m.rest)
         return [go(m) for m in _route_moves(p, min(10, num_steps), region=True)]
     routes = _drive((np.inf, None, 0), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1]
     if routes is None:   # no pool holds a route set within the capacity (and windows)
@@ -5831,13 +5834,13 @@ def _route_moves(problem, restarts, region=False, fixed=False):
         if tw and ROUTE_ELIM and not cum and not fixed and not md:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, (problem.loop(restarts, rng, elim=True), restarts)[1])))
         if cils:
-            def ils(energy, state, rng):
+            def ils(energy, state, rng, left):   # a pull's iterations within what is left of the budget
                 if not np.isfinite(problem.plen).any():
                     return out(energy, state, (problem.loop(restarts, rng), restarts)[1])
-                iters = ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS
+                iters = min(ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS, max(1, int(left / ROUTE_CILS_WORK)))
                 problem.ils(iters, rng)
                 return out(energy, state, max(1, int(round(iters * ROUTE_CILS_WORK))))
-            moves.append(_Move(ils, take=lambda energy, state, rng: (True, 0)))   # the hand-over: ils() reopens itself
+            moves.append(_Move(ils, take=lambda energy, state, rng: (True, 0), rest=True))   # the hand-over: ils() reopens itself
         if region and ROUTE_REGION and big and not md:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, problem.region(rng))))
         return moves
@@ -7253,19 +7256,20 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
         spent[0] += restarts
         return out(restarts)
 
-    def ils(energy, state, rng):   # the iterated local search once the pool holds a solution
+    def ils(energy, state, rng, left):   # the iterated local search once the pool holds a solution, within what is left
         if not np.isfinite(problem.plen).any():
             return restart(energy, state, rng)
         done = min(1.0, max(spent[0] / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0))   # the run's share made
         problem.par[6] = problem.pz[:-1].mean() * TOP_T0 * (TOP_TF / TOP_T0) ** done   # the temperature
-        problem.ils(ROUTE_ILS_PULL, rng)
-        work = max(1, int(round(ROUTE_ILS_PULL * TOP_ILS_WORK)))
+        iters = min(ROUTE_ILS_PULL, max(1, int(left / TOP_ILS_WORK)))
+        problem.ils(iters, rng)
+        work = max(1, int(round(iters * TOP_ILS_WORK)))
         spent[0] += work
         return out(work)
     plain = windows is None and service is None   # with windows the restarts alone (route()'s choice too)
     _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
     try:
-        _drive((np.inf, None, 0), [_Move(restart)] + [_Move(ils)] * plain, num_steps, rng, end=stop)
+        _drive((np.inf, None, 0), [_Move(restart)] + [_Move(ils, rest=True)] * plain, num_steps, rng, end=stop)
     finally:
         _lib.pfa_route_deadline(0.0)
     return problem.best()
