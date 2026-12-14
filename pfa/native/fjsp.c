@@ -506,6 +506,11 @@ long pfa_fjsp_relink_run(FjRelink *R, long restarts, uint64_t until) {
     return ended;
 }
 
+// A run cut inside a search: the search's best offered to the pool (a cut first search leaves the pool empty).
+void pfa_fjsp_relink_flush(FjRelink *R) {
+    if (R->X) R->st[3] += fj_pool_offer(R->F, R->P, R->pool, R->pcost, R->dm, R->best, R->X->bestc, R->work, &R->clock);
+}
+
 int pfa_fjsp_relink_offer(FjRelink *R, const int *state, int cost) {
     return fj_pool_offer(R->F, R->P, R->pool, R->pcost, R->dm, state, cost, R->work, &R->clock);
 }

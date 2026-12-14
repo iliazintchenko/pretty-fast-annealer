@@ -376,6 +376,7 @@ _lib.pfa_fjsp_relink_work.restype = ctypes.c_uint64
 _lib.pfa_fjsp_relink_offer.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
 _lib.pfa_fjsp_relink_offer.restype = ctypes.c_int
 _lib.pfa_fjsp_relink_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_fjsp_relink_flush.argtypes = [ctypes.c_void_p]
 _lib.pfa_fjsp_relink_busy.argtypes = [ctypes.c_void_p]
 _lib.pfa_fjsp_relink_busy.restype = ctypes.c_int
 _lib.pfa_fjsp_relink_stats.argtypes = [ctypes.c_void_p, _i64]
@@ -543,8 +544,8 @@ _lib.pfa_wregion_take.restype = ctypes.c_int
 _lib.pfa_wregion_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_wregion_counted.restype = ctypes.c_uint64
 _lib.pfa_wregion_close.argtypes = [ctypes.c_void_p]
-# the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all, seconds,
-# target, seed, flags, the best assignment out, the trace out and its length, stats
+# the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all,
+# seconds of process CPU (0: none), target, seed, flags, the best assignment out, the trace out and its length, stats
 _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
                                   ctypes.c_uint64, ctypes.c_int, _u8, ctypes.c_void_p, ctypes.c_long, _f64]
 _lib.pfa_maxsat_solve.restype = ctypes.c_int64
@@ -1143,7 +1144,7 @@ def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
             e, st = walk.step(b, b * g)
             b *= g
             if last is not None:
-                moved.append(weight[st != last].sum() / total)
+                moved.append(weight[st != last].sum() / total if total > 0 else 0.0)
             last = st.copy()
             if low is None or e < low[0]:
                 low = (e, st)
@@ -1230,8 +1231,9 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
            piece=0):
     """Run a class's moves under pfa_loop (loop.c) from `first`, (energy, state, work). The clock is the work the
     moves report; the run ends at `budget`, at an energy <= target, when end() returns true, or when a move with a
-    known cost would not fit in what is left. A move that is not cut runs a whole pull per slice. unit: the work of a
-    nominal second (a cycle is four). patience: slices in a row without a gain before a move counts as stalled.
+    known cost would not fit in what is left. A move that is not cut runs a whole pull per slice (none once the
+    budget is spent and a best is held). unit: the work of a nominal second (a cycle is four). patience: slices in a row without a gain
+    before a move counts as stalled.
     carry: loop.c's balance for slices that end late (0: forgiven at once). piece > 0: a cut move's slice is made in calls
     of at most `piece` work, end() read after each (a CPU limit then cuts a slice that the clock sized long); end() is
     not read before a first slice from a `first` with no state (None), so a run always has one. giveup: nonzero ends the loop when every
@@ -1262,6 +1264,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                             break
                 elif m.cut:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng, max(0, int(until) - int(box["spent"])))
+                elif box["spent"] >= budget and box["e"] < np.inf:   # the budget spent earlier in the cycle and a best
+                    return 0.0                                          # held: no whole pull past it
                 else:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng)
                 box["spent"] += work
@@ -1377,6 +1381,15 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
                      lanes=[dict(opened=lo[1 + 4 * k], work=lo[2 + 4 * k], fall_at=lo[3 + 4 * k], falls=lo[4 + 4 * k],
                                  share=sum(mv[i]["share"] for i in range(k * n, (k + 1) * n))) for k in range(nl)])
     return box["e"], box["x"]
+
+
+def _whole(a, what="demands"):
+    """a as int64 values, which it must hold exactly (a routing adapter's loads are whole units)."""
+    a = np.asarray(a)
+    w = a.astype(np.int64)
+    if not np.array_equal(w, a):
+        raise ValueError(f"{what} must be whole numbers")
+    return w
 
 
 def _check_budget(num_steps, seed, cpu_limit):
@@ -1811,9 +1824,10 @@ class _Spins:
         return 0.5 * (self.fields + coupled), 0.5 * spins @ coupled + self.fields @ spins
 
     def scale(self, spins):
-        """The beta scale of a state: one over the mean |dE| of a flip."""
+        """The beta scale of a state: one over the mean |dE| of a flip (1 where every dE is 0)."""
         phi, _ = self.half_fields(spins)
-        return 1.0 / np.mean(4.0 * np.abs(phi))
+        de = np.mean(4.0 * np.abs(phi))
+        return 1.0 / de if de > 0 else 1.0
 
     fields_of = half_fields   # the name the levels read (_refine)
 
@@ -2509,12 +2523,12 @@ class _Cats:
         return self.fields + C[:, on].sum(axis=1), self.fields[on].sum() + 0.5 * C[np.ix_(on, on)].sum()
 
     def scale(self, cur):
-        """The beta scale of a state: one over the mean |dE| of a change of value."""
+        """The beta scale of a state: one over the mean nonzero |dE| of a change of value (1 where there is none)."""
         F, _ = self.fields_of(cur)
         at = np.where(cur >= 0, F[np.maximum(cur, 0)], 0.0)      # the field of each variable's current value
         de = np.concatenate((F - at[self.grp], -at[cur >= 0]))   # to every other row, and to value 0
         de = np.abs(de[de != 0.0])
-        return 1.0 / de.mean()
+        return 1.0 / de.mean() if len(de) else 1.0
 
     def walk(self, cur, rng, sweeps=W):
         V, m, w = self.n, self.m, sweeps * self.n
@@ -3112,7 +3126,7 @@ LEVEL_VEE = 1        # 1: on problems of more than two values held and under LEV
 LEVEL_BIG = 32768   # at two values held on this many variables or more, a cycle's coarsest is _bisected's state alone (_levels)
 LEVEL_FEW = 4       # at two values held on dense problems under a CPU limit: the cycles shrink so that at least this many fit (_levels)
 LEVEL_CAP = 150     # under LEVEL_DENSE couplings a variable at more than two values held: a cycle's coarsest gets at most this many steps a variable of it (_levels); 0: no cap
-LEVEL_SKIP = 0.1    # dense, more than two values held: a first cycle whose bisected coarsest ends over this share above the scan's refines the scan's state and later cycles skip the bisection (_levels); 0: not
+LEVEL_SKIP = 0.1    # dense, more than two values held: a first cycle whose bisected coarsest ends over this share (of |E|) above the scan's refines the scan's state and later cycles skip the bisection (_levels); 0: not
 LEVEL_SKIP_UNDER = 75     # LEVEL_SKIP only where the first cycle's scan had under this many steps a coarsest variable
 LEVEL_SKIP_SHARE = 0.33   # the coarsest level's share of a cycle's budget once LEVEL_SKIP has held
 LEVEL_PLANT = 0.1    # where the couplings in a triangle form two parts of this share of the variables or more (_planted), the cycles' pairing breaks weak pairs and pairs by two-hop attraction (_two_hop); 0: never
@@ -3471,7 +3485,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         if LEVEL_POOL and top and not vee and not skipped and not (end and end()):
             y = _bisected(levels[-1], rng, until)
             if (skip and not done and y is not None and x is not None and first < LEVEL_SKIP_UNDER * levels[-1].n
-                    and levels[-1].fields_of(y)[1] > (1.0 + LEVEL_SKIP) * levels[-1].fields_of(x)[1]):
+                    and levels[-1].fields_of(y)[1] > (1.0 + LEVEL_SKIP * np.sign(ex := levels[-1].fields_of(x)[1])) * ex):
                 skipped, share, scanned = True, LEVEL_SKIP_SHARE, first
                 first = int(cycle * share)
                 z = _refine(levels[-1], x, first - scanned, rng, _level_scale, LEVEL_FROM, until)
@@ -3579,7 +3593,7 @@ def _flowed(problem, x, rng, until=0.0, share=1.0):
                         HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, 1, HP_PAIR, n)
     _lib.pfa_hp_set(h, int(HP_RATE), 0, float(LEVEL_ALPHA), int(HP_ROUNDS), 0, lmax - room)
     _lib.pfa_hp_deadline(h, until, 0)
-    y = np.ascontiguousarray(x, dtype=np.int32)
+    y = np.array(x, dtype=np.int32)   # a copy: the flows write it, x stays the fallback
     _lib.pfa_hp_flows(h, y, np.ascontiguousarray(problem.counts, dtype=np.int64), int(LEVEL_FLOW))
     _lib.pfa_hp_free(h)
     over = np.bincount(y, minlength=q) - problem.counts
@@ -4066,8 +4080,9 @@ def _swap_cold_move(problem, rng, end=None, start=None):
     for the variable taking value 1), lifted when the exchange goes below the trajectory's own lowest (aspiration).
     It runs slice after slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel
     (problem.pairs + 7 n entries each). The first trajectory starts at `start` when given; after SWAP_WALK n steps a
-    trajectory restarts from a random state. end(), when given, is read after each call of at most 2^25 entries and
-    ends the slice once true (a slice is sized in the scan's steps: seconds of the walk on large problems)."""
+    trajectory restarts from a random state. end(), when given, is read after each call of at most 2^25 entries (by
+    the last call's entries a step; the kernel itself stops a call at the CPU limit after 2^26) and ends the slice once
+    true (a slice is sized in the scan's steps: seconds of the walk on large problems)."""
     n, A, T = problem.n, problem.A_arr, np.ascontiguousarray(problem.table, dtype=np.float64)
     M = abs(2.0 * T[0, 1] - T[0, 0] - T[1, 1]) * float(np.abs(A).max())
     per_step = problem.pairs + 7 * n                     # the entries a step of the scan's kernel reads
@@ -4160,8 +4175,8 @@ class _Swap:
         return F, float(self.fields[rows, x].sum() + 0.5 * (F[rows, x] - self.fields[rows, x]).sum())
 
     def scale(self, x):
-        """The beta scale of a state: one over the mean |dE| of an exchange, over the pairs at different values or a
-        sample of them."""
+        """The beta scale of a state: one over the mean nonzero |dE| of an exchange, over the pairs at different values
+        or a sample of them (1 where there is none)."""
         F, _ = self.fields_of(x)
         n = self.n
         if self.pairs <= 2_000_000:   # every pair r < s at different values, in the order of (r, s)
@@ -4181,7 +4196,7 @@ class _Swap:
         A_rs = self.A[r, s] if isinstance(self.A, np.ndarray) else np.asarray(self.A[r, s]).ravel()
         de = (F[r, b] - F[r, a]) + (F[s, a] - F[s, b]) + A_rs * self.kappa[a, b]
         de = np.abs(de[de != 0.0])
-        return 1.0 / de.mean()
+        return 1.0 / de.mean() if len(de) else 1.0
 
     def walk(self, x, rng, sweeps=W):
         """A walk from x advanced a slice of `sweeps` sweeps (W unless given) at a time, on the kernel chosen for the
@@ -5143,11 +5158,11 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
-    demands = np.asarray(demands)
+    demands = _whole(demands)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4 or len(demands) != len(points):
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first")
     if pickups is not None:
-        pickups = np.asarray(pickups)
+        pickups = _whole(pickups, "pickups")
         if len(pickups) != len(points) or pickups[0] != 0 or demands[0] != 0 or (demands < 0).any() or (pickups < 0).any() \
                 or (demands[1:] + pickups[1:] <= 0).any() or (np.maximum(demands, pickups) > capacity).any() \
                 or max(demands.sum(), pickups.sum()) + capacity >= 2 ** 28:
@@ -5200,7 +5215,7 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
-    demands = np.asarray(demands)
+    demands = _whole(demands)
     n = len(points)
     if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or int(vehicles) < 1 \
             or not duration > 0:
@@ -5257,13 +5272,15 @@ def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
-    demands = np.asarray(demands)
+    demands = _whole(demands)
     n = len(points)
     if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or int(vehicles) < 1:
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, three customers or "
                          "more; vehicles positive")
     if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any():
         raise ValueError("the depot's demand must be zero and every customer's between one and the capacity")
+    if int(demands.sum()) > int(vehicles) * int(capacity):
+        raise ValueError("the demand exceeds what the vehicles carry")
     span = float(np.sqrt(((points.max(0) - points.min(0)) ** 2).sum()))
     tw = np.zeros((n, 3)); tw[:, 1] = 2.0 * n * (span + 1.0)   # no windows: the rows carry the (zero) service
     problem = _Routes(points, demands.astype(np.int64), int(capacity), 0, tw, restarts=num_steps,
@@ -5311,7 +5328,7 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     stations = np.ascontiguousarray(stations, dtype=np.float64).reshape(-1, 2)
-    demands = np.asarray(demands)
+    demands = _whole(demands)
     n, ns = len(points), len(stations)
     if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or ns < 1:
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, three customers or "
@@ -5332,7 +5349,7 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     if made is not None:
         k = np.maximum(k, (EVRP_VISITS if chain else 1) * np.bincount([-1 - c for r in made for c in r if c < 0], minlength=ns) + 1)
     nd = ns + 1 if chain else 2   # the depot's copies
-    if n + k.sum() + nd > 3003:
+    if n + k.sum() + nd > 3001:   # _Routes' distance array: at most 3000 points besides the depot
         raise ValueError("at most 3000 customers, station copies and depot copies")
     owner = np.repeat(np.arange(ns), k)   # each copy's station
     first = n + np.concatenate([[0], np.cumsum(k)[:-1]])   # each station's first copy
@@ -5663,7 +5680,7 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
-    demands = np.asarray(demands)
+    demands = _whole(demands)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 2 or len(demands) != len(points) or capacity < 1:
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first; capacity positive")
     if demands[0] != 0 or (demands[1:] <= 0).any() or (demands != np.round(demands)).any() or demands.sum() >= 2**28:
@@ -6088,7 +6105,7 @@ class _Depots(_Routes):
 
     def __init__(self, points, demands, capacity, depots, fleet, duration=None, service=None, restarts=None):
         points = np.ascontiguousarray(points, dtype=np.float64)
-        demands = np.asarray(demands, dtype=np.int64)
+        demands = _whole(demands)
         k = int(depots)
         if points.ndim != 2 or points.shape[1] != 2 or len(demands) != len(points) or not 1 <= k <= len(points) - 3:
             raise ValueError("points must be n x 2 coordinates with a demand each, the depots first, at least three customers")
@@ -6188,7 +6205,7 @@ class _Fleet(_Depots):
 
     def __init__(self, points, demands, fleet, restarts=None):
         points = np.ascontiguousarray(points, dtype=np.float64)
-        demands = np.asarray(demands, dtype=np.int64)
+        demands = _whole(demands)
         fleet = np.asarray(fleet, dtype=np.float64)
         if fleet.ndim != 2 or fleet.shape[1] not in (3, 4):
             raise ValueError("fleet must be one row per type: capacity, fixed cost, number available[, cost per unit of length]")
@@ -6260,7 +6277,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     pts = np.ascontiguousarray(points, dtype=np.float64)
-    q = np.asarray(demands, dtype=np.int64)
+    q = _whole(demands)
     k, n = int(depots), len(pts)
     W, O = np.asarray(depot_capacities, dtype=np.int64), np.asarray(open_costs, dtype=np.float64)
     if pts.ndim != 2 or pts.shape[1] != 2 or len(q) != n or not 1 <= k <= n - 3 or W.shape != (k,) or O.shape != (k,):
@@ -6873,7 +6890,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
-    demands = np.asarray(demands, dtype=np.int64)
+    demands = _whole(demands)
     pairs = np.asarray(pairs, dtype=np.int64)
     n = len(points)
     if points.ndim != 2 or points.shape[1] != 2 or not 5 <= n <= 3001 or len(demands) != n or demands[0] != 0:
@@ -7010,7 +7027,7 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
     points = np.ascontiguousarray(points, dtype=np.float64)
-    demands = np.asarray(demands, dtype=np.int64)
+    demands = _whole(demands)
     back = np.asarray(backhauls, dtype=bool)
     n = len(points)
     if points.ndim != 2 or points.shape[1] != 2 or not 4 <= n <= 3001 or len(demands) != n or len(back) != n:
@@ -7020,6 +7037,8 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     line = np.where(back, 0, demands)
     if vehicles is not None and vehicles < max(1, -(-int(line.sum()) // capacity), -(-int(demands[back].sum()) // capacity)):
         raise ValueError("too few vehicles for the linehaul or the backhaul load")
+    if (vehicles if vehicles is not None else -(-int(demands[back].sum()) // capacity)) > int((~back[1:]).sum()):
+        raise ValueError("more routes than linehauls: every route serves one at least")
     d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
     d = np.floor(d + 0.5) if rounding == "nint" else np.ceil(d) if rounding == "ceil" else np.floor(d) if rounding == "floor" else d
     C = 2.0 * (float(d.max()) + 1.0) if vehicles else 0.0   # per arc between customers: every route more pays
@@ -7039,9 +7058,15 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     problem.st[3] = problem.lam / S
     rng = np.random.default_rng(seed)
     _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), fixed=vehicles is not None), num_steps, rng, end=end)
-    if not np.isfinite(problem.plen).any():
+    routes = problem.best_routes() if np.isfinite(problem.plen).any() else []
+    kept = sorted(c for r in routes for c in r) == list(range(1, n)) and len(routes) == (vehicles or len(routes))
+    for r in routes:   # a linehaul first, no linehaul after a backhaul, each load within the capacity
+        b = back[r]
+        kept = kept and not b[0] and not (b[:-1] & ~b[1:]).any() and line[r].sum() <= capacity \
+            and demands[r][b].sum() <= capacity
+    if not kept:
         raise RuntimeError("no routes within the capacity and the order were found in num_steps restarts")
-    return problem.best_routes()
+    return routes
 
 
 def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, num_steps: int = 1000,
@@ -7074,7 +7099,7 @@ class _Arcs(_Routes):
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import shortest_path
         edges = np.asarray(edges, dtype=np.float64)
-        demands = np.asarray(demands, dtype=np.int64)
+        demands = _whole(demands)
         if edges.ndim != 2 or edges.shape[1] != 3 or len(demands) != len(edges) or (edges[:, 2] < 0).any():
             raise ValueError("edges must be E x 3 (end, end, cost >= 0) with a demand each")
         req = np.flatnonzero(demands > 0)
@@ -7481,9 +7506,11 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     set at the best place of Mastrolilli and Gambardella's range; the loop is shop()'s path relinking over a pool
     (SHOP_FIT), its steps putting an operation on the other member's machine or swapping a pair the other member
     orders differently. num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds
-    of process CPU, read after each sixteenth of a slice. Returns (makespan, orders): orders[k] the (job, operation index) pairs on
+    of process CPU from the call, read after each sixteenth of a slice; a search cut there offers its best to the
+    pool. Returns (makespan, orders): orders[k] the (job, operation index) pairs on
     machine k in sequence. books, a dict when given, gets "restarts", "iterations", "steps", "taken".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     if len(jobs) < 1 or any(len(ops) < 1 for ops in jobs) or any(len(alt) < 1 for ops in jobs for alt in ops):
         raise ValueError("every job needs an operation and every operation a machine")
     m = 1 + max(int(k) for ops in jobs for alt in ops for k, _ in alt)
@@ -7509,11 +7536,11 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     rng = np.random.default_rng(seed)
     rl = _Relink()
     rl.pre, rl.R, rl.cost, rl.budget, rl.pull = "fjsp", R, cost, num_steps, min(10, num_steps)
-    t0 = time.process_time()
     try:
         clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
         _drive((np.inf, None, 0), [_Move(rl.relink_go, take=rl.relink_take, cut=True)], 2**63, rng,
                end=lambda: rl.restarts >= num_steps or cpu(), **clk)
+        _lib.pfa_fjsp_relink_flush(R)
         st = np.zeros(4, dtype=np.int64)
         _lib.pfa_fjsp_relink_stats(R, st)
     finally:
@@ -13693,13 +13720,14 @@ class _Binary:
 
     def partition(self):
         """set partitioning: every variable 0-1, no Q, every row "=" 1 over unit coefficients, every cost non-negative with at
-        most 6 decimals. Returns the least power of ten that makes the costs integers (each under 2^53), else 0."""
+        most 6 decimals. Returns the least power of ten that makes the costs integers (each under 2^53, within the rounding
+        of the scaled costs, 4 units in their last place: no cost changes), else 0."""
         if not (self.binary and self.Q is None and self.m and np.all(self.sense == 2) and np.all(self.rhs == 1) and np.all(self.rv == 1)
                 and np.all(self.cost >= 0)):
             return 0
         for k in range(7):
             c = self.cost * 10**k
-            if np.all(np.abs(c - np.rint(c)) <= 1e-6) and np.all(c < 2**53):
+            if np.all(np.abs(c - np.rint(c)) <= 4 * np.spacing(c)) and np.all(c < 2**53):
                 return 10**k
         return 0
 

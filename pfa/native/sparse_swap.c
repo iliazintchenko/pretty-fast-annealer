@@ -25,7 +25,8 @@
 //     the largest x of any pair then: every weight is then exp(beta0 (x - X0)) and none overflows. The draw is
 //     corrected for the rise of beta since by rejection as in sums.c, against the largest x of any pair now, from
 //     trees of maxima kept next to the sums. All weights are rebuilt by the rule of sums.c, and the running sums
-//     S with them. A block whose uncoupled weight is below the rounding of Z Z, 2^-40 of it, gets 0.
+//     S with them. A block whose uncoupled weight is below the rounding of Z Z, 2^-40 of it, gets 0, as does a block
+//     of a value no variable holds (its moves, of any x, are no exchange and do not set X0).
 //   - A step gives new x to the leaves of the exchanged variables and of their neighbours (one exponential each), to
 //     the coupled pairs of those variables, and to the blocks of the classes touched.
 
@@ -278,6 +279,7 @@ static void ss_rebuild(SS *S, double beta) {
     }
     double X0 = -__builtin_inf();
     for (int blk = 0; blk < S->K.s.n; blk++) {
+        if (!S->count[S->ba[blk]] || !S->count[S->bb[blk]]) continue;   // a value no variable holds: no exchange
         const double m = S->x0c[ss_cls(S, S->ba[blk], S->bb[blk])] + S->x0c[ss_cls(S, S->bb[blk], S->ba[blk])];
         if (m > X0) X0 = m;
     }
@@ -301,7 +303,7 @@ static void ss_rebuild(SS *S, double beta) {
     }
     for (int blk = 0; blk < S->K.s.n; blk++) {
         const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
-        S->fac[blk] = exp(beta * (S->x0c[ab] + S->x0c[ba] - X0));
+        S->fac[blk] = S->count[S->ba[blk]] && S->count[S->bb[blk]] ? exp(beta * (S->x0c[ab] + S->x0c[ba] - X0)) : 0.0;
         const double ZZ = ss_Z(S, ab) * ss_Z(S, ba);
         double rest = ZZ - S->S[blk];
         if (rest <= 0x1p-40 * ZZ) rest = 0.0;

@@ -6,7 +6,9 @@
 // With d_r = F[r, 1 - x_r] - F[r, x_r], the change of r's move alone, an exchange of i (at 0) and j (at 1) changes the
 // energy by d_i + d_j + kappa A_ij (kappa = 2 T01 - T00 - T11), so a pair can be the lowest only if each of its d is
 // within 2 M of the least d on its side (M = max |kappa A_ij|): the lowest exchange is found exactly over that window.
-// A side whose variables are all tabu is read without its tabu. ops counts the entries each step reads (the work).
+// A side whose variables are all tabu is read without its tabu. ops counts the entries each step reads (the work). Past
+// the exchange walks' CPU deadline (pfa_swap_deadline, swap.c) a call ends at the first step after each 2^26 entries
+// it has read, so a call sized from too low a rate of entries a step still reads the clock in time.
 #include "common.c"
 
 void pfa_swap_cold(const double *A, const double *T, int n, double M, double *F, int *x, int64_t *until, int64_t *it,
@@ -19,8 +21,9 @@ void pfa_swap_cold(const double *A, const double *T, int n, double M, double *F,
     int64_t t = *it, end = t + steps;
     double e = *energy, lo = *best;
     int *c0 = cand, *c1 = cand + n;
-    uint64_t work = 0;
+    uint64_t work = 0, read = 1ULL << 26;
     for (; t < end; t++) {
+        if (work >= read) { read = work + (1ULL << 26); if (ss_cpu_end > 0 && cpu_now() >= ss_cpu_end) break; }
         double m0 = INFINITY, m1 = INFINITY, a0 = INFINITY, a1 = INFINITY;   // least d per side: free of tabu, and all
         for (int r = 0; r < n; r++) {
             double v = x[r] ? F[2 * r] - F[2 * r + 1] : F[2 * r + 1] - F[2 * r];

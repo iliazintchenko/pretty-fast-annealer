@@ -670,7 +670,7 @@ static int cd_lucky_until(CD *S, int *which, uint64_t work_end) {
 }
 
 // 1 with a model (pfa_cd_model), 0 if refuted under the assumptions (for good when there are none), -1 at a limit:
-// max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a time of wall_now (0: none;
+// max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a process CPU time (cpu_now; 0: none;
 // it ends the run, it decides nothing). The assumptions are the first decisions, one level each; one found false
 // there refutes, and the assumptions that made it false are the call's core (pfa_cd_core). Ends at level 0; the
 // learned clauses, activities and phases stay for the next call.
@@ -686,7 +686,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
     double t_end = deadline;
     if (!work_end) work_end = UINT64_MAX;
     uint64_t ticks = 0; int64_t timed = S->props;   // the clock is read every 256 decisions and conflicts or 2^18 propagations, whichever comes first
-#define CD_LATE() (S->work >= work_end || CD_PAST(S) || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, wall_now() > t_end)))
+#define CD_LATE() (S->work >= work_end || CD_PAST(S) || (t_end && (!(++ticks & 255) || S->props - timed > 1 << 18) && (timed = S->props, cpu_now() > t_end)))
     S->nassume = nassume; CD_WORK(S, VAR, nassume); S->ncore = 0;
     for (;;) {
         uint32_t confl = cd_settle(S);

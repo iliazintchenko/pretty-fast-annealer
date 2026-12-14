@@ -73,7 +73,7 @@ typedef struct {
     int over;                      // a weight update was declined or cut at the run's end: the run is over
     int32_t *trace; long ntrace, ktrace;
     uint64_t rng;
-    double t0, until; int seconds;                  // opened at; ms_go's limit as a time of wall_now, when seconds is set
+    double t0, until; int seconds;                  // opened at (wall_now); ms_go's limit as a time of cpu_now, when seconds is set
     // the trajectory's place between calls of ms_go
     int from_best;                 // a try that did not improve is followed by one from the best assignment (0: from where it is)
     int own;                       // the try under way improved the best by its own flips (a move to the other side's assignment does not count)
@@ -601,7 +601,7 @@ static void ms_flip(MS *S, uint32_t v) { if (S->lazy) ms_flip_k(S, v, 1); else m
 
 // The limits: flips, work, and the deadline (the only place the search reads the clock).
 static inline int ms_stop(const MS *S) {
-    return S->over || S->total_flips >= S->budget || S->work >= S->work_end || (S->seconds && (S->total_flips & 1023) == 0 && wall_now() >= S->until);
+    return S->over || S->total_flips >= S->budget || S->work >= S->work_end || (S->seconds && (S->total_flips & 1023) == 0 && cpu_now() >= S->until);
 }
 
 static void ms_reset_x(MS *S) {                       // the stamps and the bandit, cleared with the weights

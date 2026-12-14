@@ -15,6 +15,7 @@
 // fw[i] the depot and seq[0 .. i - 1], bw[i] seq[i ..] and the depot. A move's routes are read from the prefix and
 // suffix it keeps and the few customers it moves (a reversed or moved stretch walked), and mu per unit of time warp is
 // added to its change. Without tw nothing of this runs.
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -962,36 +963,41 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
     if (R > m) {   // too many routes for the copies: a limited-fleet pass, exactly m routes at most
         double *b2 = malloc(sizeof(double) * (nc + 1) * (m + 1));
         int *p2 = malloc(sizeof(int) * (nc + 1) * (m + 1));
-        for (int v = 0; v <= m; v++) for (int i = 0; i <= nc; i++) b2[v * (nc + 1) + i] = INFINITY;
-        b2[0] = 0.0;
-        for (int v = 0; v < m; v++)
-            for (int i = 0; i < nc; i++) {
-                double bi = b2[v * (nc + 1) + i];
-                if (bi == INFINITY) continue;
-                int load = 0;
-                double len = 0.0;
-                Seg A = tw ? sg_city(tw, 0, depot) : (Seg){0};
-                double fa[2] = {0.0, 0.0};
-                for (int j = i + 1; j <= nc; j++) {
-                    int c = order[j - 1];
-                    load += demand[c];
-                    if (load > 2 * Q) break;
-                    if (arcs) {
-                        const double f0 = arc_reach(arcs, nc, order, i, j, fa, 0), f1 = arc_reach(arcs, nc, order, i, j, fa, 1);
-                        fa[0] = f0; fa[1] = f1;
-                        const double cost = bi + fmin(f0 + arc_d(arcs, nc, c + 1, 0, 0, 0), f1 + arc_d(arcs, nc, c + 1, 1, 0, 0)) + lambda * (load > Q ? load - Q : 0);
-                        if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
-                        continue;
-                    }
-                    const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
-                    len += dc;
-                    double cost = bi + CC_L(len) + CC_L(tour_d(&T, c, depot)) + lambda * (load > Q ? load - Q : 0);
-                    if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); cost += mu * sg_join(A, sg_city(tw, 0, depot), tour_d(&T, c, depot)).warp; }
-                    if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
-                }
-            }
         int vb = 1;
-        for (int v = 1; v <= m; v++) if (b2[v * (nc + 1) + nc] < b2[vb * (nc + 1) + nc]) vb = v;
+        // segments of at most twice the capacity; where m of them cannot hold the order, again with no bound
+        for (int cap = 2 * Q;; cap = INT_MAX) {
+            for (int v = 0; v <= m; v++) for (int i = 0; i <= nc; i++) b2[v * (nc + 1) + i] = INFINITY;
+            b2[0] = 0.0;
+            for (int v = 0; v < m; v++)
+                for (int i = 0; i < nc; i++) {
+                    double bi = b2[v * (nc + 1) + i];
+                    if (bi == INFINITY) continue;
+                    int load = 0;
+                    double len = 0.0;
+                    Seg A = tw ? sg_city(tw, 0, depot) : (Seg){0};
+                    double fa[2] = {0.0, 0.0};
+                    for (int j = i + 1; j <= nc; j++) {
+                        int c = order[j - 1];
+                        load += demand[c];
+                        if (load > cap) break;
+                        if (arcs) {
+                            const double f0 = arc_reach(arcs, nc, order, i, j, fa, 0), f1 = arc_reach(arcs, nc, order, i, j, fa, 1);
+                            fa[0] = f0; fa[1] = f1;
+                            const double cost = bi + fmin(f0 + arc_d(arcs, nc, c + 1, 0, 0, 0), f1 + arc_d(arcs, nc, c + 1, 1, 0, 0)) + lambda * (load > Q ? load - Q : 0);
+                            if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
+                            continue;
+                        }
+                        const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
+                        len += dc;
+                        double cost = bi + CC_L(len) + CC_L(tour_d(&T, c, depot)) + lambda * (load > Q ? load - Q : 0);
+                        if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); cost += mu * sg_join(A, sg_city(tw, 0, depot), tour_d(&T, c, depot)).warp; }
+                        if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
+                    }
+                }
+            vb = 1;
+            for (int v = 1; v <= m; v++) if (b2[v * (nc + 1) + nc] < b2[vb * (nc + 1) + nc]) vb = v;
+            if (b2[vb * (nc + 1) + nc] < INFINITY || cap == INT_MAX) break;
+        }
         R = vb;
         for (int v = vb, j = nc; v >= 1; v--) { int i = p2[v * (nc + 1) + j]; prev[j] = i; j = i; }
         free(b2); free(p2);

@@ -1,7 +1,8 @@
 // Partial Max-SAT, with or without weights, as moves of the loop (loop.c): the flip search (maxsat.c) and the
 // conflict-driven search (cd.c), which holds the hard clauses and every soft clause with a relaxation variable (true:
-// the clause is given up). The clock is counted work (MS_W_*, CD_W_*, LP_W_*), LP_SEC units a nominal second; the wall
-// clock is read only for the optional deadline and the times reported, so a run is a function of the seed and budget.
+// the clause is given up). The clock is counted work (MS_W_*, CD_W_*, LP_W_*), LP_SEC units a nominal second; the
+// clocks are read only for the optional deadline (process CPU) and the times reported (wall), so a run is a function of
+// the seed and budget.
 // The first assignment is the first model of the hard clauses from either side: the flip search on the hard clauses
 // alone (probSAT's pick) and the conflict-driven search share the stage by falls (the flip side's in the count of
 // false hard clauses), with a lucky assignment (cd.c) and an index-order search as fallbacks; without hard clauses it
@@ -56,7 +57,7 @@ void (*pfa_maxsat_on_best)(int64_t cost);
 
 typedef struct {
     int n, nh, ns; const int32_t *off, *lits;   // clause c is lits[off[c]..off[c+1]), soft clause s is clause nh + s
-    double t0, deadline; uint64_t seed, rng;            // the start and the deadline as times of wall_now (0: none)
+    double t0, deadline; uint64_t seed, rng;            // the start (wall_now) and the deadline (process CPU, cpu_now; 0: none)
     uint64_t lwork, wend, w_best; int64_t softlits, target;   // the loop's own work, the limit on all work (UINT64_MAX: none), the work at the best
     int ended;                     // a step was cut at the run's end (lp_left): the run is over
     double polo_ran;                                    // nominal seconds Polosat has run
@@ -107,7 +108,7 @@ static inline uint64_t lp_left_in(const LP *P, uint64_t unit) { uint64_t l = lp_
 // lp_left as a count of a kernel whose own clock reads `at` (UINT64_MAX: none)
 static inline uint64_t lp_end_at(const LP *P, uint64_t at) { uint64_t l = lp_left(P); return l == UINT64_MAX ? UINT64_MAX : at + l; }
 static inline int lp_spent(const LP *P) { return lp_left(P) == 0 || P->ended || (P->cd && P->cd->spent); }
-static inline int lp_over(const LP *P) { return lp_spent(P) || (P->deadline != 0 && wall_now() >= P->deadline); }
+static inline int lp_over(const LP *P) { return lp_spent(P) || (P->deadline != 0 && cpu_now() >= P->deadline); }
 static inline int32_t lp_keep(const LP *P, int s) { return 2 * (P->kn + s) + 1; }   // the literal: soft clause s is not given up
 static inline int lp_hit(const LP *P) { return P->best >= 0 && P->best <= P->target; }   // the target reached: the run is over
 
@@ -585,7 +586,7 @@ static double lp_fold_slice(void *ctx, uint64_t until) {
     }
     return (double)(b0 - P->best);
 }
-static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && wall_now() >= P->deadline) || lp_hit(P) || P->done || P->ended || (P->cd && P->cd->spent); }
+static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && cpu_now() >= P->deadline) || lp_hit(P) || P->done || P->ended || (P->cd && P->cd->spent); }
 
 // The first assignment as four moves of the loop:
 //   search   the conflict-driven search by activity, no forced value; first slice LP_LUCKY of work (with the flip
@@ -661,7 +662,7 @@ static double lpf_lucky(void *ctx, uint64_t until) {
     if (!cd_lucky_until(S, NULL, lp_end_at(P, S->work))) return 0;   // cut at the run's end: no assignment
     pfa_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 6);
     if (F->end) F->end = S->work + (F->end - S->work) / 2;   // the search keeps half of what is left
-    if (F->until != 0) F->until = wall_now() + (F->until - wall_now()) / 2;
+    if (F->until != 0) F->until = cpu_now() + (F->until - cpu_now()) / 2;
     return 1;
 }
 static double lpf_ordered(void *ctx, uint64_t until) {
@@ -735,7 +736,7 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
         for (int s = 0; s < ns && P->bits; s++) { int64_t q = sw[s] / P->gcd; P->bits = off[nh + s + 1] - off[nh + s] == 1 && (q & (q - 1)) == 0; }
         for (int s = 0; s < ns && P->bits; s++) for (int t = s + 1; t < ns && P->bits; t++) P->bits = sw[s] != sw[t];
     }
-    P->t0 = wall_now(); P->deadline = seconds > 0 ? P->t0 + seconds : 0; P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
+    P->t0 = wall_now(); P->deadline = seconds > 0 ? cpu_now() + seconds : 0; P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
     P->softlits = off[m] - off[nh];
     P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX; P->until = UINT64_MAX;
     size_t sz = (size_t)ns + 1;
@@ -904,11 +905,11 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
     for (int s = 0; sw && s < ns && !weighted; s++) weighted = sw[s] != sw[0];
     if (!weighted || !nh || (flags & LP_F_ASIS))
         return lp_run(n, m, nh, off, lits, sw, work, seconds, target, seed, flags, best_out, trace, ntrace, stats);
-    double t0 = seconds > 0 ? wall_now() : 0;
+    double t0 = seconds > 0 ? cpu_now() : 0;
     int32_t *rel = malloc((size_t)ns * sizeof *rel);
     r = lp_relaxations(n, m, nh, off, lits, rel);
     if (r == nh) r = 0;   // every hard clause a relaxation: kept as given, so the hard clauses' search can prove the optimum
-    if (seconds > 0) seconds = fmax(seconds - (wall_now() - t0), 1e-9);   // the scan's time comes out of the deadline
+    if (seconds > 0) seconds = fmax(seconds - (cpu_now() - t0), 1e-9);   // the scan's time comes out of the deadline
     if (!r) { free(rel); return lp_run(n, m, nh, off, lits, sw, work, seconds, target, seed, flags, best_out, trace, ntrace, stats); }
     // the formula with each relaxation's hard clause dropped and its soft unit replaced by the clause's other literals
     int32_t *noff = malloc(((size_t)m - r + 1) * sizeof *noff), *nlits = malloc((size_t)off[m] * sizeof *nlits);
