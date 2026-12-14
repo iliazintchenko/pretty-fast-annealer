@@ -235,6 +235,15 @@ long pfa_lop_slice(void *h, long left) {
     return L->np ? lop_gens(L, left) : perm_slice(&L->P, left);
 }
 
+// the pool's size set to np >= 2 orders before its first generation (a walk without a pool unchanged)
+void pfa_lop_pool(void *h, int np) {
+    Lop *L = h;
+    if (!L->np) return;
+    L->np = np;
+    L->pool = realloc(L->pool, sizeof(int) * L->P.n * np);
+    L->pc = realloc(L->pc, sizeof(long) * np);
+}
+
 // the pool's generations with x (cost s) offered first; the best cost
 long pfa_lop_gens(void *h, const int *x, long s, long left) {
     Lop *L = h;

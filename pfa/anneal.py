@@ -603,7 +603,8 @@ _bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], _V), 
       ("flowtime", [_I, _I, _i32, _i32, _I], _L))
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
 _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("gens", [_V, _i32, _L, _L], _L))
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("gens", [_V, _i32, _L, _L], _L),
+      ("pool", [_V, _I]))
 # feedback arc set (fas.c): a walk of the sparse insertion descent, kicks and window region moves; components
 _bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _D], _V), *_WALK,
       ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("region", [_V, _L, _D], _L),
@@ -9487,7 +9488,9 @@ LOP_SWAP = 1            # 1: the kick exchanges LOP_D drawn pairs (an import: MA
 LOP_TP = 2.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
 LOP_REACH = 30          # >= 0: don't-look bits, a move clearing those within LOP_REACH positions of its ends
 LOP_POOL_N = 370        # from this many items each lane runs MA-LOP's memetic pool (an import) in place of the walk
-LOP_POP = 25            # the pool: orders held
+LOP_POP = 25            # the pool: orders held, at least
+LOP_POP_WORK = 320      # and one more for each LOP_POP_WORK x n^2 of the budget's counted work
+LOP_POP_MAX = 400       # at most
 LOP_KIDS = 11           # its children a generation
 LOP_UNIT = 3e7          # counted work (entries of the weight rows read) in the loop's nominal second, about 20 ms
 
@@ -9509,10 +9512,12 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     fold of its order with the run's best: the items whose predecessor differs between the two come out and go back one by
     one at their best positions, then the descent and the acceptance. Fresh walks open as lanes of the
     loop when the newest has gone as long without a fall as it took to reach its last one.
-    From LOP_POOL_N items each lane is MA-LOP's memetic algorithm instead (an import): a pool of LOP_POP distinct orders
-    (the walk's start, the rest random orders and the descent), a generation LOP_KIDS children of two members by its
-    order-based crossover, each descended, the LOP_POP lowest distinct kept, all but the lowest renewed after 30
-    generations with an unchanged mean; the fold move offers the run's best to the pool, then its generations.
+    From LOP_POOL_N items each lane is MA-LOP's memetic algorithm instead (an import): a pool of distinct orders (the
+    walk's start, the rest random orders and the descent), a generation LOP_KIDS children of two members by its
+    order-based crossover, each descended, the pool's size of lowest distinct kept, all but the lowest renewed after 30
+    generations with an unchanged mean; the fold move offers the run's best to the pool, then its generations. The pool
+    holds the budget's counted work over LOP_POP_WORK x n^2 orders, at least LOP_POP and at most LOP_POP_MAX: the budget
+    num_steps, or with cpu_limit > 0 at most cpu_limit seconds at the work rate of the first walk's start.
     num_steps is the budget in counted work (entries of the weight rows read) over all lanes; cpu_limit > 0 also ends the
     run after that many seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the
     slice in which the best score reaches it. Returns (score, order): order the items in sequence, its score recomputed.
@@ -9537,21 +9542,31 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     def best(h):
         bx = np.empty(n, dtype=np.int32); return _lib.pfa_lop_best(h, bx), bx
 
-    pool = n >= LOP_POOL_N
+    pool, size = n >= LOP_POOL_N, []
 
     def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move (with the pool: its generations)
+        c0 = time.process_time()
         h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP, LOP_REACH,
                              LOP_POP if pool else 0, LOP_KIDS)
+        if pool:
+            if not size:   # the pool's size from the budget in counted work, read at the first walk's start
+                w = float(num_steps)
+                if cpu_limit > 0:
+                    w = min(w, cpu_limit * _lib.pfa_lop_work(h) / (time.process_time() - c0))
+                size.append(int(min(LOP_POP_MAX, max(LOP_POP, w / (LOP_POP_WORK * n * n)))))
+            _lib.pfa_lop_pool(h, size[0])
         return _lane("lop", hs, owns, h, best, _lop_gens if pool else _perm_fold("lop"),
                      _lib.pfa_lop_take if k == 0 else None)
 
     log = {}
+    _lib.pfa_perm_deadline(t0 + cpu_limit if pool and cpu_limit > 0 else 0.0)   # the pool's fills and generations stop there
     try:
         e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
                       target=None if target is None else float(total - int(target)),
                       books=log, lanes=lane, **_clock(LOP_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_lop_books, ("kicks", "folds", "fold_falls", "work"))
     finally:
+        _lib.pfa_perm_deadline(0.0)
         for g in hs:
             _lib.pfa_lop_free(g)
     order = np.ascontiguousarray(x, dtype=np.int64)
