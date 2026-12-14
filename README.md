@@ -613,17 +613,18 @@ returns the lowest state found: ±1 spins (int8), or with `sizes`, `counts` or `
   turns the tabu off. Rarely worth changing.
 - `start` (`None`): a state to begin from, in `run()`'s output form, not with `sizes`; the result is never above it.
 - `labels` (`None`) and `factors` (`None`): labels with low-rank terms (see Algorithm).
-- `cpu_limit` (0): with `counts` or `labels`, seconds of process CPU after which the run ends (with `counts` read
-  after each restart, and within the exchanges' cold move after about every 2^25 entries it reads (2^26 at most); by
-  levels a cycle begins only while one more fits the cycles' share of the time, the regions' solves are cut to the
-  time left, and the coarsest's solve, a level's anneal, fragment moves and flows and a slice of the sparse exchange
-  walk stop at the limit).
+- `cpu_limit` (0): seconds of process CPU from the call after which the run ends (spins and `sizes`: no walk slice
+  begins past it, read between the moves' calls; with `counts` read after each restart, and within the exchanges' cold
+  move after about every 2^25 entries it reads (2^26 at most); by levels a cycle begins only while one more fits the
+  cycles' share of the time, the regions' solves are cut to the time left, and the coarsest's solve, a level's anneal,
+  fragment moves and flows and a slice of the sparse exchange walk stop at the limit).
 
 `pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the
 variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(x, groups)` converts back.
 `pfa.from_binary(couplings, fields, offset)` converts 0/1 variables to spins, and `pfa.energy(state, couplings,
 fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In every function below that takes
-`cpu_limit`, a `cpu_limit` > 0 given without `num_steps` is the run's length: `num_steps` is then
+`cpu_limit` (all but the converters), it is seconds of process CPU counted from the call, setup included (0: none),
+and a `cpu_limit` > 0 given without `num_steps` is the run's length: `num_steps` is then
 `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. The other functions:
 
 - `pfa.courses(nr_days, nr_weeks, weights, times, rooms, travel, unavailable, distributions, courses_, parent, limit,
@@ -651,8 +652,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   penalty, each lecture's period and room. Every state keeps the hard constraints; a lecture that cannot be placed
   waits unassigned and is placed by insert-and-eject (bin packing's partial form); moves, swaps and Kempe chains
   between two periods are annealed under the loop.
-- `pfa.tour(points, num_steps, seed, rounding)`: the city order (int64) through `points` (n × 2). `num_steps` is
-  chains in all; `rounding` is `None` (Euclidean), `"nint"` (TSPLIB's EUC_2D) or `"ceil"` (CEIL_2D).
+- `pfa.tour(points, num_steps, seed, rounding, cpu_limit)`: the city order (int64) through `points` (n × 2).
+  `num_steps` is chains in all; `rounding` is `None` (Euclidean), `"nint"` (TSPLIB's EUC_2D) or `"ceil"` (CEIL_2D).
 - `pfa.atsp(matrix, num_steps, seed, cpu_limit)`: the shortest tour under an asymmetric matrix, by the 2n symmetric
   transform into `tour()`'s kernel, restarts and fold (up to 400 cities 8 candidates by a scheduled ascent; above,
   5 by the same schedule on trees over the entry-exit pairs, and walks that keep each pair), beside an or-3opt
@@ -717,11 +718,11 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   depot uncounted). `route()`'s kernel compiled once more: each time-window segment carries its customers and the
   sum of their arrival times from its start (joined in O(1)), and a route's sum is its cost in place of its length,
   so every move, SWAP*, Split, the fold and the iterated local search price it.
-- `pfa.mdvrp(points, demands, capacity, depots, fleet, num_steps, seed, duration, service)`: routes as (depot,
-  customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route duration.
-  Each route carries its depot, so moving a customer between depots is priced like any move; Split picks each
-  route's cheapest depot with a free vehicle; the loop, pool and fold are `route()`'s, and above 370 customers its
-  iterated local search runs beside the restarts.
+- `pfa.mdvrp(points, demands, capacity, depots, fleet, num_steps, seed, duration, service, cpu_limit)`: routes as
+  (depot, customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route
+  duration. Each route carries its depot, so moving a customer between depots is priced like any move; Split picks
+  each route's cheapest depot with a free vehicle; the loop, pool and fold are `route()`'s, and above 370 customers
+  its iterated local search runs beside the restarts.
 - `pfa.lrp(points, demands, capacity, depots, depot_capacities, open_costs, vehicle_cost, rounding, num_steps, seed,
   cpu_limit)`: capacitated location-routing, routes as (depot, customers) from the depots it opens (the first `depots`
   points), each depot's routes within its capacity, opening, vehicle and length costs summed. The depot set is an
@@ -737,10 +738,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   removal and cheapest insertion into the days' routes, load over the capacity penalised and steered; moves give a
   customer another option, its cheapest option, or open a day to a customer and its nearest. The best's days are
   routed by `route()`'s machinery with a fixed fleet, and a linear program sets the final quantities.
-- `pfa.vrpb(points, demands, capacity, backhauls, vehicles, num_steps, seed, rounding, end)`: routes with backhauls
-  (every linehaul before every backhaul, each load within the capacity, a linehaul on every route, `vehicles` routes
-  exactly or a free fleet), read as `route()`'s time windows: the order and the backhaul load are time warp, so the
-  existing moves price them in O(1).
+- `pfa.vrpb(points, demands, capacity, backhauls, vehicles, num_steps, seed, rounding, end, cpu_limit)`: routes with
+  backhauls (every linehaul before every backhaul, each load within the capacity, a linehaul on every route,
+  `vehicles` routes exactly or a free fleet), read as `route()`'s time windows: the order and the backhaul load are
+  time warp, so the existing moves price them in O(1).
 - `pfa.hfvrp(points, demands, fleet, num_steps, seed, end, cpu_limit)`: routes as (type, customers) for a
   heterogeneous fleet, `fleet` one row per type (capacity, fixed cost, number available or 0 for unlimited, optional
   cost per unit of length). Each route carries its vehicle as `mdvrp()`'s routes carry depots; the moves price its
@@ -770,12 +771,12 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   half the budget, route minimisation from the first routes always, the LNS's pairs put back at feasible places only
   and its runs, each that gains nothing, followed by Sartori-Buriol's perturbation (an import).
   `num_steps` is restarts; with `cpu_limit` the shares are also read on the process CPU, every stage ending at it.
-- `pfa.carp(edges, demands, capacity, depot, num_steps, seed)`: routes as lists of (from, to) node pairs, the required
-  edges in service order and direction, for `edges` (E × 3: end, end, cost) and a demand per edge (> 0: required);
-  the number of routes is free. `num_steps` is restarts.
-- `pfa.shop(machines, durations, num_steps, seed)`: the makespan and machine orders for two n × m arrays, row j job
-  j's operations in order, `machines[j, i]` the machine (each once per job), `durations[j, i]` its time. `num_steps`
-  is restarts.
+- `pfa.carp(edges, demands, capacity, depot, num_steps, seed, cpu_limit)`: routes as lists of (from, to) node pairs,
+  the required edges in service order and direction, for `edges` (E × 3: end, end, cost) and a demand per edge (> 0:
+  required); the number of routes is free. `num_steps` is restarts.
+- `pfa.shop(machines, durations, num_steps, seed, cpu_limit)`: the makespan and machine orders for two n × m arrays,
+  row j job j's operations in order, `machines[j, i]` the machine (each once per job), `durations[j, i]` its time.
+  `num_steps` is restarts.
 - `pfa.fjsp(jobs, num_steps, seed, cpu_limit, books)`: the flexible job shop's makespan and schedule, `jobs` a list
   of jobs, each a list of operations, each a list of (machine, time) choices. `shop()`'s critical-block tabu search
   with a machine reassignment move at Mastrolilli and Gambardella's insertion range, under the same loop.
@@ -896,8 +897,8 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   type at a time with bins of equal content one pattern and count, dives fixing the LP's patterns with their
   multiplicity. Few pieces go to `binpack()`'s walks; many stay on the types: the dive's bins of most waste are
   released and their pieces repacked by `binpack()` aiming at the bound, then the tree over the dives runs.
-- `pfa.clique(edges, weights, num_steps, seed, vertices, books)`: the largest (or heaviest) clique's size or
-  weight and the clique (0/1 per vertex). One loop runs `cover()`'s moves on the complement beside a clique walk
+- `pfa.clique(edges, weights, num_steps, seed, vertices, books, cpu_limit)`: the largest (or heaviest) clique's size
+  or weight and the clique (0/1 per vertex). One loop runs `cover()`'s moves on the complement beside a clique walk
   (add, swap, drop; LSCC's move set, an import); a peeling bound (FastWClq's, an import) reduces the graph first.
 - `pfa.cluster_edit(edges, n, *, num_steps, seed, cpu_limit)`: cluster editing, the fewest edge edits to disjoint
   cliques: the labels kernel with edges at -2 and one unit factor per vertex (non-edges never stored), the critical-
@@ -966,18 +967,18 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   when no cut vertex of the set, a vertex enters only next to it), undominated vertices weighted by failure, the set
   held lighter than the record, swaps (a vertex in first, then members out priced with it in, so a cut vertex it
   bypasses may leave) per unit of weight, restarts from the best; fresh walks as lanes.
-- `pfa.colour(edges, k, num_steps, seed, vertices)`: the conflicting edges and one colour in 0 … k − 1 per
+- `pfa.colour(edges, k, num_steps, seed, vertices, cpu_limit)`: the conflicting edges and one colour in 0 … k − 1 per
   vertex, for an m × 2 edge array (`vertices` sets n). `num_steps` is kernel iterations; returns at zero conflicts.
-- `pfa.cover(edges, num_steps, seed, vertices, target, books, weights)`: the cover size and the cover (0/1 per
-  vertex). The run ends at `num_steps` exchange steps' worth of counted work at the greedy cover (`COVER_UNIT` a
+- `pfa.cover(edges, num_steps, seed, vertices, target, books, weights, cpu_limit)`: the cover size and the cover (0/1
+  per vertex). The run ends at `num_steps` exchange steps' worth of counted work at the greedy cover (`COVER_UNIT` a
   nominal second); `target` returns at a cover that small; `books`, a dict, gets the loop's books. With `weights=w`
   (one positive integer per vertex) it returns the least cover weight (the complement is a maximum weight independent
   set): a weighted exchange, a region move solved by minimum cut, KaMIS's weighted reductions (imports) and a tree of
   merges whose crossover is a minimum cut.
-- `pfa.maxsat(hard, soft, weights, num_steps, seed, variables, target)`: the least falsified soft weight and a 0/1
-  assignment, for DIMACS-style clauses (nonzero ints, variables from 1; `variables` sets their number), `weights`
-  positive ints (default ones). `num_steps` is counted work; `target` returns at a feasible cost that low; a proof of
-  optimality ends the run; cost −1 means no assignment met the hard clauses.
+- `pfa.maxsat(hard, soft, weights, num_steps, seed, variables, target, cpu_limit)`: the least falsified soft weight
+  and a 0/1 assignment, for DIMACS-style clauses (nonzero ints, variables from 1; `variables` sets their number),
+  `weights` positive ints (default ones). `num_steps` is counted work; `target` returns at a feasible cost that low; a
+  proof of optimality ends the run; cost −1 means no assignment met the hard clauses.
 - `pfa.setpartition(rows, costs, *, columns, num_steps, seed, cpu_limit, books)`: the least cost of a set of columns
   covering every row exactly once and the set (0/1 per column); (-1, None) when none was found.
 - `pfa.dom(edges, vertices, *, num_steps, seed, cpu_limit, books)`: the minimum dominating set's size and vertices:
@@ -989,10 +990,10 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   column), for `rows` as lists of column ids from 0 (`columns` sets their number), `costs` positive ints (default
   ones). `num_steps` is counted work, as in `maxsat()`; `target` returns at a cover that cheap; cost −1 means no
   cover of the kernel was found.
-- `pfa.project(durations, requests, capacities, successors, num_steps, seed, target)`: the makespan and each start,
-  for integer `durations` (n), `requests` (n × K), `capacities` (K) and `successors` (n lists). `num_steps` is
-  schedules generated; the run returns at `target`, a lower bound the caller guarantees, or at the critical-path
-  bound.
+- `pfa.project(durations, requests, capacities, successors, num_steps, seed, target, cpu_limit)`: the makespan and
+  each start, for integer `durations` (n), `requests` (n × K), `capacities` (K) and `successors` (n lists).
+  `num_steps` is schedules generated; the run returns at `target`, a lower bound the caller guarantees, or at the
+  critical-path bound.
 - `pfa.msproject(durations, needs, levels, successors, *, num_steps, seed, cpu_limit, target)`: the multi-skill
   project (MS-RCPSP): the makespan, each start and each worker, `needs` (n × 2) a skill and least level per activity,
   `levels` (W × Q) each worker's level per skill (negative: none), one activity at a time per worker. `project()`'s

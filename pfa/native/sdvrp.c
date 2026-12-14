@@ -292,6 +292,10 @@ static int sd_ang_cmp(const void *x, const void *y) {
 // from v0's nearest in turn; until want visits. Their deliveries are a smaller instance, searched afresh by a walk of
 // its own (first temperature t0 mean edges of the region, per_visit iterations a visit); the region's best replaces
 // it when shorter. Returns the walk's iterations.
+// The outer search's process-CPU deadline while a region's walk runs (0: none): the walk stops there, its own schedule
+// still read on its iterations.
+static _Thread_local double sd_end = 0.0;
+
 static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_visit, int ruin_max, double strings,
                       uint64_t seed, int *rs, int *cs, int *loc, int *in) {
     int N = s->N, nr = 0, nv = 0, n = 0, h = 0;
@@ -438,12 +442,15 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
         if ((it & 15) == 0) {
             clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
             double now = ts.tv_sec + 1e-9 * ts.tv_nsec;
-            if (cpu_end > 0.0 && now >= cpu_end) break;
+            if ((cpu_end > 0.0 && now >= cpu_end) || (sd_end > 0.0 && now >= sd_end)) break;
             frac = cpu_end > 0.0 ? (now - cpu0) / (cpu_end - cpu0) : (double)(it + rit) / iters;
             if (region && ok && rit < it) {
                 int v = 1 + rng_below(&rng, N - 1), wedge = rng_unit(&rng) < SD_WEDGE;
+                double outer = sd_end;
+                if (cpu_end > 0.0) sd_end = cpu_end;
                 rit += sd_region(&s, v, region, wedge, t0r, SD_REGION_ITERS, ruin_max, strings, rng_next(&rng), rs, U,
                                  inU, inR);
+                sd_end = outer;
                 if (s.cost < bestc - 1e-9) { bestc = s.cost; SD_SAVE(); }
             }
         }

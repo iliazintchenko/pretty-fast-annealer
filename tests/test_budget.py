@@ -1,8 +1,12 @@
 """Every entry point driven by the loop (_drive) at a few small budgets: the work its own loop calls spend against what it
 was given. A run may pass num_steps only by its first state's work (a run always has one); any step, pull, slice or
-lane start past the budget fails. No data. Usage: PYTHONPATH=. python tests/test_budget.py [names...]"""
+lane start past the budget fails. Then each with cpu_limit alone at a few small limits: a call takes at most SLACK
+times its limit in process CPU, its setup included, and at least FLOOR of it (num_steps left at its default is
+unbounded) unless it ends at a bound. No data.
+Usage: PYTHONPATH=. python tests/test_budget.py [--steps|--cpu] [names...]"""
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -136,68 +140,305 @@ for _ in range(30):
 RESTARTS = (1, 3, 7, 12)   # budgets in restarts
 WORK = lambda N: (N // 10 + 3, N // 3 + 1, N)
 CASES = {   # name: (call(num_steps), budgets)
-    "route": (lambda N: anneal.route(P30, D30, 30, num_steps=N, seed=1), RESTARTS),
-    "route-tw": (lambda N: anneal.route(P30, D30, 60, num_steps=N, seed=1, windows=tw30), RESTARTS),
-    "ccvrp": (lambda N: anneal.ccvrp(P20, D20, 20, 8, num_steps=N, seed=1), RESTARTS),
-    "vrpb": (lambda N: anneal.vrpb(P30, D30, 30, back, num_steps=N, seed=1), RESTARTS),
-    "mdvrp": (lambda N: anneal.mdvrp(MD, MDd, 20, 3, 6, num_steps=N, seed=1), RESTARTS),
-    "hfvrp": (lambda N: anneal.hfvrp(P30, D30, [(20, 30.0, 0), (40, 70.0, 0)], num_steps=N, seed=1), RESTARTS),
-    "evrp": (lambda N: anneal.evrp(P20e, D20, 20, stations, 120.0, 1.2, num_steps=N, seed=1), RESTARTS),
-    "mtvrp": (lambda N: anneal.mtvrp(P20, D20, 20, 2, float(euclid(P20)[0].sum() / 2), num_steps=N, seed=1), RESTARTS),
-    "carp": (lambda N: anneal.carp(*carp_inst(20, 30, 19), num_steps=N, seed=1), RESTARTS),
-    "pdptw": (lambda N: anneal.pdptw(*pd_inst(10, 20), num_steps=N, seed=1), RESTARTS),
-    "top": (lambda N: anneal.top(P30, TOPs, 2, 150.0, num_steps=N, seed=1), RESTARTS),
-    "tsptw": (lambda N: anneal.tsptw(tw_C, tw_W, num_steps=N, seed=1), RESTARTS),
-    "gtsp": (lambda N: anneal.gtsp(gt_pts, gt_lab, num_steps=N, seed=1, rounding="nint"), RESTARTS),
-    "sop": (lambda N: anneal.sop(sop, num_steps=N, seed=1), (3, 10, 30)),
-    "tour": (lambda N: anneal.tour(R(21).random((60, 2)) * 1000, num_steps=N, seed=1), (100, 300)),
-    "atsp": (lambda N: anneal.atsp(C40, num_steps=N, seed=1), (700, 2000, 12000)),
-    "nwfsp": (lambda N: anneal.nwfsp(PFS, num_steps=N, seed=1), (300, 2000)),
-    "ttp": (lambda N: anneal.ttp(np.round(euclid(R(22).uniform(0, 100, (6, 2)))), num_steps=N, seed=1), WORK(3_000_000)),
-    "flowshop": (lambda N: anneal.flowshop(PFS, num_steps=N, seed=1), WORK(300_000)),
-    "bfsp": (lambda N: anneal.bfsp(PFS, num_steps=N, seed=1), WORK(300_000)),
-    "flowtime": (lambda N: anneal.flowtime(PFS, num_steps=N, seed=1), WORK(300_000)),
-    "lop": (lambda N: anneal.lop(R(23).integers(0, 100, (15, 15)), num_steps=N, seed=1), WORK(300_000)),
-    "wtardiness": (lambda N: anneal.wtardiness(*wt, num_steps=N, seed=1), WORK(300_000)),
-    "wt-release": (lambda N: anneal.wtardiness(*wt, release=R(24).integers(0, 800, 20), num_steps=N, seed=1), WORK(300_000)),
-    "pmsetup": (lambda N: anneal.pmsetup(R(25).integers(1, 50, (20, 3)), R(25).integers(0, 20, (3, 20, 20)), num_steps=N, seed=1), WORK(300_000)),
-    "rcmax": (lambda N: anneal.rcmax(R(26).integers(1, 100, (20, 4)), num_steps=N, seed=1), WORK(2_000_000)),
-    "hfs": (lambda N: anneal.hfs(R(27).integers(1, 50, (15, 3)), np.array([2, 1, 3]), num_steps=N, seed=1), WORK(1_500_000)),
-    "ocm": (lambda N: anneal.ocm(30, 40, np.argwhere(R(28).random((30, 40)) < 0.1), num_steps=N, seed=1), WORK(400_000)),
-    "dfvs": (lambda N: anneal.dfvs(120, R(29).integers(0, 120, (480, 2)), num_steps=N, seed=1), WORK(300_000)),
-    "fas": (lambda N: anneal.fas(40, R(30).integers(0, 40, (120, 2)), num_steps=N, seed=1), WORK(300_000)),
-    "fvs": (lambda N: anneal.fvs(60, R(31).integers(0, 60, (120, 2)), num_steps=N, seed=1), WORK(300_000)),
-    "treewidth": (lambda N: anneal.treewidth(60, ring(60, 0.08, 32), num_steps=N, seed=1), WORK(3_000_000)),
-    "twinwidth": (lambda N: anneal.twinwidth(60, R(33).integers(0, 60, (180, 2)), num_steps=N, seed=1), WORK(2_000_000)),
-    "treedepth": (lambda N: anneal.treedepth(60, ring(60, 0.06, 34), num_steps=N, seed=1), WORK(3_000_000)),
-    "bandwidth": (lambda N: anneal.bandwidth(tree_graph(40, 0.08, 35), 40, num_steps=N, seed=1), WORK(2_000_000)),
-    "hypart": (lambda N: anneal.hypart(*hyper(60, 100, 36), 2, 0.05, num_steps=N, seed=1), WORK(2_000_000)),
-    "kplex": (lambda N: anneal.kplex(graph(60, 0.5, 37), 2, vertices=60, num_steps=N, seed=1), WORK(3_000_000)),
-    "kdc": (lambda N: anneal.kdc(graph(60, 0.5, 38), 3, vertices=60, num_steps=N, seed=1), WORK(3_000_000)),
-    "qclique": (lambda N: anneal.qclique(graph(60, 0.5, 39), 0.8, vertices=60, num_steps=N, seed=1), WORK(3_000_000)),
-    "cds": (lambda N: anneal.cds(np.vstack([graph(60, 0.1, 40), [(i, i + 1) for i in range(59)]]), vertices=60, num_steps=N, seed=1), WORK(3_000_000)),
-    "dom": (lambda N: anneal.dom(R(41).integers(0, 1500, (2400, 2)), 1500, num_steps=N, seed=1), WORK(3_000_000)),
-    "mcs": (lambda N: anneal.mcs(20, graph(20, 0.3, 42), 25, graph(25, 0.3, 43), num_steps=N, seed=1), WORK(20_000_000)),
-    "binpack": (lambda N: anneal.binpack(R(44).integers(10, 60, 40), 100, num_steps=N, seed=1, target=1), WORK(2_000_000)),
-    "binpack2d": (lambda N: anneal.binpack2d(R(45).integers(1, 21, 25), R(45).integers(1, 16, 25), 20, 15, num_steps=N, seed=1), WORK(3_000_000)),
-    "locate": (lambda N: anneal.locate(R(46).integers(0, 9000, 25), c0, num_steps=N, seed=1), WORK(3_000_000)),
-    "pmedian": (lambda N: anneal.pmedian(c0, 4, num_steps=N, seed=1), WORK(3_000_000)),
-    "pcenter": (lambda N: anneal.pcenter(c0, 4, num_steps=N, seed=1), WORK(300_000)),
-    "maxmin": (lambda N: anneal.maxmin(euclid(R(47).random((60, 2))), 8, num_steps=N, seed=1), WORK(3_000_000)),
-    "cflp": (lambda N: anneal.cflp(*cf, num_steps=N, seed=1), WORK(300_000)),
-    "cflp-multi": (lambda N: anneal.cflp(*cf, single_source=False, num_steps=N, seed=1), WORK(300_000)),
-    "steiner": (lambda N: anneal.steiner(30, tree_graph(30, 0.15, 48), R(48).integers(1, 10, 200)[:len(tree_graph(30, 0.15, 48))],
-                                      R(49).choice(30, 6, replace=False), num_steps=N, seed=1), WORK(300_000)),
-    "pcstp": (lambda N: anneal.pcstp(30, tree_graph(30, 0.15, 50), R(50).integers(1, 21, 200)[:len(tree_graph(30, 0.15, 50))],
-                                  np.where(R(51).random(30) < 0.6, R(51).integers(1, 41, 30), 0), num_steps=N, seed=1), WORK(300_000)),
-    "setpartition": (lambda N: anneal.setpartition(sp_rows, R(53).integers(1, 100, 80), columns=80, num_steps=N, seed=1), WORK(2_000_000)),
-    "cover": (lambda N: anneal.cover(graph(120, 0.1, 54), num_steps=N, seed=1), (300, 3000, 20000)),
-    "clique": (lambda N: anneal.clique(graph(120, 0.3, 55), num_steps=N, seed=1), (300, 3000, 20000)),
-    "colour": (lambda N: anneal.colour(graph(60, 0.3, 56), 8, num_steps=N, seed=1), (300, 3000, 10000)),
-    "spins": (lambda N: anneal.run(np.triu(R(57).normal(0, 1, (40, 40)), 1) + np.triu(R(57).normal(0, 1, (40, 40)), 1).T,
-                                num_steps=N, seed=1), (2000, 7001, 20000)),
+    "route": (lambda **k: anneal.route(P30, D30, 30, **k, seed=1), RESTARTS),
+    "route-tw": (lambda **k: anneal.route(P30, D30, 60, **k, seed=1, windows=tw30), RESTARTS),
+    "ccvrp": (lambda **k: anneal.ccvrp(P20, D20, 20, 8, **k, seed=1), RESTARTS),
+    "vrpb": (lambda **k: anneal.vrpb(P30, D30, 30, back, **k, seed=1), RESTARTS),
+    "mdvrp": (lambda **k: anneal.mdvrp(MD, MDd, 20, 3, 6, **k, seed=1), RESTARTS),
+    "hfvrp": (lambda **k: anneal.hfvrp(P30, D30, [(20, 30.0, 0), (40, 70.0, 0)], **k, seed=1), RESTARTS),
+    "evrp": (lambda **k: anneal.evrp(P20e, D20, 20, stations, 120.0, 1.2, **k, seed=1), RESTARTS),
+    "mtvrp": (lambda **k: anneal.mtvrp(P20, D20, 20, 2, float(euclid(P20)[0].sum() / 2), **k, seed=1), RESTARTS),
+    "carp": (lambda **k: anneal.carp(*carp_inst(20, 30, 19), **k, seed=1), RESTARTS),
+    "pdptw": (lambda **k: anneal.pdptw(*pd_inst(10, 20), **k, seed=1), RESTARTS),
+    "top": (lambda **k: anneal.top(P30, TOPs, 2, 150.0, **k, seed=1), RESTARTS),
+    "tsptw": (lambda **k: anneal.tsptw(tw_C, tw_W, **k, seed=1), RESTARTS),
+    "gtsp": (lambda **k: anneal.gtsp(gt_pts, gt_lab, **k, seed=1, rounding="nint"), RESTARTS),
+    "sop": (lambda **k: anneal.sop(sop, **k, seed=1), (3, 10, 30)),
+    "tour": (lambda **k: anneal.tour(R(21).random((60, 2)) * 1000, **k, seed=1), (100, 300)),
+    "atsp": (lambda **k: anneal.atsp(C40, **k, seed=1), (700, 2000, 12000)),
+    "nwfsp": (lambda **k: anneal.nwfsp(PFS, **k, seed=1), (300, 2000)),
+    "ttp": (lambda **k: anneal.ttp(np.round(euclid(R(22).uniform(0, 100, (6, 2)))), **k, seed=1), WORK(3_000_000)),
+    "flowshop": (lambda **k: anneal.flowshop(PFS, **k, seed=1), WORK(300_000)),
+    "bfsp": (lambda **k: anneal.bfsp(PFS, **k, seed=1), WORK(300_000)),
+    "flowtime": (lambda **k: anneal.flowtime(PFS, **k, seed=1), WORK(300_000)),
+    "lop": (lambda **k: anneal.lop(R(23).integers(0, 100, (15, 15)), **k, seed=1), WORK(300_000)),
+    "wtardiness": (lambda **k: anneal.wtardiness(*wt, **k, seed=1), WORK(300_000)),
+    "wt-release": (lambda **k: anneal.wtardiness(*wt, release=R(24).integers(0, 800, 20), **k, seed=1), WORK(300_000)),
+    "pmsetup": (lambda **k: anneal.pmsetup(R(25).integers(1, 50, (20, 3)), R(25).integers(0, 20, (3, 20, 20)), **k, seed=1), WORK(300_000)),
+    "rcmax": (lambda **k: anneal.rcmax(R(26).integers(1, 100, (20, 4)), **k, seed=1), WORK(2_000_000)),
+    "hfs": (lambda **k: anneal.hfs(R(27).integers(1, 50, (15, 3)), np.array([2, 1, 3]), **k, seed=1), WORK(1_500_000)),
+    "ocm": (lambda **k: anneal.ocm(30, 40, np.argwhere(R(28).random((30, 40)) < 0.1), **k, seed=1), WORK(400_000)),
+    "dfvs": (lambda **k: anneal.dfvs(120, R(29).integers(0, 120, (480, 2)), **k, seed=1), WORK(300_000)),
+    "fas": (lambda **k: anneal.fas(40, R(30).integers(0, 40, (120, 2)), **k, seed=1), WORK(300_000)),
+    "fvs": (lambda **k: anneal.fvs(60, R(31).integers(0, 60, (120, 2)), **k, seed=1), WORK(300_000)),
+    "treewidth": (lambda **k: anneal.treewidth(60, ring(60, 0.08, 32), **k, seed=1), WORK(3_000_000)),
+    "twinwidth": (lambda **k: anneal.twinwidth(60, R(33).integers(0, 60, (180, 2)), **k, seed=1), WORK(2_000_000)),
+    "treedepth": (lambda **k: anneal.treedepth(60, ring(60, 0.06, 34), **k, seed=1), WORK(3_000_000)),
+    "bandwidth": (lambda **k: anneal.bandwidth(tree_graph(40, 0.08, 35), 40, **k, seed=1), WORK(2_000_000)),
+    "hypart": (lambda **k: anneal.hypart(*hyper(60, 100, 36), 2, 0.05, **k, seed=1), WORK(2_000_000)),
+    "kplex": (lambda **k: anneal.kplex(graph(60, 0.5, 37), 2, vertices=60, **k, seed=1), WORK(3_000_000)),
+    "kdc": (lambda **k: anneal.kdc(graph(60, 0.5, 38), 3, vertices=60, **k, seed=1), WORK(3_000_000)),
+    "qclique": (lambda **k: anneal.qclique(graph(60, 0.5, 39), 0.8, vertices=60, **k, seed=1), WORK(3_000_000)),
+    "cds": (lambda **k: anneal.cds(np.vstack([graph(60, 0.1, 40), [(i, i + 1) for i in range(59)]]), vertices=60, **k, seed=1), WORK(3_000_000)),
+    "dom": (lambda **k: anneal.dom(R(41).integers(0, 1500, (2400, 2)), 1500, **k, seed=1), WORK(3_000_000)),
+    "mcs": (lambda **k: anneal.mcs(20, graph(20, 0.3, 42), 25, graph(25, 0.3, 43), **k, seed=1), WORK(20_000_000)),
+    "binpack": (lambda **k: anneal.binpack(R(44).integers(10, 60, 40), 100, **k, seed=1, target=1), WORK(2_000_000)),
+    "binpack2d": (lambda **k: anneal.binpack2d(R(45).integers(1, 21, 25), R(45).integers(1, 16, 25), 20, 15, **k, seed=1), WORK(3_000_000)),
+    "locate": (lambda **k: anneal.locate(R(46).integers(0, 9000, 25), c0, **k, seed=1), WORK(3_000_000)),
+    "pmedian": (lambda **k: anneal.pmedian(c0, 4, **k, seed=1), WORK(3_000_000)),
+    "pcenter": (lambda **k: anneal.pcenter(c0, 4, **k, seed=1), WORK(300_000)),
+    "maxmin": (lambda **k: anneal.maxmin(euclid(R(47).random((60, 2))), 8, **k, seed=1), WORK(3_000_000)),
+    "cflp": (lambda **k: anneal.cflp(*cf, **k, seed=1), WORK(300_000)),
+    "cflp-multi": (lambda **k: anneal.cflp(*cf, single_source=False, **k, seed=1), WORK(300_000)),
+    "steiner": (lambda **k: anneal.steiner(30, tree_graph(30, 0.15, 48), R(48).integers(1, 10, 200)[:len(tree_graph(30, 0.15, 48))],
+                                      R(49).choice(30, 6, replace=False), **k, seed=1), WORK(300_000)),
+    "pcstp": (lambda **k: anneal.pcstp(30, tree_graph(30, 0.15, 50), R(50).integers(1, 21, 200)[:len(tree_graph(30, 0.15, 50))],
+                                  np.where(R(51).random(30) < 0.6, R(51).integers(1, 41, 30), 0), **k, seed=1), WORK(300_000)),
+    "setpartition": (lambda **k: anneal.setpartition(sp_rows, R(53).integers(1, 100, 80), columns=80, **k, seed=1), WORK(2_000_000)),
+    "cover": (lambda **k: anneal.cover(graph(120, 0.1, 54), **k, seed=1), (300, 3000, 20000)),
+    "clique": (lambda **k: anneal.clique(graph(120, 0.3, 55), **k, seed=1), (300, 3000, 20000)),
+    "colour": (lambda **k: anneal.colour(graph(60, 0.3, 56), 8, **k, seed=1), (300, 3000, 10000)),
+    "colour-5": (lambda **k: anneal.colour(graph(60, 0.3, 56), 5, **k, seed=1), (300, 3000, 10000)),   # no legal colouring
+    "spins": (lambda **k: anneal.run(np.triu(R(57).normal(0, 1, (40, 40)), 1) + np.triu(R(57).normal(0, 1, (40, 40)), 1).T,
+                                **k, seed=1), (2000, 7001, 20000)),
 }
 
+
+# --- routing ---------------------------------------------------------------------------------------------------------
+sd_d = np.concatenate([[0], R(60).integers(1, 31, 20)])   # sdvrp: demands up to 1.5 capacities (test_sdvrp), capacity 20
+lrp_W = np.full(3, int(lrp_d.sum() * 0.6)); lrp_O = R(61).uniform(20, 80, 3)   # test_lrp's instance(): 3 depots, 20 customers
+
+
+def irp_instance(seed, n, H):   # test_irp's instance()
+    rng = R(seed)
+    pts = rng.uniform(0, 500, (n + 1, 2))
+    r = np.concatenate([[0], rng.integers(10, 100, n)])
+    U = r * rng.integers(2, 4, n + 1)
+    I0 = U - r
+    h = np.concatenate([[0.3], rng.uniform(0.1, 0.5, n)])
+    I0[0] = 2 * r.sum()
+    return pts, r, I0, U, h, float(r.sum())
+
+
+ir = irp_instance(62, 8, 3)   # 8 customers, 3 days, 2 vehicles
+ir_Q = int(1.2 * ir[1].sum() / 2)
+
+# --- shops -----------------------------------------------------------------------------------------------------------
+sh_r = R(63)
+sh_mach = np.array([sh_r.permutation(5) for _ in range(8)]); sh_dur = sh_r.integers(1, 50, (8, 5))   # 8 jobs x 5 machines
+
+
+def fjsp_draw(rng, sizes, m, wide):   # test_fjsp's draw()
+    return [[[(int(k), int(rng.integers(1, 20))) for k in sorted(rng.choice(m, int(rng.integers(1, wide + 1)), replace=False))]
+             for _ in range(s)] for s in sizes]
+
+
+fj_jobs = fjsp_draw(R(64), (5, 5, 5, 5, 5, 5), 4, 3)   # 6 jobs of 5 operations, 4 machines, 1-3 machines an operation
+os_p = R(65).integers(1, 100, (7, 6))   # open shop 7 x 6 (42 operations: the decision form runs, OSP_LCG = 100)
+
+# --- maxsat / setcover -----------------------------------------------------------------------------------------------
+ms_r = R(66)
+ms_hard = [[int(v) * (1 if ms_r.random() < 0.5 else -1) for v in ms_r.choice(np.arange(1, 61), 3, replace=False)]
+           for _ in range(180)]   # random 3-SAT, 60 variables at ratio 3 (satisfiable), DIMACS 1-based
+ms_soft = [[int(v) * (1 if ms_r.random() < 0.5 else -1) for v in ms_r.choice(np.arange(1, 61), int(ms_r.integers(1, 3)), replace=False)]
+           for _ in range(80)]
+ms_w = ms_r.integers(1, 9, 80).tolist()
+sc_r = R(67)
+sc_rows = [sorted(sc_r.choice(100, int(sc_r.integers(3, 9)), replace=False).tolist()) for _ in range(60)]   # 60 rows over 100 columns
+sc_c = sc_r.integers(1, 20, 100)
+scu_rows = [sorted(sc_r.choice(120, int(sc_r.integers(4, 9)), replace=False).tolist()) for _ in range(150)]   # unit costs: the exchange's gate
+
+# --- projects --------------------------------------------------------------------------------------------------------
+pj_r = R(68)
+pj_dur, pj_req, pj_cap = pj_r.integers(1, 10, 30), pj_r.integers(0, 5, (30, 2)), np.array([6, 6])
+pj_succ = succ(30, pj_r)
+
+
+def msp_instance(rng, n, W, Q, arcs):   # test_msproject's instance()
+    dur = rng.integers(1, 10, n)
+    levels = np.where(rng.random((W, Q)) < 0.6, rng.integers(0, 3, (W, Q)), -1)
+    needs = np.array([[rng.integers(Q), 0] for _ in range(n)])
+    for a in range(n):   # a level some worker has
+        q = needs[a, 0]; ls = levels[:, q][levels[:, q] >= 0]
+        needs[a, 1] = rng.choice(ls) if len(ls) else 0
+        if not len(ls):
+            levels[rng.integers(W), q] = 0
+    sc = [sorted({int(b) for b in rng.integers(a + 1, n, rng.integers(0, arcs + 1))}) if a < n - 1 else [] for a in range(n)]
+    return dur, needs, levels, sc
+
+
+msp = msp_instance(R(69), 30, 6, 3, 2)   # 30 activities, 6 workers, 3 skills
+
+
+def mmp_instance(rng, n, M, arcs):   # test_mmproject's instance()
+    D = [rng.integers(1, 8, rng.integers(1, M + 1)) for _ in range(n)]
+    Q = [rng.integers(0, 6, (len(d), 2)) for d in D]
+    C = [rng.integers(0, 8, (len(d), 2)) for d in D]
+    lo, hi = sum(c.min(axis=0) for c in C), sum(c.max(axis=0) for c in C)
+    stock = lo + (hi - lo) // 2
+    sc = [sorted({int(b) for b in rng.integers(a + 1, n, rng.integers(0, arcs + 1))}) if a < n - 1 else [] for a in range(n)]
+    return D, Q, C, np.array([6, 7]), stock, sc
+
+
+mmp = mmp_instance(R(70), 20, 3, 2)   # 20 activities, 1-3 modes, 2 renewable and 2 nonrenewable resources
+
+lg_r = R(71)   # test_lagproject's larger instance at 30 activities: forward lags, maximal lags 20-40 above the longest path back
+lg_dur, lg_req, lg_cap = lg_r.integers(1, 10, 30), lg_r.integers(0, 3, (30, 2)), np.array([3, 3])
+lg_lags = [(a, int(b), int(lg_dur[a] + lg_r.integers(-2, 3))) for a in range(29) for b in set(lg_r.integers(a + 1, 30, 2))]
+lg_L = np.full((30, 30), -10**6)
+for a, b, l in lg_lags:
+    lg_L[a, b] = max(lg_L[a, b], l)
+for kk in range(30):
+    lg_L = np.maximum(lg_L, lg_L[:, kk:kk + 1] + lg_L[kk:kk + 1, :])
+lg_lags += [(b, a, -int(lg_L[a, b] + lg_r.integers(20, 41))) for a, b, _ in lg_lags[::3]]
+
+# --- cutting stock ---------------------------------------------------------------------------------------------------
+cs_r = R(72)
+cs_s, cs_q = np.sort(cs_r.choice(np.arange(10, 60), 8, replace=False)), cs_r.integers(1, 6, 8)   # 8 types, at most 40 pieces: binpack()
+cst_s, cst_q = np.sort(cs_r.choice(np.arange(5, 50), 10, replace=False)), cs_r.integers(500, 700, 10)   # over CUT_ITEMS pieces: on types
+
+# --- timetabling -----------------------------------------------------------------------------------------------------
+
+
+def tt_draw(rng, D, H, R_, C, L):   # test_timetable's draw()
+    lec = np.zeros(C, dtype=np.int64)
+    for _ in range(L):
+        lec[rng.integers(C)] += 1
+    lec[lec == 0] = 1
+    q = [np.array(sorted(rng.choice(C, 2, replace=False))) for _ in range(int(rng.integers(1, 3)))]
+    un = [(int(rng.integers(C)), int(rng.integers(D * H))) for _ in range(int(rng.integers(0, 3)))]
+    return dict(days=D, periods_per_day=H, capacities=rng.integers(10, 40, R_), teachers=rng.integers(0, C, C), lectures=lec,
+                min_days=rng.integers(1, 3, C), students=rng.integers(5, 45, C), curricula=q,
+                unavailable=np.array(un, dtype=np.int64).reshape(-1, 2))
+
+
+tt_r = R(73)
+tt = tt_draw(tt_r, 5, 4, 3, 12, 30)   # 5 days x 4 periods, 3 rooms, 12 courses, 30 lectures (test_timetable's larger instance)
+tt["curricula"] = [np.array(sorted(tt_r.choice(12, 4, replace=False))) for _ in range(4)]
+
+CS_PAIRWISE = ("SameStart", "SameTime", "DifferentTime", "SameDays", "DifferentDays", "SameWeeks", "DifferentWeeks",
+               "Overlap", "NotOverlap", "SameRoom", "DifferentRoom", "SameAttendees", "Precedence", "WorkDay", "MinGap")
+CS_PARAMS = {"WorkDay": (48,), "MinGap": (6,), "MaxDays": (1,), "MaxDayLoad": (24,), "MaxBreaks": (0, 6), "MaxBlock": (24, 6)}
+
+
+def cs_instance(seed, nc=5, R_=4, nst=20, W=2, D=5):   # test_courses' instance(): (nr_days, nr_weeks, weights, ..., enrolment)
+    r = R(seed)
+    courses_, parent, limit = [], [], []
+    n = 0
+
+    def sub(k, lim, par=None):
+        nonlocal n
+        ids = np.arange(n, n + k)
+        for x in range(k):
+            parent.append(-1 if par is None else int(par[x % len(par)])); limit.append(lim)
+        n += k
+        return ids
+    lec = sub(2, nst)
+    courses_.append([[lec, sub(4, nst // 2 + 1, lec)], [sub(2, nst)]])
+    for c in range(1, nc):
+        courses_.append([[sub(int(r.integers(1, 4)), nst) for _ in range(int(r.integers(1, 3)))]])
+    times = []
+    for i in range(n):
+        starts = r.choice(np.arange(0, 72, 6), int(r.integers(2, 5)), replace=False)
+        times.append([(int(r.integers(1, 1 << W)), int(r.choice([1, 2, 4, 8, 16, 5, 10, 21])), int(s), 12, int(r.integers(0, 3)))
+                      for s in starts])
+    rooms = [[] if i % 7 == 3 else [(int(q), int(r.integers(0, 3))) for q in r.choice(R_, int(r.integers(1, R_ + 1)), replace=False)]
+             for i in range(n)]
+    t = r.integers(0, 4, (R_, R_)); travel = np.triu(t, 1) + np.triu(t, 1).T
+    unavailable = [[(1, 1, 0, 12)]] + [[] for _ in range(R_ - 1)]
+    dists = [(k, False, int(r.integers(1, 5)), sorted(r.choice(n, 3, replace=False).tolist()), CS_PARAMS.get(k, ()))
+             for k in CS_PAIRWISE + ("MaxDays", "MaxDayLoad", "MaxBreaks", "MaxBlock")]
+    a, b = r.choice(n, 2, replace=False).tolist()
+    dists.append(("NotOverlap", True, 0, [a, b], ()))
+    a, b = r.choice(n, 2, replace=False).tolist()
+    dists.append(("DifferentRoom", True, 0, [a, b], ()))
+    enrol = [sorted(r.choice(nc, int(r.integers(1, 4)), replace=False).tolist()) for _ in range(nst)]
+    return (D, W, (1, 1, 2, 5), times, rooms, travel, unavailable, dists, courses_, parent, limit, enrol)
+
+
+cs_inst = cs_instance(74)
+
+ex_r = R(75)   # 30 exams over 60 students, 12 periods on 6 days, 3 rooms; one pair each of after and exclusion, a coincidence
+ex_st = [ex_r.choice(60, int(ex_r.integers(2, 8)), replace=False) for _ in range(30)]   # of two exams with no common student
+ex_co = next([i, j] for i in range(7, 30) for j in range(i + 1, 30) if not set(ex_st[i].tolist()) & set(ex_st[j].tolist()))
+ex = dict(students=ex_st, durations=ex_r.choice([60, 90, 120], 30), period_days=np.repeat(np.arange(6), 2),
+          period_durations=np.full(12, 180), room_capacities=np.array([20, 30, 40]), period_penalties=ex_r.integers(0, 3, 12),
+          room_penalties=ex_r.integers(0, 3, 3), after=np.array([[0, 1], [2, 3]]), exclusion=np.array([[4, 5]]),
+          coincidence=np.array([ex_co]), room_exclusive=np.array([6]), two_in_a_row=7, two_in_a_day=5, period_spread=2,
+          mixed_durations=10, front_load=(3, 2, 5))
+
+
+def ro_draw(rng, N, S, K, D=7):   # test_roster's draw()
+    r = lambda lo, hi, size=N: rng.integers(lo, hi + 1, size)
+    sk = rng.random((N, K)) < 0.7
+    sk[np.arange(N), rng.integers(0, K, N)] = True
+    last = r(-1, S - 1)
+    return dict(shift_min_consec=r(1, 2, S), shift_max_consec=r(2, 4, S), forbidden=rng.random((S, S)) < 0.3, nurse_skills=sk,
+                min_total=r(1, 4), max_total=r(4, 6), min_consec_work=r(1, 3), max_consec_work=r(3, 5), min_consec_off=r(1, 2),
+                max_consec_off=r(2, 4), max_weekends=r(0, 1), complete_weekends=r(0, 1), cover_min=rng.integers(0, 2, (D, S, K)) * (rng.random((D, S, K)) < 0.3),
+                cover_opt=rng.integers(0, 3, (D, S, K)), requests=np.array([(rng.integers(N), rng.integers(D), rng.integers(-1, S)) for _ in range(3)]),
+                hist_last_shift=last, hist_consec_shift=np.where(last >= 0, r(1, 2), 0), hist_consec_work=np.where(last >= 0, r(1, 3), 0),
+                hist_consec_off=np.where(last < 0, r(1, 3), 0), hist_total=np.zeros(N, int), hist_weekends=np.zeros(N, int))
+
+
+ro_r = R(76)   # test_roster's larger instance: 8 nurses, 3 shifts, 2 skills, 14 days
+ro = ro_draw(ro_r, 8, 3, 2, D=14)
+ro["cover_min"] = (ro_r.random((14, 3, 2)) < 0.3).astype(int)
+ro["forbidden"][:] = False
+ro["forbidden"][2, 0] = True
+
+# --- binary programs -------------------------------------------------------------------------------------------------
+bp_r = R(77)   # a GAP (tests/models.py gap(), type D): 30 jobs x 4 agents, x_ij at j * m + i; assignment structure
+bp_a = bp_r.integers(1, 101, (4, 30)); bp_cm = 111 - bp_a + bp_r.integers(-10, 11, (4, 30))
+bp_b = np.maximum((0.8 * bp_a.sum(axis=1) / 4).astype(int), bp_a.max(axis=1))
+bp_rows = [(list(range(j * 4, j * 4 + 4)), [1] * 4, "=", 1) for j in range(30)]
+bp_rows += [(list(range(i, 30 * 4, 4)), [int(bp_a[i, j]) for j in range(30)], "<=", int(bp_b[i])) for i in range(4)]
+bp_c = np.array([int(bp_cm[i, j]) for j in range(30) for i in range(4)])
+mk_w = bp_r.integers(5, 50, (5, 300)); mk_v = bp_r.integers(5, 60, 300)   # a 5-row multidimensional knapsack, 300 variables
+mk_rows = [(list(range(300)), mk_w[i].tolist(), "<=", int(mk_w[i].sum() // 3)) for i in range(5)]   # (packing; past BINARY_TREE)
+
+# --- run() in its other forms ----------------------------------------------------------------------------------------
+rc_r = R(78)   # categorical: 30 variables of 3-4 values, couplings over the values other than 0, zero within a variable
+rc_sizes = rc_r.integers(3, 5, 30)
+rc_var = np.repeat(np.arange(30), rc_sizes - 1)
+rc_J = np.triu(rc_r.normal(0, 1, (len(rc_var), len(rc_var))), 1); rc_J = rc_J + rc_J.T
+rc_J[rc_var[:, None] == rc_var[None, :]] = 0.0
+rc_h = rc_r.normal(0, 0.5, len(rc_var))
+rs_r = R(79)   # swap: a bisection of 40 vertices, counts 20 / 20, the cut table
+rs_J = np.triu(rs_r.random((40, 40)) < 0.15, 1).astype(float); rs_J = rs_J + rs_J.T
+rs_T = np.array([[0.0, 1.0], [1.0, 0.0]])
+rl_r = R(80)   # labels: correlation clustering on 40 variables, a fifth of the pairs coupled with either sign
+rl_J = np.triu(rl_r.normal(0, 1, (40, 40)) * (rl_r.random((40, 40)) < 0.2), 1); rl_J = rl_J + rl_J.T
+
+RUN_STEPS = (2000, 7001, 20000)   # at least K * W = 16 per variable (categorical 480, swap 640), labels at least n = 40
+
+CASES.update({   # the entry points the loop does not drive, or drives elsewhere
+    "sdvrp": (lambda **k: anneal.sdvrp(P20, sd_d, 20, seed=1, **k), (5, 50, 300)),   # steps of SDVRP_ITERS iterations
+    "lrp": (lambda **k: anneal.lrp(lrp_pts, lrp_d, 30, 3, lrp_W, lrp_O, 10.0, seed=1, **k), RESTARTS),
+    "irp": (lambda **k: anneal.irp(*ir, ir_Q, 2, 3, rounding="nint", seed=1, **k), (300, 3000, 20500)),   # moves; past IRP_PHASE
+    "shop": (lambda **k: anneal.shop(sh_mach, sh_dur, seed=1, **k), RESTARTS),
+    "fjsp": (lambda **k: anneal.fjsp(fj_jobs, seed=1, **k), RESTARTS),
+    "openshop": (lambda **k: anneal.openshop(os_p, seed=1, **k), RESTARTS),
+    "maxsat": (lambda **k: anneal.maxsat(ms_hard, ms_soft, weights=ms_w, variables=60, seed=1, **k), WORK(3_000_000)),
+    "setcover": (lambda **k: anneal.setcover(sc_rows, sc_c, columns=100, seed=1, **k), WORK(3_000_000)),
+    "setcover-unit": (lambda **k: anneal.setcover(scu_rows, columns=120, seed=1, **k), WORK(3_000_000)),
+    "project": (lambda **k: anneal.project(pj_dur, pj_req, pj_cap, pj_succ, seed=1, **k), (30, 300, 3000)),   # schedules
+    "msproject": (lambda **k: anneal.msproject(*msp, seed=1, **k), (30, 300, 3000)),
+    "mmproject": (lambda **k: anneal.mmproject(*mmp, seed=1, **k), (30, 300, 3000)),
+    "lagproject": (lambda **k: anneal.lagproject(lg_dur, lg_req, lg_cap, lg_lags, seed=1, **k), (30, 300, 3000)),
+    "cluster_edit": (lambda **k: anneal.cluster_edit(ce, 60, seed=1, **k), (300, 3000, 20000)),   # label steps, at least n
+    "cutstock": (lambda **k: anneal.cutstock(cs_s, cs_q, 100, seed=1, **k), WORK(2_000_000)),
+    "cutstock-types": (lambda **k: anneal.cutstock(cst_s, cst_q, 100, seed=1, **k), WORK(3_000_000)),
+    "timetable": (lambda **k: anneal.timetable(**tt, seed=1, **k), WORK(3_000_000)),
+    "courses": (lambda **k: anneal.courses(*cs_inst, seed=1, **k), WORK(300_000)),
+    "exams": (lambda **k: anneal.exams(**ex, seed=1, **k), WORK(3_000_000)),
+    "roster": (lambda **k: anneal.roster(**ro, seed=1, **k), WORK(3_000_000)),
+    "binary_program": (lambda **k: anneal.binary_program(bp_c, bp_rows, seed=1, **k), WORK(10_000_000)),
+    "binary_program-mkp": (lambda **k: anneal.binary_program(-mk_v, mk_rows, seed=1, **k), WORK(10_000_000)),
+    "categorical": (lambda **k: anneal.run(rc_J, rc_h, sizes=rc_sizes, seed=1, **k), RUN_STEPS),
+    "swap": (lambda **k: anneal.run(rs_J, counts=np.array([20, 20]), table=rs_T, seed=1, **k), RUN_STEPS),
+    "labels": (lambda **k: anneal.run(rl_J, labels=4, seed=1, **k), RUN_STEPS),
+})
 
 def spend(name):
     f, budgets = CASES[name]
@@ -205,7 +446,7 @@ def spend(name):
     for N in budgets:
         calls.clear()
         try:
-            f(N)
+            f(num_steps=N)
         except RuntimeError as e:   # no answer within the budget: what it spent still counts
             if "found" not in str(e) and "within" not in str(e):
                 raise
@@ -216,13 +457,54 @@ def spend(name):
     return out
 
 
+STEPS_OPEN = {"timetable", "courses", "exams", "roster",   # pass num_steps by under one per cent: open, not checked
+              "colour-5"}   # a generation's work is not known before it is made: passes num_steps by one (open)
+LIMITS = (0.25, 1.0)   # cpu_limit given alone, in seconds of process CPU
+SLACK = 1.05           # a call may take this many times its cpu_limit, its setup included
+FLOOR = 0.9            # and at least this share of it: num_steps left at its default does not end the run
+BOUND = {"colour", "openshop", "hfs", "msproject", "mmproject", "cutstock", "cutstock-types"}   # end at a proven bound,
+# a legal colouring or a target (their small instances solved in a few ms): FLOOR not read
+
+
+def clocked(name):
+    """The process CPU of a call with cpu_limit alone, over the limit, at each of LIMITS; after a first call at the
+    case's smallest num_steps, so that imports and first-call setup are not counted."""
+    f, budgets = CASES[name]
+    out = []
+    for L in (None,) + LIMITS:
+        t = time.process_time()
+        try:
+            f(num_steps=budgets[0]) if L is None else f(cpu_limit=L)
+        except RuntimeError as e:   # no answer within the limit: its time still counts
+            if "found" not in str(e) and "within" not in str(e):
+                raise
+        except (TypeError, ValueError) as e:   # an entry point (or form of run()) that does not take a cpu_limit
+            if "cpu_limit" not in str(e):
+                raise
+            return None
+        if L is not None:
+            out.append((L, (time.process_time() - t) / L))
+    return out
+
+
+args = sys.argv[1:]
+parts = {a for a in args if a.startswith("--")} or {"--steps", "--cpu"}
 bad = []
-for name in sys.argv[1:] or CASES:
-    rows = spend(name)
-    over = max(r[4] for r in rows)
-    print(f"{name}: " + ", ".join(f"{N}: {S} of {B}" + (f" (first {B + F})" if F else "") for N, B, S, F, _ in rows[1:])
-          + (f"; over {over:.4f}" if over > 0 else ""), flush=True)
-    if over > 0:
-        bad.append((name, over))
+for name in [a for a in args if not a.startswith("--")] or CASES:
+    if "--steps" in parts and name not in STEPS_OPEN:
+        rows = spend(name)
+        over = max(r[4] for r in rows)
+        print(f"{name}: " + ", ".join(f"{N}: {S} of {B}" + (f" (first {B + F})" if F else "") for N, B, S, F, _ in rows[1:])
+              + (f"; over {over:.4f}" if over > 0 else ""), flush=True)
+        if over > 0:
+            bad.append((name, over))
+    if "--cpu" in parts:
+        rows = clocked(name)
+        if rows is None:
+            print(f"{name} cpu_limit: not taken", flush=True)
+            continue
+        print(f"{name} cpu_limit: " + ", ".join(f"{L}: {r:.3f}" for L, r in rows), flush=True)
+        if max(r for _, r in rows) > SLACK or (name not in BOUND and min(r for _, r in rows) < FLOOR):
+            bad.append((name, "cpu", rows))
 assert not bad, bad
 print("ok")

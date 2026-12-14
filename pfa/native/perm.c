@@ -367,6 +367,7 @@ static long perm_slice(Perm *P, long left) {
 // random order at their best positions, the descent, the acceptance. Returns the items taken out (0: the same
 // predecessors throughout or past the deadline, nothing done; refused at the walk's end before its descent, dropped).
 static int perm_fold(Perm *P, const int *other) {
+    if (perm_cpu_end > 0.0 && !P->late) P->late = cpu_now() >= perm_cpu_end;   // the clock read at each fold
     if (perm_late(P) || P->capped) return 0;
     int n = P->n, *pa = P->pa, *pb = P->pb;
     for (int j = 0; j < n; j++) { pa[P->cur[j]] = j ? P->cur[j - 1] : -1; pb[other[j]] = j ? other[j - 1] : -1; }

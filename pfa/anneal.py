@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import ctypes
 import functools
@@ -364,6 +365,7 @@ _lib.pfa_shop_relink_work.restype = ctypes.c_uint64
 _lib.pfa_shop_relink_offer.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
 _lib.pfa_shop_relink_offer.restype = ctypes.c_int
 _lib.pfa_shop_relink_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_shop_relink_flush.argtypes = [ctypes.c_void_p]
 _lib.pfa_shop_relink_busy.argtypes = [ctypes.c_void_p]
 _lib.pfa_shop_relink_busy.restype = ctypes.c_int
 # the flexible job shop's relink (fjsp.c): n, m, each job's first operation (n + 1), durations per operation and machine
@@ -859,9 +861,9 @@ def run(
     with probability proportional to exp(-beta * dE) by Gumbel-max sampling, while beta rises. For
     tabu_tenure * n flips after a spin flips, its dE is raised by tabu_lambda temperatures (a tabu).
 
-    num_steps is the budget; the schedule is read from the problem. With counts or labels, cpu_limit > 0 also ends the
-    run after that many seconds of process CPU (read between restarts, the cold move's calls, and by levels' pace); such
-    a run depends on the machine, and cpu_limit given alone runs num_steps unbounded. A scan from a random start cools
+    num_steps is the budget; the schedule is read from the problem. cpu_limit > 0 also ends the run after that many
+    seconds of process CPU (read between restarts, the moves' calls, a walk's slices, and by levels' pace); such a run
+    depends on the machine, and cpu_limit given alone runs num_steps unbounded. A scan from a random start cools
     K slices of W sweeps per doubling of beta, recording at each doubling the share of the coupling weight
     (sum of |J| and |h| per spin) on spins that still move; it ends STILL doublings after that share falls
     under a tenth. Each restart melts the best state (on the sparse spin kernel some only part way) and
@@ -923,7 +925,7 @@ def run(
             state), so the result is never above it in energy. Not taken with sizes. Defaults to None: random.
         labels (int, optional): The number of values of every variable in the label form above (above n: n).
         factors (np.ndarray, optional): With labels, the n x f factors of the low-rank term. Defaults to None.
-        cpu_limit (float): With counts or labels, seconds of process CPU after which the run ends; 0: none. Defaults to 0.
+        cpu_limit (float): Seconds of process CPU, counted from the call, after which the run ends; 0: none. Defaults to 0.
     Returns:
         np.ndarray: The lowest-energy state found: +-1 spins, or with sizes or counts the value of each variable.
     Raises:
@@ -933,8 +935,6 @@ def run(
     t0 = time.process_time()
     if not 0 <= cpu_limit < np.inf:
         raise ValueError("cpu_limit must be finite and >= 0")
-    if cpu_limit and labels is None and counts is None:
-        raise ValueError("cpu_limit is taken with counts or labels")
     if labels is not None:
         if sizes is not None or counts is not None or fields is not None or start is not None:
             raise ValueError("labels takes no sizes, counts, fields or start")
@@ -1011,10 +1011,38 @@ def run(
         return _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start,
                          t0 + cpu_limit if cpu_limit else 0.0)
     fields = np.zeros(couplings.shape[0]) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
-    if sizes is not None:
-        return _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure)
-    form = _spin_form(couplings, len(fields))
-    return _run_spins(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, start)
+    until = t0 + cpu_limit if cpu_limit else 0.0
+    with _walks_until(until):
+        if sizes is not None:
+            return _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure, until)
+        form = _spin_form(couplings, len(fields))
+        return _run_spins(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until)
+
+
+_WALK_UNTIL = [0.0]   # the process CPU at which the spin and categorical walks' slices stop (_walks_until); 0: never
+
+
+@contextlib.contextmanager
+def _walks_until(until):
+    """Within it, a slice of a spin or categorical walk that begins at or past the process CPU `until` (> 0) is not made:
+    it returns the walk's state as it stands. The earlier of an enclosing run's and this one's holds."""
+    outer = _WALK_UNTIL[0]
+    if until:
+        _WALK_UNTIL[0] = min(until, outer) if outer else until
+    try:
+        yield
+    finally:
+        _WALK_UNTIL[0] = outer
+
+
+def _walk_over():
+    """Whether the walks' slices have stopped (_walks_until)."""
+    return bool(_WALK_UNTIL[0]) and time.process_time() >= _WALK_UNTIL[0]
+
+
+def _ends(until):
+    """_solve's and _drive's end for a process CPU deadline (0: None, no end)."""
+    return (lambda: time.process_time() >= until) if until else None
 
 
 def _sparse_is_faster(changed, size, spins):
@@ -1474,6 +1502,11 @@ def _check_budget(num_steps, seed, cpu_limit):
         raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
 
 
+def _check_cpu(cpu_limit):
+    if not 0 <= cpu_limit < np.inf:
+        raise ValueError("cpu_limit must be finite and >= 0")
+
+
 UNBOUNDED = 10**15   # num_steps when cpu_limit > 0 is given and num_steps is not: the clock alone ends the run
 
 
@@ -1495,9 +1528,18 @@ def _end(cpu_limit, t0):
     return lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
 
 
+CLOCK_PIECES = 128   # under a cpu_limit of L seconds, _drive's end is read at least every L / CLOCK_PIECES nominal seconds
+
+
+def _piece(unit, seconds):
+    """A cut move's call under a CPU limit of `seconds` (> 0): a sixteenth of a nominal second (unit work), at most
+    1 / CLOCK_PIECES of the limit, so the end is read often enough to keep a short limit."""
+    return unit * min(1 / 16, max(seconds, 1e-3) / CLOCK_PIECES)
+
+
 def _clock(unit, cpu_limit, t0):
-    """_drive's unit, and with cpu_limit > 0 its end (_end) read after each sixteenth of a nominal second."""
-    return dict(unit=float(unit), end=_end(cpu_limit, t0), piece=unit / 16 if cpu_limit > 0 else 0)
+    """_drive's unit, and with cpu_limit > 0 its end (_end) read after each piece of work (_piece)."""
+    return dict(unit=float(unit), end=_end(cpu_limit, t0), piece=_piece(unit, cpu_limit) if cpu_limit > 0 else 0)
 
 
 def _kick_walk(kick, walk=None, keep=None):
@@ -1925,6 +1967,8 @@ class _Spins:
         charged = [0]
 
         def step(b0, b1, flips=w):
+            if _walk_over():   # past the walks' end (_walks_until): no slice, the state as it stands
+                return energy_c.value, s.copy()
             # the kernels' contract: the first half's lowest starts as the state and energy the slice starts from
             first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.zeros(4)
             s_first, s_late = s.copy(), np.empty(n, dtype=np.float32)
@@ -2090,27 +2134,28 @@ SPIN_REGION = 16          # the region move's first region, in spins, at each ne
 SPIN_REGION_FLIPS = 200   # the flips a spin of the region's trajectory
 
 
-def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start=None):
+def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
     """run() for spins, on validated input, couplings as _spin_form() returns them: the scan and restarts, the cold
     move and the region move under one loop. Spins with at most two neighbours, or three and no field, are first
     eliminated exactly (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A
-    start, when given, is cut to the spins that run; the cold move keeps its own random start."""
+    start, when given, is cut to the spins that run; the cold move keeps its own random start. until > 0: the process
+    CPU at which the run ends."""
     pre = _presolve(couplings, fields)
     if pre is not None:
         keep, sub, subfields, order = pre
         s = np.ones(len(fields), dtype=np.int8)
         if len(keep):
             s[keep] = _run_spins(_spin_form(sub, len(keep)), subfields, num_steps, seed, tabu_lambda, tabu_tenure,
-                                 None if start is None else start[keep])
+                                 None if start is None else start[keep], until)
         for v, h, nb in reversed(order):   # each at its best side given its neighbours, in reverse order
             s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
         return s
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
     if SPIN_LEVELS and start is None and problem.sparse and problem.n >= 4 * SPIN_LEVEL_MIN and num_steps < SPIN_LEVEL_UNDER * problem.n:
-        return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed)))
+        return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed), until))
     moves = lambda p, r: [_cold_move(p, r), _region_move(p, r)]
     return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=moves, partial=PARTIAL if problem.sparse else (),
-                                 start=None if start is None else start.astype(np.float32)))
+                                 start=None if start is None else start.astype(np.float32), end=_ends(until)))
 
 
 SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin solves by levels (_spin_levels); 0: off
@@ -2172,12 +2217,12 @@ def _spin_coarse(problem, rng):
     return coarse, where, sign, len(first)
 
 
-def _spin_levels(problem, budget, rng):
+def _spin_levels(problem, budget, rng, until=0.0):
     """run() on sparse spins by levels: coarsens (_spin_coarse) until a level would hold under SPIN_LEVEL_MIN spins, would
     not be sparse or would hold more than SPIN_LEVEL_DENSE times the problem's couplings a spin; solves the coarsest as
     run() solves spins (_solve, the cold move beside) on SPIN_LEVEL_SHARE of the budget; then level by level projects
     the state (_Spins.project) and refines it (_refine, from beta SPIN_LEVEL_FROM, the scale a random state's), the
-    levels sharing the rest by their sizes (_descend). Returns the state."""
+    levels sharing the rest by their sizes (_descend). until > 0: the process CPU at which it ends. Returns the state."""
     degree = len(problem.couplings[2]) / problem.n
 
     def coarsen(p):
@@ -2190,8 +2235,8 @@ def _spin_levels(problem, budget, rng):
     levels, maps = _ladder(problem, coarsen)
     first = int(budget * SPIN_LEVEL_SHARE) if len(levels) > 1 else budget
     top = levels[-1]
-    x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else ())
-    refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, SPIN_LEVEL_FROM)
+    x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
+    refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, SPIN_LEVEL_FROM, until)
     x = _descend(levels, maps, x, budget - first, refine)
     return x.astype(np.float32)
 
@@ -2274,11 +2319,12 @@ def _presolve(couplings, fields):
     return keep, entries, np.array([h[v] for v in keep.tolist()]), order
 
 
-def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure):
+def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure, until=0.0):
     """run() for categorical problems, on validated input (couplings as an array or a scipy.sparse CSR matrix).
-    Variables with one value never move and are left out, and so are the values that elimination removes."""
+    Variables with one value never move and are left out, and so are the values that elimination removes. until > 0:
+    the process CPU at which the run ends."""
     multi = sizes > 1
-    args = num_steps, seed, tabu_lambda, tabu_tenure
+    args = num_steps, seed, tabu_lambda, tabu_tenure, until
     x = np.zeros(len(sizes), dtype=np.int64)
     if not multi.any():
         return x
@@ -2427,10 +2473,11 @@ def _reduced(form, fields, alive):
     return out, out_fields, count, value
 
 
-def _anneal_categorical(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, kinds=None):
+def _anneal_categorical(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, until=0.0, kinds=None):
     """The anneal of a categorical problem in the form of _Form: the value of each variable, 0 for its value 0. kinds:
     one per variable, two variables of a kind having the same values row by row; with them and CAT_LEVELS, by levels
-    (_cat_levels) when the problem is of the same-value form (_same_value_form)."""
+    (_cat_levels) when the problem is of the same-value form (_same_value_form). until > 0: the process CPU at which it
+    ends."""
     starts, couplings = form.starts, form.couplings
     V, m = len(starts) - 1, int(starts[-1])
     sizes = np.diff(starts) + 1
@@ -2443,16 +2490,16 @@ def _anneal_categorical(form, fields, num_steps, seed, tabu_lambda, tabu_tenure,
         # constant); the scale is read, so the factor plays no part
         spin = _spin_form(couplings, m)
         sums = np.bincount(spin[0], weights=spin[2], minlength=m) if isinstance(spin, tuple) else spin.sum(axis=1)
-        spins = _run_spins(spin, 2.0 * fields + sums, num_steps, seed, tabu_lambda, tabu_tenure)
+        spins = _run_spins(spin, 2.0 * fields + sums, num_steps, seed, tabu_lambda, tabu_tenure, until=until)
         return values(np.where(spins > 0, np.arange(V), -1))
 
     problem = _Cats(form, np.ascontiguousarray(fields, dtype=np.float64), tabu_lambda, tabu_tenure)
     if CAT_LEVELS and kinds is not None and V >= 2 * CAT_LEVEL_MIN and _same_value_form(problem, kinds):
         problem.kind = np.asarray(kinds, dtype=np.int64)
-        x = _cat_levels(problem, num_steps, np.random.default_rng(seed))
+        x = _cat_levels(problem, num_steps, np.random.default_rng(seed), until)
         if x is not None:
             return values(x)
-    return values(_solve(problem, num_steps, np.random.default_rng(seed)))
+    return values(_solve(problem, num_steps, np.random.default_rng(seed), end=_ends(until)))
 
 
 CAT_LEVELS = 1          # 1: run() with sizes solves by levels (_cat_levels) on the same-value form (_same_value_form); 0: off
@@ -2540,22 +2587,24 @@ def _cat_coarse(problem, rng):
     return coarse, to
 
 
-def _cat_levels(problem, budget, rng):
+def _cat_levels(problem, budget, rng, until=0.0):
     """_levels for a categorical problem: cycles of CAT_LEVEL_CYCLE steps a variable (one at least), each coarsening by
     attracting pairs (_cat_coarse) until no level pairs enough, solving the coarsest as run() does on LEVEL_SHARE of
     the cycle, then projecting (_Cats.project) and refining (_refine) level by level on the rest in proportion to their
-    sizes (_descend); the cycles' states folded into the best (_kept). Returns None when the first cycle does not
-    coarsen."""
+    sizes (_descend); the cycles' states folded into the best (_kept). until > 0: the process CPU at which it ends, no
+    cycle begun past it. Returns None when the first cycle does not coarsen."""
     cycles = max(1, budget // (CAT_LEVEL_CYCLE * problem.n))
     cycle = budget // cycles
     first = int(cycle * LEVEL_SHARE)
     best = None
-    refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, CAT_LEVEL_FROM)
+    refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, CAT_LEVEL_FROM, until)
     for _ in range(cycles):
+        if best is not None and until and time.process_time() >= until:
+            return best
         levels, maps = _ladder(problem, lambda p: _cat_coarse(p, rng))
         if len(levels) == 1:   # no level: the cycles so far, or None
             return best
-        x = _solve(levels[-1], first, rng)
+        x = _solve(levels[-1], first, rng, end=_ends(until))
         x = _descend(levels, maps, x, cycle - first, refine)
         best = _kept(problem, best, x)
     return best
@@ -2631,6 +2680,8 @@ class _Cats:
         energy_c = ctypes.c_double(energy)
 
         def step(b0, b1):
+            if _walk_over():   # past the walks' end (_walks_until): no slice, the state as it stands
+                return energy_c.value, cur.copy()
             first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.empty(2)
             c_first, c_late = cur.copy(), np.empty(V, dtype=np.int32)
             args = (ctypes.byref(energy_c), ctypes.byref(first_c), c_first, ctypes.byref(late_c), c_late, marks,
@@ -2656,7 +2707,10 @@ class _Cats:
 def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_lambda, tabu_tenure):
     """One anneal, beta 0 to beta_max, of the variables S (not all) of a categorical problem in the form of _Form,
     from cur0 (energy energy0), the others fixed and folded into the fields. Returns the lowest (energy, state) of
-    each half of the steps, over all the variables; a state is the current row of each variable (-1: value 0)."""
+    each half of the steps, over all the variables; a state is the current row of each variable (-1: value 0). Past
+    the walks' end (_walks_until) no anneal is made: cur0 is each half's lowest."""
+    if _walk_over():
+        return [(energy0, cur0.copy()), (energy0, cur0.copy())]
     whole_starts = form.starts
     V, m = len(whole_starts) - 1, int(whole_starts[-1])
     sizes = np.diff(whole_starts) + 1
@@ -4472,20 +4526,27 @@ TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a spa
 TOUR_QUADRANT = 2   # on the sparse graph, candidates added to the alpha-nearest: the least-alpha edges into quadrants they miss
 
 
-def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: str | None = None) -> np.ndarray:
+def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: str | None = None,
+         cpu_limit: float = 0.0) -> np.ndarray:
     """
     The shortest closed tour through points (n x 2 coordinates). Candidate edges: each city's CANDIDATES alpha-nearest
     (Held-Karp). Kernel: Lin-Kernighan chains of sequential 5-opt exchanges over the candidates at zero temperature,
     with the non-sequential bridge for an exchange that splits the tour. Loop: restarts from a walk along the candidate
     edges biased to the best tour, each descended (no chain started on the best tour's edges) and folded into the best
     tour by partial transcription and edge assembly. num_steps is the budget in chains; the first descent runs whole.
-    rounding: None for Euclidean distances, "nint" for TSPLIB's EUC_2D, "ceil" for CEIL_2D. Returns the order of the
+    cpu_limit > 0 also ends the run after that many seconds of process CPU, its setup included (the candidates' ascent
+    within ATSP_ASCENT of it, the descents stopped at it). rounding: None for Euclidean distances, "nint" for TSPLIB's EUC_2D, "ceil" for CEIL_2D. Returns the order of the
     cities (int64).
     """
+    _check_cpu(cpu_limit)
+    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 8:
         raise ValueError("points must be n x 2 coordinates of at least eight cities")
-    return _tour_loop(_Tour(points, {None: 0, "nint": 1, "ceil": 2}[rounding]), num_steps, seed)
+    problem = _Tour(points, {None: 0, "nint": 1, "ceil": 2}[rounding],
+                    end=t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
+    problem.stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    return _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0))
 
 
 def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
@@ -4865,6 +4926,7 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     a constraint only when the run met no schedule without (books["violations"]). books, a dict when given, also gets
     "spent", "log", "lanes" and "walks" (moves, accepted, cycles, folds, fold_falls, work, lam).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     D = np.ascontiguousarray(dist, dtype=np.float64)
     n = len(D)
     if D.ndim != 2 or D.shape != (n, n) or n < 4 or n % 2:
@@ -4875,7 +4937,6 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     R = 2 * (n - 1)
     Df = D.ravel()
     p = np.ascontiguousarray(np.asarray(TTP_P, dtype=np.float64) / sum(TTP_P))
-    t0 = time.process_time()
     hs = []
     first = (np.inf, None, 0)
     bh = _lib.pfa_ttp_beam_new(n, Df, t0 + TTP_BEAM * cpu_limit if cpu_limit > 0 else 0.0)
@@ -5117,9 +5178,9 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     return _drive((energy, best, 1), moves, num_steps, rng, end=_end(cpu_limit, t0))[1].astype(np.int64)
 
 
-def _tour_loop(problem, num_steps, seed):
+def _tour_loop(problem, num_steps, seed, end=None):
     """tour()'s loop on a _Tour: the first walk descended whole, then restarts by walks biased to the best tour, until
-    num_steps chains."""
+    num_steps chains or end() (_drive's)."""
     rng = np.random.default_rng(seed)
     best = problem.walk(rng)
     energy, spent = problem.descend(best)
@@ -5130,7 +5191,7 @@ def _tour_loop(problem, num_steps, seed):
         energy, best = problem.fold(energy, best, e, t, rng)
         return energy, best, used
 
-    return _drive((energy, best, spent), [_Move(restart)], num_steps, rng)[1].astype(np.int64)
+    return _drive((energy, best, spent), [_Move(restart)], num_steps, rng, end=end)[1].astype(np.int64)
 
 
 class _Tour:
@@ -6245,7 +6306,8 @@ class _Routes:
 
 
 def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, fleet, num_steps: int = 1000, seed: int = 42,
-          duration: float | None = None, service: np.ndarray | None = None) -> list[tuple[int, list[int]]]:
+          duration: float | None = None, service: np.ndarray | None = None,
+          cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
     """
     Multi-depot vehicle routes: points (n x 2), the first `depots` rows the depots, demands (n, zero at the depots),
     the capacity of a vehicle and fleet, the vehicles at each depot (an int, or one per depot). Each route starts and
@@ -6257,11 +6319,17 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     free vehicle there; the loop, pool, penalties and group fold are route()'s, the fold keeping each route's depot,
     and above ROUTE_MD_ILS customers route()'s iterated local search (ROUTE_CILS) runs on these routes beside the
     restarts. A duration limit is read as a time window at every depot ([0, duration]) and penalised as route()'s
-    time warp. num_steps is the budget in restarts. Returns (depot, customers) per route, indices into points.
+    time warp. num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of process
+    CPU, its setup included, read at slice ends and inside each restart and iteration of the local search. Returns
+    (depot, customers) per route, indices into points.
     """
+    _check_cpu(cpu_limit)
+    t0 = time.process_time()
     problem = _Depots(points, demands, capacity, depots, fleet, duration, service, restarts=num_steps)
+    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng,
+           end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity were found in num_steps restarts")
     return problem.best_routes()
@@ -7182,7 +7250,8 @@ class _Pairs(_Routes):
 
 
 def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.ndarray, vehicles: int | None = None,
-         num_steps: int = 1000, seed: int = 42, rounding: str | None = None, end=None) -> list[list[int]]:
+         num_steps: int = 1000, seed: int = 42, rounding: str | None = None, end=None,
+         cpu_limit: float = 0.0) -> list[list[int]]:
     """
     Vehicle routes with backhauls: points (n x 2, the depot first), demands (n, zero at the depot), the capacity,
     backhauls (n booleans, False at the depot: the customers whose load is picked up and brought back; the others are
@@ -7197,9 +7266,13 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     costs 2 (longest arc + 1) more (n - 1 - routes such arcs), so a solution with fewer routes is never the best, and
     the moves are the restarts and the iterated local search (no route elimination). The time-warp penalty starts at
     the load penalty over S.
-    num_steps is the budget in restarts; end() (when given), read after each slice, ends the run when it returns true.
+    num_steps is the budget in restarts; end() (when given), read after each slice, ends the run when it returns true;
+    cpu_limit > 0 also ends the run after that many seconds of process CPU, its setup included, read at slice ends and
+    inside each restart and iteration of the local search.
     Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
+    _check_cpu(cpu_limit)
+    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     back = np.asarray(backhauls, dtype=bool)
@@ -7230,8 +7303,11 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     problem.D[1:, 1:] += C * (1.0 - np.eye(n - 1))
     problem.D16 = None
     problem.st[3] = problem.lam / S
+    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), fixed=vehicles is not None), num_steps, rng, end=end)
+    stop = _end(cpu_limit, t0)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), fixed=vehicles is not None), num_steps, rng,
+           end=stop if end is None else lambda: end() or stop())
     routes = problem.best_routes() if np.isfinite(problem.plen).any() else []
     kept = sorted(c for r in routes for c in r) == list(range(1, n)) and len(routes) == (vehicles or len(routes))
     for r in routes:   # a linehaul first, no linehaul after a backhaul, each load within the capacity
@@ -7244,7 +7320,7 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
 
 
 def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, num_steps: int = 1000,
-         seed: int = 42) -> list[list[tuple[int, int]]]:
+         seed: int = 42, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
     """
     Capacitated arc routing: an undirected graph's edges (E x 3: end, end, cost; nodes 0 .. max), a demand per edge
     (> 0: the edge is required), the capacity of a vehicle and the depot node; the routes of least total cost, each from
@@ -7254,12 +7330,16 @@ def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, 
     first's end to the second's start; the moves (relocate, the pair relocate, swap, flip, 2-opt, 2-opt*, SWAP*) place
     a moved edge in its better orientation and flip what they reverse; Split and the group fold read a route at its best
     orientations; the loop, pool and folds are route()'s. The candidates are each edge's nearest by the shortest path
-    between their ends. num_steps is the budget in restarts. Returns the routes, each the required edges in service
-    order as (from, to) node pairs.
+    between their ends. num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU, its setup included, read at slice ends and inside each restart. Returns the routes, each the required
+    edges in service order as (from, to) node pairs.
     """
+    _check_cpu(cpu_limit)
+    t0 = time.process_time()
     problem = _Arcs(edges, demands, capacity, depot)
+    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng)
+    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity were found in num_steps restarts")
     return problem.best_routes()
@@ -7557,14 +7637,19 @@ SHOP_FIT = 10           # the relink's pool fitted to the budget: at most num_st
 SHOP_FIT_MIN = 4        # takes at most that share of the restarts; 0: SHOP_POOL at any budget
 
 
-def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed: int = 42) -> tuple[int, list[list[int]]]:
+def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed: int = 42,
+         cpu_limit: float = 0.0) -> tuple[int, list[list[int]]]:
     """
     The job shop: machines and durations are n x m, row j the operations of job j in order, machines[j, i] the machine
     (0 .. m - 1, each once per job) and durations[j, i] its processing time; one operation at a time per machine;
     the makespan minimised. Kernel: Zhang et al.'s tabu search on the N7 neighbourhood of the critical path at zero
     temperature. Loop: Peng, Lu and Cheng's path relinking over a pool of schedules, resumable at any count of its clock.
-    num_steps is the budget in restarts. Returns (makespan, orders): orders[k] the jobs on machine k in sequence.
+    num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of process CPU from the
+    call, read after each sixteenth of a slice (in time windows, inside the trajectory); a search cut there offers its
+    best to the pool. Returns (makespan, orders): orders[k] the jobs on machine k in sequence.
     """
+    _check_cpu(cpu_limit)
+    t0 = time.process_time()   # the setup counts against cpu_limit
     machines, durations = np.asarray(machines), np.asarray(durations)
     if machines.ndim != 2 or machines.shape != durations.shape or machines.shape[0] < 2 or machines.shape[1] < 2:
         raise ValueError("machines and durations must be n x m with at least two jobs and two machines")
@@ -7574,13 +7659,17 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     problem = _Shop(machines, durations, min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL)
     rng = np.random.default_rng(seed)
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
-        _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)), rest=True)], num_steps, rng)
+        problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+        _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)), rest=True)], num_steps, rng,
+               end=_end(cpu_limit, t0))
     else:   # the relink, sliced by the loop at its counted work; ends with the num_steps-th restart
         problem.budget, problem.pull = num_steps, min(10, num_steps)
         problem.relink_open()
         try:
-            _drive((np.inf, None, 0), [_Move(problem.relink_go, take=problem.relink_take, cut=True)], 2**63, rng, unit=SHOP_UNIT,
-                   end=lambda: problem.restarts >= num_steps)
+            clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
+            _drive((np.inf, None, 0), [_Move(problem.relink_go, take=problem.relink_take, cut=True)], 2**63, rng,
+                   end=lambda: problem.restarts >= num_steps or cpu(), **clk)
+            _lib.pfa_shop_relink_flush(problem.R)
         finally:
             problem.relink_close()
     return problem.best()
@@ -7632,6 +7721,7 @@ class _Shop(_Relink):
         self.cost = np.full(self.P, 0x7fffffff, dtype=np.int32)
         self.dm = np.zeros(self.P * self.P, dtype=np.int64)
         self.R, self.restarts, self.budget, self.pull, self.seeded = None, 0, 0, 10, -1
+        self.cpu_end = 0.0   # the windowed search's process-CPU deadline; 0: none
 
     def windows(self):
         """Whether to search as one trajectory in time windows rather than by the relink."""
@@ -7653,7 +7743,8 @@ class _Shop(_Relink):
             self.state, self.t0 = self.pool[:N].copy(), np.zeros(1)
         best = np.empty(N, dtype=np.int32)
         st = np.zeros(16, dtype=np.int64)
-        c = _lib.pfa_shop_tabu_win(self.n, self.m, self.mach, self.dur, self.state, 0.0, restarts * SHOP_CUTOFF, int(rng.integers(1, 2**63)),
+        seconds = max(1e-6, self.cpu_end - time.process_time()) if self.cpu_end else 0.0   # the kernel's limit from its call
+        c = _lib.pfa_shop_tabu_win(self.n, self.m, self.mach, self.dur, self.state, seconds, restarts * SHOP_CUTOFF, int(rng.integers(1, 2**63)),
                                    best, SHOP_WIDTH * max(1.0, self.m / self.n) * float(self.dur.mean()), 300, 50, self.t0, st)
         if c < self.cost[0]:
             self.pool[:N] = best
@@ -7765,6 +7856,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     start): start[j, k] the start of job j on machine k. books, a dict when given, gets "restarts", "iterations",
     "steps", "lanes", "proven".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     p = np.asarray(p)
     if p.ndim != 2 or p.shape[0] < 2 or p.shape[1] < 2:
         raise ValueError("p must be n x m with at least two jobs and two machines")
@@ -7826,7 +7918,6 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
         own = lambda: float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
         return _Move(go, cut=True, own=own)
 
-    t0 = time.process_time()
     try:
         clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
         _drive((np.inf, None, 0), [lane(0)], 2**63, np.random.default_rng(seed), target=float(tg), lanes=lambda k: [lane(k)],
@@ -7855,7 +7946,7 @@ COLOUR_HALF = 1         # 1: the restart's length halved, min(E/16, V^2/64) (col
 
 
 def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 42,
-           vertices: int | None = None) -> tuple[int, np.ndarray]:
+           vertices: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Graph colouring with k colours: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to
     one more than the largest index); the number of edges whose ends share a colour minimised, zero being a legal
@@ -7866,9 +7957,12 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     Two duets race: one crosses by the largest classes, the other by random classes (Moalic and Gondran's random-class
     form). The first runs to its stall, then the second, which leaves the race if, after patience generations, its best
     is not a tenth below the first's at as many generations; then each run to a stall goes to the duet in the race with
-    the lower best (ties to the one with fewer generations). num_steps is the budget in kernel iterations; a legal colouring returns early. Returns
-    (conflicts, colours), colours one per vertex in 0 .. k - 1.
+    the lower best (ties to the one with fewer generations). num_steps is the budget in kernel iterations; cpu_limit > 0
+    also ends the run after that many seconds of process CPU from the call, read after each generation; a legal
+    colouring returns early. Returns (conflicts, colours), colours one per vertex in 0 .. k - 1.
     """
+    _check_cpu(cpu_limit)
+    t0 = time.process_time()
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
         raise ValueError("edges must be E x 2 non-negative vertex indices")
@@ -7912,9 +8006,9 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
                 key=lambda j: (duets[j]["stalls"] > 0, duets[j]["c"] if duets[j]["stalls"] else 0, len(duets[j]["trace"])))
         d, books = duets[i], {}
         d["c"], _ = _drive((d["c"], None, spent), [generation(d, duets[1 - i])], num_steps, None, target=0, patience=patience,
-                           giveup=1, books=books)
+                           giveup=1, books=books, end=_end(cpu_limit, t0))
         spent, d["stalls"] = books["spent"], d["stalls"] + 1
-        if books["why"] != 3 or d["c"] <= 0 or spent >= num_steps:
+        if books["why"] != 3 or d["c"] <= 0 or spent >= num_steps or _end(cpu_limit, t0)():
             w = min(duets, key=lambda d: d["c"])
             return int(w["c"]), w["best"]
         before = count[0]
@@ -7944,14 +8038,15 @@ def _cover_tree_step(V, E):
     return 4 * V + 576 + 244 * deg
 
 
-def _wcover(V, eu, ev, weights, num_steps, seed, target, books):
+def _wcover(V, eu, ev, weights, num_steps, seed, target, books, until=0.0):
     """cover() with vertex weights: the weighted presolve (pfa_wmis_reduce: neighbourhood removal, folds of degree 1 and 2,
-    simplicial vertices with weight transfer, and domination) when COVER_PRESOLVE, then _search on the kernel with its weights. Returns (weight, cover)."""
+    simplicial vertices with weight transfer, and domination) when COVER_PRESOLVE, then _search on the kernel with its
+    weights. until > 0: the process CPU at which the search ends. Returns (weight, cover)."""
     vw = np.ascontiguousarray(weights, dtype=np.int64)
     if vw.shape != (V,) or (vw <= 0).any():
         raise ValueError("weights must give one positive int per vertex")
     if not COVER_PRESOLVE:
-        _, x = _search(V, len(eu), num_steps, True)(V, eu, ev, num_steps, seed, int(target), books, vw=vw)
+        _, x = _search(V, len(eu), num_steps, True, until)(V, eu, ev, num_steps, seed, int(target), books, vw=vw)
         return int(vw[x != 0].sum()), x
     counts = np.zeros(9, dtype=np.int64)
     run = _lib.pfa_wmis_reduce(V, len(eu), eu, ev, vw, counts)
@@ -7962,7 +8057,7 @@ def _wcover(V, eu, ev, weights, num_steps, seed, target, books):
         if books is not None:
             books["presolve"] = (k, ke, int(counts[2]), int(counts[3]), int(counts[6]), int(counts[7]), int(counts[8]))
         if ke > 0:
-            _, kx = _search(k, ke, num_steps, True)(k, ku, kv, num_steps, seed, 0, books, vw=kw)
+            _, kx = _search(k, ke, num_steps, True, until)(k, ku, kv, num_steps, seed, 0, books, vw=kw)
         x = np.empty(V, dtype=np.int32)
         _lib.pfa_wmis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
     finally:
@@ -7970,18 +8065,18 @@ def _wcover(V, eu, ev, weights, num_steps, seed, target, books):
     return int(vw[x != 0].sum()), x
 
 
-def _search(V, E, num_steps, weighted=False):
+def _search(V, E, num_steps, weighted=False, until=0.0):
     """cover()'s search for a graph of V vertices and E edges: without weights, on a graph of mean degree 2E / V above
     COVER_DENSE, the exchange alone in one run (_cover, alone); else the tree (_cover_pool) when COVER_POOL > 0 and both
     gates pass, else the single run (_cover). Lower gate: V >= COVER_POOL_MIN. Upper gate: the tree's 2L - 1 openings, at
     COVER_POOL_OPEN a vertex each, at most COVER_POOL_SHARE of the budget, num_steps x _cover_tree_step. All are read
-    before any opening."""
+    before any opening. until > 0, a process CPU deadline: the single run (or the exchange alone), ended there."""
     if not weighted and COVER_DENSE and 2 * E > COVER_DENSE * V:
-        return functools.partial(_cover, alone=True)
-    if COVER_POOL > 0 and V >= COVER_POOL_MIN and \
+        return functools.partial(_cover, alone=True, until=until)
+    if COVER_POOL > 0 and V >= COVER_POOL_MIN and not until and \
             (2 * COVER_POOL - 1) * COVER_POOL_OPEN * V <= COVER_POOL_SHARE * int(num_steps) * _cover_tree_step(V, E):
         return _cover_pool
-    return _cover
+    return functools.partial(_cover, until=until) if until else _cover
 
 
 def _rising(u, v):
@@ -8001,7 +8096,8 @@ def _edges(edges):
 
 
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
-          target: int = 0, books: dict | None = None, weights: np.ndarray | None = None) -> tuple[int, np.ndarray]:
+          target: int = 0, books: dict | None = None, weights: np.ndarray | None = None,
+          cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
     than the largest index); the smallest set of vertices touching every edge is sought. With COVER_PRESOLVE the graph
@@ -8018,7 +8114,9 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     With COVER_POOL = L (a power of two), between the gates of _search, the search is a tree instead (_cover_pool): L
     short runs merged in pairs up a binary tree by an exact crossover (pfa_combine), the moves run again from each child.
     num_steps scales the budget: the run ends when its counted work reaches num_steps times one exchange step's at the
-    greedy cover, no move's step or hand-over past it (common.c's cap). A cover of size target or smaller returns early.
+    greedy cover, no move's step or hand-over past it (common.c's cap). cpu_limit > 0 also ends the run after that many
+    seconds of process CPU from the call, read after each sixteenth of a slice; the tree, whose runs are sized in
+    work, is then not used. A cover of size target or smaller returns early.
     books, a dict when given, gets the loop's books (as
     _drive's), "region" (cover_region.c's 128 statistics) and, on the reduced path, "presolve": (kernel vertices, kernel
     edges, cover size settled outside the kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
@@ -8027,6 +8125,8 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     independent set), by _wcover: the weighted presolve, then the same loop and tree with the weighted exchange and the
     weighted region move (re-solved by a minimum cut) as the moves and the crossover by minimum cut; returns (weight, cover).
     """
+    _check_cpu(cpu_limit)
+    until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
         raise ValueError("edges must be E x 2 non-negative vertex indices")
@@ -8036,7 +8136,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     e = _edges(edges)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     if weights is not None:
-        return _wcover(V, eu, ev, weights, num_steps, seed, target, books)
+        return _wcover(V, eu, ev, weights, num_steps, seed, target, books, until)
     if COVER_PRESOLVE:
         counts = np.zeros(11, dtype=np.int64)
         run = _lib.pfa_mis_reduce(V, len(eu), eu, ev, counts)
@@ -8048,14 +8148,14 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
             if books is not None:
                 books["presolve"] = (k, ke, settled)
             if ke > 0:
-                _, kx = _search(k, ke, num_steps)(k, ku, kv, num_steps, seed,
+                _, kx = _search(k, ke, num_steps, until=until)(k, ku, kv, num_steps, seed,
                                                                     max(int(target) - settled, 0) if target > 0 else 0, books)
             x = np.empty(V, dtype=np.int32)
             _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
             return int(x.sum()), x
         finally:
             _lib.pfa_mis_close(run)
-    return _search(V, len(eu), num_steps)(V, eu, ev, num_steps, seed, target, books)
+    return _search(V, len(eu), num_steps, until=until)(V, eu, ev, num_steps, seed, target, books)
 
 
 CLIQUE_WORK = 64        # the reductions' greedy growth: this many adjacency entries read per adjacency entry
@@ -8065,7 +8165,7 @@ CLIQUE_WALK = 2         # 2: the walk beside the complement's cover moves in one
 
 
 def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int = 10_000_000, seed: int = 42,
-           vertices: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+           vertices: int | None = None, books: dict | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Maximum (weight) clique: edges is E x 2 (0-based; vertices defaults to one more than the largest index); weights,
     when given, one positive int per vertex, else every vertex weighs 1. The reductions (pfa_clique_reduce) grow greedy
@@ -8074,10 +8174,13 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
     of the kernel is an independent set of its complement. When the complement has at most CLIQUE_DENSE edges, one loop
     (_cover's, weighted when weights are given) runs the complement's cover moves beside the clique walk (clique.c: adds,
     swaps and drops on the clique, read from the neighbours of its members) for num_steps; above, the walk alone runs
-    (_clique_walk). The best replaces the greedy clique when heavier. books, a dict when given,
+    (_clique_walk). The best replaces the greedy clique when heavier. cpu_limit > 0 also ends the run after that many
+    seconds of process CPU from the call, read after each sixteenth of a slice. books, a dict when given,
     gets cover()'s books and "clique": (vertices, kernel vertices, the greedy clique's weight). Returns (weight, clique),
     clique one 0/1 per vertex.
     """
+    _check_cpu(cpu_limit)
+    until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
         raise ValueError("edges must be E x 2 non-negative vertex indices")
@@ -8107,7 +8210,7 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
     pu, pv, wk = pu[inner], pv[inner], w[K]
     if CLIQUE_WALK == 1 or k * (k - 1) // 2 - len(pu) > CLIQUE_DENSE:
         koff, kadj = _clique_csr(k, pu, pv)
-        c = _clique_walk(k, koff, kadj, wk, num_steps, int(g.integers(1, 2**63)), books)
+        c = _clique_walk(k, koff, kadj, wk, num_steps, int(g.integers(1, 2**63)), books, until)
         indep = c == 0
     else:
         A = np.zeros((k, k), dtype=bool)
@@ -8124,13 +8227,14 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
             run = _lib.pfa_cwalk_open(k, koff, kadj, wk, int(g.integers(1, 2**63)))
             try:
                 _, c = _cover(k, cu, cv, num_steps, seed, 0, books, vw=None if weights is None else wk,
-                              extra=[_cwalk_move(run)])
+                              extra=[_cwalk_move(run)], until=until)
             finally:
                 _lib.pfa_cwalk_close(run)
             indep = np.asarray(c) == 0
         else:
             _, c = cover(np.stack([cu, cv], 1), num_steps=num_steps, seed=seed, vertices=k,
-                         weights=None if weights is None else wk, books=books)
+                         weights=None if weights is None else wk, books=books,
+                         cpu_limit=max(1e-9, until - time.process_time()) if until else 0.0)
             indep = np.asarray(c) == 0
     if int(wk[indep].sum()) > L:
         x[:] = 0
@@ -8155,6 +8259,7 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     of counted work, cpu_limit seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
     checked to be a k-plex. books gets "kplex" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
         raise ValueError("edges must be E x 2 non-negative integer vertex indices")
@@ -8164,7 +8269,6 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     if V <= int(edges.max()):
         raise ValueError("vertices must exceed every index")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     e = _edges(edges)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     g = np.random.default_rng(seed)
@@ -8232,6 +8336,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     Returns (size, x), x one 0/1 per vertex, checked to miss at most k edges. books gets "kdc" (vertices, kernel
     vertices, the greedy size), "spent", "log", "lanes".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
         raise ValueError("edges must be E x 2 non-negative integer vertex indices")
@@ -8241,7 +8346,6 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     if V <= int(edges.max()):
         raise ValueError("vertices must exceed every index")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     e = _edges(edges)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     g = np.random.default_rng(seed)
@@ -8305,6 +8409,7 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex, checked against gamma.
     books gets "qclique" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
         raise ValueError("edges must be E x 2 non-negative integer vertex indices")
@@ -8314,7 +8419,6 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     if V <= int(edges.max()):
         raise ValueError("vertices must exceed every index")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     e = _edges(edges)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     pairs = np.arange(V + 2, dtype=np.int64) * np.arange(-1, V + 1, dtype=np.int64) // 2
@@ -8449,16 +8553,18 @@ def _clique_csr(V, u, v):
     return off, adj
 
 
-def _clique_walk(k, off, adj, w, num_steps, seed, books):
+def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0):
     """The clique walk (pfa_cwalk_*) on a kernel of k vertices under the loop, for num_steps times the kernel's mean
-    degree plus one in counted work. Returns the best clique as the complement's cover (0 on the clique)."""
+    degree plus one in counted work, or to the process CPU until (> 0). Returns the best clique as the complement's
+    cover (0 on the clique)."""
     run = _lib.pfa_cwalk_open(k, off, adj, w, seed)
     first = np.empty(k, dtype=np.int32)
     _lib.pfa_cwalk_best(run, first)
-    budget = int(num_steps) * (len(adj) // k + 1)
+    budget = min(int(num_steps) * (len(adj) // k + 1), 2**62)
     try:
         _, x = _drive((int(w[first != 0].sum()), first, _lib.pfa_cwalk_counted(run)), [_cwalk_move(run)],
-                      budget, None, unit=COVER_UNIT, books=books)
+                      budget, None, unit=COVER_UNIT, books=books, end=_ends(until),
+                      piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
     finally:
         _lib.pfa_cwalk_close(run)
     return np.asarray(x, dtype=np.int32)
@@ -8494,14 +8600,15 @@ COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S 
                              # when larger) only when the odd cycle transversal X holds at most this share of the searched graph
 
 
-def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=(), alone=False):
+def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=(), alone=False, until=0.0):
     """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order. start,
     when given, is a cover (one 0/1 per vertex) used as the loop's first state in place of the greedy cover, taken by
     every move at its first slice; budget, when given, is the loop's budget in counted work in place of num_steps times
     one exchange step's. vw, when given, the vertex weights: _wsearch's run instead. extra: further moves of the loop on
-    the same covers (clique()'s walk). alone: the exchange is the loop's only move (with extra's). Returns (size, cover)."""
+    the same covers (clique()'s walk). alone: the exchange is the loop's only move (with extra's). until > 0: the process
+    CPU at which the loop ends, read after each sixteenth of a slice. Returns (size, cover)."""
     if vw is not None:
-        return _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra)
+        return _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra, until)
     E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
@@ -8510,7 +8617,7 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     g = np.random.default_rng(seed)
     kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
     run = _lib.pfa_cover_open(V, E, eu, ev, inc, w, int(target), kseed, best, low)
-    budget = int(num_steps) * _lib.pfa_cover_step_work(run) if budget is None else int(budget)
+    budget = min(int(num_steps) * _lib.pfa_cover_step_work(run), 2**62) if budget is None else int(budget)
 
     def kernel(counted, slice_, take, best_of):   # a resumable kernel, cut into the slices the loop gives it
         def step(size, x, rng, left):
@@ -8552,7 +8659,8 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
         spent = _lib.pfa_cover_counted(run) + (0 if alone else _lib.pfa_arw_counted(arw) + _lib.pfa_region_counted(region))
         moves += list(extra)
         size, x = _drive((int(first.sum()), first, spent), moves, budget, None, target=int(target) if target > 0 else None,
-                         unit=COVER_UNIT, books=books)
+                         unit=COVER_UNIT, books=books, end=_ends(until),
+                         piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
         if books is not None and region is not None:
             stats = np.zeros(128)
             _lib.pfa_region_stats(region, stats)
@@ -8567,11 +8675,12 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     return int(size), np.asarray(x, dtype=np.int32)
 
 
-def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=()):
+def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=(), until=0.0):
     """_cover with vertex weights vw: from the weighted greedy cover or start, the weighted exchange for 1 / WCOVER_LEAD
     of the budget, then the loop over the weighted region move (wcover.c) from the exchange's best; the size is the
     cover's weight. From the greedy cover (no start) and with no extra moves, the region move's queue first holds every
-    vertex in random order (a first descent before the first kick). Returns (weight, cover)."""
+    vertex in random order (a first descent before the first kick). until > 0, a process CPU deadline: the exchange ends
+    at 1 / WCOVER_LEAD of the time left at its start, the loop at until. Returns (weight, cover)."""
     E = len(eu)
     if start is None:
         first = np.empty(V, dtype=np.int32)
@@ -8582,8 +8691,14 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     g = np.random.default_rng(seed)
     run = _lib.pfa_wcover_open(V, E, eu, ev, vw, inc, w, int(target), int(g.integers(1, 2**63)), best)
     try:
-        budget = int(num_steps) * _lib.pfa_wcover_step_work(run) if budget is None else int(budget)
-        _lib.pfa_wcover_slice(run, 1 << 62, budget // WCOVER_LEAD, st)
+        budget = min(int(num_steps) * _lib.pfa_wcover_step_work(run), 2**62) if budget is None else int(budget)
+        if until:   # in sixteenths of a nominal second, to its share of the time left
+            lead, w0 = time.process_time() + (until - time.process_time()) / WCOVER_LEAD, _lib.pfa_wcover_counted(run)
+            while _lib.pfa_wcover_counted(run) - w0 < budget // WCOVER_LEAD and time.process_time() < lead and not st[8]:
+                rest = budget // WCOVER_LEAD - (_lib.pfa_wcover_counted(run) - w0)
+                _lib.pfa_wcover_slice(run, 1 << 62, int(min(_piece(COVER_UNIT, until - time.process_time()), rest)), st)
+        else:
+            _lib.pfa_wcover_slice(run, 1 << 62, budget // WCOVER_LEAD, st)
         spent = int(_lib.pfa_wcover_counted(run))
     finally:
         _lib.pfa_wcover_close(run)
@@ -8608,7 +8723,8 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     try:
         size, x = _drive((int(vw[best != 0].sum()), best, spent + _lib.pfa_wregion_counted(region)),
                          [_Move(step, take=taken, cut=True)] + list(extra), budget, None,
-                         target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books)
+                         target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books, end=_ends(until),
+                         piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
     finally:
         _lib.pfa_wregion_close(region)
     return int(size), np.asarray(x, dtype=np.int32)
@@ -8750,16 +8866,19 @@ def _clauses(clauses, weights):
 
 
 def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int = 42, variables: int | None = None,
-           target: int = 0) -> tuple[int, np.ndarray]:
+           target: int = 0, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Weighted partial Max-SAT: hard and soft are lists of clauses, each a sequence of nonzero ints in DIMACS convention
     (sign the polarity, variables from 1; variables defaults to the largest named); weights one positive int per soft
     clause, all ones if None. Minimises the total weight of falsified soft clauses subject to every hard clause.
     The search is the loop over the weighted flip search and the conflict-driven search, each started from the
     other's best (see the README). num_steps is the budget in counted work (memory the kernels touch, about a
-    nanosecond each); a run is a function of the seed and the budget. Returns early at a feasible cost <= target or
+    nanosecond each); a run is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many
+    seconds of process CPU from the call (the loop's deadline); such a run depends on the machine. Returns early at a feasible cost <= target or
     on a proof of optimality. Returns (cost, assignment), one 0/1 per variable; cost -1 if no feasible assignment was found.
     """
+    _check_cpu(cpu_limit)
+    t0 = time.process_time()
     hard, soft = list(hard), list(soft)
     weights = [1] * len(soft) if weights is None else [int(w) for w in weights]
     if len(weights) != len(soft) or any(w <= 0 for w in weights):
@@ -8774,7 +8893,9 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     rng = int(np.random.default_rng(seed).integers(1, 2**63))
     sw = np.ascontiguousarray(w[nh:], dtype=np.int64)
     _lib.pfa_loop_yield(LOOP_YIELD)
-    cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), 0.0, int(target), rng, 0, best, None, 0, st)
+    sec = max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0   # the loop's deadline, from its call
+    cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), sec, int(target), rng, 0,
+                                 best, None, 0, st)
     return int(cost), best
 
 
@@ -8913,9 +9034,9 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     exchange reads process CPU every 1024 steps and its greedy every 1024 picks (past it, each uncovered row takes its
     first column). Returns early at a cover of cost <= target. Returns (cost, cover), one 0/1 per column.
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     from itertools import chain
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     rows = [r if type(r) is list else list(r) for r in rows]   # read twice, never written: lists are not copied
     ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
     if not rows or (ln == 0).any():
@@ -9113,6 +9234,7 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     (size, x), x one 0/1 per vertex, checked dominating.
     books, a dict when given, gets the kernel's size ("kernel": rows, columns, entries), "spent", "log" and "walks".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     if len(E) and E.min() < 0:
         raise ValueError("vertex ids start at 0")
@@ -9120,7 +9242,6 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     if len(E) and n <= int(E.max()):
         raise ValueError("vertices must cover every id")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     if n == 0:
         return 0, np.zeros(0, dtype=np.int32)
     E = E[E[:, 0] != E[:, 1]]
@@ -9158,7 +9279,7 @@ PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal sec
 
 
 def project(durations, requests, capacities, successors, num_steps: int = 50_000, seed: int = 42,
-            target: int | None = None) -> tuple[int, np.ndarray]:
+            target: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     The resource-constrained project scheduling problem: minimise the makespan. n activities, durations[a] >= 0; K
     renewable resources, capacities[k] > 0; requests n x K, requests[a, k] >= 0 the units of resource k activity a holds
@@ -9177,14 +9298,17 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     from the latest-finish-time list: a fresh GA opens when the newest has gone as long without a fall as it took to
     reach its last one; a new lane does not take the best.
     num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA
-    ranks its population at each slice's end, so results depend on PROJECT_UNIT.
+    ranks its population at each slice's end, so results depend on PROJECT_UNIT. cpu_limit > 0 also ends the run after
+    that many seconds of process CPU from the call, read within slices.
     target: None stops at the critical-path bound; an integer lower bound the caller guarantees (e.g. PSPLIB's) stops
     at max(target, critical-path bound). A target that is not a lower bound stops the run early.
     Returns (makespan, starts), one int per activity, of a schedule checked against every arc and resource.
     """
+    _check_cpu(cpu_limit)
+    t0 = time.process_time()
     problem = _Project(durations, requests, capacities, successors)
     t = problem.cp if target is None else max(problem.cp, int(target))
-    mk, starts, _ = problem.run(int(num_steps), seed, t)
+    mk, starts, _ = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, t0=t0 if cpu_limit > 0 else None)
     return mk, problem.starts(starts)
 
 
@@ -9207,6 +9331,7 @@ def msproject(durations, needs, levels, successors, *, num_steps: int = 50_000, 
     Returns (makespan, starts, workers): one start and one worker per activity, checked against every arc, every
     skill and every worker's overlaps.
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     dur, nd, lv = np.asarray(durations), np.asarray(needs), np.asarray(levels)
     n = len(dur)
     if dur.ndim != 1 or n == 0 or nd.shape != (n, 2) or lv.ndim != 2 or lv.shape[0] == 0:
@@ -9232,7 +9357,7 @@ def msproject(durations, needs, levels, successors, *, num_steps: int = 50_000, 
     sub = (able[None, :, :] <= able[:, None, :]).all(axis=2)   # sub[a, b]: b's workers are among a's
     lb = max(problem.cp, int(max(-(-int(d[sub[a]].sum()) // int(able[a].sum())) for a in range(n))))
     t = lb if target is None else max(lb, int(target))
-    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, alt=(as_, al), slack=0)
+    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, alt=(as_, al), slack=0, t0=t0 if cpu_limit > 0 else None)
     starts, workers = problem.starts(start), info["res"][inner].astype(np.int64)
     if not able[np.arange(n), workers].all():
         raise RuntimeError("an activity given a worker without its skill")
@@ -9264,6 +9389,7 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     Returns (makespan, starts, modes): one start and one mode (an index into the activity's modes) per activity,
     checked against every arc, resource and stock.
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     cap, stk = np.asarray(capacities), np.asarray(stock).reshape(-1)
     n, K, Kn = len(durations), len(cap), len(stk)
     if n == 0 or len(requests) != n or len(consumption) != n or cap.ndim != 1 or K == 0:
@@ -9318,7 +9444,7 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
         ef[b] = max([ef[x] for x in problem.pl[problem.ps[b]:problem.ps[b + 1]]] if problem.ps[b + 1] > problem.ps[b] else [0]) + short[b]
     lb = int(ef.max())
     t = lb if target is None else max(lb, int(target))
-    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, modes=(ms, mdur, mreq, mnr, stk, m0))
+    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, modes=(ms, mdur, mreq, mnr, stk, m0), t0=t0 if cpu_limit > 0 else None)
     gm = info["modes"][inner]
     modes = np.array([int(keep[a][gm[a] - ms[inner[a]]]) for a in range(n)], dtype=np.int64)
     if Kn and (sum(C[a][modes[a]] for a in range(n)) > stk).any():
@@ -9531,7 +9657,7 @@ class _Project:
             e, x = _drive((float(mk0), first, w.value), [lane(0)], 10**18, np.random.default_rng(seed),
                           target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
                           end=lambda: total() >= num_steps - 1 or 0 < end <= time.process_time(), lanes=lambda k: [lane(k)],
-                          piece=PROJECT_UNIT * w.value / 16 if cpu_limit > 0 else 0)
+                          piece=_piece(PROJECT_UNIT * w.value, cpu_limit) if cpu_limit > 0 else 0)
             info = dict(schedules=total() + 1, falls=len(books["log"]),
                         lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o)) for g, o in zip(hs, owns)])
         finally:
@@ -9657,12 +9783,12 @@ def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) 
     num_steps is atsp()'s budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many
     seconds of process CPU. Returns (makespan, order): order the jobs in sequence, its makespan recomputed.
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 3 or P.shape[1] < 1:
         raise ValueError("p must be an n x m array with at least three jobs and one machine")
     if P.dtype.kind not in "iu" or (P < 0).any() or int(P.sum()) >= 2**52:
         raise ValueError("p must hold non-negative integers whose sum stays below 2^52")
-    t0 = time.process_time()
     P = P.astype(np.int64)
     n = len(P)
     done, before = np.cumsum(P, axis=1), np.cumsum(P, axis=1) - P   # a job's time to each machine's end, to its start
@@ -9688,6 +9814,7 @@ def _nwfsp_span(P, order):
 
 
 def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
+    t0 = time.process_time()   # the setup counts against cpu_limit
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
         raise ValueError("p must be an n x m array with at least two jobs and one machine")
@@ -9696,7 +9823,6 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
     _check_budget(num_steps, seed, cpu_limit)
     n, m = P.shape
     pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
-    t0 = time.process_time()
     hs, owns = [], []
     plain = not blocking and not sum_   # flowshop(): lanes and the fold
 
@@ -9751,6 +9877,7 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     lanes, or cpu_limit seconds of process CPU. Returns (bins, placement): placement one row per item (bin, x, y,
     turned), (x, y) its lower left corner, checked for overlap and bounds. books gets "spent", "log", "lanes", "walks".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     w, h = np.asarray(widths), np.asarray(heights)
     if w.ndim != 1 or w.shape != h.shape or len(w) < 1 or w.dtype.kind not in "iu" or h.dtype.kind not in "iu":
         raise ValueError("widths and heights: one positive integer each per item")
@@ -9760,7 +9887,6 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     if not fits.all():
         raise ValueError(f"item {int(np.flatnonzero(~fits)[0])} fits in no bin")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     n = len(w)
     wi, hi = np.ascontiguousarray(w, dtype=np.int32), np.ascontiguousarray(h, dtype=np.int32)
     lb = max(1, -(-int((w.astype(np.int64) * h).sum()) // (int(W) * int(H))))
@@ -9849,6 +9975,7 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     books, a dict when given, gets "spent", "log" ((work, score) at each fall), "lanes" and "walks" (kicks, folds, folds
     that lowered their walk, work per walk).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     A = np.asarray(a)
     if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] < 2:
         raise ValueError("a must be an n x n array with n >= 2")
@@ -9861,7 +9988,6 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     D = np.ascontiguousarray((A - A.T).ravel(), dtype=np.int32)
     AT = np.ascontiguousarray(A.T.ravel(), dtype=np.int32)
     total = int(A.sum())
-    t0 = time.process_time()
     hs, owns = [], []
 
     def best(h):
@@ -9940,11 +10066,11 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     process CPU from the call, read at slice ends. Returns (crossings, order): order the free vertices in sequence, its
     crossings recounted. books, a dict when given, gets "spent", "log" ((work, crossings) at each fall), "lanes" and "walks".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     if n_fixed < 0 or n_free < 0 or (len(E) and (E[:, 0].min() < 0 or E[:, 0].max() >= n_fixed or E[:, 1].min() < 0 or E[:, 1].max() >= n_free)):
         raise ValueError("edges must be (fixed, free) pairs with fixed in 0 .. n_fixed - 1 and free in 0 .. n_free - 1")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     E = np.unique(E, axis=0) if len(E) else E
     o = np.lexsort((E[:, 0], E[:, 1]))
     fx, fr = E[o, 0], E[o, 1]
@@ -10128,6 +10254,7 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     reaches it. Returns (makespan, sequences): sequences[i] machine i's jobs in order, the makespan recomputed.
     books, a dict when given, gets "spent", "log" ((work, makespan) at each fall), "lanes" and "walks".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     P = np.asarray(p)
     S = np.asarray(s)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
@@ -10146,7 +10273,6 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     sf = np.ascontiguousarray(S.ravel(), dtype=np.int32)
     ff = np.ascontiguousarray(F.ravel(), dtype=np.int32)
     L = n + m - 1
-    t0 = time.process_time()
     hs, owns = [], []
 
     def best(h):
@@ -10200,6 +10326,7 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     cpu_limit the LP stops at RCMAX_LP_CPU of it.
     num_steps, seed, cpu_limit, target and books as in pmsetup(). Returns (makespan, jobs): jobs[i] machine i's jobs.
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
         raise ValueError("p must be an n x m array with at least two jobs and one machine")
@@ -10213,7 +10340,6 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     least = P.min(axis=1).astype(np.int64)
     bound = max(int(least.max()), -(-int(least.sum()) // m))
     L = n + m - 1
-    t0 = time.process_time()
     hs, owns = [], []
 
     def seq_of(a):   # an assignment as the kernel's sequence
@@ -10301,6 +10427,7 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     Returns (makespan, start, machine): start[j, g] and machine[j, g] the schedule, checked, its makespan recomputed.
     books, a dict when given, gets "spent", "log" ((work, makespan) at each fall), "lanes" and "walks".
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     P = np.asarray(p)
     mc = np.asarray(machines)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1 or mc.shape != (P.shape[1],):
@@ -10319,7 +10446,6 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     lb = max(int(tot.max()), max(int(head[:, g].min()) - (-int(P[:, g].sum()) // int(mc[g])) + int(tail[:, g].min()) for g in range(s)))
     if target is not None:
         lb = max(lb, int(target))
-    t0 = time.process_time()
     hs, owns = [], []
 
     def best(h):   # the order, then its walk's direction (1: the shop read backwards)
@@ -10780,6 +10906,7 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     books, a dict when given, gets "spent", "log" ((work, size) at each fall), "lanes", "walks" (moves, accepted, restarts,
     work per walk), "reduced" (vertices and arcs left for the search) and "forced" (vertices put in the set by reductions).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     A = np.asarray(arcs)
     if A.size == 0:
         A = np.zeros((0, 2), dtype=np.int64)
@@ -10789,7 +10916,6 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     if n < 1 or n >= 2**30 or len(A) >= 2**31 or (len(A) and (A.min() < 0 or A.max() >= n)):
         raise ValueError("n must be in 1 .. 2^30 - 1 and every arc's ends in 0 .. n - 1")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     src = np.ascontiguousarray(A[:, 0], dtype=np.int32)
     dst = np.ascontiguousarray(A[:, 1], dtype=np.int32)
     m = len(A)
@@ -11107,6 +11233,7 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     restarts, work per walk), "reduced" (vertices and edges left for the search) and "forced" (vertices put in the
     set by reductions).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     A = np.asarray(edges)
     if A.size == 0:
         A = np.zeros((0, 2), dtype=np.int64)
@@ -11116,7 +11243,6 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     if n < 1 or n >= 2**30 or len(A) >= 2**30 or (len(A) and (A.min() < 0 or A.max() >= n)):
         raise ValueError("n must be in 1 .. 2^30 - 1 and every edge's ends in 0 .. n - 1")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     eu = np.ascontiguousarray(A[:, 0], dtype=np.int32)
     ev = np.ascontiguousarray(A[:, 1], dtype=np.int32)
     m = len(A)
@@ -11225,6 +11351,7 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     ((work, cost) at each fall), "lanes" and "walks" (kicks, folds, folds that lowered their walk, compound moves, block
     moves in them, work per walk).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     P, Wg, D = (np.asarray(a) for a in (p, w, d))
     if P.ndim != 1 or P.shape[0] < 2 or Wg.shape != P.shape or D.shape != P.shape:
         raise ValueError("p, w and d must be arrays of one length n >= 2")
@@ -11246,7 +11373,6 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     pf, wf, df, sf, ff, rf = (np.ascontiguousarray(a.ravel(), dtype=np.int32) for a in (P, Wg, D, S, F, Rl))
     has, rel = int(setups is not None), int(release is not None)
     mode = 2 if rel and not has else has
-    t0 = time.process_time()
     hs, owns = [], []
 
     def best(h):
@@ -11997,6 +12123,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     "spent", "log" ((work, bins) at each fall), "lanes" and "walks" (iterations, drops, folds, kept folds, work, bins
     and overflow now per walk).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     w = np.asarray(sizes)
     C = int(capacity)
     if w.ndim != 1 or w.size < 1 or w.dtype.kind not in "iu":
@@ -12008,7 +12135,6 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     wf = np.ascontiguousarray(w, dtype=np.int32)
     bound = _bin_bound(wf, C)
     goal = float(bound if target is None else int(target))
-    t0 = time.process_time()
     hs, owns = [], []
 
     def best(h):
@@ -12114,6 +12240,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
     pattern, pieces of each type; counts: rolls cut by each pattern). books, a dict when given, gets on types "bound",
     "lp", "dive", "nodes" (LP solves in the tree) and "spent" (the LP's work), else binpack()'s books.
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     s, q, C = np.asarray(sizes), np.asarray(demands), int(capacity)
     if s.ndim != 1 or s.size < 1 or s.shape != q.shape or s.dtype.kind not in "iu" or q.dtype.kind not in "iu":
         raise ValueError("sizes and demands must be non-empty 1-d integer arrays of one length")
@@ -12130,7 +12257,6 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
         np.add.at(P, (x, np.repeat(np.arange(m), q)), 1)
         pats, cnt = np.unique(P, axis=0, return_counts=True)
         return k, pats, cnt.astype(np.int64)
-    t0 = time.process_time()
     o = np.argsort(s, kind="stable")
     sz, d = s[o], q[o]
     bound = _bin_bound(sz, C, d)
@@ -12246,6 +12372,7 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     lecture, the lectures course by course; the penalty recomputed. books, a dict when given, gets "spent", "log" ((work,
     penalty) at each fall), "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     D, H = int(days), int(periods_per_day)
     cap = np.ascontiguousarray(capacities, dtype=np.int32)
     t_in = np.asarray(teachers)
@@ -12274,7 +12401,6 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     data = (C, R, D, H, len(qs), tid, nl, mwd, st, cap, q_off, q_c, avail)
     goal = 0 if target is None else int(target)
     horizon = min(int(num_steps), int(cpu_limit * TT_UNIT)) if cpu_limit > 0 else int(num_steps)
-    t0 = time.process_time()
     hs, owns = [], []
 
     def lane(k):   # a walk of seed + k * 2^32: the annealing and the fold
@@ -12840,6 +12966,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
             hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends, *, weights,
             end_min, num_steps, seed, cpu_limit, target, books, plan=None):
     """roster(); plan: the master's (days kept a window, share of the budget) instead of the gate's (a part's)."""
+    t0 = time.process_time()   # the setup counts against cpu_limit
     a = lambda v, n=None: np.ascontiguousarray(v, dtype=np.int32).ravel()
     smin, smax = a(shift_min_consec), a(shift_max_consec)
     Sn = smin.size
@@ -12873,7 +13000,6 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
     goal = 0 if target is None else int(target)
     horizon = min(int(num_steps), int(cpu_limit * RO_UNIT)) if cpu_limit > 0 else int(num_steps)
     parts = [] if plan else _ro_parts(nsk)
-    t0 = time.process_time()
     hs, owns = [], []
     NONE = 1 << 60
 
@@ -12952,11 +13078,11 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                 e, x = _drive((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, stop, None, target=float(goal), books=log,
                               lanes=lane, **_clock(RO_UNIT, share * cpu_limit, t0))
                 spent = int(log["spent"])
-                while C and x is not None and e > goal:   # under cpu_limit, again while a sixteenth of a second is left
+                while C and x is not None and e > goal:   # under cpu_limit, again while a piece (_piece) is left
                     left = int(num_steps) - spent
                     if cpu_limit > 0:
                         left = min(left, int((cpu_limit - (time.process_time() - t0)) * RO_UNIT))
-                    if left < RO_UNIT / 16:
+                    if left < (_piece(RO_UNIT, cpu_limit) if cpu_limit > 0 else RO_UNIT / 16):
                         break
                     w0 = _lib.pfa_ro_work(hs[0])
                     _lib.pfa_ro_lns(hs[0], x, left, int(RO_LNSR * RO_UNIT))
@@ -13036,6 +13162,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     dive's cost), "spent", "log", "lanes", "proven" (True when the tree was searched whole: the best optimal, or no
     partition exists; the run then ends early).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     from itertools import chain
     rows = [list(r) for r in rows]
     ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
@@ -13051,7 +13178,6 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     if c.shape != (n,) or (c < 0).any():
         raise ValueError("costs must give one non-negative int per column")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     m = len(rows)
     ri = np.repeat(np.arange(m, dtype=np.int64), ln)
     pairs = np.unique(cj * m + ri)   # by column, then row
@@ -14511,6 +14637,7 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     given, gets "spent", "log" ((work, rank or integer radius) at each fall), "walk" (steps, covers, bumps, fallback
     steps, work) and "optimal" (the radius is the lower bound).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     c = np.asarray(costs)
     if c.ndim != 2 or c.shape[0] < 1 or c.shape[1] < 1:
         raise ValueError("costs must be an n x m array, n > 0 and m > 0")
@@ -14523,7 +14650,6 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
         raise ValueError("num_steps must be at least 1")
     if not 0 <= int(seed) < 2**32:
         raise ValueError("seed must be in 0 .. 2^32 - 1")
-    t0 = time.process_time()
     if c.dtype.kind in "iu" and c.max() < 2**31:   # integers are their own ranks
         vals, R2 = None, np.ascontiguousarray(c, dtype=np.int32)
     else:
@@ -15007,6 +15133,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     capacities, every demand met, the cost recomputed. books, a dict when given, gets "spent", "log", "lanes" and "lp"
     (the bound, the start's cost, the facilities kept).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     f, s, d, c = (np.asarray(v) for v in (open_costs, capacities, demands, costs))
     if f.ndim != 1 or s.shape != f.shape or d.ndim != 1 or c.shape != (len(f), len(d)) or len(f) < 1 or len(d) < 1:
         raise ValueError("open_costs, capacities: n values; demands: m values; costs: n x m")
@@ -15018,7 +15145,6 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     if int(s.sum()) < int(d.sum()) or (single_source and int(d.max()) > int(s.max())):
         raise ValueError("no feasible assignment: the capacities cannot hold the demand")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     f, s, d = (np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d))
     c = np.ascontiguousarray(c, dtype=np.int64)
     f0, s0, c0, n0 = f, s, c, len(f)
@@ -15765,13 +15891,13 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     (the smaller count summed per label). Returns (size, f): f[u] the vertex of H for u, -1 when unmapped, checked.
     books, a dict when given, gets "spent", "log", "lanes", "walks" (steps, best, work per walk).
     """
+    t0 = time.process_time()   # the setup counts against cpu_limit
     n1, n2 = int(n1), int(n2)
     if n1 < 1 or n2 < 1:
         raise ValueError("n1 and n2 must be at least 1")
     if min(n1, n2) > 16000 or n1 * n2 > 2**25:
         raise ValueError("the graphs are too large: min(n1, n2) at most 16000 and n1 n2 at most 2^25")
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     A1, A2 = _mcs_adj(n1, edges1, "edges1"), _mcs_adj(n2, edges2, "edges2")
     if (labels1 is None) != (labels2 is None):
         raise ValueError("labels1 and labels2 come together")

@@ -188,6 +188,11 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
     return ended;
 }
 
+// A run cut inside a search: the search's best offered to the pool (a cut first search leaves the pool empty).
+void pfa_shop_relink_flush(ShopRelink *R) {
+    if (R->X) R->st[3] += shop_pool_offer_worst(R->P, R->N, R->n, R->m, R->pool, R->pcost, R->dm, R->best, R->X->best, R->work, &R->clock);
+}
+
 // The hand-over: a schedule (the loop's best, from another move) offered to the pool by the pool's own rule for a
 // newcomer. A restart in progress is not disturbed: it holds copies of its path's two members. Returns 1 when the pool
 // took it.
