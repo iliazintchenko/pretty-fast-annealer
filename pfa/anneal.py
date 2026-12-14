@@ -5208,7 +5208,8 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     for the trips, the unused ones beside the depot at no cost): each segment of the time-window machinery also
     carries the loads of its first and last trip and the excess of the trips it closes (concatenated in O(1)), read
     as time warp beside the duration's (a window [0, duration] at the depot), so every move, Split, the fold and the
-    iterated local search price both.
+    iterated local search price both. On long routes (route()'s rule) the search runs from the pool's best and, while
+    the pool holds no answer (a tight duration), from the infeasible pool's member of least penalised cost (_mt_search).
     num_steps is the budget in restarts; cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns per vehicle its trips, each a list of customer indices into points (1 .. n - 1); an idle vehicle has none.
     """
@@ -5236,7 +5237,10 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
                       trips=(n - 1, int(capacity)))
     problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=_end(cpu_limit, t0))
+    moves = _route_moves(problem, min(10, num_steps))
+    if problem.long:   # while no answer: the iterated local search from the infeasible pool's best, not restarts alone
+        moves = [_Move(_mt_search(problem, min(10, num_steps)))]
+    _drive((np.inf, None, 0), moves, num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no trips within the capacity and the duration were found in num_steps restarts")
     out = [[] for _ in range(m)]
@@ -5252,6 +5256,29 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
 
 
 MTVRP_RELOADS = 1.5   # reloads: this times the trips the total demand needs (at least one per vehicle)
+
+
+def _mt_search(problem, restarts):
+    """mtvrp()'s move on long routes: once the pool holds an answer the iterated local search from its best (route()'s);
+    before, restarts until the infeasible pool holds a member, then the search opened from the member of least penalised
+    cost (its first answer into the pool), so a tight duration is searched at the search's speed, not a restart's."""
+    n = problem.nc + problem.m
+    one = (np.zeros(n, dtype=np.int32), np.full(1, np.inf), np.ones(2, dtype=np.int32))   # cnt: a member that may leave
+
+    def step(energy, state, rng):   # (the kernel's count of falls in the energy's place, as _route_moves' long move)
+        if np.isfinite(problem.plen).any():
+            return problem.ils(ROUTE_ILS, rng), state, restarts
+        if not np.isfinite(problem.ilen).any():
+            return problem.loop(restarts, rng), state, restarts
+        if problem.ih is None:
+            b = int(np.argmin(problem.ilen + problem.st[0] * problem.iex + problem.st[3] * problem.itw))
+            one[0][:] = problem.ipool[b * n:(b + 1) * n]
+        one[1][0] = 1e300   # above any answer, so the first is taken
+        r = problem.ils(ROUTE_ILS, rng, start=one)
+        if one[1][0] < 1e300:
+            problem.pool[:n] = one[0]; problem.plen[0] = one[1][0]
+        return r, state, restarts
+    return step
 
 
 def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, num_steps: int = 1000,
@@ -6036,10 +6063,11 @@ class _Routes:
             self.pickups(False)
             _lib.pfa_route_deadline(0.0)
 
-    def ils(self, iters, rng, strict=False):
+    def ils(self, iters, rng, strict=False, start=None):
         """iters iterations of the iterated local search beside the pool (pfa_route_ils), its kernel state kept in C,
         reopened from the pool's best when another move has lowered it since the last call; strict: its history advances
-        only past a lower current cost."""
+        only past a lower current cost. start: (pool, plen, cnt) of one member read in place of the pool's (a search
+        opened from it), its first result within the constraints offered there."""
         if self.ih is not None and self.plen.min() < self.ils_low:
             self._k("pfa_route_ils_close")(self.ih); self.ih = None
         self.pickups(True)
@@ -6049,9 +6077,10 @@ class _Routes:
                                                                 ROUTE_SECOND, None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K, int(strict),
                                                                 int(self.cdep is not None)))
         ipar = self.par.copy(); ipar[0] = ROUTE_ILS_TARGET
+        P, pool, plen, cnt = (self.P, self.pool, self.plen, self.cnt) if start is None else (1,) + start
         _lib.pfa_route_deadline(self.cpu_end)
         try:
-            return self._k("pfa_route_ils")(self.ih, iters, int(rng.integers(1, 2**63)), self.P, self.pool, self.plen, self.cnt, ipar, self.st)
+            return self._k("pfa_route_ils")(self.ih, iters, int(rng.integers(1, 2**63)), P, pool, plen, cnt, ipar, self.st)
         finally:
             self.ils_low = float(self.plen.min())
             self.pickups(False)

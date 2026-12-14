@@ -692,6 +692,7 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
   `duration` in all. A vehicle's day is one of `route()`'s routes with reloads as cities at the depot inside it; each
   time-window segment also carries the loads of its first and last trip and the excess of the trips it closes, read
   as time warp beside the duration's, so every move, Split, the fold and the iterated local search price both.
+  While no trips fit the duration, that search starts from the infeasible pool's best, not from restarts alone.
 - `pfa.evrp(points, demands, capacity, stations, battery, consumption, num_steps, seed, cpu_limit)`: electric
   vehicle routes, each the customers and stations it visits in order: load within the capacity, the travel between
   two charges (the depot, a station) within the battery. `mtvrp()`'s machinery with charge as the trips' resource:
