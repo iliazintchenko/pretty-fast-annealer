@@ -50,7 +50,23 @@ typedef struct {
     int eh, fresh;                     // the current start's least depth; 1: the walk started from its own build
     double cpu_end;
     int late;
+    long cend;                         // a slice's end in counted work (common.c's cap; LONG_MAX outside a slice)
+    int capped;                        // a step refused at cend: the call unwinds, charging nothing more
 } Dp;
+
+// cost more counted work fits under cend; a refusal sets capped, and every check after it in the call fails
+static inline int dp_fits(Dp *D, long cost) {
+    if (D->capped) return 0;
+    if (cap_fits(D->work, cost, D->cend)) return 1;
+    D->capped = 1;
+    return 0;
+}
+
+static long dp_vol(const Dp *D, const int *v, int c) {   // the list entries of v[0 .. c)
+    long s = 0;
+    for (int i = 0; i < c; i++) s += D->off[v[i] + 1] - D->off[v[i]];
+    return s;
+}
 
 static int dp_late(Dp *D) {
     if (D->late) return 1;
@@ -63,12 +79,14 @@ static int dp_late(Dp *D) {
 // region's rebuild dropped)
 static int dp_past(Dp *D) { return D->cpu_end > 0 && cpu_now() >= D->cpu_end; }
 
-// BFS within the vertices stamped `in`, skipping x, from s: q gets the order, dist the levels; returns the count
+// BFS within the vertices stamped `in`, skipping x, from s: q gets the order, dist the levels; returns the count (cut
+// short when capped)
 static int dp_bfs(Dp *D, int s, int x) {
     int st = ++D->sst, a = 0, b = 0;
     D->seen[s] = st; D->dist[s] = 0; D->q[b++] = s;
     while (a < b) {
         int v = D->q[a++];
+        if (!dp_fits(D, D->off[v + 1] - D->off[v])) return b;
         for (int i = D->off[v]; i < D->off[v + 1]; i++) {
             int u = D->adj[i];
             if (D->in[u] != D->ist || D->seen[u] == st || u == x) continue;
@@ -81,13 +99,14 @@ static int dp_bfs(Dp *D, int s, int x) {
 
 // the least vertex separator between the vertices of side 0 and of side 2 in sd (a minimum cut on side 1, each vertex
 // split by an arc of 1, the cut nearest side 0); its vertices stamped in fsep; *a the low side's size. 0 when the CPU
-// deadline ends the cut first
+// deadline ends the cut first, or capped
 static int dp_flow(Dp *D, const int *v, int c, int *a) {
-    int nm = 0, M = 0, low = 0;
+    int nm = 0, M = 0, low = 0, ns = 0, nt = 0;
     for (int i = 0; i < c; i++) {
         int u = v[i], du = D->sd[u];
         if (du == 0) { low++; continue; }
         if (du == 2) continue;
+        if (!dp_fits(D, D->off[u + 1] - D->off[u])) return 0;
         D->mid[u] = nm++;
         int hs = 0, ht = 0;
         for (int j = D->off[u]; j < D->off[u + 1]; j++) {
@@ -96,10 +115,14 @@ static int dp_flow(Dp *D, const int *v, int c, int *a) {
             int dw = D->sd[w];
             if (dw == 0) hs = 1; else if (dw == 2) ht = 1; else M += 2;
         }
-        M += 2 * (1 + hs + ht);
+        M += 2 * (1 + hs + ht); ns += hs; nt += ht;
         D->work += D->off[u + 1] - D->off[u];
     }
     int N = 2 * nm + 2, s = 2 * nm, t = s + 1;
+    // Dinic's traversals: the flow f is at most the vertices beside either side; a phase augments at least once and
+    // reads at most 2M + N besides N per path, the last two searches M each
+    long f = ns < nt ? ns : nt;
+    if (!dp_fits(D, f * (2L * M + 2L * N) + 2L * M)) return 0;
     WFlow *F = &D->F;
     wflow_room(F, N, M);
     int *deg = F->lev, *fill = F->it;
@@ -222,18 +245,23 @@ static int dp_hubs(Dp *D, const int *v, int c, double *price) {
 // size over what they take off the largest remaining part: the best cut vertex, and per round (TD_ROUNDS, BFS levels
 // from a far vertex of a random start) the best level kept to its vertices with a neighbour in the next (levels within
 // the noise share drawn at random) and the least separator of a band about the middle by a minimum cut; past the CPU
-// deadline the best so far
+// deadline the best so far. Capped: returns c, the part unwound
 static int dp_separator(Dp *D, int *v, int c) {
     if (c <= 2) return c;
+    long vol = dp_vol(D, v, c);
+    if (!dp_fits(D, vol)) return c;   // the cut vertex's DFS reads each list once
     int h = -1, hl = dp_cut_vertex(D, v, c, &h);
     double best = dp_price(D, 1, hl, c);
     int bst = 0;   // the best candidate's stamp in sepm; 0 the cut vertex
     for (int round = 0; round < D->rounds; round++) {
         dp_bfs(D, v[rng_below(&D->rng, c)], -1);
+        if (D->capped) return c;
         int f = D->q[c - 1];
         dp_bfs(D, f, -1);
+        if (D->capped) return c;
         int md = D->dist[D->q[c - 1]];
         if (md < 2) break;
+        if (!dp_fits(D, vol)) return c;
         for (int d = 0; d <= md; d++) D->lc[d] = D->kc[d] = 0;
         for (int i = 0; i < c; i++) {
             int u = D->q[i], du = D->dist[u], up = 0;
@@ -278,6 +306,7 @@ static int dp_separator(Dp *D, int *v, int c) {
             if (hi - lo < 2) continue;
             for (int i = 0; i < c; i++) { int du = D->dist[v[i]]; D->sd[v[i]] = du <= lo ? 0 : du >= hi ? 2 : 1; }
             int fk = dp_flow(D, v, c, &fa), fb = c - fa - fk;
+            if (D->capped) return c;
             double fs = dp_price(D, fk, fa > fb ? fa : fb, c);
             if (fk >= 1 && fs < best) {
                 best = fs; bst = ++D->sepst;
@@ -286,7 +315,11 @@ static int dp_separator(Dp *D, int *v, int c) {
         }
     }
     double hp;
-    int hk = dp_past(D) ? 0 : dp_hubs(D, v, c, &hp);
+    int hk = 0;
+    if (!dp_past(D)) {
+        if (!dp_fits(D, 2 * vol)) return c;   // each list read at most twice
+        hk = dp_hubs(D, v, c, &hp);
+    }
     if (hk >= 1 && hp < best) {
         best = hp; bst = ++D->sepst;
         for (int i = 0; i < hk; i++) D->sepm[D->co[i]] = bst;
@@ -308,6 +341,7 @@ static int dp_dfs(Dp *D, int r, int p, int np) {
     while (sp) {
         int u = stk[sp - 1];
         if (it[u] == D->off[u + 1]) { sp--; continue; }
+        if (!dp_fits(D, 1)) return np;
         int w = D->adj[it[u]++];
         D->work++;
         if (D->in[w] != D->ist || D->seen[w] == st) continue;
@@ -317,12 +351,14 @@ static int dp_dfs(Dp *D, int r, int p, int np) {
 }
 
 // the least depth of the connected vertex set S (bits of the part's local indices): 1 + the least over its vertices v of
-// the deepest part of S - v; memo in ex, the vertex in ea
+// the deepest part of S - v; memo in ex, the vertex in ea (capped: 64, nothing memoised)
 static int dp_ex(Dp *D, uint32_t S) {
     if (D->ex[S]) return D->ex[S];
     int best = 64, arg = __builtin_ctz(S);
     if (S & (S - 1)) {
         for (uint32_t f = S; f; f &= f - 1) {
+            if (!dp_fits(D, 4)) return 64;
+            D->work += 4;   // v's count, taken before its parts' (nothing reads it between)
             int v = __builtin_ctz(f), worst = 0;
             uint32_t R = S & ~(1u << v);
             while (R && 1 + worst < best) {
@@ -330,9 +366,9 @@ static int dp_ex(Dp *D, uint32_t S) {
                 while (fr) { int u = __builtin_ctz(fr); fr &= fr - 1; uint32_t g = D->enb[u] & R & ~c; c |= g; fr |= g; }
                 R &= ~c;
                 int t = dp_ex(D, c);
+                if (D->capped) return 64;
                 if (t > worst) worst = t;
             }
-            D->work += 4;
             if (1 + worst < best) { best = 1 + worst; arg = v; }
         }
     } else best = 1;
@@ -346,6 +382,7 @@ static int dp_exact(Dp *D, const int *v, int c, int np) {
     for (int i = 0; i < c; i++) D->loc[v[i]] = i;
     for (int i = 0; i < c; i++) {
         uint32_t b = 0;
+        if (!dp_fits(D, D->off[v[i] + 1] - D->off[v[i]])) return np;
         for (int j = D->off[v[i]]; j < D->off[v[i] + 1]; j++) { int w = D->adj[j]; if (D->in[w] == D->ist) b |= 1u << D->loc[w]; }
         D->enb[i] = b;
         D->work += D->off[v[i] + 1] - D->off[v[i]];
@@ -361,6 +398,7 @@ static int dp_exact(Dp *D, const int *v, int c, int np) {
             while (fr) { int u = __builtin_ctz(fr); fr &= fr - 1; uint32_t g = D->enb[u] & S & ~cc; cc |= g; fr |= g; }
             S &= ~cc;
             dp_ex(D, cc);
+            if (D->capped) return np;
             int a = D->ea[cc], u = v[a];
             D->tpar[u] = pa; D->tpre[np++] = u;
             if (cc & ~(1u << a)) { stk[sp] = cc & ~(1u << a); spar[sp++] = u; }
@@ -371,7 +409,7 @@ static int dp_exact(Dp *D, const int *v, int c, int np) {
 
 // the rebuilt forest tpre[0 .. k) under p of depth pl <- the elimination tree of its reverse preorder (Liu's union-find:
 // each vertex's parent the first later one adjacent to its subtree), each parent then an ancestor in the old forest, so
-// no deeper: a separator vertex no part below needs leaves that part's path. Returns the deepest level
+// no deeper: a separator vertex no part below needs leaves that part's path. Returns the deepest level (capped: pl)
 static int dp_liu(Dp *D, int k, int p, int pl) {
     int *rk = D->rk, *uf = D->uf, *co = D->co, *ch = D->ch, *st = D->q, deepest = pl;
     for (int i = 0; i < k; i++) rk[D->tpre[i]] = k - 1 - i;   // the elimination order: leaves first
@@ -379,6 +417,7 @@ static int dp_liu(Dp *D, int k, int p, int pl) {
     co[k] = 0;
     for (int j = 0; j < k; j++) {   // in elimination order: the vertex of rank j
         int v = D->tpre[k - 1 - j];
+        if (!dp_fits(D, D->off[v + 1] - D->off[v])) return pl;
         D->tpar[v] = p;
         for (int a = D->off[v]; a < D->off[v + 1]; a++) {
             int u = D->adj[a];
@@ -388,6 +427,7 @@ static int dp_liu(Dp *D, int k, int p, int pl) {
         }
         D->work += D->off[v + 1] - D->off[v];
     }
+    if (!dp_fits(D, 3L * k)) return pl;
     int nr = 0;
     for (int i = 0; i < k; i++) { int v = D->tpre[i]; if (D->tpar[v] == p) nr++; else co[rk[D->tpar[v]] + 1]++; }
     for (int i = 0; i < k; i++) co[i + 1] += co[i];
@@ -460,7 +500,7 @@ static int dp_pieces(Dp *D, int *v, int c, int *core) {
 // preorder; returns its deepest level. A connected part's pendant pieces are built after the rest, so the elimination
 // tree hangs each under its cut vertex rather than putting the cut vertex above the rest. A part that would start
 // below level lim, or past the CPU deadline when lim < n (a region's), stops the build, which returns lim + 1 (the
-// elimination tree could still be shallower)
+// elimination tree could still be shallower); so does a step refused at the slice's end (capped)
 static int dp_build(Dp *D, const int *set, int k, int p, int pl, int lim) {
     int *buf = D->buf, *job = D->job, nj = 0, np = 0;
     memcpy(buf, set, sizeof(int) * k);
@@ -468,6 +508,7 @@ static int dp_build(Dp *D, const int *set, int k, int p, int pl, int lim) {
     for (int i = 0; i < k; i++) D->in2[set[i]] = D->ist2;
     job[0] = 0; job[1] = k; job[2] = p; job[3] = pl; job[4] = 0; nj = 1;
     while (nj) {
+        if (D->capped) return lim + 1;
         nj--;
         int s = job[5 * nj], c = job[5 * nj + 1], jp = job[5 * nj + 2], jl = job[5 * nj + 3], conn = job[5 * nj + 4];
         int *v = buf + s;
@@ -480,6 +521,7 @@ static int dp_build(Dp *D, const int *set, int k, int p, int pl, int lim) {
                 int u = v[i];
                 if (D->seen[u] >= st0 && D->seen[u] <= D->sst) continue;
                 int b = dp_bfs(D, u, -1);
+                if (D->capped) return lim + 1;
                 memcpy(tmp + t, D->q, sizeof(int) * b);
                 job[5 * nj] = s + t; job[5 * nj + 1] = b; job[5 * nj + 2] = jp; job[5 * nj + 3] = jl; job[5 * nj + 4] = 1; nj++;
                 t += b;
@@ -491,6 +533,7 @@ static int dp_build(Dp *D, const int *set, int k, int p, int pl, int lim) {
         if (c <= D->exact) { D->tpar[v[0]] = jp; np = dp_exact(D, v, c, np); continue; }
         if (lim < D->n && dp_past(D)) return lim + 1;   // a region's rebuild past the CPU deadline is dropped
         if (dp_late(D)) { np = dp_dfs(D, v[0], jp, np); continue; }
+        if (D->piece && !dp_fits(D, dp_vol(D, v, c))) return lim + 1;   // the pieces' DFS reads each list once
         int core, pn = D->piece ? dp_pieces(D, v, c, &core) : 0;
         if (pn) {   // the pieces' jobs below the rest's, so they come off after the rest's whole build
             for (int j = 0, at = s + core; j < pn; j++) {
@@ -502,6 +545,7 @@ static int dp_build(Dp *D, const int *set, int k, int p, int pl, int lim) {
             continue;
         }
         int m = dp_separator(D, v, c), last = jp;
+        if (D->capped) return lim + 1;
         for (int i = 0; i < m; i++) {
             int u = v[i];
             D->tpar[u] = last; D->tsz[u] = c - i; D->tlev[u] = jl + 1 + i;
@@ -613,6 +657,7 @@ static Dp *dp_open(int n, const int *off, const int *adj, uint64_t seed, int rou
     D->ch = malloc(sizeof(int) * n); D->in2 = calloc(n, sizeof(int)); D->loc = malloc(sizeof(int) * n);
     D->exact = exact < 0 ? 0 : exact > 20 ? 20 : exact;
     D->ex = malloc((size_t)1 << D->exact); D->ea = malloc((size_t)1 << D->exact);
+    D->cend = LONG_MAX;
     return D;
 }
 
@@ -625,6 +670,7 @@ static void dp_start(Dp *D) {
     rng_shuffle(&D->rng, all, n);
     D->piece = 1;
     dp_build(D, all, n, -1, 0, n);
+    if (D->capped) return;   // the forest as it was
     memset(D->cnt, 0, sizeof(int) * (n + 2));
     for (int i = 0; i < n; i++) {
         int u = D->tpre[i];
@@ -684,6 +730,7 @@ long pfa_tdp_best(void *h, int *out) {
 // T0's path and M joins the top, so the path through T0 shortens by |P2| - |M|. Spliced back when no deeper
 static void dp_hall(Dp *D, int x) {
     int *path = D->kc, L = D->lev[x];
+    if (!dp_fits(D, L)) return;
     for (int u = x, i = L - 1; i >= 0; i--, u = D->par[u]) path[i] = u;
     D->work += L;
     if (L < 2) return;
@@ -696,6 +743,7 @@ static void dp_hall(Dp *D, int x) {
     int st = ++D->ist, nr = 0, ne = 0;
     for (int j = 0; j < k; j++) {   // P's edges into T0, T0's ends numbered as met
         int u = P[j];
+        if (!dp_fits(D, D->off[u + 1] - D->off[u])) return;
         lofs[j] = ne;
         if (ne + D->off[u + 1] - D->off[u] > D->hcap) { D->hcap = 2 * (ne + D->off[u + 1] - D->off[u]); D->ha = realloc(D->ha, sizeof(int) * D->hcap); }
         for (int e = D->off[u]; e < D->off[u + 1]; e++) {
@@ -712,7 +760,8 @@ static void dp_hall(Dp *D, int x) {
         mL[j] = -1;
         for (int e = lofs[j]; e < lofs[j + 1]; e++) if (mR[D->ha[e]] < 0) { mL[j] = D->ha[e]; mR[D->ha[e]] = j; break; }
     }
-    for (int found = 1; found; ) {
+    for (int found = 1; found; ) {   // a round reads each edge at most once
+        if (!dp_fits(D, ne)) return;
         int vs = ++D->sst;
         found = 0;
         for (int j = 0; j < k; j++) {
@@ -749,6 +798,7 @@ static void dp_hall(Dp *D, int x) {
     }
     for (int j = 0; j < k; j++) D->sepm[P[j]] = rl[j] ? s2 : s1;
     int b = P[0], p0 = D->pos[b], K = D->sz[b], m = 0;
+    if (!dp_fits(D, 2L * K)) return;
     D->ist2++;
     for (int i = 0; i < K; i++) D->in2[D->pre[p0 + i]] = D->ist2;
     for (int i = 0; i < K; i++) if (D->sepm[D->pre[p0 + i]] == sM) D->tpre[m++] = D->pre[p0 + i];
@@ -757,27 +807,42 @@ static void dp_hall(Dp *D, int x) {
     for (int i = 0; i < K; i++) { int u = D->pre[p0 + i], s = D->sepm[u]; if (s != sM && s != s1 && s != s2) D->tpre[m++] = u; }
     D->work += 2 * K;
     int p = D->par[b], d = dp_liu(D, K, p, p >= 0 ? D->lev[p] : 0);
+    if (D->capped) return;
     if (d <= D->h) { dp_splice(D, p0, K); D->accepted++; dp_check(D); }
 }
 
 // moves until `left` more counted work, the depth at the lower bound or the budget: a Hall move while the Hall moves
 // have spent at most half the walk's work, else a region move. A walk from its own build whose depth has not fallen for
-// twice the work its last fall and its build took starts again from a fresh first build; returns the best depth
+// twice the work its last fall and its build took starts again from a fresh first build; returns the best depth. No
+// step past the run's end (common.c's cap): a move that would pass it is dropped and the slice returns
 long pfa_tdp_slice(void *h, long left) {
     Dp *D = h;
     int n = D->n;
-    long until = D->work + (left > 0 ? left : 1);
+    long until = D->work + (left > 0 ? left : 1), wk0 = D->work;
+    D->cend = cap_open(D->work); D->capped = 0;
     while (D->work < until && D->bh > D->lb && !dp_late(D)) {
         if (D->h < D->eh) { D->eh = D->h; D->ewf = D->work; }
-        if (D->fresh && D->work - D->ewf > 2 * (D->ewf - D->ew0 + D->eb)) { dp_start(D); dp_check(D); continue; }
+        if (D->fresh && D->work - D->ewf > 2 * (D->ewf - D->ew0 + D->eb)) {
+            dp_start(D);
+            if (D->capped) break;
+            dp_check(D);
+            continue;
+        }
         if (D->dirty) {
+            if (!dp_fits(D, n)) break;
             D->nd = 0;
             for (int v = 0; v < n; v++) if (D->lev[v] == D->h) D->deep[D->nd++] = v;
             D->dirty = 0; D->work += n;
         }
         int x = D->deep[rng_below(&D->rng, D->nd)];
         D->kicks++;
-        if (2 * D->hwork <= D->work) { long w0 = D->work; dp_hall(D, x); D->hwork += D->work - w0; continue; }
+        if (2 * D->hwork <= D->work) {
+            long w0 = D->work;
+            dp_hall(D, x);
+            D->hwork += D->work - w0;
+            if (D->capped) break;
+            continue;
+        }
         double R = D->rmin * exp(rng_unit(&D->rng) * log((double)n / D->rmin + 1.0));   // log-uniform in [rmin, n]
         int a = x;
         while (D->par[a] >= 0 && D->sz[D->par[a]] <= R) a = D->par[a];
@@ -785,12 +850,15 @@ long pfa_tdp_slice(void *h, long left) {
         int p = D->par[a], pl = p >= 0 ? D->lev[p] : 0, p0 = D->pos[a], k = D->sz[a];
         D->piece = k > TDP_BIGREGION || rng_below(&D->rng, 2);
         int d = dp_build(D, D->pre + p0, k, p, pl, D->h);
+        if (D->capped) break;
         if (d <= D->h) {
             dp_splice(D, p0, k);
             D->accepted++;
             dp_check(D);
         }
     }
+    cap_close(D->work - wk0);
+    D->cend = LONG_MAX; D->capped = 0;
     return D->bh;
 }
 

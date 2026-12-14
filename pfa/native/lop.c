@@ -1,7 +1,8 @@
 // The linear ordering problem as a cost to minimise: the weight a[j][i] of every pair with i before j (the feedback
 // arcs of the order). The best position of an item in a partial sequence in O(k) by a running sum (Schiavinotto and
 // Stuetzle's insertion): at the front, x costs the sum of a[j][x]; moving it past j changes that by a[x][j] - a[j][x].
-// perm.c's insertion kernel (descent, kick, fold) on top. pfa_lop_*().
+// perm.c's insertion kernel (descent, kick, fold) on top; each pricing checks its work against the walk's end
+// (perm_fits) first. pfa_lop_*().
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"
@@ -23,6 +24,7 @@ static int lop_pos(Perm *P, const int *seq, int k, int x, long base, long *val) 
     const int *dx = L->D + x * n, *ax = L->AT + x * n;
     long c0 = 0, c = 0, bc = 0;
     int bp = 0;
+    if (!perm_fits(P, 2L * k + 1)) return 0;
     for (int j = 0; j < k; j++) {
         int y = seq[j];
         c0 += ax[y];
@@ -40,6 +42,7 @@ static long lop_out(Perm *P, const int *seq, int k, int at, long base) {
     int x = seq[at];
     const int *dx = L->D + x * n, *ax = L->AT + x * n;
     long c = 0;
+    if (!perm_fits(P, k)) return base;
     for (int j = 0; j < at; j++) c += ax[seq[j]] + dx[seq[j]];
     for (int j = at + 1; j < k; j++) c += ax[seq[j]];
     P->work += k;
@@ -53,6 +56,7 @@ static long lop_move(Perm *P, const int *seq, int at, int *to) {
     const int *dx = L->D + (long)seq[at] * n;
     long c = 0, bc = 0;
     int bq = at;
+    if (!perm_fits(P, n)) return 0;
     for (int q = at + 1; q < n; q++) { c += dx[seq[q]]; if (c < bc) { bc = c; bq = q; } }
     c = 0;
     for (int q = at - 1; q >= 0; q--) { c -= dx[seq[q]]; if (c < bc) { bc = c; bq = q; } }
@@ -66,6 +70,7 @@ static long lop_swap(Perm *P, const int *seq, int i, int j) {
     Lop *L = (Lop *)P;
     long n = P->n, c = 0;
     const int *dx = L->D + seq[i] * n, *dy = L->D + seq[j] * n;
+    if (!perm_fits(P, j - i)) return 0;
     for (int q = i + 1; q < j; q++) c += dx[seq[q]] - dy[seq[q]];
     P->work += j - i;
     return c + dx[seq[j]];
@@ -74,6 +79,7 @@ static long lop_swap(Perm *P, const int *seq, int i, int j) {
 static long lop_cost(Perm *P, const int *seq, int k) {
     Lop *L = (Lop *)P;
     long n = P->n, c = 0;
+    if (!perm_fits(P, (long)k * k / 2 + 1)) return 0;
     for (int i = 0; i < k; i++) {
         const int *ai = L->AT + seq[i] * n;
         for (int j = i + 1; j < k; j++) c += ai[seq[j]];
@@ -118,13 +124,14 @@ static void lop_offer(Lop *L, const int *x, long s) {
     memcpy(L->pool + (long)k * n, x, sizeof(int) * n); L->pc[k] = s;
 }
 
-// the pool filled with random orders descended, up to np, the deadline, or np descents in a row that each ended on a
-// member
+// the pool filled with random orders descended, up to np, the deadline, np descents in a row that each ended on a
+// member, or a step refused at the walk's end (that order dropped)
 static void lop_fill(Lop *L) {
     Perm *P = &L->P;
-    for (int miss = 0; L->held < L->np && miss < L->np && !perm_late(P);) {
+    for (int miss = 0; L->held < L->np && miss < L->np && !perm_late(P) && !P->capped;) {
         int k = L->held;
         long s = lop_fresh(L, P->tmp);
+        if (P->capped) return;
         lop_offer(L, P->tmp, s);
         miss = L->held > k ? 0 : miss + 1;
     }
@@ -132,14 +139,15 @@ static void lop_fill(Lop *L) {
 
 // one generation of MA-LOP's memetic algorithm on the pool: nc children of two distinct members by the order-based
 // crossover, each descended; the np lowest distinct of members and children kept; after 30 generations with the same
-// mean, all but the lowest replaced by random orders descended. The walk takes the pool's lowest when below its own.
+// mean, all but the lowest replaced by random orders descended. The walk takes the pool's lowest when below its own. A
+// child cut by a step refused at the walk's end is dropped.
 static void lop_gen(Lop *L) {
     Perm *P = &L->P;
     int n = P->n;
     lop_fill(L);
     if (L->held < 2) return;
     int c = 0;
-    for (; c < L->nc && !perm_late(P); c++) {
+    for (; c < L->nc && !perm_late(P) && perm_fits(P, 2L * n); c++) {
         int j = rng_below(&P->rng, L->held), k;
         do k = rng_below(&P->rng, L->held); while (k == j);
         int *kid = L->kid + (long)c * n;
@@ -147,6 +155,7 @@ static void lop_gen(Lop *L) {
         long s = lop_cost(P, kid, n);
         if (P->dl) memset(P->dl, 0, n);
         perm_descend(P, kid, &s);
+        if (P->capped) break;
         L->kc[c] = s;
     }
     for (int i = 0; i < c; i++) lop_offer(L, L->kid + (long)i * n, L->kc[i]);
@@ -163,7 +172,7 @@ static long lop_gens(Lop *L, long left) {
     Perm *P = &L->P;
     long until = P->work + (left > 0 ? left : 1);
     lop_offer(L, P->best, P->bc);
-    while (P->work < until && !perm_late(P)) lop_gen(L);
+    while (P->work < until && !perm_late(P) && !P->capped) lop_gen(L);
     return P->bc;
 }
 
@@ -230,9 +239,14 @@ long pfa_lop_best(void *h, int *out) {
     return P->bc;
 }
 
+// kicks (with the pool: its generations) until `left` more counted work, no step past the run's end (common.c's cap);
+// the best cost
 long pfa_lop_slice(void *h, long left) {
     Lop *L = h;
-    return L->np ? lop_gens(L, left) : perm_slice(&L->P, left);
+    perm_open(&L->P);
+    long b = L->np ? lop_gens(L, left) : perm_slice(&L->P, left);
+    perm_shut(&L->P);
+    return b;
 }
 
 // the pool's size set to np >= 2 orders before its first generation (a walk without a pool unchanged)
@@ -244,13 +258,23 @@ void pfa_lop_pool(void *h, int np) {
     L->pc = realloc(L->pc, sizeof(long) * np);
 }
 
-// the pool's generations with x (cost s) offered first; the best cost
+// the pool's generations with x (cost s) offered first, no step past the run's end; the best cost
 long pfa_lop_gens(void *h, const int *x, long s, long left) {
     Lop *L = h;
+    perm_open(&L->P);
     lop_offer(L, x, s);
-    return lop_gens(L, left);
+    long b = lop_gens(L, left);
+    perm_shut(&L->P);
+    return b;
 }
 
-int pfa_lop_fold(void *h, const int *other) { return perm_fold(&((Lop *)h)->P, other); }
+// the fold of the walk's order with other, no step past the run's end; the items taken out (0: nothing done)
+int pfa_lop_fold(void *h, const int *other) {
+    Perm *P = &((Lop *)h)->P;
+    perm_open(P);
+    int r = perm_fold(P, other);
+    perm_shut(P);
+    return r;
+}
 
 int pfa_lop_take(void *h, const int *x, long s) { return perm_take(&((Lop *)h)->P, x, s); }

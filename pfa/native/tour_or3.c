@@ -31,6 +31,9 @@ static inline void seg_swap(int n, int *t, int *pos, int *buf, int i, int len1, 
     for (int q = 0; q < len1; q++) { int z = buf[q], p = i + len2 + q; if (p >= n) p -= n; t[p] = z; if (pos) pos[z] = p; }
 }
 
+static long seg_end = LONG_MAX;   // pfa_tour_or3's end of *work (common.c's cap): seg_descend stops before passing it
+static int seg_over;              // set when it stopped there
+
 // The move: tour ... a a' .. b b' .. c c' ... becomes ... a b' .. c a' .. b c' ..., edges (a, b'), (c, a'), (b, c') for
 // (a, a'), (b, b'), (c, c'). From each a: b' among a's out-candidates, c among a''s in-candidates, in the order a < b < c
 // from a. First improvement, a queue of active cities. F: NULL on a tour; on a path (its first and last city fixed), the
@@ -58,6 +61,7 @@ static double seg_descend(int n, const double *C, int K, const int *out, const i
             if (rb1 < 2 || (F && pos[b1] > n - 2)) continue;
             const int b = t[pos[b1] == 0 ? n - 1 : pos[b1] - 1];
             const double g2 = g1 + C[(long)b * n + b1];
+            if (!cap_fits(*work, 1, seg_end)) { seg_over = 1; return total; }
             (*work)++;
             if (!offsets) {   // the tour does not change until a move ends a's scan
                 for (int k2 = 0; k2 < K; k2++) {
@@ -77,6 +81,7 @@ static double seg_descend(int n, const double *C, int K, const int *out, const i
                 if (isnan(cc[k2])) { ca[k2] = C[(long)c * n + a1]; cc[k2] = C[(long)c * n + c1]; }
                 const double d = ca[k2] + C[(long)b * n + c1] - cc[k2] - g2;
                 if (d < -1e-9 && (!F || sop_feasible(F, t, pos, pa + 1, rb1 - 1, rc - rb1 + 1))) {
+                    if (!cap_fits(*work, rc, seg_end)) { seg_over = 1; return total; }
                     seg_swap(n, t, pos, buf, pa + 1, rb1 - 1, rc - rb1 + 1);   // a' .. b and b' .. c swapped
                     *work += rc;
                     total += d;
@@ -121,12 +126,15 @@ static inline int seg_oropt(int m, const double *C, int nc, int *t, int *pos, in
 
 // kicks iterations of: the best tour (t_io, the city at each position; L its length on C) cut at three random places and
 // its four segments reconnected A C B D (the double bridge), descended, kept when not longer. out, in: n x K cities by
-// C[i, j] ascending (out) and C[j, i] ascending (in). work: chains of the descent plus cities moved, added to.
+// C[i, j] ascending (out) and C[j, i] ascending (in). work: chains of the descent plus cities moved, added to. unit:
+// the work of one of the run's counts: no pair is tried nor city moved past the run's end (common.c's cap, in units).
 double pfa_tour_or3(int n, const double *C, int K, const int *out, const int *in, int *t_io, double L, int kicks,
-                    uint64_t seed, long *work) {
+                    uint64_t seed, long *work, long unit) {
     int *t = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n), *queue = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
     unsigned char *active = malloc(n);
     uint64_t rng = seed | 1;
+    long cap = cap_open(0);
+    seg_end = cap < LONG_MAX / unit ? *work + cap * unit + unit - 1 : LONG_MAX; seg_over = 0;   // work // unit <= cap
     if (kicks == 0) {   // a descent of the given tour
         for (int i = 0; i < n; i++) pos[t_io[i]] = i;
         L += seg_descend(n, C, K, out, in, NULL, t_io, pos, queue, active, buf, work);
@@ -147,7 +155,9 @@ double pfa_tour_or3(int n, const double *C, int K, const int *out, const int *in
         for (int i = 0; i < n; i++) { pos[t[i]] = i; Lt += C[(long)t[i] * n + t[i + 1 == n ? 0 : i + 1]]; }
         Lt += seg_descend(n, C, K, out, in, NULL, t, pos, queue, active, buf, work);
         if (Lt <= L + 1e-9) { L = Lt; memcpy(t_io, t, sizeof(int) * n); }
+        if (seg_over) break;
     }
+    seg_end = LONG_MAX;
     free(t); free(pos); free(queue); free(buf); free(active);
     return L;
 }

@@ -6,7 +6,9 @@
 // free; the result is kept when not worse, else undone from a log. The region move: a window of W consecutive items
 // is a dense linear ordering of its own (arcs to the rest keep their direction), run by lop.c's kernel from the
 // window's order and spliced back into the same keys when lower. A deadline in process CPU seconds (0: none) ends
-// the descents, kicks and region moves once past. pfa_fas_*().
+// the descents, kicks and region moves once past. A kernel call makes no step past the run's end (common.c's cap): each
+// pricing, move, save and undo is checked first (fa_fits), the region's lop kernel runs under the same end; refused,
+// the call returns with the order and its cost whole. pfa_fas_*().
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"   // and lop.c before it (pfa.c)
@@ -25,8 +27,18 @@ typedef struct {
     uint64_t rng;
     long work, kicks, accepted, regions, region_falls;
     double end; int tick;          // the deadline, and calls since its last read
+    long wend, w0; int capped;     // the count a call's steps may reach (LONG_MAX: none), the work at its start; a step
+                                   // refused at wend (nothing more counted in the call)
     Lop L; int *Dm, *ATm, *win, *loc, *mark, stamp; long *wkey;
 } Fas;
+
+// whether `most` more counted work fits under the call's end; a refusal marks the walk capped, after which nothing fits
+static inline int fa_fits(Fas *F, long most) {
+    if (F->capped) return 0;
+    if (cap_fits(F->work, most, F->wend)) return 1;
+    F->capped = 1;
+    return 0;
+}
 
 static void fa_spread(Fas *F) {   // every key respaced
     long k = 0;
@@ -45,6 +57,13 @@ static void fa_link(Fas *F, int x, int p) {   // x after p (p < 0: the head), ke
     F->pv[x] = p; F->nx[x] = s;
     if (p >= 0) F->nx[p] = x; else F->head = x;
     if (s >= 0) F->pv[s] = x; else F->tail = x;
+}
+
+static int fa_spreads(const Fas *F, int x, int p) {   // whether fa_move(x, p) respaces every key
+    int s = p >= 0 ? F->nx[p] : F->head;
+    if (s == x) s = F->nx[x];
+    long lo = p >= 0 ? F->key[p] : 0, hi = s >= 0 ? F->key[s] : lo + 2 * F->gap;
+    return !(hi - lo >= 2 && hi < (1L << 62));
 }
 
 static void fa_move(Fas *F, int x, int p) {   // x moved after p, logged when a kick runs
@@ -102,14 +121,18 @@ static int fa_late(Fas *F, int every) {   // past the deadline, read on every `e
     return F->end > 0 && !(++F->tick & (every - 1)) && cpu_now() >= F->end;
 }
 
-static void fa_descend(Fas *F) {   // the queue's items moved to their best positions until none gains or the deadline
+// the queue's items moved to their best positions until none gains, the deadline, or a step refused at the call's end
+static void fa_descend(Fas *F) {
     while (F->qn) {
         if (fa_late(F, 1024)) return;
-        int x = F->q[F->qh]; F->qh = (F->qh + 1) % F->n; F->qn--; F->inq[x] = 0;
+        int x = F->q[F->qh];
+        if (!F->held[x] && !fa_fits(F, F->off[x + 1] - F->off[x] + 1)) return;
+        F->qh = (F->qh + 1) % F->n; F->qn--; F->inq[x] = 0;
         if (F->held[x]) continue;
         int p;
         long g = fa_price(F, x, &p);
         if (g < 0) {
+            if (fa_spreads(F, x, p) && !fa_fits(F, F->n)) return;
             fa_move(F, x, p); F->cc += g;
             for (int e = F->off[x]; e < F->off[x + 1]; e++) fa_push(F, F->adj[e]);
         }
@@ -180,7 +203,7 @@ static void fa_msort(int *a, int *t, int n, const long *sum) {
 void *pfa_fas_new(int n, const int *off, const int *adj, const int *wd, uint64_t seed, int d, double Tp, int W,
                   int shuffle, double end) {
     Fas *F = calloc(1, sizeof(Fas));
-    F->n = n; F->off = off; F->adj = adj; F->wd = wd; F->d = d; F->W = W < n ? W : n; F->end = end;
+    F->n = n; F->off = off; F->adj = adj; F->wd = wd; F->d = d; F->W = W < n ? W : n; F->end = end; F->wend = LONG_MAX;
     F->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&F->rng);
     F->gap = (1L << 61) / (n + 2);
@@ -251,20 +274,25 @@ long pfa_fas_best(void *h, int *out) {
     return F->bc;
 }
 
+// a kernel call's start and end: its end from what is left of the run's budget, its work taken off what is left
+static void fa_open(Fas *F) { F->w0 = F->work; F->wend = cap_open(F->work); F->capped = 0; }
+static void fa_shut(Fas *F) { cap_close(F->work - F->w0); F->wend = LONG_MAX; F->capped = 0; }
+
 // kicks (1 .. d drawn items each put after a drawn item or first, held through the descent that follows, then
 // free for a second descent; an import: the flywire-mfas ILS's kick), kept when not worse, else undone; until `left`
-// more counted work. Returns the best cost
-long pfa_fas_slice(void *h, long left) {
-    Fas *F = h;
+// more counted work or a step refused at the call's end (the kick then kept as it stands: its order and cost whole).
+// Returns the best cost
+static long fa_slice(Fas *F, long left) {
     long until = F->work + (left > 0 ? left : 1);
     int kk[64];
-    while (F->work < until && !fa_late(F, 64)) {
+    while (F->work < until && !fa_late(F, 64) && !F->capped) {
         long c0 = F->cc;
         F->nu = 0; F->logging = 1; F->spread = 0;
         int K = 1 + rng_below(&F->rng, F->d < 64 ? F->d : 64), nk = 0;
         for (int r = 0; r < K; r++) {
             int x = rng_below(&F->rng, F->n), p = rng_below(&F->rng, F->n + 1) - 1;
             if (p == x || p == F->pv[x] || F->held[x]) continue;
+            if (!fa_fits(F, F->off[x + 1] - F->off[x] + (fa_spreads(F, x, p) ? F->n : 0))) break;
             F->cc += fa_delta(F, x, p); fa_move(F, x, p);
             F->held[x] = 1; kk[nk++] = x;
             for (int e = F->off[x]; e < F->off[x + 1]; e++) fa_push(F, F->adj[e]);
@@ -275,8 +303,8 @@ long pfa_fas_slice(void *h, long left) {
         F->logging = 0; F->kicks++;
         if (F->cc <= c0) {
             F->accepted++;
-            if (F->cc < F->bc) fa_save(F);
-        } else {   // undone from the log, newest first
+            if (F->cc < F->bc && fa_fits(F, F->n)) fa_save(F);
+        } else if (fa_fits(F, F->nu + (F->spread ? F->n : 0))) {   // undone from the log, newest first
             for (int u = F->nu - 1; u >= 0; u--) {
                 fa_unlink(F, F->ux[u]); fa_link(F, F->ux[u], F->up[u]); F->key[F->ux[u]] = F->uk[u];
             }
@@ -288,21 +316,33 @@ long pfa_fas_slice(void *h, long left) {
     return F->bc;
 }
 
-// region moves until `left` more counted work: a window of W consecutive items from a drawn one, its arcs as a dense
-// linear ordering run by lop.c's descent and kicks (budget `reps` W^2), spliced back when lower, then the descent
-long pfa_fas_region(void *h, long left, double reps) {
+// kicks until `left` more counted work, no step past the run's end; the best cost
+long pfa_fas_slice(void *h, long left) {
     Fas *F = h;
+    fa_open(F);
+    long b = fa_slice(F, left);
+    fa_shut(F);
+    return b;
+}
+
+// region moves until `left` more counted work: a window of W consecutive items from a drawn one, its arcs as a dense
+// linear ordering run by lop.c's descent and kicks (budget `reps` W^2), spliced back when lower, then the descent. The
+// window's lop kernel runs under what is left of the call's end; refused, the window's best so far is still spliced
+// back when lower
+static long fa_region(Fas *F, long left, double reps) {
     long until = F->work + (left > 0 ? left : 1);
-    if (!F->Dm) return pfa_fas_slice(h, left);
     Perm *P = &F->L.P;
     int w = F->W;
-    while (F->work < until && !fa_late(F, 1)) {
+    while (F->work < until && !fa_late(F, 1) && !F->capped) {
         int s = rng_below(&F->rng, F->n), k = 0;
         for (int x = s; x >= 0 && k < w; x = F->nx[x]) F->win[k++] = x;
         if (k < w) {   // the tail reached: the window extended to the left
             memmove(F->win + (w - k), F->win, sizeof(int) * k);
             for (int x = F->pv[s], t = w - k - 1; t >= 0; x = F->pv[x], t--) F->win[t] = x;
         }
+        long fill = 0;
+        for (int i = 0; i < w; i++) fill += F->off[F->win[i] + 1] - F->off[F->win[i]];
+        if (!fa_fits(F, fill + (long)w * w / 4)) break;
         F->stamp++;
         for (int i = 0; i < w; i++) {
             F->mark[F->win[i]] = F->stamp; F->loc[F->win[i]] = i; F->wkey[i] = F->key[F->win[i]];
@@ -320,14 +360,20 @@ long pfa_fas_region(void *h, long left, double reps) {
         }
         for (int i = 0; i < w; i++) P->cur[i] = i;
         long w0 = P->work;
+        P->capped = 0;   // the window's steps end where the call's would, w^2 / 4 kept for the window's tables
+        P->end = F->wend == LONG_MAX ? LONG_MAX : w0 + (F->wend - F->work) - (long)w * w / 4;
         P->cc = lop_cost(P, P->cur, w);
         long c0 = P->cc;
-        perm_descend(P, P->cur, &P->cc);
-        P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * w);
-        perm_slice(P, (long)(reps * w * w));
+        int priced = !P->capped;
+        if (priced) {
+            perm_descend(P, P->cur, &P->cc);
+            P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * w);
+            perm_slice(P, (long)(reps * w * w));
+        }
         F->work += P->work - w0 + (long)w * w / 4;
         F->regions++;
-        if (P->bc < c0) {   // the window's items in the best order, into the window's keys
+        if (P->capped) F->capped = 1;
+        if (priced && P->bc < c0) {   // the window's items in the best order, into the window's keys
             int before = F->pv[F->win[0]];
             for (int i = 0; i < w; i++) fa_unlink(F, F->win[i]);
             for (int i = 0; i < w; i++) {
@@ -338,10 +384,19 @@ long pfa_fas_region(void *h, long left, double reps) {
             F->region_falls++;
             for (int i = 0; i < w; i++) fa_push(F, F->win[i]);
             fa_descend(F);
-            if (F->cc < F->bc) fa_save(F);
+            if (F->cc < F->bc && fa_fits(F, F->n)) fa_save(F);
         }
     }
     return F->bc;
+}
+
+// region moves (kicks without a window) until `left` more counted work, no step past the run's end; the best cost
+long pfa_fas_region(void *h, long left, double reps) {
+    Fas *F = h;
+    fa_open(F);
+    long b = F->Dm ? fa_region(F, left, reps) : fa_slice(F, left);
+    fa_shut(F);
+    return b;
 }
 
 // the walk <- order x (cost s) when s is below the walk's current cost; returns whether taken

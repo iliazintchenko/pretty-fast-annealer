@@ -17,7 +17,8 @@
 // its start rebuilds by a sweep (GUTHM's sweeping greedy, an import), each one more precise, kept unless above the
 // best. Every slice is a sweep with fewer than TWIN_SWEEPN vertices left after the twins, and with fewer than
 // TWIN_SWEEPM and a first width under TWIN_SWEEPW unless the first sweep is above the best. Twins (equal open or
-// closed neighbourhoods) are contracted first. pfa_twin_*().
+// closed neighbourhoods) are contracted first. A slice makes no step past the run's end (common.c's cap): a pass that
+// would pass it is dropped and the slice returns. pfa_twin_*().
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
@@ -78,7 +79,17 @@ typedef struct {
                                       // its least width; the sweeps run
     int so;                           // sweeps only: 1, 2 until the first sweep, 0 not
     int keep;                         // the first pass keeps its draws where they save little (the run's first walk)
+    long end;                         // a slice's end in counted work (common.c's cap; LONG_MAX outside a slice)
+    int capped;                       // a step refused at end: the call unwinds, charging nothing more
 } Twn;
+
+// cost more counted work fits under end; a refusal sets capped, and every check after it in the call fails
+static inline int twn_fits(Twn *T, long cost) {
+    if (T->capped) return 0;
+    if (cap_fits(T->work, cost, T->end)) return 1;
+    T->capped = 1;
+    return 0;
+}
 
 static inline uint64_t twn_key(int a, int b) {
     return a < b ? ((uint64_t)a << 32) | (uint32_t)b : ((uint64_t)b << 32) | (uint32_t)a;
@@ -167,8 +178,10 @@ static void twn_reset(Twn *T) {
     T->work += n + T->off[n];
 }
 
-// v contracted into u: v's list read, then u's black list (its black edges to vertices not beside v turn red)
+// v contracted into u: v's list read, then u's black list (its black edges to vertices not beside v turn red); none
+// when capped
 static void twn_contract(Twn *T, int u, int v) {
+    if (!twn_fits(T, 2L * T->len[v] + T->blen[u])) return;   // v's list read twice, u's black list once
     int S = (T->st += 2), c = twn_del(T, u, v);
     if (c) { T->dg[u]--; T->dg[v]--; }
     if (c == 2) { twn_rd(T, u, -1); twn_rd(T, v, -1); }
@@ -218,7 +231,8 @@ static inline int twn_cg(Twn *T, int k, int a, int x) {
     return twn_get(T, a, x);
 }
 
-static void twn_cache(Twn *T, int a) {   // a's colours cached (valid until the next contraction)
+static void twn_cache(Twn *T, int a) {   // a's colours cached (valid until the next contraction); none when capped
+    if (!twn_fits(T, T->len[a])) return;
     int la = twn_live(T, a), st = ++T->kstamp;
     const int *na = TWN_NB(T, a);
     for (int i = 0; i < la; i++) { int x = na[i]; T->kst[x] = st; T->kc[x] = (uint8_t)twn_get(T, a, x); }
@@ -228,9 +242,10 @@ static void twn_cache(Twn *T, int a) {   // a's colours cached (valid until the 
 // the weighted excess the contraction of u and v adds, the merged red degree and the largest red degree it leaves on
 // a vertex it touches; the list read is the shorter one's. Cut (M = lim + 1) once that degree must pass lim: each
 // entry left to read takes at most one off the merged degree; with lim INT_MAX (inlined: folded away) no cut and no
-// colour cache
+// colour cache. Capped: INFINITY
 static inline __attribute__((always_inline)) double twn_price(Twn *T, int u, int v, int *R, int *M, int lim) {
     if (T->dg[v] > T->dg[u]) { int t = u; u = v; v = t; }
+    if (!twn_fits(T, 2L * T->len[v] + T->blen[u])) { *R = 0; *M = INT_MAX; return INFINITY; }
     int k = lim < INT_MAX;
     int S = (T->st += 2), lv = twn_live(T, v), r = 0, common = 0, a = twn_cg(T, k, u, v) != 0, mx = 0;
     double d = 0;
@@ -355,7 +370,7 @@ static int twn_cand(Twn *T, int u, int c) {
     return v;
 }
 
-static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable vertex is left
+static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable vertex is left, or capped
     int bu = -1, bv = -1, bR = 0, bD = 0;
     double bs = INFINITY;
     for (int s = 0; s < T->S && T->np > 0; s++) {
@@ -368,6 +383,7 @@ static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable 
             if (v < 0) continue;
             if (bu >= 0 && abs(T->dg[v] - T->dg[u]) - 2 > bR) continue;   // the merged red degree is at least this
             double sc = twn_price(T, u, v, &R, &M, INT_MAX);
+            if (T->capped) return 0;
             int D = R - T->rd[u] - T->rd[v] + (twn_get(T, u, v) == 2);   // the change in red edges
             if (sc < bs || (sc == bs && D < bD)) { bs = sc; bR = R; bD = D; bu = u; bv = v; }
         }
@@ -376,13 +392,13 @@ static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable 
     if (T->dg[bv] > T->dg[bu]) { int t = bu; bu = bv; bv = t; }
     if (T->ctime) { double t = cpu_now(); twn_contract(T, bu, bv); T->csum += cpu_now() - t; T->ccn++; }
     else twn_contract(T, bu, bv);
-    return 1;
+    return !T->capped;
 }
 
 // the greedy's steps unpriced, to end a pass that may not be cut by the deadline: a drawn vertex (the lower degree of
-// two draws) contracted with its first partner (a near twin, else a neighbour)
+// two draws) contracted with its first partner (a near twin, else a neighbour); stops when capped
 static void twn_rush(Twn *T) {
-    while (T->np > 0) {
+    while (T->np > 0 && !T->capped) {
         int u = T->pv[rng_below(&T->rng, T->np)], u2 = T->pv[rng_below(&T->rng, T->np)];
         if (T->dg[u2] < T->dg[u]) u = u2;
         if (T->dg[u] == 0) { twn_out(T, u); T->iso[T->ni++] = u; continue; }
@@ -394,14 +410,17 @@ static void twn_rush(Twn *T) {
 }
 
 // up to K live vertices sharing the most neighbours with u, counted over up to 32 of u's neighbours and up to 256
-// entries of each one's list, from drawn offsets (GUTHM's candidates, an import); returns how many
+// entries of each one's list, from drawn offsets (GUTHM's candidates, an import); returns how many (cut short when
+// capped)
 static int twn_common(Twn *T, int u, int K, int *out) {
+    if (!twn_fits(T, T->len[u])) return 0;
     int st = ++T->cst, lu = twn_live(T, u), k = 0, cnt[TWIN_KN];
     const int *nu = TWN_NB(T, u);
     int nx = lu < 32 ? lu : 32, o = lu > 32 ? rng_below(&T->rng, lu) : 0;
     for (int i = 0; i < nx; i++) {
         int x = nu[(o + i) % lu], lx = T->len[x], ny = lx < 256 ? lx : 256;
         int ox = lx > 256 ? rng_below(&T->rng, lx) : 0;
+        if (!twn_fits(T, ny)) return k;
         const int *a = TWN_NB(T, x);
         for (int j = 0; j < ny; j++) {
             int y = a[(ox + j) % lx], p = -1;
@@ -433,7 +452,8 @@ static int twn_icmp(const void *a, const void *b) { return *(const int *)a - *(c
 // with the best of its partners (its TWIN_KN by common neighbours and its C) by the least largest red degree the
 // contraction leaves on a vertex it touches, then the fewest red edges added, when that degree is at most a
 // threshold; a round that contracts fewer than q = np / (log2 np * (1 + it)) sets the threshold to the q-th least
-// degree it met. 0 when cut by the deadline (read every TWIN_TICK vertices)
+// degree it met. 0 when cut by the deadline (read every TWIN_TICK vertices), or capped (a round's own count, taken at
+// its end, is kept out of the room its steps may use)
 static int twn_sweep(Twn *T, int it, int cut) {
     int th = 0, *L = T->sw, *sc = T->sw + T->n, *rm = T->sw + 2L * T->n, round = 0;
     memset(rm, 0, sizeof(int) * T->n);
@@ -443,35 +463,48 @@ static int twn_sweep(Twn *T, int it, int cut) {
         int q = (int)(m / ((lg > 1 ? lg : 1) * (1 + it)));
         if (q < 1) q = 1;
         round++;
+        if (!twn_fits(T, m)) return 0;
+        T->end -= m;
         memcpy(L, T->pv, sizeof(int) * m);
         rng_shuffle(&T->rng, L, m);
         for (int i = 0; i < m && T->np > 1; i++) {
-            if (cut && i % TWIN_TICK == TWIN_TICK - 1 && twn_late(T)) return 0;
+            if (cut && i % TWIN_TICK == TWIN_TICK - 1 && twn_late(T)) { T->end += m; return 0; }
             int u = L[i], bv = -1, bM = INT_MAX, bD = 0;
             if (!T->alive[u] || T->pi[u] < 0 || (T->n > 10000 && rm[u] == round)) continue;
             if (T->dg[u] == 0) { twn_out(T, u); T->iso[T->ni++] = u; continue; }
             int cand[TWIN_KN], nk = twn_common(T, u, TWIN_KN, cand);
+            if (T->capped) break;
             twn_cache(T, u);
+            if (T->capped) break;
             for (int c = 0; c < T->C + nk; c++) {
                 int v = c < nk ? cand[c] : twn_cand(T, u, c - nk), R, M;
                 if (v == -2) break;
                 if (v < 0) continue;
                 twn_price(T, u, v, &R, &M, bM);
+                if (T->capped) break;
                 int D = R - T->rd[u] - T->rd[v] + (twn_cg(T, 1, u, v) == 2);
                 if (M < bM || (M == bM && D < bD)) { bM = M; bD = D; bv = v; }
             }
             T->cv = -1;
+            if (T->capped) break;
             if (bv < 0) continue;
             sc[ns++] = bM; rm[u] = rm[bv] = round;
             if (bM <= th) {
                 int a = u, b = bv;
                 if (T->dg[b] > T->dg[a]) { a = bv; b = u; }
-                twn_contract(T, a, b); done++;
+                twn_contract(T, a, b);
+                if (T->capped) break;
+                done++;
             }
         }
+        T->end += m;
+        if (T->capped) { T->cv = -1; return 0; }
         T->work += m;
         if (!ns) break;
-        if (done < q) { qsort(sc, ns, sizeof(int), twn_icmp); th = sc[(q < ns ? q : ns) - 1]; T->work += ns; }
+        if (done < q) {
+            if (!twn_fits(T, ns)) return 0;
+            qsort(sc, ns, sizeof(int), twn_icmp); th = sc[(q < ns ? q : ns) - 1]; T->work += ns;
+        }
     }
     return 1;
 }
@@ -521,7 +554,8 @@ static void twn_drop(Twn *T, int s) {   // saved states past step s dropped (the
 // the state now (a step of cur's prefix) saved; when every slot is taken, the state of least spacing in log steps
 // back from cur's first step over the target gives way (kicks step back log-uniform), the new one included
 static void twn_snap(Twn *T) {
-    if (T->nsn < T->msn) { twn_save(T, &T->sn[T->nsn++]); return; }
+    long sc = T->n + T->off[T->n];   // a save's count (none when capped)
+    if (T->nsn < T->msn) { if (twn_fits(T, sc)) twn_save(T, &T->sn[T->nsn++]); return; }
     double p = (T->curp < 0 ? T->n - 1 : T->curp) + 1.0, lo = INFINITY;
     int e = -1;
     for (int i = 1; i <= T->nsn; i++) {   // i == nsn: the new state
@@ -531,7 +565,7 @@ static void twn_snap(Twn *T) {
         double g = log(p - q) - log(p - c);
         if (g < lo) { lo = g; e = i; }
     }
-    if (e < T->nsn) twn_save(T, &T->sn[e]);
+    if (e < T->nsn && twn_fits(T, sc)) twn_save(T, &T->sn[e]);
 }
 
 // a pass: src's steps [0, s) (from the latest saved state at or before s), len greedy steps, src's later steps
@@ -539,24 +573,29 @@ static void twn_snap(Twn *T) {
 // TWIN_TICK steps; cut: whether it may be; if not, the last greedy's draws per step are sized every TWIN_PACE steps or
 // TWIN_PACE_CPU seconds, at most S, to end it by TWIN_PASS, a step's CPU read as F + D x draws from the windows at S
 // and at fewer draws, averaged over TWIN_SMOOTH; with none at fewer, F 0; every TWIN_TICK-th contraction timed, for
-// twn_replay and TWIN_RUSH), 2 once its cost passes cap
+// twn_replay and TWIN_RUSH), 2 once its cost passes cap; 0 also when capped (the pass dropped)
 static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, long cap) {
     int b = -1;
     for (int i = 0; i < T->nsn; i++)   // sn[0], the input, holds for any src; the rest for cur
         if (T->sn[i].step <= s && (i == 0 || src == T->cur) && (b < 0 || T->sn[i].step > T->sn[b].step)) b = i;
+    if (!twn_fits(T, T->n + T->off[T->n])) return 0;   // a reset's or a load's count
     if (b < 0) twn_reset(T); else twn_load(T, &T->sn[b], src);
     for (int i = T->ns; i < s; i++) {
         twn_contract(T, src[2 * i], src[2 * i + 1]);
+        if (T->capped) return 0;
         if (i % TWIN_TICK == TWIN_TICK - 1 && cut && twn_late(T)) return 0;
     }
     if (src == T->cur && s < ns && T->msn > 1 && s > T->sn[b].step) twn_snap(T);
+    if (T->capped) return 0;
     for (int i = 0; i < len && twn_greedy(T); i++) {
         if (T->cost > cap) return 2;
         if (i % TWIN_TICK == TWIN_TICK - 1 && cut && twn_late(T)) return 0;
     }
+    if (T->capped) return 0;
     for (int i = s + len; i < ns; i++) {
         int a = twn_find(T, src[2 * i]), b = twn_find(T, src[2 * i + 1]);
         if (a != b) twn_contract(T, a, b);
+        if (T->capped) return 0;
         if (T->cost > cap) return 2;
         if (i % TWIN_TICK == TWIN_TICK - 1 && cut && twn_late(T)) return 0;
     }
@@ -590,9 +629,13 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
         tw = now; iw = i;
     }
     T->ctime = 0; T->S = S;
+    if (T->capped) return 0;
     int j = 0;
     for (int i = 0; i < T->ni; i++) if (T->alive[T->iso[i]]) T->iso[j++] = T->iso[i];
-    for (T->ni = j; j > 1; j--) twn_contract(T, T->iso[j - 2], T->iso[j - 1]);
+    for (T->ni = j; j > 1; j--) {
+        twn_contract(T, T->iso[j - 2], T->iso[j - 1]);
+        if (T->capped) return 0;
+    }
     return T->cost > cap ? 2 : 1;
 }
 
@@ -605,11 +648,14 @@ static void twn_keep(Twn *T) {   // cur <- the pass; a new best when its width i
     }
 }
 
-static void twn_retarget(Twn *T) {   // the target one below the best; cur re-read at it (its CPU in rp, with a deadline)
+// the target one below the best; cur re-read at it (its CPU in rp, with a deadline). Capped: the target as it was, cur
+// read at it (twn_keep)
+static void twn_retarget(Twn *T) {
     double t = T->cpu_end > 0 ? cpu_now() : 0;
+    int k0 = T->k;
     T->k = T->bw - 1;
     twn_drop(T, 0);
-    twn_pass(T, T->cur, T->n - 1, T->n - 1, 0, 0, LONG_MAX);
+    if (!twn_pass(T, T->cur, T->n - 1, T->n - 1, 0, 0, LONG_MAX)) { T->k = k0; return; }   // uncut: 0 only when capped
     T->curc = T->cost; T->curp = T->first;
     if (T->cpu_end > 0) T->rp = cpu_now() - t;
 }
@@ -662,6 +708,7 @@ static Twn *twn_alloc(int n, const int *off, const int *adj) {
     T->cn = calloc(n, sizeof(int)); T->cs = calloc(n, sizeof(int)); T->ct = calloc(n, sizeof(int));
     T->kst = calloc(n, sizeof(int)); T->kc = malloc(n); T->cv = -1;
     T->seq = malloc(sizeof(int) * 2 * n); T->cur = malloc(sizeof(int) * 2 * n); T->best = malloc(sizeof(int) * 2 * n);
+    T->end = LONG_MAX;
     return T;
 }
 
@@ -723,11 +770,13 @@ long pfa_twin_best(void *h, int *out) {
 }
 
 // kicks until `left` more counted work, width 0 or the deadline; returns the best width. The acceptance's draw comes
-// first, so a pass stops once its cost passes the most it could be accepted at (a new best costs 0)
+// first, so a pass stops once its cost passes the most it could be accepted at (a new best costs 0). No step past the
+// run's end (common.c's cap): a pass that would pass it is dropped and the slice returns
 long pfa_twin_slice(void *h, long left) {
     Twn *T = h;
     int n = T->n, N = n - 1;
-    long until = T->work + (left > 0 ? left : 1);
+    long until = T->work + (left > 0 ? left : 1), wk0 = T->work;
+    T->end = cap_open(T->work); T->capped = 0;
     while (T->work < until && T->bw > 0 && !twn_late(T)) {
         if (T->so || T->work - T->ewf > T->ewf - T->ew0 + T->eb) {   // a sweep from the twins
             long w0 = T->work;
@@ -735,7 +784,7 @@ long pfa_twin_slice(void *h, long left) {
             T->sweep = T->sit; T->sit = 2 * T->sit + 1;
             int rc = twn_pass(T, T->cur, T->ntwin, T->ntwin, 0, 1, LONG_MAX);
             T->sweep = -1;
-            if (!rc) { T->aborted++; break; }
+            if (!rc) { T->aborted += !T->capped; break; }
             if (T->so == 2) T->so = T->width <= T->bw;
             if (T->width < T->bw) { twn_keep(T); twn_retarget(T); T->ew = T->bw; }
             else if (T->width == T->bw) {   // a sweep above the best is dropped
@@ -743,6 +792,7 @@ long pfa_twin_slice(void *h, long left) {
                 T->curc = T->cost; T->curp = T->first; T->ew = T->width;
             }
             T->ew0 = T->ewf = T->work; T->eb = T->work - w0;
+            if (T->capped) break;
             continue;
         }
         int p = T->curp < 0 ? N : T->curp, lo = T->ntwin;
@@ -753,15 +803,17 @@ long pfa_twin_slice(void *h, long left) {
         double thr = T->curc - log(rng_unit(&T->rng)) * T->Tp * (T->curc + 1.0);   // accepted below thr
         long cap = thr > 4e18 ? LONG_MAX : (long)ceil(thr) - 1;
         int rc = twn_pass(T, T->cur, N, s, len, 1, cap < T->curc ? T->curc : cap);
-        if (!rc) { T->aborted++; break; }
+        if (!rc) { T->aborted += !T->capped; break; }
         T->kicks++;
         if (rc == 2) continue;
         if (T->width < T->ew) { T->ew = T->width; T->ewf = T->work; }
-        if (T->width < T->bw) { twn_keep(T); T->accepted++; twn_retarget(T); continue; }
+        if (T->width < T->bw) { twn_keep(T); T->accepted++; twn_retarget(T); if (T->capped) break; continue; }
         memcpy(T->cur, T->seq, sizeof(int) * 2 * T->ns);
         T->curc = T->cost; T->curp = T->first; T->accepted++;
         twn_drop(T, s);
     }
+    cap_close(T->work - wk0);
+    T->end = LONG_MAX; T->capped = 0;
     return T->bw;
 }
 

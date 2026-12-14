@@ -112,16 +112,17 @@ assert checked(f, c, cost, x) == opt, f"gs250a-1: {cost} against the optimum {op
 print(f"gs250a-1 (UflLib, proven optimum {opt}): reached at 200,000,000 counted work, seed 1; {len(books['walks'])} lanes, "
       f"{len(books['log'])} falls")
 
-# num_steps alone ends at the budget, past it by less than one step's work (a flip: n scanned, m cities with up to three
-# list walks of n each; with the swap: n x n pairs, the lists and two flips)
+# num_steps alone ends at the budget, short of it by less than one step's work, past it only by the first state's (a
+# step: a flip, n scanned, m cities with up to three list walks of n each; with the swap: n x n pairs, the lists and
+# two flips)
 step = 2 * n + n * n + 2 * m + 6 * n * m if anneal.UFLP_SWAP else n + 4 * n * m
 # seed 3: a run that falls at least twice by 30,000,000
 for budget in (1, 50_000, 30_000_000):
     b = books = {}
     cost, x = pfa.locate(f, c, num_steps=budget, seed=3, books=b)
     checked(f, c, cost, x)
-    assert budget <= b["spent"] < budget + step, (budget, b["spent"])
-    print(f"num_steps {budget:,} alone: spent {b['spent']:,} (past the budget by {b['spent'] - budget:,}, under one step's bound "
+    assert budget - step < b["spent"] <= max(budget, b["log"][0][0]), (budget, b["spent"])
+    print(f"num_steps {budget:,} alone: spent {b['spent']:,} (short of the budget by {budget - b['spent']:,} (< 0: the first state), under one step's bound "
           f"{step:,}), cost {cost}")
 # target: the run without one, ended at the slice where the best reaches it; None or an unreached target changes nothing
 full = cost, x, books["spent"], books["log"]
@@ -163,8 +164,9 @@ for budget in (1, 50_000, 3_000_000):
     b = {}
     cost, x = pfa.locate(f, c, num_steps=budget, seed=2, books=b)
     checked(f, c, cost, x)
-    assert budget <= b["spent"] < budget + n + 4 * n * m, (budget, b["spent"])
-    assert all(w["evals"] == n * w["steps"] for w in b["walks"]), "a swap was scanned with the swap off"
+    assert budget - n - 4 * n * m < b["spent"] <= max(budget, b["log"][0][0]), (budget, b["spent"])
+    # n evaluations a step (and a last step's scan whose move the budget's end refused)
+    assert all(n * w["steps"] <= w["evals"] <= n * (w["steps"] + 1) and w["evals"] % n == 0 for w in b["walks"]), "a swap was scanned with the swap off"
     print(f"the swap off, num_steps {budget:,}: spent {b['spent']:,} (under the flip step's bound {n + 4 * n * m:,}), "
           f"{sum(w['steps'] for w in b['walks']):,} steps of n evaluations each, cost {cost}")
 anneal.UFLP_SWAP = 1
@@ -218,7 +220,8 @@ for label, f_, c_, want in (("one facility, one city", [5], [[7]], 12),
         b = {}
         cost, x = pfa.locate(np.array(f_), np.array(c_), num_steps=budget, seed=1, books=b)
         assert checked(np.array(f_), np.array(c_), cost, x) == want, (label, budget, cost)
-        assert budget <= b["spent"], (label, budget)
+        k, l = np.shape(c_)   # within one step's bound of the budget (above), never past it
+        assert budget - (2 * k + k * k + 2 * l + 6 * k * l) < b["spent"] <= max(budget, b["log"][0][0]), (label, budget, b["spent"])
         print(f"{label}, num_steps {budget:,}: cost {cost}, {len(b['lanes'])} lanes, {b['kicks']} kicks")
 
 # the sparse swap scan (UFLP_SPARSE): from the same loaded open set, one step reaches the same cost as the scan of every

@@ -635,7 +635,10 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
 // (wregion_step), and a queued vertex is a root only when at most one of its neighbours is in I or it outweighs them
 // (the free, one-tight and star roots of HILS's swaps; the others are dropped, their counts kept as I changes).
 // queue 2: the queue opens with every vertex in random order (a first descent before the first kick).
-// Resumable as the exchange; its state is a cover (the complement of I).
+// Resumable as the exchange; its state is a cover (the complement of I). A slice or hand-over makes no step whose work
+// would pass the run's end (common.c's cap): a region's solve is priced in full (its traversals, then the apply)
+// before anything of it is counted or applied, a kick's undo and force at their most, each root popped; a refused step
+// leaves I as it was and the slice returns.
 typedef struct {
     int V, *off, *nbr, kmin, kmax, alt;
     const int64_t *vw;
@@ -646,7 +649,15 @@ typedef struct {
     int kick, kicked, *jv, nj, jcap; char *jold; int64_t before;   // the kick: the journal since it, the weight before it
     int *nin; int64_t *win;          // with the kick: each vertex's neighbours in I, their count and weight
     WFlow F;
+    long end; int capped;            // the call's end (cap_open; LONG_MAX outside a slice); refused
 } WReg;
+
+// Whether `cost` more work fits under the call's end; once it does not, nothing more does in this call.
+static inline int wreg_fits(WReg *G, uint64_t cost) {
+    if (!G->capped && !cap_fits((long)G->work, (long)cost, G->end)) G->capped = 1;
+    return !G->capped;
+}
+static inline uint64_t wreg_deg(const WReg *G, int v) { return (uint64_t)(G->off[v + 1] - G->off[v]); }
 
 static void wreg_note(WReg *G, int v) {
     if (G->nj == G->jcap) { G->jcap = 2 * G->jcap + 64; G->jv = realloc(G->jv, G->jcap * sizeof(int)); G->jold = realloc(G->jold, G->jcap); }
@@ -681,7 +692,7 @@ static void wreg_push(WReg *G, int v) { if (!G->indq[v]) { G->indq[v] = 1; G->dq
 void *pfa_wregion_open(int V, int E, const int *eu, const int *ev, const int64_t *vw, const int *cover, uint64_t seed, int kmin, int kmax,
                        int alt, int queue, int kick) {
     WReg *G = calloc(1, sizeof *G);
-    G->alt = alt; G->kick = kick;
+    G->alt = alt; G->kick = kick; G->end = LONG_MAX;
     if (queue) { G->dq = malloc((V + 1) * sizeof(int)); G->indq = calloc(V + 1, 1); }
     if (queue && kick) { G->nin = malloc((V + 1) * sizeof(int)); G->win = malloc((V + 1) * sizeof(int64_t)); }
     G->V = V; G->vw = vw; G->kmin = kmin; G->kmax = kmax; G->rng = (seed << 1) | 1;
@@ -741,6 +752,12 @@ static void wregion_enum(WReg *G, int n, uint64_t trav) {
         int64_t g = sw[m] + cw[full ^ m] - old;
         if (g > bg) { bg = g; bs = m; }
     }
+    uint64_t flip = 0;   // the apply's recounts (wreg_in)
+    if (bs && G->nin) {
+        for (int t = 0; t < n; t++) { int x = G->R[t]; if (G->in[x] && (G->loc[x] & bs)) flip += wreg_deg(G, x) * MEM_LINE; }
+        for (int i = 0; i < o; i++) if (bs >> i & 1) flip += wreg_deg(G, G->q[i]) * MEM_LINE;
+    }
+    if (!wreg_fits(G, trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)n * 8 * MEM_LINE + ((uint64_t)o << o) * MEM_SEQ + flip)) return;
     if (bs) {
         for (int t = 0; t < n; t++) { int x = G->R[t]; if (G->in[x] && (G->loc[x] & bs)) wreg_set(G, x, 0, 1); }
         for (int i = 0; i < o; i++) if (bs >> i & 1) wreg_set(G, G->q[i], 1, 1);
@@ -755,8 +772,12 @@ static void wregion_enum(WReg *G, int n, uint64_t trav) {
 // neighbours and its own queued.
 static void wregion_step(WReg *G) {
     if (!G->kick || !G->dq || G->ndq > 0) { wregion_solve(G); return; }
+    if (!wreg_fits(G, G->stale ? (uint64_t)G->V * MEM_SEQ : 0)) return;
     wreg_write(G);
     if (G->kicked && G->cur < G->before) {
+        uint64_t undo = (uint64_t)G->nj * 2 * MEM_LINE;
+        if (G->nin) for (int t = 0; t < G->nj; t++) undo += wreg_deg(G, G->jv[t]) * MEM_LINE;
+        if (!wreg_fits(G, undo)) return;
         for (int t = G->nj - 1; t >= 0; t--) wreg_in(G, G->jv[t], G->jold[t]);
         G->cur = G->before; G->work += (uint64_t)G->nj * 2 * MEM_LINE;
     }
@@ -764,6 +785,9 @@ static void wregion_step(WReg *G) {
     int r = -1;
     for (int t = 0; t < WREG_DRAWS && r < 0; t++) { int v = rng_below(&G->rng, G->V); if (!G->in[v]) r = v; }
     if (r < 0) return;
+    uint64_t force = wreg_deg(G, r) * (MEM_SEQ + 3 * MEM_LINE);   // r's recount and pushes; each neighbour in I out
+    for (int i = G->off[r]; i < G->off[r + 1]; i++) if (G->in[G->nbr[i]]) force += wreg_deg(G, G->nbr[i]) * (MEM_SEQ + 2 * MEM_LINE);
+    if (!wreg_fits(G, force)) return;
     wreg_note(G, r); wreg_in(G, r, 1); G->cur += G->vw[r];
     for (int i = G->off[r]; i < G->off[r + 1]; i++) {
         int y = G->nbr[i];
@@ -781,6 +805,7 @@ static void wregion_step(WReg *G) {
 static void wregion_solve(WReg *G) {
     int k = G->kmin + rng_below(&G->rng, G->kmax - G->kmin + 1), cap = 1 << k, r = -1;
     while (G->dq && G->ndq > 0 && r < 0) {
+        if (!wreg_fits(G, MEM_LINE)) return;
         int v = G->dq[--G->ndq]; G->indq[v] = 0; G->work += MEM_LINE;
         if (!G->in[v] && (!G->nin || G->nin[v] <= 1 || G->win[v] < G->vw[v])) r = v;
     }
@@ -842,6 +867,9 @@ static void wregion_solve(WReg *G) {
     trav += wflow_mwis(&G->F, m, G->lside, G->lw, G->loff, G->ladj, G->lin);
     int64_t nw = 0;
     for (int i = 0; i < m; i++) nw += G->lin[i] ? G->vw[G->q[i]] : 0;
+    uint64_t flip = 0;   // the apply's recounts (wreg_in)
+    if (nw >= old && G->nin) for (int i = 0; i < m; i++) if (G->in[G->q[i]] != G->lin[i]) flip += wreg_deg(G, G->q[i]) * MEM_LINE;
+    if (!wreg_fits(G, trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)n * 8 * MEM_LINE + flip)) return;
     if (nw >= old) {   // never lighter: R's set replaced by the free part's
         for (int i = 0; i < m; i++)   // R outside the free part holds no vertex of I
             if (G->in[G->q[i]] != G->lin[i]) wreg_set(G, G->q[i], G->lin[i], nw > old);
@@ -852,14 +880,17 @@ static void wregion_solve(WReg *G) {
     G->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)n * 8 * MEM_LINE;
 }
 
-// Steps until `work` more units are counted (one at least); returns the best cover's weight (total - best set's).
+// Steps until `work` more units are counted (one at least, unless it does not fit under the run's end, common.c's cap);
+// returns the best cover's weight (total - best set's).
 int64_t pfa_wregion_slice(void *h, uint64_t work) {
     WReg *G = h;
     uint64_t w0 = G->work;
+    G->end = cap_open((long)w0); G->capped = 0;
     do {
         wregion_step(G);
         if (G->cur > G->best) { G->best = G->cur; G->stale = 1; }   // written when a kick leaves it or when read
-    } while (G->work - w0 < work);
+    } while (G->work - w0 < work && !G->capped);
+    cap_close((long)(G->work - w0)); G->end = LONG_MAX; G->capped = 0;
     return G->tot - G->best;
 }
 
@@ -869,15 +900,21 @@ void pfa_wregion_best(void *h, int *cover) {
     memcpy(cover, G->best_out, G->V * sizeof(int));
 }
 
-// The hand-over: a lighter cover replaces the state. Declined (0) when not lighter than the best.
+// The hand-over: a lighter cover replaces the state. Declined (0) when not lighter than the best, or when its count or
+// its recount would pass the run's end (common.c's cap).
 int pfa_wregion_take(void *h, const int *cover) {
     WReg *G = h; int64_t s = 0;
+    const uint64_t w0 = G->work;
+    const long end = cap_open((long)w0);
+    if (!cap_fits((long)w0, (long)((uint64_t)G->V * MEM_SEQ), end)) return 0;
     for (int v = 0; v < G->V; v++) s += cover[v] ? 0 : G->vw[v];
     G->work += (uint64_t)G->V * MEM_SEQ;
-    if (s <= G->best) return 0;
+    const uint64_t recount = G->nin ? (uint64_t)G->V * MEM_SEQ + (uint64_t)G->off[G->V] * MEM_LINE : 0;
+    if (s <= G->best || !cap_fits((long)G->work, (long)recount, end)) { cap_close((long)(G->work - w0)); return 0; }
     for (int v = 0; v < G->V; v++) { G->in[v] = !cover[v]; G->best_out[v] = cover[v] != 0; }
     wreg_count(G);
     G->cur = G->best = s; G->kicked = 0; G->nj = 0; G->stale = 0;   // the journal belongs to the state replaced
+    cap_close((long)(G->work - w0));
     return 1;
 }
 

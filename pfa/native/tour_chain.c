@@ -312,9 +312,10 @@ void pfa_tour_deadline(double t) { tour_cpu_end = t; }
 // neighbourhood. x, y: coordinates; nn: n x K candidates; pi: the ascent's penalties; tour_io: the city at each
 // position, in and out; chains: the number of chains run, added to; ref: a tour (the city at each position) none of
 // whose edges a chain starts by removing, or NULL. Ends early at the deadline (pfa_tour_deadline, read every TOUR_TICK
-// cities taken from the queue). Returns the length.
-double pfa_tour_descent(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const double *pi,
-                        int *tour_io, int depth, long *chains, const int *ref) {
+// cities taken from the queue). With capped, no chain past the run's end (common.c's cap, in chains). Returns the length.
+static double tour_descent(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const double *pi,
+                           int *tour_io, int depth, long *chains, const int *ref, int capped) {
+    long c0 = *chains, end = capped ? cap_open(c0) : LONG_MAX;
     Tour T = tour_new(n, K, round_mode, x, y, nn, tour_io, pi);
     int *queue = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
     int *touched = malloc(sizeof(int) * 2 * KOPT_MAXK * CHAIN_MAX), ntouched;
@@ -332,6 +333,7 @@ double pfa_tour_descent(int n, const double *x, const double *y, int round_mode,
         const int t1 = queue[head]; head = head + 1 == n ? 0 : head + 1; count--; active[t1] = 0;
         for (int i = 0; i < 2 && !active[t1]; i++) {
             if (rn && (rn[2 * t1] == T.nb[2 * t1 + i] || rn[2 * t1 + 1] == T.nb[2 * t1 + i])) continue;
+            if (capped && !cap_fits(*chains, 1, end)) { count = 0; break; }
             (*chains)++;
             if (kopt_chain(&T, t1, T.nb[2 * t1 + i], depth, C, buf, touched, &ntouched) < 0.0) {
                 touched[ntouched++] = t1;
@@ -344,7 +346,16 @@ double pfa_tour_descent(int n, const double *x, const double *y, int round_mode,
     }
     double L = T.L;
     tour_free(&T); free(queue); free(buf); free(touched); free(active); free(C); free(rn);
+    if (capped) cap_close(*chains - c0);
     return L;
+}
+double pfa_tour_descent(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const double *pi,
+                        int *tour_io, int depth, long *chains, const int *ref) {
+    return tour_descent(n, x, y, round_mode, K, nn, pi, tour_io, depth, chains, ref, 0);
+}
+double pfa_tour_descent_capped(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const double *pi,
+                               int *tour_io, int depth, long *chains, const int *ref) {
+    return tour_descent(n, x, y, round_mode, K, nn, pi, tour_io, depth, chains, ref, 1);
 }
 
 

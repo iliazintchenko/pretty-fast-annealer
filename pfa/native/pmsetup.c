@@ -13,7 +13,8 @@
 // through three machines finds nothing; a split that gained nothing is remembered by the two machines' job sets,
 // weights and the target and not tried again. Without setups each machine's overflow is weighted: a kick's descent
 // that ends over the target raises the weights of the machines over it (a breakout from the overflow's plateaus), all
-// back to 1 at each new best.
+// back to 1 at each new best. Each unit of counted work is checked against the walk's end (perm_fits) before it is made;
+// a refused step returns at once, nothing applied, and perm.c unwinds.
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"
@@ -49,6 +50,7 @@ static inline long pms_set(const Pms *M, int i, int a, int b) {
 // the loads of seq[0 .. k) into M->L, each position's machine into M->mach
 static void pms_loads(Pms *M, const int *seq, int k) {
     int nj = M->nj, i = 0, prev = -1;
+    if (!perm_fits(&M->P, k)) return;
     memset(M->L, 0, sizeof(long) * M->m);
     M->fresh = 0;
     for (int t = 0; t < k; t++) {
@@ -97,6 +99,7 @@ static int pms_pos(Perm *P, const int *seq, int k, int x, long base, long *val) 
     int nj = M->nj;
     (void)base;
     pms_loads(M, seq, k);
+    if (P->capped || !perm_fits(P, 2L * (k + 1))) return 0;
     long c0 = pms_eval(M), t1, t2, bd = 0;
     int a1, bp = -1;
     pms_top(M->L, M->m, -1, &t1, &a1, &t2);
@@ -117,6 +120,7 @@ static long pms_out(Perm *P, const int *seq, int k, int at, long base) {
     Pms *M = (Pms *)P;
     (void)base;
     pms_loads(M, seq, k);
+    if (P->capped) return base;
     int nj = M->nj, i = M->mach[at], x = seq[at];
     int a = at > 0 && seq[at - 1] < nj ? seq[at - 1] : -1, b = at + 1 < k && seq[at + 1] < nj ? seq[at + 1] : -1;
     M->L[i] -= M->p[(long)i * nj + x] + pms_set(M, i, a, x) + pms_set(M, i, x, b) - pms_set(M, i, a, b);
@@ -131,6 +135,7 @@ static int pms_chain(Pms *M, int *seq, long *c);
 static long pms_move(Perm *P, const int *seq, int at, int *to) {
     Pms *M = (Pms *)P;
     int nj = M->nj, m = M->m;
+    if (!perm_fits(P, (M->fresh ? 0 : P->n) + 2L * m)) return 0;
     if (!M->fresh) {
         pms_loads(M, seq, P->n);
         for (int t = 0; t < P->n; t++) if (seq[t] >= nj) M->spos[seq[t] - nj] = t; else M->jm[seq[t]] = M->mach[t];
@@ -161,6 +166,7 @@ static int pms_swap(Perm *P, int *seq, long *c) {
     Pms *M = (Pms *)P;
     int n = P->n, nj = M->nj, m = M->m;
     pms_loads(M, seq, n);
+    if (P->capped) return 0;
     long top[3] = {0, 0, 0};   // the three largest loads and their machines
     int at[3] = {-1, -1, -1};
     for (int i = 0; i < m; i++) {
@@ -177,6 +183,7 @@ static int pms_swap(Perm *P, int *seq, long *c) {
         if (xa >= nj || (M->lex ? M->L[i] < mx : M->L[i] <= M->T)) continue;
         int pa = u > 0 && seq[u - 1] < nj ? seq[u - 1] : -1, na = u + 1 < n && seq[u + 1] < nj ? seq[u + 1] : -1;
         long outa = M->p[(long)i * nj + xa] + pms_set(M, i, pa, xa) + pms_set(M, i, xa, na);
+        if (!perm_fits(P, n)) return 0;
         for (int v = 0; v < n; v++) {
             int xb = seq[v], k = M->mach[v];
             if (xb >= nj || k == i) continue;
@@ -213,6 +220,7 @@ static int pms_chain(Pms *M, int *seq, long *c) {
     const int *p = M->p;
     long T = M->T, *L = M->L, *cap = M->cl, *bv = M->cl + m;
     pms_loads(M, seq, n);
+    if (P->capped) return 0;
     cs[0] = 0;
     for (int u = 0; u < n; u++) if (seq[u] >= nj) cs[++r0] = t; else { jm[seq[u]] = r0; cj[t++] = seq[u]; }
     cs[m] = t;
@@ -224,6 +232,7 @@ static int pms_chain(Pms *M, int *seq, long *c) {
         for (int u = cs[i]; u < cs[i + 1] && !nm; u++) {
             int a = cj[u];
             long pa = p[(long)i * nj + a];
+            if (!perm_fits(P, nj)) return 0;
             for (int l = 0; l < m; l++) { bv[l] = -1; be[l] = -1; }
             for (int x = 0; x < nj; x++) {   // per machine its job e of the largest p_le with p_ie < p_ia
                 int l = jm[x];
@@ -237,6 +246,7 @@ static int pms_chain(Pms *M, int *seq, long *c) {
                 for (int v = cs[k]; v < cs[k + 1]; v++) {
                     int b = cj[v];
                     if (pka - p[(long)k * nj + b] > cap[k]) continue;
+                    if (!perm_fits(P, m)) return 0;
                     P->work += m;
                     for (int l = 0; l < m; l++) {
                         if (l == i || l == k) continue;
@@ -250,7 +260,7 @@ static int pms_chain(Pms *M, int *seq, long *c) {
             }
         }
     }
-    if (!nm) return 0;
+    if (!nm || !perm_fits(P, n)) return 0;
     int *cnt = M->cs;   // the sequence rebuilt machine by machine
     for (int q = 0; q < nm; q++) jm[mv[q]] = to[q];
     memset(cnt, 0, sizeof(int) * (m + 1));
@@ -282,6 +292,7 @@ static int pms_pair(Pms *M, int *seq, long *c, int i, int k) {
     if (cap + 1 > M->fcap) { M->fcap = 2 * (cap + 1); M->f = realloc(M->f, sizeof(long) * M->fcap); }
     if ((long)cnt * (cap + 1) > M->chcap) { M->chcap = (long)cnt * (cap + 1); M->ch = realloc(M->ch, M->chcap); }
     long *f = M->f, inf = cap + 1;
+    if (!perm_fits(P, (long)cnt * (cap + 1))) return 0;
     for (long a = 0; a <= cap; a++) f[a] = inf;
     f[0] = 0;
     for (int q = 0; q < cnt; q++) {
@@ -305,6 +316,7 @@ static int pms_pair(Pms *M, int *seq, long *c, int i, int k) {
         if (v - now < bd) { bd = v - now; ba = a; }
     }
     if (ba < 0) { *slot = key; return 0; }
+    if (!perm_fits(P, n)) return 0;
     for (int q = cnt - 1; q >= 0; q--) {   // the split: a job's machine i coded as -1 - x in pj
         int x = M->pj[q];
         if (M->ch[(long)q * (cap + 1) + ba]) { ba -= M->p[(long)i * nj + x]; M->pj[q] = -1 - x; }
@@ -328,6 +340,7 @@ static int pms_pair(Pms *M, int *seq, long *c, int i, int k) {
 static int pms_pairs(Pms *M, int *seq, long *c) {
     int m = M->m;
     pms_loads(M, seq, M->P.n);
+    if (M->P.capped) return 0;
     memset(M->hm, 0, sizeof(uint64_t) * m);
     for (int t = 0; t < M->P.n; t++) if (seq[t] < M->nj) M->hm[M->mach[t]] += pms_mix((uint64_t)seq[t]);
     for (int i = 0; i < m; i++) {
@@ -336,6 +349,7 @@ static int pms_pairs(Pms *M, int *seq, long *c) {
         for (int r = 0; r < m; r++) {
             int k = (k0 + r) % m;
             if (k != i && pms_pair(M, seq, c, i, k)) return 1;
+            if (M->P.capped) return 0;
         }
     }
     return 0;
@@ -347,6 +361,7 @@ static int pms_pick(Perm *P, const int *seq, int k) {
     Pms *M = (Pms *)P;
     if (rng_below(&P->rng, 2)) return rng_below(&P->rng, k);
     pms_loads(M, seq, k);
+    if (P->capped) return 0;
     long mx = 0;
     for (int i = 0; i < M->m; i++) if (M->L[i] > mx) mx = M->L[i];
     int c = 0, at = rng_below(&P->rng, k);
@@ -366,14 +381,14 @@ static long pms_span(Pms *M, const int *seq) {
 }
 
 // after a step: a current makespan below the best is recorded; in the decision form the target drops below it and the
-// costs of cur and best are read again
+// costs of cur and best are read again (when that fits under the walk's end)
 static void pms_check(Pms *M) {
     Perm *P = &M->P;
     long c = pms_span(M, P->cur);
-    if (c >= M->bestC) return;
+    if (P->capped || c >= M->bestC) return;
     M->bestC = c; M->improved++;
     memcpy(M->bseq, P->cur, sizeof(int) * P->n);
-    if (M->form == 1) {
+    if (M->form == 1 && perm_fits(P, 2L * P->n)) {
         M->T = c - 1;
         for (int i = 0; i < M->m; i++) M->w[i] = 1;
         M->wsum = M->m;
@@ -388,9 +403,11 @@ static void pms_check(Pms *M) {
 static void pms_weigh(Pms *M) {
     Perm *P = &M->P;
     pms_loads(M, P->tmp, P->n);
+    if (P->capped) return;
     int up = 0;
-    for (int i = 0; i < M->m; i++) if (M->L[i] > M->T) { M->w[i]++; M->wsum++; up = 1; }
-    if (!up) return;
+    for (int i = 0; i < M->m; i++) up |= M->L[i] > M->T;
+    if (!up || !perm_fits(P, 2L * P->n)) return;
+    for (int i = 0; i < M->m; i++) if (M->L[i] > M->T) { M->w[i]++; M->wsum++; }
     if (M->wsum > PMS_WMAX * M->m) {
         M->wsum = 0;
         for (int i = 0; i < M->m; i++) { M->w[i] = (M->w[i] + 1) / 2; M->wsum += M->w[i]; }
@@ -490,22 +507,28 @@ long pfa_pms_best(void *h, int *out) {
     return M->bestC;
 }
 
-// kicks, each followed by the descent and the acceptance, until `left` more counted work; returns the best makespan
+// kicks, each followed by the descent and the acceptance, until `left` more counted work, no step past the run's end
+// (common.c's cap); returns the best makespan
 long pfa_pms_slice(void *h, long left) {
     Pms *M = h;
     long until = M->P.work + (left > 0 ? left : 1);
-    while (M->P.work < until && !perm_late(&M->P)) {
+    perm_open(&M->P);
+    while (M->P.work < until && !perm_late(&M->P) && !M->P.capped) {
         perm_slice(&M->P, 1);
         pms_check(M);
         if (!M->s && M->form == 1) pms_weigh(M);
     }
+    perm_shut(&M->P);
     return M->bestC;
 }
 
+// the fold of the walk's sequence with other, no step past the run's end; the jobs taken out (0: nothing done)
 int pfa_pms_fold(void *h, const int *other) {
     Pms *M = h;
+    perm_open(&M->P);
     int r = perm_fold(&M->P, other);
     pms_check(M);
+    perm_shut(&M->P);
     return r;
 }
 
@@ -540,7 +563,7 @@ long pfa_pms_load(void *h, const int *x) {
 // the makespan of a sequence of jobs and separators
 long pfa_pms_makespan(int nj, int m, const int *p, const int *s, const int *s0, const int *seq) {
     Pms M = {0};
-    M.nj = nj; M.m = m; M.p = p; M.s = s; M.s0 = s0; M.P.n = nj + m - 1;
+    M.nj = nj; M.m = m; M.p = p; M.s = s; M.s0 = s0; M.P.n = nj + m - 1; M.P.end = LONG_MAX;
     M.L = malloc(sizeof(long) * m); M.mach = malloc(sizeof(int) * (nj + m));
     long c = pms_span(&M, seq);
     free(M.L); free(M.mach);

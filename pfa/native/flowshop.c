@@ -60,10 +60,12 @@ static inline long flow_key(int m, const int *d, const int *tl) {
 }
 
 // Taillard: the best position (0 .. k) of job x in seq[0 .. k), the first of the ties (with tie: the first of the least
-// flow_key among them); its makespan in *span, the makespan with x at position keep in *kept (keep < 0: none)
+// flow_key among them); its makespan in *span, the makespan with x at position keep in *kept (keep < 0: none). Refused
+// at the walk's end (perm_fits), nothing is priced
 static int flow_scan(Flow *F, const int *seq, int k, int x, int keep, long *span, long *kept) {
     Perm *P = &F->P;
     int m = F->m, *e = F->e, *q = F->q, b = F->blocking, *d = F->d;
+    if (!perm_fits(P, 3L * (k + 1) * m)) return 0;
     memset(e, 0, sizeof(int) * m);
     for (int j = 0; j < k; j++) flow_row(m, b, F->p + (long)seq[j] * m, e + (long)j * m, e + (long)(j + 1) * m);
     memset(q + (long)k * m, 0, sizeof(int) * m);
@@ -93,13 +95,15 @@ static int flow_scan(Flow *F, const int *seq, int k, int x, int keep, long *span
 // the least below lim (lim: none) and, in *bp, its last position of the ties. x delays the jobs after it by a vector
 // over the machines; the row map is monotone and homogeneous (max-plus), so down the sequence the least delay never
 // falls and the greatest never rises: a position is left once its sum so far plus the rest at the least delay reaches
-// the best, and closed once the delays are equal (the rest shift by that delay). Exact.
+// the best, and closed once the delays are equal (the rest shift by that delay). Exact. No row past the walk's end
+// (perm_fits: the rows made are counted, the rest refused)
 static long flow_tscan(Flow *F, const int *s, int k, int x, long tot, long lim, int skip, int *bp) {
     int m = F->m, b = F->blocking, *e = F->e, *d = F->d;
     const int *px = F->p + (long)x * m;
     long bs = lim, rows = 0;
     for (int pos = k; pos >= 0; pos--) {
         if (pos == skip) continue;
+        if (!perm_fits(&F->P, (rows + 1) * m)) break;
         flow_row(m, b, px, e + (long)pos * m, d);
         rows++;
         long c = tot + d[m - 1];
@@ -109,10 +113,12 @@ static long flow_tscan(Flow *F, const int *s, int k, int x, long tot, long lim, 
             for (int i = 1; i < m; i++) { int t = d[i] - o[i]; lo = t < lo ? t : lo; hi = t > hi ? t : hi; }
             if (lo == hi) { c += (long)(k - j) * lo; break; }
             if (c + (long)(k - j) * lo >= bs) { c = bs; break; }
+            if (!perm_fits(&F->P, (rows + 1) * m)) break;
             flow_row(m, b, F->p + (long)s[j] * m, d, d);
             rows++;
             c += d[m - 1] - o[m + m - 1];
         }
+        if (F->P.capped) break;
         if (c < bs) { bs = c; *bp = pos; }
     }
     F->P.work += rows * m;
@@ -126,6 +132,7 @@ static int flow_best_pos(Perm *P, const int *seq, int k, int x, long base, long 
     if (!F->sum) return flow_scan(F, seq, k, x, -1, span, NULL);
     int m = F->m, bp = k;
     long tot = 0;
+    if (!perm_fits(P, (long)k * m)) return 0;
     memset(F->e, 0, sizeof(int) * m);
     for (int j = 0; j < k; j++) {
         flow_row(m, F->blocking, F->p + (long)seq[j] * m, F->e + (long)j * m, F->e + (long)(j + 1) * m);
@@ -142,7 +149,9 @@ static long flow_tmove(Perm *P, const int *seq, int at, int *to) {
     Flow *F = (Flow *)P;
     int n = P->n, m = F->m, b = F->blocking, *E = F->E, *e = F->e, *w = F->w;
     const int *p = F->p;
-    if (memcmp(F->ts, seq, sizeof(int) * n)) {
+    int stale = memcmp(F->ts, seq, sizeof(int) * n) != 0;
+    if (!perm_fits(P, ((stale ? n : 0) + (long)(n - 1 - at)) * m)) return 0;
+    if (stale) {
         memset(E, 0, sizeof(int) * m);
         F->tot = 0;
         for (int j = 0; j < n; j++) {
@@ -175,7 +184,9 @@ static long flow_move(Perm *P, const int *seq, int at, int *to) {
     Flow *F = (Flow *)P;
     int n = P->n, m = F->m, b = F->blocking, x = seq[at], *E = F->E, *Q = F->Q, *e = F->e, *q = F->q, *d = F->d;
     const int *p = F->p;
-    if (memcmp(F->ts, seq, sizeof(int) * n)) {
+    int stale = memcmp(F->ts, seq, sizeof(int) * n) != 0;
+    if (!perm_fits(P, ((stale ? 2L * n : 0) + 2L * n - 1) * m)) return 0;
+    if (stale) {
         memset(E, 0, sizeof(int) * m);
         for (int j = 0; j < n; j++) flow_row(m, b, p + (long)seq[j] * m, E + (long)j * m, E + (long)(j + 1) * m);
         memset(Q + (long)n * m, 0, sizeof(int) * m);
@@ -308,11 +319,25 @@ long pfa_flow_best(void *h, int *out) {
     return P->bc;
 }
 
-// kicks, each followed by the descent and the acceptance, until `left` more counted work; returns the best cost
-long pfa_flow_slice(void *h, long left) { return perm_slice(&((Flow *)h)->P, left); }
+// kicks, each followed by the descent and the acceptance, until `left` more counted work, no step past the run's end
+// (common.c's cap); returns the best cost
+long pfa_flow_slice(void *h, long left) {
+    Perm *P = &((Flow *)h)->P;
+    perm_open(P);
+    long b = perm_slice(P, left);
+    perm_shut(P);
+    return b;
+}
 
-// the fold of the current permutation with other; returns the jobs taken out (0: nothing done)
-int pfa_flow_fold(void *h, const int *other) { return perm_fold(&((Flow *)h)->P, other); }
+// the fold of the current permutation with other, no step past the run's end; returns the jobs taken out (0: nothing
+// done)
+int pfa_flow_fold(void *h, const int *other) {
+    Perm *P = &((Flow *)h)->P;
+    perm_open(P);
+    int r = perm_fold(P, other);
+    perm_shut(P);
+    return r;
+}
 
 // cur <- x (cost s) when s is below cur's; returns whether taken
 int pfa_flow_take(void *h, const int *x, long s) { return perm_take(&((Flow *)h)->P, x, s); }

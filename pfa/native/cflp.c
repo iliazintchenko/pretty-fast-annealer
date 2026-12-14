@@ -14,6 +14,11 @@
 // Multi-source (a customer's demand may be split): the state is the open set; for a fixed open set the serving cost
 // is a transportation problem, solved exactly (tr_solve: each customer at its cheapest open facility, then the
 // overflow pushed along shortest residual paths, Dijkstra with potentials, to facilities with room).
+// No step passes the run's end (common.c's cap) on a walk whose cap is on (pfa_cflp_capon, pfa_cflms_capon,
+// pfa_cflg_capon: the loop's lanes; off for the start's walks and the LP's other users): each counted entry opens it
+// (CF_OPEN) and closes it (CF_CLOSE); a unit of work (a customer's scan, a facility move priced, a move made, a load,
+// a pick's round, a transportation's assignment or path search, an estimate, a volume step) is made only if its most
+// work fits (cf_fits), and once one is refused the call makes none and returns, the walk's best kept.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +28,11 @@ typedef struct {
     int n, m, K, Ks, tmin, tmax; const long *f, *s, *d, *c; const int *near, *rnp, *rn, *byf;
     int *a, *ba, *cnt, *hd, *nx, *pv, *tabu, *ftabu, *lj, *li, nl, *sj, *si, ns; long *load, F, C, O, best, step, work, stop;
     double P, target; long wst, wfe; uint64_t rs;
+    long end; int capon, capped;   // common.c's cap: the count this call may reach (LONG_MAX: none), on, a unit refused
 } Cf;
+#define CF_OPEN(u) long w0_ = (u)->work; (u)->end = (u)->capon ? cap_open((u)->work) : LONG_MAX; (u)->capped = 0
+#define CF_CLOSE(u) do { if ((u)->capon) cap_close((u)->work - w0_); (u)->end = LONG_MAX; (u)->capped = 0; } while (0)
+static inline int cf_fits(Cf *u, long cost) { if (u->capped) return 0; if (cap_fits(u->work, cost, u->end)) return 1; u->capped = 1; return 0; }
 #define CF_BIG (1L << 60)
 #define CF_STOPPED(u) ((u)->stop && (u)->work >= (u)->stop)
 static inline long cf_ov(const Cf *u, int i, long L) { return L > u->s[i] ? L - u->s[i] : 0; }
@@ -41,7 +50,8 @@ static void cf_shift(Cf *u, int j, int i2) {   // customer j to facility i2, the
     u->a[j] = i2; u->work++;
 }
 static inline double cf_val(const Cf *u) { return (double)(u->F + u->C) + u->P * (double)u->O; }
-static void cf_load(Cf *u, const int *a) {   // the whole state from an assignment
+static int cf_load(Cf *u, const int *a) {   // the whole state from an assignment; 0 (nothing done) if it does not fit
+    if (!cf_fits(u, u->m + u->n)) return 0;
     u->F = u->C = u->O = 0;
     for (int i = 0; i < u->n; i++) { u->cnt[i] = 0; u->load[i] = 0; u->hd[i] = -1; }
     for (int j = u->m - 1; j >= 0; j--) {
@@ -51,17 +61,20 @@ static void cf_load(Cf *u, const int *a) {   // the whole state from an assignme
     }
     for (int i = 0; i < u->n; i++) u->O += cf_ov(u, i, u->load[i]);
     u->work += u->m + u->n;
+    return 1;
 }
 static void cf_keep(Cf *u) { if (!u->O && u->F + u->C < u->best) { u->best = u->F + u->C; memcpy(u->ba, u->a, sizeof(int) * u->m); } }
 // The start's open set, greedy: while demand is unserved, each closed facility is priced by its opening cost plus the
 // unserved customers it would take, cheapest a unit first (byf: each facility's customers by c_ij / d_j), while they
-// fit, over the demand taken; one of the CF_TOP least is opened at random and takes them.
+// fit, over the demand taken; one of the CF_TOP least is opened at random and takes them. 0 if a round does not fit.
 #define CF_TOP 3
-static void cf_pick(Cf *u, unsigned char *op, long tot) {
+static int cf_pick(Cf *u, unsigned char *op, long tot) {
     int n = u->n, m = u->m; unsigned char *as = calloc(m, 1); long left = tot, dmin = CF_BIG;
     for (int j = 0; j < m; j++) if (u->d[j] < dmin) dmin = u->d[j];
     while (left > 0) {
-        int top[CF_TOP], nt = 0; double tv[CF_TOP];
+        int top[CF_TOP], nt = 0, nc = 0; double tv[CF_TOP];
+        for (int i = 0; i < n; i++) nc += !op[i];
+        if (!cf_fits(u, (long)nc * m)) { free(as); return 0; }   // each closed facility's list
         for (int i = 0; i < n; i++) {
             if (op[i]) continue;
             long room = u->s[i], got = 0; double cost = (double)u->f[i]; const int *o = u->byf + (long)i * m;
@@ -78,15 +91,17 @@ static void cf_pick(Cf *u, unsigned char *op, long tot) {
     }
     long capo = 0; for (int i = 0; i < n; i++) if (op[i]) capo += u->s[i];
     while (capo < tot) { int i = rng_mod(&u->rs, n); if (!op[i]) { op[i] = 1; capo += u->s[i]; } }   // the capacity made to cover the demand
-    free(as);
+    free(as); return 1;
 }
 // A start: cf_pick's open set; the customers, largest demand first, each to its cheapest open facility with room, else
-// its cheapest open one.
-static void cf_random(Cf *u) {
-    int n = u->n, m = u->m; unsigned char *op = calloc(n, 1); long tot = 0; int *ix = malloc(sizeof(int) * m), *a = malloc(sizeof(int) * m);
+// its cheapest open one. 0 (the state unchanged) if a part does not fit.
+static int cf_random(Cf *u) {
+    int n = u->n, m = u->m, no = 0, ok = 0; unsigned char *op = calloc(n, 1); long tot = 0; int *ix = malloc(sizeof(int) * m), *a = malloc(sizeof(int) * m);
     long *L = calloc(n, sizeof(long));
     for (int j = 0; j < m; j++) tot += u->d[j];
-    cf_pick(u, op, tot);
+    if (!cf_pick(u, op, tot)) goto out;
+    for (int i = 0; i < n; i++) no += op[i];
+    if (!cf_fits(u, (long)m * no)) goto out;   // each customer's open facilities
     for (int j = 0; j < m; j++) ix[j] = j;
     for (int j = 1; j < m; j++) { int k = ix[j], q = j; while (q > 0 && u->d[ix[q - 1]] < u->d[k]) { ix[q] = ix[q - 1]; q--; } ix[q] = k; }
     for (int q = 0; q < m; q++) {
@@ -98,13 +113,15 @@ static void cf_random(Cf *u) {
         }
         a[j] = bf >= 0 ? bf : bi; L[a[j]] += u->d[j];
     }
-    cf_load(u, a); free(op); free(ix); free(a); free(L);
+    ok = cf_load(u, a);
+out:
+    free(op); free(ix); free(a); free(L); return ok;
 }
 void *pfa_cflp_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *near, int K, int Ks,
                    const int *rnp, const int *rn, const int *byf, uint64_t seed, int tmin, int tmax, double target) {
     Cf *u = calloc(1, sizeof(Cf));
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->near = near; u->K = K; u->Ks = Ks; u->rnp = rnp; u->rn = rn; u->byf = byf;
-    u->tmin = tmin; u->tmax = tmax; u->target = target;
+    u->tmin = tmin; u->tmax = tmax; u->target = target; u->end = LONG_MAX;
     u->rs = seed * 0x9E3779B97F4A7C15ULL + 5; if (!u->rs) u->rs = 1;
     u->a = malloc(sizeof(int) * m); u->ba = malloc(sizeof(int) * m); u->nx = malloc(sizeof(int) * m); u->pv = malloc(sizeof(int) * m);
     u->cnt = calloc(n, sizeof(int)); u->hd = malloc(sizeof(int) * n); u->load = calloc(n, sizeof(long)); u->ftabu = calloc(n, sizeof(int));
@@ -121,11 +138,18 @@ void pfa_cflp_free(void *h) { Cf *u = h; free(u->a); free(u->ba); free(u->nx); f
 long pfa_cflp_work(void *h) { return ((Cf *)h)->work; }
 long pfa_cflp_best(void *h, int *out) { Cf *u = h; if (out && u->best < CF_BIG) memcpy(out, u->ba, sizeof(int) * u->m); return u->best; }
 void pfa_cflp_stop(void *h, long until) { ((Cf *)h)->stop = until; }
-void pfa_cflp_load(void *h, const int *a) {   // an assignment loaded and made the walk's best if feasible; tabu cleared
-    Cf *u = h; cf_load(u, a); u->best = CF_BIG; cf_keep(u);
+void pfa_cflp_capon(void *h, int on) { ((Cf *)h)->capon = on; }   // the run's end read (a lane's walk) or not
+static void cf_loadbest(Cf *u, const int *a) {   // an assignment loaded and made the walk's best if feasible; tabu cleared
+    if (!cf_load(u, a)) return;
+    u->best = CF_BIG; cf_keep(u);
     memset(u->tabu, 0, sizeof(int) * (size_t)u->n * u->m); memset(u->ftabu, 0, sizeof(int) * u->n); u->step = 0;
 }
-void pfa_cflp_random(void *h) { Cf *u = h; cf_random(u); int *a = malloc(sizeof(int) * u->m); memcpy(a, u->a, sizeof(int) * u->m); pfa_cflp_load(h, a); free(a); }
+void pfa_cflp_load(void *h, const int *a) { Cf *u = h; CF_OPEN(u); cf_loadbest(u, a); CF_CLOSE(u); }
+void pfa_cflp_random(void *h) {
+    Cf *u = h; CF_OPEN(u);
+    if (cf_random(u)) { int *a = malloc(sizeof(int) * u->m); memcpy(a, u->a, sizeof(int) * u->m); cf_loadbest(u, a); free(a); }
+    CF_CLOSE(u);
+}
 static void cf_undo(Cf *u, int from) { while (u->nl > from) { u->nl--; cf_shift(u, u->lj[u->nl], u->li[u->nl]); } }
 static void cf_rec(Cf *u, int j, int i2) { u->lj[u->nl] = j; u->li[u->nl] = u->a[j]; u->nl++; cf_shift(u, j, i2); }
 // Close i: its customers, one by one, each to its cheapest open facility under the penalty (its K cheapest, then every
@@ -165,8 +189,11 @@ static void cf_steer(Cf *u) {   // every 100 steps the penalty moved towards the
     u->wst++; u->wfe += !u->O;
     if (u->wst >= 100) { double sh = (double)u->wfe / u->wst; if (sh < u->target) u->P *= 1.2; else if (sh > u->target) u->P *= 0.85; u->wst = u->wfe = 0; }
 }
-// One tabu step: the best admissible shift, swap, close or open; ties uniform.
-static void cf_step(Cf *u) {
+// the most work of closing i (its customers' searches and shifts, cf_close) or opening it (its customers' checks and
+// pulls, cf_open), and of undoing either
+static inline long cf_fmost(const Cf *u, int i) { return u->cnt[i] ? (long)u->cnt[i] * (u->K + u->n + 2) : 3L * (u->rnp[i + 1] - u->rnp[i]); }
+// One tabu step: the best admissible shift, swap, close or open; ties uniform. 0 (no move made) if a part does not fit.
+static int cf_step(Cf *u) {
     int n = u->n, K = u->K, Ks = u->Ks, ties = 0, typ = -1, bj = -1, bk = -1; long m = u->m, st = u->step; double bd = 0, P = u->P;
     long FC = u->F + u->C, O = u->O;
 #define CF_CAND(t_, j_, k_, d_) do { double d__ = (d_); if (typ < 0 || d__ < bd) { typ = t_; bj = j_; bk = k_; bd = d__; ties = 1; } \
@@ -175,6 +202,8 @@ static void cf_step(Cf *u) {
         int i1 = u->a[j]; long dj = u->d[j], c1 = u->c[i1 * m + j], L1 = u->load[i1];
         long o1 = cf_ov(u, i1, L1 - dj) - cf_ov(u, i1, L1); long f1 = u->cnt[i1] == 1 ? u->f[i1] : 0;
         const int *nr = u->near + j * (long)K;
+        long most = K; for (int k = 0; k < Ks; k++) if (nr[k] != i1) most += u->cnt[nr[k]];   // its shifts and swaps
+        if (!cf_fits(u, most)) return 0;
         for (int k = 0; k < K; k++) {
             int i2 = nr[k]; u->work++; if (i2 == i1) continue;
             long dc = u->c[i2 * m + j] - c1 + (u->cnt[i2] ? 0 : u->f[i2]) - f1, dO = o1 + cf_ov(u, i2, u->load[i2] + dj) - cf_ov(u, i2, u->load[i2]);
@@ -196,6 +225,7 @@ static void cf_step(Cf *u) {
     double v0 = cf_val(u);
     for (int i = 0; i < n; i++) {   // facility moves, priced by applying and undoing
         if (u->cnt[i] ? 0 : u->rnp[i] == u->rnp[i + 1]) continue;
+        if (!cf_fits(u, cf_fmost(u, i))) return 0;
         int ok = u->cnt[i] ? cf_close(u, i) : cf_open(u, i) > 0;
         if (ok) {   // the chosen facility move's shifts kept (sj, si), to be replayed exactly
             double dl = cf_val(u) - v0; int t0 = typ, j0 = bj;
@@ -206,6 +236,7 @@ static void cf_step(Cf *u) {
     }
 #undef CF_CAND
     int ten = u->tmin + rng_mod(&u->rs, u->tmax - u->tmin + 1);
+    if (!cf_fits(u, typ == 2 ? u->ns : typ + 1)) return 0;   // the move's shifts
     if (typ == 0) { u->tabu[bj * (long)n + u->a[bj]] = (int)(st + ten); cf_shift(u, bj, bk); }
     else if (typ == 1) {
         int i1 = u->a[bj], i2 = u->a[bk];
@@ -215,34 +246,46 @@ static void cf_step(Cf *u) {
         u->ftabu[bj] = (int)(st + ten);
     }
     u->step++; cf_steer(u); cf_keep(u);
+    return 1;
 }
-// Tabu steps until the counted work has grown by `left` (at least one step); returns the walk's best feasible cost.
-long pfa_cflp_slice(void *h, long left) { Cf *u = h; long until = u->work + left; do cf_step(u); while (u->work < until); return u->best; }
+// Tabu steps until the counted work has grown by `left` (at least one step, unless the run's end refuses it); returns
+// the walk's best feasible cost.
+long pfa_cflp_slice(void *h, long left) {
+    Cf *u = h; CF_OPEN(u); long until = u->work + left;
+    do if (!cf_step(u)) break; while (u->work < until);
+    CF_CLOSE(u); return u->best;
+}
 // The descent: tabu steps from the loaded state until `stall` steps in a row have not lowered the walk's best or `cap`
-// steps (or the work limit); the best returned.
+// steps (or the work limit, or the run's end refuses one); the best returned.
 long pfa_cflp_descend(void *h, int stall, int cap) {
-    Cf *u = h; long s0 = u->step, last = u->step, b = u->best;
-    while (u->step - last < stall && u->step - s0 < cap && !CF_STOPPED(u)) { cf_step(u); if (u->best < b) { b = u->best; last = u->step; } }
-    return b;
+    Cf *u = h; CF_OPEN(u); long s0 = u->step, last = u->step, b = u->best;
+    while (u->step - last < stall && u->step - s0 < cap && !CF_STOPPED(u)) { if (!cf_step(u)) break; if (u->best < b) { b = u->best; last = u->step; } }
+    CF_CLOSE(u); return b;
 }
 // The kick: L uniform in [kmin, kmax] random facility moves (a random open facility closed, or a random closed one
-// opened, half each), then the state is the walk's start (its best reset to it if feasible). Returns L.
+// opened, half each), then the state is the walk's start (its best reset to it if feasible). Returns L. A move the
+// run's end refuses ends the kick there, the best kept.
 int pfa_cflp_kick(void *h, int kmin, int kmax) {
-    Cf *u = h; int len = kmin + rng_mod(&u->rs, kmax - kmin + 1);
+    Cf *u = h; CF_OPEN(u); int len = kmin + rng_mod(&u->rs, kmax - kmin + 1);
     for (int t = 0; t < len; t++) {
-        int i = rng_mod(&u->rs, u->n);
-        if (rng_next(&u->rs) >> 63) { if (u->cnt[i]) cf_close(u, i); }
+        int i = rng_mod(&u->rs, u->n), c = rng_next(&u->rs) >> 63;
+        if ((c ? u->cnt[i] > 0 : !u->cnt[i]) && !cf_fits(u, cf_fmost(u, i))) break;   // its shifts, no undo
+        if (c) { if (u->cnt[i]) cf_close(u, i); }
         else if (!u->cnt[i]) cf_open(u, i);
         u->nl = 0;
     }
-    u->best = CF_BIG; cf_keep(u); return len;
+    if (!u->capped) { u->best = CF_BIG; cf_keep(u); }
+    CF_CLOSE(u); return len;
 }
 // The fold of a's assignment (the loaded state) with b's: the customers they assign differently, grouped by the
 // facilities they touch (a union-find over facilities), so that taking a group gives every facility it touches b's
 // load and count exactly. Every group whose change of value (serving, opening, penalised overflow) is negative is
-// taken. The result is loaded and made the walk's best; returns the change of value; *ng groups, *nt taken.
+// taken. The result is loaded and made the walk's best; returns the change of value; *ng groups, *nt taken. Refused
+// at the run's end: 0, no group, the state unchanged.
 double pfa_cflp_fold(void *h, const int *b, int *ng, int *nt) {
-    Cf *u = h; int n = u->n, m = u->m, *p = malloc(sizeof(int) * n), *cb = calloc(n, sizeof(int)), *mark = calloc(n, sizeof(int));
+    Cf *u = h; CF_OPEN(u);
+    if (!cf_fits(u, 2L * u->m + u->n)) { if (ng) *ng = 0; if (nt) *nt = 0; CF_CLOSE(u); return 0; }   // its pass and the load
+    int n = u->n, m = u->m, *p = malloc(sizeof(int) * n), *cb = calloc(n, sizeof(int)), *mark = calloc(n, sizeof(int));
     long *lb = calloc(n, sizeof(long)); double *sum = calloc(n, sizeof(double)); int g = 0, t = 0;
     for (int i = 0; i < n; i++) p[i] = i;
     for (int j = 0; j < m; j++) { lb[b[j]] += u->d[j]; cb[b[j]]++; if (u->a[j] != b[j]) { int x = uf_find(p, u->a[j]), y = uf_find(p, b[j]); if (x != y) p[x] = y; mark[u->a[j]] = mark[b[j]] = 1; } }
@@ -256,10 +299,10 @@ double pfa_cflp_fold(void *h, const int *b, int *ng, int *nt) {
     for (int i = 0; i < n; i++) if (mark[i] && uf_find(p, i) == i) { g++; if (sum[i] < -1e-9) { gain += sum[i]; t++; } }
     int *x = malloc(sizeof(int) * m);
     for (int j = 0; j < m; j++) x[j] = (u->a[j] != b[j] && sum[uf_find(p, b[j])] < -1e-9) ? b[j] : u->a[j];
-    pfa_cflp_load(h, x);
+    cf_loadbest(u, x);
     free(x); free(p); free(cb); free(mark); free(lb); free(sum);
     if (ng) *ng = g; if (nt) *nt = t;
-    return gain;
+    CF_CLOSE(u); return gain;
 }
 // Multi-source: the transportation problem for an open set. Units: one per unit of demand; a unit of customer j at
 // facility i costs c_ij / d_j. Each customer starts whole at its cheapest open facility (with customer potentials
@@ -267,7 +310,10 @@ double pfa_cflp_fold(void *h, const int *b, int *ng, int *nt) {
 // its capacity, a Dijkstra from every overloaded facility (reverse arcs i -> j where j sends to i, forward arcs
 // j -> i') reaches the nearest facility with room; the path is augmented by its bottleneck and the potentials raised
 // by the distances. Returns the serving cost (exact optimum up to rounding); x[i * m + j] the units (n x m, longs).
-typedef struct { int n, m; const long *f, *s, *d, *c; long *x, *L, work; double *pi, *dist; int *prev, *done, *heap, *hp, *opl, no; } Tr;
+// The assignment and each path's search are made only if their most work fits under end (in work's count; LONG_MAX:
+// none); a refused one sets capped and returns NAN, x then no answer.
+typedef struct { int n, m; const long *f, *s, *d, *c; long *x, *L, work, end; double *pi, *dist; int *prev, *done, *heap, *hp, *opl, no, capped; } Tr;
+static inline int tr_fits(Tr *t, long cost) { if (cap_fits(t->work, cost, t->end)) return 1; t->capped = 1; return 0; }
 static double tr_cu(Tr *t, int i, int j) { return (double)t->c[(long)i * t->m + j] / (double)t->d[j]; }
 static void tr_push(Tr *t, int v, int *hn) {   // the heap by dist, hp[v] its slot (-1 out)
     int k = t->hp[v] >= 0 ? t->hp[v] : (*hn)++;
@@ -286,6 +332,7 @@ static int tr_pop(Tr *t, int *hn) {
 static double tr_solve(Tr *t, const unsigned char *open) {   // nodes: facilities 0..n-1, customers n..n+m-1
     int n = t->n, m = t->m, V = n + m; t->no = 0;
     for (int i = 0; i < n; i++) { t->L[i] = 0; t->pi[i] = 0; if (open[i]) t->opl[t->no++] = i; }
+    if (!tr_fits(t, (long)m * t->no)) return NAN;
     memset(t->x, 0, sizeof(long) * (size_t)n * m);
     for (int j = 0; j < m; j++) {
         int bi = -1; double bc = 0;
@@ -295,6 +342,7 @@ static double tr_solve(Tr *t, const unsigned char *open) {   // nodes: facilitie
     for (;;) {
         int any = 0; for (int q = 0; q < t->no; q++) any |= t->L[t->opl[q]] > t->s[t->opl[q]];
         if (!any) break;
+        if (!tr_fits(t, V + 2L * m * t->no)) return NAN;   // each node popped once: a facility's reverse arcs, a customer's forward ones
         int hn = 0;
         for (int v = 0; v < V; v++) { t->dist[v] = INFINITY; t->done[v] = 0; t->hp[v] = -1; t->prev[v] = -1; }
         for (int q = 0; q < t->no; q++) { int i = t->opl[q]; if (t->L[i] > t->s[i]) { t->dist[i] = 0; tr_push(t, i, &hn); } }
@@ -346,9 +394,10 @@ static double tr_solve(Tr *t, const unsigned char *open) {   // nodes: facilitie
 // left than the walk's last solve took, and a load, a random start or a kick past it keeps its set unsolved (cost inf).
 typedef struct { int *i; long *x, n, cap; } Kf;   // flows kept: nonzero entries (index i * m + j, units)
 typedef struct { Cf *u; Tr t; unsigned char *open, *bopen; double cost, best, *est, end, last; int *ftabu, *ix, hard; long step, tot, capo; int R; Kf kf[2]; } Ms;   // kf[0] the best's, kf[1] a step's pick
+// The cap lives in the walk's u (its work, end, capped): ms_eval's solve reads it in t's count; capped after a refusal.
 static int ms_late(const Ms *M) { return M->end > 0 && cpu_now() + (M->hard ? M->last : 0) >= M->end; }
 void *pfa_cflms_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *byf, uint64_t seed, int tmin, int tmax, int R) {
-    Ms *M = calloc(1, sizeof(Ms)); Cf *u = calloc(1, sizeof(Cf)); M->u = u; M->R = R;
+    Ms *M = calloc(1, sizeof(Ms)); Cf *u = calloc(1, sizeof(Cf)); M->u = u; M->R = R; u->end = LONG_MAX;
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->byf = byf; u->tmin = tmin; u->tmax = tmax;
     u->rs = seed * 0x9E3779B97F4A7C15ULL + 9; if (!u->rs) u->rs = 1;
     Tr *t = &M->t; t->n = n; t->m = m; t->f = f; t->s = s; t->d = d; t->c = c;
@@ -360,9 +409,11 @@ void *pfa_cflms_new(int n, int m, const long *f, const long *s, const long *d, c
 }
 void pfa_cflms_free(void *h) { Ms *M = h; Tr *t = &M->t; free(t->x); free(t->L); free(t->pi); free(t->dist); free(t->prev); free(t->done); free(t->heap); free(t->hp); free(t->opl);
     free(M->open); free(M->bopen); free(M->est); free(M->ftabu); free(M->ix); for (int k = 0; k < 2; k++) { free(M->kf[k].i); free(M->kf[k].x); } free(M->u); free(M); }
-static double ms_eval(Ms *M, const unsigned char *open) {
+static double ms_eval(Ms *M, const unsigned char *open) {   // NAN and u->capped if the run's end refuses the solve
     double F = 0, t0 = M->hard && M->end > 0 ? cpu_now() : 0; for (int i = 0; i < M->u->n; i++) if (open[i]) F += (double)M->u->f[i];
-    long w0 = M->t.work; double v = F + tr_solve(&M->t, open); M->u->work += M->t.work - w0;
+    if (M->u->capped) return NAN;
+    long w0 = M->t.work; M->t.end = M->u->end == LONG_MAX ? LONG_MAX : M->u->end - M->u->work + w0; M->t.capped = 0;
+    double v = F + tr_solve(&M->t, open); M->u->work += M->t.work - w0; M->u->capped = M->t.capped;
     if (M->hard && M->end > 0) M->last = cpu_now() - t0;
     return v;
 }
@@ -373,24 +424,29 @@ static void ms_keep(Ms *M, int k) {   // the flows just solved (t.x) into kf[k]
             if (K->n == K->cap) { K->cap = 2 * K->cap + M->u->n + m; K->i = realloc(K->i, sizeof(int) * K->cap); K->x = realloc(K->x, sizeof(long) * K->cap); }
             K->i[K->n] = (int)(b + j); K->x[K->n++] = t->x[b + j]; } }
 }
-static void ms_best(Ms *M) {   // the current set solved (unless late under a hard deadline) and made the walk's best
-    int n = M->u->n; memcpy(M->bopen, M->open, n); memset(M->ftabu, 0, sizeof(int) * n); M->step = 0;
-    if (M->hard && ms_late(M)) { M->cost = M->best = INFINITY; M->kf[0].n = 0; return; }
-    M->cost = M->best = ms_eval(M, M->open); ms_keep(M, 0);
+static void ms_best(Ms *M) {   // the current set solved (unless late under a hard deadline) and made the walk's best (kept if refused)
+    int n = M->u->n, late = M->hard && ms_late(M); double v = late ? INFINITY : ms_eval(M, M->open);
+    if (M->u->capped) return;
+    memcpy(M->bopen, M->open, n); memset(M->ftabu, 0, sizeof(int) * n); M->step = 0;
+    if (late) { M->cost = M->best = INFINITY; M->kf[0].n = 0; return; }
+    M->cost = M->best = v; ms_keep(M, 0);
 }
-void pfa_cflms_load(void *h, const unsigned char *open) {   // an open set (capacity covering the demand) loaded as the walk's best
-    Ms *M = h; int n = M->u->n; memcpy(M->open, open, n); M->capo = 0; for (int i = 0; i < n; i++) if (open[i]) M->capo += M->u->s[i];
+static void ms_load(Ms *M, const unsigned char *open) {
+    int n = M->u->n; memcpy(M->open, open, n); M->capo = 0; for (int i = 0; i < n; i++) if (open[i]) M->capo += M->u->s[i];
     if (M->capo < M->tot) abort();
     ms_best(M);
 }
+void pfa_cflms_load(void *h, const unsigned char *open) { Ms *M = h; CF_OPEN(M->u); ms_load(M, open); CF_CLOSE(M->u); }   // an open set (capacity covering the demand) loaded as the walk's best
 void pfa_cflms_random(void *h) {   // cf_pick's open set
-    Ms *M = h; Cf *u = M->u; int n = u->n; unsigned char *o = calloc(n, 1);
-    cf_pick(u, o, M->tot); pfa_cflms_load(h, o); free(o);
+    Ms *M = h; Cf *u = M->u; int n = u->n; unsigned char *o = calloc(n, 1); CF_OPEN(u);
+    if (cf_pick(u, o, M->tot)) ms_load(M, o);
+    free(o); CF_CLOSE(u);
 }
+void pfa_cflms_capon(void *h, int on) { ((Ms *)h)->u->capon = on; }   // the run's end read (a lane's walk) or not
 long pfa_cflms_work(void *h) { return ((Ms *)h)->u->work; }
 double pfa_cflms_best(void *h, unsigned char *out) { Ms *M = h; if (out) memcpy(out, M->bopen, M->u->n); return M->best; }
-double pfa_cflms_flows(void *h, const unsigned char *open, long *x) {   // the exact transportation of an open set: cost (opening included), x n x m
-    Ms *M = h; double v = ms_eval(M, open); memcpy(x, M->t.x, sizeof(long) * (size_t)M->u->n * M->u->m); return v;
+double pfa_cflms_flows(void *h, const unsigned char *open, long *x) {   // the exact transportation of an open set: cost (opening included), x n x m (NAN: refused)
+    Ms *M = h; CF_OPEN(M->u); double v = ms_eval(M, open); memcpy(x, M->t.x, sizeof(long) * (size_t)M->u->n * M->u->m); CF_CLOSE(M->u); return v;
 }
 double pfa_cflms_held(void *h, long *x) {   // the best set's kept flows into x (n x m, zero elsewhere): its cost
     Ms *M = h; memset(x, 0, sizeof(long) * (size_t)M->u->n * M->u->m); for (long k = 0; k < M->kf[0].n; k++) x[M->kf[0].i[k]] = M->kf[0].x[k]; return M->best;
@@ -417,14 +473,17 @@ static void ms_estimate(Ms *M) {   // from the current solution's flows (t.x for
         M->est[i] = e;
     }
 }
-static void ms_step(Ms *M) {
+static int ms_step(Ms *M) {   // 0 (no move made) if the run's end refuses a solve or the estimate
     Cf *u = M->u; int n = u->n, k = 0;
-    ms_eval(M, M->open); ms_estimate(M);
+    ms_eval(M, M->open);
+    if (u->capped || !cf_fits(u, (long)n * u->m * M->t.no)) return 0;   // the estimate: a customer's open facilities, each flow or pull
+    ms_estimate(M);
     for (int i = 0; i < n; i++) if (M->est[i] < INFINITY) M->ix[k++] = i;
     for (int a = 1; a < k; a++) { int v = M->ix[a], q = a; while (q > 0 && M->est[M->ix[q - 1]] > M->est[v]) { M->ix[q] = M->ix[q - 1]; q--; } M->ix[q] = v; }
     int pick = -1, tried = 0; double bv = INFINITY;
     for (int a = 0; a < k && tried < M->R && !ms_late(M); a++) {   // past the deadline no further set is solved
         int i = M->ix[a]; M->open[i] ^= 1; double v = ms_eval(M, M->open); M->open[i] ^= 1;
+        if (u->capped) return 0;
         if (M->ftabu[i] > M->step && v >= M->best - 1e-9) continue;
         tried++; if (v < bv - 1e-9 || (fabs(v - bv) <= 1e-9 && rng_mod(&u->rs, 2) == 0)) { bv = v; pick = i; if (v < M->best - 1e-9) ms_keep(M, 1); }
     }
@@ -434,18 +493,23 @@ static void ms_step(Ms *M) {
         if (bv < M->best - 1e-9) { M->best = bv; memcpy(M->bopen, M->open, n); Kf sw = M->kf[0]; M->kf[0] = M->kf[1]; M->kf[1] = sw; }
     }
     M->step++;
+    return 1;
 }
-double pfa_cflms_slice(void *h, long left) { Ms *M = h; long until = M->u->work + left; while (!ms_late(M)) { ms_step(M); if (M->u->work >= until) break; } return M->best; }
+double pfa_cflms_slice(void *h, long left) {
+    Ms *M = h; CF_OPEN(M->u); long until = M->u->work + left;
+    while (!ms_late(M)) { if (!ms_step(M) || M->u->work >= until) break; }
+    CF_CLOSE(M->u); return M->best;
+}
 void pfa_cflms_deadline(void *h, double end, int hard) { Ms *M = h; M->end = end; M->hard = hard; }
 double pfa_cflms_descend(void *h, int stall, int cap) {
-    Ms *M = h; long s0 = M->step, last = M->step; double b = M->best;
-    while (M->step - last < stall && M->step - s0 < cap && !CF_STOPPED(M->u) && !ms_late(M)) { ms_step(M); if (M->best < b - 1e-9) { b = M->best; last = M->step; } }
-    return b;
+    Ms *M = h; CF_OPEN(M->u); long s0 = M->step, last = M->step; double b = M->best;
+    while (M->step - last < stall && M->step - s0 < cap && !CF_STOPPED(M->u) && !ms_late(M)) { if (!ms_step(M)) break; if (M->best < b - 1e-9) { b = M->best; last = M->step; } }
+    CF_CLOSE(M->u); return b;
 }
-int pfa_cflms_kick(void *h, int kmin, int kmax) {   // L random flips that keep the capacity, then the walk's best reset to the result
-    Ms *M = h; Cf *u = M->u; int n = u->n, len = kmin + rng_mod(&u->rs, kmax - kmin + 1);
+int pfa_cflms_kick(void *h, int kmin, int kmax) {   // L random flips that keep the capacity, then the walk's best reset to the result (kept if refused)
+    Ms *M = h; Cf *u = M->u; CF_OPEN(u); int n = u->n, len = kmin + rng_mod(&u->rs, kmax - kmin + 1);
     for (int t = 0; t < len; t++) { int i = rng_mod(&u->rs, n); if (M->open[i] && M->capo - u->s[i] < M->tot) continue; M->open[i] ^= 1; M->capo += M->open[i] ? u->s[i] : -u->s[i]; }
-    ms_best(M); return len;
+    ms_best(M); CF_CLOSE(u); return len;
 }
 // The LP (y_i in [0, 1], x_ij <= y_i, sum_j d_j x_ij <= s_i y_i, sum_i x_ij = 1) as its Lagrangian dual: the assignment
 // rows relaxed at prices u_j, each facility is a continuous knapsack (customers with c_ij - u_j < 0 by that over d_j,
@@ -456,8 +520,11 @@ int pfa_cflms_kick(void *h, int kmin, int kmax) {   // L random flips that keep 
 // facilities open or closed by y-bar and solves again from the best prices. pfa_cflg_*().
 typedef struct {
     int n, m; const long *f, *s, *d, *c;
-    double *u, *ub, *x, *xb, *yb, *v, *vb, *g, *it; int *ix; unsigned char *fix; double best, D, cap, end; long work;
-} Lg;   // end: the process CPU deadline (0: none)
+    double *u, *ub, *x, *xb, *yb, *v, *vb, *g, *it; int *ix; unsigned char *fix; double best, D, cap, end; long work, cend; int capon, capped;
+} Lg;   // end: the process CPU deadline (0: none); cend, capon, capped: common.c's cap as Cf's (an evaluation n x m)
+static inline int lg_fits(Lg *L) { if (L->capped) return 0; if (cap_fits(L->work, (long)L->n * L->m, L->cend)) return 1; L->capped = 1; return 0; }
+#define LG_OPEN(L) long w0_ = (L)->work; (L)->cend = (L)->capon ? cap_open((L)->work) : LONG_MAX; (L)->capped = 0
+#define LG_CLOSE(L) do { if ((L)->capon) cap_close((L)->work - w0_); (L)->cend = LONG_MAX; (L)->capped = 0; } while (0)
 // the knapsack's fill: items it[0..k) (ratio, index) taken least ratio first up to room, by weighted selection; the
 // taken fractions into xi, the value added to *val
 static void lg_fill(Lg *L, double *it, int k, double room, double *xi, double *val) {
@@ -500,7 +567,7 @@ static double lg_eval(Lg *L, const double *u, double *x, double *v) {   // L(u);
     return tot;
 }
 void *pfa_cflg_new(int n, int m, const long *f, const long *s, const long *d, const long *c) {
-    Lg *L = calloc(1, sizeof(Lg)); L->n = n; L->m = m; L->f = f; L->s = s; L->d = d; L->c = c;
+    Lg *L = calloc(1, sizeof(Lg)); L->n = n; L->m = m; L->f = f; L->s = s; L->d = d; L->c = c; L->cend = LONG_MAX;
     L->u = malloc(sizeof(double) * m); L->ub = malloc(sizeof(double) * m); L->g = malloc(sizeof(double) * m);
     L->x = malloc(sizeof(double) * (size_t)n * m); L->xb = malloc(sizeof(double) * (size_t)n * m);
     L->yb = malloc(sizeof(double) * n); L->v = malloc(sizeof(double) * n); L->vb = malloc(sizeof(double) * n);
@@ -518,11 +585,13 @@ void *pfa_cflg_new(int n, int m, const long *f, const long *s, const long *d, co
     return L;
 }
 void pfa_cflg_deadline(void *h, double end) { ((Lg *)h)->end = end; }
+void pfa_cflg_capon(void *h, int on) { ((Lg *)h)->capon = on; }   // the run's end read (the dive lane) or not
 void pfa_cflg_free(void *h) { Lg *L = h; free(L->u); free(L->ub); free(L->g); free(L->x); free(L->xb); free(L->yb); free(L->v); free(L->vb); free(L->it); free(L->ix); free(L->fix); free(L); }
 // `iters` volume steps from the best prices (the averages restarted there), toward ub (a cost reached; 1 per cent above
-// the best L when not above it), or until the deadline; returns the best L.
-double pfa_cflg_solve(void *h, int iters, double ub) {
-    Lg *L = h; int n = L->n, m = L->m, red = 0; double sc = 0.1, a = 0.1;
+// the best L when not above it), or until the deadline or a step the run's end refuses; returns the best L.
+static double lg_solve(Lg *L, int iters, double ub) {
+    int n = L->n, m = L->m, red = 0; double sc = 0.1, a = 0.1;
+    if (!lg_fits(L)) return L->best;
     L->best = lg_eval(L, L->ub, L->xb, L->vb);
     for (int i = 0; i < n; i++) L->yb[i] = L->fix[i] == 1 || (L->fix[i] == 0 && L->vb[i] < 0);
     for (int t = 0; t < iters && !(L->end > 0 && cpu_now() >= L->end); t++) {
@@ -533,6 +602,7 @@ double pfa_cflg_solve(void *h, int iters, double ub) {
         if (gg < 1e-12) break;
         double gap = isfinite(ub) && ub > L->best + 1e-4 * fabs(L->best) ? ub - L->best : 0.01 * fabs(L->best) + 1e-9, st = sc * gap / gg;
         for (int j = 0; j < m; j++) L->u[j] = L->ub[j] + st * L->g[j];
+        if (!lg_fits(L)) break;
         double val = lg_eval(L, L->u, L->x, L->v);
         for (long k = 0; k < (long)n * m; k++) L->xb[k] = a * L->x[k] + (1 - a) * L->xb[k];
         for (int i = 0; i < n; i++) L->yb[i] = a * (L->fix[i] == 1 || (L->fix[i] == 0 && L->v[i] < 0)) + (1 - a) * L->yb[i];
@@ -543,6 +613,7 @@ double pfa_cflg_solve(void *h, int iters, double ub) {
     }
     return L->best;
 }
+double pfa_cflg_solve(void *h, int iters, double ub) { Lg *L = h; LG_OPEN(L); double b = lg_solve(L, iters, ub); LG_CLOSE(L); return b; }
 long pfa_cflg_work(void *h) { return ((Lg *)h)->work; }
 // y-bar and v_i at the best prices (out: 2n)
 void pfa_cflg_read(void *h, double *out) { Lg *L = h; int n = L->n; memcpy(out, L->yb, sizeof(double) * n); memcpy(out + n, L->vb, sizeof(double) * n); }
@@ -550,14 +621,14 @@ void pfa_cflg_read(void *h, double *out) { Lg *L = h; int n = L->n; memcpy(out, 
 // open, those <= lo closed while the capacity not closed covers the demand; when none is, one drawn among the `top`
 // free ones of largest y-bar opened. Until every facility is fixed or the open capacity covers the demand and every
 // free y-bar is below lo, or past the deadline. open: 1 on the facilities fixed open (then by y-bar while the capacity
-// is short). Returns the rounds.
+// is short). Returns the rounds. A solve the run's end refuses ends the dive there (its set from the fixing so far).
 int pfa_cflg_dive(void *h, int iters, double ub, double lo, double hi, int top, uint64_t seed, unsigned char *open) {
-    Lg *L = h; size_t n = (size_t)L->n; int rounds = 0; uint64_t rs = seed * 0x9E3779B97F4A7C15ULL + 3; if (!rs) rs = 1;
+    Lg *L = h; LG_OPEN(L); size_t n = (size_t)L->n; int rounds = 0; uint64_t rs = seed * 0x9E3779B97F4A7C15ULL + 3; if (!rs) rs = 1;
     double *u0 = malloc(sizeof(double) * L->m); memcpy(u0, L->ub, sizeof(double) * L->m);
     memset(L->fix, 0, n);
     for (;;) {
-        pfa_cflg_solve(L, iters, ub); rounds++;
-        if (L->end > 0 && cpu_now() >= L->end) break;
+        lg_solve(L, iters, ub); rounds++;
+        if ((L->end > 0 && cpu_now() >= L->end) || L->capped) break;
         double up = 0, op = 0; int any = 0, nf = 0;
         for (size_t i = 0; i < n; i++) { if (L->fix[i] != 2) up += (double)L->s[i]; if (L->fix[i] == 1) op += (double)L->s[i]; }
         for (int i = 0; i < n; i++) if (!L->fix[i] && L->yb[i] >= hi) { L->fix[i] = 1; op += (double)L->s[i]; any = 1; }
@@ -575,6 +646,6 @@ int pfa_cflg_dive(void *h, int iters, double ub, double lo, double hi, int top, 
         open[bi] = 1; op += (double)L->s[bi];
     }
     memset(L->fix, 0, n); memcpy(L->ub, u0, sizeof(double) * L->m); free(u0);   // back at the root prices
-    L->best = lg_eval(L, L->ub, L->xb, L->vb);
-    return rounds;
+    if (lg_fits(L)) L->best = lg_eval(L, L->ub, L->xb, L->vb);
+    LG_CLOSE(L); return rounds;
 }

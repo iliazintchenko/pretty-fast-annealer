@@ -244,6 +244,8 @@ _lib.pfa_tour_alpha_sparse.restype = ctypes.c_double
 _lib.pfa_tour_descent.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_int,
                                   ctypes.POINTER(ctypes.c_long), ctypes.c_void_p]
 _lib.pfa_tour_descent.restype = ctypes.c_double
+_lib.pfa_tour_descent_capped.argtypes = _lib.pfa_tour_descent.argtypes   # the same, no chain past the run's end (pfa_cap)
+_lib.pfa_tour_descent_capped.restype = ctypes.c_double
 _lib.pfa_tour_deadline.argtypes = [ctypes.c_double]
 _lib.pfa_tour_deadline.restype = None
 # n, x, y, rounding, K, the candidates, a tour to keep edges of or None, the share kept, the twins' offset, seed, the tour out
@@ -256,7 +258,7 @@ _lib.pfa_tour_fold.restype = ctypes.c_double
 _lib.pfa_tour_ipt.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32]
 _lib.pfa_tour_ipt.restype = ctypes.c_double
 _lib.pfa_tour_or3.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32, ctypes.c_double, ctypes.c_int, ctypes.c_uint64,
-                              ctypes.POINTER(ctypes.c_long)]
+                              ctypes.POINTER(ctypes.c_long), ctypes.c_long]
 _lib.pfa_tour_or3.restype = ctypes.c_double
 _lib.pfa_gtsp_co.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32]
 _lib.pfa_gtsp_co.restype = ctypes.c_double
@@ -775,14 +777,14 @@ _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32,
       # n, m, f, s, d, c, near, K, Ks, rnear CSR, byf, seed, tenure, target
       ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _L), ("stop", [_V, _L], None),
       ("load", [_V, _i32], None), ("random", [_V], None), ("slice", [_V, _L], _L), ("descend", [_V, _I, _I], _L),
-      ("kick", [_V, _I, _I], _I), ("fold", [_V, _i32, _V, _V], _D))
+      ("kick", [_V, _I, _I], _I), ("fold", [_V, _i32, _V, _V], _D), ("capon", [_V, _I], None))   # the run's end read (a lane's walk)
 _bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, tenure, exact solves a step
       ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _D), ("load", [_V, _u8n], None), ("random", [_V], None),
       ("flows", [_V, _u8n, _i64], _D), ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
-      ("kick", [_V, _I, _I], _I), ("deadline", [_V, _D, _I], None), ("held", [_V, _i64], _D))
+      ("kick", [_V, _I, _I], _I), ("deadline", [_V, _D, _I], None), ("held", [_V, _i64], _D), ("capon", [_V, _I], None))
 _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None), ("solve", [_V, _I, _D], _D),   # the LP's Lagrangian
       ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L),
-      ("deadline", [_V, _D], None))
+      ("deadline", [_V, _D], None), ("capon", [_V, _I], None))
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _u8, ctypes.c_uint64, ctypes.c_int,
@@ -1211,6 +1213,53 @@ LOOP_YIELD = 2          # loop.c's yield: a move with no fall of its own in this
                         # one, is stalled (it gives its time to the others until the best falls); 0: never
 _lib.pfa_loop_yield.argtypes = [ctypes.c_int]
 _lib.pfa_loop_yield.restype = None
+_lib.pfa_cap.argtypes = [ctypes.c_long, ctypes.c_int]   # common.c's end of a slice's kernel steps: what is left of the
+_lib.pfa_cap.restype = None                              # budget (-1: none), and whether the run holds no state yet
+_lib.pfa_cap_get.restype = ctypes.c_long
+_lib.pfa_cap_bare.restype = ctypes.c_int
+_lib.pfa_cap_refused.restype = ctypes.c_long   # steps refused at that end, over the process
+_lib.pfa_cap_fits.argtypes = [ctypes.c_long]
+_lib.pfa_cap_fits.restype = ctypes.c_int
+_lib.pfa_cap_count.argtypes = [ctypes.c_long]
+_lib.pfa_cap_count.restype = None
+_lib.pfa_cap_refuse.restype = None
+
+
+def _cap_fits(cost):
+    """Whether a step of `cost` work, counted in Python, fits in what is left of the run's budget (pfa_cap); a refusal
+    is counted and ends the run (_drive)."""
+    return bool(_lib.pfa_cap_fits(int(cost)))
+
+
+def _fits(cost, left):
+    """Whether a step of `cost` work, counted in Python, fits in `left`, what is left of the run's budget; a refusal is
+    counted (pfa_cap_refused) and ends the run (_drive)."""
+    if cost <= left:
+        return True
+    _lib.pfa_cap_refuse()
+    return False
+
+
+_HIDDEN = [0]   # refusals made inside loops that have ended: a nested loop's end is its own, not its caller's
+
+
+def _refused():
+    """The refusals (pfa_cap_refused) of the loops still running."""
+    return _lib.pfa_cap_refused() - _HIDDEN[0]
+
+
+def _loop(f, *args):
+    """pfa_loop or pfa_loop_lanes; the refusals made while it ran are its own (_HIDDEN)."""
+    r = _refused()
+    try:
+        return f(*args)
+    finally:
+        _HIDDEN[0] += _refused() - r
+
+
+def _cap_count(work):
+    """Work counted in Python taken off what is left of the run's budget (pfa_cap), for a later kernel call of the slice."""
+    _lib.pfa_cap_count(int(work))
 
 
 class _Move:
@@ -1232,8 +1281,9 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
            piece=0):
     """Run a class's moves under pfa_loop (loop.c) from `first`, (energy, state, work). The clock is the work the
     moves report; the run ends at `budget`, at an energy <= target, when end() returns true, or when a move with a
-    known cost would not fit in what is left. No move is sliced once the budget is spent and a best is held. A move
-    that is not cut runs a whole pull per slice (with rest, a pull within what is left). unit: the work of a nominal second (a cycle is four). patience: slices in a row without a gain
+    known cost would not fit in what is left. No move is sliced once the budget is spent and a best is held. Before
+    each slice and take, what is left is the kernels' end (pfa_cap): a step whose work would pass it is refused, and a
+    refusal ends the run. A move that is not cut runs a whole pull per slice (with rest, a pull within what is left). unit: the work of a nominal second (a cycle is four). patience: slices in a row without a gain
     before a move counts as stalled.
     carry: loop.c's balance for slices that end late (0: forgiven at once). piece > 0: a cut move's slice is made in calls
     of at most `piece` work, end() read after each (a CPU limit then cuts a slice that the clock sized long); end() is
@@ -1246,24 +1296,29 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     books, a dict when given, gets "first" (work, energy), "spent", "log" ((work, energy) at each new best), "moves"
     (per move: work, slices, passed_over, takes, share, gain), "why" (LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3) and,
     with lanes, "lanes" (per lane: opened, work, fall_at, falls, share). Returns (energy, state)."""
-    box = {"e": first[0], "x": first[1], "spent": first[2], "error": None, "sliced": first[1] is not None}
+    box = {"e": first[0], "x": first[1], "spent": first[2], "error": None, "sliced": first[1] is not None, "capped": False}
     log = []
     _lib.pfa_loop_yield(LOOP_YIELD)
 
     def slicer(m):
         def f(ctx, until):
-            if box["error"] is not None:
+            if box["error"] is not None or box["capped"]:
                 return 0.0
+            outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
             try:
                 e0 = box["e"]
                 if box["spent"] >= budget and box["e"] < np.inf:   # the budget spent earlier in the cycle and a best
                     return 0.0                                      # held: no slice past it
+                # a kernel makes no step past the budget (pfa_cap; with no best held, a walk's first state is made
+                # whatever it); a step refused ends the run
+                _lib.pfa_cap(min(max(0, int(budget) - int(box["spent"])), 2**62), int(box["e"] == np.inf))
+                refused = _refused()
                 if m.cut and piece > 0:
                     total, work = max(0, int(until) - int(box["spent"])), 0
                     while True:
                         box["e"], box["x"], w = m.go(box["e"], box["x"], rng, min(int(piece), total - work))
                         work += w
-                        if work >= total or w <= 0 or (end is not None and end()):
+                        if work >= total or w <= 0 or _refused() > refused or (end is not None and end()):
                             break
                 elif m.cut:
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng, max(0, int(until) - int(box["spent"])))
@@ -1273,6 +1328,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                     box["e"], box["x"], work = m.go(box["e"], box["x"], rng)
                 box["spent"] += work
                 box["sliced"] = True
+                box["capped"] = _refused() > refused
                 if box["e"] < e0:   # a fall; from the first state's inf the gain is inf
                     log.append((box["spent"], box["e"]))
                     return float(e0 - box["e"])
@@ -1280,19 +1336,27 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
             except BaseException as err:   # raised again below, once the C loop has returned
                 box["error"] = err
                 return 0.0
+            finally:
+                _lib.pfa_cap(*outer)
         return _L_SLICE(f)
 
     def taker(m):
         def f(ctx):
-            if box["error"] is not None:
+            if box["error"] is not None or box["capped"]:
                 return 0
+            outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
             try:
+                _lib.pfa_cap(min(max(0, int(budget) - int(box["spent"])), 2**62), int(box["e"] == np.inf))   # as a slice's (above)
+                refused = _refused()
                 taken, work = m.take(box["e"], box["x"], rng)
                 box["spent"] += work
+                box["capped"] = _refused() > refused
                 return int(bool(taken))   # declined: the offer stands (loop.c)
             except BaseException as err:
                 box["error"] = err
                 return 0
+            finally:
+                _lib.pfa_cap(*outer)
         return _L_FLAG(f)
 
     def flag(fn):
@@ -1307,7 +1371,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
         return _L_FLAG(f)
 
     def stop(ctx):
-        return int(box["error"] is not None or (target is not None and box["e"] <= target) or (end is not None and box["sliced"] and end())
+        return int(box["error"] is not None or box["capped"] or (target is not None and box["e"] <= target) or (end is not None and box["sliced"] and end())
                    or any(m.cost and box["spent"] + m.cost > budget for m in moves))
 
     n = len(moves)
@@ -1318,8 +1382,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
     out = (ctypes.c_double * (6 * n))()
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
-    why = _lib.pfa_loop(c_clock, c_stop, unit, 4.0, carry, patience, giveup, int(budget), n, slices, takes, stalls,
-                        None, None, ctypes.cast(out, ctypes.c_void_p))
+    why = _loop(_lib.pfa_loop, c_clock, c_stop, unit, 4.0, carry, patience, giveup, int(budget), n, slices, takes, stalls,
+                None, None, ctypes.cast(out, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
     if books is not None:
@@ -1379,8 +1443,8 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
     out, lo = (ctypes.c_double * (6 * cap))(), (ctypes.c_double * (1 + 4 * 16))()
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
     c_open, c_fell = _L_LANE(opened), _L_LANE(lambda ctx, i: fell[i])
-    why = _lib.pfa_loop_lanes(c_clock, c_stop, unit, 4.0, carry, patience, giveup, int(budget), n, cap, slices, takes, stalls,
-                              None, None, c_open, c_fell, ctypes.cast(out, ctypes.c_void_p), ctypes.cast(lo, ctypes.c_void_p))
+    why = _loop(_lib.pfa_loop_lanes, c_clock, c_stop, unit, 4.0, carry, patience, giveup, int(budget), n, cap, slices, takes, stalls,
+                None, None, c_open, c_fell, ctypes.cast(out, ctypes.c_void_p), ctypes.cast(lo, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
     if books is not None:
@@ -1636,16 +1700,17 @@ def _lop_gens(h, e, x, left):
 
 
 def _perm_fold(pre):
-    """flowshop's and lop's fold: folds with the run's best until `left` is spent, the walk's slice once they take nothing."""
+    """flowshop's and lop's fold: folds with the run's best until `left` is spent, the walk's slice once they take nothing;
+    no call after one refused a step at the run's end (pfa_cap)."""
     work, slice_, fold = (getattr(_lib, f"pfa_{pre}_{nm}") for nm in ("work", "slice", "fold"))
 
     def go(h, e, x, left):
-        w0 = work(h)
+        w0, r0 = work(h), _lib.pfa_cap_refused()
         while work(h) - w0 < left:
             w1 = work(h)
             if x is None or not fold(h, np.ascontiguousarray(x, dtype=np.int32)):
                 slice_(h, left - (work(h) - w0))
-            if work(h) == w1:   # past perm.c's deadline nothing is done
+            if work(h) == w1 or _lib.pfa_cap_refused() > r0:   # past perm.c's deadline nothing is done; a step refused
                 break
     return go
 
@@ -1696,12 +1761,12 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None):
         states.append((energy, x_best))
         energy, x_best = _folded(problem.fold, states)
         steps_for = after["steps_for"]
-        if fit:   # the re-anneals take only what is left of the budget after the restart
-            left = budget - spent[0] - steps
+        left = budget - spent[0] - steps   # the re-anneals end within the budget
+        if fit:   # each takes only what is left of the budget after the restart
             if left < W * problem.n:
                 return energy, x_best, steps
             steps_for = lambda S, x, whole=steps_for: min(whole(S, x), left)
-        energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, steps_for, energy, x_best, states)
+        energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, steps_for, energy, x_best, states, left)
         return energy, x_best, steps + re_steps
 
     def go(energy, x, rng, left, depth=None):
@@ -1943,9 +2008,12 @@ def _cold_move(problem, rng):
             f = flips[0]
             if rate[0] > 0:   # no more flips than the rest of the slice buys at the last step's work a flip
                 f = max(2, min(f, int((max(left, 1) - done) / rate[0]) + 1))
+            if not _cap_fits(f):   # no step past the run's end (a dense kernel's step is its flips)
+                break
             w0 = walk[0].spent()
             e, s = walk[0].step(beta, beta, f)
             c = walk[0].spent() - w0
+            _cap_count(c)
             rate[0] = c / f
             done += c
             age[0] += c
@@ -1957,7 +2025,7 @@ def _cold_move(problem, rng):
         return energy, state, done
 
     def take(energy, state, rng):
-        if own[0] == np.inf or not energy < own[0]:   # before its first slice it keeps its own start
+        if own[0] == np.inf or not energy < own[0] or not _cap_fits(problem.n):   # before its first slice it keeps its own start
             return False, 0
         walk[0] = cold.walk(state, rng)
         age[0] = low_at[0] = 0
@@ -1976,6 +2044,9 @@ def _region_move(problem, rng):
     def go(energy, x, rng, left):
         done = 0
         while done < max(left, 1) and 4 * at["k"] <= problem.n and energy < np.inf:
+            k, n, d0 = (SPIN_REGION if at["e"] != energy else at["k"]), problem.n, done
+            if not _cap_fits((n if at["e"] != energy else 0) + k * k // n + (k if problem.sparse else 0) + SPIN_REGION_FLIPS * k * k // n):
+                break   # the most a region counts (below) does not fit in what is left of the run
             if at["e"] != energy:   # a new best: the losses of its flips, and the smallest region again
                 phi, _ = problem.half_fields(x)
                 at.update(e=energy, k=SPIN_REGION, phi=phi, order=np.argsort(-4.0 * x * phi, kind="stable"))
@@ -1990,6 +2061,7 @@ def _region_move(problem, rng):
             done += len(S) ** 2 // problem.n + (len(S) if problem.sparse else 0)
             if not part.half_fields(x[S])[0].any():   # no spin of the region feels anything: no flip changes the energy
                 at["k"] *= 2
+                _cap_count(done - d0)
                 continue
             cold = copy.copy(part)
             cold.lam, cold.tenure = 4e10, -max(1, part.n // 100)
@@ -2004,6 +2076,7 @@ def _region_move(problem, rng):
                 energy += e - e0
             else:
                 at["k"] *= 2
+            _cap_count(done - d0)
         return energy, x, done
 
     return _Move(go, cut=True, stalled=lambda: 4 * at["k"] > problem.n)
@@ -4297,11 +4370,11 @@ def _swap_layout(A, counts, x, tabu_tenure):
     return lay
 
 
-def _reannealed(anneal, fold, steps_for, energy, x, states):
+def _reannealed(anneal, fold, steps_for, energy, x, states, left=None):
     """For each state, the variables S on which x differs from it annealed again from beta = 0 for steps_for(S, x)
     steps, the others fixed. The anneal's states fold into x (by the fold's rule, so a state reported a rounding lower
-    is not a gain); when that lowers x they join the pool, until no anneal improves x. Returns the energy, x and the
-    steps spent."""
+    is not a gain); when that lowers x they join the pool, until no anneal improves x, or until an anneal would pass
+    `left` steps in all (_fits). Returns the energy, x and the steps spent."""
     pool = [y for _, y in states if y is not x]
     spent = 0
     while pool:
@@ -4309,6 +4382,8 @@ def _reannealed(anneal, fold, steps_for, energy, x, states):
         if len(S) == 0 or len(S) == len(x):   # nothing differs, or nothing is shared
             continue
         steps = steps_for(S, x)
+        if left is not None and not _fits(spent + steps, left):
+            break
         spent += steps
         found = [y for _, y in anneal(S, x, energy, steps)]
         lower = _fold_into(fold, energy, x, found)
@@ -4483,7 +4558,7 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
         o = order(best)
         work = ctypes.c_long(0)
         L = _lib.pfa_tour_or3(n, Cf.ravel(), K, out, inn, o, float(Cf[o, np.roll(o, -1)].sum()), ATSP_OR3,
-                              int(rng.integers(1, 2**63)), ctypes.byref(work))
+                              int(rng.integers(1, 2**63)), ctypes.byref(work), ATSP_OR3_WORK)
         used = max(1, work.value // ATSP_OR3_WORK)
         e = L - base
         if e < energy:
@@ -4504,7 +4579,12 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None):
         if m < 8:
             return energy, best, steps
         old = float(S[np.arange(m), (np.arange(m) + 1) % m].sum())
-        q = _atsp(S, steps, int(rng.integers(2**31)), 0.0, 0, 0)
+        outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
+        _lib.pfa_cap(-1, 0)   # charged as steps, which fit: the region's own run ends at its own budget
+        try:
+            q = _atsp(S, steps, int(rng.integers(2**31)), 0.0, 0, 0)
+        finally:
+            _lib.pfa_cap(*outer)
         new = float(S[q, np.roll(q, -1)].sum())
         if new >= old - 1e-9:
             return energy, best, steps
@@ -5088,11 +5168,12 @@ class _Tour:
 
     def descend(self, t, ref=None):
         """The kernel from tour t (changed in place): chains to a local optimum, none started by removing an edge of
-        ref (the best tour) when one is given, or until process CPU stop (> 0). Returns the length and the chains."""
+        ref (the best tour) when one is given, or until process CPU stop (> 0), or the run's end (pfa_cap). Returns the
+        length and the chains."""
         chains = ctypes.c_long(0)
         _lib.pfa_tour_deadline(self.stop)
         try:
-            length = _lib.pfa_tour_descent(self.n, self.x, self.y, self.round_mode, self.K, self.nn, self.pi, t, BASIS,
+            length = _lib.pfa_tour_descent_capped(self.n, self.x, self.y, self.round_mode, self.K, self.nn, self.pi, t, BASIS,
                                            ctypes.byref(chains), None if ref is None else ref.ctypes.data)
         finally:
             _lib.pfa_tour_deadline(0.0)
@@ -7933,7 +8014,8 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     With COVER_POOL = L (a power of two), between the gates of _search, the search is a tree instead (_cover_pool): L
     short runs merged in pairs up a binary tree by an exact crossover (pfa_combine), the moves run again from each child.
     num_steps scales the budget: the run ends when its counted work reaches num_steps times one exchange step's at the
-    greedy cover. A cover of size target or smaller returns early. books, a dict when given, gets the loop's books (as
+    greedy cover, no move's step or hand-over past it (common.c's cap). A cover of size target or smaller returns early.
+    books, a dict when given, gets the loop's books (as
     _drive's), "region" (cover_region.c's 128 statistics) and, on the reduced path, "presolve": (kernel vertices, kernel
     edges, cover size settled outside the kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
     vertex.
@@ -10331,7 +10413,8 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     (treedepth()'s minimum vertex cuts; separators after their parts, parts of at most TW_LEAF vertices and each separator
     by the greedy) into its own positions, kept when the count does not rise. The whole graph's dissection is a second
     start. Fresh walks (other seeds) open as lanes.
-    The degeneracy is a lower bound; a walk reaching it ends the run. num_steps is the budget in counted work; cpu_limit > 0
+    The degeneracy is a lower bound; a walk reaching it ends the run. num_steps is the budget in counted work (no move
+    past it; the first state's excepted); cpu_limit > 0
     also ends the run after that many seconds of process CPU (from the call), read inside every pass: a pass cut by either
     leaves the vertices it has not eliminated as one bag, each counted at their number less one. Returns (width, order): the
     width of the order's decomposition (each vertex's bag at elimination; a cut pass's rest as one bag), at least the order's
@@ -10431,7 +10514,8 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     from 2 with each sweep; the sweep is kept unless its width is above the best. Every slice is a sweep with fewer
     than 10000 vertices left after the twins (GUTHM's rule for its sweeps), and with fewer than 100000 and a first
     width under 64 unless the first sweep is above the best.
-    Fresh walks open as lanes. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that
+    Fresh walks open as lanes. num_steps is the budget in counted work (no pass past it; the first state's excepted);
+    cpu_limit > 0 also ends the run after that
     many seconds of process CPU (from the call), read inside every pass after the first, less the CPU of two replays of
     a whole sequence (one after a new best, one for the check); the first pass draws as many vertices a step (at most
     TWIN_S) as end it in 0.8 of the time left at its start, a step's CPU read as a part per draw and a fixed part
@@ -10553,7 +10637,8 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     rest by preorder (the path through T0 shortens), kept when no deeper. Fresh walks open as lanes; a walk from its own first
     build whose depth has not fallen for twice the work its last fall and its build took starts again from a fresh one. The
     degeneracy plus one is a lower bound; a walk at it
-    ends the run. num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of
+    ends the run. num_steps is the budget in counted work (no move past it; the first state's excepted); cpu_limit > 0
+    also ends the run after that many seconds of
     process CPU (from the call), read between region moves, between the construction's parts and a separator's cuts
     (past it, a part's rest is its DFS tree, a region's rebuild is dropped); the kernel's walk ends TD_LIFT times the CPU
     spent before it earlier, the whole graph's walk earlier by the lifted forest's check. Returns (depth, parent):
@@ -11256,7 +11341,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     walks open as lanes of the loop. Connected components (vertices joined by nets) of at most the mean room a block has
     over the mean weight, the heaviest component excepted, are left out of the search, which partitions the rest under
     the same bound; each then goes whole, heaviest first, into the block with the most room (always open), at no cost.
-    num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU from
+    num_steps is the budget in counted work (no step past it but the first partition's: the cycle that meets it is
+    dropped); cpu_limit > 0 also ends the run after that many seconds of process CPU from
     the call, read at slice ends and inside a cycle's searches (past it a cycle only brings its state under the bound);
     before it a cycle paces itself to the time left (each phase a share by its pins: fewer tries at the coarsest,
     shorter local searches and no flows on a level that runs behind its share).
@@ -14121,7 +14207,7 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     long without a fall as it took to reach its last one, while the table has room. No best passes between lanes, and
     lanes never close.
     num_steps is the budget in counted work (facilities evaluated, cities visited, sorted-list entries walked) over all
-    lanes; a run is a function of the seed and the budget. The loop's nominal second is UFLP_UNIT x n x m of it.
+    lanes, no step past it; a run is a function of the seed and the budget. The loop's nominal second is UFLP_UNIT x n x m of it.
     cpu_limit > 0 also ends the run after that many seconds of process CPU (time.process_time, all threads), read at
     slice ends, counted from the call (the cities' sorted lists included); such a run depends on the machine. seed: 0
     to 2^32 - 1. There is no bound.
@@ -14211,6 +14297,7 @@ class _Locate:
     def run(self, num_steps, seed, cpu_limit, target, *, p, t0):
         """The tabu search under the one loop in lanes, until num_steps counted work over all lanes, cpu_limit seconds of
         process CPU since t0 (0: none) or the best at target (None: none); p > 0 runs the p-median's swap search instead.
+        No step passes num_steps (uflp.c's cap); once one is refused, no kernel call follows in the slice (live()).
         Returns (cost, open, books)."""
         _check_budget(num_steps, seed, cpu_limit)
         n, m = self.n, self.m
@@ -14220,6 +14307,10 @@ class _Locate:
         special = {0: lambda: folder()} if fold else {}
         if kick:   # the kick move at lane 1
             special[1] = lambda: kicker()
+        r0 = [0]   # refusals at the run's end (common.c's cap) before this slice: once one is made, no kernel call follows
+
+        def live():
+            return _lib.pfa_cap_refused() == r0[0]
 
         def lane(k):   # lane k's move: a special move, else the walk numbered k less the special lanes below k
             if k in special:
@@ -14243,7 +14334,7 @@ class _Locate:
             it, now = [None], {}   # the iteration under way (resumed in the next slice where a descent was cut); this slice's limit and best
 
             def over():
-                return _lib.pfa_uflp_work(h) - now["w0"] >= now["left"]
+                return _lib.pfa_uflp_work(h) - now["w0"] >= now["left"] or not live()
 
             def took(v, o):   # a local optimum offered to the elite, and the slice's best when lower
                 offer(v, o); owns[i] = min(owns[i], v)
@@ -14251,20 +14342,24 @@ class _Locate:
                     now["be"], now["bx"] = v, o; fb[2] += 1
 
             def descended():   # a descent; one cut at the slice's end goes on in the next slice
-                _lib.pfa_uflp_descend(h, UFLP_FSTALL, UFLP_CAP)
+                if live(): _lib.pfa_uflp_descend(h, UFLP_FSTALL, UFLP_CAP)
                 while over():
                     yield
                     _lib.pfa_uflp_resume(h, UFLP_FSTALL, UFLP_CAP)
                 return got()
 
             def folded(a, b):   # a takes b's lower groups; a hybrid (some groups taken, not all) is descended
+                if not live():
+                    return
                 _lib.pfa_uflp_load(h, a); fb[0] += 1
-                if _lib.pfa_uflp_fold(h, b.ctypes.data, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
+                if live() and _lib.pfa_uflp_fold(h, b.ctypes.data, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
                     fb[1] += 1; took(*(yield from descended()))
 
             def relinked(a, b):   # the path from a toward b; its lowest state between them descended
+                if not live():
+                    return
                 _lib.pfa_uflp_load(h, a)
-                if _lib.pfa_uflp_relink(h, b.ctypes.data) >= 0:
+                if live() and _lib.pfa_uflp_relink(h, b.ctypes.data) >= 0:
                     fb[1] += 1; took(*(yield from descended()))
 
             def combined(a, b, va, vb):   # folded both ways, then relinked from the lower toward the higher
@@ -14288,7 +14383,7 @@ class _Locate:
                         yield from combined(o, g[1], v, g[0])
 
             def go(e, x, rng, left):
-                w0, left = _lib.pfa_uflp_work(h), max(1, int(left))
+                w0, left, r0[0] = _lib.pfa_uflp_work(h), max(1, int(left)), _lib.pfa_cap_refused()
                 now.update(w0=w0, left=left, be=e, bx=x); _lib.pfa_uflp_stop(h, w0 + left)   # each part ends at the slice's end, cut there
                 while not over():
                     it[0] = it[0] or iteration()
@@ -14315,21 +14410,23 @@ class _Locate:
                 w0 = _lib.pfa_uflp_work(h)
                 while True:
                     _lib.pfa_uflp_load(h, bx)
-                    _lib.pfa_uflp_kick(h, UFLP_KMIN, UFLP_KMAX)
-                    v = _lib.pfa_uflp_descend(h, UFLP_STALL, UFLP_CAP)
+                    if live(): _lib.pfa_uflp_kick(h, UFLP_KMIN, UFLP_KMAX)
+                    v = _lib.pfa_uflp_descend(h, UFLP_STALL, UFLP_CAP) if live() else np.inf
                     kb[0] += 1
                     if v < be:
                         bx = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_best(h, bx.ctypes.data); be = float(v); kb[1] += 1
-                    if _lib.pfa_uflp_work(h) - w0 >= left:
+                    if _lib.pfa_uflp_work(h) - w0 >= left or not live():
                         return bx, be
 
             def weighs(bx, be, left):   # the weighted walk from the best with one fewer open, until `left` work is spent;
                 w0 = _lib.pfa_uflp_work(hw)   # it starts over at a new best (the cheapest closed), or after UFLP_WSTALL x n x m
-                while _lib.pfa_uflp_work(hw) - w0 < left:   # work without a lower least (a random open one closed)
+                while _lib.pfa_uflp_work(hw) - w0 < left and live():   # work without a lower least (a random open one closed)
                     new = ref[0] != be
                     if new or _lib.pfa_uflp_work(hw) - ref[2] >= UFLP_WSTALL * n * m:
                         ref[0], ref[2] = be, _lib.pfa_uflp_work(hw)
                         ref[1] = _lib.pfa_uflp_wstart(hw, bx.ctypes.data, int(be), -1 if new else int(rng_w.choice(np.flatnonzero(bx))))
+                        if not live():
+                            break
                     if ref[1] < 0:   # one open: the kicks alone
                         return kicks(bx, be, left - (_lib.pfa_uflp_work(hw) - w0))
                     v = _lib.pfa_uflp_slice(hw, max(1, int(left - (_lib.pfa_uflp_work(hw) - w0))))
@@ -14340,7 +14437,7 @@ class _Locate:
                 return bx, be
 
             def go(e, x, rng, left):
-                w0 = _lib.pfa_uflp_work(h) + _lib.pfa_uflp_work(hw)
+                w0, r0[0] = _lib.pfa_uflp_work(h) + _lib.pfa_uflp_work(hw), _lib.pfa_cap_refused()
                 bx, be = (weighs if _lib.pfa_uflp_work(hw) < _lib.pfa_uflp_work(h) else kicks)(x, e, left)
                 owns[i] = min(owns[i], be)
                 return be, bx, int(_lib.pfa_uflp_work(h) + _lib.pfa_uflp_work(hw) - w0)
@@ -14403,8 +14500,8 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     uncovered row's weight; at a cover the radius drops to one rank below the cover's own, the rows rebuilt, every
     weight back to its first, the columns kept. One walk, from the farthest-first traversal (Gonzalez's 2-approximation)
     from a random facility, under the one loop; it ends when the radius is below the largest of the users' least
-    distances, which proves its best optimal. num_steps: the budget in counted work; a run is a function of the seed and
-    the budget. The loop's nominal second is PCEN_UNIT x n x m of it. cpu_limit > 0 also ends the run after that many
+    distances, which proves its best optimal. num_steps: the budget in counted work, no step past it; a run is a function
+    of the seed and the budget. The loop's nominal second is PCEN_UNIT x n x m of it. cpu_limit > 0 also ends the run after that many
     seconds of process CPU. target: ends the run at the end of the slice in which the radius is at most it.
     Returns (radius, open): open one 0/1 per facility, p of them 1, the radius recomputed from costs. books, a dict when
     given, gets "spent", "log" ((work, rank or integer radius) at each fall), "walk" (steps, covers, bumps, fallback
@@ -14441,10 +14538,12 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
         stop = max(lb, int(np.floor(target)) if vals is None else int(np.searchsorted(vals, float(target), side="right")) - 1)
     h = _lib.pfa_pcen_new(n, m, R, ordU, ordF, int(p), lb, int(seed))
 
-    def go(e, x, rng, left):
-        w0 = _lib.pfa_pcen_work(h)
+    def go(e, x, rng, left):   # a slice refused at the run's end (pcenter.c's cap) reports only what it made
+        w0, r0 = _lib.pfa_pcen_work(h), _lib.pfa_cap_refused()
         b = float(_lib.pfa_pcen_slice(h, max(1, int(left))))
-        work = max(1, int(_lib.pfa_pcen_work(h) - w0))
+        work = int(_lib.pfa_pcen_work(h) - w0)
+        if _lib.pfa_cap_refused() == r0:
+            work = max(1, work)
         if b < e:
             x = np.zeros(n, dtype=np.uint8); _lib.pfa_pcen_best(h, x)
             return b, x, work
@@ -14547,12 +14646,14 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
         own, first = [-st["r"]], [True]
         walks.append(st)
 
-        def go(e, x, rng, left):
-            work, out = 0, np.zeros(10)
+        def go(e, x, rng, left):   # no step past the run's end (pfa_cap): the exchange's own, and the opening and rank here
+            work, out, refused = 0, np.zeros(10), _lib.pfa_cap_refused()
             if first[0]:   # the walk's start is a state of its own
                 first[0] = False
                 if -st["r"] < e:
-                    return -st["r"], st["x"], n * m
+                    if e == np.inf or _cap_fits(n * m):   # with a best held, a later walk's start fits too
+                        return -st["r"], st["x"], n * m
+                    return e, x, 0
             while not st["done"] and work < left:
                 if st["h"] is None:   # the exchange at the walk's rank: the prefix of pairs at it or below
                     if st["r"] >= stop:
@@ -14562,6 +14663,10 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
                     st["w"] = np.concatenate([st["w"], np.ones(E - len(st["w"]), dtype=np.uint64)])   # new pairs at weight 1
                     st["h"] = _lib.pfa_cover_open(n, E, eu, ev, st["inc"], st["w"], n - m, st["seed"] + st["covers"], st["best"], st["low"])
                     hs.append(st["h"]); st["told"] = 0   # its opening is counted with its first slice
+                ahead = int(_lib.pfa_cover_counted(st["h"])) - st["told"] + m * m   # the opening untold, and a cover's rank
+                if not _cap_fits(ahead):
+                    break
+                _cap_count(ahead)
                 b = int(_lib.pfa_cover_slice(st["h"], 1 << 62, max(1, int(left) - work), out))
                 c = int(_lib.pfa_cover_counted(st["h"]))
                 work += c - st["told"]; st["told"] = c
@@ -14573,6 +14678,8 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
                 work += m * m
                 _lib.pfa_cover_close(st["h"]); hs.remove(st["h"]); st["h"] = None
                 own[0] = -st["r"]
+            if _lib.pfa_cap_refused() > refused:   # a step refused: no unit past what was made
+                return (own[0], st["x"], work) if own[0] < e else (e, x, work)
             if own[0] < e:
                 return own[0], st["x"], max(1, work)
             return e, x, max(1, work)
@@ -14749,16 +14856,25 @@ def _cflp_arrays(f, s, d, c, ss):
 
 def _cflp_dive(hl, hm, hc, n, m, ub, top, seed):
     """a dive (cflp.c) made a state: single source (hc given), the transportation's flows, each customer at its largest,
-    descended; multi-source, the open set descended. Returns (cost, state)."""
-    o = np.zeros(n, dtype=np.uint8)
+    descended; multi-source, the open set descended. Returns (cost, state); (inf, None) when the run's end (cflp.c's cap)
+    refuses a part before the descent."""
+    o, r0 = np.zeros(n, dtype=np.uint8), _lib.pfa_cap_refused()
+    cut = lambda: _lib.pfa_cap_refused() != r0
     _lib.pfa_cflg_dive(hl, CFLP_DIVE_ITERS, ub, CFLP_DIVE_LO, CFLP_DIVE_HI, top, seed, o)
+    if cut():
+        return np.inf, None
     if hc is not None:
         fl = np.zeros(n * m, dtype=np.int64); _lib.pfa_cflms_flows(hm, o, fl)
-        _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
+        if not cut(): _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
+        if cut():
+            return np.inf, None
         _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP)
         y = np.zeros(m, dtype=np.int32); e = _lib.pfa_cflp_best(hc, y.ctypes.data)
         return (float(e) if e < 1 << 60 else np.inf), y
-    _lib.pfa_cflms_load(hm, o); _lib.pfa_cflms_descend(hm, CFLP_MSTALL, CFLP_CAP)
+    _lib.pfa_cflms_load(hm, o)
+    if cut():
+        return np.inf, None
+    _lib.pfa_cflms_descend(hm, CFLP_MSTALL, CFLP_CAP)
     y = np.zeros(n, dtype=np.uint8); return float(_lib.pfa_cflms_best(hm, y.ctypes.data)), y
 
 
@@ -14877,8 +14993,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     bound, rounded up when single source, is the run's target. Single source, the start is then improved by its open
     set's exchanges (_cflp_exchange: up to two facilities closed and two opened, each set bounded by its exact
     transportation cost) while they are few. A dive lane keeps diving from the kept facilities' LP.
-    Both run under the one loop in lanes (fresh walks open as in locate). num_steps: the budget in counted work; a run
-    is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU
+    Both run under the one loop in lanes (fresh walks open as in locate). num_steps: the budget in counted work, no
+    lane's step past it; a run is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU
     (multi-source: no walk begins an exact transportation while less is left than its last one took; each walk keeps
     its best set's flows, so the answer's are not solved again).
     target: ends the run at the end of the slice in which the best reaches it.
@@ -14935,10 +15051,16 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             x = np.zeros(m, dtype=np.int32); v = L("best")(h, x.ctypes.data); return (float(v) if v < 1 << 60 else np.inf), x
         x = np.zeros(n, dtype=np.uint8); v = L("best")(h, x.ctypes.data); return float(v), x
 
+    r0 = [0]   # refusals at the run's end (cflp.c's cap, on for the lanes' walks once built) before this slice
+
+    def live():   # no refusal in this slice: once one is made, no kernel call follows
+        return _lib.pfa_cap_refused() == r0[0]
+
     def opened(k):
         h = new(k)
         if not ss:
             _lib.pfa_cflms_random(h)
+        L("capon")(h, 1)
         hs.append(h); owns.append(np.inf); return h, len(hs) - 1
 
     def walk(k):   # walk 0 from the LP's start
@@ -14949,17 +15071,20 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             _lib.pfa_cflms_random(h)
         if k == 0 and not ss:
             _lib.pfa_cflms_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, 1)
+        L("capon")(h, 1)
         return _lane(pre[4:-1], hs, owns, h, state)
 
     def kicker():
         h, i = opened(3)
 
         def go(e, x, rng, left):
-            w0, bx, be = L("work")(h), x, e
-            while True:
+            w0, bx, be, r0[0] = L("work")(h), x, e, _lib.pfa_cap_refused()
+            while live():
                 if bx is not None:
-                    L("load")(h, bx); L("kick")(h, CFLP_KMIN, CFLP_KMAX)
-                L("descend")(h, CFLP_STALL if ss else CFLP_MSTALL, CFLP_CAP); v, y = state(h)
+                    L("load")(h, bx)
+                    if live(): L("kick")(h, CFLP_KMIN, CFLP_KMAX)
+                if live(): L("descend")(h, CFLP_STALL if ss else CFLP_MSTALL, CFLP_CAP)
+                v, y = state(h)
                 if v < be:
                     be, bx = v, y
                 if L("work")(h) - w0 >= left or 0 < cpu_limit <= time.process_time() - t0:
@@ -14977,21 +15102,25 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
                 _offer(elite, CFLP_ELITE, v, y)
 
         def folded(a, b, tried):
+            if not live():
+                return
             _lib.pfa_cflp_load(h, a)
-            if _lib.pfa_cflp_fold(h, b, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
+            if live() and _lib.pfa_cflp_fold(h, b, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
                 _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP); tried.append(state(h))
 
         def go(e, x, rng, left):
-            w0, bx, be = _lib.pfa_cflp_work(h), x, e
+            w0, bx, be, r0[0] = _lib.pfa_cflp_work(h), x, e, _lib.pfa_cap_refused()
             left = max(1, int(left)); _lib.pfa_cflp_stop(h, w0 + left)
-            over = lambda: _lib.pfa_cflp_work(h) - w0 >= left
+            over = lambda: _lib.pfa_cflp_work(h) - w0 >= left or not live()
             while not over():
                 tried = []
                 if len(elite) == CFLP_ELITE and rr.integers(4) < CFLP_PAIR:
                     a, b = rr.choice(len(elite), 2, replace=False)
                     folded(elite[a][1], elite[b][1], tried); folded(elite[b][1], elite[a][1], tried)
                 else:
-                    _lib.pfa_cflp_random(h); _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP); o = state(h); tried.append(o)
+                    _lib.pfa_cflp_random(h)
+                    if live(): _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP)
+                    o = state(h); tried.append(o)
                     if elite and o[0] < np.inf and not over():
                         g = elite[int(rr.integers(len(elite)))][1]
                         folded(o[1], g, tried); folded(g, o[1], tried)
@@ -15004,22 +15133,24 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
 
     def relaxer():   # the multi-source walk's best open set, its flows rounded (each customer to its largest), descended single-source
         hm = ms(11)
-        _lib.pfa_cflms_random(hm); hms.append(hm)
+        _lib.pfa_cflms_random(hm); hms.append(hm); _lib.pfa_cflms_capon(hm, 1)
         h, i = opened(13)
         st = dict(open=None, bx=None, be=np.inf)
         work = lambda: _lib.pfa_cflms_work(hm) + _lib.pfa_cflp_work(h)
 
         def go(e, x, rng, left):
-            w0, bx, be = work(), x, e
+            w0, bx, be, r0[0] = work(), x, e, _lib.pfa_cap_refused()
             _lib.pfa_cflms_slice(hm, max(1, int(left * CFLP_RELAX)))
             o = np.zeros(n, dtype=np.uint8); _lib.pfa_cflms_best(hm, o.ctypes.data)
-            while True:
+            while live():
                 if st["open"] is None or not np.array_equal(o, st["open"]):
                     st["open"] = o; fl = np.zeros(n * m, dtype=np.int64); _lib.pfa_cflms_flows(hm, o, fl)
-                    _lib.pfa_cflp_load(h, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
+                    if live(): _lib.pfa_cflp_load(h, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
                 elif st["bx"] is not None:
-                    _lib.pfa_cflp_load(h, st["bx"]); _lib.pfa_cflp_kick(h, CFLP_KMIN, CFLP_KMAX)
-                _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP); v, y = state(h)
+                    _lib.pfa_cflp_load(h, st["bx"])
+                    if live(): _lib.pfa_cflp_kick(h, CFLP_KMIN, CFLP_KMAX)
+                if live(): _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP)
+                v, y = state(h)
                 if v < st["be"]:
                     st["be"], st["bx"] = v, y
                 if v < be:
@@ -15036,13 +15167,15 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         hm = ms(23)
         hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (29 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
         gone.append(lambda: (_lib.pfa_cflg_free(hl), _lib.pfa_cflms_free(hm), hc is not None and _lib.pfa_cflp_free(hc)))
+        _lib.pfa_cflg_capon(hl, 1); _lib.pfa_cflms_capon(hm, 1)
+        if hc is not None: _lib.pfa_cflp_capon(hc, 1)
         st = dict(q=0, root=False)
         own = [np.inf]
         work = lambda: _lib.pfa_cflg_work(hl) + _lib.pfa_cflms_work(hm) + (_lib.pfa_cflp_work(hc) if ss else 0)
 
         def go(e, x, rng, left):
-            w0, bx, be = work(), x, e
-            while work() - w0 < left:
+            w0, bx, be, r0[0] = work(), x, e, _lib.pfa_cap_refused()
+            while work() - w0 < left and live():
                 if not st["root"]:
                     _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, e); st["root"] = True; continue
                 st["q"] += 1
@@ -15075,8 +15208,9 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
                    **_clock(CFLP_UNIT * n * m, cpu_limit, t0))
         if x is None:
             raise RuntimeError("no feasible state found within the budget")
-        if not ss:   # the best's flows as a walk kept them, else solved
+        if not ss:   # the best's flows as a walk kept them, else solved (outside the loop: the run's end not read)
             flows, o = np.zeros(n * m, dtype=np.int64), np.zeros(n, dtype=np.uint8)
+            _lib.pfa_cflms_capon(hs[0], 0)
             g = next((g for g in held if _lib.pfa_cflms_best(g, o.ctypes.data) == e and np.array_equal(o, x)), None)
             cost = _lib.pfa_cflms_held(g, flows) if g is not None else _lib.pfa_cflms_flows(hs[0], np.ascontiguousarray(x, dtype=np.uint8), flows)
     finally:

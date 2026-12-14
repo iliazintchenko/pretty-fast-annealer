@@ -231,8 +231,10 @@ Each cycle gives every move a share in proportion to its gain (how often its sli
 held), with a floor under each; a move that joins late or returns from a stall starts at the others' mean. Moves a
 class declares as working on one state form a group rated together. With two moves or more a cycle is at most an
 eighth of the budget. A move whose step cannot be cut runs late against a balance; one whose pull can shrink makes it
-within what is left of the budget, and none is asked once the budget is spent and a best is held. A stalled move
-returns when another lowers the best, after a wait that doubles each time it brings nothing.
+within what is left of the budget, and none is asked once the budget is spent and a best is held. No kernel makes a
+step whose work would pass the budget (`common.c`'s cap): a step refused ends the run, so `num_steps` is never
+exceeded but by the first state's work. A stalled move returns when another lowers the best, after a wait that
+doubles each time it brings nothing.
 
 A class may also open its moves again as **lanes**: fresh copies credited with their own best's falls. When the newest
 lane has gone without a fall for as much work as it took to reach its last one, the next opens, while the loop's table

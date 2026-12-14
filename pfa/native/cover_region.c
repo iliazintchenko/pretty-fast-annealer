@@ -15,7 +15,10 @@
 // flips a whole colour-class domain at once, where moves of one to three vertices only drift its wall.
 // A region whose matching passes about 64 phases' work is abandoned unchanged. Every step checks itself: the matching
 // maximum, |I| = |P| - |M|, I independent in G[P], |I| >= |S & R|, every inserted vertex free; a failure aborts. Work
-// is counted as arw.c counts (common.c's units), into the Arw's own counter.
+// is counted as arw.c counts (common.c's units), into the Arw's own counter. A slice makes no part of a step whose most
+// work would pass the run's end (common.c's cap, arw.c's arw_fits): the draws, each region vertex, each matching phase
+// (with the rest of the solve at its most) and the replacement are checked first; a refused step leaves S as it was
+// (or, inside arw.c's fill and swaps, independent) and the slice returns.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,7 +94,10 @@ static void phase_step(Region *G) {
     Arw *A = G->A;
     const int V = G->V, *off = A->off, *nbr = A->nbr;
     const uint64_t w0 = A->work;
-    if (!G->gcol) phase_setup(G);
+    if (!G->gcol) {
+        if (!arw_fits(A, (uint64_t)V * 9 * MEM_LINE + (uint64_t)off[V] * 3 * (MEM_SEQ + MEM_LINE))) return;
+        phase_setup(G);
+    }
     if (G->dead) { G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0); return; }   // the structure gate closed: no step
     const signed char *gc = G->gcol;
     const char *inX = G->inX;
@@ -123,6 +129,8 @@ static void phase_step(Region *G) {
             }
         }
     for (;;) {   // Hopcroft and Karp's phases, the left side colour 0
+        // this phase and the solve after it at their most (each a pass over the edges at most), counted at the end
+        if (!arw_fits(A, (trav + 4 * (uint64_t)off[V]) * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE)) return;
         G->phases++;
         int qh = 0, qt = 0, found = 0;
         for (int a = 0; a < V; a++) {
@@ -188,12 +196,13 @@ static void phase_step(Region *G) {
         if (!G->pcov[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!G->pcov[nbr[i]]) abort(); }   // independent
     A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
     G->cls_n[REGION_PHASE_CLS]++; G->cls_size[REGION_PHASE_CLS] += nR;
-    if (newk > A->ns) {   // larger: S becomes the new set (arw.c's rebuild, its fill and (1,2)-swaps, its best kept)
+    const uint64_t reb = (uint64_t)V * 8 * MEM_LINE + (uint64_t)off[V] * (MEM_SEQ + MEM_LINE);   // the rebuild's own reads
+    if (newk > A->ns && arw_fits(A, reb + arw_set_fixed(A))) {   // larger: S becomes the new set (arw.c's rebuild, its fill and (1,2)-swaps, its best kept)
         G->gains++; G->gain_sum += newk - A->ns; G->cls_gain[REGION_PHASE_CLS] += newk - A->ns;
         A->logging = 0;
+        A->work += reb;   // counted before arw_set, which checks its own
         arw_set(A, G->pcov);
-        A->work += (uint64_t)V * 8 * MEM_LINE + (uint64_t)off[V] * (MEM_SEQ + MEM_LINE);
-    } else G->same++;
+    } else if (!A->capped) G->same++;
     G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0);
 }
 
@@ -201,6 +210,7 @@ static void region_step(Region *G) {
     Arw *A = G->A;
     const int V = G->V, *off = A->off, *nbr = A->nbr;
     const uint64_t w0 = A->work;
+    if (!arw_fits(A, 64 * 2 * MEM_LINE)) return;
     G->regions++;
     // the centre
     int c = -1;
@@ -213,17 +223,20 @@ static void region_step(Region *G) {
     long cap = 1L << k;
     int Rt = cap < V ? (int)cap : V, cls = k < REGION_NCLS ? k : REGION_NCLS - 1;
     // the region: BFS, bipartite by construction
+    if (!arw_fits(A, 4 * MEM_LINE)) return;
     int sm = ++G->stamp, nr = 1, rej = 0;
     G->rstamp[c] = sm; G->ridx[c] = 0; G->rl[0] = c; G->col[0] = 0;
     A->work += 4 * MEM_LINE;
     for (int h = 0; h < nr && nr < Rt; h++) {
         int u = G->rl[h];
         signed char cv = (signed char)(1 - G->col[h]);
+        if (!arw_fits(A, 3 * MEM_LINE + arw_deg(A, u) * (MEM_SEQ + 2 * MEM_LINE))) return;
         A->work += 3 * MEM_LINE + (uint64_t)(off[u + 1] - off[u]) * (MEM_SEQ + 2 * MEM_LINE);
         for (int i = off[u]; i < off[u + 1] && nr < Rt; i++) {
             int v = nbr[i];
             if (G->rstamp[v] == sm || G->xstamp[v] == sm) continue;
             int ok = 1;
+            if (!arw_fits(A, 6 * MEM_LINE + arw_deg(A, v) * (MEM_SEQ + MEM_LINE))) return;
             A->work += 2 * MEM_LINE;
             for (int j = off[v]; j < off[v + 1]; j++) {
                 int w = nbr[j];
@@ -239,6 +252,7 @@ static void region_step(Region *G) {
     int np = 0, k0 = 0;
     for (int i = 0; i < nr; i++) {
         int v = G->rl[i], p = 1;
+        if (!arw_fits(A, 3 * MEM_LINE + (A->tau[v] > 0 ? arw_deg(A, v) * (MEM_SEQ + 2 * MEM_LINE) : 0))) return;
         A->work += 3 * MEM_LINE;
         if (A->tau[v] > 0)
             for (int j = off[v]; j < off[v + 1]; j++) {
@@ -255,6 +269,7 @@ static void region_step(Region *G) {
         G->poff[i] = ne;
         if (!G->inP[i]) continue;
         int v = G->rl[i];
+        if (!arw_fits(A, 2 * MEM_LINE + arw_deg(A, v) * (MEM_SEQ + 2 * MEM_LINE))) return;
         A->work += 2 * MEM_LINE + (uint64_t)(off[v + 1] - off[v]) * (MEM_SEQ + 2 * MEM_LINE);
         for (int j = off[v]; j < off[v + 1]; j++) {
             int w = nbr[j];
@@ -284,6 +299,8 @@ static void region_step(Region *G) {
     }
     const uint64_t tcap = 64 * ((uint64_t)ne + (uint64_t)nr) + 4096;   // about 64 phases: past it the region is abandoned
     for (;;) {
+        // this phase and the solve after it at their most (each a pass over G[P]'s entries at most), counted at the end
+        if (!arw_fits(A, (trav + 4 * (uint64_t)ne) * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE)) return;
         if (trav > tcap) {
             G->abandoned++; G->cls_ab[cls]++; G->cls_n[cls]++; G->cls_size[cls] += nr;
             A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE;
@@ -358,6 +375,13 @@ static void region_step(Region *G) {
     if (add == 0) { G->same++; G->cls_work[cls] += (double)(A->work - w0); return; }   // I = S & R: nothing moves
     if (newk == k0) G->plateau++;
     // S & R replaced by I; the free vertices inserted; the (1,2)-swaps from the changed vertices
+    uint64_t swap = 0;   // the replacement's removals and insertions at their most
+    for (int i = 0; i < nr; i++) {
+        int v = G->rl[i];
+        if (A->in[v] && !G->inI[i]) swap += arw_rem_most(A, v);
+        else if (G->inI[i] && !A->in[v]) swap += arw_ins_most(A, v);
+    }
+    if (!arw_fits(A, swap)) { G->cls_work[cls] += (double)(A->work - w0); return; }
     const int ns0 = A->ns;
     A->logging = 0;
     for (int i = 0; i < nr; i++) { int v = G->rl[i]; if (A->in[v] && !G->inI[i]) arw_remove(A, v); }
@@ -390,11 +414,15 @@ Region *pfa_region_open(int V, int E, const int *eu, const int *ev, const int *c
     return G;
 }
 
-// Region steps until `work` more is counted (at least one). Returns the best cover's size, V - |S*|.
+// Region steps until `work` more is counted (at least one unless the first does not fit under the run's end, common.c's
+// cap: a refused step stops where it is). Returns the best cover's size, V - |S*|.
 long pfa_region_slice(Region *G, uint64_t work) {
-    const uint64_t w0 = G->A->work;
-    do region_step(G); while (G->A->work - w0 < work);
-    return G->V - G->A->nbest;
+    Arw *A = G->A;
+    const uint64_t w0 = A->work;
+    A->end = cap_open((long)w0); A->capped = 0;
+    do region_step(G); while (A->work - w0 < work && !A->capped);
+    cap_close((long)(A->work - w0)); A->end = LONG_MAX; A->capped = 0;
+    return G->V - A->nbest;
 }
 
 // The hand-over: S from the common best cover, kept as S* if larger; declined (0) when not smaller than S*'s cover.

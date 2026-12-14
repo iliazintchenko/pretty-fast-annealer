@@ -14,6 +14,10 @@
 // not price the whole sequence. Where block changes add, a part of positions holding one set of items in two sequences
 // costs the same whatever the rest: a kick's or fold's sequence is crossed with best part by part (partition
 // crossover).
+// The run's end (common.c's cap): a class's kernel entry opens the walk's end (perm_open) and shuts it (perm_shut); in
+// between no step passes it. A class function checks its own work with perm_fits before counting it and, refused,
+// returns at once (any value); perm.c's loops unwind on P->capped, the walk left as it stood (cur, best and their
+// costs whole). Outside an open call the end is none.
 #ifndef PFA_PERM_C
 #define PFA_PERM_C
 #include <math.h>
@@ -71,6 +75,8 @@ struct Perm {
     long work, kicks, folds, fold_falls;
     long tick;               // the work at which perm_late next reads the clock
     int late;                // the deadline has passed
+    long end, w0;            // the count the walk's steps may reach (LONG_MAX: none); the work at perm_open
+    int capped;              // a step was refused at end: nothing more is counted in this call
 };
 
 static _Thread_local double perm_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
@@ -83,8 +89,23 @@ static int perm_late(Perm *P) {
     return P->late = cpu_now() >= perm_cpu_end;
 }
 
+// whether `most` more counted work fits under the walk's end; a refusal marks the walk capped, after which nothing fits
+static inline int perm_fits(Perm *P, long most) {
+    if (P->capped) return 0;
+    if (cap_fits(P->work, most, P->end)) return 1;
+    P->capped = 1;
+    return 0;
+}
+
+// a kernel call's start: its end from what is left of the run's budget (common.c's cap)
+static inline void perm_open(Perm *P) { P->w0 = P->work; P->end = cap_open(P->work); P->capped = 0; }
+
+// a kernel call's end: its work taken off what is left; no end outside a call
+static inline void perm_shut(Perm *P) { cap_close(P->work - P->w0); P->end = LONG_MAX; P->capped = 0; }
+
 static void perm_init(Perm *P, int n, int d, uint64_t seed) {
     P->n = n; P->mov = n; P->d = d < n ? d : n - 1; P->rng = seed * 2 + 1; P->tick = 0; P->late = 0;
+    P->end = LONG_MAX; P->capped = 0;
     for (int i = 0; i < 4; i++) rng_next(&P->rng);
     P->cur = malloc(sizeof(int) * n); P->best = malloc(sizeof(int) * n); P->tmp = malloc(sizeof(int) * n);
     P->rem = malloc(sizeof(int) * n); P->ord = malloc(sizeof(int) * n);
@@ -118,6 +139,7 @@ static int perm_dyna(Perm *P, int *seq, long *c) {
     long *bd = P->bd, *F = P->F;
     int *arg = P->arg, *a = P->dseq, bi = -1, bj = -1;
     P->blocks(P, seq, bd, P->bk);
+    if (P->capped || !perm_fits(P, (long)n * n / 2)) return 0;
     F[0] = 0;
     long b1 = 0;
     for (int j = 0; j < n; j++) {
@@ -140,11 +162,12 @@ static int perm_dyna(Perm *P, int *seq, long *c) {
         j = arg[j];
     }
     long s = P->additive ? *c + F[n] : P->cost(P, a, n);
+    if (P->capped) return 0;
     if (s >= *c) {
         memcpy(a, seq, sizeof(int) * n);
         perm_block(a, bi, bj, P->bk[(long)bi * n + bj]);
         s = P->cost(P, a, n); moves = 1;
-        if (s >= *c) return 0;
+        if (P->capped || s >= *c) return 0;
     }
     memcpy(seq, a, sizeof(int) * n);
     *c = s;
@@ -154,7 +177,7 @@ static int perm_dyna(Perm *P, int *seq, long *c) {
 
 // the partition crossover of a and b (whole sequences) into out, where block changes add: cut where the first t items
 // of a and of b are one set, each part from the parent whose part costs less (the prefix through it priced with the
-// parts already chosen). Returns the cost of out.
+// parts already chosen). Returns the cost of out (LONG_MAX: a step refused at the walk's end).
 static long perm_px(Perm *P, const int *a, const int *b, int *out) {
     int n = P->n, *cnt = P->pa, open = 0, s = 0;
     memset(cnt, 0, sizeof(int) * n);
@@ -168,12 +191,16 @@ static long perm_px(Perm *P, const int *a, const int *b, int *out) {
         if (memcmp(a + s, b + s, len)) {
             long ca = P->cost(P, out, t + 1);
             memcpy(out + s, b + s, len);
-            if (ca <= P->cost(P, out, t + 1)) memcpy(out + s, a + s, len);
+            long cb = P->cost(P, out, t + 1);
+            if (P->capped) return LONG_MAX;
+            if (ca <= cb) memcpy(out + s, a + s, len);
         }
         s = t + 1;
     }
+    if (!perm_fits(P, n)) return LONG_MAX;
     P->work += n;
-    return P->cost(P, out, n);
+    long c = P->cost(P, out, n);
+    return P->capped ? LONG_MAX : c;
 }
 
 static void perm_put(int *seq, int k, int pos, int x) {   // x into seq[0 .. k) at pos
@@ -182,15 +209,18 @@ static void perm_put(int *seq, int k, int pos, int x) {   // x into seq[0 .. k) 
 }
 
 // the items of add[0 .. r) put one by one at their best positions into seq[0 .. k) of cost *c; past the deadline the
-// rest but the last go last, the last to its best position (a class's pos may price the whole sequence, its cost not)
+// rest but the last go last, the last to its best position (a class's pos may price the whole sequence, its cost not).
+// Refused at the walk's end, seq is left short (the caller drops it)
 static void perm_build(Perm *P, int *seq, int k, const int *add, int r, long *c) {
     for (int i = 0; i < r; i++) {
         if (i < r - 1 && perm_late(P)) {
             memcpy(seq + k, add + i, sizeof(int) * (r - 1 - i));
             k += r - 1 - i; i = r - 1;
             *c = P->cost(P, seq, k);
+            if (P->capped) return;
         }
         int pos = P->pos(P, seq, k, add[i], *c, c);
+        if (P->capped) return;
         perm_put(seq, k, pos, add[i]);
         k++;
     }
@@ -202,13 +232,14 @@ static void perm_look(Perm *P, const int *seq, int lo, int hi) {
     for (int t = lo; t <= hi; t++) P->dl[seq[t]] = 0;
 }
 
-// the insertion descent on seq (n items) of cost *c: passes in a random order of items until one gains nothing or the
-// deadline passes
+// the insertion descent on seq (n items) of cost *c: passes in a random order of items until one gains nothing, the
+// deadline passes or a step is refused at the walk's end (seq and *c then as the last move left them)
 static void perm_descend(Perm *P, int *seq, long *c) {
     int n = P->n, *ord = P->ord, mov = P->mov;
     for (int gain = 1; gain;) {
         gain = 0;
         if (P->more_first) while (P->more(P, seq, c)) {}
+        if (P->capped) return;
         for (int i = 0; i < mov; i++) ord[i] = i;
         rng_shuffle(&P->rng, ord, mov);
         for (int i = 0; i < mov; i++) {
@@ -219,6 +250,7 @@ static void perm_descend(Perm *P, int *seq, long *c) {
             if (P->move) {
                 int to;
                 long dl = P->move(P, seq, at, &to);
+                if (P->capped) return;
                 if (dl < 0) {
                     if (to > at) memmove(seq + at, seq + at + 1, sizeof(int) * (to - at));
                     else memmove(seq + to + 1, seq + to, sizeof(int) * (at - to));
@@ -230,20 +262,24 @@ static void perm_descend(Perm *P, int *seq, long *c) {
                 continue;
             }
             long base = P->out(P, seq, n, at, *c), s;
+            if (P->capped) return;
             memmove(seq + at, seq + at + 1, sizeof(int) * (n - 1 - at));
             int pos = P->pos(P, seq, n - 1, x, base, &s);
+            if (P->capped) { perm_put(seq, n - 1, at, x); return; }
             perm_put(seq, n - 1, pos, x);
             if (s < *c) { *c = s; gain = 1; }
         }
         if (!gain && P->more && !P->more_first) {
             gain = P->more(P, seq, c);
+            if (P->capped) return;
             if (gain && P->dl) memset(P->dl, 0, n);   // the second neighbourhood moved: every item looked at again
         }
     }
 }
 
 // cur <- tmp (cost s) by the acceptance at temperature T; best follows. Where block changes add, tmp is first
-// replaced by its partition crossover with best, descended, when that lowers best.
+// replaced by its partition crossover with best, descended, when that lowers best (not once a step was refused at the
+// walk's end; the acceptance counts no work).
 static void perm_accept(Perm *P, long s) {
     int n = P->n;
     long x;
@@ -272,21 +308,24 @@ static void perm_start(Perm *P, const int *order, int keep) {
 }
 
 // kicks (d items out at random, put back one by one at their best positions), each followed by the descent and the
-// acceptance, until `left` more counted work or the deadline; returns the best cost
+// acceptance, until `left` more counted work, the deadline, or a step refused at the walk's end (a kick cut before its
+// descent is dropped; one cut in its descent is accepted as it stands); returns the best cost
 static long perm_slice(Perm *P, long left) {
     int n = P->n;
     long until = P->work + (left > 0 ? left : 1);
-    while (P->work < until && !perm_late(P)) {
+    while (P->work < until && !perm_late(P) && !P->capped) {
         memcpy(P->tmp, P->cur, sizeof(int) * n);
         if (P->swap_kick) {
             long s = P->cc;
             for (int r = 0; r < P->d; r++) {
                 int i = rng_below(&P->rng, n), j = rng_below(&P->rng, n), t = P->tmp[i];
                 if (P->swap && i != j) s += i < j ? P->swap(P, P->tmp, i, j) : P->swap(P, P->tmp, j, i);
+                if (P->capped) return P->bc;
                 P->tmp[i] = P->tmp[j]; P->tmp[j] = t;
                 P->rem[r] = i; P->ord[r] = j;
             }
             if (!P->swap) s = P->cost(P, P->tmp, n);
+            if (P->capped) return P->bc;
             if (P->dl) {   // the descent looks first near the exchanged positions
                 memset(P->dl, 1, P->n);
                 for (int r = 0; r < P->d; r++) {
@@ -302,13 +341,16 @@ static long perm_slice(Perm *P, long left) {
         long s = P->cc;
         for (int r = 0; r < P->d; r++) {
             int at = P->pick ? P->pick(P, P->tmp, k) : rng_below(&P->rng, k);
+            if (P->capped) return P->bc;
             while (P->tmp[at] >= P->mov) at = rng_below(&P->rng, k);
             s = P->out(P, P->tmp, k, at, s);
+            if (P->capped) return P->bc;
             P->rem[r] = P->tmp[at];
             memmove(P->tmp + at, P->tmp + at + 1, sizeof(int) * (k - 1 - at));
             k--;
         }
         perm_build(P, P->tmp, k, P->rem, P->d, &s);
+        if (P->capped) return P->bc;
         if (P->dl) {   // the descent looks first near the items put back
             memset(P->dl, 1, P->n);
             for (int t = 0; t < n; t++)
@@ -323,9 +365,9 @@ static long perm_slice(Perm *P, long left) {
 
 // the fold of cur with other (a permutation): the items whose predecessor differs taken out of cur, put back in a
 // random order at their best positions, the descent, the acceptance. Returns the items taken out (0: the same
-// predecessors throughout or past the deadline, nothing done).
+// predecessors throughout or past the deadline, nothing done; refused at the walk's end before its descent, dropped).
 static int perm_fold(Perm *P, const int *other) {
-    if (perm_late(P)) return 0;
+    if (perm_late(P) || P->capped) return 0;
     int n = P->n, *pa = P->pa, *pb = P->pb;
     for (int j = 0; j < n; j++) { pa[P->cur[j]] = j ? P->cur[j - 1] : -1; pb[other[j]] = j ? other[j - 1] : -1; }
     int k = 0, r = 0;
@@ -336,7 +378,9 @@ static int perm_fold(Perm *P, const int *other) {
     if (!r) return 0;
     rng_shuffle(&P->rng, P->rem, r);
     long s = P->cost(P, P->tmp, k);
+    if (P->capped) return r;
     perm_build(P, P->tmp, k, P->rem, r, &s);
+    if (P->capped) return r;
     if (P->dl) memset(P->dl, 0, P->n);
     perm_descend(P, P->tmp, &s);
     P->folds++;

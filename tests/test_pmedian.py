@@ -108,7 +108,7 @@ costT, xT = pfa.pmedian(c.T.copy(), 4, num_steps=2_000_000, seed=1)
 assert checked(c, 4, cost, x) == o and checked(c.T, 4, costT, xT) == oT
 print(f"orientation, 14 x 14 asymmetric at p 4: the optimum {o} with rows as facilities, {oT} with columns; each run reached its own")
 
-# num_steps alone ends at the budget, past it by less than one step's work
+# num_steps alone ends at the budget, short of it by less than one step's work, past it only by the first state's
 n, m, p = 150, 400, 12
 c = np.random.default_rng(21).integers(0, 10_000, (n, m))
 step = n + 2 * (n - p) * p + 8 * n * m   # a step's bound: the lists, every pair twice, two flips' users and lists
@@ -116,8 +116,8 @@ for budget in (1, 50_000, 30_000_000):
     b = books = {}
     cost, x = pfa.pmedian(c, p, num_steps=budget, seed=2, books=b)
     checked(c, p, cost, x)
-    assert budget <= b["spent"] < budget + step, (budget, b["spent"])
-    print(f"num_steps {budget:,} alone: spent {b['spent']:,} (past the budget by {b['spent'] - budget:,}, under one step's bound "
+    assert budget - step < b["spent"] <= max(budget, b["log"][0][0]), (budget, b["spent"])
+    print(f"num_steps {budget:,} alone: spent {b['spent']:,} (short of the budget by {budget - b['spent']:,} (< 0: the first state), under one step's bound "
           f"{step:,}), cost {cost}")
 # target: the run without one, ended at the slice where the best reaches it; None or an unreached target changes nothing
 full = cost, x, books["spent"], books["log"]

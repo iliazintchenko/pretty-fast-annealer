@@ -1,8 +1,6 @@
 """Every entry point driven by the loop (_drive) at a few small budgets: the work its own loop calls spend against what it
-was given. A run may pass num_steps by its first state's work (a run always has one) and by the last step a move cannot
-cut (TOL: the share of the budget each class's native moves are known to pass it by); a whole pull past the budget, a
-slice once it is spent, or a lane opened with less left than a lane's start fails. Restart-counted classes (routing,
-shops in windows) pass none. No data. Usage: PYTHONPATH=. python tests/test_budget.py [names...]"""
+was given. A run may pass num_steps only by its first state's work (a run always has one); any step, pull, slice or
+lane start past the budget fails. No data. Usage: PYTHONPATH=. python tests/test_budget.py [names...]"""
 import os
 import sys
 
@@ -199,12 +197,6 @@ CASES = {   # name: (call(num_steps), budgets)
     "spins": (lambda N: anneal.run(np.triu(R(57).normal(0, 1, (40, 40)), 1) + np.triu(R(57).normal(0, 1, (40, 40)), 1).T,
                                 num_steps=N, seed=1), (2000, 7001, 20000)),
 }
-# a class's native moves end their step past the slice's end: the share of the budget each is known to pass it by
-TOL = {"tour": 0.1, "atsp": 0.1, "nwfsp": 0.4, "ttp": 0.02, "flowshop": 0.03, "lop": 0.02, "wtardiness": 0.05,
-       "wt-release": 0.4, "pmsetup": 0.15, "rcmax": 0.02, "ocm": 0.1, "fas": 0.5, "treewidth": 0.02, "twinwidth": 0.4,
-       "treedepth": 0.05, "hypart": 0.2, "kplex": 0.01, "kdc": 0.01, "qclique": 0.01, "cds": 0.01, "mcs": 0.01,
-       "locate": 0.01, "pmedian": 0.01, "pcenter": 0.05, "maxmin": 0.2, "cflp": 0.03, "cflp-multi": 0.3, "cover": 0.03,
-       "clique": 0.01, "spins": 0.001}
 
 
 def spend(name):
@@ -230,7 +222,7 @@ for name in sys.argv[1:] or CASES:
     over = max(r[4] for r in rows)
     print(f"{name}: " + ", ".join(f"{N}: {S} of {B}" + (f" (first {B + F})" if F else "") for N, B, S, F, _ in rows[1:])
           + (f"; over {over:.4f}" if over > 0 else ""), flush=True)
-    if over > TOL.get(name, 0.0):
+    if over > 0:
         bad.append((name, over))
 assert not bad, bad
 print("ok")

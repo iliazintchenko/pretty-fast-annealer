@@ -11,7 +11,8 @@
 // fast pricing). With release dates (1|r_j|sum wT; d = 0 gives sum wC) a job starts at max(the previous end + its
 // setup, its release); a delay shrinks by each idle gap it meets, so a position's later jobs are re-timed by runs:
 // within a run of jobs tardy at their old ends with no gap the change is the delay times the run's weight, and the
-// re-timing stops where a job keeps its old end. pfa_wt_*().
+// re-timing stops where a job keeps its old end. Each unit of counted work is checked against the walk's end (perm_fits)
+// before it is made; a refused step returns at once and perm.c unwinds. pfa_wt_*().
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,7 @@ static inline long wt_tard(const Wt *W, int x, long C) {
 static long wt_scan(Wt *W, const int *seq, int k) {
     long C = 0, c = 0;
     int prev = -1;
+    if (!perm_fits(&W->P, W->r ? 2L * k : k)) return 0;
     if (W->r) {
         long *TW = W->TW;
         int *nx = W->nx;
@@ -102,6 +104,7 @@ static long wt_ripple(Wt *W, const int *seq, int lo, int hi, int a, long Cp, lon
     long v = 0, e = Cp;
     if (lo >= hi) { *Ce = Cp; return 0; }
     for (int u = lo; u < hi;) {
+        if (!perm_fits(&W->P, 1)) return v;
         int x = seq[u];
         e = wt_end(W, u > lo ? seq[u - 1] : a, x, e);
         v += wt_tard(W, x, e) - (pc[u + 1] - pc[u]);
@@ -112,6 +115,7 @@ static long wt_ripple(Wt *W, const int *seq, int lo, int hi, int a, long Cp, lon
         if (dl > 0) {
             if (v >= cap) return v;
             int j = W->nx[u] < hi ? W->nx[u] : hi;   // u .. j - 1 tardy, no gap: each delayed by dl
+            if (!perm_fits(&W->P, 1)) return v;
             v += dl * (TW[j] - TW[u]);
             W->P.work++;
             if (j > u) e = C[j - 1] + dl;
@@ -125,6 +129,7 @@ static long wt_ripple(Wt *W, const int *seq, int lo, int hi, int a, long Cp, lon
 
 // after wt_scan of seq[0 .. k): Ws[t], the weight of the tardy jobs in seq[t .. k)
 static void wt_wsuf(Wt *W, const int *seq, int k) {
+    if (!perm_fits(&W->P, k)) return;
     W->Ws[k] = 0;
     for (int t = k - 1; t >= 0; t--) W->Ws[t] = W->Ws[t + 1] + (W->pc[t + 1] > W->pc[t] ? W->w[seq[t]] : 0);
     W->P.work += k;
@@ -142,6 +147,7 @@ static inline long wt_lb(const Wt *W, int lo, int hi, long sh) {
 static void wt_late(Wt *W, const int *seq) {
     int n = W->P.n, S = n + 1;
     long *Le = W->Le, *Lw = W->Lw, *Lv = W->Lv;
+    if (!perm_fits(&W->P, (long)n * n / 2)) return;
     Lw[(long)n * S] = Lv[(long)n * S] = 0;
     for (int q = n - 1; q >= 0; q--) {
         int x = seq[q], L = n - 1 - q, m = 0;
@@ -161,6 +167,7 @@ static void wt_late(Wt *W, const int *seq) {
 static long wt_suf(Wt *W, int q, long sh) {
     int S = W->P.n + 1, a = 0, b = W->P.n - q;
     const long *e = W->Le + (long)q * S;
+    if (!perm_fits(&W->P, 2)) return 0;
     while (a < b) {
         int m = (a + b) >> 1;
         if (e[m] + sh > 0) a = m + 1; else b = m;
@@ -175,19 +182,23 @@ static int wt_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
     Wt *W = (Wt *)P;
     (void)base;
     wt_scan(W, seq, k);
+    if (P->capped) return 0;
     long *C = W->C, *pc = W->pc, bv = 0;
     int bp = -1;
     if (W->r) {
         int lo = W->plo, hi = W->phi < k ? W->phi : k;
+        if (!perm_fits(P, hi - lo + 1)) return 0;
+        P->work += hi - lo + 1;
         for (int pos = lo; pos <= hi; pos++) {
             long cx = wt_end(W, pos ? seq[pos - 1] : -1, x, pos ? C[pos - 1] : 0), Ce;
             long v = pc[k] + wt_tard(W, x, cx);
             v += wt_ripple(W, seq, pos, k, x, cx, bp < 0 ? LONG_MAX : bv - v, &Ce);
+            if (P->capped) return 0;
             if (bp < 0 || v < bv) { bv = v; bp = pos; }
         }
-        P->work += hi - lo + 1;
     } else if (!W->s) {
         long px = W->p[x], *G = W->G;
+        if (!perm_fits(P, 2L * k + 1)) return 0;
         G[k] = 0;
         for (int t = k - 1; t >= 0; t--) G[t] = G[t + 1] + wt_tard(W, seq[t], C[t] + px);
         for (int pos = 0; pos <= k; pos++) {
@@ -197,6 +208,8 @@ static int wt_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
         P->work += 2L * k + 1;
     } else {
         wt_wsuf(W, seq, k);
+        if (!perm_fits(P, k + 1)) return 0;
+        P->work += k + 1;
         for (int pos = 0; pos <= k; pos++) {
             int a = pos ? seq[pos - 1] : -1;
             long cx = (pos ? C[pos - 1] : 0) + wt_set(W, a, x) + W->p[x];
@@ -204,12 +217,12 @@ static int wt_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
             if (pos < k) {
                 long sh = cx + wt_set(W, x, seq[pos]) + W->p[seq[pos]] - C[pos];
                 if (bp >= 0 && v + pc[k] - pc[pos] + wt_lb(W, pos, k, sh) >= bv) continue;
+                if (!perm_fits(P, k - pos)) return 0;
                 for (int u = pos; u < k && (bp < 0 || v < bv); u++) v += wt_tard(W, seq[u], C[u] + sh);
                 P->work += k - pos;
             }
             if (bp < 0 || v < bv) { bv = v; bp = pos; }
         }
-        P->work += k + 1;
     }
     *val = bv;
     return bp;
@@ -220,6 +233,7 @@ static long wt_move(Perm *P, const int *seq, int at, int *to) {
     Wt *W = (Wt *)P;
     int n = P->n, x = seq[at];
     long c = wt_scan(W, seq, n), v;
+    if (P->capped) return 0;
     memcpy(W->rs, seq, sizeof(int) * at); memcpy(W->rs + at, seq + at + 1, sizeof(int) * (n - 1 - at));
     if (W->win) { W->plo = at > W->win ? at - W->win : 0; W->phi = at + W->win; }
     *to = wt_pos(P, W->rs, n - 1, x, 0, &v);
@@ -232,6 +246,7 @@ static long wt_out(Perm *P, const int *seq, int k, int at, long base) {
     (void)base;
     long C = 0, c = 0;
     int prev = -1;
+    if (!perm_fits(P, k)) return 0;
     for (int t = 0; t < k; t++) {
         if (t == at) continue;
         int x = seq[t];
@@ -253,6 +268,7 @@ static void wt_blocks(Perm *P, const int *seq, long *delta, unsigned char *kind)
     long *C = W->C, *pc = W->pc;
     wt_scan(W, seq, n);
     wt_wsuf(W, seq, n);
+    if (P->capped) return;
     for (int i = 0; i < n; i++) {
         long C0 = i ? C[i - 1] : 0;
         int a = i ? seq[i - 1] : -1;
@@ -269,6 +285,7 @@ static void wt_blocks(Perm *P, const int *seq, long *delta, unsigned char *kind)
                 if (k == 0) { h0 = j; h1 = j + 1; lo = i + 1; hi = j; t0 = i; t1 = i + 1; }
                 else if (k & 1) { h0 = h1 = 0; lo = i + l; hi = j + 1; t0 = i; t1 = i + l; }
                 else { h0 = j + 1 - l; h1 = j + 1; lo = i; hi = j + 1 - l; t0 = t1 = 0; }
+                if (!perm_fits(P, h1 - h0 + t1 - t0 + 1)) return;
                 long Ct = C0, v = 0, sh = 0;
                 int prev = a;
                 for (int u = h0; u < h1; u++) {
@@ -287,12 +304,14 @@ static void wt_blocks(Perm *P, const int *seq, long *delta, unsigned char *kind)
                 P->work += h1 - h0 + t1 - t0 + 1;
                 if (sh) {
                     if (v + wt_lb(W, lo, hi, sh) + ls >= best) continue;
+                    if (!perm_fits(P, hi - lo)) return;
                     for (int u = lo; u < hi; u++) v += wt_tard(W, seq[u], C[u] + sh);
                     v -= pc[hi] - pc[lo];
                     P->work += hi - lo;
                 }
                 if (sn) {
                     if (v + ls >= best) continue;
+                    if (!perm_fits(P, n - j)) return;
                     for (int u = j + 1; u < n; u++) v += wt_tard(W, seq[u], C[u] + sn);
                     v -= pc[n] - pc[j + 1];
                     P->work += n - j;
@@ -316,6 +335,7 @@ static void wt_blocks_long(Perm *P, const int *seq, long *delta, unsigned char *
     wt_scan(W, seq, n);
     wt_wsuf(W, seq, n);
     wt_late(W, seq);
+    if (P->capped) return;
     for (int i = 0; i < n; i++) {
         long C0 = i ? C[i - 1] : 0;
         int a = i ? seq[i - 1] : -1;
@@ -327,6 +347,7 @@ static void wt_blocks_long(Perm *P, const int *seq, long *delta, unsigned char *
                 int l = (k + 1) / 2, r0[2], r1[2];   // runs r0 .. r1 - 1 (positions in seq) in their new order
                 if (k & 1) { r0[0] = i + l; r1[0] = j + 1; r0[1] = i; r1[1] = i + l; }
                 else { r0[0] = j + 1 - l; r1[0] = j + 1; r0[1] = i; r1[1] = j + 1 - l; }
+                if (!perm_fits(P, 3)) return;
                 long Ct = C0, sh[2], lb = 0, v = 0;
                 int prev = a;
                 for (int r = 0; r < 2; r++) {
@@ -345,6 +366,7 @@ static void wt_blocks_long(Perm *P, const int *seq, long *delta, unsigned char *
                     else v += wt_suf(W, r0[r], sh[r]) - wt_suf(W, r1[r], sh[r]);
                 }
                 if (sn) v += wt_suf(W, j + 1, sn);
+                if (P->capped) return;
                 if (v < best) { best = v; bk = k; }
             }
             delta[(long)i * n + j] = best; kind[(long)i * n + j] = (unsigned char)bk;
@@ -359,6 +381,7 @@ static void wt_blocks_long(Perm *P, const int *seq, long *delta, unsigned char *
 static int wt_more(Perm *P, int *seq, long *c) {
     Wt *W = (Wt *)P;
     if (perm_dyna(P, seq, c)) return 1;
+    if (P->capped) return 0;
     W->chances++;
     if (W->n_runs >= 32 && W->gains < W->gate * W->runs && W->chances % 32) return 0;
     P->blocks = wt_blocks_long;
@@ -375,6 +398,7 @@ static void wt_blocks_r(Perm *P, const int *seq, long *delta, unsigned char *kin
     int n = P->n;
     long *C = W->C, *pc = W->pc;
     wt_scan(W, seq, n);
+    if (P->capped) return;
     for (int i = 0; i < n; i++) {
         long C0 = i ? C[i - 1] : 0;
         int a = i ? seq[i - 1] : -1;
@@ -389,16 +413,19 @@ static void wt_blocks_r(Perm *P, const int *seq, long *delta, unsigned char *kin
                 if (k == 0) { h0 = j; h1 = j + 1; lo = i + 1; hi = j; t0 = i; t1 = i + 1; }
                 else if (k & 1) { h0 = h1 = 0; lo = i + l; hi = j + 1; t0 = i; t1 = i + l; }
                 else { h0 = j + 1 - l; h1 = j + 1; lo = i; hi = j + 1 - l; t0 = t1 = 0; }
+                if (!perm_fits(P, h1 - h0 + t1 - t0 + 1)) return;
+                P->work += h1 - h0 + t1 - t0 + 1;
                 long Ct = C0, v = 0;
                 int prev = a;
                 for (int u = h0; u < h1; u++) { Ct = wt_end(W, prev, seq[u], Ct); v += wt_tard(W, seq[u], Ct); prev = seq[u]; }
                 if (lo < hi) { v += wt_ripple(W, seq, lo, hi, prev, Ct, LONG_MAX, &Ct); prev = seq[hi - 1]; }
+                if (P->capped) return;
                 for (int u = t0; u < t1; u++) { Ct = wt_end(W, prev, seq[u], Ct); v += wt_tard(W, seq[u], Ct); prev = seq[u]; }
                 v -= (pc[h1] - pc[h0]) + (pc[t1] - pc[t0]);
-                P->work += h1 - h0 + t1 - t0 + 1;
                 if (j + 1 < n) {
                     long Ce;
                     v += wt_ripple(W, seq, j + 1, n, prev, Ct, best - v, &Ce);
+                    if (P->capped) return;
                 }
                 if (v < best) { best = v; bk = k; }
             }
@@ -533,9 +560,24 @@ long pfa_wt_best(void *h, int *out) {
     return P->bc;
 }
 
-long pfa_wt_slice(void *h, long left) { return perm_slice(&((Wt *)h)->P, left); }
+// kicks, each followed by the descent and the acceptance, until `left` more counted work, no step past the run's end
+// (common.c's cap); the best cost
+long pfa_wt_slice(void *h, long left) {
+    Perm *P = &((Wt *)h)->P;
+    perm_open(P);
+    long b = perm_slice(P, left);
+    perm_shut(P);
+    return b;
+}
 
-int pfa_wt_fold(void *h, const int *other) { return perm_fold(&((Wt *)h)->P, other); }
+// the fold of the walk's order with other, no step past the run's end; the jobs taken out (0: nothing done)
+int pfa_wt_fold(void *h, const int *other) {
+    Perm *P = &((Wt *)h)->P;
+    perm_open(P);
+    int r = perm_fold(P, other);
+    perm_shut(P);
+    return r;
+}
 
 int pfa_wt_take(void *h, const int *x, long s) { return perm_take(&((Wt *)h)->P, x, s); }
 
@@ -543,7 +585,7 @@ int pfa_wt_take(void *h, const int *x, long s) { return perm_take(&((Wt *)h)->P,
 long pfa_wt_cost(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, const int *r,
                  int release, const int *seq) {
     Wt W = {0};
-    W.P.n = n; W.p = p; W.w = w; W.d = d; W.s = setups ? s : NULL; W.s0 = setups ? s0 : NULL; W.r = release ? r : NULL;
+    W.P.n = n; W.P.end = LONG_MAX; W.p = p; W.w = w; W.d = d; W.s = setups ? s : NULL; W.s0 = setups ? s0 : NULL; W.r = release ? r : NULL;
     W.C = malloc(sizeof(long) * (n + 1)); W.pc = malloc(sizeof(long) * (n + 1));
     W.TW = malloc(sizeof(long) * (n + 1)); W.nx = malloc(sizeof(int) * (n + 1));
     long c = wt_scan(&W, seq, n);

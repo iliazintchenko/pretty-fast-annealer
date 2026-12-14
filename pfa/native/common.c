@@ -1,6 +1,7 @@
 // The generator and the clock every class shares, once (included by each file that uses them).
 #ifndef PFA_COMMON_C
 #define PFA_COMMON_C
+#include <limits.h>
 #include <stdint.h>
 #include <time.h>
 
@@ -26,4 +27,22 @@ static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x
 #define MEM_LINE 16ULL
 static double wall_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // seconds
 static inline double cpu_now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // process CPU seconds
+// The run's end in a loop's slice: what is left of the budget in counted work, set by pfa_cap before the slice (-1:
+// none) and lowered by what each kernel call of the slice counts (cap_close). A kernel makes no step whose most work
+// would pass it: cap_fits() is false then, the refusal is counted (pfa_cap_refused) and the call returns at once. While
+// the run holds no state (bare), a walk's own first state is made whatever the end (cap_start_fits), as the run's first.
+static long cap_left = -1, cap_refused = 0;
+static int cap_bare = 0;
+void pfa_cap(long left, int bare) { cap_left = left; cap_bare = bare; }
+long pfa_cap_get(void) { return cap_left; }
+int pfa_cap_bare(void) { return cap_bare; }
+long pfa_cap_refused(void) { return cap_refused; }
+static inline long cap_open(long work) { return cap_left < 0 || work > LONG_MAX - cap_left ? LONG_MAX : work + cap_left; }   // the count a call may reach
+static inline void cap_close(long counted) { if (cap_left >= 0) cap_left = counted < cap_left ? cap_left - counted : 0; }
+static inline int cap_fits(long work, long cost, long end) { if (cost <= end - work) return 1; cap_refused++; return 0; }   // `cost` more fits under end
+static inline int cap_start_fits(long work, long cost, long end) { return cap_bare || cap_fits(work, cost, end); }   // a walk's first state
+// the same for a move's work counted in Python (anneal.py's _cap_fits, _cap_count)
+int pfa_cap_fits(long cost) { return cap_fits(0, cost, cap_left < 0 ? LONG_MAX : cap_left); }
+void pfa_cap_count(long counted) { cap_close(counted); }
+void pfa_cap_refuse(void) { cap_refused++; }
 #endif

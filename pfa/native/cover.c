@@ -306,7 +306,33 @@ typedef struct {
     int target, done; long best, best_step, min_nu;
     int *best_out, *low_out;
     uint64_t work, told;
+    uint64_t dmax, lg;           // the greatest degree; the heap's levels, at most (a step's most work, cov_step_most)
 } CovRun;
+
+// The most a drop of v (the level down) counts: the pick, v's removal (its neighbours' branches at the larger), with
+// the heap its sifts.
+static uint64_t cov_drop_most(const CovRun *R, int v) {
+    const Cov *S = &R->S;
+    uint64_t d = (uint64_t)(S->off[v + 1] - S->off[v]);
+    return (S->hp ? MEM_LINE + R->lg * 4 * MEM_LINE * (d + 1) : (uint64_t)S->nc * MEM_SEQ) + 13 * MEM_LINE + d * (2 * MEM_SEQ + 6 * MEM_LINE);
+}
+
+// The most one exchange step from here counts, rv the vertex it removes (cov_best_remove's): the pick, rv's removal,
+// the edge drawn and the rise over at most nu + deg(rv) uncovered edges, the addition of a vertex of the greatest
+// degree, with the heap every sift at its full depth, and a scaling of the weights when that rise may reach it.
+static uint64_t cov_step_most(const CovRun *R, int rv) {
+    const Cov *S = &R->S;
+    uint64_t dr = (uint64_t)(S->off[rv + 1] - S->off[rv]), nu = (uint64_t)S->nu + dr, nc = (uint64_t)S->nc;
+    uint64_t most = (S->hp ? 4 * MEM_LINE : nc * (2 * MEM_SEQ + MEM_SEQ8) + 2 * MEM_LINE)
+                    + 13 * MEM_LINE + dr * (2 * MEM_SEQ + 6 * MEM_LINE)
+                    + 13 * MEM_LINE + nu * (MEM_SEQ + 5 * MEM_LINE)
+                    + 8 * MEM_LINE + R->dmax * (2 * MEM_SEQ + 9 * MEM_LINE);
+    if (S->hp) most += R->lg * 4 * MEM_LINE * (dr + R->dmax + 3);
+    if (S->fw.limit && S->fw.n && S->fw.ave + (S->fw.dtot + nu) / S->fw.n >= S->fw.limit)
+        most += (uint64_t)S->E * (2 * MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)S->V * MEM_SEQ + nc * (MEM_SEQ + MEM_LINE)
+                + (S->hp ? (nc / 2 + 1) * R->lg * 4 * MEM_LINE : 0);
+    return most;
+}
 
 CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, int target, uint64_t seed,
                        int *best_out, int *low_out) {
@@ -315,6 +341,9 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
     cov_heap_on(&R->S);
     R->S.lean = !R->S.hp;
     R->target = target; R->best = V + 1; R->min_nu = 1L << 60; R->best_out = best_out; R->low_out = low_out;
+    for (int v = 0; v < V; v++) { uint64_t d = (uint64_t)(R->S.off[v + 1] - R->S.off[v]); if (d > R->dmax) R->dmax = d; }
+    R->lg = 1;
+    while ((1ULL << R->lg) <= (uint64_t)V) R->lg++;
     R->work = 6 * MEM_SEQ * (uint64_t)E + 8 * MEM_SEQ * (uint64_t)V + (uint64_t)E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);   // the adjacency built; the scores from the weights
     // from the empty set (nothing to remove), the greedy cover by the run's own weights first; counted: the adds, and
     // per heap push or pop a line per heap level plus two (inc, ds)
@@ -332,10 +361,12 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
 // One slice: steps until the run ends or `work` more units are counted (at least one step while the run goes on).
 // Returns the best cover's size (V + 1 while none). stats (10): steps, best size, step of the best, work so far,
 // uncovered edges now, |C| now, scalings of the weights, the fewest uncovered edges at the last level, 1 if the run has
-// ended, the work since the last slice told it (the first slice's includes the opening).
+// ended, the work since the last slice told it (the first slice's includes the opening). No step or drop whose most
+// work would pass the run's end (common.c's cap) is made: the slice returns before it, at no step if the first does not fit.
 long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
     Cov *S = &R->S;
     const uint64_t w0 = R->work;
+    const long end = cap_open((long)w0);
     const int V = S->V;
     while (!R->done) {
         if (S->nu < R->min_nu) { R->min_nu = S->nu; if (R->low_out) memcpy(R->low_out, S->inc, V * sizeof(int)); }
@@ -344,6 +375,7 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
             // a cover of one vertex is a minimum; dropping to the empty set would leave the next step nothing to remove
             if (S->nc <= R->target || S->nc == 1) { R->done = 1; break; }
             int v = cov_argmax_c(S);                              // one level down: drop the vertex of least loss
+            if (!cap_fits((long)R->work, (long)cov_drop_most(R, v), end)) break;
             R->work += S->hp ? MEM_LINE : (uint64_t)S->nc * MEM_SEQ;
             S->touch = 0; cov_remove(S, v); R->work += S->touch;
             R->min_nu = S->nu; if (R->low_out) memcpy(R->low_out, S->inc, V * sizeof(int));
@@ -352,6 +384,7 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
         if (S->step >= max_steps) { R->done = 1; break; }
         if (R->work - w0 >= work && R->work > w0) break;          // the cut: before a step, and after one at least
         int rv = cov_best_remove(S);
+        if (!cap_fits((long)R->work, (long)cov_step_most(R, rv), end)) break;
         R->work += S->hp ? 4 * MEM_LINE : (uint64_t)S->nc * (2 * MEM_SEQ + MEM_SEQ8) + 2 * MEM_LINE;   // the heap's top and children, or the scan: dsc, then dsc and tsc; the tabu's place
         S->touch = 0; cov_remove(S, rv); R->work += S->touch;
         int e = S->ulist[rng_below(&S->rng, S->nu)], a = S->eu[e], b = S->ev[e], av;
@@ -368,6 +401,7 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
         if (S->fw.forgets != forgets) R->work += (uint64_t)S->E * (2 * MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)V * MEM_SEQ + (uint64_t)S->nc * (MEM_SEQ + MEM_LINE) + S->touch;   // the scaling and the scores again, the heap rebuilt
         S->step++;
     }
+    cap_close((long)(R->work - w0));
     if (stats) {
         stats[0] = (double)S->step; stats[1] = (double)R->best; stats[2] = (double)R->best_step; stats[3] = (double)R->work;
         stats[4] = (double)S->nu; stats[5] = (double)S->nc; stats[6] = (double)S->fw.forgets; stats[7] = (double)R->min_nu;
@@ -381,18 +415,24 @@ void pfa_cover_close(CovRun *R) { cov_free(&R->S); free(R); }
 
 // The hand-over (the loop's offer of the common best, when covers run with a second move): the set replaced by a
 // smaller cover and the run going on from it, a level lower at its next step; the weights, stamps, step and generator
-// kept, the configuration flags fresh. Declined (0) when the cover is not smaller than the run's best.
+// kept, the configuration flags fresh. Declined (0) when the cover is not smaller than the run's best, or when its
+// count or its rebuild would pass the run's end (common.c's cap).
 int pfa_cover_take(CovRun *R, const int *cover) {
     Cov *S = &R->S; int size = 0;
+    const uint64_t w0 = R->work;
+    const long end = cap_open((long)w0);
+    if (!cap_fits((long)R->work, (long)((uint64_t)S->V * MEM_SEQ), end)) return 0;
     for (int v = 0; v < S->V; v++) size += cover[v] != 0;
     R->work += (uint64_t)S->V * MEM_SEQ;
-    if (size >= R->best) return 0;
+    const uint64_t rebuild = 8 * MEM_SEQ * (uint64_t)S->V + (uint64_t)S->E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);
+    if (size >= R->best || !cap_fits((long)R->work, (long)rebuild, end)) { cap_close((long)(R->work - w0)); return 0; }
     for (int v = 0; v < S->V; v++) { S->inc[v] = cover[v] != 0; S->conf[v] = 1; }
     S->tabu = -1;
     cov_rescore(S);
-    R->work += 8 * MEM_SEQ * (uint64_t)S->V + (uint64_t)S->E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);
+    R->work += rebuild;
     R->best = size; R->best_step = S->step; memcpy(R->best_out, S->inc, S->V * sizeof(int));
     R->min_nu = 1L << 60; R->done = 0;
+    cap_close((long)(R->work - w0));
     return 1;
 }
 

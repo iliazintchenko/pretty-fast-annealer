@@ -24,7 +24,9 @@
 // one without ends its cycle with the state brought under lmax. Before it a cycle paces itself to the time left: each
 // phase (the coarsest's partition, each bisection and its tries, each level's splits) gets a share of the time to the
 // end of its parent's by its pins, the tries stop when one more would pass their share, a level's local searches
-// shorten while it runs behind its share and its flows are left out past it. pfa_hp_*().
+// shorten while it runs behind its share and its flows are left out past it. A slice or fold of the loop makes no step
+// past the run's end (common.c's cap, hp_fits): the step that would pass it is refused, the searches stop as past the
+// deadline, nothing more is counted and the cycle is dropped. pfa_hp_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -68,6 +70,7 @@ typedef struct {
     double fpin;   // the last flow pair's time per pin of its hypergraph
     int direct;    // the flow networks give a net of two pins one arc each way, not Lawler's two nodes (pfa_hp_flows)
     double tf, t0;   // the last fresh cycle's time, the first cycle's start
+    long end; int capped;   // the count a slice or fold may reach (LONG_MAX: none), a step refused there (hp_fits)
 } Hyp;
 
 #define HP_TICK 256
@@ -89,19 +92,35 @@ typedef struct {
 #define HP_LAG 0.05      // a level's lag behind its share of the time (in shares) before its local searches shorten
 #define HP_PROF 1000     // the n-level's unit profiles leave out nets of more pins (read at each read of a gain)
 
+// past the deadline or the run's end (capped): the searches stop where they are
 static int hp_late(Hyp *H) {
     if (!H->late && H->cpu_end > 0 && ++H->tick % HP_TICK == 0 && cpu_now() >= H->cpu_end) H->late = 1;
-    return H->late;
+    return H->late || H->capped;
 }
 
-// past the deadline, read now (between long steps)
+// past the deadline, read now (between long steps), or the run's end
 static int hp_late_now(Hyp *H) {
     if (!H->late && H->cpu_end > 0 && cpu_now() >= H->cpu_end) H->late = 1;
-    return H->late;
+    return H->late || H->capped;
 }
 
-// past the deadline (read now) with a best or none needed: the walk stops
-static int hp_quit(Hyp *H) { return hp_late_now(H) && (H->bc < LONG_MAX || !H->need); }
+// hp_late as last read
+static inline int hp_done(Hyp *H) { return H->late || H->capped; }
+
+// past the run's end, or past the deadline (read now) with a best or none needed: the walk stops
+static int hp_quit(Hyp *H) { return H->capped || (hp_late_now(H) && (H->bc < LONG_MAX || !H->need)); }
+
+// cost more work fits under the call's end (common.c's cap; end LONG_MAX off the loop's slices); a refusal caps the
+// call: its searches stop, nothing more is counted and the cycle under way is dropped
+static inline int hp_fits(Hyp *H, long cost) {
+    if (H->capped) return 0;
+    if (cap_fits(H->work, cost, H->end)) return 1;
+    H->capped = 1;
+    return 0;
+}
+
+// w work counted when it fits (hp_fits)
+static inline void hp_add(Hyp *H, long w) { if (hp_fits(H, w)) H->work += w; }
 
 // the end of a phase holding w of the work rest left before end: its share of the time from now (0 when end is 0)
 static double hp_share(double end, double w, double rest) {
@@ -173,6 +192,8 @@ static void st_limit(St *s, long lmax) {
 
 static inline void st_move(Hyp *H, St *s, int v, int to) {
     HG *g = s->g;
+    long wk = (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+    if (!hp_fits(H, wk)) return;   // past the run's end: not made
     int k = s->k, from = s->part[v];
     long w = g->vw[v];
     s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
@@ -185,13 +206,16 @@ static inline void st_move(Hyp *H, St *s, int v, int to) {
         if (--ph[from] == 0) { s->mask[e] &= ~(1ULL << from); s->cost -= g->ew[e]; }
         if (ph[to]++ == 0) { s->mask[e] |= 1ULL << to; s->cost += g->ew[e]; }
     }
-    H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+    H->work += wk;
 }
 
 // the best move of v to a block its nets touch with room for it under lmax: returns the gain (cost saved), *to = -1
-// when there is none; with any, a block no net of v touches (the lightest) when no touched block has room
+// when there is none (also past the run's end); with any, a block no net of v touches (the lightest) when no touched
+// block has room
 static long st_best(Hyp *H, St *s, int v, long lmax, int *to, int any) {
     HG *g = s->g;
+    long wk = (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+    if (!hp_fits(H, wk)) { *to = -1; return LONG_MIN; }
     int k = s->k, from = s->part[v];
     long ben = 0, tot = 0, *conn = H->conn;
     uint64_t adj = 0, fb = 1ULL << from;
@@ -204,7 +228,7 @@ static long st_best(Hyp *H, St *s, int v, long lmax, int *to, int any) {
         adj |= mk;
         while (mk) { conn[__builtin_ctzll(mk)] += w; mk &= mk - 1; }
     }
-    H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+    H->work += wk;
     long best = LONG_MIN, vw = g->vw[v];
     int bt = -1, ties = 0;
     for (uint64_t a = adj; a; a &= a - 1) {
@@ -245,7 +269,7 @@ static void anneal(Hyp *H, St *s, int sweeps, double b0, double b1) {
     for (int v = 0; v < n; v++) ord[v] = v;
     long bestc = s->over ? LONG_MAX : s->cost;
     H->logn = 0;
-    for (int sw = 0; sw < sweeps + 8 && !H->late; sw++) {
+    for (int sw = 0; sw < sweeps + 8 && !hp_done(H); sw++) {
         int hot = sw < sweeps;
         double beta = hot ? (sweeps > 1 ? b0 * pow(b1 / b0, (double)sw / (sweeps - 1)) : b1) / scale : INFINITY;
         rng_shuffle(&H->rng, ord, n);
@@ -354,7 +378,7 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
                 if (acc[key] == 0) touched[nt++] = key;
                 acc[key] += r;
             }
-            H->work += (long)sz * MEM_LINE;
+            hp_add(H, (long)sz * MEM_LINE);
         }
         int bu = -1, bj = -1; double br = 0, bjr = 0;   // the best single (with pair), the best of all
         for (int t = 0; t < nt; t++) {
@@ -398,7 +422,7 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
             uint64_t z = (uint64_t)u * 0x9E3779B97F4A7C15ULL; z ^= z >> 29; z *= 0xBF58476D1CE4E5B9ULL; z ^= z >> 32;
             hh += z;
         }
-        H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ * 4;
+        hp_add(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ * 4);
         if (np - st < 2) { np = st; continue; }
         ew[m] = g->ew[e]; hs[m] = hh ^ ((uint64_t)(np - st) << 56); eptr[++m] = np;
     }
@@ -487,7 +511,7 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
             for (int j = xa[i]; j < xa[i + 1]; j++) k[i] += wt[j];
             tot[i] = k[i]; M2 += k[i];
         }
-        H->work += (long)xa[N] * MEM_SEQ;
+        hp_add(H, (long)xa[N] * MEM_SEQ);
         if (M2 <= 0) break;
         int any = 0;
         for (int pass = 0, moved = 1; moved && pass < 32; pass++) {
@@ -503,7 +527,7 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
                     if (acc[d] == 0) nb[nn++] = d;
                     acc[d] += wt[j];
                 }
-                H->work += (long)(xa[i + 1] - xa[i]) * MEM_LINE;
+                hp_add(H, (long)(xa[i + 1] - xa[i]) * MEM_LINE);
                 tot[ci] -= k[i];
                 int b = ci; double bg = acc[ci] - k[i] * tot[ci] / M2, stay = bg;
                 for (int q = 0; q < nn; q++) {
@@ -557,7 +581,7 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
             for (int t = 0; t < nn; t++) { bd[q] = nb[t]; wb[q++] = acc[nb[t]]; acc[nb[t]] = 0; }
             xb[a + 1] = (int)q;
         }
-        H->work += (long)xa[N] * MEM_LINE;
+        hp_add(H, (long)xa[N] * MEM_LINE);
         free(mp); free(mem); free(xa); free(ad); free(wt);
         xa = xb; ad = bd; wt = wb; N = C; lvl++;
     }
@@ -578,7 +602,7 @@ static void cold(Hyp *H, St *s, int idle) {
     int n = g->n;
     char *bar = malloc(n);
     HE *h = NULL; long hn, hc = 0;
-    for (int pass = 0; pass < 8 && !H->late; pass++) {
+    for (int pass = 0; pass < 8 && !hp_done(H); pass++) {
         memset(bar, 0, n);
         hn = 0;
         long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
@@ -634,7 +658,7 @@ static void fm2(Hyp *H, St *s, int idle) {
     HE *h = NULL; long hn, hc = 0;
     // u may move: a net of it touches the other block, which has room for it
 #define FM_OPEN(u) (pen[u] < tot[u] && s->bw[!s->part[u]] + g->vw[u] <= s->lmax)
-    for (int pass = 0; pass < 8 && !H->late; pass++) {
+    for (int pass = 0; pass < 8 && !hp_done(H); pass++) {
         memset(bar, 0, n);
         hn = 0;
         long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
@@ -650,7 +674,7 @@ static void fm2(Hyp *H, St *s, int idle) {
             }
             if (FM_OPEN(v)) heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, !f});
         }
-        H->work += (long)g->vptr[n] * MEM_LINE;
+        hp_add(H, (long)g->vptr[n] * MEM_LINE);
         int since = 0;
         while (hn > 0 && since < idle && !hp_late(H)) {
             HE x = heap_pop(h, &hn);
@@ -670,7 +694,7 @@ static void fm2(Hyp *H, St *s, int idle) {
                     if (s->part[u] == from) { if (pt == 0) pen[u] -= w; if (pf == 2) ben[u] += w; }
                     else { if (pt == 1) ben[u] -= w; if (pf == 1) pen[u] += w; }
                 }
-                H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
+                hp_add(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ);
             }
             log_push(H, v, from);
             st_move(H, s, v, to);
@@ -734,6 +758,8 @@ static void st_ginit(St *s, HG *g, int k, const int *part, long lmax) {
 // weights, the part and the cost, which a net changes by its weight times whether it is cut after less before
 static inline void st_gmove(Hyp *H, St *s, const GA *a, int v, int to) {
     HG *g = s->g;
+    long wk = (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+    if (!hp_fits(H, wk)) return;   // past the run's end: not made
     int from = s->part[v];
     long w = g->vw[v], dc = 0;
     s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
@@ -745,12 +771,14 @@ static inline void st_gmove(Hyp *H, St *s, const GA *a, int v, int to) {
         dc += a->ow[i] * ((pu != to) - (pu != from));
     }
     s->cost += dc;
-    H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+    H->work += wk;
 }
 
 // st_gmove with the cost's change dc already summed
 static inline void st_gmoved(Hyp *H, St *s, int v, int to, long dc) {
     HG *g = s->g;
+    long wk = (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+    if (!hp_fits(H, wk)) return;
     int from = s->part[v];
     long w = g->vw[v];
     s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
@@ -758,7 +786,7 @@ static inline void st_gmoved(Hyp *H, St *s, int v, int to, long dc) {
     s->over += (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
     s->part[v] = to;
     s->cost += dc;
-    H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+    H->work += wk;
 }
 
 // the nets' counters and sets from the part (as st_init makes them)
@@ -787,7 +815,7 @@ static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
     HE *h = NULL; long hn, hc = 0;
     const int big = 2 > H->rate;   // the nets are above the rate: none is read for pushes
 #define FM_OPEN(u) (pen[u] < tot[u] && s->bw[!s->part[u]] + g->vw[u] <= s->lmax)
-    for (int pass = 0; pass < 8 && !H->late; pass++) {
+    for (int pass = 0; pass < 8 && !hp_done(H); pass++) {
         memset(bar, 0, n);
         hn = 0;
         long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
@@ -801,7 +829,7 @@ static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
             ben[v] = b; pen[v] = p;
             if (FM_OPEN(v)) heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, !f});
         }
-        H->work += (long)g->vptr[n] * MEM_LINE;
+        hp_add(H, (long)g->vptr[n] * MEM_LINE);
         int since = 0;
         while (hn > 0 && since < idle && !hp_late(H)) {
             HE x = heap_pop(h, &hn);
@@ -816,7 +844,7 @@ static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
                 if (s->part[u] == from) { dc += w; if (!bar[u]) { pen[u] -= w; ben[u] += w; } }
                 else { dc -= w; if (!bar[u]) { ben[u] -= w; pen[u] += w; } }
             }
-            H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * 2 * MEM_SEQ;
+            hp_add(H, (long)(g->vptr[v + 1] - g->vptr[v]) * 2 * MEM_SEQ);
             log_push(H, v, from);
             st_gmoved(H, s, v, to, dc);
             bar[v] = 1;
@@ -882,7 +910,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
                         int e = g->vnets[j];
                         sc[0] += g->ew[e] * (c0[e] - (from == 0)); sc[1] += g->ew[e] * (c1[e] - (from == 1));
                     }
-                H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
+                hp_add(H, (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE);
                 int to = from;
                 for (int b = 0; b < 2; b++)
                     if (b != from && bw[b] + g->vw[v] <= lm && sc[b] > (to >= 0 ? sc[to] : 0)) to = b;
@@ -910,7 +938,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
                 int e = g->vnets[i];
                 if (c1[e] <= H->rate) sc[v] += gshare(1, 0, c1[e], g->ew[e]);
             }
-    H->work += (long)g->eptr[g->m] * MEM_SEQ;
+    hp_add(H, (long)g->eptr[g->m] * MEM_SEQ);
     HE *h = NULL; long hn = 0, hc = 0;
     int qh = 0, qt = 0, r = 0;
     long w0 = 0, half = (W + 1) / 2;
@@ -942,7 +970,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
                     }
                 }
             }
-            H->work += (long)(g->vptr[v + 1] - g->vptr[v]) * 2 * MEM_SEQ;
+            hp_add(H, (long)(g->vptr[v + 1] - g->vptr[v]) * 2 * MEM_SEQ);
             continue;
         }
         for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
@@ -958,7 +986,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
                 sc[u] += d;
                 if (d || !seen[u]) { seen[u] = 1; heap_push(&h, &hn, &hc, (HE){sc[u], u, 0}); }
             }
-            H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
+            hp_add(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ);
         }
     }
     free(c0); free(c1); free(q); free(sc); free(seen); free(h);
@@ -1095,7 +1123,7 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
             if (np - st < 2) { np = st; continue; }
             h.ew[h.m] = g->ew[e]; h.eptr[++h.m] = np;
         }
-        H->work += (long)g->eptr[g->m] * MEM_SEQ;
+        hp_add(H, (long)g->eptr[g->m] * MEM_SEQ);
         hg_incidence(&h);
         int *sp = malloc(sizeof(int) * (h.n + 1));
         H->pend = side ? end : hp_share(end, 1, 2);
@@ -1161,7 +1189,7 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
             }
         }
     }
-    H->work += (long)F->aoff[N] * MEM_LINE;
+    hp_add(H, (long)F->aoff[N] * MEM_LINE);
     long wa = s->bw[a], wb = s->bw[b], d0 = 0;
     for (int i = 0; i < R; i++) {
         int v = list[i], to = tag[i] == 1 ? a : b;
@@ -1198,7 +1226,7 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
             long hv = hp_over(s, a, b, wa + d, wb - d);
             if (wa + d <= ba && wb - d <= bb && hv < bv) { bv = hv; bp = no; memcpy(bord, ord, sizeof(int) * no); }
         }
-        H->work += 2L * F->aoff[N] * MEM_LINE;
+        hp_add(H, 2L * F->aoff[N] * MEM_LINE);
     }
     if (bv < LONG_MAX) {
         for (int c = 0; c < nc; c++) cnt[c] = 0;
@@ -1251,7 +1279,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
                 for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
                     int e = g->vnets[i];
                     if (g->eptr[e + 1] - g->eptr[e] > H->rate) continue;
-                    H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
+                    hp_add(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ);
                     if (vis[e] == st) continue;   // read on this side: no pin could join then, none can now
                     vis[e] = st;
                     for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
@@ -1278,7 +1306,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
                     else if (s->part[u] == a) hs = 1;
                     else if (s->part[u] == b) ht = 1;
                 }
-                H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_LINE;
+                hp_add(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_LINE);
                 hf[nn] = (char)(hs | ht << 1);
                 nets[nn++] = e;
                 if ((hs && ht) || (in == 1 && !hs && !ht)) nid[e] = -2;
@@ -1334,7 +1362,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
             if (hf[i] & 2) HP_ARC(x + 1, snk, INF);
         }
         #undef HP_ARC
-        H->work += (long)wflow_cut(F, N, src, snk) * MEM_LINE;
+        hp_add(H, (long)wflow_cut(F, N, src, snk) * MEM_LINE);
         long wa = s->bw[a], wb = s->bw[b];
         int which = F->cut && mbc(H, F, N, snk, R, list, s, a, b);
         int done = 0;
@@ -1381,7 +1409,7 @@ static void flows(Hyp *H, St *s) {
             for (uint64_t y = x & (x - 1); y; y &= y - 1) { int b = __builtin_ctzll(y); pn[at[a * k + b]++] = e; }
         }
     }
-    H->work += (long)g->m * MEM_SEQ * 4;
+    hp_add(H, (long)g->m * MEM_SEQ * 4);
     int *ord = malloc(sizeof(int) * P), no = 0;
     for (int i = 0; i < P; i++) if (pw[i] > 0) ord[no++] = i;
     for (int i = 1; i < no; i++) { int x = ord[i], j = i; while (j > 0 && pw[ord[j - 1]] < pw[x]) { ord[j] = ord[j - 1]; j--; } ord[j] = x; }
@@ -1476,6 +1504,7 @@ static void nl_prof(Hyp *H, St *s, NL *X, int u) {
 // the best move of unit u to a block its nets touch with room under bound; the gain, *to = -1 when none
 static long nl_best(Hyp *H, St *s, NL *X, int u, long bound, int *to) {
     if (!X->ok[u]) nl_prof(H, s, X, u);
+    if (!hp_fits(H, X->wk[u])) { *to = -1; return LONG_MIN; }   // past the run's end
     H->work += X->wk[u];
     int k = s->k, from = s->part[u];
     const long *C = X->C + (size_t)u * k;
@@ -1604,7 +1633,7 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
                 int tu; long gu = nl_best(H, s, X, c, s->lmax, &tu);
                 if (tu >= 0) heap_push(h, &hn, hc, (HE){gu, c, tu});
             }
-            H->work += (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ;
+            hp_add(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ);
         }
     }
     if (bestc < LONG_MAX)
@@ -1769,7 +1798,7 @@ static void com_up(Hyp *H, const HG *g, const int *map, int nc, const int *lab, 
         for (int j = i0; j < i; j++) acc[lab[mem[j]]] = 0;
         out[c] = b;
     }
-    H->work += (long)n * MEM_LINE;
+    hp_add(H, (long)n * MEM_LINE);
     free(at); free(mem);
 }
 
@@ -1862,7 +1891,8 @@ static double ip(Hyp *H, HG **lv, int L, int *part) {
 }
 
 // one cycle of levels; with a (and b) the clusters stay within the blocks of a (and of b), and the coarsest starts from
-// a's projection, annealed from beta kick. Returns the finest state's cost (LONG_MAX if over lmax) in out.
+// a's projection, annealed from beta kick. Returns the finest state's cost (LONG_MAX if over lmax) in out; LONG_MAX
+// when dropped (hp_quit, or a step refused at the call's end).
 static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     int k = H->k;
     HG *lv[64]; int *maps[64], *grp[64];
@@ -1941,7 +1971,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         if (H->flow == 2 && l > 0) flows(H, &s);
     }
     long c = LONG_MAX;
-    if (!quit) {
+    if (!(quit |= H->capped)) {
         restore(H, &s, H->lmax);
         anneal(H, &s, 0, H->b1, H->b1);
         if (H->idle) cold(H, &s, H->idle);
@@ -1951,8 +1981,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
             if (s.cost >= c0) break;
             if (H->idle) cold(H, &s, H->idle);
         }
-        c = s.over ? LONG_MAX : s.cost;
-        memcpy(out, s.part, sizeof(int) * H->g0.n);
+        if (!H->capped) { c = s.over ? LONG_MAX : s.cost; memcpy(out, s.part, sizeof(int) * H->g0.n); }
     }
     if (ran) st_free(&s);
     L = top;
@@ -1986,6 +2015,7 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
     H->best = malloc(sizeof(int) * n);
     H->bc = LONG_MAX; H->tb[0] = H->tb[1] = LONG_MAX;
     H->rate = 1000; H->flow = 0; H->alpha = 1;
+    H->end = LONG_MAX;
     return H;
 }
 
@@ -2024,12 +2054,15 @@ static int keep(Hyp *H, int *x, long c) {
 
 // cycles until left work is spent or hp_quit: a V-cycle from the walk's best after a cycle that lowered it, else (and
 // at k = 2 until both coarsenings went on in a fresh cycle, while the time left holds the last fresh cycle's) a fresh
-// cycle
+// cycle. No step past the run's end (common.c's cap): the cycle that meets it is dropped and the slice ends; the walk's
+// first state (no best of its own while the run holds none) is made whatever the end.
 long pfa_hp_slice(void *h, long left) {
     Hyp *H = h;
-    long w0 = H->work;
+    long w0 = H->work, end = cap_open(H->work);
     int *x = malloc(sizeof(int) * H->g0.n);
+    H->capped = 0;
     while (H->work - w0 < left && !hp_quit(H)) {
+        H->end = cap_bare && H->bc == LONG_MAX ? LONG_MAX : end;
         int two = H->k == 2 && !H->tn[0] != !H->tn[1] && H->lcom && H->g0.m >= LOUVAIN_DEG * H->g0.n
                   && (!H->cpu_end || cpu_now() + H->tf <= H->cpu_end);
         if (!H->fell || two) {
@@ -2039,20 +2072,28 @@ long pfa_hp_slice(void *h, long left) {
         } else { H->vcycles++; H->fell = keep(H, x, cycle(H, H->best, NULL, x)); H->vfalls += H->fell; }
     }
     free(x);
+    H->end = LONG_MAX; H->capped = 0;
+    cap_close(H->work - w0);
     return H->bc;
 }
 
-// the fold of the walk's best with other: clusters within the blocks of both, the coarsest from the better's projection
+// the fold of the walk's best with other: clusters within the blocks of both, the coarsest from the better's
+// projection; no step past the run's end (common.c's cap: the fold that meets it is dropped)
 int pfa_hp_fold(void *h, const int *other, long oc) {
     Hyp *H = h;
-    int *x = malloc(sizeof(int) * H->g0.n);
     const int *a = H->best, *b = other;
-    if (H->bc == LONG_MAX || hp_quit(H)) { free(x); return 0; }
+    H->capped = 0;
+    if (H->bc == LONG_MAX || hp_quit(H)) return 0;
+    long w0 = H->work;
+    int *x = malloc(sizeof(int) * H->g0.n);
+    H->end = cap_open(H->work);
     if (oc < H->bc) { a = other; b = H->best; }
     H->folds++;
     int fell = keep(H, x, cycle(H, a, b, x));
     H->fold_falls += fell;
     free(x);
+    H->end = LONG_MAX; H->capped = 0;
+    cap_close(H->work - w0);
     return 1;
 }
 

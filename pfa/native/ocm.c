@@ -6,7 +6,8 @@
 // product of the weights times c; small instances hold every pair's c in a table. perm.c's kernel (acceptance, fold,
 // take) on top; the kick shuffles a block of consecutive items (or moves d items each at most R positions), then a
 // descent from a queue of the items whose neighbourhood in the order changed or that a move passed over; a result is
-// kept when not above the current (CIMAT's acceptance, an import). pfa_ocm_*().
+// kept when not above the current (CIMAT's acceptance, an import). Each pair read is checked against the walk's end
+// (perm_fits) before it is made; a refused step returns at once and the move or kick is dropped. pfa_ocm_*().
 #include <stdlib.h>
 #include <limits.h>
 #include <string.h>
@@ -25,15 +26,21 @@ typedef struct {
     int *where, *queue, *inq;
 } Ocm;
 
-// crossings with x before v (*xv) and v before x (*vx), unweighted
+// crossings with x before v (*xv) and v before x (*vx), unweighted; refused at the walk's end, both 0 and nothing read
 static inline void ocm_pair(Ocm *O, int x, int v, long *xv, long *vx) {
-    if (O->cx) { long n = O->P.n; *xv = O->cx[x * n + v]; *vx = O->cx[v * n + x]; O->P.work++; return; }
+    *xv = *vx = 0;
+    if (O->cx) {
+        if (!perm_fits(&O->P, 1)) return;
+        long n = O->P.n; *xv = O->cx[x * n + v]; *vx = O->cx[v * n + x]; O->P.work++; return;
+    }
     const int *a = O->adj + O->st[x], *b = O->adj + O->st[v];
     int dx = O->st[x + 1] - O->st[x], dv = O->st[v + 1] - O->st[v];
+    int far = a[dx - 1] <= b[0] || b[dv - 1] <= a[0], bin = dx > 16 * dv || dv > 16 * dx;
+    if (!perm_fits(&O->P, far ? 1 : bin ? (long)(dx > dv ? dv : dx) * 8 + 1 : (long)dx + dv)) return;
     if (a[dx - 1] <= b[0]) { *xv = 0; *vx = (long)dx * dv - (a[dx - 1] == b[0]); O->P.work++; return; }
     if (b[dv - 1] <= a[0]) { *vx = 0; *xv = (long)dx * dv - (b[dv - 1] == a[0]); O->P.work++; return; }
     long s_xv = 0, s_vx = 0;
-    if (dx > 16 * dv || dv > 16 * dx) {   // binary searches in the longer list
+    if (bin) {   // binary searches in the longer list
         const int *L = dx > dv ? a : b, *S = dx > dv ? b : a;
         int dl = dx > dv ? dx : dv, ds = dx > dv ? dv : dx;
         long below = 0, above = 0;        // over the short list's s: the long list's entries below and above s
@@ -66,6 +73,7 @@ static int ocm_pos(Perm *P, const int *seq, int k, int x, long base, long *val) 
     for (int j = 0; j < k; j++) {
         int v = seq[j];
         ocm_pair(O, x, v, &xv, &vx);
+        if (P->capped) return 0;
         long wv = O->w[x] * O->w[v];
         c0 += wv * xv;
         c += wv * (vx - xv);
@@ -82,6 +90,7 @@ static long ocm_out(Perm *P, const int *seq, int k, int at, long base) {
     for (int j = 0; j < k; j++) {
         if (j == at) continue;
         ocm_pair(O, x, seq[j], &xv, &vx);
+        if (P->capped) return base;
         c += O->w[x] * O->w[seq[j]] * (j < at ? vx : xv);
     }
     return base - c;
@@ -96,6 +105,7 @@ static long ocm_move(Perm *P, const int *seq, int at, int *to) {
     for (int q = at + 1; q <= hi; q++) {
         int v = seq[q];
         ocm_pair(O, x, v, &xv, &vx);
+        if (P->capped) return 0;
         if (xv == 0 && vx > 0) break;
         c += O->w[x] * O->w[v] * (vx - xv);
         if (O->cut && c > bc + O->cut) break;
@@ -106,6 +116,7 @@ static long ocm_move(Perm *P, const int *seq, int at, int *to) {
     for (int q = at - 1; q >= lo; q--) {
         int v = seq[q];
         ocm_pair(O, x, v, &xv, &vx);
+        if (P->capped) return 0;
         if (vx == 0 && xv > 0) break;
         c += O->w[x] * O->w[v] * (xv - vx);
         if (O->cut && c > bc + O->cut) break;
@@ -125,6 +136,7 @@ static long ocm_cost(Perm *P, const int *seq, int k) {
     for (int i = 0; i < k; i++) {
         int x = seq[i];
         long wx = O->w[x];
+        if (!perm_fits(P, 2L * (O->st[x + 1] - O->st[x]) * 17)) return 0;
         for (int e = O->st[x]; e < O->st[x + 1]; e++) {
             long le = 0;
             for (int p = O->adj[e] + 1; p > 0; p -= p & -p) le += f[p];
@@ -146,8 +158,9 @@ static void ocm_push(Ocm *O, int *head, int *len, int x) {
     (*len)++;
 }
 
-// the descent from the queue until it empties or the work reaches until: an item that moves lower goes back in, with the
-// items it passed over (their pair with it turned) and its old and new neighbours in the order
+// the descent from the queue until it empties, the work reaches until, or a move is refused at the walk's end (its item
+// back at the queue's head): an item that moves lower goes back in, with the items it passed over (their pair with it
+// turned) and its old and new neighbours in the order
 static void ocm_descend(Ocm *O, int *seq, long *c, int *qh, int *ql, long until) {
     int n = O->P.n, *where = O->where, head = *qh, len = *ql;
     while (len && O->P.work < until) {
@@ -156,6 +169,7 @@ static void ocm_descend(Ocm *O, int *seq, long *c, int *qh, int *ql, long until)
         O->inq[x] = 0;
         int at = where[x], to;
         long dl = ocm_move(&O->P, seq, at, &to);
+        if (O->P.capped) { head = (head + n - 1) % n; O->queue[head] = x; O->inq[x] = 1; len++; break; }
         if (to == at) continue;
         if (to > at) memmove(seq + at, seq + at + 1, sizeof(int) * (to - at));
         else memmove(seq + to + 1, seq + to, sizeof(int) * (at - to));
@@ -175,7 +189,7 @@ static void ocm_descend(Ocm *O, int *seq, long *c, int *qh, int *ql, long until)
 // cx[x n + v] = c(x, v) for every pair of the n vertices
 void pfa_ocm_matrix(int n, const int *st, const int *adj, int *cx) {
     Ocm O = {0};
-    O.P.n = n; O.st = st; O.adj = adj;
+    O.P.n = n; O.P.end = LONG_MAX; O.st = st; O.adj = adj;
     long xv, vx;
     for (int x = 0; x < n; x++) {
         cx[(long)x * n + x] = 0;
@@ -239,20 +253,24 @@ long pfa_ocm_best(void *h, int *out) {
     return P->bc;
 }
 
-// kicks (d items each moved at most R positions, priced on the way), the descent from the queue, the acceptance
+// kicks (d items each moved at most R positions, priced on the way), the descent from the queue, the acceptance; no
+// step past the run's end (common.c's cap): a kick refused before its descent is dropped, one refused in it accepted as
+// it stands
 long pfa_ocm_slice(void *h, long left) {
     Ocm *O = h;
     Perm *P = &O->P;
     int n = P->n, *t = P->tmp, *where = O->where;
     long until = P->work + (left > 0 ? left : 1), xv, vx;
+    perm_open(P);
     if (O->ql) {   // the first descent, resumed
         for (int j = 0; j < n; j++) where[P->cur[j]] = j;
         ocm_descend(O, P->cur, &P->cc, &O->qh, &O->ql, until);
         P->bc = P->cc;
         memcpy(P->best, P->cur, sizeof(int) * n);
+        perm_shut(P);
         return P->bc;
     }
-    while (P->work < until) {
+    while (P->work < until && !P->capped) {
         memcpy(t, P->cur, sizeof(int) * n);
         long s = P->cc;
         int head = 0, len = 0, kd = 0;
@@ -282,6 +300,7 @@ long pfa_ocm_slice(void *h, long left) {
             t[j] = x;
             P->rem[kd++] = x;
         }
+        if (P->capped || !perm_fits(P, n / 8 + 1)) break;
         for (int j = 0; j < n; j++) where[t[j]] = j;
         P->work += n / 8 + 1;
         for (int r = 0; r < kd; r++) {   // the kicked items and their neighbours
@@ -291,13 +310,22 @@ long pfa_ocm_slice(void *h, long left) {
             if (at + 1 < n) ocm_push(O, &head, &len, t[at + 1]);
         }
         ocm_descend(O, t, &s, &head, &len, LONG_MAX);
+        for (int r = 0; P->capped && r < len; r++) O->inq[O->queue[(head + r) % n]] = 0;   // the queue dropped
         P->kicks++;
         perm_accept(P, s);
     }
+    perm_shut(P);
     return P->bc;
 }
 
-int pfa_ocm_fold(void *h, const int *other) { return perm_fold(&((Ocm *)h)->P, other); }
+// the fold of the walk's order with other, no step past the run's end; the items taken out (0: nothing done)
+int pfa_ocm_fold(void *h, const int *other) {
+    Perm *P = &((Ocm *)h)->P;
+    perm_open(P);
+    int r = perm_fold(P, other);
+    perm_shut(P);
+    return r;
+}
 
 int pfa_ocm_take(void *h, const int *x, long s) { return perm_take(&((Ocm *)h)->P, x, s); }
 

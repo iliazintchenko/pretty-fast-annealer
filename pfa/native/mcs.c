@@ -9,7 +9,8 @@
 // adjacency to u and to v, the smaller side (McSplit's bound, read one step ahead). Else it swaps a drawn pair for
 // its one conflict, else drops a drawn mapped pair. A pair taken out may not re-enter for MCS_TABU steps plus a draw
 // below the swap set's size, unless the result would beat the best; after MCS_STALL steps without a new best the
-// walk empties and grows anew. pfa_mcs_*().
+// walk empties and grows anew. A slice makes no step past the run's end (common.c's cap): each unit of counted work is
+// checked first, and a refusal ends the slice where it stands. pfa_mcs_*().
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +28,16 @@ typedef struct {
     uint64_t *key, *h1, *h2, *srt;
     int64_t *tabu;
     uint64_t rng, work, step, last;
+    long cend; int capped;   // the slice's end (cap_open); a step refused in this slice
 } Mcs;
+
+// `cost` more work fits under the slice's end; else the walk is capped
+static int mcs_fits(Mcs *R, int64_t cost) {
+    if (R->capped) return 0;
+    if (cap_fits((long)R->work, (long)cost, R->cend)) return 1;
+    R->capped = 1;
+    return 0;
+}
 
 static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s (+1 add, -1 drop) for the pair (a, b)
     int n1 = R->n1, n2 = R->n2;
@@ -158,28 +168,39 @@ void pfa_mcs_free(void *p) {
 
 int64_t pfa_mcs_work(void *p) { return (int64_t)((Mcs *)p)->work; }
 
-// steps until `left` more work is counted (cells of the counts read or changed); returns n1 less the best size
+// steps until `left` more work is counted (cells of the counts read or changed), none past the run's end (common.c's
+// cap: once refused, the slice ends); returns n1 less the best size
 int64_t pfa_mcs_slice(void *p, int64_t left) {
     Mcs *R = p;
     int n2 = R->n2;
-    uint64_t end = R->work + (uint64_t)left;
-    while (R->work < end) {
+    int64_t P = (int64_t)R->n1 * n2;
+    uint64_t end = R->work + (uint64_t)left, w0 = R->work;
+    R->cend = cap_open((long)R->work); R->capped = 0;
+    while (R->work < end && !R->capped) {
         R->step++;
-        if (R->step - R->last > MCS_STALL) { while (R->k > 0) mcs_drop(R, R->mu[R->k - 1]); R->last = R->step; }
+        if (R->step - R->last > MCS_STALL) {
+            while (R->k > 0 && mcs_fits(R, P)) mcs_drop(R, R->mu[R->k - 1]);
+            if (R->capped) break;
+            R->last = R->step;
+        }
+        if (!mcs_fits(R, P)) break;
         mcs_sets(R);
         int64_t st = (int64_t)R->step;
         int na = R->na, ns = R->ns, pick = -1, pb = -1;
         if (na > 0) {
+            if (!mcs_fits(R, (int64_t)(R->n1 + n2 - 2 * R->k) * 8)) break;
             int C = mcs_classes(R);
             int draws = na <= MCS_SAMPLE ? na : MCS_SAMPLE, o = (int)(split_next(&R->rng) % (uint64_t)na);
             for (int d = 0; d < draws; d++) {
                 int q = na <= MCS_SAMPLE ? R->addl[(o + d) % na] : R->addl[split_next(&R->rng) % (uint64_t)na];
                 if (R->tabu[q] > st && R->k + 1 <= R->nbest) continue;
+                if (!mcs_fits(R, (int64_t)(R->n1 + n2 - 2 * R->k) + 2 * C)) break;
                 int b = mcs_bound(R, q / n2, q % n2, C);
                 if (b > pb) { pb = b; pick = q; }
             }
+            if (R->capped) break;
         }
-        if (pick >= 0) { mcs_add(R, pick / n2, pick % n2); mcs_record(R); continue; }
+        if (pick >= 0) { if (!mcs_fits(R, P)) break; mcs_add(R, pick / n2, pick % n2); mcs_record(R); continue; }
         int64_t tt = MCS_TABU + (ns > 0 ? (int64_t)(split_next(&R->rng) % (uint64_t)ns) : 0);
         int sq = -1;
         int draws = ns <= MCS_SAMPLE ? ns : MCS_SAMPLE, o = ns > 0 ? (int)(split_next(&R->rng) % (uint64_t)ns) : 0;
@@ -188,6 +209,7 @@ int64_t pfa_mcs_slice(void *p, int64_t left) {
             if (R->tabu[q] <= st) sq = q;
         }
         if (sq >= 0) {   // the one mapped pair in conflict leaves, (u, v) enters
+            if (!mcs_fits(R, R->k + 2 * P)) break;
             int u = sq / n2, v = sq % n2, out = -1;
             const uint8_t *gu = R->A1 + (int64_t)u * R->n1, *hv = R->A2 + (int64_t)v * n2;
             for (int i = 0; i < R->k && out < 0; i++) {
@@ -202,10 +224,12 @@ int64_t pfa_mcs_slice(void *p, int64_t left) {
         }
         if (R->k > 0) {
             int a = R->mu[split_next(&R->rng) % (uint64_t)R->k];
+            if (!mcs_fits(R, P)) break;
             R->tabu[(int64_t)a * n2 + R->f[a]] = st + tt;
             mcs_drop(R, a);
         } else R->last = R->step;   // nothing addable from the empty map (labels apart): the walk waits
     }
+    cap_close((long)(R->work - w0));
     return (int64_t)R->n1 - R->nbest;
 }
 

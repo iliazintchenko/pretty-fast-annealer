@@ -285,18 +285,24 @@ void pfa_ttp_books(void *h, int64_t *out) {
 }
 
 // anneal for about `left` work on the budget's schedule: the temperature T0 (T1 / T0)^f, f running from f0 to f1 (the
-// shares of the run's budget spent at the slice's start and end) in proportion to the work done
+// shares of the run's budget spent at the slice's start and end) in proportion to the work done; no step past the
+// run's end (common.c's cap; a step's most work: two applies of at most 2 R each and a price of every team)
 long pfa_ttp_anneal(void *h, long left, double f0, double f1) {
     Ttp *P = h;
-    const long w0 = P->work;
+    const long w0 = P->work, end = cap_open(P->work), most = (long)P->n * P->R + 4L * P->R;
     const double lr = log(P->T1 / P->T0);
     if (f0 > 1.0) f0 = 1.0;
     if (f1 > 1.0) f1 = 1.0;
-    while (P->work - w0 < left) {
+    int over = 0;
+    while (P->work - w0 < left && !over) {
         const double f = f0 + (f1 - f0) * (double)(P->work - w0) / (double)left;
         const double T = P->T0 * exp(lr * f);
-        for (int k = 0; k < 64; k++) ttp_step(P, T);
+        for (int k = 0; k < 64; k++) {
+            if (!cap_fits(P->work, most, end)) { over = 1; break; }
+            ttp_step(P, T);
+        }
     }
+    cap_close(P->work - w0);
     return P->work - w0;
 }
 

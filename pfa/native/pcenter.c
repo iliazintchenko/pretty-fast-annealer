@@ -6,6 +6,10 @@
 // columns kept.
 // The start is the farthest-first traversal (Gonzalez): from a random facility, the facility nearest to the user farthest from
 // the open ones, p times. A walk ends at r below lb (the largest of the users' least ranks), which proves its best optimal. Work is counted in common.c's units (scs_* count their own), so a walk is a function of its seed and its budget.
+// No step passes the run's end (common.c's cap): a slice makes each part of a step (the candidates, a relief, a pair's
+// search, an add, a remove, an update, a row's bump, a cover's radius, its record and the rebuild) only if its most work
+// fits (pc_fits; the step is setcover_swap.c's joint step, its parts called one by one, pc_joint), and once one is
+// refused it makes none and returns.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +24,36 @@ typedef struct {
     int *near;               // m: each user's least rank to C
     unsigned char *best;     // n: the best set
     long covers;             // decision versions solved
+    long end; int capped;    // the count a slice may reach (LONG_MAX outside one), and a part refused there
 } Pcen;
+static inline int pc_fits(Pcen *P, long cost) { if (P->capped) return 0; if (cap_fits((long)P->S.work, cost, P->end)) return 1; P->capped = 1; return 0; }
+static long pc_upd(const Scs *S) {   // scs_update's most work (and an insert's or a delete's heap moves): a level up and down
+    long d = 0; while ((1L << d) <= S->nc + 2) d++;
+    return MEM_LINE + 7 * MEM_LINE * d;
+}
+static long pc_add_most(const Scs *S, int j) {   // scs_add's most work
+    long w = 6 * MEM_LINE + pc_upd(S);
+    for (long p = S->coff[j]; p < S->coff[j + 1]; p++) {
+        int i = S->crow[p], c = S->cnt[i]; w += MEM_SEQ + 5 * MEM_LINE;
+        if (c == 0) w += 5 * MEM_LINE + (S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
+        else if (c == 1) w += MEM_LINE + pc_upd(S);
+    }
+    return w;
+}
+static long pc_remove_most(const Scs *S, int j) {   // scs_remove's most work
+    long w = 8 * MEM_LINE + pc_upd(S);
+    for (long p = S->coff[j]; p < S->coff[j + 1]; p++) {
+        int i = S->crow[p], c = S->cnt[i]; w += MEM_SEQ + 5 * MEM_LINE;
+        if (c == 1) w += 2 * MEM_LINE + (S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
+        else if (c == 2) w += MEM_LINE + pc_upd(S);
+    }
+    return w;
+}
+static long pc_choose_most(const Scs *S, int i) {   // scs_choose's most work for row i
+    long len = S->roff[i + 1] - S->roff[i], w = 2 * MEM_LINE + len * (2 * MEM_SEQ + 3 * MEM_LINE);
+    for (long q = S->roff[i]; q < S->roff[i + 1]; q++) { int k = S->rcol[q]; w += MEM_LINE + (S->coff[k + 1] - S->coff[k]) * (MEM_SEQ + MEM_LINE); }
+    return w;
+}
 
 static int pc_prefix(const int *R, const int *ord, int len, long stride, long base, int r) {   // the entries of rank <= r
     int lo = 0, hi = len;
@@ -57,11 +90,23 @@ static int pc_radius(Pcen *P) {   // the largest of the users' least ranks to C
     return obj;
 }
 
-static void pc_down(Pcen *P) {   // C covers at r: record it, one rank below its radius next
-    Scs *S = &P->S;
+static void pc_down(Pcen *P) {   // C covers at r: record it, one rank below its radius next (each part if it fits)
+    Scs *S = &P->S; int n = P->n, m = P->m, lg = 1;
+    if (!pc_fits(P, (long)(S->nc + 2) * m * MEM_SEQ)) return;
     int obj = pc_radius(P);
     P->covers++;
-    if (obj < P->best_r) { P->best_r = obj; for (int i = 0; i < P->n; i++) P->best[i] = (unsigned char)S->inc[i]; S->work += (uint64_t)P->n * MEM_SEQ; }
+    if (obj < P->best_r) {
+        if (!pc_fits(P, (long)n * MEM_SEQ)) return;
+        P->best_r = obj; for (int i = 0; i < n; i++) P->best[i] = (unsigned char)S->inc[i]; S->work += (uint64_t)n * MEM_SEQ;
+    }
+    if (obj - 1 >= P->lb) {   // pc_build and scs_rescore at the next radius: its entries and its uncovered rows (near), as they count them
+        long nnz = 0, unc = 0, d = 0;
+        for (int j = 0; j < m; j++) { nnz += pc_prefix(P->R, P->ordU + (long)j * n, n, m, j, obj - 1); unc += P->near[j] > obj - 1; }
+        while ((1 << lg) < n || (1 << lg) < m) lg++;
+        while ((2L << d) <= S->nc) d++;   // the heap's levels below its root
+        if (!pc_fits(P, (long)(m + n) * lg * MEM_LINE + nnz * 4 * MEM_SEQ + (long)m * (MEM_SEQ8 + 3 * MEM_SEQ) + unc * 2 * MEM_LINE
+                        + nnz * (MEM_SEQ + 2 * MEM_LINE) + (long)n * (MEM_SEQ8 + 2 * MEM_SEQ) + (long)(S->nc / 2) * d * 4 * MEM_LINE)) return;
+    }
     P->r = obj - 1;
     if (P->r < P->lb) { P->done = 1; return; }
     pc_build(P);
@@ -102,37 +147,82 @@ void *pfa_pcen_new(int n, int m, const int *R, const int *ordU, const int *ordF,
     { int t = 0; for (int i = 0; i < n; i++) if (S->inc[i]) S->heap[t++] = i; }
     P->best_r = INT32_MAX;
     P->r = INT32_MAX;
-    pc_down(P);
+    P->end = LONG_MAX; pc_down(P);
     return P;
 }
 
-long pfa_pcen_slice(void *h, long left) {   // exchange steps for `left` counted work; the walk's best radius
-    Pcen *P = h; Scs *S = &P->S;
+// setcover_swap.c's scs_joint_step, each part made only if its most work fits: 0, -1 when no pair exists, -2 refused
+static int pc_joint(Pcen *P) {
+    Scs *S = &P->S;
+    int r = S->ulist[rng_below(&S->rng, S->nu)];
+    long ra = S->roff[r], rb = S->roff[r + 1];
+    int nca = 0;
+    if (!pc_fits(P, 2 * MEM_LINE + (rb - ra) * (MEM_SEQ + MEM_LINE))) return -2;
+    S->work += 2 * MEM_LINE + (uint64_t)(rb - ra) * (MEM_SEQ + MEM_LINE);
+    for (long q = ra; q < rb; q++) { int k = S->rcol[q]; if (k != S->tabu_add || rb - ra == 1) S->cand[nca++] = k; }
+    if (nca == 0) for (long q = ra; q < rb; q++) S->cand[nca++] = S->rcol[q];
+    if (rng_below(&S->rng, 20) == 0) { S->cand[0] = S->cand[rng_below(&S->rng, nca)]; nca = 1; }
+    int ba = -1, bb = -1; int64_t bv = 0;
+    for (int t = 0; t < nca; t++) {
+        int a = S->cand[t];
+        long most = 2 * MEM_LINE + (S->coff[a + 1] - S->coff[a]) * (MEM_SEQ + 2 * MEM_LINE);   // the relief: each row, and a lone coverer's
+        for (long p = S->coff[a]; p < S->coff[a + 1]; p++) if (S->cnt[S->crow[p]] == 1) most += 3 * MEM_LINE;
+        if (!pc_fits(P, most)) return -2;
+        int nr = scs_relief(S, a);
+        if (!pc_fits(P, (long)(nr + JSCAN) * 2 * MEM_LINE)) return -2;
+        int64_t loss;
+        int b = scs_best_pair_remove(S, a, nr, &loss);
+        if (b < 0) continue;
+        int64_t v = S->sc[a] - loss;
+        if (ba < 0 || v > bv || (v == bv && scs_better(S, a, ba))) { ba = a; bb = b; bv = v; }
+    }
+    if (ba < 0) return -1;
+    if (!pc_fits(P, pc_add_most(S, ba))) return -2;
+    scs_add(S, ba);
+    if (!pc_fits(P, pc_remove_most(S, bb))) return -2;
+    scs_remove(S, bb);
+    if (!pc_fits(P, 2 * MEM_LINE + pc_upd(S))) return -2;
+    S->ts[ba] = S->ts[bb] = S->step; S->work += 2 * MEM_LINE; scs_update(S, ba);
+    S->tabu = ba; S->tabu_add = bb;
+    return 0;
+}
+
+// Exchange steps for `left` counted work, none past the run's end (common.c's cap); the walk's best radius.
+long pfa_pcen_slice(void *h, long left) {
+    Pcen *P = h; Scs *S = &P->S; long w0 = (long)S->work;
+    P->end = cap_open(w0); P->capped = 0;
     uint64_t end = S->work + (uint64_t)left;
-    while (!P->done && S->work < end) {
+    while (!P->done && S->work < end && !P->capped) {
         if (S->nu == 0) { pc_down(P); continue; }
-        int nu0 = S->nu;
-        if (scs_joint_step(S) < 0) {   // no column may leave: the two-stage step
+        int nu0 = S->nu, j = pc_joint(P);
+        if (j == -2) break;
+        if (j < 0) {   // no column may leave: the two-stage step
             S->ccfall++;
             int rv = scs_best_remove(S);
+            if (!pc_fits(P, pc_remove_most(S, rv))) break;
             scs_remove(S, rv);
             int i = S->ulist[rng_below(&S->rng, S->nu)];
+            if (!pc_fits(P, pc_choose_most(S, i))) break;
             int av = scs_choose(S, i);
+            if (!pc_fits(P, pc_add_most(S, av) + pc_upd(S))) break;
             scs_add(S, av);
             S->ts[av] = S->ts[rv] = S->step; scs_update(S, av);
             S->tabu = av; S->tabu_add = rv;
         }
         S->step++;
         if (S->nu >= nu0) {   // every uncovered row's weight up by one; its columns are all outside C
-            for (int t = 0; t < S->nu; t++) {
+            int t = 0;
+            for (; t < S->nu; t++) {
                 int i = S->ulist[t];
+                if (!pc_fits(P, 3 * MEM_LINE + (S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE))) break;
                 S->w[i] += 1;
                 for (long q = S->roff[i]; q < S->roff[i + 1]; q++) S->sc[S->rcol[q]] += 1;
                 S->work += 3 * MEM_LINE + (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
             }
-            S->bumps += S->nu;
+            S->bumps += t;
         }
     }
+    cap_close((long)S->work - w0); P->end = LONG_MAX; P->capped = 0;
     return P->best_r;
 }
 
