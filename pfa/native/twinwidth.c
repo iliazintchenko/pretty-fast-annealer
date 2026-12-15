@@ -36,8 +36,9 @@
 #define TWIN_PACE 4096 // steps between two sizings of the draws of a pass that may not be cut, or
 #define TWIN_PACE_CPU 0.05   // seconds of CPU
 #define TWIN_PASS 0.8  // such a pass is sized to end within this share of the CPU left at its greedy's start
-#define TWIN_RUSH 3.0  // and ends unpriced (twn_rush) once this many timed contractions a vertex left (their CPU
-                       // averaged as a step's) reach the deadline
+#define TWIN_RUSH 3.0  // and ends by the rush (twn_rush) once this many timed contractions a vertex left (their CPU
+                       // averaged as a step's) reach the deadline,
+#define TWIN_RUSH1 1.5 // its steps unpriced once this many do
 #define TWIN_SMOOTH 0.5 // seconds of CPU its windows' CPU per step is averaged over (the first window 10x as long)
 #define TWIN_SWEEPN 10000   // below this many vertices left after the twins, sweeps only (GUTHM's rule)
 #define TWIN_SWEEPW 64      // and below this first width with fewer than TWIN_SWEEPM vertices left,
@@ -70,7 +71,8 @@ typedef struct {
     int *cn, *cs, *ct, cst;                                  // common-neighbour counts, their stamps, the top K's
     int cv, *kst, kstamp; uint8_t *kc;                       // a vertex whose colours are cached: stamps, colours
     int *sw, sweep;                                          // the sweep's buffers; a pass's sweep (-1: none)
-    int S, C, back; double win, Tp, cpu_end, rp;   // rp: the CPU of the last whole replay (twn_retarget), with cpu_end
+    int S, S0, C, back; double win, Tp, cpu_end, rp;   // S0: the most draws a paced step draws on to; rp: the CPU of
+                                                        // the last whole replay (twn_retarget), with cpu_end
     double ctw, csum; long ccn; int ctime;   // with cpu_end: the twins' contractions' CPU; an uncut pass's contractions
                                             // timed (ctime: the next one), their CPU and count
     uint64_t rng;
@@ -370,10 +372,12 @@ static int twn_cand(Twn *T, int u, int c) {
     return v;
 }
 
-static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable vertex is left, or capped
-    int bu = -1, bv = -1, bR = 0, bD = 0;
+// one greedy contraction; 0 when no drawable vertex is left, or capped. A pass paced to fewer draws than S0 draws
+// on, up to S0, while its best contraction would raise the width
+static int twn_greedy(Twn *T) {
+    int bu = -1, bv = -1, bR = 0, bD = 0, bM = 0;
     double bs = INFINITY;
-    for (int s = 0; s < T->S && T->np > 0; s++) {
+    for (int s = 0; (s < T->S || (s < T->S0 && bu >= 0 && bM > T->width)) && T->np > 0; s++) {
         int u = T->pv[rng_below(&T->rng, T->np)], u2 = T->pv[rng_below(&T->rng, T->np)];
         if (T->dg[u2] < T->dg[u]) u = u2;   // the lower degree of two draws
         if (T->dg[u] == 0) { twn_out(T, u); T->iso[T->ni++] = u; continue; }
@@ -385,7 +389,7 @@ static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable 
             double sc = twn_price(T, u, v, &R, &M, INT_MAX);
             if (T->capped) return 0;
             int D = R - T->rd[u] - T->rd[v] + (twn_get(T, u, v) == 2);   // the change in red edges
-            if (sc < bs || (sc == bs && D < bD)) { bs = sc; bR = R; bD = D; bu = u; bv = v; }
+            if (sc < bs || (sc == bs && D < bD)) { bs = sc; bR = R; bD = D; bM = M; bu = u; bv = v; }
         }
     }
     if (bu < 0) return T->np > 0;
@@ -395,17 +399,36 @@ static int twn_greedy(Twn *T) {   // one greedy contraction; 0 when no drawable 
     return !T->capped;
 }
 
-// the greedy's steps unpriced, to end a pass that may not be cut by the deadline: a drawn vertex (the lower degree of
-// two draws) contracted with its first partner (a near twin, else a neighbour); stops when capped
-static void twn_rush(Twn *T) {
-    while (T->np > 0 && !T->capped) {
-        int u = T->pv[rng_below(&T->rng, T->np)], u2 = T->pv[rng_below(&T->rng, T->np)];
-        if (T->dg[u2] < T->dg[u]) u = u2;
-        if (T->dg[u] == 0) { twn_out(T, u); T->iso[T->ni++] = u; continue; }
-        int v = twn_cand(T, u, 3);
-        if (v < 0) continue;
-        if (T->dg[v] > T->dg[u]) { int t = u; u = v; v = t; }
-        twn_contract(T, u, v);
+// the greedy cheapened, to end a pass that may not be cut by the deadline (cr: a contraction's CPU): of up to 4 drawn
+// vertices (each the lower degree of two draws) with two partners each (a near twin, else a neighbours' neighbour or
+// a neighbour), the first pair that leaves no red degree above the width (priced with a cut at it), else the least
+// largest red degree left, else the least degree sum; unpriced once TWIN_RUSH1 contractions a vertex left reach the
+// deadline (read every TWIN_TICK steps): the first pair whose degrees sum to at most the width (a bound on the merged
+// red degree), else the least sum; stops when capped
+static void twn_rush(Twn *T, double cr) {
+    int priced = 1;
+    for (long i = 0; T->np > 0 && !T->capped; i++) {
+        if (priced && i % TWIN_TICK == 0 && cpu_now() + TWIN_RUSH1 * T->np * cr >= T->cpu_end) priced = 0;
+        int bu = -1, bv = -1, done = 0;
+        long bk = LONG_MAX;
+        for (int t = 0; t < 4 && !done && T->np > 0; t++) {
+            int u = T->pv[rng_below(&T->rng, T->np)], u2 = T->pv[rng_below(&T->rng, T->np)];
+            if (T->dg[u2] < T->dg[u]) u = u2;
+            if (T->dg[u] == 0) { twn_out(T, u); T->iso[T->ni++] = u; continue; }
+            for (int c = 2; c < 4 && !done; c++) {
+                int v = twn_cand(T, u, c), R, M;
+                if (v == -2) break;
+                if (v < 0) continue;
+                long d = T->dg[u] + T->dg[v], k = d;
+                if (priced) k = twn_price(T, u, v, &R, &M, T->width) == INFINITY ? INT_MAX + d : M;
+                if (T->capped) return;
+                if (k < bk) { bk = k; bu = u; bv = v; }
+                done = priced ? k <= T->width : d <= T->width;
+            }
+        }
+        if (bu < 0) continue;
+        if (T->dg[bv] > T->dg[bu]) { int t = bu; bu = bv; bv = t; }
+        twn_contract(T, bu, bv);
     }
 }
 
@@ -608,27 +631,30 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
         T->ctime = T->cpu_end > 0 && !cut && i % TWIN_TICK == 0;
         if (!twn_greedy(T)) break;
         T->ctime = 0;
-        if (T->cost > cap) { T->S = S; return 2; }
+        if (T->cost > cap) { T->S = T->S0 = S; return 2; }
         if (i % TWIN_TICK != TWIN_TICK - 1 || T->cpu_end == 0) continue;
-        if (cut) { if (twn_late(T)) { T->S = S; return 0; } continue; }
+        if (cut) { if (twn_late(T)) { T->S = T->S0 = S; return 0; } continue; }
         double now = cpu_now();
         if (i - iw < TWIN_PACE && now - tw < (iw ? 1 : 10) * TWIN_PACE_CPU) continue;
         double c = (now - tw) / (i - iw), a = (now - tw) / TWIN_SMOOTH;   // the window's CPU per step and weight
         if (a > 1) a = 1;
         if (T->ccn > n0) { double r = (T->csum - s0) / (T->ccn - n0); cr = cr > 0 ? cr + a * (r - cr) : r; }
         s0 = T->csum; n0 = T->ccn;
-        if (now + TWIN_RUSH * T->np * cr >= T->cpu_end) { twn_rush(T); break; }
+        if (now + TWIN_RUSH * T->np * cr >= T->cpu_end) { twn_rush(T, cr); break; }
         if (T->S == S) ch = ch > 0 ? ch + a * (c - ch) : c;
         else { cl = cl > 0 ? cl + a * (c - cl) : c; sl = sl > 0 ? sl + a * (T->S - sl) : T->S; }
         double D = cl > 0 ? (ch - cl) / (S - sl) : ch / S, F, d;
         if (D < 0) D = 0;
         F = ch - D * S > 0 ? ch - D * S : 0;
         d = D > 0 ? ((end - now) / T->np - F) / D : S;   // the draws a step the CPU left to end allows
-        // none: S where draws save little (with keep), else 1; 1 past half way from end to the deadline
-        T->S = 2 * now >= end + T->cpu_end ? 1 : d >= S ? S : d >= 1 ? (int)d : D * S > F || !T->keep ? 1 : S;
+        // none: S where draws save little (with keep), else 1; 1 past half way from end to the deadline, and no
+        // drawing on there in a lane (opened late: its pass is short of CPU)
+        int late = 2 * now >= end + T->cpu_end;
+        T->S = late ? 1 : d >= S ? S : d >= 1 ? (int)d : D * S > F || !T->keep ? 1 : S;
+        T->S0 = late && !T->keep ? 1 : S;
         tw = now; iw = i;
     }
-    T->ctime = 0; T->S = S;
+    T->ctime = 0; T->S = T->S0 = S;
     if (T->capped) return 0;
     int j = 0;
     for (int i = 0; i < T->ni; i++) if (T->alive[T->iso[i]]) T->iso[j++] = T->iso[i];
@@ -715,7 +741,7 @@ static Twn *twn_alloc(int n, const int *off, const int *adj) {
 void *pfa_twin_new(int n, const int *off, const int *adj, uint64_t seed, int S, int C, double win, double Tp,
                    double cpu_end, int keep) {
     Twn *T = twn_alloc(n, off, adj);
-    T->S = S < 1 ? 1 : S; T->C = C < 2 ? 2 : C; T->win = win; T->Tp = Tp; T->cpu_end = cpu_end; T->keep = keep;
+    T->S = T->S0 = S < 1 ? 1 : S; T->C = C < 2 ? 2 : C; T->win = win; T->Tp = Tp; T->cpu_end = cpu_end; T->keep = keep;
     T->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&T->rng);
     for (int i = 0; i < 2 * TWIN_K; i++) T->hs[i] = rng_next(&T->rng);

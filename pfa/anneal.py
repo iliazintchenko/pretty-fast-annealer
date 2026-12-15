@@ -10848,12 +10848,15 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     a whole sequence (one after a new best, one for the check); the first pass draws as many vertices a step (at most
     TWIN_S) as end it in 0.8 of the time left at its start, a step's CPU read as a part per draw and a fixed part
     (where draws are not most of a step's CPU, as on hub graphs, the first walk's keeps TWIN_S; a lane's, opened late,
-    may not), and one past half way from that end to the limit; a first pass that ends within two replays of the
-    limit (their CPU estimated from the twins' contractions and every 16th of the pass's, timed) ends the run, its
-    sequence not replayed for the search; the first pass's steps go unpriced (a drawn vertex and its first partner)
-    once three timed contractions a vertex left reach the limit, and its sequence (its width counted as it was built
-    from the graph) is not checked by replay with less than a replay's CPU left. Returns (width, sequence): the
-    sequence (n - 1) x 2 (survivor, removed), its width checked by replay but as above.
+    may not), and one past half way from that end to the limit, a step drawing on (to TWIN_S; in a lane not past half
+    way) while its best contraction would raise the width; a first pass that ends within two replays of the limit
+    (their CPU estimated from the twins' contractions and every 16th of the pass's, timed) ends the run, its sequence
+    not replayed for the search; once three timed contractions a vertex left reach the limit, the first pass's steps
+    take, of 4 drawn vertices with two partners each, the first pair leaving no red degree above the width (priced
+    with a cut at it), else the least largest red degree, and go unpriced (the least degree sum) once 1.5 do; its
+    sequence (its width counted as it was built from the graph) is not checked by replay with less than a replay's CPU
+    left. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its width checked by replay but as
+    above.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks".
     """
     t0 = time.process_time()
