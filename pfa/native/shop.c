@@ -30,7 +30,7 @@ typedef struct {
                                  // unless an owner (a restart, a move of the loop) gives it one
 } Shop;
 
-static int shop_all_ends = 0;              // 1: no front/back exclusion of N7 moves (the path is a truncated window segment)
+static _Thread_local int shop_all_ends = 0; // 1: no front/back exclusion of N7 moves (the path is a truncated window segment); per thread
 #define SHOP_STARTS 8                       // non-delay draws the first schedule is the best of
 #define SHOP_KICK 1000                      // a random move after this many iterations without a new best (after Xie et al.)
 

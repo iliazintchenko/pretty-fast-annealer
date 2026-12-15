@@ -221,7 +221,7 @@ static inline int kopt_added(const int *t, int k, int u, int v) {   // among the
 // The options from the exchange t[0 .. 2k) with k removed edges, g its removed minus added length so far, C the chain.
 // Only an option that would be chosen is checked for being a tour; the enumeration ends at the first improving close,
 // or after STEP_BUDGET options with the best open one found.
-static int step_options;
+static _Thread_local int step_options;   // options enumerated by the present kopt_extend, per thread
 static void kopt_extend(const Tour *T, int *t, int k, double g, int depth, Best *B, const Chain *C) {
     const int f = t[2 * k - 1];
     if (++step_options > STEP_BUDGET) return;
@@ -266,7 +266,7 @@ static void kopt_extend(const Tour *T, int *t, int k, double g, int depth, Best 
 // A chain from the edge (t1, t2). Returns the change of the tour's length (negative, or zero when undone); the cities
 // of the applied exchanges are appended to touched (up to 2 * KOPT_MAXK * CHAIN_MAX).
 static double kopt_chain(Tour *T, int t1, int t2, int depth, Chain *C, int *buf, int *touched, int *ntouched) {
-    static Move moves[CHAIN_MAX];
+    static _Thread_local Move moves[CHAIN_MAX];   // per thread: two chains at once in two threads keep their own
     int nm = 0, f = t2;
     double dL = 0.0;
     C->na = C->nr = 0;
