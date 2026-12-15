@@ -1251,16 +1251,16 @@ _L_SLICE = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p, ctypes.c_uint64)
 _L_FLAG = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
 _L_CLOCK = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p)
 _lib.pfa_loop.restype = ctypes.c_int
+_L_LANE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
 _lib.pfa_loop.argtypes = [_L_CLOCK, _L_FLAG, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int,
                           ctypes.c_int, ctypes.c_uint64, ctypes.c_int, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG), ctypes.POINTER(_L_FLAG),
-                          ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-_L_LANE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+                          ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, _L_LANE, ctypes.c_void_p]
 _lib.pfa_loop_lanes.restype = ctypes.c_int
-_lib.pfa_loop_lanes.argtypes = _lib.pfa_loop.argtypes[:9] + [ctypes.c_int] + _lib.pfa_loop.argtypes[9:14] + [_L_LANE, _L_LANE,
+_lib.pfa_loop_lanes.argtypes = _lib.pfa_loop.argtypes[:9] + [ctypes.c_int] + _lib.pfa_loop.argtypes[9:17] + [_L_LANE, _L_LANE,
                                                                                                             ctypes.c_void_p, ctypes.c_void_p]
 LOOP_TABLE = 16         # loop.c's table of moves (pfa_loop_lanes): lanes open while the table has room
 LOOP_YIELD = 2          # loop.c's yield: a move with no fall of its own in this many slices, while another move has made
-                        # one, is stalled (it gives its time to the others until the best falls); 0: never
+                        # its evidence (_Move: one by default), is stalled (it gives its time to the others until the best falls); 0: never
 _lib.pfa_loop_yield.argtypes = [ctypes.c_int]
 _lib.pfa_loop_yield.restype = None
 _lib.pfa_cap.argtypes = [ctypes.c_long, ctypes.c_int]   # common.c's end of a slice's kernel steps: what is left of the
@@ -1321,10 +1321,16 @@ class _Move:
     take(energy, state, rng) -> (taken, work): moves the move's own state to the best, or declines (offered again
         at its next slice); offered at the move's first slice and whenever another move has lowered the best.
     stalled() -> bool: the move brings nothing more; the loop gives its time to the others until the best falls.
-    own() -> the best of the move's lane after its last slice (inf before), in a run with lanes (_drive)."""
+    own() -> the best of the move's lane after its last slice (inf before), in a run with lanes (_drive).
+    evidence: the falls of its own another move must have made before this one, without one of its own, yields
+        (LOOP_YIELD).
+    level(energy) -> the energy's higher level on a cost whose higher level comes first (e.g. its routes); lead: the move
+        aimed at that level, which holds the run while its falls lower it (loop.c's lead), in a run without lanes."""
 
-    def __init__(self, go, cost=0, take=None, cut=False, stalled=None, own=None, rest=False):
+    def __init__(self, go, cost=0, take=None, cut=False, stalled=None, own=None, rest=False, evidence=1, level=None,
+                 lead=False):
         self.go, self.cost, self.take, self.cut, self.stalled, self.own, self.rest = go, cost, take, cut, stalled, own, rest
+        self.evidence, self.level, self.lead = evidence, level, lead
 
 
 def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None,
@@ -1381,6 +1387,7 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
                 box["capped"] = _refused() > refused
                 if box["e"] < e0:   # a fall; from the first state's inf the gain is inf
                     log.append((box["spent"], box["e"]))
+                    box["top"] = m.level is not None and e0 < np.inf and m.level(box["e"]) < m.level(e0)
                     return float(e0 - box["e"])
                 return 0.0
             except BaseException as err:   # raised again below, once the C loop has returned
@@ -1430,10 +1437,13 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     slices = (_L_SLICE * n)(*[slicer(m) for m in moves])
     takes = (_L_FLAG * n)(*[taker(m) if m.take else _L_FLAG() for m in moves]) if any(m.take for m in moves) else None
     stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
-    out = (ctypes.c_double * (6 * n))()
+    out, ev = (ctypes.c_double * (6 * n))(), (ctypes.c_int * n)(*[m.evidence for m in moves])
+    led = (ctypes.c_int * n)(*[int(m.lead) for m in moves]) if any(m.lead for m in moves) else None
+    c_top = _L_LANE(lambda ctx, i: int(bool(box.get("top")))) if led else _L_LANE()   # the last fall lowered the higher level
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
     why = _loop(_lib.pfa_loop, c_clock, c_stop, unit, 4.0, carry, patience, giveup, int(budget), n, slices, takes, stalls,
-                None, None, ctypes.cast(out, ctypes.c_void_p))
+                None, None, ctypes.cast(ev, ctypes.c_void_p), ctypes.cast(led, ctypes.c_void_p) if led else None, c_top,
+                ctypes.cast(out, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
     if books is not None:
@@ -1491,10 +1501,12 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
     takes = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 1)(ctx)) if moves[i % n].take else _L_FLAG() for i in range(cap)]) if any(m.take for m in moves) else None
     stalls = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 2)(ctx)) if moves[i % n].stalled else _L_FLAG() for i in range(cap)]) if any(m.stalled for m in moves) else None
     out, lo = (ctypes.c_double * (6 * cap))(), (ctypes.c_double * (1 + 4 * 16))()
+    ev = (ctypes.c_int * cap)(*[moves[i % n].evidence for i in range(cap)])   # a slot's evidence the first lane's move's
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
     c_open, c_fell = _L_LANE(opened), _L_LANE(lambda ctx, i: fell[i])
     why = _loop(_lib.pfa_loop_lanes, c_clock, c_stop, unit, 4.0, carry, patience, giveup, int(budget), n, cap, slices, takes, stalls,
-                None, None, c_open, c_fell, ctypes.cast(out, ctypes.c_void_p), ctypes.cast(lo, ctypes.c_void_p))
+                None, None, ctypes.cast(ev, ctypes.c_void_p), None, _L_LANE(), c_open, c_fell, ctypes.cast(out, ctypes.c_void_p),
+                ctypes.cast(lo, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
     if books is not None:
@@ -1823,9 +1835,9 @@ def _within(size, left):
 
 
 def _pool_step(problem, restarts):
-    """The move of a class whose state is a pool held by the problem object (routes, shops): a pull is `restarts`
-    pool steps, at most what is left of the budget when given (_Move rest); the energy is the pool's best cost, the
-    work the restarts."""
+    """The move of a class whose state is a pool held by the problem object and whose loop returns the pool's best cost
+    (the shops): a pull is `restarts` pool steps, at most what is left of the budget when given (_Move rest); the energy
+    is that cost, the work the restarts."""
     def go(energy, state, rng, left=restarts):
         r = _within(restarts, left)
         return problem.loop(r, rng), state, r
@@ -5510,6 +5522,8 @@ ROUTE_MATRIX_TW = 6000  # route() with time windows keeps the distance matrix up
                         # greedy fleet and the window-aware candidates read it (without, restarts ran 3x slower)
 ROUTE_ELIM = 1          # 1: with time windows a second move beside the restarts, route elimination (one of a member's
                         # shortest routes emptied, its customers reinserted with time warp penalised, then descended)
+ROUTE_EVIDENCE = 8      # those moves (and evrp()'s search beside them) yield only once another has made this many falls
+                        # of its own (_Move): with the few falls of a run they take turns
 ROUTE_ILS = 300         # with time windows and long routes (ROUTE_ILS_LONG) the loop's move is an iterated local search from
 ROUTE_ILS_K = 12        # the pool's best, this many iterations a slice: k <= ROUTE_ILS_K customers near a random one out and
 ROUTE_ILS_H = 300       # back after random candidates, a descent from the customers it touched, late acceptance over
@@ -5677,7 +5691,7 @@ def _mt_search(problem, restarts):
     n = problem.nc + problem.m
     one = (np.zeros(n, dtype=np.int32), np.full(1, np.inf), np.ones(2, dtype=np.int32))   # cnt: a member that may leave
 
-    def step(energy, state, rng, left):   # (the kernel's count of falls in the energy's place, as _route_moves' long move)
+    def step(energy, state, rng, left):   # (the kernel's count of falls in the energy's place: the move runs alone, no credit reads it)
         k = _within(restarts, left)
         iters = max(1, ROUTE_ILS * k // restarts)
         if np.isfinite(problem.plen).any():
@@ -5828,11 +5842,12 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     rng = np.random.default_rng(seed)
     moves = _route_moves(problem, min(10, num_steps))
     if long:   # the iterated local search beside the restarts, elimination and repair, the loop sharing time by gains
-        def search(energy, state, rng, left, restarts=min(10, num_steps)):   # a pull within what is left
+        def search(energy, state, rng, left, restarts=min(10, num_steps)):   # a pull within what is left; its energy the pool's best
             r = _within(restarts, left)
-            return (problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any()
-                    else problem.loop(r, rng)), state, r
-        moves.append(_Move(search, rest=True))
+            problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any() else problem.loop(r, rng)
+            b = float(problem.plen.min())
+            return (b if b < energy else energy), state, r
+        moves.append(_Move(search, rest=True, evidence=ROUTE_EVIDENCE))
     _drive((np.inf, None, 0), moves, num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity and the battery were found in num_steps restarts")
@@ -6228,17 +6243,19 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     (ROUTE_CILS), and on a large enough instance (ROUTE_REGION) the region move; with the cumulative objective
     (ccvrp()) the restarts and that search alone; with fixed (a fixed count of routes, so a route fewer never pays)
     the restarts and that search, windows or not; with depots or vehicle types (mdvrp(), hfvrp()) the restarts, and that
-    search above ROUTE_MD_ILS customers. Then each move's energy is the pool's best. A pull of restarts, or of the
-    search counted as restarts, is at most what is left of the budget (_Move rest)."""
+    search above ROUTE_MD_ILS customers. Then each move's energy is the pool's best (the native loops return counts);
+    the restarts and route elimination, whose falls are few, yield only once another move has made ROUTE_EVIDENCE
+    falls; where routes are priced above any length (pdptw()), route elimination leads while its removals pay
+    (loop.c's lead: the pay test as a lead phase; route()'s ILS kick applies the same test at a fixed interval). A pull of restarts, or of the search counted as restarts, is at most what is left of the budget (_Move rest)."""
     tw, cum = problem.tw is not None, getattr(problem, "cum", False)   # cum: route()'s moves but the region's
     md = problem.cdep is not None   # depots or types: no region move (one depot's angles), no route elimination
     pull = lambda left: _within(restarts, left)
+
+    def out(energy, state, work):
+        b = float(problem.plen.min())
+        return (b, state, work) if b < energy else (energy, state, work)
     if region and ROUTE_REGION and not cum and getattr(problem, "long", False) \
             and problem.nc // 3 >= ROUTE_REGION_MIN_TW:
-        def out(energy, state, work):
-            b = float(problem.plen.min())
-            return (b, state, work) if b < energy else (energy, state, work)
-
         def search(energy, state, rng, left):
             r = pull(left)
             if np.isfinite(problem.plen).any():
@@ -6250,10 +6267,6 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
     cils = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed or md) and problem.nc > (ROUTE_MD_ILS if md else 5)
     if (region and ROUTE_REGION and big and not md or cils) and not getattr(problem, "long", False):
-        def out(energy, state, work):
-            b = float(problem.plen.min())
-            return (b, state, work) if b < energy else (energy, state, work)
-
         def restart(elim=False):
             def go(energy, state, rng, left):
                 r = pull(left)
@@ -6279,14 +6292,22 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     if getattr(problem, "long", False):   # until the pool holds a solution, its restarts
         def search(energy, state, rng, left):
             r = pull(left)
-            return (problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any() else problem.loop(r, rng)), state, r
+            problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any() else problem.loop(r, rng)
+            return out(energy, state, r)
         return [_Move(search, rest=True)]
-    moves = [_Move(_pool_step(problem, restarts), rest=True)]
-    if problem.tw is not None and ROUTE_ELIM and not md:
-        def elim(energy, state, rng, left):
+
+    per = getattr(problem, "fixed", 0.0)   # a route's price above any length (pdptw()): routes first, then length
+    level = (lambda e: e // per) if per else None
+
+    def plain(elim=False):
+        def go(energy, state, rng, left):
             r = pull(left)
-            return problem.loop(r, rng, elim=True), state, r
-        moves.append(_Move(elim, rest=True))
+            problem.loop(r, rng, elim=True) if elim else problem.loop(r, rng)
+            return out(energy, state, r)
+        return _Move(go, rest=True, evidence=ROUTE_EVIDENCE, level=level, lead=elim and level is not None)
+    moves = [plain()]
+    if problem.tw is not None and ROUTE_ELIM and not md:
+        moves.append(plain(elim=True))
     return moves
 
 

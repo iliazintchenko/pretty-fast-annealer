@@ -1,5 +1,5 @@
 """The one loop (_drive) with two Python moves (A lowers the energy, B never does): the hand-over, the stall, the shares,
-and A alone equal to its pulls in a row. No data. Usage: PYTHONPATH=. python tests/test_drive.py"""
+A alone equal to its pulls in a row, the yield's evidence and the lead. No data. Usage: PYTHONPATH=. python tests/test_drive.py"""
 import os
 
 import pfa
@@ -65,5 +65,46 @@ while spent < 4000:
     spent += w
 ok4 = e1 == er and books1["spent"] == spent
 print(f"4. one move: _drive {e1:.0f} at {books1['spent']}, pulls in a row {er:.0f} at {spent}: {'holds' if ok4 else 'FAILS'}")
-assert ok1 and ok2 and ok3 and ok4, "a check failed"
+
+
+def alternate(evidence):   # whole pulls: A lowers the best on every third, B never; B's slices before A's fourth fall
+    seq = []
+
+    def a(e, x, rng):
+        seq.append("a")
+        return (e - 1 if seq.count("a") % 3 == 0 else e), x, 1
+
+    def b(e, x, rng):
+        seq.append("b")
+        return e, x, 1
+    A._drive((100.0, None, 0), [A._Move(a, evidence=evidence), A._Move(b, evidence=evidence)], 200, None)
+    cut = [i for i, m in enumerate(seq) if m == "a"][11]   # A's twelfth pull, its fourth fall
+    return seq[:cut].count("b")
+
+
+y1, y4 = alternate(1), alternate(4)
+ok5 = y4 == 11 and y1 < y4   # evidence 4: B asked each cycle until A's fourth fall; evidence 1: B sits out from A's first
+print(f"5. the yield's evidence: B's slices before A's fourth fall {y1} (evidence 1), {y4} (evidence 4): {'holds' if ok5 else 'FAILS'}")
+
+
+def lead(flag):   # routes first (1000 a route): A (the restarts) lowers the length on every pull and drops a route on its
+    seq = []      # second; B (elimination, the lead) drops a route on every second pull up to its tenth, nothing else
+
+    def a(e, x, rng):
+        seq.append("a")
+        return e - (1000 if seq.count("a") == 2 else 1), x, 1
+
+    def b(e, x, rng):
+        seq.append("b")
+        return e - (1000 if seq.count("b") in (2, 4, 6, 8, 10) else 0), x, 1
+    lv = lambda e: e // 1000
+    A._drive((100500.0, None, 0), [A._Move(a, evidence=8, level=lv), A._Move(b, evidence=8, level=lv, lead=flag)], 60, None)
+    return seq[10:40].count("b"), "a" in seq[-6:]
+
+
+(lb, la), (nb, na) = lead(True), lead(False)
+ok6 = lb >= 25 and la and nb <= 16   # B holds the run while its routes pay, then A has turns again; no lead: turns
+print(f"6. the lead: B's slices in the 30 from the tenth {lb} (lead), {nb} (none); A has turns once the lead ends: {la}: {'holds' if ok6 else 'FAILS'}")
+
+assert ok1 and ok2 and ok3 and ok4 and ok5 and ok6, "a check failed"
 print("ok: every test passed")
