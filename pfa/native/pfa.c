@@ -231,6 +231,8 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "tour_or3.c"
 #include "tour_gtsp.c"
 #include "sop.c"
+static _Thread_local uint64_t route_tries;   // per thread: the route descents' tests, every variant's (pfa_route_tries): the work a move is priced by
+uint64_t pfa_route_tries(void) { return route_tries; }
 #include "route.c"
 #include "route_fold.c"
 #define ROUTE_SP   // the route kernel and loop again, with load segments for pickups (names suffixed _sp)

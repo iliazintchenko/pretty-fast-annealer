@@ -645,8 +645,12 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
 
 #include "route_arcs.c"
 
-static int ls_try(LS *S, int u, int rv, int j) { return S->ori ? arc_try_(S, u, rv, j) : ls_try_(S, u, rv, j); }
-static int ls_swapstar_pair(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) { return S->ori ? arc_swapstar_pair_(S, r1, r2, I1, I2) : ls_swapstar_pair_(S, r1, r2, I1, I2); }
+// Each test counted (route_tries): a customer against a place one, a SWAP* pair its two routes' customers.
+static int ls_try(LS *S, int u, int rv, int j) { route_tries++; return S->ori ? arc_try_(S, u, rv, j) : ls_try_(S, u, rv, j); }
+static int ls_swapstar_pair(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
+    route_tries += (uint64_t)(S->R[r1].len + S->R[r2].len);
+    return S->ori ? arc_swapstar_pair_(S, r1, r2, I1, I2) : ls_swapstar_pair_(S, r1, r2, I1, I2);
+}
 
 // Vehicle types: two routes' customers exchanged whole (their ends the same depot), priced by their loads, fixed costs
 // and rates alone; the best such exchange per route applied. Returns 1 when one was.
