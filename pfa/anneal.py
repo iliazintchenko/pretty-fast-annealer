@@ -13157,6 +13157,8 @@ RO_CGW = 1.0            # the whole horizon's master at this share where its wor
 RO_CGT = 0.6            # under cpu_limit, its tree after its first roster may go on until this share of the clock
 RO_CGS = 2 / 3          # where the whole horizon's master fits only in RO_CGW, its parts alone when their nurses squared
                         # sum to at most this share of the whole's
+RO_PT = 2               # a part but the largest: the best of as many runs (fresh seeds, its share split evenly) as hold this
+RO_PTN = 8              # many times its master's expected work each, at most RO_PTN
 RO_CGC = 7              # a rolling horizon's days kept a window, when the whole horizon's master does not fit
 RO_CGCAT = 0.5          # the first walk's slice before the rolling horizon's, a share of the budget
 RO_LNS = 0.8            # after a master, the walks end at this share of the budget and large neighbourhoods of the best
@@ -13231,11 +13233,13 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     until its first roster) and keeping that roster's first RO_CGC days. After a master the walks stop at RO_LNS of the
     budget and large neighbourhoods of the best take the rest: k nurses over 14 days, the rest fixed, solved by
     branch-and-price on (nurse, day, shift) in at most RO_LNSR nominal seconds each, a better roster kept (k sized to
-    that time). When the whole horizon's does not fit (or fits only in RO_CGW of the budget and the parts' nurses
-    squared sum to at most RO_CGS of the whole's) and the nurses fall into independent parts (no nurse has skills of
-    two), each part is solved alone in turn, fewest nurses first, in a share of what is left by the square of its
-    nurses: each but the largest by its whole horizon's master, the largest by the plan the whole was given (the whole
-    horizon's at RO_CGW, the rolling horizon's or the walk alone); target is then unused. num_steps is the budget in
+    that time). When the nurses fall into independent parts (no nurse has skills of two) and the whole horizon's master
+    fits in RO_CG of the budget, does not fit, or fits only in RO_CGW with the parts' nurses squared summing to at most
+    RO_CGS of the whole's, each part is solved alone in turn, fewest nurses first, in a share of what is left by its
+    nurses (where the whole fits in RO_CG) or by their square: each but the largest by its whole horizon's master, the
+    best of as many runs (fresh seeds, its share split evenly) as hold RO_PT times that master's expected work, at most
+    RO_PTN; the largest by the plan the whole was given (the whole horizon's at RO_CG or RO_CGW, the rolling horizon's
+    or the walk alone); target is then unused. num_steps is the budget in
     counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the
     penalty reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1 off; the penalty recomputed.
     """
@@ -13319,15 +13323,36 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
     log = {}
     try:
         h0 = lane(0)
-        C, part = plan or next(((c, f) for c, f in ((D, RO_CG), (D, RO_CGW), (RO_CGC, RO_CG))
-                                if RO_CG > 0 and _lib.pfa_ro_cgwork(hs[0], c) <= f * horizon), (0, 0))
-        if parts and (C < D or part > RO_CG and sum(nu.size ** 2 for nu, _ in parts) <= RO_CGS * N * N):
-            # each part alone, its share by the square of its nurses (as the master's work grows)
+        C, part = (plan or next(((c, f) for c, f in ((D, RO_CG), (D, RO_CGW), (RO_CGC, RO_CG))
+                                 if RO_CG > 0 and _lib.pfa_ro_cgwork(hs[0], c) <= f * horizon), (0, 0)))[:2]
+        tries = min(plan[2], int(horizon // (RO_PT * max(1, _lib.pfa_ro_cgwork(hs[0], D))))) if plan and len(plan) > 2 else 1
+        if tries > 1:   # a small part: the best of several runs, fresh seeds, the budget split evenly
+            best, spent, walks = None, 0, []
+            for i in range(tries):
+                bq = {}
+                r = _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
+                            max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt,
+                            requests, hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total,
+                            hist_weekends, weights=weights, end_min=end_min, num_steps=max(1, (int(num_steps) - spent) // (tries - i)),
+                            seed=(int(seed) + i * 0x9E3779B1) % 2 ** 32,
+                            cpu_limit=(cpu_limit - (time.process_time() - t0)) / (tries - i) if cpu_limit > 0 else 0.0,
+                            target=target, books=bq, plan=plan[:2])
+                spent += int(bq["spent"])
+                walks += bq["walks"]
+                if best is None or r[0] < best[0]:
+                    best = r
+            if books is not None:
+                books.update(spent=spent, log=[], lanes=None, walks=walks)
+            return best
+        if parts and (C < D or part == RO_CG or sum(nu.size ** 2 for nu, _ in parts) <= RO_CGS * N * N):
+            # each part alone, its share by its nurses where the whole's master fits in RO_CG, else by their square (as
+            # the master's work grows)
             x = np.full((N, D), -1, dtype=np.int32)
-            walks, spent, sq = [], 0, sum(nu.size ** 2 for nu, _ in parts)
+            ex = 1 if C == D and part == RO_CG else 2
+            walks, spent, sq = [], 0, sum(nu.size ** ex for nu, _ in parts)
             for nu, sk in parts:
-                sh = nu.size ** 2 / sq
-                sq -= nu.size ** 2
+                sh = nu.size ** ex / sq
+                sq -= nu.size ** ex
                 rp = rq.reshape(-1, 3)[np.isin(rq[0::3], nu)]
                 rp[:, 0] = np.searchsorted(nu, rp[:, 0])
                 bp = {}
@@ -13335,7 +13360,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                                 *hist.reshape(N, 6)[nu].T, weights=weights, end_min=end_min,
                                 num_steps=max(1, int(sh * (num_steps - spent))), seed=seed,
                                 cpu_limit=sh * (cpu_limit - (time.process_time() - t0)) if cpu_limit > 0 else 0.0,
-                                target=None, books=bp, plan=(C, part) if sq == 0 else (D, RO_CGW))
+                                target=None, books=bp, plan=(C, part) if sq == 0 else (D, RO_CGW, RO_PTN))
                 spent += int(bp["spent"])
                 walks += bp["walks"]
                 x[nu] = np.where(xp >= 0, xp // sk.size * K + sk[xp % sk.size], -1)
