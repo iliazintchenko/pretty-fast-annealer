@@ -13141,8 +13141,8 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     master is not left: its branch-and-price with no roster at the cap goes on until the clock's end, and where its
     first roster leaves time to RO_CGT of the clock for twice the time that roster took, the tree after it is searched
     best first with dives until then (the schedulers' node order: an infeasible dive backtracks within itself, any other
-    end goes to the open node of least LP value, restarted from its parent's basis), or until as many nodes as that
-    roster took pass with no better one.
+    end goes to the open node of least LP value, restarted from its parent's basis), or until as much CPU time as that
+    roster took passes with no better one.
     When the whole horizon's does not fit, a rolling horizon's may (its largest window's work fitting), after RO_CGCAT
     of the budget: windows of RO_CGC days and 7 more, each priced from the state the days kept before leave her and
     ended by the walk's best days after it, solved by branch-and-price as the whole horizon's (up to twice its share

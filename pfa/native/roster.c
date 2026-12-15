@@ -237,7 +237,7 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 // columns) rest / work as two open nodes and dives: each node priced to convergence fixes every free nurse's whole
 // column and, of the fractional, the largest first while their (1 - value) sum below 1, each of another nurse and
 // sharing no (day, shift) worked with those taken, then drops the columns born in the dive that are nonbasic and closed
-// or of reduced cost above RO_IPP; until as many nodes as the first leaf took pass with no better leaf.
+// or of reduced cost above RO_IPP; until as much CPU time as the first leaf took passes with no better leaf.
 #define RO_CGM 100
 #define RO_CGA 0.8
 #define RO_CGR 3
@@ -267,6 +267,7 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 #define RO_CGKI 900     // it with the interior point root, the windows' RO_CGKW N times their paths (pfa_ro_cgwork)
 #define RO_CGKW 2002
 #define RO_CGP 4        // an in-place re-solve's primal simplex: at most this many pivots a row
+#define RO_CGO 10       // the in-place LP holds a column at its lower bound while its reduced cost stays below this
 #define RO_LNSW 14      // a large neighbourhood's days (pfa_ro_lns)
 
 typedef struct {
@@ -577,17 +578,60 @@ static void ro_cg_cross(RoCG *G, Ip *P, int ns, const int *smap, int64_t wlim) {
 static int ro_cg_open(const RoCG *G, int j);
 static int ro_cg_inc(const RoCG *G) { return G->T && G->bfp; }
 
-// the master's LP in place: its closed nonbasic columns out, the pool's open columns not in it appended (nonbasic at
-// their lower bounds), each column's bounds set from the fixes and restrictions, from the basis given over the whole
-// pool's indices (n0 structurals: the slacks and the pool's first columns; st NULL: the LP's own); where no bound moved
-// and no basis was given, the primal simplex for the appended columns (at most RO_CGP pivots a row, then the dual
-// simplex), else the dual simplex from exact steepest-edge weights; until wlim of its counted work
+// pool column j's reduced cost at the LP's duals (the true cost)
+static double ro_cg_dj(const RoCG *G, const Mt *L, int j) {
+    int D = G->S->D, SK = G->S->S * G->S->K, r = G->mc + G->cn[j];
+    const int *x = G->cx + (long)j * D;
+    double d = G->cc[j] - L->y[r] * L->sc[r];
+    for (int t = G->a; t < G->e; t++) if (x[t] >= 0 && (r = G->crow[t * SK + x[t]]) >= 0) d -= L->y[r] * L->sc[r];
+    G->S->c.work += G->e - G->a;
+    return d;
+}
+
+// the pool's columns with add[j] appended to the LP (nonbasic at their lower bounds; their bounds from the fixes and
+// restrictions)
+static void ro_cg_append(RoCG *G, const uint8_t *add, int k) {
+    Mt *L = G->T->L;
+    int mc = G->mc, D = G->S->D, SK = G->S->S * G->S->K, nl = L->n - 2 * mc;
+    int *cb = malloc(sizeof(int) * (k + 1)), *ci = malloc(sizeof(int) * ((long)k * (G->e - G->a + 1) + 1)), q = 0, t = 0;
+    double *cv, *cost = malloc(sizeof(double) * k), *lo = malloc(sizeof(double) * k), *up = malloc(sizeof(double) * k);
+    for (int j = 0; j < G->nc; j++) {
+        if (!add[j]) continue;
+        const int *x = G->cx + (long)j * D;
+        cb[t] = q;
+        for (int d = G->a; d < G->e; d++) if (x[d] >= 0 && G->crow[d * SK + x[d]] >= 0) ci[q++] = G->crow[d * SK + x[d]];
+        ci[q++] = mc + G->cn[j];
+        cost[t] = G->cc[j]; lo[t] = G->fix[G->cn[j]] == j; up[t] = ro_cg_open(G, j);
+        G->lj[j] = nl + t; G->jl[nl + t] = j; t++;
+    }
+    cb[k] = q;
+    cv = malloc(sizeof(double) * (q + 1));
+    for (int i = 0; i < q; i++) cv[i] = 1;
+    mt_grow(L, k, cb, ci, cv, cost, lo, up);
+    G->ops += 2 * (int64_t)q + (int64_t)k * (G->e - G->a);
+    free(cb); free(ci); free(cv); free(cost); free(lo); free(up);
+}
+
+// the master's LP in place, over the pool's open columns of low reduced cost: its closed nonbasic columns out and its
+// open ones at their lower bounds of reduced cost above RO_CGO (they stay in the pool), the pool's open columns not in it
+// of reduced cost below RO_CGO / 2 at the last duals appended (nonbasic at their lower bounds; every open one when a
+// basis is given, and the columns that basis holds though closed now, basic and out of their bounds), each column's
+// bounds set from the fixes and restrictions, from the basis given over the whole pool's indices (n0 structurals: the
+// slacks and the pool's first columns; st NULL: the LP's own); where no bound moved and no basis was given, the primal
+// simplex for the appended columns (at most RO_CGP pivots a row, then the dual simplex), else the dual simplex from exact
+// steepest-edge weights; then, while pool columns out of the LP price in at its duals, they are appended and the LP
+// solved again (so it is optimal over the whole pool); the LU by Markowitz; until wlim of its counted work
 static void ro_cg_sync(RoCG *G, int64_t wlim, int n0, const uint8_t *st, const int32_t *head, const double *dse) {
     Mt *L = G->T->L;
-    int mc = G->mc, mc2 = 2 * mc, D = G->S->D, SK = G->S->S * G->S->K, nl = L->n - mc2, k = 0, nd = 0, chg = st != NULL;
-    uint8_t *op = malloc(G->nc + 1), *drop = calloc(L->n, 1);
-    for (int j = 0; j < G->nc; j++) { op[j] = ro_cg_open(G, j); k += op[j] && G->lj[j] < 0; }
-    for (int t = 0; t < nl; t++) if (L->pos[mc2 + t] < 0 && !op[G->jl[t]]) { drop[mc2 + t] = 1; nd++; }
+    L->mk = 1;
+    int mc = G->mc, mc2 = 2 * mc, nl = L->n - mc2, k = 0, nd = 0, chg = st != NULL;
+    uint8_t *op = malloc(G->nc + 1), *drop = calloc(L->n, 1), *add = calloc(G->nc + 1, 1);
+    for (int j = 0; j < G->nc; j++) op[j] = ro_cg_open(G, j);
+    if (st) for (int p = 0; p < L->m; p++) if (head[p] >= mc2 && head[p] < n0) op[head[p] - mc2] |= 2;   // held by the basis
+    for (int t = 0; t < nl; t++) {
+        int q = mc2 + t, j = G->jl[t];
+        if (L->pos[q] < 0 && (!op[j] || (!st && !L->st[q] && L->dj[q] > RO_CGO && G->fix[G->cn[j]] != j))) { drop[q] = 1; nd++; }
+    }
     if (nd) {
         mt_drop(L, drop);
         int u = 0;
@@ -599,26 +643,13 @@ static void ro_cg_sync(RoCG *G, int64_t wlim, int n0, const uint8_t *st, const i
         nl = u;
     }
     free(drop);
-    if (k > 0) {
-        int *cb = malloc(sizeof(int) * (k + 1)), *ci = malloc(sizeof(int) * ((long)k * (G->e - G->a + 1) + 1)), q = 0, t = 0;
-        double *cv, *cost = malloc(sizeof(double) * k), *lo = malloc(sizeof(double) * k), *up = malloc(sizeof(double) * k);
-        for (int j = 0; j < G->nc; j++) {
-            if (!op[j] || G->lj[j] >= 0) continue;
-            const int *x = G->cx + (long)j * D;
-            cb[t] = q;
-            for (int d = G->a; d < G->e; d++) if (x[d] >= 0 && G->crow[d * SK + x[d]] >= 0) ci[q++] = G->crow[d * SK + x[d]];
-            ci[q++] = mc + G->cn[j];
-            cost[t] = G->cc[j]; lo[t] = G->fix[G->cn[j]] == j; up[t] = 1;
-            G->lj[j] = nl + t; G->jl[nl + t] = j; t++;
-        }
-        cb[k] = q;
-        cv = malloc(sizeof(double) * (q + 1));
-        for (int i = 0; i < q; i++) cv[i] = 1;
-        mt_grow(L, k, cb, ci, cv, cost, lo, up);
-        G->ops += 2 * (int64_t)q + (int64_t)k * (G->e - G->a);
-        free(cb); free(ci); free(cv); free(cost); free(lo); free(up);
+    for (int j = 0; j < G->nc; j++) {
+        if (!op[j] || G->lj[j] >= 0) continue;
+        if (!st && G->fix[G->cn[j]] != j && ro_cg_dj(G, L, j) >= RO_CGO / 2) continue;
+        add[j] = 1; k++;
     }
-    if (st) {   // the pool's indices into the LP's: a basic column out of the LP (none expected) leaves the logicals' basis
+    if (k > 0) { ro_cg_append(G, add, k); nl += k; }
+    if (st) {   // the pool's indices into the LP's: a basic column out of the pool leaves the logicals' basis
         int n = L->n, m = L->m, bad = 0;
         uint8_t *s2 = calloc(n + m, 1); int32_t *h2 = malloc(sizeof(int32_t) * m);
         memcpy(s2, st, mc2); memcpy(s2 + n, st + n0, m);
@@ -633,7 +664,7 @@ static void ro_cg_sync(RoCG *G, int64_t wlim, int n0, const uint8_t *st, const i
     }
     for (int t = 0; t < nl; t++) {   // the bounds the fixes and restrictions give now
         int q = mc2 + t, j = G->jl[t];
-        double lo = G->fix[G->cn[j]] == j, up = op[j];
+        double lo = G->fix[G->cn[j]] == j, up = op[j] & 1;
         if (lo == L->blo[q] && up == L->bup[q]) continue;
         L->blo[q] = L->lb[q] = lo; L->bup[q] = L->ub[q] = up; chg = 1;
     }
@@ -642,6 +673,14 @@ static void ro_cg_sync(RoCG *G, int64_t wlim, int n0, const uint8_t *st, const i
     L->wlim = wlim > 1 ? wlim : 1;
     if (chg) { if (L->stale || st) mt_dsefresh(L); L->fresh = 0; mt_solve(L, 0); }
     else mt_resolve(L, (int64_t)RO_CGP * L->m, 0);
+    for (;;) {   // the pool's open columns out of the LP pricing in at its duals appended, the LP solved again
+        k = 0;
+        for (int j = 0; j < G->nc; j++) { add[j] = G->lj[j] < 0 && ro_cg_open(G, j) && ro_cg_dj(G, L, j) < -1e-6; k += add[j]; }
+        if (!k) break;
+        ro_cg_append(G, add, k);
+        mt_resolve(L, (int64_t)RO_CGP * L->m, 0);
+    }
+    free(add);
 }
 
 // drops the nonbasic columns from js on of reduced cost above th (closed: or closed to the node, a fixed column kept)
@@ -652,7 +691,9 @@ static void ro_cg_purge(RoCG *G, double th, int js, int closed, int64_t wlim) {
     uint8_t *drop = inc ? calloc(n0, 1) : NULL;
     for (int j = 0; j < G->nc; j++) {
         int q = 2 * mc + (inc ? G->lj[j] : j), out = q >= 2 * mc ? O->pos[q] < 0 && (O->dj[q] > th || (closed && !ro_cg_open(G, j))) : closed && !ro_cg_open(G, j);
-        if (j >= js && out && !(closed && G->fix[G->cn[j]] == j)) {   // (a column out of the LP: closed)
+        if (inc && q < 2 * mc && !out && j >= js) out = ro_cg_dj(G, O, j) > th;   // open and out of the LP: its reduced
+                                                                                  // cost at the LP's duals
+        if (j >= js && out && !(closed && G->fix[G->cn[j]] == j)) {
             map[j] = -1;
             if (inc && q >= 2 * mc) drop[q] = 1;
             continue;
@@ -908,7 +949,8 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
     int64_t (*stk)[5] = bp ? malloc(sizeof(int64_t[5]) * nstk) : NULL;
     // the whole horizon: each branching's other side (ob, by the stack's rows) keeps its node's values and basis; at the
     // first leaf the open sides become open nodes (op) and the column dives start from them
-    int full = bp && !fr && e - a == D && G->dl2 > 0, bf = 0, nop = 0, cop = 0, nodes = 0, nl1 = 0, nlast = 0, jmp = 0;
+    int full = bp && !fr && e - a == D && G->dl2 > 0, bf = 0, nop = 0, cop = 0, jmp = 0;
+    double tl1 = 0, tlast = 0;   // best first: the CPU seconds the first leaf took, the last better leaf's
     RoOpen *ob = full ? calloc(nstk, sizeof(RoOpen)) : NULL, *op = NULL, jo;
     int dstart = 0, js = 0, cvn = 0;   // best first: a dive's first node, the pool's size there; the columns by value
     double *cvs = NULL;
@@ -1019,16 +1061,15 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                 int64_t on = RO_CG_USED + lim0;
                 limw = (double)clock() / CLOCKS_PER_SEC >= G->dl ? 0 : on > RO_BPX * lim0 ? on : RO_BPX * lim0;
             }
-            nodes++;
             double now = (double)clock() / CLOCKS_PER_SEC;
             if (bf) limw = now >= G->dl2 ? 0 : INT64_MAX / 4;
             int prune = Ln >= cut || RO_CG_USED >= limw;
             if (!prune && integ) {
-                if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = G->fix[n] >= 0 ? G->fix[n] : top[n]; cut = zl - RO_BPD; found = 1; limw = lim0; nlast = nodes; }
+                if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = G->fix[n] >= 0 ? G->fix[n] : top[n]; cut = zl - RO_BPD; found = 1; limw = lim0; tlast = now; }
                 // the first leaf, with room for RO_BPT more of its time: the open sides on the stack become open nodes,
                 // the stack empty
                 if (full && found && !bf && G->dl2 - now >= RO_BPT * (now - G->t0)) {
-                    bf = 1; nl1 = nodes;
+                    bf = 1; tl1 = now - G->t0;
                     for (int p = sp - 1; p >= 0; p--) {
                         int64_t *t = stk[p];
                         if (t[1] >= 0 && !t[4]) {
@@ -1190,7 +1231,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                     k++;
                 }
                 nop = k;
-                if (bo < 0 || nodes - nlast > nl1 || RO_CG_USED >= limw) break;
+                if (bo < 0 || (double)clock() / CLOCKS_PER_SEC - tlast > tl1 || RO_CG_USED >= limw) break;
                 if (jmp) ro_open_free(&jo);
                 jo = op[bo]; jmp = 1;
                 op[bo] = op[--nop];

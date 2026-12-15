@@ -21,7 +21,8 @@
 // The LP changed in place (a column generation's master): columns appended nonbasic at their lower bounds (mt_grow) or
 // nonbasic ones dropped (mt_drop), the basis and its LU kept; a basis set (mt_setbasis); appended columns priced in by
 // the bounded primal simplex (mt_primal: devex, Harris, bound flips, the basic variables' bounds widened against
-// degenerate steps), the dual simplex after it (mt_resolve).
+// degenerate steps), the dual simplex after it (mt_resolve); its LU by right-looking Markowitz where asked (mt_factor_mk).
+// Where every scaled coefficient is 1, the pivot row by columns sums rho's entries (the same values and choices).
 // pfa_mipt().
 #include <math.h>
 #include <time.h>
@@ -55,6 +56,9 @@ typedef struct {
     uint8_t *rint;              // a row of integer variables and integer coefficients (its logical takes integer values)
     int keep;                   // mt_duals leaves the nonbasic variables where st puts them (the primal simplex)
     int nodse, stale;           // pivots leave the dual steepest-edge weights as they are; the weights are stale
+    int unit;                   // every coefficient of A (scaled) is 1 (the pivot row by columns sums rho's entries)
+    int mk;                     // the LU by Markowitz (mt_factor_mk); its workspace (m x m):
+    double *mkV; uint8_t *mkM; int32_t *mkR, *mkC, *mkI;
     uint64_t prs;               // the cost perturbations' stream, for columns appended (mt_grow)
 } Mt;
 
@@ -157,8 +161,10 @@ static int32_t mt_hpop(int32_t *h, int *hn) {
     return top;
 }
 
+static int mt_factor_mk(Mt *L);
 static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 when singular
     int m = L->m, n = L->n;
+    if (L->mk) return mt_factor_mk(L);
     double *x = L->wa;
     int32_t *rinv = L->rinv, *ord = L->ord, *rc = L->rcnt, *pat = L->pat, *mark = L->tl;
     L->neta = 0; L->es[0] = 0; L->since = 0; L->nfac++;
@@ -240,6 +246,133 @@ static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 
     return 1;
 }
 
+static inline void mk_out(int32_t *hd, int32_t *nx, int32_t *pv, int v, int c) {
+    if (pv[v] >= 0) nx[pv[v]] = nx[v]; else hd[c] = nx[v];
+    if (nx[v] >= 0) pv[nx[v]] = pv[v];
+}
+static inline void mk_in(int32_t *hd, int32_t *nx, int32_t *pv, int v, int c) {
+    nx[v] = hd[c]; pv[v] = -1;
+    if (hd[c] >= 0) pv[hd[c]] = v;
+    hd[c] = v;
+}
+
+// the LU afresh by right-looking Markowitz: the active matrix's values dense (m x m) with each row's and column's
+// pattern, the pivot of least (r - 1)(c - 1) of threshold 0.1 in its column among the sparsest lines (columns, then
+// rows, of each count; at least 4 searched), the same factors' layout as mt_factor's; 0 when singular
+static int mt_factor_mk(Mt *L) {
+    int m = L->m, n = L->n;
+    size_t mm = (size_t)m * m;
+    if (!L->mkV) {
+        L->mkV = calloc(mm, sizeof(double)); L->mkM = calloc(mm, 1);
+        L->mkR = malloc(sizeof(int32_t) * mm); L->mkC = malloc(sizeof(int32_t) * mm); L->mkI = malloc(sizeof(int32_t) * 16 * (m + 1));
+    }
+    double *V = L->mkV; uint8_t *M = L->mkM; int32_t *R = L->mkR, *C = L->mkC;
+    int32_t *rl = L->mkI, *cl = rl + m, *rc = cl + m, *cc = rc + m, *rd = cc + m, *cd = rd + m, *rhd = cd + m, *chd = rhd + m + 1,
+            *rnx = chd + m + 1, *rpv = rnx + m, *cnx = rpv + m, *cpv = cnx + m, *stp = cpv + m, *lr = stp + m, *up = lr + m;
+    L->neta = 0; L->es[0] = 0; L->since = 0; L->nfac++;
+    for (int i = 0; i < m; i++) { rl[i] = cl[i] = rc[i] = cc[i] = rd[i] = cd[i] = 0; }
+    for (int p = 0; p < m; p++) {
+        int k = L->head[p];
+        if (k >= n) { int i = k - n; V[(size_t)i * m + p] = -1; M[(size_t)i * m + p] = 1; R[(size_t)i * m + rl[i]++] = p; C[(size_t)p * m + cl[p]++] = i; continue; }
+        for (int q = L->cb[k]; q < L->cb[k + 1]; q++) {
+            int i = L->ci[q]; size_t x = (size_t)i * m + p;
+            V[x] = L->cv[q]; M[x] = 1; R[(size_t)i * m + rl[i]++] = p; C[(size_t)p * m + cl[p]++] = i;
+        }
+    }
+    for (int c = 0; c <= m; c++) rhd[c] = chd[c] = -1;
+    for (int i = 0; i < m; i++) { rc[i] = rl[i]; mk_in(rhd, rnx, rpv, i, rc[i]); }
+    for (int p = 0; p < m; p++) { cc[p] = cl[p]; mk_in(chd, cnx, cpv, p, cc[p]); }
+    int64_t nl = 0, nu = 0, ops = 2 * (int64_t)m;
+    int ok = 1, ucap = 4 * m;
+    int32_t *us = malloc(sizeof(int32_t) * 2 * ucap); double *uv = malloc(sizeof(double) * ucap), *uw = malloc(sizeof(double) * m);
+    for (int t = 0; t < m && ok; t++) {
+        int br = -1, bp = -1, ns = 0; int64_t bc = INT64_MAX; double bv = 0;
+        for (int c = 1; c <= m && !(br >= 0 && (ns >= 4 || bc == 0)); c++) {
+            for (int p = chd[c]; p >= 0 && !(br >= 0 && (ns >= 4 || bc == 0)); p = cnx[p]) {
+                double amax = 0; int32_t *Cp = C + (size_t)p * m; int w = 0;
+                for (int a = 0; a < cl[p]; a++) { int i = Cp[a]; if (rd[i]) continue; Cp[w++] = i; if (fabs(V[(size_t)i * m + p]) > amax) amax = fabs(V[(size_t)i * m + p]); }
+                ops += cl[p]; ns++; cl[p] = w;
+                if (amax < 1e-9) continue;
+                for (int a = 0; a < cl[p]; a++) {
+                    int i = Cp[a]; double v = fabs(V[(size_t)i * m + p]);
+                    if (rd[i] || v < 0.1 * amax) continue;
+                    int64_t cost = (int64_t)(rc[i] - 1) * (c - 1);
+                    if (cost < bc || (cost == bc && v > bv)) { bc = cost; bv = v; br = i; bp = p; }
+                }
+            }
+            for (int r = rhd[c]; r >= 0 && !(br >= 0 && (ns >= 4 || bc == 0)); r = rnx[r]) {
+                int32_t *Rr = R + (size_t)r * m; int w = 0;
+                ns++;
+                for (int a = 0; a < rl[r]; a++) {   // (the done columns' entries out, their values zeroed)
+                    int p = Rr[a]; if (cd[p]) { V[(size_t)r * m + p] = 0; M[(size_t)r * m + p] = 0; continue; }
+                    Rr[w++] = p;
+                    double v = fabs(V[(size_t)r * m + p]), amax = 0;
+                    int64_t cost = (int64_t)(c - 1) * (cc[p] - 1);
+                    if (v < 1e-9 || cost > bc || (cost == bc && v <= bv)) continue;
+                    int32_t *Cp = C + (size_t)p * m; int u = 0;
+                    for (int b = 0; b < cl[p]; b++) { int i = Cp[b]; if (rd[i]) continue; Cp[u++] = i; if (fabs(V[(size_t)i * m + p]) > amax) amax = fabs(V[(size_t)i * m + p]); }
+                    cl[p] = u;
+                    ops += cl[p];
+                    if (v >= 0.1 * amax) { bc = cost; bv = v; br = r; bp = p; }
+                }
+                ops += rl[r]; rl[r] = w;
+            }
+        }
+        if (br < 0) { ok = 0; break; }
+        int r = br, p = bp; double d = V[(size_t)r * m + p];
+        mk_out(rhd, rnx, rpv, r, rc[r]); mk_out(chd, cnx, cpv, p, cc[p]);
+        rd[r] = 1; cd[p] = 1;
+        L->prow[t] = r; L->pcol[t] = p; L->Ud[t] = d; L->Lp[t] = (int32_t)nl; stp[p] = t;
+        if (nl + m > L->lcap) { L->lcap = 2 * (nl + m); L->Li = realloc(L->Li, sizeof(int32_t) * L->lcap); L->Lx = realloc(L->Lx, sizeof(double) * L->lcap); }
+        int nlr = 0, nup = 0;
+        const int32_t *Cp = C + (size_t)p * m, *Rr = R + (size_t)r * m;
+        for (int a = 0; a < cl[p]; a++) {
+            int i = Cp[a]; if (rd[i]) continue;
+            double v = V[(size_t)i * m + p];
+            mk_out(rhd, rnx, rpv, i, rc[i]); rc[i]--;
+            lr[nlr++] = i;
+            L->Li[nl] = i; L->Lx[nl++] = v / d;
+        }
+        for (int a = 0; a < rl[r]; a++) {
+            int q = Rr[a]; if (cd[q]) continue;
+            mk_out(chd, cnx, cpv, q, cc[q]); cc[q]--;
+            uw[nup] = V[(size_t)r * m + q]; up[nup++] = q;
+            if (nu == ucap) { ucap *= 2; us = realloc(us, sizeof(int32_t) * 2 * ucap); uv = realloc(uv, sizeof(double) * ucap); }
+            us[2 * nu] = t; us[2 * nu + 1] = q; uv[nu++] = V[(size_t)r * m + q];
+        }
+        for (int a = 0; a < nlr; a++) {
+            int i = lr[a]; double l = V[(size_t)i * m + p] / d;
+            if (l == 0) continue;
+            double *Vi = V + (size_t)i * m; uint8_t *Mi = M + (size_t)i * m;
+            for (int b = 0; b < nup; b++) {
+                int q = up[b];
+                if (!Mi[q]) { Mi[q] = 1; Vi[q] = 0; R[(size_t)i * m + rl[i]++] = q; C[(size_t)q * m + cl[q]++] = i; rc[i]++; cc[q]++; }
+                Vi[q] -= l * uw[b];
+            }
+            ops += nup;
+        }
+        for (int a = 0; a < nlr; a++) mk_in(rhd, rnx, rpv, lr[a], rc[lr[a]]);
+        for (int b = 0; b < nup; b++) mk_in(chd, cnx, cpv, up[b], cc[up[b]]);
+        ops += nlr + nup + 8;
+    }
+    for (int i = 0; i < m; i++) for (int a = 0; a < rl[i]; a++) { size_t x = (size_t)i * m + R[(size_t)i * m + a]; V[x] = 0; M[x] = 0; }
+    if (ok) {
+        L->Lp[m] = (int32_t)nl;
+        if (nu > L->ucap) { L->ucap = 2 * nu; L->Ui = realloc(L->Ui, sizeof(int32_t) * L->ucap); L->Ux = realloc(L->Ux, sizeof(double) * L->ucap); }
+        for (int t = 0; t <= m; t++) L->Up[t] = 0;
+        for (int64_t e = 0; e < nu; e++) L->Up[stp[us[2 * e + 1]] + 1]++;
+        for (int t = 0; t < m; t++) L->Up[t + 1] += L->Up[t];
+        for (int t = 0; t < m; t++) up[t] = L->Up[t];
+        for (int64_t e = 0; e < nu; e++) { int t = stp[us[2 * e + 1]], a = up[t]++; L->Ui[a] = us[2 * e]; L->Ux[a] = uv[e]; }
+    }
+    free(us); free(uv); free(uw);
+    L->work += ops + 4 * (int64_t)m + nl + nu;
+    if (!ok) return 0;
+    mt_duals(L);
+    L->fresh = 2;
+    return 1;
+}
+
 static void mt_slack(Mt *L) {   // the basis of the logicals
     int m = L->m, n = L->n;
     for (int k = 0; k < n + m; k++) L->pos[k] = -1;
@@ -296,6 +429,20 @@ static int mt_row(Mt *L, int cols) {
     }
     L->work += est + m;
     L->colw = cols && est > MT_COLW * L->rb[m];
+    if (L->colw && L->unit) {   // unit columns: each sum of rho's entries; a sum of 0 read again for a nonzero entry
+        const int *cb = L->cb, *ci = L->ci; const double *rz = L->rz;
+        for (int j = 0; j < n; j++) {
+            if (L->pos[j] >= 0 || L->lb[j] == L->ub[j]) continue;
+            double d = 0; int hit = 0;
+            for (int q = cb[j]; q < cb[j + 1]; q++) d += rz[ci[q]];
+            if (d != 0) hit = 1;
+            else for (int q = cb[j]; q < cb[j + 1] && !hit; q++) hit = rz[ci[q]] != 0;
+            if (hit) { L->tl[nt++] = j; L->ar[j] = d; }
+        }
+        for (int i = 0; i < m; i++)
+            if (L->rz[i] != 0 && L->pos[n + i] < 0 && L->lb[n + i] < L->ub[n + i]) { L->tl[nt++] = n + i; L->ar[n + i] = -L->rz[i]; }
+        return nt;
+    }
     if (L->colw) {
         for (int j = 0; j < n; j++) {
             if (L->pos[j] >= 0 || L->lb[j] == L->ub[j]) continue;
@@ -414,6 +561,8 @@ static void mt_rows(Mt *L) {
         L->rc[a] = j; L->rv[a] = L->cv[q]; L->ca[q] = a;
     }
     free(fill);
+    L->unit = 1;
+    for (int q = 0; q < nz && L->unit; q++) L->unit = L->cv[q] == 1;
     L->work += 3 * (int64_t)nz + 2 * m;
 }
 
@@ -858,6 +1007,8 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     for (int j = 0; j < n; j++) L->cb[j + 1] += L->cb[j];
     int *fill = malloc(sizeof(int) * (n + 1)); memcpy(fill, L->cb, sizeof(int) * n);
     for (int r = 0; r < m; r++) for (int q = rb[r]; q < rb[r + 1]; q++) { int j = rc[q]; L->ci[fill[j]] = r; L->ca[fill[j]] = q; L->cv[fill[j]++] = L->rv[q]; }
+    L->unit = 1;
+    for (int q = 0; q < nz && L->unit; q++) L->unit = L->cv[q] == 1;
     L->cost = malloc(sizeof(double) * n); L->c = malloc(sizeof(double) * n);
     uint64_t s = seed;
     for (int j = 0; j < n; j++) { L->cost[j] = cost[j]; L->c[j] = cost[j] + 1e-6 * (1 + fabs(cost[j])) * (1 + (double)(split_next(&s) >> 11) / 9007199254740992.0); }
@@ -939,6 +1090,7 @@ static void mt_del(Mtree *T) {
     free(L->dse); free(L->cnd); free(L->tl); free(L->cl); free(L->tin);
     free(L->prow); free(L->pcol); free(L->rinv); free(L->ord); free(L->rcnt); free(L->pat); free(L->Lp); free(L->Up); free(L->Ud);
     free(L->Li); free(L->Lx); free(L->Ui); free(L->Ux); free(L->er); free(L->ea); free(L->es); free(L->ei); free(L->ex);
+    free(L->mkV); free(L->mkM); free(L->mkR); free(L->mkC); free(L->mkI);
     free(L);
 }
 
