@@ -73,6 +73,11 @@ def ring(n, p, s):
     return np.array(sorted(E))
 
 
+def lattice(k):   # the k x k torus's edges
+    v = np.arange(k * k).reshape(k, k)
+    return np.vstack([np.stack([v.ravel(), np.roll(v, -1, 1).ravel()], 1), np.stack([v.ravel(), np.roll(v, -1, 0).ravel()], 1)])
+
+
 def tree_graph(n, p, s):
     r = R(s)
     E = [(int(r.integers(i)), i) for i in range(1, n)] + [(a, b) for a in range(n) for b in range(a + 1, n) if r.random() < p]
@@ -216,6 +221,8 @@ CASES = {   # name: (call(num_steps), budgets)
     "colour": (lambda **k: anneal.colour(graph(60, 0.3, 56), 8, **k, seed=1), (300, 3000, 10000)),
     "colour-5": (lambda **k: anneal.colour(graph(60, 0.3, 56), 5, **k, seed=1), (300, 3000, 10000)),   # no legal colouring
     "wcover": (lambda **k: anneal.cover(graph(120, 0.1, 54), weights=R(58).integers(1, 10, 120), **k, seed=1), (300, 3000, 20000)),
+    "cover-tree": (lambda **k: anneal.cover(lattice(50), **k, seed=1), (300, 3000, 25000)),   # 2500 vertices: the tree
+    "wcover-tree": (lambda **k: anneal.cover(lattice(50), weights=R(59).integers(1, 10, 2500), **k, seed=1), (300, 3000, 25000)),
     "spins": (lambda **k: anneal.run(np.triu(R(57).normal(0, 1, (40, 40)), 1) + np.triu(R(57).normal(0, 1, (40, 40)), 1).T,
                                 **k, seed=1), (2000, 7001, 20000)),
     "spins-sparse": (lambda **k: anneal.run(sp_J, **k, seed=1), (20000, 70001, 200000)),   # the sparse kernel

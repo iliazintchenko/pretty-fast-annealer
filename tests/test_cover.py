@@ -1012,6 +1012,24 @@ with switched(COVER_POOL_SHARE=float("inf")):
 assert "pool" in c[2], "the upper gate's control: COVER_POOL_SHARE infinite does not make the tree at N* - 1"
 print(f"12i. the upper gate: N* = {N_star}; the single run below, the tree at N*")
 
+# 12k. under a deadline: the first leaf is the single run, and at its share of the clock or of the work the rate it
+# measured reads the upper gate on the num_steps that rate gives (num_steps if fewer). A far deadline at N* steps: the
+# first leaf ends at its work share, the gate reads N*, the tree opens and its runs end by work: the same cover each
+# call. A deadline far too short for the tree's openings: refused, the run is the single run (its books, no tree).
+far = [{}, {}]
+runs = [pfa.cover(e, num_steps=N_star, seed=9, vertices=n, cpu_limit=1e4, books=far[i]) for i in range(2)]
+assert all(b["probe"][1] == N_star and b["probe"][2] and "pool" in b for b in far), \
+    f"under a far deadline at N* = {N_star} steps: the probe {far[0]['probe']}, the tree {'pool' in far[0]}"
+pool = far[0]["pool"]
+assert len(pool["seeded"]) == pool["P"] and len(pool["steps"]) == pool["P"] - 1, "under a far deadline: the tree's shape"
+assert runs[0][0] == runs[1][0] and np.array_equal(runs[0][1], runs[1][1]) and checked(e, n, *runs[0]), \
+    "under a far deadline: the tree's cover differs between calls"
+near = {}
+size, x = pfa.cover(e, seed=9, vertices=n, cpu_limit=0.005, books=near)
+assert near["probe"] is not None and not near["probe"][2] and "pool" not in near and "moves" in near and checked(e, n, size, x), \
+    f"under a 5 ms deadline: the probe {near.get('probe')}, the tree {'pool' in near}"
+print(f"12k. under a deadline: the tree at N* by work, the same each call; refused at 5 ms (num_steps {near['probe'][1]})")
+
 # 12j. route() and shop() (anneal._pool_step's other callers) run
 r = np.random.default_rng(11)
 pts, dem = r.random((26, 2)), np.r_[0, r.integers(1, 4, 25)]

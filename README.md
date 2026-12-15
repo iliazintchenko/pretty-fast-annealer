@@ -422,7 +422,9 @@ is read from the graph, the smaller of a sixteenth of the edges and a sixty-four
   `COVER_PHASE_XMAX` share of the graph.
 - **The tree of merges** (`COVER_POOL` leaf runs): short searches merged pairwise by an exact crossover, then one
   sweep of the best against the others; only on graphs of at least `COVER_POOL_MIN` vertices whose
-  openings (`COVER_POOL_OPEN` each) fit a `COVER_POOL_SHARE` of the budget.
+  openings (`COVER_POOL_OPEN` each) fit a `COVER_POOL_SHARE` of the budget. Under `cpu_limit` the first leaf is the
+  single run until its share of the limit: the work it counted per CPU second gives the budget that gate reads, and
+  refused, the run goes on to the limit; opened, every run ends at its share of the clock.
 - **Dense graphs**: without weights, on a graph searched of mean degree above `COVER_DENSE` the exchange runs alone,
   in one run (no second move, region move or tree).
 

@@ -204,6 +204,18 @@ def _ends(until):
     return (lambda: time.process_time() >= until) if until else None
 
 
+def _deadline(until, counted, step):
+    """A run's end for _drive, its deadline as it starts and the deadline its pieces are cut for (_piece): until, a
+    process CPU deadline (0: none), or a function until(work, step) of the run's counted work so far (counted()) and one
+    exchange step's work giving the deadline, read again at each end; its attribute horizon, when set, the latest
+    deadline it can give (else its first)."""
+    if not callable(until):
+        return _ends(until), until, until
+    due = lambda: until(counted(), step)
+    first = due()
+    return (lambda: time.process_time() >= due()), first, getattr(until, "horizon", first)
+
+
 def _sparse_is_faster(changed, size, spins):
     """Whether a sparse-kernel step (a fixed cost plus one exponential per changed weight) is faster than an
     array-kernel step (one pass over size candidates). changed: the weights a step changes on average. The
