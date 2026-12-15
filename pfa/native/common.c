@@ -31,8 +31,9 @@ static inline double cpu_now(void) { struct timespec t; clock_gettime(CLOCK_PROC
 // none) and lowered by what each kernel call of the slice counts (cap_close). A kernel makes no step whose most work
 // would pass it: cap_fits() is false then, the refusal is counted (pfa_cap_refused) and the call returns at once. While
 // the run holds no state (bare), a walk's own first state is made whatever the end (cap_start_fits), as the run's first.
-static long cap_left = -1, cap_refused = 0;
-static int cap_bare = 0;
+// Per thread: runs in two threads keep their own end, and a run's restore of its caller's end reaches no other run.
+static _Thread_local long cap_left = -1, cap_refused = 0;
+static _Thread_local int cap_bare = 0;
 void pfa_cap(long left, int bare) { cap_left = left; cap_bare = bare; }
 long pfa_cap_get(void) { return cap_left; }
 int pfa_cap_bare(void) { return cap_bare; }
