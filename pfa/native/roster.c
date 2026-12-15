@@ -33,6 +33,7 @@ typedef struct {
     long *rc;                      // each nurse's own soft cost
     long soft, miss;
     int *tmp;
+    double lb;                     // the whole horizon's root bound (0 before one)
 } RO;
 
 static inline long ro_energy(const RO *S) { return S->soft + RO_W * S->miss; }
@@ -229,15 +230,17 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 // everywhere), its own columns of value at most RO_IPS dropped; the simplex goes on from its last basis at the next
 // node, or at once where those values look whole. Given a clock, the whole horizon's root past the cap is kept and its
 // branch-and-price with no leaf at the cap goes on, a share's room a node, until the clock's end. Given a second clock
-// second with room before it for RO_BPT more of the time its first leaf took, the whole horizon's tree after that leaf
-// is searched best first with column dives (the branch-and-price schedulers' node order and dives) until that second:
-// the open sides of the first dive become open nodes (restrictions and fixes, the parent's LP value, bound and basis);
-// a dive's end goes to the open node of least LP value below the cutoff (its LP from that basis), which branches its
+// second, the whole horizon's tree is searched best first with column dives (the branch-and-price schedulers' node order
+// and dives) until that second (until its first leaf, the clock's end): from its root where that is the dual simplex's
+// and the caller allows it (the root itself the first dive's start), else after its first leaf where it has room before that second for RO_BPT
+// more of the time that leaf took, the open sides of the first dive becoming open nodes (restrictions and fixes, the
+// parent's LP value, bound and basis), and then only until as much CPU time as that leaf took passes with no better
+// one; a dive's end goes to the open node of least LP value below the cutoff (its LP from that basis), which branches its
 // (nurse, day) of rest value closest to 0.5 (RO_CDW more on weekends, plus a share RO_CDB of the nurse's LP cost and
 // columns) rest / work as two open nodes and dives: each node priced to convergence fixes every free nurse's whole
 // column and, of the fractional, the largest first while their (1 - value) sum below 1, each of another nurse and
 // sharing no (day, shift) worked with those taken, then drops the columns born in the dive that are nonbasic and closed
-// or of reduced cost above RO_IPP; until as much CPU time as the first leaf took passes with no better leaf.
+// or of reduced cost above RO_IPP. The whole horizon's root bound is kept (pfa_ro_bound).
 #define RO_CGM 100
 #define RO_CGA 0.8
 #define RO_CGR 3
@@ -293,6 +296,7 @@ typedef struct {
     double *cv, *fv;               // any is restricted; the LP's value of each (nurse, day, class or code)
     double *pr, *y, *ys, *val; int *col, *top;   // prices, duals, the stability centre; the dive's largest columns
     int bfp;                       // best first on: the LP changed in place
+    int bfr;                       // best first from a dual simplex root allowed (pfa_ro_cg's bp 2)
     int *lj, *jl;                  // each pool column's LP column (-1 none: closed or not yet in), each LP column's
                                    // pool column
 } RoCG;
@@ -950,7 +954,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
     // the whole horizon: each branching's other side (ob, by the stack's rows) keeps its node's values and basis; at the
     // first leaf the open sides become open nodes (op) and the column dives start from them
     int full = bp && !fr && e - a == D && G->dl2 > 0, bf = 0, nop = 0, cop = 0, jmp = 0;
-    double tl1 = 0, tlast = 0;   // best first: the CPU seconds the first leaf took, the last better leaf's
+    double tl1 = 0, tlast = 0;   // best first after the first leaf: the CPU seconds that leaf took, the last better leaf's
     RoOpen *ob = full ? calloc(nstk, sizeof(RoOpen)) : NULL, *op = NULL, jo;
     int dstart = 0, js = 0, cvn = 0;   // best first: a dive's first node, the pool's size there; the columns by value
     double *cvs = NULL;
@@ -1035,6 +1039,8 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
             ip_free(IP); IP = NULL;
         }
         if (root && bp && !fr && e - a == D && G->dl <= 0 && RO_CG_USED + pfa_ro_cgwork(S, D) * (int64_t)RO_CGOPS > RO_BPX * lim0) { kept = 0; break; }
+        if (root && bp && !fr && a == 0 && e == D && Lb > S->lb) S->lb = Lb;
+        if (root && full && !G->ipm && G->bfr) { bf = 1; dstart = 1; G->bfp = 1; }   // best first from the dual simplex's root
         Mt *L = G->T->L;
         root = 0;
         // each free nurse's largest column; the whole ones fixed and, of the rest, the one closest to whole (the
@@ -1062,7 +1068,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                 limw = (double)clock() / CLOCKS_PER_SEC >= G->dl ? 0 : on > RO_BPX * lim0 ? on : RO_BPX * lim0;
             }
             double now = (double)clock() / CLOCKS_PER_SEC;
-            if (bf) limw = now >= G->dl2 ? 0 : INT64_MAX / 4;
+            if (bf && found) limw = now >= G->dl2 ? 0 : INT64_MAX / 4;
             int prune = Ln >= cut || RO_CG_USED >= limw;
             if (!prune && integ) {
                 if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = G->fix[n] >= 0 ? G->fix[n] : top[n]; cut = zl - RO_BPD; found = 1; limw = lim0; tlast = now; }
@@ -1082,7 +1088,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                     }
                     sp = 0;
                 }
-                if (bf) limw = INT64_MAX / 4;
+                if (bf) limw = now >= G->dl2 ? 0 : INT64_MAX / 4;
                 G->bfp = bf;
                 prune = 1;
             }
@@ -1231,7 +1237,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                     k++;
                 }
                 nop = k;
-                if (bo < 0 || (double)clock() / CLOCKS_PER_SEC - tlast > tl1 || RO_CG_USED >= limw) break;
+                if (bo < 0 || (tl1 > 0 && (double)clock() / CLOCKS_PER_SEC - tlast > tl1) || RO_CG_USED >= limw) break;
                 if (jmp) ro_open_free(&jo);
                 jo = op[bo]; jmp = 1;
                 op[bo] = op[--nop];
@@ -1275,7 +1281,8 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
 // the column generation and its dive over windows keeping C days each (C = D or bp: its branch-and-price), within
 // `left` of the walk's work (each window an equal share of what is left); the walk's state becomes its roster; 0 when the whole
 // horizon's root left no room for its dive (nothing kept); secs > 0: the process CPU second the whole horizon's
-// branch-and-price with no leaf at its cap goes on until; secs2 > 0: the one it may go on until after its first leaf
+// branch-and-price with no leaf at its cap goes on until; secs2 > 0: the one it may go on until after its first leaf;
+// bp 2: its tree best first from a dual simplex root
 int pfa_ro_cg(void *h, long left, int C, int bp, double secs, double secs2) {
     RO *S = h;
     int N = S->N, D = S->D, Lw = C + RO_CGH < D ? C + RO_CGH : D;
@@ -1284,6 +1291,7 @@ int pfa_ro_cg(void *h, long left, int C, int bp, double secs, double secs2) {
     G->ipm = C == D && ro_cg_big(S, left);
     G->dl = C == D ? secs : 0;
     G->dl2 = C == D ? secs2 : 0;
+    G->bfr = bp > 1;
     G->t0 = (double)clock() / CLOCKS_PER_SEC;
     int *X = malloc(sizeof(int) * (long)N * D), kept = 1;
     memcpy(X, S->x, sizeof(int) * (long)N * D);
@@ -1455,6 +1463,7 @@ void pfa_ro_free(void *h) {
 long pfa_ro_work(void *h) { return ((Tc *)h)->work; }
 void pfa_ro_books(void *h, int64_t *out) { tc_books(h, out); }
 long pfa_ro_best(void *h, int *x) { return tc_best(h, x, NULL); }
+double pfa_ro_bound(void *h) { return ((RO *)h)->lb; }
 long pfa_ro_slice(void *h, long left) { return tc_slice(h, left); }
 int pfa_ro_fold(void *h, const int *x, long left) { return tc_fold(h, x, NULL, left); }
 

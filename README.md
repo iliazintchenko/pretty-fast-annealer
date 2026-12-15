@@ -674,8 +674,10 @@ functions:
   horizon's root, where the simplex's would not fit, by ipm.c's interior point method and a crossover, and its nodes
   after a batch of fixes by that method alone) solved by branch-and-price on assignments with batch fixing (whole
   columns too once past its share, up to twice that until its first roster; dived on a rolling horizon when the whole
-  does not fit), and the run ends on large neighbourhoods of its best solved the same way; independent parts (skills
-  joined through a nurse) are solved alone, each smaller part as the best of short runs from fresh seeds.
+  does not fit; under a clock best first with column dives, from a dual simplex root on but in a part's tries), and
+  the run ends on large neighbourhoods of its best solved the same way, or at once on a roster at the root bound;
+  independent parts (skills joined through a nurse) are solved alone, each smaller part as the best of short runs from
+  fresh seeds.
 - `pfa.timetable(days, periods_per_day, capacities, teachers, lectures, min_days, students, curricula, unavailable,
   *, num_steps, seed, cpu_limit, target, books)`: curriculum-based course timetabling (ITC2007 track 3): the soft
   penalty, each lecture's period and room. Every state keeps the hard constraints; a lecture that cannot be placed

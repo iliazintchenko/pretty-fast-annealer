@@ -804,7 +804,7 @@ _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
 _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("check", _RO_DATA + [_i32], _L),
-      ("cg", [_V, _L, _I, _I, _D, _D], _I), ("cgwork", [_V, _I], _L), ("suffix", [_V, _L]), ("lns", [_V, _i32, _L, _L]))
+      ("cg", [_V, _L, _I, _I, _D, _D], _I), ("cgwork", [_V, _I], _L), ("suffix", [_V, _L]), ("lns", [_V, _i32, _L, _L]), ("bound", [_V], _D))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
 _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
@@ -13331,10 +13331,14 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     is left and the rolling horizon's below takes RO_CG of the budget, its windows dived (the time left is short: each
     step fixes the nurses whose largest column is whole and the one nearest whole, then re-prices). Under cpu_limit the
     master is not left: its branch-and-price with no roster at the cap goes on until the clock's end, and where its
-    first roster leaves time to RO_CGT of the clock for twice the time that roster took, the tree after it is searched
-    best first with dives until then (the schedulers' node order: an infeasible dive backtracks within itself, any other
-    end goes to the open node of least LP value, restarted from its parent's basis), or until as much CPU time as that
-    roster took passes with no better one.
+    root is the dual simplex's (but in one of a part's tries, whose depth-first descent from its walk keeps the tries
+    apart), the tree is searched best first with column dives from that root until RO_CGT of the clock
+    (until its first roster, the clock's end; the schedulers' node order: an infeasible dive backtracks within itself,
+    any other end goes to the open node of least LP value, restarted from its parent's basis); where it is the interior
+    point's and its first roster leaves time to RO_CGT of the clock for twice the time that roster took, so is the tree
+    after that roster, until then or until as much CPU time as that roster took passes with no better one. A roster at
+    the whole horizon's root bound rounded up to the weights' greatest common divisor is optimal: the run (a part's, or
+    its tries) ends there.
     When the whole horizon's does not fit, a rolling horizon's may (its largest window's work fitting), after RO_CGCAT
     of the budget: windows of RO_CGC days and 7 more, each priced from the state the days kept before leave her and
     ended by the walk's best days after it, solved by branch-and-price as the whole horizon's (up to twice its share
@@ -13362,7 +13366,8 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
             max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, requests,
             hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends, *, weights,
             end_min, num_steps, seed, cpu_limit, target, books, plan=None):
-    """roster(); plan: the master's (days kept a window, share of the budget) instead of the gate's (a part's)."""
+    """roster(); plan: the master's (days kept a window, share of the budget) instead of the gate's (a part's), and a third,
+    the most tries (0: the run is a try)."""
     t0 = time.process_time()   # the setup counts against cpu_limit
     a = lambda v, n=None: np.ascontiguousarray(v, dtype=np.int32).ravel()
     smin, smax = a(shift_min_consec), a(shift_max_consec)
@@ -13444,13 +13449,15 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                             hist_weekends, weights=weights, end_min=end_min, num_steps=max(1, (int(num_steps) - spent) // (tries - i)),
                             seed=(int(seed) + i * 0x9E3779B1) % 2 ** 32,
                             cpu_limit=(cpu_limit - (time.process_time() - t0)) / (tries - i) if cpu_limit > 0 else 0.0,
-                            target=target, books=bq, plan=plan[:2])
+                            target=target, books=bq, plan=plan[:2] + (0,))
                 spent += int(bq["spent"])
                 walks += bq["walks"]
                 if best is None or r[0] < best[0]:
                     best = r
+                if bq["proven"]:   # an optimum: the tries end
+                    break
             if books is not None:
-                books.update(spent=spent, log=[], lanes=None, walks=walks)
+                books.update(spent=spent, log=[], lanes=None, walks=walks, proven=False)
             return best
         if parts and (C < D or part == RO_CG or sum(nu.size ** 2 for nu, _ in parts) <= RO_CGS * N * N):
             # each part alone, its share by its nurses where the whole's master fits in RO_CG, else by their square (as
@@ -13479,7 +13486,10 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                 _lib.pfa_ro_slice(hs[0], max(1, int((RO_CGAT if C == D else RO_CGCAT) * horizon)))
                 dl = t0 + cpu_limit if cpu_limit > 0 else 0.0
                 dl2 = t0 + RO_CGT * cpu_limit if cpu_limit > 0 else 0.0
-                if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, 1, dl, dl2):   # the whole horizon's root left no room
+                # best first from a dual simplex root, but in a try (plan's third 0), whose depth-first descent from its
+                # walk's state keeps the tries apart (the root's column dives are alike whatever the seed)
+                bp = 1 if plan and len(plan) > 2 and plan[2] == 0 else 2
+                if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, bp, dl, dl2):   # the whole horizon's root left no room
                     _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0, 0.0, 0.0)
                 elif C == D > 7:   # the days after each week, then before the last, re-solved in its share, not past the walks' stop
                     left = part * horizon
@@ -13487,6 +13497,10 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                         left = min(left, (RO_LNS * cpu_limit - (time.process_time() - t0)) * RO_UNIT)
                     if left >= 1:
                         _lib.pfa_ro_suffix(hs[0], int(left))
+                if C == D:   # a roster at the root bound rounded up to the weights' grain is optimal: the run ends there
+                    g = int(np.gcd.reduce(np.asarray(weights, dtype=np.int64)))
+                    if g > 0:
+                        goal = max(goal, int(np.ceil(_lib.pfa_ro_bound(hs[0]) / g - 1e-6)) * g)
             bx = np.empty(N * D, dtype=np.int32)
             b = _lib.pfa_ro_best(hs[0], bx)
             e, x = (np.inf, None) if b >= NONE else (float(b), bx)
@@ -13521,6 +13535,8 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
         raise RuntimeError(f"the best roster checks as {pen}, the search's best {e}")
     if books is not None:
         books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
+        if plan:   # a part's run: whether its roster is proven optimal
+            books["proven"] = pen <= goal
     return pen, x.reshape(N, D).astype(np.int64)
 
 
