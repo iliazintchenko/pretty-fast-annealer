@@ -571,36 +571,61 @@ anneal._profile = orig_profile
 anneal.RUN_FIT = 1
 
 anneal.SWAP_COLD = 2
-# ---- the cold move for exchanges (SWAP_COLD): each step the lowest exchange the tabu allows, its fields and energy kept exactly
-for seed in range(5):
-    J, counts, T = swap_problem(24, 9, seed, table=((0.3, -1.0), (-1.0, 0.5)))
+# ---- the cold move for exchanges (SWAP_COLD): the separable kernel at zero temperature, each step the lowest exchange
+# the hard tabu allows (a tabu one below the walk's lowest), its fields, energy, tabu memory and lowest kept exactly,
+# on two values (OBMA's tenures and ruler) and on three
+for seed in range(6):
+    q = 2 if seed < 4 else 3
+    if q == 2:
+        J, counts, T = swap_problem(24, 9, seed, table=((0.3, -1.0), (-1.0, 0.5)))
+    else:
+        rs = np.random.default_rng(seed)
+        J = np.triu(rs.normal(size=(21, 21)), 1); J = J + J.T
+        T = rs.normal(size=(3, 3)); T = np.ascontiguousarray(T + T.T)
+        counts = np.array([8, 7, 6])
     n = len(J)
-    p = anneal._Swap(J, T, np.zeros((n, 2)), counts, 3.0, 0.25)
+    f = np.random.default_rng(seed + 50).normal(size=(n, q)) * (seed % 2)
+    p = anneal._Swap(J, T, f, counts, 3.0, 0.25)
     x = p.start(np.random.default_rng(seed))
     F, e = p.fields_of(x)
-    Mx = abs(2 * T[0, 1] - T[0, 0] - T[1, 1]) * np.abs(J).max()
-    until, it = np.zeros(n, dtype=np.int64), np.zeros(1, dtype=np.int64)
-    ec, lo, xb = ctypes.c_double(e), ctypes.c_double(np.inf), x.copy()
-    d, cand, ops = np.empty(n), np.empty(2 * n, dtype=np.int32), np.zeros(1, dtype=np.uint64)
+    lay = anneal._swap_layout(J, counts, x, 0.0)
+    pos, val = lay.pos.copy(), lay.val
+    tenure = np.array([3, 5, 2][:q], dtype=np.int64)
+    period = 30 if seed % 2 else 0
+    until, clock, ec, low = np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64), ctypes.c_double(e), ctypes.c_double(np.inf)
     for step in range(60):
-        x0, u0, e0, lo0 = x.copy(), until.copy(), ec.value, lo.value
-        moves = []   # every exchange the tabu allows (or the aspiration), with its energy
+        y0 = np.empty(n, dtype=np.int64); y0[pos] = val
+        tp = step % period if period else 0
+        osc = [1, 2, 1, 4, 1, 2, 1, 8, 1, 2, 1, 4, 1, 2, 1][(tp - 1) * 15 // period] if tp > 0 else 1
+        moves, near = [], []   # every exchange the tabu allows (or the aspiration), with its energy; near: within the
+        # aspiration's rounding (a tabu exchange back to the lowest state)
         for i in range(n):
             for j in range(n):
-                if x0[i] == 0 and x0[j] == 1:
-                    y = x0.copy()
-                    y[i], y[j] = 1, 0
-                    tabu = u0[i] > step or u0[j] > step
-                    ey = swap_energy(J, T, y)
-                    if not tabu or ey < lo0 - 1e-9:
+                a, b = y0[i], y0[j]
+                if a < b:
+                    y = y0.copy(); y[i], y[j] = b, a
+                    tabu = lambda v, c: step <= until[v * q + c]
+                    t_i, t_j = tabu(i, b), tabu(j, a)
+                    free_i = not t_i or all(tabu(v, b) for v in range(n) if y0[v] == a)
+                    free_j = not t_j or all(tabu(v, a) for v in range(n) if y0[v] == b)
+                    ey = swap_energy(J, T, y) + f[np.arange(n), y].sum()
+                    if (free_i and free_j) or ey < low.value - 1e-9:
                         moves.append(ey)
-        anneal._lib.pfa_swap_cold(J, T, n, Mx, F, x, until, it, ctypes.byref(ec), ctypes.byref(lo), xb, 1, 7 + step, 1, 15, d, cand, ops)
-        assert np.bincount(x, minlength=2).tolist() == counts.tolist(), (seed, step)
-        assert abs(ec.value - swap_energy(J, T, x)) < 1e-6, (seed, step)
-        assert abs(ec.value - min(moves)) < 1e-6, (seed, step)
-        assert np.allclose(F, p.fields_of(x)[0]), (seed, step)
-        assert lo.value <= min(lo0, ec.value) + 1e-9 and abs(swap_energy(J, T, xb) - lo.value) < 1e-6, (seed, step)
-print("swap cold: each step the lowest allowed exchange, fields, energy and record exact (5 problems, 60 steps): ok", flush=True)
+                    elif ey < low.value + 1e-9:
+                        near.append(ey)
+        first, late, pf, pl = ctypes.c_double(ec.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
+        anneal._lib.pfa_anneal_swap_sep(J, T, n, q, val, pos, F, 1, np.inf, np.inf, ctypes.byref(ec), ctypes.byref(first), pf,
+                                        ctypes.byref(late), pl, np.empty(2), 7 + step, 0.0, tenure, period, anneal._span(J),
+                                        until, clock, ctypes.byref(low))
+        y = np.empty(n, dtype=np.int64); y[pos] = val
+        assert np.bincount(y, minlength=q).tolist() == counts.tolist(), (seed, step)
+        assert abs(ec.value - (swap_energy(J, T, y) + f[np.arange(n), y].sum())) < 1e-6, (seed, step)
+        assert min(moves + near) - 1e-6 < ec.value < min(moves) + 1e-6, (seed, step, ec.value, min(moves))
+        assert np.allclose(F, p.fields_of(y)[0]), (seed, step)
+        assert clock[0] == step + 1 and low.value <= ec.value + 1e-9, (seed, step)
+        moved = np.flatnonzero(y != y0)
+        assert all(until[v * q + y0[v]] == step + tenure[y0[v]] * osc for v in moved), (seed, step)
+print("swap cold: each step the lowest allowed exchange, fields, energy, tabu and lowest exact (6 problems, 60 steps): ok", flush=True)
 # with SWAP_COLD 1, run() keeps the counts and reaches the brute-force optimum on small problems
 anneal.SWAP_COLD = 1
 for seed in range(3):
@@ -762,7 +787,9 @@ def sep_walk(A, T, f, x, steps, b0, b1, seed, lam=0.7, tenure=3):
     e = ctypes.c_double(float(f[np.arange(n), x].sum() + 0.5 * np.sum(A * T[x][:, x])))
     first, late, pf, pl = ctypes.c_double(e.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
     anneal._lib.pfa_anneal_swap_sep(A, T, n, q, lay.val, pos, F, steps, b0, b1, ctypes.byref(e), ctypes.byref(first), pf,
-                                    ctypes.byref(late), pl, np.empty(2), seed, lam, np.full(q, tenure, dtype=np.int64))
+                                    ctypes.byref(late), pl, np.empty(2), seed, lam, np.full(q, tenure, dtype=np.int64), 0,
+                                    anneal._span(A), np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
+                                    ctypes.byref(ctypes.c_double(e.value)))
     y = np.empty(n, dtype=np.int64)
     y[pos] = lay.val
     return y, e.value, F

@@ -200,9 +200,16 @@ _lib.pfa_anneal_sparse_swap.argtypes = [
     _f64_2d,  # F (updated in place)
 ] + _swap_args[11:]
 _lib.pfa_anneal_sparse_swap.restype = None
-_lib.pfa_anneal_swap_sep.argtypes = _swap_args[:4] + [_swap_args[4], _swap_args[7], _swap_args[8]] + _swap_args[11:]
+_lib.pfa_anneal_swap_sep.argtypes = _swap_args[:4] + [_swap_args[4], _swap_args[7], _swap_args[8]] + _swap_args[11:] + [
+    ctypes.c_long,  # the tenure's ruler period, in steps (0: none)
+    _f64,  # the least and the largest coupling
+    _i64,  # n x q: the walk's last step at which each variable's return to each value is tabu (in place)
+    _i64,  # the walk's steps (in place)
+    ctypes.POINTER(ctypes.c_double),  # the walk's lowest energy (in place; the zero-temperature aspiration)
+]
 _lib.pfa_anneal_swap_sep.restype = None
-_lib.pfa_swap_sep_stats.argtypes = [_i64]   # draws, steps enumerated, steps since the last read (out)
+# draws, steps enumerated, steps, and the entries the zero-temperature steps read, since the last read (out)
+_lib.pfa_swap_sep_stats.argtypes = [_i64]
 _lib.pfa_swap_sep_stats.restype = None
 _lib.pfa_swap_deadline.argtypes = [ctypes.c_double]   # the exchange walks' process-CPU deadline (0: none)
 _lib.pfa_swap_deadline.restype = None
@@ -240,13 +247,6 @@ _lib.pfa_ring_run.argtypes = [ctypes.c_int, _i64, _i32, _f64, _f64_2d, _i32, _f6
                               ctypes.c_int, ctypes.c_int, ctypes.c_int64, _i64, ctypes.c_int64, ctypes.c_int64,
                               _i32, _i32, _f64, _i64, _u8]
 _lib.pfa_ring_run.restype = ctypes.c_int64
-# the cold move for exchanges of two values (swap_cold.c): couplings (n x n), table (2 x 2), n, M, F (n x 2, in place),
-# x (in place), the tabu's ends (in place), the step count (in place), energy, the trajectory's lowest, its state (out),
-# steps, seed, the tenure and its period, scratch (n doubles, 2 n ints), the entries read (added to)
-_lib.pfa_swap_cold.argtypes = [_f64_2d, _f64_2d, ctypes.c_int, ctypes.c_double, _f64_2d, _i32, _i64, _i64,
-                               ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), _i32, ctypes.c_int64,
-                               ctypes.c_uint64, ctypes.c_int, ctypes.c_int, _f64, _i32, _u64]
-_lib.pfa_swap_cold.restype = None
 # n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K); returns the Held-Karp bound
 _lib.pfa_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double]
 _lib.pfa_tour_alpha.restype = ctypes.c_double
@@ -1151,7 +1151,8 @@ TAIL_FIRED = [0]  # count of cold tails run, for tests
 TAIL_HEAT = 0.6   # the tail runs only if c = b dE / (n ln 2) is at most this: b the scan's edge, dE the lowest's fall over the last doubling
 SWAP_COLD = 2     # 2: on exchanges of two values whose table is not a cut's and whose scan reads the array, the run is the cold move
                   # (_swap_cold_move) alone; 1: on every exchange of two values; 0: off
-SWAP_TENURE = 15  # the exchanges' cold move, OBMA's tabu (an import): the tenure, times 1, 2, 4 or 8 by the step's place
+SWAP_TENURE = 15  # the exchanges' cold move, OBMA's tabu (an import): the tenure at each value (0.7 of it at the value
+                  # most variables hold), times 1, 2, 4 or 8 by the step's place
 SWAP_PERIOD = 1500  # in a period of this many steps
 SWAP_WALK = 25    # the steps a variable after which the exchanges' cold move restarts from a random state
 RUN_FIT = 1       # 1: a budget under FIT_UNDER doublings of the scan runs a scan of FIT_W sweeps a slice, then restarts (_solve); 0: off
@@ -4401,31 +4402,43 @@ def _cycled_seq(problem, x, until=0.0):
     return R.x
 
 
+def _span(A):
+    """The least and the largest entry of a dense coupling array, its zero diagonal among them."""
+    return np.array([min(float(A.min()), 0.0), max(float(A.max()), 0.0)])
+
+
 def _swap_cold_move(problem, rng, end=None, start=None):
-    """The cold move for exchanges of two values (SWAP_COLD), the loop's only move: a zero-temperature trajectory
-    taking each step the exchange of lowest dE (swap_cold.c), the two variables exchanged then tabu for OBMA's
-    oscillating tenure (SWAP_TENURE steps times 1, 2, 4 or 8 by the step's place in a period of SWAP_PERIOD; 0.7 of it
-    for the variable taking value 1), lifted when the exchange goes below the trajectory's own lowest (aspiration).
-    It runs slice after slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel
-    (problem.pairs + 7 n entries each). The first trajectory starts at `start` when given; after SWAP_WALK n steps a
-    trajectory restarts from a random state. end(), when given, is read after each call of at most 2^25 entries (by
-    the last call's entries a step; the kernel itself stops a call at the CPU limit after 2^26) and ends the slice once
-    true (a slice is sized in the scan's steps: seconds of the walk on large problems)."""
-    n, A, T = problem.n, problem.A_arr, np.ascontiguousarray(problem.table, dtype=np.float64)
-    M = abs(2.0 * T[0, 1] - T[0, 0] - T[1, 1]) * float(np.abs(A).max())
+    """The cold move for exchanges of two values (SWAP_COLD), the loop's only move: the exchange walk at zero
+    temperature (pfa_anneal_swap_sep at beta = inf: each step the exchange of lowest dE the tabu allows, a tabu one
+    only below the walk's lowest), its tenure OBMA's (an import): SWAP_TENURE steps at each value, 0.7 of it at the
+    value most variables hold, times 1, 2, 4 or 8 by the step's place in each SWAP_PERIOD steps. It runs slice after
+    slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel (problem.pairs +
+    7 n entries each) from the entries the walk reads. The first walk starts at `start` when given; after SWAP_WALK n
+    steps a walk restarts from a random state. end(), when given, is read after each call of at most 2^25 entries (by
+    the last call's entries a step; the kernel itself stops at the CPU limit) and ends the slice once true (a slice is
+    sized in the scan's steps: seconds of the walk on large problems)."""
+    n, q, T = problem.n, problem.q, np.ascontiguousarray(problem.table, dtype=np.float64)
+    A = problem.A_arr
+    span = _span(A)
+    tenure = np.full(q, SWAP_TENURE, dtype=np.int64)
+    tenure[np.argmax(problem.counts)] = int(0.7 * SWAP_TENURE + 0.5)
     per_step = problem.pairs + 7 * n                     # the entries a step of the scan's kernel reads
-    d, cand, ops = np.empty(n), np.empty(2 * n, dtype=np.int32), np.zeros(1, dtype=np.uint64)
+    stats = np.zeros(4, dtype=np.int64)
+    order = np.argsort(problem.counts, kind="stable")   # the positions in blocks by value, as _swap_layout's
+    order = order[problem.counts[order] > 0]
+    block = np.empty(q, dtype=np.int64)
+    block[order] = np.arange(len(order))
+    val = np.repeat(order, problem.counts[order]).astype(np.int32)
     w = {}
 
     def reset(x):
         F, e = problem.fields_of(x)
-        w.update(x=x.astype(np.int32), F=F, until=np.zeros(n, dtype=np.int64), it=np.zeros(1, dtype=np.int64),
-                 e=ctypes.c_double(e), xb=x.astype(np.int32))
+        w.update(pos=np.argsort(block[x], kind="stable").astype(np.int32), F=F, e=ctypes.c_double(e),
+                 low=ctypes.c_double(np.inf), until=np.full(n * q, -1, dtype=np.int64), it=np.zeros(1, dtype=np.int64))
 
     reset(problem.start(rng) if start is None else start)
-    own = [np.inf]   # the lowest energy the trajectory has found itself
     carry = [0]   # entries not yet charged
-    rate = [7.0 * n]   # entries per step of the walk, in the last chunk
+    rate = [7.0 * n]   # entries per step of the walk, in the last call
 
     def go(energy, state, rng, left):
         done = 0
@@ -4433,21 +4446,26 @@ def _swap_cold_move(problem, rng, end=None, start=None):
             k = max(1, min(SWAP_WALK * n - int(w["it"][0]), int((max(left, 1) - done) * per_step / rate[0])))
             if end is not None:   # end() read after at most 2^25 entries
                 k = max(1, min(k, int(2**25 / rate[0])))
-            lo = ctypes.c_double(own[0])
-            o0, i0 = int(ops[0]), int(w["it"][0])
-            _lib.pfa_swap_cold(A, T, n, M, w["F"], w["x"], w["until"], w["it"], ctypes.byref(w["e"]), ctypes.byref(lo), w["xb"], k,
-                               int(rng.integers(1, 2**63)), SWAP_TENURE, SWAP_PERIOD, d, cand, ops)
-            got = int(ops[0]) - o0 + carry[0]
-            rate[0] = max(1.0, (int(ops[0]) - o0) / max(1, int(w["it"][0]) - i0))
+            first_c, late_c, marks = ctypes.c_double(w["e"].value), ctypes.c_double(), np.empty(2)
+            p_first, p_late = w["pos"].copy(), np.empty(n, dtype=np.int32)
+            i0 = int(w["it"][0])
+            _lib.pfa_swap_sep_stats(stats)
+            _lib.pfa_anneal_swap_sep(A, T, n, q, val, w["pos"], w["F"], k, np.inf, np.inf, ctypes.byref(w["e"]),
+                                     ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late, marks,
+                                     int(rng.integers(1, 2**63)), 0.0, tenure, SWAP_PERIOD, span, w["until"], w["it"],
+                                     ctypes.byref(w["low"]))
+            _lib.pfa_swap_sep_stats(stats)
+            got = int(stats[3]) + carry[0]
+            rate[0] = max(1.0, int(stats[3]) / max(1, int(w["it"][0]) - i0))
             c, carry[0] = divmod(got, per_step)
             done += c
-            if lo.value < own[0]:
-                own[0] = lo.value
-                if lo.value < energy:
-                    energy, state = lo.value, w["xb"].copy()
-            if w["it"][0] >= SWAP_WALK * n:   # the trajectory's end: a restart from a random state
+            value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
+            if value < energy:
+                energy = value
+                state = np.empty(n, dtype=np.int32)
+                state[p] = val
+            if w["it"][0] >= SWAP_WALK * n:   # the walk's end: a restart from a random state
                 reset(problem.start(rng))
-                own[0] = np.inf
             if end is not None and end():
                 break
         return energy, state, done
@@ -4535,6 +4553,7 @@ class _Swap:
         val, pos, tenure, sparse = lay.val, lay.pos, lay.tenure, lay.sparse
         if not sparse and not lay.sep:
             D = np.empty(lay.P)
+        span = _span(lay.A) if lay.sep else None
         F, energy = self.fields_of(x)
         energy_c = ctypes.c_double(energy)
 
@@ -4546,7 +4565,9 @@ class _Swap:
             if sparse:
                 _lib.pfa_anneal_sparse_swap(*lay.stored, table, n, q, val, pos, F, w, b0, b1, *args)
             elif lay.sep:
-                _lib.pfa_anneal_swap_sep(lay.A, table, n, q, val, pos, F, w, b0, b1, *args)
+                _lib.pfa_anneal_swap_sep(lay.A, table, n, q, val, pos, F, w, b0, b1, *args, 0, span,
+                                         np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
+                                         ctypes.byref(ctypes.c_double(energy_c.value)))
             else:
                 noise_vec = -np.log(-np.log(rng.random(lay.P)))
                 noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
@@ -4672,7 +4693,9 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
         )
     elif lay.sep:
         _lib.pfa_anneal_swap_sep(A_S, table, m, q, val, pos, F, num_steps, 0.0, beta_max, ctypes.byref(energy_c),
-                                 *lowest, marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure)
+                                 *lowest, marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure, 0, _span(A_S),
+                                 np.full(m * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
+                                 ctypes.byref(ctypes.c_double(energy)))
     else:
         D = np.empty(lay.P)
         noise_vec = -np.log(-np.log(rng.random(lay.P)))

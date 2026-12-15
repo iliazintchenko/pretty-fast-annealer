@@ -5,7 +5,8 @@
 //   spin.c                 spins: pfa_anneal_spin()
 //   categorical.c          categorical variables: pfa_anneal_categorical(), pfa_from_one_hot()
 //   swap.c                 variables that exchange values, a fixed count per value: pfa_anneal_swap(), and by
-//                          a separable draw for dense couplings, pfa_anneal_swap_sep()
+//                          a separable draw for dense couplings, pfa_anneal_swap_sep() (also at zero temperature:
+//                          the lowest exchange a hard tabu allows)
 //   sums.c                 the tree of sums the sparse kernels draw from
 //   sparse_spin.c          spins, sparse couplings: pfa_anneal_sparse_spin()
 //   sparse_categorical.c   categorical variables, sparse couplings: pfa_anneal_sparse_categorical()
@@ -53,7 +54,6 @@
 //   pcenter.c              p-center: decision versions on setcover_swap.c's exchange, pfa_pcen_*()
 //   bandwidth.c            graph bandwidth: decision versions over position swaps, pfa_bw_*()
 //   dom.c                  minimum dominating set on setcover_swap.c's exchange, pfa_dom_*()
-//   swap_cold.c            exchanges: zero-temperature best-exchange tabu trajectory, pfa_swap_cold()
 //   labels.c               label variables with sparse and low-rank couplings, pfa_labels*()
 //   maxsat.c               weighted partial Max-SAT: noSAT-MaxSATv3 local search
 //   cd.c                   conflict-driven clause learning with assumptions and cores: pfa_cd_solve()
@@ -319,7 +319,6 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "pcenter.c"
 #include "bandwidth.c"
 #include "dom.c"
-#include "swap_cold.c"
 #include "labels.c"
 #include "dfvs.c"
 #include "fas.c"           // after lop.c: its kernel

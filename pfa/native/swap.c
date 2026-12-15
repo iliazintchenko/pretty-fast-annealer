@@ -299,9 +299,10 @@ void pfa_anneal_swap(const double *A, const double *B, int n, int q, const int *
 #define SWAP_SEP_TRIES 64
 #define SWAP_SEP_CUT 46.0   // e^-46: under 2^-66
 
-static _Thread_local long sep_stat[3];   // draws, steps enumerated, steps: summed over the calls since the last read
+static _Thread_local long sep_stat[4];   // draws, steps enumerated, steps, and the entries the zero-temperature steps
+// read (each class's variables, the windows' pairs, F): summed over the calls since the last read
 
-void pfa_swap_sep_stats(long *out) { for (int i = 0; i < 3; i++) { out[i] = sep_stat[i]; sep_stat[i] = 0; } }
+void pfa_swap_sep_stats(long *out) { for (int i = 0; i < 4; i++) { out[i] = sep_stat[i]; sep_stat[i] = 0; } }
 
 // The index of the first entry of c[lo .. hi) (ascending) above z, hi - 1 at most.
 static inline int sep_find(const double *c, int lo, int hi, double z) {
@@ -316,11 +317,24 @@ static inline long sep_find_l(const double *c, long hi, double z) {
     return l;
 }
 
-// As pfa_anneal_swap, without e, rs, D and noise.
+// At beta_start = +inf the walk is at zero temperature: each step makes the exchange of lowest dE, ties drawn, among
+// those the tabu allows, now hard: a pair with a tabu variable only when it takes the walk below its lowest (*low_io,
+// the aspiration); a class whose variables are all tabu is read without it. With d_r = F_r(b) - F_r(a), the pair's dE
+// is d_r + d_s + A_rs kappa(a, b), the last term within [m(a, b), the other end], so only the variables whose d is
+// within that range of the least partner they may take (free partners for a free variable; tabu ones only below the
+// aspiration) can make the lowest: it is found exactly over those windows.
+// As pfa_anneal_swap otherwise, without e, rs, D and noise, and with: period > 0, a tenure times 1, 2, 4 or 8 by the
+// step's place in each period of that many steps (OBMA's ruler); arange, the least and largest coupling (the zero
+// diagonal among them); until, n x q, the walk's last step at which the return of variable v to value c is tabu (set
+// when v leaves c: the step plus the tenure there; -1: none), and clock, the walk's steps before this call (both in
+// place: the tabu outlives the call); low_io, the walk's lowest (in place).
 void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const int *val, int *pos, double *F,
                          long nsteps, double beta_start, double beta_max, double *E_io, double *best_io, int *best_pos,
                          double *late_io, int *late_pos, double *marks, uint64_t seed, double lambda,
-                         const int64_t *tenure) {
+                         const int64_t *tenure, long period, const double *arange, int64_t *until, int64_t *clock,
+                         double *low_io) {
+    static const int ruler[15] = {1, 2, 1, 4, 1, 2, 1, 8, 1, 2, 1, 4, 1, 2, 1};
+    const int cold = !(beta_start < __builtin_inf());
     int *at = malloc(sizeof(int) * n), *vs = malloc(sizeof(int) * (q + 1)), *lo = malloc(sizeof(int) * q),
         *hi = malloc(sizeof(int) * q);
     int h = 0;   // the values held, in block order: vs[i] at positions lo[i] .. hi[i] - 1
@@ -329,8 +343,7 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
         if (t == 0 || val[t] != val[t - 1]) { vs[h] = val[t]; lo[h] = t; h++; }
         hi[h - 1] = t + 1;
     }
-    double amin = 0.0, amax = 0.0;   // the least and largest coupling (the zero diagonal among them)
-    for (long i = 0; i < (long)n * n; i++) { if (A[i] < amin) amin = A[i]; if (A[i] > amax) amax = A[i]; }
+    const double amin = arange[0], amax = arange[1];
     const int nb = h * (h - 1) / 2;   // blocks of two values held, i < j
     int *bi = malloc(sizeof(int) * (nb + 1)), *bj = malloc(sizeof(int) * (nb + 1));
     double *kap = malloc(sizeof(double) * (nb + 1)), *mab = malloc(sizeof(double) * (nb + 1)),
@@ -342,21 +355,31 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
             kap[k] = 2.0 * B[(long)a * q + b] - B[(long)a * q + a] - B[(long)b * q + b];
             mab[k] = kap[k] >= 0.0 ? kap[k] * amin : kap[k] * amax;
         }
-    // L[j n + t]: x of the variable at position t moving to value vs[j]; C the same as cumulative weights per class
+    // L[j n + t]: x of the variable at position t moving to value vs[j] (at zero temperature its d); C the same as
+    // cumulative weights per class
     double *L = malloc(sizeof(double) * (long)h * n), *C = malloc(sizeof(double) * (long)h * n);
     double *lz = malloc(sizeof(double) * h * h), *mx = malloc(sizeof(double) * h * h);   // log Z and the largest x
-    // of the class i -> j at i h + j
+    // of the class i -> j at i h + j (at zero temperature the least d of its free variables and of all)
     int *sv = malloc(sizeof(int) * 2L * n * h);   // the enumeration's variables of each class
     long np = 0, pcap = 1024;   // its pairs: log weight (then cumulative weight), positions, block
     double *pv = malloc(sizeof(double) * pcap);
     int *pt = malloc(sizeof(int) * pcap), *pu = malloc(sizeof(int) * pcap), *pk = malloc(sizeof(int) * pcap);
-    long *last = malloc(sizeof(long) * (long)n * q);   // the step at which variable v last left value c
-    for (long i = 0; i < (long)n * q; i++) last[i] = -1;
+    // zero temperature: whether the variable at a position is free of the tabu toward each value (fr), per class i -> j
+    // whether it is read without its tabu (ca), its block (kix, then the candidate counts) and where its candidates
+    // start in sv (coff)
+    char *fr = malloc((size_t)h * n), *ca = malloc((size_t)h * h);
+    int *kix = malloc(sizeof(int) * 2 * h * h), *coff = malloc(sizeof(int) * h * h);
+    double *dB = malloc(sizeof(double) * q);
+    for (int i = 0, k = 0, o = 0; i < h; i++)
+        for (int j = 0; j < h; j++) {
+            if (j > i) kix[i * h + j] = kix[j * h + i] = k++;
+            if (j != i) { coff[i * h + j] = o; o += hi[i] - lo[i]; }
+        }
     double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
     uint64_t rng = seed | 1;
     int at_best = 0;
-    long step = 0;
-    for (; step < nsteps && nb > 0; step++) {
+    long step = 0, now = *clock;   // now: the walk's step
+    for (; step < nsteps && nb > 0; step++, now++) {
         if (ss_cpu_end > 0 && step % 256 == 255 && cpu_now() >= ss_cpu_end) break;
         if (step == 3 * nsteps / 4) marks[1] = best;
         if (step == nsteps / 2) {
@@ -364,21 +387,101 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
             if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
             *best_io = best; best = E; best_pos = late_pos; at_best = 1;
         }
-        beta += dbeta;
         sep_stat[2]++;
+        const long tp = period > 0 ? now % period : 0, osc = tp > 0 ? ruler[(tp - 1) * 15 / period] : 1;
+        int t = -1, u = -1, k = 0;
+        if (cold) {
+            // class by class, in position order (the least d's kept in registers): d = F_r(b) - F_r(a) of the
+            // variable at position t toward each other value held at L[j n + t], free of the tabu at fr[j n + t]; per
+            // class i -> j the least d of its free variables (all of them when none is free: the class read without
+            // its tabu, ca[i h + j]) in lz, of all in mx
+            for (int i = 0; i < h; i++) {
+                const int a = vs[i];
+                for (int j = 0; j < h; j++) {
+                    if (j == i) continue;
+                    const int b = vs[j];
+                    double *restrict Lj = L + (long)j * n, fmn = __builtin_inf(), amn = __builtin_inf();
+                    char *restrict fj = fr + (long)j * n;
+                    for (int t2 = lo[i]; t2 < hi[i]; t2++) {
+                        const int r = pos[t2];
+                        const double x = F[(long)r * q + b] - F[(long)r * q + a];
+                        const int tabu = now <= until[(long)r * q + b];
+                        Lj[t2] = x; fj[t2] = !tabu;
+                        amn = fmin(amn, x);
+                        fmn = tabu ? fmn : fmin(fmn, x);
+                    }
+                    ca[i * h + j] = fmn == __builtin_inf();
+                    lz[i * h + j] = ca[i * h + j] ? amn : fmn; mx[i * h + j] = amn;
+                }
+            }
+            // the coupling term of block k lies in [mab, mhi]: a free pair is at most ub, the least over the blocks of
+            // their least free d's and mhi; a pair with a tabu variable needs E + dE < the walk's lowest (aspiration).
+            // A variable is a candidate only if its d with the least d of a partner it may pair with and mab passes
+            // that: a free variable's free partners (lz) at ub, or tabu ones (mx) below min(ub, the aspiration); a
+            // tabu variable's partners (mx) below the latter.
+            double ub = __builtin_inf();
+            for (int kk = 0; kk < nb; kk++) {
+                const double mhi = kap[kk] >= 0.0 ? kap[kk] * amax : kap[kk] * amin;
+                const double v = lz[bi[kk] * h + bj[kk]] + lz[bj[kk] * h + bi[kk]] + mhi;
+                if (v < ub) ub = v;
+            }
+            const double tcap = fmin(ub, *low_io - E);
+            int *cnt = kix + h * h;   // the candidates of class i -> j (positions) at sv + coff[i h + j]
+            for (int i = 0; i < h; i++)
+                for (int j = 0; j < h; j++) {
+                    if (j == i) continue;
+                    const int c = i * h + j, o = j * h + i;
+                    const double tt = tcap - mx[o] - mab[kix[c]], tf = fmax(ub - lz[o] - mab[kix[c]], tt);
+                    const double th[2] = {tf, ca[c] ? tf : tt};   // free, tabu
+                    const double *Lj = L + (long)j * n;
+                    const char *fj = fr + (long)j * n;
+                    int *out = sv + coff[c], m = 0;
+                    for (int t2 = lo[i]; t2 < hi[i]; t2++) if (Lj[t2] <= th[!fj[t2]]) out[m++] = t2;
+                    for (int e = 1; e < m; e++) {   // by variable, so a row of A is read in order
+                        const int v = out[e], pv_ = pos[v];
+                        int g = e;
+                        while (g > 0 && pos[out[g - 1]] > pv_) { out[g] = out[g - 1]; g--; }
+                        out[g] = v;
+                    }
+                    cnt[c] = m;
+                }
+            double bd = __builtin_inf();
+            int ties = 0;
+            for (int kk = 0; kk < nb; kk++) {
+                const int i = bi[kk], j = bj[kk];
+                const double *Lj = L + (long)j * n, *Li = L + (long)i * n;
+                const char *fj = fr + (long)j * n, *fi = fr + (long)i * n;
+                const int *R = sv + coff[i * h + j], *Q = sv + coff[j * h + i], nr = cnt[i * h + j], nc = cnt[j * h + i];
+                const int ai = ca[i * h + j], aj = ca[j * h + i];
+                sep_stat[3] += (long)nr * nc;
+                for (int e = 0; e < nr; e++) {
+                    const int x = R[e], fx = fj[x] || ai;
+                    const double *Ax = A + (long)pos[x] * n;
+                    const double dx = Lj[x];
+                    for (int g = 0; g < nc; g++) {
+                        const int y = Q[g];
+                        const double v = dx + Li[y] + Ax[pos[y]] * kap[kk];
+                        if (v > bd || (!(fx && (fi[y] || aj)) && !(E + v < *low_io))) continue;
+                        if (v < bd) { bd = v; t = x; u = y; k = kk; ties = 1; }
+                        else if (rng_below(&rng, ++ties) == 0) { t = x; u = y; k = kk; }
+                    }
+                }
+            }
+            sep_stat[3] += (long)n * h + (long)n * (h - 1) + 2L * n * q;
+            if (t < 0) break;   // no exchange the tabu allows
+        } else {
+        beta += dbeta;
         // the classes
         for (int i = 0; i < h; i++) {
             const int a = vs[i];
             for (int j = 0; j < h; j++) {
                 if (j == i) continue;
                 const int b = vs[j];
-                const long tb = tenure[b];
                 double *Lj = L + (long)j * n, *Cj = C + (long)j * n, top = -__builtin_inf();
                 for (int t = lo[i]; t < hi[i]; t++) {
                     const int r = pos[t];
-                    const long lt = last[(long)r * q + b];
                     double x = -beta * (F[(long)r * q + b] - F[(long)r * q + a]);
-                    if (tb > 0 && lt >= 0 && step - lt <= tb) x -= lambda;
+                    if (now <= until[(long)r * q + b]) x -= lambda;
                     Lj[t] = x;
                     if (x > top) top = x;
                 }
@@ -395,7 +498,6 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
         }
         double zb = 0.0;
         for (int k = 0; k < nb; k++) { zb += exp(cb[k] - top); cb[k] = zb; }
-        int t = -1, u = -1, k = 0;
         double vbest = -__builtin_inf();   // the largest log weight of a pair drawn
         for (int d = 0; d < SWAP_SEP_TRIES && t < 0; d++) {
             sep_stat[0]++;
@@ -440,6 +542,7 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
             const long e = sep_find_l(pv, np, rng_unit(&rng) * tot);
             t = pt[e]; u = pu[e]; k = pk[e]; np = 0;
         }
+        }
         const int r = pos[t], s = pos[u], a = val[t], b = val[u];
         const double dE = (F[(long)r * q + b] - F[(long)r * q + a]) + (F[(long)s * q + a] - F[(long)s * q + b])
                           + A[(long)r * n + s] * kap[k];
@@ -447,17 +550,26 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
         E += dE;
         pos[t] = s; pos[u] = r; at[s] = t; at[r] = u;
         const double *Ar = A + (long)r * n, *As = A + (long)s * n, *Ba = B + (long)a * q, *Bb = B + (long)b * q;
-        for (int w = 0; w < n; w++) {
-            const double aw = Ar[w] - As[w];
-            double *Fw = F + (long)w * q;
-            for (int c = 0; c < q; c++) Fw[c] += aw * (Bb[c] - Ba[c]);
-        }
-        last[(long)r * q + a] = step; last[(long)s * q + b] = step;
+        for (int c = 0; c < q; c++) dB[c] = Bb[c] - Ba[c];
+        if (q == 2) {   // the same operations, unrolled
+            const double d0 = dB[0], d1 = dB[1];
+            for (int w = 0; w < n; w++) {
+                const double aw = Ar[w] - As[w];
+                F[2 * w] += aw * d0; F[2 * w + 1] += aw * d1;
+            }
+        } else
+            for (int w = 0; w < n; w++) {
+                const double aw = Ar[w] - As[w];
+                double *Fw = F + (long)w * q;
+                for (int c = 0; c < q; c++) Fw[c] += aw * dB[c];
+            }
+        until[(long)r * q + a] = now + tenure[a] * osc; until[(long)s * q + b] = now + tenure[b] * osc;
         if (E < best) { best = E; at_best = 1; }
+        if (E < *low_io) *low_io = E;
     }
     if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
     if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }
-    *E_io = E; *late_io = best;
-    free(at); free(vs); free(lo); free(hi); free(bi); free(bj); free(kap); free(mab); free(cb); free(L);
-    free(C); free(lz); free(mx); free(last); free(sv); free(pv); free(pt); free(pu); free(pk);
+    *E_io = E; *late_io = best; *clock = now;
+    free(fr); free(ca); free(kix); free(coff); free(dB); free(at); free(vs); free(lo); free(hi); free(bi); free(bj); free(kap); free(mab); free(cb); free(L);
+    free(C); free(lz); free(mx); free(sv); free(pv); free(pt); free(pu); free(pk);
 }

@@ -220,12 +220,13 @@ No penalty holds the counts. The tabu is on the value a variable left, for `tabu
 steps between two moves of a variable at that value. Recombination also joins the differing variables along the cycles
 of their exchanges, so every cluster keeps the counts. Elimination does not apply.
 
-**The cold move for exchanges** (`SWAP_COLD`, 2 by default). On exchanges of two values the run is spins' cold move
-carried to exchanges, alone (beside it the scan's first doubling, seconds of the array kernel on large problems, only
-took its time): every step the exchange of lowest ΔE, a tabu on the two variables, aspiration below its own lowest,
-and a fresh random start every `SWAP_WALK` steps a variable (the first from `start` when given). The tenure
-is OBMA's (an import; Zhou, Hao and Duval 2017): `SWAP_TENURE` steps times 1, 2, 4 or 8 by the step's place in each
-`SWAP_PERIOD` steps (strategic oscillation), 0.7 of it for the variable taking value 1. With 2 it runs
+**The cold move for exchanges** (`SWAP_COLD`, 2 by default). On exchanges of two values the run is the exchange
+walk at zero temperature, alone (beside it the scan's first doubling, seconds of the array kernel on large problems,
+only took its time): the separable kernel at β = ∞, every step the exchange of lowest ΔE the tabu allows, the tabu
+hard but for aspiration below the walk's lowest, and a fresh random start every `SWAP_WALK` steps a variable (the
+first from `start` when given). The tenure is OBMA's (an import; Zhou, Hao and Duval 2017): `SWAP_TENURE` steps times
+1, 2, 4 or 8 by the step's place in each `SWAP_PERIOD` steps (strategic oscillation), 0.7 of it at the value most
+variables hold. With 2 it runs
 where the table is not a cut's (cut tables go to levels) and the scan reads the array (its work is counted in array
 steps; on a sparse scan it would take many times the CPU of the steps it is charged). With 1 it runs on every exchange
 of two values; with 0 the run is the run without it, bit for bit.
@@ -342,7 +343,8 @@ others) the separable draw in `swap.c` keeps no D: it draws a block of two value
 single-move weights, and keeps the pair with probability exp(−β (A_rs κ − m)), m the least A κ, so a kept pair has
 its exact weight; after 64 refused draws it enumerates the pairs that can reach e^−46 of the heaviest drawn. A step is
 O(n h) for h values held, not O(pairs): on maximum diversity (n 3000) 19-90 µs against 865; `run()` takes it where
-the model makes it `SWAP_SEP` times cheaper.
+the model makes it `SWAP_SEP` times cheaper. At β = ∞ it finds the lowest exchange exactly: a pair's ΔE is d_r + d_s
+plus a coupling term within a known range, so only variables within that range of their class's least d are paired.
 
 ### Tours
 
