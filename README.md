@@ -1019,8 +1019,8 @@ functions:
 - `pfa.dom(edges, vertices, *, num_steps, seed, cpu_limit, books)`: the minimum dominating set's size and vertices:
   `setcover()`'s presolve and exchange (its pair move and row weights are Root's, an import) on closed neighbourhoods,
   the best kept per connected part of the kernel, the decision form per part, a part left short by a step that
-  removes a column elsewhere put back to its record (Root's per-component revert, an import: one part short at a
-  time), one walk in slices of the loop.
+  removes a column elsewhere put back to its columns when the walk entered it (Root's per-component revert, an import:
+  one part short at a time), one walk in slices of the loop.
 - `pfa.setcover(rows, costs, num_steps, seed, columns, target, cpu_limit)`: the least cost and the cover (0/1 per
   column), for `rows` as lists of column ids from 0 (`columns` sets their number), `costs` positive ints (default
   ones). `num_steps` is counted work, as in `maxsat()`; `target` returns at a cover that cheap; cost −1 means no

@@ -9575,9 +9575,10 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     setcover()'s exchange (setcover_swap.c: Root's joint pair move and row weights, an import) as one walk in slices of
     the loop (dom.c). The walk keeps its best per connected part of the kernel and takes the decision form per part (when
     a step lowers a part's record, a column of that part leaves; at a cover of every row, any column); a part left short
-    of its record by a step whose removal lies in another part goes back to its record (Root's per-component revert, an
-    import), so one part at a time is short. num_steps is the budget in counted work; cpu_limit > 0 also ends the run
-    after that many seconds of process CPU from the call, read in the presolve, the greedy and the walk's slices. Returns
+    by a step whose removal lies in another part goes back to its columns when the walk entered it (Root's per-component
+    revert, an import), so one part at a time is short and moves that cover a part again at its count are kept. num_steps
+    is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU from the call,
+    read in the presolve, the greedy and the walk's slices. Returns
     (size, x), x one 0/1 per vertex, checked dominating.
     books, a dict when given, gets the kernel's size ("kernel": rows, columns, entries), "spent", "log" and "walks".
     """

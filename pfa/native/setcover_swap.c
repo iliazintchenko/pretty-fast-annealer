@@ -50,7 +50,10 @@ typedef struct {
     int *fr;                    // the best-first frontier over heap positions
     int *rpart, *cpart;         // NULL, or each row's and column's part (dom.c), whose
     long *punc, *pcnt;          // uncovered rows and columns in C are counted per part
-    int *dnext, *dhead;         // NULL, or per part the columns changed since its record (dom.c): a list through dnext, -2 off it
+    int *dnext, *dhead;         // NULL, or per part the columns changed since the walk last entered it (dom.c): a list through
+                                // dnext, -2 off it
+    char *anc;                  // each such column's value when it went onto that list
+    int *rnext, *rhead;         // per part the columns changed since its record (dom.c), listed the same way
     double cpu_end;             // the greedy's process-CPU deadline (0: none)
 } Scs;
 
@@ -81,14 +84,15 @@ static void scs_down(Scs *S, int p) {
     }
     S->heap[p] = j; S->hpos[j] = p;
 }
-static inline void scs_dirty(Scs *S, int j) {   // j changed: onto its part's list, once
-    if (S->dnext && S->dnext[j] == -2) { int c = S->cpart[j]; S->dnext[j] = S->dhead[c]; S->dhead[c] = j; S->work += 2 * MEM_LINE; }
+static inline void scs_dirty(Scs *S, int j, int was) {   // j changed from was: onto its part's list, once
+    if (S->dnext && S->dnext[j] == -2) { int c = S->cpart[j]; S->dnext[j] = S->dhead[c]; S->dhead[c] = j; S->anc[j] = (char)was; S->work += 2 * MEM_LINE; }
+    if (S->rnext && S->rnext[j] == -2) { int c = S->cpart[j]; S->rnext[j] = S->rhead[c]; S->rhead[c] = j; S->work += 2 * MEM_LINE; }
 }
-static void scs_insert(Scs *S, int j) { if (S->pcnt) S->pcnt[S->cpart[j]]++; scs_dirty(S, j); S->heap[S->nc] = j; S->hpos[j] = S->nc; S->nc++; S->work += 2 * MEM_LINE; scs_up(S, S->nc - 1); }
+static void scs_insert(Scs *S, int j) { if (S->pcnt) S->pcnt[S->cpart[j]]++; scs_dirty(S, j, 0); S->heap[S->nc] = j; S->hpos[j] = S->nc; S->nc++; S->work += 2 * MEM_LINE; scs_up(S, S->nc - 1); }
 static void scs_delete(Scs *S, int j) {
     int p = S->hpos[j], last = S->heap[--S->nc];
     if (S->pcnt) S->pcnt[S->cpart[j]]--;
-    scs_dirty(S, j);
+    scs_dirty(S, j, 1);
     S->hpos[j] = -1; S->work += 3 * MEM_LINE;
     if (p == S->nc) return;
     S->heap[p] = last; S->hpos[last] = p;
