@@ -679,7 +679,7 @@ functions:
   transform into `tour()`'s kernel, restarts and fold (up to 400 cities 8 candidates by a scheduled ascent; above,
   5 by the same schedule on trees over the entry-exit pairs, and walks that keep each pair), beside an or-3opt
   kick walk and a region move, in the loop's lanes (each lane from a best of its own, its new bests folded into the
-  run's).
+  run's); with `cpu_limit`, independent runs (LKH's): a run stalled for twice the CPU its last best took gives way.
 - `pfa.gtsp(points, clusters, num_steps, seed, rounding, cpu_limit)`: the generalised TSP, one city per cluster:
   an iterated local search (nearby clusters out and back, a descent around them, late acceptance) in the loop's lanes,
   each later lane from a fresh first tour (cluster reinsertion, `tour()`'s kernel, a shortest-path choice of cities).

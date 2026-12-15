@@ -4723,6 +4723,9 @@ ATSP_SUBPI_LAMBDA = 0.5   # their first step's multiplier, halved after 5 steps 
 ATSP_RUNS = 4             # above ATSP_SCHEDULE cities, independent runs on the same candidates when the CPU left
 ATSP_RUN_DESCENTS = 1800  # after the first walk and descent holds this many of them: that CPU split equally, each
                           # run's best folded into the runs'
+ATSP_STALL = 2        # with cpu_limit, where the runs are not split: a run that has gone without a new best for this
+ATSP_STALL_MIN = 0.1  # many times the CPU it took to reach its last one, and for at least this share of cpu_limit,
+                      # ends, and an independent run takes what is left (each run's best folded in; 0: never)
 ATSP_SCHEDULE = 400   # atsp() up to this many cities: the candidates' ascent by a step schedule (alpha.c: about 5n trees of
                       # O(n^2) each), not by the bound's gap, and ATSP_SCHEDULE_K candidates a city (one is its twin)
 ATSP_SCHEDULE_K = 8
@@ -4778,9 +4781,11 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     from a best of its own (its first restart an unbiased walk), and each new best of a lane is folded into the run's.
     Above ATSP_SCHEDULE cities, when the CPU left after the first descent holds ATSP_RUN_DESCENTS of them, ATSP_RUNS
     independent runs share the candidates and the rest of the CPU equally (LKH's runs, an import), each run's best
-    folded into the runs'. num_steps is the budget in chains; cpu_limit > 0 also ends the run after the move that
-    passes that many seconds of process CPU. Returns the order of the cities (int64), each
-    followed by the next.
+    folded into the runs'. Otherwise, with cpu_limit, a run that has gone without a new best for ATSP_STALL times the
+    CPU it took to reach its last one (at least ATSP_STALL_MIN of cpu_limit) ends and an independent run takes what is
+    left, again so (LKH's restarts, an import, sized by the run's own progress). num_steps is the budget in chains;
+    cpu_limit > 0 also ends the run after the move that passes that many seconds of process CPU. Returns the order of
+    the cities (int64), each followed by the next.
     """
     return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE)
 
@@ -4879,6 +4884,8 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
         e, used = problem.descend(t, best)
         return problem.fold(energy, best, e, t, rng) + (used,) if best is not None else (e, t, used)
 
+    seen = [0.0, 0.0]   # the CPU at the run's start and at its last new best
+
     def lane(k):   # restarts and the native moves from a best of the lane's own, each new one folded into the run's
         own = {"e": energy if k == 0 else np.inf, "x": best if k == 0 else None}
 
@@ -4889,11 +4896,13 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
                     own["e"], own["x"] = le, lx
                     if le >= e:
                         le, lx = problem.fold(e, x, le, lx, rng)
+                if le < e:
+                    seen[1] = time.process_time()
                 return (le, lx, w) if le < e else (e, x, w)
             return _Move(g, own=lambda: own["e"], rest=f is near)
         return [go(restart)] + [go(f) for f in fs]
 
-    t1, top, runs, r = time.process_time(), None, 1, 0
+    t1, top, runs, r, stall, left = time.process_time(), None, 1, 0, False, num_steps
     while r < runs:   # independent runs on the same candidates, each run's best folded into the runs' best
         best = problem.walk(rng)
         energy, spent = problem.descend(best)
@@ -4901,13 +4910,26 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
             d = time.process_time() - t1   # the first walk and descent: the run's unit of CPU
             if t0 + cpu_limit - time.process_time() >= ATSP_RUN_DESCENTS * d:
                 runs = ATSP_RUNS
-        stop = t1 + (r + 1) * (t0 + cpu_limit - t1) / runs
+        stall = stall or (runs == 1 and cpu_limit > 0 and schedule and ATSP_STALL > 0)
+        stop = t0 + cpu_limit if stall else t1 + (r + 1) * (t0 + cpu_limit - t1) / runs
         if runs > 1:
             problem.stop = stop
-        end = (lambda: time.process_time() >= stop) if cpu_limit > 0 else _end(0, t0)
-        energy, best = _drive((energy, best, spent), lane(0), num_steps // runs, rng, end=end, lanes=lane)   # num_steps shared
+        seen[:] = [time.process_time()] * 2
+        if stall:   # ends once without a new best for ATSP_STALL times the CPU it took to reach its last
+            def end(w=ATSP_STALL_MIN * cpu_limit):
+                now = time.process_time()
+                return now >= stop or now - seen[1] >= max(w, ATSP_STALL * (seen[1] - seen[0]))
+        else:
+            end = (lambda: time.process_time() >= stop) if cpu_limit > 0 else _end(0, t0)
+        books = {}
+        energy, best = _drive((energy, best, spent), lane(0), left if stall else left // runs, rng, end=end, lanes=lane,
+                              books=books)   # num_steps shared
         top = (energy, best) if top is None else problem.fold(top[0], top[1], energy, best, rng)
         r += 1
+        if stall:
+            left -= books["spent"]
+            if time.process_time() < stop and left > 0:   # stalled: an independent run takes what is left
+                runs += 1
     return order(top[1]).astype(np.int64)
 
 
