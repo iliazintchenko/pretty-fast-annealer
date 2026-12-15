@@ -633,7 +633,8 @@ returns the lowest state found: ±1 spins (int8), or with `sizes`, `counts` or `
   q × q symmetric table between values, required with `counts`; the energy is
   Σ_r `fields[r, x_r]` + Σ_{r<s} `couplings[r, s]` · `table[x_r, x_s]`. k of n: `counts` (n − k, k), `table`
   [[0, 0], [0, 1]]; parts of given sizes: `table` 1 − I; a permutation: `counts` all 1, `table` the distances.
-- `num_steps` (1000): steps in all, at least 16 per variable; the scan takes what it needs and the rest buys restarts.
+- `num_steps` (1000): steps in all, at least 16 per variable (one with `labels`); the scan takes what it needs and
+  the rest buys restarts.
   `seed` (42) sets every random draw, so results are reproducible.
 - `tabu_lambda` (3.0), `tabu_tenure` (0.25): the tabu penalty in temperatures and its tenure as a fraction of V; 0
   turns the tabu off. Rarely worth changing.
@@ -1088,54 +1089,8 @@ functions:
   of a violated edge into the window its neighbours allow, with a tabu and `cover()`'s failure weights carried over as
   k drops; lanes from Cuthill-McKee starts, a walk stopped at the degree bound.
 
-Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAIL = 0`. The switches:
-
-| constant | default | switches |
-|---|---|---|
-| `RUN_TAIL` | 1 | `run()`'s cold tail (`TAIL_SPAN`, `TAIL_HEAT`) |
-| `RUN_FIT` | 1 | `run()`'s budget-fitted scan (`FIT_W`, `FIT_UNDER`) |
-| `RUN_LEVELS` | 1 | `run()`'s multilevel solve on cut tables (`LEVEL_*`) |
-| `SPIN_LEVELS` | 1 | the same for sparse spins under `SPIN_LEVEL_UNDER` flips a spin |
-| `CAT_LEVELS` | 1 | the same for `sizes` where coupled variables cost the same at a shared value |
-| `SHOP_FIT` | 10 | `shop()`'s relink pool fitted to the budget |
-| `SWAP_COLD` | 2 | the cold move for exchanges of two values (2: dense tables not a cut's; 1: all) |
-| `COLOUR_HALF` | 1 | `colour()`'s restart length halved |
-| `COLOUR_ELIM` | 1 | a stalled duet's elite copy has its smallest colour class emptied and reinserted |
-| `COVER_PRESOLVE` | 1 | the cover presolve |
-| `ROUTE_REGION` | 200 | from 300 customers (90 with windows): adjacent routes re-solved by `route()` itself |
-| `LOOP_YIELD` | 2 | a move that has never lowered the best, while another has, yields its share |
-| `COVER_POOL` | 8 | the tree of merges (leaf runs; 0: one run) |
-| `COVER_DENSE` | 32 | above this mean degree (no weights) the exchange alone, one run (0: never) |
-| `SETCOVER_PRESOLVE` | 1 | the set-cover presolve |
-| `SETCOVER_WSWAP` | 1 | the weighted exchange after the loop on kernels of unequal column costs |
-| `UFLP_SWAP`, `UFLP_KICK` | 1, 1 | `locate()`'s swaps; its kick |
-| `UFLP_SPARSE`, `UFLP_FOLD` | 1, 1 | the sparse swap scan; the fold lane (elite local optima folded, relinked) |
-| `BINARY_SIGNS`, `BINARY_LANES` | 1, 1 | negative rows negated; fresh searches in lanes (off assignment structure) |
-| `BINARY_SCALE` | 1 | the objective's move score scaled by its cost change (off assignment structure) |
-| `BINARY_PARTITION` | 1 | a 0-1 program of "=" 1 rows over unit coefficients solved by `setpartition()` |
-| `BINARY_COVER` | 1 | a 0-1 program of ">=" 1 rows over unit coefficients (some fixed) solved by `setcover()` |
-| `BINARY_PARITY` | 16 | parity rows (a slack of +-2 each) solved mod 2, spaces of dimension up to this enumerated |
-| `BINARY_TREE`, `BINARY_TREE_SHARE` | 256, 0.125 | 0-1 programs of up to this many variables first searched exactly |
-| `BINARY_LPTREE`, `BINARY_LPTREE_CAP` | 0.05, 0.5 | LP tree first (0-1: packing, or past `BINARY_TREE` with m < n) |
-| `BINARY_LPTREE_ROOT` | 0.01 | 0-1 programs off packing: the LP tree only when its root LP solves within this share |
-| `BINARY_LPTREE_UNIT` | 4.0 | the LP tree's work per unit of the walk's |
-| `BINARY_RINS`, `_ROUNDS`, `_FREE` | 0.1, 8, 0.8 | the tree below the walk's best, RINS's integers fixed, in rounds |
-| `BINARY_RINS_CUTS` | 20 | rounds of cuts (Gomory, c-MIR, flow and knapsack cover, implied bound) at each RINS root |
-| `BINARY_RENS` | 0.1 | the share of what the LP tree leaves that RENS takes (below its point, else its patience) |
-| `BINARY_PROBE` | 0.1 | the walk's probation: without a point below the LP tree's by then, the rounds take the rest |
-| `BINARY_ROWS` | 1 | a row's move score scaled by the violation it ends, makes or moves (0-1 programs) |
-| `BINARY_CARRY` | 2 | a flip carries up to this many values that single mixed-sign rows force (0-1 programs) |
-| `BINARY_EXCHANGE` | 1 | a cheaper value that breaks one row, with a variable of it repairing it (0-1 programs) |
-| `BINARY_TARGET` | 0.2 | `binary_program()`'s penalty steered to this feasible share, with an infeasible pool |
-| `PROJECT_SLACK` | 0.5 | children decoded with resource overload at a steered penalty, then repaired |
-| `PROJECT_DROP` | 0.02 | a child first decoded above the population's worst by this share is dropped before FBI |
-| `PROJECT_FIT`, `PROJECT_PEAK` | 50,000, 50 | population fitted below this budget; peak crossover share (import) |
-
-The other settings, each described with its mechanism above: `K`, `W`, `STILL`, `PARTIAL`, `LOOP_TABLE`, `CANDIDATES`,
-`BASIS`, `WALK_SHARE`, `ROUTE_*`, `SHOP_*`, `COVER_UNIT`, `COVER_PHASE_XMAX`, `COVER_POOL_MIN`, `COVER_POOL_OPEN`,
-`COVER_POOL_SHARE`, `SETCOVER_SWAP_RHO`, `SETCOVER_SWAP_FLOOR`, `SETCOVER_RATE`, `SETCOVER_SPLIT`,
-`SETCOVER_LOOPLESS_RHO`, `SETCOVER_PART`, `SETCOVER_PRESOLVE_CPU`, `PROJECT_POP`, `PROJECT_PMUT`, `PROJECT_UNIT`,
-`BINARY_UNIT`, `UFLP_*` and `PMED_*`.
+Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAIL = 0`. Each is defined, with its
+default and what it switches, in `pfa/anneal.py`; those named above are described with their mechanism.
 
 `examples/` holds `spins.py` (0/1 variables), `colouring.py`, `qap.py` and `partition.py` (by exchanges), `tour.py`,
 `route.py`, `shop.py`, `cover.py`, `maxsat.py` and `throughput.py` (steps per second).
