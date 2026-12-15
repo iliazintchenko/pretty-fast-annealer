@@ -841,7 +841,8 @@ functions:
   jobs but the first reinserted where the jobs' total times spread by less than a tenth of their mean.
 - `pfa.flowtime(p, *, num_steps, seed, cpu_limit, target, books)`: the permutation flow shop's total flowtime and
   job order: `flowshop()`'s kernel, each insertion priced exactly by the delays it passes down the sequence (their
-  least bounds the rest, equal delays close it), the descent with don't-look bits.
+  least bounds the rest, equal delays close it), the descent with don't-look bits and an exchange of two jobs at most
+  `FT_SWAP` positions apart; lanes and the fold as in `flowshop()`.
 - `pfa.nwfsp(p, *, num_steps, seed, cpu_limit)`: the no-wait flow shop's makespan and job order, solved exactly as an
   asymmetric TSP over the jobs and a dummy job by `atsp()` (the delay of j after i the largest over machines of i's
   time to that machine's end less j's time to its start).

@@ -21,6 +21,8 @@ typedef struct {
     long tot;                // with sum: the flowtime of ts
     int *e, *q, *d;          // heads (row 0 zeros) and tails (row k zeros) of a partial sequence, (n + 1) m each; scratch
     int *E, *Q, *ts;         // the descent's moves: heads and tails of the whole sequence ts, (n + 1) m each
+    int swap;                // with sum: the exchange descent's pairs at most this many positions apart (0: none)
+    long *S;                 // with sum and swap: S[t] the flowtime of ts's first t jobs
     int *pt, *ps;            // without sum: the pricing's running times and makespans, one per position
 } Flow;
 // Without sum the tables e, q, E, Q are kept by machine (entry i (n + 1) + j: machine i, position j), so the pricing runs
@@ -195,6 +197,92 @@ static int flow_best_pos(Perm *P, const int *seq, int k, int x, long base, long 
     return bp;
 }
 
+// the heads E of the whole sequence seq (P->n jobs) and its flowtime tot; ts <- seq
+static void flow_theads(Flow *F, const int *seq) {
+    int n = F->P.n, m = F->m, *E = F->E;
+    memset(E, 0, sizeof(int) * m);
+    F->tot = 0;
+    for (int j = 0; j < n; j++) {
+        flow_row(m, F->blocking, F->p + (long)seq[j] * m, E + (long)j * m, E + (long)(j + 1) * m);
+        F->tot += E[(long)(j + 1) * m + m - 1];
+    }
+    memcpy(F->ts, seq, sizeof(int) * n);
+    F->P.work += (long)n * m;
+}
+
+// the exchange descent for the flowtime (perm.c's second neighbourhood, tried when an insertion pass gains nothing): each
+// pair i < j <= i + swap of the whole sequence seq (cost *c) exchanged where that lowers the flowtime, the pass going on
+// from the next pair (first improvement; EMILI's PFSP_TCT descends by exchange as well as insertion). From i the
+// rows are recomputed; between i and j and after j the jobs are the old ones, so a run of equal delays shifts them at
+// once, and after j a pair is left once its sum so far plus the rest at the least delay reaches *c (flow_tscan's
+// bound). Exact. Returns whether an exchange gained
+static int flow_tswap(Perm *P, int *seq, long *c) {
+    Flow *F = (Flow *)P;
+    int n = P->n, m = F->m, b = F->blocking, *E = F->E, *d = F->d, gain = 0;
+    const int *p = F->p;
+    long *S = F->S;
+    int W = F->swap;
+    int stale = memcmp(F->ts, seq, sizeof(int) * n) != 0;
+    if (!perm_fits(P, (stale ? n : 0) * (long)m + n)) return 0;
+    if (stale) flow_theads(F, seq);
+    S[0] = 0;
+    for (int t = 0; t < n; t++) S[t + 1] = S[t] + E[(long)(t + 1) * m + m - 1];
+    P->work += n;
+    for (int i = 0; i + 1 < n; i++)
+        for (int j = i + 1; j < n && j <= i + W; j++) {
+            if (perm_late(P)) return gain;
+            long rows = 1, v;
+            if (!perm_fits(P, m)) return gain;
+            flow_row(m, b, p + (long)seq[j] * m, E + (long)i * m, d);
+            v = S[i] + d[m - 1];
+            int t = i + 1;
+            for (; t < j; t++) {   // d: the new completions of position t - 1, E row t its old ones
+                const int *o = E + (long)t * m;
+                int lo = d[0] - o[0], hi = lo;
+                for (int r = 1; r < m; r++) { int u = d[r] - o[r]; lo = u < lo ? u : lo; hi = u > hi ? u : hi; }
+                if (lo == hi) {
+                    v += S[j] - S[t] + (long)(j - t) * lo;
+                    for (int r = 0; r < m; r++) d[r] = E[(long)j * m + r] + lo;
+                    break;
+                }
+                if (!perm_fits(P, (rows + 1) * m)) break;
+                flow_row(m, b, p + (long)seq[t] * m, d, d);
+                rows++;
+                v += d[m - 1];
+            }
+            if (!P->capped && perm_fits(P, (rows + 1) * m)) {
+                flow_row(m, b, p + (long)seq[i] * m, d, d);
+                rows++;
+                v += d[m - 1];
+                for (t = j + 1; t < n && v < *c; t++) {
+                    const int *o = E + (long)t * m;
+                    int lo = d[0] - o[0], hi = lo;
+                    for (int r = 1; r < m; r++) { int u = d[r] - o[r]; lo = u < lo ? u : lo; hi = u > hi ? u : hi; }
+                    if (lo == hi) { v += S[n] - S[t] + (long)(n - t) * lo; break; }
+                    if (v + S[n] - S[t] + (long)(n - t) * lo >= *c) { v = *c; break; }
+                    if (!perm_fits(P, (rows + 1) * m)) break;
+                    flow_row(m, b, p + (long)seq[t] * m, d, d);
+                    rows++;
+                    v += d[m - 1];
+                }
+            }
+            P->work += rows * m;
+            if (P->capped) return gain;
+            if (v >= *c) continue;
+            int x = seq[i]; seq[i] = seq[j]; seq[j] = x;
+            if (!perm_fits(P, (long)(n - i) * m)) { seq[j] = seq[i]; seq[i] = x; return gain; }
+            for (t = i; t < n; t++) {
+                flow_row(m, b, p + (long)seq[t] * m, E + (long)t * m, E + (long)(t + 1) * m);
+                S[t + 1] = S[t] + E[(long)(t + 1) * m + m - 1];
+            }
+            P->work += (long)(n - i) * m;
+            memcpy(F->ts, seq, sizeof(int) * n);
+            F->tot = S[n];
+            *c = v; gain = 1;
+        }
+    return gain;
+}
+
 // flow_move for the flowtime: the heads of the sequence without seq[at] (ts's to at, the rest recomputed), each other
 // position priced against the present flowtime by flow_tscan
 static long flow_tmove(Perm *P, const int *seq, int at, int *to) {
@@ -203,16 +291,7 @@ static long flow_tmove(Perm *P, const int *seq, int at, int *to) {
     const int *p = F->p;
     int stale = memcmp(F->ts, seq, sizeof(int) * n) != 0;
     if (!perm_fits(P, ((stale ? n : 0) + (long)(n - 1 - at)) * m)) return 0;
-    if (stale) {
-        memset(E, 0, sizeof(int) * m);
-        F->tot = 0;
-        for (int j = 0; j < n; j++) {
-            flow_row(m, b, p + (long)seq[j] * m, E + (long)j * m, E + (long)(j + 1) * m);
-            F->tot += E[(long)(j + 1) * m + m - 1];
-        }
-        memcpy(F->ts, seq, sizeof(int) * n);
-        P->work += (long)n * m;
-    }
+    if (stale) flow_theads(F, seq);
     memcpy(w, seq, sizeof(int) * at); memcpy(w + at, seq + at + 1, sizeof(int) * (n - 1 - at));
     memcpy(e, E, sizeof(int) * (at + 1) * m);
     long tot = 0;
@@ -297,8 +376,9 @@ static void flow_pf(Flow *F, int n, const long *tj, int *out, int *a, int *c, in
 // position; under blocking PF_NEH (IG_RIS's start) above 200 jobs, or where the totals' standard deviation is below a
 // tenth of their mean (the total-time order separates the jobs little): the profile-fitting order, its jobs after the
 // first (above 200 jobs its last 19) put back one by one at their best positions; then the descent. reach > 0: the descent by moves with don't-look bits, a
-// move clearing the bits within reach positions of its ends
-void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, int blocking, int reach, int sum) {
+// move clearing the bits within reach positions of its ends. With sum, swap > 0: the exchange descent (flow_tswap)
+void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, int blocking, int reach, int sum,
+                   int swap) {
     Flow *F = calloc(1, sizeof(Flow));
     Perm *P = &F->P;
     perm_init(P, n, d, seed);
@@ -313,6 +393,7 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
         F->E = malloc(sizeof(int) * (n + 1) * m); F->Q = malloc(sizeof(int) * (n + 1) * m); F->ts = malloc(sizeof(int) * n);
         for (int j = 0; j < n; j++) F->ts[j] = -1;
     }
+    if (sum && swap > 0) { F->swap = swap; F->S = malloc(sizeof(long) * (n + 1)); P->more = flow_tswap; }
     long tot = 0;
     long *tj = malloc(sizeof(long) * n);
     for (int j = 0; j < n; j++) { tj[j] = 0; for (int i = 0; i < m; i++) tj[j] += p[(long)j * m + i]; tot += tj[j]; }
@@ -340,7 +421,7 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
 
 void pfa_flow_free(void *h) {
     Flow *F = h;
-    free(F->e); free(F->q); free(F->d); free(F->E); free(F->Q); free(F->ts); free(F->w); free(F->pt); free(F->ps); perm_release(&F->P);
+    free(F->e); free(F->q); free(F->d); free(F->E); free(F->Q); free(F->ts); free(F->w); free(F->S); free(F->pt); free(F->ps); perm_release(&F->P);
     free(F);
 }
 

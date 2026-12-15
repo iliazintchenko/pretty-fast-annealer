@@ -1,6 +1,7 @@
 """flowtime(): the permutation flow shop's total flowtime against a schedule computed here, optima by enumeration on
 small instances, the pricing's exactness on random insertions (a descent from any order ends where no single
-insertion lowers the flowtime), determinism for a seed and a budget, the target and bad input.
+insertion, nor an exchange within FT_SWAP positions, lowers the flowtime), determinism for a seed and a budget, the
+target and bad input.
 Usage: PYTHONPATH=. python tests/test_flowtime.py"""
 import itertools
 
@@ -47,6 +48,11 @@ def test_local_optimum():   # without don't-look bits the best admits no lowerin
         for a in range(n):
             rest = o[:a] + o[a + 1:]
             assert min(total(p, rest[:t] + [o[a]] + rest[t:]) for t in range(n)) == ft
+        w = pfa.anneal.FT_SWAP   # nor does an exchange of two jobs within the exchange descent's reach
+        for i in range(n):
+            for j in range(i + 1, min(n, i + w + 1)):
+                x = list(o); x[i], x[j] = x[j], x[i]
+                assert total(p, x) >= ft, (i, j)
     pfa.anneal.FT_REACH = reach
     one = r.integers(1, 9, size=(6, 1))   # one machine: shortest processing time first
     assert pfa.flowtime(one, num_steps=10**5)[0] == int(np.cumsum(np.sort(one[:, 0])).sum())
