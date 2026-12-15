@@ -1,0 +1,387 @@
+"""Part of pfa.anneal (counts): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+def _sparse_swap_is_faster(d, n, q, pairs):
+    """Whether a sparse exchange step is faster than an array step. The array kernel streams every pair and does O(n)
+    work besides; a sparse step has a fixed part, then refreshes (2d + 2)(q - 1) single moves, as many blocks, and
+    (2d + 2) d coupled pairs. The constants are seconds per unit of work on one core (Neoverse V2). Two values keep an
+    earlier fit (Apple M4), which leaves problems of a hundred variables or so to the array kernel: there the sparse
+    kernel's one block holds every uncoupled pair, its weight a difference of products that at cold beta can cancel
+    below its rounding, and the walk then draws coupled pairs alone."""
+    if q == 2:
+        return (2 * d + 2) * (120e-9 * (q - 1) + 18e-9 * d) < 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
+    return 580e-9 + (2 * d + 2) * (15e-9 * (q - 1) + 7e-9 * d) < 0.9e-9 * pairs + 13e-9 * n
+
+
+SWAP_SEP = 2.0   # an exchange walk takes the separable draw (pfa_anneal_swap_sep) where its step costs at most 1 /
+# SWAP_SEP of the cheaper of the array and sparse steps (the models' error band); 0: never
+SWAP_SEP_DENSE = 0.99   # and only where a variable is coupled to this share of the others or more: sparser, the
+# best single moves are often coupled at a cold beta, so draws are refused and steps enumerate (partitioning's levels)
+
+
+def _swap_costs(d, n, q, held, pairs):
+    """Seconds a step of the separable draw, the array kernel and the sparse kernel take (an exponential a variable and
+    other value held, F's n q entries and a few draws; _sparse_swap_is_faster's costs), on one core (Neoverse V2)."""
+    sep = 2e-6 + 4e-9 * n * (held - 1) + 1e-9 * n * q
+    if q == 2:
+        array = 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
+        sparse = (2 * d + 2) * (120e-9 * (q - 1) + 18e-9 * d)
+    else:
+        array = 0.9e-9 * pairs + 13e-9 * n
+        sparse = 580e-9 + (2 * d + 2) * (15e-9 * (q - 1) + 7e-9 * d)
+    return sep, array, sparse
+
+
+def _sep_swap_is_faster(d, n, q, held, pairs):
+    """Whether a separable exchange step is SWAP_SEP times faster than the array step and the sparse one (_swap_costs),
+    on couplings of at least SWAP_SEP_DENSE n a variable (d)."""
+    sep, array, sparse = _swap_costs(d, n, q, held, pairs)
+    return bool(SWAP_SEP) and d >= SWAP_SEP_DENSE * n and SWAP_SEP * sep < min(array, sparse)
+
+
+def _swap_step_cost(problem):
+    """The modelled seconds of a step of the kernel the problem's walks take (_swap_layout's choice, _swap_costs)."""
+    n, q, held = problem.n, problem.q, int(np.count_nonzero(problem.counts))
+    d = _count(problem.A) / n
+    sep, array, sparse = _swap_costs(d, n, q, held, problem.pairs)
+    if _sep_swap_is_faster(d, n, q, held, problem.pairs):
+        return sep
+    return sparse if _sparse_swap_is_faster(d, n, q, problem.pairs) else array
+
+
+def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
+    """run() with counts, on validated input: the value of each variable. until > 0: the process CPU time at which the
+    run ends; off the cold move and the levels, where the time left at the modelled cost of a step (_swap_step_cost)
+    buys fewer steps than num_steps and than RUN_FIT's gate, those steps are the budget, so the scan and restarts are
+    sized to the CPU (at least one doubling of the scan)."""
+    n = len(fields)
+    end = (lambda: time.process_time() >= until) if until else None
+    if np.count_nonzero(counts) < 2:                            # one value: nothing moves
+        return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
+    A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
+    problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
+    cold = problem.q == 2 and counts.min() > 0 and (SWAP_COLD == 1 or SWAP_COLD == 2 and not _cut_table(table) and
+                                                    not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs))   # its work: array steps
+    rng = np.random.default_rng(seed)
+    if start is not None:
+        start = start.astype(np.int32)
+    _lib.pfa_swap_deadline(until)   # a slice of the walks stops there
+    try:
+        if cold:   # the cold move alone: beside it the scan's first doublings only took its time
+            first = (np.inf, None, 0) if start is None else (problem.fields_of(start)[1], start, 0)
+            return _drive(first, [_swap_cold_move(problem, rng, end, start)], num_steps, rng, unit=W * n, end=end,
+                          piece=W * n / 16 if end else 0)[1].astype(np.int64)
+        if RUN_LEVELS and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
+            return _levels(problem, num_steps, rng, until=until, alt=_unlinked(problem)).astype(np.int64)
+        if until:   # where the time left buys fewer steps than a full scan's (RUN_FIT), they are the budget
+            fits = int((until - time.process_time()) / _swap_step_cost(problem))
+            if fits < min(num_steps, FIT_UNDER * K * W * n):
+                num_steps = max(fits, K * W * n)
+        return _solve(problem, num_steps, rng, start=start, end=end).astype(np.int64)
+    finally:
+        _lib.pfa_swap_deadline(0.0)
+
+
+def _swap_cold_move(problem, rng, end=None, start=None):
+    """The cold move for exchanges of two values (SWAP_COLD), the loop's only move: the exchange walk at zero
+    temperature (pfa_anneal_swap_sep at beta = inf: each step the exchange of lowest dE the tabu allows, a tabu one
+    only below the walk's lowest), its tenure OBMA's (an import): SWAP_TENURE steps at each value, 0.7 of it at the
+    value most variables hold, times 1, 2, 4 or 8 by the step's place in each SWAP_PERIOD steps. It runs slice after
+    slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel (problem.pairs +
+    7 n entries each) from the entries the walk reads. The first walk starts at `start` when given; after SWAP_WALK n
+    steps a walk restarts from a random state. end(), when given, is read after each call of at most 2^25 entries (by
+    the last call's entries a step; the kernel itself stops at the CPU limit) and ends the slice once true (a slice is
+    sized in the scan's steps: seconds of the walk on large problems)."""
+    n, q, T = problem.n, problem.q, np.ascontiguousarray(problem.table, dtype=np.float64)
+    A = problem.A_arr
+    span = _span(A)
+    tenure = np.full(q, SWAP_TENURE, dtype=np.int64)
+    tenure[np.argmax(problem.counts)] = int(0.7 * SWAP_TENURE + 0.5)
+    per_step = problem.pairs + 7 * n                     # the entries a step of the scan's kernel reads
+    stats = np.zeros(4, dtype=np.int64)
+    _, block, _, val = _swap_blocks(problem.counts)   # the positions in blocks by value, as _swap_layout's
+    w = {}
+
+    def reset(x):
+        F, e = problem.fields_of(x)
+        w.update(pos=np.argsort(block[x], kind="stable").astype(np.int32), F=F, e=ctypes.c_double(e),
+                 low=ctypes.c_double(np.inf), until=np.full(n * q, -1, dtype=np.int64), it=np.zeros(1, dtype=np.int64))
+
+    reset(problem.start(rng) if start is None else start)
+    carry = [0]   # entries not yet charged
+    rate = [7.0 * n]   # entries per step of the walk, in the last call
+
+    def go(energy, state, rng, left):
+        done = 0
+        while done < max(left, 1):
+            k = max(1, min(SWAP_WALK * n - int(w["it"][0]), int((max(left, 1) - done) * per_step / rate[0])))
+            if end is not None:   # end() read after at most 2^25 entries
+                k = max(1, min(k, int(2**25 / rate[0])))
+            first_c, late_c, marks = ctypes.c_double(w["e"].value), ctypes.c_double(), np.empty(2)
+            p_first, p_late = w["pos"].copy(), np.empty(n, dtype=np.int32)
+            i0 = int(w["it"][0])
+            _lib.pfa_swap_sep_stats(stats)
+            _lib.pfa_anneal_swap_sep(A, T, n, q, val, w["pos"], w["F"], k, np.inf, np.inf, ctypes.byref(w["e"]),
+                                     ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late, marks,
+                                     int(rng.integers(1, 2**63)), 0.0, tenure, SWAP_PERIOD, span, w["until"], w["it"],
+                                     ctypes.byref(w["low"]))
+            _lib.pfa_swap_sep_stats(stats)
+            got = int(stats[3]) + carry[0]
+            rate[0] = max(1.0, int(stats[3]) / max(1, int(w["it"][0]) - i0))
+            c, carry[0] = divmod(got, per_step)
+            done += c
+            value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
+            if value < energy:
+                energy = value
+                state = np.empty(n, dtype=np.int32)
+                state[p] = val
+            if w["it"][0] >= SWAP_WALK * n:   # the walk's end: a restart from a random state
+                reset(problem.start(rng))
+            if end is not None and end():
+                break
+        return energy, state, done
+
+    return _Move(go, cut=True)
+
+
+class _Swap:
+    """Variables that exchange values, as the loop reads them; a state is the value of each variable."""
+
+    def __init__(self, A, table, fields, counts, tabu_lambda, tabu_tenure):
+        self.n = n = len(fields)
+        self.q = len(counts)
+        self.A, self.table, self.fields, self.counts = A, table, fields, counts
+        if hasattr(A, "tocsr"):   # the fold reads the rows: no n x n array
+            C = A.tocsr()
+            if not C.has_canonical_format:
+                C = C.copy()
+                C.sum_duplicates()
+            rows = (C.indptr.astype(np.int64), C.indices.astype(np.int32), np.ascontiguousarray(C.data, dtype=np.float64))
+            self.fold = lambda a, b: _lib.pfa_fold_sparse_swap(*rows, table, fields, n, self.q, a, b)
+        else:
+            A_fold = _array(A, n)
+            self.fold = lambda a, b: _lib.pfa_fold_swap(A_fold, table, fields, n, self.q, a, b)
+        row_sums = np.asarray(np.abs(A).sum(axis=1)).ravel()
+        self.weight = row_sums + np.abs(fields).mean(axis=1)   # a variable's weight: its |couplings| plus its mean |field|
+        self.kappa = 2.0 * table - np.diag(table)[:, None] - np.diag(table)[None, :]
+        self.pairs = _pairs(counts)
+        self.lam, self.tabu_tenure = tabu_lambda, tabu_tenure
+
+    def project(self, coarse, at, x):
+        """A state of the coarser level (_coarse) on this one: a pair's members at the pair's value, the singles at
+        theirs."""
+        pairs, singles, values = at
+        y = np.empty(self.n, dtype=np.int32)
+        y[pairs[:, 0]] = x
+        y[pairs[:, 1]] = x
+        y[singles] = values
+        return y
+
+    @functools.cached_property
+    def A_arr(self):
+        """The couplings as an n x n array (the cold move for exchanges reads it)."""
+        return _array(self.A, self.n)
+
+    def start(self, rng):
+        return np.repeat(np.arange(self.q), self.counts)[rng.permutation(self.n)].astype(np.int32)
+
+    def fields_of(self, x):
+        """F[r, k] = f_r(k) + sum_s A_rs table(k, x_s), and the energy."""
+        F = np.ascontiguousarray(self.fields + self.A @ self.table[x])
+        rows = np.arange(self.n)
+        return F, float(self.fields[rows, x].sum() + 0.5 * (F[rows, x] - self.fields[rows, x]).sum())
+
+    def scale(self, x):
+        """The beta scale of a state: one over the mean nonzero |dE| of an exchange, over the pairs at different values
+        or a sample of them (1 where there is none)."""
+        F, _ = self.fields_of(x)
+        n = self.n
+        if self.pairs <= 2_000_000:   # every pair r < s at different values, in the order of (r, s)
+            v = np.argsort(x, kind="stable")   # the variables by value; each pairs with those of the later values
+            ends = np.cumsum(np.bincount(x, minlength=self.q))[x[v]]
+            later = n - ends
+            i = np.repeat(np.arange(n), later)
+            j = np.arange(len(i)) + np.repeat(ends - (np.cumsum(later) - later), later)
+            key = np.sort(np.minimum(v[i], v[j]) * n + np.maximum(v[i], v[j]))
+            r, s = key // n, key % n
+        else:
+            rng = np.random.default_rng(0)
+            r, s = rng.integers(0, n, 2_000_000), rng.integers(0, n, 2_000_000)
+        a, b = x[r], x[s]
+        keep = a != b
+        r, s, a, b = r[keep], s[keep], a[keep], b[keep]
+        A_rs = self.A[r, s] if isinstance(self.A, np.ndarray) else np.asarray(self.A[r, s]).ravel()
+        de = (F[r, b] - F[r, a]) + (F[s, a] - F[s, b]) + A_rs * self.kappa[a, b]
+        de = np.abs(de[de != 0.0])
+        return 1.0 / de.mean() if len(de) else 1.0
+
+    def walk(self, x, rng, sweeps=W):
+        """A walk from x advanced a slice of `sweeps` sweeps (W unless given) at a time, on the kernel chosen for the
+        problem; the slice's lowest state is returned as the value of each variable."""
+        n, q, w = self.n, self.q, sweeps * self.n
+        lay = _swap_layout(self.A, self.counts, x, self.tabu_tenure)
+        val, pos = lay.val, lay.pos
+        F, energy = self.fields_of(x)
+        energy_c = ctypes.c_double(energy)
+
+        def step(b0, b1):
+            first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.empty(2)
+            p_first, p_late = pos.copy(), np.empty(n, dtype=np.int32)
+            seed = int(rng.integers(1, 2**63))   # drawn before the array kernel's noise
+            _swap_kernel(lay, self.table, q, pos, F, w, b0, b1, energy_c,
+                         (ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late), marks, seed, self.lam,
+                         _swap_noise(lay, rng))
+            value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
+            y = np.empty(n, dtype=np.int32)
+            y[p] = val
+            return value, y
+
+        return _Slicer(step, lambda: energy_c.value, w)
+
+    def reanneal(self, S, x, energy, schedule, cold, steps, rng):
+        """The variables S annealed again from their values in x, linear from beta = 0 to the schedule's cold end."""
+        return _anneal_swap(self.A, self.table, self.fields, self.counts, S, x, energy, cold, steps, rng, self.lam,
+                            self.tabu_tenure)
+
+    def steps_for(self, L):
+        # the steps of a re-anneal: in proportion to the pairs of S at different values, read from the state annealed
+        return lambda S, x: max(1, L * _pairs(np.bincount(x[S], minlength=self.q)) // self.pairs)
+
+
+def _swap_layout(A, counts, x, tabu_tenure):
+    """The exchange kernels' layout of a state x (the value of each of n variables, counts[v] of them at value v) on the
+    couplings A: the values by count, the largest last, each a block of positions; val, each position's value; e, the
+    first position of each position's next block; pos, the variables by block of their value; pairs, those at
+    different values; tenure at a value, tabu_tenure times the mean steps between moves of a variable (pairs over the
+    positions of other values); sparse, whether the sparse kernel is faster, and sep, whether the separable draw is
+    (_sep_swap_is_faster); then the sparse kernel's stored entries (with each entry's pair and the pairs), or the
+    couplings A as an array (with the separable draw its span), and for the array kernel rs (rows padded to 64 pairs),
+    P and D, its work array of P entries."""
+    n, q = len(x), len(counts)
+    order, block, sizes, val = _swap_blocks(counts)
+    e = np.repeat(np.cumsum(sizes), sizes).astype(np.int32)
+    pairs = int(np.sum(n - e))
+    d = _count(A) / n
+    lay = types.SimpleNamespace(val=val, e=e, pairs=pairs, sep=_sep_swap_is_faster(d, n, q, len(order), pairs))
+    lay.sparse = not lay.sep and _sparse_swap_is_faster(d, n, q, pairs)
+    if lay.sep:
+        lay.A = _array(A, n)
+        lay.span = _span(lay.A)
+    elif lay.sparse:
+        row, col, data = _entries(A)
+        ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n)))).astype(np.int64)
+        key = np.minimum(row, col).astype(np.int64) * n + np.maximum(row, col)
+        uniq, pid = np.unique(key, return_inverse=True)
+        lay.stored = (ptr, col.astype(np.int32), data, pid.astype(np.int32), len(uniq), (uniq // n).astype(np.int32),
+                      (uniq % n).astype(np.int32))
+    else:
+        lay.A = _array(A, n)
+        lay.rs = np.concatenate(([0], np.cumsum((n - e + 63) // 64 * 64))).astype(np.int64)
+        lay.P = int(lay.rs[-1])
+        lay.D = np.empty(lay.P)
+    lay.tenure = np.zeros(q, dtype=np.int64)
+    lay.tenure[order] = (tabu_tenure * pairs / (n - sizes)).astype(np.int64)
+    lay.pos = np.argsort(block[x], kind="stable").astype(np.int32)
+    return lay
+
+
+def _swap_blocks(counts):
+    """The values held (count > 0) by count, the largest last (stable), each value's block, the blocks' sizes, and
+    each position's value (the positions in blocks by value)."""
+    order = np.argsort(counts, kind="stable")
+    order = order[counts[order] > 0]
+    block = np.empty(len(counts), dtype=np.int64)
+    block[order] = np.arange(len(order))
+    sizes = counts[order]
+    return order, block, sizes, np.repeat(order, sizes).astype(np.int32)
+
+
+def _swap_noise(lay, rng):
+    """The array kernel's Gumbel noise for a call, drawn from rng (None for the other kernels, which draw their own)."""
+    if lay.sparse or lay.sep:
+        return None
+    noise = -np.log(-np.log(rng.random(lay.P)))
+    return np.concatenate((noise, noise)).astype(np.float32)
+
+
+def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy_c, lowest, marks, seed, lam, noise):
+    """One call of the exchange kernel the layout chose (_swap_layout: sparse, separable draw or array): `steps` steps
+    from beta b0 to b1 on the positions pos and fields F, energy_c the energy (updated), lowest the first half's and
+    the second half's lowest (energy, positions) as the kernels take them, noise the array kernel's (_swap_noise)."""
+    n = len(pos)
+    args = (ctypes.byref(energy_c), *lowest, marks, seed, lam, lay.tenure)
+    if lay.sparse:
+        _lib.pfa_anneal_sparse_swap(*lay.stored, table, n, q, lay.val, pos, F, steps, b0, b1, *args)
+    elif lay.sep:
+        _lib.pfa_anneal_swap_sep(lay.A, table, n, q, lay.val, pos, F, steps, b0, b1, *args, 0, lay.span,
+                                 np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
+                                 ctypes.byref(ctypes.c_double(energy_c.value)))
+    else:
+        _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, noise, steps, b0, b1, *args)
+
+
+def _reannealed(anneal, fold, steps_for, energy, x, states, left=None):
+    """For each state, the variables S on which x differs from it annealed again from beta = 0 for steps_for(S, x)
+    steps, the others fixed. The anneal's states fold into x (by the fold's rule, so a state reported a rounding lower
+    is not a gain); when that lowers x they join the pool, until no anneal improves x, or until an anneal would pass
+    `left` steps in all (_fits). Returns the energy, x and the steps spent."""
+    pool = [y for _, y in states if y is not x]
+    spent = 0
+    while pool:
+        S = np.flatnonzero(x != pool.pop())
+        if len(S) == 0 or len(S) == len(x):   # nothing differs, or nothing is shared
+            continue
+        steps = steps_for(S, x)
+        if left is not None and not _fits(spent + steps, left):
+            break
+        spent += steps
+        found = [y for _, y in anneal(S, x, energy, steps)]
+        lower = _fold_into(fold, energy, x, found)
+        if lower < energy:
+            pool.extend(found)
+            energy = lower
+    return energy, x, spent
+
+
+def _pairs(counts):
+    """The pairs of positions with different values."""
+    return (int(np.sum(counts)) ** 2 - int(np.sum(np.asarray(counts, dtype=np.int64) ** 2))) // 2
+
+
+def _sub(M, I, J):
+    return M[np.ix_(I, J)] if isinstance(M, np.ndarray) else M[I][:, J]
+
+
+def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, rng, tabu_lambda, tabu_tenure):
+    """One anneal from beta = 0 of the variables S (not all), starting from x0 (of energy energy0), the others fixed
+    at their values in x0 and folded into the fields. Returns the lowest state of the first half of the steps and
+    that of the second half, as (energy, state) pairs over all the variables."""
+    n, q = len(fields), len(counts)
+    T = np.setdiff1d(np.arange(n), S, assume_unique=True)
+    A_S = _sub(A, S, S)
+    if not isinstance(A_S, np.ndarray):
+        A_S.sort_indices()
+    f = np.ascontiguousarray(fields[S] + _sub(A, S, T) @ table[x0[T]])
+    m = len(S)
+    lay = _swap_layout(A_S, np.bincount(x0[S], minlength=q), x0[S], tabu_tenure)
+    val, pos = lay.val, lay.pos
+    if not lay.sparse:
+        A_S = lay.A
+    x = np.empty(m, dtype=np.int32)
+    x[pos] = val
+    rows = np.arange(m)
+    F = np.ascontiguousarray(f + A_S @ table[x])                 # F[r, k] = f_r(k) + sum_s A_rs table(k, x_s)
+    energy = float(f[rows, x].sum() + 0.5 * (F[rows, x] - f[rows, x]).sum())
+    offset = energy0 - energy                                   # the energy of the fixed variables
+    pos_first, pos_late = pos.copy(), np.empty(m, dtype=np.int32)
+    energy_c = ctypes.c_double(energy)
+    first_c, late_c = ctypes.c_double(energy), ctypes.c_double()
+    lowest = ctypes.byref(first_c), pos_first, ctypes.byref(late_c), pos_late
+    marks = np.empty(2)   # the energy at the half and the second half's lowest at three quarters
+    noise = _swap_noise(lay, rng)   # drawn before the kernel's seed
+    _swap_kernel(lay, table, q, pos, F, num_steps, 0.0, beta_max, energy_c, lowest, marks, int(rng.integers(1, 2**63)),
+                 tabu_lambda, noise)
+    states = []
+    for value, p in ((first_c.value, pos_first), (late_c.value, pos_late)):
+        x = x0.copy()
+        x[S[p]] = val
+        states.append((value + offset, x))
+    return states

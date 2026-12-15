@@ -1,0 +1,303 @@
+"""Part of pfa.anneal (ordering): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+LOP_D = 7               # the kick's size: pairs exchanged (LOP_SWAP 1) or items reinserted (LOP_SWAP 0)
+LOP_SWAP = 1            # 1: the kick exchanges LOP_D drawn pairs (an import: MA-LOP's mutation); 0: LOP_D items reinserted at their best
+LOP_TP = 2.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
+LOP_REACH = 30          # >= 0: don't-look bits, a move clearing those within LOP_REACH positions of its ends
+LOP_POOL_N = 370        # from this many items each lane runs MA-LOP's memetic pool (an import) in place of the walk
+LOP_POP = 25            # the pool: orders held, at least
+LOP_POP_WORK = 320      # and one more for each LOP_POP_WORK x n^2 of the budget's counted work
+LOP_POP_MAX = 400       # at most
+LOP_KIDS = 11           # its children a generation
+LOP_UNIT = 3e7          # counted work (entries of the weight rows read) in the loop's nominal second, about 20 ms
+
+
+def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+        books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    The linear ordering problem: a an n x n integer array; an order of the n items scores the sum of a[i, j] over every
+    pair with i before j (the diagonal is not read), which is maximised. Equivalently, the weight of the pairs against
+    the order (a feedback arc set) is minimised; the search works on that cost.
+    The state is a permutation. The native move is insertion, every position of one item in O(n) by a running sum
+    (Schiavinotto and Stuetzle): the descent takes each item out and puts it back at its best position, in a random order,
+    until a pass gains nothing. The kick exchanges LOP_D drawn pairs of items (LOP_SWAP, MA-LOP's mutation: an import;
+    0: perm.c's destruction and construction, LOP_D items out and put back at their best positions), priced in O(n) a
+    pair, then the descent, accepted at a constant temperature (LOP_TP). With LOP_REACH >= 0 the descent keeps
+    don't-look bits: after a swap kick it looks only near the exchanged positions, and a move wakes the items within
+    LOP_REACH positions of the stretch it crossed. A walk starts from the items put one by one at their best positions, by
+    decreasing a[x, :] - a[:, x] (fresh lanes: a random order), and its descent. Each lane also holds the
+    fold of its order with the run's best: the items whose predecessor differs between the two come out and go back one by
+    one at their best positions, then the descent and the acceptance. Fresh walks open as lanes of the
+    loop when the newest has gone as long without a fall as it took to reach its last one.
+    From LOP_POOL_N items each lane is MA-LOP's memetic algorithm instead (an import): a pool of distinct orders (the
+    walk's start, the rest random orders and the descent), a generation LOP_KIDS children of two members by its
+    order-based crossover, each descended, the pool's size of lowest distinct kept, all but the lowest renewed after 30
+    generations with an unchanged mean; the fold move offers the run's best to the pool, then its generations. The pool
+    holds the budget's counted work over LOP_POP_WORK x n^2 orders, at least LOP_POP and at most LOP_POP_MAX: the budget
+    num_steps, or with cpu_limit > 0 at most cpu_limit seconds at the work rate of the first walk's start.
+    num_steps is the budget in counted work (entries of the weight rows read) over all lanes; cpu_limit > 0 also ends the
+    run after that many seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the
+    slice in which the best score reaches it. Returns (score, order): order the items in sequence, its score recomputed.
+    books, a dict when given, gets "spent", "log" ((work, score) at each fall), "lanes" and "walks" (kicks, folds, folds
+    that lowered their walk, work per walk).
+    """
+    t0 = time.process_time()   # the setup counts against cpu_limit
+    A = np.asarray(a)
+    if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] < 2:
+        raise ValueError("a must be an n x n array with n >= 2")
+    if A.dtype.kind not in "iu" or np.abs(A).max() >= 2**30 or float(np.abs(A).max()) * A.shape[0] ** 2 >= 2**62:
+        raise ValueError("a must hold integers below 2^30 in magnitude whose sums stay below 2^62")
+    _check_budget(num_steps, seed, cpu_limit)
+    n = A.shape[0]
+    A = A.astype(np.int64)
+    np.fill_diagonal(A, 0)
+    D = np.ascontiguousarray((A - A.T).ravel(), dtype=np.int32)
+    AT = np.ascontiguousarray(A.T.ravel(), dtype=np.int32)
+    total = int(A.sum())
+    hs, owns = [], []
+
+    def best(h):
+        bx = np.empty(n, dtype=np.int32); return _lib.pfa_lop_best(h, bx), bx
+
+    pool, size = n >= LOP_POOL_N, []
+
+    def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move (with the pool: its generations)
+        c0 = time.process_time()
+        h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP, LOP_REACH,
+                             LOP_POP if pool else 0, LOP_KIDS)
+        if pool:
+            if not size:   # the pool's size from the budget in counted work, read at the first walk's start
+                w = float(num_steps)
+                if cpu_limit > 0:
+                    w = min(w, cpu_limit * _lib.pfa_lop_work(h) / (time.process_time() - c0))
+                size.append(int(min(LOP_POP_MAX, max(LOP_POP, w / (LOP_POP_WORK * n * n)))))
+            _lib.pfa_lop_pool(h, size[0])
+        return _lane("lop", hs, owns, h, best, _lop_gens if pool else _perm_fold("lop"),
+                     _lib.pfa_lop_take if k == 0 else None)
+
+    log = {}
+    _lib.pfa_perm_deadline(t0 + cpu_limit if pool and cpu_limit > 0 else 0.0)   # the pool's fills and generations stop there
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
+                      target=None if target is None else float(total - int(target)),
+                      books=log, lanes=lane, **_clock(LOP_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_lop_books, ("kicks", "folds", "fold_falls", "work"))
+    finally:
+        _lib.pfa_perm_deadline(0.0)
+        for g in hs:
+            _lib.pfa_lop_free(g)
+    order = np.ascontiguousarray(x, dtype=np.int64)
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the best order is not a permutation of the items")
+    score = int(np.triu(A[np.ix_(order, order)], 1).sum())
+    if total - score != int(e):
+        raise RuntimeError(f"the best order's cost is {total - score}, the search's best {int(e)}")
+    if books is not None:
+        books.update(spent=log["spent"], log=[(w, total - c) for w, c in log["log"]], lanes=log.get("lanes"), walks=walks)
+    return score, order
+
+
+
+OCM_D = 4               # the kick's size: items moved
+OCM_R = 8               # the kick's reach: an item moves at most OCM_R positions
+OCM_BLOCK = 60          # > 1: the kick shuffles a block of this many consecutive items instead (CIMAT's perturbation, an import)
+OCM_TIES = 1            # 1: the move draws among its best positions at random and crosses plateaus (CIMAT's descent, an import); 0: the first best
+OCM_CUT = 45.0          # > 0: a move's scan stops once it is OCM_CUT x the median |c(x, v) - c(v, x)| above its best (CIMAT's limit, an import)
+OCM_WIN = 1000          # > 0: a move scans at most OCM_WIN positions each way
+OCM_DENSE_N = 5000      # up to this many vertices every pair's crossings are held in an n x n table, else read from the lists
+OCM_FOLD_N = 5000       # each lane holds the fold of its order with the run's best as a move up to this many vertices
+OCM_UNIT = 3e7          # counted work (neighbour-list entries read) in the loop's nominal second
+
+
+def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+        books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    One-sided crossing minimisation (PACE 2024): a bipartite graph between n_fixed vertices in a fixed order (their
+    indices) and n_free free vertices; edges an (m, 2) integer array of (fixed, free) pairs (repeats are read once). An
+    order of the free vertices is sought with the fewest crossings: pairs of edges (a, x), (b, v) with x before v and
+    a > b. A linear ordering problem whose cost c(x, v) is read from the two sorted neighbour lists, or held in an
+    n x n table up to OCM_DENSE_N vertices after the reductions.
+    Reductions (imports, PACE solvers'): vertices without edges go last; free vertices with the same
+    neighbours become one vertex of their count's weight (their crossings among themselves fixed). The first walk starts
+    from the barycentre order (ties by median; an import), fresh
+    lanes from the barycentre order with ties at random.
+    The move is insertion: an item's every position by a running sum, each way until a vertex v with c(x, v) = 0 <
+    c(v, x) on that side (some optimal order keeps that pair so), at most OCM_WIN positions, or with OCM_CUT once the change is that many median
+    pair differences above the best found (CIMAT's limit, an import); with OCM_TIES a best position drawn at random
+    among the ties, staying put included, a move at no change queueing nothing. The kick shuffles OCM_BLOCK consecutive
+    items (CIMAT's perturbation, an import; OCM_BLOCK <= 1: OCM_D items moved each at most OCM_R positions), the
+    descent runs from the items whose neighbours changed and from those a move passed over (their pair with it turned),
+    a result kept when not above the current (CIMAT's acceptance, an import); perm.c's fold with the run's best up to OCM_FOLD_N vertices; lanes of the loop.
+    num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU from the call, read at slice ends. Returns (crossings, order): order the free vertices in sequence, its
+    crossings recounted. books, a dict when given, gets "spent", "log" ((work, crossings) at each fall), "lanes" and "walks".
+    """
+    t0 = time.process_time()   # the setup counts against cpu_limit
+    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if n_fixed < 0 or n_free < 0 or (len(E) and (E[:, 0].min() < 0 or E[:, 0].max() >= n_fixed or E[:, 1].min() < 0 or E[:, 1].max() >= n_free)):
+        raise ValueError("edges must be (fixed, free) pairs with fixed in 0 .. n_fixed - 1 and free in 0 .. n_free - 1")
+    _check_budget(num_steps, seed, cpu_limit)
+    E = np.unique(E, axis=0) if len(E) else E
+    o = np.lexsort((E[:, 0], E[:, 1]))
+    fx, fr = E[o, 0], E[o, 1]
+    st = np.zeros(n_free + 1, dtype=np.int64); np.add.at(st, fr + 1, 1); st = np.cumsum(st)
+    st32, adj32 = np.ascontiguousarray(st, dtype=np.int32), np.ascontiguousarray(fx, dtype=np.int32)
+    deg = np.diff(st)
+    keys = {}
+    for v in np.flatnonzero(deg):   # groups of free vertices with the same neighbours
+        keys.setdefault(adj32[st[v]:st[v + 1]].tobytes(), []).append(int(v))
+    groups = list(keys.values())
+    n = len(groups)
+    rep = np.array([g[0] for g in groups], dtype=np.int64)
+    w = np.ascontiguousarray([len(g) for g in groups], dtype=np.int64)
+    inner = sum(len(g) * (len(g) - 1) // 2 * int(deg[g[0]]) * (int(deg[g[0]]) - 1) // 2 for g in groups)
+    sub_st = np.zeros(n + 1, dtype=np.int64); sub_st[1:] = np.cumsum(deg[rep])
+    sub_adj = np.ascontiguousarray(np.concatenate([fx[st[v]:st[v + 1]] for v in rep]) if n else np.zeros(0), dtype=np.int32)
+    sub_st = np.ascontiguousarray(sub_st, dtype=np.int32)
+    hs, owns, log, walks = [], [], {"spent": 0, "log": [], "lanes": None}, None
+    if n >= 2:
+        med = fx[st[rep] + (deg[rep] - 1) // 2].astype(np.float64)
+        cum = np.concatenate([[0], np.cumsum(fx)])
+        bar = (cum[st[rep + 1]] - cum[st[rep]]) / deg[rep]   # the neighbours' mean position (integer sums: exact)
+
+        cx = None
+        if n <= OCM_DENSE_N and int(deg.max()) ** 2 < 2**31:
+            cx = np.empty(n * n, dtype=np.int32)
+            _lib.pfa_ocm_matrix(n, sub_st, sub_adj, cx)
+
+        def best(h):
+            bx = np.empty(n, dtype=np.int32); return _lib.pfa_ocm_best(h, bx), bx
+
+        def lane(k):   # a walk of seed + k * 2^32 from the barycentre order, ties by median (k = 0) or at random
+            r = np.random.default_rng(int(seed) + (int(k) << 32))
+            start = np.lexsort((med, bar)) if k == 0 else np.lexsort((r.random(n), bar))
+            h = _lib.pfa_ocm_new(n, int(n_fixed), sub_st, sub_adj, w, None if cx is None else cx.ctypes.data,
+                                 np.ascontiguousarray(start, dtype=np.int32),
+                                 int(seed) + (int(k) << 32), OCM_D, OCM_R, OCM_BLOCK, OCM_TIES, OCM_CUT, OCM_WIN)
+            return _lane("ocm", hs, owns, h, best, _perm_fold("ocm") if n <= OCM_FOLD_N else None, _lib.pfa_ocm_take if k == 0 else None)
+
+        try:
+            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log, lanes=lane,
+                          **_clock(OCM_UNIT, cpu_limit, t0))
+            walks = _walk_books(hs, _lib.pfa_ocm_books, ("kicks", "folds", "fold_falls", "work"))
+        finally:
+            for g in hs:
+                _lib.pfa_ocm_free(g)
+        seq = [v for i in np.asarray(x) for v in groups[i]]
+    else:
+        e, seq = 0, [v for g in groups for v in g]
+    order = np.array(seq + np.flatnonzero(deg == 0).tolist(), dtype=np.int64)
+    if sorted(order.tolist()) != list(range(n_free)):
+        raise RuntimeError("the best order is not a permutation of the free vertices")
+    crossings = int(_lib.pfa_ocm_count(n_free, int(n_fixed), st32, adj32, np.ascontiguousarray(order, dtype=np.int32)))
+    if crossings != int(e) + inner:
+        raise RuntimeError(f"the best order has {crossings} crossings, the search's best {int(e) + inner}")
+    if books is not None:
+        books.update(spent=log["spent"], log=[(wk, c + inner) for wk, c in log["log"]], lanes=log.get("lanes"), walks=walks)
+    return crossings, order
+
+
+BW_UNIT = 3e7   # the loop's nominal second in bandwidth.c's counted work (adjacency entries read)
+
+
+def _cuthill_mckee(st, adj, deg, root, n):
+    """Cuthill-McKee from root (each component from its least-degree vertex): breadth first, neighbours by degree."""
+    seen = np.zeros(n, dtype=bool)
+    order = []
+    for r in [root] + np.argsort(deg, kind="stable").tolist():
+        if seen[r]:
+            continue
+        seen[r] = True
+        head = len(order); order.append(r)
+        while head < len(order):
+            v = order[head]; head += 1
+            nb = adj[st[v]:st[v + 1]]
+            nb = nb[~seen[nb]]
+            nb = nb[np.argsort(deg[nb], kind="stable")]
+            seen[nb] = True
+            order.extend(nb.tolist())
+    return np.array(order, dtype=np.int32)
+
+
+def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+              target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Graph bandwidth: edges an (m, 2) integer array of vertex pairs (self-loops and repeats dropped), n vertices (default:
+    one past the largest index). A layout gives each vertex a distinct position 0 .. n - 1; its bandwidth, the longest
+    |pos(u) - pos(v)| over the edges, is minimised (a symmetric matrix's bandwidth: a row and column order).
+    Solved as a sequence of decision versions, as pcenter() and maxmin(): at k, the best layout's bandwidth less one,
+    the edges longer than k are violated and bandwidth.c's swap walk lowers their weight, an end of a violated edge
+    swapped into the window its neighbours allow, the weights rising at each step without a fall (cover()'s failure
+    weights); at a layout within k, k falls, the weights kept. Lane 0 starts from reverse Cuthill-McKee from a
+    pseudo-peripheral vertex (scipy), lane k from Cuthill-McKee from a random vertex; lanes and the loop's clock as
+    maxmin(); a walk ends at the bound max over vertices of ceil(degree / 2), which proves its best.
+    num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU from the call, read at slice ends. target: ends the run at the end of the slice in which the bandwidth
+    is at most it.
+    Returns (bandwidth, order): order the vertices by position, the bandwidth recomputed. books, a dict when given, gets
+    "spent", "log" ((work, bandwidth) at each fall), "lanes", "walks" (steps, weight rises, work per walk) and
+    "optimal" (the bound reached).
+    """
+    t0 = time.process_time()
+    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if len(E) and E.min() < 0:
+        raise ValueError("vertices must be non-negative integers")
+    n = int(E.max()) + 1 if n is None and len(E) else int(n or 0)
+    if n < 1 or (len(E) and E.max() >= n):
+        raise ValueError("n must exceed every vertex index")
+    _check_budget(num_steps, seed, cpu_limit)
+    E = E[E[:, 0] != E[:, 1]]
+    E = np.unique(np.sort(E, axis=1), axis=0) if len(E) else E.reshape(0, 2)
+    m = len(E)
+    if m == 0:
+        return 0, np.arange(n, dtype=np.int64)
+    eu, ev = np.ascontiguousarray(E[:, 0], dtype=np.int32), np.ascontiguousarray(E[:, 1], dtype=np.int32)
+    ends = np.concatenate([eu, ev]); other = np.concatenate([ev, eu]); ids = np.concatenate([np.arange(m)] * 2)
+    o = np.argsort(ends, kind="stable")
+    adj, eid = np.ascontiguousarray(other[o], dtype=np.int32), np.ascontiguousarray(ids[o], dtype=np.int32)
+    deg = np.bincount(ends, minlength=n)
+    st = np.ascontiguousarray(np.concatenate([[0], np.cumsum(deg)]), dtype=np.int32)
+    lb = int((deg.max() + 1) // 2)
+    stop = lb if target is None else max(lb, int(target))
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import reverse_cuthill_mckee
+    rcm = np.ascontiguousarray(reverse_cuthill_mckee(csr_matrix((np.ones(2 * m), adj, st), shape=(n, n)), symmetric_mode=True),
+                               dtype=np.int32)
+    hs, walks = [], []
+
+    def lane(k):
+        g = np.random.default_rng([int(seed), int(k)])
+        order = rcm if k == 0 else _cuthill_mckee(st, adj, deg, int(g.integers(n)), n)
+        h = _lib.pfa_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)))
+        hs.append(h); walks.append(h)
+        pos = np.empty(n, dtype=np.int32)
+        told = [0]
+
+        def go(e, x, rng, left):
+            b = int(_lib.pfa_bw_slice(h, max(1, int(left)), stop))
+            c = int(_lib.pfa_bw_work(h)); work = c - told[0]; told[0] = c
+            if b < e:
+                _lib.pfa_bw_best(h, pos)
+                return b, np.argsort(pos).astype(np.int64), max(1, work)
+            return e, x, max(1, work)
+
+        return [_Move(go, cut=True, own=lambda: int(_lib.pfa_bw_best(h, pos)))]
+
+    out = {}
+    try:
+        e, order = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(stop), books=out, lanes=lane,
+                          **_clock(BW_UNIT, cpu_limit, t0))
+        wb = []
+        for h in walks:
+            a = np.zeros(3, dtype=np.int64); _lib.pfa_bw_books(h, a); wb.append(dict(steps=int(a[0]), rises=int(a[1]), work=int(a[2])))
+    finally:
+        for h in hs:
+            _lib.pfa_bw_free(h)
+    if sorted(order.tolist()) != list(range(n)):
+        raise RuntimeError("the best order is not a permutation of the vertices")
+    pos = np.empty(n, dtype=np.int64); pos[order] = np.arange(n)
+    b = int(np.abs(pos[E[:, 0]] - pos[E[:, 1]]).max())
+    if b != int(e):
+        raise RuntimeError(f"the best layout's bandwidth is {b}, the search's {int(e)}")
+    if books is not None:
+        books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"), walks=wb, optimal=b <= lb)
+    return b, order

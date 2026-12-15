@@ -1,0 +1,1638 @@
+"""Part of pfa.anneal (graphs): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+COLOUR_HALF = 1         # 1: the restart's length halved, min(E/16, V^2/64) (colour_loop.c); 0: min(E/8, V^2/32)
+
+
+def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 42,
+           vertices: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
+    """
+    Graph colouring with k colours: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to
+    one more than the largest index); the number of edges whose ends share a colour minimised, zero being a legal
+    colouring. Kernel: TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
+    Gondran's duet, two parents crossed by Galinier and Hao's partition crossover, two elites, the restart's length read
+    from the children's descents; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
+    with its smallest colour class emptied, its vertices put where they conflict least, and searched (COLOUR_ELIM).
+    Two duets race: one crosses by the largest classes, the other by random classes (Moalic and Gondran's random-class
+    form). The first runs to its stall, then the second, which leaves the race if, after patience generations, its best
+    is not a tenth below the first's at as many generations; then each run to a stall goes to the duet in the race with
+    the lower best (ties to the one with fewer generations). num_steps is the budget in kernel iterations, no
+    generation or fresh start made whose searches could pass it; cpu_limit > 0 also ends the run after that many
+    seconds of process CPU from the call, read after each generation; a legal colouring returns early. Returns
+    (conflicts, colours), colours one per vertex in 0 .. k - 1.
+    """
+    _check_cpu(cpu_limit)
+    t0 = time.process_time()
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
+        raise ValueError("edges must be E x 2 non-negative vertex indices")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()) or k < 1:
+        raise ValueError("vertices must exceed every index and k must be positive")
+    e = _edges(edges)
+    deg = np.bincount(e.ravel(), minlength=V)
+    off = np.zeros(V + 1, dtype=np.int64)
+    off[1:] = np.cumsum(deg)
+    order = np.argsort(np.concatenate((e[:, 0], e[:, 1])), kind="stable")
+    nbr = np.concatenate((e[:, 1], e[:, 0]))[order]
+    off, nbr, k = off.astype(np.int32), nbr.astype(np.int32), int(k)
+    _lib.pfa_colour_half(COLOUR_HALF); _lib.pfa_colour_elim(COLOUR_ELIM)
+    rng, count, duets = np.random.default_rng(seed), np.zeros(3), []
+    for crossover in (0, 1):
+        d = dict(best=np.empty(V, dtype=np.int32), pool=np.empty(4 * V, dtype=np.int32), fit=np.empty(4, dtype=np.int64),
+                 state=np.zeros(7, dtype=np.uint64), stalls=0, trace=[], out=False)
+        d["c"] = _lib.pfa_colour_start(V, k, off, nbr, int(rng.integers(1, 2**63)), d["pool"], d["fit"], d["state"], d["best"])
+        d["state"][6] = crossover
+        duets.append(d)
+
+    def generation(d, o):   # two children of the duet's parents, searched; work in kernel iterations
+        def go(conflicts, _, rng):
+            before = count[0]
+            d["trace"].append(_lib.pfa_colour_gen(V, k, off, nbr, d["pool"], d["fit"], d["state"], int(conflicts), d["best"], count))
+            return d["trace"][-1], None, count[0] - before
+        def behind():   # the second duet's first run, after patience generations: not a tenth below the first's best at
+            g = len(d["trace"])   # as many generations
+            if d is duets[1] and d["stalls"] == 0 and g >= patience and d["trace"][-1] > 0.9 * o["trace"][min(g, len(o["trace"])) - 1]:
+                d["out"] = True
+            return d["out"]
+        return _Move(go, stalled=lambda: bool(d["state"][5]) or behind())
+
+    # a stall (parents nearly identical, patience without a lower best, or the second duet out of the race) ends the
+    # loop; then the elite swap and kick. After the first runs, the next run goes to the duet in the race with the lower
+    # best, ties to the one with fewer generations.
+    spent, patience = 0, _lib.pfa_colour_patience()
+    while True:
+        i = min((j for j in (0, 1) if not duets[j]["out"]),
+                key=lambda j: (duets[j]["stalls"] > 0, duets[j]["c"] if duets[j]["stalls"] else 0, len(duets[j]["trace"])))
+        d, books = duets[i], {}
+        d["c"], _ = _drive((d["c"], None, spent), [generation(d, duets[1 - i])], num_steps, None, target=0, patience=patience,
+                           giveup=1, books=books, end=_end(cpu_limit, t0))
+        spent, d["stalls"] = books["spent"], d["stalls"] + 1
+        # the fresh start's searches (the eliminated elite's, the kick's) take at most L iterations each: made only if
+        # they fit in what is left
+        if books["why"] != 3 or d["c"] <= 0 or spent >= num_steps or _end(cpu_limit, t0)() or \
+                not _fits((1 + (COLOUR_ELIM > 0 and k > 1)) * int(d["state"][3]), num_steps - spent):
+            w = min(duets, key=lambda d: d["c"])
+            return int(w["c"]), w["best"]
+        before = count[0]
+        d["c"] = _lib.pfa_colour_fresh(V, k, off, nbr, d["pool"], d["fit"], d["state"], int(d["c"]), d["best"], count)
+        spent += count[0] - before
+
+
+COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
+COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce) and searches only the kernel; 0: no presolve
+COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
+COVER_POOL = 8          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: one run
+COVER_POOL_MIN = 2000   # the lower gate: the tree only on a graph searched of at least this many vertices
+COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted work per vertex of the graph searched
+COVER_POOL_SHARE = 0.25 # the upper gate: the tree only when its 2L - 1 openings fit this share of the budget
+COVER_POOL_LEAF = 65536 # the fit: L grows (doubling, up to COVER_POOL_MAX) while each leaf keeps this much counted work
+COVER_POOL_MAX = 32     # per vertex of the graph searched; 0: L is COVER_POOL
+WCOVER_POOL = 2         # with vertex weights, L before the fit (the fit doubles it as above)
+COVER_DENSE = 32        # without weights, a graph searched of mean degree above this runs the exchange alone, one run (no tree,
+                        # no ARW, no region move); 0: never
+
+
+def _cover_tree_step(V, E):
+    """One exchange step's work as pfa_cover_step_work counts it, with the cover taken as all V vertices: the upper
+    gate's step, from V and E alone so the gate opens nothing. It is never below the step at the greedy cover, so the
+    gate never refuses a call the measured step would admit."""
+    deg = (2 * E + V - 1) // V   # the mean degree, rounded up, as cover.c
+    return 4 * V + 576 + 244 * deg
+
+
+def _wcover(V, eu, ev, weights, num_steps, seed, target, books, until=0.0):
+    """cover() with vertex weights: the weighted presolve (pfa_wmis_reduce: neighbourhood removal, folds of degree 1 and 2,
+    simplicial vertices with weight transfer, and domination) when COVER_PRESOLVE, then _search on the kernel with its
+    weights. until > 0: the process CPU at which the search ends. Returns (weight, cover)."""
+    vw = np.ascontiguousarray(weights, dtype=np.int64)
+    if vw.shape != (V,) or (vw <= 0).any():
+        raise ValueError("weights must give one positive int per vertex")
+    if not COVER_PRESOLVE:
+        _, x = _search(V, len(eu), num_steps, True, until)(V, eu, ev, num_steps, seed, int(target), books, vw=vw)
+        return int(vw[x != 0].sum()), x
+    counts = np.zeros(9, dtype=np.int64)
+    run = _lib.pfa_wmis_reduce(V, len(eu), eu, ev, vw, counts)
+    try:
+        k, ke = int(counts[0]), int(counts[1])
+        ku, kv, kw, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.empty(k, dtype=np.int64), np.zeros(k, dtype=np.int32)
+        _lib.pfa_wmis_kernel(run, ku, kv, kw)
+        if books is not None:
+            books["presolve"] = (k, ke, int(counts[2]), int(counts[3]), int(counts[6]), int(counts[7]), int(counts[8]))
+        if ke > 0:
+            _, kx = _search(k, ke, num_steps, True, until)(k, ku, kv, num_steps, seed, 0, books, vw=kw)
+        x = np.empty(V, dtype=np.int32)
+        _lib.pfa_wmis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
+    finally:
+        _lib.pfa_wmis_close(run)
+    return int(vw[x != 0].sum()), x
+
+
+def _search(V, E, num_steps, weighted=False, until=0.0):
+    """cover()'s search for a graph of V vertices and E edges: without weights, on a graph of mean degree 2E / V above
+    COVER_DENSE, the exchange alone in one run (_cover, alone); else the tree (_cover_pool) when COVER_POOL > 0 and both
+    gates pass, else the single run (_cover). Lower gate: V >= COVER_POOL_MIN. Upper gate: the tree's 2L - 1 openings, at
+    COVER_POOL_OPEN a vertex each, at most COVER_POOL_SHARE of the budget, num_steps x _cover_tree_step. All are read
+    before any opening. until > 0, a process CPU deadline: the single run (or the exchange alone), ended there."""
+    if not weighted and COVER_DENSE and 2 * E > COVER_DENSE * V:
+        return functools.partial(_cover, alone=True, until=until)
+    if COVER_POOL > 0 and V >= COVER_POOL_MIN and not until and \
+            (2 * COVER_POOL - 1) * COVER_POOL_OPEN * V <= COVER_POOL_SHARE * int(num_steps) * _cover_tree_step(V, E):
+        return _cover_pool
+    return functools.partial(_cover, until=until) if until else _cover
+
+
+def _rising(u, v):
+    """Whether every row has u < v and the rows strictly rise in (u, v) order: an edge list already without self-loops,
+    oriented, sorted and unique."""
+    return bool((u < v).all()) and bool(((u[1:] > u[:-1]) | ((u[1:] == u[:-1]) & (v[1:] > v[:-1]))).all())
+
+
+def _edges(edges):
+    """A graph's edges as cover() and colour() read them: self-loops dropped, each edge once as (min, max), in
+    lexicographic order, of the input's dtype, as np.unique(np.sort(e, axis=1), axis=0). An integer list already in that
+    form is returned as is; its first 1,024 rows are checked first, so other lists go straight to the unique."""
+    u, v = edges[:, 0], edges[:, 1]
+    if np.issubdtype(edges.dtype, np.integer) and _rising(u[:1024], v[:1024]) and _rising(u, v):
+        return edges
+    return np.unique(np.sort(edges[u != v], axis=1), axis=0)
+
+
+def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
+          target: int = 0, books: dict | None = None, weights: np.ndarray | None = None,
+          cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
+    """
+    Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
+    than the largest index); the smallest set of vertices touching every edge is sought. With COVER_PRESOLVE the graph
+    is first reduced exactly (pfa_mis_reduce: degrees 0, 1 and 2 with folding, domination and the unconfined rule, to a
+    fixed point); the kernel is searched and its cover lifted back. A kernel with no edges is
+    solved by the reductions alone.
+    Three moves share the budget under one loop, from the greedy cover, each taking the others' better cover: the
+    two-stage exchange with edge weights at zero temperature (fixed set size, one vertex dropped whenever every edge is
+    covered); Andrade, Resende and Werneck's iterated local search on the complement; and the Konig region
+    move on an independent set of its own: a region of 2^k vertices grown by breadth-first search around a
+    vertex of least slack, admitting only vertices that keep it bipartite, re-solved exactly by maximum matching
+    (Konig's theorem) with the rest fixed, never to a smaller set. On a graph searched of mean degree above COVER_DENSE
+    the exchange runs alone, in one run (NuMVC's search as its code runs it).
+    With COVER_POOL = L (a power of two), between the gates of _search, the search is a tree instead (_cover_pool): L
+    short runs merged in pairs up a binary tree by an exact crossover (pfa_combine), the moves run again from each child.
+    num_steps scales the budget: the run ends when its counted work reaches num_steps times one exchange step's at the
+    greedy cover, no move's step or hand-over past it (common.c's cap). cpu_limit > 0 also ends the run after that many
+    seconds of process CPU from the call, read after each sixteenth of a slice; the tree, whose runs are sized in
+    work, is then not used. A cover of size target or smaller returns early.
+    books, a dict when given, gets the loop's books (as
+    _drive's), "region" (cover_region.c's 128 statistics) and, on the reduced path, "presolve": (kernel vertices, kernel
+    edges, cover size settled outside the kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
+    vertex.
+    weights, when given (one positive int per vertex): the lightest cover is sought (its complement a maximum weight
+    independent set), by _wcover: the weighted presolve, then the same loop and tree with the weighted exchange and the
+    weighted region move (re-solved by a minimum cut) as the moves and the crossover by minimum cut; returns (weight, cover).
+    """
+    _check_cpu(cpu_limit)
+    until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
+        raise ValueError("edges must be E x 2 non-negative vertex indices")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()):
+        raise ValueError("vertices must exceed every index")
+    e = _edges(edges)
+    eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+    if weights is not None:
+        return _wcover(V, eu, ev, weights, num_steps, seed, target, books, until)
+    if COVER_PRESOLVE:
+        counts = np.zeros(11, dtype=np.int64)
+        run = _lib.pfa_mis_reduce(V, len(eu), eu, ev, counts)
+        try:
+            k, ke = int(counts[0]), int(counts[1])
+            ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
+            _lib.pfa_mis_kernel(run, ku, kv)
+            settled = V - int(counts[2]) - int(counts[3]) - k   # the cover: these and the kernel's cover
+            if books is not None:
+                books["presolve"] = (k, ke, settled)
+            if ke > 0:
+                _, kx = _search(k, ke, num_steps, until=until)(k, ku, kv, num_steps, seed,
+                                                                    max(int(target) - settled, 0) if target > 0 else 0, books)
+            x = np.empty(V, dtype=np.int32)
+            _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
+            return int(x.sum()), x
+        finally:
+            _lib.pfa_mis_close(run)
+    return _search(V, len(eu), num_steps, until=until)(V, eu, ev, num_steps, seed, target, books)
+
+
+CLIQUE_WORK = 64        # the reductions' greedy growth: this many adjacency entries read per adjacency entry
+CLIQUE_DENSE = 16_000_000   # a kernel whose complement has at most this many edges is searched with the complement's covers
+CLIQUE_WALK = 2         # 2: the walk beside the complement's cover moves in one loop on kernels within CLIQUE_DENSE, the
+                        # walk alone above; 1: the walk alone on every kernel; 0: cover() alone within CLIQUE_DENSE
+
+
+def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int = 10_000_000, seed: int = 42,
+           vertices: int | None = None, books: dict | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
+    """
+    Maximum (weight) clique: edges is E x 2 (0-based; vertices defaults to one more than the largest index); weights,
+    when given, one positive int per vertex, else every vertex weighs 1. The reductions (pfa_clique_reduce) grow greedy
+    cliques and peel every vertex whose weight plus its kept neighbours' cannot exceed the best clique's; the kept
+    vertices (the kernel) hold every heavier clique. An empty kernel proves the greedy clique optimal. Otherwise a clique
+    of the kernel is an independent set of its complement. When the complement has at most CLIQUE_DENSE edges, one loop
+    (_cover's, weighted when weights are given) runs the complement's cover moves beside the clique walk (clique.c: adds,
+    swaps and drops on the clique, read from the neighbours of its members) for num_steps; above, the walk alone runs
+    (_clique_walk). The best replaces the greedy clique when heavier. cpu_limit > 0 also ends the run after that many
+    seconds of process CPU from the call, read after each sixteenth of a slice. books, a dict when given,
+    gets cover()'s books and "clique": (vertices, kernel vertices, the greedy clique's weight). Returns (weight, clique),
+    clique one 0/1 per vertex.
+    """
+    _check_cpu(cpu_limit)
+    until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
+        raise ValueError("edges must be E x 2 non-negative vertex indices")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()):
+        raise ValueError("vertices must exceed every index")
+    w = np.ones(V, dtype=np.int64) if weights is None else np.ascontiguousarray(weights, dtype=np.int64)
+    if w.shape != (V,) or (w <= 0).any():
+        raise ValueError("weights must give one positive int per vertex")
+    e = _edges(edges)
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
+    keep, best, size = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(1, dtype=np.int32)
+    g = np.random.default_rng(seed)
+    L = int(_lib.pfa_clique_reduce(V, off, adj, w, int(g.integers(1, 2**63)), CLIQUE_WORK * len(adj), keep, best, size))
+    x = np.zeros(V, dtype=np.int32)
+    x[best[:size[0]]] = 1
+    K = np.flatnonzero(keep)
+    k = len(K)
+    if books is not None:
+        books["clique"] = (V, k, L)
+    if k == 0:
+        return L, x
+    pos = np.full(V, -1, dtype=np.int64)
+    pos[K] = np.arange(k)
+    pu, pv = pos[e[:, 0]], pos[e[:, 1]]
+    inner = (pu >= 0) & (pv >= 0)
+    pu, pv, wk = pu[inner], pv[inner], w[K]
+    if CLIQUE_WALK == 1 or k * (k - 1) // 2 - len(pu) > CLIQUE_DENSE:
+        koff, kadj = _clique_csr(k, pu, pv)
+        c = _clique_walk(k, koff, kadj, wk, num_steps, int(g.integers(1, 2**63)), books, until)
+        indep = c == 0
+    else:
+        A = np.zeros((k, k), dtype=bool)
+        A[pu, pv] = True
+        A |= A.T
+        np.fill_diagonal(A, True)
+        cu, cv = np.nonzero(np.triu(~A, 1))
+        del A
+        if len(cu) == 0:   # the kernel is a clique
+            indep = np.ones(k, dtype=bool)
+        elif CLIQUE_WALK == 2:   # the walk beside the complement's cover moves, in one loop
+            cu, cv = cu.astype(np.int32), cv.astype(np.int32)
+            koff, kadj = _clique_csr(k, pu, pv)
+            run = _lib.pfa_cwalk_open(k, koff, kadj, wk, int(g.integers(1, 2**63)))
+            try:
+                _, c = _cover(k, cu, cv, num_steps, seed, 0, books, vw=None if weights is None else wk,
+                              extra=[_cwalk_move(run)], until=until)
+            finally:
+                _lib.pfa_cwalk_close(run)
+            indep = np.asarray(c) == 0
+        else:
+            _, c = cover(np.stack([cu, cv], 1), num_steps=num_steps, seed=seed, vertices=k,
+                         weights=None if weights is None else wk, books=books,
+                         cpu_limit=max(1e-9, until - time.process_time()) if until else 0.0)
+            indep = np.asarray(c) == 0
+    if int(wk[indep].sum()) > L:
+        x[:] = 0
+        x[K[indep]] = 1
+        L = int(wk[indep].sum())
+    return L, x
+
+
+KPLEX_STARTS = 32     # greedy k-plexes grown for the reductions' bound, from the vertices of highest core number
+KPLEX_UNIT = 1.2e9    # counted work (adjacency entries and members read) in the loop's nominal second, about one CPU second
+
+
+def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
+          cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Maximum k-plex: the largest vertex set in which every member is adjacent to all but at most k - 1 other members
+    (k = 1: a maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the largest index).
+    The reductions grow greedy k-plexes from the KPLEX_STARTS vertices of highest core number (size L; past cpu_limit no
+    further start) and peel every vertex of degree below L + 1 - k, which lies in no larger k-plex; on the kernel left, clique()'s walk with the
+    missing counts priced in (kplex.c: adds, swaps and drops, a vertex addable when it misses at most k - 1 members and
+    meets every member already missing k - 1) runs under the loop, fresh walks as lanes, until num_steps
+    of counted work, cpu_limit seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
+    checked to be a k-plex. books gets "kplex" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
+    """
+    t0 = time.process_time()   # the setup counts against cpu_limit
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
+        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
+    if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 1:
+        raise ValueError("k must be an integer >= 1")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()):
+        raise ValueError("vertices must exceed every index")
+    _check_budget(num_steps, seed, cpu_limit)
+    e = _edges(edges)
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
+    g = np.random.default_rng(seed)
+    keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
+    L = int(_lib.pfa_kp_reduce(V, int(k), off, adj, KPLEX_STARTS, int(g.integers(1, 2**63)), t0 + cpu_limit if cpu_limit > 0 else 0.0,
+                               keep, best))
+    x = np.zeros(V, dtype=np.int32)
+    x[best[:L]] = 1
+    K = np.flatnonzero(keep)
+    nk = len(K)
+    if books is not None:
+        books["kplex"] = (V, nk, L)
+    if nk > L:
+        pos = np.full(V, -1, dtype=np.int64)
+        pos[K] = np.arange(nk)
+        pu, pv = pos[e[:, 0]], pos[e[:, 1]]
+        inner = (pu >= 0) & (pv >= 0)
+        koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
+        hs, owns = [], []
+
+        def kbest(h):
+            bx = np.empty(nk, dtype=np.int32)
+            _lib.pfa_kp_best(h, bx)
+            return -int(bx.sum()), bx
+
+        def lane(i):   # a walk of its own seed
+            h = _lib.pfa_kp_open(nk, int(k), koff, kadj, int(g.integers(1, 2**63)))
+            return _lane("kp", hs, owns, h, kbest)
+
+        log = {}
+        try:
+            eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
+                            lanes=lane, **_clock(KPLEX_UNIT, cpu_limit, t0))
+        finally:
+            for h in hs:
+                _lib.pfa_kp_close(h)
+        if xb is not None and -int(eb) > L:
+            x[:] = 0
+            x[K[np.asarray(xb) != 0]] = 1
+            L = int(x.sum())
+        if books is not None:
+            books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+    m = np.flatnonzero(x)   # the check: every member misses at most k - 1 others
+    inS = x.astype(bool)
+    deg_in = np.array([int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m], dtype=np.int64)
+    if len(m) != L or (len(m) - 1 - deg_in > k - 1).any():
+        raise RuntimeError("the best set is not a k-plex")
+    return L, x
+
+
+KDC_STARTS = 32       # greedy sets grown for the reductions' bound, from the vertices peeled last
+KDC_UNIT = 1.2e9      # counted work (adjacency entries and members read) in the loop's nominal second
+
+
+def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
+        cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Maximum k-defective clique: the largest vertex set missing at most k of the edges among its members (k = 0: a
+    maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the largest index). The reductions
+    take the best of kDC's degeneracy and ego-degeneracy sets and greedy sets grown from the KDC_STARTS vertices peeled
+    last (size L) and peel every vertex of degree below L - k, which lies in no larger set; on the kernel left,
+    clique()'s walk with the missing edges priced (kdc.c: a vertex addable while the total stays within k, swaps priced
+    by the misses they leave, drops, each new best peeling the walk's graph again) runs under the loop, fresh walks as
+    lanes, until num_steps of counted work, cpu_limit seconds of process CPU, or the kernel's size.
+    Returns (size, x), x one 0/1 per vertex, checked to miss at most k edges. books gets "kdc" (vertices, kernel
+    vertices, the greedy size), "spent", "log", "lanes".
+    """
+    t0 = time.process_time()   # the setup counts against cpu_limit
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
+        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
+    if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 0:
+        raise ValueError("k must be an integer >= 0")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()):
+        raise ValueError("vertices must exceed every index")
+    _check_budget(num_steps, seed, cpu_limit)
+    e = _edges(edges)
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
+    g = np.random.default_rng(seed)
+    keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
+    kb = np.full(V + 2, int(k), dtype=np.int64)   # the missing edges allowed at each size
+    L = int(_lib.pfa_kd_reduce(V, kb, off, adj, KDC_STARTS, int(g.integers(1, 2**63)), keep, best))
+    x = np.zeros(V, dtype=np.int32)
+    x[best[:L]] = 1
+    K = np.flatnonzero(keep)
+    nk = len(K)
+    if books is not None:
+        books["kdc"] = (V, nk, L)
+    if nk > L:
+        pos = np.full(V, -1, dtype=np.int64)
+        pos[K] = np.arange(nk)
+        pu, pv = pos[e[:, 0]], pos[e[:, 1]]
+        inner = (pu >= 0) & (pv >= 0)
+        koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
+        hs, owns = [], []
+
+        def kbest(h):
+            bx = np.empty(nk, dtype=np.int32)
+            _lib.pfa_kd_best(h, bx)
+            return -int(bx.sum()), bx
+
+        def lane(i):   # a walk of its own seed
+            h = _lib.pfa_kd_open(nk, kb, koff, kadj, int(g.integers(1, 2**63)))
+            _lib.pfa_kd_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0)
+            return _lane("kd", hs, owns, h, kbest)
+
+        log = {}
+        try:
+            eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
+                            lanes=lane, **_clock(KDC_UNIT, cpu_limit, t0))
+        finally:
+            for h in hs:
+                _lib.pfa_kd_close(h)
+        if xb is not None and -int(eb) > L:
+            x[:] = 0
+            x[K[np.asarray(xb) != 0]] = 1
+            L = int(x.sum())
+        if books is not None:
+            books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+    m = np.flatnonzero(x)   # the check: at most k edges missing among the members
+    inS = x.astype(bool)
+    inner_edges = sum(int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m) // 2
+    if len(m) != L or len(m) * (len(m) - 1) // 2 - inner_edges > k:
+        raise RuntimeError("the best set misses more than k edges")
+    return L, x
+
+
+def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
+            cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Maximum gamma-quasi-clique: the largest vertex set with at least gamma s (s - 1) / 2 edges among its s members
+    (0 < gamma <= 1; gamma 1: a maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the
+    largest index). The missing edges allowed at size s, s (s - 1) / 2 - ceil(gamma s (s - 1) / 2), drive kdc()'s
+    machinery (kdc.c): its reductions (degeneracy, ego-degeneracy and greedy sets, size L; a vertex too poor in
+    neighbours for any set above L peeled) and its walk with the missing edges priced, each move read against the
+    budget at the size it leaves, under the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit
+    seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex, checked against gamma.
+    books gets "qclique" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
+    """
+    t0 = time.process_time()   # the setup counts against cpu_limit
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
+        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
+    if not 0.0 < float(gamma) <= 1.0:
+        raise ValueError("gamma must lie in (0, 1]")
+    V = int(edges.max()) + 1 if vertices is None else int(vertices)
+    if V <= int(edges.max()):
+        raise ValueError("vertices must exceed every index")
+    _check_budget(num_steps, seed, cpu_limit)
+    e = _edges(edges)
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
+    pairs = np.arange(V + 2, dtype=np.int64) * np.arange(-1, V + 1, dtype=np.int64) // 2
+    kb = pairs - np.ceil(float(gamma) * pairs - 1e-9).astype(np.int64)   # missing edges allowed at each size
+    g = np.random.default_rng(seed)
+    keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
+    L = int(_lib.pfa_kd_reduce(V, kb, off, adj, KDC_STARTS, int(g.integers(1, 2**63)), keep, best))
+    x = np.zeros(V, dtype=np.int32)
+    x[best[:L]] = 1
+    K = np.flatnonzero(keep)
+    nk = len(K)
+    if books is not None:
+        books["qclique"] = (V, nk, L)
+    if nk > L:
+        pos = np.full(V, -1, dtype=np.int64)
+        pos[K] = np.arange(nk)
+        pu, pv = pos[e[:, 0]], pos[e[:, 1]]
+        inner = (pu >= 0) & (pv >= 0)
+        koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
+        kk = np.ascontiguousarray(kb[:nk + 2])
+        hs, owns = [], []
+
+        def kbest(h):
+            bx = np.empty(nk, dtype=np.int32)
+            _lib.pfa_kd_best(h, bx)
+            return -int(bx.sum()), bx
+
+        def lane(i):   # a walk of its own seed
+            h = _lib.pfa_kd_open(nk, kk, koff, kadj, int(g.integers(1, 2**63)))
+            _lib.pfa_kd_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0)
+            return _lane("kd", hs, owns, h, kbest)
+
+        log = {}
+        try:
+            eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
+                            lanes=lane, **_clock(KDC_UNIT, cpu_limit, t0))
+        finally:
+            for h in hs:
+                _lib.pfa_kd_close(h)
+        if xb is not None and -int(eb) > L:
+            x[:] = 0
+            x[K[np.asarray(xb) != 0]] = 1
+            L = int(x.sum())
+        if books is not None:
+            books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+    m = np.flatnonzero(x)   # the check: at most kb[L] edges missing among the members
+    inS = x.astype(bool)
+    inner_edges = sum(int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m) // 2
+    if len(m) != L or len(m) * (len(m) - 1) // 2 - inner_edges > kb[L]:
+        raise RuntimeError("the best set is below gamma")
+    return L, x
+
+
+CDS_UNIT = 2e8   # counted work (adjacency entries read) in the loop's nominal second
+
+
+def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int | None = None, num_steps: int = 10**14,
+        seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
+    """
+    Minimum (weighted) connected dominating set: the lightest vertex set D with every vertex in D or next to a member
+    and the members' subgraph connected. edges is E x 2 (0-based; vertices defaults to one more than the largest
+    index), the graph connected; weights one positive weight per vertex (default 1: the fewest vertices). The graph's
+    cut vertices lie in every such set and stay in; cds.c's walk keeps D connected at every step (a member leaves only
+    when no cut vertex of D, a vertex enters only next to D), undominated vertices weighted by failure, D held lighter
+    than the record (the decision form), swaps (a neighbour of D in first, then members out priced with it in, by
+    weighted gain and loss per unit of weight), restarts from the best; under the loop, fresh walks as lanes, until
+    num_steps of counted work, cpu_limit seconds of process CPU from the call (read inside the walks' slices), or the
+    cut vertices' weight. Returns (weight, x), x one 0/1 per vertex, checked connected and dominating. books gets "cds"
+    (vertices, cut vertices, the greedy weight), "spent", "log", "lanes".
+    """
+    t0 = time.process_time()
+    edges = np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1] != 2 or (edges < 0).any() or edges.dtype.kind not in "iu":
+        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
+    V = (int(edges.max()) + 1 if len(edges) else 1) if vertices is None else int(vertices)
+    if V < 1 or (len(edges) and V <= int(edges.max())):
+        raise ValueError("vertices must exceed every index")
+    w = np.ones(V) if weights is None else np.ascontiguousarray(weights, dtype=np.float64)
+    if w.shape != (V,) or not (np.isfinite(w) & (w > 0)).all():
+        raise ValueError("weights must be one finite positive weight per vertex")
+    _check_budget(num_steps, seed, cpu_limit)
+    e = _edges(edges) if len(edges) else edges.astype(np.int64).reshape(0, 2)
+    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
+    fix = np.zeros(V, dtype=np.int32)
+    if _lib.pfa_cds_cuts(V, off, adj, fix) != V:
+        raise ValueError("the graph must be connected")
+    g = np.random.default_rng(seed)
+    hs, owns = [], []
+
+    def cbest(h):
+        bx = np.empty(V, dtype=np.int32)
+        _lib.pfa_cds_best(h, bx)
+        return float(w[bx != 0].sum()), bx
+
+    def lane(i):   # a walk of its own seed
+        h = _lib.pfa_cds_open(V, off, adj, w, fix, int(g.integers(1, 2**63)), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        return _lane("cds", hs, owns, h, cbest)
+
+    log = {}
+    try:
+        first = lane(0)
+        e0, x0 = cbest(hs[0])
+        if books is not None:
+            books["cds"] = (V, int(fix.sum()), e0)
+        eb, xb = _drive((e0, x0, 0), first, int(num_steps), None, target=float(w[fix != 0].sum()) * (1 + 1e-12),
+                        books=log, lanes=lane, **_clock(CDS_UNIT, cpu_limit, t0))
+    finally:
+        for h in hs:
+            _lib.pfa_cds_close(h)
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+    x = np.asarray(xb, dtype=np.int32)
+    m = np.flatnonzero(x)   # the check: every vertex dominated, the members' subgraph connected
+    dom_ = x.copy()
+    np.add.at(dom_, e[:, 0], x[e[:, 1]])
+    np.add.at(dom_, e[:, 1], x[e[:, 0]])
+    inner = (x[e[:, 0]] != 0) & (x[e[:, 1]] != 0)
+    sub = np.zeros(len(m), dtype=np.int32)
+    pos = np.full(V, -1, dtype=np.int64)
+    pos[m] = np.arange(len(m))
+    so, sa = _clique_csr(len(m), pos[e[inner, 0]], pos[e[inner, 1]])
+    if not len(m) or (dom_ == 0).any() or _lib.pfa_cds_cuts(len(m), so, sa, sub) != len(m):
+        raise RuntimeError("the best set is not a connected dominating set")
+    return float(w[m].sum()), x
+
+
+def _clique_csr(V, u, v):
+    """Both directions of the edges (u[i], v[i]) as CSR over V vertices: (offsets, neighbours). Each list is sorted when
+    the edges rise (u < v, in lexicographic order, as _edges gives them)."""
+    off, adj = np.empty(V + 1, dtype=np.int64), np.empty(2 * len(u), dtype=np.int32)
+    _lib.pfa_clique_csr(V, len(u), np.ascontiguousarray(u, dtype=np.int32), np.ascontiguousarray(v, dtype=np.int32), off, adj)
+    return off, adj
+
+
+def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0):
+    """The clique walk (pfa_cwalk_*) on a kernel of k vertices under the loop, for num_steps times the kernel's mean
+    degree plus one in counted work, or to the process CPU until (> 0). Returns the best clique as the complement's
+    cover (0 on the clique)."""
+    run = _lib.pfa_cwalk_open(k, off, adj, w, seed)
+    first = np.empty(k, dtype=np.int32)
+    _lib.pfa_cwalk_best(run, first)
+    budget = min(int(num_steps) * (len(adj) // k + 1), 2**62)
+    _report(per=len(adj) // k + 1)
+    try:
+        _, x = _drive((int(w[first != 0].sum()), first, _lib.pfa_cwalk_counted(run)), [_cwalk_move(run)],
+                      budget, None, unit=COVER_UNIT, books=books, end=_ends(until),
+                      piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
+    finally:
+        _lib.pfa_cwalk_close(run)
+    return np.asarray(x, dtype=np.int32)
+
+
+def _cwalk_move(run):
+    """The clique walk `run` as a move of the loop over the complement's covers."""
+    best = np.empty(_lib.pfa_cwalk_size(run), dtype=np.int32)
+
+    def step(size, x, rng, left):
+        w0 = _lib.pfa_cwalk_counted(run)
+        b = _lib.pfa_cwalk_slice(run, int(left))
+        work = _lib.pfa_cwalk_counted(run) - w0
+        if b < size:
+            _lib.pfa_cwalk_best(run, best)
+            return int(b), best.copy(), work
+        return size, x, work
+
+    def taken(size, x, rng):
+        w0 = _lib.pfa_cwalk_counted(run)
+        t = _lib.pfa_cwalk_take(run, np.ascontiguousarray(x, dtype=np.int32))
+        return t, _lib.pfa_cwalk_counted(run) - w0
+    return _Move(step, take=taken, cut=True)
+
+
+WCOVER_ALT = 1      # the weighted region's sides: 1, I and the rest (a vertex outside I enters with its neighbours in I);
+                    # 0, any two-colouring grown by breadth-first search
+WCOVER_RKMIN, WCOVER_RKMAX = 1, 4   # the weighted region's scales 2^k, k uniform in [RKMIN, RKMAX]
+WCOVER_KICK = 1     # 1: with the queue, when it empties, the last kick undone if it lost weight and a vertex outside I forced in
+WCOVER_LEAD = 16    # the weighted exchange runs first, for 1 / LEAD of a run's budget; the region move the rest
+WCOVER_QUEUE = 1    # 1: the weighted region's roots first from the neighbours of vertices a gain changed; 0: random roots
+COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S taken, the bipartite rest solved exactly, kept
+                             # when larger) only when the odd cycle transversal X holds at most this share of the searched graph
+
+
+def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=(), alone=False, until=0.0):
+    """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order. start,
+    when given, is a cover (one 0/1 per vertex) used as the loop's first state in place of the greedy cover, taken by
+    every move at its first slice; budget, when given, is the loop's budget in counted work in place of num_steps times
+    one exchange step's. vw, when given, the vertex weights: _wsearch's run instead. extra: further moves of the loop on
+    the same covers (clique()'s walk). alone: the exchange is the loop's only move (with extra's). until > 0: the process
+    CPU at which the loop ends, read after each sixteenth of a slice. Returns (size, cover)."""
+    if vw is not None:
+        return _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra, until)
+    E = len(eu)
+    greedy = np.empty(V, dtype=np.int32)
+    _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
+    inc, w = greedy.copy(), np.ones(E, dtype=np.uint64)
+    best, low, arw_best, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
+    g = np.random.default_rng(seed)
+    kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
+    run = _lib.pfa_cover_open(V, E, eu, ev, inc, w, int(target), kseed, best, low)
+    if budget is None:   # num_steps exchange steps
+        _report(per=_lib.pfa_cover_step_work(run))
+    budget = min(int(num_steps) * _lib.pfa_cover_step_work(run), 2**62) if budget is None else int(budget)
+
+    def kernel(counted, slice_, take, best_of):   # a resumable kernel, cut into the slices the loop gives it
+        def step(size, x, rng, left):
+            w0 = counted()
+            b = slice_(int(left))
+            work = counted() - w0
+            return (b, best_of(), work) if b < size else (size, x, work)
+
+        def taken(size, x, rng):
+            w0 = counted()
+            t = take(x)
+            return t, counted() - w0
+        return _Move(step, take=taken, cut=True)
+
+    moves = [kernel(lambda: _lib.pfa_cover_counted(run), lambda left: _lib.pfa_cover_slice(run, 1 << 62, left, st),   # the two-stage exchange
+                    lambda x: _lib.pfa_cover_take(run, x), best.copy)]
+    arw = region = None
+    try:
+        if not alone:
+            arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
+
+            def arw_best_of():
+                _lib.pfa_arw_best(arw, arw_best)
+                return arw_best.copy()
+            moves.append(kernel(lambda: _lib.pfa_arw_counted(arw), lambda left: _lib.pfa_arw_slice(arw, left),   # the local search on the complement
+                                lambda x: _lib.pfa_arw_take(arw, x), arw_best_of))
+            region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
+                                          COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
+            phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))   # the structure gate; its work is in the region's clock
+            region_best = np.empty(V, dtype=np.int32)
+
+            def region_best_of():
+                _lib.pfa_region_best(region, region_best)
+                return region_best.copy()
+            moves.append(kernel(lambda: _lib.pfa_region_counted(region), lambda left: _lib.pfa_region_slice(region, left),   # region steps
+                                lambda x: _lib.pfa_region_take(region, x), region_best_of))
+        first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
+        # the loop's clock: the moves' counted memory traffic, the openings included
+        spent = _lib.pfa_cover_counted(run) + (0 if alone else _lib.pfa_arw_counted(arw) + _lib.pfa_region_counted(region))
+        moves += list(extra)
+        size, x = _drive((int(first.sum()), first, spent), moves, budget, None, target=int(target) if target > 0 else None,
+                         unit=COVER_UNIT, books=books, end=_ends(until),
+                         piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
+        if books is not None and region is not None:
+            stats = np.zeros(128)
+            _lib.pfa_region_stats(region, stats)
+            books["region"] = stats
+            books["phase"] = dict(x=phase_x, share=phase_x / V, live=not _lib.pfa_region_phase_dead(region))
+    finally:
+        _lib.pfa_cover_close(run)
+        if arw is not None:
+            _lib.pfa_arw_close(arw)
+        if region is not None:
+            _lib.pfa_region_close(region)
+    return int(size), np.asarray(x, dtype=np.int32)
+
+
+def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=(), until=0.0):
+    """_cover with vertex weights vw: from the weighted greedy cover or start, the weighted exchange for 1 / WCOVER_LEAD
+    of the budget, then the loop over the weighted region move (wcover.c) from the exchange's best; the size is the
+    cover's weight. From the greedy cover (no start) and with no extra moves, the region move's queue first holds every
+    vertex in random order (a first descent before the first kick). until > 0, a process CPU deadline: the exchange ends
+    at 1 / WCOVER_LEAD of the time left at its start, the loop at until. Returns (weight, cover)."""
+    E = len(eu)
+    if start is None:
+        first = np.empty(V, dtype=np.int32)
+        _lib.pfa_wcover_greedy(V, E, eu, ev, vw, first)
+    else:
+        first = np.ascontiguousarray(start, dtype=np.int32)
+    inc, w, best, st = first.copy(), np.ones(E, dtype=np.uint64), np.empty(V, dtype=np.int32), np.zeros(10)
+    g = np.random.default_rng(seed)
+    run = _lib.pfa_wcover_open(V, E, eu, ev, vw, inc, w, int(target), int(g.integers(1, 2**63)), best)
+    try:
+        if budget is None:   # num_steps exchange steps
+            _report(per=_lib.pfa_wcover_step_work(run))
+        budget = min(int(num_steps) * _lib.pfa_wcover_step_work(run), 2**62) if budget is None else int(budget)
+        if until:   # in sixteenths of a nominal second, to its share of the time left
+            lead, w0 = time.process_time() + (until - time.process_time()) / WCOVER_LEAD, _lib.pfa_wcover_counted(run)
+            while _lib.pfa_wcover_counted(run) - w0 < budget // WCOVER_LEAD and time.process_time() < lead and not st[8]:
+                rest = budget // WCOVER_LEAD - (_lib.pfa_wcover_counted(run) - w0)
+                _lib.pfa_wcover_slice(run, 1 << 62, int(min(_piece(COVER_UNIT, until - time.process_time()), rest)), st)
+        else:
+            _lib.pfa_wcover_slice(run, 1 << 62, budget // WCOVER_LEAD, st)
+        spent = int(_lib.pfa_wcover_counted(run))
+    finally:
+        _lib.pfa_wcover_close(run)
+    rbest = np.empty(V, dtype=np.int32)
+    queue = int(WCOVER_QUEUE) * (2 if start is None and not extra else 1)
+    region = _lib.pfa_wregion_open(V, E, eu, ev, vw, best, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
+                                   int(WCOVER_ALT), queue, int(WCOVER_KICK))
+
+    def step(size, x, rng, left):
+        w0 = _lib.pfa_wregion_counted(region)
+        b = _lib.pfa_wregion_slice(region, int(left))
+        work = _lib.pfa_wregion_counted(region) - w0
+        if b >= size:
+            return size, x, work
+        _lib.pfa_wregion_best(region, rbest)
+        return int(b), rbest.copy(), work
+
+    def taken(size, x, rng):
+        w0 = _lib.pfa_wregion_counted(region)
+        t = _lib.pfa_wregion_take(region, x)
+        return t, _lib.pfa_wregion_counted(region) - w0
+    try:
+        size, x = _drive((int(vw[best != 0].sum()), best, spent + _lib.pfa_wregion_counted(region)),
+                         [_Move(step, take=taken, cut=True)] + list(extra), budget, None,
+                         target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books, end=_ends(until),
+                         piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
+    finally:
+        _lib.pfa_wregion_close(region)
+    return int(size), np.asarray(x, dtype=np.int32)
+
+
+def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None):
+    """cover()'s search as a tree of exact merges (COVER_POOL = L, a power of two, at least 2; WCOVER_POOL with
+    weights), called between _search's gates. The fit: L doubles, up to COVER_POOL_MAX, while each leaf would keep
+    COVER_POOL_LEAF counted work per vertex. The budget B is _cover's (num_steps times one exchange step's work at the
+    greedy cover). Leaves: L runs of _cover from the greedy cover, seeds drawn in turn, B / 2L counted work each.
+    Then d = log2 L levels: members paired in order (1-2, 3-4, ...), each pair crossed by pfa_combine (the parents'
+    common vertices plus a maximum independent set of their symmetric difference, never larger than either parent)
+    and _cover run from the child for (B / 2d) / (the level's merges); the runs' bests form the next level, up to the root. The best is then merged with each of the 2L - 2 members below the root, in tree order, by _cover_back.
+    All runs' and crossovers' work, and the opening of the run that measures B, is counted in "spent" but not deducted
+    from the runs' budgets; greedy covers and pfa_combine_open are counted nowhere, so the tree spends somewhat more than
+    B. A cover of size target or smaller returns at once. books, when given, gets "pool" (L, B, the leaves' sizes, per
+    merge the parents' sizes, the child's, the run's best and the level, and the size after the
+    back sweep as "back") and "spent". Returns the best cover seen."""
+    E = len(eu)
+    P = int(COVER_POOL if vw is None else WCOVER_POOL)
+    assert P >= 2 and P & (P - 1) == 0, "COVER_POOL, WCOVER_POOL: a power of two, 2 or more"
+    g = np.random.default_rng(seed)
+    greedy, w = np.empty(V, dtype=np.int32), np.ones(E, dtype=np.uint64)
+    best0, low0 = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
+    if vw is None:
+        _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
+        run = _lib.pfa_cover_open(V, E, eu, ev, greedy.copy(), w, 0, 1, best0, low0)   # one exchange step's work, as _cover reads it
+        try:
+            budget = int(num_steps) * _lib.pfa_cover_step_work(run)
+            spent = int(_lib.pfa_cover_counted(run))
+        finally:
+            _lib.pfa_cover_close(run)
+    else:
+        _lib.pfa_wcover_greedy(V, E, eu, ev, vw, greedy)
+        run = _lib.pfa_wcover_open(V, E, eu, ev, vw, greedy.copy(), w, 0, 1, best0)
+        try:
+            budget = int(num_steps) * _lib.pfa_wcover_step_work(run)
+            spent = int(_lib.pfa_wcover_counted(run))
+        finally:
+            _lib.pfa_wcover_close(run)
+    while COVER_POOL_MAX and 2 * P <= COVER_POOL_MAX and budget // (4 * P) >= COVER_POOL_LEAF * V:   # the fit
+        P *= 2
+    d = P.bit_length() - 1
+    log, best, kept = [], [None], []
+
+    def one(start, b):
+        bk = {}
+        size, x = _cover(V, eu, ev, num_steps, int(g.integers(1, 2**63)), target, bk, start=start, budget=b, vw=vw)
+        if best[0] is None or size < best[0][0]:
+            best[0] = (size, x)
+        kept.append(np.asarray(x, dtype=np.uint8))
+        return size, x, int(bk["spent"])
+
+    def reached():
+        return target > 0 and best[0][0] <= target
+    level = []
+    for _ in range(P):
+        size, x, s = one(greedy.copy(), budget // (2 * P))
+        spent += s
+        level.append((size, x))
+        if reached():
+            break
+    seeded = [m[0] for m in level]
+    if vw is None:
+        comb, combine, counted, close = _lib.pfa_combine_open(V, E, eu, ev), _lib.pfa_combine, _lib.pfa_combine_counted, _lib.pfa_combine_close
+    else:
+        comb, combine, counted, close = _lib.pfa_wcombine_open(V, E, eu, ev), \
+            (lambda h, a, b, c: _lib.pfa_wcombine(h, a, b, vw, c)), _lib.pfa_wcombine_counted, _lib.pfa_wcombine_close
+    try:
+        child, j = np.empty(V, dtype=np.int32), 0
+        while len(level) > 1 and len(level) % 2 == 0 and not reached():
+            j += 1
+            b_run = budget // (2 * d) // (len(level) // 2)
+            nxt = []
+            for i in range(0, len(level), 2):
+                a, b = level[i], level[i + 1]
+                w0 = counted(comb)
+                csize = int(combine(comb, a[1], b[1], child))
+                spent += int(counted(comb) - w0)
+                size, x, s = one(child.copy(), b_run)
+                spent += s
+                nxt.append((size, x))
+                log.append((a[0], b[0], csize, size, j))
+                if reached():
+                    break
+            level = nxt
+        back = None
+        if len(kept) == 2 * P - 1 and not reached():
+            bsize, bx, back, work = _cover_back(comb, best[0], kept[:2 * P - 2], combine, counted)
+            spent += work
+            best[0] = (bsize, bx)
+    finally:
+        close(comb)
+    size, x = best[0]
+    if books is not None:
+        books["pool"] = dict(P=P, budget=budget, seeded=seeded, steps=log)
+        if back is not None:
+            books["pool"]["back"] = back
+        books["spent"] = spent
+    return int(size), np.asarray(x, dtype=np.int32)
+
+
+def _cover_back(comb, best, members, combine=_lib.pfa_combine, counted=_lib.pfa_combine_counted):
+    """The back sweep: best = (size, cover) merged by pfa_combine (comb, opened on the same graph) with each member cover
+    in turn, each child taken as the new best (it is never larger); combine and counted, pfa_combine's or the weighted
+    ones. Returns (size, cover, [the size after the sweep], the merges' counted work)."""
+    size, x = int(best[0]), np.array(best[1], dtype=np.int32)
+    child = np.empty_like(x)
+    w0 = counted(comb)
+    for m in members:
+        s = int(combine(comb, x, np.ascontiguousarray(m, dtype=np.int32), child))
+        assert s <= size, "the back sweep: a child larger than the best"
+        size, x, child = s, child, x
+    return size, x, [size], int(counted(comb) - w0)
+
+
+DOM_UNIT = 10**8        # the loop's nominal second, in dom.c's counted work
+DOM_PRESOLVE = 3 * 10**9   # the presolve's tests and their marks stop at this much of presolve.c's work (not in num_steps)
+DOM_PRESOLVE_CPU = 0.25  # with cpu_limit, they also stop at this share of it
+
+
+def _dom_twins(n, ri, cj):
+    """The twin rule on the closed neighbourhoods (ri, cj: unique pairs ascending by (row, column)). A class T of
+    vertices with one open neighbourhood N (|N| >= 1) and |T| >= |N|: some optimal set meets N (a set missing N holds T,
+    and N in place of T is no larger), so T's rows are replaced by one row N. Classes are applied only when no member
+    lies in an applied class's N, so the swaps never undo one another. Returns (rows, ri, cj) of the reduced cover."""
+    o = ri != cj
+    ro, co = ri[o], cj[o]
+    deg = np.bincount(ro, minlength=n)
+    off = np.zeros(n + 1, dtype=np.int64); off[1:] = np.cumsum(deg)
+    at = lambda u: np.repeat(off[u] - np.cumsum(deg[u]) + deg[u], deg[u]) + np.arange(deg[u].sum())   # u's neighbours in co
+    v = np.flatnonzero(deg > 0)
+    if len(v) == 0:
+        return n, ri, cj
+    g = np.random.default_rng(0x7D0)
+    h1, h2 = (np.add.reduceat(g.integers(0, 2**63, n, dtype=np.uint64)[co], off[v]) for _ in range(2))
+    s = np.lexsort((h2, h1, deg[v]))
+    v, h1, h2 = v[s], h1[s], h2[s]
+    new = np.ones(len(v), dtype=bool)
+    new[1:] = (h1[1:] != h1[:-1]) | (h2[1:] != h2[:-1]) | (deg[v[1:]] != deg[v[:-1]])
+    run = np.cumsum(new) - 1
+    rep = v[np.flatnonzero(new)][run]   # each vertex's first in its run
+    k = deg[v]
+    same = np.ones(len(v), dtype=bool)   # a run's first is its own rep; the later ones are compared with it
+    d = np.flatnonzero(~new)
+    same[d] = np.bincount(np.repeat(np.arange(len(d)), k[d]), weights=co[at(v[d])] != co[at(rep[d])], minlength=len(d)) == 0
+    run = np.where(same, run, -1)   # a hash collision: not a twin
+    size = np.bincount(run[run >= 0], minlength=run.max() + 1)
+    cand = (run >= 0) & (size[np.maximum(run, 0)] >= k) & (k >= 1)
+    if not cand.any():
+        return n, ri, cj
+    inN = np.zeros(n, dtype=bool); inN[co[at(rep[cand & new])]] = True
+    bad = np.bincount(run[cand], weights=inN[v[cand]], minlength=len(size)) > 0
+    cand &= ~bad[np.maximum(run, 0)]
+    if not cand.any():
+        return n, ri, cj
+    tw = np.zeros(n, dtype=bool); tw[v[cand]] = True
+    keep = ~tw[ri]
+    rows = np.flatnonzero(~tw)
+    rmap = -np.ones(n, dtype=np.int64); rmap[rows] = np.arange(len(rows))
+    r = rep[cand & new]   # one row per applied class: its N
+    cr = np.repeat(len(rows) + np.arange(len(r)), deg[r])
+    return len(rows) + len(r), np.concatenate([rmap[ri[keep]], cr]), np.concatenate([cj[keep], co[at(r)]])
+
+
+def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None):
+    """dom()'s search on a unit set-cover kernel of km rows and kn columns (entries (kri, kcj)): one walk of dom.c
+    (setcover_swap.c's exchange with a best per connected part) in slices of the loop, under budget in dom.c's counted
+    work and cpu_limit from t0; target ends the run at a cover of that size or less. log gets _drive's books. Returns
+    (the best cover, one int per column; the walk's books)."""
+    kri32, kcj32 = np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
+    h = _lib.pfa_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+    seen = {}
+
+    def best(h):   # the walk's best, copied out only when its size has fallen since the last copy (it only falls)
+        b = _lib.pfa_dom_best(h, None)
+        if seen.get("b") != b:
+            bx = np.empty(kn, dtype=np.int32); _lib.pfa_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p)); seen.update(b=b, bx=bx)
+        return b, seen["bx"]
+
+    try:
+        _, bx = _drive((np.inf, None, 0), _lane("dom", [], [], h, best), int(budget), None, target=target, books=log,
+                       **_clock(DOM_UNIT, cpu_limit, t0))
+        if bx is None:   # the clock ran out before a slice: the walk's greedy start
+            _, bx = best(h)
+        walks = _walk_books([h], _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "work", "pdrops", "rests"))
+    finally:
+        _lib.pfa_dom_free(h)
+    return bx, walks
+
+
+def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float = 0.0,
+        books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Minimum dominating set: edges an (m, 2) integer array of undirected edges over vertices 0 .. vertices - 1 (default
+    the largest named plus one; loops and repeats are read once). Seeks the fewest vertices such that every vertex is
+    one of them or adjacent to one.
+    Read as unit set cover (a row and a column per vertex, the row its closed neighbourhood); the rows of open twins
+    replaced by one row of their neighbourhood where the twins are at least as many (_dom_twins), then reduced by
+    setcover()'s exact presolve (DOM_PRESOLVE; with cpu_limit, within DOM_PRESOLVE_CPU of it, and none when that share
+    is spent before it). The kernel is searched by
+    setcover()'s exchange (setcover_swap.c: Root's joint pair move and row weights, an import) as one walk in slices of
+    the loop (dom.c). The walk keeps its best per connected part of the kernel and takes the decision form per part (when
+    a step lowers a part's record, a column of that part leaves; at a cover of every row, any column); a part left short
+    by a step whose removal lies in another part goes back to its columns when the walk entered it (Root's per-component
+    revert, an import), so one part at a time is short and moves that cover a part again at its count are kept. num_steps
+    is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU from the call,
+    read in the presolve, the greedy and the walk's slices. Returns
+    (size, x), x one 0/1 per vertex, checked dominating.
+    books, a dict when given, gets the kernel's size ("kernel": rows, columns, entries), "spent", "log" and "walks".
+    """
+    t0 = time.process_time()   # the setup counts against cpu_limit
+    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if len(E) and E.min() < 0:
+        raise ValueError("vertex ids start at 0")
+    n = (int(E.max()) + 1 if len(E) else 0) if vertices is None else int(vertices)
+    if len(E) and n <= int(E.max()):
+        raise ValueError("vertices must cover every id")
+    _check_budget(num_steps, seed, cpu_limit)
+    if n == 0:
+        return 0, np.zeros(0, dtype=np.int32)
+    E = E[E[:, 0] != E[:, 1]]
+    pairs = np.sort(np.concatenate([E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0], np.arange(n, dtype=np.int64) * (n + 1)]))
+    pairs = pairs[np.concatenate(([True], pairs[1:] != pairs[:-1]))]   # repeats dropped
+    ri, cj = pairs // n, pairs % n
+    tm, tri, tcj = _dom_twins(n, ri, cj)
+    end = t0 + DOM_PRESOLVE_CPU * cpu_limit if cpu_limit > 0 else 0.0
+    if end and time.process_time() >= end:   # the presolve's share of cpu_limit spent before it: no presolve
+        km, kn, kri, kcj, cols, fixed, folds = tm, n, tri, tcj, np.arange(n), np.zeros(n, dtype=bool), np.zeros((0, 3), dtype=np.int64)
+    else:
+        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(tm, n, np.ones(n, dtype=np.int64), tri, tcj, cap=DOM_PRESOLVE,
+                                                                  cpu_end=end)
+    x, log, walks = fixed.copy(), {"spent": 0, "log": []}, None
+    if km > 0:
+        bx, walks = _dom_walk(km, kn, kri, kcj, seed, int(num_steps), cpu_limit, t0, log)
+        x[cols[np.asarray(bx).astype(bool)]] = True
+    x = _setcover_unfold(x, folds)
+    cnt = np.bincount(ri[x[cj]], minlength=n)   # each vertex's dominators
+    if (cnt == 0).any():
+        raise RuntimeError("the best set leaves a vertex undominated")
+    if books is not None:
+        books.update(kernel=(km, kn, len(kri)), spent=log["spent"], log=log["log"], walks=walks)
+    return int(x.sum()), x.astype(np.int32)
+
+
+STEINER_UNIT = 1e8             # the loop's nominal second in counted work (about a second)
+STEINER_SIGMA = 0.5            # the kick's noise: each weight times 1 + U(0, s), s uniform in [0, STEINER_SIGMA] per kick
+STEINER_LOCAL = 0.75           # the share of local kicks (1 to 3 key paths replaced by the shortest path avoiding them, then a descent
+                               # reading only candidates near the changes: don't-look bits); the rest are the noise kick
+STEINER_MOVES = 7              # the moves on: 1 key-path exchange, 2 key-vertex elimination, 4 Steiner-node insertion
+STEINER_FOLD = 1               # k > 0: lane k is the fold (two members of an elite of the walks' bests, joined, descended); 0: none
+STEINER_ELITE = 8              # the fold's elite: distinct vertex sets, the lowest kept
+STEINER_PROBE = 64             # the presolve's long-edge test: vertices settled per edge (0: no test)
+STEINER_ROUNDS = 4             # the presolve's rounds of degree tests and the long-edge test
+STEINER_PRESOLVE = 0.5         # with cpu_limit, the presolve stops at this share of it (the graph as reduced then kept)
+STEINER_REGION = 0.1           # with prizes, the share of region kicks (a ball of the best re-solved by its own walk)
+STEINER_BALL = 256             # the region kick's ball: vertices
+STEINER_RWORK = 1000           # the region kick's walk: counted work per edge of its sub-graph
+STEINER_BUILD = 32             # with prizes, the trees lane 0's walk builds before its first kick (TM under noise, descended)
+STEINER_POLISH = 1 / 16        # with prizes, the polish of the best and the elite (descent and hub pass): its work in
+                               # all, a share of a nominal second or of num_steps if less
+STEINER_PLATEAU = 3            # with prizes, the plateau walk from the polished best: its work, in nominal seconds or
+                               # a share of num_steps if less (about a second of CPU)
+STEINER_RESERVE = 1 / 16       # with prizes and cpu_limit: the loop ends early by the CPU the plateau walk's work takes
+                               # (measured by a probe once this share of the limit is left), at most this share
+STEINER_PROBE_SHARE = 64       # the probe's work: the plateau walk's divided by this
+STEINER_STALL = 0.5            # the loop ends early only once the run's best has stood this share of the CPU it took
+                               # to reach it
+STEINER_FIX_TRIES = 16         # with prizes, the most prized vertices tried as in every optimal tree by eccentricity
+STEINER_DA_PROBE = 1 / 16      # with prizes and a fixed vertex, the walk giving the dual ascent's upper bound: its work,
+                               # a share of a nominal second or of num_steps if less
+STEINER_DA_WORK = 1            # the dual ascent's arcs read at most, in nominal seconds
+STEINER_DA_ROUNDS = 4          # rounds of the walk, the ascent and the presolve while the ascent takes something out
+STEINER_UNION_K = 16           # with prizes, where the ascent takes nothing out: the short walks of a union round
+STEINER_UNION_WALK = 0.2       # their work each, in nominal seconds
+STEINER_UNION_SOLVE = 4        # the union's solve: its work, in nominal seconds
+STEINER_UNION_SPARSE = 16      # the union rounds only where the graph has at most this many edges per vertex
+STEINER_UNION_TREE = 1 / 6     # and the bounding walk's tree at most this share of its vertices
+
+
+def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+            target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    The Steiner tree problem in graphs: n vertices; edges an m x 2 array of vertex pairs, weights m non-negative
+    integers below 2^40; terminals the vertices to join. Finds a tree of edges joining every terminal of least total
+    weight. Loops are dropped and of parallel edges the lightest is kept.
+    Presolve: non-terminals of degree 0 or 1 deleted, of degree 2 replaced by one edge, and an edge deleted when a path
+    no longer than it joins its ends (a bounded Dijkstra), in rounds (STEINER_ROUNDS, STEINER_PROBE).
+    The state is the set of Steiner nodes; the tree is the minimum spanning tree of the subgraph the terminals and
+    they induce, non-terminal leaves pruned. A walk descends by key-path exchange, key-vertex elimination and
+    Steiner-node insertion until none gains, then kicks from its best: a local kick (STEINER_LOCAL of them: 1 to 3
+    key paths replaced by the shortest paths avoiding them, then a descent that reads only candidates near a change,
+    the tours' don't-look bits), else a descent under weights with noise and again under the true weights. Its first
+    state is Mehlhorn's distance-network tree. On a large tree (a rebuild above about a millisecond of work) a key-path
+    exchange updates the tree in place, the spanning tree rebuilt once a pass, and key-vertex elimination joins the
+    parts smallest first, each from the smallest joined set (not the whole part above). The fold (lane STEINER_FOLD)
+    joins two members of an elite of the walks' bests: the union of their vertex sets, its tree, the descent.
+    It runs under the one loop in lanes: a fresh walk (own seed, noise on its first state) opens when the newest has
+    gone as long without a fall as it took to reach its last one, while the table has room.
+    num_steps: the budget in counted work (heap operations, edges scanned) over all lanes; a run is a function of the
+    seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU from the call, read at
+    slice ends and inside the walks' slices, which end early by the longest gap between two reads in a slice so far (a
+    step in progress cut, as at a slice's end; the run then ends); the presolve stops at STEINER_PRESOLVE of it, and the
+    first slice runs however little is left (a tree at least).
+    target: an integer ends the run at the end of the slice in which the best reaches it.
+    Returns (cost, chosen): chosen the indices of the tree's edges in `edges`, ascending; the tree and its cost are
+    checked. books, a dict when given, gets "presolve" (n, m after it), "spent", "log", "lanes" and "walks".
+    """
+    t0 = time.process_time()
+    E = np.asarray(edges)
+    W = np.asarray(weights)
+    if not isinstance(n, (int, np.integer)) or isinstance(n, bool) or n < 1 or n >= 2**31:
+        raise ValueError("n must be a positive integer")
+    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
+        raise ValueError("edges must be an m x 2 integer array of vertices in 0 .. n - 1")
+    if W.shape != (len(E),) or W.dtype.kind not in "iu" or (len(W) and (W.min() < 0 or W.max() >= 2**40)):
+        raise ValueError("weights must be m non-negative integers below 2^40")
+    T = np.unique(np.asarray(terminals))
+    if T.dtype.kind not in "iu" or (len(T) and (T.min() < 0 or T.max() >= n)):
+        raise ValueError("terminals must be vertices in 0 .. n - 1")
+    _check_budget(num_steps, seed, cpu_limit)
+    if len(T) <= 1:
+        return 0, np.zeros(0, dtype=np.int64)
+    u0, v0, kept = _simple_edges(E, W)
+    m = len(kept)
+    term = np.zeros(n, dtype=np.uint8); term[T] = 1
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    _, lab = connected_components(coo_matrix((np.ones(m), (u0[kept], v0[kept])), shape=(n, n)), directed=False)
+    if len(np.unique(lab[T])) > 1:
+        raise ValueError("the terminals are not all joined in the graph")
+    vmap, ru, rv = np.zeros(n, dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32)
+    rw, coff, cids, mm = np.zeros(max(m, 1), dtype=np.int64), np.zeros(m + 1, dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32), ctypes.c_int()
+    nn = _lib.pfa_steiner_reduce(n, m, np.ascontiguousarray(u0[kept], dtype=np.int32), np.ascontiguousarray(v0[kept], dtype=np.int32),
+                                 np.ascontiguousarray(W[kept], dtype=np.int64), term, int(STEINER_PROBE), int(STEINER_ROUNDS),
+                                 _steiner_presolve_end(cpu_limit, t0), vmap, ru, rv, rw, coff, cids, ctypes.byref(mm))
+    mm = mm.value
+    ru, rv, rw = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].astype(np.float64)
+    rterm = np.zeros(nn, dtype=np.uint8); rterm[vmap[T]] = 1
+    new = lambda s: _lib.pfa_steiner_new(nn, mm, ru, rv, rw, rterm, s, float(STEINER_SIGMA))
+    e, out, _, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0)
+    chosen = np.sort(kept[_spans(coff, cids, out)])
+    cost = int(W[chosen].astype(np.int64).sum())
+    if cost != int(round(e)):
+        raise RuntimeError(f"the best tree costs {cost}, the search's best {e}")
+    # a tree joining every terminal: edges one fewer than its vertices, one component
+    deg = np.bincount(E[chosen].ravel().astype(np.int64), minlength=n)
+    vs = np.flatnonzero(deg)
+    if len(chosen) != len(vs) - 1 or not deg[T].all():
+        raise RuntimeError("the best edge set is not a tree over the terminals")
+    if not _one_tree(E[chosen], vs):
+        raise RuntimeError("the best edge set is not connected")
+    if books is not None:
+        books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks)
+    return cost, chosen.astype(np.int64)
+
+
+def _spans(off, ids, rows):   # ids[off[r]:off[r + 1]] for each r of rows, concatenated in order
+    lo, ln = off[rows], off[rows + 1] - off[rows]
+    return ids[np.repeat(lo - np.cumsum(ln) + ln, ln) + np.arange(int(ln.sum()))]
+
+
+def _steiner_presolve_end(cpu_limit, t0):   # the presolve's deadline: STEINER_PRESOLVE of the limit (0: none)
+    return t0 + STEINER_PRESOLVE * cpu_limit if cpu_limit > 0 else 0.0
+
+
+def _simple_edges(E, W):
+    """Both ends of each edge (smaller first) and the input index of each simple edge: loops dropped, of parallel
+    edges the lightest."""
+    u0, v0 = np.minimum(E[:, 0], E[:, 1]).astype(np.int64), np.maximum(E[:, 0], E[:, 1]).astype(np.int64)
+    order = np.lexsort((W, v0, u0))
+    order = order[u0[order] != v0[order]]
+    first = np.ones(len(order), dtype=bool)
+    first[1:] = (u0[order][1:] != u0[order][:-1]) | (v0[order][1:] != v0[order][:-1])
+    return u0, v0, order[first]
+
+
+def _one_tree(Ec, vs):   # the edges Ec over the vertices vs (sorted) form one component
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    loc = np.searchsorted(vs, Ec)
+    G = coo_matrix((np.ones(len(Ec)), (loc[:, 0], loc[:, 1])), shape=(len(vs), len(vs)))
+    return connected_components(G, directed=False)[0] == 1
+
+
+def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, polish=0, plateau=0):
+    """steiner()'s and pcstp()'s search on the reduced graph: walks and the fold in lanes under the loop; new(s) a
+    walk's handle for seed s; lane 0's walk builds `build` trees anew before its first kick; the best, then the fold's
+    elite, polished for `polish` work in all (with prizes), the lowest kept; then the plateau walk from it for `plateau`
+    work, its lowest kept when lower. With polish and cpu_limit the whole run fits the limit: the loop ends early by
+    the longest of its last 16 pieces (it reads its end between pieces) and the polish's work at its own CPU per work
+    so far, and, once the run's best has stood STEINER_STALL of the CPU it took to reach it and at most
+    STEINER_RESERVE of the limit is left, by the walk's CPU too (measured by a probe: a handle of its own from the
+    elite's best for 1/STEINER_PROBE_SHARE of the walk's work; at most STEINER_RESERVE of the limit); the polish's hub
+    pass and the walk end at the limit, and neither starts past it.
+    Returns the best's cost, its tree's edges and vertex mask, the loop's books, the walks'."""
+    hs, owns, elite = [], [], []
+    rr = np.random.default_rng([int(seed), 7])
+    clock, fell = _clock(STEINER_UNIT, cpu_limit, t0), [t0]   # fell: the CPU at the run's best's last fall
+    if polish and cpu_limit > 0:   # the loop ends early by the CPU of what follows it: its longest of the last 16
+        first, need, gaps = [], [None], []   # pieces, the polish's work at its CPU per work, the walk's once it may cut
+
+        def end():
+            now, done = time.process_time(), sum(int(_lib.pfa_steiner_work(h)) for h in hs)
+            if first:
+                gaps.append(now - first[2]); del gaps[:-16]
+            else:
+                first.extend((now, done, now))
+            first[2] = now
+            rate = (now - first[0]) / (done - first[1]) if done > first[1] else 0.0
+            left = t0 + cpu_limit - now - max(gaps, default=0.0) - rate * polish
+            if left <= 0:
+                return True
+            if left > STEINER_RESERVE * cpu_limit or now - fell[0] < STEINER_STALL * (fell[0] - t0):
+                return False   # too early for the walk, or the loop's best still falls
+            if need[0] is None and elite:
+                hp, c0 = new(int(seed) + (1 << 40)), time.process_time()
+                _lib.pfa_steiner_plateau(hp, elite[0][1], max(1, int(plateau) // STEINER_PROBE_SHARE), 0.0)
+                need[0] = min(STEINER_RESERVE * cpu_limit,
+                              (time.process_time() - c0) / max(1, int(_lib.pfa_steiner_work(hp))) * plateau)
+                _lib.pfa_steiner_free(hp)
+                first[2] = time.process_time()
+            return need[0] is not None and left - (time.process_time() - now) <= need[0]
+        clock["end"] = end
+    cut, ends = [False], clock["end"]
+    clock["end"] = lambda: cut[0] or ends()   # a walk's slice has ended at the limit (pfa_steiner_late)
+
+    def handle(k):
+        h = new(int(seed) + (int(k) << 32))
+        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES),
+                              int(round(1000 * STEINER_REGION)), int(STEINER_BALL), float(STEINER_RWORK),
+                              int(build) * (k == 0))
+        hs.append(h); owns.append(np.inf)
+        return h, len(hs) - 1
+
+    def offer(c, s):   # enters if new and below the worst (or room); the worst leaves
+        if any(c == ec and np.array_equal(s, es) for ec, es in elite):
+            return
+        elite.append((c, s)); elite.sort(key=lambda q: q[0])
+        del elite[STEINER_ELITE:]
+
+    def walk(k):
+        h, i = handle(k)
+
+        def go(e, x, rng, left):
+            w0 = _lib.pfa_steiner_work(h)
+            b = _lib.pfa_steiner_slice(h, max(1, int(left)), int(k > 0), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+            work = int(_lib.pfa_steiner_work(h) - w0)
+            cut[0] = cut[0] or bool(_lib.pfa_steiner_late(h))
+            if b < owns[i]:
+                owns[i] = b
+                s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_best(h, s); offer(b, s)
+                if b < e:
+                    fell[0] = time.process_time()
+                    return b, s, work
+            return e, x, work
+
+        return [_Move(go, cut=True, own=lambda: owns[i])]
+
+    def fold(k):
+        h, i = handle(k)
+
+        def go(e, x, rng, left):
+            w0 = _lib.pfa_steiner_work(h); bx, be = x, e
+            while _lib.pfa_steiner_work(h) - w0 < left:
+                if len(elite) < 2:   # its own walk until the elite has two
+                    b = _lib.pfa_steiner_slice(h, max(1, int(left - (_lib.pfa_steiner_work(h) - w0))), 1, 0.0)
+                    s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_best(h, s)
+                else:
+                    a, c = rr.choice(len(elite), 2, replace=False)
+                    b = _lib.pfa_steiner_fold(h, elite[a][1], elite[c][1], max(1, int(left - (_lib.pfa_steiner_work(h) - w0))))
+                    s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_state(h, s)
+                offer(b, s)
+                owns[i] = min(owns[i], b)
+                if b < be:
+                    be, bx = b, s
+            if be < e:
+                fell[0] = time.process_time()
+            return be, bx, int(_lib.pfa_steiner_work(h) - w0)
+
+        return [_Move(go, cut=True, own=lambda: owns[i])]
+
+    def lane(k):
+        if STEINER_FOLD and k == STEINER_FOLD:
+            return fold(k)
+        return walk(k - int(bool(STEINER_FOLD) and k > STEINER_FOLD))
+
+    info = {}
+    try:
+        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=info, lanes=lane, **clock)
+        left, stop = int(polish), t0 + cpu_limit if cpu_limit > 0 else 0.0
+        late = lambda: stop and time.process_time() >= stop
+        for y in [x] + [s for _, s in elite if not np.array_equal(s, x)] if polish else []:
+            if late():
+                break
+            w0 = _lib.pfa_steiner_work(hs[0])
+            b = _lib.pfa_steiner_polish(hs[0], y, left, stop)
+            left -= int(_lib.pfa_steiner_work(hs[0]) - w0)
+            if b < e:
+                e, x = b, np.zeros(nn, dtype=np.uint8)
+                _lib.pfa_steiner_state(hs[0], x)
+            if left <= 0:
+                break
+        if plateau and not late():   # the costs are integers: a lower one is lower by 1 at least
+            b = _lib.pfa_steiner_plateau(hs[0], x, int(plateau), stop)
+            if b < e - 0.5:
+                e, x = b, np.zeros(nn, dtype=np.uint8)
+                _lib.pfa_steiner_best(hs[0], x)
+        out = np.zeros(max(nn, 1), dtype=np.int32)
+        nte = _lib.pfa_steiner_tree(hs[0], x, out)
+        mask = np.zeros(max(nn, 1), dtype=np.uint8); _lib.pfa_steiner_state(hs[0], mask)
+        walks = _walk_books(hs, _lib.pfa_steiner_books, ("kicks", "keypath", "keyvertex", "insert", "work"))
+    finally:
+        for g in hs:
+            _lib.pfa_steiner_free(g)
+    return e, out[:nte], mask[:nn], info, walks
+
+
+def _pcstp_union(new, nn, ru, rv, rw, rpz, seed, num_steps, cpu_limit, target, t0):
+    """pcstp()'s search where the dual ascent takes nothing out, in rounds until num_steps of counted work, cpu_limit or
+    target (a tree at least): STEINER_UNION_K short walks (the j-th of the run from seed + j 2^32, noise on its first
+    state after the first, STEINER_UNION_WALK of a nominal second's work each), each best's tree under the true
+    weights; with the trees carried from the round before (the run's best, the last union's), the union of their
+    vertices and edges solved by _pcstp without these rounds for STEINER_UNION_SOLVE nominal seconds' work (counted
+    whole), its tree carried and kept when lowest. Returns as _steiner_search: the best's cost, its edges, its vertex
+    mask, books, walks ([])."""
+    stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    late = lambda: stop > 0 and time.process_time() >= stop
+    walk, solve = max(1, int(STEINER_UNION_WALK * STEINER_UNIT)), max(1, int(STEINER_UNION_SOLVE * STEINER_UNIT))
+    total, spent, j, log, rounds, carry, best = int(rpz.sum()), 0, 0, [], [], [], None   # a tree: (cost, edges, mask)
+    over = lambda: best is not None and (spent >= num_steps or late() or (target is not None and best[0] <= target))
+    while not over():
+        trees = list(carry)
+        for _ in range(STEINER_UNION_K):
+            if over():
+                break
+            h = new(int(seed) + (j << 32)); j += 1
+            _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES), int(round(1000 * STEINER_REGION)),
+                                  int(STEINER_BALL), float(STEINER_RWORK), 0)
+            _lib.pfa_steiner_slice(h, max(1, min(walk, num_steps - spent)), int(j > 1), stop)
+            spent += int(_lib.pfa_steiner_work(h))
+            x, out = np.zeros(nn, np.uint8), np.zeros(max(nn, 1), np.int32)
+            _lib.pfa_steiner_best(h, x); k = _lib.pfa_steiner_tree(h, x, out); c = _lib.pfa_steiner_state(h, x)
+            _lib.pfa_steiner_free(h)
+            trees.append((c, out[:k].copy(), x))
+            if best is None or c < best[0]:
+                best = trees[-1]; log.append((spent, c))
+        if over() or len(trees) < 2:
+            break
+        ue = np.unique(np.concatenate([t[1] for t in trees])).astype(np.int64)
+        uv = np.unique(np.concatenate([ru[ue], rv[ue]] + [np.flatnonzero(t[2]) for t in trees]))
+        idx = np.full(nn, -1, np.int64); idx[uv] = np.arange(len(uv))
+        steps = max(1, min(solve, num_steps - spent))
+        c, ch, vs = _pcstp(len(uv), np.stack([idx[ru[ue]], idx[rv[ue]]], 1), rw[ue], rpz[uv], steps,
+                           (int(seed) + 0x9E3779B9 * (len(rounds) + 1)) % 2**32,
+                           max(1e-6, stop - time.process_time()) if stop else 0.0, None, None, False)
+        spent += steps
+        x = np.zeros(nn, np.uint8); x[uv[vs]] = 1
+        t = (float(c + total - int(rpz[uv].sum())), ue[ch].astype(np.int32), x)
+        rounds.append((len(uv), len(ue), t[0]))
+        carry = [best, t]
+        if t[0] < best[0]:
+            best = t; log.append((spent, t[0]))
+    return best[0], best[1], best[2], {"spent": spent, "log": log, "union": rounds}, []
+
+
+def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+          target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
+    """
+    The prize-collecting Steiner tree problem (unrooted, as DIMACS 11's PCSPG): n vertices; edges an m x 2 array of
+    vertex pairs, weights m non-negative integers below 2^40; prizes n non-negative integers below 2^40. Finds a
+    tree (one vertex at least) of least weight of its edges plus the prizes of the vertices it leaves out. Loops are
+    dropped and of parallel edges the lightest is kept.
+    steiner()'s machinery with prizes: the presolve also joins a prized vertex of degree 1 to its neighbour when its
+    edge is lighter than its prize (the neighbour takes the prize less the edge). Each state's tree is Prim's forest
+    over its vertices strongly pruned (the subtree of most prize less weight kept); key-path exchange and key-vertex
+    elimination lose the prizes of what they remove, and their new paths' vertices pay theirs back (an edge into one
+    costs its weight less the prize, at least 0); key-vertex elimination joins the parts smallest first, each from the
+    smallest joined set, as steiner() on a large tree; a vertex with one tree neighbour may be inserted. The first
+    state is Mehlhorn's tree over the prized vertices (on later lanes those above a random share of the largest
+    prize). A state level with the walk's best replaces it (the kicks drift over a plateau), and the descents under
+    the true weights read the weights and prizes times 1 + U(0, 1e-5): ties go either way at random (a level path,
+    or a branch worth exactly its edge, kept or not), the plateau walked within a descent. A share of the kicks
+    (STEINER_REGION) are region kicks: a ball of STEINER_BALL vertices about a random vertex of the best, breadth
+    first, the best's tree outside it contracted to one vertex per part (joined to each ball vertex by its lightest
+    edge into the part, prized above any tree of the sub-graph), re-solved by a walk of its own from the best's
+    restriction for STEINER_RWORK work per sub-graph edge, its best put back. Before its first kick lane 0's walk
+    builds STEINER_BUILD trees anew (an import of SCIP-Jack's construction for prizes, Takahashi and Matsuyama's: from
+    a random prized vertex under noise, the nearest vertex outside whose prize exceeds its distance to the tree joined
+    by its path until none does; then the descent under the true weights), the best kept. The run's best, then the
+    fold's elite, are polished for STEINER_POLISH of a nominal second's work in all (or of num_steps if less), the
+    lowest kept: the descent alternating with the hub pass while it gains (for each tree path between key or prized
+    vertices, sides A and B once it is out, the outside vertex v of least dA(v) + dB(v) - hang(v) below the path's
+    weight; dA, dB: paths from each side priced as the moves price them; hang(v): the subtree of most prize less weight
+    rooted at v in its shortest-path tree over the vertices outside; the path re-routed through v with the hang's
+    vertices, kept when lower: a new Steiner node carrying a prized chain no single vertex of which pays its own path).
+    Then the plateau walk from the polished best for STEINER_PLATEAU nominal seconds of work (or that share of
+    num_steps if less), its lowest kept when lower; with cpu_limit the run fits it: the loop ends early by the
+    polish's work at the loop's CPU per work, and by the walk's CPU on this instance (a probe of 1/STEINER_PROBE_SHARE
+    of its work; at most STEINER_RESERVE of the limit) once the run's best has stood STEINER_STALL of the CPU it took
+    to reach it; the polish's hub pass and the walk end at the limit. The walk: a tabu search over single vertices
+    (each tree vertex and each outside vertex with a tree neighbour read in a random order, the first move not rising
+    taken, else the least rising; a vertex added, or dropped with the rest still joined, priced by the minimum
+    spanning tree of the new set under the true weights less the prizes taken; a moved vertex tabu for 10 to 19 moves
+    unless its move goes below the walk's best). An add is priced on the virtual tree of the vertex's tree neighbours
+    (each compressed path weighted by its heaviest edge), a drop by joining its parts over the edges among the tree's
+    vertices kept by weight.
+    Other kicks, the fold, lanes and the budget as in steiner().
+    Reductions by dual ascent: a prized vertex is in every optimal tree when its prize exceeds its distance to every
+    vertex (the STEINER_FIX_TRIES most prized tried) or to a vertex so fixed. With one, in up to STEINER_DA_ROUNDS
+    rounds: a walk of STEINER_DA_PROBE of a nominal second's work (or of num_steps if less) bounds the tree (ub);
+    Wong's dual ascent on the arborescence rooted at the most prized fixed vertex (each other fixed vertex a terminal,
+    each other prized vertex v a terminal v' reached from v at 0 or from the root at v's prize; the active terminal of
+    the smallest cut first) gives a bound lb and reduced costs; vertices and edges whose lb plus reduced-cost paths
+    from the root and to a terminal exceed ub are taken out (no tree of cost at most ub uses them), the presolve run
+    again on what is left. lb >= ub ends the run with the walk's tree (optimal). When the first round takes something
+    out, the walks' work counts against num_steps and their trees are candidates; else the search is as without, but
+    where a vertex is fixed (the bound then weak), the graph sparse (at most STEINER_UNION_SPARSE edges per vertex
+    after the presolve) and the bounding walk's tree small (at most STEINER_UNION_TREE of the vertices: a union of
+    trees is then a small sub-graph) it is rounds of STEINER_UNION_K short walks (STEINER_UNION_WALK of a nominal second's work
+    each, first states as the lanes') and the trees carried (the run's best, the last round's), the union of their
+    trees solved by this search without the rounds for STEINER_UNION_SOLVE nominal seconds' work, the lowest kept (an
+    import of dapcstp's union solve).
+    Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
+    and its cost are checked. books as in steiner(), and "da" with the rounds (fixed vertices, lb, ub, vertices and
+    edges before, after) when a vertex is fixed, "union" with the union rounds (the union's vertices, edges, its tree's
+    cost) when they run.
+    """
+    return _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books, True)
+
+
+def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books, union):
+    """pcstp(); union False: never the union rounds (their own solve)."""
+    t0 = time.process_time()
+    E = np.asarray(edges)
+    W = np.asarray(weights)
+    P = np.asarray(prizes)
+    if not isinstance(n, (int, np.integer)) or isinstance(n, bool) or n < 1 or n >= 2**31:
+        raise ValueError("n must be a positive integer")
+    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
+        raise ValueError("edges must be an m x 2 integer array of vertices in 0 .. n - 1")
+    if W.shape != (len(E),) or W.dtype.kind not in "iu" or (len(W) and (W.min() < 0 or W.max() >= 2**40)):
+        raise ValueError("weights must be m non-negative integers below 2^40")
+    if P.shape != (n,) or P.dtype.kind not in "iu" or P.min() < 0 or P.max() >= 2**40:
+        raise ValueError("prizes must be n non-negative integers below 2^40")
+    _check_budget(num_steps, seed, cpu_limit)
+    P = P.astype(np.int64)
+    total, top = int(P.sum()), int(np.argmax(P))
+    single = (total - int(P[top]), np.zeros(0, dtype=np.int64), np.array([top], dtype=np.int64))   # one vertex alone
+    if total == 0:
+        return single
+    from scipy.sparse.csgraph import connected_components   # _one_tree's, loaded inside the limit, not after the search
+    u0, v0, kept = _simple_edges(E, W)
+    m = len(kept)
+    m1, i32, mm = max(m, 1), np.int32, ctypes.c_int()
+    vmap, ru, rv, rw = np.zeros(n, i32), np.zeros(m1, i32), np.zeros(m1, i32), np.zeros(m1, np.int64)
+    coff, cids, aoff, aids = np.zeros(m + 1, i32), np.zeros(m1, i32), np.zeros(n + 1, i32), np.zeros(m1, i32)
+    rpz, lost, lids = np.zeros(n, np.int64), np.zeros(3, np.int64), np.zeros(m1, i32)
+    nn = _lib.pfa_steiner_reduce_pc(n, m, np.ascontiguousarray(u0[kept], dtype=i32),
+                                    np.ascontiguousarray(v0[kept], dtype=i32),
+                                    np.ascontiguousarray(W[kept], dtype=np.int64), P, int(STEINER_PROBE),
+                                    int(STEINER_ROUNDS), _steiner_presolve_end(cpu_limit, t0), vmap, ru, rv, rw, coff, cids, ctypes.byref(mm), rpz, aoff,
+                                    aids, lost, lids)
+    mm = mm.value
+    ru, rv, rw, rpz = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].copy(), rpz[:nn].copy()
+
+    def alone(single):   # the lower of `single` and the part the presolve joined, alone, when worth more than one vertex
+        if lost[0] <= P[top]:
+            return single
+        ch = np.sort(kept[lids[:lost[2]]]).astype(np.int64)
+        vs = np.unique(E[ch].ravel()).astype(np.int64) if len(ch) else np.array([lost[1]], dtype=np.int64)
+        c = int(W[ch].astype(np.int64).sum()) + total - int(P[vs].sum())
+        return (c, ch, vs) if c < single[0] else single
+
+    single = alone(single)
+
+    def tree(kept, vmap, coff, cids, aoff, aids, out, inside):   # a reduced tree in `edges`: its cost, edges, vertices
+        chosen = np.sort(kept[np.concatenate([_spans(coff, cids, out), _spans(aoff, aids, inside)])]).astype(np.int64)
+        vs = (np.flatnonzero(np.bincount(E[chosen].ravel().astype(np.int64), minlength=n)) if len(chosen)
+              else np.flatnonzero(np.isin(vmap, inside)).astype(np.int64))
+        return int(W[chosen].astype(np.int64).sum()) + total - int(P[vs].sum()), chosen, vs
+
+    new = lambda s: _lib.pfa_steiner_new_pc(nn, mm, ru, rv, rw.astype(np.float64), rpz.astype(np.float64), s, float(STEINER_SIGMA))
+    probe, spent, da, P2, k0 = None, 0, [], P.copy(), 0
+    for r in range(STEINER_DA_ROUNDS):
+        fx = np.zeros(max(nn, 1), np.uint8)
+        if not mm or not _lib.pfa_steiner_fix_pc(nn, mm, ru, rv, rw, rpz, int(STEINER_FIX_TRIES), fx):
+            break
+        # a walk's best bounds the tree; the dual ascent rooted at a fixed vertex takes out what no tree below it uses
+        h = new(int(seed) + ((r + 1) << 41))
+        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES), int(round(1000 * STEINER_REGION)),
+                              int(STEINER_BALL), float(STEINER_RWORK), 0)
+        ub = _lib.pfa_steiner_slice(h, max(1, int(STEINER_DA_PROBE * min(STEINER_UNIT, num_steps))), 0,
+                                    t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        bx, out = np.zeros(nn, np.uint8), np.zeros(max(nn, 1), np.int32)
+        _lib.pfa_steiner_best(h, bx); nte = _lib.pfa_steiner_tree(h, bx, out); _lib.pfa_steiner_state(h, bx)
+        spent += int(_lib.pfa_steiner_work(h)); _lib.pfa_steiner_free(h)
+        t = tree(kept, vmap, coff, cids, aoff, aids, out[:nte], np.flatnonzero(bx))
+        probe = t if probe is None or t[0] < probe[0] else probe
+        k0 = k0 or int(bx.sum())   # the first walk's tree: its vertices
+        vk, ek = np.zeros(nn, np.uint8), np.zeros(mm, np.uint8)
+        lb = _lib.pfa_steiner_da_pc(nn, mm, ru, rv, rw, rpz, fx, int(round(ub)), int(STEINER_DA_WORK * STEINER_UNIT), vk, ek)
+        off = total - int(rpz.sum())
+        da.append((int(fx.sum()), int(lb) + off, int(round(ub)) + off, nn, mm, int(vk.sum()), int(ek.sum())))
+        if lb >= round(ub) or (vk.all() and ek.all()):   # the walk's tree proved optimal, or nothing taken out
+            break
+        # the graph without them, presolved again
+        gone = np.flatnonzero(np.isin(vmap, np.flatnonzero(vk == 0)))
+        gone = np.union1d(gone, E[kept[_spans(aoff, aids, np.flatnonzero(vk == 0))]].ravel())
+        dead = np.zeros(m, bool); dead[_spans(coff, cids, np.flatnonzero(ek == 0))] = True
+        dead |= np.isin(u0[kept], gone) | np.isin(v0[kept], gone)
+        P2[gone] = 0
+        kept = kept[~dead]; m = len(kept); m1, mc = max(m, 1), ctypes.c_int()
+        ru, rv, rw = np.zeros(m1, i32), np.zeros(m1, i32), np.zeros(m1, np.int64)
+        coff, cids, aoff, aids = np.zeros(m + 1, i32), np.zeros(m1, i32), np.zeros(n + 1, i32), np.zeros(m1, i32)
+        rpz, lost, lids = np.zeros(n, np.int64), np.zeros(3, np.int64), np.zeros(m1, i32)
+        nn = _lib.pfa_steiner_reduce_pc(n, m, np.ascontiguousarray(u0[kept], dtype=i32),
+                                        np.ascontiguousarray(v0[kept], dtype=i32),
+                                        np.ascontiguousarray(W[kept], dtype=np.int64), P2, int(STEINER_PROBE),
+                                        int(STEINER_ROUNDS), _steiner_presolve_end(cpu_limit, t0), vmap, ru, rv, rw,
+                                        coff, cids, ctypes.byref(mc), rpz, aoff, aids, lost, lids)
+        mm = mc.value
+        ru, rv, rw, rpz = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].copy(), rpz[:nn].copy()
+        single = alone(single)
+    if len(da) and da[-1][1] >= da[-1][2]:   # proved on the reduced graph: the run ends with the walk's tree
+        if books is not None:
+            books.update(presolve=(nn, mm), spent=spent, log=[], lanes=None, walks=[], da=da)
+        cost, chosen, vs = min(probe, single, key=lambda q: q[0])
+        return cost, chosen, vs.astype(np.int64)
+    weak = len(da) and da[0][5:] == (da[0][3], da[0][4])
+    if weak:   # nothing taken out: the walk neither counted nor kept
+        probe, spent = None, 0
+    num_steps = max(1, num_steps - spent)
+    offset = total - int(rpz.sum())   # the edges the presolve joined, always taken with their vertex
+    tg = None if target is None else int(target) - offset
+    if weak and union and mm <= STEINER_UNION_SPARSE * nn and k0 <= STEINER_UNION_TREE * nn:
+        e, out, mask, info, walks = _pcstp_union(new, nn, ru, rv, rw, rpz, seed, num_steps, cpu_limit, tg, t0)
+    else:
+        e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0, STEINER_BUILD,
+                                                    STEINER_POLISH * min(STEINER_UNIT, num_steps),
+                                                    STEINER_PLATEAU * min(STEINER_UNIT, num_steps))
+    cost, chosen, vs = tree(kept, vmap, coff, cids, aoff, aids, out, np.flatnonzero(mask))
+    if cost > int(round(e)) + offset:
+        raise RuntimeError(f"the best tree costs {cost}, the search's best {e + offset}")
+    if len(vs) < 1 or len(chosen) != len(vs) - 1 or (len(chosen) and not _one_tree(E[chosen], vs)):
+        raise RuntimeError("the best edge set is not a tree")
+    if books is not None:
+        books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks,
+                     **({"da": da} if da else {}), **({"union": info["union"]} if "union" in info else {}))
+    for alt in (probe, single):   # the walk that bounded the dual ascent, one vertex or a joined part alone
+        if alt is not None and alt[0] < cost:
+            cost, chosen, vs = alt
+    return cost, chosen, vs.astype(np.int64)
+
+
+MCS_UNIT = 3e9          # counted work (cells of the conflict table read or changed) in the loop's nominal second
+
+
+def _mcs_adj(n, edges, name):
+    """An n x n 0/1 uint8 adjacency matrix of the undirected edges (an m x 2 integer array), self-loops refused."""
+    E = np.asarray(edges)
+    if E.size == 0:
+        E = np.zeros((0, 2), dtype=np.int64)
+    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
+        raise ValueError(f"{name} must be an m x 2 integer array of vertices in 0 .. n - 1")
+    if (E[:, 0] == E[:, 1]).any():
+        raise ValueError(f"{name} has a self-loop")
+    A = np.zeros((n, n), dtype=np.uint8)
+    A[E[:, 0], E[:, 1]] = 1
+    A[E[:, 1], E[:, 0]] = 1
+    return A
+
+
+def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_steps: int = 10**14, seed: int = 42,
+        cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
+    """
+    Maximum common induced subgraph of two undirected graphs, G on vertices 0 .. n1 - 1 and H on 0 .. n2 - 1 (edges1,
+    edges2: m x 2 integer arrays): the largest injective map f from vertices of G to vertices of H with u ~ u' in G
+    exactly when f(u) ~ f(u') in H; with labels1 and labels2 (one integer per vertex) a vertex maps only to one of its
+    label. It is a maximum clique of the modular product (pairs (u, v), two pairs adjacent when they agree on both
+    graphs), walked without building it (mcs.c): an n1 x n2 table counts each pair's conflicts with the mapped
+    pairs, so the add and swap sets of clique()'s walk are its zeros and ones; an add or drop updates the table in
+    n1 n2 cells. An add takes, of drawn addable pairs, the one leaving McSplit's bound (free vertices in classes by
+    their adjacency to the mapped ones, the smaller side summed per class) largest after it. Fresh walks open as
+    lanes of the loop. Ends at num_steps of counted work (cells), cpu_limit seconds of process CPU, or the labels' bound
+    (the smaller count summed per label). Returns (size, f): f[u] the vertex of H for u, -1 when unmapped, checked.
+    books, a dict when given, gets "spent", "log", "lanes", "walks" (steps, best, work per walk).
+    """
+    t0 = time.process_time()   # the setup counts against cpu_limit
+    n1, n2 = int(n1), int(n2)
+    if n1 < 1 or n2 < 1:
+        raise ValueError("n1 and n2 must be at least 1")
+    if min(n1, n2) > 16000 or n1 * n2 > 2**25:
+        raise ValueError("the graphs are too large: min(n1, n2) at most 16000 and n1 n2 at most 2^25")
+    _check_budget(num_steps, seed, cpu_limit)
+    A1, A2 = _mcs_adj(n1, edges1, "edges1"), _mcs_adj(n2, edges2, "edges2")
+    if (labels1 is None) != (labels2 is None):
+        raise ValueError("labels1 and labels2 come together")
+    l1 = np.zeros(n1, dtype=np.int64) if labels1 is None else np.asarray(labels1, dtype=np.int64)
+    l2 = np.zeros(n2, dtype=np.int64) if labels2 is None else np.asarray(labels2, dtype=np.int64)
+    if l1.shape != (n1,) or l2.shape != (n2,):
+        raise ValueError("labels1 and labels2 must give one integer per vertex")
+    _, li = np.unique(np.concatenate([l1, l2]), return_inverse=True)
+    l1, l2 = li[:n1], li[n1:]
+    flip = n1 > n2   # the smaller graph as the table's rows
+    if flip:
+        n1, n2, A1, A2, l1, l2 = n2, n1, A2, A1, l2, l1
+    c1, c2 = np.bincount(l1, minlength=li.max() + 1), np.bincount(l2, minlength=li.max() + 1)
+    top = int(np.minimum(c1, c2).sum())
+    a1, a2 = np.ascontiguousarray(A1), np.ascontiguousarray(A2)
+    i1, i2 = np.ascontiguousarray(l1, dtype=np.int32), np.ascontiguousarray(l2, dtype=np.int32)
+    hs, owns = [], []
+
+    def best(h):
+        bx = np.empty(n1, dtype=np.int32); return _lib.pfa_mcs_best(h, bx), bx
+
+    def lane(j):   # a walk of seed + j * 2^32
+        h = _lib.pfa_mcs_new(n1, n2, a1.ctypes.data, a2.ctypes.data, i1, i2, int(seed) + (int(j) << 32))
+        return _lane("mcs", hs, owns, h, best, None, _lib.pfa_mcs_take if j == 0 else None)
+
+    log = {}
+    try:
+        e, x = _drive((float(n1), np.full(n1, -1, dtype=np.int32), 0), lane(0), int(num_steps), None,
+                      target=float(n1 - top), books=log, lanes=lane,
+                      **_clock(MCS_UNIT, cpu_limit, t0))
+        walks = _walk_books(hs, _lib.pfa_mcs_books, ("steps", "best", "work"))
+    finally:
+        for g in hs:
+            _lib.pfa_mcs_free(g)
+    f = np.asarray(x, dtype=np.int64)
+    u = np.flatnonzero(f >= 0)
+    v = f[u]
+    same = np.array_equal(A1[np.ix_(u, u)], A2[np.ix_(v, v)])
+    if len(np.unique(v)) != len(v) or (l1[u] != l2[v]).any() or not same:
+        raise RuntimeError("the best map is not a common induced subgraph")
+    if len(u) != n1 - int(e):
+        raise RuntimeError(f"the best map has {len(u)} pairs, the search's best {n1 - int(e)}")
+    if flip:
+        g = np.full(n2, -1, dtype=np.int64)
+        g[v] = u
+        f = g
+    if books is not None:
+        books.update(spent=log["spent"], log=[(w, n1 - c) for w, c in log["log"]], lanes=log.get("lanes"),
+                     walks=walks)
+    return len(u), f

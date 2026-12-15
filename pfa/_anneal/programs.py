@@ -1,0 +1,1184 @@
+"""Part of pfa.anneal (programs): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+SETPART_DUALS = 300   # > 0: the rows' starting weights are Lagrangian multipliers from this many subgradient steps (at least 1); 0: SETPART_W0
+SETPART_GRAIN = 64     # the kernel counts costs and weights in 1 / this of a cost unit
+SETPART_DUAL_WORK = 3e7   # the subgradient steps at most this many matrix entries read in all
+SETPART_DUAL_GAP = 1.0   # the subgradient's target, this share above the best bound
+SETPART_W0 = 1.0       # each row's starting weight, in units of the mean cost per row of a column (c_j / |j|)
+SETPART_INC = 0.002     # a row's weight rise for each step it is left out, in the same units
+SETPART_SMOOTH = 5     # > 0: every this many steps times the rows, all weights scaled by SETPART_RHO; 0: never
+SETPART_RHO = 0.8
+SETPART_TARGET = 0.05   # the scaling only when at least this share of the period's steps ended with no row left out
+SETPART_STALL = 10     # steps without a new best, times the rows, before the walk restarts from its best
+SETPART_TABU = (10, 10)   # an ejected column may not re-enter for the first plus a draw below the second steps
+SETPART_DIVES = 100    # the most dives from the LP's optimum: the first fixes its largest column, the later draw one
+SETPART_DIVE_TOP = 3   # among this many largest
+SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives end by this share of it
+SETPART_LP_ROWS = 2000   # the LP up to this many rows
+SETPART_TREE = 1       # 1: the tree over the dives (_lp_tree, column branching) as a move beside the first walk; 0: none
+SETPART_SB = 8         # the tree branches on the best of at most this many fractional columns, by pseudocost score,
+SETPART_SB_LOOK = 4    # strong branching on those of fewer than SETPART_SB_REL pseudocost samples a side, until this many
+SETPART_SB_REL = 2     # in a row do not beat the best
+SETPART_CUTS = 0.5     # the LP's clique cut rows at most, a share of the rows
+SETPART_CUT_ROUNDS = 20   # rounds of clique cuts at the root
+SETPART_CUT_PER = 0.1  # cuts a round at most, a share of the rows (at least 1)
+SETPART_LP_UNIT = 1.2e10  # the LP's counted work (setpart.c) in a nominal second: about ten CPU seconds, so the
+                        # tree's slices run ten times their nominal length
+SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop's nominal second, about one CPU second
+
+
+def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int = 10**14, seed: int = 42,
+                 cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray | None]:
+    """
+    Set partitioning: rows a sequence of rows, each a non-empty sequence of column ids from 0 (columns defaults to the
+    largest named plus one); costs one non-negative int per column, all ones if None. Minimises the total cost of a set
+    of columns covering every row exactly once.
+    Columns with the same rows are folded to the cheapest. The walk (setpart.c) runs the partial form: the chosen
+    columns are always disjoint, a row left out costs its weight, a step inserts the column of least change through a
+    row left out and ejects the columns it meets, and the rows left out rise in weight each step (SETPART_W0,
+    SETPART_INC, SETPART_SMOOTH); an ejected column is tabu for a while (SETPART_TABU); a walk restarts from its best
+    after SETPART_STALL steps a row without a new one. Fresh walks open as lanes of the loop, until num_steps of
+    counted work or cpu_limit seconds of process CPU. Before the walks (up to SETPART_LP_ROWS rows), the LP by a
+    revised simplex on a sparse LU of the basis (setpart.c: the dual simplex from logicals fixed at 0, then the primal
+    over a working set a scan of all columns grows; clique cuts, the clique of columns meeting pairwise of largest LP
+    value around each fractional column, as "<= 1" rows, up to SETPART_CUT_ROUNDS rounds) and up to SETPART_DIVES
+    dives from its optimum (columns at 1 fixed, else one of the SETPART_DIVE_TOP largest; the LP solved again from its
+    basis), within SETPART_LP_CPU of cpu_limit: the best dive is the first best, the walks keep only the columns whose
+    reduced cost leaves room below it, and the run ends at the LP's Lagrangian bound rounded up. With SETPART_TREE the
+    first lane also holds a tree over the dives (_lp_tree): a fractional column fixed at 1, then banned, the column
+    chosen by strong branching (the children's LPs solved, the product of their bound gains; at most SETPART_SB
+    columns by pseudocost score, until SETPART_SB_LOOK in a row do not beat the best; pseudocosts alone once a column
+    has SETPART_SB_REL samples a side), the child of the lower bound first; each node's LP solved again from its
+    parent's basis, nodes pruned by their Lagrangian bound rounded up against the run's best b, columns whose bound
+    plus reduced cost exceeds b - 1 banned; a tree searched whole ends the run (the best is optimal).
+    Returns (cost, x), x one 0/1 per column, checked to partition the rows; (-1, None) if no partition was found.
+    books gets "setpart" (rows, columns, columns kept), "lp" (bound, pivots, cuts, columns kept), "dive" (the best
+    dive's cost), "spent", "log", "lanes", "proven" (True when the tree was searched whole: the best optimal, or no
+    partition exists; the run then ends early).
+    """
+    t0 = time.process_time()   # the setup counts against cpu_limit
+    from itertools import chain
+    rows = [list(r) for r in rows]
+    ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
+    if not rows or (ln == 0).any():
+        raise ValueError("every row needs at least one column")
+    cj = np.fromiter(chain.from_iterable(rows), dtype=np.int64, count=int(ln.sum()))
+    if cj.min() < 0:
+        raise ValueError("column ids start at 0")
+    n = int(cj.max()) + 1 if columns is None else int(columns)
+    if n <= int(cj.max()):
+        raise ValueError("columns must cover every id")
+    c = np.ones(n, dtype=np.int64) if costs is None else np.asarray(costs, dtype=np.int64)
+    if c.shape != (n,) or (c < 0).any():
+        raise ValueError("costs must give one non-negative int per column")
+    _check_budget(num_steps, seed, cpu_limit)
+    m = len(rows)
+    ri = np.repeat(np.arange(m, dtype=np.int64), ln)
+    pairs = np.unique(cj * m + ri)   # by column, then row
+    pc, pr = pairs // m, pairs % m
+    if len(pairs) != len(cj):
+        raise ValueError("a column named twice in one row")
+    cnt = np.bincount(pc, minlength=n)
+    used = np.flatnonzero(cnt)
+    sig = {}   # columns with the same rows folded to the cheapest
+    starts = np.concatenate([[0], np.cumsum(cnt)])
+    for j in used[np.argsort(c[used], kind="stable")]:
+        sig.setdefault(pr[starts[j]:starts[j + 1]].tobytes(), j)
+    K = np.sort(np.fromiter(sig.values(), dtype=np.int64, count=len(sig)))
+
+    def csr(K):   # the columns K: (column offsets, their rows, row offsets, their columns, costs)
+        pos = np.full(n, -1, dtype=np.int64)
+        pos[K] = np.arange(len(K))
+        keep = pos[pc] >= 0
+        kc_, kr = pos[pc[keep]], pr[keep]
+        coff = np.concatenate([[0], np.cumsum(np.bincount(kc_, minlength=len(K)))]).astype(np.int64)
+        o = np.lexsort((kc_, kr))
+        roff = np.concatenate([[0], np.cumsum(np.bincount(kr, minlength=m))]).astype(np.int64)
+        return coff, np.ascontiguousarray(kr, dtype=np.int32), roff, np.ascontiguousarray(kc_[o], dtype=np.int32), np.ascontiguousarray(c[K], dtype=np.int64)
+
+    coff, crow, roff, rcol, kc = csr(K)
+    unit = max(float(np.mean(kc / np.diff(coff))), 1.0)
+    S = SETPART_GRAIN   # the kernel's costs and weights in units of 1 / S
+    inc = max(int(round(SETPART_INC * unit * S)), 1)
+    if SETPART_DUALS:
+        u = _sp_duals(m, len(K), coff, crow, kc, max(1, min(int(SETPART_DUALS), int(SETPART_DUAL_WORK // len(crow)))))
+        w0 = np.maximum(np.round(u * S), 1).astype(np.int64)
+    else:
+        w0 = np.full(m, max(int(round(SETPART_W0 * unit * S)), 1), dtype=np.int64)
+    kn = len(K)
+    if books is not None:
+        books["setpart"] = (m, n, kn)
+    if (np.diff(roff) == 0).any():
+        return -1, None
+    goal, dive, lpv, hl, rc = None, None, None, None, None
+    K0, kc0, coff0, crow0, roff0, rcol0 = K, kc, coff, crow, roff, rcol   # the LP reads its arrays in place
+    keep = np.ones(kn, dtype=bool)
+    if m <= SETPART_LP_ROWS:   # the LP and its dives (setpart.c): the best dive the first best, the bound the target
+        stop = t0 + SETPART_LP_CPU * cpu_limit if cpu_limit > 0 else None
+        left = (lambda: max(stop - time.process_time(), 1e-3)) if stop else (lambda: 0.0)
+        hl = _lib.pfa_splp_open(m, kn, roff, rcol, coff, crow, kc, int(seed), int(SETPART_CUTS * m), SETPART_CUT_ROUNDS,
+                                max(1, int(SETPART_CUT_PER * m)))
+        out, xd = np.zeros(2), np.empty(kn, dtype=np.int32)
+        lb = _lib.pfa_splp_root(hl, kc, left(), out)
+        lpv = (float(lb), int(out[0]), int(out[1]))
+        rc = np.empty(kn); _lib.pfa_splp_rc(hl, kc, rc)
+        if np.isfinite(lb): goal = float(np.ceil(lb - 1e-6 * max(1.0, abs(lb))))
+        for q in range(SETPART_DIVES if goal is not None else 0):
+            if stop and time.process_time() >= stop: break
+            if _lib.pfa_splp_dive(hl, 1 if q == 0 else SETPART_DIVE_TOP, int(seed) * 7919 + q, left(), xd):
+                e = int(kc[xd != 0].sum())
+                if dive is None or e < dive[0]: dive = (e, xd.copy())
+                if e <= goal: break
+        if goal is None or not SETPART_TREE:
+            _lib.pfa_splp_close(hl); hl = None
+    if dive is not None and dive[0] > goal:   # a partition holding column j costs at least the bound plus its reduced
+        keep = (rc <= dive[0] - lb + 1e-6 * max(1.0, abs(lb))) | (dive[1] != 0)   # cost: those above the dive dropped
+        K, dive = K[keep], (dive[0], np.ascontiguousarray(dive[1][keep]))
+        coff, crow, roff, rcol, kc = csr(K)
+        kn = len(K)
+        lpv += (kn,)
+    ks = kc * S   # held while the walks run
+    g = np.random.default_rng(seed)
+    hs, owns = [], []
+
+    def kbest(h):
+        bx = np.empty(kn, dtype=np.int32)
+        _lib.pfa_sp_best(h, bx)
+        return int(kc[bx != 0].sum()) if bx.any() else np.inf, bx
+
+    def walk(i):   # a walk of its own seed
+        h = _lib.pfa_sp_open(m, kn, roff, rcol, coff, crow, ks, w0, inc, int(SETPART_SMOOTH * m), int(SETPART_RHO * 1024), int(SETPART_TARGET * 1024),
+                             int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]), int(g.integers(1, 2**63)))
+        return _lane("sp", hs, owns, h, kbest, take=None if i else (lambda h, x, e: _lib.pfa_sp_take(h, x, e)))
+
+    proven, tree_own = [False], [np.inf]
+
+    def tree():   # the LP-guided tree over the dives (_lp_tree): column dichotomies chosen by strong branching
+        ban, cut, ids, pre, par = [np.zeros(0, dtype=np.int32)], [np.inf], {}, {}, {}
+        tol = 1e-6 * max(1.0, abs(lb))
+        ps, pn = np.zeros((2, len(K0))), np.zeros((2, len(K0)), dtype=np.int64)   # pseudocosts (fix, ban): gain a unit
+
+        def lp(path):   # the LP of path's node from its parent's basis: (bound, its nonzero columns, their values)
+            fx = np.array([f for _, f in path if f >= 0], dtype=np.int32)
+            bn = np.concatenate([ban[0]] + [np.asarray(b, dtype=np.int32) for b, _ in path])
+            x = np.zeros(len(K0))
+            v = _lib.pfa_splp_node(hl, kc0, len(fx), fx, len(bn), np.ascontiguousarray(bn, dtype=np.int32),
+                                   max(cpu_limit - (time.process_time() - t0), 1e-3) if cpu_limit > 0 else 0.0,
+                                   max(lpv[1], m), ids.setdefault(path, len(ids)), ids[path[:-1]] if path else -1, x)
+            nz = np.flatnonzero(x > 1e-6)
+            return v, nz, x[nz]
+
+        def learn(s, j, v, w, d):   # pseudocost of column j's side s from its parent's v, the child's w, distance d
+            if np.isfinite(v) and np.isfinite(w):
+                ps[s, j] += max(w - v, 0.0) / d; pn[s, j] += 1
+
+        def node(path):
+            v, nz, xz = pre.pop(path) if path in pre else lp(path)
+            if path in par:
+                s, j, pv, d = par.pop(path); learn(s, j, pv, v, d)
+            if v == -np.inf:
+                return None
+            if v == np.inf:
+                return np.inf, None, None
+            bound = float(np.ceil(v - tol))
+            fr = (xz < 1 - 1e-6)
+            if not fr.any():
+                on = np.zeros(len(K0), dtype=bool); on[nz] = True
+                if (np.bincount(crow0[np.repeat(on, np.diff(coff0))], minlength=m) != 1).any() or (on & ~keep).any():
+                    return None
+                return bound, None, (int(kc0[on].sum()), np.ascontiguousarray(on[keep], dtype=np.int32))
+            frac, f = nz[fr], xz[fr]
+            avg = [ps[s].sum() / pn[s].sum() if pn[s].sum() else 1.0 for s in (0, 1)]
+            g = [np.where(pn[s, frac] > 0, ps[s, frac] / np.maximum(pn[s, frac], 1), avg[s]) * d
+                 for s, d in ((0, 1 - f), (1, f))]
+            score = np.maximum(g[0], 1e-6) * np.maximum(g[1], 1e-6)
+            o = np.argsort(-score, kind="stable")[:SETPART_SB]
+            pick, top, idle, kw = o[0], -1.0, 0, None
+            for i in o:   # the best of the most promising by pseudocosts; strong branching on the unreliable
+                j = int(frac[i])
+                kids = [path + (((), j),), path + (((j,), -1),)]
+                if pn[:, j].min() >= SETPART_SB_REL:
+                    sc, w = score[i], None
+                else:
+                    w = []
+                    for s, (kp, d) in enumerate(zip(kids, (1 - f[i], f[i]))):
+                        pre[kp] = lp(kp)
+                        w.append(pre[kp][0]); learn(s, j, v, w[-1], d)
+                    lo = min(w)
+                    if lo > -np.inf:
+                        bound = max(bound, float(np.ceil(lo - tol)))
+                    if bound >= cut[0]:
+                        for kp in kids + (kw[0] if kw else []): pre.pop(kp, None)
+                        return bound, [], None
+                    sc = max(w[0] - v, 1e-6) * max(w[1] - v, 1e-6)
+                    if np.ceil(max(w) - tol) >= cut[0] or any(np.isfinite(pre[kp][0]) and not (pre[kp][2] < 1 - 1e-6).any()
+                                                             for kp in kids):
+                        sc = np.inf   # one side pruned or a leaf: taken at once
+                if sc > top:
+                    if kw is not None:
+                        for kp in kw[0]: pre.pop(kp, None)
+                    pick, top, idle, kw = i, sc, 0, (kids, w)
+                else:
+                    for kp in kids: pre.pop(kp, None)
+                    idle += 1
+                if sc == np.inf or idle >= SETPART_SB_LOOK:
+                    break
+            j = int(frac[pick])
+            kids, w = kw
+            if w is None:
+                for s, (kp, d) in enumerate(zip(kids, (1 - f[pick], f[pick]))): par[kp] = (s, j, v, d)
+            elif w[1] < w[0]:
+                kids = kids[::-1]
+            return bound, [k[-1] for k in kids], None
+
+        def ub(b):   # a partition below the best b costs at most b - 1: columns whose bound + reduced cost exceed it out
+            if b < cut[0]:
+                cut[0] = b
+                ban[0] = np.flatnonzero(rc > b - 1 - lb + tol).astype(np.int32)
+            return b
+        return [_tree_move(node, ub, lambda: _lib.pfa_splp_work(hl), SETPART_UNIT / SETPART_LP_UNIT, tree_own,
+                           done=lambda: proven.__setitem__(0, True), end=_end(cpu_limit, t0))]
+
+    def lane(k):   # the walk; beside lane 0's the tree, an idle move in the others
+        mv = walk(k)
+        return mv + (tree() if k == 0 else [_idle(mv[0])]) if hl is not None else mv
+
+    log = {}
+    clock = _clock(SETPART_UNIT, cpu_limit, t0)
+    end0 = clock["end"]
+    clock["end"] = lambda: proven[0] or end0()
+    try:
+        first = lane(0)
+        eb, xb = (float(dive[0]), dive[1]) if dive is not None else (np.inf, None)
+        if goal is None or eb > goal:
+            eb, xb = _drive((eb, xb, 0), first, int(num_steps), None, target=goal, books=log,
+                            lanes=lane, **clock)
+    finally:
+        for h in hs:
+            _lib.pfa_sp_close(h)
+        if hl is not None:
+            _lib.pfa_splp_close(hl)
+    if books is not None:
+        books.update(lp=lpv, dive=None if dive is None else dive[0], spent=log.get("spent", 0),
+                     log=log.get("log", []), lanes=log.get("lanes"), proven=proven[0])
+    if xb is None:
+        return -1, None
+    x = np.zeros(n, dtype=np.int32)
+    x[K[np.asarray(xb) != 0]] = 1
+    cov = np.bincount(pr[x[pc] != 0], minlength=m)   # the check: every row covered once
+    if (cov != 1).any() or int(c[x != 0].sum()) != int(eb):
+        raise RuntimeError("the best set is not a partition of its cost")
+    return int(eb), x
+
+
+def _sp_duals(m, n, coff, crow, c, iters):
+    """Lagrangian multipliers of the rows of a set partitioning (each row = 1): subgradient steps on
+    L(u) = sum u + sum_j min(0, c_j - u(rows of j)), from u_r the least c_j / |j| through r, the step toward 2 per cent
+    above the best L, halved after 20 steps without a higher L. Returns the best u found."""
+    size = np.diff(coff)
+    col = np.repeat(np.arange(n), size)
+    ratio = c / size
+    u = np.full(m, np.inf)
+    np.minimum.at(u, crow, ratio[col])
+    best, ub, lam, idle = -np.inf, u.copy(), 2.0, 0
+    for _ in range(iters):
+        rc = c - np.add.reduceat(u[crow], coff[:-1])
+        L = float(u.sum() + np.minimum(rc, 0).sum())
+        if L > best + 1e-9:
+            best, ub, idle = L, u.copy(), 0
+        else:
+            idle += 1
+            if idle >= 20:
+                lam, idle = lam / 2, 0
+        gr = 1.0 - np.bincount(crow, weights=(rc < 0)[col].astype(np.float64), minlength=m)
+        nn = float(gr @ gr)
+        if nn == 0 or lam < 1e-4:
+            break
+        u = u + lam * (abs(best) * SETPART_DUAL_GAP + 1e-9 + best - L) / nn * gr
+    return ub
+
+
+BINARY_GRACE = 17_587_500   # counted work run past cpu_limit when the setup alone outlasts it (a sixteenth of BINARY_UNIT; once
+                            # it holds a point, at most cpu_limit more CPU)
+BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)
+BINARY_SENSES = {"<=": 0, ">=": 1, "=": 2}
+BINARY_TARGET = 0.2     # > 0: on assignment structure the kick is a descent under an excess-load penalty adapted towards this share of feasible results
+                        # (mip01.c's mp_pkick), on packing structure the same over flips and swaps (mp_gkick); 0: KICK, and Local-MIP's moves alone
+BINARY_INFEASIBLE = 25  # the infeasible pool's size: results over a capacity kept as starts
+BINARY_REPAIRED = 0.5   # the share of the results over a capacity that are repaired
+BINARY_CROSS = 0.5      # the share of the starts drawn from the infeasible pool that are children of it and the best (each job's agent from one)
+BINARY_KICK = 0.5       # with BINARY_TARGET, the share of the kicks on assignment structure that stay KICK's (from the best, within capacity)
+BINARY_RATE = 0.2       # the penalty's step after each descent, in e-folds per unit of the target's error (0: the penalty fixed)
+BINARY_SIGNS = 1        # 1: off assignment structure, a "<=" or ">=" row of negative coefficients is passed negated (the kernel's own
+                        # rows unchanged), so the packing test sees a knapsack written as -a x >= -b; 0: the rows as given
+BINARY_LANES = 1        # 1: off assignment structure the search runs in lanes, each a fresh search of its own seed, opened by the loop; 0: one
+BINARY_SCALE = 1        # 1: off assignment structure the objective's term in Local-MIP's score is scaled by the cost change in units of the
+                        # mean |cost| (rounded up); 0: its sign alone, as Local-MIP
+BINARY_ROWS = 1         # 1: on 0-1 programs off assignment structure a row's term in the score is scaled by the violation the move ends, makes or moves,
+                        # in units of the row's mean |coefficient| (rounded up); 0: Local-MIP's counts alone
+BINARY_STALL = -2       # with a variable outside 0-1, once feasible: steps without a new best before the walk restarts from the best,
+                        # > 0 that many, < 0 -this times the steps the last restart took to its last best (at least 1000); 0: Local-MIP's 1e6
+BINARY_KICKS = 103      # at such a restart, k random moves (a variable of a random row flipped or moved one unit); 100 + k: k ejections
+                        # (a variable of the objective one unit cheaper, its rows left to the walk)
+BINARY_JUMP = 2         # with bounds, a variable outside 0-1 also takes the jump (the value of least violated row weight): 1 in the easy and
+                        # tight moves, 2 in the easy moves only, 0 never
+BINARY_RESTART01 = 1    # 1: the restart of BINARY_STALL and BINARY_KICKS also on 0-1 programs
+BINARY_REWEIGH = 1      # at that restart the row weights: 0 back to 1, 1 kept, 2 halved
+BINARY_DEPEND = 4       # > 0: a continuous variable in at most this many of the kernel's rows (an equality counts twice) is re-set to its
+                        # best response after every move of a variable sharing a row with it, the move scored with the responses; 0: off
+BINARY_CARRY = 2        # > 0: on 0-1 programs off assignment structure a flip may carry the literals its new value forces through single rows
+                        # of both signs (a term larger than the row's slack), closed up to this many, scored as one move beside the plain flip,
+                        # and a feasible point's objective variable moved to its cheaper value with them when every row holds; 0: off
+BINARY_EXCHANGE = 1     # 1: on 0-1 programs off assignment structure, where the lifts find nothing on a feasible point, an objective variable
+                        # to its cheaper value that breaks one row, with a variable of that row moved to repair it (mip01.c's exchange lift); 0: off
+
+
+BINARY_PARTITION = 1    # 1: a 0-1 program whose every row is "=" 1 over unit coefficients, costs non-negative with at most 6 decimals, is set
+                        # partitioning: solved by setpartition() (the partial form, rows left out weighted), the costs scaled to integers;
+                        # 0: Local-MIP's search
+BINARY_COVER = 1        # 1: a 0-1 program whose every row is ">=" 1 over unit coefficients (or its negation), integer costs, is set
+                        # covering: solved by setcover(); 0: Local-MIP's search
+BINARY_TREE = 256       # > 0: a 0-1 program of at most this many variables is first searched depth first with bound propagation
+BINARY_TREE_SHARE = 0.125   # for this share of the run (num_steps, cpu_limit); an exhausted search ends the run with its optimum
+BINARY_LPTREE = 0.05    # > 0: a program off assignment structure (no Q; a 0-1 program off packing structure past BINARY_TREE variables and with fewer
+                        # rows than variables, so its LP's basic points hold at most m of the n fractional) first runs the LP tree
+                        # (mipt.c) past this share of the run while its last point came in the first half of its time (half that given none), at most
+                        # BINARY_LPTREE_CAP of the run; the search follows from the zero start, the better point kept
+BINARY_LPTREE_CAP = 0.5
+BINARY_LPTREE_ROOT = 0.01   # a 0-1 program off packing structure takes the LP tree only when its root LP solves within this share of the run
+BINARY_RINS = 0.1       # > 0: with the LP tree, this share of the run (once the walk holds a point) goes to the tree below the best,
+BINARY_RINS_ROUNDS = 8  # in rounds of at most 1/BINARY_RINS_ROUNDS of it, each with the integers the best shares with the root LP fixed
+                        # (packing structure: the share of them farthest from the root LP's threshold by |reduced cost|, the core)
+BINARY_RINS_FREE = 0.8  # with a probability scaled by this after a round that searches its neighbourhood through (by its inverse after one that runs out),
+                        # or set halfway to the last of the other kind since the last point when that lies on the way
+BINARY_RENS = 0.1       # > 0: this share of what the LP tree leaves goes to RENS (mipt.c), below its point (given none, the tree's patience)
+BINARY_PROBE = 0.1      # > 0: with a point from the LP tree, the walk ends past this share of the run (from its start) while it
+                        # holds no point below the tree's; the rest of the run goes to the rounds below the best
+BINARY_INDEP_STEPS = 1.7e6   # an independent-set program: cover()'s num_steps (exchange steps, about a CPU second's) per BINARY_UNIT
+BINARY_RINS_CUTS = 20   # rounds of cuts at the root of each round's tree (mipt.c: Gomory's from the tableau, c-MIR and flow
+                        # covers on the rows and their aggregates, lifted knapsack covers, implied bounds from probing)
+BINARY_LPTREE_UNIT = 4.0   # the tree's counted work per unit of the search's
+BINARY_AGGREGATE = 8    # >= 0: an integer program with a variable outside 0-1 of nonzero cost in an "=" row of integers has its defined
+                        # integers (outside 0-1, fixed by an "=" row of integers whose other coefficients and side their coefficient
+                        # divides) substituted out first, each while the terms added exceed those removed by at most this
+                        # (multi-aggregation, SCIP's; the walk, the LP tree and RENS see the program without them); < 0: off
+BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term +-2 x a slack, the rest on 0-1 variables) is solved
+                        # by elimination mod 2, every point of the solution space enumerated when its dimension is at most this; 0: off
+
+
+BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, the descent of the steered penalty is a tabu walk over
+                        # flips and swaps of candidates, ended this many steps after its last new best (mip01.c's pg_tabu); 0: the descent
+
+
+def _binary_switches():
+    """the kernel's switches, in mip01.c's order"""
+    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP, BINARY_STALL, BINARY_KICKS,
+                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND, BINARY_TABU, BINARY_ROWS, BINARY_CARRY,
+                     BINARY_EXCHANGE], dtype=np.float64)
+
+
+def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
+                   books: dict | None = None, bounds=None, cpu_limit: float = 0.0, continuous=None, Q=None) -> tuple[int | float | None, np.ndarray | None, int | None]:
+    """
+    A 0-1 linear program: minimise c x over x in {0, 1}^n, c one number per variable, subject to rows, each
+    (columns, coefficients, sense, rhs) with sense "<=", ">=" or "=". Coefficients and costs below 1e-9 in magnitude
+    are dropped, as Local-MIP's reader does. A row left with fewer than two terms is refused (ValueError): fixing its
+    variable is the caller's. A variable named twice in one row is refused. The search starts from all zeros.
+    bounds, (lower, upper) one integer each per variable (+-inf allowed), makes the program an integer one: a variable
+    outside 0-1 also moves one unit either way, to its bounds, and by the jump (Feasibility Jump's: the value leaving
+    the least row weight violated), and starts at 0 or its nearer bound; the assignment and packing moves need every
+    variable 0-1. With BINARY_AGGREGATE, when an "=" row of integers holds a variable outside 0-1 of nonzero cost, the
+    program's defined integers (a variable outside 0-1 fixed by an "=" row of integers whose other coefficients and side
+    its coefficient divides) are first substituted out of the cost and the other rows, their costs moved onto the
+    variables defining them (SCIP's multi-aggregation, an import of method), and every search below runs on that
+    program; the point is carried back exactly.
+    Once a feasible point is known (BINARY_STALL, BINARY_KICKS, BINARY_RESTART01) the walk restarts from the best after twice
+    the steps the last restart took to its best, its row weights kept (BINARY_REWEIGH), and three variables of the objective
+    are first made one unit cheaper (ejected), the rows they break left to the walk. With BINARY_DEPEND a continuous variable
+    in few rows (as one defined by an equality) follows every move that touches it to its best response, so a move is scored
+    with the objective it reaches through such variables.
+    continuous, one flag per variable, marks variables real in their bounds: their moves are exact (a row made tight,
+    a bound, the jump's threshold, no rounding), and their values in the point are returned as they are.
+    The search is Local-MIP's with the pair lift; on assignment structure (every variable in one "=" row with
+    coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
+    rhs, its agent; every (job, agent) pair exactly one variable; integer costs) also the exchange of two jobs'
+    agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README). With BINARY_TARGET
+    half the kicks are instead a descent over shifts and exchanges under a penalty on excess load that the run adapts towards
+    a target share of feasible results, from the best or a member of a pool of infeasible results, and the start is
+    the cheapest agents descended under that penalty; on packing structure (every row "<=" with nonnegative
+    coefficients, every cost at most 0) the same descent over flips and swaps follows the lifts once feasible. With
+    BINARY_SIGNS a "<=" or ">=" row of negative coefficients counts as its negation in that test.
+    With BINARY_LANES, off assignment structure, the loop opens lanes, each a fresh search of its own seed from the zero
+    start, when the newest has gone as long without a fall of its own as it took to reach its last; the best of all is returned.
+    With BINARY_SCALE, off assignment structure, the objective's term in the score is the cost change in units of the mean
+    |cost| (Local-MIP's counts only its sign). With BINARY_PARTITION a program whose every row is "=" 1 over unit coefficients,
+    costs non-negative with at most 6 decimals (scaled by a power of ten to integers), is solved by setpartition() (books "path"
+    "partition", "work" its counted work; no bound).
+    With BINARY_COVER a program whose every row is ">=" 1 over unit coefficients (">=" 0 or less: always met; a row of -1s
+    under "<=" read negated), integer costs, is set covering: variables of cost at most 0 at 1 and their rows met, the rest
+    solved by setcover() (books "path" "cover"; no bound).
+    An independent set (every variable 0-1, every row x_u + x_v <= 1 or its negation, every cost one negative value or 0)
+    whose conflict graph's complement has at most CLIQUE_DENSE edges is solved by cover() on the conflict graph, the set
+    the complement of its cover (books "path" "independent", "work" cover()'s counted work; no bound).
+    With BINARY_PARITY a program of parity rows (every row "=" over integers, one term +-2 times a slack: a variable outside 0-1
+    of cost 0 in no other row; the rest on 0-1 variables) is solved exactly: its rows mod 2 by Gauss-Jordan elimination, every
+    point of a solution space of dimension at most BINARY_PARITY tried, the cheapest whose slacks are in their bounds kept
+    (books "path" "parity"); a larger space goes to the search.
+    With BINARY_TREE a 0-1 program of at most that many variables is first searched depth first with bound propagation
+    (a row's activity range fixes the free variables it allows one value; the objective a row below the best) for
+    BINARY_TREE_SHARE of the run; an exhausted search returns its optimum (books "path" "tree", the bound the cost) or no
+    point, else the search follows and the better point is returned (books "tree": (exhausted, counted work)).
+    With BINARY_LPTREE a program off assignment structure (no Q; a 0-1 program off packing structure only past BINARY_TREE
+    variables and with fewer rows than variables, once its root LP solves within BINARY_LPTREE_ROOT of the run: books
+    "lproot"), while the setup has not spent cpu_limit, first runs the LP tree (mipt.c: the program presolved (activity
+    bounds, with a row's terms on the members of an exactly-one
+    or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
+    and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
+    of the basis, each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
+    bound propagation over the rows (the same groups) and the cutoff, on packing structure reduced-cost fixing (the root
+    LP's for the whole tree at each new point, a node's for its plunge; an import of method),
+    pseudocost branching (in a tree given no point, reliability branching from its first point on: strong branching by
+    a few dual simplex pivots until the pseudocosts hold enough samples; SCIP's, an import), plunges, the other child on
+    a best-bound heap) past
+    BINARY_LPTREE of the run while its last point came in the first half of its time (given no point, half that), at
+    most BINARY_LPTREE_CAP (its root's LP at most BINARY_LPTREE, on packing structure at most the cap and the tree then
+    at least as long again; unsolved by then, the walk takes the run); exhausted,
+    it ends the run (books "path" "lptree", the bound the optimum when the costs are integers), else BINARY_RENS of what
+    it leaves goes to RENS, below its point (given none, under the tree's patience; the integers integral at the root
+    LP's point fixed with propagation, the presolved program searched under them, then under half of them each time it
+    is searched through;
+    HiGHS's, an import; books "rens": nodes, its point's cost or None), then the walk follows and the better point is kept
+    (books "lptree": exhausted, nodes, pivots, the root LP's value, the CPU at its last point). After a tree that branched
+    past its root, the walk ends at 1 - BINARY_RINS of the run once it holds a point, or, given the tree's point, past
+    BINARY_PROBE of the run from its start while it holds none below it (books "probed"; the rest of the run then goes
+    to the rounds); the rest goes to
+    rounds of the tree below the best with each integer the best shares with the root LP fixed with probability f (on
+    packing structure the share f of them farthest from the root LP's threshold by |reduced cost| times a factor drawn
+    in 0.5-1.5: Puchinger, Raidl and Pferschy's core, an import) (1 at first; after a round that searches its neighbourhood through, halfway to the f of the last round since the last
+    point that ran out when that is lower, else times BINARY_RINS_FREE; after one that runs out, halfway to the f of the
+    last searched through when higher, else divided by it), each at most 1/BINARY_RINS_ROUNDS of that share, its root
+    first cut by BINARY_RINS_CUTS rounds of Gomory mixed-integer cuts from the tableau, c-MIR and flow cover cuts on
+    the rows and their aggregates, lifted knapsack covers and implied-bound cuts from probing (kept when they close a
+    tenth of the gap to the best; imports of method) (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
+    With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
+    makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
+    With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
+    (a variable with its switch), moved together; on a feasible point an objective variable may move with them too.
+    With BINARY_EXCHANGE, there, where the lifts find nothing on a feasible point, an objective variable may move to its cheaper
+    value that breaks one row together with a variable of that row moved to repair it, when every row of the two holds.
+    A 0-1 program off packing and assignment structure, of integer coefficients, right-hand sides and costs, that the LP
+    tree does not run on (at most BINARY_TREE variables, no fewer rows than variables, or a root LP its probe leaves
+    unsolved) is searched by NuPBO's search in place of Local-MIP's (pbw.c, an import: the rows as pseudo-Boolean
+    clauses, every variable's score kept as moves apply, clause weights; one search, no lanes; books "path" "clauses",
+    "steps", "work" in literals touched).
+    num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
+    seed and the budget; cpu_limit > 0 also ends it after that many seconds of process CPU, counted from the call and read inside the kernel's slices. The dives run between a tenth and a half of the run (num_steps, or cpu_limit's CPU when it ends the run first): the first at the first descent's end
+    past a tenth, none past half, each one's subgradients fitted to the room left to half. seed: 0 to 2^32 - 1.
+    target: None stops at the bound rounded up (assignment structure only); an integer lower bound the caller
+    guarantees stops there (or at the bound, if higher). A target that is not a lower bound stops the run early.
+    Q, an n x n array or scipy.sparse matrix, makes the objective quadratic: c x + x Q x (0-1 variables only; Q's diagonal is
+    read as costs, Q + Q' off it as the couplings). Every move then reads its change of objective from a field kept per
+    variable, its cost plus its couplings to the variables at 1, moved along a variable's couplings when it moves (a
+    coupling touched is counted work); the assignment moves are off. On packing structure the greedy by gain per unit of
+    weight is built first (from zero, the variable that fits and lowers the objective most per unit of its weight, its
+    coefficients over the rows' right-hand sides summed, until none does; Gallo, Hammer and Simeone's), its point the
+    answer while the walk's best is above it, and with BINARY_TABU the steered descent is a tabu walk over flips and
+    candidate swaps, its penalty steered by the walk's last states, its best kept.
+    Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
+    integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
+    books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
+    or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
+    "lanes" (searches opened), and "late_setup" True only when cpu_limit passed before the search began (the first lane then
+    runs BINARY_GRACE counted work past it, at most cpu_limit more CPU once it holds a point, so its first descent, as far
+    as that goes, is returned, and no loop); "steps", "over" and "dives" are the best lane's.
+    """
+    t0 = time.process_time()   # cpu_limit counts the whole call
+    problem = _Binary(c, rows, bounds, continuous, Q)
+    agg = _aggregate(problem.cost, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
+    if agg is not None:   # the search on the program without its defined integers, its point carried back
+        c2, rows2, bounds2, cont2, off, post = agg
+        cost, x, bound = binary_program(c2, rows2, num_steps=num_steps, seed=seed, target=None if target is None else int(np.ceil(target - off - 1e-9)),
+                                        books=books, bounds=bounds2, cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0,
+                                        continuous=cont2)
+        if x is None:
+            return None, None, None
+        x = post(x)
+        problem.check(x)
+        cost = float(problem.cost @ x)
+        whole = np.all(problem.cost == np.floor(problem.cost)) and not problem.cont.any()
+        return (int(round(cost)) if whole else cost), x, None if bound is None else bound + (int(round(off)) if whole else off)
+    par = _parity_solve(problem) if BINARY_PARITY else None
+    if par is not None:
+        if books is not None:
+            books.update(path="parity")
+        if par is False:
+            return None, None, None
+        problem.check(par)
+        cost = problem.cost @ par
+        return (int(cost) if np.all(problem.cost == np.floor(problem.cost)) else float(cost)), par, None
+    scale = problem.partition() if BINARY_PARTITION else 0
+    if scale:
+        b = {}
+        cost, x = setpartition([problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)], np.rint(problem.cost * scale).astype(np.int64),
+                               columns=problem.n, num_steps=int(num_steps), seed=seed, cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0, books=b)
+        if books is not None:
+            books.update(b, path="partition", work=b.get("spent", 0))   # no spent when a row has no column
+        if x is None:
+            return None, None, None
+        problem.check(x)
+        return (cost if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
+    covers = problem.cover() if BINARY_COVER else None
+    if covers is not None:
+        x, rows = covers
+        if books is not None:
+            books.update(path="cover")
+        if any(len(r) == 0 for r in rows):   # a row whose every variable is fixed at 0
+            return None, None, None
+        if rows:
+            free = np.flatnonzero((x == 0) & (problem.lo < problem.up))   # every unfixed variable of positive cost
+            at = np.full(problem.n, -1); at[free] = np.arange(len(free))
+            c, y = setcover([at[r] for r in rows], problem.cost[free].astype(np.int64), num_steps=int(num_steps), seed=seed, columns=len(free),
+                            cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0)
+            if c < 0:
+                return None, None, None
+            x[free] = y
+        problem.check(x)
+        cost = problem.cost @ x
+        return int(cost), x, None
+    ind = problem.independent()
+    if ind is not None:   # an independent set: the complement of a least vertex cover of the conflict graph, by cover()
+        w, on, e = ind
+        x = np.zeros(problem.n, dtype=np.int64)
+        x[on] = 1
+        b = {}
+        if len(e):
+            _, y = cover(e, num_steps=max(1, int(num_steps * BINARY_INDEP_STEPS / BINARY_UNIT)), seed=seed, vertices=len(on),
+                         cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0, books=b)
+            x[on] = 1 - np.asarray(y)
+        if books is not None:
+            books.update(path="independent", work=int(b.get("spent", 0)))   # cover()'s counted work; none when its reductions settle it
+        problem.check(x)
+        cost = problem.cost @ x
+        return (int(cost) if w == np.floor(w) else float(cost)), x, None
+    tree = None
+    if BINARY_TREE and problem.binary and problem.Q is None and problem.n <= BINARY_TREE:
+        done, tree, work = problem.tree(int(BINARY_TREE_SHARE * num_steps), t0 + BINARY_TREE_SHARE * cpu_limit if cpu_limit > 0 else 0.0)
+        if books is not None:
+            books.update(tree=(done, work))
+        if done or (tree is not None and target is not None and tree[0] <= int(target)):
+            if books is not None:
+                books.update(path="tree", work=work)
+            return (None, None, None) if tree is None else (*tree, tree[0] if done else None)
+        num_steps = max(1, num_steps - work)
+    share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing or problem.n > max(BINARY_TREE, problem.m)) \
+        and not problem.scope and problem.Q is None and problem.m > 0 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit) else 0.0
+    if share and problem.binary and not problem.packing:   # off packing: the pipeline only when its root LP solves within BINARY_LPTREE_ROOT
+        left, unit = cpu_limit - (time.process_time() - t0), BINARY_LPTREE_ROOT * num_steps * BINARY_LPTREE_UNIT
+        pr = problem.lptree(unit, unit, max(BINARY_LPTREE_ROOT * left, 1e-3) if cpu_limit > 0 else 0.0, BINARY_LPTREE_ROOT * left if cpu_limit > 0 else 0.0, seed)
+        if books is not None:
+            books.update(lproot=pr[2])
+        if pr[2]["exhausted"]:   # its point optimal, or none exists
+            if books is not None:
+                books.update(path="lptree", work=int(pr[3]))
+            return pr[0], pr[1], pr[0] if isinstance(pr[0], int) else None
+        num_steps = max(1, int(num_steps - pr[3] / BINARY_LPTREE_UNIT))
+        share = share if pr[4] is not None else 0.0
+    lp = None
+    if share:
+        left = cpu_limit - (time.process_time() - t0)
+        lp = problem.lptree(BINARY_LPTREE_CAP * num_steps * BINARY_LPTREE_UNIT, share * num_steps * BINARY_LPTREE_UNIT,
+                            max(BINARY_LPTREE_CAP * left, 1e-3) if cpu_limit > 0 else 0.0, share * left if cpu_limit > 0 else 0.0, seed)
+        if books is not None:
+            books.update(lptree=lp[2])
+        if lp[2]["exhausted"]:   # its point optimal, or none exists
+            if books is not None:
+                books.update(path="lptree", work=int(lp[3]))
+            return lp[0], lp[1], lp[0] if isinstance(lp[0], int) else None
+        num_steps = max(1, int(num_steps - lp[3] / BINARY_LPTREE_UNIT))
+        if lp[4] is not None and BINARY_RENS > 0:   # RENS about the root LP's point, below the tree's point when it holds one
+            left = cpu_limit - (time.process_time() - t0)
+            ren = problem.lptree(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT, 0 if lp[0] is not None else share * num_steps * BINARY_LPTREE_UNIT,
+                                 max(BINARY_RENS * left, 1e-3) if cpu_limit > 0 else 0.0, share * left if lp[0] is None and cpu_limit > 0 else 0.0, seed,
+                                 start=lp[:2] if lp[0] is not None else None, cuts=BINARY_RINS_CUTS, rens=True)
+            if books is not None:
+                books.update(rens=(ren[2]["nodes"], ren[0]))
+            num_steps = max(1, int(num_steps - ren[3] / BINARY_LPTREE_UNIT))
+            if ren[0] is not None:
+                lp = ren[:2] + lp[2:]
+    rins = BINARY_RINS if lp is not None and lp[4] is not None and lp[2]["nodes"] > 1 else 0.0   # the rounds follow a tree that branched
+    probe = None   # the walk's probation against the tree's point: (its value, counted work, CPU second)
+    if rins and lp[0] is not None and BINARY_PROBE > 0:
+        probe = (lp[0], BINARY_PROBE * num_steps if cpu_limit == 0 else 0,
+                 time.process_time() - t0 + BINARY_PROBE * cpu_limit if cpu_limit > 0 else 0)
+    pb = problem.clauses() if problem.binary and not problem.packing and not problem.scope and problem.m else None
+    if pb is not None:   # NuPBO's search over the clauses (in the pipeline, the walk's share)
+        cost, x, info = problem.pbw(pb, int((1 - rins) * num_steps) if rins and cpu_limit == 0 else num_steps, seed,
+                                    t0 + cpu_limit if cpu_limit > 0 else 0.0, target, t0 + (1 - rins) * cpu_limit if rins and cpu_limit > 0 else 0.0,
+                                    None if probe is None else (probe[0], probe[1], t0 + probe[2] if probe[2] else 0.0))
+        bound = None
+    else:
+        cost, x, bound, info = problem.run(int((1 - rins) * num_steps) if cpu_limit == 0 else int(num_steps), seed, target, cpu_limit, t0,
+                                           (1 - rins) * cpu_limit, probe)
+    if books is not None:
+        books.update(info, path="assignment" if problem.scope else "clauses" if pb is not None else "general")
+    if lp is not None and lp[0] is not None and (cost is None or lp[0] < cost):
+        cost, x = lp[0], lp[1]
+    if rins and cost is not None:   # rounds of the tree below the best with a share of the integers it shares with the root LP fixed
+        if info.get("probed"):   # the walk ended on its probation: the rounds take what it leaves
+            rins = max(rins, 1 - info["work"] / num_steps if cpu_limit == 0 else (cpu_limit - (time.process_time() - t0)) / cpu_limit)
+        work, rounds, frac, rng = rins * num_steps * BINARY_LPTREE_UNIT, [], 1.0, np.random.default_rng(seed)
+        wide, narrow = 0.0, 2.0   # since the last point: the share fixed in the last round that ran out, in the last searched through
+        while work > 0 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit):
+            fix = (problem.cont == 0) & (np.abs(x - lp[4]) < 1e-6)
+            if problem.packing:   # the core: the shared integers farthest from the root LP's threshold (|reduced cost|, jittered) fixed
+                far = np.where(fix, np.abs(lp[5]) * (0.5 + rng.random(problem.n)), -1.0)
+                fix = np.zeros(problem.n, dtype=bool); fix[np.argsort(-far, kind="stable")[:int(frac * (far >= 0).sum())]] = True
+            else:
+                fix &= rng.random(problem.n) < frac
+            left = cpu_limit - (time.process_time() - t0)
+            sub = problem.lptree(min(work, rins * num_steps * BINARY_LPTREE_UNIT / BINARY_RINS_ROUNDS), 0,
+                                 max(min(left, rins * cpu_limit / BINARY_RINS_ROUNDS), 1e-3) if cpu_limit > 0 else 0.0, 0.0,
+                                 seed + len(rounds), start=(cost, x), bounds=(np.where(fix, x, problem.lo), np.where(fix, x, problem.up)),
+                                 cuts=BINARY_RINS_CUTS)
+            work -= sub[3]
+            rounds.append((int(fix.sum()), sub[2]["nodes"], sub[2]["exhausted"], sub[0]))
+            if sub[0] is not None:
+                cost, x = sub[0], sub[1]
+                wide, narrow = 0.0, 2.0
+            if sub[2]["exhausted"]:   # searched through: a wider neighbourhood, halfway to the last that ran out when below
+                narrow, frac = frac, (frac + wide) / 2 if 0 < wide < frac else frac * BINARY_RINS_FREE
+            else:
+                wide, frac = frac, (frac + narrow) / 2 if frac < narrow <= 1 else min(1.0, frac / BINARY_RINS_FREE)
+        if books is not None:
+            books.update(rins=rounds)
+    if tree is not None and (cost is None or tree[0] < cost):
+        cost, x = tree
+    return cost, x, bound
+
+
+def _aggregate(c, rows, lo, up, cont):
+    """multi-aggregation of defined integers (SCIP's linear presolve, an import of method), on a program where one of
+    nonzero cost may be: on an "=" row of integers, a variable outside 0-1 whose coefficient divides the others' and the
+    side is substituted out of the cost and its other rows, its cost landing on the variables that define it (the one
+    in fewest rows; only while the terms added exceed those removed by at most BINARY_AGGREGATE); the row goes when the
+    rest implies its bounds, else stays as the rest's range. Rows in order, one pass (binary_program repeats it on the
+    result). None when no "=" row of integers holds a variable outside 0-1 of nonzero cost, nothing is substituted, or
+    the result has no point, else (c, rows, (lo, up), continuous, offset, post): the program over the columns kept (a row
+    left with one term a bound), post(x) the point of the program as given (exact: every substituted
+    variable is the side less an integer combination of the rest)."""
+    n, gen = len(c), (cont == 0) & ((lo != 0) | (up != 1))
+    paid = gen & (c != 0)
+    if not any(r[2] == "=" and paid[np.asarray(r[0])].any() and not cont[np.asarray(r[0])].any() for r in rows):
+        return None
+    R = [{j: v for j, v in zip(np.asarray(r[0]).tolist(), np.asarray(r[1], dtype=np.float64).tolist()) if abs(v) >= 1e-9} for r in rows]
+    side = [[float(r[3]) if r[2] != "<=" else -np.inf, float(r[3]) if r[2] != ">=" else np.inf] for r in rows]
+    at = [set() for _ in range(n)]
+    for r, d in enumerate(R):
+        for j in d:
+            at[j].add(r)
+    cost, off, subs, dead = np.asarray(c, dtype=np.float64).copy(), 0.0, [], np.zeros(n, dtype=bool)
+    for r, d in enumerate(R):
+        if d is None or side[r][0] != side[r][1] or any(cont[j] for j in d):
+            continue
+        b, amin, amax = side[r][0], min(abs(v) for v in d.values()), max(abs(v) for v in d.values())
+        q = b / amin   # a divisor of every coefficient and the side has the least magnitude
+        if amax > 1e6 * amin or abs(q - round(q)) > 1e-9 * (1 + abs(q)) \
+                or any(abs(v / amin - round(v / amin)) > 1e-9 * (1 + abs(v / amin)) for v in d.values()):
+            continue
+        lw = [v * (lo[k] if v > 0 else up[k]) for k, v in d.items()]   # each term's least and greatest value
+        hi = [v * (up[k] if v > 0 else lo[k]) for k, v in d.items()]
+        mn, nmn = sum(t for t in lw if np.isfinite(t)), sum(1 for t in lw if not np.isfinite(t))
+        mx, nmx = sum(t for t in hi if np.isfinite(t)), sum(1 for t in hi if not np.isfinite(t))
+        best = None
+        for (j, a), tl, th in zip(d.items(), lw, hi):
+            if not gen[j] or abs(a) != amin:
+                continue
+            rmn = -np.inf if nmn - (not np.isfinite(tl)) else mn - (tl if np.isfinite(tl) else 0.0)   # the rest's range
+            rmx = np.inf if nmx - (not np.isfinite(th)) else mx - (th if np.isfinite(th) else 0.0)
+            xl, xu = ((b - rmx) / a, (b - rmn) / a) if a > 0 else ((b - rmn) / a, (b - rmx) / a)
+            imp = xl >= lo[j] - 1e-9 * (1 + abs(lo[j])) and xu <= up[j] + 1e-9 * (1 + abs(up[j]))
+            k = len(at[j]) - 1
+            if k * (len(d) - 1) - k - (len(d) if imp else 1) <= BINARY_AGGREGATE and (best is None or k < best[2]):
+                best = (j, a, k, imp)
+        if best is None:
+            continue
+        j, a, _, imp = best
+        bj, rest = round(b / a), [(k, round(v / a)) for k, v in d.items() if k != j]
+        subs.append((j, bj, rest))
+        off += cost[j] * bj
+        for k, q in rest:
+            cost[k] -= cost[j] * q
+        cost[j], dead[j] = 0.0, True
+        del d[j]
+        at[j].discard(r)
+        if imp:
+            R[r] = None
+            for k in d:
+                at[k].discard(r)
+        else:   # j's bounds on the rest: lo <= (b - rest) / a <= up
+            side[r] = sorted([b - a * lo[j], b - a * up[j]])
+        for i in at[j]:   # row i: e x_j replaced by e (bj - sum q x_k)
+            e = R[i].pop(j)
+            side[i] = [side[i][0] - e * bj, side[i][1] - e * bj]
+            for k, q in rest:
+                v = R[i].get(k, 0.0) - e * q
+                if abs(v) < 1e-9:
+                    R[i].pop(k, None); at[k].discard(i)
+                else:
+                    R[i][k] = v; at[k].add(i)
+        at[j] = set()
+    if not subs:
+        return None
+    keep = np.flatnonzero(~dead)
+    pos = np.full(n, -1); pos[keep] = np.arange(len(keep))
+    lo2, up2, out = lo[keep].copy(), up[keep].copy(), []
+    for r, d in enumerate(R):
+        if d is None:
+            continue
+        (L, U), d = side[r], {k: v for k, v in d.items() if abs(v) >= 1e-9}
+        if not d:
+            if L > 1e-6 or U < -1e-6:   # no point: the program as given proves it
+                return None
+            continue
+        if len(d) == 1:   # a bound
+            (k, v), = d.items()
+            lb, ub = (L / v, U / v) if v > 0 else (U / v, L / v)
+            if not cont[k]:
+                lb, ub = np.ceil(lb - 1e-9), np.floor(ub + 1e-9)
+            lo2[pos[k]], up2[pos[k]] = max(lo2[pos[k]], lb), min(up2[pos[k]], ub)
+            continue
+        cols = np.array(sorted(d)); coef = np.array([d[k] for k in cols])
+        if L == U:
+            out.append((pos[cols], coef, "=", L))
+            continue
+        if np.isfinite(L):
+            out.append((pos[cols], coef, ">=", L))
+        if np.isfinite(U):
+            out.append((pos[cols], coef, "<=", U))
+    if (lo2 > up2).any():
+        return None
+
+    def post(x):
+        full = np.zeros(n, dtype=np.float64); full[keep] = x
+        for j, bj, rest in reversed(subs):
+            full[j] = bj - sum(q * full[k] for k, q in rest)
+        return full if cont.any() else np.rint(full).astype(np.int64)
+
+    return cost[keep], out, (lo2, up2), cont[keep], off, post
+
+
+def _parity_solve(problem):
+    """a program of parity rows (_Binary.parity) solved exactly: the rows mod 2 by Gauss-Jordan elimination over bit sets,
+    then every point of the solution space (Gray code order, one basis vector a step) priced; the cheapest whose slacks
+    are in their bounds. None: not such a program, or the space above 2^BINARY_PARITY points; False: no point."""
+    par = problem.parity()
+    if par is None:
+        return None
+    xs, ys, rows = par
+    pos = np.full(problem.n, -1); pos[xs] = np.arange(len(xs))
+    piv, mask = {}, 0   # pivot column -> its row, a bit set over the 0-1 variables, the right-hand side's parity at bit len(xs)
+    for (v, a), b in zip(rows, problem.rhs):
+        r = sum(1 << int(pos[u]) for u, q in zip(v, a) if int(q) % 2) | ((int(b) % 2) << len(xs))
+        t = r & mask   # reduced rows hold no other pivot column, so each pivot of r is cleared once
+        while t:
+            r ^= piv[(t & -t).bit_length() - 1]; t &= t - 1
+        low = r & ((1 << len(xs)) - 1)
+        if not low:
+            if r:
+                return False   # 0 = 1 mod 2
+            continue
+        p = (low & -low).bit_length() - 1
+        piv = {q: qr ^ r if qr >> p & 1 else qr for q, qr in piv.items()}
+        piv[p] = r; mask |= 1 << p
+    free = [j for j in range(len(xs)) if j not in piv]
+    if len(free) > BINARY_PARITY:
+        return None
+    x0 = np.zeros(len(xs), dtype=np.int64)
+    for p, pr in piv.items():
+        x0[p] = pr >> len(xs) & 1
+    basis = np.zeros((len(free), len(xs)), dtype=np.int64)
+    for k, f in enumerate(free):
+        basis[k, f] = 1
+        for p, pr in piv.items():
+            basis[k, p] = pr >> f & 1
+    cx = problem.cost[xs]
+    ycols = [np.searchsorted(v, y) for (v, _), y in zip(rows, ys)]
+    yco = np.array([a[i] for (_, a), i in zip(rows, ycols)])
+
+    def slacks(x):   # each row's slack at x (rows hold by parity)
+        full = np.zeros(problem.n); full[xs] = x
+        return (problem.rhs - np.array([a @ full[v] for v, a in rows])) / yco
+
+    best, bx, x, cost = np.inf, None, x0.copy(), float(cx @ x0)
+    for g in range(1 << len(free)):
+        if g:
+            k = (g & -g).bit_length() - 1   # Gray code: basis vector k flips
+            m = basis[k] == 1
+            cost += float(cx[m] @ (1 - 2 * x[m])); x[m] ^= 1
+        if cost < best - 1e-9:
+            y = slacks(x)
+            if np.all(y >= problem.lo[ys] - 1e-9) and np.all(y <= problem.up[ys] + 1e-9):
+                best, bx = cost, (x.copy(), y)
+    if bx is None:
+        return False
+    out = np.where(problem.cost < 0, 1, 0).astype(np.int64) * (problem.up > 0)   # 0-1 variables in no row: their cheaper value
+    out[xs], out[ys] = bx[0], np.rint(bx[1]).astype(np.int64)
+    return out
+
+
+class _Binary:
+    """A 0-1 linear program as the kernel takes it: the rows in the caller's order, each row's terms by variable, the
+    terms below 1e-9 dropped; scope, whether the assignment moves apply (the scope test, on the rows as given)."""
+
+    def __init__(self, c, rows, bounds=None, continuous=None, Q=None):
+        cost = np.asarray(c, dtype=np.float64)
+        if cost.ndim != 1 or len(cost) == 0 or not np.isfinite(cost).all():
+            raise ValueError("c must be one finite number per variable, at least one")
+        n = len(cost)
+        lo, up = (np.zeros(n), np.ones(n)) if bounds is None else (np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64))
+        if lo.shape != (n,) or up.shape != (n,) or np.isnan(lo).any() or np.isnan(up).any() or (lo == np.inf).any() or (up == -np.inf).any():
+            raise ValueError("bounds must be (lower, upper), one number each per variable")
+        cont = np.zeros(n, dtype=np.uint8) if continuous is None else np.asarray(continuous, dtype=bool).astype(np.uint8)
+        if cont.shape != (n,):
+            raise ValueError("continuous must be one flag per variable")
+        lo, up = np.where(cont, lo, np.ceil(lo - 1e-9)), np.where(cont, up, np.floor(up + 1e-9))
+        if (lo > up).any():
+            raise ValueError("a variable's lower bound above its upper")
+        self.lo, self.up, self.cont = lo, up, cont
+        self.binary = bool(np.all(lo == 0) and np.all(up == 1) and not cont.any())
+        cost = np.where(np.abs(cost) < 1e-9, 0.0, cost)
+        rows = [(np.asarray(cols), np.asarray(coef, dtype=np.float64), sn, float(b)) for cols, coef, sn, b in rows]   # every row's checks at once
+        m = len(rows)
+        shaped = np.array([cols.ndim == 1 and coef.shape == cols.shape and (not len(cols) or cols.dtype.kind in "iu") for cols, coef, _, _ in rows], dtype=bool)
+        sensed = np.array([sn in BINARY_SENSES for _, _, sn, _ in rows], dtype=bool)
+        lens = np.array([len(cols) if ok else 0 for (cols, _, _, _), ok in zip(rows, shaped)], dtype=np.int64)
+        terms = [(cols, coef) for (cols, coef, _, _), ok in zip(rows, shaped) if ok and len(cols)]
+        cc = np.concatenate([t[0] for t in terms], dtype=np.int64) if terms else np.zeros(0, dtype=np.int64)
+        cv = np.concatenate([t[1] for t in terms]) if terms else np.zeros(0)
+        rid = np.repeat(np.arange(m), lens)
+        o = np.lexsort((cc, rid))
+        same = (rid[o][1:] == rid[o][:-1]) & (cc[o][1:] == cc[o][:-1])
+        keep = np.abs(cv) >= 1e-9
+        nkeep = np.bincount(rid, weights=keep, minlength=m).astype(np.int64)
+        fails = [~shaped, np.bincount(rid, weights=(cc < 0) | (cc >= n), minlength=m) > 0, np.bincount(rid[o][1:][same], minlength=m) > 0,
+                 ~sensed | (np.bincount(rid, weights=~np.isfinite(cv), minlength=m) > 0) | ~np.isfinite(np.array([r[3] for r in rows], dtype=np.float64)),
+                 nkeep < 2]
+        bad = np.flatnonzero(np.any(fails, axis=0))
+        if len(bad):
+            r = int(bad[0])
+            raise ValueError([f"row {r}: columns must be variable indices and coefficients one number each", f"row {r}: a variable index outside 0..{n - 1}",
+                              f"row {r}: a variable named twice", f"row {r}: sense must be '<=', '>=' or '=', and the coefficients and right-hand side finite",
+                              f"row {r} has {nkeep[r]} terms: Local-MIP's presolve would delete it"][next(k for k, f in enumerate(fails) if f[r])])
+        o = o[keep[o]]   # the kept terms, each row's by variable
+        rc, rv, rb = cc[o], cv[o], np.concatenate([[0], np.cumsum(nkeep)])
+        sense, rhs = [BINARY_SENSES[sn] for _, _, sn, _ in rows], [b for _, _, _, b in rows]
+        if len(rc) + n >= 2**31:
+            raise ValueError("more than 2^31 terms")
+        self.n, self.m, self.cost = n, m, cost
+        self.lin, self.Q, self.quad = cost, None, (0, np.zeros(n + 1, dtype=np.int32), np.zeros(1, dtype=np.int32), np.zeros(1))
+        if Q is not None:   # x Q x on 0-1 variables: the diagonal joins the costs, Q + Q' off it the couplings (CSR, symmetric)
+            from scipy.sparse import csr_matrix
+            q = csr_matrix(Q, dtype=np.float64)
+            if q.shape != (n, n) or not np.isfinite(q.data).all():
+                raise ValueError("Q must be an n x n matrix of finite numbers")
+            if not self.binary:
+                raise ValueError("Q needs every variable 0-1 (no bounds, no continuous variables)")
+            p = (q + q.T).tolil(); p.setdiag(0); p = csr_matrix(p); p.eliminate_zeros(); p.sort_indices()
+            self.lin, self.Q = cost + q.diagonal(), q
+            self.quad = (1, p.indptr.astype(np.int32), p.indices.astype(np.int32), p.data.astype(np.float64))
+        self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
+        self.rv, self.sense, self.rhs = np.array(rv, dtype=np.float64), np.array(sense, dtype=np.int32), np.array(rhs, dtype=np.float64)
+        self.scope = self.Q is None and self._assignment()
+        cost = self.lin
+        self.kernel = (self.rv, self.sense, self.rhs, cost)   # the rows as the kernel takes them
+        if BINARY_SIGNS and not self.scope:
+            row = np.repeat(np.arange(self.m), np.diff(self.rb))
+            neg = (np.bincount(row, weights=self.rv > 0, minlength=self.m) == 0) & (self.sense != 2)   # every coefficient below 0
+            self.kernel = (np.where(neg[row], -self.rv, self.rv), np.where(neg, 1 - self.sense, self.sense).astype(np.int32),
+                           np.where(neg, -self.rhs, self.rhs), cost)
+        kv, ks = self.kernel[:2]   # packing: every row <= with nonnegative coefficients, every cost at most 0
+        self.packing = bool(self.binary and self.Q is None and self.m and np.all(ks == 0) and np.all(kv > 0) and np.all(cost <= 0))
+
+    def parity(self):
+        """parity rows: no Q, no continuous variable, every row "=" over integer coefficients and right-hand side, one term of
+        coefficient +-2 on a variable outside 0-1 of cost 0 named in no other row (the row's slack), the others on 0-1
+        variables, and every variable 0-1 or such a slack. Returns (xs, ys, rows): the 0-1 variables in some row, each
+        row's slack, each row's (variables, coefficients); None off that structure."""
+        if self.Q is not None or self.cont.any() or not self.m or np.any(self.sense != 2) or np.any(self.rhs != np.floor(self.rhs)) \
+                or np.any(self.rv != np.floor(self.rv)):
+            return None
+        bin01 = (self.lo == 0) & (self.up == 1)
+        rows, ys = [], []
+        for r in range(self.m):
+            v, a = self.rc[self.rb[r]:self.rb[r + 1]], self.rv[self.rb[r]:self.rb[r + 1]]
+            y = v[~bin01[v]]
+            if len(y) != 1 or abs(a[~bin01[v]][0]) != 2 or self.cost[y[0]] != 0:
+                return None
+            rows.append((v, a)); ys.append(int(y[0]))
+        ys = np.array(ys)
+        if len(np.unique(ys)) != len(ys) or np.bincount(self.rc, minlength=self.n)[ys].max() != 1 \
+                or np.count_nonzero(~bin01) != len(ys):
+            return None
+        xs = np.flatnonzero(bin01 & (np.bincount(self.rc, minlength=self.n) > 0))
+        return xs, ys, rows
+
+    def partition(self):
+        """set partitioning: every variable 0-1, no Q, every row "=" 1 over unit coefficients, every cost non-negative with at
+        most 6 decimals. Returns the least power of ten that makes the costs integers (each under 2^53, within the rounding
+        of the scaled costs, 4 units in their last place: no cost changes), else 0."""
+        if not (self.binary and self.Q is None and self.m and np.all(self.sense == 2) and np.all(self.rhs == 1) and np.all(self.rv == 1)
+                and np.all(self.cost >= 0)):
+            return 0
+        for k in range(7):
+            c = self.cost * 10**k
+            if np.all(np.abs(c - np.rint(c)) <= 4 * np.spacing(c)) and np.all(c < 2**53):
+                return 10**k
+        return 0
+
+    def cover(self):
+        """set covering: every variable 0-1 or fixed at 0 or 1, no Q, every row ">=" over coefficients 1 or "<=" over
+        coefficients -1 with |rhs| at most 1, integer costs under 2^53. Returns (x, rows): x the fixed variables' values,
+        1 on the others of cost at most 0, else 0; rows, the rows of rhs 1 none of them meets, each its variables free
+        (x 0, not fixed; ascending); None off that structure."""
+        flat = not self.cont.any() and np.all(self.lo >= 0) and np.all(self.up <= 1)
+        if not (flat and self.Q is None and self.m and np.all(self.cost == np.floor(self.cost)) and np.all(np.abs(self.cost) < 2**53)):
+            return None
+        row = np.repeat(np.arange(self.m), np.diff(self.rb))
+        neg = self.sense == 0
+        if not (np.all(self.sense != 2) and np.all(self.rv == np.where(neg[row], -1.0, 1.0))):
+            return None
+        rhs = np.where(neg, -self.rhs, self.rhs)
+        if np.any(rhs > 1):
+            return None
+        fixed = self.lo == self.up
+        x = np.where(fixed, self.lo, self.cost <= 0).astype(np.int64)
+        met = np.bincount(row, weights=x[self.rc], minlength=self.m) > 0
+        free = (x == 0) & ~fixed
+        return x, [r[free[r]] for r in (self.rc[self.rb[r]:self.rb[r + 1]] for r in np.flatnonzero((rhs > 0) & ~met))]
+
+    def clauses(self):
+        """the program as NuPBO's clauses (opb2wecnf's): each ">=" row, each "<=" row negated, an "=" row as both, as
+        sum w l >= d over literals of positive weights (a negative coefficient a on x read as |a| on not x, d raised by
+        |a|), rows of d <= 0 dropped, each row's literals heaviest first; then one unit soft clause per variable of
+        nonzero cost (x for a negative cost, not x for a positive one, weight |cost|). Returns (nh, cb, cv, cw, cs, deg),
+        or None when a coefficient, right-hand side or cost is not an integer or the program has a Q."""
+        if self.Q is not None or np.any(self.rv != np.floor(self.rv)) or np.any(self.rhs != np.floor(self.rhs)) \
+                or np.any(self.cost != np.floor(self.cost)):
+            return None
+        row = np.repeat(np.arange(self.m), np.diff(self.rb))
+        ids, a, terms = [], [], []
+        for keep, sg in ((self.sense != 0, 1.0), (self.sense != 1, -1.0)):   # ">=" and "=" as they are, "<=" and "=" negated
+            t = keep[row]
+            ids.append(row[t] + (0 if sg > 0 else self.m)); a.append(sg * self.rv[t]); terms.append(self.rc[t])
+        ids, a, terms = np.concatenate(ids), np.concatenate(a), np.concatenate(terms)
+        deg = np.concatenate([self.rhs, -self.rhs]) + np.bincount(ids, weights=np.maximum(-a, 0), minlength=2 * self.m)
+        live = np.concatenate([self.sense != 0, self.sense != 1]) & (deg > 0)
+        t = live[ids]
+        ids, a, terms = ids[t], a[t], terms[t]
+        o = np.lexsort((-np.abs(a), ids))
+        ids, a, terms = ids[o], a[o], terms[o]
+        kept = np.flatnonzero(live)
+        nh = len(kept)
+        sv = np.flatnonzero(self.cost != 0)
+        cb = np.concatenate([[0], np.cumsum(np.bincount(np.searchsorted(kept, ids), minlength=nh)), len(ids) + np.arange(1, len(sv) + 1)])
+        return (nh, cb.astype(np.int32), np.concatenate([terms, sv]).astype(np.int32), np.concatenate([np.abs(a), np.abs(self.cost[sv])]).astype(np.int64),
+                np.concatenate([a > 0, self.cost[sv] < 0]).astype(np.uint8), np.concatenate([deg[kept], np.ones(len(sv))]).astype(np.int64))
+
+    def pbw(self, pb, num_steps, seed, cpu_end, target=None, soft_end=0.0, probe=None):
+        """NuPBO's search (pbw.c) over the clauses pb (clauses()) until num_steps of counted work, the process CPU reads
+        cpu_end (0: none) or, once a point is known, soft_end (0: none), or the cost reaches target (None: the least the
+        costs allow); probe (value, counted work, CPU second): also ends past that work or second (0: none) while no point
+        is below value (books "probed"). Returns (cost, x, books), cost and x None when no point was found"""
+        nh, cb, cv, cw, cs, deg = pb
+        best, out, neg = np.zeros(self.n, dtype=np.uint8), np.zeros(4), int(self.cost[self.cost < 0].sum())
+        stop = 0 if target is None else max(0, int(target) - neg)   # the soft weight unmet at target
+        pv, pw, pt = (-1, 0, 0.0) if probe is None else (max(0, int(np.ceil(probe[0])) - neg), int(probe[1]), float(probe[2]))
+        found = _lib.pfa_pbw_run(self.n, len(cb) - 1, nh, cb, cv, cw, cs, deg, stop, int(seed), int(min(num_steps, 2**63)), cpu_end, soft_end,
+                                 pv, pw, pt, best, out)
+        info = dict(steps=int(out[0]), work=int(out[1]), lanes=1, over=bool(found and out[2] <= stop))
+        if out[3]:
+            info["probed"] = True
+        if not found:
+            return None, None, info
+        x = best.astype(np.int64)
+        self.check(x)
+        return int(self.cost @ x), x, info
+
+    def independent(self):
+        """independent set: every variable 0-1, no Q, every row x_u + x_v <= 1 (or its negation), every cost one negative
+        value or 0. Returns (cost, on, edges): that value, the variables of that cost, and the edges of the rows' graph on
+        them (on's positions; the complement of a least vertex cover of it is the optimum), when that graph's complement
+        has at most CLIQUE_DENSE edges; else None."""
+        if not (self.binary and self.Q is None and self.m and np.all(np.diff(self.rb) == 2) and np.all(self.cost <= 0)):
+            return None
+        neg = self.sense == 1
+        if not (np.all(self.sense != 2) and np.all(np.where(neg, -self.rhs, self.rhs) == 1)
+                and np.all(self.rv == np.repeat(np.where(neg, -1.0, 1.0), 2))):
+            return None
+        on = np.flatnonzero(self.cost < 0)
+        if len(on) < 2 or np.any(self.cost[on] != self.cost[on[0]]) or len(on) * (len(on) - 1) // 2 - self.m > CLIQUE_DENSE:
+            return None
+        at = np.full(self.n, -1); at[on] = np.arange(len(on))
+        u, v = at[self.rc[0::2]], at[self.rc[1::2]]
+        return float(self.cost[on[0]]), on, np.stack([u[(u >= 0) & (v >= 0)], v[(u >= 0) & (v >= 0)]], 1)
+
+    def _assignment(self):
+        """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1
+        (its job) and in exactly one other row, a "<=" row of nonnegative integer coefficients and right-hand side under
+        2^31, its coefficients' sum under 2^31 (its agent); every (job, agent) pair exactly one variable; integer costs
+        under 2^31; every variable 0-1"""
+        if not self.binary or not (np.all(self.cost == np.floor(self.cost)) and np.all(np.abs(self.cost) < 2**31)):
+            return False
+        row = np.repeat(np.arange(self.m), np.diff(self.rb))
+        eq = self.sense[row] == 2
+        job, agent = np.full(self.n, -1), np.full(self.n, -1)
+        if np.bincount(self.rc[eq], minlength=self.n).max(initial=0) != 1 or np.bincount(self.rc[~eq], minlength=self.n).max(initial=0) != 1 \
+                or len(self.rc[eq]) != self.n or len(self.rc[~eq]) != self.n:
+            return False
+        if not (np.all(self.rv[eq] == 1) and np.all(self.rhs[row[eq]] == 1)):
+            return False
+        v, r, a = self.rc[~eq], row[~eq], self.rv[~eq]
+        if not (np.all(self.sense[r] == 0) and np.all(a == np.floor(a)) and np.all(a >= 0)):
+            return False
+        ag = np.unique(r)
+        b = self.rhs[ag]
+        if not (np.all(b == np.floor(b)) and np.all(b >= 0) and np.all(b < 2**31) and np.all(np.bincount(r, weights=a)[ag] < 2**31)):
+            return False
+        job[self.rc[eq]] = row[eq]; agent[v] = r
+        pairs = {(int(j), int(g)) for j, g in zip(job, agent)}
+        return len(pairs) == self.n == len(np.unique(job)) * len(ag)
+
+    def tree(self, budget, cpu_end):
+        """the depth-first search with bound propagation (tree01.c) on a 0-1 program, the objective its last row, each row's
+        terms by |coefficient| descending: (exhausted, (cost, x) of the best point or None, counted work)"""
+        obj = np.flatnonzero(self.cost)
+        rb = np.append(self.rb, self.rb[-1] + len(obj)).astype(np.int32)
+        rc, rv = np.concatenate([self.rc, obj]), np.concatenate([self.rv, self.cost[obj]])
+        o = np.lexsort((-np.abs(rv), np.repeat(np.arange(self.m + 1), np.diff(rb))))
+        lo = np.append(np.where(self.sense == 0, -np.inf, self.rhs), -np.inf)
+        hi = np.append(np.where(self.sense == 1, np.inf, self.rhs), np.inf)
+        whole = bool(np.all(self.cost == np.floor(self.cost)))
+        best, work, x = ctypes.c_double(), ctypes.c_uint64(), np.zeros(self.n)
+        done = _lib.pfa_tree01(self.n, self.m, rb, np.ascontiguousarray(rc[o], dtype=np.int32), np.ascontiguousarray(rv[o]), lo, hi,
+                               self.cost, 1.0 if whole else 2e-6, max(1, budget), cpu_end, ctypes.byref(best), x, ctypes.byref(work)) == 2
+        if best.value == np.inf:
+            return done, None, work.value
+        x = np.rint(x).astype(np.int64)
+        self.check(x)
+        cost = self.cost @ x
+        return done, (int(cost) if whole else float(cost), x), work.value
+
+    def lptree(self, work, patience, secs, spat, seed, start=None, bounds=None, cuts=0, rens=False):
+        """the LP tree (mipt.c) for at most `work` of its counted work or `secs` of CPU (0: no limit), stopped past
+        `patience` of work (`spat` of CPU, when > 0; half of it given no point) once that is twice the work (CPU) at its last point; start (cost, x)
+        a known point, its cutoff and guide; bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
+        (Gomory's from the tableau, c-MIR and flow covers on the rows and their aggregates, lifted knapsack covers,
+        implied bounds from probing); rens: RENS's neighbourhood of the root LP's point alone (no proof follows but the
+        presolve's): (cost, x, books, work, root LP point, its reduced costs (inf: fixed by the presolve)), cost and x None when no point (below start); books "exhausted" (the point optimal, or none exists), "nodes", "pivots",
+        "root" (the root LP's value, its cuts in), "last" (the counted work at its last point), "cuts" (the cuts kept)"""
+        rlo, rup = np.where(self.sense == 0, -np.inf, self.rhs), np.where(self.sense == 1, np.inf, self.rhs)
+        whole = bool(np.all(self.cost == np.floor(self.cost)) and not np.any(self.cost[self.cont == 1]))
+        lo, up = (self.lo, self.up) if bounds is None else (np.ascontiguousarray(bounds[0], dtype=np.float64), np.ascontiguousarray(bounds[1], dtype=np.float64))
+        best = np.inf if start is None else float(start[0])
+        x0 = None if start is None else np.ascontiguousarray(start[1], dtype=np.float64)
+        x, xlp, out = np.zeros(self.n), np.full(2 * self.n, np.nan), np.zeros(7)
+        st = _lib.pfa_mipt(self.n, self.m, self.rb, self.rc, self.rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
+                           best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),
+                           secs, spat, int(cuts), int(rens), seed, x, xlp, out)
+        books = dict(exhausted=st == 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=int(out[5]), cuts=int(out[6]))
+        xlp, dlp = (None, None) if np.isnan(xlp[0]) else (xlp[:self.n], xlp[self.n:])
+        if out[0] >= best:
+            return None, None, books, out[4], xlp, dlp
+        x = np.where(self.cont, x, np.rint(x))
+        self.check(x)
+        cost = float(self.cost @ x)
+        return (int(cost) if whole else cost), (x if self.cont.any() else x.astype(np.int64)), books, out[4], xlp, dlp
+
+    def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None, soft=0.0, probe=None):
+        """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books);
+        soft > 0: also ends past soft seconds of CPU once a point is known; probe (value, work, second): also ends past
+        that counted work (or CPU second, from t0) while no point is below value (books "probed")"""
+        if num_steps < 1:
+            raise ValueError("num_steps must be at least 1")
+        if not 0 <= int(seed) < 2**32:
+            raise ValueError("seed must be in 0 .. 2^32 - 1")
+        if not 0 <= cpu_limit < np.inf:
+            raise ValueError("cpu_limit must be finite and >= 0")
+        t0 = time.process_time() if t0 is None else t0
+        kv, ks, kr, kc = self.kernel
+        stop, sw = -np.inf if target is None else float(int(target)), _binary_switches()
+        hs, clocks = [], []   # the lanes' searches and their clocks
+        x, out = np.zeros(self.n), np.zeros(7 + 3 * 32)
+
+        def lane(k):   # lane k: a fresh search of seed + k 0x9E3779B1 (mod 2^32), from the zero start
+            sd = (int(seed) + k * 0x9E3779B1) % 2**32
+            hs.append(_lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, kv, ks, kr, kc, self.lo, self.up, self.cont, sd,
+                                         int(self.scope), num_steps, stop, sw, *self.quad))
+            if cpu_limit > 0:   # the kernel reads the limit inside its slices and long moves
+                _lib.pfa_mip01_deadline(hs[-1], t0 + cpu_limit, 0)
+            clocks.append(int(_lib.pfa_mip01_first(hs[-1])))
+            i, h = len(hs) - 1, hs[-1]
+
+            def go(e, state, rng, left):   # a slice: steps until this lane's clock has run `left` more; the state is the best's lane
+                w = int(_lib.pfa_mip01_slice(h, clocks[i] + left)); work, clocks[i] = w - clocks[i], w
+                b = _lib.pfa_mip01_best(h, None)
+                return (b, i, work) if b < e else (e, state, work)
+
+            return _Move(go, cut=True, own=lambda: _lib.pfa_mip01_best(h, None))
+
+        def probed():   # the probation passed with no point below its value
+            if probe is None or (probe[1] and sum(clocks) <= probe[1]) or (probe[2] and time.process_time() - t0 <= probe[2]) \
+                    or any(_lib.pfa_mip01_best(g, None) < probe[0] for g in hs):
+                return False
+            books["probed"] = True
+            return True
+
+        try:
+            first = lane(0)
+            books, lanes = {}, BINARY_LANES and not self.scope
+            clk = _clock(BINARY_UNIT, cpu_limit, t0); cpu = clk.pop("end")
+            late = bool(cpu_limit > 0 and cpu())   # the limit passed in the setup: one short slice past it, no loop
+            if late:   # at most cpu_limit more CPU once it holds a point
+                _lib.pfa_mip01_deadline(hs[0], time.process_time() + cpu_limit, 1)
+                clocks[0] = int(_lib.pfa_mip01_slice(hs[0], clocks[0] + min(int(num_steps), BINARY_GRACE)))
+                books["log"], j = [], 0
+            else:
+                _, j = _drive((np.inf, 0, clocks[0]), [first], num_steps, None, books=books, **clk,
+                              end=lambda: cpu() or any(_lib.pfa_mip01_info(g, None) != 0 for g in hs)
+                              or (soft > 0 and time.process_time() - t0 > soft and any(_lib.pfa_mip01_best(g, None) < np.inf for g in hs))
+                              or probed(),
+                              lanes=(lambda k: [lane(k)]) if lanes else None)
+            h = hs[j]
+            best = _lib.pfa_mip01_best(h, x.ctypes.data)
+            raw = _lib.pfa_mip01_bound(h)
+            _lib.pfa_mip01_info(h, out.ctypes.data)
+        finally:
+            for g in hs:
+                _lib.pfa_mip01_free(g)
+        dives = int(out[3])
+        info = dict(over=bool(out[0]), steps=int(out[1]), work=int(out[2]) if len(hs) == 1 else sum(clocks), falls=len(books["log"]),
+                    lanes=len(hs), bound_raw=raw, dive_used=bool(out[4]),
+                    dives=[(int(out[7 + 3 * k]), int(out[8 + 3 * k]), int(out[9 + 3 * k])) for k in range(dives)])
+        if late:
+            info["late_setup"] = True
+        if books.get("probed"):
+            info["probed"] = True
+        bound = None if raw == -np.inf else int(np.ceil(raw - 1e-6))
+        if best == np.inf:
+            return None, None, bound, info
+        self.check(x)
+        cost = float(self.cost @ x) + (0.0 if self.Q is None else float(x @ (self.Q @ x)))
+        if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
+            raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
+        if self.cont.any():
+            return best, np.where(self.cont, x, np.rint(x)), bound, info
+        whole = np.all(self.cost == np.floor(self.cost)) and (self.Q is None or np.all(self.Q.data == np.floor(self.Q.data)))
+        return (int(best) if whole else best), np.rint(x).astype(np.int64), bound, info
+
+    def check(self, x):
+        """every row of the model at x, within Local-MIP's feasibility tolerance 1e-6"""
+        if self.m == 0:
+            return
+        a = np.add.reduceat(self.rv * x[self.rc], self.rb[:-1]) - self.rhs   # every row has two terms or more
+        bad = np.flatnonzero(((a > 1e-6) & (self.sense != 1)) | ((a < -1e-6) & (self.sense != 0)))
+        if len(bad):
+            raise RuntimeError(f"row {bad[0]} is violated by {a[bad[0]]:g} at the best point")

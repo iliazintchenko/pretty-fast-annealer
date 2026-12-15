@@ -1,0 +1,458 @@
+"""Part of pfa.anneal (spins): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+class _Slicer:
+    """A walk advanced a slice at a time. step(b0, b1) anneals one slice of w steps from beta b0 to b1 and returns
+    its lowest (energy, state); step(b0, b1, flips), where the walk takes it, runs that many flips instead. energy():
+    the walk's current energy. spent(): the flips made plus extra(), the kernel's work beyond its flips, in steps."""
+
+    def __init__(self, step, energy, w, extra=None):
+        self._step, self.energy, self.w, self._extra, self.flips = step, energy, w, extra or (lambda: 0), 0
+
+    def step(self, b0, b1, flips=None):
+        if flips is None:
+            self.flips += self.w
+            return self._step(b0, b1)
+        self.flips += flips
+        return self._step(b0, b1, flips)
+
+    def spent(self):
+        return self.flips + self._extra()
+
+
+def _sums_flips(n, stored):
+    """The work of the sparse kernels' tree of weights (sums.c) beyond the flip count, in flips: entries read per
+    operation over entries read per flip. A rebuild (sums_build) reads the n values, the n weights and the sums above
+    them (8 entries a sum, n 8/7 in all); a rejected draw walks down the levels (8 entries each) and reads a weight.
+    A flip recomputes the weights of the flipped spin, its neighbours and the spin leaving the tabu list (mean degree
+    + 2) with their sums up the levels, updates the neighbours' fields (3 entries each) and draws the next spin.
+    Returns (flips a rebuild, flips a rejected draw)."""
+    cnt, top = (n + 7) & ~7, 0
+    while cnt > 8:   # the tree's levels above the weights, as sums_new builds them
+        cnt, top = ((cnt >> 3) + 7) & ~7, top + 1
+    deg = stored / n
+    flip = (deg + 2) * (1 + 8 * top) + 3 * deg + 8 * (top + 1)
+    return (2 * n + 8 * n / 7) / flip, (8 * (top + 1) + 1) / flip
+
+
+def _spin_weight(couplings, fields):
+    """A spin's weight, the energy it can move: the sum of |J| over its couplings plus |h|."""
+    if isinstance(couplings, tuple):
+        row, _, data = couplings
+        return np.bincount(row, weights=np.abs(data), minlength=len(fields)) + np.abs(fields)
+    return np.abs(couplings).sum(axis=1) + np.abs(fields)
+
+
+class _Spins:
+    """A spin problem as the loop reads it, the couplings as _spin_form() returns them."""
+
+    def __init__(self, couplings, fields, tabu_lambda, tabu_tenure):
+        self.n = n = len(fields)
+        self.couplings, self.fields = couplings, fields
+        self.sparse = isinstance(couplings, tuple)
+        if self.sparse:
+            row, col, data = couplings
+            ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n)))).astype(np.int64)
+            self.stored = (ptr, col.astype(np.int32), data)
+            self.fold = lambda a, b: _lib.pfa_fold_sparse_spin(*self.stored, fields, n, a, b)
+        else:
+            self.fold = lambda a, b: _lib.pfa_fold_spin(couplings, fields, n, a, b)
+        self.weight = _spin_weight(couplings, fields)
+        self.lam, self.tenure = tabu_lambda, int(tabu_tenure * n)
+
+    def start(self, rng):
+        return (2.0 * rng.integers(0, 2, self.n) - 1.0).astype(np.float32)
+
+    def half_fields(self, spins):
+        """(fields + couplings @ spins) / 2 as the spin kernels keep it, and the energy."""
+        spins = spins.astype(np.float64)
+        if self.sparse:
+            row, col, data = self.couplings
+            coupled = np.bincount(row, weights=data * spins[col], minlength=self.n)
+        else:
+            coupled = self.couplings @ spins
+        return 0.5 * (self.fields + coupled), 0.5 * spins @ coupled + self.fields @ spins
+
+    def scale(self, spins):
+        """The beta scale of a state: one over the mean |dE| of a flip (1 where every dE is 0)."""
+        phi, _ = self.half_fields(spins)
+        de = np.mean(4.0 * np.abs(phi))
+        return 1.0 / de if de > 0 else 1.0
+
+    fields_of = half_fields   # the name the levels read (_refine)
+
+    def walk(self, spins, rng, sweeps=W, counted=False):
+        """A _Slicer of the kernel from spins. counted: each step's work is taken off what is left of the run's
+        budget (_cap_count), and the sparse kernel makes no flip, computation of the weights or rejected draw past
+        what is left (less one for the charge's rounding): a step cut there is a refusal, charged what it made."""
+        n, w = self.n, sweeps * self.n
+        phi, energy = self.half_fields(spins)
+        energy_c = ctypes.c_double(energy)
+        s = spins.astype(np.float32)
+        rebuild, reject = _sums_flips(n, len(self.stored[1])) if self.sparse else (0, 0)
+        charged = [0]
+
+        def step(b0, b1, flips=w):
+            if _walk_over():   # past the walks' end (_walks_until): no slice, the state as it stands
+                return energy_c.value, s.copy()
+            if counted:
+                c0 = math.floor(charged[0])
+                out = sliced(b0, b1, flips)
+                _cap_count(flips + math.floor(charged[0]) - c0)
+                return out
+            return sliced(b0, b1, flips)
+
+        def sliced(b0, b1, flips):
+            # the kernels' contract: the first half's lowest starts as the state and energy the slice starts from
+            first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.zeros(4)
+            s_first, s_late = s.copy(), np.empty(n, dtype=np.float32)
+            args = (ctypes.byref(energy_c), ctypes.byref(first_c), s_first, ctypes.byref(late_c), s_late, marks,
+                    int(rng.integers(1, 2**63)), self.lam, self.tenure)
+            if self.sparse:
+                if counted:   # no flip, computation or rejection past what is left of the run (common.c's cap)
+                    left = _lib.pfa_cap_get()
+                    _lib.pfa_sparse_room(max(0.0, left - 1.0) if left >= 0 else -1.0, rebuild, reject)
+                _lib.pfa_anneal_sparse_spin(*self.stored, phi, s, n, flips, b0, b1, *args)
+                charged[0] += marks[2] * rebuild + marks[3] * reject
+                if counted and _lib.pfa_sparse_out():   # the flips not made are not charged; a refusal
+                    charged[0] -= flips - _lib.pfa_sparse_done()
+                    _lib.pfa_cap_refuse()
+            else:
+                noise_vec = -np.log(-np.log(rng.random(n)))
+                noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
+                first = int(np.argmax(4.0 * b0 * s.astype(np.float64) * phi + noise_vec))
+                _lib.pfa_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args)
+            return (first_c.value, s_first) if first_c.value <= late_c.value else (late_c.value, s_late)
+
+        return _Slicer(step, lambda: energy_c.value, w, lambda: math.floor(charged[0]))
+
+    def sub(self, S, x):
+        """The spins S as a problem of their own, the others fixed as in x and their couplings folded into the fields;
+        the kernel is chosen again."""
+        n, m = self.n, len(S)
+        if self.sparse:
+            row, col, data = self.couplings
+            at = np.full(n, -1)
+            at[S] = np.arange(m)
+            in_row, in_col = at[row] >= 0, at[col] >= 0
+            keep, out = in_row & in_col, in_row & ~in_col
+            sub = (at[row[keep]], at[col[keep]], data[keep])
+            fixed = np.bincount(at[row[out]], weights=data[out] * x[col[out]].astype(np.float64), minlength=m)
+        else:
+            T = np.setdiff1d(np.arange(n), S, assume_unique=True)
+            sub = np.ascontiguousarray(self.couplings[np.ix_(S, S)])
+            fixed = self.couplings[np.ix_(S, T)] @ x[T].astype(np.float64)
+        return _Spins(_spin_form(sub, m), np.ascontiguousarray(self.fields[S] + fixed), self.lam, self.tenure / n)
+
+    def reanneal(self, S, x, energy, schedule, cold, steps, rng):
+        """The spins S annealed again on the sub-problem: a melt slice, then the scan's schedule in as many slices
+        as steps affords. Returns each half's lowest (energy, state) over all the spins."""
+        part = self.sub(S, x)
+        walk = part.walk(x[S], rng)
+        offset = energy - walk.energy()   # the fixed spins' energy
+        sub_grid = schedule(max(1, steps // walk.w - 1))
+        lows = [walk.step(0.0, sub_grid[0][0])] + [walk.step(a, b) for a, b in sub_grid]
+        k = len(lows)
+        states = []
+        for e, found in (min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0])):
+            s = x.copy()
+            s[S] = found
+            states.append((e + offset, s))
+        return states
+
+    def steps_for(self, L):
+        return lambda S, x: max(1, L * len(S) // self.n)
+
+    def values(self, x):
+        return x.astype(np.int8)
+
+    def project(self, coarse, at, x):
+        """A state of the coarser level (_spin_coarse) on this one: each spin its coarse spin's side times its sign."""
+        where, sign = at
+        return (sign * x[where]).astype(np.float32)
+
+
+def _cold_move(problem, rng):
+    """The cold move for spins, run beside the scan and restarts: one trajectory from its own random state at beta
+    1e6 times that state's scale, with a hard tabu whose tenure is drawn at every flip, continued slice after slice.
+    take() moves the trajectory to the common best, at n steps, only when that is lower than anything the trajectory
+    has found itself. It is stalled when its work since its last new lowest is at least its work from its start (or
+    last take) to that lowest (the record law: chance 1/2 for exchangeable states)."""
+    cold = copy.copy(problem)
+    cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; negative: drawn tenure
+    x0 = problem.start(rng)
+    beta = 1e6 * problem.scale(x0)
+    walk = [cold.walk(x0, rng, counted=True)]
+    own = [np.inf]   # the lowest energy the trajectory has found itself
+    age, low_at = [0], [0]   # its own work since its start or its last take, and that work at its last new lowest
+    # flips of the next step, sized so that a step is charged one slice's work; the sparse kernel also charges tree
+    # rebuilds, unknown in advance, so it starts at two flips (the fewest a kernel step takes)
+    flips = [2 if problem.sparse else walk[0].w]
+    rate = [0.0]   # the work a flip of the last step took (the sparse kernel's rebuilds at this beta can make it many flips')
+
+    def go(energy, state, rng, left):
+        done = 0
+        while done < max(left, 1):
+            f = flips[0]
+            if rate[0] > 0:   # no more flips than the rest of the slice buys at the last step's work a flip
+                f = max(2, min(f, int((max(left, 1) - done) / rate[0]) + 1))
+            if not _cap_fits(f):   # no step past the run's end (a dense kernel's step is its flips; the sparse
+                break              # kernel's draws stop at it)
+            w0, r0 = walk[0].spent(), _lib.pfa_cap_refused()
+            e, s = walk[0].step(beta, beta, f)   # its work taken off what is left (counted)
+            c = walk[0].spent() - w0
+            rate[0] = c / f
+            done += c
+            age[0] += c
+            flips[0] = max(2, min(walk[0].w, 2 * f, f * walk[0].w // max(1, c)))   # at most twice the last step's
+            if e < own[0]:
+                own[0], low_at[0] = e, age[0]
+            if e < energy:
+                energy, state = e, s.copy()
+            if _lib.pfa_cap_refused() > r0:
+                break
+        return energy, state, done
+
+    def take(energy, state, rng):
+        if own[0] == np.inf or not energy < own[0] or not _cap_fits(problem.n):   # before its first slice it keeps its own start
+            return False, 0
+        walk[0] = cold.walk(state, rng, counted=True)
+        age[0] = low_at[0] = 0
+        return True, problem.n
+
+    return _Move(go, take=take, cut=True, stalled=lambda: age[0] - low_at[0] >= low_at[0])
+
+
+def _region_move(problem, rng):
+    """The region move for spins, beside the scan and the cold move: the k spins of the best state that lose least by a
+    flip, re-solved as a problem of their own (the others fixed) by the cold move's trajectory, SPIN_REGION_FLIPS flips
+    a spin, and spliced in when lower. k starts at SPIN_REGION spins at each new best and doubles after each region that
+    finds nothing lower; past a quarter of the spins it is stalled until the best falls."""
+    at = {"e": None, "k": SPIN_REGION}
+
+    def go(energy, x, rng, left):
+        done = 0
+        while done < max(left, 1) and 4 * at["k"] <= problem.n and energy < np.inf:
+            k, n, d0 = (SPIN_REGION if at["e"] != energy else at["k"]), problem.n, done
+            if not _cap_fits((n if at["e"] != energy else 0) + k * k // n + (k if problem.sparse else 0) + SPIN_REGION_FLIPS * k * k // n):
+                break   # the most a region counts (below) does not fit in what is left of the run
+            if at["e"] != energy:   # a new best: the losses of its flips, and the smallest region again
+                phi, _ = problem.half_fields(x)
+                at.update(e=energy, k=SPIN_REGION, phi=phi, order=np.argsort(-4.0 * x * phi, kind="stable"))
+                done += problem.n
+            S = np.sort(at["order"][: at["k"]])
+            if problem.sparse:
+                part = problem.sub(S, x)
+            else:   # the fixed spins' fields from the best's: h + J x is twice phi
+                J = np.ascontiguousarray(problem.couplings[np.ix_(S, S)])
+                h = np.ascontiguousarray(2.0 * at["phi"][S] - J @ x[S])
+                part = _Spins(_spin_form(J, len(S)), h, problem.lam, problem.tenure / problem.n)
+            done += len(S) ** 2 // problem.n + (len(S) if problem.sparse else 0)
+            if not part.half_fields(x[S])[0].any():   # no spin of the region feels anything: no flip changes the energy
+                at["k"] *= 2
+                _cap_count(done - d0)
+                continue
+            cold = copy.copy(part)
+            cold.lam, cold.tenure = 4e10, -max(1, part.n // 100)
+            walk = cold.walk(x[S], rng)
+            e0 = walk.energy()
+            beta = 1e6 * part.scale(x[S])
+            e, s = walk.step(beta, beta, SPIN_REGION_FLIPS * part.n)
+            done += SPIN_REGION_FLIPS * part.n * len(S) // problem.n
+            if e < e0 and not np.array_equal(s, x[S]):
+                x = x.copy()
+                x[S] = s
+                energy += e - e0
+            else:
+                at["k"] *= 2
+            _cap_count(done - d0)
+        return energy, x, done
+
+    return _Move(go, cut=True, stalled=lambda: 4 * at["k"] > problem.n)
+
+
+SPIN_REGION = 16          # the region move's first region, in spins, at each new best (_region_move)
+SPIN_REGION_FLIPS = 200   # the flips a spin of the region's trajectory
+
+
+def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
+    """run() for spins, on validated input, couplings as _spin_form() returns them: the scan and restarts, the cold
+    move and the region move under one loop. Spins with at most two neighbours, or three and no field, are first
+    eliminated exactly (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A
+    start, when given, is cut to the spins that run; the cold move keeps its own random start. until > 0: the process
+    CPU at which the run ends."""
+    pre = _presolve(couplings, fields)
+    if pre is not None:
+        keep, sub, subfields, order = pre
+        s = np.ones(len(fields), dtype=np.int8)
+        if len(keep):
+            s[keep] = _run_spins(_spin_form(sub, len(keep)), subfields, num_steps, seed, tabu_lambda, tabu_tenure,
+                                 None if start is None else start[keep], until)
+        for v, h, nb in reversed(order):   # each at its best side given its neighbours, in reverse order
+            s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
+        return s
+    problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
+    if SPIN_LEVELS and start is None and problem.sparse and problem.n >= 4 * SPIN_LEVEL_MIN and num_steps < SPIN_LEVEL_UNDER * problem.n:
+        return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed), until))
+    moves = lambda p, r: [_cold_move(p, r), _region_move(p, r)]
+    return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=moves, partial=PARTIAL if problem.sparse else (),
+                                 start=None if start is None else start.astype(np.float32), end=_ends(until), thin_under=SCAN_THIN))
+
+
+SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin solves by levels (_spin_levels); 0: off
+SPIN_LEVEL_MIN = 64     # coarsening stops before a level would hold under this many spins
+SPIN_LEVEL_SHARE = 0.25 # the coarsest level's share of the budget; the refinements share the rest by their sizes
+SPIN_LEVEL_ROUNDS = 4   # rounds of mutual strongest-coupling proposals per coarsening
+SPIN_LEVEL_FROM = 4.0   # a refinement anneals from beta SPIN_LEVEL_FROM to LEVEL_TO times the level's scale
+SPIN_LEVEL_DENSE = 2.0  # coarsening stops before a level's couplings a spin would pass this many times the problem's
+SPIN_LEVEL_UNDER = 1000  # levels only for budgets under this many flips a spin
+
+
+def _spin_coarse(problem, rng):
+    """One coarsening of sparse spins: in SPIN_LEVEL_ROUNDS rounds every unpaired spin proposes to its unpaired neighbour
+    of the largest |J| (ties broken by a draw per coupling, the same from both ends), and mutual proposals pair. A pair
+    is one coarse spin, its second member at the side its coupling prefers (s_j = -sign(J_ij) s_i). Returns the coarse
+    _Spins, each spin's coarse spin and sign, and the number of pairs (None when they pair under a tenth of the spins)."""
+    import scipy.sparse as sp
+    n = problem.n
+    row, col, data = problem.couplings
+    off = row != col
+    row, col, data = row[off], col[off], data[off]   # row by row, as _entries() gives them
+    lo, hi = np.minimum(row, col).astype(np.uint64), np.maximum(row, col).astype(np.uint64)
+    draw = ((lo * np.uint64(n) + hi + np.uint64(rng.integers(1 << 32))) * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(40)
+    key = np.abs(data) * (1.0 + 1e-9 * draw.astype(np.float64))
+    starts = np.flatnonzero(np.r_[True, row[1:] != row[:-1]])
+    mate = np.full(n, -1)
+    for _ in range(SPIN_LEVEL_ROUNDS):
+        k = np.where((mate[row] < 0) & (mate[col] < 0), key, -1.0)
+        top = np.maximum.reduceat(k, starts)
+        at = np.flatnonzero((k == np.repeat(top, np.diff(np.r_[starts, len(row)]))) & (k > 0))
+        if not len(at):
+            break
+        prop = np.full(n, -1)
+        prop[row[at]] = col[at]
+        i = np.flatnonzero(prop >= 0)
+        mutual = i[(prop[prop[i]] == i) & (i < prop[i])]
+        mate[mutual] = prop[mutual]
+        mate[prop[mutual]] = mutual
+    first = np.flatnonzero((mate >= 0) & (np.arange(n) < mate))
+    if 2 * len(first) < 0.1 * n:
+        return None
+    second = mate[first]
+    where, sign = np.full(n, -1), np.ones(n)
+    where[first] = np.arange(len(first))
+    where[second] = np.arange(len(first))
+    J = sp.csr_matrix((data, (row, col)), shape=(n, n))
+    bond = (mate[row] == col) & (row < col)   # each pair's coupling, read from its first member's row
+    sign[col[bond]] = -np.sign(data[bond])
+    single = np.flatnonzero(where < 0)
+    where[single] = len(first) + np.arange(len(single))
+    m = len(first) + len(single)
+    P = sp.csr_matrix((sign, (np.arange(n), where)), shape=(n, m))
+    C = (P.T @ J @ P).tocoo()
+    keep = (C.row != C.col) & (C.data != 0.0)
+    C = sp.csr_matrix((C.data[keep], (C.row[keep], C.col[keep])), shape=(m, m))
+    C.sort_indices()
+    h = np.asarray(P.T @ problem.fields).ravel()
+    coarse = _Spins(_spin_form(C, m), np.ascontiguousarray(h, dtype=np.float64), problem.lam, problem.tenure / n)
+    return coarse, where, sign, len(first)
+
+
+def _spin_levels(problem, budget, rng, until=0.0):
+    """run() on sparse spins by levels: coarsens (_spin_coarse) until a level would hold under SPIN_LEVEL_MIN spins, would
+    not be sparse or would hold more than SPIN_LEVEL_DENSE times the problem's couplings a spin; solves the coarsest as
+    run() solves spins (_solve, the cold move beside) on SPIN_LEVEL_SHARE of the budget; then level by level projects
+    the state (_Spins.project) and refines it (_refine, from beta SPIN_LEVEL_FROM, the scale a random state's), the
+    levels sharing the rest by their sizes (_descend). until > 0: the process CPU at which it ends. Returns the state."""
+    degree = len(problem.couplings[2]) / problem.n
+
+    def coarsen(p):
+        if p.n < 2 * SPIN_LEVEL_MIN:
+            return None
+        got = _spin_coarse(p, rng)
+        if got is None or got[0].n < SPIN_LEVEL_MIN or not got[0].sparse or len(got[0].couplings[2]) > SPIN_LEVEL_DENSE * degree * got[0].n:
+            return None
+        return got[0], got[1:3]
+    levels, maps = _ladder(problem, coarsen)
+    first = int(budget * SPIN_LEVEL_SHARE) if len(levels) > 1 else budget
+    top = levels[-1]
+    x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
+    refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, SPIN_LEVEL_FROM, until)
+    x = _descend(levels, maps, x, budget - first, refine)
+    return x.astype(np.float32)
+
+
+def _presolve(couplings, fields):
+    """Exact elimination of the spins with at most two neighbours, or three and no field; None if there are none.
+    A spin v's part of the energy at its best side, -|h_v + sum over neighbours u of J_vu s_u|, is written exactly as
+    a constant, a field on each neighbour and a coupling between the two (couplings that become 0 are dropped). With
+    three neighbours and no field it is even in the spins: a constant and a coupling between each pair (a star becomes
+    a triangle). Repeats until every spin left has four neighbours or more, or three and a field. Returns the spins
+    left, their couplings as _entries(), their fields, and the eliminations in order: (spin, its field then, its
+    neighbours and couplings then)."""
+    n = len(fields)
+    if isinstance(couplings, tuple):   # a diagonal entry (validate() lets one of rounding size through) is no neighbour
+        row, col, val = couplings
+        off = row != col
+        row, col, val = row[off], col[off], val[off]
+        degree = np.bincount(row, minlength=n)
+    else:
+        degree = np.count_nonzero(couplings, axis=1) - (np.diag(couplings) != 0)
+    if not np.any((degree <= 2) | ((degree == 3) & (fields == 0.0))):
+        return None
+    if not isinstance(couplings, tuple):
+        row, col = np.nonzero(couplings)
+        off = row != col
+        row, col = row[off], col[off]
+        val = couplings[row, col]
+    adj = [{} for _ in range(n)]
+    for i, j, w in zip(row.tolist(), col.tolist(), val.tolist()):
+        adj[i][j] = w
+    h, alive, order = [float(x) for x in fields], [True] * n, []
+    free = lambda v: len(adj[v]) <= 2 or (len(adj[v]) == 3 and h[v] == 0.0)
+    queue = [v for v in range(n) if free(v)]
+    while queue:
+        v = queue.pop()
+        if not alive[v] or not free(v):
+            continue
+        nb = list(adj[v].items())
+        alive[v] = False
+        order.append((v, h[v], nb))
+        for u, _ in nb:
+            del adj[u][v]
+        adj[v] = {}
+        if len(nb) == 1:
+            (u, a), = nb
+            h[u] += (abs(h[v] - a) - abs(h[v] + a)) / 2
+        elif len(nb) == 2:
+            (u, a), (w, b) = nb
+            # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
+            # floats is compensated from Python 3.12, and the result must not depend on the version
+            pp, pm, mp, mm = (-abs(h[v] + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
+            h[u] += (((pp + pm) - mp) - mm) / 4
+            h[w] += (((pp - pm) + mp) - mm) / 4
+            c = adj[u].get(w, 0.0) + (((pp - pm) - mp) + mm) / 4
+            if c == 0.0:
+                adj[u].pop(w, None)
+                adj[w].pop(u, None)
+            else:
+                adj[u][w] = adj[w][u] = c
+        elif len(nb) == 3:
+            (u, a), (w, b), (t, c) = nb
+            # g's four values (it is even: the other four are the same), for (x, y, z) = (+,+,+), (+,+,-), (+,-,+),
+            # (-,+,+), and its coefficients on xy, xz and yz, summed in a fixed order
+            p1, p2, p3, p4 = -abs(a + b + c), -abs(a + b - c), -abs(a - b + c), -abs(-a + b + c)
+            pairs = ((u, w, ((p1 + p2) - (p3 + p4)) / 4), (u, t, ((p1 + p3) - (p2 + p4)) / 4),
+                     (w, t, ((p1 + p4) - (p2 + p3)) / 4))
+            for x, y, k in pairs:
+                k = adj[x].get(y, 0.0) + k
+                if k == 0.0:
+                    adj[x].pop(y, None)
+                    adj[y].pop(x, None)
+                else:
+                    adj[x][y] = adj[y][x] = k
+        queue += [u for u, _ in nb]
+    keep = np.flatnonzero(alive)
+    at = np.full(n, -1)
+    at[keep] = np.arange(len(keep))
+    sub = sorted((at[u], at[v], w) for u in keep.tolist() for v, w in adj[u].items())
+    entries = tuple(np.array([e[k] for e in sub], dtype=t) for k, t in ((0, np.int64), (1, np.int64), (2, np.float64)))
+    return keep, entries, np.array([h[v] for v in keep.tolist()]), order

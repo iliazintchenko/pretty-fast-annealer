@@ -1,0 +1,236 @@
+"""Part of pfa.anneal (core): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+def _folded(fold, states):
+    """Folds the others of states ((energy, state) pairs) into the lowest with _fold_into; returns (energy, state).
+    fold(a, b) takes into a, in place, every cluster of variables b has lower and returns the energy change."""
+    energy, state = min(states, key=lambda pair: pair[0])
+    return _fold_into(fold, energy, state, [other for _, other in states if other is not state]), state
+
+
+def _fold_into(fold, energy, state, others):
+    """Folds each of the others into state, in place, round after round until its energy no longer falls; returns
+    the energy."""
+    while True:
+        change = 0   # summed left to right: the built-in sum() of floats is compensated from Python 3.12 on
+        for other in others:
+            change += fold(state, other)
+        lower = energy + change
+        if not lower < energy:
+            return energy
+        energy = lower
+
+
+K = 2       # slices per doubling of beta in the scan
+W = 8       # sweeps per slice: a slice is W moves per variable, one kernel call
+STILL = 2   # doublings with under a tenth of the weight moving that end the scan
+PARTIAL = ((1, 3), (2, 3))   # extra restarts on the sparse spin kernel: (k, d) anneals the best from grid edge k * len(grid) // d on
+RUN_TAIL = 1      # 1: a scan the budget cuts may end with a cold tail (_profile); 0: no tail
+TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge, over its K slices
+TAIL_FIRED = [0]  # count of cold tails run, for tests
+TAIL_HEAT = 0.6   # the tail runs only if c = b dE / (n ln 2) is at most this: b the scan's edge, dE the lowest's fall over the last doubling
+SWAP_COLD = 2     # 2: on exchanges of two values whose table is not a cut's and whose scan reads the array, the run is the cold move
+                  # (_swap_cold_move) alone; 1: on every exchange of two values; 0: off
+SWAP_TENURE = 15  # the exchanges' cold move, OBMA's tabu (an import): the tenure at each value (0.7 of it at the value
+                  # most variables hold), times 1, 2, 4 or 8 by the step's place
+SWAP_PERIOD = 1500  # in a period of this many steps
+SWAP_WALK = 25    # the steps a variable after which the exchanges' cold move restarts from a random state
+RUN_FIT = 1       # 1: a budget under FIT_UNDER doublings of the scan runs a scan of FIT_W sweeps a slice, then restarts (_solve); 0: off
+FIT_W = 2         # sweeps per slice of the fitted scan
+SCAN_THIN = 8     # run() on spins, not by levels: a budget under this many doublings of the scan scans at FIT_W sweeps
+                  # a slice beside the cold move (its restarts at the W-sweep scan's length); 0: never
+FIT_UNDER = 16    # RUN_FIT's gate: a budget under FIT_UNDER * K * W steps per variable
+TAIL_HEAT_SEEN = [None]   # c at the last doubling that fit in the latest scan, for tests
+
+
+def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
+    """The scan: from beta = scale / 10, K slices per doubling, recording at each doubling the weight mobility (the
+    share of the weight on variables where consecutive slices' states differ), until STILL doublings with under a
+    tenth moving or the budget (spent[0], the run's work so far, updated). A generator, so the scan can be cut: it
+    yields (work, energy, state) per doubling, the lowest state so far, and returns (edges, mobility, (energy,
+    state), steps used). With tail, the last doubling the budget fits, if the one before moved over a tenth and
+    c = b dE / (n ln 2) <= TAIL_HEAT, is replaced by a cold tail: a walk from the lowest state, K slices from the
+    scan's edge to 2^TAIL_SPAN times it, its work counted as the doubling's; edges and mobility exclude it."""
+    walk = walk_from(x0)
+    w = walk.w
+    g = 2.0 ** (1.0 / K)
+    b = scale / 10.0
+    total = weight.sum()
+    lowest, x_low = walk.energy(), x0
+    betas, mob, used, still, last, drop = [], [], 0, 0, None, 0.0
+    while spent[0] + K * w <= budget and still < STILL:
+        if mob and spent[0] + 2 * K * w > budget:   # the last doubling that fits: record c
+            heat = b * drop / (w / W * float(np.log(2.0)))
+            TAIL_HEAT_SEEN[0] = heat
+        if tail and mob and mob[-1] * 10 > 1 and spent[0] + 2 * K * w > budget and heat <= TAIL_HEAT:
+            cold = walk_from(x_low)
+            w0, grow = cold.spent(), 2.0 ** (TAIL_SPAN / K)
+            for i in range(K):
+                e, st = cold.step(b * grow ** i, b * grow ** (i + 1))
+                if e < lowest:
+                    lowest, x_low = e, st
+            dw = cold.spent() - w0
+            used += dw
+            spent[0] += dw
+            TAIL_FIRED[0] += 1
+            yield dw, lowest, x_low
+            break
+        low, moved, w0, top = None, [], walk.spent(), lowest
+        for _ in range(K):
+            e, st = walk.step(b, b * g)
+            b *= g
+            if last is not None:
+                moved.append(weight[st != last].sum() / total if total > 0 else 0.0)
+            last = st.copy()
+            if low is None or e < low[0]:
+                low = (e, st)
+        dw = walk.spent() - w0
+        used += dw
+        spent[0] += dw
+        if low[0] < lowest:
+            lowest, x_low = low
+        drop = float(top - lowest)   # the lowest's fall over this doubling: c's dE
+        yield dw, lowest, x_low
+        betas.append(b)
+        mob.append(float(np.mean(moved)) if moved else 0.5)
+        still = still + 1 if mob[-1] * 10 <= 1 else 0
+    return betas, mob, (lowest, x_low.copy()), used
+
+
+def _schedule(betas, mob, slices):
+    """An anneal's slices as (beta_from, beta_to), shared among the scanned doublings in proportion to the weight
+    that froze in each (the mobility's fall, from 0.5 before the first), geometric within a doubling. The melt slice
+    from beta = 0 is not included."""
+    before = np.array([0.5] + mob[:-1])
+    freezing = np.maximum(0.0, before - np.array(mob))
+    if not freezing.sum() > 0.0:   # nothing froze: all slices to the last doubling
+        freezing[-1] = 1.0
+    share = freezing / freezing.sum()
+    counts = np.floor(share * slices).astype(int)
+    for i in np.argsort(share * slices - counts)[::-1][: slices - counts.sum()]:   # the remainder to the largest fractions
+        counts[i] += 1
+    grid = []
+    for d, c in enumerate(counts):
+        if c:
+            edges = betas[d] / 2.0 * 2.0 ** (np.arange(c + 1) / c)
+            grid.extend(zip(edges[:-1], edges[1:]))
+    return grid
+
+
+def _restart(walk_from, x, grid, edge=None):
+    """One anneal from x: a melt slice from beta = 0, then the grid; with edge, only grid[edge:]. Returns the lowest
+    (energy, state) of each half of its slices, and the steps used."""
+    walk = walk_from(x)
+    if edge is None:
+        lows = [walk.step(0.0, grid[0][0])] + [walk.step(b0, b1) for b0, b1 in grid]
+    else:
+        lows = [walk.step(b0, b1) for b0, b1 in grid[edge:]]
+    k = len(lows)
+    states = [min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0])]
+    return [(e, st.copy()) for e, st in states], walk.spent()
+
+
+def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, thin_under=0):
+    """run()'s search on a problem object (_Spins, _Cats, _Swap), driven by _drive. The scan runs from a random
+    state (or `start`) one doubling of beta per slice; then come restarts of the scan's length, each melted from the
+    best state and annealed on the scan's schedule, its lowest states folded into the best and the variables that
+    still differ annealed again. A restart is made only if it fits in what is left of the budget. more(problem, rng),
+    when given, is a further move (or a list of moves) run beside the scan; carry then
+    repays the restarts' late ends. partial: restart depths (num, den) as fractions of the grid, each run as its own move.
+
+    With RUN_FIT and no `more`, a budget under FIT_UNDER * K * W steps a variable runs the scan
+    at FIT_W sweeps a slice with no cold tail, its length scaled by W / FIT_W; the restarts then split what is left of
+    the budget, each from the best state at the grid's first edge (no melt slice), with slices where the scan saw the
+    weight freeze, and the re-anneals take only what is left after their restart. Beside other moves (`more`), a budget
+    under `thin_under` doublings of the scan scans at FIT_W sweeps a slice too (its restarts at the W-sweep scan's
+    length): whole doublings of W sweeps would spend most of such a budget on a scan the other moves leave behind
+    (beside spins' cold move, three doublings are half of a budget of 100 steps a spin; run() on spins passes
+    SCAN_THIN, the levels' coarsest, a share of the budget on few spins, passes none). end(), when given, ends the run
+    once true, read after each restart (_drive's end, in pieces of a sixteenth of a nominal slice). Returns the best
+    state as the kernels hold it."""
+    counted = {"counted": True} if isinstance(problem, _Spins) else {}   # spin walks' steps stop at the run's end
+    walk_from = lambda x: problem.walk(x, rng, **counted)
+    x0 = problem.start(rng)
+    scale = problem.scale(x0)   # from the random state even with a start, so the temperatures do not depend on it
+    if start is not None:
+        x0 = start
+    spent = [0]   # the run's work so far (scan and restarts), against which a restart's fit is read
+    fit = bool(RUN_FIT) and more is None and budget < FIT_UNDER * K * W * problem.n
+    thin = fit or more is not None and budget < thin_under * K * W * problem.n
+    scan_from = (lambda x: problem.walk(x, rng, FIT_W, **counted)) if thin else walk_from
+    scan = _profile(scan_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None and not fit)   # no tail beside a cold move
+    after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
+
+    def restart(energy, x_best, rng, depth=None, grid=None):
+        grid = after["grid"] if grid is None else grid
+        states, steps = _restart(walk_from, x_best, grid, None if depth is None else depth[0] * len(grid) // depth[1])
+        states.append((energy, x_best))
+        energy, x_best = _folded(problem.fold, states)
+        steps_for = after["steps_for"]
+        left = budget - spent[0] - steps   # the re-anneals end within the budget
+        if fit:   # each takes only what is left of the budget after the restart
+            if left < W * problem.n:
+                return energy, x_best, steps
+            steps_for = lambda S, x, whole=steps_for: min(whole(S, x), left)
+        energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, steps_for, energy, x_best, states, left)
+        return energy, x_best, steps + re_steps
+
+    def go(energy, x, rng, left, depth=None):
+        done = 0
+        while done == 0 or done < left:
+            if not after:   # the scan: one doubling more, or its end
+                try:   # the scan's lowest so far is reported as it goes, so the loop sees its gain
+                    w, e, xb = next(scan)
+                    done += w
+                    if e < energy:
+                        energy, x = e, xb.copy()
+                    continue
+                except StopIteration as end:
+                    betas, mob, (e, xb), L = end.value
+                if not mob:   # the budget ended before one doubling: no schedule, no restarts
+                    after.update(empty=True)
+                    if e < energy:
+                        energy, x = e, xb
+                    break
+                if thin:   # the length of the W-sweep scan
+                    L = L * W // FIT_W
+                schedule = lambda slices: _schedule(betas, mob, slices)
+                grid = schedule(max(1, L // (W * problem.n) - 1))
+                after.update(L=L, grid=grid, steps_for=problem.steps_for(L), schedule=schedule,
+                             anneal=lambda S, x, e, steps: problem.reanneal(S, x, e, schedule, grid[-1][1], steps, rng))
+                if e < energy:
+                    energy, x = e, xb
+                continue
+            if "empty" in after:
+                break
+            if fit:   # the restarts share what is left
+                left = budget - spent[0]
+                if left < 2 * W * problem.n:
+                    break
+                length = left // max(1, left // after["L"])
+                energy, x, w = restart(energy, x, rng, (0, 1), after["schedule"](max(2, length // (W * problem.n))))   # two slices at least: _restart takes a lowest from each half
+                spent[0] += w
+                done += w
+                continue
+            if spent[0] + after["L"] > budget:   # a restart that would not fit is not made
+                break
+            energy, x, w = restart(energy, x, rng, depth)
+            spent[0] += w
+            done += w
+        return energy, x, done
+
+    moves = [_Move(go, cut=True)]
+    made = [] if more is None else more(problem, rng)
+    for i, m in enumerate(made if isinstance(made, list) else [made]):   # their work counts in spent too
+        def more_go(energy, x, rng, left, m=m):
+            energy, x, w = m.go(energy, x, rng, left)
+            spent[0] += w
+            return energy, x, w
+
+        def more_take(energy, x, rng, m=m):
+            taken, w = m.take(energy, x, rng)
+            spent[0] += w
+            return taken, w
+
+        moves.insert(1 + i, _Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
+    moves += [_Move(lambda e, x, r, left, d=d: go(e, x, r, left, d), cut=True) for d in partial]   # partial restarts, if given
+    return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if len(moves) > 1 else 0, end=end,
+                  piece=W * problem.n / 16 if end else 0)[1]

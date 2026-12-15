@@ -1098,7 +1098,8 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   k drops; lanes from Cuthill-McKee starts, a walk stopped at the degree bound.
 
 Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAIL = 0`. Each is defined, with its
-default and what it switches, in `pfa/anneal.py`; those named above are described with their mechanism.
+default and what it switches, in `pfa/_anneal/` (one file per responsibility, all loaded as `pfa.anneal`); those
+named above are described with their mechanism.
 
 `examples/` holds `spins.py` (0/1 variables), `colouring.py`, `qap.py` and `partition.py` (by exchanges), `tour.py`,
 `route.py`, `shop.py`, `cover.py`, `maxsat.py` and `throughput.py` (steps per second).
