@@ -935,6 +935,69 @@ static inline double arc_reach(const double *DA, int nc, const int *order, int i
     const int b = order[j - 2] + 1;
     return fmin(fa[0] + arc_d(DA, nc, b, 0, c, o), fa[1] + arc_d(DA, nc, b, 1, c, o));
 }
+#ifndef SPLIT_SLIDE_ONCE   // (one copy for every variant of the kernel)
+#define SPLIT_SLIDE_ONCE
+// Split's cost of the route order[i .. j - 1] after in[i], with the distances along the order (dq[k] the depot to
+// order[k], C[k] the length of order[0 .. k], dh[k] order[k] to the depot) and the loads' prefix sums L, in the
+// operations and order of the scan that sums the route from i: the same double when every distance is a whole number
+static inline double split_e(const double *in, const double *dq, const double *C, const double *dh, const long *L, int Q,
+                             double lambda, int i, int j) {
+    const long load = L[j] - L[i];
+    return in[i] + (dq[i] + (C[j - 1] - C[i])) + dh[j - 1] + lambda * (double)(load > Q ? load - Q : 0);
+}
+
+// One layer of Split by sliding minima (Vidal's linear Split, an import; the excess penalty read as a second range of
+// starts): for j = 1 .. nc, out[j] the least split_e(i, j) over the starts i < j with in[i] finite and a load of at
+// most cap, the first such i in op[j] (out[j] infinite and op[j] unwritten where none). in == out (the free fleet):
+// in[j] is final when read. The starts of a load within Q (range A) and above it (range B) each keep a deque of
+// increasing start and nondecreasing key, ka = in + dq - C and kb = ka - lambda (L + Q); a start dominated by a later
+// one is dropped. The keys are rounded, so the deques' fronts give the least cost exactly only where no other start
+// comes within tau of them (tau far above the keys' and the costs' rounding): where one does (a near tie in a deque,
+// across the two, or a start dropped within tau still in its range), j is priced by the scan over every start.
+static void split_slide(int nc, const double *in, double *out, int *op, const long *L, const double *C,
+                        const double *dq, const double *dh, int Q, long cap, double lambda, double tau, int *qa, int *qb,
+                        double *ka, double *kb) {
+    int ah = 0, at = 0, bh = 0, bt = 0, alo = 0, blo = 0, ua = -1, ub = -1;   // ua, ub: the last start dropped within tau
+    for (int j = 1; j <= nc; j++) {
+        const int i = j - 1;
+        if (in[i] < INFINITY) {
+            ka[i] = in[i] + (dq[i] - C[i]);
+            kb[i] = ka[i] - lambda * (double)(L[i] + Q);
+            for (; at > ah && ka[qa[at - 1]] > ka[i]; at--)
+                if (ka[qa[at - 1]] <= ka[i] + tau && qa[at - 1] > ua) ua = qa[at - 1];
+            qa[at++] = i;
+        }
+        for (; alo < j && L[j] - L[alo] > Q; alo++) {   // alo's load passes Q: into range B
+            if (!(in[alo] < INFINITY)) continue;
+            for (; bt > bh && kb[qb[bt - 1]] > kb[alo]; bt--)
+                if (kb[qb[bt - 1]] <= kb[alo] + tau && qb[bt - 1] > ub) ub = qb[bt - 1];
+            qb[bt++] = alo;
+        }
+        while (ah < at && qa[ah] < alo) ah++;
+        while (L[j] - L[blo] > cap) blo++;
+        while (bh < bt && qb[bh] < blo) bh++;
+        int w = -1, sure = ua < alo && ub < blo;
+        if (sure && at - ah > 1 && ka[qa[ah + 1]] <= ka[qa[ah]] + tau) sure = 0;
+        if (sure && bt - bh > 1 && kb[qb[bh + 1]] <= kb[qb[bh]] + tau) sure = 0;
+        if (sure && ah < at && bh < bt) {
+            const double ma = ka[qa[ah]], mb = kb[qb[bh]] + lambda * (double)L[j];
+            if (fabs(ma - mb) <= tau) sure = 0;
+            else w = ma < mb ? qa[ah] : qb[bh];
+        } else if (sure) w = ah < at ? qa[ah] : bh < bt ? qb[bh] : -1;
+        out[j] = INFINITY;
+        if (sure) {
+            if (w >= 0) { out[j] = split_e(in, dq, C, dh, L, Q, lambda, w, j); op[j] = w; }
+            continue;
+        }
+        for (int s = blo; s < j; s++) {
+            if (!(in[s] < INFINITY)) continue;
+            const double cost = split_e(in, dq, C, dh, L, Q, lambda, s, j);
+            if (cost < out[j]) { out[j] = cost; op[j] = s; }
+        }
+    }
+}
+#endif
+
 #ifdef ROUTE_CC
 #define CC_L(x) 0.0   // (the cost is the segments')
 #else
@@ -946,8 +1009,44 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
     const int depot = nc;
     double *best = malloc(sizeof(double) * (nc + 1));
     int *prev = malloc(sizeof(int) * (nc + 1)), *cnt = malloc(sizeof(int) * (nc + 1));
+    // the distances along the order, each read once: dq[k] the depot to order[k], dn[k] order[k - 1] to order[k], dh[k]
+    // order[k] to the depot; C[k] = dn[1] + .. + dn[k]; L[k] the load of order[0 .. k - 1]
+    double *dq = malloc(sizeof(double) * 4 * (nc + 1)), *dn = dq + nc + 1, *dh = dn + nc + 1, *C = dh + nc + 1;
+    long *L = malloc(sizeof(long) * (nc + 1));
+    // linear: no windows, no orientations, the length's own cost (not the cumulative), loads of at least zero and
+    // whole distances whose sums are exact
+    int lin = !tw && !arcs && Q > 0 && lambda >= 0.0 && lambda < INFINITY;
+#ifdef ROUTE_CC
+    lin = 0;
+#endif
+    double tot = 0.0, dmax = 0.0, sb = 0.0;   // sb: the cost of one route per customer, at least every best[j]
+    L[0] = 0; C[0] = 0.0;
+    for (int k = 0; k < nc; k++) {
+        const int c = order[k];
+        if (!arcs) {
+            dq[k] = tour_d(&T, depot, c); dh[k] = tour_d(&T, c, depot); dn[k] = k ? tour_d(&T, order[k - 1], c) : 0.0;
+            C[k] = k ? C[k - 1] + dn[k] : 0.0;
+            if (lin) {
+                lin = demand[c] >= 0 && dq[k] >= 0 && dh[k] >= 0 && dn[k] >= 0 && dq[k] == floor(dq[k])
+                      && dh[k] == floor(dh[k]) && dn[k] == floor(dn[k]);
+                tot += dq[k] + dh[k] + dn[k];
+                dmax = fmax(dmax, fmax(dq[k], dh[k]));
+                sb += dq[k] + dh[k] + lambda * (double)(demand[c] > Q ? demand[c] - Q : 0);
+            }
+        }
+        L[k + 1] = L[k] + demand[c];
+    }
+    lin = lin && tot < 0x1p50;
+    // a bound on a key's terms besides in[i]
+    const double base = lin ? C[nc > 0 ? nc - 1 : 0] + 2.0 * dmax + lambda * ((double)L[nc] + 2.0 * Q) : 0.0;
+    int *qa = lin ? malloc(sizeof(int) * 2 * (nc + 1)) : NULL, *qb = qa ? qa + nc + 1 : NULL;
+    double *ka = lin ? malloc(sizeof(double) * 2 * (nc + 1)) : NULL, *kb = ka ? ka + nc + 1 : NULL;
     best[0] = 0.0; cnt[0] = 0;
     for (int i = 1; i <= nc; i++) best[i] = INFINITY;
+    if (lin) {
+        split_slide(nc, best, best, prev, L, C, dq, dh, Q, 2L * Q, lambda, (sb + base) * 0x1p-36, qa, qb, ka, kb);
+        for (int j = 1; j <= nc; j++) if (best[j] < INFINITY) cnt[j] = cnt[prev[j]] + 1;
+    } else
     for (int i = 0; i < nc; i++) {   // a route from order[i] .. order[j - 1]
         if (best[i] == INFINITY) continue;
         int load = 0;
@@ -965,10 +1064,10 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
                 if (cost < best[j]) { best[j] = cost; prev[j] = i; cnt[j] = cnt[i] + 1; }
                 continue;
             }
-            const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
+            const double dc = j == i + 1 ? dq[j - 1] : dn[j - 1];
             len += dc;
-            double cost = best[i] + CC_L(len) + CC_L(tour_d(&T, c, depot)) + lambda * (load > Q ? load - Q : 0);
-            if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); cost += mu * sg_join(A, sg_city(tw, 0, depot), tour_d(&T, c, depot)).warp; }
+            double cost = best[i] + CC_L(len) + CC_L(dh[j - 1]) + lambda * (load > Q ? load - Q : 0);
+            if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); cost += mu * sg_join(A, sg_city(tw, 0, depot), dh[j - 1]).warp; }
             if (cost < best[j]) { best[j] = cost; prev[j] = i; cnt[j] = cnt[i] + 1; }
         }
     }
@@ -981,6 +1080,15 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
         for (int cap = 2 * Q;; cap = INT_MAX) {
             for (int v = 0; v <= m; v++) for (int i = 0; i <= nc; i++) b2[v * (nc + 1) + i] = INFINITY;
             b2[0] = 0.0;
+            if (lin)   // count by count: row v + 1 from row v
+                for (int v = 0; v < m; v++) {
+                    const double *in = b2 + v * (nc + 1);
+                    double inmax = 0.0;
+                    for (int i = 0; i <= nc; i++) if (in[i] < INFINITY) inmax = fmax(inmax, fabs(in[i]));
+                    split_slide(nc, in, b2 + (v + 1) * (nc + 1), p2 + (v + 1) * (nc + 1), L, C, dq, dh, Q, cap, lambda,
+                                (inmax + base) * 0x1p-36, qa, qb, ka, kb);
+                }
+            else
             // by start i, each route i .. j - 1 priced once for every count v (b2's row v at i is final once the starts
             // before i are done; each cell sees its offers in the order of i, as by count first)
             for (int i = 0; i < nc; i++) {
@@ -1010,10 +1118,10 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
                         }
                         continue;
                     }
-                    const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
+                    const double dc = j == i + 1 ? dq[j - 1] : dn[j - 1];
                     len += dc;
-                    rc = CC_L(tour_d(&T, c, depot));
-                    if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); rw = mu * sg_join(A, sg_city(tw, 0, depot), tour_d(&T, c, depot)).warp; }
+                    rc = CC_L(dh[j - 1]);
+                    if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); rw = mu * sg_join(A, sg_city(tw, 0, depot), dh[j - 1]).warp; }
                     for (int v = lo; v < vt; v++) {
                         const double bi = b2[v * (nc + 1) + i];
                         if (bi == INFINITY) continue;
@@ -1040,7 +1148,7 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
         for (int i = from; i < to; i++) tour_out[k++] = order[i];
     }
     for (int q = R; q < m; q++) tour_out[k++] = depot + q;
-    free(best); free(prev); free(cnt); free(starts);
+    free(best); free(prev); free(cnt); free(starts); free(dq); free(L); free(qa); free(ka);
     return R;
 }
 #undef CC_L

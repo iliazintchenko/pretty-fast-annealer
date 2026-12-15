@@ -99,9 +99,13 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
     rng = np.random.default_rng(seed)
 
+    first = []   # lane 0's problem: a later lane takes its distances and candidates (like)
+
     def lane(k):   # the moves on a pool of the lane's own, from no solution; a lane's new best is the run's when lower
         p = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
-                    restarts=num_steps, ils=True, greedy=True, pickups=pickups)
+                    restarts=num_steps, ils=True, greedy=True, pickups=pickups, like=first[0] if first else None)
+        if not first:
+            first.append(p)
         p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
 
         out = _pool_out(p, routes=True)
@@ -861,10 +865,36 @@ class _Routes:
     cdep = None   # with depots (_Depots): per copy its depot
 
     def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0, ils=False, greedy=False,
-                 pickups=None, trips=None, cum=False):
+                 pickups=None, trips=None, cum=False, like=None):
+        """like: a _Routes of the same instance and arguments (another lane's), whose fleet, coordinates, distances and
+        candidates are taken as they are: read only, as every user of them reads them."""
         self.nc = nc = len(points) - 1
         self.cum = cum   # the cumulative objective (the kernel's _cc copy)
         self.Q, self.round_mode = capacity, round_mode
+        if like is None:
+            self._data(points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, trips)
+        else:
+            for k in ("pick", "m", "tw", "x", "y", "demand", "D", "D16", "long", "K", "nn", "lam", "trip"):
+                setattr(self, k, getattr(like, k))
+        m = self.m
+        self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
+        if ROUTE_FIT and windows is None and restarts is not None:   # the pool fitted to the budget
+            self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
+            PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
+        self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
+        self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_DIVERSE, ROUTE_SREX, 0, 0], dtype=np.float64)
+        self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
+        PI = max(PI, 1)
+        self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
+        self.itw = None
+        if windows is not None:   # then also the time-warp penalty (one unit of length per unit of time) and its count
+            self.st = np.array([self.lam, 0.0, 0.0, 1.0 if pickups is None else self.lam, 0.0])
+            self.itw = np.zeros(PI)
+
+    def _data(self, points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, trips):
+        """The instance as the kernel reads it: the fleet (copies), coordinates, distances and candidates."""
+        nc = self.nc
         size = demands
         if pickups is not None:
             self.pick = np.ascontiguousarray(np.stack([demands, pickups]).astype(np.int32))
@@ -903,10 +933,13 @@ class _Routes:
             by_time = (windows[0, 1] - windows[0, 0]) / (windows[1:, 2].mean() + near)
             self.long = min(by_time, capacity / size[1:].mean()) >= ROUTE_ILS_LONG
         self.K = min(ROUTE_ILS_NEAR if self.long else ROUTE_CANDIDATES, nc - 1)
-        from scipy.spatial import cKDTree
-        q = cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
-        self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
-        if windows is not None and self.D is not None:   # i then j: the least wait at j, the least time warp at j (Vidal et al.'s correlation; an import)
+        near_tw = trips is None and windows is not None and self.D is not None   # the candidates by windows, else by
+        # distance, unless the trips' own replace them
+        if trips is None and not near_tw:
+            from scipy.spatial import cKDTree
+            q = cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
+            self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
+        if near_tw:   # i then j: the least wait at j, the least time warp at j (Vidal et al.'s correlation; an import)
             e, l, s = windows[1:, 0], windows[1:, 1], windows[1:, 2]
             d = self.D[1:, 1:]
             wait = np.maximum(e[None, :] - d - s[:, None] - l[:, None], 0.0)
@@ -923,20 +956,6 @@ class _Routes:
                          float(trips[2]) if len(trips) > 2 else 0.0, -1)
             self.K = min(self.K, trips[0])
             self.nn = _trip_candidates(points, trips[0], self.K)
-        self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
-        if ROUTE_FIT and windows is None and restarts is not None:   # the pool fitted to the budget
-            self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
-            PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
-        self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
-        self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_DIVERSE, ROUTE_SREX, 0, 0], dtype=np.float64)
-        self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
-        PI = max(PI, 1)
-        self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
-        self.itw = None
-        if windows is not None:   # then also the time-warp penalty (one unit of length per unit of time) and its count
-            self.st = np.array([self.lam, 0.0, 0.0, 1.0 if pickups is None else self.lam, 0.0])
-            self.itw = np.zeros(PI)
 
     def routes_of(self, i):
         """Member i's routes as lists of customers (0-based)."""
