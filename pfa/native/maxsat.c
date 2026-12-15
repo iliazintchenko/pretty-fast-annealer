@@ -1,16 +1,17 @@
 // (Weighted partial) Max-SAT: an assignment of n Boolean variables; the hard clauses must hold, the energy is the
-// weight of the soft clauses falsified. The state keeps per clause the count of its true literals and the one variable
-// satisfying it when that count is one, per variable its score (the weighted change in falsified clauses if it
-// flips, positive when flipping helps), the variables of positive score as a list with positions, and the falsified
-// hard and soft clauses as two lists with positions, so a flip's update is one pass over the variable's clauses. The
-// kernel is noSAT-MaxSATv3's (Lübke, MSE 2024), the NuWLS-c-2023 local search without a SAT solver: the variable of
-// greatest score, sampled from the positive-score list when that list is longer than the sample size (best from
-// multiple selections), ties to the first drawn; at a local optimum every falsified hard clause's weight rises by
-// h_inc and, when every hard clause holds, every soft clause's by its increment (its weight over the mean weight in
-// the weighted case), and a falsified clause is drawn at random, hard first, and its least-flipped variable is
-// flipped. A try is max_flips flips from a start by decimation (unit propagation with random choices, best-of-sample
-// on the variables longest unassigned in the previous decimation) of the best assignment, or of a random one after
-// three tries without improvement; a try that improved continues without a restart.
+// weight of the soft clauses falsified. The state keeps per clause the count of its true literals and the XOR of
+// their variables (the one variable satisfying it when that count is one), per variable its score (the weighted
+// change in falsified clauses if it flips, positive when flipping helps) and the hard clauses it alone satisfies, the
+// variables of positive score as a list with positions, and the falsified hard and soft clauses as two lists with
+// positions, so a flip's update is one pass over the variable's clauses. The kernel is noSAT-MaxSATv3's (Lübke, MSE
+// 2024), the NuWLS-c-2023 local search without a SAT solver: the variable of greatest score, sampled from the
+// positive-score list when that list is longer than the sample size (best from multiple selections), ties to the
+// first drawn; at a local optimum every falsified hard clause's weight rises by h_inc and, when every hard clause
+// holds, every soft clause's by its increment (its weight over the mean weight in the weighted case), and a falsified
+// clause is drawn at random, hard first, and its least-flipped variable is flipped. A try is max_flips flips from a
+// start by decimation (unit propagation with random choices, best-of-sample on the variables longest unassigned in
+// the previous decimation) of the best assignment, or of a random one after three tries without improvement; a try
+// that improved continues without a restart.
 // ms_open builds the state, ms_go runs it to a limit and returns with everything kept, so a run can be continued;
 // ms_close frees it. Flags MS_F_STAY, MS_F_NOISE, MS_F_BANDIT (below) and the fields from_best and geo add rules
 // beyond the reference's.
@@ -35,7 +36,9 @@ typedef struct {
     int32_t *voff, *vlit;          // per variable the literal positions it occurs at (CSR), in the order given
     uint8_t *val;                  // the assignment
     uint64_t *cw, *tuned;          // clause weights (fixed point), the soft increments
-    uint32_t *nsat, *satvar;       // true literals per clause, the one satisfying variable when nsat == 1
+    struct MSCl { uint32_t nsat, satx; } *cl;   // per clause its true literals and the XOR of their variables (the one
+                                                // satisfying variable when nsat == 1), side by side for the flip's pass
+    uint32_t *brk;                 // per variable the hard clauses it alone satisfies (ms_prob's break count)
     uint32_t *vcl;                 // per occurrence, in vlit's order: 2 * its clause + (1 if the literal is negated)
     int64_t *score;
     uint32_t *dec, *decpos, ndec;                   // positive-score variables
@@ -309,7 +312,7 @@ static void ms_init_weights(MS *S, uint64_t avg) {
 static void ms_update_scores(MS *S, uint32_t c, int64_t inc) {
     if (S->fspos[c] != MS_NONE) {
         for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); S->score[v] += inc; ms_dec_add(S, v); }
-    } else if (S->nsat[c] == 1) { uint32_t v = S->satvar[c]; S->score[v] -= inc; ms_dec_del(S, v); }
+    } else if (S->cl[c].nsat == 1) { uint32_t v = S->cl[c].satx; S->score[v] -= inc; ms_dec_del(S, v); }
 }
 
 // The hard clauses' weights are fw.c's failure weights by the increment h_inc; a rise reaches the score of every
@@ -348,8 +351,8 @@ static void ms_rise(MS *S) {
         for (int32_t k = S->svoff[v]; k < S->svoff[v + 1]; k++) {
             uint32_t d = S->svcl[k], mv = 0;
             if (d >= S->m) continue;
-            if (S->nsat[d] == 0) { sc += (int64_t)S->tuned[d]; if (!in && sc > 0) in = mv = 1; }
-            else if (S->nsat[d] == 1 && S->satvar[d] == v) { sc -= (int64_t)S->tuned[d]; if (in && sc <= 0) { in = 0; mv = 1; } }
+            if (S->cl[d].nsat == 0) { sc += (int64_t)S->tuned[d]; if (!in && sc > 0) in = mv = 1; }
+            else if (S->cl[d].nsat == 1 && S->cl[d].satx == v) { sc -= (int64_t)S->tuned[d]; if (in && sc <= 0) { in = 0; mv = 1; } }
             if (mv) { int32_t q = S->off[d]; while (ms_var(S->lits[q]) != v) q++; S->ev[ne++] = (uint64_t)q << 32 | v; }
         }
         S->score[v] = sc; S->lz[v].rv = S->rises + 1;
@@ -375,8 +378,8 @@ static void ms_lazy(MS *S, int on) {
         S->rises = 0; S->lazy = 1;
         for (uint32_t v = 0; v < S->n; v++) { S->lz[v].kr = S->lz[v].ka = 0; S->lz[v].rv = 0; }
         for (uint32_t c = S->nh; c < S->m; c++)
-            if (S->nsat[c] == 1) S->lz[S->satvar[c]].kr += S->tuned[c];
-            else if (S->nsat[c] == 0) for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) S->lz[ms_var(S->lits[p])].ka += S->tuned[c];
+            if (S->cl[c].nsat == 1) S->lz[S->cl[c].satx].kr += S->tuned[c];
+            else if (S->cl[c].nsat == 0) for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) S->lz[ms_var(S->lits[p])].ka += S->tuned[c];
         ms_classes(S);
     } else {
         for (uint32_t v = 0; v < S->n; v++) ms_due(S, v, S->lazy);
@@ -411,7 +414,7 @@ static void ms_update_weights(MS *S) {
             if (S->fspos[c] == MS_NONE) {
                 S->cw[c] -= dec;
                 if (S->cw[c] < dec) { ms_ldel(c, S->hw, S->hwpos, &S->nhw); i--; }
-                if (S->nsat[c] == 1) { uint32_t v = S->satvar[c]; S->score[v] += (int64_t)dec; ms_dec_add(S, v); }
+                if (S->cl[c].nsat == 1) { uint32_t v = S->cl[c].satx; S->score[v] += (int64_t)dec; ms_dec_add(S, v); }
             }
         }
     } else {                                           // increase the falsified soft clauses under their bounds
@@ -433,15 +436,15 @@ static void ms_update_weights(MS *S) {
 static void ms_init_algo(MS *S) {
     MS_WORK(S, PASS, (uint64_t)S->off[S->m]);
     S->cost = 0; S->ndec = 0; S->nfh = 0; S->nfs = 0;
-    for (uint32_t v = 0; v < S->n; v++) { S->score[v] = 0; S->decpos[v] = MS_NONE; }
+    for (uint32_t v = 0; v < S->n; v++) { S->score[v] = 0; S->decpos[v] = MS_NONE; S->brk[v] = 0; }
     if (S->lazy) for (uint32_t v = 0; v < S->n; v++) { S->lz[v].kr = S->lz[v].ka = 0; S->lz[v].rv = S->rises; }
     for (uint32_t c = 0; c < S->m; c++) {
         S->fhpos[c] = S->fspos[c] = MS_NONE;
-        uint32_t k = 0;
-        for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) { if (++k == 1) S->satvar[c] = ms_var(S->lits[p]); }
-        S->nsat[c] = k;
+        uint32_t k = 0, x = 0;
+        for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) { k++; x ^= ms_var(S->lits[p]); }
+        S->cl[c].nsat = k; S->cl[c].satx = x;
         int64_t cs = (int64_t)ms_cw(S, c, S->lazy);
-        if (k == 1) { S->score[S->satvar[c]] -= cs; ms_kr(S, S->satvar[c], c, 1, S->lazy); }
+        if (k == 1) { S->score[x] -= cs; ms_kr(S, x, c, 1, S->lazy); if (ms_hard(S, c)) S->brk[x]++; }
         else if (k == 0) {
             for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { S->score[ms_var(S->lits[p])] += cs; ms_ka(S, ms_var(S->lits[p]), c, 1, S->lazy); }
             if (ms_hard(S, c)) ms_ladd(c, S->fh, S->fhpos, &S->nfh);
@@ -570,26 +573,29 @@ static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, c
     for (int32_t i = S->voff[v]; i < S->voff[v + 1]; i++) {
         uint32_t c = vcl[i] >> 1; int tr = now != (vcl[i] & 1);
         if (c >= S->m) continue;
+        struct MSCl *k = S->cl + c;
+        k->satx ^= v;
         int64_t cs = (int64_t)ms_cw(S, c, lazy);
         if (tr) {
-            if (++S->nsat[c] == 1) {
+            if (++k->nsat == 1) {
                 S->score[v] -= cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 0, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy); }
-                S->satvar[c] = v; ms_kr(S, v, c, 1, lazy);
-                if (ms_hard(S, c)) ms_ldel(c, S->fh, S->fhpos, &S->nfh);
+                ms_kr(S, v, c, 1, lazy);
+                if (ms_hard(S, c)) { S->brk[v]++; ms_ldel(c, S->fh, S->fhpos, &S->nfh); }
                 else { S->cost -= (uint64_t)S->w[c]; ms_ldel(c, S->fs, S->fspos, &S->nfs); }
-            } else if (S->nsat[c] == 2) { uint32_t u = S->satvar[c]; ms_due(S, u, lazy); ms_kr(S, u, c, 0, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy); }
+            } else if (k->nsat == 2) {
+                uint32_t u = k->satx ^ v; ms_due(S, u, lazy); ms_kr(S, u, c, 0, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy);
+                if (ms_hard(S, c)) S->brk[u]--;
+            }
         } else {
-            if (--S->nsat[c] == 1) {
-                scan += (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1;   // to the true literal: half on average
-                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) {
-                    uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_kr(S, u, c, 1, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy); S->satvar[c] = u; break;
-                }
-            } else if (S->nsat[c] == 0) {
-                ms_kr(S, S->satvar[c], c, 0, lazy); S->score[S->satvar[c]] += cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
+            if (--k->nsat == 1) {   // the one left: the XOR (the work counted as the scan to it, half the clause)
+                scan += (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1;
+                uint32_t u = k->satx; ms_due(S, u, lazy); ms_kr(S, u, c, 1, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy);
+                if (ms_hard(S, c)) S->brk[u]++;
+            } else if (k->nsat == 0) {
+                ms_kr(S, v, c, 0, lazy); S->score[v] += cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 1, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy); }
-                S->satvar[c] = MS_NONE;
-                if (ms_hard(S, c)) ms_ladd(c, S->fh, S->fhpos, &S->nfh);
+                if (ms_hard(S, c)) { S->brk[v]--; ms_ladd(c, S->fh, S->fhpos, &S->nfh); }
                 else { S->cost += (uint64_t)S->w[c]; ms_ladd(c, S->fs, S->fspos, &S->nfs); }
             }
         }
@@ -623,8 +629,8 @@ static void ms_params(MS *S) {
 }
 
 // probSAT's pick (Balint and Schoening 2012; an import), set by ms_prob_open for every try on the hard clauses alone: a false hard clause drawn at random, and of its variables one
-// drawn with weight (eps + break)^-cb, break the hard clauses the flip would leave false, cb and eps by the clause's
-// length as probSAT sets them. ms_prob_open fills the table.
+// drawn with weight (eps + break)^-cb, break the hard clauses the flip would leave false (brk, kept by the flips), cb
+// and eps by the clause's length as probSAT sets them. ms_prob_open fills the table.
 static void ms_prob_open(MS *S) {
     static const double cb[5] = {2.06, 3.0, 3.7, 5.1, 5.4}, eps[5] = {0.9, 1, 1, 1, 1};
     for (int k = 0; k < 5; k++) for (int b = 0; b <= 64; b++) S->ptab[k][b] = pow(eps[k] + b, -cb[k]);
@@ -635,15 +641,12 @@ static uint32_t ms_prob(MS *S) {
     double w[64], sum = 0; uint64_t scan = 0;
     if (n > 64) n = 64;
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t v = ms_var(S->lits[S->off[c] + (int32_t)i]), b = 0;
-        for (int32_t j = S->voff[v]; j < S->voff[v + 1]; j++) {   // the clauses v alone satisfies
-            uint32_t d = S->vcl[j] >> 1;
-            if (d < S->m && S->nsat[d] == 1 && S->satvar[d] == v) b++;
-        }
+        uint32_t v = ms_var(S->lits[S->off[c] + (int32_t)i]), b = S->brk[v];
         scan += (uint64_t)(S->voff[v + 1] - S->voff[v]);
         sum += w[i] = S->ptab[k][b < 64 ? b : 64];
     }
-    // each occurrence read is two reads of a clause's state: past a cache's worth of clauses, priced as a flip's
+    // the work clock's price of a candidate's break count: its occurrences, each two reads of a clause's state (past
+    // a cache's worth of clauses priced as a flip's)
     MS_WORK(S, PICK, n); S->work += (S->m > MS_CACHED ? MS_W_OCC : MS_W_SCAN) * scan;
     double r = (double)(rng_next(&S->rng) >> 11) * 0x1.0p-53 * sum;
     uint32_t i = 0;
@@ -714,7 +717,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     S->val = calloc(n, 1); S->best = best_out;
     if (init) { memcpy(S->val, init, n); S->init_set = 1; }
     S->cw = malloc(m * sizeof(uint64_t)); S->tuned = malloc(m * sizeof(uint64_t));
-    S->nsat = malloc(m * sizeof(uint32_t)); S->satvar = malloc(m * sizeof(uint32_t));
+    S->cl = malloc(m * sizeof *S->cl); S->brk = calloc(n, sizeof(uint32_t));
     S->vcl = malloc(L * sizeof(uint32_t));
     for (int32_t i = 0; i < L; i++) { int32_t p = S->vlit[i]; S->vcl[i] = (uint32_t)S->pcl[p] << 1 | (uint32_t)(lits[p] & 1); }
     S->score = malloc(n * sizeof(int64_t));
@@ -783,7 +786,7 @@ static void msf_terms(void *ctx, int32_t v, PfaFold *F) {
 }
 static void msf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // u is always -1: a clause links its differing variables
     MSF *X = ctx; MS *S = X->S; uint32_t c = (uint32_t)term; (void)u;
-    int tb = X->b_state ? S->nsat[c] > 0 : msf_true(S, X->b, c);
+    int tb = X->b_state ? S->cl[c].nsat > 0 : msf_true(S, X->b, c);
     if (ms_hard(S, c)) { if (!tb) S->fbad[root] = 1; return; }
     S->fgain[root] += (int64_t)S->w[c] * (!tb - !msf_true(S, X->a, c));
     S->f_scan += (uint64_t)(S->off[c + 1] - S->off[c]) * (X->b_state ? 1 : 2);
@@ -912,7 +915,7 @@ static void ms_close(MS *S) {
     free(S->lz); free(S->hpq); free(S->mxl); free(S->rep); free(S->ev); free(S->svoff); free(S->svcl);
     free(S->pcl); free(S->voff); free(S->vlit); free(S->val); free(S->tuned);
     free(S->score); free(S->decpos);
-    free(S->cw); free(S->nsat); free(S->satvar);
+    free(S->cw); free(S->cl); free(S->brk);
     free(S->vcl);
     free(S->dec); free(S->fh); free(S->fhpos); free(S->fs); free(S->fspos); free(S->hw); free(S->hwpos); free(S->flips);
     free(S->un); free(S->unpos); free(S->hu); free(S->huposc); free(S->su); free(S->suposc); free(S->prevdec); free(S->crem); free(S->cnl);
