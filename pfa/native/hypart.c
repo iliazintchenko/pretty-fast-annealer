@@ -1560,12 +1560,14 @@ static void nl_prof(Hyp *H, St *s, NL *X, int u) {
 
 // the best move of unit u to a block its nets touch with room under bound; the gain, *to = -1 when none
 static long nl_best(Hyp *H, St *s, NL *X, int u, long bound, int *to) {
-    if (!X->ok[u]) {   // the profile made only when the read's least work (its members' pins; all of it alone) fits
+    // the profile made only when the read's most work fits (its pins alone; its members' pins and nets, at most as many
+    // nets as pins), so the read after it is never refused with the profile made
+    if (!X->ok[u]) {
         int one, len;
         const int *mem = nl_mem(X, u, &one, &len);
         long pins = 0;
         for (int i = 0; i < len; i++) pins += s->g->vptr[mem[i] + 1] - s->g->vptr[mem[i]];
-        if (!hp_fits(H, pins * MEM_LINE)) { *to = -1; return LONG_MIN; }
+        if (!hp_fits(H, (len == 1 ? pins : 2 * pins) * MEM_LINE)) { *to = -1; return LONG_MIN; }
         nl_prof(H, s, X, u);
     }
     if (!hp_fits(H, X->wk[u])) { *to = -1; return LONG_MIN; }   // past the run's end

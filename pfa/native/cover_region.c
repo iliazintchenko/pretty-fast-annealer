@@ -16,9 +16,9 @@
 // A region whose matching passes about 64 phases' work is abandoned unchanged. Every step checks itself: the matching
 // maximum, |I| = |P| - |M|, I independent in G[P], |I| >= |S & R|, every inserted vertex free; a failure aborts. Work
 // is counted as arw.c counts (common.c's units), into the Arw's own counter. A slice makes no part of a step whose most
-// work would pass the run's end (common.c's cap, arw.c's arw_fits): the draws, each region vertex, each matching phase
-// (with the rest of the solve at its most) and the replacement are checked first; a refused step leaves S as it was
-// (or, inside arw.c's fill and swaps, independent) and the slice returns.
+// work would pass the run's end (common.c's cap, arw.c's arw_fits): the draws, each region vertex, the warm start, each
+// matching phase (with the rest of the solve at its most) and the replacement are checked first; a refused step leaves
+// S as it was (or, inside arw.c's fill and swaps, independent), is charged the work it made, and the slice returns.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +103,9 @@ static void phase_step(Region *G) {
     const char *inX = G->inX;
     char *F = G->pF, *R = G->pR, *z = G->pZ;
     int *mate = G->pmate, *dist = G->pdist, *itp = G->pit, *qu = G->pq, *sk = G->psk;
+    // F, its neighbours left out of R and the warm start (a pass over the edges each, two for the warm start), with the
+    // first phase and the solve after it at their most: checked before any of it is made
+    if (!arw_fits(A, 8 * (uint64_t)off[V] * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE)) return;
     uint64_t trav = 0;
     int nF = 0, s0 = 0, s1 = 0;
     for (int v = 0; v < V; v++) { F[v] = 0; R[v] = (char)!inX[v]; if (A->in[v]) { if (gc[v]) s1++; else s0++; } }
@@ -129,8 +132,13 @@ static void phase_step(Region *G) {
             }
         }
     for (;;) {   // Hopcroft and Karp's phases, the left side colour 0
-        // this phase and the solve after it at their most (each a pass over the edges at most), counted at the end
-        if (!arw_fits(A, (trav + 4 * (uint64_t)off[V]) * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE)) return;
+        // this phase and the solve after it at their most (each a pass over the edges at most), counted at the end; a
+        // refused phase charges the phases made (within the last check's room)
+        if (!arw_fits(A, (trav + 4 * (uint64_t)off[V]) * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE)) {
+            A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
+            G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0);
+            return;
+        }
         G->phases++;
         int qh = 0, qt = 0, found = 0;
         for (int a = 0; a < V; a++) {
@@ -280,6 +288,9 @@ static void region_step(Region *G) {
     // a maximum matching of the bipartite G[P]: warm start from S (each vertex outside S matched to a free neighbour in
     // S: a pair always joins the two colours), then greedy on the left, then Hopcroft and Karp's phases
     int *mate = G->mate, *dist = G->dist, *itp = G->itp, *qu = G->qu, *sk = G->sk;
+    // the warm start (two passes over G[P]'s entries at most) with the first phase and the solve after it at their most:
+    // checked before any of it is made
+    if (!arw_fits(A, 6 * (uint64_t)ne * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE)) return;
     const signed char Lc = (signed char)(rng_next(&A->rng) >> 63);
     uint64_t trav = 0;
     for (int i = 0; i < nr; i++) mate[i] = -1;
@@ -299,8 +310,13 @@ static void region_step(Region *G) {
     }
     const uint64_t tcap = 64 * ((uint64_t)ne + (uint64_t)nr) + 4096;   // about 64 phases: past it the region is abandoned
     for (;;) {
-        // this phase and the solve after it at their most (each a pass over G[P]'s entries at most), counted at the end
-        if (!arw_fits(A, (trav + 4 * (uint64_t)ne) * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE)) return;
+        // this phase and the solve after it at their most (each a pass over G[P]'s entries at most), counted at the end;
+        // a refused phase charges the warm start and the phases made (within the last check's room)
+        if (!arw_fits(A, (trav + 4 * (uint64_t)ne) * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE)) {
+            A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE;
+            G->cls_work[cls] += (double)(A->work - w0);
+            return;
+        }
         if (trav > tcap) {
             G->abandoned++; G->cls_ab[cls]++; G->cls_n[cls]++; G->cls_size[cls] += nr;
             A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE;
