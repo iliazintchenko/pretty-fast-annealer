@@ -73,8 +73,13 @@ several values is not a one-hot group of spins held by a penalty: there is no pe
 the values.
 
 **Equilibrium.** Read as a continuous-time process, each move fires at rate e^(−β ΔE) and its reverse at e^(+β
-ΔE): detailed balance for e^(−2β E), so at β PFA samples the Boltzmann distribution at 2β, each state also
-weighted by its exit rate. An optimizer does not care: it keeps the best state it has seen.
+ΔE): detailed balance for e^(−2β E), so at β the ideal sampler (fresh noise at every step) samples the Boltzmann
+distribution at 2β, each state also weighted by its exit rate. The kernels reuse one noise vector over a slice
+(Implementation), so successive draws are not independent and the law holds only approximately. Measured against
+the exact law by enumeration (`tests/test_noise.py --gap`: spin glasses of 4 to 20 spins at fixed β, the states at
+slice ends), the reuse samples hotter: its mean energy is that of 0.86 to 0.97 β from 8 spins on (0.85 to 1.14 β
+at 4 spins), and with the tabu (below) 0.50 to 0.72 β. An optimizer does not care: it keeps the best state it has
+seen.
 
 **Tabu.** When variable r moves at inverse temperature β_r, the ΔE of each of its moves is raised by λ/β_r for the
 next `tabu_tenure` · V steps (V the number of variables, λ = `tabu_lambda`), so p(r→k) ∝ e^(−β (ΔE(r→k) +
@@ -306,7 +311,7 @@ pass over the n rows updates every field and selects the next move:
 
 - **Gumbel-max sampling.** With g_k standard Gumbel noise, argmax_k (−β ΔE_k + g_k) is drawn with probability
   p_k: one multiply, add and comparison per row. The noise vector is drawn once per slice and read at a fresh random
-  offset each step.
+  offset each step: the draws of successive steps share entries (Equilibrium: the measured gap).
 - **Scores** are float32; spins store φ_j = (h_j + Σ_l J_jl s_l) / 2 in float64 and score s_j φ_j + g_j / (4β),
   so a flip adds or subtracts one row. The tabu penalty is folded into the stored field.
 - **Argmax without indices.** The pass keeps only maxima and the chunk of 64 rows that won, then rescores that chunk
