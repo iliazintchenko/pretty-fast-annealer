@@ -671,6 +671,111 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
     return steps;
 }
 
+// Swaps (f = 0, or f = 1 with U and Sig given, else NULL), over the variables in index order from `start` (wrapping):
+// r moves to its lowest value among its neighbours' other than its own held by at most most variables (ties at
+// random), even where that raises the energy; then each other variable at that value, in random order, to its lowest
+// value among its neighbours' and one unused one, other than that value, where that lowers the energy, or leaves it
+// level with probability 1/2; the whole kept unless it raised the energy (KaPoCE's node swapper). A variable with more
+// than big couplings is not priced as one at the value r joined. The call ends after `passes` passes of n variables,
+// after a pass that lowered the energy by at most stall, or once the process CPU reaches cpu_end (> 0; read at the
+// start and every LAB_CLOCK couplings). x, cnt (Sig) in place; E_io the energy, updated; next the variable the next
+// call would start from. Returns the steps (variables priced).
+long pfa_labels_swaps(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
+                      double *Sig, int passes, int start, int most, int big, double stall, uint64_t seed, double *E_io,
+                      int *next, double cpu_end) {
+    uint64_t rng = seed | 1;
+    double *acc = calloc(q, sizeof(double));
+    long *seen = malloc(sizeof(long) * q), stamp = 0;
+    int *list = malloc(sizeof(int) * (n + 1)), *logr = NULL, *loga = NULL, *mem = malloc(sizeof(int) * (n + 1));
+    int *head = malloc(sizeof(int) * q), *nxt = malloc(sizeof(int) * n), *prv = malloc(sizeof(int) * n);   // members of each value
+    long lcap = 0, len = 0, steps = 0, ecap = 64, top = 0, read = 0, tick = 0;
+    int *empty = malloc(sizeof(int) * ecap);   // unused values, lazily (a value is checked when taken)
+    for (int v = 0; v < q; v++) { seen[v] = -1; head[v] = -1; if (cnt[v] == 0) { if (top == ecap) { ecap *= 2; empty = realloc(empty, sizeof(int) * ecap); } empty[top++] = v; } }
+    for (int r = n - 1; r >= 0; r--) { const int a = x[r]; prv[r] = -1; nxt[r] = head[a]; if (head[a] >= 0) prv[head[a]] = r; head[a] = r; }
+    double E = *E_io;
+    int pass = 0;
+#define LS_FRESH(out) { while (top > 0 && cnt[empty[top - 1]] != 0) top--; out = top > 0 ? empty[top - 1] : -1; }
+#define LS_SET(r, b) { const int a_ = x[r]; \
+        if (prv[r] >= 0) nxt[prv[r]] = nxt[r]; else head[a_] = nxt[r]; if (nxt[r] >= 0) prv[nxt[r]] = prv[r]; \
+        prv[r] = -1; nxt[r] = head[b]; if (head[b] >= 0) prv[head[b]] = (r); head[b] = (r); \
+        x[r] = (b); cnt[a_]--; cnt[b]++; if (U) { Sig[a_] -= U[r]; Sig[b] += U[r]; } \
+        if (cnt[a_] == 0) { if (top == ecap) { ecap *= 2; empty = realloc(empty, sizeof(int) * ecap); } empty[top++] = a_; } }
+#define LS_MOVE(r, b) { if (len == lcap) { lcap = lcap * 2 + 64; logr = realloc(logr, sizeof(int) * lcap); loga = realloc(loga, sizeof(int) * lcap); } \
+        logr[len] = (r); loga[len] = x[r]; len++; LS_SET(r, b) }
+#define LS_DE(r, b) ((seen[b] == stamp ? acc[b] : 0.0) - (seen[x[r]] == stamp ? acc[x[r]] : 0.0) \
+                     + (U ? U[r] * (Sig[b] - Sig[x[r]] + U[r]) : 0.0))
+#define LS_SCAN(r) { stamp++; int m_ = 0; read += ptr[(r) + 1] - ptr[r]; \
+        for (int e = ptr[r]; e < ptr[(r) + 1]; e++) { const int b_ = x[idx[e]]; \
+            if (seen[b_] != stamp) { seen[b_] = stamp; acc[b_] = 0.0; list[m_++] = b_; } acc[b_] += w[e]; } \
+        list[n] = m_; }
+    int r = start < 0 || start >= n ? 0 : start, stop = 0;
+    for (; pass < passes && !stop; pass++) {
+        const double before = E;
+        for (int left = n; left > 0; left--, r = r + 1 == n ? 0 : r + 1) {
+            if (cpu_end > 0 && read >= tick) {
+                if (cpu_now() >= cpu_end) { stop = 1; break; }
+                tick = read + LAB_CLOCK;
+            }
+            const int a = x[r];
+            steps++;
+            LS_SCAN(r)
+            int b = -1, tied = 0;
+            double low = INFINITY;
+            for (int i = 0; i < list[n]; i++) {
+                const int c = list[i];
+                if (c == a || cnt[c] > most) continue;
+                const double t = LS_DE(r, c);
+                if (t < low - 1e-9) { low = t; b = c; tied = 1; }
+                else if (t <= low + 1e-9 && rng_next(&rng) % (uint64_t)++tied == 0) b = c;
+            }
+            if (b < 0) continue;
+            len = 0;
+            double d = low;
+            int m = 0;
+            for (int s = head[b]; s >= 0; s = nxt[s]) mem[m++] = s;
+            LS_MOVE(r, b)
+            for (int i = m - 1; i > 0; i--) { const int j = (int)(rng_next(&rng) % (uint64_t)(i + 1)), t = mem[i]; mem[i] = mem[j]; mem[j] = t; }
+            for (int i = 0; i < m; i++) {
+                const int s = mem[i];
+                if (ptr[s + 1] - ptr[s] > big) continue;
+                steps++;
+                LS_SCAN(s)
+                int pick = -1, tie = 0;
+                double lo = INFINITY;
+                for (int j = 0; j < list[n]; j++) {
+                    const int c = list[j];
+                    if (c == b) continue;
+                    const double t = LS_DE(s, c);
+                    if (t < lo - 1e-9) { lo = t; pick = c; tie = 1; }
+                    else if (t <= lo + 1e-9 && rng_next(&rng) % (uint64_t)++tie == 0) pick = c;
+                }
+                int f; LS_FRESH(f)
+                if (f >= 0) {
+                    const double t = LS_DE(s, f);
+                    if (t < lo - 1e-9) { lo = t; pick = f; tie = 1; }
+                    else if (t <= lo + 1e-9 && rng_next(&rng) % (uint64_t)++tie == 0) pick = f;
+                }
+                if (pick < 0 || lo > 1e-9 || (lo >= -1e-9 && rng_next(&rng) % 2)) continue;
+                d += lo;
+                LS_MOVE(s, pick)
+            }
+            if (d > 1e-9 * (1.0 + fabs(E)))
+                for (long i = len - 1; i >= 0; i--) { const int s = logr[i]; LS_SET(s, loga[i]) }
+            else E += d;
+        }
+        if (!stop && before - E <= stall) stop = 1;
+    }
+#undef LS_FRESH
+#undef LS_SET
+#undef LS_MOVE
+#undef LS_DE
+#undef LS_SCAN
+    *E_io = E;
+    *next = r;
+    free(acc); free(seen); free(list); free(logr); free(loga); free(mem); free(head); free(nxt); free(prv); free(empty);
+    return steps;
+}
+
 // the couplings w of the pairs at the same value (x[r] == x[idx[j]] in r's row), in CSR order into same; returns their
 // number
 long pfa_labels_same(int n, const int *ptr, const int *idx, const double *w, const int *x, double *same) {

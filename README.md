@@ -170,10 +170,14 @@ by value and moves each value's in turn (the same moves in law, as no coupling j
 one pass of its queue, and the coarse level reads rows as columns. With `cluster_edit()`'s factor each lane starts
 from a plateau walk (sweeps in index order to each variable's best value, ties drawn at random, while a chunk of
 `LABEL_PLATEAU` lowers the energy, `LABEL_PLATEAU_MAX` sweeps at most), later cycles anneal the finest level too, and
-the kicks' time is shared by slices of `LABEL_TAIL_SLICE` seconds with evolve steps, each slice to the move that fell
-faster per second: a mutation of a share of the whole state (variables to new values, to a neighbour's, or a value
-split; KaPoCE's evolutionary step, an import) then a plateau walk of at most `LABEL_EVOLVE_SWEEPS` sweeps, cut once it
-cannot reach the state it started from, kept when not higher.
+the kicks' time is shared by slices of `LABEL_TAIL_SLICE` seconds with evolve steps and swaps, each slice to the move
+that fell fastest per second. An evolve step is a mutation of a share of the whole state (variables to new values, to
+a neighbour's, or a value split; KaPoCE's evolutionary step, an import) then a plateau walk of at most
+`LABEL_EVOLVE_SWEEPS` sweeps, cut once it cannot reach the state it started from, kept when not higher, and dropped if
+not done within `LABEL_EVOLVE_CUT` of the CPU left to the run's end; while its last slice took more than that, evolve
+sits out. A swap moves a variable into its best other neighbouring value of at most `LABEL_SWAP_MOST` variables even
+if worse, then each other variable there to its best other value where that is not worse, kept if the whole is not
+worse (KaPoCE's node swapper, an import), in index order, a slice's pass going on in the next.
 
 **Restarts.** The first anneal is the scan. Each later one melts the best state in one slice from β = 0 to the hot
 edge of the range and anneals on the schedule. A restart costs what the scan cost; the rest of the budget buys their

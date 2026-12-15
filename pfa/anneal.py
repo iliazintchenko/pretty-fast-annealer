@@ -145,6 +145,15 @@ _lib.pfa_labels_kicks.argtypes = [
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
 _lib.pfa_labels_kicks.restype = ctypes.c_long
+_lib.pfa_labels_swaps.argtypes = [
+    ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
+    ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,  # passes; first variable; most variables at a target;
+    ctypes.c_double, ctypes.c_uint64,  # couplings of one priced; a pass's least fall to go on; seed
+    ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int),  # energy (in place); the next call's first variable
+    ctypes.c_double,  # the process CPU it ends at (0: none)
+]
+_lib.pfa_labels_swaps.restype = ctypes.c_long
 _lib.pfa_labels_inner.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, _i32,  # variables; the couplings as CSR; value of each variable
     ctypes.c_void_p, ctypes.c_void_p,  # the variables renumbered by value, new to old and old to new (written), or None
@@ -2895,6 +2904,9 @@ LABEL_COARSE_PASSES = 2   # on such a level a lane's first cycle caps the first 
 LABEL_COARSE_SHARE = 0.25   # passes where that level holds at least this share of the variables (the split merged little)
 LABEL_SNOW = 0.25   # where a lane's first index sweep (from singletons, one factor) leaves a value this share of the
 LABEL_RES = 4.0     # factor's mass, it is done again from that start with the factor term this many times: no snowball
+LABEL_SWAP_MOST = 32   # a swap's target value holds at most this many variables
+LABEL_EVOLVE_CUT = 0.25   # with ties and an end, a tail's evolve step not done within this share of the CPU left
+# (a slice at least) is dropped, and evolve sits out while its last slice took more
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
 LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
@@ -2924,10 +2936,12 @@ class _Labels:
         self.ptr, self.idx = np.asarray(A.indptr, dtype=np.int32), np.asarray(A.indices, dtype=np.int32)
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.all = q <= LABEL_ALL   # every value a candidate of every move
-        self.yields = np.zeros((3, 2))   # (fall, CPU seconds) of kicks' and evolve steps' slices (tail), and of whole
-        # cycles from a lane's state (ties), decayed
+        self.yields = np.zeros((4, 2))   # (fall, CPU seconds) of kicks' and evolve steps' slices (tail), of whole
+        # cycles from a lane's state (ties), and of swaps' slices (tail, ties), decayed
         self.fell = False   # whether the tail's last slice lowered the energy
         self.read = 0.0   # the process CPU of the last energy reading
+        self.cursor = 0   # the variable the next call of swaps starts from
+        self.slow = 0.0   # the CPU seconds of the tail's last evolve slice
 
     @functools.cached_property
     def scale(self):
@@ -3074,31 +3088,66 @@ class _Labels:
                 break
         return steps
 
+    def swaps(self, x, rng, until):
+        """x moved in place by swaps (pfa_labels_swaps: each variable in index order, from where the last call ended, to
+        its lowest other neighbouring value of at most LABEL_SWAP_MOST variables, that value's other variables then each
+        to its lowest other value where that does not raise the energy, the whole kept unless it raised it; KaPoCE's
+        node swapper, an import) until a pass does not lower the energy, the process CPU until or the end. Returns the
+        steps."""
+        cnt = np.bincount(x, minlength=self.q).astype(np.int32)
+        energy, nxt = ctypes.c_double(0.0), ctypes.c_int(0)
+        u, sig = self.u, None if self.u is None else np.bincount(x, weights=self.u, minlength=self.q)
+        steps = _lib.pfa_labels_swaps(self.n, self.ptr, self.idx, self.w, None if u is None else u.ctypes.data, self.q, x,
+                                      cnt, None if sig is None else sig.ctypes.data, 2**30, self.cursor, LABEL_SWAP_MOST,
+                                      LABEL_KICK_BIG, 1e-9, int(rng.integers(1, 2**63)), ctypes.byref(energy),
+                                      ctypes.byref(nxt), min(t for t in (self.end, until) if t > 0))
+        self.cursor = nxt.value
+        return steps
+
     def ahead(self):
         """With ties: whether the tail's last slice fell and its faster move fell faster per CPU second than whole
         cycles from a lane's state, when those fell at all (decayed sums)."""
         f, c = self.yields[2]
-        return self.ties and self.fell and f > 0 and max((a / b for a, b in self.yields[:2] if b > 0), default=0.0) > f / c
+        return self.ties and self.fell and f > 0 and max((a / b for a, b in self.yields[[0, 1, 3]] if b > 0), default=0.0) > f / c
 
     def tail(self, x, rng, stop):
-        """x moved in place by slices of LABEL_TAIL_SLICE seconds of process CPU, each of kicks or of evolve steps:
-        the one whose slices fell faster per second (sums decayed by LABEL_TAIL_DECAY a slice of their own; an untried
-        one first; the other at random on LABEL_TAIL_TRY of the slices), until stop(steps so far) holds or the end is
-        nearer than an energy reading. Returns the steps."""
+        """x moved in place by slices of LABEL_TAIL_SLICE seconds of process CPU, each of kicks or of evolve steps (with
+        ties, or of swaps, a slice's pass cut at its end and the next slice's going on from there): the move whose
+        slices fell fastest per second (sums decayed by LABEL_TAIL_DECAY a slice of their own; an untried one first,
+        swaps before kicks; another at random on LABEL_TAIL_TRY of the slices), until stop(steps so far) holds or the
+        end is nearer than an energy reading. With ties and an end, an evolve step not done within LABEL_EVOLVE_CUT of
+        the CPU left to the end (a slice at least) is dropped, and evolve sits out while its last slice took more than
+        that share: on a million variables one step of mutation and plateau walk takes several slices, and a try of it
+        most of the run's last seconds. Returns the steps."""
         e, steps = self.energy(x), 0
+        every = [3, 0, 1] if self.ties else [0, 1]
         while not stop(steps):
-            rate = [f / c if c > 0 else np.inf for f, c in self.yields[:2]]
-            j = int(rate[1] > rate[0])
-            j = 1 - j if rng.random() < LABEL_TAIL_TRY else j
+            arms = every   # with ties, evolve sits out while its last slice took more than its share of what is left
+            if self.ties and self.end > 0 and \
+                    self.slow > LABEL_EVOLVE_CUT * (self.end - time.process_time()):
+                arms = [a for a in every if a != 1]
+            rate = [f / c if c > 0 else np.inf for f, c in self.yields[arms]]
+            j = arms[int(np.argmax(rate))]
+            if rng.random() < LABEL_TAIL_TRY:
+                other = [a for a in arms if a != j]
+                j = other[0] if len(other) == 1 else other[int(rng.integers(len(other)))]
             t = time.process_time()
-            if j:
+            if j == 1 and self.ties and self.end > 0:   # a step past its share of what is left is dropped
+                end, self.end = self.end, t + max(LABEL_TAIL_SLICE, LABEL_EVOLVE_CUT * (self.end - t))
                 steps += self.evolve(x, rng, lambda s: stop(steps + s), t + LABEL_TAIL_SLICE)
+                self.end = end
+            elif j == 1:
+                steps += self.evolve(x, rng, lambda s: stop(steps + s), t + LABEL_TAIL_SLICE)
+            elif j == 3:
+                steps += self.swaps(x, rng, t + LABEL_TAIL_SLICE)
             else:
                 steps += self.kicks(x, rng, lambda s: stop(steps + s) or time.process_time() - t > LABEL_TAIL_SLICE)
             if self.late(self.read):
                 break
             f = self.energy(x)
             self.yields[j] = LABEL_TAIL_DECAY * self.yields[j] + (e - f, time.process_time() - t)
+            if j == 1:
+                self.slow = time.process_time() - t
             e, self.fell = f, f < e
         return steps
 
@@ -11962,10 +12011,12 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     factor, each cycle ends in LABEL_KICKS kicks per variable (a variable and up to 3 neighbours at its value moved to a
     neighbour's value or a new one, repaired at zero temperature from the moved and their neighbours, the moved held off
     their old values, undone if the energy rose) shared by slices with evolve steps (a mutation of a share of the whole
-    state, then a plateau walk; KaPoCE's evolutionary step, an import), each slice to the move that fell faster per
-    second, for as many steps as the cycle took before them (on the lane holding the best, on past that while its
-    slices keep falling and the faster move falls faster per CPU second than whole cycles from a lane's state did),
-    cut by the budget.
+    state, then a plateau walk; KaPoCE's evolutionary step, an import) and swaps (each vertex in turn into its best
+    other neighbouring cluster of at most LABEL_SWAP_MOST, that cluster's other vertices then each to its best other
+    cluster where that is not worse, kept if not worse in all; KaPoCE's node swapper, an import), each slice to the
+    move that fell fastest per second, for as many steps as the cycle took before them (on the lane holding the best,
+    on past that while its slices keep falling and the fastest move falls faster per CPU second than whole cycles from
+    a lane's state did), cut by the budget.
     num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run at that many seconds of process
     CPU from the call: no cycle starts that would end past it, and its rest goes to that tail on the best state. Returns
     (edits, cluster of each vertex).

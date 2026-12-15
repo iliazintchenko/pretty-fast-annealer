@@ -63,10 +63,41 @@ k, part = pfa.cluster_edit(E, n, seed=1, cpu_limit=0.5)
 t = time.process_time() - t
 assert k == cost(E, part) and t <= 0.6, (k, t)
 
+# swaps (pfa_labels_swaps) on the label form: the energy they report against a recount, never higher, the counts and
+# factor sums kept, the next call's first variable in range; from states where no single move lowers the energy (the
+# zero-temperature queue's end), swaps still lower it on some graphs
+import ctypes
+from scipy.sparse import csr_matrix
+swapped = beyond = 0
+for trial in range(60):
+    n = int(rng.integers(6, 40))
+    E = np.array([(i, j) for i in range(n) for j in range(i + 1, n) if rng.random() < 0.3], dtype=np.int64).reshape(-1, 2)
+    if not len(E):
+        continue
+    A = csr_matrix((-2.0 * np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), shape=(n, n))
+    level = anneal._Labels(A, np.ones((n, 1)), n)
+    x = rng.integers(0, n, n).astype(np.int32)
+    if trial % 2:
+        level.move(x, rng, 0)   # no single move lowers it
+    e0 = level.energy(x)
+    cnt = np.bincount(x, minlength=n).astype(np.int32)
+    sig = np.bincount(x, weights=level.u, minlength=n)
+    E_io, nxt = ctypes.c_double(e0), ctypes.c_int(0)
+    anneal._lib.pfa_labels_swaps(n, level.ptr, level.idx, level.w, level.u.ctypes.data, n, x, cnt, sig.ctypes.data,
+                                 3, int(rng.integers(n)), anneal.LABEL_SWAP_MOST, anneal.LABEL_KICK_BIG, 1e-9,
+                                 int(rng.integers(1, 2**63)), ctypes.byref(E_io), ctypes.byref(nxt), 0.0)
+    e1 = level.energy(x)
+    assert abs(E_io.value - e1) < 1e-9 and e1 <= e0 + 1e-9, (trial, E_io.value, e1, e0)
+    assert np.array_equal(cnt, np.bincount(x, minlength=n)) and np.allclose(sig, np.bincount(x, weights=level.u, minlength=n))
+    assert 0 <= nxt.value < n
+    swapped += e1 < e0
+    beyond += trial % 2 and e1 < e0
+assert swapped > 0 and beyond > 0, (swapped, beyond)
+
 for bad in (lambda: pfa.cluster_edit([(0, 0)], 2), lambda: pfa.cluster_edit([(0, 2)], 2), lambda: pfa.cluster_edit([(0, 1)], 0)):
     try:
         bad()
     except ValueError:
         continue
     raise AssertionError("bad input accepted")
-print(f"ok: {checked} optima of {checked}; planted {k1} <= {len(flips)}")
+print(f"ok: {checked} optima of {checked}; planted {k1} <= {len(flips)}; swaps lowered {swapped} states, {beyond} past single moves")
