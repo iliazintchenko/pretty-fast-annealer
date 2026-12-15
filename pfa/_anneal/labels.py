@@ -11,10 +11,14 @@ LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowe
 LABEL_JOIN_NOISE = 0.3   # joins price each sum times 1 + this times a uniform draw
 LABEL_KICKS = 20.0      # kicks per variable after a cycle's chains (_Labels.kicks), at most the cycle's steps before them
 LABEL_BIG = 1250000   # from this many variables no cycle ends in chains or kicks (the run's end still does); from
-# twice as many, or LABEL_WIDE couplings (_Labels.wide), a lane's first cycle starts with a sweep in index order and one
-# pass of its queue, the finest queues start in index order, the split reads one value at a time and its queue makes
-# one pass, and the coarse level reads rows as columns
-LABEL_WIDE = 32000000
+# twice as many, or where the budget is short (_Labels.wide), a lane's first cycle starts with a sweep in index order and
+# one pass of its queue, the finest queues start in index order, the split reads one value at a time and its queue
+# makes one pass, and the coarse level reads rows as columns
+LABEL_CYCLE_VAR = 4.18e-6   # seconds a variable and a coupling, and steps a variable, that a lane's first cycle takes on
+LABEL_CYCLE_CPU = 0.0977e-6   # a level not wide before its coarse level forms (the queue from singletons, the split, and
+LABEL_CYCLE_STEPS = 29.9      # the coarse level forecast as long as the split): the least envelope above every measured
+# cycle (Neoverse V2, 30 graphs of 0.1-2.5M variables, 5-182M couplings; steps the most measured); a level whose cost
+# reaches the run's cpu_limit or num_steps is wide (_Labels.short)
 LABEL_LONE = 4.0   # from LABEL_BIG variables, below wide, with this many couplings a variable or more, a cycle after a
 # lane's first splits its coarse levels by Leiden's refinement (_label_cycle), and one after a cycle that did not lower
 # its lane's best splits the finest level so too
@@ -49,8 +53,9 @@ class _Labels:
     one factor): the pair chains, joins and kicks run on it. ties: one factor, it and the couplings integral, so moves
     tie and plateaus are walked. end > 0: the process CPU at which the kernel's moves end."""
 
-    def __init__(self, A, U, q, end=0.0):
+    def __init__(self, A, U, q, end=0.0, budget=(0.0, np.inf)):
         self.U, self.q, self.n, self.end = np.ascontiguousarray(U, dtype=np.float64), q, A.shape[0], end
+        self.budget = budget   # the run's (cpu_limit, num_steps): 0.0 no limit
         self.chained = self.U.shape[1] <= 1
         self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 else None
         self.ptr, self.idx = np.asarray(A.indptr, dtype=np.int32), np.asarray(A.indices, dtype=np.int32)
@@ -69,8 +74,18 @@ class _Labels:
 
     @functools.cached_property
     def wide(self):
-        """Whether random reads bound the level's every pass: 2 LABEL_BIG variables or LABEL_WIDE couplings."""
-        return self.n >= 2 * LABEL_BIG or len(self.idx) >= LABEL_WIDE
+        """Whether the level takes the wide rules: from 2 LABEL_BIG variables, where random reads bound its every pass,
+        or where the budget is short (_Labels.short)."""
+        return self.n >= 2 * LABEL_BIG or self.short
+
+    @property
+    def short(self):
+        """Whether a lane's first cycle without the wide rules would not reach its coarse level within the run's
+        budget: LABEL_CYCLE_VAR a variable and LABEL_CYCLE_CPU a coupling at least its cpu_limit, or LABEL_CYCLE_STEPS
+        a variable at least its num_steps."""
+        cpu, steps = self.budget
+        return bool(cpu) and LABEL_CYCLE_VAR * self.n + LABEL_CYCLE_CPU * len(self.idx) >= cpu or \
+            LABEL_CYCLE_STEPS * self.n >= steps
 
     @functools.cached_property
     def ties(self):
@@ -326,7 +341,7 @@ class _Labels:
         Uc = np.zeros((c, self.U.shape[1]))
         for j in range(self.U.shape[1]):
             Uc[:, j] = np.bincount(x, weights=self.U[:, j], minlength=c)
-        return _Labels(Ac, Uc, self.q if self.q < self.n else c, self.end), x
+        return _Labels(Ac, Uc, self.q if self.q < self.n else c, self.end, self.budget), x
 
 
 def _ranks(x):
@@ -340,7 +355,8 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     """One cycle by levels from x: each level moved (an anneal of sweeps sweeps from LABEL_LEVEL up, or on the finest
     when no level forms above it, then the zero-temperature queue), then coarsened by clusters within its values (_Labels.split) until nothing merges or the coarse level would end past
     the levels' end; then level by level the state projected and moved again. On a wide level (_Labels.wide: where
-    a level's moves are bound by their random reads) the finest level's queues make their first pass in index
+    a level's moves are bound by their random reads, or the budget would cut its first cycle before its coarse level
+    forms) the finest level's queues make their first pass in index
     order (the memory's), and with first (x a lane's first state) its first queue is that one pass after a sweep in
     index order, each variable to its lowest value (with one factor and q >= n, done again from x at LABEL_RES times the
     factor term where it leaves a value LABEL_SNOW of the factor's mass or more), and the first coarse level's first
@@ -423,7 +439,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time() if clock is None else clock
-    top = _Labels(A, U, q, clock + cpu_limit if cpu_limit else 0.0)
+    top = _Labels(A, U, q, clock + cpu_limit if cpu_limit else 0.0, (cpu_limit, num_steps))
     n = top.n
     best, low, spent, last, cast = None, np.inf, 0, 0.0, 0.0
     lane, lane_low, stall, lanes = None, np.inf, 0, 0

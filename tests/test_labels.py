@@ -178,3 +178,29 @@ for t in range(60):
     x = pfa.run(J, labels=10 * n, factors=U, num_steps=50 * n, seed=t)
     assert len(x) == n and x.min() >= 0
 print("split inside values on small levels: ok")
+
+# the budget gate: a level takes the wide rules where a lane's first cycle without them, at LABEL_CYCLE_VAR a variable
+# and LABEL_CYCLE_CPU a coupling or LABEL_CYCLE_STEPS a variable, reaches the run's cpu_limit or num_steps; its coarse
+# levels read the same budget
+A = graph(KARATE, 34)
+k = np.asarray(A.sum(axis=1)).ravel()
+U = (k / np.sqrt(k.sum()))[:, None]
+J, m = -A.tocsr(), A.nnz
+assert not anneal._Labels(J, U, 34).wide   # no budget
+cost = anneal.LABEL_CYCLE_VAR * 34 + anneal.LABEL_CYCLE_CPU * m
+assert anneal._Labels(J, U, 34, 0.0, (cost, np.inf)).wide
+assert not anneal._Labels(J, U, 34, 0.0, (1.01 * cost, np.inf)).wide
+assert anneal._Labels(J, U, 34, 0.0, (0.0, anneal.LABEL_CYCLE_STEPS * 34)).wide
+assert not anneal._Labels(J, U, 34, 0.0, (0.0, anneal.LABEL_CYCLE_STEPS * 34 + 1)).wide
+c, _ = anneal._Labels(J, U, 34, 0.0, (2.5, 10**9)).coarse(np.arange(34, dtype=np.int32) // 2)
+assert c.budget == (2.5, 10**9)
+tops = []
+f0 = anneal._label_cycle
+anneal._label_cycle = lambda top, *a, **kw: (tops.append(top.wide), f0(top, *a, **kw))[1]
+for steps, wide in ((20 * 34, True), (400 * 34, False)):
+    del tops[:]
+    x1 = pfa.run(-A, labels=34, factors=U, num_steps=steps, seed=5)
+    x2 = pfa.run(-A, labels=34, factors=U, num_steps=steps, seed=5)
+    assert tops and set(tops) == {wide} and np.array_equal(x1, x2) and modularity(A, x1) > 0.3, (steps, tops)
+anneal._label_cycle = f0
+print("budget gate: wide where the first cycle reaches the budget, coarse levels on the same budget: ok")

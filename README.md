@@ -162,8 +162,11 @@ second cycle is forecast at `LABEL_FIT` of its first's CPU (the first, from sing
 rule, with `LABEL_LONE` couplings a variable or more, a cycle after a lane's first splits its coarse levels by
 Leiden's refinement itself (an import: a variable joins a cluster only while alone, smaller pieces for the levels
 above to move between values), and one after a cycle that did not lower the lane's best its finest level too; from
-twice as many or `LABEL_WIDE` couplings, where random reads bound every pass, a lane's first queue is one pass after a
-sweep in index order (from singletons, done again with the factor term `LABEL_RES` times heavier where it leaves a
+twice as many, where random reads bound every pass, or where the budget is short (a lane's first cycle without these
+rules, at `LABEL_CYCLE_VAR` a variable and `LABEL_CYCLE_CPU` a coupling or at `LABEL_CYCLE_STEPS` a variable, an
+envelope of the measured, would reach `cpu_limit` or `num_steps` before its coarse level forms), a lane's first queue
+is one pass after a sweep in index order (from
+singletons, done again with the factor term `LABEL_RES` times heavier where it leaves a
 value `LABEL_SNOW` of the factor's mass: no snowball; on its first coarse level, if a quarter of the variables or
 more, `LABEL_COARSE_PASSES` passes at most), the finest queues start in index order, the split renumbers the variables
 by value and moves each value's in turn (the same moves in law, as no coupling joins two values, read in cache) with
