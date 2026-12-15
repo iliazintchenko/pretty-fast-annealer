@@ -12,7 +12,9 @@
 //     with probability 0.1, else its best, ties to the older, then at random), or a random violated soft clause's;
 //   - a fresh start (the weights too) after 10^7 steps without a new best.
 // Entry point: pfa_pbw_run(): the search until its counted work (literals touched and scores read) passes `budget`,
-// the process CPU reads `cpu_end` (0: none), or the soft weight unmet reaches `stop`; the best point into `best`.
+// the process CPU reads `cpu_end` (0: none) or, once a point is known, `soft_end` (0: none), or the soft weight unmet
+// reaches `stop`, or past `probe_work` of counted work or the CPU second `probe_end` (0: none) while no point leaves
+// less than `probe_stop` unmet (the probation; -1: none); the best point into `best`.
 #include "common.c"
 #include <math.h>
 #include <stdint.h>
@@ -173,10 +175,12 @@ static int pbw_pick(Pbw *P, int hd) {   // NuPBO's pick_var with select_var_afte
 // variable cv, weight cw > 0, sense cs (1: x, 0: not x), heaviest first; deg[c] its degree (a soft clause's 1); the run
 // ends once the soft weight unmet is at most stop (0: every soft clause met).
 // best gets the best point (0/1 per variable); info: steps, counted work, the best's soft weight unmet (-1: none
-// feasible). Returns 1 when a feasible point was found; a hard clause whose weights sum below its degree returns 0 at once.
+// feasible), 1 when the probation ended the run. Returns 1 when a feasible point was found; a hard clause whose
+// weights sum below its degree returns 0 at once.
 int pfa_pbw_run(int n, int nc, int nh, const int32_t *cb, const int32_t *cv, const int64_t *cw, const uint8_t *cs, const int64_t *deg,
-                int64_t stop, uint64_t seed, uint64_t budget, double cpu_end, uint8_t *best, double *info) {
-    Pbw Q = {0}, *P = &Q; int found = 0;
+                int64_t stop, uint64_t seed, uint64_t budget, double cpu_end, double soft_end, int64_t probe_stop,
+                uint64_t probe_work, double probe_end, uint8_t *best, double *info) {
+    Pbw Q = {0}, *P = &Q; int found = 0, probed = 0;
     P->n = n; P->nc = nc; P->nh = nh; P->cb = cb; P->cv = cv; P->cw = cw; P->cs = cs; P->deg = deg;
     uint64_t sm = seed; P->rng = split_next(&sm) | 1;
     int L = cb[nc];
@@ -210,14 +214,21 @@ int pfa_pbw_run(int n, int nc, int nh, const int32_t *cb, const int32_t *cv, con
                 found = 1; opt = P->soft; memcpy(best, P->x, n); until = step + PBW_TRY;
                 if (opt <= stop) break;
             }
-            if (P->work >= budget || (cpu_end > 0 && steps % PBW_TICK == 0 && cpu_now() >= cpu_end)) goto done;
+            if (P->work >= budget) goto done;
+            int open = probe_stop >= 0 && (!found || opt >= probe_stop);   // on probation: no point below its value yet
+            if (open && probe_work && P->work > probe_work) { probed = 1; goto done; }
+            if (steps % PBW_TICK == 0 && (cpu_end > 0 || (found && soft_end > 0) || (open && probe_end > 0))) {
+                double t = cpu_now();
+                if ((cpu_end > 0 && t >= cpu_end) || (found && soft_end > 0 && t >= soft_end)) goto done;
+                if (open && probe_end > 0 && t > probe_end) { probed = 1; goto done; }
+            }
             int v = pbw_pick(P, hd);
             pbw_flip(P, v);
             P->ts[v] = step;
         }
     }
 done:
-    info[0] = (double)steps; info[1] = (double)P->work; info[2] = found ? (double)opt : -1;
+    info[0] = (double)steps; info[1] = (double)P->work; info[2] = found ? (double)opt : -1; info[3] = probed;
     free(P->vb); free(P->oc); free(P->ow); free(P->os); free(P->sat); free(P->uw); free(P->tw); free(P->avg); free(P->tune);
     free(P->hs); free(P->ss); free(P->ts); free(P->x); free(P->good); free(P->gpos); free(P->tmp); free(P->hu); free(P->hpos); free(P->su); free(P->spos);
     return found;

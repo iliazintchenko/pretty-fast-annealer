@@ -326,7 +326,7 @@ assert r3 == (None, None, None) and not bk3["proven"] and bk3["work"] >= 2_000_0
 print(f"nothing feasible: (None, None, None), proven by the depth-first tree in {bk1['work']} counts, without it by the LP tree's root probe, NuPBO's search's work spent without both, {bk['work']}; a pool with no exact cover proven by the tree "
       f"in {bk2['work']} counts, {bk3['work']} without it")
 
-# an independent set (x_u + x_v <= 1 rows, one negative cost, a variable of cost 0) goes to kplex() on the complement;
+# an independent set (x_u + x_v <= 1 rows, one negative cost, a variable of cost 0) goes to cover() on its conflict graph;
 # a 0-1 program of more rows than variables, past the tree, to NuPBO's search: each the optimum by brute force
 for t in range(10):
     g = np.random.default_rng(200 + t); n = 14
@@ -336,7 +336,7 @@ for t in range(10):
     bk = {}
     k, xx, _ = pfa.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
     opt = min(C @ y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y))
-    assert bk["path"] == "clique" and k == opt and feasible(C, R, xx) == k, (t, k, opt)
+    assert bk["path"] == "independent" and k == opt and feasible(C, R, xx) == k, (t, k, opt)
     R = [(sorted(g.choice(n, 4, replace=False).tolist()), g.choice([-5, -3, -1, 1, 2, 4, 7], 4).tolist(), ">=<="[2 * (k % 2):2 * (k % 2) + 2], int(g.integers(-2, 6)))
          for k in range(n + 2)]
     C = g.integers(-6, 9, n)
@@ -345,7 +345,7 @@ for t in range(10):
     k, xx, _ = pfa.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
     anneal.BINARY_TREE = 256
     assert bk["path"] == "clauses" and k == opt and (k is None or feasible(C, R, xx) == k), (t, k, opt)
-print("independent sets by kplex() and 0-1 programs of more rows than variables by NuPBO's search: the optimum on 10 each")
+print("independent sets by cover() and 0-1 programs of more rows than variables by NuPBO's search: the optimum on 10 each")
 
 # small budgets: the dives fitted to the room left to half the run, so the run ends within 1 % of its budget (a step
 # ends past it); the cost at or below every feasible dive's point

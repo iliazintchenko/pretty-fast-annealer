@@ -835,7 +835,7 @@ _lib.pfa_mip01_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_mip01_info.restype = ctypes.c_int
 _lib.pfa_mip01_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_pbw_run.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _u8, _i64, ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64,
-                             ctypes.c_double, _u8, _f64]   # 0-1 programs as clauses: NuPBO's search (pbw.c)
+                             ctypes.c_double, ctypes.c_double, ctypes.c_int64, ctypes.c_uint64, ctypes.c_double, _u8, _f64]   # 0-1 programs as clauses: NuPBO's search (pbw.c)
 _lib.pfa_pbw_run.restype = ctypes.c_int
 _lib.pfa_from_one_hot.argtypes = [
     _f64_2d,  # one-hot couplings over all slots
@@ -13718,6 +13718,7 @@ BINARY_RINS_FREE = 0.8  # with a probability scaled by this after a round that s
 BINARY_RENS = 0.1       # > 0: this share of what the LP tree leaves goes to RENS (mipt.c), below its point (given none, the tree's patience)
 BINARY_PROBE = 0.1      # > 0: with a point from the LP tree, the walk ends past this share of the run (from its start) while it
                         # holds no point below the tree's; the rest of the run goes to the rounds below the best
+BINARY_INDEP_STEPS = 1.7e6   # an independent-set program: cover()'s num_steps (exchange steps, about a CPU second's) per BINARY_UNIT
 BINARY_RINS_CUTS = 20   # rounds of cuts at the root of each round's tree (mipt.c: Gomory's from the tableau, c-MIR and flow
                         # covers on the rows and their aggregates, lifted knapsack covers, implied bounds from probing)
 BINARY_LPTREE_UNIT = 4.0   # the tree's counted work per unit of the search's
@@ -13781,8 +13782,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     under "<=" read negated), integer costs, is set covering: variables of cost at most 0 at 1 and their rows met, the rest
     solved by setcover() (books "path" "cover"; no bound).
     An independent set (every variable 0-1, every row x_u + x_v <= 1 or its negation, every cost one negative value or 0)
-    whose conflict graph's complement has at most CLIQUE_DENSE edges is solved by kplex() at k = 1 on that complement, a
-    maximum clique of it (books "path" "clique"; no bound).
+    whose conflict graph's complement has at most CLIQUE_DENSE edges is solved by cover() on the conflict graph, the set
+    the complement of its cover (books "path" "independent", "work" cover()'s counted work; no bound).
     With BINARY_PARITY a program of parity rows (every row "=" over integers, one term +-2 times a slack: a variable outside 0-1
     of cost 0 in no other row; the rest on 0-1 variables) is solved exactly: its rows mod 2 by Gauss-Jordan elimination, every
     point of a solution space of dimension at most BINARY_PARITY tried, the cheapest whose slacks are in their bounds kept
@@ -13890,9 +13891,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             return None, None, None
         problem.check(x)
         return (cost if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
-    cover = problem.cover() if BINARY_COVER else None
-    if cover is not None:
-        x, rows = cover
+    covers = problem.cover() if BINARY_COVER else None
+    if covers is not None:
+        x, rows = covers
         if books is not None:
             books.update(path="cover")
         if any(len(r) == 0 for r in rows):   # a row whose every variable is fixed at 0
@@ -13909,17 +13910,17 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         cost = problem.cost @ x
         return int(cost), x, None
     ind = problem.independent()
-    if ind is not None:   # an independent set: a maximum clique of the complement by kplex() at k = 1
+    if ind is not None:   # an independent set: the complement of a least vertex cover of the conflict graph, by cover()
         w, on, e = ind
         x = np.zeros(problem.n, dtype=np.int64)
-        x[on[0]] = 1
+        x[on] = 1
         b = {}
         if len(e):
-            _, y = kplex(e, 1, vertices=len(on), num_steps=max(1, int(num_steps * KPLEX_UNIT / BINARY_UNIT)), seed=seed,
+            _, y = cover(e, num_steps=max(1, int(num_steps * BINARY_INDEP_STEPS / BINARY_UNIT)), seed=seed, vertices=len(on),
                          cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0, books=b)
-            x[on] = y
+            x[on] = 1 - np.asarray(y)
         if books is not None:
-            books.update(path="clique", work=int(b.get("spent", 0) * BINARY_UNIT / KPLEX_UNIT))   # no walk when the reductions settle it
+            books.update(path="independent", work=int(b.get("spent", 0)))   # cover()'s counted work; none when its reductions settle it
         problem.check(x)
         cost = problem.cost @ x
         return (int(cost) if w == np.floor(w) else float(cost)), x, None
@@ -13973,9 +13974,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     if rins and lp[0] is not None and BINARY_PROBE > 0:
         probe = (lp[0], BINARY_PROBE * num_steps if cpu_limit == 0 else 0,
                  time.process_time() - t0 + BINARY_PROBE * cpu_limit if cpu_limit > 0 else 0)
-    pb = problem.clauses() if lp is None and problem.binary and not problem.packing and not problem.scope and problem.m else None
-    if pb is not None:   # a 0-1 program the LP pipeline does not take: NuPBO's search over its clauses
-        cost, x, info = problem.pbw(pb, num_steps, seed, t0 + cpu_limit if cpu_limit > 0 else 0.0, target)
+    pb = problem.clauses() if problem.binary and not problem.packing and not problem.scope and problem.m else None
+    if pb is not None:   # NuPBO's search over the clauses (in the pipeline, the walk's share)
+        cost, x, info = problem.pbw(pb, int((1 - rins) * num_steps) if rins and cpu_limit == 0 else num_steps, seed,
+                                    t0 + cpu_limit if cpu_limit > 0 else 0.0, target, t0 + (1 - rins) * cpu_limit if rins and cpu_limit > 0 else 0.0,
+                                    None if probe is None else (probe[0], probe[1], t0 + probe[2] if probe[2] else 0.0))
         bound = None
     else:
         cost, x, bound, info = problem.run(int((1 - rins) * num_steps) if cpu_limit == 0 else int(num_steps), seed, target, cpu_limit, t0,
@@ -14345,15 +14348,20 @@ class _Binary:
         return (nh, cb.astype(np.int32), np.concatenate([terms, sv]).astype(np.int32), np.concatenate([np.abs(a), np.abs(self.cost[sv])]).astype(np.int64),
                 np.concatenate([a > 0, self.cost[sv] < 0]).astype(np.uint8), np.concatenate([deg[kept], np.ones(len(sv))]).astype(np.int64))
 
-    def pbw(self, pb, num_steps, seed, cpu_end, target=None):
+    def pbw(self, pb, num_steps, seed, cpu_end, target=None, soft_end=0.0, probe=None):
         """NuPBO's search (pbw.c) over the clauses pb (clauses()) until num_steps of counted work, the process CPU reads
-        cpu_end (0: none) or the cost reaches target (None: the least the costs allow): (cost, x, books), cost and x None
-        when no point was found"""
+        cpu_end (0: none) or, once a point is known, soft_end (0: none), or the cost reaches target (None: the least the
+        costs allow); probe (value, counted work, CPU second): also ends past that work or second (0: none) while no point
+        is below value (books "probed"). Returns (cost, x, books), cost and x None when no point was found"""
         nh, cb, cv, cw, cs, deg = pb
-        best, out = np.zeros(self.n, dtype=np.uint8), np.zeros(3)
-        stop = 0 if target is None else max(0, int(target) - int(self.cost[self.cost < 0].sum()))   # the soft weight unmet at target
-        found = _lib.pfa_pbw_run(self.n, len(cb) - 1, nh, cb, cv, cw, cs, deg, stop, int(seed), int(min(num_steps, 2**63)), cpu_end, best, out)
+        best, out, neg = np.zeros(self.n, dtype=np.uint8), np.zeros(4), int(self.cost[self.cost < 0].sum())
+        stop = 0 if target is None else max(0, int(target) - neg)   # the soft weight unmet at target
+        pv, pw, pt = (-1, 0, 0.0) if probe is None else (max(0, int(np.ceil(probe[0])) - neg), int(probe[1]), float(probe[2]))
+        found = _lib.pfa_pbw_run(self.n, len(cb) - 1, nh, cb, cv, cw, cs, deg, stop, int(seed), int(min(num_steps, 2**63)), cpu_end, soft_end,
+                                 pv, pw, pt, best, out)
         info = dict(steps=int(out[0]), work=int(out[1]), lanes=1, over=bool(found and out[2] <= stop))
+        if out[3]:
+            info["probed"] = True
         if not found:
             return None, None, info
         x = best.astype(np.int64)
@@ -14362,9 +14370,9 @@ class _Binary:
 
     def independent(self):
         """independent set: every variable 0-1, no Q, every row x_u + x_v <= 1 (or its negation), every cost one negative
-        value or 0. Returns (cost, on, edges): that value, the variables of that cost, and the edges of the complement of
-        the rows' graph on them (on's positions; a maximum clique of it is the optimum), when the complement has at most
-        CLIQUE_DENSE edges; else None."""
+        value or 0. Returns (cost, on, edges): that value, the variables of that cost, and the edges of the rows' graph on
+        them (on's positions; the complement of a least vertex cover of it is the optimum), when that graph's complement
+        has at most CLIQUE_DENSE edges; else None."""
         if not (self.binary and self.Q is None and self.m and np.all(np.diff(self.rb) == 2) and np.all(self.cost <= 0)):
             return None
         neg = self.sense == 1
@@ -14376,12 +14384,7 @@ class _Binary:
             return None
         at = np.full(self.n, -1); at[on] = np.arange(len(on))
         u, v = at[self.rc[0::2]], at[self.rc[1::2]]
-        A = np.zeros((len(on), len(on)), dtype=bool)
-        A[u[(u >= 0) & (v >= 0)], v[(u >= 0) & (v >= 0)]] = True
-        A |= A.T
-        np.fill_diagonal(A, True)
-        cu, cv = np.nonzero(np.triu(~A, 1))
-        return float(self.cost[on[0]]), on, np.stack([cu, cv], 1)
+        return float(self.cost[on[0]]), on, np.stack([u[(u >= 0) & (v >= 0)], v[(u >= 0) & (v >= 0)]], 1)
 
     def _assignment(self):
         """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1
