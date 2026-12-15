@@ -15,13 +15,16 @@
 typedef struct {
     Perm P;                  // first: a Perm * is a Flow *
     int m, blocking, sum;    // sum: the total flowtime, else the makespan
-    int tie;                 // the makespan's ties broken by flow_key
+    int tie;                 // the makespan's ties broken by flow_key_t
     const int *p;            // p[j m + i]: job j on machine i
     int *w;                  // with sum: a whole sequence less the job moved
     long tot;                // with sum: the flowtime of ts
     int *e, *q, *d;          // heads (row 0 zeros) and tails (row k zeros) of a partial sequence, (n + 1) m each; scratch
     int *E, *Q, *ts;         // the descent's moves: heads and tails of the whole sequence ts, (n + 1) m each
+    int *pt, *ps;            // without sum: the pricing's running times and makespans, one per position
 } Flow;
+// Without sum the tables e, q, E, Q are kept by machine (entry i (n + 1) + j: machine i, position j), so the pricing runs
+// over positions in vector lanes; with sum by position (j m + i).
 
 // a job of times pj after machine free times a (departures under blocking) into d: completions, or departures
 static inline void flow_row(int m, int blocking, const int *pj, const int *a, int *d) {
@@ -32,16 +35,87 @@ static inline void flow_row(int m, int blocking, const int *pj, const int *a, in
         for (int i = 0; i < m; i++) { t = (t > a[i] ? t : a[i]) + pj[i]; d[i] = t; }
 }
 
-// a job of times pj before tails r (from each machine's free time to the end) into q: the tails with the job first
-static inline void flow_tail(int m, int blocking, const int *pj, const int *r, int *q) {
+// a job of times pj after machine free times a (departures under blocking) into d, as flow_row, on tables kept by
+// machine: a and d columns, machine i at i N
+static inline void flow_row_t(int m, int blocking, const int *pj, const int *a, int *d, long N) {
+    int t = blocking ? a[0] : 0;
+    if (blocking)
+        for (int i = 0; i < m; i++) { t += pj[i]; if (i + 1 < m && a[(i + 1) * N] > t) t = a[(i + 1) * N]; d[i * N] = t; }
+    else
+        for (int i = 0; i < m; i++) { t = (t > a[i * N] ? t : a[i * N]) + pj[i]; d[i * N] = t; }
+}
+
+// a job of times pj before tails r (from each machine's free time to the end) into q: the tails with the job first; r
+// and q columns of tables kept by machine
+static inline void flow_tail_t(int m, int blocking, const int *pj, const int *r, int *q, long N) {
     int t = 0;
     if (blocking)
         for (int i = m - 1; i >= 0; i--) {
-            t = (i == m - 1 || r[i] > t ? r[i] : t) + pj[i];
-            q[i] = i && r[i - 1] > t ? r[i - 1] : t;
+            t = (i == m - 1 || r[i * N] > t ? r[i * N] : t) + pj[i];
+            q[i * N] = i && r[(i - 1) * N] > t ? r[(i - 1) * N] : t;
         }
     else
-        for (int i = m - 1; i >= 0; i--) { t = (t > r[i] ? t : r[i]) + pj[i]; q[i] = t; }
+        for (int i = m - 1; i >= 0; i--) { t = (t > r[i * N] ? t : r[i * N]) + pj[i]; q[i * N] = t; }
+}
+
+// the makespan of x (times px) at each position j in [lo, hi) into s[j]: heads hd and tails tl kept by machine (column j);
+// t is scratch. Machine by machine over the positions, so the positions fill vector lanes
+static void flow_price(int m, int blocking, const int *restrict px, const int *restrict hd, const int *restrict tl, long N,
+                       int lo, int hi, int *restrict t, int *restrict s) {
+    for (int j = lo; j < hi; j++) { t[j] = blocking ? hd[j] : 0; s[j] = 0; }
+    for (int i = 0; i < m; i++) {
+        const int *tq = tl + i * N;
+        int pi = px[i];
+        if (!blocking) {
+            const int *h = hd + i * N;
+            for (int j = lo; j < hi; j++) {
+                int v = (t[j] > h[j] ? t[j] : h[j]) + pi, u = v + tq[j];
+                t[j] = v; s[j] = s[j] > u ? s[j] : u;
+            }
+        } else if (i + 1 < m) {
+            const int *h1 = hd + (i + 1) * N;
+            for (int j = lo; j < hi; j++) {
+                int v = t[j] + pi;
+                v = v > h1[j] ? v : h1[j];
+                int u = v + tq[j];
+                t[j] = v; s[j] = s[j] > u ? s[j] : u;
+            }
+        } else {
+            for (int j = lo; j < hi; j++) { int u = t[j] + pi + tq[j]; s[j] = s[j] > u ? s[j] : u; }
+        }
+    }
+}
+
+// the tie key of x at position j (heads hd, tails tl kept by machine): the sum over machines of the longest paths through
+// it (the least: x where it is least critical, most room left around it)
+static long flow_key_t(Flow *F, const int *px, const int *hd, const int *tl, int j, long N) {
+    int m = F->m, t = F->blocking ? hd[j] : 0;
+    long k = 0;
+    for (int i = 0; i < m; i++) {
+        if (F->blocking) { t += px[i]; if (i + 1 < m && hd[(i + 1) * N + j] > t) t = hd[(i + 1) * N + j]; }
+        else t = (t > hd[i * N + j] ? t : hd[i * N + j]) + px[i];
+        k += t + tl[i * N + j];
+    }
+    return k;
+}
+
+// the best of s[0 .. k]: the first of the least, with tie the first of the least flow_key_t among them; *span its value.
+// hd, tl: heads and tails kept by machine; with split >= 0 heads hd2 after split and tails tl2 shifted by one from split
+static int flow_pick(Flow *F, const int *px, const int *s, int k, const int *hd, const int *tl, const int *hd2,
+                     const int *tl2, int split, long N, long *span) {
+    int bp = 0, bs = s[0];
+    for (int j = 1; j <= k; j++) if (s[j] < bs) { bs = s[j]; bp = j; }
+    if (F->tie) {
+        long bt = -1;
+        for (int j = bp + 1; j <= k; j++) {
+            if (s[j] != bs) continue;
+            if (bt < 0) bt = flow_key_t(F, px, split >= 0 && bp > split ? hd2 : hd, split >= 0 && bp >= split ? tl2 + 1 : tl, bp, N);
+            long t = flow_key_t(F, px, split >= 0 && j > split ? hd2 : hd, split >= 0 && j >= split ? tl2 + 1 : tl, j, N);
+            if (t < bt) { bt = t; bp = j; }
+        }
+    }
+    *span = bs;
+    return bp;
 }
 
 // the makespan of seq[0 .. k), O(k m); c is m ints of scratch
@@ -51,44 +125,22 @@ static int flow_span(int m, int blocking, const int *p, const int *seq, int k, i
     return m ? c[m - 1] : 0;
 }
 
-// the tie key of a job of completions d before tails tl: the sum over machines of the longest paths through it (the
-// least: the job where it is least critical, most room left around it)
-static inline long flow_key(int m, const int *d, const int *tl) {
-    long t = 0;
-    for (int i = 0; i < m; i++) t += d[i] + tl[i];
-    return t;
-}
-
 // Taillard: the best position (0 .. k) of job x in seq[0 .. k), the first of the ties (with tie: the first of the least
-// flow_key among them); its makespan in *span, the makespan with x at position keep in *kept (keep < 0: none). Refused
-// at the walk's end (perm_fits), nothing is priced
-static int flow_scan(Flow *F, const int *seq, int k, int x, int keep, long *span, long *kept) {
+// flow_key_t among them); its makespan in *span. Tables kept by machine. Refused at the walk's end (perm_fits), nothing
+// is priced
+static int flow_scan(Flow *F, const int *seq, int k, int x, long *span) {
     Perm *P = &F->P;
-    int m = F->m, *e = F->e, *q = F->q, b = F->blocking, *d = F->d;
+    int m = F->m, *e = F->e, *q = F->q, b = F->blocking;
+    long N = P->n + 1;
     if (!perm_fits(P, 3L * (k + 1) * m)) return 0;
-    memset(e, 0, sizeof(int) * m);
-    for (int j = 0; j < k; j++) flow_row(m, b, F->p + (long)seq[j] * m, e + (long)j * m, e + (long)(j + 1) * m);
-    memset(q + (long)k * m, 0, sizeof(int) * m);
-    for (int j = k - 1; j >= 0; j--) flow_tail(m, b, F->p + (long)seq[j] * m, q + (long)(j + 1) * m, q + (long)j * m);
     const int *px = F->p + (long)x * m;
-    int bp = 0, bs = 0x7fffffff;
-    long bt = -1;
-    for (int pos = 0; pos <= k; pos++) {
-        const int *tl = q + (long)pos * m, *hd = e + (long)pos * m;
-        int s = 0;
-        flow_row(m, b, px, hd, d);
-        for (int i = 0; i < m; i++) if (d[i] + tl[i] > s) s = d[i] + tl[i];
-        if (s < bs) { bs = s; bp = pos; bt = -1; }
-        else if (s == bs && F->tie) {
-            long t = flow_key(m, d, tl);
-            if (bt < 0) { flow_row(m, b, px, e + (long)bp * m, d); bt = flow_key(m, d, q + (long)bp * m); }
-            if (t < bt) { bt = t; bp = pos; }
-        }
-        if (pos == keep) *kept = s;
-    }
+    for (int i = 0; i < m; i++) e[i * N] = 0;
+    for (int j = 0; j < k; j++) flow_row_t(m, b, F->p + (long)seq[j] * m, e + j, e + j + 1, N);
+    for (int i = 0; i < m; i++) q[i * N + k] = 0;
+    for (int j = k - 1; j >= 0; j--) flow_tail_t(m, b, F->p + (long)seq[j] * m, q + j + 1, q + j, N);
+    flow_price(m, b, px, e, q, N, 0, k + 1, F->pt, F->ps);
     P->work += 3L * (k + 1) * m;
-    *span = bs;
-    return bp;
+    return flow_pick(F, px, F->ps, k, e, q, NULL, NULL, -1, N, span);
 }
 
 // the flowtime of x put into s[0 .. k) (heads e, rows 0 .. k; flowtime tot) at each position but skip, from the last:
@@ -129,7 +181,7 @@ static long flow_tscan(Flow *F, const int *s, int k, int x, long tot, long lim, 
 static int flow_best_pos(Perm *P, const int *seq, int k, int x, long base, long *span) {
     (void)base;
     Flow *F = (Flow *)P;
-    if (!F->sum) return flow_scan(F, seq, k, x, -1, span, NULL);
+    if (!F->sum) return flow_scan(F, seq, k, x, span);
     int m = F->m, bp = k;
     long tot = 0;
     if (!perm_fits(P, (long)k * m)) return 0;
@@ -182,43 +234,30 @@ static long flow_tmove(Perm *P, const int *seq, int at, int *to) {
 // after it are the same, so only the heads after and the tails before are recomputed: 2 n - 1 rows a move, not 3 n
 static long flow_move(Perm *P, const int *seq, int at, int *to) {
     Flow *F = (Flow *)P;
-    int n = P->n, m = F->m, b = F->blocking, x = seq[at], *E = F->E, *Q = F->Q, *e = F->e, *q = F->q, *d = F->d;
+    int n = P->n, m = F->m, b = F->blocking, x = seq[at], *E = F->E, *Q = F->Q, *e = F->e, *q = F->q, *s = F->ps;
+    long N = n + 1;
     const int *p = F->p;
     int stale = memcmp(F->ts, seq, sizeof(int) * n) != 0;
     if (!perm_fits(P, ((stale ? 2L * n : 0) + 2L * n - 1) * m)) return 0;
     if (stale) {
-        memset(E, 0, sizeof(int) * m);
-        for (int j = 0; j < n; j++) flow_row(m, b, p + (long)seq[j] * m, E + (long)j * m, E + (long)(j + 1) * m);
-        memset(Q + (long)n * m, 0, sizeof(int) * m);
-        for (int j = n - 1; j >= 0; j--) flow_tail(m, b, p + (long)seq[j] * m, Q + (long)(j + 1) * m, Q + (long)j * m);
+        for (int i = 0; i < m; i++) E[i * N] = 0;
+        for (int j = 0; j < n; j++) flow_row_t(m, b, p + (long)seq[j] * m, E + j, E + j + 1, N);
+        for (int i = 0; i < m; i++) Q[i * N + n] = 0;
+        for (int j = n - 1; j >= 0; j--) flow_tail_t(m, b, p + (long)seq[j] * m, Q + j + 1, Q + j, N);
         memcpy(F->ts, seq, sizeof(int) * n);
         P->work += 2L * n * m;
     }
-    // without seq[at]: head row j is E's for j <= at, else e's; tail row j is Q's row j + 1 for j >= at, else q's
-    for (int j = at + 1; j < n; j++)
-        flow_row(m, b, p + (long)seq[j] * m, j - 1 == at ? E + (long)at * m : e + (long)(j - 1) * m, e + (long)j * m);
-    for (int j = at - 1; j >= 0; j--)
-        flow_tail(m, b, p + (long)seq[j] * m, j + 1 == at ? Q + (long)(at + 1) * m : q + (long)(j + 1) * m, q + (long)j * m);
+    // without seq[at]: head column j is E's for j <= at, else e's; tail column j is Q's column j + 1 for j >= at, else q's
+    for (int j = at + 1; j < n; j++) flow_row_t(m, b, p + (long)seq[j] * m, j - 1 == at ? E + at : e + j - 1, e + j, N);
+    for (int j = at - 1; j >= 0; j--) flow_tail_t(m, b, p + (long)seq[j] * m, j + 1 == at ? Q + at + 1 : q + j + 1, q + j, N);
     const int *px = p + (long)x * m;
-    int bp = 0, bs = 0x7fffffff, now = 0;
-    long bt = -1;
-    const int *bh = NULL, *bl = NULL;
-    for (int pos = 0; pos < n; pos++) {
-        const int *hd = pos <= at ? E + (long)pos * m : e + (long)pos * m, *tl = pos >= at ? Q + (long)(pos + 1) * m : q + (long)pos * m;
-        int s = 0;
-        flow_row(m, b, px, hd, d);
-        for (int i = 0; i < m; i++) if (d[i] + tl[i] > s) s = d[i] + tl[i];
-        if (s < bs) { bs = s; bp = pos; bt = -1; bh = hd; bl = tl; }
-        else if (s == bs && F->tie) {
-            long t = flow_key(m, d, tl);
-            if (bt < 0) { flow_row(m, b, px, bh, d); bt = flow_key(m, d, bl); }
-            if (t < bt) { bt = t; bp = pos; bh = hd; bl = tl; }
-        }
-        if (pos == at) now = s;
-    }
+    flow_price(m, b, px, E, q, N, 0, at, F->pt, s);
+    flow_price(m, b, px, E, Q + 1, N, at, at + 1, F->pt, s);
+    flow_price(m, b, px, e, Q + 1, N, at + 1, n, F->pt, s);
     P->work += (2L * n - 1) * m;
-    *to = bp;
-    return bs < now ? (long)bs - now : 0;
+    long bs;
+    *to = flow_pick(F, px, s, n - 1, E, q, e, Q, at, N, &bs);
+    return bs < s[at] ? bs - s[at] : 0;
 }
 
 // the best position recomputes the makespan: a partial sequence's cost is not kept
@@ -264,8 +303,9 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
     Perm *P = &F->P;
     perm_init(P, n, d, seed);
     P->pos = flow_best_pos; P->out = flow_out; P->cost = flow_cost;
-    F->m = m; F->p = p; F->blocking = blocking; F->sum = sum; F->tie = !blocking && !sum;
+    F->m = m; F->p = p; F->blocking = blocking; F->sum = sum; F->tie = !sum;
     F->e = malloc(sizeof(int) * (n + 1) * m); F->q = malloc(sizeof(int) * (n + 1) * m); F->d = malloc(sizeof(int) * m);
+    if (!sum) { F->pt = malloc(sizeof(int) * (n + 1)); F->ps = malloc(sizeof(int) * (n + 1)); }
     if (reach > 0 || sum) {
         P->move = sum ? flow_tmove : flow_move;
         if (reach > 0) { P->dl = calloc(n, 1); P->dl_reach = reach; }
@@ -300,7 +340,7 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
 
 void pfa_flow_free(void *h) {
     Flow *F = h;
-    free(F->e); free(F->q); free(F->d); free(F->E); free(F->Q); free(F->ts); free(F->w); perm_release(&F->P);
+    free(F->e); free(F->q); free(F->d); free(F->E); free(F->Q); free(F->ts); free(F->w); free(F->pt); free(F->ps); perm_release(&F->P);
     free(F);
 }
 

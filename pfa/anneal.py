@@ -9940,8 +9940,8 @@ def bfsp(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, 
          books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     The blocking flow shop: flowshop() without buffers between machines, a job finished on machine i stays there,
-    blocking it, until machine i + 1 is free; the makespan is minimised. The same search as flowshop(), its tables of
-    departure times: a job's departure from machine i is max(its departure from i - 1 plus p[j, i], the previous job's
+    blocking it, until machine i + 1 is free; the makespan is minimised. The same search as flowshop() (its ties too),
+    its tables of departure times: a job's departure from machine i is max(its departure from i - 1 plus p[j, i], the previous job's
     departure from i + 1); the schedule is a max-plus linear function of the machines' free times, so the tails (the
     longest path from each machine's free time to the end) price every insertion position of a job exactly in O(n m).
     The kick takes BFSP_D jobs out, accepted at BFSP_TP; the descent moves a job to its best position with don't-look
