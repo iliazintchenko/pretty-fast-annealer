@@ -145,7 +145,7 @@ static void pool_edges(int nc, int m, const int *t, int *bn) {
 // within the capacity when both sets are. The child is a with every group b has shorter: no descent, exact, O(n).
 // Both sets as the pool holds them: a cycle of the customers 0 .. nc - 1 and m depot copies nc .. nc + m - 1.
 typedef struct { int nr; int *start, *len, *seq, *rof, *nb, *cp; double *cost; unsigned char *diff; } GSet;   // routes in order; nb: 2 per customer, -1 the depot; cp: each route's copy
-typedef struct { const GSet *A, *B; double *gain; } GCtx;
+typedef struct { const GSet *A, *B; double *gain; uint32_t *stamp; } GCtx;   // stamp: per term (a's routes, then b's) the pass that read it
 
 static inline double gf_d(int nc, const double *x, const double *y, int round_mode, const double *dist, int i, int j) {   // i, j customers, or -1 the depot
     if (dist) return dist[(long)(i + 1) * (nc + 1) + (j + 1)];
@@ -197,10 +197,11 @@ static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, in
 }
 static void gf_free(GSet *G) { free(G->start); free(G->len); free(G->cost); free(G->seq); free(G->rof); free(G->nb); free(G->diff); free(G->cp); }
 
-static void gf_terms(void *ctx, int32_t v, PfaFold *F) {
+static void gf_terms(void *ctx, int32_t v, PfaFold *F) {   // a route read once a pass, not from each of its customers
     const GCtx *X = ctx; const GSet *A = X->A, *B = X->B;
-    pfa_fold_term(F, A->seq + A->start[A->rof[v]], A->len[A->rof[v]], 0, A->rof[v]);
-    pfa_fold_term(F, B->seq + B->start[B->rof[v]], B->len[B->rof[v]], 0, A->nr + B->rof[v]);
+    const int ra = A->rof[v], rb = B->rof[v];
+    pfa_fold_term_once(F, A->seq + A->start[ra], A->len[ra], 0, ra, X->stamp + ra);
+    pfa_fold_term_once(F, B->seq + B->start[rb], B->len[rb], 0, A->nr + rb, X->stamp + A->nr + rb);
 }
 static void gf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // u: always -1 (a route links its customers)
     (void)u;
@@ -235,7 +236,7 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
     for (int c = 0; c < nc; c++) if (A.diff[A.rof[c]] || B.diff[B.rof[c]]) dv[nd++] = c;
     *taken = *groups = 0;
     if (nd) {
-        GCtx X = {&A, &B, gain};
+        GCtx X = {&A, &B, gain, calloc(A.nr + B.nr, sizeof(uint32_t))};
         PfaFold *F = pfa_fold_new(nc);
         pfa_fold(F, &gf_class, &X, dv, nd);
         int routes = 0, k = 0, dep = nc; double won = 0.0;
@@ -272,7 +273,7 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
             total -= won;
         } else *taken = 0;
 #undef GF_TAKEN
-        pfa_fold_end(F, dv, nd); pfa_fold_free(F);
+        pfa_fold_end(F, dv, nd); pfa_fold_free(F); free(X.stamp);
     }
     gf_free(&A); gf_free(&B); free(gain); free(dv);
     return total;

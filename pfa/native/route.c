@@ -509,21 +509,30 @@ static int ls_try_(LS *S, int u, int rv, int j) {
 // other route; the best such move of the pair applied when it improves. I1, I2: per customer of r1 its three best
 // insertion points in r2 (the position after which, and the cost), and per customer of r2 in r1.
 static void ls_ins3(const LS *S, int u, const Route *R, Ins3 *I) {
-    for (int q = 0; q < 3; q++) { I->p[q] = -2; I->c[q] = INFINITY; }
+    int p0 = -2, p1 = -2, p2 = -2;   // the three best
+    double c0 = INFINITY, c1 = INFINITY, c2 = INFINITY;
+    double da = ls_d(S, R->dep, u);   // into u from the city before the place: from the depot, then the last step's db (a
+                                      // customer's distances are symmetric to the bit, so all read from u's row)
     for (int p = -1; p < R->len; p++) {
-        int a = ls_city(R, p), b = ls_city(R, p + 1);
+        const int b = p + 1 < R->len ? R->seq[p + 1] : R->dep;
+        const double db = ls_d(S, u, b);
 #ifdef ROUTE_CC
-        double c = sg_cat(S, sg_add(S, R->fw[p + 1], u), R->bw[p + 1]).warp - R->warp; (void)a; (void)b;
+        double c = sg_cat(S, sg_add(S, R->fw[p + 1], u), R->bw[p + 1]).warp - R->warp;
 #else
-        double c = ls_d(S, a, u) + ls_d(S, u, b) - R->e[p + 1];
+        double c = da + db - R->e[p + 1];
 #endif
-        if (S->ra) c += (S->ra[R - S->R] - 1.0) * (ls_d(S, a, u) + ls_d(S, u, b));
-        if (c < I->c[2]) {
-            int q = 2;
-            while (q > 0 && c < I->c[q - 1]) { I->p[q] = I->p[q - 1]; I->c[q] = I->c[q - 1]; q--; }
-            I->p[q] = p; I->c[q] = c;
+        if (S->ra) c += (S->ra[R - S->R] - 1.0) * (da + db);
+        da = db;
+        if (c < c2) {
+            if (c >= c1) { c2 = c; p2 = p; }
+            else {
+                c2 = c1; p2 = p1;
+                if (c >= c0) { c1 = c; p1 = p; }
+                else { c1 = c0; p1 = p0; c0 = c; p0 = p; }
+            }
         }
     }
+    I->p[0] = p0; I->p[1] = p1; I->p[2] = p2; I->c[0] = c0; I->c[1] = c1; I->c[2] = c2;
 }
 // the best insertion of u into R from its three points, avoiding the points touching index j (where v sits), or in v's place
 // dpn: the length from v's predecessor to its successor
@@ -757,7 +766,7 @@ static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
                     if (!moved && rv != ru) {   // u at the start of v's route, unless tested there since both routes changed
                         const int *dr = S->drt + (u - 1) * K, *dc = S->dck + (u - 1) * K;
                         int done = 0;
-                        for (int q = 0; q < K && !done; q++) done = dr[q] == rv && dc[q] >= since;
+                        for (int q = 0; q < K; q++) done |= (dr[q] == rv) & (dc[q] >= since);   // (no early exit: vectorised)
                         if (!done) { S->drt[a] = rv; S->dck[a] = S->clock; if (ls_try(S, u, rv, -1)) moved = 1; }
                     }
                 }
@@ -972,32 +981,48 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
         for (int cap = 2 * Q;; cap = INT_MAX) {
             for (int v = 0; v <= m; v++) for (int i = 0; i <= nc; i++) b2[v * (nc + 1) + i] = INFINITY;
             b2[0] = 0.0;
-            for (int v = 0; v < m; v++)
-                for (int i = 0; i < nc; i++) {
-                    double bi = b2[v * (nc + 1) + i];
-                    if (bi == INFINITY) continue;
-                    int load = 0;
-                    double len = 0.0;
-                    Seg A = tw ? sg_city(tw, 0, depot) : (Seg){0};
-                    double fa[2] = {0.0, 0.0};
-                    for (int j = i + 1; j <= nc; j++) {
-                        int c = order[j - 1];
-                        load += demand[c];
-                        if (load > cap) break;
-                        if (arcs) {
-                            const double f0 = arc_reach(arcs, nc, order, i, j, fa, 0), f1 = arc_reach(arcs, nc, order, i, j, fa, 1);
-                            fa[0] = f0; fa[1] = f1;
-                            const double cost = bi + fmin(f0 + arc_d(arcs, nc, c + 1, 0, 0, 0), f1 + arc_d(arcs, nc, c + 1, 1, 0, 0)) + lambda * (load > Q ? load - Q : 0);
+            // by start i, each route i .. j - 1 priced once for every count v (b2's row v at i is final once the starts
+            // before i are done; each cell sees its offers in the order of i, as by count first)
+            for (int i = 0; i < nc; i++) {
+                const int vt = i < m ? i + 1 : m;   // at most i routes reach i
+                int lo = 0;
+                while (lo < vt && b2[lo * (nc + 1) + i] == INFINITY) lo++;
+                if (lo == vt) continue;
+                int load = 0;
+                double len = 0.0;
+                Seg A = tw ? sg_city(tw, 0, depot) : (Seg){0};
+                double fa[2] = {0.0, 0.0};
+                for (int j = i + 1; j <= nc; j++) {
+                    int c = order[j - 1];
+                    load += demand[c];
+                    if (load > cap) break;
+                    const double pen = lambda * (load > Q ? load - Q : 0);
+                    double rc, rw = 0.0;   // the route's length (with orientations its whole cost but the penalty), mu times its warp
+                    if (arcs) {
+                        const double f0 = arc_reach(arcs, nc, order, i, j, fa, 0), f1 = arc_reach(arcs, nc, order, i, j, fa, 1);
+                        fa[0] = f0; fa[1] = f1;
+                        rc = fmin(f0 + arc_d(arcs, nc, c + 1, 0, 0, 0), f1 + arc_d(arcs, nc, c + 1, 1, 0, 0));
+                        for (int v = lo; v < vt; v++) {
+                            const double bi = b2[v * (nc + 1) + i];
+                            if (bi == INFINITY) continue;
+                            const double cost = bi + rc + pen;
                             if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
-                            continue;
                         }
-                        const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
-                        len += dc;
-                        double cost = bi + CC_L(len) + CC_L(tour_d(&T, c, depot)) + lambda * (load > Q ? load - Q : 0);
-                        if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); cost += mu * sg_join(A, sg_city(tw, 0, depot), tour_d(&T, c, depot)).warp; }
+                        continue;
+                    }
+                    const double dc = j == i + 1 ? tour_d(&T, depot, c) : tour_d(&T, order[j - 2], c);
+                    len += dc;
+                    rc = CC_L(tour_d(&T, c, depot));
+                    if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); rw = mu * sg_join(A, sg_city(tw, 0, depot), tour_d(&T, c, depot)).warp; }
+                    for (int v = lo; v < vt; v++) {
+                        const double bi = b2[v * (nc + 1) + i];
+                        if (bi == INFINITY) continue;
+                        double cost = bi + CC_L(len) + rc + pen;
+                        if (tw) cost += rw;
                         if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
                     }
                 }
+            }
             vb = 1;
             for (int v = 1; v <= m; v++) if (b2[v * (nc + 1) + nc] < b2[vb * (nc + 1) + nc]) vb = v;
             if (b2[vb * (nc + 1) + nc] < INFINITY || cap == INT_MAX) break;
