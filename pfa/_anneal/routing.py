@@ -787,10 +787,14 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                     r = pull(left)
                     problem.loop(r, rng)
                     return out(energy, state, r)
-                if priced and book[1] > 0:   # a restart pull's work, priced by the last turn's tests
-                    iters = max(1, int(min(restarts, left) / per[0]))
+                if priced and book[1] > 0:   # a restart pull's work, priced by the last turn's tests, its tests
+                    iters = max(1, int(min(restarts, left) / per[0]))   # held to those what is left of the budget buys
                     t0 = _lib.pfa_route_tries()
-                    problem.ils(iters, rng)
+                    _lib.pfa_route_tries_end(t0 + max(1, int(left * book[1] / book[0])))
+                    try:
+                        problem.ils(iters, rng)
+                    finally:
+                        _lib.pfa_route_tries_end(0)
                     w = (_lib.pfa_route_tries() - t0) * book[0] / book[1]
                     per[0] = max(w, 1e-9) / iters
                     return out(energy, state, max(1, int(round(w))))
