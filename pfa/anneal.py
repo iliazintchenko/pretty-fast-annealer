@@ -1931,6 +1931,13 @@ def _sums_flips(n, stored):
     return (2 * n + 8 * n / 7) / flip, (8 * (top + 1) + 1) / flip
 
 
+def _product(a, x):
+    """a @ x for an array a (one row or more) and a vector x, in float64, on this thread: a BLAS product of some size
+    wakes the BLAS worker threads, which spin on past it for CPU the run's clock counts (process CPU) but its slices
+    never planned (under load, most of a short limit, and an end read late)."""
+    return np.einsum("...j,j->...", a, x, dtype=np.float64)
+
+
 def _spin_weight(couplings, fields):
     """A spin's weight, the energy it can move: the sum of |J| over its couplings plus |h|."""
     if isinstance(couplings, tuple):
@@ -1966,8 +1973,8 @@ class _Spins:
             row, col, data = self.couplings
             coupled = np.bincount(row, weights=data * spins[col], minlength=self.n)
         else:
-            coupled = self.couplings @ spins
-        return 0.5 * (self.fields + coupled), 0.5 * spins @ coupled + self.fields @ spins
+            coupled = _product(self.couplings, spins)
+        return 0.5 * (self.fields + coupled), 0.5 * _product(spins, coupled) + _product(self.fields, spins)
 
     def scale(self, spins):
         """The beta scale of a state: one over the mean |dE| of a flip (1 where every dE is 0)."""
@@ -2037,7 +2044,7 @@ class _Spins:
         else:
             T = np.setdiff1d(np.arange(n), S, assume_unique=True)
             sub = np.ascontiguousarray(self.couplings[np.ix_(S, S)])
-            fixed = self.couplings[np.ix_(S, T)] @ x[T].astype(np.float64)
+            fixed = _product(self.couplings[np.ix_(S, T)], x[T])
         return _Spins(_spin_form(sub, m), np.ascontiguousarray(self.fields[S] + fixed), self.lam, self.tenure / n)
 
     def reanneal(self, S, x, energy, schedule, cold, steps, rng):
@@ -2141,7 +2148,7 @@ def _region_move(problem, rng):
                 part = problem.sub(S, x)
             else:   # the fixed spins' fields from the best's: h + J x is twice phi
                 J = np.ascontiguousarray(problem.couplings[np.ix_(S, S)])
-                h = np.ascontiguousarray(2.0 * at["phi"][S] - J @ x[S])
+                h = np.ascontiguousarray(2.0 * at["phi"][S] - _product(J, x[S]))
                 part = _Spins(_spin_form(J, len(S)), h, problem.lam, problem.tenure / problem.n)
             done += len(S) ** 2 // problem.n + (len(S) if problem.sparse else 0)
             if not part.half_fields(x[S])[0].any():   # no spin of the region feels anything: no flip changes the energy
