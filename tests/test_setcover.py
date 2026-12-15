@@ -295,10 +295,10 @@ class Spy:
 
 # the shipped defaults
 assert anneal.SETCOVER_PRESOLVE == 1
-assert anneal.SETCOVER_SWAP_RHO == 2.75 and anneal.SETCOVER_SWAP_FLOOR == 2 and anneal.SETCOVER_LOOPLESS_RHO == 4.0
+assert anneal.SETCOVER_SWAP_RHO == 2.0 and anneal.SETCOVER_SWAP_FLOOR == 2 and anneal.SETCOVER_LOOPLESS_RHO == 4.0
 assert tuple(anneal.SETCOVER_SPLIT) == (1, 4) and tuple(anneal.SETCOVER_RATE) == (130, 10)
 assert nl_of(10) == 2 and hx_of(10) == 104 and nl_of(2_000_000) == 500_000 and hx_of(2_000_000) == 19_500_000, "the default shares"
-print("the defaults: presolve on; split (1, 4), rate (130, 10), band (2.75, 4.0]")
+print("the defaults: presolve on; split (1, 4), rate (130, 10), band (2.0, 4.0]")
 
 
 # the basics, with an even split at rate (16, 10) and no no-loop band
@@ -625,7 +625,7 @@ def presearch():
         with Spy() as k:
             pfa.setcover(rows, c, num_steps=F - 1, seed=80 + t, columns=n)
         assert k.clauses == 1 and k.loops == 1, f"no-clauses case {t}: under the floor {k.clauses} clause builds and {k.loops} loops"
-    rows, A, c = near_graph(g, 600, 900, 100)
+    rows, A, c = near_graph(g, 600, 1000, 0)
     n = A.shape[1]
     K = kernel(rows, n, c)
     assert K[0] > 0 and anneal._setcover_gate(K[0], K[1], len(K[2]), c[K[4]], BIG), "no-clauses: the gate refuses the near-graph kernel"
@@ -642,16 +642,16 @@ def loopless():
 
     # the band's edges, from the kernel alone, and with the switches that empty it
     u = np.ones(4, dtype=np.int64)
-    assert not anneal._setcover_loopless(4, 11, u), "band: 2.75 entries a row in the band"
-    assert anneal._setcover_loopless(4, 12, u) and anneal._setcover_loopless(4, 16, u), "band: 3.0 or 4.0 entries a row not in the band"
+    assert not anneal._setcover_loopless(4, 8, u), "band: 2.0 entries a row in the band"
+    assert anneal._setcover_loopless(4, 9, u) and anneal._setcover_loopless(4, 16, u), "band: 2.25 or 4.0 entries a row not in the band"
     assert not anneal._setcover_loopless(4, 17, u), "band: 4.25 entries a row in the band"
     assert not anneal._setcover_loopless(4, 12, np.array([1, 1, 2, 1])), "band: unequal costs in the band"
     assert anneal._setcover_loopless(4, 12, 3 * u), "band: equal costs other than 1 not in the band"
     assert not anneal._setcover_loopless(0, 0, u[:0]), "band: no rows in the band"
     with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
-        assert not any(anneal._setcover_loopless(4, k, u) for k in range(0, 40)), "band: not empty at SETCOVER_LOOPLESS_RHO = 2.75"
-    assert not anneal._setcover_gate(4, 4, 12, u, BIG) and not anneal._setcover_gate(4, 4, 16, u, BIG), "band: the gate admits a band kernel"
-    assert anneal._setcover_gate(4, 4, 11, u, BIG) and anneal._setcover_gate(4, 4, 17, u, BIG), "band: the gate refuses a kernel outside it"
+        assert not any(anneal._setcover_loopless(4, k, u) for k in range(0, 40)), "band: not empty at SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO"
+    assert not anneal._setcover_gate(4, 4, 9, u, BIG) and not anneal._setcover_gate(4, 4, 16, u, BIG), "band: the gate admits a band kernel"
+    assert anneal._setcover_gate(4, 4, 8, u, BIG) and anneal._setcover_gate(4, 4, 17, u, BIG), "band: the gate refuses a kernel outside it"
     with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
         assert all(anneal._setcover_gate(4, 4, k, u, BIG) for k in range(4, 40)), "band: emptied, the gate refuses an equal-cost kernel"
     b = anneal._setcover_swap_setup(4, 4, 12)
@@ -663,9 +663,9 @@ def loopless():
              dense(g, 400, 300, 0.012, 0), dense(g, 600, 400, 0.009, 0)]
     inb = [(r, A, c) for r, A, c in cands if band(r, A.shape[1], c)]
     assert len(inb) >= 2, f"band: only {len(inb)} band instances; entries a row {[round(rho_of(r, A.shape[1], c), 3) for r, A, c in cands]}"
-    low = [near_graph(g, 600, 900, 100, 0), near_graph(g, 400, 500, 150, 0), near_graph(g, 800, 1300, 60, 0)]
-    low = [(r, A, c) for r, A, c in low if not band(r, A.shape[1], c) and rho_of(r, A.shape[1], c) <= 2.75]
-    assert len(low) >= 2, f"band: only {len(low)} instances at or under 2.75"
+    low = [near_graph(g, 300, 900, 0, 0), near_graph(g, 400, 1400, 0, 0), near_graph(g, 500, 2000, 0, 0)]
+    low = [(r, A, c) for r, A, c in low if not band(r, A.shape[1], c) and rho_of(r, A.shape[1], c) <= anneal.SETCOVER_SWAP_RHO]
+    assert len(low) >= 2, f"band: only {len(low)} instances at or under SETCOVER_SWAP_RHO"
 
     # on the band: one part, pfa_setcover_swap alone from its own greedy at N x RATE, cover for cover, its stats, no loop called
     N = 9_000_001
@@ -701,15 +701,15 @@ def loopless():
         assert log["spent"] > 0, f"band parts case {t}: the walks counted no work"
         many += 1
 
-    # the switch off (SETCOVER_LOOPLESS_RHO = 2.75): a band kernel runs the loop and the exchange; kernels at or under 2.75 run
+    # the switch off (SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO): a band kernel runs the loop and the exchange; kernels at or under it run
     # the same either way
     for t, (rows, A, c) in enumerate(inb):
         n = A.shape[1]
         anneal.SETCOVER_SWAP_LAST[0], s0 = None, anneal.SETCOVER_SWAP_SKIPPED[0]
-        with pinned(SETCOVER_LOOPLESS_RHO=2.75), Spy() as k:
+        with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO), Spy() as k:
             got = pfa.setcover(rows, c, num_steps=6_000_000, seed=40 + t, columns=n)
         ran = anneal.SETCOVER_SWAP_LAST[0] is not None or anneal.SETCOVER_SWAP_SKIPPED[0] > s0
-        assert k.loops == 1 and ran and covers(A, got[1]), f"band off case {t}: at 2.75 a band kernel did not run the loop and the exchange"
+        assert k.loops == 1 and ran and covers(A, got[1]), f"band off case {t}: emptied, a band kernel did not run the loop and the exchange"
 
     # above the band (equal costs, more than SETCOVER_LOOPLESS_RHO entries a row): the loop, then the exchange from its cover
     above = [dense(g, 300, 600, 0.01, 0), dense(g, 400, 500, 0.012, 0), dense(g, 200, 300, 0.03, 0)]
@@ -725,9 +725,9 @@ def loopless():
     for t, (rows, A, c) in enumerate(low):
         n = A.shape[1]
         a = pfa.setcover(rows, c, num_steps=9_000_001, seed=50 + t, columns=n)
-        with pinned(SETCOVER_LOOPLESS_RHO=2.75):
+        with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
             b = pfa.setcover(rows, c, num_steps=9_000_001, seed=50 + t, columns=n)
-        assert same(a, *b), f"band off case {t}: a kernel at or under 2.75 changed with the band"
+        assert same(a, *b), f"band off case {t}: a kernel at or under SETCOVER_SWAP_RHO changed with the band"
 
     # the floor on the band: one unit under it refused (FLOORED + 1) and the loop alone; at it, admitted with no loop
     rows, A, c = inb[0]
@@ -748,8 +748,8 @@ def loopless():
     r1 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
     r2 = pfa.setcover(rows, c, num_steps=4_000_000, seed=5, columns=n)
     assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "band: the same seed and budget gave different covers"
-    print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances, dom()'s walk on {many} of four parts; off at 2.75 the loop and the exchange, {len(above)} kernels "
-          f"above it the same; {len(low)} kernels under 2.75 unchanged; its floor; determinism")
+    print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances, dom()'s walk on {many} of four parts; emptied the loop and the exchange, {len(above)} kernels "
+          f"above it the same; {len(low)} kernels at or under SETCOVER_SWAP_RHO unchanged; its floor; determinism")
 
 
 # the exchange's gate, composition, floor and pfa_setcover_swap alone, with an even split at rate (16, 10), no band
@@ -761,9 +761,9 @@ def exchange():
     assert tuple(anneal.SETCOVER_RATE) == (16, 10) and hx_of(10) == 8 and hx_of(11) == 9 and hx_of(2_000_000) == 1_600_000, \
         f"gate: the converted half: hx_of(10) {hx_of(10)}, hx_of(11) {hx_of(11)}, hx_of(2,000,000) {hx_of(2_000_000)}"
     u = np.ones(4, dtype=np.int64)
-    assert anneal._setcover_gate(4, 4, 11, u, BIG) and anneal._setcover_gate(4, 4, 12, u, BIG)        # no band: 2.75 on; 3 on
+    assert anneal._setcover_gate(4, 4, 9, u, BIG) and anneal._setcover_gate(4, 4, 12, u, BIG)         # no band: 2.25 on; 3 on
     with pinned(SETCOVER_LOOPLESS_RHO=4.0):
-        assert anneal._setcover_gate(400, 4, 1100, u, BIG) and not anneal._setcover_gate(400, 4, 1101, u, BIG)   # the band's edges
+        assert anneal._setcover_gate(400, 4, 800, u, BIG) and not anneal._setcover_gate(400, 4, 801, u, BIG)   # the band's edges
         assert not anneal._setcover_gate(400, 4, 1600, u, BIG) and anneal._setcover_gate(400, 4, 1601, u, BIG)
     assert not anneal._setcover_gate(4, 4, 8, np.array([1, 1, 2, 1]), BIG) and anneal._setcover_gate(4, 4, 8, 3 * u, BIG)
     assert not anneal._setcover_gate(0, 0, 0, u, BIG)

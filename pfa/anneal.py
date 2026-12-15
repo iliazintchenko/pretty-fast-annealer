@@ -9126,7 +9126,8 @@ SETCOVER_PRESOLVE_SHARE = 0.5   # the presolve's work at most this share of num_
 SETCOVER_PRESOLVE_LEAST = 10**8  # (its tests stop there; about a tenth of a second); SHARE 0: no limit
 SETCOVER_PRESOLVE_CPU = 0.25   # with cpu_limit, the presolve's tests also stop at this share of it from the call
 SETCOVER_PAIRS_UNIQUE = [0]   # count of calls whose (row, column) pairs needed sorting (a row's ids not strictly ascending)
-SETCOVER_SWAP_RHO = 2.75   # the gate: equal kernel costs, entries per row at most this or above SETCOVER_LOOPLESS_RHO
+SETCOVER_SWAP_RHO = 2.0   # the gate: equal kernel costs, entries per row at most this (every row of two: a graph) or above
+                          # SETCOVER_LOOPLESS_RHO
 SETCOVER_SWAP_FLOOR = 2    # the gate's floor: the exchange runs only if its budget is at least this many times its set-up work
 SETCOVER_SWAP_SKIPPED = [0]   # count of gated-on runs whose exchange was skipped because the loop proved its cover optimal
 SETCOVER_SWAP_FLOORED = [0]   # count of runs the gate refused on the floor alone
