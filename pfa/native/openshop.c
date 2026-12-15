@@ -143,7 +143,7 @@ static void osp_bb_free(OspBB *B);
 // machine or in its job) forbids x to stand right after a again; first place: entry N + k (machine k) or N + m + j.
 typedef struct {
     Osp *O; long *tab; int L;
-    int *path, *work, *best; FjMove *moves, *two; unsigned char *vw;
+    int *path, *work, *best; FjMove *moves, *two; unsigned char *vw; ShopRun *runs;
     int bestc; long since, it, cutoff, *itg; uint64_t rng;
     OspBB *B; int esc;
 } OspSearch;
@@ -155,11 +155,12 @@ static OspSearch *osp_search_new(Osp *O, long *tab, long *itg, long cutoff, uint
     X->L = 10 + big / small;
     X->path = malloc(sizeof(int) * O->N); X->work = malloc(sizeof(int) * 3 * O->N);
     X->moves = malloc(sizeof(FjMove) * (size_t)12 * O->N); X->two = malloc(sizeof(FjMove) * (size_t)12 * O->N); X->vw = malloc((size_t)12 * O->N);
+    X->runs = malloc(sizeof(ShopRun) * 5 * (O->N + 2));
     X->best = best_state; X->bestc = O->F->cmax; osp_store(O, best_state);
     X->B = osp_bb_new(O, OSP_RK);
     return X;
 }
-static void osp_search_free(OspSearch *X) { osp_bb_free(X->B); free(X->two); free(X->vw); free(X->path); free(X->work); free(X->moves); free(X); }
+static void osp_search_free(OspSearch *X) { osp_bb_free(X->B); free(X->two); free(X->vw); free(X->path); free(X->work); free(X->moves); free(X->runs); free(X); }
 
 static inline long *osp_tab(const OspSearch *X, int t, int x, int a, int k) {
     const Osp *O = X->O;
@@ -410,8 +411,8 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
         if (*F->work >= until) return 0;
 
         int plen = osp_critical(F, X->path, &X->rng);
-        int n1 = fj_moves(F, X->path, plen, X->moves, X->work, 0);
-        int nm = n1 + fj_moves(O->T, X->path, plen, X->moves + n1, X->work, 0), nt = nm;
+        int n1 = fj_moves(F, X->path, plen, X->moves, X->work, X->runs, 0);
+        int nm = n1 + fj_moves(O->T, X->path, plen, X->moves + n1, X->work, X->runs, 0), nt = nm;
         memset(X->vw, 0, n1); memset(X->vw + n1, 1, nt - n1);
         nm += osp_reinsert(O, X->path, plen, X->moves + nm, X->two + nm, X->vw + nm, &X->rng);
         if (nm == 0) return 1;   // no move: the path is one operation, or alternates with no block of two

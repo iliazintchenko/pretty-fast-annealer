@@ -129,6 +129,17 @@ static int fj_estimate(const Fj *F, const int *blk, int len, int from, int to, i
     for (int i = 0; i < len; i++) { int c = R[i] + F->dur[order[i]] + Q[i]; if (c > est) est = c; }
     return est;
 }
+// Blocks of SHOP_PRICED operations or more priced by shop.c's runs (shop_price): the same integer in O(1) a move.
+static void fj_price_block(const Fj *F, const int *blk, int len, ShopRun *runs, int *apc) {
+    int *a = apc, *p = a + len, *c = p + len;
+    for (int i = 0; i < len; i++) { int o = blk[i]; a[i] = fj_end(F, F->jp[o]); p[i] = F->dur[o]; c[i] = fj_tail(F, F->js[o]); }
+    shop_price_open(runs, len, a, p, c, fj_end(F, F->mp[blk[0]]), fj_tail(F, F->ms[blk[len - 1]]));
+}
+static inline int fj_est(const Fj *F, const int *blk, int len, int from, int to, int *order, const ShopRun *runs) {
+    if (len < SHOP_PRICED) return fj_estimate(F, blk, len, from, to, order);
+    *F->work += SHOP_C_EST(len);
+    return shop_price(runs, len, from, to);
+}
 static inline int fj_ok_after(const Fj *F, int u, int v) { *F->work += SHOP_C_OK; return fj_tail(F, v) >= fj_tail(F, F->js[u]); }
 static inline int fj_ok_before(const Fj *F, int u, int v) { *F->work += SHOP_C_OK; return fj_end(F, u) >= fj_end(F, F->jp[v]); }
 
@@ -163,7 +174,7 @@ static int fj_insert_best(const Fj *F, int x, int k, int *p_out) {
 }
 
 // The moves of the critical path: N7 within its blocks, and every operation on it reassigned (reassign: 0 none).
-static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *work, int reassign) {
+static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *work, ShopRun *runs, int reassign) {
     int nm = 0, i = 0;
     while (i < plen) {
         int j = i, k = F->mach[path[i]];
@@ -171,16 +182,17 @@ static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *
         int len = j - i + 1;
         if (len >= 2) {
             const int *blk = path + i, pb = F->pos[blk[0]];
+            if (len >= SHOP_PRICED) fj_price_block(F, blk, len, runs, work);
             const int front = i > 0 || j == plen - 1, back = j < plen - 1 || i == 0;
             for (int t = 1; t < len - 1; t++) {
-                if (front && fj_ok_before(F, blk[0], blk[t])) moves[nm++] = (FjMove){blk[t], k, pb, fj_estimate(F, blk, len, t, 0, work)};
-                if (back && fj_ok_after(F, blk[t], blk[len - 1])) moves[nm++] = (FjMove){blk[t], k, pb + len - 1, fj_estimate(F, blk, len, t, len - 1, work)};
+                if (front && fj_ok_before(F, blk[0], blk[t])) moves[nm++] = (FjMove){blk[t], k, pb, fj_est(F, blk, len, t, 0, work, runs)};
+                if (back && fj_ok_after(F, blk[t], blk[len - 1])) moves[nm++] = (FjMove){blk[t], k, pb + len - 1, fj_est(F, blk, len, t, len - 1, work, runs)};
             }
             for (int t = 1; t < len; t++) if (front && fj_ok_after(F, blk[0], blk[t]))
-                moves[nm++] = (FjMove){blk[0], k, pb + t, fj_estimate(F, blk, len, 0, t, work)};
+                moves[nm++] = (FjMove){blk[0], k, pb + t, fj_est(F, blk, len, 0, t, work, runs)};
             for (int t = 0; t < len - 1; t++)
                 if (back && !(len == 2 && front) && fj_ok_before(F, blk[t], blk[len - 1]))
-                    moves[nm++] = (FjMove){blk[len - 1], k, pb + t, fj_estimate(F, blk, len, len - 1, t, work)};
+                    moves[nm++] = (FjMove){blk[len - 1], k, pb + t, fj_est(F, blk, len, len - 1, t, work, runs)};
         }
         i = j + 1;
     }
@@ -223,7 +235,7 @@ static int fj_new_pred(const Fj *F, const FjMove *M) {
 // iterations at a clock count.
 typedef struct {
     Fj *F; long *tab; int L, reassign;
-    int *path, *work, *best; FjMove *moves;
+    int *path, *work, *best; FjMove *moves; ShopRun *runs;
     int bestc; long since, it, cutoff, *itg; uint64_t rng;
 } FjSearch;
 
@@ -232,11 +244,11 @@ static FjSearch *fj_search_new(Fj *F, long *tab, long *itg, long cutoff, uint64_
     X->F = F; X->tab = tab; X->itg = itg; X->cutoff = cutoff; X->rng = shop_seed(seed); X->reassign = reassign;
     X->L = 10 + F->n / F->m;
     X->path = malloc(sizeof(int) * F->N); X->work = malloc(sizeof(int) * 3 * F->N);
-    X->moves = malloc(sizeof(FjMove) * (size_t)(4 + F->m) * F->N);
+    X->moves = malloc(sizeof(FjMove) * (size_t)(4 + F->m) * F->N); X->runs = malloc(sizeof(ShopRun) * 5 * (F->N + 2));
     X->best = best_state; X->bestc = F->cmax; fj_store(F, best_state);
     return X;
 }
-static void fj_search_free(FjSearch *X) { free(X->path); free(X->work); free(X->moves); free(X); }
+static void fj_search_free(FjSearch *X) { free(X->path); free(X->work); free(X->moves); free(X->runs); free(X); }
 
 static inline long *fj_tab(const FjSearch *X, int x, int a, int k) { const Fj *F = X->F; return X->tab + (size_t)x * (F->N + F->m) + (a >= 0 ? a : F->N + k); }
 
@@ -246,7 +258,7 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
     for (; X->since < X->cutoff; X->it++) {
         if (*F->work >= until) return 0;
         int plen = fj_critical(F, X->path);
-        int nm = fj_moves(F, X->path, plen, X->moves, X->work, X->reassign);
+        int nm = fj_moves(F, X->path, plen, X->moves, X->work, X->runs, X->reassign);
         if (nm == 0) return 1;   // no move: every critical operation alone on its block with one machine
         const long now = *X->itg;
         for (;;) {

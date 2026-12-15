@@ -96,7 +96,8 @@ static void pr_update(PS *S, PRoute *R, int r) { pr_sum(S, R, r, 0, R->len); }
 // shortens a route nor lowers its time warp (triangle inequality), so a place's time warp is at least that of R with
 // p alone at i (zw) and with d alone at j (qw[j], made at the first need), less S->tol for the rounding, and at least
 // the walked stretch's; a place is summarised only if its change at that bound is below `best`, and none of p at i
-// when p's own length and time warp there reach it. Distances from p's and d's rows (symmetric to the bit).
+// when p's own length and time warp there reach it (its stretch is not walked; the work counts the L - i places it
+// could have reached). Distances from p's and d's rows (symmetric to the bit).
 static inline double pr_ins_(const PS *S, const PRoute *R, int p, int d, double best, int *bi, int *bj, uint64_t *rnd) {
     const int L = R->len, *sq = R->seq;
     *bi = -1;
@@ -118,14 +119,7 @@ static inline double pr_ins_(const PS *S, const PRoute *R, int p, int d, double 
         const LSeg LT = lg_join(R->lf[i], lp);
         const double zw = fmax(sg_join(T, R->bw[i], Dp[b]).warp - tol, T.warp);
         Seg M = T; LSeg LM = LT;
-        if (dp - S->dtol + lam * pr_exc(S, LT.mx) + mu * zw + base >= best) {   // no place of p at i: the stretch walked to the stop
-            for (int j = i + 1; j <= L; j++) {
-                const int c = sq[j - 1];
-                M = sg_join(M, pr_seg(S, c), j > i + 1 ? leg[j - 1] : Dp[c]); LM = lg_join(LM, lg_c(S->dem[c])); w++;
-                if (dp + (lam * pr_exc(S, LM.mx) + mu * M.warp + base) >= best) break;
-            }
-            continue;
-        }
+        if (dp - S->dtol + lam * pr_exc(S, LT.mx) + mu * zw + base >= best) { w += L - i; continue; }   // no place of p at i
         if (!qd) {
             qd = 1;
             for (int q = 0; q <= L; q++) qw[q] = sg_join(sg_join(R->fw[q], sd, Dd[q ? sq[q - 1] : 0]), R->bw[q], Dd[q < L ? sq[q] : 0]).warp - tol;

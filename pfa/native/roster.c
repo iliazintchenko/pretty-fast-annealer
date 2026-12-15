@@ -379,11 +379,13 @@ static double ro_path(RoCG *G, int n, const double *pr, int *out) {
             G->tn[rs * P + q] = (pp * lm + aa) * lm + bb;
         }
     }
+    // a run state's values are read only while it is active: its block is set to HUGE_VAL when it becomes so
+    const int MW = M1 * W1;
     double *cur = G->va, *nxt = G->vb;
-    for (int i = 0; i < G->NS; i++) cur[i] = HUGE_VAL;
     memset(G->act, 0, sizeof(int) * RS);
     int r0 = G->st0[3L * n];
-    cur[(long)r0 * M1 * W1] = 0; G->act[r0] = 1;
+    for (int i = 0; i < MW; i++) cur[(long)r0 * MW + i] = HUGE_VAL;
+    cur[(long)r0 * MW] = 0; G->act[r0] = 1;
     int64_t ops = (int64_t)RS * P + G->NS;
     for (int d = a; d < e; d++) {
         double bp[P], rq[P];
@@ -400,7 +402,6 @@ static double ro_path(RoCG *G, int n, const double *pr, int *out) {
             int s = S->rq[i] % (Sn + 1) - 1;
             for (int q = 1; q < P; q++) if (s < 0 || q - 1 == s) rq[q] += w[4];
         }
-        for (int i = 0; i < G->NS; i++) nxt[i] = HUGE_VAL;
         memset(G->actn, 0, sizeof(int) * RS);
         int *back = G->bk + (long)(d - a) * G->NS;
         for (int rs = 0; rs < RS; rs++) {
@@ -412,13 +413,13 @@ static double ro_path(RoCG *G, int n, const double *pr, int *out) {
                 if (t < 0 || bp[q] == HUGE_VAL) continue;
                 double add = G->tcst[rs * P + q] + bp[q] + rq[q] + (sun && c[7] && (p > 0) != (q > 0) ? w[5] : 0);
                 int dm = q > 0, dk = sun && (p > 0 || q > 0), tag = rs * P + q;
+                if (!G->actn[t]) { for (int i = 0; i < MW; i++) nxt[(long)t * MW + i] = HUGE_VAL; G->actn[t] = 1; }
                 double *dst = nxt + (long)t * M1 * W1 + dm * W1 + dk;
                 int *bt = back + (long)t * M1 * W1 + dm * W1 + dk;
                 for (int m = 0; m < nm; m++) for (int k = 0; k < nk; k++) {
                     double v = src[m * W1 + k] + add;
                     if (v < dst[m * W1 + k]) { dst[m * W1 + k] = v; bt[m * W1 + k] = tag; }
                 }
-                G->actn[t] = 1;
                 ops += nm * nk;
             }
         }
