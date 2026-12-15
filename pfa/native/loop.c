@@ -25,7 +25,8 @@
 //   The opening. `opening` (NULL or 0: none) gives the count of a step the move cannot cut and must make before it can go
 //       on. Inside loop_run it is added to every slice but the first, on top of the share; `least` bounds the sum below.
 //   The carry. With `carry` set, work a slice takes past what it was given is a balance taken off the move's next slices;
-//       a move whose balance covers a whole slice sits that turn out. With carry 0 a late end is forgiven.
+//       a move whose balance covers a whole slice sits that turn out (a slice is then at least one count, so every
+//       balance is paid). With carry 0 a late end is forgiven.
 //   The stall. A move is stalled when stalled() says so or, with `patience`, after that many slices in a row without a
 //       fall. It is not asked until another move lowers the best or the work since reaches `back` times its last slice's
 //       (`back` doubles at each return that brings nothing, and resets at a fall of its own). When every move is stalled,
@@ -168,6 +169,7 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
     if (m->take) {
         // a count of work, the hand-over's cost taken from it, but half of it left to the move whatever that cost
         uint64_t w = want * L->unit < 1.8e19 ? (uint64_t)(want * L->unit) : UINT64_MAX;
+        if (L->carry && w == 0) w = 1;   // with a balance, a turn of at least one count, so the balance is paid
         given = w;
         // a balance is paid with the whole turn, before it is cut to what is left of the budget
         if (L->carry) { if (m->debt >= w) { m->debt -= w; m->sat_out++; L->paid += w > 0; return 0; } w -= m->debt; }   // a turn that pays nothing (a slice of no work) is not progress
