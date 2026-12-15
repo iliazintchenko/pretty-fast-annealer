@@ -142,13 +142,13 @@ static void osp_bb_free(OspBB *B);
 // The tabu search, fjsp.c's rules over both views' moves. The tabu attribute: x leaving its place after a (on its
 // machine or in its job) forbids x to stand right after a again; first place: entry N + k (machine k) or N + m + j.
 typedef struct {
-    Osp *O; long *tab; int L;
+    Osp *O; FjTabu *tab; int L;
     int *path, *work, *best; FjMove *moves, *two; unsigned char *vw; ShopRun *runs;
     int bestc; long since, it, cutoff, *itg; uint64_t rng;
     OspBB *B; int esc;
 } OspSearch;
 
-static OspSearch *osp_search_new(Osp *O, long *tab, long *itg, long cutoff, uint64_t seed, int *best_state) {
+static OspSearch *osp_search_new(Osp *O, FjTabu *tab, long *itg, long cutoff, uint64_t seed, int *best_state) {
     OspSearch *X = calloc(1, sizeof(OspSearch));
     X->O = O; X->tab = tab; X->itg = itg; X->cutoff = cutoff; X->rng = shop_seed(seed);
     const int big = O->n > O->m ? O->n : O->m, small = O->n > O->m ? O->m : O->n;
@@ -162,9 +162,9 @@ static OspSearch *osp_search_new(Osp *O, long *tab, long *itg, long cutoff, uint
 }
 static void osp_search_free(OspSearch *X) { osp_bb_free(X->B); free(X->two); free(X->vw); free(X->path); free(X->work); free(X->moves); free(X->runs); free(X); }
 
-static inline long *osp_tab(const OspSearch *X, int t, int x, int a, int k) {
+static inline uint64_t osp_tab(const OspSearch *X, int t, int x, int a, int k) {   // the attribute, in fjsp.c's FjTabu
     const Osp *O = X->O;
-    return X->tab + (size_t)x * (O->N + O->m + O->n) + (a >= 0 ? a : O->N + (t ? O->m : 0) + k);
+    return (uint64_t)x * (O->N + O->m + O->n) + (a >= 0 ? a : O->N + (t ? O->m : 0) + k);
 }
 
 // A critical path drawn: its last operation among those ending at the makespan, each step back to a predecessor that
@@ -424,7 +424,7 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
                 if (M->est == 0x7fffffff) continue;
                 const int t = X->vw[i];
                 *F->work += SHOP_C_ARCRD;
-                if (*osp_tab(X, t & 1, M->x, fj_new_pred(t == 1 ? O->T : F, M), M->k) > now && !(M->est < X->bestc)) continue;
+                if (fj_tabu_get(X->tab, osp_tab(X, t & 1, M->x, fj_new_pred(t == 1 ? O->T : F, M), M->k)) > now && !(M->est < X->bestc)) continue;
                 admissible++;
                 if (pick < 0 || M->est < bestest) { pick = i; bestest = M->est; ties = 1; }
                 else if (M->est == bestest && rng_below(&X->rng, ++ties) == 0) pick = i;
@@ -441,7 +441,7 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
             int u[2]; osp_do(O, M, X->two + pick, t, u);
             if (fj_eval(F)) {
                 long tenure = X->L + rng_below(&X->rng, X->L / 2 + 1);
-                *osp_tab(X, t & 1, x, a0, k0) = now + tenure;
+                fj_tabu_set(X->tab, osp_tab(X, t & 1, x, a0, k0), now + tenure, now);
                 break;
             }
             osp_undo(O, M, X->two + pick, t, k0, j0, u); fj_eval(F);
@@ -454,34 +454,36 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
     return 1;
 }
 
-static int osp_pool_offer(const Osp *O, int P, int *pool, int *pcost, long *dm, const int *t, int c, int *work, uint64_t *count) {
+// shop_loop.c's pool offer over open-shop states, charged osp_dist's count a member compared and a slot.
+static int osp_pool_offer(const Osp *O, int P, int *pool, int *pcost, const int *t, int c, uint64_t *count) {
     const int S2 = 2 * O->N;
+    const uint64_t arc = SHOP_C_ARC(O->N) * (uint64_t)O->N * 2;
     int filled = 0, worst = -1;
     for (int i = 0; i < P; i++) filled += pcost[i] < 0x7fffffff;
-    for (int i = 0; i < filled; i++) if (osp_dist(O, t, pool + (long)i * S2, work, count) == 0) return 0;
+    for (int i = 0; i < filled; i++) { *count += arc; if (!memcmp(t, pool + (long)i * S2, sizeof(int) * S2)) return 0; }
     if (filled < P) worst = filled;
     else { worst = 0; for (int i = 1; i < P; i++) if (pcost[i] > pcost[worst]) worst = i; if (c >= pcost[worst]) return 0; }
     pcost[worst] = c; memcpy(pool + (long)worst * S2, t, sizeof(int) * S2);
-    for (int i = 0; i < P; i++) dm[worst * P + i] = dm[i * P + worst] = i == worst ? 0 : osp_dist(O, t, pool + (long)i * S2, work, count);
+    *count += arc * (uint64_t)(P - 1);
     return 1;
 }
 
 // The restart machine, fjsp.c's FjRelink over open-shop states, with the same phases and counts.
 typedef struct {
     int P, S2; long cutoff, itg, st[4];
-    int *pool, *pcost; long *dm, *tab; const int *p;
+    int *pool, *pcost; FjTabu *tab; const int *p;
     int *t, *best, *work, *A, *B, *posM, *posJ;
     uint64_t rng, clock;
     int phase; OspSearch *X; Osp *F, *W;
     long d, alpha, beta, walked, s2, si; int bestc;
 } OspRelink;
 
-OspRelink *pfa_openshop_relink_new(int n, int m, const int *p, long cutoff, int P, int *pool, int *pcost, long *dm) {
+OspRelink *pfa_openshop_relink_new(int n, int m, const int *p, long cutoff, int P, int *pool, int *pcost) {
     OspRelink *R = calloc(1, sizeof(OspRelink));
     R->F = osp_new(n, m, p, &R->clock); R->W = osp_new(n, m, p, &R->clock);
     const int N = n * m;
-    R->P = P; R->S2 = 2 * N; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost; R->dm = dm; R->p = p;
-    R->tab = calloc((size_t)N * (N + m + n), sizeof(long));
+    R->P = P; R->S2 = 2 * N; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost; R->p = p;
+    R->tab = fj_tabu_new();
     R->t = malloc(sizeof(int) * 2 * N); R->best = malloc(sizeof(int) * 2 * N); R->work = malloc(sizeof(int) * 3 * N);
     R->A = malloc(sizeof(int) * 2 * N); R->B = malloc(sizeof(int) * 2 * N); R->posM = malloc(sizeof(int) * N); R->posJ = malloc(sizeof(int) * N);
     R->itg = 1;
@@ -493,7 +495,7 @@ int pfa_openshop_relink_busy(const OspRelink *R) { return R->phase != RL_START; 
 void pfa_openshop_relink_stats(const OspRelink *R, long *out) { memcpy(out, R->st, sizeof(R->st)); }
 void pfa_openshop_relink_free(OspRelink *R) {
     if (R->X) osp_search_free(R->X);
-    osp_free(R->F); osp_free(R->W); free(R->tab);
+    osp_free(R->F); osp_free(R->W); fj_tabu_free(R->tab);
     free(R->t); free(R->best); free(R->work); free(R->A); free(R->B); free(R->posM); free(R->posJ); free(R);
 }
 
@@ -562,7 +564,7 @@ long pfa_openshop_relink_run(OspRelink *R, long restarts, uint64_t until) {
         case RL_LONG: {
             if (!osp_search_run(R->X, until)) return ended;
             int c = R->X->bestc; R->st[1] += R->X->it; osp_search_free(R->X); R->X = NULL;
-            R->st[3] += osp_pool_offer(R->F, P, R->pool, R->pcost, R->dm, R->best, c, R->work, &R->clock);
+            R->st[3] += osp_pool_offer(R->F, P, R->pool, R->pcost, R->best, c, &R->clock);
             R->st[0]++; ended++; R->phase = RL_START;
             break;
         }
@@ -573,11 +575,11 @@ long pfa_openshop_relink_run(OspRelink *R, long restarts, uint64_t until) {
 
 // A run cut inside a search (escapes make searches long): the search's best offered to the pool.
 void pfa_openshop_relink_flush(OspRelink *R) {
-    if (R->X) osp_pool_offer(R->F, R->P, R->pool, R->pcost, R->dm, R->best, R->X->bestc, R->work, &R->clock);
+    if (R->X) osp_pool_offer(R->F, R->P, R->pool, R->pcost, R->best, R->X->bestc, &R->clock);
 }
 
 int pfa_openshop_relink_offer(OspRelink *R, const int *state, int cost) {
-    return osp_pool_offer(R->F, R->P, R->pool, R->pcost, R->dm, state, cost, R->work, &R->clock);
+    return osp_pool_offer(R->F, R->P, R->pool, R->pcost, state, cost, &R->clock);
 }
 
 // The start times of a state (start, N), its makespan returned; -1 when an order is not a permutation of its machine's

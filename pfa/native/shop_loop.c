@@ -56,17 +56,20 @@ static int shop_relink_step(Shop *S, const int *B, int *posB, uint64_t *rng) {
     return 1;
 }
 
-// The pool: P members of n*m ints, their makespans (INT_MAX where empty), the distance matrix dm (P*P longs). A
-// newcomer that repeats a member is refused; while the pool fills it takes the next slot, then the place of the member
-// of the largest makespan when it is lower.
-static int shop_pool_offer_worst(int P, int N, int n, int m, int *pool, int *pcost, long *dm, const int *t, int c, int *work, uint64_t *count) {
+// The pool: P members of n*m ints and their makespans (INT_MAX where empty). A newcomer equal to a member (the same
+// order on every machine) is refused; while the pool fills it takes the next slot, then the place of the member of the
+// largest makespan when it is lower. The clock charges an offer one arc distance (shop_arc_dist's count) for each member
+// it compares, up to an equal one, and for each other slot when it takes the newcomer: the work model the loop's
+// budgets are counted in.
+static int shop_pool_offer_worst(int P, int N, int n, int m, int *pool, int *pcost, const int *t, int c, uint64_t *count) {
+    const uint64_t arc = SHOP_C_ARC(n) * (uint64_t)n * m;
     int filled = 0, worst = -1;
     for (int i = 0; i < P; i++) filled += pcost[i] < 0x7fffffff;
-    for (int i = 0; i < filled; i++) if (shop_arc_dist(n, m, t, pool + (long)i * N, work, count) == 0) return 0;
+    for (int i = 0; i < filled; i++) { *count += arc; if (!memcmp(t, pool + (long)i * N, sizeof(int) * N)) return 0; }
     if (filled < P) worst = filled;
     else { worst = 0; for (int i = 1; i < P; i++) if (pcost[i] > pcost[worst]) worst = i; if (c >= pcost[worst]) return 0; }
     pcost[worst] = c; memcpy(pool + (long)worst * N, t, sizeof(int) * N);
-    for (int i = 0; i < P; i++) dm[worst * P + i] = dm[i * P + worst] = i == worst ? 0 : shop_arc_dist(n, m, t, pool + (long)i * N, work, count);
+    *count += arc * (uint64_t)(P - 1);
     return 1;
 }
 
@@ -84,7 +87,7 @@ static int shop_pool_offer_worst(int P, int N, int n, int m, int *pool, int *pco
 // restart's best, else from where it ended; from A when the path held no point), the result offered to the pool.
 struct ShopRelink {
     int n, m, N, P; const int *mach, *dur; long cutoff;
-    int *pool, *pcost; long *dm;                 // the pool: the caller's, persistent
+    int *pool, *pcost;                           // the pool: the caller's, persistent
     int *t, *best, *work, *A, *B;                // the restart's schedule, a search's best, scratch, the path's two members
     uint64_t rng, clock;                         // the generator; the work counted
     long st[4], tst[8];                          // restarts, tabu iterations, relink steps, offers taken; a search's counts
@@ -95,10 +98,10 @@ struct ShopRelink {
 enum { RL_START, RL_LONG, RL_ALPHA, RL_POINT, RL_SHORT, RL_BETA, RL_FINAL };
 typedef struct ShopRelink ShopRelink;
 
-ShopRelink *pfa_shop_relink_new(int n, int m, const int *mach, const int *dur, long cutoff, int P, int *pool, int *pcost, long *dm) {
+ShopRelink *pfa_shop_relink_new(int n, int m, const int *mach, const int *dur, long cutoff, int P, int *pool, int *pcost) {
     ShopRelink *R = calloc(1, sizeof(ShopRelink));
     const int N = n * m;
-    R->n = n; R->m = m; R->N = N; R->P = P; R->mach = mach; R->dur = dur; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost; R->dm = dm;
+    R->n = n; R->m = m; R->N = N; R->P = P; R->mach = mach; R->dur = dur; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost;
     R->t = malloc(sizeof(int) * N); R->best = malloc(sizeof(int) * N); R->work = malloc(sizeof(int) * (N > 3 * n ? N : 3 * n));
     R->A = malloc(sizeof(int) * N); R->B = malloc(sizeof(int) * N);
     R->phase = RL_START;
@@ -179,7 +182,7 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
             if (status == 0) return ended;
             int c = shop_search_end(R->X, status, R->tst); R->X = NULL;
             R->st[1] += R->tst[0];
-            R->st[3] += shop_pool_offer_worst(P, N, n, m, R->pool, R->pcost, R->dm, R->best, c, R->work, &R->clock);
+            R->st[3] += shop_pool_offer_worst(P, N, n, m, R->pool, R->pcost, R->best, c, &R->clock);
             R->st[0]++; ended++; R->phase = RL_START;
             break;
         }
@@ -190,12 +193,12 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
 
 // A run cut inside a search: the search's best offered to the pool (a cut first search leaves the pool empty).
 void pfa_shop_relink_flush(ShopRelink *R) {
-    if (R->X) R->st[3] += shop_pool_offer_worst(R->P, R->N, R->n, R->m, R->pool, R->pcost, R->dm, R->best, R->X->best, R->work, &R->clock);
+    if (R->X) R->st[3] += shop_pool_offer_worst(R->P, R->N, R->n, R->m, R->pool, R->pcost, R->best, R->X->best, &R->clock);
 }
 
 // The hand-over: a schedule (the loop's best, from another move) offered to the pool by the pool's own rule for a
 // newcomer. A restart in progress is not disturbed: it holds copies of its path's two members. Returns 1 when the pool
 // took it.
 int pfa_shop_relink_offer(ShopRelink *R, const int *seq, int cost) {
-    return shop_pool_offer_worst(R->P, R->N, R->n, R->m, R->pool, R->pcost, R->dm, seq, cost, R->work, &R->clock);
+    return shop_pool_offer_worst(R->P, R->N, R->n, R->m, R->pool, R->pcost, seq, cost, &R->clock);
 }

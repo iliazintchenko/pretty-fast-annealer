@@ -207,13 +207,48 @@ static int fj_new_pred(const Fj *F, const FjMove *M) {
 // tabu attribute: x leaving machine k after operation a forbids x to stand on k right after a again (tab[x, a], or
 // tab[x, N + k] for first place), until an iteration of the relink's count, kept across searches. Resumable between
 // iterations at a clock count.
+// The expiries, sparse (FjTabu): an open-addressed table of (attribute, expiry), an absent attribute expired. An expiry
+// at or below the count reads as an absent one from then on (the count only rises), so the table is rebuilt without
+// them once half full, and doubled while a quarter of it stays live: it holds about the attributes set within the
+// tenure, not one per operation and place.
+typedef struct { uint64_t *key; long *exp; long cap, used; int shift; } FjTabu;
+static FjTabu *fj_tabu_new(void) {
+    FjTabu *T = calloc(1, sizeof(FjTabu));
+    T->cap = 64; T->shift = 64 - 6;
+    T->key = calloc(T->cap, sizeof(uint64_t)); T->exp = malloc(sizeof(long) * T->cap);
+    return T;
+}
+static void fj_tabu_free(FjTabu *T) { free(T->key); free(T->exp); free(T); }
+static inline long fj_tabu_slot(const FjTabu *T, uint64_t k) {   // k's slot, or the empty one where it would go (k > 0)
+    long h = (long)((k * 0x9E3779B97F4A7C15ULL) >> T->shift);
+    while (T->key[h] && T->key[h] != k) h = (h + 1) & (T->cap - 1);
+    return h;
+}
+static inline long fj_tabu_get(const FjTabu *T, uint64_t a) {   // attribute a's expiry, 0 when absent
+    const long h = fj_tabu_slot(T, a + 1);
+    return T->key[h] ? T->exp[h] : 0;
+}
+static void fj_tabu_set(FjTabu *T, uint64_t a, long e, long now) {   // attribute a expires at e; now: the count
+    if (2 * (T->used + 1) > T->cap) {
+        uint64_t *key = T->key; long *exp = T->exp, cap = T->cap, live = 0;
+        for (long i = 0; i < cap; i++) live += key[i] && exp[i] > now;
+        while (4 * (live + 1) > T->cap) { T->cap *= 2; T->shift--; }
+        T->key = calloc(T->cap, sizeof(uint64_t)); T->exp = malloc(sizeof(long) * T->cap); T->used = live;
+        for (long i = 0; i < cap; i++) if (key[i] && exp[i] > now) { const long h = fj_tabu_slot(T, key[i]); T->key[h] = key[i]; T->exp[h] = exp[i]; }
+        free(key); free(exp);
+    }
+    const long h = fj_tabu_slot(T, a + 1);
+    if (!T->key[h]) { T->key[h] = a + 1; T->used++; }
+    T->exp[h] = e;
+}
+
 typedef struct {
-    Fj *F; long *tab; int L, reassign;
+    Fj *F; FjTabu *tab; int L, reassign;
     int *path, *work, *best; FjMove *moves; ShopRun *runs;
     int bestc; long since, it, cutoff, *itg; uint64_t rng;
 } FjSearch;
 
-static FjSearch *fj_search_new(Fj *F, long *tab, long *itg, long cutoff, uint64_t seed, int *best_state, int reassign) {
+static FjSearch *fj_search_new(Fj *F, FjTabu *tab, long *itg, long cutoff, uint64_t seed, int *best_state, int reassign) {
     FjSearch *X = calloc(1, sizeof(FjSearch));
     X->F = F; X->tab = tab; X->itg = itg; X->cutoff = cutoff; X->rng = shop_seed(seed); X->reassign = reassign;
     X->L = 10 + F->n / F->m;
@@ -224,7 +259,7 @@ static FjSearch *fj_search_new(Fj *F, long *tab, long *itg, long cutoff, uint64_
 }
 static void fj_search_free(FjSearch *X) { free(X->path); free(X->work); free(X->moves); free(X->runs); free(X); }
 
-static inline long *fj_tab(const FjSearch *X, int x, int a, int k) { const Fj *F = X->F; return X->tab + (size_t)x * (F->N + F->m) + (a >= 0 ? a : F->N + k); }
+static inline uint64_t fj_tab(const FjSearch *X, int x, int a, int k) { const Fj *F = X->F; return (uint64_t)x * (F->N + F->m) + (a >= 0 ? a : F->N + k); }
 
 // Iterations until the search ends (1) or the clock reaches `until` (0).
 static int fj_search_run(FjSearch *X, uint64_t until) {
@@ -241,7 +276,7 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
                 FjMove *M = &X->moves[i];
                 if (M->est == 0x7fffffff) continue;   // refused: it closed a cycle
                 *F->work += SHOP_C_ARCRD;
-                if (*fj_tab(X, M->x, fj_new_pred(F, M), M->k) > now && !(M->est < X->bestc)) continue;
+                if (fj_tabu_get(X->tab, fj_tab(X, M->x, fj_new_pred(F, M), M->k)) > now && !(M->est < X->bestc)) continue;
                 admissible++;
                 if (pick < 0 || M->est < bestest) { pick = i; bestest = M->est; ties = 1; }
                 else if (M->est == bestest && rng_below(&X->rng, ++ties) == 0) pick = i;
@@ -256,7 +291,7 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
             const int p0 = fj_apply(F, M);
             if (fj_eval(F)) {
                 long tenure = X->L + rng_below(&X->rng, X->L / 2 + 1);
-                *fj_tab(X, x, a0, k0) = now + tenure;
+                fj_tabu_set(X->tab, fj_tab(X, x, a0, k0), now + tenure, now);
                 break;
             }
             FjMove back = {x, k0, p0, 0};   // a reassignment outside the exact range closed a cycle: undone, refused
@@ -373,35 +408,37 @@ static int fj_relink_step(Fj *F, const int *machB, const int *posB, uint64_t *rn
     return 1;
 }
 
-static int fj_pool_offer(const Fj *F, int P, int *pool, int *pcost, long *dm, const int *t, int c, int *work, uint64_t *count) {
+// shop_loop.c's pool offer over states of 2N ints, charged fj_dist's count a member compared and a slot.
+static int fj_pool_offer(const Fj *F, int P, int *pool, int *pcost, const int *t, int c, uint64_t *count) {
     const int S2 = 2 * F->N;
+    const uint64_t arc = SHOP_C_ARC(F->N) * (uint64_t)F->N;
     int filled = 0, worst = -1;
     for (int i = 0; i < P; i++) filled += pcost[i] < 0x7fffffff;
-    for (int i = 0; i < filled; i++) if (fj_dist(F, t, pool + (long)i * S2, work, count) == 0) return 0;
+    for (int i = 0; i < filled; i++) { *count += arc; if (!memcmp(t, pool + (long)i * S2, sizeof(int) * S2)) return 0; }
     if (filled < P) worst = filled;
     else { worst = 0; for (int i = 1; i < P; i++) if (pcost[i] > pcost[worst]) worst = i; if (c >= pcost[worst]) return 0; }
     pcost[worst] = c; memcpy(pool + (long)worst * S2, t, sizeof(int) * S2);
-    for (int i = 0; i < P; i++) dm[worst * P + i] = dm[i * P + worst] = i == worst ? 0 : fj_dist(F, t, pool + (long)i * S2, work, count);
+    *count += arc * (uint64_t)(P - 1);
     return 1;
 }
 
 // The restart machine, shop_loop.c's ShopRelink over states of 2N ints, with the same phases and counts.
 typedef struct {
     int P, S2; long cutoff, itg, st[4]; int reassign;
-    int *pool, *pcost; long *dm, *tab;
+    int *pool, *pcost; FjTabu *tab;
     int *t, *best, *work, *A, *B, *machB, *posB;
     uint64_t rng, clock;
     int phase; FjSearch *X; Fj *F, *W;   // F: the searches' state; W: the path's
     long d, alpha, beta, walked, s2, si; int bestc;
 } FjRelink;
 
-FjRelink *pfa_fjsp_relink_new(int n, int m, const int *jfirst, const int *pd, long cutoff, int P, int *pool, int *pcost, long *dm, int reassign) {
+FjRelink *pfa_fjsp_relink_new(int n, int m, const int *jfirst, const int *pd, long cutoff, int P, int *pool, int *pcost, int reassign) {
     FjRelink *R = calloc(1, sizeof(FjRelink));
     R->F = fj_new(n, m, jfirst, pd); R->W = fj_new(n, m, jfirst, pd);
     R->F->work = &R->clock; R->W->work = &R->clock;
     const int N = R->F->N;
-    R->P = P; R->S2 = 2 * N; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost; R->dm = dm; R->reassign = reassign;
-    R->tab = calloc((size_t)N * (N + m), sizeof(long));
+    R->P = P; R->S2 = 2 * N; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost; R->reassign = reassign;
+    R->tab = fj_tabu_new();
     R->t = malloc(sizeof(int) * 2 * N); R->best = malloc(sizeof(int) * 2 * N); R->work = malloc(sizeof(int) * 3 * N);
     R->A = malloc(sizeof(int) * 2 * N); R->B = malloc(sizeof(int) * 2 * N); R->machB = malloc(sizeof(int) * N); R->posB = malloc(sizeof(int) * N);
     R->itg = 1;
@@ -413,7 +450,7 @@ int pfa_fjsp_relink_busy(const FjRelink *R) { return R->phase != RL_START; }
 void pfa_fjsp_relink_stats(const FjRelink *R, long *out) { memcpy(out, R->st, sizeof(R->st)); }
 void pfa_fjsp_relink_free(FjRelink *R) {
     if (R->X) fj_search_free(R->X);
-    fj_free(R->F); fj_free(R->W); free(R->tab);
+    fj_free(R->F); fj_free(R->W); fj_tabu_free(R->tab);
     free(R->t); free(R->best); free(R->work); free(R->A); free(R->B); free(R->machB); free(R->posB); free(R);
 }
 
@@ -483,7 +520,7 @@ long pfa_fjsp_relink_run(FjRelink *R, long restarts, uint64_t until) {
         case RL_LONG: {
             if (!fj_search_run(R->X, until)) return ended;
             int c = R->X->bestc; R->st[1] += R->X->it; fj_search_free(R->X); R->X = NULL;
-            R->st[3] += fj_pool_offer(R->F, P, R->pool, R->pcost, R->dm, R->best, c, R->work, &R->clock);
+            R->st[3] += fj_pool_offer(R->F, P, R->pool, R->pcost, R->best, c, &R->clock);
             R->st[0]++; ended++; R->phase = RL_START;
             break;
         }
@@ -494,11 +531,11 @@ long pfa_fjsp_relink_run(FjRelink *R, long restarts, uint64_t until) {
 
 // A run cut inside a search: the search's best offered to the pool (a cut first search leaves the pool empty).
 void pfa_fjsp_relink_flush(FjRelink *R) {
-    if (R->X) R->st[3] += fj_pool_offer(R->F, R->P, R->pool, R->pcost, R->dm, R->best, R->X->bestc, R->work, &R->clock);
+    if (R->X) R->st[3] += fj_pool_offer(R->F, R->P, R->pool, R->pcost, R->best, R->X->bestc, &R->clock);
 }
 
 int pfa_fjsp_relink_offer(FjRelink *R, const int *state, int cost) {
-    return fj_pool_offer(R->F, R->P, R->pool, R->pcost, R->dm, state, cost, R->work, &R->clock);
+    return fj_pool_offer(R->F, R->P, R->pool, R->pcost, state, cost, &R->clock);
 }
 
 // The makespan of a state, or -1 when its orders are cyclic or it does not match the machine sets.

@@ -367,7 +367,7 @@ _lib.pfa_pair_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, _i32, _i3
 _lib.pfa_pair_loop.restype = ctypes.c_int
 # the relink restart, resumable at a count of its clock (shop_loop.c): n, m, the operations' machines and durations,
 # the long search's cutoff, the pool's size, the pool, its makespans, its distances
-_lib.pfa_shop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, _i64]
+_lib.pfa_shop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32]
 _lib.pfa_shop_relink_new.restype = ctypes.c_void_p
 _lib.pfa_shop_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
 _lib.pfa_shop_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]   # restarts at most, the count to stop at; returns the restarts ended
@@ -382,7 +382,7 @@ _lib.pfa_shop_relink_busy.argtypes = [ctypes.c_void_p]
 _lib.pfa_shop_relink_busy.restype = ctypes.c_int
 # the flexible job shop's relink (fjsp.c): n, m, each job's first operation (n + 1), durations per operation and machine
 # (0: not in its set), the cutoff, the pool's size, the pool (states of 2N), its makespans, its distances, reassignment on
-_lib.pfa_fjsp_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, _i64, ctypes.c_int]
+_lib.pfa_fjsp_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, ctypes.c_int]
 _lib.pfa_fjsp_relink_new.restype = ctypes.c_void_p
 _lib.pfa_fjsp_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
 _lib.pfa_fjsp_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]
@@ -400,7 +400,7 @@ _lib.pfa_fjsp_makespan.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 _lib.pfa_fjsp_makespan.restype = ctypes.c_int
 # the open shop's relink (openshop.c): n, m, durations (n x m, row-major), the cutoff, the pool's size, the pool (states
 # of 2N), its makespans, its distances; the schedule of a state (start times, the makespan returned, -1 when invalid)
-_lib.pfa_openshop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, _i64]
+_lib.pfa_openshop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32]
 _lib.pfa_openshop_relink_new.restype = ctypes.c_void_p
 _lib.pfa_openshop_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
 _lib.pfa_openshop_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]

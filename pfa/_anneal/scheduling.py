@@ -92,7 +92,6 @@ class _Shop(_Relink):
         self.P = P   # the relink's pool (the windowed search keeps its schedule at 0)
         self.pool = np.zeros(self.P * self.n * self.m, dtype=np.int32)
         self.cost = np.full(self.P, 0x7fffffff, dtype=np.int32)
-        self.dm = np.zeros(self.P * self.P, dtype=np.int64)
         self.R, self.restarts, self.budget, self.pull, self.seeded = None, 0, 0, 10, -1
         self.cpu_end = 0.0   # the windowed search's process-CPU deadline; 0: none
 
@@ -102,7 +101,7 @@ class _Shop(_Relink):
 
     def relink_open(self):
         """Open the relink's restart object over the pool (relink_go seeds it once per pull)."""
-        self.R = _lib.pfa_shop_relink_new(self.n, self.m, self.mach, self.dur, SHOP_CUTOFF, self.P, self.pool, self.cost, self.dm)
+        self.R = _lib.pfa_shop_relink_new(self.n, self.m, self.mach, self.dur, SHOP_CUTOFF, self.P, self.pool, self.cost)
 
     def relink_close(self):
         _lib.pfa_shop_relink_free(self.R)
@@ -171,8 +170,8 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     if pd.astype(np.int64).reshape(N, m).max(1).sum() >= 2**30:
         raise ValueError("durations too large")
     P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
-    pool, cost, dm = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32), np.zeros(P * P, dtype=np.int64)
-    R = _lib.pfa_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost, dm, FJSP_REASSIGN)
+    pool, cost = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32)
+    R = _lib.pfa_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost, FJSP_REASSIGN)
     rng = np.random.default_rng(seed)
     rl = _Relink()
     rl.pre, rl.R, rl.cost, rl.budget, rl.pull = "fjsp", R, cost, num_steps, min(10, num_steps)
@@ -249,9 +248,9 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
 
     def lane(k):   # lane k: a fresh relink over its own pool
         rl = _Relink()
-        rl.pool, rl.cost, dm = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32), np.zeros(P * P, dtype=np.int64)
+        rl.pool, rl.cost = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32)
         rl.pre, rl.budget, rl.pull = "openshop", num_steps, min(10, num_steps)
-        rl.R, rl.dm = _lib.pfa_openshop_relink_new(n, m, pp, OSP_CUTOFF, P, rl.pool, rl.cost, dm), dm
+        rl.R = _lib.pfa_openshop_relink_new(n, m, pp, OSP_CUTOFF, P, rl.pool, rl.cost)
         rls.append(rl)
 
         def go(e, x, rng, left):
