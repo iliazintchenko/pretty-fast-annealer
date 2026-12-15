@@ -154,16 +154,6 @@ for t in range(40):
     assert abs(e.value - energy(J, x)) < 1e-9 and e.value <= e0 + 1e-12 and M.min() >= -1e-12, (e.value, energy(J, x), e0, M.min())
 print("joins: energy and no negative pair left ok")
 
-# splits: never above the start; a value split only into parts with a lower energy
-for t in range(40):
-    J = signed(40, 0.2, rng)
-    level = anneal._Labels(J.tocsr(), np.zeros((40, 0)), 40)
-    x = rng.integers(0, 3 + t % 5, 40).astype(np.int32)
-    e0 = energy(J, x)
-    k = level.splits(x, rng)
-    assert energy(J, x) <= e0 + 1e-12 and (k == 0) == (energy(J, x) == e0), (energy(J, x), e0, k)
-print("splits: energy ok")
-
 # exact optima: n = 9 (21147 partitions), 12 graphs x 4 seeds
 P = partitions(9)
 for t in range(12):

@@ -139,7 +139,7 @@ on pairs of parts (`LEVEL_FLOW`; a coupling is one arc each way, not a net's two
 merged by the fold; on graphs under `LEVEL_DENSE` couplings a variable in more than two parts every other cycle is a
 V-cycle from the best (`LEVEL_VEE`: pairs only within its parts, the coarsest refined from its projection). The levels
 run with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the finest state returns to
-exact counts by cheapest paths, then cyclic exchanges along runs of parts descend (`LEVEL_RING`). In two parts, where
+exact counts by cheapest paths, then cyclic exchanges along runs of parts descend. In two parts, where
 the connected components other than the largest that hold at most the slack (and no fields of their own) hold more
 variables than it, every other of the first four cycles solves the problem with those components unlinked, their
 variables free fillers, each component then going whole to the part holding the most of its fillers (`hypart()`'s
@@ -280,9 +280,11 @@ move the class demands, usually the one its best solver uses (the measurements l
 | facility location | flip and swap tabu search | the conditional Markov chain search |
 | p-median | swap tabu search | Resende and Werneck's hybrid heuristic |
 
-Two classes run on `run()` alone: **balanced graph partitioning** (`counts` the part sizes, `table` one minus the
-identity) and **maximum diversity** (`counts` the items left out and chosen, `table` one between two chosen items,
-distances negated).
+Eight of the 89 classes run on `run()` itself: max-cut and UBQP (spins), side-chain packing (`sizes`), balanced
+graph partitioning (`counts` the part sizes, `table` one minus the identity), QAP and maximum diversity (`counts`; the
+items left out and chosen, `table` one between two chosen items, distances negated), modularity and correlation
+clustering (`labels`). The other 81 have entry points of their own, built on shared machinery (the loop, its pool and
+folds, the exchange and label kernels, the route and permutation kernels) with class-specific moves.
 
 ### Spins: the step against Metropolis
 

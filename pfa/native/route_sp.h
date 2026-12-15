@@ -51,7 +51,6 @@
 #define ils_cost RS_(ils_cost)
 #define ipool_offer RS_(ipool_offer)
 #define ls_best_ins RS_(ls_best_ins)
-#define ls_checked RS_(ls_checked)
 #define ls_city RS_(ls_city)
 #define ls_close RS_(ls_close)
 #define ls_d RS_(ls_d)
@@ -63,8 +62,6 @@
 #define ls_ins3c RS_(ls_ins3c)
 #define ls_insert RS_(ls_insert)
 #define ls_open RS_(ls_open)
-#define ls_oracle RS_(ls_oracle)
-#define ls_oracle_check RS_(ls_oracle_check)
 #define ls_pen RS_(ls_pen)
 #define ls_penr RS_(ls_penr)
 #define ls_promote RS_(ls_promote)
@@ -162,7 +159,6 @@
 #undef ils_cost
 #undef ipool_offer
 #undef ls_best_ins
-#undef ls_checked
 #undef ls_city
 #undef ls_close
 #undef ls_d
@@ -174,8 +170,6 @@
 #undef ls_ins3c
 #undef ls_insert
 #undef ls_open
-#undef ls_oracle
-#undef ls_oracle_check
 #undef ls_pen
 #undef ls_penr
 #undef ls_promote

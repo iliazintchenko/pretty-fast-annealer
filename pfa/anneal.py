@@ -3160,28 +3160,6 @@ class _Labels:
                                      self.q, x, LABEL_JOIN_NOISE,
                                      int(rng.integers(1, 2**63)), ctypes.byref(energy))
 
-    def splits(self, x, rng):
-        """x's values split in place where that lowers the energy: each value's variables joined from singletons over the
-        couplings inside it (pfa_labels_joins); a value whose parts hold a lower energy than it does whole takes them, at
-        unused values (q >= n). Returns the values split."""
-        row = np.repeat(np.arange(self.n), np.diff(self.ptr))
-        keep = x[row] == x[self.idx]
-        from scipy.sparse import csr_matrix
-        inner = _Labels(csr_matrix((self.w[keep], (row[keep], self.idx[keep])), shape=(self.n, self.n)), self.U, self.n)
-        y = np.arange(self.n, dtype=np.int32)
-        inner.joins(y, rng)
-        whole = np.bincount(x[row[keep]], weights=self.w[keep], minlength=self.q)
-        part = y[row] == y[self.idx]
-        parts = np.bincount(x[row[part]], weights=self.w[part], minlength=self.q)
-        split = parts < whole - 1e-9 * (1.0 + np.abs(whole))
-        if not split.any():
-            return 0
-        move = split[x]
-        _, z = np.unique(y[move], return_inverse=True)
-        free = np.setdiff1d(np.arange(self.q), x[~move])
-        x[move] = free[z]
-        return int(split.sum())
-
     def split(self, x, rng, lone=False):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
         couplings between variables at the same value only: an anneal of LABEL_SPLIT_SWEEPS sweeps, then the queue; with
@@ -3464,7 +3442,6 @@ LEVEL_CYCLE = 13     # steps a variable of one cycle of coarsening and refinemen
 LEVEL_DEPTH = 6      # the longest augmenting path in exchanges; the nearest free variable is sought twice as far
 LEVEL_MEND = 3       # each level's refined state has its fragments moved (_mended), in at most this many passes; 0: not
 LEVEL_SLACK = 0.01   # the levels run with slack (_slacked) at this share of the largest count, the finest state then brought back to the counts (_balanced) and lowered by cyclic exchanges; 0: exact throughout
-LEVEL_RING = 2       # each level's mended state then descends by cyclic exchanges: 2, of runs of moves (_cycled_seq); 1, of single moves (_cycled); 0: not
 LEVEL_POOL = 128     # a cycle's coarsest is also partitioned by _bisected with this many rounds of flat starts a bisection, the lower state kept; 0: not
 LEVEL_FLOW = 2       # each level's refined state of a cycle then gets at most this many rounds of minimum-cut flows on its pairs of values (_flowed); 0: not
 LEVEL_ALPHA = 32.0   # a flow region's first scale: each side up to its value's free variables and alpha - 1 times their mean count more
@@ -3867,20 +3844,19 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
                 x = _mended(p, x, until)
             if LEVEL_FLOW and top and root is not form:
                 x = _flowed(p, x, rng, until, shares[f])
-            if LEVEL_RING and root is form:   # with slack, single moves are made already
-                x = _cycled_seq(p, x, until) if LEVEL_RING == 2 else _cycled(p, x)
+            if root is form:   # with slack, single moves are made already
+                x = _cycled_seq(p, x, until)
             return x
         x = _descend(levels, maps, x, lambda: cycle - first, refine, size)
         if len(x) != form.n:   # back to the counts, then cyclic exchanges
             x = _balanced(form, x[:form.n], until)
-            if LEVEL_RING:
-                x = _cycled_seq(form, x, until) if LEVEL_RING == 2 else _cycled(form, x)
+            x = _cycled_seq(form, x, until)
         if f:
             x = alt[1](x)
         lows[f] = min(lows[f], problem.fields_of(x)[1])
         again, best = best is not None, _kept(problem, best, x)
-        if again and LEVEL_RING:
-            best = _cycled_seq(problem, best, until) if LEVEL_RING == 2 else _cycled(problem, best)
+        if again:
+            best = _cycled_seq(problem, best, until)
     if regions:
         pace = (time.process_time() - begun, cycles * cycle)   # the cycles' CPU and steps
         best = _regioned(problem, best, budget - cycles * cycle, rng, until, pace, greedy)
@@ -4277,66 +4253,6 @@ def _ring_search(W, longest):
 
 
 RING_LONGEST = 8     # the longest cycle of values a cyclic exchange (_cycled) moves along
-
-
-def _cycled(problem, x, count=False):
-    """x lowered by cyclic exchanges: along a cycle of values a1 -> a2 -> .. -> aL -> a1 one variable leaves each value
-    for the next, so the counts hold (L = 2 is an exchange). For each ordered pair of values (a, b), the variable at a
-    whose move alone to b lowers the energy most; the most negative cycle of that q x q matrix (_ring_search) is priced
-    with the couplings among its variables and made when it lowers the energy; when it does not, the later variable of
-    each coupled pair on it is barred. Ends when no negative cycle is left. Returns the state (with count, and the
-    cycles priced)."""
-    from scipy.sparse import csr_matrix
-    n, q, T = problem.n, problem.q, problem.table
-    dense = isinstance(problem.A, np.ndarray)
-    A = problem.A if dense else csr_matrix(problem.A)
-    x = x.copy()
-    F, energy = problem.fields_of(x)
-    rows = np.arange(n)
-    barred = np.zeros(n, dtype=bool)
-    kappa2 = lambda a, b, c, d: T[b, d] - T[b, c] - T[a, d] + T[a, c]   # i: a -> b, j: c -> d
-    tried = 0
-    for tried in range(n):
-        G = F - F[rows, x][:, None]
-        G[rows, x] = np.inf
-        G[barred] = np.inf
-        W, B = np.full((q, q), np.inf), np.zeros((q, q), dtype=np.int64)
-        for a in range(q):
-            idx = np.flatnonzero(x == a)
-            if len(idx) == 0:
-                continue
-            j = G[idx].argmin(axis=0)
-            B[a], W[a] = idx[j], G[idx[j], np.arange(q)]
-        cyc = _ring_search(W, RING_LONGEST)
-        if cyc is None:
-            break
-        L = len(cyc)
-        frm = cyc
-        to = [cyc[(i + 1) % L] for i in range(L)]
-        vs = [int(B[a, b]) for a, b in zip(frm, to)]
-        de = float(sum(W[a, b] for a, b in zip(frm, to)))
-        coupled = []
-        for i in range(L):
-            for j in range(i + 1, L):
-                Aij = A[vs[i], vs[j]]
-                if Aij != 0.0:
-                    de += Aij * kappa2(frm[i], to[i], frm[j], to[j])
-                    coupled.append((i, j))
-        if de < -1e-9 * max(1.0, abs(energy)):
-            for v, a, b in zip(vs, frm, to):
-                x[v] = b
-                if dense:
-                    F += np.outer(A[:, v], T[b] - T[a])
-                else:
-                    lo, hi = A.indptr[v], A.indptr[v + 1]
-                    F[A.indices[lo:hi]] += A.data[lo:hi, None] * (T[b] - T[a])[None, :]
-            energy += de
-        else:
-            for i, j in coupled:
-                barred[vs[j] if W[frm[j], to[j]] >= W[frm[i], to[i]] else vs[i]] = True
-            if not coupled:   # priced as estimated but not below: nothing left to gain
-                break
-    return (x, tried) if count else x
 
 
 RING_STOP = 12       # a pair search (_pair_run) ends this many moves after its last best
