@@ -1348,6 +1348,25 @@ class _Move:
 
 def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None,
            piece=0):
+    """_drive_loop, its work and its end kept for the record of the entry call it runs in (_record) when it is that
+    call's own loop (not one run inside another's slice). Returns (energy, state)."""
+    st = _calls()
+    call = st[-1] if st else None
+    if call is not None:
+        call["depth"] += 1
+    try:
+        e, x, box, why = _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup, end, carry,
+                                     lanes, piece)
+    finally:
+        if call is not None:
+            call["depth"] -= 1
+    if call is not None and call["keep"] and call["depth"] == 0:
+        call["spent"] = (call["spent"] or 0) + box["spent"]
+        call["why"] = box.get("stop") or {1: "num_steps", 3: "stalled"}.get(why, "done")   # LOOP_BUDGET, LOOP_STALLED
+    return e, x
+
+
+def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup, end, carry, lanes, piece):
     """Run a class's moves under pfa_loop (loop.c) from `first`, (energy, state, work). The clock is the work the
     moves report; the run ends at `budget`, at an energy <= target, when end() returns true, or when a move with a
     known cost would not fit in what is left. No move is sliced once the budget is spent and a best is held. Before
@@ -1364,7 +1383,8 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
     only within its lane, and lane k > 0's moves have no take.
     books, a dict when given, gets "first" (work, energy), "spent", "log" ((work, energy) at each new best), "moves"
     (per move: work, slices, passed_over, takes, share, gain), "why" (LOOP_BUDGET 1, LOOP_STOP 2, LOOP_STALLED 3) and,
-    with lanes, "lanes" (per lane: opened, work, fall_at, falls, share). Returns (energy, state)."""
+    with lanes, "lanes" (per lane: opened, work, fall_at, falls, share). Returns (energy, state, box, why): box["spent"]
+    the work, box["stop"] the cause where the loop was stopped ("num_steps", "target" or "end")."""
     box = {"e": first[0], "x": first[1], "spent": first[2], "error": None, "sliced": first[1] is not None, "capped": False}
     log = []
     _lib.pfa_loop_yield(LOOP_YIELD)
@@ -1441,8 +1461,14 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
         return _L_FLAG(f)
 
     def stop(ctx):
-        return int(box["error"] is not None or box["capped"] or (target is not None and box["e"] <= target) or (end is not None and box["sliced"] and end())
-                   or any(m.cost and box["spent"] + m.cost > budget for m in moves))
+        if box["error"] is not None:
+            return 1
+        why = ("num_steps" if box["capped"] else "target" if target is not None and box["e"] <= target
+               else "end" if end is not None and box["sliced"] and end()
+               else "num_steps" if any(m.cost and box["spent"] + m.cost > budget for m in moves) else None)
+        if why is not None:
+            box["stop"] = why
+        return int(why is not None)
 
     n = len(moves)
     if lanes is not None:
@@ -1463,11 +1489,11 @@ def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=N
         keys = ("work", "slices", "passed_over", "takes", "share", "gain")
         books.update(first=(first[2], first[0]), spent=box["spent"], log=log, moves=[dict(zip(keys, out[6 * i:6 * i + 6])) for i in range(n)],
                      why=why)
-    return box["e"], box["x"]
+    return box["e"], box["x"], box, why
 
 
 def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, first):
-    """_drive with lanes: lane k's moves fill table slots [k n, (k + 1) n) when loop.c opens it; each slot records
+    """_drive_loop with lanes: lane k's moves fill table slots [k n, (k + 1) n) when loop.c opens it; each slot records
     whether its slice lowered the lane's own best. A lane is declined (no lane opens again) while a best is held and
     what is left of the budget is under the newest lane's start: the most work one of its moves made in its first slice."""
     n = len(moves)
@@ -1528,7 +1554,7 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
         books.update(first=(first[2], first[0]), spent=box["spent"], log=log, moves=mv, why=why,
                      lanes=[dict(opened=lo[1 + 4 * k], work=lo[2 + 4 * k], fall_at=lo[3 + 4 * k], falls=lo[4 + 4 * k],
                                  share=sum(mv[i]["share"] for i in range(k * n, (k + 1) * n))) for k in range(nl)])
-    return box["e"], box["x"]
+    return box["e"], box["x"], box, why
 
 
 def _whole(a, what="demands"):
@@ -1584,29 +1610,145 @@ def _one_blas_thread(d):
             _BLAS[1](_BLAS_HELD["threads"])
 
 
+_CALL = threading.local()   # this thread's entry calls under way (_clocked), the innermost last
+
+# The unit of num_steps of each entry point (the record's "unit"); the others count work (memory the kernels touch).
+_UNITS = dict(run="steps", cluster_edit="steps", sdvrp="steps", clique="steps", tour="chains", atsp="chains",
+              nwfsp="chains", sop="pulls", tsptw="pulls", gtsp="slices", irp="moves", colour="iterations",
+              cover="exchange steps",
+              **dict.fromkeys(("project", "msproject", "mmproject", "lagproject"), "schedules"),
+              **dict.fromkeys(("route", "mtvrp", "ccvrp", "evrp", "mdvrp", "hfvrp", "lrp", "pdptw", "vrpb", "carp",
+                               "top", "shop", "fjsp", "openshop"), "restarts"))
+# The routing entry points: each takes stop (_clocked) besides num_steps, seed and cpu_limit.
+_ROUTING = ("route", "mtvrp", "ccvrp", "evrp", "sdvrp", "mdvrp", "hfvrp", "lrp", "irp", "pdptw", "vrpb", "carp", "top")
+# Where an entry point can return a result that breaks a hard constraint: its test (result, books, arguments).
+_FEASIBLE = dict(maxsat=lambda r, b, a: r[0] >= 0, setpartition=lambda r, b, a: r[1] is not None,
+                 binary_program=lambda r, b, a: r[0] is not None, ttp=lambda r, b, a: b.get("violations", 0) == 0,
+                 tsptw=lambda r, b, a: _tsptw_kept(a["matrix"], a["windows"], r))
+
+
+def _tsptw_kept(matrix, windows, order):
+    """Whether the cycle `order` from city 0 meets every window of tsptw() (waiting allowed), the return included."""
+    C, W = np.asarray(matrix, dtype=np.float64), np.asarray(windows, dtype=np.float64)
+    now, cur = W[0, 0], 0
+    for v in list(order[1:]) + [0]:
+        now = max(now + C[cur, v], W[v, 0])
+        if now > W[v, 1]:
+            return False
+        cur = v
+    return True
+
+
+def _calls():
+    """This thread's entry calls under way, innermost last: each a dict of its stop, its depth of _drive calls, and
+    while books are kept for it the record's makings (_drive's work and end; _report's fields)."""
+    st = getattr(_CALL, "stack", None)
+    if st is None:
+        st = _CALL.stack = []
+    return st
+
+
+def _stop_of():
+    """The innermost entry call's stop() (a routing entry point's argument, inherited by calls inside it) or None."""
+    st = _calls()
+    return st[-1]["stop"] if st else None
+
+
+def _report(spent=None, per=None, loops=True):
+    """For the record of the entry call under way (_record), where its loop (_drive) counts another unit than num_steps:
+    the entry point's own count of its work in that unit (spent), or the loop's work per unit (per); loops False: its
+    loops are parts of a run of its own, whose ends are not the run's."""
+    st = _calls()
+    if st and st[-1]["keep"]:
+        if spent is not None:
+            st[-1]["reported"] = int(spent)
+        if per is not None:
+            st[-1]["per"] = per
+        if not loops:
+            st[-1]["why"] = None
+
+
+def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
+    """The budget and result record of an entry call (books["record"]): unit, what a unit of num_steps is (_UNITS);
+    num_steps; spent, the work counted in that unit (the entry point's own count (_report, or "spent" in the books it
+    keeps), else its loops' (_drive), over the work a unit where reported; else None); why the run ended: "target"
+    (the run's target or a bound it reached), "num_steps", "cpu_limit", "stop" (a routing entry point's stop()),
+    "stalled" (every move stalled) or "done" (the search ended on its own: searched through, or no move left); cpu,
+    the process CPU seconds of the call; cpu_limit; feasible, whether the result meets every hard constraint
+    (_FEASIBLE: where one that does not can be returned)."""
+    spent = call.get("reported", books.get("spent") if own else None)
+    if not isinstance(spent, (int, float, np.integer, np.floating)) or isinstance(spent, bool):
+        spent = call["spent"]
+    if spent is not None and call.get("per"):
+        spent = spent / call["per"]
+    why = call["why"]
+    if cpu_limit > 0 and cpu >= cpu_limit:
+        why = "cpu_limit"
+    elif call["stop"] is not None and why in (None, "end") and call["stop"]():
+        why = "stop"
+    elif why in (None, "end"):
+        why = "num_steps" if spent is not None and spent >= num_steps else "done"
+    test = _FEASIBLE.get(name)
+    return dict(unit=_UNITS.get(name, "work"), num_steps=int(num_steps), spent=None if spent is None else int(spent),
+                why=why, cpu=cpu, cpu_limit=float(cpu_limit), feasible=bool(test(out, books, a)) if test else True)
+
+
 def _clocked(f):
-    """f, an entry point with num_steps and cpu_limit, where cpu_limit > 0 given without num_steps runs num_steps
-    UNBOUNDED, and BLAS runs on one thread (_one_blas_thread)"""
+    """f, an entry point with num_steps and cpu_limit, as the library exports it: cpu_limit > 0 given without num_steps
+    runs num_steps UNBOUNDED; BLAS runs on one thread (_one_blas_thread); books, a dict when given (a keyword where f
+    takes none), gets "record", the budget and result record of the call (_record); a routing entry point (_ROUTING)
+    also takes stop, a function read where the run reads its CPU limit in Python (at slice ends), which ends the run
+    once true (sdvrp(): its kernel reads the CPU limit alone, so stop() ends only its start, tour())."""
     sig = inspect.signature(f)
+    own = "books" in sig.parameters
+    routing = f.__name__ in _ROUTING
 
     @functools.wraps(f)
     def g(*args, **kwargs):
+        books = None if own else kwargs.pop("books", None)
+        stop = kwargs.pop("stop", None) if routing else None
         a = sig.bind(*args, **kwargs).arguments
         if "num_steps" not in a and a.get("cpu_limit", 0) > 0:
             kwargs["num_steps"] = UNBOUNDED
-        if _BLAS is None:
-            return f(*args, **kwargs)
-        _one_blas_thread(1)
+        if own:
+            books = a.get("books")
+        st = _calls()
+        if stop is None and st:
+            stop = st[-1]["stop"]
+        call = dict(stop=stop, depth=0, keep=books is not None, spent=None, why=None)
+        st.append(call)
+        t = time.process_time()
         try:
-            return f(*args, **kwargs)
+            if _BLAS is None:
+                out = f(*args, **kwargs)
+            else:
+                _one_blas_thread(1)
+                try:
+                    out = f(*args, **kwargs)
+                finally:
+                    _one_blas_thread(-1)
         finally:
-            _one_blas_thread(-1)
+            st.pop()
+        if books is not None:
+            num_steps = kwargs.get("num_steps", a.get("num_steps", sig.parameters["num_steps"].default))
+            books["record"] = _record(f.__name__, call, books, own, a, num_steps, a.get("cpu_limit", 0.0),
+                                      time.process_time() - t, out)
+        return out
+    extra = ([] if own else [inspect.Parameter("books", inspect.Parameter.KEYWORD_ONLY, default=None)]) + \
+        ([inspect.Parameter("stop", inspect.Parameter.KEYWORD_ONLY, default=None)] if routing else [])
+    ps = list(sig.parameters.values())
+    tail = [q for q in ps if q.kind == inspect.Parameter.VAR_KEYWORD]
+    g.__signature__ = sig.replace(parameters=[q for q in ps if q.kind != inspect.Parameter.VAR_KEYWORD] + extra + tail)
     return g
 
 
 def _end(cpu_limit, t0):
-    """_drive's end: with cpu_limit > 0, process CPU since t0 at or past it."""
-    return lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
+    """_drive's end: with cpu_limit > 0, process CPU since t0 at or past it; or, inside a routing entry call given
+    stop (_clocked), once stop() is true."""
+    stop = _stop_of()
+    if stop is None:
+        return lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
+    return lambda: bool(stop()) or cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
 
 
 CLOCK_PIECES = 128   # under a cpu_limit of L seconds, _drive's end is read at least every L / CLOCK_PIECES nominal seconds
@@ -6910,8 +7052,10 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
         L = sum(dist(np.array([d] + r), np.array(r + [d])).sum() for d, r in routes)
         return L + F * len(routes) + O[sorted({d for d, _ in routes})].sum()
 
+    out_of_time = _end(cpu_limit, t0)   # the CPU limit, or stop()
+
     def left():
-        return spent[0] < num_steps and not (cpu_limit > 0 and time.process_time() - t0 >= cpu_limit)
+        return spent[0] < num_steps and not out_of_time()
 
     radial = 2.0 * dist(np.arange(k)[:, None], np.arange(k, n)[None, :]) * q[k:] / Q   # a customer's share of its route's ends
     big = 1e9 / max(radial.max(), O.max(), 1.0)
@@ -6950,6 +7094,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
             best, bc, broutes = S, c, r
     if broutes is None:
         raise RuntimeError("no routes within the capacities were found in num_steps restarts")
+    _report(spent[0], loops=False)
     return broutes
 
 
@@ -7159,8 +7304,10 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     best_lp = [np.inf, None]   # a state over the capacity or the supply that the linear program's quantities fit
     spent = [0]
 
+    out_of_time = _end(cpu_limit, t0)   # the CPU limit, or stop()
+
     def left():
-        return spent[0] < num_steps and not (cpu_limit > 0 and time.process_time() - t0 >= cpu_limit)
+        return spent[0] < num_steps and not out_of_time()
 
     mask, R = fresh()
     while left():
@@ -7314,7 +7461,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             if s % 500 == 499:   # the penalty steered towards half the states feasible
                 a = a * 1.2 if feas_n < 250 else a / 1.2
                 feas_n = 0
-            if cpu_limit > 0 and s % IRP_LP == 0 and time.process_time() - t0 >= cpu_limit:   # the clock read
+            if s % IRP_LP == 0 and out_of_time():   # the clock read
                 break
         alpha[0] = a
         spent[0] += s + 1
@@ -7338,6 +7485,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     plans = [p for p in (lp_plan(best[2]) if best[1] is not None else None, best_lp[1]) if p is not None]
     if not plans:
         raise RuntimeError("no plan within the capacity and the supply was found in num_steps moves")
+    _report(spent[0], loops=False)
     return min(plans, key=lambda p: p[0])[1]
 
 
@@ -7427,6 +7575,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     moves, spent, fell, rate = _route_moves(problem, min(10, num_steps - lns)), [0], [np.inf, 0, 0.0], [(0, 0.0)]
     clock = lambda: (time.process_time() - t0) / cpu_limit   # the run's share by CPU (with cpu_limit > 0)
     stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    stopped = _stop_of()   # stop() (_clocked): it ends the restarts and leaves out the LNS
     problem.cpu_end = t0 + (1 - share) * cpu_limit if cpu_limit > 0 else 0.0   # the restarts'
 
     def bound(most=np.inf):   # route minimisation's work (at most `most` restarts of it) and its unit, a restart's
@@ -7466,12 +7615,13 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     for m in moves:
         m.go = counted(m.go)
     _drive((np.inf, None, 0), moves, num_steps - lns, rng,
-           end=(lambda: clock() >= 1 - share) if cpu_limit > 0 else None)
+           end=(lambda: clock() >= 1 - share or stopped is not None and stopped()) if cpu_limit > 0 else stopped)
     if not np.isfinite(problem.plen).any():
         raise RuntimeError("no routes within the capacity and the windows were found in num_steps restarts")
     problem.cpu_end = stop
-    if lns:   # route minimisation if the whole budget would have reached it, then the LNS: the work of the restarts
-        # it replaces, at the rate of their last third (with cpu_limit, at most to its end)
+    if lns and not (stopped is not None and stopped()):
+        # route minimisation if the whole budget would have reached it, then the LNS: the work of the restarts it
+        # replaces, at the rate of their last third (with cpu_limit, at most to its end)
         if fell[1] >= 0 and (2 * fell[1] <= num_steps or cpu_limit > 0 and 2 * fell[2] <= 1):
             lns -= minimise(most=lns)
         k, w = max((x for x in rate if x[0] <= 2 * rate[-1][0] / 3), key=lambda x: x[0])
@@ -7947,6 +8097,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
             clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
             _drive((np.inf, None, 0), [_Move(problem.relink_go, take=problem.relink_take, cut=True)], 2**63, rng,
                    end=lambda: problem.restarts >= num_steps or cpu(), **clk)
+            _report(problem.restarts)
             _lib.pfa_shop_relink_flush(problem.R)
         finally:
             problem.relink_close()
@@ -8085,6 +8236,7 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
         clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
         _drive((np.inf, None, 0), [_Move(rl.relink_go, take=rl.relink_take, cut=True)], 2**63, rng,
                end=lambda: rl.restarts >= num_steps or cpu(), **clk)
+        _report(rl.restarts)
         _lib.pfa_fjsp_relink_flush(R)
         st = np.zeros(4, dtype=np.int64)
         _lib.pfa_fjsp_relink_stats(R, st)
@@ -8200,6 +8352,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
         clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
         _drive((np.inf, None, 0), [lane(0)], 2**63, np.random.default_rng(seed), target=float(tg), lanes=lambda k: [lane(k)],
                end=lambda: proven[0] or min(int(r.cost.min()) for r in rls) <= tg or sum(r.restarts for r in rls) >= num_steps or cpu(), **clk)
+        _report(sum(r.restarts for r in rls))
         st = np.zeros(4, dtype=np.int64); tot = np.zeros(4, dtype=np.int64)
         for r in rls:
             _lib.pfa_openshop_relink_flush(r.R)
@@ -8843,6 +8996,7 @@ def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0):
     first = np.empty(k, dtype=np.int32)
     _lib.pfa_cwalk_best(run, first)
     budget = min(int(num_steps) * (len(adj) // k + 1), 2**62)
+    _report(per=len(adj) // k + 1)
     try:
         _, x = _drive((int(w[first != 0].sum()), first, _lib.pfa_cwalk_counted(run)), [_cwalk_move(run)],
                       budget, None, unit=COVER_UNIT, books=books, end=_ends(until),
@@ -8899,6 +9053,8 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     g = np.random.default_rng(seed)
     kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
     run = _lib.pfa_cover_open(V, E, eu, ev, inc, w, int(target), kseed, best, low)
+    if budget is None:   # num_steps exchange steps
+        _report(per=_lib.pfa_cover_step_work(run))
     budget = min(int(num_steps) * _lib.pfa_cover_step_work(run), 2**62) if budget is None else int(budget)
 
     def kernel(counted, slice_, take, best_of):   # a resumable kernel, cut into the slices the loop gives it
@@ -8973,6 +9129,8 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     g = np.random.default_rng(seed)
     run = _lib.pfa_wcover_open(V, E, eu, ev, vw, inc, w, int(target), int(g.integers(1, 2**63)), best)
     try:
+        if budget is None:   # num_steps exchange steps
+            _report(per=_lib.pfa_wcover_step_work(run))
         budget = min(int(num_steps) * _lib.pfa_wcover_step_work(run), 2**62) if budget is None else int(budget)
         if until:   # in sixteenths of a nominal second, to its share of the time left
             lead, w0 = time.process_time() + (until - time.process_time()) / WCOVER_LEAD, _lib.pfa_wcover_counted(run)
@@ -9959,6 +10117,7 @@ class _Project:
                           target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
                           end=lambda: total() >= num_steps - 1 or 0 < end <= time.process_time(), lanes=lambda k: [lane(k)],
                           piece=_piece(PROJECT_UNIT * w.value, cpu_limit) if cpu_limit > 0 else 0)
+            _report(total() + 1)
             info = dict(schedules=total() + 1, falls=len(books["log"]),
                         lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o)) for g, o in zip(hs, owns)])
         finally:

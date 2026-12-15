@@ -3,8 +3,10 @@ was given. A run may pass num_steps only by its first state's work (a run always
 lane start past the budget fails. Then each with cpu_limit alone at a few small limits: a call takes at most SLACK
 times its limit in process CPU, its setup included, and at least FLOOR of it (num_steps left at its default is
 unbounded) unless it ends at a bound or a proof its books report; no thread but the caller's spends CPU in it (BLAS
-workers: where /proc lists threads) and the BLAS thread count is the caller's after it. No data.
-Usage: PYTHONPATH=. python tests/test_budget.py [--steps|--cpu] [names...]"""
+workers: where /proc lists threads) and the BLAS thread count is the caller's after it. Then each one's books["record"]
+at its smallest budget (its fields, unit, num_steps and why the run ended), and a routing entry point's stop() at a
+budget it would not spend: the run ends by it within STOP seconds and one more. No data.
+Usage: PYTHONPATH=. python tests/test_budget.py [--steps|--cpu|--record] [names...]"""
 import inspect
 import os
 import sys
@@ -519,8 +521,37 @@ def clocked(name):
     return out
 
 
+WHY = {"target", "num_steps", "cpu_limit", "stop", "stalled", "done"}
+UNITS = set(anneal._UNITS.values()) | {"work"}
+
+
+def recorded(name):
+    """books["record"] of a call at the case's smallest num_steps and, for a routing entry point (sdvrp() aside: its
+    kernel reads the CPU limit alone), of a call at 10^6 of them whose stop() is true after STOP seconds of CPU."""
+    f, budgets = CASES[name]
+    rows = []
+    for N, stop in ((budgets[0], None),) + (((10**6, STOP),) if name.split("-")[0] in set(anneal._ROUTING) - {"sdvrp"} else ()):
+        b, t = {}, time.process_time()
+        k = {} if stop is None else dict(stop=lambda: time.process_time() - t >= stop)
+        try:
+            f(num_steps=N, books=b, **k)
+        except RuntimeError as e:   # no answer within the budget: no record
+            if "found" not in str(e) and "within" not in str(e):
+                raise
+            continue
+        r = b["record"]
+        assert set(r) == {"unit", "num_steps", "spent", "why", "cpu", "cpu_limit", "feasible"}, (name, r)
+        assert r["unit"] in UNITS and r["num_steps"] == N and r["why"] in WHY and r["cpu_limit"] == 0.0, (name, r)
+        assert stop is None or r["why"] in ("stop", "target", "done") and r["cpu"] < STOP + 1.0, (name, r)
+        rows.append(r)
+    return rows
+
+
+STOP = 0.1   # a routing entry point's stop() is true after this many seconds of CPU
+
+
 args = sys.argv[1:]
-parts = {a for a in args if a.startswith("--")} or {"--steps", "--cpu"}
+parts = {a for a in args if a.startswith("--")} or {"--steps", "--cpu", "--record"}
 bad = []
 for name in [a for a in args if not a.startswith("--")] or CASES:
     if "--steps" in parts:
@@ -540,5 +571,8 @@ for name in [a for a in args if not a.startswith("--")] or CASES:
         if max(r for _, r, _, _ in rows) > SLACK or any(o for *_, o in rows) \
                 or (name not in BOUND and min((r for _, r, p, _ in rows if not p), default=1) < FLOOR):
             bad.append((name, "cpu", rows))
+    if "--record" in parts:
+        print(f"{name} record: " + "; ".join(f"{r['num_steps']} {r['unit']}: spent {r['spent']}, {r['why']}"
+                                             + ("" if r["feasible"] else ", infeasible") for r in recorded(name)), flush=True)
 assert not bad, bad
 print("ok")

@@ -655,8 +655,16 @@ fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In eve
 `cpu_limit` (all but the converters), it is seconds of process CPU counted from the call, setup included (0: none),
 and a `cpu_limit` > 0 given without `num_steps` is the run's length: `num_steps` is then
 `pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. numpy's OpenBLAS runs on one thread while
-such a call runs (its idle workers would spin on process CPU), the caller's thread count restored after. The other
-functions:
+such a call runs (its idle workers would spin on process CPU), the caller's thread count restored after. Every such
+function takes `books`, a dict that gets `"record"`, the same budget and result record for each: `unit` (what a unit
+of `num_steps` is: steps, chains, pulls, restarts, schedules or counted work), `num_steps`, `spent` (the work counted
+in that unit; None where only a kernel counts it), `why` the run ended (`"target"`, a target or a bound reached;
+`"num_steps"`; `"cpu_limit"`; `"stop"`; `"stalled"`; `"done"`, the search ended on its own), `cpu` (seconds of process
+CPU used), `cpu_limit` and `feasible` (whether the result meets every hard constraint: false only where a function
+returns its best infeasible result, as `maxsat()`'s cost -1). The routing functions (`route`, `mtvrp`, `ccvrp`,
+`evrp`, `sdvrp`, `mdvrp`, `hfvrp`, `lrp`, `irp`, `pdptw`, `vrpb`, `carp`, `top`) also take `stop`, a function read
+where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kernel reads the limit alone); `end` in
+`hfvrp()` and `vrpb()` is the same. The other functions:
 
 - `pfa.courses(nr_days, nr_weeks, weights, times, rooms, travel, unavailable, distributions, courses_, parent, limit,
   enrolment, *, num_steps, seed, cpu_limit, books)`: university course timetabling with time patterns (ITC2019): each

@@ -92,12 +92,12 @@ for _ in range(30):
     rows.append((cols, a, ["<=", ">="][int(r.integers(2))], float(np.round(a @ (lo[cols] + up[cols]) / 2))))
 b = {}; c, x, _ = pfa.binary_program(r.integers(-5, 10, n).astype(float), rows, bounds=(lo, up), num_steps=300_000, seed=1, books=b)
 assert b["rins"], b
-print(c, x.tolist(), b)
+b.pop("record"); print(c, x.tolist(), b)   # the record holds CPU seconds
 k = 6; A = np.round(r.uniform(0.3, 2.5, (k, 16)), 2); B = np.round(r.uniform(1, 4, k), 2)
 rows = [(np.r_[np.arange(16), 16 + q], np.r_[A[q], -1.0], "<=", float(B[q])) for q in range(k)]
 b = {}; c, x, _ = pfa.binary_program(np.r_[r.integers(-6, 3, 16), np.ones(k)].astype(float), rows, bounds=(np.zeros(16 + k), np.r_[r.integers(1, 4, 16), np.full(k, np.inf)]),
                                      continuous=np.r_[np.zeros(16, bool), np.ones(k, bool)], num_steps=300_000, seed=2, books=b)
-print(c, x.tolist(), b)
+b.pop("record"); print(c, x.tolist(), b)
 """
 root = os.path.dirname(os.path.dirname(os.path.abspath(pfa.__file__)))
 outs = {subprocess.run([sys.executable, "-c", run], env=dict(os.environ, PYTHONPATH=root, **e), cwd=root, check=True,
