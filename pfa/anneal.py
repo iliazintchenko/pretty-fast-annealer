@@ -7,6 +7,7 @@ import inspect
 import itertools
 import math
 import os
+import threading
 import time
 import types
 
@@ -1528,8 +1529,40 @@ def _check_cpu(cpu_limit):
 UNBOUNDED = 10**15   # num_steps when cpu_limit > 0 is given and num_steps is not: the clock alone ends the run
 
 
+def _blas_threads():
+    """(get, set) of the thread count of numpy's OpenBLAS, found through numpy's linear algebra module (the names of
+    its builds: scipy_openblas and openblas, 64-bit integer or not); None for another BLAS."""
+    lib = ctypes.CDLL(np.linalg._umath_linalg.__file__)
+    for name in ("scipy_openblas_%s_num_threads64_", "openblas_%s_num_threads64_", "scipy_openblas_%s_num_threads",
+                 "openblas_%s_num_threads"):
+        if hasattr(lib, name % "get"):
+            get, put = getattr(lib, name % "get"), getattr(lib, name % "set")
+            get.restype, get.argtypes, put.restype, put.argtypes = ctypes.c_int, [], None, [ctypes.c_int]
+            return get, put
+    return None
+
+
+_BLAS = _blas_threads()
+_BLAS_HELD = {"calls": 0, "threads": 1}   # entry calls running (any thread), and the count to restore when none is
+_BLAS_LOCK = threading.Lock()
+
+
+def _one_blas_thread(d):
+    """BLAS on one thread while entry calls run (d = 1 as a call enters, -1 as it leaves): a product of some size wakes
+    the BLAS worker threads, which spin on past it for process CPU the run's clock counts but its slices never planned.
+    The first call in saves the caller's count, the last out restores it."""
+    with _BLAS_LOCK:
+        if _BLAS_HELD["calls"] == 0:
+            _BLAS_HELD["threads"] = _BLAS[0]()
+            _BLAS[1](1)
+        _BLAS_HELD["calls"] += d
+        if _BLAS_HELD["calls"] == 0:
+            _BLAS[1](_BLAS_HELD["threads"])
+
+
 def _clocked(f):
-    """f, an entry point with num_steps and cpu_limit, where cpu_limit > 0 given without num_steps runs num_steps UNBOUNDED"""
+    """f, an entry point with num_steps and cpu_limit, where cpu_limit > 0 given without num_steps runs num_steps
+    UNBOUNDED, and BLAS runs on one thread (_one_blas_thread)"""
     sig = inspect.signature(f)
 
     @functools.wraps(f)
@@ -1537,7 +1570,13 @@ def _clocked(f):
         a = sig.bind(*args, **kwargs).arguments
         if "num_steps" not in a and a.get("cpu_limit", 0) > 0:
             kwargs["num_steps"] = UNBOUNDED
-        return f(*args, **kwargs)
+        if _BLAS is None:
+            return f(*args, **kwargs)
+        _one_blas_thread(1)
+        try:
+            return f(*args, **kwargs)
+        finally:
+            _one_blas_thread(-1)
     return g
 
 
@@ -1931,13 +1970,6 @@ def _sums_flips(n, stored):
     return (2 * n + 8 * n / 7) / flip, (8 * (top + 1) + 1) / flip
 
 
-def _product(a, x):
-    """a @ x for an array a (one row or more) and a vector x, in float64, on this thread: a BLAS product of some size
-    wakes the BLAS worker threads, which spin on past it for CPU the run's clock counts (process CPU) but its slices
-    never planned (under load, most of a short limit, and an end read late)."""
-    return np.einsum("...j,j->...", a, x, dtype=np.float64)
-
-
 def _spin_weight(couplings, fields):
     """A spin's weight, the energy it can move: the sum of |J| over its couplings plus |h|."""
     if isinstance(couplings, tuple):
@@ -1973,8 +2005,8 @@ class _Spins:
             row, col, data = self.couplings
             coupled = np.bincount(row, weights=data * spins[col], minlength=self.n)
         else:
-            coupled = _product(self.couplings, spins)
-        return 0.5 * (self.fields + coupled), 0.5 * _product(spins, coupled) + _product(self.fields, spins)
+            coupled = self.couplings @ spins
+        return 0.5 * (self.fields + coupled), 0.5 * spins @ coupled + self.fields @ spins
 
     def scale(self, spins):
         """The beta scale of a state: one over the mean |dE| of a flip (1 where every dE is 0)."""
@@ -2044,7 +2076,7 @@ class _Spins:
         else:
             T = np.setdiff1d(np.arange(n), S, assume_unique=True)
             sub = np.ascontiguousarray(self.couplings[np.ix_(S, S)])
-            fixed = _product(self.couplings[np.ix_(S, T)], x[T])
+            fixed = self.couplings[np.ix_(S, T)] @ x[T].astype(np.float64)
         return _Spins(_spin_form(sub, m), np.ascontiguousarray(self.fields[S] + fixed), self.lam, self.tenure / n)
 
     def reanneal(self, S, x, energy, schedule, cold, steps, rng):
@@ -2148,7 +2180,7 @@ def _region_move(problem, rng):
                 part = problem.sub(S, x)
             else:   # the fixed spins' fields from the best's: h + J x is twice phi
                 J = np.ascontiguousarray(problem.couplings[np.ix_(S, S)])
-                h = np.ascontiguousarray(2.0 * at["phi"][S] - _product(J, x[S]))
+                h = np.ascontiguousarray(2.0 * at["phi"][S] - J @ x[S])
                 part = _Spins(_spin_form(J, len(S)), h, problem.lam, problem.tenure / problem.n)
             done += len(S) ** 2 // problem.n + (len(S) if problem.sparse else 0)
             if not part.half_fields(x[S])[0].any():   # no spin of the region feels anything: no flip changes the energy

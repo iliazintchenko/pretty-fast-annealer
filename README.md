@@ -641,7 +641,9 @@ variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_
 fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In every function below that takes
 `cpu_limit` (all but the converters), it is seconds of process CPU counted from the call, setup included (0: none),
 and a `cpu_limit` > 0 given without `num_steps` is the run's length: `num_steps` is then
-`pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. The other functions:
+`pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. numpy's OpenBLAS runs on one thread while
+such a call runs (its idle workers would spin on process CPU), the caller's thread count restored after. The other
+functions:
 
 - `pfa.courses(nr_days, nr_weeks, weights, times, rooms, travel, unavailable, distributions, courses_, parent, limit,
   enrolment, *, num_steps, seed, cpu_limit, books)`: university course timetabling with time patterns (ITC2019): each

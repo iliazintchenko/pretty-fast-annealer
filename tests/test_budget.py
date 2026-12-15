@@ -2,11 +2,13 @@
 was given. A run may pass num_steps only by its first state's work (a run always has one); any step, pull, slice or
 lane start past the budget fails. Then each with cpu_limit alone at a few small limits: a call takes at most SLACK
 times its limit in process CPU, its setup included, and at least FLOOR of it (num_steps left at its default is
-unbounded) unless it ends at a bound or a proof its books report. No data.
+unbounded) unless it ends at a bound or a proof its books report; no thread but the caller's spends CPU in it (BLAS
+workers: where /proc lists threads) and the BLAS thread count is the caller's after it. No data.
 Usage: PYTHONPATH=. python tests/test_budget.py [--steps|--cpu] [names...]"""
 import inspect
 import os
 import sys
+import threading
 import time
 
 import numpy as np
@@ -480,15 +482,26 @@ PROVEN = {   # nor where the call's books show it ended at a proof: pcstp's dual
     "pcstp": lambda b: bool(b.get("da")) and b["da"][-1][1] >= b["da"][-1][2]}
 
 
+def others():
+    """CPU clock ticks of this process's threads other than this one, where /proc lists them; 0 elsewhere."""
+    own, out = str(threading.get_native_id()), 0
+    for t in os.listdir("/proc/self/task") if os.path.isdir("/proc/self/task") else ():
+        if t != own:
+            with open(f"/proc/self/task/{t}/stat") as fh:
+                out += sum(map(int, fh.read().rsplit(")", 1)[1].split()[11:13]))
+    return out
+
+
 def clocked(name):
     """The process CPU of a call with cpu_limit alone, over the limit, and whether its books report a proven end, at
-    each of LIMITS; after a first call at the case's smallest num_steps, so that imports and first-call setup are not
-    counted."""
+    each of LIMITS, and the CPU ticks of other threads in it; after a first call at the case's smallest num_steps, so
+    that imports and first-call setup are not counted."""
     f, budgets = CASES[name]
     out = []
     try:
         for L in (None,) + LIMITS:
-            t, proof[0] = time.process_time(), {}
+            t, h, proof[0] = time.process_time(), others(), {}
+            blas = anneal._BLAS and anneal._BLAS[0]()
             try:
                 f(num_steps=budgets[0]) if L is None else f(cpu_limit=L)
             except RuntimeError as e:   # no answer within the limit: its time still counts
@@ -498,8 +511,9 @@ def clocked(name):
                 if "cpu_limit" not in str(e):
                     raise
                 return None
+            assert blas == (anneal._BLAS and anneal._BLAS[0]()), (name, "BLAS threads not restored")
             if L is not None:
-                out.append((L, (time.process_time() - t) / L, name in PROVEN and PROVEN[name](proof[0])))
+                out.append((L, (time.process_time() - t) / L, name in PROVEN and PROVEN[name](proof[0]), others() - h))
     finally:
         proof[0] = None
     return out
@@ -521,8 +535,10 @@ for name in [a for a in args if not a.startswith("--")] or CASES:
         if rows is None:
             print(f"{name} cpu_limit: not taken", flush=True)
             continue
-        print(f"{name} cpu_limit: " + ", ".join(f"{L}: {r:.3f}" + (" (proven)" if p else "") for L, r, p in rows), flush=True)
-        if max(r for _, r, _ in rows) > SLACK or (name not in BOUND and min((r for _, r, p in rows if not p), default=1) < FLOOR):
+        print(f"{name} cpu_limit: " + ", ".join(f"{L}: {r:.3f}" + (" (proven)" if p else "") + (f" (others {o})" if o else "")
+                                                for L, r, p, o in rows), flush=True)
+        if max(r for _, r, _, _ in rows) > SLACK or any(o for *_, o in rows) \
+                or (name not in BOUND and min((r for _, r, p, _ in rows if not p), default=1) < FLOOR):
             bad.append((name, "cpu", rows))
 assert not bad, bad
 print("ok")
