@@ -796,12 +796,12 @@ functions:
   (Ropke-Pisinger), route elimination by ejection search (Nagata-Bräysy; both imports) and `route()`'s loop and pool;
   once the restarts stall, route minimisation (Sartori-Buriol's AGES, an import), ended by a failure far from a fit,
   and where they are too few to stall, once from their first routes (Sartori-Buriol's schedule); the last quarter of
-  the budget a late-acceptance LNS from the best (Sartori-Buriol's, an import), cutting strings once it stalls
-  (SISR's, an import), its threshold loosened while it stalls and keeps almost no worse child (own); from 150 pairs
-  half the budget, route minimisation from the first routes always, the LNS's pairs put back at feasible places only
-  and its runs, each that gains nothing, followed by Sartori-Buriol's perturbation (an import), each opened as its
-  outer loop's are by route minimisation from its start: at the next run after a call that removed a route or left at
-  most two pairs out, else at doubling intervals (own).
+  the budget a late-acceptance LNS from the best (Sartori-Buriol's, an import), its pairs put back at feasible places
+  only, cutting strings once it stalls (SISR's, an import), its threshold loosened while it stalls and keeps almost no
+  worse child (own), in runs, each that gains nothing followed by Sartori-Buriol's perturbation (an import), each
+  opened as its outer loop's are by route minimisation from its start: at the next run after a call that removed a
+  route or left at most two pairs out, else at doubling intervals (own); from 150 pairs the LNS takes half the budget
+  and route minimisation runs from the first routes always.
   `num_steps` is restarts; with `cpu_limit` the shares are also read on the process CPU, every stage ending at it.
 - `pfa.carp(edges, demands, capacity, depot, num_steps, seed, cpu_limit)`: routes as lists of (from, to) node pairs,
   the required edges in service order and direction, for `edges` (E × 3: end, end, cost) and a demand per edge (> 0:

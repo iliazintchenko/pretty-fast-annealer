@@ -7399,7 +7399,7 @@ PAIR_STRINGS = (0.3, 10)   # pdptw(): once the LNS stalls, the share of its ruin
 PAIR_WARM = (0.01, 1.5, 64)   # pdptw(): the LNS's slack: warmed after a stalled block that kept under this share of its worse children, by this factor, the block in steps
 PAIR_FIRST = 0.05       # pdptw(): route minimisation from the first routes where their restarts took at least this share of the budget
 PAIR_KICK = (970, 0.83)   # pdptw(): the LNS's runs: steps without a new best of the run that end it, the share of the pairs a perturbation moves
-PAIR_BIG = (150, 0.5, 0.0)   # pdptw(): from this many pairs the LNS's share of the budget and PAIR_FIRST's, its pairs put back at feasible places only, in runs (PAIR_KICK)
+PAIR_BIG = (150, 0.5, 0.0)   # pdptw(): from this many pairs the LNS's share of the budget and PAIR_FIRST's
 PAIR_NEAR = 2           # pdptw(): the LNS's runs open with route minimisation, every run after one that removed a route or left at most this many pairs, else at twice the last interval
 PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: its earliest start where the restarts idle and its most share in restarts (each), its work per restart's, ejection steps without progress, share of pairs moved per step, an attempt's most share of its work since its stack last fell, while above a third
 
@@ -7428,20 +7428,20 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     has failed in a row or its work is spent. The restarts stop a share of the budget early (PAIR_LNS; route
     minimisation is timed on the whole, and runs at their end where the whole would have reached it); the work they
     would have done, at the rate of their last third, goes to an LNS from the best (Sartori-Buriol's, an import):
-    related or drawn pairs out and put back by regret-k within the routes, a child within the capacity and windows
-    kept if no worse than the current cost a fixed number of steps ago (late acceptance) plus a slack or below the
-    run's best, else the search goes back to that best; the slack warms while the LNS is stalled and keeps almost no
-    worse child, and cools otherwise (PAIR_WARM); once the run's best stalls, a share of its ruins cut strings from
-    neighbouring routes (Christiaens-Vanden Berghe's SISR, pair-closed, an import; PAIR_STRINGS). From PAIR_BIG
-    pairs the LNS takes a larger share of the budget, route minimisation always runs once from the first routes, the
-    pairs go back at feasible places only (each walk stops at the first window or load violated; a child is dropped
-    once a pair has none), and the LNS runs in runs, each ended by a number of steps without a new best of its own;
-    after one that did not lower the LNS's best, most pairs are each moved to the least feasible place in the first
-    route, from a drawn one, that has one, from the LNS's best or the run's, and the next run starts there
-    (Sartori-Buriol's perturbation and outer loop, an import; PAIR_KICK); a run opens, as that outer loop's iterations
-    do, with route minimisation from its start (a drawn route emptied by ejection search, again after each success,
-    ended by the first failure; an import), the next run too after a call that removed a route or left at most
-    PAIR_NEAR pairs out, else at twice the last interval in runs (own). num_steps is the budget in restarts.
+    related or drawn pairs out and put back by regret-k within the routes at feasible places only (each walk stops at
+    the first window or load violated; a child is dropped once a pair has none), a child kept if no worse than the
+    current cost a fixed number of steps ago (late acceptance) plus a slack or below the run's best, else the search
+    goes back to that best; the slack warms while the LNS is stalled and keeps almost no worse child, and cools
+    otherwise (PAIR_WARM); once the run's best stalls, a share of its ruins cut strings from neighbouring routes
+    (Christiaens-Vanden Berghe's SISR, pair-closed, an import; PAIR_STRINGS). The LNS runs in runs, each ended by a
+    number of steps without a new best of its own; after one that did not lower the LNS's best, most pairs are each
+    moved to the least feasible place in the first route, from a drawn one, that has one, from the LNS's best or the
+    run's, and the next run starts there (Sartori-Buriol's perturbation and outer loop, an import; PAIR_KICK); a run
+    opens, as that outer loop's iterations do, with route minimisation from its start (a drawn route emptied by
+    ejection search, again after each success, ended by the first failure; an import), the next run too after a call
+    that removed a route or left at most PAIR_NEAR pairs out, else at twice the last interval in runs (own). From
+    PAIR_BIG pairs the LNS takes a larger share of the budget and route minimisation always runs once from the first
+    routes. num_steps is the budget in restarts.
     cpu_limit > 0: the run also ends after that many seconds of process CPU, its shares read on that clock too (the
     restarts end at 1 less the LNS's share of it, route minimisation's work at most that of its share of the seconds
     at the run's rate so far), each stage reading the deadline inside.
@@ -7466,8 +7466,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
         raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
     problem = _Pairs(points, demands, int(capacity), pairs, windows)
     rng = np.random.default_rng(seed)
-    big = len(pairs) >= PAIR_BIG[0]
-    share, early = (PAIR_BIG[1], PAIR_BIG[2]) if big else (PAIR_LNS[0], PAIR_FIRST)   # the LNS's share, PAIR_FIRST
+    share, early = (PAIR_BIG[1], PAIR_BIG[2]) if len(pairs) >= PAIR_BIG[0] else (PAIR_LNS[0], PAIR_FIRST)   # the LNS's share, PAIR_FIRST
     lns = int(round(share * num_steps))   # the restarts given to the LNS at the end
     moves, spent, fell, rate = _route_moves(problem, min(10, num_steps - lns)), [0], [np.inf, 0, 0.0], [(0, 0.0)]
     clock = lambda: (time.process_time() - t0) / cpu_limit   # the run's share by CPU (with cpu_limit > 0)
@@ -7521,7 +7520,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
             lns -= minimise(most=lns)
         k, w = max((x for x in rate if x[0] <= 2 * rate[-1][0] / 3), key=lambda x: x[0])
         if lns > 0:
-            problem.lns(min(lns * (rate[-1][1] - w) / max(rate[-1][0] - k, 1), 2.0 ** 62), rng.spawn(1)[0], big,
+            problem.lns(min(lns * (rate[-1][1] - w) / max(rate[-1][0] - k, 1), 2.0 ** 62), rng.spawn(1)[0],
                         PAIR_AGES[5] * bound()[0])
     return problem.best_routes()
 
@@ -7540,7 +7539,7 @@ class _Pairs(_Routes):
         self.fixed = float(2 * (nc + 1) * self.D.max() + 1.0)
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, self.par[2], ROUTE_DIVERSE, PAIR_SREX, 0, PAIR_RUIN[0], PAIR_RUIN[1],
                              PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max(), PAIR_REGRET, PAIR_EJECT[0], PAIR_EJECT[1],
-                             0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5], PAIR_LNS[1], PAIR_LNS[2], *PAIR_STRINGS, *PAIR_WARM, 0, 0, 0, 0, 0, 0], dtype=np.float64)
+                             0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5], PAIR_LNS[1], PAIR_LNS[2], *PAIR_STRINGS, *PAIR_WARM, 0, 0, 0, 0, 0], dtype=np.float64)
         self.st = np.append(self.st, 0.0)   # the work: places priced, customers summarised
 
     def minimise(self, work, rng, persist=False):
@@ -7549,12 +7548,12 @@ class _Pairs(_Routes):
         self.par[15], self.par[26] = work, float(persist)
         self.loop(0, rng, elim=2)
 
-    def lns(self, work, rng, runs=False, far=0.0):
-        """late-acceptance LNS from the pool's best within `work`, its best offered to the pool; runs: its pairs put back
-        at feasible places only, in perturbed runs (PAIR_KICK) opened by route minimisation (PAIR_NEAR), its attempt
+    def lns(self, work, rng, far=0.0):
+        """late-acceptance LNS from the pool's best within `work`, its best offered to the pool: its pairs put back at
+        feasible places only, in perturbed runs (PAIR_KICK) opened by route minimisation (PAIR_NEAR), its attempt
         ended once it has spent `far` since its stack last fell while above a third"""
         self.par[15] = work
-        self.par[27:32] = (*PAIR_KICK, 1.0, PAIR_NEAR, far) if runs else (0.0, 0.0, 0.0, 0.0, 0.0)
+        self.par[27:31] = (*PAIR_KICK, PAIR_NEAR, far)
         self.loop(0, rng, elim=3)
 
     def loop(self, restarts, rng, elim=False):
