@@ -220,8 +220,8 @@ def run_profile(states_per_walk, energies, budget=60):
 def start_problem(kind, seed):
     """(couplings, fields, counts, table): spins when counts is None"""
     rng = np.random.default_rng(seed)
-    if kind == "spin_dense":       # 200 spins, half the pairs coupled by -1, 0 or +1: the array kernel
-        n = 200
+    if kind == "spin_dense":       # 600 spins, half the pairs coupled by -1, 0 or +1: the array kernel (at 200 a run
+        n = 600                    # at the floor, 16 steps a spin, reaches a 256-step run's state too often to tell)
         return sym_dense(rng, n, 0.5, -1, 1), rng.integers(-1, 2, n).astype(np.float64), None, None
     if kind == "spin_sparse":      # 2,000 spins, about 3,000 edges of weight +-1: the sparse kernel
         n = 2000
@@ -389,7 +389,7 @@ assert got == [L * L, None], got
 print(f"presolve: kept {got[0]} of {L * L + LEAVES} spins, then none to eliminate in the kept spins: ok", flush=True)
 
 # ---- start states: run(start=...) reproduces, reaches the search, rejects bad starts, and passes through _presolve
-print("kernels: spin_dense", "sparse" if isinstance(anneal._spin_form(start_problem("spin_dense", 1)[0], 200), tuple) else "array",
+print("kernels: spin_dense", "sparse" if isinstance(anneal._spin_form(start_problem("spin_dense", 1)[0], 600), tuple) else "array",
       "; spin_sparse", "sparse" if isinstance(anneal._spin_form(start_problem("spin_sparse", 1)[0], 2000), tuple) else "array", flush=True)
 KINDS = ("spin_dense", "spin_sparse", "swap_dense", "swap_sparse")
 # the same problem, seed and start give the same state
@@ -416,7 +416,7 @@ for kind in KINDS:
 # a bad start raises ValueError
 P2 = start_problem("spin_dense", 1)
 P4 = start_problem("swap_dense", 1)
-bad = [("a wrong length", P2, np.ones(199)), ("a spin not +-1", P2, np.r_[np.ones(199), 0.0]),
+bad = [("a wrong length", P2, np.ones(599)), ("a spin not +-1", P2, np.r_[np.ones(599), 0.0]),
        ("a value out of range", P4, np.r_[np.repeat(np.arange(4), 30)[:-1], 4]),
        ("a value not an integer", P4, np.r_[np.repeat(np.arange(4), 30)[:-1], 2.5]),
        ("a count that does not match", P4, np.r_[np.repeat(np.arange(4), 30)[:-1], 0])]
@@ -470,6 +470,34 @@ for name in ("partition", "counts_cut", "categorical"):
         terms.update({"counts held": held, "not above the scan's lowest": scan_low is not None and e <= scan_low + 1e-6 * (1 + abs(scan_low))})
         text += f"; counts held {held}; energy {e} against the scan's lowest {scan_low}"
     check(f"fit {name}", terms, text)
+
+# ---- the thin scan beside other moves (SCAN_THIN): spins under its gate scan at FIT_W sweeps a slice; at the gate and
+# above, and with SCAN_THIN 0, the scan's walks are at W and the run is SCAN_THIN 0's
+def spin_walks(A, N, seed):
+    swept, orig = [], anneal._Spins.walk
+
+    def walk(self, x, rng, sweeps=anneal.W, counted=False):
+        swept.append(sweeps)
+        return orig(self, x, rng, sweeps, counted)
+    anneal._Spins.walk = walk
+    try:
+        return budget_solve("spin", A, None, N, seed), swept
+    finally:
+        anneal._Spins.walk = orig
+_, J, _, _, seed = P["spin_dense"]
+n = J.shape[0]
+for per in (96, anneal.SCAN_THIN * anneal.K * anneal.W):
+    x_on, sw_on = spin_walks(J, per * n, seed)
+    shipped, anneal.SCAN_THIN = anneal.SCAN_THIN, 0
+    x_off, sw_off = spin_walks(J, per * n, seed)
+    anneal.SCAN_THIN = shipped
+    under = per < anneal.SCAN_THIN * anneal.K * anneal.W
+    terms = {"walks at W with SCAN_THIN 0": set(sw_off) == {anneal.W}}
+    if under:
+        terms["the scan at FIT_W"] = anneal.FIT_W in sw_on
+    else:
+        terms.update({"no walk at FIT_W": anneal.FIT_W not in sw_on, "equal to SCAN_THIN 0": np.array_equal(x_on, x_off)})
+    check(f"thin spin_dense {per} a spin", terms, f"walks' sweeps on {sorted(set(sw_on))}, off {sorted(set(sw_off))}")
 
 # ---- the cold tail (RUN_TAIL), read on the unfitted run: when it fires, what it does, and RUN_TAIL 0's result where it does not
 anneal.RUN_FIT = 0

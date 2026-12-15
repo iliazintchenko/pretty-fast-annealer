@@ -113,6 +113,9 @@ which no tail fires is the same either way.
 **The fitted scan** (`RUN_FIT`, on by default). On counts and categorical problems whose budget is under `FIT_UNDER`
 doublings of the scan, `run()` scans at `FIT_W` sweeps a slice with no cold tail, then gives what is left to restarts.
 Spins, and budgets at or above the gate, run as without it. `pfa.anneal.RUN_FIT = 0` turns it off, bit for bit.
+On spins not solved by levels, a budget under `SCAN_THIN` doublings also scans at `FIT_W` sweeps a slice beside the
+cold move: whole doublings of `W` sweeps would spend half of it on a scan the cold move leaves behind. `SCAN_THIN = 0`
+turns that off.
 
 **Levels** (`RUN_LEVELS`, on by default for cut tables: a constant times one minus the identity). `run()` pairs
 strongly coupled variables level by level (with more than two parts and `LEVEL_GREEDY` or more variables a part, by a

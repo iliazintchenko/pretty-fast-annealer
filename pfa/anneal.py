@@ -1155,6 +1155,8 @@ SWAP_PERIOD = 1500  # in a period of this many steps
 SWAP_WALK = 25    # the steps a variable after which the exchanges' cold move restarts from a random state
 RUN_FIT = 1       # 1: a budget under FIT_UNDER doublings of the scan runs a scan of FIT_W sweeps a slice, then restarts (_solve); 0: off
 FIT_W = 2         # sweeps per slice of the fitted scan
+SCAN_THIN = 8     # run() on spins, not by levels: a budget under this many doublings of the scan scans at FIT_W sweeps
+                  # a slice beside the cold move (its restarts at the W-sweep scan's length); 0: never
 FIT_UNDER = 16    # RUN_FIT's gate: a budget under FIT_UNDER * K * W steps per variable
 TAIL_HEAT_SEEN = [None]   # c at the last doubling that fit in the latest scan, for tests
 
@@ -1844,7 +1846,7 @@ def _pool_step(problem, restarts):
     return go
 
 
-def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None):
+def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, thin_under=0):
     """run()'s search on a problem object (_Spins, _Cats, _Swap), driven by _drive. The scan runs from a random
     state (or `start`) one doubling of beta per slice; then come restarts of the scan's length, each melted from the
     best state and annealed on the scan's schedule, its lowest states folded into the best and the variables that
@@ -1855,9 +1857,13 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None):
     With RUN_FIT and no `more`, a budget under FIT_UNDER * K * W steps a variable runs the scan
     at FIT_W sweeps a slice with no cold tail, its length scaled by W / FIT_W; the restarts then split what is left of
     the budget, each from the best state at the grid's first edge (no melt slice), with slices where the scan saw the
-    weight freeze, and the re-anneals take only what is left after their restart. end(), when given, ends the run once
-    true, read after each restart (_drive's end, in pieces of a sixteenth of a nominal slice). Returns the best state as
-    the kernels hold it."""
+    weight freeze, and the re-anneals take only what is left after their restart. Beside other moves (`more`), a budget
+    under `thin_under` doublings of the scan scans at FIT_W sweeps a slice too (its restarts at the W-sweep scan's
+    length): whole doublings of W sweeps would spend most of such a budget on a scan the other moves leave behind
+    (beside spins' cold move, three doublings are half of a budget of 100 steps a spin; run() on spins passes
+    SCAN_THIN, the levels' coarsest, a share of the budget on few spins, passes none). end(), when given, ends the run
+    once true, read after each restart (_drive's end, in pieces of a sixteenth of a nominal slice). Returns the best
+    state as the kernels hold it."""
     counted = {"counted": True} if isinstance(problem, _Spins) else {}   # spin walks' steps stop at the run's end
     walk_from = lambda x: problem.walk(x, rng, **counted)
     x0 = problem.start(rng)
@@ -1866,7 +1872,8 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None):
         x0 = start
     spent = [0]   # the run's work so far (scan and restarts), against which a restart's fit is read
     fit = bool(RUN_FIT) and more is None and budget < FIT_UNDER * K * W * problem.n
-    scan_from = (lambda x: problem.walk(x, rng, FIT_W, **counted)) if fit else walk_from
+    thin = fit or more is not None and budget < thin_under * K * W * problem.n
+    scan_from = (lambda x: problem.walk(x, rng, FIT_W, **counted)) if thin else walk_from
     scan = _profile(scan_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None and not fit)   # no tail beside a cold move
     after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
 
@@ -1901,7 +1908,7 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None):
                     if e < energy:
                         energy, x = e, xb
                     break
-                if fit:   # the length of the W-sweep scan
+                if thin:   # the length of the W-sweep scan
                     L = L * W // FIT_W
                 schedule = lambda slices: _schedule(betas, mob, slices)
                 grid = schedule(max(1, L // (W * problem.n) - 1))
@@ -2242,7 +2249,7 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
         return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed), until))
     moves = lambda p, r: [_cold_move(p, r), _region_move(p, r)]
     return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=moves, partial=PARTIAL if problem.sparse else (),
-                                 start=None if start is None else start.astype(np.float32), end=_ends(until)))
+                                 start=None if start is None else start.astype(np.float32), end=_ends(until), thin_under=SCAN_THIN))
 
 
 SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin solves by levels (_spin_levels); 0: off
