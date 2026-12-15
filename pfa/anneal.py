@@ -11856,7 +11856,10 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     (HP_SLACK, at least the heaviest vertex); the finest state is brought under the bound by the cheapest moves out
     of each overloaded block (a moved vertex's neighbours re-priced), then quenched. After each level (HP_FLOW) every
     pair of blocks sharing cut nets takes the most balanced minimum cut on a region around them (at k <= 8 a net of two
-    or three pins is an arc pair or a triangle on its ends in the network, not Lawler's two nodes). A cycle that lowers
+    or three pins is an arc pair or a triangle on its ends in the network, not Lawler's two nodes), the region
+    shrinking (alpha halves) while none fits; when that keeps no split, the first region is pierced (HyperFlowCutter's
+    piercing: nodes of the side that stays too heavy made terminals up to the excess, its own block's farthest from the
+    cut first, the flow augmented on) until a cut fits or the flow reaches the current cut. A cycle that lowers
     the walk's best is followed by a V-cycle from it (clusters within its blocks, the coarsest annealed from beta HP_KICK), any
     other by a fresh cycle; a lane's second move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); fresh
     walks open as lanes of the loop. Connected components (vertices joined by nets) of at most the mean room a block has

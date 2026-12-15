@@ -54,7 +54,7 @@ typedef struct {
     long work;
     double b0, b1, kick, islack;
     int sweeps, isweeps, tries, t, idle, rb, pair, cmin, rate, flow, rounds, pool;
-    double alpha; long avgw; WFlow F;
+    double alpha; long avgw; WFlow F, P;   // P: the pierced network (pierce)
     long flows, flow_falls;
     int nlevel, nidle, pen; double cap;
     int *best; long bc;
@@ -71,6 +71,7 @@ typedef struct {
     double fpin;   // the last flow pair's time per pin of its hypergraph
     int direct;    // the flow networks make a net of at most this many pins a graph on its ends, not Lawler's two
                    // nodes: 3 at k <= HP_G23K (arc weights doubled), 2 in pfa_hp_flows, else 0
+    int pierce;    // a flow pair whose alpha steps keep no split pierces its first region (0: pfa_hp_flows)
     double tf, t0;   // the last fresh cycle's time, the first cycle's start
     long end; int capped;   // the count a slice or fold may reach (LONG_MAX: none), a step refused there (hp_fits)
 } Hyp;
@@ -94,6 +95,7 @@ typedef struct {
 #define HP_BEAMM 3.0     // this many times theirs (see beam)
 #define HP_LAG 0.05      // a level's lag behind its share of the time (in shares) before its local searches shorten
 #define HP_PROF 1000     // the n-level's unit profiles leave out nets of more pins (read at each read of a gain)
+#define HP_PIERCES 64    // a flow pair's piercing rounds at most (see pierce)
 
 // past the deadline or the run's end (capped): the searches stop where they are
 static int hp_late(Hyp *H) {
@@ -1288,26 +1290,130 @@ static int hp_ends(const HG *g, const St *s, int e, int a, int b, const int *rid
     return ne;
 }
 
+// the piercing order of the side of block own: own's region nodes farthest from the cut first, then the other block's
+// nearest first (into o, R of them; bk md + 2 counters, md the largest distance)
+static void pierce_order(const St *s, const int *list, const int *dist, int R, int md, int own, int *o, int *bk) {
+    int no = 0;
+    for (int mine = 1; mine >= 0; mine--) {
+        int c = 0;
+        for (int d = 0; d <= md + 1; d++) bk[d] = 0;
+        for (int i = 0; i < R; i++) if ((s->part[list[i]] == own) == mine) { bk[(mine ? md - dist[i] : dist[i]) + 1]++; c++; }
+        for (int d = 0; d <= md; d++) bk[d + 1] += bk[d];
+        for (int i = 0; i < R; i++) if ((s->part[list[i]] == own) == mine) o[no + bk[mine ? md - dist[i] : dist[i]]++] = i;
+        no += c;
+    }
+}
+
+// the residual network of a minimum cut of a's and b's region (F: N nodes, the region's R nodes first) copied into
+// H->P with an arc from the source to each region node and one from each to the sink, of capacity 0 (the terminal arcs
+// piercing opens). Returns 0 when refused at the run's end.
+static int pierce_copy(Hyp *H, const WFlow *F, int N, int src, int snk, int R) {
+    int M0 = F->aoff[N], Mp = M0 + 4 * R;
+    if (!hp_take(H, 3L * Mp * MEM_SEQ)) return 0;
+    WFlow *P = &H->P;
+    wflow_room(P, N, Mp);
+    P->end = F->end;
+    int *om = malloc(sizeof(int) * (M0 + 1));   // each arc's place in P
+    P->aoff[0] = 0;
+    for (int x = 0; x < N; x++)
+        P->aoff[x + 1] = P->aoff[x] + (F->aoff[x + 1] - F->aoff[x]) + (x < R ? 2 : 0) + (x == src || x == snk ? R : 0);
+    for (int x = 0; x < N; x++) for (int ar = F->aoff[x]; ar < F->aoff[x + 1]; ar++) om[ar] = P->aoff[x] + ar - F->aoff[x];
+    for (int ar = 0; ar < M0; ar++) { P->ato[om[ar]] = F->ato[ar]; P->cap[om[ar]] = F->cap[ar]; P->rev[om[ar]] = om[F->rev[ar]]; }
+    free(om);
+    int es = P->aoff[src + 1] - R, et = P->aoff[snk + 1] - R;
+    for (int x = 0; x < R; x++) {   // x's terminal arcs (its last two): to the source (the reverse of src -> x), to the sink
+        int xs = P->aoff[x + 1] - 2, sx = es + x, tx = et + x;
+        P->ato[xs] = src; P->cap[xs] = 0; P->rev[xs] = sx; P->ato[sx] = x; P->cap[sx] = 0; P->rev[sx] = xs;
+        P->ato[xs + 1] = snk; P->cap[xs + 1] = 0; P->rev[xs + 1] = tx; P->ato[tx] = x; P->cap[tx] = 0; P->rev[tx] = xs + 1;
+    }
+    return 1;
+}
+
+// FlowCutter's piercing (HyperFlowCutter's, an import) of the network pierce_copy left in H->P, whose minimum cuts do
+// not fit (c0: the current split's cut in it; list, dist: the region's vertices and their distances from the cut).
+// While b stays too heavy with every region node that does not reach the sink in a, nodes that reach it become sources
+// (their arc without limit) up to the excess's weight, a's farthest from the cut first, then b's nearest; while a stays
+// too heavy with only the nodes the source reaches, the mirror; then the flow is augmented on from the residual graph
+// and its most balanced minimum cut tried (mbc). It ends at a fit, when the flow reaches c0 (no lower cut is left), when
+// no node is left to pierce or after HP_PIERCES rounds. Returns 1 at a fit, P->lev[0 .. R) set as mbc sets it.
+static int pierce(Hyp *H, int N, int src, int snk, int R, const int *list, const int *dist, St *s, int a, int b, int64_t c0) {
+    HG *g = s->g;
+    WFlow *P = &H->P;
+    const int64_t INF = INT64_MAX / 4;
+    int md = 0;
+    for (int i = 0; i < R; i++) if (dist[i] > md) md = dist[i];
+    int *os = malloc(sizeof(int) * (2 * R + 1)), *ot = os + R, *bk = malloc(sizeof(int) * (md + 2)), *tt = malloc(sizeof(int) * N);
+    char *pd = calloc(R + 1, 1);   // pierced
+    pierce_order(s, list, dist, R, md, a, os, bk);
+    pierce_order(s, list, dist, R, md, b, ot, bk);
+    long wa0 = s->bw[a], wb0 = s->bw[b];   // the rest of a and of b, out of the region
+    for (int i = 0; i < R; i++) { long w = g->vw[list[i]]; if (s->part[list[i]] == a) wa0 -= w; else wb0 -= w; }
+    long ba = hp_lim(s, a), bb = hp_lim(s, b);
+    int ps = 0, pt = 0, fit = 0;
+    P->tend = (H->end > H->work ? (uint64_t)(H->end - H->work) / MEM_LINE : 0) + 1;
+    H->work += (long)wflow_cut(P, N, src, snk) * MEM_LINE;   // a maximum flow already: the nodes the source reaches
+    for (int round = 0; round < HP_PIERCES && P->cut && !(P->tstop && !hp_fits(H, MEM_LINE)) && !hp_late_now(H); round++) {
+        if (!hp_take(H, 2L * P->aoff[N] * MEM_LINE)) break;   // the nodes that reach the sink (tt), the sides' weights
+        for (int x = 0; x < N; x++) tt[x] = 0;
+        int qh = 0, qt = 0; P->qu[qt++] = snk; tt[snk] = 1;
+        while (qh < qt) {
+            int y = P->qu[qh++];
+            for (int ar = P->aoff[y]; ar < P->aoff[y + 1]; ar++) { int x = P->ato[ar]; if (!tt[x] && P->cap[P->rev[ar]] > 0) { tt[x] = 1; P->qu[qt++] = x; } }
+        }
+        long wt = 0, ws = 0;
+        for (int i = 0; i < R; i++) { if (tt[i]) wt += g->vw[list[i]]; if (P->lev[i] == 1) ws += g->vw[list[i]]; }
+        int side; long ex;
+        if (wb0 + wt > bb) { side = 0; ex = wb0 + wt - bb; }
+        else if (wa0 + ws > ba) { side = 1; ex = wa0 + ws - ba; }
+        else break;
+        long got = 0;
+        int *o = side ? ot : os, *pp = side ? &pt : &ps;
+        while (*pp < R && got < ex) {
+            int i = o[(*pp)++];
+            if (pd[i] || (side ? P->lev[i] != 1 : !tt[i])) continue;   // not on the side that stays too heavy
+            pd[i] = 1; got += g->vw[list[i]];
+            int sl = P->aoff[i + 1] - 2;   // i's terminal arcs
+            if (side) P->cap[sl + 1] = INF; else P->cap[P->rev[sl]] = INF;
+        }
+        if (!got) break;
+        P->tend = (H->end > H->work ? (uint64_t)(H->end - H->work) / MEM_LINE : 0) + 1;
+        H->work += (long)wflow_cut(P, N, src, snk) * MEM_LINE;
+        if ((P->tstop && !hp_fits(H, MEM_LINE)) || !P->cut) break;
+        int64_t fl = 0;
+        for (int ar = P->aoff[src]; ar < P->aoff[src + 1]; ar++) fl += P->cap[P->rev[ar]];
+        if (fl >= c0) break;
+        if (mbc(H, P, N, snk, R, list, s, a, b)) { fit = 1; break; }
+    }
+    free(os); free(bk); free(tt); free(pd);
+    return fit;
+}
+
 // flow_pair's scratch: each vertex's region node (-1: none), each net's node (-1: not read yet), the queue, the region;
 // the side each net was last read on (vst: the last side's stamp); the i-th net read: its region nodes in pin order at
-// rp[ro[i]] .. rp[ro[i + 1]] when kept as two nodes, its ends at the source (hf 1) and the sink (hf 2)
-typedef struct { int *rid, *nid, *q, *list, *vis, vst, *rp, *ro; char *hf; } FB;
+// rp[ro[i]] .. rp[ro[i + 1]] when kept as two nodes, its ends at the source (hf 1) and the sink (hf 2); each region
+// node's breadth-first distance from the pair's cut nets (dist)
+typedef struct { int *rid, *nid, *q, *list, *vis, vst, *rp, *ro; char *hf; int *dist; } FB;
 
-// flow refinement of one pair of blocks (a, b) whose nets cut: a region of a's and b's vertices grown by breadth-first
-// search from the pair's cut nets, each side at most what the other block may take under (1 + alpha eps) ceil(W / k)
-// (each net read once a side: a pin left out stays out, the side only growing); the rest of a is the source, the rest
-// of b the sink. The nets with pins in the region are Lawler's two nodes and an arc of the net's weight (a net touching
+// a region's network kept for piercing (in H->P): its region nodes (R, 0 none), nodes (the source and the sink last),
+// the current split's cut in it, the region's vertices and their distances from the cut
+typedef struct { int R, N; int64_t c0; int *list, *dist; } PSnap;
+
+// the alpha steps of flow refinement of one pair of blocks (a, b) whose nets cut: a region of a's and b's vertices
+// grown by breadth-first search from the pair's cut nets, each side at most what the other block may take under
+// (1 + alpha eps) ceil(W / k) (each net read once a side: a pin left out stays out, the side only growing); the rest of
+// a is the source, the rest of b the sink. The nets with pins in the region are Lawler's two nodes and an arc of the net's weight (a net touching
 // both the rest of a and the rest of b is cut whatever the region does, and left out), the region's pins joined to them
 // both ways without limit; a net of at most H->direct pins is a graph on its ends (each pin in the region, else the
 // source for a pin in a, the sink for one in b, none for one in another block): an arc pair of its weight between two
 // ends, a triangle of half its weight on each arc pair between three (every split of three ends cuts two of them), so
 // the same cuts at the same weights without the net's two nodes; with triangles every arc weight is doubled so that
 // halves stay whole. A minimum cut (wcover.c's Dinic, given up at the deadline, and before a traversal past the run's
-// end) splits the
-// region, the most balanced one under the bounds (mbc); alpha halves while none fits. The split is kept when it lowers
-// the cost, or keeps it and lightens the heavier block. With per-block bounds (s->lim) each side's room grows past its
-// bound by as much as under lmax. Returns 1 when it lowered the cost.
-static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *B) {
+// end) splits the region, the most balanced one under the bounds (mbc); alpha halves while none fits (with H->pierce
+// the first region's network is kept in ps when none of its minimum cuts fits and they lie below the current split's
+// cut, see flow_pair). The split is kept when it lowers the cost, or keeps it and lightens the heavier block. With
+// per-block bounds (s->lim) each side's room grows past its bound by as much as under lmax. Returns 1 when it lowered
+// the cost, 0 when it kept a split of the same cost, -1 when it kept none.
+static int flow_halves(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *B, PSnap *ps) {
     HG *g = s->g;
     int *rid = B->rid, *nid = B->nid, *q = B->q, *list = B->list, *vis = B->vis, *rp = B->rp, *ro = B->ro;
     char *hf = B->hf;
@@ -1328,7 +1434,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
                 for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                     int v = g->pins[p];
                     if (s->part[v] != blk || rid[v] >= 0 || got[sd] + g->vw[v] > cap[sd]) continue;
-                    rid[v] = R; list[R++] = v; got[sd] += g->vw[v]; q[qt++] = v;
+                    B->dist[R] = 0; rid[v] = R; list[R++] = v; got[sd] += g->vw[v]; q[qt++] = v;
                 }
             }
             while (qh < qt) {
@@ -1342,7 +1448,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
                     for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                         int u = g->pins[p];
                         if (s->part[u] != blk || rid[u] >= 0 || got[sd] + g->vw[u] > cap[sd]) continue;
-                        rid[u] = R; list[R++] = u; got[sd] += g->vw[u]; q[qt++] = u;
+                        B->dist[R] = B->dist[rid[v]] + 1; rid[u] = R; list[R++] = u; got[sd] += g->vw[u]; q[qt++] = u;
                     }
                 }
                 if (H->capped) break;
@@ -1351,11 +1457,12 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
         }
         if (H->capped) {   // past the run's end: the region dropped
             for (int i = 0; i < R; i++) rid[list[i]] = -1;
-            return 0;
+            return -1;
         }
-        if (R == 0) return 0;
+        if (R == 0) return -1;
         // the network: region vertices 0 .. R - 1, two nodes per net kept, then the source and the sink
         int N = R, M = 0, *nets = q, nn = 0, np = 0;   // q holds the nets now
+        int64_t c0 = 0;   // the current split's cut in the network
         ro[0] = 0;
         for (int i = 0; i < R; i++) {
             int v = list[i];
@@ -1363,10 +1470,10 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
                 int e = g->vnets[j];
                 if (nid[e] != -1) continue;
                 if (!hp_take(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_LINE)) break;
-                int hs = 0, ht = 0, in = 0, p0 = np;
+                int hs = 0, ht = 0, in = 0, p0 = np, ra = 0, rb = 0;   // ra, rb: pins of a, of b in the region
                 for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                     int u = g->pins[p];
-                    if (rid[u] >= 0) { in++; rp[np++] = rid[u]; }
+                    if (rid[u] >= 0) { in++; rp[np++] = rid[u]; if (s->part[u] == a) ra = 1; else rb = 1; }
                     else if (s->part[u] == a) hs = 1;
                     else if (s->part[u] == b) ht = 1;
                 }
@@ -1375,6 +1482,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
                 if ((hs && ht) || (in == 1 && !hs && !ht)) nid[e] = -2;
                 else if (g->eptr[e + 1] - g->eptr[e] <= dir) { nid[e] = -3; M += g->eptr[e + 1] - g->eptr[e] == 2 ? 2 : 6; }
                 else { nid[e] = N; N += 2; M += 2 * (1 + 2 * in + hs + ht); }
+                if (nid[e] != -2 && (hs || ra) && (ht || rb)) c0 += sc * g->ew[e];
                 if (nid[e] < 0) np = p0;
                 ro[nn] = np;
             }
@@ -1383,7 +1491,7 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
         if (H->capped) {   // past the run's end: the network dropped
             for (int i = 0; i < R; i++) rid[list[i]] = -1;
             for (int i = 0; i < nn; i++) nid[nets[i]] = -1;
-            return 0;
+            return -1;
         }
         int src = N, snk = N + 1;
         N += 2;
@@ -1440,11 +1548,20 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
         if (F->tstop && !hp_fits(H, MEM_LINE)) {
             for (int i = 0; i < R; i++) rid[list[i]] = -1;
             for (int i = 0; i < nn; i++) nid[nets[i]] = -1;
-            return 0;
+            return -1;
         }
         long wa = s->bw[a], wb = s->bw[b];
         int which = F->cut && mbc(H, F, N, snk, R, list, s, a, b);
-        int done = 0;
+        if (!which && F->cut && H->pierce && al == H->alpha) {   // the first region's network kept for piercing
+            int64_t fl = 0;
+            for (int ar = F->aoff[src]; ar < F->aoff[src + 1]; ar++) fl += F->cap[F->rev[ar]];
+            if (fl < c0 && pierce_copy(H, F, N, src, snk, R)) {
+                ps->R = R; ps->N = N; ps->c0 = c0;
+                ps->list = malloc(sizeof(int) * 2 * R); ps->dist = ps->list + R;
+                memcpy(ps->list, list, sizeof(int) * R); memcpy(ps->dist, B->dist, sizeof(int) * R);
+            }
+        }
+        int done = 0, kept = 0;
         if (which) {
             long before = s->cost;
             H->logn = 0;
@@ -1455,12 +1572,36 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
             long hb = hp_over(s, a, b, wa, wb), ha = hp_over(s, a, b, s->bw[a], s->bw[b]);
             if (s->cost < before) done = 1;
             else if (s->cost > before || ha >= hb) while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+            else kept = H->logn > 0;
         }
         for (int i = 0; i < R; i++) rid[list[i]] = -1;
         for (int i = 0; i < nn; i++) nid[nets[i]] = -1;
-        if (which || !F->cut) return done;
+        if (which || !F->cut) return done ? 1 : kept ? 0 : -1;
     }
-    return 0;
+    return -1;
+}
+
+// flow refinement of one pair of blocks: flow_halves, and when it keeps no split and its first region's minimum cuts
+// did not fit, that region's network pierced (pierce); a fit is kept when it lowers the cost. Returns 1 when the cost
+// fell.
+static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *B) {
+    PSnap ps = {0, 0, 0, NULL, NULL};
+    int r = flow_halves(H, s, a, b, seeds, ns, B, &ps);
+    if (ps.R && r < 0 && !H->capped && !hp_late_now(H)) {
+        int R = ps.R, N = ps.N;
+        if (pierce(H, N, N - 2, N - 1, R, ps.list, ps.dist, s, a, b, ps.c0)) {
+            long before = s->cost;
+            H->logn = 0;
+            for (int i = 0; i < R && !H->capped; i++) {
+                int v = ps.list[i], to = H->P.lev[i] == 1 ? a : b;
+                if (to != s->part[v]) { log_push(H, v, s->part[v]); st_move(H, s, v, to); }
+            }
+            if (s->cost < before) r = 1;
+            else while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+        }
+    }
+    free(ps.list);
+    return r > 0;
 }
 
 // one round of flow refinement over the pairs of blocks that share cut nets, the heaviest pair cut first
@@ -1495,7 +1636,7 @@ static void flows(Hyp *H, St *s) {
     int *rid = malloc(sizeof(int) * g->n), *nid = malloc(sizeof(int) * (g->m + 1));
     int *q = malloc(sizeof(int) * (g->n + g->m + 1)), *list = malloc(sizeof(int) * (g->n + 1));
     FB B = {rid, nid, q, list, calloc(g->m + 1, sizeof(int)), 0, malloc(sizeof(int) * (hg_pins(g) + 1)),
-            malloc(sizeof(int) * (g->m + 2)), malloc(g->m + 1)};
+            malloc(sizeof(int) * (g->m + 2)), malloc(g->m + 1), malloc(sizeof(int) * (g->n + 1))};
     for (int v = 0; v < g->n; v++) rid[v] = -1;
     for (int e = 0; e < g->m; e++) nid[e] = -1;
     H->F.end = H->cpu_end;   // a pair's Dinic stops at the deadline (a pair grows faster than its pins)
@@ -1512,7 +1653,7 @@ static void flows(Hyp *H, St *s) {
         H->flow_falls += flow_pair(H, s, a, b, sd, ns, &B);
         if (t0) H->fpin = (cpu_now() - t0) / (hg_pins(g) + 1);
     }
-    free(pw); free(cnt); free(at); free(pn); free(ord); free(rid); free(nid); free(q); free(list); free(B.vis); free(B.rp); free(B.ro); free(B.hf);
+    free(pw); free(cnt); free(at); free(pn); free(ord); free(rid); free(nid); free(q); free(list); free(B.vis); free(B.rp); free(B.ro); free(B.hf); free(B.dist);
 }
 
 // n-level uncoarsening: from level l + 1 to level l a cluster's children split off one at a time (a unit is a level-l
@@ -2107,7 +2248,7 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
     g->vw = malloc(sizeof(long) * n); memcpy(g->vw, vw, sizeof(long) * n);
     g->ew = malloc(sizeof(long) * (m + 1)); memcpy(g->ew, ew, sizeof(long) * m);
     hg_incidence(g);
-    H->k = k; H->lmax = lmax; H->lslack = lslack; H->direct = k <= HP_G23K ? 3 : 0;
+    H->k = k; H->lmax = lmax; H->lslack = lslack; H->direct = k <= HP_G23K ? 3 : 0; H->pierce = 1;
     H->rng = seed * 0x9E3779B97F4A7C15ULL + 0x2545F4914F6CDD1DULL;
     for (int i = 0; i < 4; i++) rng_next(&H->rng);
     H->sweeps = sweeps; H->isweeps = isweeps; H->tries = tries; H->t = t;
@@ -2126,7 +2267,7 @@ void pfa_hp_free(void *h) {
     Hyp *H = h;
     hg_free(&H->g0);
     free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->logv); free(H->logf); free(H->com);
-    wflow_free(&H->F);
+    wflow_free(&H->F); wflow_free(&H->P);
     free(H);
 }
 
@@ -2253,7 +2394,7 @@ void pfa_hp_follow(void *h, void *h0) {
 // bounded by lim[b]; returns the cost
 long pfa_hp_flows(void *h, int *part, const long *lim, int rounds) {
     Hyp *H = h;
-    H->direct = 2;
+    H->direct = 2; H->pierce = 0;
     St s; st_init(&s, &H->g0, H->k, part, H->lmax);
     s.lim = lim;
     for (int r = 0; r < rounds; r++) {
