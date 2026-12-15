@@ -15596,6 +15596,11 @@ STEINER_DA_PROBE = 1 / 16      # with prizes and a fixed vertex, the walk giving
                                # a share of a nominal second or of num_steps if less
 STEINER_DA_WORK = 1            # the dual ascent's arcs read at most, in nominal seconds
 STEINER_DA_ROUNDS = 4          # rounds of the walk, the ascent and the presolve while the ascent takes something out
+STEINER_UNION_K = 16           # with prizes, where the ascent takes nothing out: the short walks of a union round
+STEINER_UNION_WALK = 0.2       # their work each, in nominal seconds
+STEINER_UNION_SOLVE = 4        # the union's solve: its work, in nominal seconds
+STEINER_UNION_SPARSE = 16      # the union rounds only where the graph has at most this many edges per vertex
+STEINER_UNION_TREE = 1 / 6     # and the bounding walk's tree at most this share of its vertices
 
 
 def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
@@ -15836,6 +15841,54 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
     return e, out[:nte], mask[:nn], info, walks
 
 
+def _pcstp_union(new, nn, ru, rv, rw, rpz, seed, num_steps, cpu_limit, target, t0):
+    """pcstp()'s search where the dual ascent takes nothing out, in rounds until num_steps of counted work, cpu_limit or
+    target (a tree at least): STEINER_UNION_K short walks (the j-th of the run from seed + j 2^32, noise on its first
+    state after the first, STEINER_UNION_WALK of a nominal second's work each), each best's tree under the true
+    weights; with the trees carried from the round before (the run's best, the last union's), the union of their
+    vertices and edges solved by _pcstp without these rounds for STEINER_UNION_SOLVE nominal seconds' work (counted
+    whole), its tree carried and kept when lowest. Returns as _steiner_search: the best's cost, its edges, its vertex
+    mask, books, walks ([])."""
+    stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    late = lambda: stop > 0 and time.process_time() >= stop
+    walk, solve = max(1, int(STEINER_UNION_WALK * STEINER_UNIT)), max(1, int(STEINER_UNION_SOLVE * STEINER_UNIT))
+    total, spent, j, log, rounds, carry, best = int(rpz.sum()), 0, 0, [], [], [], None   # a tree: (cost, edges, mask)
+    over = lambda: best is not None and (spent >= num_steps or late() or (target is not None and best[0] <= target))
+    while not over():
+        trees = list(carry)
+        for _ in range(STEINER_UNION_K):
+            if over():
+                break
+            h = new(int(seed) + (j << 32)); j += 1
+            _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES), int(round(1000 * STEINER_REGION)),
+                                  int(STEINER_BALL), float(STEINER_RWORK), 0)
+            _lib.pfa_steiner_slice(h, max(1, min(walk, num_steps - spent)), int(j > 1), stop)
+            spent += int(_lib.pfa_steiner_work(h))
+            x, out = np.zeros(nn, np.uint8), np.zeros(max(nn, 1), np.int32)
+            _lib.pfa_steiner_best(h, x); k = _lib.pfa_steiner_tree(h, x, out); c = _lib.pfa_steiner_state(h, x)
+            _lib.pfa_steiner_free(h)
+            trees.append((c, out[:k].copy(), x))
+            if best is None or c < best[0]:
+                best = trees[-1]; log.append((spent, c))
+        if over() or len(trees) < 2:
+            break
+        ue = np.unique(np.concatenate([t[1] for t in trees])).astype(np.int64)
+        uv = np.unique(np.concatenate([ru[ue], rv[ue]] + [np.flatnonzero(t[2]) for t in trees]))
+        idx = np.full(nn, -1, np.int64); idx[uv] = np.arange(len(uv))
+        steps = max(1, min(solve, num_steps - spent))
+        c, ch, vs = _pcstp(len(uv), np.stack([idx[ru[ue]], idx[rv[ue]]], 1), rw[ue], rpz[uv], steps,
+                           (int(seed) + 0x9E3779B9 * (len(rounds) + 1)) % 2**32,
+                           max(1e-6, stop - time.process_time()) if stop else 0.0, None, None, False)
+        spent += steps
+        x = np.zeros(nn, np.uint8); x[uv[vs]] = 1
+        t = (float(c + total - int(rpz[uv].sum())), ue[ch].astype(np.int32), x)
+        rounds.append((len(uv), len(ue), t[0]))
+        carry = [best, t]
+        if t[0] < best[0]:
+            best = t; log.append((spent, t[0]))
+    return best[0], best[1], best[2], {"spent": spent, "log": log, "union": rounds}, []
+
+
 def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
           target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
@@ -15886,11 +15939,23 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
     the smallest cut first) gives a bound lb and reduced costs; vertices and edges whose lb plus reduced-cost paths
     from the root and to a terminal exceed ub are taken out (no tree of cost at most ub uses them), the presolve run
     again on what is left. lb >= ub ends the run with the walk's tree (optimal). When the first round takes something
-    out, the walks' work counts against num_steps and their trees are candidates; else the search is as without.
+    out, the walks' work counts against num_steps and their trees are candidates; else the search is as without, but
+    where a vertex is fixed (the bound then weak), the graph sparse (at most STEINER_UNION_SPARSE edges per vertex
+    after the presolve) and the bounding walk's tree small (at most STEINER_UNION_TREE of the vertices: a union of
+    trees is then a small sub-graph) it is rounds of STEINER_UNION_K short walks (STEINER_UNION_WALK of a nominal second's work
+    each, first states as the lanes') and the trees carried (the run's best, the last round's), the union of their
+    trees solved by this search without the rounds for STEINER_UNION_SOLVE nominal seconds' work, the lowest kept (an
+    import of dapcstp's union solve).
     Returns (cost, chosen, vertices): the indices of the tree's edges in `edges` and its vertices, ascending; the tree
     and its cost are checked. books as in steiner(), and "da" with the rounds (fixed vertices, lb, ub, vertices and
-    edges before, after) when a vertex is fixed.
+    edges before, after) when a vertex is fixed, "union" with the union rounds (the union's vertices, edges, its tree's
+    cost) when they run.
     """
+    return _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books, True)
+
+
+def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books, union):
+    """pcstp(); union False: never the union rounds (their own solve)."""
     t0 = time.process_time()
     E = np.asarray(edges)
     W = np.asarray(weights)
@@ -15941,7 +16006,7 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
         return int(W[chosen].astype(np.int64).sum()) + total - int(P[vs].sum()), chosen, vs
 
     new = lambda s: _lib.pfa_steiner_new_pc(nn, mm, ru, rv, rw.astype(np.float64), rpz.astype(np.float64), s, float(STEINER_SIGMA))
-    probe, spent, da, P2 = None, 0, [], P.copy()
+    probe, spent, da, P2, k0 = None, 0, [], P.copy(), 0
     for r in range(STEINER_DA_ROUNDS):
         fx = np.zeros(max(nn, 1), np.uint8)
         if not mm or not _lib.pfa_steiner_fix_pc(nn, mm, ru, rv, rw, rpz, int(STEINER_FIX_TRIES), fx):
@@ -15957,6 +16022,7 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
         spent += int(_lib.pfa_steiner_work(h)); _lib.pfa_steiner_free(h)
         t = tree(kept, vmap, coff, cids, aoff, aids, out[:nte], np.flatnonzero(bx))
         probe = t if probe is None or t[0] < probe[0] else probe
+        k0 = k0 or int(bx.sum())   # the first walk's tree: its vertices
         vk, ek = np.zeros(nn, np.uint8), np.zeros(mm, np.uint8)
         lb = _lib.pfa_steiner_da_pc(nn, mm, ru, rv, rw, rpz, fx, int(round(ub)), int(STEINER_DA_WORK * STEINER_UNIT), vk, ek)
         off = total - int(rpz.sum())
@@ -15986,21 +16052,26 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: i
             books.update(presolve=(nn, mm), spent=spent, log=[], lanes=None, walks=[], da=da)
         cost, chosen, vs = min(probe, single, key=lambda q: q[0])
         return cost, chosen, vs.astype(np.int64)
-    if len(da) and da[0][5:] == (da[0][3], da[0][4]):   # nothing taken out: the walk neither counted nor kept
+    weak = len(da) and da[0][5:] == (da[0][3], da[0][4])
+    if weak:   # nothing taken out: the walk neither counted nor kept
         probe, spent = None, 0
     num_steps = max(1, num_steps - spent)
     offset = total - int(rpz.sum())   # the edges the presolve joined, always taken with their vertex
     tg = None if target is None else int(target) - offset
-    e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0, STEINER_BUILD,
-                                                STEINER_POLISH * min(STEINER_UNIT, num_steps),
-                                                STEINER_PLATEAU * min(STEINER_UNIT, num_steps))
+    if weak and union and mm <= STEINER_UNION_SPARSE * nn and k0 <= STEINER_UNION_TREE * nn:
+        e, out, mask, info, walks = _pcstp_union(new, nn, ru, rv, rw, rpz, seed, num_steps, cpu_limit, tg, t0)
+    else:
+        e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0, STEINER_BUILD,
+                                                    STEINER_POLISH * min(STEINER_UNIT, num_steps),
+                                                    STEINER_PLATEAU * min(STEINER_UNIT, num_steps))
     cost, chosen, vs = tree(kept, vmap, coff, cids, aoff, aids, out, np.flatnonzero(mask))
     if cost > int(round(e)) + offset:
         raise RuntimeError(f"the best tree costs {cost}, the search's best {e + offset}")
     if len(vs) < 1 or len(chosen) != len(vs) - 1 or (len(chosen) and not _one_tree(E[chosen], vs)):
         raise RuntimeError("the best edge set is not a tree")
     if books is not None:
-        books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks, **({"da": da} if da else {}))
+        books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks,
+                     **({"da": da} if da else {}), **({"union": info["union"]} if "union" in info else {}))
     for alt in (probe, single):   # the walk that bounded the dual ascent, one vertex or a joined part alone
         if alt is not None and alt[0] < cost:
             cost, chosen, vs = alt
