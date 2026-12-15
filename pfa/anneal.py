@@ -10888,6 +10888,7 @@ TWIN_C = 4              # partners priced per drawn vertex (in turn: neighbours'
 TWIN_WIN = 0.5          # the share of kicks re-solving a window (twice the step back); the rest re-solve the suffix
 TWIN_TP = 0.05          # the acceptance's temperature, a share of the walk's cost
 TWIN_UNIT = 5e7         # counted work (list entries read) in the loop's nominal second
+TWIN_SPARE = 0.001      # the share of cpu_limit the walks' deadline is kept back by (the closing books and replay)
 
 
 def _twin_graph(n, edges):
@@ -10935,10 +10936,12 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     from 2 with each sweep; the sweep is kept unless its width is above the best. Every slice is a sweep with fewer
     than 10000 vertices left after the twins (GUTHM's rule for its sweeps), and with fewer than 100000 and a first
     width under 64 unless the first sweep is above the best.
-    Fresh walks open as lanes. num_steps is the budget in counted work (no pass past it; the first state's excepted);
+    Fresh walks open as lanes (with cpu_limit, a lane opens empty once the first walk's build no longer fits before
+    the walks' end). num_steps is the budget in counted work (no pass past it; the first state's excepted);
     cpu_limit > 0 also ends the run after that
     many seconds of process CPU (from the call), read inside every pass after the first, less the CPU of two replays of
-    a whole sequence (one after a new best, one for the check); the first pass draws as many vertices a step (at most
+    a whole sequence (one after a new best, one for the check) and TWIN_SPARE of it; the first pass draws as many
+    vertices a step (at most
     TWIN_S) as end it in 0.8 of the time left at its start, a step's CPU read as a part per draw and a fixed part
     (where draws are not most of a step's CPU, as on hub graphs, the first walk's keeps TWIN_S; a lane's, opened late,
     may not), and one past half way from that end to the limit, a step drawing on (to TWIN_S; in a lane not past half
@@ -10946,7 +10949,8 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     (their CPU estimated from the twins' contractions and every 16th of the pass's, timed) ends the run, its sequence
     not replayed for the search; once three timed contractions a vertex left reach the limit, the first pass's steps
     take, of 4 drawn vertices with two partners each, the first pair leaving no red degree above the width (priced
-    with a cut at it), else the least largest red degree, and go unpriced (the least degree sum) once 1.5 do; its
+    with a cut at it), else the least largest red degree, and go unpriced (the least degree sum) once 1.5 do (before
+    a deadline 1 % of the CPU left at the pass's start early); its
     sequence (its width counted as it was built from the graph) is not checked by replay with less than a replay's CPU
     left. Returns (width, sequence): the sequence (n - 1) x 2 (survivor, removed), its width checked by replay but as
     above.
@@ -10963,9 +10967,17 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     def best(h):
         bx = np.empty(2 * (n - 1), dtype=np.int32); return _lib.pfa_twin_best(h, bx), bx
 
-    def lane(k):   # a walk of seed + k * 2^32
-        h = _lib.pfa_twin_new(n, off, adj, int(seed) + (int(k) << 32), TWIN_S, TWIN_C, TWIN_WIN, TWIN_TP,
-                              t0 + cpu_limit if cpu_limit > 0 else 0.0, int(k == 0))
+    built = [0.0]   # the first walk's build CPU (its set-up and first pass)
+
+    def lane(k):   # a walk of seed + k * 2^32; none (no search) when its build cannot end before the walks' end
+        t = time.process_time()
+        end = t0 + cpu_limit * (1 - TWIN_SPARE) if cpu_limit > 0 else 0.0
+        if k > 0 and cpu_limit > 0 and t + built[0] > _lib.pfa_twin_end(hs[0]):
+            end = -1.0
+        h = _lib.pfa_twin_new(n, off, adj, int(seed) + (int(k) << 32), TWIN_S, TWIN_C, TWIN_WIN, TWIN_TP, end,
+                              int(k == 0))
+        if k == 0:
+            built[0] = time.process_time() - t
         return _lane("twin", hs, owns, h, best, None, _lib.pfa_twin_take if k == 0 else None)
 
     log = {}

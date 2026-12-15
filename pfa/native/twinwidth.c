@@ -39,6 +39,8 @@
 #define TWIN_RUSH 3.0  // and ends by the rush (twn_rush) once this many timed contractions a vertex left (their CPU
                        // averaged as a step's) reach the deadline,
 #define TWIN_RUSH1 1.5 // its steps unpriced once this many do
+#define TWIN_SPARE 0.01 // and its unpriced steps start as if the deadline were this share of the CPU left at its
+                        // greedy's start earlier (the last contractions outrun their timed mean)
 #define TWIN_SMOOTH 0.5 // seconds of CPU its windows' CPU per step is averaged over (the first window 10x as long)
 #define TWIN_SWEEPN 10000   // below this many vertices left after the twins, sweeps only (GUTHM's rule)
 #define TWIN_SWEEPW 64      // and below this first width with fewer than TWIN_SWEEPM vertices left,
@@ -402,13 +404,13 @@ static int twn_greedy(Twn *T) {
 // the greedy cheapened, to end a pass that may not be cut by the deadline (cr: a contraction's CPU): of up to 4 drawn
 // vertices (each the lower degree of two draws) with two partners each (a near twin, else a neighbours' neighbour or
 // a neighbour), the first pair that leaves no red degree above the width (priced with a cut at it), else the least
-// largest red degree left, else the least degree sum; unpriced once TWIN_RUSH1 contractions a vertex left reach the
-// deadline (read every TWIN_TICK steps): the first pair whose degrees sum to at most the width (a bound on the merged
-// red degree), else the least sum; stops when capped
-static void twn_rush(Twn *T, double cr) {
+// largest red degree left, else the least degree sum; unpriced once TWIN_RUSH1 contractions a vertex left reach ce, the
+// deadline less TWIN_SPARE of the pass (read every TWIN_TICK steps): the first pair whose degrees sum to at most the
+// width (a bound on the merged red degree), else the least sum; stops when capped
+static void twn_rush(Twn *T, double cr, double ce) {
     int priced = 1;
     for (long i = 0; T->np > 0 && !T->capped; i++) {
-        if (priced && i % TWIN_TICK == 0 && cpu_now() + TWIN_RUSH1 * T->np * cr >= T->cpu_end) priced = 0;
+        if (priced && i % TWIN_TICK == 0 && cpu_now() + TWIN_RUSH1 * T->np * cr >= ce) priced = 0;
         int bu = -1, bv = -1, done = 0;
         long bk = LONG_MAX;
         for (int t = 0; t < 4 && !done && T->np > 0; t++) {
@@ -625,6 +627,7 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
     if (T->sweep >= 0 && !twn_sweep(T, T->sweep, cut)) return 0;
     const int S = T->S;
     double tw = T->cpu_end > 0 ? cpu_now() : 0, end = tw + TWIN_PASS * (T->cpu_end - tw), ch = 0, cl = 0, sl = 0;
+    double ce = T->cpu_end - TWIN_SPARE * (T->cpu_end - tw);   // the rush's deadline for its unpriced steps
     double cr = 0, s0 = T->csum;   // cr: a timed contraction's CPU, averaged as ch
     long iw = 0, n0 = T->ccn;      // ch, cl: the CPU per step at S, and at sl < S draws
     for (long i = 0;; i++) {
@@ -640,7 +643,7 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
         if (a > 1) a = 1;
         if (T->ccn > n0) { double r = (T->csum - s0) / (T->ccn - n0); cr = cr > 0 ? cr + a * (r - cr) : r; }
         s0 = T->csum; n0 = T->ccn;
-        if (now + TWIN_RUSH * T->np * cr >= T->cpu_end) { twn_rush(T, cr); break; }
+        if (now + TWIN_RUSH * T->np * cr >= T->cpu_end) { twn_rush(T, cr, ce); break; }
         if (T->S == S) ch = ch > 0 ? ch + a * (c - ch) : c;
         else { cl = cl > 0 ? cl + a * (c - cl) : c; sl = sl > 0 ? sl + a * (T->S - sl) : T->S; }
         double D = cl > 0 ? (ch - cl) / (S - sl) : ch / S, F, d;
@@ -738,8 +741,15 @@ static Twn *twn_alloc(int n, const int *off, const int *adj) {
     return T;
 }
 
+// a walk; cpu_end < 0: none (a lane opened too late for its first build): no state, no best (bw INT_MAX), every
+// slice returns at once
 void *pfa_twin_new(int n, const int *off, const int *adj, uint64_t seed, int S, int C, double win, double Tp,
                    double cpu_end, int keep) {
+    if (cpu_end < 0) {
+        Twn *T = calloc(1, sizeof(Twn));
+        T->n = 1; T->bw = INT_MAX; T->cpu_end = 1e-9; T->end = LONG_MAX;
+        return T;
+    }
     Twn *T = twn_alloc(n, off, adj);
     T->S = T->S0 = S < 1 ? 1 : S; T->C = C < 2 ? 2 : C; T->win = win; T->Tp = Tp; T->cpu_end = cpu_end; T->keep = keep;
     T->rng = seed * 2 + 1;
