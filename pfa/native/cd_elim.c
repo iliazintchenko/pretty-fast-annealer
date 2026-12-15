@@ -293,10 +293,10 @@ static void el_replace(EL *E, int32_t p, int32_t r) {
     assert(E->cnt[p] == 0);
 }
 // One round: the classes of the live two-literal clauses' implication graph found, every variable that is not its
-// class's representative replaced. Called with nothing left to propagate. Returns the variables replaced; a round
-// that replaces none charges no ticks, so the formula keeps the path it has without the substitution.
+// class's representative replaced. Called with nothing left to propagate. Returns the variables replaced; the reads
+// are charged whether the round replaces any or not.
 static int64_t el_equiv(EL *E, int64_t den) {
-    int n2 = 2 * E->n; uint64_t nb = 0, heads = 0, t0 = E->ticks;
+    int n2 = 2 * E->n; uint64_t nb = 0, heads = 0;
     uint32_t *deg = calloc((size_t)n2 + 1, sizeof *deg);
     for (uint64_t at = 0; at < E->na; ) {   // the implications: a clause a or b gives not a -> b and not b -> a
         uint32_t *h = E->arena + at;
@@ -305,9 +305,9 @@ static int64_t el_equiv(EL *E, int64_t den) {
         if (k == 2 && !(h[0] & EL_DEAD)) { deg[h[2] ^ 1]++; deg[h[3] ^ 1]++; nb++; }
         at += 2 + k; heads++;
     }
+    E->ticks += heads;
     // a replaced variable is in two two-literal clauses: fewer than one in den of the variables gives no round
     if ((int64_t)nb * den < E->n) { free(deg); return 0; }
-    E->ticks += heads;
     for (int p = 0, sum = 0; p <= n2; p++) { int d = (int)deg[p]; deg[p] = (uint32_t)sum; sum += d; }
     int32_t *to = malloc(2 * nb * sizeof *to);
     uint32_t *fill = malloc((size_t)n2 * sizeof *fill); memcpy(fill, deg, (size_t)n2 * sizeof *fill);
@@ -347,7 +347,6 @@ static int64_t el_equiv(EL *E, int64_t den) {
     int64_t done = 0, can = 0;   // the variables a substitution would replace: made only if one in den of all or more
     for (int v = 0; v < E->n; v++) can += idx[2 * v] && el_can(E, v) && (comp[2 * v] >> 1) != v;
     E->ticks += (uint64_t)E->n;
-    if (can * den < E->n) E->ticks = t0;
     for (int v = 0; can * den >= E->n && v < E->n && E->ok; v++) {
         int32_t p = 2 * v;
         if (!idx[p] || !el_can(E, v)) continue;
