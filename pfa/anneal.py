@@ -3373,7 +3373,6 @@ LEVEL_SKIP_SHARE = 0.33   # the coarsest level's share of a cycle's budget once 
 LEVEL_PLANT = 0.1    # where the couplings in a triangle form two parts of this share of the variables or more (_planted), the cycles' pairing breaks weak pairs and pairs by two-hop attraction (_two_hop); 0: never
 LEVEL_WEAK = 0.75    # a weak pair, and a two-hop link's floor: under this share of the strongest attraction (_two_hop)
 LEVEL_PATH = 0.5     # with _two_hop the augmenting paths take couplings of at least this share of the strongest
-LEVEL_PAIRS = []     # per coarsening, the pairs made by attraction, by augmenting paths, by nearness and at random (a record; it changes no run)
 
 
 def _unlinked(problem):
@@ -3455,10 +3454,8 @@ def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False, rat
         _lib.pfa_pair_attract(n, ptr, cols, key, rng.permutation(n).astype(np.int64), mate)
     if weak:
         key = _two_hop(n, row, ptr, cols, key, mate)
-    first = np.count_nonzero(mate >= 0) // 2
     order = rng.permutation(np.flatnonzero(mate < 0)).astype(np.int64)   # augmenting paths over attracting couplings
     _lib.pfa_pair_augment(n, ptr, cols, key, len(order), order, mate, LEVEL_DEPTH)
-    second = np.count_nonzero(mate >= 0) // 2
     order = rng.permutation(np.flatnonzero(mate < 0)).astype(np.int64)   # the nearest free variable over any coupling
     same = np.ascontiguousarray(x if x is not None else np.zeros(1), dtype=np.int32)
     _lib.pfa_pair_near(n, ptr, cols, len(order), order, mate, same, int(x is not None), 2 * LEVEL_DEPTH)
@@ -3470,7 +3467,6 @@ def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False, rat
     else:   # a value's free variables are as many as its count, modulo 2
         groups = [np.flatnonzero((mate < 0) & (x == v)) for v in range(int(x.max()) + 1)]
         want = [int(v in set(odd.tolist())) for v in range(len(groups))]
-    LEVEL_PAIRS.append((first, second - first, (n - sum(len(g) for g in groups)) // 2 - second, (sum(len(g) for g in groups) - len(odd)) // 2))
     singles = {}
     for v, (free, w) in enumerate(zip(groups, want)):
         free = free[np.argsort(weight[free], kind="stable")]
@@ -6582,7 +6578,6 @@ class _Depots(_Routes):
         return routes
 
 
-@_clocked
 def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, num_steps: int = 1000, seed: int = 42, end=None,
           cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
     """

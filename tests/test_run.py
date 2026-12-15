@@ -720,9 +720,13 @@ anneal.RUN_LEVELS = saved[0]
 for name, (A, f, c, T, N, s) in LP.items():
     cut = bool(anneal._cut_table(T))
     eq = np.array_equal(default[name], off[name])
-    k0 = len(anneal.LEVEL_PAIRS)
-    pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)
-    by_levels = len(anneal.LEVEL_PAIRS) > k0
+    pairing, paired = anneal._pairing, []   # the levels pair variables: _pairing() counted
+    anneal._pairing = lambda *a, **k: paired.append(1) or pairing(*a, **k)
+    try:
+        pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)
+    finally:
+        anneal._pairing = pairing
+    by_levels = len(paired) > 0
     check(f"levels gate {name}", {"cut table iff a partition": cut == name.startswith("part"), "RUN_LEVELS 1 is the default": anneal.RUN_LEVELS == 1,
                                   "by levels iff a cut table": by_levels == cut, "RUN_LEVELS 0's result off cut tables": cut or eq},
           f"cut table {cut}; by levels {by_levels}; equal to RUN_LEVELS 0 {eq}")

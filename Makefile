@@ -14,8 +14,8 @@ SRC := pfa/native/pfa.c
 LIB := pfa/native/libpfa.so
 
 # pfa.c includes the kernels (spin.c, categorical.c, sparse_spin.c, sparse_categorical.c), sums.c, eliminate.c and
-# fold.c, and the first two kernels the <name>_<path>.c that match the target
-$(LIB): $(SRC) $(wildcard pfa/native/*.c)
+# fold.c, and the first two kernels the <name>_<path>.c that match the target; some include headers (route_sp.h)
+$(LIB): $(SRC) $(wildcard pfa/native/*.c pfa/native/*.h)
 	$(CC) -O3 -ffp-contract=off -fPIC -shared $(ARCH_FLAGS) -o $@ $(SRC) -lm
 
 .PHONY: clean

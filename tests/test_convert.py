@@ -1,8 +1,8 @@
 """energy(), from_binary(), from_one_hot(), to_one_hot() and simd_path(): energy() against the double sum; from_binary()
-and from_one_hot() keep every state's energy (all states of small random problems) and leave their inputs as given;
-to_one_hot() against the layout the docstring states (labels in sorted order, value 0 a variable's first slot);
-run() on the converted problems reaches the brute-force minimum, read back in the original form; refusals; simd_path()
-names a built path. No data. Usage: PYTHONPATH=. python tests/test_convert.py"""
+and from_one_hot() keep every state's energy (all states of small random problems; from_binary() integer ones too)
+and leave their inputs as given; to_one_hot() against the layout the docstring states (labels in sorted order, value
+0 a variable's first slot); run() on the converted problems reaches the brute-force minimum, read back in the original
+form; refusals; simd_path() names a built path. No data. Usage: PYTHONPATH=. python tests/test_convert.py"""
 import itertools
 import os
 import platform
@@ -45,7 +45,12 @@ for t in range(10):
     assert np.isclose(pfa.energy((s + 1) // 2, Q, f, c), E.min()), t
 J, h, off = pfa.from_binary(Q)
 assert np.allclose([pfa.energy(x, Q) for x in X], [pfa.energy(2 * x - 1, J, h, off) for x in X])
-print("from_binary(): every state's energy, inputs unchanged; run() on the spins at the 0/1 minimum")
+Qi = np.round(4 * Q).astype(np.int64)   # integer couplings and fields
+Q0, fi = Qi.copy(), np.arange(n)
+J, h, off = pfa.from_binary(Qi, fi)
+assert np.array_equal(Qi, Q0)
+assert np.allclose([pfa.energy(x, Qi, fi) for x in X], [pfa.energy(2 * x - 1, J, h, off) for x in X])
+print("from_binary(): every state's energy (integer input too), inputs unchanged; run() on the spins at the 0/1 min")
 
 # from_one_hot() and to_one_hot(): labels unsorted and sparse, slots shuffled, couplings within a variable ignored
 for t in range(10):
