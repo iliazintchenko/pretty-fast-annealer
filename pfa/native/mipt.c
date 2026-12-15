@@ -1628,7 +1628,7 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
     mt_mir(T, W, m0, &P);
     mt_kcover(T, W, m0, &P);
     mt_implb(T, &P);
-    qsort(P.cd, P.nc, sizeof(MtCand), mc_cmp);
+    if (P.nc) qsort(P.cd, P.nc, sizeof(MtCand), mc_cmp);   // none: P.cd is NULL
     int nc = 0, nd = 0, lim = (int)(MT_CDENSE * n) + 100;
     for (int a = 0; a < P.nc && nc < MT_CUTS; a++) {
         if (a && P.cd[a].k == P.cd[a - 1].k && P.cd[a].eff == P.cd[a - 1].eff && P.cd[a].rhs == P.cd[a - 1].rhs) continue;

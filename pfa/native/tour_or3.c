@@ -31,8 +31,9 @@ static inline void seg_swap(int n, int *t, int *pos, int *buf, int i, int len1, 
     for (int q = 0; q < len1; q++) { int z = buf[q], p = i + len2 + q; if (p >= n) p -= n; t[p] = z; if (pos) pos[z] = p; }
 }
 
-static long seg_end = LONG_MAX;   // pfa_tour_or3's end of *work (common.c's cap): seg_descend stops before passing it
-static int seg_over;              // set when it stopped there
+// per thread, as common.c's cap: pfa_tour_or3 in another thread neither moves nor clears them
+static _Thread_local long seg_end = LONG_MAX;   // pfa_tour_or3's end of *work (common.c's cap): seg_descend stops before passing it
+static _Thread_local int seg_over;              // set when it stopped there
 
 // The move: tour ... a a' .. b b' .. c c' ... becomes ... a b' .. c a' .. b c' ..., edges (a, b'), (c, a'), (b, c') for
 // (a, a'), (b, b'), (c, c'). From each a: b' among a's out-candidates, c among a''s in-candidates, in the order a < b < c
