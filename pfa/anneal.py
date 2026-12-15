@@ -1847,13 +1847,28 @@ def _within(size, left):
     return max(1, min(size, int(left)))
 
 
+def _lower(energy, state, work, b, y=None):
+    """A pool move's report to the loop (_drive) after a pull of `work`: the pool's best cost b (with y, its state)
+    where it is below the run's energy, else the run's energy and state."""
+    return (b, state if y is None else y, work) if b < energy else (energy, state, work)
+
+
+def _pool_out(problem, routes=False):
+    """_lower on a routing pool (problem.plen, each member's cost): out(energy, state, work), with routes the pool's
+    best routes as the state when lower."""
+    def out(energy, state, work):
+        b = float(problem.plen.min())
+        return _lower(energy, state, work, b, problem.best_routes() if routes and b < energy else None)
+    return out
+
+
 def _pool_step(problem, restarts):
     """The move of a class whose state is a pool held by the problem object and whose loop returns the pool's best cost
-    (the shops): a pull is `restarts` pool steps, at most what is left of the budget when given (_Move rest); the energy
-    is that cost, the work the restarts."""
+    (the shops): a pull is `restarts` pool steps, at most what is left of the budget when given (_Move rest); reported
+    by _lower, the work the restarts."""
     def go(energy, state, rng, left=restarts):
         r = _within(restarts, left)
-        return problem.loop(r, rng), state, r
+        return _lower(energy, state, r, problem.loop(r, rng))
     return go
 
 
@@ -4408,11 +4423,7 @@ def _swap_cold_move(problem, rng, end=None, start=None):
     tenure[np.argmax(problem.counts)] = int(0.7 * SWAP_TENURE + 0.5)
     per_step = problem.pairs + 7 * n                     # the entries a step of the scan's kernel reads
     stats = np.zeros(4, dtype=np.int64)
-    order = np.argsort(problem.counts, kind="stable")   # the positions in blocks by value, as _swap_layout's
-    order = order[problem.counts[order] > 0]
-    block = np.empty(q, dtype=np.int64)
-    block[order] = np.arange(len(order))
-    val = np.repeat(order, problem.counts[order]).astype(np.int32)
+    _, block, _, val = _swap_blocks(problem.counts)   # the positions in blocks by value, as _swap_layout's
     w = {}
 
     def reset(x):
@@ -4532,30 +4543,18 @@ class _Swap:
         """A walk from x advanced a slice of `sweeps` sweeps (W unless given) at a time, on the kernel chosen for the
         problem; the slice's lowest state is returned as the value of each variable."""
         n, q, w = self.n, self.q, sweeps * self.n
-        table = self.table
         lay = _swap_layout(self.A, self.counts, x, self.tabu_tenure)
-        val, pos, tenure, sparse = lay.val, lay.pos, lay.tenure, lay.sparse
-        if not sparse and not lay.sep:
-            D = np.empty(lay.P)
-        span = _span(lay.A) if lay.sep else None
+        val, pos = lay.val, lay.pos
         F, energy = self.fields_of(x)
         energy_c = ctypes.c_double(energy)
 
         def step(b0, b1):
             first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.empty(2)
             p_first, p_late = pos.copy(), np.empty(n, dtype=np.int32)
-            args = (ctypes.byref(energy_c), ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late, marks,
-                    int(rng.integers(1, 2**63)), self.lam, tenure)
-            if sparse:
-                _lib.pfa_anneal_sparse_swap(*lay.stored, table, n, q, val, pos, F, w, b0, b1, *args)
-            elif lay.sep:
-                _lib.pfa_anneal_swap_sep(lay.A, table, n, q, val, pos, F, w, b0, b1, *args, 0, span,
-                                         np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
-                                         ctypes.byref(ctypes.c_double(energy_c.value)))
-            else:
-                noise_vec = -np.log(-np.log(rng.random(lay.P)))
-                noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
-                _lib.pfa_anneal_swap(lay.A, table, n, q, val, lay.e, lay.rs, pos, F, D, noise, w, b0, b1, *args)
+            seed = int(rng.integers(1, 2**63))   # drawn before the array kernel's noise
+            _swap_kernel(lay, self.table, q, pos, F, w, b0, b1, energy_c,
+                         (ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late), marks, seed, self.lam,
+                         _swap_noise(lay, rng))
             value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
             y = np.empty(n, dtype=np.int32)
             y[p] = val
@@ -4580,14 +4579,10 @@ def _swap_layout(A, counts, x, tabu_tenure):
     different values; tenure at a value, tabu_tenure times the mean steps between moves of a variable (pairs over the
     positions of other values); sparse, whether the sparse kernel is faster, and sep, whether the separable draw is
     (_sep_swap_is_faster); then the sparse kernel's stored entries (with each entry's pair and the pairs), or the
-    couplings A as an array, and for the array kernel rs (rows padded to 64 pairs) and P."""
+    couplings A as an array (with the separable draw its span), and for the array kernel rs (rows padded to 64 pairs),
+    P and D, its work array of P entries."""
     n, q = len(x), len(counts)
-    order = np.argsort(counts, kind="stable")
-    order = order[counts[order] > 0]
-    block = np.empty(q, dtype=np.int64)
-    block[order] = np.arange(len(order))
-    sizes = counts[order]
-    val = np.repeat(order, sizes).astype(np.int32)
+    order, block, sizes, val = _swap_blocks(counts)
     e = np.repeat(np.cumsum(sizes), sizes).astype(np.int32)
     pairs = int(np.sum(n - e))
     d = _count(A) / n
@@ -4595,6 +4590,7 @@ def _swap_layout(A, counts, x, tabu_tenure):
     lay.sparse = not lay.sep and _sparse_swap_is_faster(d, n, q, pairs)
     if lay.sep:
         lay.A = _array(A, n)
+        lay.span = _span(lay.A)
     elif lay.sparse:
         row, col, data = _entries(A)
         ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n)))).astype(np.int64)
@@ -4606,10 +4602,46 @@ def _swap_layout(A, counts, x, tabu_tenure):
         lay.A = _array(A, n)
         lay.rs = np.concatenate(([0], np.cumsum((n - e + 63) // 64 * 64))).astype(np.int64)
         lay.P = int(lay.rs[-1])
+        lay.D = np.empty(lay.P)
     lay.tenure = np.zeros(q, dtype=np.int64)
     lay.tenure[order] = (tabu_tenure * pairs / (n - sizes)).astype(np.int64)
     lay.pos = np.argsort(block[x], kind="stable").astype(np.int32)
     return lay
+
+
+def _swap_blocks(counts):
+    """The values held (count > 0) by count, the largest last (stable), each value's block, the blocks' sizes, and
+    each position's value (the positions in blocks by value)."""
+    order = np.argsort(counts, kind="stable")
+    order = order[counts[order] > 0]
+    block = np.empty(len(counts), dtype=np.int64)
+    block[order] = np.arange(len(order))
+    sizes = counts[order]
+    return order, block, sizes, np.repeat(order, sizes).astype(np.int32)
+
+
+def _swap_noise(lay, rng):
+    """The array kernel's Gumbel noise for a call, drawn from rng (None for the other kernels, which draw their own)."""
+    if lay.sparse or lay.sep:
+        return None
+    noise = -np.log(-np.log(rng.random(lay.P)))
+    return np.concatenate((noise, noise)).astype(np.float32)
+
+
+def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy_c, lowest, marks, seed, lam, noise):
+    """One call of the exchange kernel the layout chose (_swap_layout: sparse, separable draw or array): `steps` steps
+    from beta b0 to b1 on the positions pos and fields F, energy_c the energy (updated), lowest the first half's and
+    the second half's lowest (energy, positions) as the kernels take them, noise the array kernel's (_swap_noise)."""
+    n = len(pos)
+    args = (ctypes.byref(energy_c), *lowest, marks, seed, lam, lay.tenure)
+    if lay.sparse:
+        _lib.pfa_anneal_sparse_swap(*lay.stored, table, n, q, lay.val, pos, F, steps, b0, b1, *args)
+    elif lay.sep:
+        _lib.pfa_anneal_swap_sep(lay.A, table, n, q, lay.val, pos, F, steps, b0, b1, *args, 0, lay.span,
+                                 np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
+                                 ctypes.byref(ctypes.c_double(energy_c.value)))
+    else:
+        _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, noise, steps, b0, b1, *args)
 
 
 def _reannealed(anneal, fold, steps_for, energy, x, states, left=None):
@@ -4656,8 +4688,8 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
     f = np.ascontiguousarray(fields[S] + _sub(A, S, T) @ table[x0[T]])
     m = len(S)
     lay = _swap_layout(A_S, np.bincount(x0[S], minlength=q), x0[S], tabu_tenure)
-    val, pos, tenure, sparse = lay.val, lay.pos, lay.tenure, lay.sparse
-    if not sparse:
+    val, pos = lay.val, lay.pos
+    if not lay.sparse:
         A_S = lay.A
     x = np.empty(m, dtype=np.int32)
     x[pos] = val
@@ -4670,24 +4702,9 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
     first_c, late_c = ctypes.c_double(energy), ctypes.c_double()
     lowest = ctypes.byref(first_c), pos_first, ctypes.byref(late_c), pos_late
     marks = np.empty(2)   # the energy at the half and the second half's lowest at three quarters
-    if sparse:
-        _lib.pfa_anneal_sparse_swap(
-            *lay.stored, table, m, q, val, pos, F, num_steps, 0.0, beta_max, ctypes.byref(energy_c), *lowest,
-            marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
-        )
-    elif lay.sep:
-        _lib.pfa_anneal_swap_sep(A_S, table, m, q, val, pos, F, num_steps, 0.0, beta_max, ctypes.byref(energy_c),
-                                 *lowest, marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure, 0, _span(A_S),
-                                 np.full(m * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
-                                 ctypes.byref(ctypes.c_double(energy)))
-    else:
-        D = np.empty(lay.P)
-        noise_vec = -np.log(-np.log(rng.random(lay.P)))
-        noise_buffer = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
-        _lib.pfa_anneal_swap(
-            A_S, table, m, q, val, lay.e, lay.rs, pos, F, D, noise_buffer, num_steps, 0.0, beta_max,
-            ctypes.byref(energy_c), *lowest, marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
-        )
+    noise = _swap_noise(lay, rng)   # drawn before the kernel's seed
+    _swap_kernel(lay, table, q, pos, F, num_steps, 0.0, beta_max, energy_c, lowest, marks, int(rng.integers(1, 2**63)),
+                 tabu_lambda, noise)
     states = []
     for value, p in ((first_c.value, pos_first), (late_c.value, pos_late)):
         x = x0.copy()
@@ -5584,11 +5601,11 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
                     restarts=num_steps, ils=True, greedy=True, pickups=pickups)
         p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
 
+        out = _pool_out(p, routes=True)
+
         def go(m):
             def g(energy, state, rng, *left):
-                work = m.go(energy, state, rng, *left)[2]
-                own = float(p.plen.min())
-                return (own, p.best_routes(), work) if own < energy else (energy, state, work)
+                return out(energy, state, m.go(energy, state, rng, *left)[2])
             return _Move(g, take=m.take if k == 0 else None, own=lambda: float(p.plen.min()), rest=m.rest)
         return [go(m) for m in _route_moves(p, min(10, num_steps), region=True)]
     routes = _drive((np.inf, None, 0), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1]
@@ -5818,11 +5835,12 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     rng = np.random.default_rng(seed)
     moves = _route_moves(problem, min(10, num_steps))
     if long:   # the iterated local search beside the restarts, elimination and repair, the loop sharing time by gains
+        out = _pool_out(problem)
+
         def search(energy, state, rng, left, restarts=min(10, num_steps)):   # a pull within what is left; its energy the pool's best
             r = _within(restarts, left)
             problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any() else problem.loop(r, rng)
-            b = float(problem.plen.min())
-            return (b if b < energy else energy), state, r
+            return out(energy, state, r)
         moves.append(_Move(search, rest=True, evidence=ROUTE_EVIDENCE))
     _drive((np.inf, None, 0), moves, num_steps, rng, end=_end(cpu_limit, t0))
     if not np.isfinite(problem.plen).any():
@@ -6229,10 +6247,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     tw, cum = problem.tw is not None, getattr(problem, "cum", False)   # cum: route()'s moves but the region's
     md = problem.cdep is not None   # depots or types: no region move (one depot's angles), no route elimination
     pull = lambda left: _within(restarts, left)
-
-    def out(energy, state, work):
-        b = float(problem.plen.min())
-        return (b, state, work) if b < energy else (energy, state, work)
+    out = _pool_out(problem)
     if region and ROUTE_REGION and not cum and getattr(problem, "long", False) \
             and problem.nc // 3 >= ROUTE_REGION_MIN_TW:
         def search(energy, state, rng, left):
@@ -7733,16 +7748,14 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
         problem.made = 0
     restarts = 1 if cpu_limit > 0 else min(10, num_steps)
 
-    def out(work):   # each move's energy the pool's best
-        return float(problem.plen.min()), None, work
-
+    out = _pool_out(problem)   # each move's energy the pool's best
     spent = [0]   # the work made, in restarts
 
     def restart(energy, state, rng, left=restarts):   # a pull within what is left
         r = _within(restarts, left)
         problem.loop(r, rng)
         spent[0] += r
-        return out(r)
+        return out(energy, state, r)
 
     def ils(energy, state, rng, left):   # the iterated local search once the pool holds a solution, within what is left
         if not np.isfinite(problem.plen).any():
@@ -7753,7 +7766,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
         problem.ils(iters, rng)
         work = max(1, int(round(iters * TOP_ILS_WORK)))
         spent[0] += work
-        return out(work)
+        return out(energy, state, work)
     plain = windows is None and service is None   # with windows the restarts alone (route()'s choice too)
     _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
     try:
@@ -14744,6 +14757,30 @@ def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     return cost, x
 
 
+class _Live:
+    """A facility-location lane's guard over a slice: mark() at the slice's start; true while no step has been refused
+    at the run's end since (common.c's cap): once one is, no kernel call follows in the slice."""
+
+    def __init__(self):
+        self.r0 = 0
+
+    def mark(self):
+        self.r0 = _lib.pfa_cap_refused()
+
+    def __call__(self):
+        return _lib.pfa_cap_refused() == self.r0
+
+
+def _lanes_with(special, walk):
+    """_drive's lanes(k) where special[k]() makes the moves of the special lanes and walk(j) those of the j-th other
+    lane (j: k less the special lanes below k)."""
+    def lane(k):
+        if k in special:
+            return special[k]()
+        return walk(k - sum(j < k for j in special))
+    return lane
+
+
 def _offer(elite, size, c, s):
     """(c, s) enters the elite if new and below the worst (or room); it replaces the nearest member not below it."""
     if any(np.array_equal(s, es) for _, es in elite):
@@ -14793,15 +14830,7 @@ class _Locate:
         special = {0: lambda: folder()} if fold else {}
         if kick:   # the kick move at lane 1
             special[1] = lambda: kicker()
-        r0 = [0]   # refusals at the run's end (common.c's cap) before this slice: once one is made, no kernel call follows
-
-        def live():
-            return _lib.pfa_cap_refused() == r0[0]
-
-        def lane(k):   # lane k's move: a special move, else the walk numbered k less the special lanes below k
-            if k in special:
-                return special[k]()
-            return walk(k - sum(j < k for j in special))
+        live = _Live()
 
         def folder():   # the fold move: new local optima offered to an elite, each combined with a member; pairs of members combined
             h = _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (7 << 32), UFLP_TMIN, UFLP_TMAX)
@@ -14869,7 +14898,8 @@ class _Locate:
                         yield from combined(o, g[1], v, g[0])
 
             def go(e, x, rng, left):
-                w0, left, r0[0] = _lib.pfa_uflp_work(h), max(1, int(left)), _lib.pfa_cap_refused()
+                w0, left = _lib.pfa_uflp_work(h), max(1, int(left))
+                live.mark()
                 now.update(w0=w0, left=left, be=e, bx=x); _lib.pfa_uflp_stop(h, w0 + left)   # each part ends at the slice's end, cut there
                 while not over():
                     it[0] = it[0] or iteration()
@@ -14923,7 +14953,8 @@ class _Locate:
                 return bx, be
 
             def go(e, x, rng, left):
-                w0, r0[0] = _lib.pfa_uflp_work(h) + _lib.pfa_uflp_work(hw), _lib.pfa_cap_refused()
+                w0 = _lib.pfa_uflp_work(h) + _lib.pfa_uflp_work(hw)
+                live.mark()
                 bx, be = (weighs if _lib.pfa_uflp_work(hw) < _lib.pfa_uflp_work(h) else kicks)(x, e, left)
                 owns[i] = min(owns[i], be)
                 return be, bx, int(_lib.pfa_uflp_work(h) + _lib.pfa_uflp_work(hw) - w0)
@@ -14951,6 +14982,7 @@ class _Locate:
 
             return [_Move(go, cut=True, own=lambda: owns[i])]
 
+        lane = _lanes_with(special, walk)
         books = {}
         try:
             e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=books, lanes=lane,
@@ -15537,10 +15569,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             x = np.zeros(m, dtype=np.int32); v = L("best")(h, x.ctypes.data); return (float(v) if v < 1 << 60 else np.inf), x
         x = np.zeros(n, dtype=np.uint8); v = L("best")(h, x.ctypes.data); return float(v), x
 
-    r0 = [0]   # refusals at the run's end (cflp.c's cap, on for the lanes' walks once built) before this slice
-
-    def live():   # no refusal in this slice: once one is made, no kernel call follows
-        return _lib.pfa_cap_refused() == r0[0]
+    live = _Live()   # the lanes' walks' slices (cflp.c's cap, on for them once built)
 
     def opened(k):
         h = new(k)
@@ -15564,7 +15593,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         h, i = opened(3)
 
         def go(e, x, rng, left):
-            w0, bx, be, r0[0] = L("work")(h), x, e, _lib.pfa_cap_refused()
+            w0, bx, be = L("work")(h), x, e
+            live.mark()
             while live():
                 if bx is not None:
                     L("load")(h, bx)
@@ -15595,7 +15625,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
                 _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP); tried.append(state(h))
 
         def go(e, x, rng, left):
-            w0, bx, be, r0[0] = _lib.pfa_cflp_work(h), x, e, _lib.pfa_cap_refused()
+            w0, bx, be = _lib.pfa_cflp_work(h), x, e
+            live.mark()
             left = max(1, int(left)); _lib.pfa_cflp_stop(h, w0 + left)
             over = lambda: _lib.pfa_cflp_work(h) - w0 >= left or not live()
             while not over():
@@ -15625,7 +15656,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         work = lambda: _lib.pfa_cflms_work(hm) + _lib.pfa_cflp_work(h)
 
         def go(e, x, rng, left):
-            w0, bx, be, r0[0] = work(), x, e, _lib.pfa_cap_refused()
+            w0, bx, be = work(), x, e
+            live.mark()
             _lib.pfa_cflms_slice(hm, max(1, int(left * CFLP_RELAX)))
             o = np.zeros(n, dtype=np.uint8); _lib.pfa_cflms_best(hm, o.ctypes.data)
             while live():
@@ -15660,7 +15692,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         work = lambda: _lib.pfa_cflg_work(hl) + _lib.pfa_cflms_work(hm) + (_lib.pfa_cflp_work(hc) if ss else 0)
 
         def go(e, x, rng, left):
-            w0, bx, be, r0[0] = work(), x, e, _lib.pfa_cap_refused()
+            w0, bx, be = work(), x, e
+            live.mark()
             while work() - w0 < left and live():
                 if not st["root"]:
                     _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, e); st["root"] = True; continue
@@ -15680,11 +15713,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         special = {k + 1: g for k, g in enumerate(moves)}
     else:
         special = {1: kicker, 2: diver}
-
-    def lane(k):
-        if k in special:
-            return special[k]()
-        return walk(k - sum(j < k for j in special))
+    lane = _lanes_with(special, walk)
 
     bk = {}
     try:

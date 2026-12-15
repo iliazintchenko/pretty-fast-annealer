@@ -114,34 +114,7 @@ static int fj_critical(const Fj *F, int *path) {
 // A move: operation x taken off its machine and put on machine k so that it stands at position p there.
 typedef struct { int x, k, p, est; } FjMove;
 
-// N7's estimate (shop_estimate): heads forward and tails backward along the block's new order.
-static int fj_estimate(const Fj *F, const int *blk, int len, int from, int to, int *order) {
-    int w = 0;
-    for (int i = 0; i < len; i++) if (i != from) { if (w == to) order[w++] = blk[from]; order[w++] = blk[i]; }
-    if (w == to) order[w++] = blk[from];
-    int *R = order + len, *Q = order + 2 * len;
-    int prev = fj_end(F, F->mp[blk[0]]);
-    for (int i = 0; i < len; i++) { int o = order[i], t = fj_end(F, F->jp[o]); R[i] = prev > t ? prev : t; prev = R[i] + F->dur[o]; }
-    int next = fj_tail(F, F->ms[blk[len - 1]]);
-    for (int i = len - 1; i >= 0; i--) { int o = order[i], t = fj_tail(F, F->js[o]); Q[i] = next > t ? next : t; next = Q[i] + F->dur[o]; }
-    int est = 0;
-    *F->work += SHOP_C_EST(len);
-    for (int i = 0; i < len; i++) { int c = R[i] + F->dur[order[i]] + Q[i]; if (c > est) est = c; }
-    return est;
-}
-// Blocks of SHOP_PRICED operations or more priced by shop.c's runs (shop_price): the same integer in O(1) a move.
-static void fj_price_block(const Fj *F, const int *blk, int len, ShopRun *runs, int *apc) {
-    int *a = apc, *p = a + len, *c = p + len;
-    for (int i = 0; i < len; i++) { int o = blk[i]; a[i] = fj_end(F, F->jp[o]); p[i] = F->dur[o]; c[i] = fj_tail(F, F->js[o]); }
-    shop_price_open(runs, len, a, p, c, fj_end(F, F->mp[blk[0]]), fj_tail(F, F->ms[blk[len - 1]]));
-}
-static inline int fj_est(const Fj *F, const int *blk, int len, int from, int to, int *order, const ShopRun *runs) {
-    if (len < SHOP_PRICED) return fj_estimate(F, blk, len, from, to, order);
-    *F->work += SHOP_C_EST(len);
-    return shop_price(runs, len, from, to);
-}
-static inline int fj_ok_after(const Fj *F, int u, int v) { *F->work += SHOP_C_OK; return fj_tail(F, v) >= fj_tail(F, F->js[u]); }
-static inline int fj_ok_before(const Fj *F, int u, int v) { *F->work += SHOP_C_OK; return fj_end(F, u) >= fj_end(F, F->jp[v]); }
+static inline ShopN7 fj_n7(const Fj *F) { return (ShopN7){F->r, F->q, F->dur, F->jp, F->js, F->mp, F->ms, F->work}; }   // shop.c's N7 view
 
 // Mastrolilli and Gambardella's range for x on machine k != its own: with r- = the end of x's job predecessor and q-
 // the tail of its successor, an operation y with r_y + p_y <= r- and q_y + p_y > q- must precede x, one with
@@ -176,23 +149,24 @@ static int fj_insert_best(const Fj *F, int x, int k, int *p_out) {
 // The moves of the critical path: N7 within its blocks, and every operation on it reassigned (reassign: 0 none).
 static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *work, ShopRun *runs, int reassign) {
     int nm = 0, i = 0;
+    const ShopN7 V = fj_n7(F);
     while (i < plen) {
         int j = i, k = F->mach[path[i]];
         while (j + 1 < plen && F->mach[path[j + 1]] == k && F->pos[path[j + 1]] == F->pos[path[j]] + 1) j++;
         int len = j - i + 1;
         if (len >= 2) {
             const int *blk = path + i, pb = F->pos[blk[0]];
-            if (len >= SHOP_PRICED) fj_price_block(F, blk, len, runs, work);
+            if (len >= SHOP_PRICED) n7_price_block(&V, blk, len, runs, work);
             const int front = i > 0 || j == plen - 1, back = j < plen - 1 || i == 0;
             for (int t = 1; t < len - 1; t++) {
-                if (front && fj_ok_before(F, blk[0], blk[t])) moves[nm++] = (FjMove){blk[t], k, pb, fj_est(F, blk, len, t, 0, work, runs)};
-                if (back && fj_ok_after(F, blk[t], blk[len - 1])) moves[nm++] = (FjMove){blk[t], k, pb + len - 1, fj_est(F, blk, len, t, len - 1, work, runs)};
+                if (front && n7_ok_before(&V, blk[0], blk[t])) moves[nm++] = (FjMove){blk[t], k, pb, n7_est(&V, blk, len, t, 0, work, runs)};
+                if (back && n7_ok_after(&V, blk[t], blk[len - 1])) moves[nm++] = (FjMove){blk[t], k, pb + len - 1, n7_est(&V, blk, len, t, len - 1, work, runs)};
             }
-            for (int t = 1; t < len; t++) if (front && fj_ok_after(F, blk[0], blk[t]))
-                moves[nm++] = (FjMove){blk[0], k, pb + t, fj_est(F, blk, len, 0, t, work, runs)};
+            for (int t = 1; t < len; t++) if (front && n7_ok_after(&V, blk[0], blk[t]))
+                moves[nm++] = (FjMove){blk[0], k, pb + t, n7_est(&V, blk, len, 0, t, work, runs)};
             for (int t = 0; t < len - 1; t++)
-                if (back && !(len == 2 && front) && fj_ok_before(F, blk[t], blk[len - 1]))
-                    moves[nm++] = (FjMove){blk[len - 1], k, pb + t, fj_est(F, blk, len, len - 1, t, work, runs)};
+                if (back && !(len == 2 && front) && n7_ok_before(&V, blk[t], blk[len - 1]))
+                    moves[nm++] = (FjMove){blk[len - 1], k, pb + t, n7_est(&V, blk, len, len - 1, t, work, runs)};
         }
         i = j + 1;
     }

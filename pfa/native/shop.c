@@ -243,30 +243,37 @@ static int shop_critical(const Shop *S, int *path_out) {
 // shifting), on one machine's block of positions pb .. pb + k - 1.
 typedef struct { int k, pb, len, from, to, est; } ShopMove;
 
+// N7's view of a schedule, shop.c's Shop and fjsp.c's Fj alike: each operation's head r, tail q and duration, its job
+// (jp, js) and machine (mp, ms) neighbours (-1 at the ends), and the clock its estimates add to.
+typedef struct { const int *r, *q, *dur, *jp, *js, *mp, *ms; uint64_t *work; } ShopN7;
+static inline int n7_end(const ShopN7 *V, int o) { return o < 0 ? 0 : V->r[o] + V->dur[o]; }    // r + p, 0 for none
+static inline int n7_tail(const ShopN7 *V, int o) { return o < 0 ? 0 : V->q[o] + V->dur[o]; }   // q + p, 0 for none
+static inline ShopN7 shop_n7(const Shop *S) { return (ShopN7){S->r, S->q, S->dur, S->jpa, S->jsa, S->mpred, S->msucc, S->work}; }
+
 // The estimate of the makespan after the move: heads forward and tails backward along the block's new order from
 // the stored values of everything outside it. order[] is work of length len; blocks of SHOP_PRICED operations or more
 // are priced by shop_price instead.
 #define SHOP_PRICED 8
-static int shop_estimate(const Shop *S, const int *blk, int len, int from, int to, int *order) {
+static int n7_estimate(const ShopN7 *V, const int *blk, int len, int from, int to, int *order) {
     int w = 0;
     for (int i = 0; i < len; i++) if (i != from) { if (w == to) order[w++] = blk[from]; order[w++] = blk[i]; }
     if (w == to) order[w++] = blk[from];
     int R[SHOP_PRICED], Q[SHOP_PRICED];
-    int prev = shop_end(S, shop_mp(S, blk[0]));
+    int prev = n7_end(V, V->mp[blk[0]]);
     for (int i = 0; i < len; i++) {
-        int o = order[i], t = shop_end(S, shop_jp(S, o));
+        int o = order[i], t = n7_end(V, V->jp[o]);
         R[i] = prev > t ? prev : t;
-        prev = R[i] + S->dur[o];
+        prev = R[i] + V->dur[o];
     }
-    int next = shop_tail(S, shop_ms(S, blk[len - 1]));
+    int next = n7_tail(V, V->ms[blk[len - 1]]);
     for (int i = len - 1; i >= 0; i--) {
-        int o = order[i], t = shop_tail(S, shop_js(S, o));
+        int o = order[i], t = n7_tail(V, V->js[o]);
         Q[i] = next > t ? next : t;
-        next = Q[i] + S->dur[o];
+        next = Q[i] + V->dur[o];
     }
     int est = 0;
-    *S->work += SHOP_C_EST(len);
-    for (int i = 0; i < len; i++) { int c = R[i] + S->dur[order[i]] + Q[i]; if (c > est) est = c; }
+    *V->work += SHOP_C_EST(len);
+    for (int i = 0; i < len; i++) { int c = R[i] + V->dur[order[i]] + Q[i]; if (c > est) est = c; }
     return est;
 }
 
@@ -277,7 +284,7 @@ static int shop_estimate(const Shop *S, const int *blk, int len, int from, int t
 // (durations, best a + durations to its end, best durations from its start + c, best inside); runs join in O(1). Every
 // move of a block (one operation to the front or the back, the first operation later, the last earlier) is the join
 // of at most five runs of the block's order, so after O(len) prefix and suffix runs each move is priced in O(1), the
-// same integer as shop_estimate's.
+// same integer as n7_estimate's.
 #define SHOP_NONE (-(1L << 50))
 static inline long shop_lmax(long x, long y) { return x > y ? x : y; }
 static inline ShopRun shop_join(ShopRun x, ShopRun y) {
@@ -304,21 +311,21 @@ static inline int shop_price(const ShopRun *U, int len, int from, int to) {   //
     else x = shop_join(shop_join(A1[from], Z[from + 2]), s[from + 1]);                   // block[from] last
     return (int)shop_join(shop_join(s[0], x), s[len + 1]).b;
 }
-static void shop_price_block(const Shop *S, const int *blk, int len) {
-    int *a = S->apc, *p = a + len, *c = p + len;
-    for (int i = 0; i < len; i++) { int o = blk[i]; a[i] = shop_end(S, shop_jp(S, o)); p[i] = S->dur[o]; c[i] = shop_tail(S, shop_js(S, o)); }
-    shop_price_open(S->runs, len, a, p, c, shop_end(S, shop_mp(S, blk[0])), shop_tail(S, shop_ms(S, blk[len - 1])));
+static void n7_price_block(const ShopN7 *V, const int *blk, int len, ShopRun *runs, int *apc) {   // runs for shop_price
+    int *a = apc, *p = a + len, *c = p + len;
+    for (int i = 0; i < len; i++) { int o = blk[i]; a[i] = n7_end(V, V->jp[o]); p[i] = V->dur[o]; c[i] = n7_tail(V, V->js[o]); }
+    shop_price_open(runs, len, a, p, c, n7_end(V, V->mp[blk[0]]), n7_tail(V, V->ms[blk[len - 1]]));
 }
-static inline int shop_est(const Shop *S, const int *blk, int len, int from, int to, int *order) {   // after shop_price_block for long blocks
-    if (len < SHOP_PRICED) return shop_estimate(S, blk, len, from, to, order);
-    *S->work += SHOP_C_EST(len);
-    return shop_price(S->runs, len, from, to);
+static inline int n7_est(const ShopN7 *V, const int *blk, int len, int from, int to, int *order, const ShopRun *runs) {   // after n7_price_block for long blocks
+    if (len < SHOP_PRICED) return n7_estimate(V, blk, len, from, to, order);
+    *V->work += SHOP_C_EST(len);
+    return shop_price(runs, len, from, to);
 }
 
 // Balas and Vazacopoulos: u moved right after v (u before v on the machine) leaves the graph acyclic when
 // p_v + q_v >= p_JS(u) + q_JS(u); v moved right before u when r_u + p_u >= r_JP(v) + p_JP(v).
-static inline int shop_ok_after(const Shop *S, int u, int v) { *S->work += SHOP_C_OK; return shop_tail(S, v) >= shop_tail(S, shop_js(S, u)); }
-static inline int shop_ok_before(const Shop *S, int u, int v) { *S->work += SHOP_C_OK; return shop_end(S, u) >= shop_end(S, shop_jp(S, v)); }
+static inline int n7_ok_after(const ShopN7 *V, int u, int v) { *V->work += SHOP_C_OK; return n7_tail(V, v) >= n7_tail(V, V->js[u]); }
+static inline int n7_ok_before(const ShopN7 *V, int u, int v) { *V->work += SHOP_C_OK; return n7_end(V, u) >= n7_end(V, V->jp[v]); }
 
 // A search's tabu is one of two rules, fixed at its start (`stretch`): the stretch tabu (the relink's searches) or the arc
 // tabu (pfa_shop_tabu_win). The arc tabu: arcs (a before b on machine k) a move reversed, forbidden to be recreated
@@ -437,6 +444,7 @@ static void shop_apply(Shop *S, ShopTabu *T, const ShopMove *M, long until, long
 // The N7 moves of the critical path's blocks, evaluated; returns the count. moves has room for 4 * path length.
 static int shop_moves(const Shop *S, const int *path, int plen, ShopMove *moves, int *work) {
     int nm = 0, i = 0;
+    const ShopN7 V = shop_n7(S);
     while (i < plen) {
         int j = i, k = S->mach[path[i]];
         while (j + 1 < plen && S->mach[path[j + 1]] == k && S->pos[path[j + 1]] == S->pos[path[j]] + 1) j++;
@@ -446,18 +454,18 @@ static int shop_moves(const Shop *S, const int *path, int plen, ShopMove *moves,
             // Nowicki and Smutnicki: a change at the front of the path's first block or at the back of its last block
             // cannot shorten the path, so those are left out (both allowed when the path is one block)
             const int front = shop_all_ends || i > 0 || j == plen - 1, back = shop_all_ends || j < plen - 1 || i == 0;
-            if (len >= SHOP_PRICED) shop_price_block(S, blk, len);
+            if (len >= SHOP_PRICED) n7_price_block(&V, blk, len, S->runs, S->apc);
             for (int t = 1; t < len - 1; t++) {   // inner operations to the front and to the back
-                if (front && shop_ok_before(S, blk[0], blk[t]))
-                    moves[nm++] = (ShopMove){k, pb, len, t, 0, shop_est(S, blk, len, t, 0, work)};
-                if (back && shop_ok_after(S, blk[t], blk[len - 1]))
-                    moves[nm++] = (ShopMove){k, pb, len, t, len - 1, shop_est(S, blk, len, t, len - 1, work)};
+                if (front && n7_ok_before(&V, blk[0], blk[t]))
+                    moves[nm++] = (ShopMove){k, pb, len, t, 0, n7_est(&V, blk, len, t, 0, work, S->runs)};
+                if (back && n7_ok_after(&V, blk[t], blk[len - 1]))
+                    moves[nm++] = (ShopMove){k, pb, len, t, len - 1, n7_est(&V, blk, len, t, len - 1, work, S->runs)};
             }
-            for (int t = 1; t < len; t++) if (front && shop_ok_after(S, blk[0], blk[t]))   // the first operation after an inner one or the last
-                moves[nm++] = (ShopMove){k, pb, len, 0, t, shop_est(S, blk, len, 0, t, work)};
+            for (int t = 1; t < len; t++) if (front && n7_ok_after(&V, blk[0], blk[t]))   // the first operation after an inner one or the last
+                moves[nm++] = (ShopMove){k, pb, len, 0, t, n7_est(&V, blk, len, 0, t, work, S->runs)};
             for (int t = 0; t < len - 1; t++)   // the last operation before an inner one or the first (for a block of two, the one swap once)
-                if (back && !(len == 2 && front) && shop_ok_before(S, blk[t], blk[len - 1]))
-                    moves[nm++] = (ShopMove){k, pb, len, len - 1, t, shop_est(S, blk, len, len - 1, t, work)};
+                if (back && !(len == 2 && front) && n7_ok_before(&V, blk[t], blk[len - 1]))
+                    moves[nm++] = (ShopMove){k, pb, len, len - 1, t, n7_est(&V, blk, len, len - 1, t, work, S->runs)};
         }
         i = j + 1;
     }
