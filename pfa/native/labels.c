@@ -776,13 +776,44 @@ long pfa_labels_swaps(int n, const int *ptr, const int *idx, const double *w, co
     return steps;
 }
 
-// the couplings w of the pairs at the same value (x[r] == x[idx[j]] in r's row), in CSR order into same; returns their
-// number
-long pfa_labels_same(int n, const int *ptr, const int *idx, const double *w, const int *x, double *same) {
+// The sum of the couplings w of the pairs at the same value (x[r] == x[idx[j]] in r's row), in CSR order, by numpy's
+// float64 sum of that sequence (0.0 plus its pairwise summation: blocks of at most 128 in 8 running sums, halves split
+// at a multiple of 8), so the result is numpy's to the bit; read from the rows, nothing stored.
+typedef struct { const int *ptr, *idx, *x; const double *w; int r; long j; } LabSame;
+static inline double lab_same_next(LabSame *c) {
+    for (;;) {
+        while (c->j == c->ptr[c->r + 1]) c->r++;
+        const long j = c->j++;
+        if (c->x[c->idx[j]] == c->x[c->r]) return c->w[j];
+    }
+}
+static double lab_same_pairwise(LabSame *c, long n) {
+    if (n < 8) {
+        double res = 0.;
+        for (long i = 0; i < n; i++) res += lab_same_next(c);
+        return res;
+    }
+    if (n <= 128) {
+        double a[128], r[8], res;
+        for (long i = 0; i < n; i++) a[i] = lab_same_next(c);
+        for (int t = 0; t < 8; t++) r[t] = a[t];
+        long i;
+        for (i = 8; i < n - (n % 8); i += 8) for (int t = 0; t < 8; t++) r[t] += a[i + t];
+        res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        for (; i < n; i++) res += a[i];
+        return res;
+    }
+    long n2 = n / 2;
+    n2 -= n2 % 8;
+    const double lo = lab_same_pairwise(c, n2);
+    return lo + lab_same_pairwise(c, n - n2);
+}
+double pfa_labels_same_sum(int n, const int *ptr, const int *idx, const double *w, const int *x) {
     long k = 0;
     for (int r = 0; r < n; r++) {
-        int a = x[r];
-        for (int j = ptr[r]; j < ptr[r + 1]; j++) if (x[idx[j]] == a) same[k++] = w[j];
+        const int a = x[r];
+        for (int j = ptr[r]; j < ptr[r + 1]; j++) k += x[idx[j]] == a;
     }
-    return k;
+    LabSame c = {ptr, idx, x, w, 0, ptr[0]};
+    return 0.0 + lab_same_pairwise(&c, k);
 }

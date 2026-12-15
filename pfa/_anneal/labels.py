@@ -93,12 +93,10 @@ class _Labels:
 
     def energy(self, x):
         t = time.process_time()
-        same = np.empty(len(self.w))
-        k = _lib.pfa_labels_same(self.n, self.ptr, self.idx, self.w, x, same)
         sig = np.zeros((self.q, self.U.shape[1]))
         for j in range(self.U.shape[1]):
             sig[:, j] = np.bincount(x, weights=self.U[:, j], minlength=self.q)
-        e = 0.5 * float(same[:k].sum()) + 0.5 * float((sig * sig).sum())
+        e = 0.5 * _lib.pfa_labels_same_sum(self.n, self.ptr, self.idx, self.w, x) + 0.5 * float((sig * sig).sum())
         self.read = time.process_time() - t
         return e
 
@@ -461,6 +459,8 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         e = top.energy(x)
         last = time.process_time() - begun
         cast = LABEL_FIT * last if best is None and n >= LABEL_BIG else last
+        if not np.isfinite(e):   # an energy past the float range orders no state: the run ends
+            return (x, e) if best is None else (best, low)
         if lane is not None and top.ties:
             top.yields[2] = LABEL_TAIL_DECAY * top.yields[2] + (lane_low - e, last)
         LABEL_LOG.append((time.process_time() - clock, e))

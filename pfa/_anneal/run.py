@@ -83,7 +83,8 @@ def run(
             the value of each variable). The scan begins from it (temperatures are still read from a random
             state), so the result is never above it in energy. Not taken with sizes. Defaults to None: random.
         labels (int, optional): The number of values of every variable in the label form above (above n: n).
-        factors (np.ndarray, optional): With labels, the n x f factors of the low-rank term. Defaults to None.
+        factors (np.ndarray, optional): With labels, the n x f factors of the low-rank term, finite (as the couplings
+            must be with labels). Defaults to None.
         cpu_limit (float): Seconds of process CPU, counted from the call, after which the run ends; 0: none. Defaults to 0.
     Returns:
         np.ndarray: The lowest-energy state found: +-1 spins, or with sizes or counts the value of each variable.
@@ -104,6 +105,8 @@ def run(
         A.sort_indices()
         n = A.shape[0]
         U = np.zeros((n, 0)) if factors is None else np.asarray(factors, dtype=np.float64).reshape(n, -1)
+        if not (np.isfinite(A.data).all() and np.isfinite(U).all()):
+            raise ValueError("labels takes finite couplings and factors")
         if int(labels) < 1:
             raise ValueError("labels must be at least 1")
         if num_steps < n:

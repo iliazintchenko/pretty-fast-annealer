@@ -71,7 +71,35 @@ for bad in (dict(labels=0), dict(labels=3, fields=np.zeros(34)), dict(labels=3, 
         raise AssertionError(bad)
     except ValueError:
         pass
+for bad in (np.inf, np.nan):   # non-finite couplings or factors
+    B = A.tocsr(copy=True)
+    B.data[:2] = bad   # one coupling, both its entries
+    for kw in (dict(couplings=-B), dict(couplings=-A, factors=np.where(np.arange(34) == 3, bad, 1.0)[:, None])):
+        try:
+            pfa.run(kw.pop("couplings"), labels=34, num_steps=20_000, **kw)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
 print("refusals: ok")
+
+# a finite factor whose energy overflows: the run ends (every state's energy is infinite) with a state
+x = pfa.run(-A, labels=34, factors=1e200 * U, num_steps=20_000, seed=1)
+assert len(x) == 34 and x.min() >= 0
+print("overflowing energy: ends")
+
+# the energy's coupling sum read from the rows is numpy's sum of the same couplings in CSR order, to the bit
+rng = np.random.default_rng(9)
+for n in (1, 5, 40, 300, 3000):
+    M = csr_matrix(np.triu(rng.random((n, n)) < min(1.0, 20 / n), 1) * rng.normal(0, 1, (n, n)) * 10.0 ** rng.integers(-8, 9, (n, n)))
+    M = (M + M.T).tocsr()
+    M.sort_indices()
+    level = anneal._Labels(M, np.zeros((n, 0)), n)
+    for q in (1, 2, 7, n):
+        x = rng.integers(0, q, n).astype(np.int32)
+        r = np.repeat(np.arange(n), np.diff(level.ptr))
+        want = float(level.w[x[r] == x[level.idx]].sum())
+        assert anneal._lib.pfa_labels_same_sum(n, level.ptr, level.idx, level.w, x) == want, (n, q)
+print("energy's coupling sum: numpy's, bit for bit")
 
 # correlation clustering (signed couplings, any number of labels)
 

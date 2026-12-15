@@ -644,7 +644,8 @@ returns the lowest state found: ±1 spins (int8), or with `sizes`, `counts` or `
 - `tabu_lambda` (3.0), `tabu_tenure` (0.25): the tabu penalty in temperatures and its tenure as a fraction of V; 0
   turns the tabu off. Rarely worth changing.
 - `start` (`None`): a state to begin from, in `run()`'s output form, not with `sizes`; the result is never above it.
-- `labels` (`None`) and `factors` (`None`): labels with low-rank terms (see Algorithm).
+- `labels` (`None`) and `factors` (`None`): labels with low-rank terms (see Algorithm); couplings and factors finite
+  (else `ValueError`), and a run whose energy leaves the float range ends there.
 - `cpu_limit` (0): seconds of process CPU from the call after which the run ends (spins and `sizes`: no walk slice
   begins past it, read between the moves' calls; with `counts` read after each restart, and within the exchanges' cold
   move after about every 2^25 entries it reads (2^26 at most); by levels a cycle begins only while one more fits the

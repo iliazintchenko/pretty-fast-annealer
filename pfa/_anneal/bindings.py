@@ -105,8 +105,8 @@ _lib.pfa_labels.argtypes = [
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
 _lib.pfa_labels.restype = ctypes.c_long
-_lib.pfa_labels_same.argtypes = [ctypes.c_int, _i32, _i32, _f64, _i32, _f64]   # the couplings at one value, in order
-_lib.pfa_labels_same.restype = ctypes.c_long
+_lib.pfa_labels_same_sum.argtypes = [ctypes.c_int, _i32, _i32, _f64, _i32]   # the sum of the couplings at one value
+_lib.pfa_labels_same_sum.restype = ctypes.c_double
 _lib.pfa_labels_pairs.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
