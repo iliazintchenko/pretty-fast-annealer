@@ -10,6 +10,7 @@ import os
 import threading
 import time
 import types
+import weakref
 
 import numpy as np
 

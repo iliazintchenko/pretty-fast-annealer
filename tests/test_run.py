@@ -616,8 +616,8 @@ for seed in range(6):
     p = anneal._Swap(J, T, f, counts, 3.0, 0.25)
     x = p.start(np.random.default_rng(seed))
     F, e = p.fields_of(x)
-    lay = anneal._swap_layout(J, counts, x, 0.0)
-    pos, val = lay.pos.copy(), lay.val
+    lay = anneal._swap_layout(J, counts, 0.0)
+    pos, val = anneal._swap_pos(lay, x), lay.val
     tenure = np.array([3, 5, 2][:q], dtype=np.int64)
     period = 30 if seed % 2 else 0
     until, clock, ec, low = np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64), ctypes.c_double(e), ctypes.c_double(np.inf)
@@ -644,7 +644,7 @@ for seed in range(6):
         first, late, pf, pl = ctypes.c_double(ec.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
         anneal._lib.pfa_anneal_swap_sep(J, T, n, q, val, pos, F, 1, np.inf, np.inf, ctypes.byref(ec), ctypes.byref(first), pf,
                                         ctypes.byref(late), pl, np.empty(2), 7 + step, 0.0, tenure, period, anneal._span(J),
-                                        until, clock, ctypes.byref(low))
+                                        until, clock, ctypes.byref(low), None)
         y = np.empty(n, dtype=np.int64); y[pos] = val
         assert np.bincount(y, minlength=q).tolist() == counts.tolist(), (seed, step)
         assert abs(ec.value - (swap_energy(J, T, y) + f[np.arange(n), y].sum())) < 1e-6, (seed, step)
@@ -810,14 +810,14 @@ check("levels signed sparse", {"couplings unchanged by the mend": all(np.array_e
 # ---- the separable exchange draw (pfa_anneal_swap_sep): energy and fields kept, counts held, and its law
 def sep_walk(A, T, f, x, steps, b0, b1, seed, lam=0.7, tenure=3):
     n, q = len(x), len(T)
-    lay = anneal._swap_layout(A, np.bincount(x, minlength=q), x, 0.0)
-    pos, F = lay.pos.copy(), np.ascontiguousarray(f + A @ T[x])
+    lay = anneal._swap_layout(A, np.bincount(x, minlength=q), 0.0)
+    pos, F = anneal._swap_pos(lay, x), np.ascontiguousarray(f + A @ T[x])
     e = ctypes.c_double(float(f[np.arange(n), x].sum() + 0.5 * np.sum(A * T[x][:, x])))
     first, late, pf, pl = ctypes.c_double(e.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
     anneal._lib.pfa_anneal_swap_sep(A, T, n, q, lay.val, pos, F, steps, b0, b1, ctypes.byref(e), ctypes.byref(first), pf,
                                     ctypes.byref(late), pl, np.empty(2), seed, lam, np.full(q, tenure, dtype=np.int64), 0,
                                     anneal._span(A), np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
-                                    ctypes.byref(ctypes.c_double(e.value)))
+                                    ctypes.byref(ctypes.c_double(e.value)), None)
     y = np.empty(n, dtype=np.int64)
     y[pos] = lay.val
     return y, e.value, F

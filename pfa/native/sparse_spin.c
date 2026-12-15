@@ -107,7 +107,7 @@ PINNED void pfa_anneal_sparse_spin(const int64_t *ptr, const int *idx, const dou
     int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 10 * R)), *moved = malloc(sizeof(int) * n);
     int *rcnt = tenure < 0 ? calloc(R, sizeof(int)) : NULL; long *rat = tenure < 0 ? malloc(sizeof(long) * 10 * R) : NULL;
     Sums sums;
-    sums_new(&sums, n);
+    sums_new(&sums, n, NULL);
     sums.room = sparse_room; sums.cb = sparse_cb; sums.cr = sparse_cr; sparse_room = -1;
     for (int j = 0; j < n; j++) last[j] = -1;
     sparse_loop(ptr, idx, val, phi, s, n, nflips, beta_start, beta_max, E_io, best_io, sbest, late_io, slate, marks,

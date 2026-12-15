@@ -118,16 +118,17 @@ PINNED static inline int sums_draw(Sums *t, double beta, uint64_t *rng) {
     }
 }
 
-// n candidates; the caller fills x before the first draw.
-static void sums_new(Sums *t, long n) {
+// n candidates; the caller fills x before the first draw. Memory from the workspace ws (swap.c's ws_take; NULL: the
+// heap's, for sums_free).
+static void sums_new(Sums *t, long n, Ws *ws) {
     long cnt = (n + 7) & ~7L;
     t->n = n; t->top = 0; t->rejected = n; t->builds = 0; t->rejections = 0;   // the first draw computes the weights
     t->room = -1; t->cb = t->cr = 0; t->out = 0;
-    t->x = malloc(sizeof(double) * n);
-    t->w[0] = calloc(cnt, sizeof(double));
+    t->x = ws_take(ws, sizeof(double) * n, 0);
+    t->w[0] = ws_take(ws, sizeof(double) * cnt, 1);
     while (cnt > 8) {
         cnt = ((cnt >> 3) + 7) & ~7L;
-        t->w[++t->top] = calloc(cnt, sizeof(double));
+        t->w[++t->top] = ws_take(ws, sizeof(double) * cnt, 1);
     }
 }
 

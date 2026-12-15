@@ -104,7 +104,7 @@ void pfa_anneal_sparse_categorical(const int *first, const int *vptr, const int 
     int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 1)), *moved = malloc(sizeof(int) * V);
     int *grp = malloc(sizeof(int) * m);
     Sums sums;
-    sums_new(&sums, m);
+    sums_new(&sums, m, NULL);
     for (int r = 0; r < V; r++) {
         last[r] = -1; len[r] = 0;
         for (int e = vptr[r]; e < vptr[r + 1]; e++) len[r] += first[adj[e] + 1] - first[adj[e]];

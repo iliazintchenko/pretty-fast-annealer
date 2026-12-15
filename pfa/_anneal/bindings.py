@@ -160,7 +160,7 @@ _lib.pfa_anneal_swap.argtypes = [
     _i64,  # where each position's row starts in the pairs, n + 1
     _i32,  # variable at each position (updated in place)
     _f64_2d,  # F: the field of every variable at every value given the others, n x q (updated in place)
-    _f64,  # dE of every pair, row by row (out)
+    _f64,  # dE of every pair, row by row (scratch)
     _f32,  # noise buffer, the noise vector stored twice
     ctypes.c_long,  # number of steps
     ctypes.c_double,  # beta at the start of the ramp
@@ -174,13 +174,21 @@ _lib.pfa_anneal_swap.argtypes = [
     ctypes.c_uint64,  # seed for the per-step noise offsets
     ctypes.c_double,  # tabu penalty lambda, in temperatures
     _i64,  # tabu tenure of each value, in steps
+    ctypes.c_void_p,  # the problem's workspace (pfa_ws_new), or None
 ]
 _lib.pfa_anneal_swap.restype = None
 _swap_args = _lib.pfa_anneal_swap.argtypes
+_lib.pfa_ws_new.argtypes = []
+_lib.pfa_ws_new.restype = ctypes.c_void_p
+_lib.pfa_ws_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_ws_free.restype = None
+_lib.pfa_sparse_swap_mirror.argtypes = [_i64, _i32, ctypes.c_int, _i64]   # rows, columns, n; each entry's mirror (out)
+_lib.pfa_sparse_swap_mirror.restype = None
 _lib.pfa_anneal_sparse_swap.argtypes = [
     _i64,  # where each row of the couplings starts
     _i32,  # column of each stored coupling
     _f64,  # value of each stored coupling
+    _i64,  # the entry of the same pair in the other's row (pfa_sparse_swap_mirror)
     _i32,  # the coupled pair of each stored coupling
     ctypes.c_int,  # number of coupled pairs
     _i32,  # first variable of each coupled pair
@@ -193,12 +201,13 @@ _lib.pfa_anneal_sparse_swap.argtypes = [
     _f64_2d,  # F (updated in place)
 ] + _swap_args[11:]
 _lib.pfa_anneal_sparse_swap.restype = None
-_lib.pfa_anneal_swap_sep.argtypes = _swap_args[:4] + [_swap_args[4], _swap_args[7], _swap_args[8]] + _swap_args[11:] + [
+_lib.pfa_anneal_swap_sep.argtypes = _swap_args[:4] + [_swap_args[4], _swap_args[7], _swap_args[8]] + _swap_args[11:-1] + [
     ctypes.c_long,  # the tenure's ruler period, in steps (0: none)
     _f64,  # the least and the largest coupling
     _i64,  # n x q: the walk's last step at which each variable's return to each value is tabu (in place)
     _i64,  # the walk's steps (in place)
     ctypes.POINTER(ctypes.c_double),  # the walk's lowest energy (in place; the zero-temperature aspiration)
+    ctypes.c_void_p,  # the problem's workspace (pfa_ws_new), or None
 ]
 _lib.pfa_anneal_swap_sep.restype = None
 # draws, steps enumerated, steps, and the entries the zero-temperature steps read, since the last read (out)

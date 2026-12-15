@@ -12,8 +12,8 @@
 //     F_w(k) += alpha_w beta_k                           for every w (A_rr = A_ss = 0 makes r and s fit),
 //     D_xy -= (alpha_x - alpha_y) (beta_x - beta_y)      for x, y other than t and u (alpha, beta of their variables
 //                                                        and values),
-// and the pairs of t and of u are recomputed from F. The update of D is applied in the next step's pass, which
-// scores every pair -dE - pen_x - pen_y + noise / beta, in float32 with the same operations on every SIMD path, and
+// and the pairs of t and of u are recomputed from F. The update of D is applied in the next step's pass (and the one
+// pending at a call's end is dropped with D: the next call fills it from F), which scores every pair -dE - pen_x - pen_y + noise / beta, in float32 with the same operations on every SIMD path, and
 // picks the first pair at the maximum; the recomputed pairs are stored with the update that pass will subtract
 // added back. The tabu raises the return of a variable to a value it has just left by lambda / beta, for a tenure
 // per value left: tabu_tenure times the mean number of steps between two moves of a variable at that value. The pair
@@ -32,9 +32,50 @@ static inline float swap_sc(double d, float p1, float p2, float g, float T) {
 }
 
 #include <math.h>
+#include <string.h>
 
 #include "common.c"
 #include SWAP_PASS   // swap_chunk(): 64 pairs of one row
+
+// A workspace kept across the kernel calls of one exchange problem (pfa_ws_new, pfa_ws_free; its walks' slices, its
+// reanneals and its cold move): a call carves its scratch from it afresh (ws_take: zeroed where the call reads zeros)
+// and returns nothing, so after the first call its memory is in place. A call given none makes one and frees it.
+// Chunks of 64-byte aligned memory, in the order the calls take them; the enumeration's pairs of the separable draw
+// (pv, pt, pu, pk, growing) are kept whole.
+typedef struct WsChunk { struct WsChunk *next; size_t cap, used; } WsChunk;
+typedef struct { WsChunk *head, *cur; double *pv; int *pt, *pu, *pk; long pcap; } Ws;
+#define WS_HEAD 64   // a chunk's header, padded
+
+void *pfa_ws_new(void) { return calloc(1, sizeof(Ws)); }
+
+void pfa_ws_free(void *p) {
+    Ws *w = p;
+    for (WsChunk *c = w->head, *d; c; c = d) { d = c->next; free(c); }
+    free(w->pv); free(w->pt); free(w->pu); free(w->pk); free(w);
+}
+
+static void ws_reset(Ws *w) { for (WsChunk *c = w->head; c; c = c->next) c->used = 0; w->cur = w->head; }
+
+// bytes from w (malloc's, or calloc's with zero, where w is NULL)
+static void *ws_take(Ws *w, size_t bytes, int zero) {
+    if (!w) return zero ? calloc(1, bytes ? bytes : 1) : malloc(bytes ? bytes : 1);
+    bytes = (bytes + 63) & ~(size_t)63;
+    WsChunk *c = w->cur, *last = NULL;
+    while (c && c->used + bytes > c->cap) { last = c; c = c->next; }
+    if (!c) {   // a new chunk at the end
+        const size_t cap = bytes > ((size_t)1 << 20) ? bytes : (size_t)1 << 20;
+        c = aligned_alloc(64, WS_HEAD + cap);
+        c->next = NULL; c->cap = cap; c->used = 0;
+        if (last) last->next = c;
+        else if (w->head) { WsChunk *e = w->head; while (e->next) e = e->next; e->next = c; }
+        else w->head = c;
+    }
+    w->cur = c;
+    void *out = (char *)c + WS_HEAD + c->used;
+    c->used += bytes;
+    if (zero) memset(out, 0, bytes);
+    return out;
+}
 
 typedef struct {
     int n, q;
@@ -54,33 +95,54 @@ typedef struct {
 
 // The tabu queues, shared with sparse_swap.c: per value c, the variables that left c, with the step, in a ring of
 // tau[c] + 1 entries at off[c] (at most one variable leaves a value per step). last[v q + c]: the step at which v
-// last left c.
-typedef struct { int q; const int64_t *tau; int64_t *off; int *var; long *when, *head, *tail, *last; } Tabu;
+// last left c. The values due at a step, those whose oldest entry's tenure ends then, by step modulo R (the longest
+// tenure plus one): dhead[step % R], linked by dnext (a value listed once, for its oldest entry); dc, scratch.
+typedef struct {
+    int q; const int64_t *tau; int64_t *off; int *var; long *when, *head, *tail, *last;
+    long R; int *dhead, *dnext, *dc;
+} Tabu;
 
-static void tabu_new(Tabu *tb, int n, int q, const int64_t *tenure) {
+static void tabu_new(Tabu *tb, int n, int q, const int64_t *tenure, Ws *w) {
     tb->q = q; tb->tau = tenure;
-    tb->off = malloc(sizeof(int64_t) * (q + 1));
+    tb->off = ws_take(w, sizeof(int64_t) * (q + 1), 0);
     tb->off[0] = 0;
     for (int c = 0; c < q; c++) tb->off[c + 1] = tb->off[c] + tenure[c] + 1;
-    tb->var = malloc(sizeof(int) * tb->off[q]); tb->when = malloc(sizeof(long) * tb->off[q]);
-    tb->head = calloc(q, sizeof(long)); tb->tail = calloc(q, sizeof(long));
-    tb->last = malloc(sizeof(long) * (long)n * q);
+    tb->var = ws_take(w, sizeof(int) * tb->off[q], 0); tb->when = ws_take(w, sizeof(long) * tb->off[q], 0);
+    tb->head = ws_take(w, sizeof(long) * q, 1); tb->tail = ws_take(w, sizeof(long) * q, 1);
+    tb->last = ws_take(w, sizeof(long) * (long)n * q, 0);
     for (long i = 0; i < (long)n * q; i++) tb->last[i] = -1;
+    tb->R = 1;
+    for (int c = 0; c < q; c++) if (tenure[c] + 1 > tb->R) tb->R = tenure[c] + 1;
+    tb->dhead = ws_take(w, sizeof(int) * tb->R, 0);
+    tb->dnext = ws_take(w, sizeof(int) * q, 0); tb->dc = ws_take(w, sizeof(int) * q, 0);
+    for (long i = 0; i < tb->R; i++) tb->dhead[i] = -1;
 }
 
-static void tabu_free(Tabu *tb) {
-    free(tb->off); free(tb->var); free(tb->when); free(tb->head); free(tb->tail); free(tb->last);
+// Value c's oldest entry ends its tenure at step `at`.
+static inline void tabu_due(Tabu *tb, int c, long at) {
+    const long s = at % tb->R;
+    tb->dnext[c] = tb->dhead[s]; tb->dhead[s] = c;
 }
 
 // The (variable, value) whose tenure is over at this step and that have not been renewed since, into out as
-// variable * q + value; returns how many.
+// variable * q + value, by value ascending (the values due at the step only: called at every step of a call);
+// returns how many.
 static int tabu_expire(Tabu *tb, long step, long *out) {
+    const long s = step % tb->R;
+    int m = 0;
+    for (int c = tb->dhead[s]; c >= 0; c = tb->dnext[c]) {
+        int k = m++;
+        for (; k > 0 && tb->dc[k - 1] > c; k--) tb->dc[k] = tb->dc[k - 1];
+        tb->dc[k] = c;
+    }
+    tb->dhead[s] = -1;
     int cnt = 0;
-    for (int c = 0; c < tb->q; c++) {
+    for (int k = 0; k < m; k++) {
+        const int c = tb->dc[k];
         const long cap = tb->tau[c] + 1;
         while (tb->head[c] < tb->tail[c]) {
             const long i = tb->off[c] + tb->head[c] % cap;
-            if (tb->when[i] > step - tb->tau[c]) break;
+            if (tb->when[i] > step - tb->tau[c]) { tabu_due(tb, c, tb->when[i] + tb->tau[c]); break; }
             tb->head[c]++;
             const long vc = (long)tb->var[i] * tb->q + c;
             if (tb->last[vc] == tb->when[i]) out[cnt++] = vc;
@@ -95,6 +157,7 @@ static int tabu_push(Tabu *tb, int v, int c, long step) {
     if (tb->tau[c] == 0) return 0;
     const long j = tb->off[c] + tb->tail[c] % (tb->tau[c] + 1);
     tb->var[j] = v; tb->when[j] = step; tb->tail[c]++;
+    if (tb->tail[c] - tb->head[c] == 1) tabu_due(tb, c, step + tb->tau[c]);
     return 1;
 }
 
@@ -123,9 +186,9 @@ static inline void swap_pass(const Swap *S, const float *g, float T, int *t_out,
 }
 
 // D of the current state, with no update pending.
-static void swap_fill(Swap *S) {
+static void swap_fill(Swap *S, Ws *w) {
     const int n = S->n, q = S->q;
-    double *FT = malloc(sizeof(double) * (long)n * q);   // F by value, then variable
+    double *FT = ws_take(w, sizeof(double) * (long)n * q, 0);   // F by value, then variable
     for (int w = 0; w < n; w++) for (int k = 0; k < q; k++) FT[(long)k * n + w] = S->F[(long)w * q + k];
     for (int t = 0; t < n; t++) S->Fcur[t] = S->F[(long)S->pos[t] * q + S->val[t]];
     for (int t = 0; t < n; t++) {
@@ -139,19 +202,7 @@ static void swap_fill(Swap *S) {
         }
         for (int64_t j = n - e; j < S->rs[t + 1] - S->rs[t]; j++) row[j] = __builtin_inf();
     }
-    free(FT);
-}
-
-// Applies the pending update to D.
-static void swap_settle(Swap *S) {
-    for (int t = 0; t < S->n; t++) {
-        const int64_t lo = S->rs[t], hi = S->rs[t + 1];
-        for (int64_t j = lo; j < hi; j++) {
-            const int64_t u = S->e[t] + (j - lo);
-            S->D[j] = swap_upd(S->D[j], S->ap[t], S->ap[u], S->bp[t], S->bp[u]);
-        }
-    }
-    for (int x = 0; x < S->n; x++) S->ap[x] = S->bp[x] = 0.0;
+    if (!w) free(FT);
 }
 
 // Stores the dE of the pair of positions x, y with the pending update added back.
@@ -248,40 +299,39 @@ ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noi
     }
     if (at_best) __builtin_memcpy(best_pos, S->pos, sizeof(int) * n);
     if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }   // stopped in the first half: its lowest stands for both
-    swap_settle(S);
     *E_io = E; *late_io = best;
 }
 
 // A: n x n couplings between the variables; B: q x q table between the values; val, e: per position its value and
 // the first position of its row of pairs; rs: n + 1 row starts in D (rows padded to multiples of 64); pos: the
 // variable at each position (updated in place); F: n x q, the fields of every variable at every value given the
-// others (updated in place); D: rs[n] pairs (out: the dE of every pair of the final state); noise: rs[n] noise values
-// stored twice; best_pos, late_pos: n positions each; tenure: per value, in steps (0: no tabu at that value). As
-// pfa_anneal_categorical otherwise.
+// others (updated in place); D: rs[n] pairs (scratch); noise: rs[n] noise values
+// stored twice; best_pos, late_pos: n positions each; tenure: per value, in steps (0: no tabu at that value); ws: the
+// problem's workspace (pfa_ws_new) or NULL. As pfa_anneal_categorical otherwise.
 void pfa_anneal_swap(const double *A, const double *B, int n, int q, const int *val, const int *e, const int64_t *rs,
                      int *pos, double *F, double *D, const float *noise, long nsteps, double beta_start,
                      double beta_max, double *E_io, double *best_io, int *best_pos, double *late_io, int *late_pos,
-                     double *marks, uint64_t seed, double lambda, const int64_t *tenure) {
-    int *start = calloc(q, sizeof(int));   // first position of each value present
+                     double *marks, uint64_t seed, double lambda, const int64_t *tenure, void *ws) {
+    Ws *w = ws ? ws : pfa_ws_new();
+    ws_reset(w);
+    int *start = ws_take(w, sizeof(int) * q, 1);   // first position of each value present
     for (int t = n - 1; t >= 0; t--) start[val[t]] = t;
-    Swap S = {n, q, A, B, val, e, rs, pos, malloc(sizeof(int) * n), F, D, malloc(sizeof(double) * n),
-              malloc(sizeof(double) * (long)q * q), malloc(sizeof(double) * n), malloc(sizeof(double) * q),
-              calloc(n + 64, sizeof(double)), calloc(n + 64, sizeof(double)), malloc(sizeof(double) * n),
-              malloc(sizeof(double) * n), start, n + 64, calloc((long)n * (n + 64), sizeof(float)),
-              calloc((long)q * (n + 64), sizeof(float))};
+    Swap S = {n, q, A, B, val, e, rs, pos, ws_take(w, sizeof(int) * n, 0), F, D, ws_take(w, sizeof(double) * n, 0),
+              ws_take(w, sizeof(double) * (long)q * q, 0), ws_take(w, sizeof(double) * n, 0), ws_take(w, sizeof(double) * q, 0),
+              ws_take(w, sizeof(double) * (n + 64), 1), ws_take(w, sizeof(double) * (n + 64), 1), ws_take(w, sizeof(double) * n, 0),
+              ws_take(w, sizeof(double) * n, 0), start, n + 64, ws_take(w, sizeof(float) * (long)n * (n + 64), 1),
+              ws_take(w, sizeof(float) * (long)q * (n + 64), 1)};
     for (int t = 0; t < n; t++) S.at[pos[t]] = t;
     for (int a = 0; a < q; a++)
         for (int b = 0; b < q; b++)
             S.kappa[(long)a * q + b] = 2.0 * B[(long)a * q + b] - B[(long)a * q + a] - B[(long)b * q + b];
-    swap_fill(&S);
+    swap_fill(&S, w);
     Tabu tb;
-    tabu_new(&tb, n, q, tenure);
-    long *out = malloc(sizeof(long) * (q + 1));   // the (variable, value) leaving the tabu at a step: one per value
+    tabu_new(&tb, n, q, tenure, w);
+    long *out = ws_take(w, sizeof(long) * (q + 1), 0);   // the (variable, value) leaving the tabu at a step: one per value
     swap_loop(&S, &tb, out, noise, nsteps, beta_start, beta_max, E_io, best_io, best_pos, late_io, late_pos, marks,
               seed, lambda);
-    free(S.at); free(S.Fcur); free(S.kappa); free(S.alpha); free(S.beta); free(S.ap); free(S.bp); free(S.Fa);
-    free(S.Fb); free(start); free(S.R); free(S.C); free(out);
-    tabu_free(&tb);
+    if (!ws) pfa_ws_free(w);
 }
 
 // The separable draw, for couplings too dense for sparse_swap.c and values few enough: the same moves, tabu and
@@ -327,16 +377,18 @@ static inline long sep_find_l(const double *c, long hi, double z) {
 // step's place in each period of that many steps (OBMA's ruler); arange, the least and largest coupling (the zero
 // diagonal among them); until, n x q, the walk's last step at which the return of variable v to value c is tabu (set
 // when v leaves c: the step plus the tenure there; -1: none), and clock, the walk's steps before this call (both in
-// place: the tabu outlives the call); low_io, the walk's lowest (in place).
+// place: the tabu outlives the call); low_io, the walk's lowest (in place); ws: the problem's workspace or NULL.
 void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const int *val, int *pos, double *F,
                          long nsteps, double beta_start, double beta_max, double *E_io, double *best_io, int *best_pos,
                          double *late_io, int *late_pos, double *marks, uint64_t seed, double lambda,
                          const int64_t *tenure, long period, const double *arange, int64_t *until, int64_t *clock,
-                         double *low_io) {
+                         double *low_io, void *ws) {
     static const int ruler[15] = {1, 2, 1, 4, 1, 2, 1, 8, 1, 2, 1, 4, 1, 2, 1};
     const int cold = !(beta_start < __builtin_inf());
-    int *at = malloc(sizeof(int) * n), *vs = malloc(sizeof(int) * (q + 1)), *lo = malloc(sizeof(int) * q),
-        *hi = malloc(sizeof(int) * q);
+    Ws *w = ws ? ws : pfa_ws_new();
+    ws_reset(w);
+    int *at = ws_take(w, sizeof(int) * n, 0), *vs = ws_take(w, sizeof(int) * (q + 1), 0), *lo = ws_take(w, sizeof(int) * q, 0),
+        *hi = ws_take(w, sizeof(int) * q, 0);
     int h = 0;   // the values held, in block order: vs[i] at positions lo[i] .. hi[i] - 1
     for (int t = 0; t < n; t++) {
         at[pos[t]] = t;
@@ -345,9 +397,9 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
     }
     const double amin = arange[0], amax = arange[1];
     const int nb = h * (h - 1) / 2;   // blocks of two values held, i < j
-    int *bi = malloc(sizeof(int) * (nb + 1)), *bj = malloc(sizeof(int) * (nb + 1));
-    double *kap = malloc(sizeof(double) * (nb + 1)), *mab = malloc(sizeof(double) * (nb + 1)),
-           *cb = malloc(sizeof(double) * (nb + 1));
+    int *bi = ws_take(w, sizeof(int) * (nb + 1), 0), *bj = ws_take(w, sizeof(int) * (nb + 1), 0);
+    double *kap = ws_take(w, sizeof(double) * (nb + 1), 0), *mab = ws_take(w, sizeof(double) * (nb + 1), 0),
+           *cb = ws_take(w, sizeof(double) * (nb + 1), 0);
     for (int i = 0, k = 0; i < h; i++)
         for (int j = i + 1; j < h; j++, k++) {
             const int a = vs[i], b = vs[j];
@@ -357,19 +409,24 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
         }
     // L[j n + t]: x of the variable at position t moving to value vs[j] (at zero temperature its d); C the same as
     // cumulative weights per class
-    double *L = malloc(sizeof(double) * (long)h * n), *C = malloc(sizeof(double) * (long)h * n);
-    double *lz = malloc(sizeof(double) * h * h), *mx = malloc(sizeof(double) * h * h);   // log Z and the largest x
+    double *L = ws_take(w, sizeof(double) * (long)h * n, 0), *C = ws_take(w, sizeof(double) * (long)h * n, 0);
+    double *lz = ws_take(w, sizeof(double) * h * h, 0), *mx = ws_take(w, sizeof(double) * h * h, 0);   // log Z and the largest x
     // of the class i -> j at i h + j (at zero temperature the least d of its free variables and of all)
-    int *sv = malloc(sizeof(int) * 2L * n * h);   // the enumeration's variables of each class
-    long np = 0, pcap = 1024;   // its pairs: log weight (then cumulative weight), positions, block
-    double *pv = malloc(sizeof(double) * pcap);
-    int *pt = malloc(sizeof(int) * pcap), *pu = malloc(sizeof(int) * pcap), *pk = malloc(sizeof(int) * pcap);
+    int *sv = ws_take(w, sizeof(int) * 2L * n * h, 0);   // the enumeration's variables of each class
+    if (!w->pcap) {   // its pairs (kept by the workspace): log weight (then cumulative weight), positions, block
+        w->pcap = 1024;
+        w->pv = malloc(sizeof(double) * w->pcap);
+        w->pt = malloc(sizeof(int) * w->pcap); w->pu = malloc(sizeof(int) * w->pcap); w->pk = malloc(sizeof(int) * w->pcap);
+    }
+    long np = 0, pcap = w->pcap;
+    double *pv = w->pv;
+    int *pt = w->pt, *pu = w->pu, *pk = w->pk;
     // zero temperature: whether the variable at a position is free of the tabu toward each value (fr), per class i -> j
     // whether it is read without its tabu (ca), its block (kix, then the candidate counts) and where its candidates
     // start in sv (coff)
-    char *fr = malloc((size_t)h * n), *ca = malloc((size_t)h * h);
-    int *kix = malloc(sizeof(int) * 2 * h * h), *coff = malloc(sizeof(int) * h * h);
-    double *dB = malloc(sizeof(double) * q);
+    char *fr = ws_take(w, (size_t)h * n, 0), *ca = ws_take(w, (size_t)h * h, 0);
+    int *kix = ws_take(w, sizeof(int) * 2 * h * h, 0), *coff = ws_take(w, sizeof(int) * h * h, 0);
+    double *dB = ws_take(w, sizeof(double) * q, 0);
     for (int i = 0, k = 0, o = 0; i < h; i++)
         for (int j = 0; j < h; j++) {
             if (j > i) kix[i * h + j] = kix[j * h + i] = k++;
@@ -570,6 +627,6 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
     if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
     if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }
     *E_io = E; *late_io = best; *clock = now;
-    free(fr); free(ca); free(kix); free(coff); free(dB); free(at); free(vs); free(lo); free(hi); free(bi); free(bj); free(kap); free(mab); free(cb); free(L);
-    free(C); free(lz); free(mx); free(sv); free(pv); free(pt); free(pu); free(pk);
+    w->pv = pv; w->pt = pt; w->pu = pu; w->pk = pk; w->pcap = pcap;
+    if (!ws) pfa_ws_free(w);
 }

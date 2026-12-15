@@ -122,7 +122,7 @@ def _swap_cold_move(problem, rng, end=None, start=None):
             _lib.pfa_anneal_swap_sep(A, T, n, q, val, w["pos"], w["F"], k, np.inf, np.inf, ctypes.byref(w["e"]),
                                      ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late, marks,
                                      int(rng.integers(1, 2**63)), 0.0, tenure, SWAP_PERIOD, span, w["until"], w["it"],
-                                     ctypes.byref(w["low"]))
+                                     ctypes.byref(w["low"]), problem.ws)
             _lib.pfa_swap_sep_stats(stats)
             got = int(stats[3]) + carry[0]
             rate[0] = max(1.0, int(stats[3]) / max(1, int(w["it"][0]) - i0))
@@ -176,6 +176,19 @@ class _Swap:
         return y
 
     @functools.cached_property
+    def layout(self):
+        """The exchange kernels' layout of the problem (_swap_layout), made once: every walk reads it."""
+        return _swap_layout(self.A, self.counts, self.tabu_tenure)
+
+    @functools.cached_property
+    def ws(self):
+        """The native workspace of the problem's kernel calls (pfa_ws_new): its walks', reanneals' and cold move's,
+        freed with the problem."""
+        h = ctypes.c_void_p(_lib.pfa_ws_new())
+        weakref.finalize(self, _lib.pfa_ws_free, h)
+        return h
+
+    @functools.cached_property
     def A_arr(self):
         """The couplings as an n x n array (the cold move for exchanges reads it)."""
         return _array(self.A, self.n)
@@ -217,8 +230,8 @@ class _Swap:
         """A walk from x advanced a slice of `sweeps` sweeps (W unless given) at a time, on the kernel chosen for the
         problem; the slice's lowest state is returned as the value of each variable."""
         n, q, w = self.n, self.q, sweeps * self.n
-        lay = _swap_layout(self.A, self.counts, x, self.tabu_tenure)
-        val, pos = lay.val, lay.pos
+        lay = self.layout
+        val, pos = lay.val, _swap_pos(lay, x)
         F, energy = self.fields_of(x)
         energy_c = ctypes.c_double(energy)
 
@@ -228,7 +241,7 @@ class _Swap:
             seed = int(rng.integers(1, 2**63))   # drawn before the array kernel's noise
             _swap_kernel(lay, self.table, q, pos, F, w, b0, b1, energy_c,
                          (ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late), marks, seed, self.lam,
-                         _swap_noise(lay, rng))
+                         _swap_noise(lay, rng), self.ws)
             value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
             y = np.empty(n, dtype=np.int32)
             y[p] = val
@@ -239,28 +252,28 @@ class _Swap:
     def reanneal(self, S, x, energy, schedule, cold, steps, rng):
         """The variables S annealed again from their values in x, linear from beta = 0 to the schedule's cold end."""
         return _anneal_swap(self.A, self.table, self.fields, self.counts, S, x, energy, cold, steps, rng, self.lam,
-                            self.tabu_tenure)
+                            self.tabu_tenure, self.ws)
 
     def steps_for(self, L):
         # the steps of a re-anneal: in proportion to the pairs of S at different values, read from the state annealed
         return lambda S, x: max(1, L * _pairs(np.bincount(x[S], minlength=self.q)) // self.pairs)
 
 
-def _swap_layout(A, counts, x, tabu_tenure):
-    """The exchange kernels' layout of a state x (the value of each of n variables, counts[v] of them at value v) on the
-    couplings A: the values by count, the largest last, each a block of positions; val, each position's value; e, the
-    first position of each position's next block; pos, the variables by block of their value; pairs, those at
-    different values; tenure at a value, tabu_tenure times the mean steps between moves of a variable (pairs over the
-    positions of other values); sparse, whether the sparse kernel is faster, and sep, whether the separable draw is
-    (_sep_swap_is_faster); then the sparse kernel's stored entries (with each entry's pair and the pairs), or the
-    couplings A as an array (with the separable draw its span), and for the array kernel rs (rows padded to 64 pairs),
-    P and D, its work array of P entries."""
-    n, q = len(x), len(counts)
+def _swap_layout(A, counts, tabu_tenure):
+    """The exchange kernels' layout of n variables, counts[v] of them at value v, on the couplings A (no state: a
+    state's positions are _swap_pos's): the values by count, the largest last, each a block of positions, block[v]
+    value v's; val, each position's value; e, the first position of each position's next block; pairs, the pairs of
+    positions at different values; tenure at a value, tabu_tenure times the mean steps between moves of a variable
+    (pairs over the positions of other values); sparse, whether the sparse kernel is faster, and sep, whether the
+    separable draw is (_sep_swap_is_faster); then the sparse kernel's stored entries (with each entry's mirror, its
+    pair, and the pairs), or the couplings A as an array (with the separable draw its span), and for the array kernel rs
+    (rows padded to 64 pairs), P, D, its work array of P entries, and noise, a call's noise (_swap_noise)."""
+    n, q = int(np.sum(counts)), len(counts)
     order, block, sizes, val = _swap_blocks(counts)
     e = np.repeat(np.cumsum(sizes), sizes).astype(np.int32)
     pairs = int(np.sum(n - e))
     d = _count(A) / n
-    lay = types.SimpleNamespace(val=val, e=e, pairs=pairs, sep=_sep_swap_is_faster(d, n, q, len(order), pairs))
+    lay = types.SimpleNamespace(val=val, e=e, pairs=pairs, block=block, sep=_sep_swap_is_faster(d, n, q, len(order), pairs))
     lay.sparse = not lay.sep and _sparse_swap_is_faster(d, n, q, pairs)
     if lay.sep:
         lay.A = _array(A, n)
@@ -268,19 +281,42 @@ def _swap_layout(A, counts, x, tabu_tenure):
     elif lay.sparse:
         row, col, data = _entries(A)
         ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n)))).astype(np.int64)
-        key = np.minimum(row, col).astype(np.int64) * n + np.maximum(row, col)
-        uniq, pid = np.unique(key, return_inverse=True)
-        lay.stored = (ptr, col.astype(np.int32), data, pid.astype(np.int32), len(uniq), (uniq // n).astype(np.int32),
-                      (uniq % n).astype(np.int32))
+        col = np.ascontiguousarray(col, dtype=np.int32)
+        mirror = np.empty(len(col) + 1, dtype=np.int64)
+        _lib.pfa_sparse_swap_mirror(ptr, col, n, mirror)
+        uniq, pid = _pair_ids(row, col, mirror, n)
+        lay.stored = (ptr, col, data, mirror, pid, len(uniq), (uniq // n).astype(np.int32), (uniq % n).astype(np.int32))
     else:
         lay.A = _array(A, n)
         lay.rs = np.concatenate(([0], np.cumsum((n - e + 63) // 64 * 64))).astype(np.int64)
         lay.P = int(lay.rs[-1])
         lay.D = np.empty(lay.P)
+        lay.noise = np.empty(2 * lay.P, dtype=np.float32)
     lay.tenure = np.zeros(q, dtype=np.int64)
     lay.tenure[order] = (tabu_tenure * pairs / (n - sizes)).astype(np.int64)
-    lay.pos = np.argsort(block[x], kind="stable").astype(np.int32)
     return lay
+
+
+def _swap_pos(lay, x):
+    """The variables by block of their value in the state x (_swap_layout's blocks): the kernels' positions."""
+    return np.argsort(lay.block[x], kind="stable").astype(np.int32)
+
+
+def _pair_ids(row, col, mirror, n):
+    """np.unique(min(row, col) n + max(row, col), return_inverse=True) of entries row by row with ascending columns
+    whose pattern is symmetric (mirror: pfa_sparse_swap_mirror's), without its sort: the keys of the entries with
+    row <= column ascend in that order, and an entry below the diagonal takes its mirror's (with repeated entries,
+    np.unique itself)."""
+    key = np.minimum(row, col).astype(np.int64) * n + np.maximum(row, col)
+    up = np.flatnonzero(row <= col)
+    if len(up) > 1 and not (key[up[1:]] > key[up[:-1]]).all():
+        uniq, pid = np.unique(key, return_inverse=True)
+        return uniq, pid.astype(np.int32)
+    pid = np.empty(len(key), dtype=np.int32)
+    pid[up] = np.arange(len(up), dtype=np.int32)
+    low = np.flatnonzero(row > col)
+    pid[low] = pid[mirror[low]]
+    return key[up], pid
 
 
 def _swap_blocks(counts):
@@ -295,27 +331,32 @@ def _swap_blocks(counts):
 
 
 def _swap_noise(lay, rng):
-    """The array kernel's Gumbel noise for a call, drawn from rng (None for the other kernels, which draw their own)."""
+    """The array kernel's Gumbel noise for a call, drawn from rng, stored twice in the layout's buffer (None for the
+    other kernels, which draw their own)."""
     if lay.sparse or lay.sep:
         return None
-    noise = -np.log(-np.log(rng.random(lay.P)))
-    return np.concatenate((noise, noise)).astype(np.float32)
+    g = rng.random(lay.P)
+    np.negative(np.log(np.negative(np.log(g, out=g), out=g), out=g), out=g)
+    lay.noise[:lay.P] = g
+    lay.noise[lay.P:] = lay.noise[:lay.P]
+    return lay.noise
 
 
-def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy_c, lowest, marks, seed, lam, noise):
+def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy_c, lowest, marks, seed, lam, noise, ws):
     """One call of the exchange kernel the layout chose (_swap_layout: sparse, separable draw or array): `steps` steps
     from beta b0 to b1 on the positions pos and fields F, energy_c the energy (updated), lowest the first half's and
-    the second half's lowest (energy, positions) as the kernels take them, noise the array kernel's (_swap_noise)."""
+    the second half's lowest (energy, positions) as the kernels take them, noise the array kernel's (_swap_noise), ws
+    the problem's workspace (_Swap.ws)."""
     n = len(pos)
     args = (ctypes.byref(energy_c), *lowest, marks, seed, lam, lay.tenure)
     if lay.sparse:
-        _lib.pfa_anneal_sparse_swap(*lay.stored, table, n, q, lay.val, pos, F, steps, b0, b1, *args)
+        _lib.pfa_anneal_sparse_swap(*lay.stored, table, n, q, lay.val, pos, F, steps, b0, b1, *args, ws)
     elif lay.sep:
         _lib.pfa_anneal_swap_sep(lay.A, table, n, q, lay.val, pos, F, steps, b0, b1, *args, 0, lay.span,
                                  np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
-                                 ctypes.byref(ctypes.c_double(energy_c.value)))
+                                 ctypes.byref(ctypes.c_double(energy_c.value)), ws)
     else:
-        _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, noise, steps, b0, b1, *args)
+        _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, noise, steps, b0, b1, *args, ws)
 
 
 def _reannealed(anneal, fold, steps_for, energy, x, states, left=None):
@@ -350,10 +391,10 @@ def _sub(M, I, J):
     return M[np.ix_(I, J)] if isinstance(M, np.ndarray) else M[I][:, J]
 
 
-def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, rng, tabu_lambda, tabu_tenure):
+def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, rng, tabu_lambda, tabu_tenure, ws):
     """One anneal from beta = 0 of the variables S (not all), starting from x0 (of energy energy0), the others fixed
-    at their values in x0 and folded into the fields. Returns the lowest state of the first half of the steps and
-    that of the second half, as (energy, state) pairs over all the variables."""
+    at their values in x0 and folded into the fields, in the problem's workspace ws. Returns the lowest state of the
+    first half of the steps and that of the second half, as (energy, state) pairs over all the variables."""
     n, q = len(fields), len(counts)
     T = np.setdiff1d(np.arange(n), S, assume_unique=True)
     A_S = _sub(A, S, S)
@@ -361,8 +402,8 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
         A_S.sort_indices()
     f = np.ascontiguousarray(fields[S] + _sub(A, S, T) @ table[x0[T]])
     m = len(S)
-    lay = _swap_layout(A_S, np.bincount(x0[S], minlength=q), x0[S], tabu_tenure)
-    val, pos = lay.val, lay.pos
+    lay = _swap_layout(A_S, np.bincount(x0[S], minlength=q), tabu_tenure)
+    val, pos = lay.val, _swap_pos(lay, x0[S])
     if not lay.sparse:
         A_S = lay.A
     x = np.empty(m, dtype=np.int32)
@@ -378,7 +419,7 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
     marks = np.empty(2)   # the energy at the half and the second half's lowest at three quarters
     noise = _swap_noise(lay, rng)   # drawn before the kernel's seed
     _swap_kernel(lay, table, q, pos, F, num_steps, 0.0, beta_max, energy_c, lowest, marks, int(rng.integers(1, 2**63)),
-                 tabu_lambda, noise)
+                 tabu_lambda, noise, ws)
     states = []
     for value, p in ((first_c.value, pos_first), (late_c.value, pos_late)):
         x = x0.copy()

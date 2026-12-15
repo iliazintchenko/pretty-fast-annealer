@@ -51,23 +51,17 @@ static inline int same_bits(double a, double b) {
     return u == v;
 }
 
-static void tree_new(Tree *t, long n) {
-    sums_new(&t->s, n);
+static void tree_new(Tree *t, long n, Ws *w) {
+    sums_new(&t->s, n, w);
     long cnt = (n + 7) & ~7L;
     for (int l = 0; l <= t->s.top; l++) {
         t->cnt[l] = cnt;
-        t->mx[l] = malloc(sizeof(double) * cnt);
-        t->at[l] = calloc(cnt, sizeof(int));
+        t->mx[l] = ws_take(w, sizeof(double) * cnt, 0);
+        t->at[l] = ws_take(w, sizeof(int) * cnt, 1);
         for (long i = 0; i < cnt; i++) t->mx[l][i] = -__builtin_inf();
         cnt = ((cnt >> 3) + 7) & ~7L;
     }
-    t->set = malloc(sizeof(long) * t->cnt[0]); t->nset = 0; t->tick = 0;
-}
-
-static void tree_free(Tree *t) {
-    sums_free(&t->s);
-    for (int l = 0; l <= t->s.top; l++) { free(t->mx[l]); free(t->at[l]); }
-    free(t->set);
+    t->set = ws_take(w, sizeof(long) * t->cnt[0], 0); t->nset = 0; t->tick = 0;
 }
 
 // Leaf k gets weight w and value x; the entries above it follow at the next flush. Each leaf is set at most once
@@ -150,7 +144,7 @@ typedef struct {
     int *bmark, *blist, nblist;             // the same for blocks
     int *pmark;                             // the same for pairs
     int *nmark, ntick; double *scratch;     // for the enumeration of a block
-    uint64_t *cut; int64_t *cptr, *mirror;  // per row of A a bit an entry: its two variables at different values
+    uint64_t *cut; int64_t *cptr; const int64_t *mirror;  // per row of A a bit an entry: its two variables at different values
                                             // (words cptr[w] ..); the entry of the same pair in the other's row
     double *rweight, rtotal; int rblk;      // the enumeration's weights of r and their sum for block rblk (-1: none),
                                             // kept while the state and the weights hold (within one draw)
@@ -455,46 +449,53 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
     *E_io = E; *late_io = best;
 }
 
-// ptr, idx, val: A by rows; pid: the pair of each entry; pr, ps: the np coupled pairs, r < s; B: q x q; val_pos: the
-// value of each position; pos: the variable at each position (updated in place); F: n x q (updated in place); seed:
-// for the draws. No noise buffer; everything else as pfa_anneal_swap.
-void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *val, const int *pid, int np,
-                            const int *pr, const int *ps, const double *B, int n, int q, const int *val_pos, int *pos,
-                            double *F, long nsteps, double beta_start, double beta_max, double *E_io, double *best_io,
-                            int *best_pos, double *late_io, int *late_pos, double *marks, uint64_t seed,
-                            double lambda, const int64_t *tenure) {
+// The entry of the same pair in the other's row, for each entry of A (ptr, idx: n rows, columns ascending, symmetric
+// in its pattern), into mirror: the problem's, made once for its calls of pfa_anneal_sparse_swap.
+void pfa_sparse_swap_mirror(const int64_t *ptr, const int *idx, int n, int64_t *mirror) {
+    int64_t *next = malloc(sizeof(int64_t) * (n + 1));   // the rows' columns ascend, so the entries (z, w) of row z
+    for (int w = 0; w < n; w++) next[w] = ptr[w];       // come in the order of w
+    for (int w = 0; w < n; w++)
+        for (int64_t e = ptr[w]; e < ptr[w + 1]; e++) {
+            const int z = idx[e];
+            if (next[z] >= ptr[z + 1] || idx[next[z]] != w) __builtin_trap();   // A not symmetric in its pattern
+            mirror[e] = next[z]++;
+        }
+    free(next);
+}
+
+// ptr, idx, val: A by rows; mirror: pfa_sparse_swap_mirror's; pid: the pair of each entry; pr, ps: the np coupled
+// pairs, r < s; B: q x q; val_pos: the value of each position; pos: the variable at each position (updated in place);
+// F: n x q (updated in place); seed: for the draws. No noise buffer; everything else as pfa_anneal_swap.
+void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *val, const int64_t *mirror, const int *pid,
+                            int np, const int *pr, const int *ps, const double *B, int n, int q, const int *val_pos,
+                            int *pos, double *F, long nsteps, double beta_start, double beta_max, double *E_io,
+                            double *best_io, int *best_pos, double *late_io, int *late_pos, double *marks, uint64_t seed,
+                            double lambda, const int64_t *tenure, void *ws) {
+    Ws *w = ws ? ws : pfa_ws_new();
+    ws_reset(w);
     SS S = {0};
     S.n = n; S.q = q; S.ptr = ptr; S.idx = idx; S.val = val; S.pid = pid; S.pr = pr; S.ps = ps; S.np = np; S.B = B;
-    S.pos = pos; S.F = F;
-    S.start = calloc(q + 1, sizeof(int)); S.count = calloc(q, sizeof(int));
-    S.at = malloc(sizeof(int) * n); S.x = malloc(sizeof(int) * n);
-    S.Fcur = malloc(sizeof(double) * n); S.tab = calloc((long)n * q, sizeof(double));
-    S.kappa = malloc(sizeof(double) * (long)q * q);
-    S.mark = calloc(n, sizeof(int)); S.list = malloc(sizeof(int) * n);
-    S.nmark = calloc(n, sizeof(int)); S.scratch = malloc(sizeof(double) * n); S.rweight = malloc(sizeof(double) * n);
+    S.pos = pos; S.F = F; S.mirror = mirror;
+    S.start = ws_take(w, sizeof(int) * (q + 1), 1); S.count = ws_take(w, sizeof(int) * q, 1);
+    S.at = ws_take(w, sizeof(int) * n, 0); S.x = ws_take(w, sizeof(int) * n, 0);
+    S.Fcur = ws_take(w, sizeof(double) * n, 0); S.tab = ws_take(w, sizeof(double) * (long)n * q, 1);
+    S.kappa = ws_take(w, sizeof(double) * (long)q * q, 0);
+    S.mark = ws_take(w, sizeof(int) * n, 1); S.list = ws_take(w, sizeof(int) * n, 0);
+    S.nmark = ws_take(w, sizeof(int) * n, 1); S.scratch = ws_take(w, sizeof(double) * n, 0); S.rweight = ws_take(w, sizeof(double) * n, 0);
     for (int t = 0; t < n; t++) { S.count[val_pos[t]]++; S.at[pos[t]] = t; S.x[pos[t]] = val_pos[t]; }
-    S.cptr = malloc(sizeof(int64_t) * (n + 1)); S.mirror = malloc(sizeof(int64_t) * (ptr[n] + 1));
+    S.cptr = ws_take(w, sizeof(int64_t) * (n + 1), 0);
     S.cptr[0] = 0;
-    for (int w = 0; w < n; w++) S.cptr[w + 1] = S.cptr[w] + (ptr[w + 1] - ptr[w] + 63) / 64;
-    S.cut = calloc(S.cptr[n] + 1, sizeof(uint64_t));
-    {   // the rows' columns ascend, so the entries (z, w) of row z come in the order of w
-        int64_t *next = malloc(sizeof(int64_t) * (n + 1));
-        for (int w = 0; w < n; w++) next[w] = ptr[w];
-        for (int w = 0; w < n; w++)
-            for (int64_t e = ptr[w]; e < ptr[w + 1]; e++) {
-                const int z = idx[e];
-                if (next[z] >= ptr[z + 1] || idx[next[z]] != w) __builtin_trap();   // A not symmetric in its pattern
-                S.mirror[e] = next[z]++;
-                if (S.x[z] != S.x[w]) S.cut[S.cptr[w] + (e - ptr[w]) / 64] |= 1ULL << ((e - ptr[w]) & 63);
-            }
-        free(next);
-    }
+    for (int v = 0; v < n; v++) S.cptr[v + 1] = S.cptr[v] + (ptr[v + 1] - ptr[v] + 63) / 64;
+    S.cut = ws_take(w, sizeof(uint64_t) * (S.cptr[n] + 1), 1);
+    for (int v = 0; v < n; v++)
+        for (int64_t e = ptr[v]; e < ptr[v + 1]; e++)
+            if (S.x[idx[e]] != S.x[v]) S.cut[S.cptr[v] + (e - ptr[v]) / 64] |= 1ULL << ((e - ptr[v]) & 63);
     for (int t = n - 1; t >= 0; t--) S.start[val_pos[t]] = t;
     int cmax = 0;
     for (int v = 0; v < q; v++) if (S.count[v] > cmax) cmax = S.count[v];
     for (long P = 1; P < cmax; P *= 8) S.lP++;
     const int nc = q * (q - 1);
-    S.off = malloc(sizeof(long) * nc); S.lc = malloc(sizeof(int) * nc);
+    S.off = ws_take(w, sizeof(long) * nc, 0); S.lc = ws_take(w, sizeof(int) * nc, 0);
     for (int c = 0; c < nc; c++) {
         S.lc[c] = 0;
         for (long P = 1; P < S.count[ss_src(&S, c)]; P *= 8) S.lc[c]++;
@@ -511,15 +512,15 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
             S.kappa[(long)a * q + b] = 2.0 * B[(long)a * q + b] - B[(long)a * q + a] - B[(long)b * q + b];
     for (int w = 0; w < n; w++) S.Fcur[w] = F[(long)w * q + S.x[w]];
     const int nb = q * (q - 1) / 2;
-    S.ba = malloc(sizeof(int) * nb); S.bb = malloc(sizeof(int) * nb); S.fac = malloc(sizeof(double) * nb);
-    S.S = malloc(sizeof(double) * nb);
-    S.bmark = calloc(nb, sizeof(int)); S.blist = malloc(sizeof(int) * (nb + 1));
+    S.ba = ws_take(w, sizeof(int) * nb, 0); S.bb = ws_take(w, sizeof(int) * nb, 0); S.fac = ws_take(w, sizeof(double) * nb, 0);
+    S.S = ws_take(w, sizeof(double) * nb, 0);
+    S.bmark = ws_take(w, sizeof(int) * nb, 1); S.blist = ws_take(w, sizeof(int) * (nb + 1), 0);
     for (int a = 0; a < q; a++)
         for (int b = a + 1; b < q; b++) { S.ba[ss_blk(&S, a, b)] = a; S.bb[ss_blk(&S, a, b)] = b; }
-    S.x0c = malloc(sizeof(double) * q * (q - 1));
-    S.fterm = malloc(sizeof(double) * (np + 1)); S.fblk = malloc(sizeof(int) * (np + 1));
-    S.pmark = calloc(np + 1, sizeof(int));
-    tree_new(&S.L, nL); tree_new(&S.K, nb); tree_new(&S.C, np > 0 ? np : 1);
+    S.x0c = ws_take(w, sizeof(double) * q * (q - 1), 0);
+    S.fterm = ws_take(w, sizeof(double) * (np + 1), 0); S.fblk = ws_take(w, sizeof(int) * (np + 1), 0);
+    S.pmark = ws_take(w, sizeof(int) * (np + 1), 1);
+    tree_new(&S.L, nL, w); tree_new(&S.K, nb, w); tree_new(&S.C, np > 0 ? np : 1, w);
     S.leaves = ((long)nc << 3 * S.lP) + nb + np;
     S.levels = 2;
     for (long cnt = (((long)nc << 3 * S.lP) + 7) & ~7L; cnt > 8; cnt = ((cnt >> 3) + 7) & ~7L) S.levels++;
@@ -530,15 +531,9 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
     if (np == 0) { S.C.s.x[0] = -__builtin_inf(); S.C.s.n = 0; }
     ss_rebuild(&S, beta_start);
     Tabu tb;
-    tabu_new(&tb, n, q, tenure);
-    long *out = malloc(sizeof(long) * (q + 1)); int *moved = malloc(sizeof(int) * (n + 2));
+    tabu_new(&tb, n, q, tenure, w);
+    long *out = ws_take(w, sizeof(long) * (q + 1), 0); int *moved = ws_take(w, sizeof(int) * (n + 2), 0);
     sparse_swap_loop(&S, &tb, out, moved, nsteps, beta_start, beta_max, E_io, best_io, best_pos, late_io, late_pos,
                      marks, seed, lambda);
-    tabu_free(&tb);
-    tree_free(&S.L); tree_free(&S.K); tree_free(&S.C);
-    free(S.start); free(S.count); free(S.at); free(S.x); free(S.Fcur); free(S.tab); free(S.kappa); free(S.mark);
-    free(S.rweight);
-    free(S.list); free(S.nmark); free(S.scratch); free(S.ba); free(S.bb); free(S.fac); free(S.S); free(S.bmark);
-    free(S.blist); free(S.x0c); free(S.fterm); free(S.fblk); free(S.pmark); free(out); free(moved);
-    free(S.cut); free(S.cptr); free(S.mirror); free(S.off); free(S.lc);
+    if (!ws) pfa_ws_free(w);
 }
