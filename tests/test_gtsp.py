@@ -1,4 +1,4 @@
-"""gtsp(): on small random instances (clusters of 1 to 3 cities, 6 and 9 clusters) the tour visits one city of each
+"""gtsp(): on small random instances (clusters of 1 to 3 cities, 6 to 9 clusters) the tour visits one city of each
 cluster and its length is the optimum found by enumeration (every order of the clusters from the first, each order's
 cities by a shortest path round the cycle); a seed gives the same tour.
 Usage: PYTHONPATH=. python tests/test_gtsp.py"""
@@ -24,7 +24,7 @@ def optimum(D, sets):
     return best
 
 
-for seed, m in ((0, 6), (1, 6), (2, 9), (3, 9)):
+for seed, m in ((0, 6), (1, 6), (2, 9), (3, 9), (4, 7), (5, 8)):
     rng = np.random.default_rng(seed)
     sizes = rng.integers(1, 4, m)
     lab = np.repeat(np.arange(m), sizes)

@@ -681,7 +681,8 @@ functions:
   kick walk and a region move, in the loop's lanes (each lane from a best of its own, its new bests folded into the
   run's).
 - `pfa.gtsp(points, clusters, num_steps, seed, rounding, cpu_limit)`: the generalised TSP, one city per cluster:
-  cluster reinsertion, `tour()`'s kernel on the chosen cities and a shortest-path choice of city per cluster, in turn.
+  an iterated local search (nearby clusters out and back, a descent around them, late acceptance) in the loop's lanes,
+  each later lane from a fresh first tour (cluster reinsertion, `tour()`'s kernel, a shortest-path choice of cities).
 - `pfa.sop(matrix, num_steps, seed, cpu_limit)`: the sequential ordering problem (an asymmetric path with precedences,
   TSPLIB's -1 entries): precedence-feasible segment swaps and or-opt, a new best deepened by chains of two swaps,
   feasible kicks and `tour()`'s walk restart, in the loop's lanes (each lane from a best of its own, from a new walk

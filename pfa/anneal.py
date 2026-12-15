@@ -283,8 +283,6 @@ _lib.pfa_gtsp_co.restype = ctypes.c_double
 _lib.pfa_gtsp_insert.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.POINTER(ctypes.c_long),
                                  ctypes.c_double]
 _lib.pfa_gtsp_insert.restype = ctypes.c_double
-_lib.pfa_gtsp_kick.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.c_int, ctypes.c_uint64]
-_lib.pfa_gtsp_kick.restype = ctypes.c_double
 _lib.pfa_gtsp_ils_open.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, _i32, ctypes.c_int, _i32, _f64,
                                    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32]
 _lib.pfa_gtsp_ils_open.restype = ctypes.c_void_p
@@ -5261,38 +5259,34 @@ def _atsp_order(t, n):
     return np.ascontiguousarray(t[::2], dtype=np.int32)
 
 
-GTSP_KICK = 0.1   # a restart's kick: this share of the clusters (at least 2) taken out and put back at their best places
-GTSP_NEAR = 8     # candidates per city for the tour kernel on a tour's cities: the nearest among them
-GTSP_ILS = 1000         # the iterated local search's iterations a slice (kept between slices, from the best)
-GTSP_ILS_MIN = 150      # from this many clusters the loop's move is the iterated local search
+GTSP_KICK = 0.1        # the ILS's kick on a stall: this share of the clusters (at least 2) taken out and put back
+GTSP_NEAR = 8          # candidates per city for the tour kernel on a tour's cities: the nearest among them
+GTSP_ILS = 1000         # the iterated local search's iterations a slice (kept between slices)
 GTSP_ILS_K = 6          # clusters taken out per iteration, near a random one
 GTSP_ILS_NEAR = 10      # ... among its this many nearest clusters (at most GTSP_ILS_CAND: read from the cities' lists)
 GTSP_ILS_H = 300        # late acceptance over this many lengths
 GTSP_ILS_CAND = 16      # candidates per city (its nearest other clusters) for the reinsertion and the descent
 GTSP_ILS_STALL = 20000  # iterations without a lower own best before the own best is kicked (GTSP_KICK of the clusters)
-GTSP_DENSE = 4 * 10**8  # on the search's path, the clusters' distances and their tour's ascent dense while city pairs plus
-                        # 25 per cluster pair (the dense ascent's cost) are at most this; above, the first tour is a walk
-                        # over one city of each cluster, their nearest as candidates, and tour()'s chains on it
+GTSP_DENSE = 4 * 10**8  # the clusters' distances and their tour's ascent dense while city pairs plus 25 per cluster pair
+                        # (the dense ascent's cost) are at most this; above, a first tour is a walk over one city of
+                        # each cluster, their nearest as candidates, and tour()'s chains on it
 
 
 def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, rounding: str | None = None,
          cpu_limit: float = 0.0) -> np.ndarray:
     """
     The shortest closed tour through exactly one city of each cluster (the generalized TSP): points (n x 2
-    coordinates), clusters (n labels 0 .. m - 1, every label used). Local search: the insertion descent (each cluster
-    taken out and put back at its best place with its best city), tour()'s chain kernel on the tour's cities, and the
-    cluster optimisation (for the clusters' order, the city of each by a shortest path round the cycle), in turn until
-    none shortens the tour. Loop (tour()'s), two moves shared by falls: the best kicked (GTSP_KICK of the clusters taken
-    out and put back) and descended; tour()'s walk over the clusters biased to the best's order, its cities by the
-    cluster optimisation, descended. Each result is folded into the best by edge assembly over the clusters' orders
-    (the distance of two clusters their closest cities; the child's cities by the cluster optimisation, then
-    descended). From GTSP_ILS_MIN clusters the loop's one move is instead an iterated local search kept between slices
-    (pfa_gtsp_ils: a few nearby clusters out and back, a descent only around them, late acceptance, a kick of the own
-    best on a stall; its candidates each city's nearest other clusters, found on a grid). The first clusters' order is a
-    walk of tour()'s candidates on the clusters' distances or, on the search's path above GTSP_DENSE, a walk over one
-    city of each cluster, descended by tour()'s chains.
-    num_steps is the budget in restarts (slices of GTSP_ILS iterations on that path); cpu_limit > 0
-    also ends the run after the restart that passes that many seconds of process CPU, the descents stopping there.
+    coordinates), clusters (n labels 0 .. m - 1, every label used). A first tour: a walk of tour()'s candidates on the
+    clusters' distances (their closest cities) or, above GTSP_DENSE, a walk over one city of each cluster descended by
+    tour()'s chains; then the insertion descent (each cluster taken out and put back at its best place with its best
+    city), tour()'s chain kernel on the tour's cities and the cluster optimisation (for the clusters' order, the city of
+    each by a shortest path round the cycle), in turn until none shortens the tour. Loop: an iterated local search kept
+    between slices (pfa_gtsp_ils: a few nearby clusters out and back, a descent only around them, late acceptance, a
+    kick of the own best on a stall; its candidates each city's nearest other clusters, found on a grid), in the loop's
+    lanes: lane 0 from the first tour, taking the run's best when lower; each later lane from a first tour of its own
+    (GLNS's cold trials, import), with a search of its own.
+    num_steps is the budget in slices of GTSP_ILS iterations; cpu_limit > 0 also ends the run after the slice that
+    passes that many seconds of process CPU, the descents stopping there.
     rounding as for tour(). Returns the cities in tour order (int64), one per cluster.
     """
     t0 = time.process_time()
@@ -5308,8 +5302,7 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     cs = np.concatenate([[0], np.cumsum(np.bincount(cl, minlength=m))]).astype(np.int32)
     rng = np.random.default_rng(seed)
 
-    ils = GTSP_ILS and m >= GTSP_ILS_MIN
-    dense = not ils or n * n + 25 * m * m <= GTSP_DENSE
+    dense = n * n + 25 * m * m <= GTSP_DENSE
     clusters_tour = None
     if dense and m >= 8:
         Dc = np.full((m, m), np.inf)   # clusters' distances: their closest cities (the least square, then rounded)
@@ -5321,10 +5314,9 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
         Dc = np.floor(Dc + 0.5) if rm == 1 else np.ceil(Dc) if rm == 2 else Dc
         np.fill_diagonal(Dc, 0.0)
         clusters_tour = _Tour(Dc, 4)
-    if ils:   # the search's candidates: each city's nearest other clusters
-        Kc = min(GTSP_ILS_CAND, m - 1)
-        cn, cd = np.empty(n * Kc, dtype=np.int32), np.empty(n * Kc)
-        _lib.pfa_near_groups(n, x, y, rm, cl.ctypes.data, m, Kc, cn, cd.ctypes.data)
+    Kc = min(GTSP_ILS_CAND, m - 1)   # the search's candidates: each city's nearest other clusters
+    cn, cd = np.empty(n * Kc, dtype=np.int32), np.empty(n * Kc)
+    _lib.pfa_near_groups(n, x, y, rm, cl.ctypes.data, m, Kc, cn, cd.ctypes.data)
     end = t0 + cpu_limit if cpu_limit > 0 else 0.0   # the descents stop there
     work = ctypes.c_long(0)
     K = min(GTSP_NEAR, m - 1)
@@ -5353,60 +5345,50 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
                 return Lc, t
             L = min(Lc, Li)
 
-    def from_order(order):   # a tour through the clusters in this order: its cities by the cluster optimisation
+    def first_tour(rng):   # a first clusters' order, its cities by the cluster optimisation, descended
+        if clusters_tour:
+            order = clusters_tour.walk(rng)
+        elif dense:
+            order = rng.permutation(m).astype(np.int32)
+        else:   # a walk over the first city of each cluster, their nearest as candidates, then tour()'s chains on it
+            r = cv[cs[:-1]]
+            rx, ry = np.ascontiguousarray(x[r]), np.ascontiguousarray(y[r])
+            nn, o = np.empty(m * K, dtype=np.int32), np.empty(m, dtype=np.int32)
+            _lib.pfa_near_groups(m, rx, ry, rm, None, m, K, nn, None)
+            _lib.pfa_tour_walk(m, rx, ry, rm, K, nn, None, WALK_SHARE, 0, int(rng.integers(1, 2**63)), o)
+            order = np.ascontiguousarray(cl[kernel(r[o])])
         t = np.ascontiguousarray(cv[cs[order]], dtype=np.int32)
         _lib.pfa_gtsp_co(m, x, y, rm, cs, cv, cl, t)
         return local(t)
 
-    if clusters_tour:
-        first = clusters_tour.walk(rng)
-    elif dense:
-        first = rng.permutation(m).astype(np.int32)
-    else:   # a walk over the first city of each cluster, their nearest as candidates, then tour()'s chains on it
-        r = cv[cs[:-1]]
-        rx, ry = np.ascontiguousarray(x[r]), np.ascontiguousarray(y[r])
-        nn, o = np.empty(m * K, dtype=np.int32), np.empty(m, dtype=np.int32)
-        _lib.pfa_near_groups(m, rx, ry, rm, None, m, K, nn, None)
-        _lib.pfa_tour_walk(m, rx, ry, rm, K, nn, None, WALK_SHARE, 0, int(rng.integers(1, 2**63)), o)
-        first = np.ascontiguousarray(cl[kernel(r[o])])
-    energy, best = from_order(first)
-    k = max(2, int(round(GTSP_KICK * m)))
+    energy, best = first_tour(rng)
+    kick = max(2, int(round(GTSP_KICK * m)))
+    handles = []
 
-    def fold(energy, best, e, t, rng):   # the shorter of the two and their fold over the clusters' orders
-        if clusters_tour:
-            child = np.empty(m, dtype=np.int32)
-            ec = _lib.pfa_tour_fold(m, clusters_tour.x, clusters_tour.y, 4, clusters_tour.K, clusters_tour.nn,
-                                    np.ascontiguousarray(cl[best]), np.ascontiguousarray(cl[t]), child, int(rng.integers(1, 2**63)))
-            if np.isfinite(ec):
-                ef, tf = from_order(child)
-                if ef < e:
-                    e, t = ef, tf
-        return (e, t) if e < energy else (energy, best)
+    def lane(j):   # lane 0 from the first tour, taking the run's best when lower; a later lane from a first tour of its own
+        own = {"e": np.inf, "t": best if j == 0 else None, "h": None}   # a lane's first slice is a fall of its own best,
+                                                                        # so the next lane opens even if it never falls again
 
-    def kick(best, rng):   # the best kicked and descended
-        t = best.copy()
-        _lib.pfa_gtsp_kick(m, x, y, rm, cs, cv, cl, t, min(k, m - 1), int(rng.integers(1, 2**63)))
-        return local(t)
+        def go(e, state, rng):
+            if own["h"] is None:
+                if j:
+                    own["e"], own["t"] = first_tour(rng)
+                own["h"] = _lib.pfa_gtsp_ils_open(m, n, x, y, rm, cs, cv, cl, Kc, cn, cd, min(GTSP_ILS_NEAR, m - 1),
+                                                  GTSP_ILS_H, GTSP_ILS_K, GTSP_ILS_STALL, kick, own["t"])
+                handles.append(own["h"])
+            t = np.array(state if j == 0 else own["t"], dtype=np.int32)   # a copy: written in place
+            le = _lib.pfa_gtsp_ils(own["h"], GTSP_ILS, int(rng.integers(1, 2**63)), t, e if j == 0 else own["e"],
+                                   ctypes.byref(work), end)
+            if le < own["e"]:
+                own["e"], own["t"] = le, t
+            return (le, t, 1) if le < e else (e, state, 1)
+        return [_Move(go, own=lambda: own["e"])]
 
-    def walked(best, rng):   # tour()'s restart on the clusters: a walk biased to the best's order, descended
-        return from_order(clusters_tour.walk(rng, np.ascontiguousarray(cl[best])))
-
-    moves = _kick_walk(kick, walked if clusters_tour else None, fold)
-    if ils:
-        h = _lib.pfa_gtsp_ils_open(m, n, x, y, rm, cs, cv, cl, Kc, cn, cd, min(GTSP_ILS_NEAR, m - 1), GTSP_ILS_H,
-                                   GTSP_ILS_K, GTSP_ILS_STALL, k, best)
-
-        def ils(energy, state, rng):
-            t = np.ascontiguousarray(state, dtype=np.int32)
-            e = _lib.pfa_gtsp_ils(h, GTSP_ILS, int(rng.integers(1, 2**63)), t, energy, ctypes.byref(work), end)
-            return (e, t, 1) if e < energy else (energy, state, 1)
-
-        moves = [_Move(ils)]
-        try:
-            return _drive((energy, best, 1), moves, num_steps, rng, end=_end(cpu_limit, t0))[1].astype(np.int64)
-        finally:
+    try:
+        return _drive((energy, best, 1), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1].astype(np.int64)
+    finally:
+        for h in handles:
             _lib.pfa_gtsp_ils_close(h)
-    return _drive((energy, best, 1), moves, num_steps, rng, end=_end(cpu_limit, t0))[1].astype(np.int64)
 
 
 def _tour_loop(problem, num_steps, seed, end=None):

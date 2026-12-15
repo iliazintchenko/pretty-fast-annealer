@@ -110,29 +110,6 @@ double pfa_gtsp_insert(int m, const double *x, const double *y, int rm, const in
     return L;
 }
 
-// A kick: k clusters drawn at random taken out of t, then put back one by one in random order at their best places.
-// Returns the length.
-double pfa_gtsp_kick(int m, const double *x, const double *y, int rm, const int *cs, const int *cv, const int *cl, int *t,
-                     int k, uint64_t seed) {
-    uint64_t rng = seed | 1;
-    unsigned char *out = calloc(m, 1);
-    int *cs_out = malloc(sizeof(int) * k), nk = 0;
-    while (nk < k) {
-        const int p = rng_below(&rng, m);
-        if (!out[p]) { out[p] = 1; cs_out[nk++] = cl[t[p]]; }
-    }
-    int mm = 0;
-    for (int p = 0; p < m; p++) if (!out[p]) t[mm++] = t[p];
-    for (int q = 0; q < k; q++) {
-        int bj = 0, bw = cv[cs[cs_out[q]]];
-        gtsp_place(mm, x, y, rm, cs, cv, cs_out[q], t, &bj, &bw);
-        memmove(t + bj + 2, t + bj + 1, sizeof(int) * (mm - bj - 1));
-        t[bj + 1] = bw; mm++;
-    }
-    free(out); free(cs_out);
-    return gtsp_len(m, x, y, rm, t);
-}
-
 // Group g at distance d offered to a list of the c <= K nearest groups (ld, lg: nearest first, ties by the lower group;
 // at[g]: g's slot, -1 when not listed), kept when it comes before the K-th, moved up when listed farther.
 static inline void near_put(int g, double d, int K, int *c, double *ld, int *lg, int *at) {
