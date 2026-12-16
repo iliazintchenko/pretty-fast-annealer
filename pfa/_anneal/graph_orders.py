@@ -56,7 +56,7 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     lb = np.empty(7, dtype=np.int64); _lib.pfa_tw_books(hs[0], lb); lower = int(lb[4])
     w0, x0 = best(hs[0])
     try:
-        e, x = _drive((float(w0), x0, int(_lib.pfa_tw_work(hs[0]))), first, int(num_steps), None, target=float(lower), books=log,
+        e, x = _planned((float(w0), x0, int(_lib.pfa_tw_work(hs[0]))), first, int(num_steps), None, target=float(lower), books=log,
                       lanes=lane, **_clock(TW_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_tw_books, ("kicks", "accepted", "bests", "work", "lower", "regions",
                                                              "kept"))
@@ -176,7 +176,7 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     try:
         clock = _clock(TWIN_UNIT, cpu_limit, t0)   # the walks stop two replays early (pfa_twin_end): one checks the best
         clock["end"] = lambda: cpu_limit > 0 and time.process_time() >= _lib.pfa_twin_end(hs[0])
-        e, x = _drive((float(w0), x0, int(_lib.pfa_twin_work(hs[0]))), first, int(num_steps), None, target=0.0,
+        e, x = _planned((float(w0), x0, int(_lib.pfa_twin_work(hs[0]))), first, int(num_steps), None, target=0.0,
                       books=log, lanes=lane, **clock)
         walks = _walk_books(hs, _lib.pfa_twin_books, ("kicks", "accepted", "bests", "work", "cut", "twins"))
         # the first pass's sequence, its width counted as it was built from the graph, is not replayed with less
@@ -332,7 +332,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     lb = np.empty(5, dtype=np.int64); _lib.pfa_tdp_books(hs[0], lb); lower = max(int(lb[4]), kb["lower"])
     d0, x0 = best(hs[0])
     try:
-        e, x = _drive((float(d0), x0, int(_lib.pfa_tdp_work(hs[0]))), first, max(1, int(num_steps) - kb["spent"]), None,
+        e, x = _planned((float(d0), x0, int(_lib.pfa_tdp_work(hs[0]))), first, max(1, int(num_steps) - kb["spent"]), None,
                       target=float(lower),
                       books=log, lanes=lane, **_clock(TD_UNIT, limit, t0))
         walks = _walk_books(hs, _lib.pfa_tdp_books, ("kicks", "accepted", "bests", "work", "lower"))

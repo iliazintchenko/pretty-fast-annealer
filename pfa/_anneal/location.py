@@ -327,7 +327,7 @@ class _Locate:
         lane = _lanes_with(special, walk)
         books = {}
         try:
-            e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=books, lanes=lane,
+            e, x = _planned((np.inf, None, 0), lane(0), num_steps, None, target=target, books=books, lanes=lane,
                           **_clock(UFLP_UNIT * n * m, cpu_limit, t0))
             walks = _walk_books(hs, _lib.pfa_uflp_books, ("steps", "evals", "work"), 4)
         finally:
@@ -411,7 +411,7 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
 
     out = {}
     try:
-        e, x = _drive((np.inf, None, 0), [_Move(go, cut=True)], int(num_steps), None, target=float(stop), books=out,
+        e, x = _planned((np.inf, None, 0), [_Move(go, cut=True)], int(num_steps), None, target=float(stop), books=out,
                       **_clock(PCEN_UNIT * n * m, cpu_limit, t0))
         b6 = np.zeros(6, dtype=np.int64); _lib.pfa_pcen_books(h, b6)
         walk = dict(steps=int(b6[0]), covers=int(b6[1]), bumps=int(b6[2]), fallback=int(b6[3]), work=int(b6[5]))
@@ -548,7 +548,7 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
 
     out = {}
     try:
-        e, x = _drive((np.inf, None, 0), lanes(0), int(num_steps), None, target=float(-stop), books=out, lanes=lanes,
+        e, x = _planned((np.inf, None, 0), lanes(0), int(num_steps), None, target=float(-stop), books=out, lanes=lanes,
                       **_clock(MAXMIN_UNIT, cpu_limit, t0))
     finally:
         for h in hs:

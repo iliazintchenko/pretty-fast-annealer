@@ -32,15 +32,16 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     rng = np.random.default_rng(seed)
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
         problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-        _drive((np.inf, None, 0), [_Move(_pool_step(problem, min(10, num_steps)), rest=True)], num_steps, rng,
-               end=_end(cpu_limit, t0))
+        _run(plan=n, cost=_Plan(n, dict(moves=[_Move(_pool_step(problem, min(10, num_steps)), rest=True)],
+                                            end=_end(cpu_limit, t0))), num_steps=num_steps, seed=rng)
     else:   # the relink, sliced by the loop at its counted work; ends with the num_steps-th restart
         problem.budget, problem.pull = num_steps, min(10, num_steps)
         problem.relink_open()
         try:
             clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
-            _drive((np.inf, None, 0), [_Move(problem.relink_go, take=problem.relink_take, cut=True)], 2**63, rng,
-                   end=lambda: problem.restarts >= num_steps or cpu(), **clk)
+            plan = dict(moves=[_Move(problem.relink_go, take=problem.relink_take, cut=True)], budget=2**63,
+                        end=lambda: problem.restarts >= num_steps or cpu(), **clk)
+            _run(plan=n, cost=_Plan(n, plan), num_steps=num_steps, seed=rng)
             _report(problem.restarts)
             _lib.pfa_shop_relink_flush(problem.R)
         finally:
@@ -177,8 +178,9 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     rl.pre, rl.R, rl.cost, rl.budget, rl.pull = "fjsp", R, cost, num_steps, min(10, num_steps)
     try:
         clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
-        _drive((np.inf, None, 0), [_Move(rl.relink_go, take=rl.relink_take, cut=True)], 2**63, rng,
-               end=lambda: rl.restarts >= num_steps or cpu(), **clk)
+        plan = dict(moves=[_Move(rl.relink_go, take=rl.relink_take, cut=True)], budget=2**63,
+                    end=lambda: rl.restarts >= num_steps or cpu(), **clk)
+        _run(plan=n, cost=_Plan(n, plan), num_steps=num_steps, seed=rng)
         _report(rl.restarts)
         _lib.pfa_fjsp_relink_flush(R)
         st = np.zeros(4, dtype=np.int64)
@@ -293,8 +295,10 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
 
     try:
         clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
-        _drive((np.inf, None, 0), [lane(0)], 2**63, np.random.default_rng(seed), target=float(tg), lanes=lambda k: [lane(k)],
-               end=lambda: proven[0] or min(int(r.cost.min()) for r in rls) <= tg or sum(r.restarts for r in rls) >= num_steps or cpu(), **clk)
+        plan = dict(moves=[lane(0)], budget=2**63, target=float(tg), lanes=lambda k: [lane(k)],
+                    end=lambda: proven[0] or min(int(r.cost.min()) for r in rls) <= tg or sum(r.restarts for r in rls) >= num_steps or cpu(),
+                    **clk)
+        _run(plan=n, cost=_Plan(n, plan), num_steps=num_steps, seed=seed)
         _report(sum(r.restarts for r in rls))
         st = np.zeros(4, dtype=np.int64); tot = np.zeros(4, dtype=np.int64)
         for r in rls:
@@ -703,10 +707,13 @@ class _Project:
 
         books = {}
         try:
-            e, x = _drive((float(mk0), first, w.value), [lane(0)], 10**18, np.random.default_rng(seed),
-                          target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
-                          end=lambda: total() >= num_steps - 1 or 0 < end <= time.process_time(), lanes=lambda k: [lane(k)],
-                          piece=_piece(PROJECT_UNIT * w.value, cpu_limit) if cpu_limit > 0 else 0)
+            plan = dict(first=(float(mk0), first, w.value), moves=[lane(0)], budget=10**18,
+                        target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
+                        end=lambda: total() >= num_steps - 1 or 0 < end <= time.process_time(), lanes=lambda k: [lane(k)],
+                        piece=_piece(PROJECT_UNIT * w.value, cpu_limit) if cpu_limit > 0 else 0)
+            c = _Plan(n, plan)
+            x = _run(plan=n, cost=c, num_steps=num_steps, seed=seed)
+            e = c.energy
             _report(total() + 1)
             info = dict(schedules=total() + 1, falls=len(books["log"]),
                         lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o)) for g, o in zip(hs, owns)])

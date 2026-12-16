@@ -63,7 +63,7 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
         i = min((j for j in (0, 1) if not duets[j]["out"]),
                 key=lambda j: (duets[j]["stalls"] > 0, duets[j]["c"] if duets[j]["stalls"] else 0, len(duets[j]["trace"])))
         d, books = duets[i], {}
-        d["c"], _ = _drive((d["c"], None, spent), [generation(d, duets[1 - i])], num_steps, None, target=0, patience=patience,
+        d["c"], _ = _planned((d["c"], None, spent), [generation(d, duets[1 - i])], num_steps, None, target=0, patience=patience,
                            giveup=1, books=books, end=_end(cpu_limit, t0))
         spent, d["stalls"] = books["spent"], d["stalls"] + 1
         # the fresh start's searches (the eliminated elite's, the kick's) take at most L iterations each: made only if
@@ -1065,7 +1065,7 @@ def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None):
         return b, seen["bx"]
 
     try:
-        _, bx = _drive((np.inf, None, 0), _lane("dom", [], [], h, best), int(budget), None, target=target, books=log,
+        _, bx = _planned((np.inf, None, 0), _lane("dom", [], [], h, best), int(budget), None, target=target, books=log,
                        **_clock(DOM_UNIT, cpu_limit, t0))
         if bx is None:   # the clock ran out before a slice: the walk's greedy start
             _, bx = best(h)
@@ -1373,7 +1373,7 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
 
     info = {}
     try:
-        e, x = _drive((np.inf, None, 0), lane(0), num_steps, None, target=target, books=info, lanes=lane, **clock)
+        e, x = _planned((np.inf, None, 0), lane(0), num_steps, None, target=target, books=info, lanes=lane, **clock)
         left, stop = int(polish), t0 + cpu_limit if cpu_limit > 0 else 0.0
         late = lambda: stop and time.process_time() >= stop
         for y in [x] + [s for _, s in elite if not np.array_equal(s, x)] if polish else []:

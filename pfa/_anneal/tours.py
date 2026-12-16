@@ -562,7 +562,9 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
 
     log = {}
     try:
-        e, x = _drive(first, fitted(), int(num_steps), None, books=log, **_clock(TTP_UNIT, cpu_limit, t0))
+        c = _Plan(n, dict(first=first, moves=fitted(), budget=int(num_steps), books=log, **_clock(TTP_UNIT, cpu_limit, t0)))
+        x = _run(plan=n, cost=c, num_steps=num_steps, seed=None)   # the anneal's own streams: none for the loop
+        e = c.energy
         walks = _walk_books(hs, _lib.pfa_ttp_books, ("moves", "accepted", "cycles", "folds", "fold_falls", "work", "lam"))
     finally:
         for g in hs:
@@ -749,16 +751,14 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
             _lib.pfa_gtsp_ils_close(h)
 
 
-class _Cycle:
+class _Cycle(_Plan):
     """A pricer of run()'s cycle form whose plan its class has made (tour(), atsp()'s runs, sop(), tsptw(), gtsp()):
     the loop's first state, moves, lanes, end and books as given, on n cities; the answer the best tour (cast: as
     int64); energy its cost once run."""
 
     def __init__(self, n, plan, cast=True):
-        self.n, self.made, self.cast, self.energy = n, plan, cast, None
-
-    def plan(self, num_steps, cpu_limit, t0, rng):
-        return self.made
+        super().__init__(n, plan)
+        self.cast = cast
 
     def answer(self, x, rng):
         return x.astype(np.int64) if self.cast else x

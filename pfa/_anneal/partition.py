@@ -171,7 +171,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
 
     log = {}
     try:
-        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(target),
+        e, x = _planned((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(target),
                       books=log, lanes=lane, **_clock(HP_UNIT, cpu_limit, t0))
         walks = []
         for g in hs:

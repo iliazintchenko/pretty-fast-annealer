@@ -302,7 +302,7 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
 
     out = {}
     try:
-        e, order = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(stop), books=out, lanes=lane,
+        e, order = _planned((np.inf, None, 0), lane(0), int(num_steps), None, target=float(stop), books=out, lanes=lane,
                           **_clock(BW_UNIT, cpu_limit, t0))
         wb = []
         for h in walks:

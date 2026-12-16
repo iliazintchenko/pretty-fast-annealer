@@ -1017,4 +1017,14 @@ for k in (dict(cycle=True), dict(order=30, cost=W, cycle=True), dict(order=29, c
         pass
 check("cycle form", {"a tour of every city": sorted(tr.tolist()) == list(range(30)),
                      f"invalid calls refused (accepted: {bad})": not bad}, "30 cities")
+
+# the plan form: validation (openshop(), shop(), the project family and ttp() run through it)
+bad = []
+for k in (dict(plan=5, cost=W), dict(plan=4, cost=anneal._Plan(5, {})), dict(plan=5, order=5, cost=anneal._Plan(5, {}))):
+    try:
+        pfa.run(num_steps=5, **k)
+        bad.append(sorted(k))
+    except ValueError:
+        pass
+check("plan form", {f"invalid calls refused (accepted: {bad})": not bad}, "three refusals")
 print("ok: every test passed")

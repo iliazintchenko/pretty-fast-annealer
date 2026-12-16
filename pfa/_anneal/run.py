@@ -18,6 +18,7 @@ def run(
     subset: int | None = None,
     assign: int | None = None,
     cycle: bool = False,
+    plan: int | None = None,
     cost=None,
     target: int | None = None,
     books: dict | None = None,
@@ -101,6 +102,15 @@ def run(
     docstring); the plan's first state, moves, lanes and end run on the loop as with routes (seed an integer or a
     Generator, the class's setup stream); returns the best tour.
 
+    With plan, run() hosts a class's own loop (not a general form: the moves, lanes and clock are the class's) and
+    cost is its plan (_Plan: shop(), fjsp(), openshop(), the project family through _Project and ttp() make theirs,
+    and through _planned the loops of colour(), hypart(), steiner() and pcstp(), courses(), roster(), treewidth(),
+    twinwidth(), treedepth(), bandwidth(), locate() and pmedian(), pcenter(), maxmin(), binary_program()'s walk and
+    dom()'s: shop.c's N7 tabu search and path relinking, fjsp.c's, openshop.c's relinks and lower bounds,
+    project.c's genetic lanes, ttp.c's anneal, imports named in each docstring); the plan's first state, moves,
+    lanes, budget, target, unit, piece and end run on the loop as with routes (seed an integer, a Generator or
+    None); returns the best state as the loop holds it, the plan's energy its cost.
+
     With subset, the state is subset entries, 0/1 (a pricer may read them otherwise: mcs()'s map), and cost is a
     class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs(), mcs() and setpartition() build theirs;
     cover() and clique() a portfolio of resumable kernels, cutstock() its LP tree as one, _KernelSubset): its native
@@ -142,6 +152,8 @@ def run(
         subset (int, optional): The number of entries of the subset form above; takes cost, start, target and books.
         assign (int, optional): The number of entries of the assign form above; takes cost, target and books.
         cycle (bool): With order, the tour form above; takes cost alone. Defaults to False.
+        plan (int, optional): The number of items (jobs, activities, teams, ...) of a class's hosted loop above; takes cost
+            alone.
         cost (np.ndarray, _Order or _Routes, optional): With order, the pair costs or a class's pricer; with routes, a
             routing pricer.
         target (int, optional): With order, a cost that ends the run once reached.
@@ -156,13 +168,20 @@ def run(
     t0 = time.process_time()
     if not 0 <= cpu_limit < np.inf:
         raise ValueError("cpu_limit must be finite and >= 0")
-    if sum(f is not None for f in (order, routes, subset, assign)) > 1:
-        raise ValueError("order, routes, subset and assign are forms of their own: one at most")
+    if sum(f is not None for f in (order, routes, subset, assign, plan)) > 1:
+        raise ValueError("order, routes, subset, assign and plan are forms of their own: one at most")
     if routes is not None:
         if any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels, factors, target)):
             raise ValueError("routes takes cost alone (books get the call's record)")
         if not hasattr(cost, "plan") or int(routes) != cost.nc:
             raise ValueError("routes takes a routing pricer (cost) of that many customers")
+        return _run_plan(cost, num_steps, seed, cpu_limit, _entry_t0())
+    if plan is not None:   # the class's plan on the loop (its moves, lanes and clock)
+        if order is not None or any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels,
+                                                            factors, target)):
+            raise ValueError("plan takes cost alone (books get the call's record)")
+        if not isinstance(cost, _Plan) or int(plan) != cost.n:
+            raise ValueError("plan takes a class's plan (cost) of that many items")
         return _run_plan(cost, num_steps, seed, cpu_limit, _entry_t0())
     if cycle and order is None:
         raise ValueError("cycle is taken with order")
@@ -402,24 +421,47 @@ class _Assign(_Walk):
 
 
 def _run_plan(p, num_steps, seed, cpu_limit, t0):
-    """run()'s routes and cycle forms on the pricer p: its plan (p.plan(num_steps, cpu_limit, t0, rng): the loop's
-    moves, and its first state ((inf, None, 0) by default), budget (num_steps), end, carry, lanes, books (a dict the loop
-    fills) and a route-kernel CPU deadline held over the loop where given), the loop (_drive) on them, then p.energy the
-    best's cost and p.answer(state, rng) the best's answer. seed an integer or a Generator to draw from."""
+    """run()'s routes, cycle and plan forms on the pricer p: its plan (p.plan(num_steps, cpu_limit, t0, rng): the
+    loop's moves, and its first state ((inf, None, 0) by default), budget (num_steps), target, unit, piece, end, carry,
+    lanes, books (a dict the loop fills) and a route-kernel CPU deadline held over the loop where given), the loop
+    (_drive) on them, then p.energy the best's cost and p.answer(state, rng) the best's answer. seed an integer, a
+    Generator to draw from, or None (the moves draw from streams of their own)."""
     _check_cpu(cpu_limit)
-    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
+    rng = seed if seed is None or isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
     plan = p.plan(num_steps, cpu_limit, t0, rng)
     held = plan.get("deadline")
     if held is not None:
         _lib.pfa_route_deadline(held)
     try:
-        p.energy, x = _drive(plan.get("first", (np.inf, None, 0)), plan["moves"], plan.get("budget", num_steps), rng,
-                             end=plan.get("end"), carry=plan.get("carry", 0), lanes=plan.get("lanes"),
-                             books=plan.get("books"))
+        loop = {k: v for k, v in plan.items() if k not in ("first", "moves", "budget", "deadline")}   # _drive's keywords
+        p.energy, x = _drive(plan.get("first", (np.inf, None, 0)), plan["moves"], plan.get("budget", num_steps), rng, **loop)
     finally:
         if held is not None:
             _lib.pfa_route_deadline(0.0)
     return p.answer(x, rng)
+
+
+class _Plan:
+    """A pricer of run()'s plan form (and, as _Cycle, of the cycle form) whose plan its class has made: the loop's
+    first state, moves, budget, target, unit, piece, end, lanes and books as given, on n items (jobs, activities, cities);
+    the answer the best state as the loop holds it; energy its cost once run."""
+
+    def __init__(self, n, plan):
+        self.n, self.made, self.energy = n, plan, None
+
+    def plan(self, num_steps, cpu_limit, t0, rng):
+        return self.made
+
+    def answer(self, x, rng):
+        return x
+
+
+def _planned(first, moves, budget, rng=None, **loop):
+    """A class's loop made through run()'s plan form: its first state, moves, budget, Generator (or None) and _drive's
+    keywords as a plan (_Plan) on the loop. Returns (energy, state), as _drive does."""
+    c = _Plan(0, dict(first=first, moves=moves, budget=budget, **loop))
+    x = _run(plan=0, cost=c, num_steps=budget, seed=rng)
+    return c.energy, x
 
 
 def _entry_t0():

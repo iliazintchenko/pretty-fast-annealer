@@ -1156,7 +1156,7 @@ class _Binary:
                 clocks[0] = int(_lib.pfa_mip01_slice(hs[0], clocks[0] + min(int(num_steps), BINARY_GRACE)))
                 books["log"], j = [], 0
             else:
-                _, j = _drive((np.inf, 0, clocks[0]), [first], num_steps, None, books=books, **clk,
+                _, j = _planned((np.inf, 0, clocks[0]), [first], num_steps, None, books=books, **clk,
                               end=lambda: cpu() or any(_lib.pfa_mip01_info(g, None) != 0 for g in hs)
                               or (soft > 0 and time.process_time() - t0 > soft and any(_lib.pfa_mip01_best(g, None) < np.inf for g in hs))
                               or probed(),

@@ -369,7 +369,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             h0 = lane(0)
             e, x = _tt_best("cs", n)(hs[0])
             end = max(cpu_limit * frac - late * (frac == CS_PHASES[-1]), 1e-9) if cpu_limit > 0 else 0.0
-            e, x = _drive((float(e), x, int(_lib.pfa_cs_work(hs[0]))), h0, max(1, int(num_steps * (frac - done))), None,
+            e, x = _planned((float(e), x, int(_lib.pfa_cs_work(hs[0]))), h0, max(1, int(num_steps * (frac - done))), None,
                           target=0.0, books=log, lanes=lane, **_clock(CS_UNIT, end, t0))
             walks += _walk_books(hs, _lib.pfa_cs_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
             if data[-9]:   # the sections of the lane with the lowest best
@@ -769,7 +769,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
             if e > goal:
                 share = RO_LNS if C else 1.0
                 stop = int(num_steps if cpu_limit > 0 else share * num_steps)
-                e, x = _drive((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, stop, None, target=float(goal), books=log,
+                e, x = _planned((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, stop, None, target=float(goal), books=log,
                               lanes=lane, **_clock(RO_UNIT, share * cpu_limit, t0))
                 spent = int(log["spent"])
                 while C and x is not None and e > goal:   # under cpu_limit, again while a piece (_piece) is left
