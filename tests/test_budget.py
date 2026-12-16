@@ -14,6 +14,7 @@ import threading
 import time
 
 import numpy as np
+from scipy import sparse
 
 import pfa
 from pfa import anneal
@@ -160,6 +161,10 @@ sp_n = 600   # spins on a ring with chords (4 neighbours each): run() takes the 
 sp_J = np.zeros((sp_n, sp_n)); _i = np.arange(sp_n)
 for _d, _s in ((1, 81), (7, 82)):
     _v = R(_s).choice([-1.0, 1.0], sp_n); sp_J[_i, (_i + _d) % sp_n] = _v; sp_J[(_i + _d) % sp_n, _i] = _v
+sl_n = 20000   # spins on a ring with chords (6 neighbours each): under cpu_limit alone the levels' gate opens
+_i = np.arange(sl_n)
+sl_J = sum(sparse.csr_matrix((np.r_[_v, _v], (np.r_[_i, (_i + _d) % sl_n], np.r_[(_i + _d) % sl_n, _i])), shape=(sl_n, sl_n))
+           for _d, _v in ((d, R(83 + d).choice([-1.0, 1.0], sl_n)) for d in (1, 7, 31)))
 CASES = {   # name: (call(num_steps), budgets)
     "route": (lambda **k: anneal.route(P30, D30, 30, **k, seed=1), RESTARTS),
     "route-tw": (lambda **k: anneal.route(P30, D30, 60, **k, seed=1, windows=tw30), RESTARTS),
@@ -226,6 +231,7 @@ CASES = {   # name: (call(num_steps), budgets)
     "spins": (lambda **k: anneal.run(np.triu(R(57).normal(0, 1, (40, 40)), 1) + np.triu(R(57).normal(0, 1, (40, 40)), 1).T,
                                 **k, seed=1), (2000, 7001, 20000)),
     "spins-sparse": (lambda **k: anneal.run(sp_J, **k, seed=1), (20000, 70001, 200000)),   # the sparse kernel
+    "spins-levels": (lambda **k: anneal.run(sl_J, **k, seed=1), (16 * sl_n, 100 * sl_n, 400 * sl_n)),   # by levels
 }
 
 

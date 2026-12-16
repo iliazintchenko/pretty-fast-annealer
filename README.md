@@ -657,7 +657,9 @@ returns the lowest state found: ±1 spins (int8), with `sizes`, `counts` or `lab
   cycles' share of the time, the regions' solves are cut to the time left, and the coarsest's solve, a level's anneal,
   fragment moves and flows and a slice of the sparse exchange walk stop at the limit; with `counts` off the cold move
   and the levels, a limit that buys fewer steps than a full scan at the kernel's modelled step cost makes those steps
-  the budget, so the scan and restarts fit the time).
+  the budget, so the scan and restarts fit the time; on sparse spins with `num_steps` at 1000 a spin or more, a short
+  walk measures the kernel's flips a second, and where the time left buys fewer than 1000 a spin the run is by levels,
+  their steps read from the clock).
 - `order` (`None`) and `cost`: a sequence of `order` items, alone (no couplings); `cost` an `order` × `order` integer
   array, `cost[i, j]` paid when i comes before j (lop()'s search on `a.T`), or a class's pricer (`_Order`). Lanes of
   perm.c's walk under the loop; `num_steps` counts the pricer's work, `target` (a cost) ends the run once reached,

@@ -26,8 +26,9 @@ def run(
 
     num_steps is the budget; the schedule is read from the problem. cpu_limit > 0 also ends the run after that many
     seconds of process CPU (read between restarts, the moves' calls, a walk's slices, and by levels' pace); such a run
-    depends on the machine, and cpu_limit given alone runs num_steps unbounded. A scan from a random start cools
-    K slices of W sweeps per doubling of beta, recording at each doubling the share of the coupling weight
+    depends on the machine, and cpu_limit given alone runs num_steps unbounded (sparse spins then run by levels where
+    the time left buys under SPIN_LEVEL_UNDER flips a spin at the kernel's measured rate). A scan from a random start
+    cools K slices of W sweeps per doubling of beta, recording at each doubling the share of the coupling weight
     (sum of |J| and |h| per spin) on spins that still move; it ends STILL doublings after that share falls
     under a tenth. Each restart melts the best state (on the sparse spin kernel some only part way) and
     re-anneals over the scanned range, the slices shared among the doublings in proportion to the weight

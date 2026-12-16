@@ -873,6 +873,40 @@ check("swap sep gate", {"maximum diversity's shape takes it": anneal._sep_swap_i
                         "a sparse level does not": not anneal._sep_swap_is_faster(13.0, 354, 2, 2, 177 * 177),
                         "nor a permutation (QAP)": not anneal._sep_swap_is_faster(99.0, 100, 100, 100, 4950)}, "three shapes")
 
+# ---- run() on sparse spins under cpu_limit alone: the levels' gate reads the flips the time left buys at the kernel's
+# measured rate (_spin_rate); opened, the levels' budget is read from the clock
+def spin_ring(n, seed):   # +-1 couplings on a ring with chords 7 and 31 apart: 6 neighbours a spin, the sparse kernel
+    r, i = np.random.default_rng(seed), np.arange(n)
+    rows, cols, vals = [], [], []
+    for d in (1, 7, 31):
+        v = r.choice([-1.0, 1.0], n)
+        rows += [i, (i + d) % n]; cols += [(i + d) % n, i]; vals += [v, v]
+    return sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n))
+
+
+rated, spin_levels = [], anneal._spin_levels
+anneal._spin_levels = lambda *a, **k: rated.append(a[4] if len(a) > 4 else 0.0) or spin_levels(*a, **k)
+big, small = spin_ring(100_000, 5), spin_ring(600, 6)
+energy = lambda J, s: 0.5 * float(s @ (J @ s))
+t = os.times()
+s_big = np.asarray(pfa.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
+cpu_big = sum(os.times()[:2]) - sum(t[:2])
+by_levels, rated[:] = list(rated), []
+anneal.SPIN_LEVELS = 0
+s_one = np.asarray(pfa.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
+anneal.SPIN_LEVELS = 1
+pfa.run(small, cpu_limit=1.0, seed=3)
+small_levels, rated[:] = list(rated), []
+pfa.run(big, num_steps=50 * 100_000, cpu_limit=30.0, seed=3)
+by_steps = list(rated)
+anneal._spin_levels = spin_levels
+check("spin levels under cpu_limit", {"100,000 spins at 1 s: by levels, at a measured rate": len(by_levels) == 1 and by_levels[0] > 0,
+                                      "below the single run's energy at the same limit": energy(big, s_big) < energy(big, s_one),
+                                      "within the limit": cpu_big < 1.05,
+                                      "600 spins at 1 s: the single run": not small_levels,
+                                      "num_steps under the gate: the levels at that budget": by_steps == [0.0]},
+      f"energies {energy(big, s_big):.0f} by levels, {energy(big, s_one):.0f} single; CPU {cpu_big:.2f} s")
+
 # the order form: pair costs (the optimum by enumeration, lop()'s run), a class's pricer (flowshop()'s run), validation
 rng = np.random.default_rng(17)
 W = rng.integers(-50, 50, (7, 7))

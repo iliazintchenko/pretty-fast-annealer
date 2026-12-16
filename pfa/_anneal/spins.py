@@ -278,7 +278,8 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
     move and the region move under one loop. Spins with at most two neighbours, or three and no field, are first
     eliminated exactly (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A
     start, when given, is cut to the spins that run; the cold move keeps its own random start. until > 0: the process
-    CPU at which the run ends."""
+    CPU at which the run ends; where num_steps is SPIN_LEVEL_UNDER flips a spin or more, the levels' gate then reads
+    the flips the time left buys at the kernel's rate on this problem (_spin_rate) in its place."""
     pre = _presolve(couplings, fields)
     if pre is not None:
         keep, sub, subfields, order = pre
@@ -290,14 +291,19 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
             s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
         return s
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
-    if SPIN_LEVELS and start is None and problem.sparse and problem.n >= 4 * SPIN_LEVEL_MIN and num_steps < SPIN_LEVEL_UNDER * problem.n:
-        return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed), until))
+    if SPIN_LEVELS and start is None and problem.sparse and problem.n >= 4 * SPIN_LEVEL_MIN:
+        if num_steps < SPIN_LEVEL_UNDER * problem.n:
+            return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed), until))
+        rate = _spin_rate(problem, seed, until) if until else 0.0
+        if rate and rate * (until - time.process_time()) < SPIN_LEVEL_UNDER * problem.n:
+            return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed), until, rate))
     moves = lambda p, r: [_cold_move(p, r), _region_move(p, r)]
     return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=moves, partial=PARTIAL if problem.sparse else (),
                                  start=None if start is None else start.astype(np.float32), end=_ends(until), thin_under=SCAN_THIN))
 
 
-SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin solves by levels (_spin_levels); 0: off
+SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin (in num_steps, or in what the time
+                        # left buys under a CPU limit) solves by levels (_spin_levels); 0: off
 SPIN_LEVEL_MIN = 64     # coarsening stops before a level would hold under this many spins
 SPIN_LEVEL_SHARE = 0.25 # the coarsest level's share of the budget; the refinements share the rest by their sizes
 SPIN_LEVEL_ROUNDS = 4   # rounds of mutual strongest-coupling proposals per coarsening
@@ -356,12 +362,32 @@ def _spin_coarse(problem, rng):
     return coarse, where, sign, len(first)
 
 
-def _spin_levels(problem, budget, rng, until=0.0):
+def _spin_rate(problem, seed, until):
+    """The sparse kernel's flips per second of process CPU on the problem: a walk from a random state (draws of its own
+    from seed) at the scan's first beta, in calls of doubling flips from 1024, until it has made a sweep or taken
+    1 / CLOCK_PIECES of the time left to until."""
+    rng = np.random.default_rng(seed)
+    x = problem.start(rng)
+    beta, walk = problem.scale(x) / 10.0, problem.walk(x, rng)
+    made, took, flips = 0, 0.0, min(1024, problem.n)
+    while made < problem.n and took < (until - time.process_time()) / CLOCK_PIECES:
+        t = time.process_time()
+        walk.step(beta, beta, flips)
+        took += time.process_time() - t
+        made += flips
+        flips = min(2 * flips, problem.n - made)
+    return made / max(took, 1e-9)
+
+
+def _spin_levels(problem, budget, rng, until=0.0, rate=0.0):
     """run() on sparse spins by levels: coarsens (_spin_coarse) until a level would hold under SPIN_LEVEL_MIN spins, would
     not be sparse or would hold more than SPIN_LEVEL_DENSE times the problem's couplings a spin; solves the coarsest as
     run() solves spins (_solve, the cold move beside) on SPIN_LEVEL_SHARE of the budget; then level by level projects
     the state (_Spins.project) and refines it (_refine, from beta SPIN_LEVEL_FROM, the scale a random state's), the
-    levels sharing the rest by their sizes (_descend). until > 0: the process CPU at which it ends. Returns the state."""
+    levels sharing the rest by their sizes (_descend). until > 0: the process CPU at which it ends. rate > 0, flips a
+    second (_spin_rate): once coarsened, the coarsest's budget is SPIN_LEVEL_SHARE of the flips the time left to until
+    buys at that rate (budget if fewer), and each refinement ends at its size's share of the time left as it begins
+    (_refine_until). Returns the state."""
     degree = len(problem.couplings[2]) / problem.n
 
     def coarsen(p):
@@ -372,12 +398,45 @@ def _spin_levels(problem, budget, rng, until=0.0):
             return None
         return got[0], got[1:3]
     levels, maps = _ladder(problem, coarsen)
-    first = int(budget * SPIN_LEVEL_SHARE) if len(levels) > 1 else budget
     top = levels[-1]
+    if not rate:
+        first = int(budget * SPIN_LEVEL_SHARE) if len(levels) > 1 else budget
+        x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
+        refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, SPIN_LEVEL_FROM, until)
+        return _descend(levels, maps, x, budget - first, refine).astype(np.float32)
+    now = time.process_time()
+    first = min(budget, int(rate * max(0.0, until - now) * (SPIN_LEVEL_SHARE if len(levels) > 1 else 1.0)))
     x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
-    refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, SPIN_LEVEL_FROM, until)
-    x = _descend(levels, maps, x, budget - first, refine)
+    for i in range(len(levels) - 2, -1, -1):   # each level ends at its size's share of what is left of the time
+        now = time.process_time()
+        end = now + max(0.0, until - now) * levels[i].n / sum(p.n for p in levels[:i + 1])
+        x = _refine_until(levels[i], levels[i].project(levels[i + 1], maps[i], x), rng, SPIN_LEVEL_FROM, end, rate)
     return x.astype(np.float32)
+
+
+def _refine_until(problem, x, rng, beta_from, end, rate):
+    """_refine (the scale a random state's) by the clock: x annealed from beta beta_from to LEVEL_TO times the scale,
+    geometric, in slices of LEVEL_SWEEPS sweeps planned to end at the process CPU `end`, first at rate (flips a second),
+    then after each slice at the slices' own mean CPU, the next slice's beta step spreading what is left of the range
+    over the slices that remain (one at least); the halves' lowest states folded into x. Under two slices planned: x."""
+    n = problem.n
+    if rate * (end - time.process_time()) < 2 * LEVEL_SWEEPS * n:
+        return x
+    scale = _random_scale(problem, rng)
+    b, top = scale * beta_from, scale * LEVEL_TO
+    left = int(rate * (end - time.process_time())) // (LEVEL_SWEEPS * n)
+    walk, lows, t0 = problem.walk(x, rng, LEVEL_SWEEPS), [], time.process_time()
+    while b < top:
+        b1 = top if left <= 1 else b * (top / b) ** (1.0 / left)
+        lows.append(walk.step(b, b1))
+        b = b1
+        left = max(1, int((end - time.process_time()) / ((time.process_time() - t0) / len(lows))))
+        if _walk_over():
+            break
+    k = len(lows)
+    states = [(e, st.copy()) for e, st in (min(h, key=lambda p: p[0]) for h in (lows[: k // 2], lows[k // 2:]) if h)]
+    states.append((problem.fields_of(x)[1], x))
+    return _folded(problem.fold, states)[1]
 
 
 def _presolve(couplings, fields):
