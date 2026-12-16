@@ -12,10 +12,11 @@
 // swap may leave any number of misses, the fewest taken, a new best recorded once the misses are within the budget.
 // Where the budget grows with the size (a share of the pairs, not a fixed k) a random swap above the record (a random
 // member for a random live vertex) is taken at rate min(KD_NOISE, (misses + 2) / V) (OBMA's random move, an import);
-// where it is also wide (one above the best it allows a miss per eight members) the record is the best since the walk's
-// last restart (NuQClq's walk, an import: each restart climbs from its own level), ties go by NuQClq's subscore (an
-// import: see kd_rate) and KD_EP steps without that record growing restart the walk (NuQClq's restart); else the record
-// is the run's best and KD_EPI steps above it without a new best restart the walk (OBMA's tabu depth, an import). Else
+// where it is also wide (one above the best it allows a miss per eight members or, read at each restart, none: a
+// clique search there) the record is the best since the walk's last restart (NuQClq's walk, an import: each restart
+// climbs from its own level), ties go by NuQClq's subscore (an import: see kd_rate) and KD_EP steps without that
+// record growing restart the walk (NuQClq's restart); else the record is the run's best and KD_EPI steps above it
+// without a new best restart the walk (OBMA's tabu depth, an import). Else
 // a swap: every candidate priced against the members whose leaving frees most (a non-neighbour of v frees one more),
 // the pair that leaves the fewest missing edges (a plateau move priced by its misses); else drops the member of most
 // misses. A vertex taken out may not re-enter for KD_TABU steps plus a draw up to KD_TABU (a tabu swap aspires only to
@@ -50,6 +51,7 @@
 typedef struct {
     int V, nc, na, ns, nbest, dmin, grow, wide;   // dmin: the least degree; grow: the budget grows with the size; wide:
                                                   // it grows and allows a miss per eight members one above the best
+                                                  // (or, read at a restart, none)
     const int64_t *kb;   // the missing edges allowed at each size 0 .. V + 1 (nondecreasing)
     int64_t miss;
     const int64_t *off;
@@ -201,7 +203,8 @@ static void kd_record(KDC *R) {
     }
 }
 
-// the walk's best since its last restart joins the pool (in place of its smallest, when not smaller); then a fresh
+// the walk's best since its last restart joins the pool (in place of its smallest, when not smaller); where the budget
+// grows but allows no miss one above the best, the walk turns wide from here on; then a fresh
 // start, every other one from the members the best shares with a drawn pool set (OBMA's backbone crossover, an import;
 // a random half of the best when it shares all), else (NuQClq's start where the budget is wide) from the live vertex of
 // most live neighbours among KD_DRAWS drawn (any vertex once none is live); stops where the walk is capped
@@ -211,6 +214,7 @@ static void kd_restart(KDC *R) {
     if (R->np < KD_POOL && R->nseg > 0) w = R->np++;
     if (R->nseg > 0 && R->nseg >= R->psz[w]) { R->pool[w] = realloc(R->pool[w], sizeof(int) * R->nseg); memcpy(R->pool[w], R->seg, sizeof(int) * R->nseg); R->psz[w] = R->nseg; }
     R->nseg = 0; R->grew = R->step;
+    if (R->grow && !R->wide && R->kb[R->nbest + 1] == 0) R->wide = 1;
     if (R->wide) for (int v = 0; v < R->V; v++) kd_moved(R, v);   // subscores start afresh
     while (R->nc > 0) { if (!kd_fits(R, kd_deg(R, R->S[R->nc - 1]))) return; kd_drop(R, R->S[R->nc - 1]); }
     if ((++R->restarts & 1) && R->np > 0) {
