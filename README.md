@@ -1013,8 +1013,10 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   (the region move; a rebuild stops at a part below the depth); lanes under the loop; the run ends at the degeneracy
   bound.
 - `pfa.kplex(edges, k, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum k-plex (each member may miss up to
-  k-1 others): greedy k-plexes from the highest-core vertices peel the graph to the matching core, then `clique()`'s
-  add/swap/drop walk with each vertex's missing count priced in, fresh walks as lanes.
+  k-1 others): greedy k-plexes from the highest-core vertices peel the graph to the matching core, then Nukplex's
+  walk (an import): adds and swaps under configuration checking, swaps by momentum, frequency-guided restarts, each
+  new best peeling the walk's graph; on dense kernels every vertex's misses are kept over the complement; fresh walks
+  as lanes.
 - `pfa.mcs(n1, edges1, n2, edges2, *, labels1, labels2, num_steps, seed, cpu_limit, books)`: a maximum common
   induced subgraph, as `(size, f)` with `f[u]` the vertex of the second graph for `u` (-1 unmapped); vertex labels
   optional. The modular product's clique walk without the product: an n1 x n2 table counts each pair's conflicts

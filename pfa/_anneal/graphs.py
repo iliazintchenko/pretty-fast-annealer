@@ -317,10 +317,12 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     Maximum k-plex: the largest vertex set in which every member is adjacent to all but at most k - 1 other members
     (k = 1: a maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the largest index).
     The reductions grow greedy k-plexes from the KPLEX_STARTS vertices of highest core number (size L; past cpu_limit no
-    further start) and peel every vertex of degree below L + 1 - k, which lies in no larger k-plex; on the kernel left, clique()'s walk with the
-    missing counts priced in (kplex.c: adds, swaps and drops, a vertex addable when it misses at most k - 1 members and
-    meets every member already missing k - 1) runs under the loop, fresh walks as lanes, until num_steps
-    of counted work, cpu_limit seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
+    further start) and peel every vertex of degree below L + 1 - k, which lies in no larger k-plex; on the kernel left,
+    Nukplex's walk (kplex.c, an import: a vertex addable when it misses at most k - 1 members and meets every member
+    already missing k - 1, swappable when one member out makes it so; adds and swaps under configuration checking, swaps
+    by momentum, else a drawn drop; frequency-guided restarts; each new best peeling the walk's graph to the
+    (best + 1 - k)-core; on a kernel of half density or more each vertex's misses kept over the complement) runs under the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit
+    seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
     checked to be a k-plex. books gets "kplex" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
