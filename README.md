@@ -854,19 +854,20 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   cost per unit of length). Each route carries its vehicle as `mdvrp()`'s routes carry depots; the moves price its
   capacity, its fixed cost and its rate, a move exchanges two routes' vehicles, Split picks each route's cheapest
   type; above 370 customers `route()`'s iterated local search runs beside the restarts.
-- `pfa.top(points, scores, vehicles, limit, num_steps, seed, end, cpu_limit, windows, service)`: the team
-  orienteering problem's best total score and its routes: customers may stay unvisited; insert, remove and swap a
-  visited for an unvisited one beside the route moves, the length limit a penalty steered by the loop; the pool and
-  fold are `route()`'s; without windows, beside its restarts, `route()`'s iterated local search (customers near a
-  random one out, or SISR's strings of routes near it, unvisited ones near it in, or now and then a route emptied and
-  grown again from an unvisited customer, or, when the routes start and end at one point, a route's order kicked by a
+- `pfa.top(points, scores, vehicles, limit, num_steps, seed, end, cpu_limit, windows, service)`: the team orienteering
+  problem's best total score and its routes: customers may stay unvisited; insert, remove and swap a visited for an
+  unvisited one beside the route moves, the length limit a penalty steered by the loop; the pool and fold are
+  `route()`'s; beside its restarts, `route()`'s iterated local search (customers near a random one out, or SISR's
+  strings of routes near it, unvisited ones near it in, or now and then a route emptied and grown again from an
+  unvisited customer, or, when the routes start and end at one point and no window binds, a route's order kicked by a
   double bridge and descended by `tour()`'s chains; a descent from what changed that inserts an unvisited customer
-  only beside a near visited one, its prize moves taken by prize, largest first (SISR's recreate by prize), under
-  a penalty of its own; a result kept under SISR's acceptance, a temperature cooled over the run; three lanes of it,
-  a stalled lane of highest cost replaced by a child of whole routes of the lowest lane and its own). With `windows`
-  (n × 2 ready and due times) and `service` (n service times), team orienteering with time windows: travel times
-  are the distances, a route leaves the start at its ready time and returns by `limit`; lateness is time warp under
-  the same penalty, and the split of a giant tour keeps the windows.
+  only beside a near visited one, its prize moves taken by prize, largest first (SISR's recreate by prize), under a
+  penalty of its own; a result kept under SISR's acceptance, a temperature cooled over the run; three lanes of it, a
+  stalled lane of highest cost replaced by a child of whole routes of the lowest lane and its own). With `windows`
+  (n × 2 ready and due times) and `service` (n service times), team orienteering with time windows: travel times are
+  the distances, a route leaves the start at its ready time and returns by `limit`; lateness is time warp under the
+  same penalty, the split of a giant tour keeps the windows, the search's insertions price the time warp, and the
+  moves' candidates are `route()`'s by windows (least wait and time warp).
 - `pfa.pdptw(points, demands, capacity, pairs, windows, num_steps, seed, cpu_limit)`: routes for pickup and delivery
   with time windows, `pairs` (k × 2: pickup, delivery) served in one route, pickup first; vehicles first, then
   distance. Pairs move to their best two places by time-window and load segments; ruined pairs put back by regret-k

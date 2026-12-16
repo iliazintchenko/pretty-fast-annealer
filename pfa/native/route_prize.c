@@ -389,7 +389,8 @@ out:
 // An iterated local search beside the pool (route()'s pfa_route_ils for prizes; few long routes, where a restart's
 // whole descent is costly), from the current solution cur (the pool's best when cur[0] < 0): an iteration takes k
 // (1 .. kmax) visited customers near a random one out and puts as many unvisited among its candidates in at their
-// cheapest places whatever the limit (or, with probability par[4] when the random one is unvisited, empties a random
+// cheapest places whatever the limit (par[8] > 0, with windows: their time warp priced at mu) (or, with probability
+// par[4] when the random one is unvisited, empties a random
 // route and puts it and k of its unvisited candidates in that route: a route moved across the map; else with
 // probability par[6] takes strings out in place of the k customers: SISR's string removal, an import; or, with
 // probability par[7], 0 unless the routes' distances are symmetric, kicks a random route's order: pz_retour), then
@@ -486,7 +487,8 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
                 Route *R = &S.R[r];
                 if ((only >= 0 && r != only) || (R->len == 0 && empty++)) continue;
                 for (int p = -1; p < R->len; p++) {
-                    const double g = ls_d(&S, ls_city(R, p), c) + ls_d(&S, c, ls_city(R, p + 1)) - R->e[p + 1];
+                    double g = ls_d(&S, ls_city(R, p), c) + ls_d(&S, c, ls_city(R, p + 1)) - R->e[p + 1];
+                    if (par[8] > 0 && g < best) g += mu * (sg_movein(&S, R, -1, p, c) - R->warp);
                     if (g < best) { best = g; br = r; bp = p; }
                 }
             }

@@ -2270,16 +2270,18 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     lateness at a window) is penalised as time warp under a penalty steered by the loop (ROUTE_TARGET); the loop, its
     pool by cost and diversity and its group fold are route()'s (the unvisited one more route, costed by their
     scores); children by order crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an
-    import). Without windows, beside the restarts, route()'s iterated local search for prizes (pfa_top_ils): from the
+    import). Beside the restarts, route()'s iterated local search for prizes (pfa_top_ils): from the
     pool's best, a few customers near a random one out and the unvisited near it in (or, TOP_RESEED of the times the
     random one is unvisited, a route emptied and grown again from it; TOP_STRINGS of the others, SISR's strings of
-    routes near it out in place of the customers; or, TOP_RETOUR of all when the routes start and end at one point, a
-    route's order kicked by a double bridge and descended by tour()'s chains), a descent from what changed (an
+    routes near it out in place of the customers; or, TOP_RETOUR of all when the routes start and end at one point and
+    there are no windows, a route's order kicked by a double bridge and descended by tour()'s chains), each at its
+    cheapest place (with windows, its time warp priced at the search's penalty), a descent from what changed (an
     unvisited customer inserted only beside a visited candidate; its prize moves taken by prize, largest first) under
     a penalty of its own (ROUTE_ILS_TARGET), SISR's annealed acceptance (a temperature from TOP_T0 to TOP_TF mean
     prizes over the run), in TOP_LANES lanes of their own current solutions, a stalled lane of highest cost replaced by
     a child of whole routes of the lowest and its own (SREX's idea). The strings, the prize order (SISR's recreate by
-    prize) and the acceptance are imports of method.
+    prize) and the acceptance are imports of method. With windows the moves' candidates are route()'s by windows (the
+    least wait and time warp between two customers), else the nearest.
     num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of process CPU, its
     setup included, read inside each restart and iteration (a run whose restarts reach no solution in time visits none).
     Returns (the total score, the routes as lists of point indices in visiting order).
@@ -2331,8 +2333,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
         work = max(1, int(round(iters * TOP_ILS_WORK)))
         spent[0] += work
         return out(energy, state, work)
-    plain = windows is None and service is None   # with windows the restarts alone (route()'s choice too)
-    problem.plan = lambda steps, limit, start, rng: dict(moves=[_Move(restart, rest=True)] + [_Move(ils, rest=True)] * plain,
+    problem.plan = lambda steps, limit, start, rng: dict(moves=[_Move(restart, rest=True), _Move(ils, rest=True)],
                                                         end=stop, deadline=t0 + cpu_limit if cpu_limit > 0 else 0.0)
     problem.answer = lambda x, rng: problem.best()
     return _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
@@ -2377,8 +2378,17 @@ class _Top:
         self.y = np.ascontiguousarray(np.concatenate([points[cust, 1], [points[0, 1]]]))
         self.K = K = max(1, min(ROUTE_CANDIDATES, nc - 1))
         near = np.argsort(dd + np.diag(np.full(nc, np.inf)), axis=1, kind="stable")[:, :K] if nc > 1 else np.zeros((1, 1), dtype=np.int64)
-        self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
+        timed = bool(tw[:, 0].any() or tw[:, 2].any() or (tw[:, 1] < limit).any())   # windows or service times
         self.nnw = np.ascontiguousarray(np.concatenate([near, np.argsort(ds + de, kind="stable")[None, :K]]).astype(np.int32).reshape(-1))
+        if timed and nc > 1:   # the moves' candidates by windows: i then j, the least wait and time warp at j (route()'s)
+            e, l, s = tw[cust, 0], tw[cust, 1], tw[cust, 2]
+            wait = np.maximum(e[None, :] - dd - s[:, None] - l[:, None], 0.0)
+            warp = np.maximum(e[:, None] + s[:, None] + dd - l[None, :], 0.0)
+            prox = dd + 0.2 * wait + warp
+            prox = np.minimum(prox, prox.T)
+            np.fill_diagonal(prox, np.inf)
+            near = np.argsort(prox, axis=1, kind="stable")[:, :K]
+        self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
         self.P = ROUTE_POOL
         if ROUTE_FIT and restarts is not None:
             self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
@@ -2387,7 +2397,7 @@ class _Top:
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)
         closed = bool((points[0] == points[end]).all())   # the routes' distances symmetric: their orders re-toured
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, 0.0, ROUTE_ILS_TARGET, TOP_RESEED, 0.0, TOP_STRINGS,
-                             TOP_RETOUR * closed], dtype=np.float64)
+                             TOP_RETOUR * (closed and not timed), timed], dtype=np.float64)
         self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
         self.made = None   # restarts made so far, when the pool grows with them
         # the search's lanes: each its current solution (from the pool's best at -1) and its penalty's state, the
