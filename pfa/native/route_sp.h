@@ -70,7 +70,18 @@
 #define ls_promote RS_(ls_promote)
 #define ls_relocate RS_(ls_relocate)
 #define ls_remove RS_(ls_remove)
+#define ls_retrip RS_(ls_retrip)
 #define ls_retype RS_(ls_retype)
+#define ls_rst RS_(ls_rst)
+#define ls_ot RS_(ls_ot)
+#define ls_vex RS_(ls_vex)
+#define ls_vt2 RS_(ls_vt2)
+#define pfa_route_vehicles RS_(pfa_route_vehicles)
+#define vt_T RS_(vt_T)
+#define vt_assign RS_(vt_assign)
+#define vt_nv RS_(vt_nv)
+#define vt_per RS_(vt_per)
+#define vt_s RS_(vt_s)
 #define ls_route_cost RS_(ls_route_cost)
 #define ls_run RS_(ls_run)
 #define ls_run_ RS_(ls_run_)
@@ -180,7 +191,18 @@
 #undef ls_promote
 #undef ls_relocate
 #undef ls_remove
+#undef ls_retrip
 #undef ls_retype
+#undef ls_rst
+#undef ls_ot
+#undef ls_vex
+#undef ls_vt2
+#undef pfa_route_vehicles
+#undef vt_T
+#undef vt_assign
+#undef vt_nv
+#undef vt_per
+#undef vt_s
 #undef ls_route_cost
 #undef ls_run
 #undef ls_run_

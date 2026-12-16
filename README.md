@@ -800,13 +800,15 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   shorter.
 - `pfa.mtvrp(points, demands, capacity, vehicles, duration, num_steps, seed, cpu_limit, service)`: multi-trip routes,
   per vehicle its trips (each a list of customers): every trip within the capacity, a vehicle's trips within
-  `duration` in all. A vehicle's day is one of `route()`'s routes with reloads as cities at the depot inside it; each
-  time-window segment also carries the loads of its first and last trip and the excess of the trips it closes, read
-  as time warp beside the duration's, so every move, Split, the fold and the iterated local search price both.
-  While no trips fit the duration, that search starts from the infeasible pool's best, not from restarts alone.
+  `duration` in all. `route()`'s machinery without windows with its routes the trips, each in a slot of a vehicle:
+  every move of the descent and SWAP* prices the vehicles' overtime (their trips' durations over `duration`, from
+  per-vehicle sums and per-trip prefix sums) beside the length; when SWAP* stalls a trip moves to another vehicle or
+  two vehicles' trips are exchanged; Split's trips go to the vehicles longest first to the least busy (LPT, the
+  multi-trip memetic algorithm's; an import); the fold keeps each trip's vehicle; the adaptive search runs beside.
 - `pfa.evrp(points, demands, capacity, stations, battery, consumption, num_steps, seed, cpu_limit)`: electric
   vehicle routes, each the customers and stations it visits in order: load within the capacity, the travel between
-  two charges (the depot, a station) within the battery. `mtvrp()`'s machinery with charge as the trips' resource:
+  two charges (the depot, a station) within the battery. A copy of the kernel with reload cities inside a route
+  (a trip's load carried in its segments) and charge as the trips' resource:
   copies of the stations are reload cities at their places and a trip's load is its travel; the copies and two of
   the depot's sit at distance zero from each other, so unused ones park free in a route of their own, and a hop
   between two of them in a route with a customer is priced as a trip one battery over. A constructed answer (sweep

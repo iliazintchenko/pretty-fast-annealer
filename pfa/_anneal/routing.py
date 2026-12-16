@@ -106,12 +106,22 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
                                 {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows, restarts=num_steps, ils=True,
                                 greedy=True, pickups=pickups, like=like, cand=ROUTE_NEAR if plain else 0)
     first = make(None)   # lane 0's problem: a later lane takes its distances and candidates (like)
+    first.plan, first.answer = _lanes(first, make, plain), lambda x, rng: x   # the loop's state: the lanes' best routes
+    routes = _run(routes=first.nc, cost=first, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:   # no pool holds a route set within the capacity (and windows)
+        raise RuntimeError("no routes within the capacity (and the windows, if given) were found in num_steps restarts")
+    return routes
 
+
+def _lanes(first, make, adapt):
+    """route()'s plan (run()'s routes form) in lanes: lane 0 on first, a later one on make(first), each route()'s moves
+    (_route_moves, region) on a pool of the lane's own from no solution; a lane's new best is the run's when lower.
+    adapt: the iterated local search in AILS-II's adaptive mode, its schedules reading the budget's share spent."""
     def plan(num_steps, cpu_limit, t0, rng):
         def lane(k):   # the moves on a pool of the lane's own, from no solution; a lane's new best is the run's when lower
             p = first if k == 0 else make(first)
             p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-            if plain:   # the adaptive search's state; its schedules read the budget's share spent
+            if adapt:   # the adaptive search's state; its schedules read the budget's share spent
                 p.adapt = np.array([0.0, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.inf, np.inf, 0.0])
                 p.share = lambda left: max(1.0 - left / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0)
             out = _pool_out(p, routes=True)
@@ -122,11 +132,7 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
                 return _Move(g, take=m.take if k == 0 else None, own=lambda: float(p.plen.min()), rest=m.rest)
             return [go(m) for m in _route_moves(p, min(10, num_steps), region=True)]
         return dict(moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
-    first.plan, first.answer = plan, lambda x, rng: x   # the loop's state: the lanes' best routes
-    routes = _run(routes=first.nc, cost=first, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
-    if routes is None:   # no pool holds a route set within the capacity (and windows)
-        raise RuntimeError("no routes within the capacity (and the windows, if given) were found in num_steps restarts")
-    return routes
+    return plan
 
 
 def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, duration: float,
@@ -137,13 +143,16 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     trip, vehicles (the fleet) and duration, the longest a vehicle may work: each vehicle runs trips from the depot
     and back, each with load at most the capacity, their travel (Euclidean) plus service (per point, zero at the
     depot; None: none) at most the duration in all; every customer on one trip; the least total length. route()'s
-    machinery with a vehicle's day as one route and reloads as cities at the depot inside it (MTVRP_RELOADS: enough
-    for the trips, the unused ones beside the depot at no cost): each segment of the time-window machinery also
-    carries the loads of its first and last trip and the excess of the trips it closes (concatenated in O(1)), read
-    as time warp beside the duration's (a window [0, duration] at the depot), so every move, Split, the fold and the
-    iterated local search price both. On long routes (route()'s rule) the search runs from the pool's best and, while
-    the pool holds no answer (a tight duration), from the infeasible pool's member of least penalised cost (_mt_search).
-    num_steps is the budget in restarts; cpu_limit > 0: the run also ends after that many seconds of process CPU.
+    machinery without windows with its routes the trips (_Trips): each trip in a slot of a vehicle (MTVRP_SLOTS per
+    vehicle), every move of the descent and of SWAP* priced with the vehicles' overtime (their trips' durations over
+    the duration, from per-vehicle sums and per-trip prefix sums in O(1)) as time warp under the loop's second
+    penalty, a vehicle's changed sum making its trips' tests again; when SWAP* stalls a trip moves whole to another
+    vehicle or two vehicles' trips are exchanged; Split's trips go to the vehicles longest first to the least busy
+    (LPT); the group fold keeps the slots and takes no child over the duration (the multi-trip memetic algorithm's
+    assignment, trip moves, vehicle stamps and duration penalty: imports); route()'s iterated local search in
+    AILS-II's adaptive mode beside the restarts, in route()'s lanes (no region move: a region's vehicles are not its
+    own), opened from the infeasible pool's best while no answer is found. num_steps is the budget in restarts;
+    cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns per vehicle its trips, each a list of customer indices into points (1 .. n - 1); an idle vehicle has none.
     """
     _check_budget(num_steps, seed, cpu_limit)
@@ -161,59 +170,17 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     if s.shape != (n,) or (s < 0).any() or s[0] != 0:
         raise ValueError("service must be n values at least zero, zero at the depot")
     m = int(vehicles)
-    k = max(int(np.ceil(MTVRP_RELOADS * demands.sum() / capacity)) - m, 0) + m   # reloads
-    pts = np.concatenate([points, np.repeat(points[:1], k, 0)])
-    dem = np.concatenate([demands, np.zeros(k, dtype=demands.dtype)]).astype(np.int64)
-    tw = np.zeros((n + k, 3)); tw[:, 1] = float(duration); tw[:n, 2] = s
-    problem = _Routes(pts, dem, int(demands.sum()) + 1, 0, tw, restarts=num_steps, copies=m, ils=True,
-                      trips=(n - 1, int(capacity)))
-    if problem.long:   # while no answer: the iterated local search from the infeasible pool's best, not restarts alone
-        def plan(num_steps, cpu_limit, t0, rng):
-            problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-            return dict(moves=[_Move(_mt_search(problem, min(10, num_steps)), rest=True)], end=_end(cpu_limit, t0))
-        problem.plan = plan
-    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
-    if routes is None:
+    per = int(np.ceil(MTVRP_SLOTS * demands.sum() / capacity / m)) + 2   # trip slots per vehicle
+    make = lambda like: _Trips(points, demands, int(capacity), m, per, float(duration), s, num_steps, like)
+    first = make(None)
+    first.plan, first.answer = _lanes(first, make, True), lambda x, rng: x
+    out = _run(routes=first.nc, cost=first, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if out is None:
         raise RuntimeError("no trips within the capacity and the duration were found in num_steps restarts")
-    out = [[] for _ in range(m)]
-    for v, r in enumerate(routes):
-        trips, cur = [], []
-        for c in r + [n]:
-            if c >= n:
-                if cur: trips.append(cur); cur = []
-            else:
-                cur.append(c)
-        out[v] = trips
     return out
 
 
-MTVRP_RELOADS = 1.5   # reloads: this times the trips the total demand needs (at least one per vehicle)
-
-
-def _mt_search(problem, restarts):
-    """mtvrp()'s move on long routes: once the pool holds an answer the iterated local search from its best (route()'s);
-    before, restarts until the infeasible pool holds a member, then the search opened from the member of least penalised
-    cost (its first answer into the pool), so a tight duration is searched at the search's speed, not a restart's. A
-    pull is at most what is left of the budget (_Move rest), the search's iterations in proportion."""
-    n = problem.nc + problem.m
-    one = (np.zeros(n, dtype=np.int32), np.full(1, np.inf), np.ones(2, dtype=np.int32))   # cnt: a member that may leave
-
-    def step(energy, state, rng, left):   # (the kernel's count of falls in the energy's place: the move runs alone, no credit reads it)
-        k = _within(restarts, left)
-        iters = max(1, ROUTE_ILS * k // restarts)
-        if np.isfinite(problem.plen).any():
-            return problem.ils(iters, rng), state, k
-        if not np.isfinite(problem.ilen).any():
-            return problem.loop(k, rng), state, k
-        if problem.ih is None:
-            b = int(np.argmin(problem.ilen + problem.st[0] * problem.iex + problem.st[3] * problem.itw))
-            one[0][:] = problem.ipool[b * n:(b + 1) * n]
-        one[1][0] = 1e300   # above any answer, so the first is taken
-        r = problem.ils(iters, rng, start=one)
-        if one[1][0] < 1e300:
-            problem.pool[:n] = one[0]; problem.plen[0] = one[1][0]
-        return r, state, k
-    return step
+MTVRP_SLOTS = 1.3   # mtvrp(): trip slots per vehicle, ceil(this times the trips the total demand needs over the fleet) + 2
 
 
 def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, num_steps: int = 1000,
@@ -262,7 +229,8 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     (Euclidean). Each route starts and ends at the depot with load at most the capacity; the battery is full at the
     depot and after each station visited (a route may visit stations, each any number of times); between two charges
     the travel uses at most the battery; every customer on one route; the fleet free; the least total length.
-    mtvrp()'s machinery with charge as its trips' resource: the stations' copies as reload cities at their
+    The kernel's copy with reload cities inside a route (_mt: each segment carries its first and last trip's load and
+    its closed trips' excess) with charge as its trips' resource: the stations' copies as reload cities at their
     coordinates, a trip's load its travel, so every move, Split, the fold and the iterated local search price a trip
     over the battery as time warp; the copies and two of the depot's are at zero distance from each other, so the
     unused ones park in a route of their own at no cost, and a hop between two of them in a route with a customer is
@@ -615,22 +583,6 @@ def _charge_candidates(points, nc, stations, k, K):
     return np.ascontiguousarray(nn.reshape(-1))
 
 
-def _trip_candidates(points, nc, K):
-    """mtvrp()'s candidates: for a customer its K nearest of the customers and one reload (each customer its own of
-    them), the reload taken when the depot is that near; for a reload the K customers nearest the depot."""
-    from scipy.spatial import cKDTree
-    pts, nr = points[1:], len(points) - 1 - nc
-    d0 = np.sqrt(((pts[:nc] - points[0]) ** 2).sum(1))
-    dd, q = cKDTree(pts[:nc]).query(pts[:nc], k=min(K + 1, nc))
-    nn = np.empty((nc + nr, K), dtype=np.int32)
-    for i in range(nc):
-        row = [(d, c) for d, c in zip(dd[i], q[i]) if c != i][:K] + [(d0[i], nc + i % nr)]
-        row.sort()
-        nn[i] = [c for _, c in row[:K]]
-    nn[nc:] = np.argsort(d0, kind="stable")[:K]
-    return np.ascontiguousarray(nn.reshape(-1))
-
-
 def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
           rounding: str | None = None, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
     """
@@ -774,7 +726,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
             return out(energy, state, r)
         return [_Move(search, rest=True), _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
     big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
-    near = region and ROUTE_REGION and big and not md and problem.adapt is not None \
+    near = region and ROUTE_REGION and big and not md and problem.region_move and problem.adapt is not None \
         and problem.Q >= ROUTE_CILS_LOAD * problem.demand[:problem.nc].mean()   # the adaptive search beside the region move, long routes
     types = isinstance(problem, _Fleet)
     held = types and not problem.free   # a limited fleet: that search only above ROUTE_MD_ILS, unpriced
@@ -798,7 +750,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
             per = [ROUTE_CILS_WORK]   # priced: the search's work an iteration, at its last turn
 
             def ils(energy, state, rng, left):   # a pull's iterations within what is left of the budget
-                if not np.isfinite(problem.plen).any():
+                if not np.isfinite(problem.plen).any() and not (problem.opens and np.isfinite(problem.ilen).any()):
                     r = pull(left)
                     problem.loop(r, rng)
                     return out(energy, state, r)
@@ -819,7 +771,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                 problem.ils(iters, rng)
                 return out(energy, state, max(1, int(round(iters * ROUTE_CILS_WORK))))
             moves.append(_Move(ils, take=lambda energy, state, rng: (True, 0), rest=True))   # the hand-over: ils() reopens itself
-        if region and ROUTE_REGION and big and not md:
+        if region and ROUTE_REGION and big and not md and problem.region_move:
             moves.append(_Move(lambda energy, state, rng: out(energy, state, problem.region(rng))))
         return moves
     if getattr(problem, "long", False):   # until the pool holds a solution, its restarts
@@ -871,8 +823,11 @@ class _Routes:
     """A routing problem as the kernel sees it: customers 0 .. nc - 1, m depot copies after them, the distance matrix
     with the depot first, the candidates, the pool."""
     pick = None   # with pickups: per city (the depot first) its delivery and its pickup
-    trip = None   # with trips: (customers, a trip's capacity, their demands, the depot first, charge, the last station
-    # city with stations in a row, else -1); later cities reloads
+    trip = None   # evrp()'s trips (the kernel's _mt copy): (customers, a trip's capacity, their demands, the depot first,
+    # charge, the last station city with stations in a row, else -1); later cities reloads
+    region_move = True   # route()'s region move (a region's routes an instance of their own) where the moves allow it
+    opens = False   # while no pool member is an answer, the iterated local search beside the restarts opens from the
+    # infeasible pool's least penalised member (ils), not the restarts alone
     cpu_end = 0.0   # the loop's and the local search's process-CPU deadline (pfa_route_deadline); 0: none
     ih = None   # the iterated local search's kernel state (pfa_route_ils_open), ils_low the pool's best after its last call
     cdep = None   # with depots (_Depots): per copy its depot
@@ -895,7 +850,7 @@ class _Routes:
         return self.best_routes() if np.isfinite(self.plen).any() else None
 
     def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0, ils=False, greedy=False,
-                 pickups=None, trips=None, cum=False, like=None, cand=0):
+                 pickups=None, cum=False, like=None, cand=0):
         """like: a _Routes of the same instance and arguments (another lane's), whose fleet, coordinates, distances and
         candidates are taken as they are: read only, as every user of them reads them. cand: candidates per customer
         (0: ROUTE_CANDIDATES), a region's sub-instance's too."""
@@ -904,7 +859,7 @@ class _Routes:
         self.cum = cum   # the cumulative objective (the kernel's _cc copy)
         self.Q, self.round_mode = capacity, round_mode
         if like is None:
-            self._data(points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, trips, cand)
+            self._data(points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, cand)
         else:
             for k in ("pick", "m", "tw", "x", "y", "demand", "D", "D16", "long", "K", "nn", "lam", "trip"):
                 setattr(self, k, getattr(like, k))
@@ -924,7 +879,7 @@ class _Routes:
             self.st = np.array([self.lam, 0.0, 0.0, 1.0 if pickups is None else self.lam, 0.0])
             self.itw = np.zeros(PI)
 
-    def _data(self, points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, trips, cand):
+    def _data(self, points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, cand):
         """The instance as the kernel reads it: the fleet (copies), coordinates, distances and candidates."""
         nc = self.nc
         size = demands
@@ -965,9 +920,8 @@ class _Routes:
             by_time = (windows[0, 1] - windows[0, 0]) / (windows[1:, 2].mean() + near)
             self.long = min(by_time, capacity / size[1:].mean()) >= ROUTE_ILS_LONG
         self.K = min(ROUTE_ILS_NEAR if self.long else cand or ROUTE_CANDIDATES, nc - 1)
-        near_tw = trips is None and windows is not None and self.D is not None   # the candidates by windows, else by
-        # distance, unless the trips' own replace them
-        if trips is None and not near_tw:
+        near_tw = windows is not None and self.D is not None   # the candidates by windows, else by distance
+        if not near_tw:
             from scipy.spatial import cKDTree
             q = cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
             self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
@@ -983,11 +937,6 @@ class _Routes:
             near = np.take_along_axis(near, np.argsort(np.take_along_axis(prox, near, 1), axis=1, kind="stable"), 1)
             self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / size[1:].max(), 0.1), 1000.0))   # the penalty per unit of excess load
-        if trips is not None:   # a trip's excess load priced at lam as time warp; (charge: per unit of travel)
-            self.trip = (trips[0], trips[1], np.ascontiguousarray(demands[:trips[0] + 1].astype(np.int32)),
-                         float(trips[2]) if len(trips) > 2 else 0.0, -1)
-            self.K = min(self.K, trips[0])
-            self.nn = _trip_candidates(points, trips[0], self.K)
 
     def routes_of(self, i):
         """Member i's routes as lists of customers (0-based)."""
@@ -1134,6 +1083,65 @@ class _Routes:
                 cur.append(int(c) + 1)
         if cur: routes.append(cur)
         return routes
+
+
+class _Trips(_Routes):
+    """mtvrp()'s problem: route()'s without windows, its routes the trips, copy q the slot q % per of vehicle q // per;
+    the vehicles (their count, slots, the duration and the service per city) set in the kernel for each call
+    (pfa_route_vehicles); their overtime priced as route()'s time warp, its penalty (st[3], from one unit of length a
+    unit) steered by the loop as with windows, the infeasible pool keeping each member's overtime (itw)."""
+    region_move, opens = False, True
+    one = None   # while no answer: the infeasible member the search opened from, its first answer, and its counts
+
+    def __init__(self, points, demands, capacity, vehicles, per, duration, service, restarts, like=None):
+        super().__init__(points, demands, capacity, 0, restarts=restarts, copies=vehicles * per, ils=True, like=like,
+                         cand=ROUTE_NEAR)
+        self.nv, self.per, self.T = vehicles, per, duration
+        self.vs = np.ascontiguousarray(service, dtype=np.float64)
+        self.st = np.array([self.lam, 0.0, 0.0, 1.0, 0.0])   # and the overtime's penalty (a unit of length a unit) and count
+        self.itw = np.zeros(len(self.ilen))   # the infeasible members' overtime
+
+    def _vehicles(self, on):
+        _lib.pfa_route_vehicles(self.nv if on else 0, self.per, self.T, self.vs.ctypes.data if on else None)
+
+    def loop(self, restarts, rng, elim=False):
+        self._vehicles(True)
+        try:
+            return super().loop(restarts, rng, elim)
+        finally:
+            self._vehicles(False)
+
+    def ils(self, iters, rng, strict=False, start=None):
+        """route()'s search (_Routes.ils); while the pool holds no answer, opened from the infeasible pool's member of
+        least penalised cost, its first answer into the pool (a tight duration searched at the search's speed)."""
+        self._vehicles(True)
+        try:
+            if start is not None or np.isfinite(self.plen).any():
+                return super().ils(iters, rng, strict, start)
+            n = self.nc + self.m
+            if self.ih is None:
+                b = int(np.argmin(self.ilen + self.st[0] * self.iex + self.st[3] * self.itw))
+                self.one = (self.ipool[b * n:(b + 1) * n].copy(), np.full(1, 1e300), np.ones(2, dtype=np.int32))
+            self.one[1][0] = 1e300   # above any answer, so the first is taken
+            r = super().ils(iters, rng, strict, self.one)
+            if self.one[1][0] < 1e300:
+                self.pool[:n] = self.one[0]; self.plen[0] = self.one[1][0]
+            return r
+        finally:
+            self._vehicles(False)
+
+    def best_routes(self):
+        """The best member's trips per vehicle (the kernel's cycles hold the slots in order)."""
+        n = self.nc + self.m
+        t = self.pool[int(np.argmin(self.plen)) * n:][:n]
+        out, q = [[] for _ in range(self.nv)], -1
+        for c in t:
+            if c >= self.nc:
+                q += 1
+                out[q // self.per].append([])
+            else:
+                out[q // self.per][-1].append(int(c) + 1)
+        return [[r for r in v if r] for v in out]
 
 
 def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, fleet, num_steps: int = 1000, seed: int = 42,

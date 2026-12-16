@@ -240,7 +240,35 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
 #define GF_TAKEN(G, r) ((G).diff[r] && gain[pfa_fold_root(F, (uint32_t)(G).seq[(G).start[r]])] < -1e-9)
         for (int r = 0; r < A.nr; r++) routes += !GF_TAKEN(A, r);
         for (int r = 0; r < B.nr; r++) routes += GF_TAKEN(B, r);
-        if (*taken && routes <= m && cdep) {   // depots: each route keeps its copy, or takes a free copy of its depot; none free, no child
+        if (*taken && routes <= m && vt_nv && !cdep) {   // vehicles: each route keeps its slot, or takes a free one of its
+            // vehicle (none free, no child); a vehicle over the duration, no child; the child with the slots in order
+            int *at = malloc(sizeof(int) * m), ok = 1;   // per slot its route: r of a, nr + r of b, -1 free
+            double *vd = calloc(vt_nv, sizeof(double));
+            for (int q = 0; q < m; q++) at[q] = -1;
+            for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) at[A.cp[r] - nc] = r;
+            for (int r = 0; r < B.nr && ok; r++) if (GF_TAKEN(B, r)) {
+                int q = B.cp[r] - nc;
+                if (at[q] >= 0) { const int v = q / vt_per; q = v * vt_per; while (q < (v + 1) * vt_per && at[q] >= 0) q++; if (q == (v + 1) * vt_per) ok = 0; }
+                if (ok) at[q] = A.nr + r;
+            }
+            for (int q = 0; q < m && ok; q++) if (at[q] >= 0) {
+                const GSet *G = at[q] < A.nr ? &A : &B; const int r = at[q] < A.nr ? at[q] : at[q] - A.nr;
+                double d = G->cost[r];
+                for (int i = 0; i < G->len[r]; i++) d += vt_s[G->seq[G->start[r] + i] + 1];
+                vd[q / vt_per] += d;
+            }
+            for (int v = 0; v < vt_nv && ok; v++) if (vd[v] > vt_T) ok = 0;
+            if (ok) {
+                for (int q = 0; q < m; q++) {
+                    child[k++] = nc + q;
+                    if (at[q] < 0) continue;
+                    const GSet *G = at[q] < A.nr ? &A : &B; const int r = at[q] < A.nr ? at[q] : at[q] - A.nr;
+                    memcpy(child + k, G->seq + G->start[r], sizeof(int) * G->len[r]); k += G->len[r];
+                }
+                total -= won;
+            } else *taken = 0;
+            free(at); free(vd);
+        } else if (*taken && routes <= m && cdep) {   // depots: each route keeps its copy, or takes a free copy of its depot; none free, no child
             unsigned char *use = calloc(m, 1); int *bcp = malloc(sizeof(int) * (B.nr + 1)), ok = 1;
             for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) use[A.cp[r] - nc] = 1;
             for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) { bcp[r] = B.cp[r]; if (use[bcp[r] - nc]) bcp[r] = -1; else use[bcp[r] - nc] = 1; }
@@ -273,6 +301,35 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
     }
     gf_free(&A); gf_free(&B); free(gain); free(dv);
     return total;
+}
+
+// Vehicles (pfa_route_vehicles): the routes of the cycle t (Split's) given to the vehicles longest first, each to the
+// vehicle of least duration so far with a free slot (LPT; the multi-trip memetic algorithm's assignment after its split,
+// an import); t rewritten with each slot's copy (nc + q, q / vt_per its vehicle) before its route, the slots in order.
+static void vt_assign(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, int *t) {
+    GSet G;
+    gf_read(&G, nc, m, x, y, round_mode, dist, t, NULL, 0);
+    double *du = malloc(sizeof(double) * (G.nr + 1)), *vd = calloc(vt_nv, sizeof(double));
+    int *ord = malloc(sizeof(int) * (G.nr + 1)), *used = calloc(vt_nv, sizeof(int)), *at = malloc(sizeof(int) * m);
+    for (int r = 0; r < G.nr; r++) {
+        du[r] = G.cost[r];
+        for (int i = 0; i < G.len[r]; i++) du[r] += vt_s[G.seq[G.start[r] + i] + 1];
+        int p = r;   // longest first (insertion; ties by order)
+        while (p > 0 && du[ord[p - 1]] < du[r]) { ord[p] = ord[p - 1]; p--; }
+        ord[p] = r;
+    }
+    for (int q = 0; q < m; q++) at[q] = -1;
+    for (int z = 0; z < G.nr; z++) {
+        int v = -1;
+        for (int w = 0; w < vt_nv; w++) if (used[w] < vt_per && (v < 0 || vd[w] < vd[v])) v = w;
+        at[v * vt_per + used[v]++] = ord[z]; vd[v] += du[ord[z]];
+    }
+    int k = 0;
+    for (int q = 0; q < m; q++) {
+        t[k++] = nc + q;
+        if (at[q] >= 0) { memcpy(t + k, G.seq + G.start[at[q]], sizeof(int) * G.len[at[q]]); k += G.len[at[q]]; }
+    }
+    gf_free(&G); free(du); free(vd); free(ord); free(used); free(at);
 }
 
 // Customers put back one by one into linked routes at their cheapest place: the added length plus mu times the added
@@ -413,7 +470,8 @@ static void route_elim(int nc, int m, const double *x, const double *y, int roun
 // With time windows (tw, see pfa_route_ls): a result is feasible within the capacity and without time warp; the
 // infeasible pool keeps each member's time warp in itw, its penalised cost adding mu per unit; the loop's time-warp
 // penalty is st[3], adapted as the load's towards the same target share (st[4]: the descents without time warp), its
-// floor 0.01 or its value when that is lower (a penalty that starts below the floor is never raised to it).
+// floor 0.01 or its value when that is lower (a penalty that starts below the floor is never raised to it). With
+// vehicles (pfa_route_vehicles, no windows) their overtime is that time warp, and Split's trips go to them (vt_assign).
 static void ipool_offer(int PI, int n, int *ipool, double *ilen, double *iex, const int *t, double len, double ex, double lam,
                         double *itw, double wp, double mu) {
 #define IPC(i) (itw ? ilen[i] + lam * iex[i] + mu * itw[i] : ilen[i] + lam * iex[i])
@@ -439,7 +497,8 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     const double srex = tw ? par[3] : 0.0;   // with time windows: this share of the children by route exchange, not order crossover and Split
     const int elim = tw && par[4] > 0;   // with time windows, par[4] = 1: every restart a route elimination of a member (a move of its own)
     const double *arcs = par[5] > 0 ? dist : NULL;   // par[5] = 1: customers with two orientations, dist their distances (route_arcs.c)
-    double lam = target > 0 ? st[0] : lambda, mu = tw ? st[3] : 0.0, wp = 0.0;
+    const int W = tw || (vt_nv && !md);   // a time-warp penalty: windows, or vehicles' overtime
+    double lam = target > 0 ? st[0] : lambda, mu = W ? st[3] : 0.0, wp = 0.0;
 #ifdef ROUTE_CC
     mu = 1.0;
 #endif
@@ -464,7 +523,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         int j = -1, j2 = -1;
         for (int i = 0; i < PT; i++) { was[i] = plen[i]; used[i] = 0; }
         // members 0 .. PT - 1 the pool's, PT .. PT + PI - 1 the infeasible pool's, at their penalised cost
-#define PCOST(i) ((i) < PT ? plen[i] : tw ? ilen[(i) - PT] + lam * iex[(i) - PT] + mu * itw[(i) - PT] : ilen[(i) - PT] + lam * iex[(i) - PT])
+#define PCOST(i) ((i) < PT ? plen[i] : W ? ilen[(i) - PT] + lam * iex[(i) - PT] + mu * itw[(i) - PT] : ilen[(i) - PT] + lam * iex[(i) - PT])
 #define PMEM(i) ((i) < PT ? pool + (long)(i) * n : ipool + (long)((i) - PT) * n)
 #define PICK(out) { int pick = rng_mod(&rng, all); for (int i = 0; i < PT + PI; i++) if (PCOST(i) < INFINITY && pick-- == 0) { out = i; break; } }
         if (filled) {   // two parents, each the better of two drawn
@@ -485,15 +544,16 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 #undef PCOST
         if (!rx && !el && md) pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd);
         else if (!rx && !el) pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs);
+        if (!rx && !el && !md && vt_nv) vt_assign(nc, m, x, y, round_mode, dist, t);   // vehicles: the trips to them
         pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed && !el ? bn : NULL, dist, d16, tw, mu, &wp, arcs, md);
         if (target > 0) {   // the penalty, the loop's: towards the target share of descents within the capacity
             st[1] += ex == 0; st[2] += 1;
-            if (tw) st[4] += wp == 0;
+            if (W) st[4] += wp == 0;
             if (st[2] >= (tw ? TW_UPDATE : 100)) {
                 const double f = st[1] / st[2];
                 if (f < target - 0.05) { st[0] *= 1.2; if (st[0] > 1e5) st[0] = 1e5; }
                 else if (f > target + 0.05) { st[0] *= 0.85; if (st[0] < 0.1) st[0] = 0.1; }
-                if (tw) {
+                if (W) {
                     const double fw = st[4] / st[2];
 #ifndef ROUTE_CC
                     if (fw < target - 0.05) { st[3] *= 1.2; if (st[3] > 1e5) st[3] = 1e5; }
@@ -505,7 +565,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
                 st[1] = st[2] = 0;
             }
         }
-        if ((ex > 0 || wp > 0) && PI > 0) ipool_offer(PI, n, ipool, ilen, iex, t, len, ex, lam, tw ? itw : NULL, wp, mu);
+        if ((ex > 0 || wp > 0) && PI > 0) ipool_offer(PI, n, ipool, ilen, iex, t, len, ex, lam, W ? itw : NULL, wp, mu);
         if ((ex > 0 || wp > 0) && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
             for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, t, &len, &ex, &mv, NULL, dist, d16, tw, f * mu, &wp, arcs, md);
         if (ex == 0 && wp == 0) {
@@ -571,12 +631,13 @@ static double ils_cost(const LS *S, double *ex, double *wp) {
         const int q = S->rq ? S->rq[r] : S->Q;
         L += S->rq && S->R[r].len ? S->R[r].dist + S->rf[r] : S->R[r].dist; X += S->R[r].load > q ? S->R[r].load - q : 0; W += S->R[r].warp;
     }
+    if (S->vof) W += ls_vex(S);   // vehicles: their overtime, as time warp
 #ifdef ROUTE_CC
     *ex = X; *wp = 0.0;   // the cumulative cost (mu 1)
     return W + S->lambda * X;
 #endif
     *ex = X; *wp = W < 1e-9 ? 0.0 : W;
-    return L + S->lambda * X + (S->tw ? S->mu * W : 0.0);
+    return L + S->lambda * X + (S->tw || S->vof ? S->mu * W : 0.0);
 }
 // route r's route neighbours (0 the depot) into rn, rp: the current's, which the adaptive mode's distance reads
 static void ils_ref(RIls *I, int r) {
@@ -663,7 +724,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         for (int q = 0, r = -1; q < n; q++) { const int c = t[(p0 + q) % n]; if (c >= nc) r = S->md ? c - nc : r + 1; else S->R[r].seq[S->R[r].len++] = c + 1; }
         for (int r = 0; r < m; r++) ls_update(S, r);
         memset(S->prom, 1, nc + 1);
-        S->lambda = st[0]; S->mu = S->tw ? st[3] : 0.0;
+        S->lambda = st[0]; S->mu = S->tw || S->vof ? st[3] : 0.0;
         double ex, wp;
         ls_run_(S, I->pair, I->mark, I->I1, I->I2);
         I->cur = ils_cost(S, &ex, &wp);
@@ -679,8 +740,8 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
     int improved = 0, *out = malloc(sizeof(int) * ((A ? nc : I->kmax) + 1));
     for (int it = 0; it < iters && !route_late(); it++) {
         const double best0 = plen[pool_best(P, plen)];
-        S->lambda = st[0]; S->mu = S->tw ? st[3] : 0.0;
-        S->eps = S->tw ? fmax(1e-9, 1e-11 * S->mu * fabs(S->tw[1])) : 1e-9;
+        S->lambda = st[0]; S->mu = S->tw || S->vof ? st[3] : 0.0;
+        S->eps = S->tw ? fmax(1e-9, 1e-11 * S->mu * fabs(S->tw[1])) : S->vof ? fmax(1e-9, 1e-11 * S->mu * S->vT) : 1e-9;
         const double cur = ils_cost(S, &(double){0}, &(double){0});   // under this iteration's penalties
         for (int r = 0; r < m; r++) { memcpy(I->save + (long)r * (nc + 1), S->R[r].seq, sizeof(int) * S->R[r].len); I->slen[r] = S->R[r].len; }
         const int c0 = S->clock;
@@ -713,12 +774,12 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         const double cost = ils_cost(S, &ex, &wp);
         if (par[0] > 0) {   // the loop's steering, as pfa_route_loop's
             st[1] += ex == 0; st[2] += 1;
-            if (S->tw) st[4] += wp == 0;
+            if (S->tw || S->vof) st[4] += wp == 0;
             if (st[2] >= (S->tw ? TW_UPDATE : 100)) {
                 const double f = st[1] / st[2];
                 if (f < par[0] - 0.05) { st[0] *= 1.2; if (st[0] > 1e5) st[0] = 1e5; }
                 else if (f > par[0] + 0.05) { st[0] *= 0.85; if (st[0] < 0.1) st[0] = 0.1; }
-                if (S->tw) {
+                if (S->tw || S->vof) {
                     const double fw = st[4] / st[2];
 #ifndef ROUTE_CC
                     if (fw < par[0] - 0.05) { st[3] *= 1.2; if (st[3] > 1e5) st[3] = 1e5; }

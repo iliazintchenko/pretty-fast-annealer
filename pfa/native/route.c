@@ -34,7 +34,7 @@ typedef struct { double dur, warp, e, l; int a, b, n; } Seg;
 #else
 typedef struct { double dur, warp, e, l; int a, b; } Seg;   // a segment: duration, time warp, earliest, latest start; first and last city
 #endif
-typedef struct { int *seq, *cum, len, load, stamp, dep, sa, sw; double dist, *e, warp, *dc; Seg *fw, *bw; } Route;   // dep: its depot's city (0 but with depots); dc: with rates, e's prefix sums; sa, sw: its sector about the depot (start, width)
+typedef struct { int *seq, *cum, len, load, stamp, dep, sa, sw; double dist, *e, warp, *dc, du; Seg *fw, *bw; } Route;   // dep: its depot's city (0 but with depots); dc: with rates, e's prefix sums (with vehicles, of e and service); sa, sw: its sector about the depot (start, width); du: with vehicles, its duration
 typedef struct { int p[3]; double c[3]; } Ins3;   // a customer's three best insertion points in a route, and their costs
 
 typedef struct {
@@ -60,7 +60,8 @@ typedef struct {
     const double *tw;      // nc + 1 rows of (ready, due, service), the depot at 0; NULL: no time windows
     double mu;             // the penalty per unit of time warp
     double eps;            // the least gain a move must make: 1e-9, with time windows at least 1e-11 mu times the
-                           // depot's due time (time warp is read from sums of times, rounded at that scale)
+                           // depot's due time (time warp is read from sums of times, rounded at that scale), with
+                           // vehicles mu times their duration
     int *ori;              // customers with two orientations (route_arcs.c): each customer's own, or NULL
     const double *DA;      // then the distances between oriented customers, 2 (nc + 1) square
     int md;                // depots: route r's depot is city nc + 1 + r (a copy, at its depot's coordinates); 0: city 0
@@ -77,7 +78,13 @@ typedef struct {
     const int *dd, *dk;    // depot capacities (with types), or NULL: per route its depot, per depot its capacity
     int *dl;               // and per depot the load of its routes, kept by ls_update
     int *ecl, *emk, etk;   // with depots: per route the first route of its class (one depot place, one type: its empty
-                           // routes test alike); per class the scan that last tried one, and the scans' count
+                           // routes test alike); per class the scan that last tried one, and the scans' count (with
+                           // vehicles a class is a vehicle)
+    int *vof, nv, vper;    // vehicles (pfa_route_vehicles), or vof NULL: the routes are trips, route r vehicle vof[r] =
+    double *vd, vT;        // r / vper of nv; vd per vehicle its trips' durations (kept by ls_update), over vT priced
+    const double *vs;      // at mu per unit (as time warp) beside the length; vs per city its service
+    int *vst, vlast;       // per vehicle the clock when vd last changed, and the latest such: a route's tests are made
+                           // again after its vehicle's sum changed (the overtime prices them)
 } LS;
 // What the setters below set for the next calls is held per thread.
 // vehicle types, set by pfa_route_types() for the next calls (with depots): per copy its capacity, fixed cost and cost per
@@ -90,6 +97,13 @@ void pfa_route_types(const int *cq, const double *cf, const double *ca) { hf_cq 
 static _Thread_local const int *dc_dep, *dc_cap, *dc_dem;
 static _Thread_local int dc_nd;
 void pfa_route_depots(const int *dep, const int *cap, int nd, const int *dem) { dc_dep = dep; dc_cap = cap; dc_nd = nd; dc_dem = dem; }
+// vehicles running trips, set by pfa_route_vehicles() for the next calls (no windows, no depots): the routes are trips,
+// copy r vehicle r / per of nv (m = nv per); a vehicle's duration is its trips' length plus their service (s per city,
+// the depot first), its overtime (over T) priced and counted as time warp (the loop's second penalty, mu); nv 0: none
+static _Thread_local int vt_nv, vt_per;
+static _Thread_local double vt_T;
+static _Thread_local const double *vt_s;
+void pfa_route_vehicles(int nv, int per, double T, const double *s) { vt_nv = nv; vt_per = per; vt_T = T; vt_s = s; }
 static inline double arc_e(const LS *S, int a, int b);
 
 #ifdef ROUTE_CC
@@ -229,6 +243,16 @@ static void ls_update(LS *S, int r) {
         dist = 0.0; R->dc[0] = 0.0;
         for (int i = 0; i <= R->len; i++) { R->e[i] *= a; if (i < R->len || R->len) dist += R->e[i]; R->dc[i + 1] = dist; }
     }
+    if (S->vof) {   // vehicles: the duration's prefix sums (dc[i] to seq[i - 1], its service done), the route's, its vehicle's
+        R->dc[0] = 0.0;
+        for (int i = 0; i < R->len; i++) R->dc[i + 1] = R->dc[i] + R->e[i] + S->vs[R->seq[i]];
+        R->du = R->len ? R->dc[R->len] + R->e[R->len] : 0.0;
+        const int v = S->vof[r];
+        double s = 0.0;
+        for (int q = v * S->vper; q < (v + 1) * S->vper; q++) s += S->R[q].du;
+        if (s != S->vd[v]) S->vst[v] = S->vlast = S->clock + 1;   // (the route's own stamp, below)
+        S->vd[v] = s;
+    }
     R->load = load; R->dist = dist; R->stamp = ++S->clock;
     if (S->dl) S->dl[S->dd[r]] += load;
     if (S->ang && R->len) {   // the least arc about the depot holding the route's customers, grown one at a time
@@ -293,6 +317,18 @@ static inline double ls_ddep(const LS *S, int ra, int rb, int x) {
     return ls_dk(S, a, S->dl[a] - x) - ls_dk(S, a, S->dl[a]) + ls_dk(S, b, S->dl[b] + x) - ls_dk(S, b, S->dl[b]);
 }
 static inline double ls_dpen2r(const LS *S, int ra, int rb, int la, int lb, int d) { if (!S->rq) return ls_dpen2(S, la, lb, d); return ls_penr(S, ra, la - d) - ls_penr(S, ra, la) + ls_penr(S, rb, lb + d) - ls_penr(S, rb, lb) + ls_ddep(S, ra, rb, d); }
+// a route's stamp for its tests: with vehicles also its vehicle's last change
+static inline int ls_rst(const LS *S, int r) { const int s = S->R[r].stamp; if (!S->vof) return s; const int w = S->vst[S->vof[r]]; return w > s ? w : s; }
+// vehicles: the penalty of a vehicle's duration d; its change when route ra's duration changes by da and rb's by db (ra
+// == rb: one route, db 0)
+static inline double ls_ot(const LS *S, double d) { return d > S->vT ? S->mu * (d - S->vT) : 0.0; }
+static inline double ls_vt2(const LS *S, int ra, int rb, double da, double db) {
+    const int a = S->vof[ra], b = S->vof[rb];
+    const double A = S->vd[a];
+    if (a == b) return ls_ot(S, A + da + db) - ls_ot(S, A);
+    const double B = S->vd[b];
+    return ls_ot(S, A + da) - ls_ot(S, A) + ls_ot(S, B + db) - ls_ot(S, B);
+}
 
 // With flat: whether a move changing the route R's length by dl, g its gain before the time warp, fails to beat best by
 // the warp of R's new length (w0 the warp it replaces), a margin past the rounding of the segments' sums (a move
@@ -328,6 +364,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     if (!(ru == rv && (j == i || j == i - 1))) {
         g = ls_d(S, P, N) - EU[i] - EU[i + 1] + ls_d(S, v, u) + ls_d(S, u, Nv) - EV[j + 1];
         if (inter) { g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du); if (S->rf) g += ls_fx(S, ru, RU->len, RU->len - 1) + ls_fx(S, rv, RV->len, RV->len + 1); }
+        if (S->vof) g += inter ? ls_vt2(S, ru, rv, ls_d(S, P, N) - EU[i] - EU[i + 1] - S->vs[u], ls_d(S, v, u) + ls_d(S, u, Nv) - EV[j + 1] + S->vs[u])
+                               : ls_vt2(S, ru, ru, g, 0.0);
         if (S->ra) g += (aU - 1.0) * ls_d(S, P, N) + (aV - 1.0) * (ls_d(S, v, u) + ls_d(S, u, Nv));
         if (T) {
             if (!TWOK(g)) g = 0.0;
@@ -343,6 +381,10 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         double base = ls_d(S, P, N2) - EU[i] - EU[i + 2] - EV[j + 1];
         if (inter) { base += ls_dpen2r(S, ru, rv, RU->load, RV->load, du + dx); if (S->rf) base += ls_fx(S, ru, RU->len, RU->len - 2) + ls_fx(S, rv, RV->len, RV->len + 2); }
         double g1 = base + ls_d(S, v, u) + ls_d(S, x, Nv), g2 = base + ls_d(S, v, x) + ls_d(S, u, Nv);
+        if (S->vof && inter) {   // the pair's edge and service go along
+            const double sx = S->vs[u] + S->vs[x], dU = ls_d(S, P, N2) - EU[i] - EU[i + 1] - EU[i + 2] - sx, dV = EU[i + 1] + sx - EV[j + 1];
+            g1 += ls_vt2(S, ru, rv, dU, dV + ls_d(S, v, u) + ls_d(S, x, Nv)); g2 += ls_vt2(S, ru, rv, dU, dV + ls_d(S, v, x) + ls_d(S, u, Nv));
+        } else if (S->vof) { g1 += ls_vt2(S, ru, ru, g1, 0.0); g2 += ls_vt2(S, ru, ru, g2, 0.0); }
         if (S->ra) {
             const double c = (aU - 1.0) * ls_d(S, P, N2) + (aV - aU) * ls_d(S, u, x);
             g1 += c + (aV - 1.0) * (ls_d(S, v, u) + ls_d(S, x, Nv)); g2 += c + (aV - 1.0) * (ls_d(S, v, x) + ls_d(S, u, Nv));
@@ -367,6 +409,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             + ls_penr(S, ru, RU->cum[i + 1] + RV->load) + ls_penr(S, rv, tailU) - ls_penr(S, ru, RU->load) - ls_penr(S, rv, RV->load);
         if (S->rf) g += ls_fx(S, rv, RV->len, RU->len - i - 1);
         if (S->ra) g += (aU - 1.0) * ls_d(S, u, Nv) + (aV - 1.0) * ls_d(S, RV->dep, N) + (aU - aV) * ls_tail(S, rv, 1) + (aV - aU) * ls_tail(S, ru, i + 2);
+        const double hu = S->vof ? RU->dc[i + 1] : 0.0;   // vehicles: u's head's duration
+        if (S->vof) g += ls_vt2(S, ru, rv, hu + ls_d(S, u, Nv) + RV->du - EV[0] - RU->du, ls_d(S, RV->dep, N) + RU->du - hu - EU[i + 1] - RV->du);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[0]).warp, sg_cat(S, RV->fw[0], RU->bw[i + 1]).warp) : 0.0;
         if (g < -S->eps) {   // u's head takes v's route; v's route becomes u's tail
             int *b = S->buf, lenT = RU->len - i - 1;
@@ -382,6 +426,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (S->rf) g += ls_fx(S, rv, RV->len, RV->len + RU->len - i - 1);
         if (S->ra) g += (aU - 1.0) * ls_d(S, u, RU->dep) + (aV - 1.0) * (ls_d(S, N, Nv) + (N != RU->dep ? ls_d(S, RU->dep, lastU) - ls_d(S, lastU, RU->dep) : 0.0))
                         + (aV - aU) * ls_tail(S, ru, i + 2);
+        if (S->vof) g += ls_vt2(S, ru, rv, hu + ls_d(S, u, RU->dep) - RU->du,
+                                N != RU->dep ? ls_d(S, RU->dep, lastU) + RU->du - hu - EU[i + 1] - EU[RU->len] + ls_d(S, N, Nv) - EV[0] : 0.0);
         if (T && TWOK(g) && !(N != RU->dep && FLAT2(RU->fw[i + 1].dur + ls_d(S, u, RU->dep),
                                                      ls_d(S, RU->dep, lastU) + RU->bw[i + 1].dur - ls_d(S, lastU, RU->dep) + ls_d(S, N, Nv) + RV->bw[0].dur))) {
             Seg A = RV->fw[0];
@@ -401,6 +447,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     if (!(ru == rv && (j == i - 1 || j == i + 1 || j == i))) {
         g = ls_d(S, P, v) + ls_d(S, v, N) - EU[i] - EU[i + 1] + ls_d(S, Pv, u) + ls_d(S, u, Nv) - EV[j] - EV[j + 1];
         if (inter) g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du - dv);
+        if (S->vof) g += inter ? ls_vt2(S, ru, rv, ls_d(S, P, v) + ls_d(S, v, N) - EU[i] - EU[i + 1] + S->vs[v] - S->vs[u],
+                                         ls_d(S, Pv, u) + ls_d(S, u, Nv) - EV[j] - EV[j + 1] + S->vs[u] - S->vs[v]) : ls_vt2(S, ru, ru, g, 0.0);
         if (S->ra) g += (aU - 1.0) * (ls_d(S, P, v) + ls_d(S, v, N)) + (aV - 1.0) * (ls_d(S, Pv, u) + ls_d(S, u, Nv));
         if (T) {
             if (!TWOK(g)) g = 0.0;
@@ -418,6 +466,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     if (x && !(ru == rv && (j >= i - 1 && j <= i + 2))) {
         g = ls_d(S, P, v) + ls_d(S, v, N2) - EU[i] - EU[i + 2] + ls_d(S, Pv, u) + ls_d(S, x, Nv) - EV[j] - EV[j + 1];
         if (inter) g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du + dx - dv);
+        if (S->vof) g += inter ? ls_vt2(S, ru, rv, ls_d(S, P, v) + ls_d(S, v, N2) - EU[i] - EU[i + 1] - EU[i + 2] + S->vs[v] - S->vs[u] - S->vs[x],
+                                         ls_d(S, Pv, u) + EU[i + 1] + ls_d(S, x, Nv) - EV[j] - EV[j + 1] + S->vs[u] + S->vs[x] - S->vs[v]) : ls_vt2(S, ru, ru, g, 0.0);
         if (S->ra) g += (aU - 1.0) * (ls_d(S, P, v) + ls_d(S, v, N2)) + (aV - 1.0) * (ls_d(S, Pv, u) + ls_d(S, x, Nv)) + (aV - aU) * ls_d(S, u, x);
         if (T) {
             if (!TWOK(g)) g = 0.0;
@@ -433,6 +483,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     if (x && y && !(ru == rv && (j >= i - 2 && j <= i + 2))) {
         g = ls_d(S, P, v) + ls_d(S, y, N2) - EU[i] - EU[i + 2] + ls_d(S, Pv, u) + ls_d(S, x, Ny) - EV[j] - EV[j + 2];
         if (inter) g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du + dx - dv - dy);
+        if (S->vof) g += inter ? ls_vt2(S, ru, rv, ls_d(S, P, v) + EV[j + 1] + ls_d(S, y, N2) - EU[i] - EU[i + 1] - EU[i + 2] + S->vs[v] + S->vs[y] - S->vs[u] - S->vs[x],
+                                         ls_d(S, Pv, u) + EU[i + 1] + ls_d(S, x, Ny) - EV[j] - EV[j + 1] - EV[j + 2] + S->vs[u] + S->vs[x] - S->vs[v] - S->vs[y])
+                               : ls_vt2(S, ru, ru, g, 0.0);
         if (S->ra) g += (aU - 1.0) * (ls_d(S, P, v) + ls_d(S, y, N2)) + (aV - 1.0) * (ls_d(S, Pv, u) + ls_d(S, x, Ny)) + (aV - aU) * (ls_d(S, u, x) - ls_d(S, v, y));
         if (T) {
             if (!TWOK(g)) g = 0.0;
@@ -452,6 +505,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         int ca = RU->seq[a], cb = RU->seq[b], na = RU->seq[a + 1], nb = ls_city(RU, b + 1);
         g = ls_d(S, ca, cb) + ls_d(S, na, nb) - EU[a + 1] - EU[b + 1];
         if (S->ra) g += (aU - 1.0) * (ls_d(S, ca, cb) + ls_d(S, na, nb));
+        if (S->vof) g += ls_vt2(S, ru, ru, g, 0.0);
         if (T && TWOK(g) && !FLAT(g)) { Seg A = RU->fw[a + 1]; for (int q = b; q > a; q--) A = sg_add(S, A, RU->seq[q]); g += W1(sg_cat(S, A, RU->bw[b + 1]).warp); }
         else if (T) g = 0.0;
         if (g < -S->eps) {
@@ -465,6 +519,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         int headU = RU->cum[i + 1], headV = RV->cum[j + 1], tailU = RU->load - headU, tailV = RV->load - headV;
         g = ls_d(S, u, Nv) + ls_d(S, v, N) - EU[i + 1] - EV[j + 1] + ls_penr(S, ru, headU + tailV) + ls_penr(S, rv, headV + tailU) - ls_penr(S, ru, RU->load) - ls_penr(S, rv, RV->load);
         if (S->ra) g += (aU - 1.0) * ls_d(S, u, Nv) + (aV - 1.0) * ls_d(S, v, N) + (aU - aV) * ls_tail(S, rv, j + 2) + (aV - aU) * ls_tail(S, ru, i + 2);
+        const double hu = S->vof ? RU->dc[i + 1] : 0.0, hv = S->vof ? RV->dc[j + 1] : 0.0;   // vehicles: the heads' durations
+        if (S->vof) g += ls_vt2(S, ru, rv, hu + ls_d(S, u, Nv) + RV->du - hv - EV[j + 1] - RU->du, hv + ls_d(S, v, N) + RU->du - hu - EU[i + 1] - RV->du);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[j + 1]).warp, sg_cat(S, RV->fw[j + 1], RU->bw[i + 1]).warp) : 0.0;
         if (g < -S->eps) {   // the tails exchanged
             int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
@@ -479,6 +535,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (S->ra) g += (aU - 1.0) * (ls_d(S, u, v) + ls_d(S, RV->seq[0], RV->dep) - ls_d(S, RV->dep, RV->seq[0]))
                         + (aV - 1.0) * (ls_d(S, N, Nv) + (N != RU->dep ? ls_d(S, RU->dep, RU->seq[RU->len - 1]) - ls_d(S, RU->seq[RU->len - 1], RU->dep) : 0.0))
                         + (aU - aV) * RV->dc[j + 1] / aV + (aV - aU) * ls_tail(S, ru, i + 2);
+        if (S->vof) g += ls_vt2(S, ru, rv, hu + ls_d(S, u, v) + hv - EV[0] + ls_d(S, RV->seq[0], RV->dep) - RU->du,
+                                (N != RU->dep ? ls_d(S, RU->dep, RU->seq[RU->len - 1]) + RU->du - hu - EU[i + 1] - EU[RU->len] + ls_d(S, N, Nv)
+                                              : ls_d(S, RU->dep, Nv)) - hv - EV[j + 1]);
         if (T && TWOK(g) && !(N != RU->dep && FLAT2(RU->fw[i + 1].dur + ls_d(S, u, v) + RV->fw[j + 1].dur - ls_d(S, RV->dep, RV->seq[0]) + ls_d(S, RV->seq[0], RV->dep),
                                                      ls_d(S, RU->dep, RU->seq[RU->len - 1]) + RU->bw[i + 1].dur - ls_d(S, RU->seq[RU->len - 1], RU->dep) + ls_d(S, N, Nv) + RV->bw[j + 1].dur))) {
             // u's head, v's head reversed; the depot, u's tail reversed, v's tail
@@ -593,10 +652,15 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
             double inpl_u = ls_d(S, Pv, u) + ls_d(S, u, Nv) - pnB[j], inpl_v = ls_d(S, Pu, v) + ls_d(S, v, Nu) - pnA;
 #endif
             if (S->ra) { inpl_u += (aB - 1.0) * (ls_d(S, Pv, u) + ls_d(S, u, Nv)); inpl_v += (aA - 1.0) * (ls_d(S, Pu, v) + ls_d(S, v, Nu)); }
-            double bound = -rem_u - rem_v + pen + (inpl_u < I1[i].c[0] ? inpl_u : I1[i].c[0]) + (inpl_v < I2[j].c[0] ? inpl_v : I2[j].c[0]);
+            const double lu = inpl_u < I1[i].c[0] ? inpl_u : I1[i].c[0], lv = inpl_v < I2[j].c[0] ? inpl_v : I2[j].c[0];
+            double bound = -rem_u - rem_v + pen + lu + lv;
+            const double sw = S->vof ? S->vs[v] - S->vs[u] : 0.0;   // vehicles: the service A gains (the overtime rises with the durations, so the bound's are a bound)
+            if (S->vof) bound += ls_vt2(S, r1, r2, lv - rem_u + sw, lu - rem_v - sw);
             if (bound >= best) continue;
             int pu, pv;
-            double g = -rem_u - rem_v + pen + ls_best_ins(S, u, B, &I1[i], j, pnB[j], &pu) + ls_best_ins(S, v, A, &I2[j], i, pnA, &pv);
+            const double iu = ls_best_ins(S, u, B, &I1[i], j, pnB[j], &pu), iv = ls_best_ins(S, v, A, &I2[j], i, pnA, &pv);
+            double g = -rem_u - rem_v + pen + iu + iv;
+            if (S->vof) g += ls_vt2(S, r1, r2, iv - rem_u + sw, iu - rem_v - sw);
             if (g < best) { best = g; bi = i; bj = j; bpu = pu; bpv = pv; }
         }
     }
@@ -613,6 +677,7 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
                    + ls_penr(S, r1, A->load - S->dem[u]) + ls_penr(S, r2, B->load + S->dem[u]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load) + ls_ddep(S, r1, r2, S->dem[u]);
         if (S->rf) g += ls_fx(S, r1, A->len, A->len - 1);
         if (S->ra) g += (aA - 1.0) * ls_d(S, Pu, Nu);
+        if (S->vof) g += ls_vt2(S, r1, r2, ls_d(S, Pu, Nu) - A->e[i] - A->e[i + 1] - S->vs[u], I1[i].c[0] + S->vs[u]);
         if (g < best) { best = g; bi = i; bj = -1; bpu = I1[i].p[0]; reloc = 1; }
     }
     for (int j = 0; j < B->len; j++) {
@@ -624,6 +689,7 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
 #endif
                    + ls_penr(S, r2, B->load - S->dem[v]) + ls_penr(S, r1, A->load + S->dem[v]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load) + ls_ddep(S, r2, r1, S->dem[v]);
         if (S->rf) g += ls_fx(S, r2, B->len, B->len - 1);
+        if (S->vof) g += ls_vt2(S, r1, r2, I2[j].c[0] + S->vs[v], pnB[j] - B->e[j] - B->e[j + 1] - S->vs[v]);
         if (g < best) { best = g; bj = j; bi = -1; bpv = I2[j].p[0]; reloc = 2; }
     }
     if (bi < 0 && bj < 0) return 0;
@@ -687,6 +753,33 @@ static int ls_retype(LS *S) {
     return any;
 }
 
+// Vehicles: a trip moved whole to another vehicle (into its first empty slot) or exchanged with one of another vehicle's,
+// priced by the vehicles' overtime alone (the lengths stand); the best such move per trip applied. Returns 1 when one was.
+static int ls_retrip(LS *S) {
+    int any = 0;
+    for (int r1 = 0; r1 < S->m; r1++) {
+        Route *A = &S->R[r1];
+        if (!A->len) continue;
+        double best = -S->eps; int b = -1;
+        for (int v = 0; v < S->nv; v++) {
+            if (v == S->vof[r1]) continue;
+            for (int r2 = v * S->vper, empty = 0; r2 < (v + 1) * S->vper; r2++) {
+                const Route *B = &S->R[r2];
+                if (!B->len) { if (empty) continue; empty = 1; }
+                const double g = ls_vt2(S, r1, r2, B->du - A->du, A->du - B->du);
+                if (g < best) { best = g; b = r2; }
+            }
+        }
+        if (b < 0) continue;
+        Route *B = &S->R[b];
+        int *t = S->buf, la = A->len;
+        memcpy(t, A->seq, sizeof(int) * la); memcpy(A->seq, B->seq, sizeof(int) * B->len); A->len = B->len;
+        memcpy(B->seq, t, sizeof(int) * la); B->len = la;
+        ls_update(S, r1); ls_update(S, b); S->moves++; any = 1;
+    }
+    return any;
+}
+
 static int ls_swapstar(LS *S, int *pair_tested, Ins3 *I1, Ins3 *I2, int *mark) {
     int any = 0, tag = 0;
     for (int r = 0; r < S->m; r++) mark[r] = 0;
@@ -696,7 +789,7 @@ static int ls_swapstar(LS *S, int *pair_tested, Ins3 *I1, Ins3 *I2, int *mark) {
         for (int r2 = r1 + 1; r2 < S->m; r2++) {
             if (S->R[r2].len == 0) continue;
             int *t = &pair_tested[r1 * S->m + r2];
-            if (S->R[r1].stamp <= *t && S->R[r2].stamp <= *t) continue;
+            if (ls_rst(S, r1) <= *t && ls_rst(S, r2) <= *t) continue;
             // the routes must come near each other: a customer of one has a candidate in the other (the routes of
             // r1's candidates marked once, again after a move)
             if (marked != S->moves) {
@@ -757,7 +850,7 @@ static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
                 for (int k = 0; k < K && !moved; k++) {
                     int v = S->nn[(u - 1) * K + k], rv = S->rof[v];
                     if (rv < 0) continue;   // unvisited (prizes)
-                    const int ru = S->rof[u], since = S->R[ru].stamp > S->R[rv].stamp ? S->R[ru].stamp : S->R[rv].stamp;
+                    const int ru = S->rof[u], su = ls_rst(S, ru), sv = ls_rst(S, rv), since = su > sv ? su : sv;
                     if (since <= last) continue;
                     const int a = (u - 1) * K + k, b = S->back[a];   // u at v; v at u, the same test as v's own at slot b
                     if (S->seen[a] < since) { S->seen[a] = S->clock; if (ls_try(S, u, rv, S->pof[v])) moved = 1; }
@@ -772,16 +865,16 @@ static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
                 }
                 if (!moved) {   // u, or u and x, to the start of its own route
                     const int ru = S->rof[u];
-                    if (!(S->ort[u] == ru && S->ock[u] >= S->R[ru].stamp)) { S->ort[u] = ru; S->ock[u] = S->clock; moved = ls_try(S, u, ru, -1); }
+                    if (!(S->ort[u] == ru && S->ock[u] >= ls_rst(S, ru))) { S->ort[u] = ru; S->ock[u] = S->clock; moved = ls_try(S, u, ru, -1); }
                 }
                 if (!moved && S->pass) {   // one empty route, as the depot candidate (any empty route tests the same)
                     const int ru = S->rof[u];
-                    if (!(S->ort[u] == ru && S->eck[u] >= S->R[ru].stamp))
-                        for (int r = 0, t = ++S->etk; r < S->m; r++) if (S->R[r].len == 0) {   // with depots: the first empty route of each class
-                            if (S->md) { if (S->emk[S->ecl[r]] == t) continue; S->emk[S->ecl[r]] = t; }
+                    if (!(S->ort[u] == ru && S->eck[u] >= ls_rst(S, ru) && S->eck[u] >= S->vlast))
+                        for (int r = 0, t = ++S->etk; r < S->m; r++) if (S->R[r].len == 0) {   // with depots (vehicles): the first empty route of each class
+                            if (S->ecl) { if (S->emk[S->ecl[r]] == t) continue; S->emk[S->ecl[r]] = t; }
                             S->eck[u] = S->clock;
                             if (ls_try(S, u, r, -1)) { moved = 1; break; }
-                            if (!S->md) break;
+                            if (!S->ecl) break;
                         }
                 }
                 if (moved) improved = 1;
@@ -790,7 +883,7 @@ static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
             if (!S->pass) improved = 1;
             S->pass = 1;
         }
-        if (!ls_swapstar(S, pair_tested, I1, I2, mark) && !(S->rq && ls_retype(S))) break;
+        if (!ls_swapstar(S, pair_tested, I1, I2, mark) && !(S->rq && ls_retype(S)) && !(S->vof && ls_retrip(S))) break;
     }
     return S->moves - moves0;
 }
@@ -802,12 +895,17 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     S->md = md;
     if (md) dist = NULL, d16 = NULL;
     S->dd = S->dk = NULL; S->dl = NULL;
+    if (vt_nv && !md && !tw) {   // vehicles
+        S->nv = vt_nv; S->vper = vt_per; S->vT = vt_T; S->vs = vt_s;
+        S->vof = malloc(sizeof(int) * m); S->vd = calloc(vt_nv, sizeof(double)); S->vst = calloc(vt_nv, sizeof(int));
+        for (int r = 0; r < m; r++) S->vof[r] = r / vt_per;
+    }
     if (md && hf_cq) { S->rq = hf_cq; S->rf = hf_cf; S->ra = hf_ca; if (dc_dep) { S->dd = dc_dep; S->dk = dc_cap; S->dl = calloc(dc_nd, sizeof(int)); } }
     S->Dm = dist; S->D16 = d16; S->tw = tw; S->mu = mu;
 #ifdef ROUTE_CC
     S->mu = 1.0;   // the cumulative cost, read as time warp, at its own price
 #endif
-    S->eps = tw ? fmax(1e-9, 1e-11 * mu * fabs(tw[1])) : 1e-9;
+    S->eps = tw ? fmax(1e-9, 1e-11 * mu * fabs(tw[1])) : S->vof ? fmax(1e-9, 1e-11 * mu * S->vT) : 1e-9;   // (vehicles: sums of durations)
     S->DA = arcs; S->ori = arcs ? calloc(nc + 1, sizeof(int)) : NULL;
     const int ncity = md ? nc + 1 + m : nc + 1;   // with depots the copies are cities nc + 1 ..
     double *xs = malloc(sizeof(double) * ncity), *ys = malloc(sizeof(double) * ncity);
@@ -822,8 +920,8 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     S->R = malloc(sizeof(Route) * m);
     int *pool = malloc(sizeof(int) * 2 * m * (nc + 1));
     double *epool = malloc(sizeof(double) * m * (nc + 2));
-    double *dpool = S->ra ? malloc(sizeof(double) * m * (nc + 3)) : NULL;
-    for (int r = 0; r < m; r++) { S->R[r].seq = pool + (long)r * 2 * (nc + 1); S->R[r].cum = S->R[r].seq + nc + 1; S->R[r].e = epool + (long)r * (nc + 2); S->R[r].len = 0; S->R[r].load = 0; S->R[r].dc = dpool ? dpool + (long)r * (nc + 3) : NULL; }
+    double *dpool = S->ra || S->vof ? malloc(sizeof(double) * m * (nc + 3)) : NULL;
+    for (int r = 0; r < m; r++) { S->R[r].seq = pool + (long)r * 2 * (nc + 1); S->R[r].cum = S->R[r].seq + nc + 1; S->R[r].e = epool + (long)r * (nc + 2); S->R[r].len = 0; S->R[r].load = 0; S->R[r].dc = dpool ? dpool + (long)r * (nc + 3) : NULL; S->R[r].du = 0.0; }
     Seg *spool = tw ? malloc(sizeof(Seg) * 2L * m * (nc + 2)) : NULL;
     for (int r = 0; r < m; r++) { S->R[r].fw = tw ? spool + 2L * r * (nc + 2) : NULL; S->R[r].bw = tw ? S->R[r].fw + nc + 2 : NULL; S->R[r].warp = 0.0; S->R[r].dep = md ? nc + 1 + r : 0; }
     S->sw = malloc(sizeof(double) * 2 * (nc + 1));
@@ -848,7 +946,8 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     S->buf = malloc(sizeof(int) * 2 * (nc + 1));
     S->dck = calloc((size_t)nc * K, sizeof(int)); S->drt = malloc(sizeof(int) * nc * K);
     S->ock = calloc(nc + 1, sizeof(int)); S->ort = malloc(sizeof(int) * (nc + 1)); S->eck = calloc(nc + 1, sizeof(int));
-    S->ecl = md ? malloc(sizeof(int) * m) : NULL; S->emk = md ? calloc(m, sizeof(int)) : NULL; S->etk = 0;
+    S->ecl = md || S->vof ? malloc(sizeof(int) * m) : NULL; S->emk = md || S->vof ? calloc(m, sizeof(int)) : NULL; S->etk = 0;
+    for (int r = 0; S->vof && r < m; r++) S->ecl[r] = S->vof[r] * S->vper;   // vehicles: a vehicle's empty slots test alike
     for (int r = 0; md && r < m; r++) {
         int q = 0;
         while (q < r && !((!S->rq || (S->rq[q] == S->rq[r] && S->rf[q] == S->rf[r] && (!S->ra || S->ra[q] == S->ra[r]))) && ls_samedep(S, &S->R[q], &S->R[r]))) q++;
@@ -863,6 +962,13 @@ static void ls_close(LS *S) {
     free((void *)S->x); free((void *)S->y); free((void *)S->dem); free((void *)S->nn); free(S->m ? S->R[0].seq : NULL); free(S->m ? S->R[0].e : NULL); free(S->R);
     free(S->sw); free(S->ang); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
     free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins); free(S->dl); free(S->ecl); free(S->emk);
+    free(S->vof); free(S->vd); free(S->vst);
+}
+// vehicles: the overtime over all vehicles
+static double ls_vex(const LS *S) {
+    double X = 0.0;
+    for (int v = 0; S->vof && v < S->nv; v++) X += S->vd[v] > S->vT ? S->vd[v] - S->vT : 0.0;
+    return X;
 }
 
 // From the cycle with depot copies (customers 0 .. nc - 1, copies nc .. nc + m - 1) to routes, the descent, and back.
@@ -890,6 +996,8 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
     for (int r = 0; r < m; r++) ls_update(&S, r);
     S.clock = 1;
     for (int r = 0; r < m; r++) S.R[r].stamp = 1;
+    for (int v = 0; S.vof && v < S.nv; v++) S.vst[v] = 1;
+    S.vlast = S.vof ? 1 : 0;
     if (bn) {   // the restart's repair: a customer whose two route neighbours are the reference's starts as tested
         for (int r = 0; r < m; r++)
             for (int i = 0; i < S.R[r].len; i++) {
@@ -911,6 +1019,7 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
         L += S.R[r].dist; X += S.R[r].load > Q ? S.R[r].load - Q : 0; Wp += S.R[r].warp;
     }
     if (S.dl) for (int d = 0; d < dc_nd; d++) X += S.dl[d] > S.dk[d] ? S.dl[d] - S.dk[d] : 0;   // the depots' excess
+    if (S.vof) Wp += ls_vex(&S);   // the vehicles' overtime, as time warp
 #ifdef ROUTE_CC
     L += Wp; Wp = 0.0; mu = 1.0;   // the cumulative cost is the length
 #endif
@@ -918,7 +1027,7 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
     if (warp) *warp = Wp < 1e-9 ? 0.0 : Wp;   // (a sum of rounded segment reads: below this it is none)
     free(aback);
     ls_close(&S);
-    return tw ? L + lambda * X + mu * Wp : L + lambda * X;
+    return tw || S.vof ? L + lambda * X + mu * Wp : L + lambda * X;
 }
 
 // Split (Prins): the customer order (nc cities) cut into routes at the least penalised cost, the fleet free but for
