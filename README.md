@@ -956,13 +956,15 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   from the one whose coarsest partition costs less, the second cycle is fresh by the other while the time left holds
   the first's, and later fresh cycles take the one whose fresh cycles ended lower), the
   coarsest by recursive bisection (each bisection by the same levels and KaHyPar's pool of flat starts: BFS, greedy
-  growing, label propagation; at k ≤ 8 a fresh cycle carries up to three coarsest partitions down the levels while
-  their measured time fits, the lowest kept), each level annealed then descended by the cold move; slack through the
-  levels, restored at the finest; after each level a minimum cut per pair of blocks on a region around their cut nets
-  (weighted cover's Dinic; at k ≤ 8 a net of two or three pins an arc pair or a triangle on its ends, not two nodes),
-  the most balanced of the minimum cuts (KaHyPar-MF's), smaller regions while none fits; when that keeps no split,
-  HyperFlowCutter's piercing of the first region (the side that stays too heavy gives up nodes, farthest from the cut
-  first, the flow augmented on until a cut fits or reaches the current one); a V-cycle after a cycle that lowered the
+  growing, label propagation, and KaHyPar's round-robin growing of both blocks from a breadth-first far pair by the FM
+  gain, the nets or the pins; its 2-way FM a queue per target block; at k ≤ 8 a fresh cycle carries up to three
+  coarsest partitions down the levels while their measured time fits, the lowest kept), each level annealed then
+  descended by the cold move; slack through the levels, restored at the finest; after each level a minimum cut per
+  pair of blocks on a region around their cut nets (weighted cover's Dinic; at k ≤ 8 a net of two or three pins an arc
+  pair or a triangle on its ends, not two nodes), the most balanced of the minimum cuts (KaHyPar-MF's), smaller
+  regions while none fits; when that keeps no split, HyperFlowCutter's piercing of the first region (the side that
+  stays too heavy gives up nodes, farthest from the cut first, the flow augmented on until a cut fits or reaches the
+  current one); a V-cycle after a cycle that lowered the
   best, else a fresh cycle; the fold of two partitions and lanes run in the loop. Connected components no heavier
   than a block's mean room (the heaviest excepted) are left out of the search and placed last, each whole into the
   block with the most room, at no cost.

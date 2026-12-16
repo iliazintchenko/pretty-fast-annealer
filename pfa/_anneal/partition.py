@@ -17,7 +17,7 @@ HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the 
 HP_CAP = 0.0            # > 0: a cluster weighs at most lmax / HP_CAP (also under lmax k over the coarsest's size)
 HP_NIDLE = 20           # a split's local search ends after this many moves without a lower cost
 HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the cost
-HP_POOL = 4             # rounds of KaHyPar's flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation)
+HP_POOL = 4             # rounds of KaHyPar's flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation, round-robin growing by 3 gains)
 
 
 def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None, net_weights=None, num_steps: int = 10**13,
@@ -44,9 +44,11 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     that go on, a vertex with no free neighbour joining its best cluster), partitions the coarsest by recursive
     bisection (each bisection by the same levels on to about HP_CMIN vertices, HP_POOL rounds there of KaHyPar's
     flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search, greedy growing by the cost
-    saved, the pins or the nets on the grown block, label propagation; otherwise and at k not a power of two HP_TRIES
-    annealed tries; each brought back under its bound and descended by the cold move (a pool start's with each vertex's
-    gain kept, KaHyPar's 2-way FM), then uncoarsened as below),
+    saved, the pins or the nets on the grown block, label propagation, and KaHyPar's round-robin growing (both blocks
+    in turns from a vertex and the last one a breadth-first search from it reaches, by the FM gain, the nets or the
+    pins on the block); otherwise and at k not a power of two HP_TRIES annealed tries; each brought back under its
+    bound and descended by the cold move (a pool start's with each vertex's gain kept and a queue per target block,
+    KaHyPar's 2-way FM), then uncoarsened as below),
     then uncoarsens: the clusters of each level split one at a time, a local search from the two halves after each
     split (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost, undone after the
     lowest). The levels run with slack (HP_SLACK, at least the heaviest vertex); the finest state is brought under the

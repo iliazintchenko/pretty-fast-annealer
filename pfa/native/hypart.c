@@ -52,6 +52,7 @@ typedef struct {
     long work;
     double b0, b1, kick, islack;
     int sweeps, isweeps, tries, t, idle, pair, cmin, rate, flow, rounds, pool;
+    int starts;   // the pool's start types: grow's first 5, or all 8 with the round-robin growings (hypart()'s runs)
     double alpha; long avgw; WFlow F, P;   // P: the pierced network (pierce)
     long flows, flow_falls;
     int nlevel, nidle, pen; double cap;
@@ -679,9 +680,11 @@ static void cold(Hyp *H, St *s, int idle) {
 // the cold move at two blocks with each vertex's gain kept (KaHyPar's 2-way FM gain cache, an import): ben, the cost
 // it saves by leaving its block (nets where it is that block's last pin), pen, the cost it pays entering the other
 // (nets the other does not touch), set at each pass's start and updated from the pins of a moved vertex's nets whose
-// counters cross a critical value (in its old block 2 or 1, in its new block 0 or 1 before the move); the heap as in
-// cold (a critical net's pins pushed after each move, a popped entry whose gain changed pushed back), a gain read in
-// O(1) where cold re-prices the vertex's nets
+// counters cross a critical value (in its old block 2 or 1, in its new block 0 or 1 before the move); a gain read in
+// O(1) where cold re-prices the vertex's nets. A heap per target block (KaHyPar's 2-way FM's queue per block, an
+// import): each move is the better of the two tops whose block has room for it, a top that does not fit waits there
+// until the blocks' weights change (it is not dropped for the pass); stale or barred tops are cleaned as read, a
+// critical net's pins pushed after each move
 static void fm2(Hyp *H, St *s, int idle) {
     if (H->capped) return;
     HG *g = s->g;
@@ -689,13 +692,13 @@ static void fm2(Hyp *H, St *s, int idle) {
     char *bar = malloc(n);
     long *ben = malloc(sizeof(long) * n), *pen = malloc(sizeof(long) * n), *tot = calloc(n, sizeof(long));
     for (int v = 0; v < n; v++) for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) tot[v] += g->ew[g->vnets[i]];
-    HE *h = NULL; long hn, hc = 0;
-    // u may move: a net of it touches the other block, which has room for it
-#define FM_OPEN(u) (pen[u] < tot[u] && s->bw[!s->part[u]] + g->vw[u] <= s->lmax)
+    HE *h[2] = {NULL, NULL}; long hn[2], hc[2] = {0, 0};
+    // u may move: a net of it touches the other block
+#define FM_OPEN(u) (pen[u] < tot[u])
     for (int pass = 0; pass < 8 && !hp_done(H); pass++) {
         if (!hp_take(H, (long)g->vptr[n] * MEM_LINE)) break;   // the gains set
         memset(bar, 0, n);
-        hn = 0;
+        hn[0] = hn[1] = 0;
         long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
         H->logn = 0;
         for (int v = 0; v < n; v++) {
@@ -707,14 +710,24 @@ static void fm2(Hyp *H, St *s, int idle) {
                 if (ph[f] == 1) ben[v] += w;
                 if (ph[!f] == 0) pen[v] += w;
             }
-            if (FM_OPEN(v)) heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, !f});
+            if (FM_OPEN(v)) heap_push(&h[!f], &hn[!f], &hc[!f], (HE){ben[v] - pen[v], v, !f});
         }
         int since = 0;
-        while (hn > 0 && since < idle && !hp_late(H)) {
-            HE x = heap_pop(h, &hn);
+        while (hn[0] + hn[1] > 0 && since < idle && !hp_late(H)) {
+            int pick = -1;
+            for (int b = 0; b < 2; b++) {   // each heap's top, its barred, moved or stale entries cleaned first
+                while (hn[b] > 0) {
+                    HE y = h[b][0];
+                    int u = y.v;
+                    if (bar[u] || s->part[u] == b || !FM_OPEN(u)) { heap_pop(h[b], &hn[b]); continue; }
+                    if (y.g != ben[u] - pen[u]) { heap_pop(h[b], &hn[b]); heap_push(&h[b], &hn[b], &hc[b], (HE){ben[u] - pen[u], u, b}); continue; }
+                    break;
+                }
+                if (hn[b] > 0 && s->bw[b] + g->vw[h[b][0].v] <= s->lmax && (pick < 0 || h[b][0].g > h[pick][0].g)) pick = b;
+            }
+            if (pick < 0) break;   // neither top fits
+            HE x = heap_pop(h[pick], &hn[pick]);
             int v = x.v;
-            if (bar[v] || !FM_OPEN(v)) continue;
-            if (x.g != ben[v] - pen[v]) { heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, x.b}); continue; }
             int from = s->part[v], to = !from;
             for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the gains of the pins of v's critical nets
                 int e = g->vnets[i];
@@ -744,7 +757,7 @@ static void fm2(Hyp *H, St *s, int idle) {
                 for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                     int u = g->pins[p];
                     if (bar[u] || g->vptr[u + 1] - g->vptr[u] > H->rate || !FM_OPEN(u)) continue;
-                    heap_push(&h, &hn, &hc, (HE){ben[u] - pen[u], u, !s->part[u]});
+                    heap_push(&h[!s->part[u]], &hn[!s->part[u]], &hc[!s->part[u]], (HE){ben[u] - pen[u], u, !s->part[u]});
                 }
             }
         }
@@ -753,7 +766,7 @@ static void fm2(Hyp *H, St *s, int idle) {
             while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
         if (s->cost >= start) break;
     }
-    free(bar); free(ben); free(pen); free(tot); free(h);
+    free(bar); free(ben); free(pen); free(tot); free(h[0]); free(h[1]);
 }
 
 // a hypergraph whose nets all have two distinct pins, read as a graph: per incidence of each vertex (in the order of
@@ -911,12 +924,104 @@ static inline long gshare(int alg, int c0, int c1, long w) {
     return alg == 2 ? w * c0 : c0 > 0 ? w : 0;
 }
 
+// two blocks grown in turns from all vertices unassigned (KaHyPar's greedy round-robin hypergraph growing with
+// breadth-first start nodes, an import): block 0 from a random vertex, block 1 from the last vertex a breadth-first
+// search from it reaches (nets of at most rate pins); each turn the next block that may grow takes the vertex of the
+// highest gain among the unassigned pins of its vertices' nets (a lazy heap per block; an empty one a random
+// unassigned vertex) by mode: 0 KaHyPar's FM gain (minus the weight of its nets whose assigned pins are all in the other
+// block), 1 the weight of its nets touching the block (max net), 2 the net weight times its pins there (max pin). A
+// block stops at half the weight or when its best does not fit; when both stop the bound is lm, then the vertices
+// left go to the block of the higher gain (restore brings them under lm)
+static void grow_rr(Hyp *H, HG *g, long lm, int *cur, int mode) {
+    int n = g->n, m = g->m;
+    long W = 0;
+    for (int v = 0; v < n; v++) W += g->vw[v];
+    int *ord = H->ord;
+    for (int v = 0; v < n; v++) ord[v] = v;
+    rng_shuffle(&H->rng, ord, n);
+    if (!hp_take(H, (long)g->eptr[m] * 3 * MEM_SEQ)) return;   // the search and the counters
+    int *c0 = calloc(m + 1, sizeof(int)), *c1 = calloc(m + 1, sizeof(int)), *q = malloc(sizeof(int) * n);
+    char *seen = calloc(n, 1), *eseen = calloc(m + 1, 1), *inq = calloc(2 * (size_t)n, 1);   // inq[2u + b]: u on b's frontier
+    long *gn = calloc(2 * (size_t)n, sizeof(long));   // gn[2u + b]: u's gain into b
+    for (int v = 0; v < n; v++) cur[v] = -1;
+    int s0 = ord[0], s1 = s0, qh = 0, qt = 0, r = 0;
+    q[qt++] = s0; seen[s0] = 1;
+    for (int left = n - 1;;) {   // a component left unreached: on from a random vertex of it
+        while (qh < qt) {
+            int v = q[qh++];
+            s1 = v;
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+                int e = g->vnets[i];
+                if (eseen[e] || g->eptr[e + 1] - g->eptr[e] > H->rate) continue;
+                eseen[e] = 1;
+                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++)
+                    if (!seen[g->pins[p]]) { seen[g->pins[p]] = 1; q[qt++] = g->pins[p]; left--; }
+            }
+        }
+        if (!left) break;
+        while (r < n && seen[ord[r]]) r++;
+        if (r == n) break;
+        seen[ord[r]] = 1; q[qt++] = ord[r]; left--;
+    }
+    HE *h[2] = {NULL, NULL}; long hn[2] = {0, 0}, hc[2] = {0, 0}, bw[2] = {0, 0};
+    heap_push(&h[0], &hn[0], &hc[0], (HE){0, s0, 0});
+    if (s1 != s0) heap_push(&h[1], &hn[1], &hc[1], (HE){0, s1, 1});
+    long cap[2] = {W / 2, W - W / 2};
+    int on[2] = {1, 1}, turn = 1, released = 0, nr = 0;
+    for (int done = 0; !done && !H->capped;) {
+        int b = -1;
+        for (int t = 0; t < 2 && b < 0; t++) { int x = (turn + 1 + t) % 2; if (on[x]) b = x; }
+        if (b < 0) {   // both stopped: on to lm, then done
+            if (released) break;
+            released = 1; cap[0] = cap[1] = lm;
+            for (int x = 0; x < 2; x++) on[x] = bw[x] < cap[x];
+            continue;
+        }
+        turn = b;
+        int v = -1;
+        while (hn[b] > 0) {
+            HE x = heap_pop(h[b], &hn[b]);
+            if (cur[x.v] >= 0 || x.g != gn[2 * x.v + b]) continue;
+            v = x.v; break;
+        }
+        if (v < 0) {   // an empty frontier: a random unassigned vertex
+            while (nr < n && cur[ord[nr]] >= 0) nr++;
+            if (nr == n) break;
+            v = ord[nr];
+        }
+        if (bw[b] + g->vw[v] > cap[b]) { heap_push(&h[b], &hn[b], &hc[b], (HE){gn[2 * v + b], v, b}); on[b] = 0; continue; }
+        cur[v] = b; bw[b] += g->vw[v];
+        if (bw[b] >= cap[b]) on[b] = 0;
+        for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+            int e = g->vnets[i], sz = g->eptr[e + 1] - g->eptr[e];
+            int *cb = b ? c1 : c0, *co = b ? c0 : c1, first = cb[e]++ == 0;
+            if (sz > H->rate) continue;
+            if (!hp_take(H, (long)sz * MEM_SEQ)) { done = 1; break; }
+            long w = g->ew[e];
+            for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                int u = g->pins[p];
+                if (cur[u] >= 0) continue;
+                if (mode == 0) {
+                    if (first && co[e] > 0) gn[2 * u + b] += w;   // the net no longer all in the other block
+                    if (first && co[e] == 0) gn[2 * u + !b] -= w;   // the net now all in b
+                } else if (mode == 1) { if (first) gn[2 * u + b] += w; }
+                else gn[2 * u + b] += w;
+                heap_push(&h[b], &hn[b], &hc[b], (HE){gn[2 * u + b], u, b}); inq[2 * u + b] = 1;
+                if (mode == 0 && first && co[e] == 0 && inq[2 * u + !b]) heap_push(&h[!b], &hn[!b], &hc[!b], (HE){gn[2 * u + !b], u, !b});
+            }
+        }
+    }
+    for (int v = 0; v < n; v++) if (cur[v] < 0) { int b = gn[2 * v + 1] > gn[2 * v]; cur[v] = b; bw[b] += g->vw[v]; }
+    free(c0); free(c1); free(q); free(seen); free(eseen); free(inq); free(gn); free(h[0]); free(h[1]);
+}
+
 // two blocks under lm from a flat start (alg): 0 breadth-first search, 1-3 greedy growing by the score of gshare (kept
 // per vertex, a lazy heap), each growing block 0 from a random vertex (a random vertex of block 1 when the frontier is
 // empty) until it holds half the weight; 4 label propagation from a random vertex per block, each vertex in a random
 // order taking the block of the most net weight times pins among those with room, passes until none moves, the
-// vertices left unreached to the lighter block
+// vertices left unreached to the lighter block; 5-7 both blocks grown in turns (grow_rr, its modes 0-2)
 static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
+    if (alg >= 5) { grow_rr(H, g, lm, cur, alg - 5); return; }
     int n = g->n;
     long W = 0;
     for (int v = 0; v < n; v++) W += g->vw[v];
@@ -1034,7 +1139,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
 }
 
 // tries into k blocks under lmax: at k = 2 on at most 2 cmin vertices (the levels reached their size) pool rounds of
-// the five flat starts of grow (KaHyPar's pool), otherwise tries from a random greedy assignment (heaviest first into
+// the first H->starts flat starts of grow (KaHyPar's pool), otherwise tries from a random greedy assignment (heaviest first into
 // the lightest block) annealed under a bound raised by islack (at least the heaviest vertex); each brought back under
 // lmax and descended by the cold move (a pool start by fm2); the best kept. Past the run's end (capped) part may be
 // left unmade: the callers stop
@@ -1046,8 +1151,8 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
     double t0 = H->pend ? cpu_now() : 0;
     GA ga = {NULL, NULL};
     if (pool) ga_make(g, &ga);
-    for (int t = 0; t < 5 * pool && !(t && (hp_late_now(H) || hp_short(H, t0, t))); t++) {
-        grow(H, g, t % 5, lmax, cur, &ga);
+    for (int t = 0; t < H->starts * pool && !(t && (hp_late_now(H) || hp_short(H, t0, t))); t++) {
+        grow(H, g, t % H->starts, lmax, cur, &ga);
         if (H->capped) break;   // past the run's end: the start not made
         St s;
         if (ga.oth) {   // the counters only where restore reads them; fm2_graph leaves them stale, unread below
@@ -2244,7 +2349,7 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
     H->rng = seed * 0x9E3779B97F4A7C15ULL + 0x2545F4914F6CDD1DULL;
     for (int i = 0; i < 4; i++) rng_next(&H->rng);
     H->sweeps = sweeps; H->isweeps = isweeps; H->tries = tries; H->t = t;
-    H->b0 = b0; H->b1 = b1; H->kick = kick; H->idle = idle; H->islack = islack; H->pair = 1; H->cmin = cmin;
+    H->b0 = b0; H->b1 = b1; H->kick = kick; H->idle = idle; H->islack = islack; H->pair = 1; H->cmin = cmin; H->starts = 5;
     H->ord = malloc(sizeof(int) * n);
     H->conn = calloc(64, sizeof(long));
     H->acc = calloc(n, sizeof(double));
@@ -2373,7 +2478,7 @@ void pfa_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = 
 
 void pfa_hp_nlevel(void *h, int idle, double cap, int lcom) {
     Hyp *H = h;
-    H->nlevel = 1; H->nidle = idle; H->pen = H->pen0 = 1; H->cap = cap; H->lcom = lcom; H->pair0 = H->pair;
+    H->nlevel = 1; H->nidle = idle; H->pen = H->pen0 = 1; H->cap = cap; H->lcom = lcom; H->pair0 = H->pair; H->starts = 8;
 }
 
 // h's rating as h0's: KaHyPar's when h0 chose its coarsening
