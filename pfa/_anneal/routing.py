@@ -1,8 +1,8 @@
 """Part of pfa.anneal (routing): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
-ROUTE_NEAR = 40         # route() without windows or pickups from ROUTE_NEAR_MIN customers: this many (AILS-II's
-ROUTE_NEAR_MIN = 500    # neighbourhood size, varphi 40; an import), and its iterated local search in the adaptive mode
-                        # (pfa_route_ils: AILS-II's ruins, recreate and acceptance; an import)
+ROUTE_NEAR = 40         # route() without windows or pickups: this many (AILS-II's neighbourhood size, varphi 40; an
+                        # import), and its iterated local search in the adaptive mode (pfa_route_ils: AILS-II's ruins,
+                        # recreate and acceptance; an import)
 ROUTE_POOL = 40         # the loop's pool of solutions
 ROUTE_FIT = 150         # without time windows the pool fitted to the budget: num_steps / ROUTE_FIT members, from ROUTE_FIT_MIN up to
 ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion; 0: ROUTE_POOL at any budget
@@ -98,17 +98,17 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         windows = np.ascontiguousarray(windows, dtype=np.float64)
         if windows.shape != (len(points), 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
-    large = windows is None and pickups is None and len(points) - 1 >= ROUTE_NEAR_MIN
+    plain = windows is None and pickups is None
     make = lambda like: _Routes(points, demands.astype(np.int64), int(capacity),
                                 {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows, restarts=num_steps, ils=True,
-                                greedy=True, pickups=pickups, like=like, cand=ROUTE_NEAR if large else 0)
+                                greedy=True, pickups=pickups, like=like, cand=ROUTE_NEAR if plain else 0)
     first = make(None)   # lane 0's problem: a later lane takes its distances and candidates (like)
 
     def plan(num_steps, cpu_limit, t0, rng):
         def lane(k):   # the moves on a pool of the lane's own, from no solution; a lane's new best is the run's when lower
             p = first if k == 0 else make(first)
             p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-            if large:   # the adaptive search's state; its schedules read the budget's share spent
+            if plain:   # the adaptive search's state; its schedules read the budget's share spent
                 p.adapt = np.array([0.0, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.inf, np.inf, 0.0])
                 p.share = lambda left: max(1.0 - left / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0)
             out = _pool_out(p, routes=True)
