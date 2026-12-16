@@ -548,33 +548,46 @@ def _walk_books(hs, books, keys, size=0):
     return out
 
 
-def _lane(pre, hs, owns, h, best, fold=None, take=None):
+LANE_RENEW_MIN = 1.0   # a lane's walk is renewed (_lane) only after this many of the loop's nominal seconds at least
+
+
+def _lane(pre, hs, owns, h, best, fold=None, take=None, renew=None):
     """A native walk h of pfa_<pre>_* as a lane's moves for _drive: slices of its search and, with fold(h, e, x, left), of
-    folds with the run's best. best(h) -> (energy, state); take(h, state, energy) -> taken, the state offered as int32."""
+    folds with the run's best. best(h) -> (energy, state); take(h, state, energy) -> taken, the state offered as int32.
+    renew: (stall, new, free, unit): once the walk has gone without a lower best of its own for stall times the work it
+    took to reach its last one (at least LANE_RENEW_MIN of the loop's nominal seconds, unit work each), it is freed
+    and the lane goes on from new(), a fresh walk (the run's best is the loop's, so nothing is lost)."""
     hs.append(h); owns.append(np.inf)
     i = len(hs) - 1
     work, slice_ = getattr(_lib, f"pfa_{pre}_work"), getattr(_lib, f"pfa_{pre}_slice")
+    seen = {"low": np.inf, "at": 0}   # the walk's own lowest and its work when it got there
 
     def out(e, x, w0):
-        b, bx = best(h)
+        b, bx = best(hs[i])
         owns[i] = min(owns[i], float(b))
-        w = int(work(h) - w0)
+        w = int(work(hs[i]) - w0)
+        if renew:
+            now = int(work(hs[i]))
+            if b < seen["low"]:
+                seen["low"], seen["at"] = b, now
+            elif now - seen["at"] >= max(renew[0] * seen["at"], LANE_RENEW_MIN * renew[3]):
+                renew[2](hs[i]); hs[i] = renew[1](); seen["low"], seen["at"] = np.inf, 0
         return (float(b), bx, w) if b < e else (e, x, w)
 
     def walk(e, x, rng, left):
-        w0 = work(h)
-        slice_(h, max(1, int(left)))
+        w0 = work(hs[i])
+        slice_(hs[i], max(1, int(left)))
         return out(e, x, w0)
 
     def folded(e, x, rng, left):
-        w0 = work(h)
-        fold(h, e, x, max(1, int(left)))
+        w0 = work(hs[i])
+        fold(hs[i], e, x, max(1, int(left)))
         return out(e, x, w0)
 
     def taken(e, x, rng):
         if x is None:
             return False, 0
-        t = take(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
+        t = take(hs[i], np.ascontiguousarray(x, dtype=np.int32), int(e))
         if t:
             owns[i] = min(owns[i], float(e))
         return bool(t), 0

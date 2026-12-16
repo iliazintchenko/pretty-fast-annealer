@@ -98,6 +98,7 @@ OCM_CUT = 45.0          # > 0: a move's scan stops once it is OCM_CUT x the medi
 OCM_WIN = 1000          # > 0: a move scans at most OCM_WIN positions each way
 OCM_DENSE_N = 5000      # up to this many vertices every pair's crossings are held in an n x n table, else read from the lists
 OCM_FOLD_N = 5000       # each lane holds the fold of its order with the run's best as a move up to this many vertices
+OCM_RENEW = 8.0         # > 0: a lane but the first starts over once stalled this many times its work to its best (_lane)
 OCM_UNIT = 3e7          # counted work (neighbour-list entries read) in the loop's nominal second
 
 
@@ -113,6 +114,9 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     neighbours become one vertex of their count's weight (their crossings among themselves fixed). The first walk starts
     from the barycentre order (ties by median; an import), fresh
     lanes from the barycentre order with ties at random.
+    A later lane whose walk has gone without a lower best for OCM_RENEW times the work it took to reach its last one
+    starts over from a fresh barycentre order, ties at random (_lane's renew): once the lanes are all open, a run whose
+    walks have all settled in one basin gets out only through fresh starts.
     The move is insertion: an item's every position by a running sum, each way until a vertex v with c(x, v) = 0 <
     c(v, x) on that side (some optimal order keeps that pair so), at most OCM_WIN positions, or with OCM_CUT once the change is that many median
     pair differences above the best found (CIMAT's limit, an import); with OCM_TIES a best position drawn at random
@@ -162,11 +166,17 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
 
         def lane(k):   # a walk of seed + k * 2^32 from the barycentre order, ties by median (k = 0) or at random
             r = np.random.default_rng(int(seed) + (int(k) << 32))
-            start = np.lexsort((med, bar)) if k == 0 else np.lexsort((r.random(n), bar))
-            h = _lib.pfa_ocm_new(n, int(n_fixed), sub_st, sub_adj, w, None if cx is None else cx.ctypes.data,
-                                 np.ascontiguousarray(start, dtype=np.int32),
-                                 int(seed) + (int(k) << 32), OCM_D, OCM_R, OCM_BLOCK, OCM_TIES, OCM_CUT, OCM_WIN)
-            return _lane("ocm", hs, owns, h, best, _perm_fold("ocm") if n <= OCM_FOLD_N else None, _lib.pfa_ocm_take if k == 0 else None)
+
+            def new(s):   # the lane's walk, and its renewals (_lane), from the barycentre order
+                start = np.lexsort((med, bar)) if k == 0 else np.lexsort((r.random(n), bar))
+                return _lib.pfa_ocm_new(n, int(n_fixed), sub_st, sub_adj, w, None if cx is None else cx.ctypes.data,
+                                        np.ascontiguousarray(start, dtype=np.int32), s, OCM_D, OCM_R, OCM_BLOCK,
+                                        OCM_TIES, OCM_CUT, OCM_WIN)
+            renew = None
+            if k > 0 and OCM_RENEW > 0:
+                renew = (OCM_RENEW, lambda: new(int(r.integers(2**63))), _lib.pfa_ocm_free, OCM_UNIT)
+            return _lane("ocm", hs, owns, new(int(seed) + (int(k) << 32)), best,
+                         _perm_fold("ocm") if n <= OCM_FOLD_N else None, _lib.pfa_ocm_take if k == 0 else None, renew)
 
         try:
             e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log, lanes=lane,

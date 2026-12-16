@@ -884,7 +884,7 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   crossings and an order of the free side of a bipartite graph whose other side is fixed. A linear ordering problem on
   `lop()`'s insertion kernel with each pair's cost read from the sorted neighbour lists; twins merged, the barycentre
   start, random tie-breaking, the scan cut-off and the block-shuffle kick are imports from the PACE solvers; lanes and
-  the fold run in the loop.
+  the fold run in the loop, and a later lane whose walk has stalled starts over from a fresh barycentre order.
 - `pfa.wtardiness(p, w, d, *, setups, first, release, num_steps, seed, cpu_limit, target, books)`: single-machine
   total weighted tardiness, optionally with sequence-dependent setups and release dates (all due dates 0: the total
   weighted completion time, 1|r_j|ΣwC): the least cost and job order. Insertion on `flowshop()`'s permutation kernel,
