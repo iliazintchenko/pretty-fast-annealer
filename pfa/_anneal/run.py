@@ -15,6 +15,7 @@ def run(
     cpu_limit: float = 0.0,
     order: int | None = None,
     routes: int | None = None,
+    subset: int | None = None,
     cost=None,
     target: int | None = None,
     books: dict | None = None,
@@ -92,6 +93,13 @@ def run(
     and end; the loop (_drive) runs them, num_steps counting restarts, seed an integer or a Generator to draw from;
     returns the pricer's answer of the best (the routes; None where no pool holds one).
 
+    With subset, the state is subset entries, 0/1 (a pricer may read them otherwise: mcs()'s map), and cost is a
+    class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs() and mcs() build theirs): its native walk
+    and moves (kplex.c, kdc.c, cds.c, fvs.c, dfvs.c, mcs.c; imports named in its class's docstring), its first state
+    and its check; lanes of its walks under the loop as with order; num_steps counts the pricer's work, target (a
+    cost) ends the run once reached, books as with order. Returns the best state, None where the loop holds none (a
+    first state without one, never bettered).
+
     Parameters:
         couplings (np.ndarray or scipy.sparse matrix): couplings[i, j] is the coupling between spins i and j.
         fields (np.ndarray, optional): External fields (n x q with counts). Defaults to None (zero).
@@ -115,6 +123,7 @@ def run(
         order (int, optional): The number of items of the sequence form above; takes cost, start, target and books
             alone.
         routes (int, optional): The number of customers of the routes form above; takes cost (and books) alone.
+        subset (int, optional): The number of entries of the subset form above; takes cost, start, target and books.
         cost (np.ndarray, _Order or _Routes, optional): With order, the pair costs or a class's pricer; with routes, a
             routing pricer.
         target (int, optional): With order, a cost that ends the run once reached.
@@ -130,19 +139,26 @@ def run(
     if not 0 <= cpu_limit < np.inf:
         raise ValueError("cpu_limit must be finite and >= 0")
     if routes is not None:
-        if order is not None or any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels, factors,
+        if order is not None or subset is not None or any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels, factors,
                                                             target)):
             raise ValueError("routes takes cost alone (books get the call's record)")
         if not hasattr(cost, "plan") or int(routes) != cost.nc:
             raise ValueError("routes takes a routing pricer (cost) of that many customers")
         return _run_routes(cost, num_steps, seed, cpu_limit, _entry_t0())
     if order is not None:
-        if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
+        if subset is not None or any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
             raise ValueError("order takes cost, start, target and books alone")
         # the CPU limit counts from the entry call (an entry point's setup included)
-        return _run_order(_Order.of(order, cost), num_steps, seed, cpu_limit, target, books, start, _entry_t0())
+        return _run_walks(_Order.of(order, cost), num_steps, seed, cpu_limit, None if target is None else int(target), books,
+                          start, _entry_t0())
+    if subset is not None:
+        if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
+            raise ValueError("subset takes cost, start, target and books alone")
+        if not isinstance(cost, _Subset) or cost.n != int(subset):
+            raise ValueError("subset takes a subset pricer (cost) of that many entries")
+        return _run_walks(cost, num_steps, seed, cpu_limit, target, books, start, _entry_t0())
     if cost is not None or target is not None:
-        raise ValueError("cost and target are taken with order")
+        raise ValueError("cost and target are taken with order, routes or subset")
     if couplings is None:
         raise ValueError("couplings are needed without order")
     if labels is not None:
@@ -234,18 +250,20 @@ def run(
 _run = run   # run() itself, for the entry points that call it: they hold the call's books and record (_clocked)
 
 
-class _Order:
-    """A pricer of run()'s order form: a class's native walk on perm.c, pfa_<pre>_new (made by new), _slice, _best,
-    _work, _take, _fold (with fold "perm"), _books and _free; n the sequence's length, unit the
-    walk's counted work in the loop's nominal second, keys its books' names. fold: each lane's second move, "perm"
-    (perm.c's fold with the run's best, _perm_fold), a function (h, e, x, left) or None; take: lane 0 takes the run's
-    best (pfa_<pre>_take), a function (h, x, e) or None; lanes: fresh walks open as lanes of the loop; deadline:
-    perm.c's walks stop at the CPU limit. check(order, e) sets result, what the class returns of the best."""
+class _Walk:
+    """A pricer of run()'s order and subset forms: a class's native walk pfa_<pre>_* (new: made by new; _slice, _best,
+    _work, _take, _fold with fold "perm", _books, _free (free)); n the state's length, unit the walk's counted work in
+    the loop's nominal second, keys its books' names (None: none kept). fold: each lane's second move, "perm" (perm.c's
+    fold with the run's best, _perm_fold), a function (h, e, x, left) or None; take: lane 0 takes the run's best
+    (pfa_<pre>_take), a function (h, x, e) or None; lanes: fresh walks open as lanes of the loop; deadline: perm.c's
+    walks stop at the CPU limit; first: the run's first state (e, x, work), None: lane 0's first walk's best.
+    check(state, e) sets result, what the class returns of the best."""
     keys = ("kicks", "folds", "fold_falls", "work")
-    fold = "perm"
+    fold = None
     take = True
     lanes = True
-    deadline = True
+    deadline = False
+    first = (np.inf, None, 0)
     result = None
 
     def new(self, k, seed, num_steps, cpu_limit):
@@ -262,23 +280,32 @@ class _Order:
         bx = np.empty(self.n, dtype=np.int32)
         return getattr(_lib, f"pfa_{self.pre}_best")(h, bx), bx
 
+    def free(self, h):
+        getattr(_lib, f"pfa_{self.pre}_free")(h)
+
     def load(self, h, x, e):
         """The start x, of cost e, put into lane 0's walk h: here taken where below the walk's own (pfa_<pre>_take)."""
         getattr(_lib, f"pfa_{self.pre}_take")(h, x, int(e))
 
-    def cost(self, order):
-        """The exact cost of a sequence."""
+    def cost(self, x):
+        """The exact cost of a state."""
         raise NotImplementedError
 
-    def valid(self, order):
-        """Whether a sequence is one the walks may return (here: a permutation of the items)."""
-        return sorted(order.tolist()) == list(range(self.n))
+    def valid(self, x):
+        """Whether a state is one the walks may return (here: a permutation of the items)."""
+        return sorted(x.tolist()) == list(range(self.n))
 
-    def check(self, order, e):
-        """Raises unless the best sequence (valid) costs the search's best e; result its cost."""
-        self.result = self.cost(order)
+    def check(self, x, e):
+        """Raises unless the best state (valid) costs the search's best e; result its cost."""
+        self.result = self.cost(x)
         if self.result != int(e):
-            raise RuntimeError(f"the best sequence's cost is {self.result}, the search's best {e}")
+            raise RuntimeError(f"the best state's cost is {self.result}, the search's best {e}")
+
+
+class _Order(_Walk):
+    """A pricer of run()'s order form: a class's walk on perm.c (its fold by default, its CPU deadline)."""
+    fold = "perm"
+    deadline = True
 
     @staticmethod
     def of(order, cost):
@@ -295,24 +322,35 @@ class _Order:
         return _LopOrder(W.T)
 
 
+class _Subset(_Walk):
+    """A pricer of run()'s subset form: a class's walk over a 0/1 state of n entries (its own moves; no fold, no take,
+    no walk books by default); valid: entries 0 or 1."""
+    keys = None
+    take = None
+
+    def valid(self, x):
+        return bool(np.isin(x, (0, 1)).all())
+
+
 def _entry_t0():
     """The process CPU at the start of the innermost entry call (_clocked), else now: a CPU limit counts from it."""
     st = _calls()
     return st[-1]["t0"] if st else time.process_time()
 
 
-def _run_order(c, num_steps, seed, cpu_limit, target, books, start, t0):
-    """run()'s order form on the pricer c: lane k the walks of c (c.new), each with c.fold as its second move, lane 0's
-    first walk from start when given (the run's first state), on the loop (_drive) under the CPU limit from t0; the
-    best sequence checked (c.valid, c.check) and returned as int64."""
+def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
+    """run()'s order and subset forms on the pricer c: lane k the walks of c (c.new), each with c.fold as its second
+    move, lane 0's first walk from start when given (the run's first state, else c.first), on the loop (_drive) under
+    the CPU limit from t0; the best state checked (c.valid, c.check) and returned as int64, None where the loop holds
+    none (a first state without one, never bettered)."""
     _check_budget(num_steps, seed, cpu_limit)
     lib = lambda nm: getattr(_lib, f"pfa_{c.pre}_{nm}")
     hs, owns = [], []
-    first = (np.inf, None, 0)
+    first = c.first
     if start is not None:
         start = np.ascontiguousarray(start, dtype=np.int32)
         if start.shape != (c.n,) or not c.valid(start):
-            raise ValueError("start must be a sequence of the pricer's")
+            raise ValueError("start must be a state of the pricer's")
         first = (float(c.cost(start)), start, 0)
     take = lib("take") if c.take is True else c.take or None
 
@@ -324,27 +362,32 @@ def _run_order(c, num_steps, seed, cpu_limit, target, books, start, t0):
         return [m for g in h for m in _lane(c.pre, hs, owns, g, c.best, _perm_fold(c.pre) if c.fold == "perm" else c.fold,
                                             take if k == 0 else None, c.renew(k))]
 
-    log = {}
+    log, walks = {}, None
     _lib.pfa_perm_deadline(t0 + cpu_limit if c.deadline and cpu_limit > 0 else 0.0)   # perm.c's walks stop there
     try:
         try:
-            e, x = _drive(first, lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
+            moves = lane(0)
+            if first is None:   # lane 0's first walk's best
+                first = (*c.best(hs[0]), 0)
+            e, x = _drive(first, moves, int(num_steps), None, target=None if target is None else float(target),
                           books=log, lanes=lane if c.lanes else None, **_clock(c.unit, cpu_limit, t0))
-            walks = _walk_books(hs, lib("books"), c.keys)
+            if c.keys is not None:
+                walks = _walk_books(hs, lib("books"), c.keys)
         finally:
             _lib.pfa_perm_deadline(0.0)
-        if x is None:   # the budget spent in the first walk's start
+        if x is None and first[0] == np.inf:   # the budget spent in the first walk's start
             e, x = c.best(hs[0])
-        order = np.ascontiguousarray(x, dtype=np.int32)
-        if not c.valid(order):
-            raise RuntimeError("the best sequence is not one of the pricer's")
-        c.check(order, e)   # with the walks still held (a check may decode on one)
+        if x is not None:
+            x = np.ascontiguousarray(x, dtype=np.int32)
+            if not c.valid(x):
+                raise RuntimeError("the best state is not one of the pricer's")
+            c.check(x, e)   # with the walks still held (a check may decode on one)
     finally:
         for g in hs:
-            lib("free")(g)
+            c.free(g)
     if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
-    return order.astype(np.int64)
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), **({} if walks is None else dict(walks=walks)))
+    return None if x is None else x.astype(np.int64)
 
 
 _WALK_UNTIL = [0.0]   # the process CPU at which the spin and categorical walks' slices stop (_walks_until); 0: never

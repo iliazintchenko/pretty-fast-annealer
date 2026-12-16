@@ -402,7 +402,7 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     books, a dict when given, gets "spent", "log" ((work, size) at each fall), "lanes", "walks" (moves, accepted, restarts,
     work per walk), "reduced" (vertices and arcs left for the search) and "forced" (vertices put in the set by reductions).
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     A = np.asarray(arcs)
     if A.size == 0:
         A = np.zeros((0, 2), dtype=np.int64)
@@ -423,7 +423,7 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     k = int(_lib.pfa_dfvs_reduce(n, m, src, dst, DFVS_CORE, DFVS_DOME, end, mark, rs, rd))
     forced = np.flatnonzero(mark == 1)
     keep = np.flatnonzero(mark == 2)
-    log, walks = {"spent": 0, "log": [], "lanes": None}, []
+    log = {"spent": 0, "log": [], "lanes": None, "walks": []}
     chosen = forced
     if keep.size:
         N = keep.size
@@ -432,27 +432,8 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
         u, v = idx[rs[:k]], idx[rd[:k]]
         off, adj = _csr(N, u, v)
         ioff, iadj = _csr(N, v, u)
-        hs, owns = [], []
-
-        def best(h):
-            bx = np.empty(N, dtype=np.int32); return _lib.pfa_dfvs_best(h, bx), bx
-
-        def lane(j):   # a walk of seed + j * 2^32
-            h = _lib.pfa_dfvs_new(N, off, adj, ioff, iadj, int(seed) + (int(j) << 32), DFVS_T0, DFVS_ALPHA, DFVS_STAGE,
-                                  DFVS_FAIL, DFVS_FREE)
-            return _lane("dfvs", hs, owns, h, best, None, _lib.pfa_dfvs_take if j == 0 else None)
-
-        try:
-            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
-                          target=None if target is None else float(max(0, int(target) - forced.size)),
-                          books=log, lanes=lane, **_clock(DFVS_UNIT, cpu_limit, t0))
-            walks = _walk_books(hs, _lib.pfa_dfvs_books, ("moves", "accepted", "restarts", "work", "frees"))
-        finally:
-            for g in hs:
-                _lib.pfa_dfvs_free(g)
-        x = np.asarray(x)
-        if int(x.sum()) != int(e):
-            raise RuntimeError(f"the best set has {int(x.sum())} vertices, the search's best {e}")
+        x = _run(subset=N, cost=_DfvsSubset(N, off, adj, ioff, iadj), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+                 target=None if target is None else float(max(0, int(target) - forced.size)), books=log)
         chosen = np.sort(np.concatenate([forced, keep[x == 1]]))
     removed = np.zeros(n, dtype=np.int32)
     removed[chosen] = 1
@@ -460,8 +441,25 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
         raise RuntimeError("the set found leaves a cycle")
     if books is not None:
         books.update(spent=log["spent"], log=[(w, c + forced.size) for w, c in log["log"]], lanes=log.get("lanes"),
-                     walks=walks, reduced=(int(keep.size), k), forced=int(forced.size))
+                     walks=log["walks"], reduced=(int(keep.size), k), forced=int(forced.size))
     return int(chosen.size), chosen.astype(np.int64)
+
+
+class _DfvsSubset(_Subset):
+    """dfvs()'s pricer (run()'s subset form): dfvs.c's walk on the N vertices the reductions leave (the vertices kept
+    in a topological order, the others the set, annealed), the cost the set's size."""
+    pre, unit, take, keys = "dfvs", DFVS_UNIT, True, ("moves", "accepted", "restarts", "work", "frees")
+
+    def __init__(self, N, off, adj, ioff, iadj):
+        self.n, self.off, self.adj, self.ioff, self.iadj = N, off, adj, ioff, iadj
+
+    def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32
+        return _lib.pfa_dfvs_new(self.n, self.off, self.adj, self.ioff, self.iadj, seed, DFVS_T0, DFVS_ALPHA, DFVS_STAGE,
+                                 DFVS_FAIL, DFVS_FREE)
+
+    def cost(self, x):
+        return int(x.sum())
+
 
 
 FAS_D = 8               # the kick: 1 .. FAS_D drawn items put at drawn places (an import: flywire-mfas ILS's kick)
@@ -735,7 +733,6 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     restarts, work per walk), "reduced" (vertices and edges left for the search) and "forced" (vertices put in the
     set by reductions).
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
     A = np.asarray(edges)
     if A.size == 0:
         A = np.zeros((0, 2), dtype=np.int64)
@@ -753,7 +750,7 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     k = int(_lib.pfa_fvs_reduce(n, m, eu, ev, mark, ru, rv))
     forced = np.flatnonzero(mark == 1)
     keep = np.flatnonzero(mark == 2)
-    log, walks = {"spent": 0, "log": [], "lanes": None}, []
+    log = {"spent": 0, "log": [], "lanes": None, "walks": []}
     chosen = forced
     if keep.size:
         N = keep.size
@@ -761,26 +758,8 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
         idx[keep] = np.arange(N)
         u, v = idx[ru[:k]], idx[rv[:k]]
         off, adj = _csr(N, np.concatenate([u, v]), np.concatenate([v, u]))
-        hs, owns = [], []
-
-        def best(h):
-            bx = np.empty(N, dtype=np.int32); return _lib.pfa_fvs_best(h, bx), bx
-
-        def lane(j):   # a walk of seed + j * 2^32
-            h = _lib.pfa_fvs_new(N, off, adj, int(seed) + (int(j) << 32), FVS_T0, FVS_ALPHA, FVS_STAGE, FVS_FAIL)
-            return _lane("fvs", hs, owns, h, best, None, _lib.pfa_fvs_take if j == 0 else None)
-
-        try:
-            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
-                          target=None if target is None else float(max(0, int(target) - forced.size)),
-                          books=log, lanes=lane, **_clock(FVS_UNIT, cpu_limit, t0))
-            walks = _walk_books(hs, _lib.pfa_fvs_books, ("moves", "accepted", "restarts", "work"))
-        finally:
-            for g in hs:
-                _lib.pfa_fvs_free(g)
-        x = np.asarray(x)
-        if int(x.sum()) != int(e):
-            raise RuntimeError(f"the best set has {int(x.sum())} vertices, the search's best {e}")
+        x = _run(subset=N, cost=_FvsSubset(N, off, adj), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+                 target=None if target is None else float(max(0, int(target) - forced.size)), books=log)
         chosen = np.sort(np.concatenate([forced, keep[x == 1]]))
     removed = np.zeros(n, dtype=np.int32)
     removed[chosen] = 1
@@ -788,5 +767,20 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
         raise RuntimeError("the set found leaves a cycle")
     if books is not None:
         books.update(spent=log["spent"], log=[(w, c + forced.size) for w, c in log["log"]], lanes=log.get("lanes"),
-                     walks=walks, reduced=(int(keep.size), k), forced=int(forced.size))
+                     walks=log["walks"], reduced=(int(keep.size), k), forced=int(forced.size))
     return int(chosen.size), chosen.astype(np.int64)
+
+
+class _FvsSubset(_Subset):
+    """fvs()'s pricer (run()'s subset form): fvs.c's walk on the N vertices the reductions leave (the set's vertices
+    out of a forest of rooted trees, annealed), the cost the set's size."""
+    pre, unit, take, keys = "fvs", FVS_UNIT, True, ("moves", "accepted", "restarts", "work")
+
+    def __init__(self, N, off, adj):
+        self.n, self.off, self.adj = N, off, adj
+
+    def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32
+        return _lib.pfa_fvs_new(self.n, self.off, self.adj, seed, FVS_T0, FVS_ALPHA, FVS_STAGE, FVS_FAIL)
+
+    def cost(self, x):
+        return int(x.sum())

@@ -430,7 +430,7 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
         why = "num_steps" if spent is not None and spent >= num_steps else "done"
     test = _FEASIBLE.get(name)
     unit = _UNITS.get(name, "work")
-    if name == "run" and a.get("order") is not None:
+    if name == "run" and (a.get("order") is not None or a.get("subset") is not None):
         unit = "work"
     elif name == "run" and a.get("routes") is not None:
         unit = "restarts"

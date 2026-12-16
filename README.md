@@ -284,7 +284,7 @@ move the class demands, usually the one its best solver uses (the measurements l
 | facility location | flip and swap tabu search | the conditional Markov chain search |
 | p-median | swap tabu search | Resende and Werneck's hybrid heuristic |
 
-Thirty-three of the 89 classes run on `run()` itself: max-cut and UBQP (spins), side-chain packing (`sizes`),
+Forty of the 89 classes run on `run()` itself: max-cut and UBQP (spins), side-chain packing (`sizes`),
 balanced graph partitioning (`counts` the part sizes, `table` one minus the identity), QAP and maximum diversity
 (`counts`; the items left out and chosen, `table` one between two chosen items, distances negated), modularity and
 correlation clustering (`labels`); through `order` (a sequence on the permutation kernel, priced by the pair costs or
@@ -292,11 +292,12 @@ a class's pricer) linear ordering, feedback arc set, one-sided crossing minimisa
 shop, flowtime and hybrid flow shop, single-machine weighted tardiness with and without release dates, unrelated
 parallel machines with and without setups, and 2D bin packing; through `routes` (the route kernel's pool, Split and
 moves, priced by a class's routing problem) CVRP, VRPTW, pickup and delivery, multi-depot, heterogeneous fleet,
-backhauls, multi-trip, cumulative, electric, PDPTW, arc routing and team orienteering with and without windows.
-Their entry points are thin calls into `run()`; inventory routing and location-routing route their days and depot
-sets through it under searches of their own. The other 56 have entry points of their own, built on shared
-machinery (the loop, its pool and folds, the exchange and label kernels, the route and permutation kernels) with
-class-specific moves.
+backhauls, multi-trip, cumulative, electric, PDPTW, arc routing and team orienteering with and without windows;
+through `subset` (a native walk's 0/1 state under the loop's lanes) k-plex, k-defective clique, quasi-clique,
+connected dominating set, feedback vertex sets (undirected, directed) and common induced subgraph. Their entry points
+are thin calls into `run()`; inventory routing and location-routing route their days and depot sets through it under
+searches of their own. The other 49 have entry points of their own, built on shared machinery (the loop, its pool
+and folds, the exchange and label kernels, the route and permutation kernels) with class-specific moves.
 
 ### Spins: the step against Metropolis
 
@@ -634,9 +635,10 @@ tabu search (tenure from `PMED_TMIN` to `PMED_TMAX`) from p random facilities, i
 Third-party notices are in `THIRD_PARTY.md`.
 
 `pfa.run(couplings, fields, sizes, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start, labels, factors,
-cpu_limit, order, routes, cost, target, books)`
+cpu_limit, order, routes, subset, cost, target, books)`
 returns the lowest state found: ±1 spins (int8), with `sizes`, `counts` or `labels` the value of each variable
-(int64), with `order` the items in sequence (int64), or with `routes` the routing problem's answer.
+(int64), with `order` the items in sequence, with `subset` the walk's state (int64), or with `routes` the
+routing problem's answer.
 
 - `couplings`: n × n symmetric, zero diagonal: J for spins, between the values with `sizes`, A between the variables
   with `counts`; an array or a `scipy.sparse` matrix, the format not changing the result.
@@ -672,6 +674,8 @@ returns the lowest state found: ±1 spins (int8), with `sizes`, `counts` or `lab
 - `routes` (`None`) and `cost`: routes over `routes` customers, alone; `cost` a class's routing problem (`_Routes`,
   `_Top`) whose plan gives the loop's moves (route()'s restarts, iterated local search, route elimination and region
   move by default); `num_steps` counts restarts; returns the problem's answer (its best routes, `None` without one).
+- `subset` (`None`) and `cost`: a state of `subset` entries (0/1, or a class's reading: a map), alone; `cost` a
+  class's pricer (`_Subset`): its native walk in the loop's lanes, `start`, `target` and `books` as with `order`.
 
 `pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the
 variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(x, groups)` converts back.

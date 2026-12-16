@@ -325,7 +325,7 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
     checked to be a k-plex. books gets "kplex" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
         raise ValueError("edges must be E x 2 non-negative integer vertex indices")
@@ -353,36 +353,48 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
         pu, pv = pos[e[:, 0]], pos[e[:, 1]]
         inner = (pu >= 0) & (pv >= 0)
         koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
-        hs, owns = [], []
-
-        def kbest(h):
-            bx = np.empty(nk, dtype=np.int32)
-            _lib.pfa_kp_best(h, bx)
-            return -int(bx.sum()), bx
-
-        def lane(i):   # a walk of its own seed
-            h = _lib.pfa_kp_open(nk, int(k), koff, kadj, int(g.integers(1, 2**63)))
-            return _lane("kp", hs, owns, h, kbest)
-
-        log = {}
-        try:
-            eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
-                            lanes=lane, **_clock(KPLEX_UNIT, cpu_limit, t0))
-        finally:
-            for h in hs:
-                _lib.pfa_kp_close(h)
-        if xb is not None and -int(eb) > L:
+        c = _CliqueSubset("kp", KPLEX_UNIT, nk, int(k), koff, kadj, g, L, None)
+        xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-nk, books=books)
+        if xb is not None and -c.result > L:
             x[:] = 0
-            x[K[np.asarray(xb) != 0]] = 1
+            x[K[xb != 0]] = 1
             L = int(x.sum())
-        if books is not None:
-            books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
     m = np.flatnonzero(x)   # the check: every member misses at most k - 1 others
     inS = x.astype(bool)
     deg_in = np.array([int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m], dtype=np.int64)
     if len(m) != L or (len(m) - 1 - deg_in > k - 1).any():
         raise RuntimeError("the best set is not a k-plex")
     return L, x
+
+
+class _CliqueSubset(_Subset):
+    """kplex()'s, kdc()'s and qclique()'s pricer (run()'s subset form): kplex.c's or kdc.c's walk (pfa_<pre>_open,
+    _close) on the n kernel vertices, bound its k (kdc.c: the missing edges allowed at each size), each lane's seed
+    drawn from the reductions' Generator g, kdc.c's deadline end; the cost minus the size, the first state the
+    reductions' size L (its set kept by the class)."""
+
+    def __init__(self, pre, unit, n, bound, koff, kadj, g, L, end):
+        self.pre, self.unit, self.n, self.bound, self.koff, self.kadj, self.g, self.end = pre, unit, n, bound, koff, kadj, g, end
+        self.first = (-L, None, 0)
+
+    def new(self, k, seed, num_steps, cpu_limit):   # a walk of its own seed
+        h = getattr(_lib, f"pfa_{self.pre}_open")(self.n, self.bound, self.koff, self.kadj, int(self.g.integers(1, 2**63)))
+        if self.end is not None:
+            _lib.pfa_kd_deadline(h, self.end)
+        return h
+
+    def best(self, h):
+        bx = np.empty(self.n, dtype=np.int32)
+        getattr(_lib, f"pfa_{self.pre}_best")(h, bx)
+        return -int(bx.sum()), bx
+
+    def free(self, h):
+        getattr(_lib, f"pfa_{self.pre}_close")(h)
+
+    def check(self, x, e):
+        self.result = -int(x.sum())
+        if self.result != int(e):
+            raise RuntimeError(f"the best set has {-self.result} members, the search's best {-int(e)}")
 
 
 KDC_STARTS = 32       # greedy sets grown for the reductions' bound, from the vertices peeled last
@@ -402,7 +414,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     Returns (size, x), x one 0/1 per vertex, checked to miss at most k edges. books gets "kdc" (vertices, kernel
     vertices, the greedy size), "spent", "log", "lanes".
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
         raise ValueError("edges must be E x 2 non-negative integer vertex indices")
@@ -430,31 +442,12 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
         pu, pv = pos[e[:, 0]], pos[e[:, 1]]
         inner = (pu >= 0) & (pv >= 0)
         koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
-        hs, owns = [], []
-
-        def kbest(h):
-            bx = np.empty(nk, dtype=np.int32)
-            _lib.pfa_kd_best(h, bx)
-            return -int(bx.sum()), bx
-
-        def lane(i):   # a walk of its own seed
-            h = _lib.pfa_kd_open(nk, kb, koff, kadj, int(g.integers(1, 2**63)))
-            _lib.pfa_kd_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0)
-            return _lane("kd", hs, owns, h, kbest)
-
-        log = {}
-        try:
-            eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
-                            lanes=lane, **_clock(KDC_UNIT, cpu_limit, t0))
-        finally:
-            for h in hs:
-                _lib.pfa_kd_close(h)
-        if xb is not None and -int(eb) > L:
+        c = _CliqueSubset("kd", KDC_UNIT, nk, kb, koff, kadj, g, L, t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-nk, books=books)
+        if xb is not None and -c.result > L:
             x[:] = 0
-            x[K[np.asarray(xb) != 0]] = 1
+            x[K[xb != 0]] = 1
             L = int(x.sum())
-        if books is not None:
-            books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
     m = np.flatnonzero(x)   # the check: at most k edges missing among the members
     inS = x.astype(bool)
     inner_edges = sum(int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m) // 2
@@ -475,7 +468,7 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex, checked against gamma.
     books gets "qclique" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
         raise ValueError("edges must be E x 2 non-negative integer vertex indices")
@@ -505,31 +498,12 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
         inner = (pu >= 0) & (pv >= 0)
         koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
         kk = np.ascontiguousarray(kb[:nk + 2])
-        hs, owns = [], []
-
-        def kbest(h):
-            bx = np.empty(nk, dtype=np.int32)
-            _lib.pfa_kd_best(h, bx)
-            return -int(bx.sum()), bx
-
-        def lane(i):   # a walk of its own seed
-            h = _lib.pfa_kd_open(nk, kk, koff, kadj, int(g.integers(1, 2**63)))
-            _lib.pfa_kd_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0)
-            return _lane("kd", hs, owns, h, kbest)
-
-        log = {}
-        try:
-            eb, xb = _drive((-L, None, 0), lane(0), int(num_steps), None, target=float(-nk), books=log,
-                            lanes=lane, **_clock(KDC_UNIT, cpu_limit, t0))
-        finally:
-            for h in hs:
-                _lib.pfa_kd_close(h)
-        if xb is not None and -int(eb) > L:
+        c = _CliqueSubset("kd", KDC_UNIT, nk, kk, koff, kadj, g, L, t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-nk, books=books)
+        if xb is not None and -c.result > L:
             x[:] = 0
-            x[K[np.asarray(xb) != 0]] = 1
+            x[K[xb != 0]] = 1
             L = int(x.sum())
-        if books is not None:
-            books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
     m = np.flatnonzero(x)   # the check: at most kb[L] edges missing among the members
     inS = x.astype(bool)
     inner_edges = sum(int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m) // 2
@@ -555,7 +529,7 @@ def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int |
     cut vertices' weight. Returns (weight, x), x one 0/1 per vertex, checked connected and dominating. books gets "cds"
     (vertices, cut vertices, the greedy weight), "spent", "log", "lanes".
     """
-    t0 = time.process_time()
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or (edges < 0).any() or edges.dtype.kind not in "iu":
         raise ValueError("edges must be E x 2 non-negative integer vertex indices")
@@ -571,31 +545,11 @@ def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int |
     fix = np.zeros(V, dtype=np.int32)
     if _lib.pfa_cds_cuts(V, off, adj, fix) != V:
         raise ValueError("the graph must be connected")
-    g = np.random.default_rng(seed)
-    hs, owns = [], []
-
-    def cbest(h):
-        bx = np.empty(V, dtype=np.int32)
-        _lib.pfa_cds_best(h, bx)
-        return float(w[bx != 0].sum()), bx
-
-    def lane(i):   # a walk of its own seed
-        h = _lib.pfa_cds_open(V, off, adj, w, fix, int(g.integers(1, 2**63)), t0 + cpu_limit if cpu_limit > 0 else 0.0)
-        return _lane("cds", hs, owns, h, cbest)
-
-    log = {}
-    try:
-        first = lane(0)
-        e0, x0 = cbest(hs[0])
-        if books is not None:
-            books["cds"] = (V, int(fix.sum()), e0)
-        eb, xb = _drive((e0, x0, 0), first, int(num_steps), None, target=float(w[fix != 0].sum()) * (1 + 1e-12),
-                        books=log, lanes=lane, **_clock(CDS_UNIT, cpu_limit, t0))
-    finally:
-        for h in hs:
-            _lib.pfa_cds_close(h)
+    c = _CdsSubset(V, off, adj, w, fix, np.random.default_rng(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+    xb = _run(subset=V, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+              target=float(w[fix != 0].sum()) * (1 + 1e-12), books=books)
     if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"))
+        books["cds"] = (V, int(fix.sum()), c.e0)
     x = np.asarray(xb, dtype=np.int32)
     m = np.flatnonzero(x)   # the check: every vertex dominated, the members' subgraph connected
     dom_ = x.copy()
@@ -610,6 +564,34 @@ def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int |
         raise RuntimeError("the best set is not a connected dominating set")
     return float(w[m].sum()), x
 
+
+
+class _CdsSubset(_Subset):
+    """cds()'s pricer (run()'s subset form): cds.c's walk (pfa_cds_open, _close) keeping the set connected and
+    dominating, the cut vertices fixed in; each lane's seed drawn from g; the cost the set's weight; the run's first
+    state lane 0's first walk's (its weight e0)."""
+    pre, unit, first, e0 = "cds", CDS_UNIT, None, None
+
+    def __init__(self, V, off, adj, w, fix, g, end):
+        self.n, self.off, self.adj, self.w, self.fix, self.g, self.end = V, off, adj, w, fix, g, end
+
+    def new(self, k, seed, num_steps, cpu_limit):   # a walk of its own seed
+        return _lib.pfa_cds_open(self.n, self.off, self.adj, self.w, self.fix, int(self.g.integers(1, 2**63)), self.end)
+
+    def best(self, h):
+        bx = np.empty(self.n, dtype=np.int32)
+        _lib.pfa_cds_best(h, bx)
+        e = float(self.w[bx != 0].sum())
+        self.e0 = e if self.e0 is None else self.e0
+        return e, bx
+
+    def free(self, h):
+        _lib.pfa_cds_close(h)
+
+    def check(self, x, e):
+        self.result = float(self.w[x != 0].sum())
+        if self.result != e:
+            raise RuntimeError(f"the best set weighs {self.result}, the search's best {e}")
 
 def _clique_csr(V, u, v):
     """Both directions of the edges (u[i], v[i]) as CSR over V vertices: (offsets, neighbours). Each list is sorted when
@@ -1646,7 +1628,6 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     (the smaller count summed per label). Returns (size, f): f[u] the vertex of H for u, -1 when unmapped, checked.
     books, a dict when given, gets "spent", "log", "lanes", "walks" (steps, best, work per walk).
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
     n1, n2 = int(n1), int(n2)
     if n1 < 1 or n2 < 1:
         raise ValueError("n1 and n2 must be at least 1")
@@ -1669,37 +1650,38 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     top = int(np.minimum(c1, c2).sum())
     a1, a2 = np.ascontiguousarray(A1), np.ascontiguousarray(A2)
     i1, i2 = np.ascontiguousarray(l1, dtype=np.int32), np.ascontiguousarray(l2, dtype=np.int32)
-    hs, owns = [], []
-
-    def best(h):
-        bx = np.empty(n1, dtype=np.int32); return _lib.pfa_mcs_best(h, bx), bx
-
-    def lane(j):   # a walk of seed + j * 2^32
-        h = _lib.pfa_mcs_new(n1, n2, a1.ctypes.data, a2.ctypes.data, i1, i2, int(seed) + (int(j) << 32))
-        return _lane("mcs", hs, owns, h, best, None, _lib.pfa_mcs_take if j == 0 else None)
-
     log = {}
-    try:
-        e, x = _drive((float(n1), np.full(n1, -1, dtype=np.int32), 0), lane(0), int(num_steps), None,
-                      target=float(n1 - top), books=log, lanes=lane,
-                      **_clock(MCS_UNIT, cpu_limit, t0))
-        walks = _walk_books(hs, _lib.pfa_mcs_books, ("steps", "best", "work"))
-    finally:
-        for g in hs:
-            _lib.pfa_mcs_free(g)
-    f = np.asarray(x, dtype=np.int64)
+    f = _run(subset=n1, cost=_McsSubset(n1, n2, a1, a2, i1, i2), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+             target=float(n1 - top), books=log)
     u = np.flatnonzero(f >= 0)
     v = f[u]
     same = np.array_equal(A1[np.ix_(u, u)], A2[np.ix_(v, v)])
     if len(np.unique(v)) != len(v) or (l1[u] != l2[v]).any() or not same:
         raise RuntimeError("the best map is not a common induced subgraph")
-    if len(u) != n1 - int(e):
-        raise RuntimeError(f"the best map has {len(u)} pairs, the search's best {n1 - int(e)}")
     if flip:
         g = np.full(n2, -1, dtype=np.int64)
         g[v] = u
         f = g
     if books is not None:
         books.update(spent=log["spent"], log=[(w, n1 - c) for w, c in log["log"]], lanes=log.get("lanes"),
-                     walks=walks)
+                     walks=log["walks"])
     return len(u), f
+
+
+class _McsSubset(_Subset):
+    """mcs()'s pricer (run()'s subset form, its state a map): mcs.c's walk, f[u] the vertex of the larger graph that
+    u maps to or -1; the cost the vertices left unmapped, the first state the empty map."""
+    pre, unit, take, keys = "mcs", MCS_UNIT, True, ("steps", "best", "work")
+
+    def __init__(self, n1, n2, a1, a2, i1, i2):
+        self.n, self.n2, self.a1, self.a2, self.i1, self.i2 = n1, n2, a1, a2, i1, i2
+        self.first = (float(n1), np.full(n1, -1, dtype=np.int32), 0)
+
+    def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32
+        return _lib.pfa_mcs_new(self.n, self.n2, self.a1.ctypes.data, self.a2.ctypes.data, self.i1, self.i2, seed)
+
+    def valid(self, f):
+        return bool(((f >= -1) & (f < self.n2)).all())
+
+    def cost(self, f):
+        return self.n - int((f >= 0).sum())

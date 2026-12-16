@@ -960,4 +960,20 @@ check("routes form", {"every customer once": sorted(c for r in rr for c in r) ==
                       f"invalid calls refused (accepted: {bad})": not bad,
                       "ccvrp() a thin call": sorted(c for r in cv for c in r) == list(range(1, 30))},
       "a 29-customer cumulative VRP")
+
+# the subset form: mcs()'s walk through run(subset=) on its pricer, validation
+e1 = np.argwhere(np.triu(rng.random((12, 12)) < 0.3, 1)); e2 = np.argwhere(np.triu(rng.random((15, 15)) < 0.3, 1))
+mc_n, mc_f = pfa.mcs(12, e1, 15, e2, num_steps=2_000_000, seed=4)
+a1, a2 = (np.ascontiguousarray(anneal._mcs_adj(n_, e_, "e")) for n_, e_ in ((12, e1), (15, e2)))
+ps = anneal._McsSubset(12, 15, a1, a2, np.zeros(12, dtype=np.int32), np.zeros(15, dtype=np.int32))
+sf = pfa.run(subset=12, cost=ps, num_steps=2_000_000, seed=4, target=0.0)
+bad = []
+for k in (dict(subset=11, cost=ps), dict(subset=12, cost=W), dict(subset=12, cost=ps, couplings=np.zeros((3, 3)))):
+    try:
+        pfa.run(num_steps=5, **k)
+        bad.append(sorted(k))
+    except ValueError:
+        pass
+check("subset form", {"mcs()'s map": (sf == mc_f).all() and ps.result == 12 - mc_n,
+                      f"invalid calls refused (accepted: {bad})": not bad}, "a 12 x 15 common induced subgraph")
 print("ok: every test passed")
