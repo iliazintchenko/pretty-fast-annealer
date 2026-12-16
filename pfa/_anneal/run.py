@@ -16,6 +16,7 @@ def run(
     order: int | None = None,
     routes: int | None = None,
     subset: int | None = None,
+    assign: int | None = None,
     cost=None,
     target: int | None = None,
     books: dict | None = None,
@@ -100,6 +101,12 @@ def run(
     cost) ends the run once reached, books as with order. Returns the best state, None where the loop holds none (a
     first state without one, never bettered).
 
+    With assign, the state is an assignment of assign entries (a value each, or a tuple of arrays: a period and a room
+    each), and cost is a class's pricer (_Assign: timetable(), exams() and binpack() build theirs): its walk (the
+    annealing of timetabling.c, binpack.c's tabu search), its fold, extra moves per lane (binpack()'s LP tree), its
+    first state (lane 0's first walk's, or the LP's dive); a first state at the target ends the run before the loop.
+    num_steps counts the pricer's work; books as with order; returns the best assignment.
+
     Parameters:
         couplings (np.ndarray or scipy.sparse matrix): couplings[i, j] is the coupling between spins i and j.
         fields (np.ndarray, optional): External fields (n x q with counts). Defaults to None (zero).
@@ -124,6 +131,7 @@ def run(
             alone.
         routes (int, optional): The number of customers of the routes form above; takes cost (and books) alone.
         subset (int, optional): The number of entries of the subset form above; takes cost, start, target and books.
+        assign (int, optional): The number of entries of the assign form above; takes cost, target and books.
         cost (np.ndarray, _Order or _Routes, optional): With order, the pair costs or a class's pricer; with routes, a
             routing pricer.
         target (int, optional): With order, a cost that ends the run once reached.
@@ -138,27 +146,34 @@ def run(
     t0 = time.process_time()
     if not 0 <= cpu_limit < np.inf:
         raise ValueError("cpu_limit must be finite and >= 0")
+    if sum(f is not None for f in (order, routes, subset, assign)) > 1:
+        raise ValueError("order, routes, subset and assign are forms of their own: one at most")
     if routes is not None:
-        if order is not None or subset is not None or any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels, factors,
-                                                            target)):
+        if any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels, factors, target)):
             raise ValueError("routes takes cost alone (books get the call's record)")
         if not hasattr(cost, "plan") or int(routes) != cost.nc:
             raise ValueError("routes takes a routing pricer (cost) of that many customers")
         return _run_routes(cost, num_steps, seed, cpu_limit, _entry_t0())
     if order is not None:
-        if subset is not None or any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
+        if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
             raise ValueError("order takes cost, start, target and books alone")
         # the CPU limit counts from the entry call (an entry point's setup included)
-        return _run_walks(_Order.of(order, cost), num_steps, seed, cpu_limit, None if target is None else int(target), books,
-                          start, _entry_t0())
+        return _run_walks(_Order.of(order, cost), num_steps, seed, cpu_limit, None if target is None else int(target),
+                          books, start, _entry_t0())
     if subset is not None:
         if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
             raise ValueError("subset takes cost, start, target and books alone")
         if not isinstance(cost, _Subset) or cost.n != int(subset):
             raise ValueError("subset takes a subset pricer (cost) of that many entries")
         return _run_walks(cost, num_steps, seed, cpu_limit, target, books, start, _entry_t0())
+    if assign is not None:
+        if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors, start)):
+            raise ValueError("assign takes cost, target and books alone")
+        if not isinstance(cost, _Assign) or cost.n != int(assign):
+            raise ValueError("assign takes an assignment pricer (cost) of that many entries")
+        return _run_walks(cost, num_steps, seed, cpu_limit, target, books, None, _entry_t0())
     if cost is not None or target is not None:
-        raise ValueError("cost and target are taken with order, routes or subset")
+        raise ValueError("cost and target are taken with order, routes, subset or assign")
     if couplings is None:
         raise ValueError("couplings are needed without order")
     if labels is not None:
@@ -256,15 +271,25 @@ class _Walk:
     the loop's nominal second, keys its books' names (None: none kept). fold: each lane's second move, "perm" (perm.c's
     fold with the run's best, _perm_fold), a function (h, e, x, left) or None; take: lane 0 takes the run's best
     (pfa_<pre>_take), a function (h, x, e) or None; lanes: fresh walks open as lanes of the loop; deadline: perm.c's
-    walks stop at the CPU limit; first: the run's first state (e, x, work), None: lane 0's first walk's best.
-    check(state, e) sets result, what the class returns of the best."""
+    walks stop at the CPU limit (pfa_<clock>_deadline, clock "perm": perm.c's); first: the run's first state (e, x,
+    work), None: lane 0's first walk's best, or a function of the walks made (lane 0's) giving it; settle: a first
+    state at or below the target ends the run before the loop. moves(k, mv): lane k's moves, given its walks' (mv).
+    state(x): the loop's best as the pricer reads it. check(state, e) sets result, what the class returns of the best."""
     keys = ("kicks", "folds", "fold_falls", "work")
     fold = None
     take = True
     lanes = True
     deadline = False
+    clock = "perm"
     first = (np.inf, None, 0)
+    settle = False
     result = None
+
+    def moves(self, k, mv):
+        return mv
+
+    def state(self, x):
+        return np.ascontiguousarray(x, dtype=np.int32)
 
     def new(self, k, seed, num_steps, cpu_limit):
         """The walk of lane k (seed: the run's seed + k * 2^32), num_steps and cpu_limit the run's budget; a tuple of
@@ -332,6 +357,18 @@ class _Subset(_Walk):
         return bool(np.isin(x, (0, 1)).all())
 
 
+class _Assign(_Walk):
+    """A pricer of run()'s assign form: a class's walk over an assignment of n entries (a value each, or a tuple of
+    arrays: timetabling's (period, room)), its state read as the walk gives it; no take, no fold by default."""
+    take = None
+
+    def state(self, x):
+        return x
+
+    def valid(self, x):
+        return True
+
+
 def _entry_t0():
     """The process CPU at the start of the innermost entry call (_clocked), else now: a CPU limit counts from it."""
     st = _calls()
@@ -359,26 +396,32 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
         h = h if isinstance(h, tuple) else (h,)
         if k == 0 and start is not None:
             c.load(h[0], start, first[0])
-        return [m for g in h for m in _lane(c.pre, hs, owns, g, c.best, _perm_fold(c.pre) if c.fold == "perm" else c.fold,
-                                            take if k == 0 else None, c.renew(k))]
+        return c.moves(k, [m for g in h for m in _lane(c.pre, hs, owns, g, c.best,
+                                                       _perm_fold(c.pre) if c.fold == "perm" else c.fold,
+                                                       take if k == 0 else None, c.renew(k))])
 
     log, walks = {}, None
-    _lib.pfa_perm_deadline(t0 + cpu_limit if c.deadline and cpu_limit > 0 else 0.0)   # perm.c's walks stop there
+    deadline = getattr(_lib, f"pfa_{c.clock}_deadline")
+    deadline(t0 + cpu_limit if c.deadline and cpu_limit > 0 else 0.0)   # the walks stop there
     try:
         try:
             moves = lane(0)
             if first is None:   # lane 0's first walk's best
                 first = (*c.best(hs[0]), 0)
-            e, x = _drive(first, moves, int(num_steps), None, target=None if target is None else float(target),
-                          books=log, lanes=lane if c.lanes else None, **_clock(c.unit, cpu_limit, t0))
+            elif callable(first):
+                first = first(hs)
+            e, x = first[:2]
+            if not (c.settle and target is not None and e <= target):
+                e, x = _drive(first, moves, int(num_steps), None, target=None if target is None else float(target),
+                              books=log, lanes=lane if c.lanes else None, **_clock(c.unit, cpu_limit, t0))
             if c.keys is not None:
                 walks = _walk_books(hs, lib("books"), c.keys)
         finally:
-            _lib.pfa_perm_deadline(0.0)
+            deadline(0.0)
         if x is None and first[0] == np.inf:   # the budget spent in the first walk's start
             e, x = c.best(hs[0])
         if x is not None:
-            x = np.ascontiguousarray(x, dtype=np.int32)
+            x = c.state(x)
             if not c.valid(x):
                 raise RuntimeError("the best state is not one of the pricer's")
             c.check(x, e)   # with the walks still held (a check may decode on one)
@@ -386,8 +429,9 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
         for g in hs:
             c.free(g)
     if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), **({} if walks is None else dict(walks=walks)))
-    return None if x is None else x.astype(np.int64)
+        books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"),
+                     **({} if walks is None else dict(walks=walks)))
+    return x if x is None or isinstance(x, tuple) else x.astype(np.int64)
 
 
 _WALK_UNTIL = [0.0]   # the process CPU at which the spin and categorical walks' slices stop (_walks_until); 0: never

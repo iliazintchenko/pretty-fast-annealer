@@ -976,4 +976,19 @@ for k in (dict(subset=11, cost=ps), dict(subset=12, cost=W), dict(subset=12, cos
         pass
 check("subset form", {"mcs()'s map": (sf == mc_f).all() and ps.result == 12 - mc_n,
                       f"invalid calls refused (accepted: {bad})": not bad}, "a 12 x 15 common induced subgraph")
+
+# the assign form: binpack()'s walk through run(assign=) on its pricer (no LP), validation
+sz = rng.integers(1, 60, 40).astype(np.int32)
+bp = anneal._BinAssign(40, np.ascontiguousarray(sz), 100, float(anneal._bin_bound(sz, 100)), None, None)
+ab = pfa.run(assign=40, cost=bp, num_steps=500_000, seed=2)
+loads = np.bincount(ab, weights=sz)
+bad = []
+for k in (dict(assign=39, cost=bp), dict(assign=40, cost=ps), dict(assign=40, cost=bp, start=ab)):
+    try:
+        pfa.run(num_steps=5, **k)
+        bad.append(sorted(k))
+    except ValueError:
+        pass
+check("assign form", {"a packing within the capacity": loads.max() <= 100 and bp.result == len(loads),
+                      f"invalid calls refused (accepted: {bad})": not bad}, "40 items in bins of 100")
 print("ok: every test passed")

@@ -15,6 +15,39 @@ def _tt_fold(pre):   # their fold with the run's best (its walk's slice before t
     return fold
 
 
+class _TtAssign(_Assign):
+    """timetable()'s and exams()'s pricer (run()'s assign form): timetabling.c's annealing walk (pfa_tt_*, pfa_ex_*)
+    over a (period, room) per entry, its fold with the run's best; the first state lane 0's first walk's (its work
+    counted), a complete one at the target ends the run; the best checked by the class's own count (pfa_<pre>_check)
+    and, for exams, its coincidences (co: pairs in one period)."""
+    keys = ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy")
+    settle = True
+
+    def __init__(self, pre, unit, n, data, params, unplaced, co=None):   # unplaced: the walks' price of an entry left out
+        self.pre, self.unit, self.n, self.data, self.params, self.unplaced, self.co = pre, unit, n, data, params, unplaced, co
+        self.best, self.fold = _tt_best(pre, n), _tt_fold(pre)
+
+    def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the annealing and the fold
+        t0, t1, tr, kempe, cycle = self.params
+        horizon = min(int(num_steps), int(cpu_limit * self.unit)) if cpu_limit > 0 else int(num_steps)
+        return getattr(_lib, f"pfa_{self.pre}_new")(*self.data, seed, t0, t1, tr, kempe, max(1, int(cycle * horizon)))
+
+    def first(self, hs):
+        e, x = self.best(hs[0])
+        return float(e), x, int(getattr(_lib, f"pfa_{self.pre}_work")(hs[0]))
+
+    def check(self, x, e):
+        bp, br = x
+        if e >= self.unplaced:
+            raise RuntimeError("no complete timetable found: " + (f"{int(e) // self.unplaced} lectures unplaced" if self.co is None
+                                                                  else f"exams {np.flatnonzero(bp < 0).tolist()} unplaced"))
+        pen = int(getattr(_lib, f"pfa_{self.pre}_check")(*self.data, bp, br))
+        co = self.co
+        if pen != int(e) or (co is not None and len(co) and (bp[co[:, 0]] != bp[co[:, 1]]).any()):
+            raise RuntimeError(f"the best timetable checks as {pen}, the search's best {e}")
+        self.result = pen
+
+
 TT_T0 = 4.0             # the first annealing cycle's temperature at its start and end (units of the soft penalty)
 TT_T1 = 0.2
 TT_TR = 1.0             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
@@ -48,7 +81,6 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     lecture, the lectures course by course; the penalty recomputed. books, a dict when given, gets "spent", "log" ((work,
     penalty) at each fall), "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
     D, H = int(days), int(periods_per_day)
     cap = np.ascontiguousarray(capacities, dtype=np.int32)
     t_in = np.asarray(teachers)
@@ -76,36 +108,10 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     L = int(nl.sum())
     data = (C, R, D, H, len(qs), tid, nl, mwd, st, cap, q_off, q_c, avail)
     goal = 0 if target is None else int(target)
-    horizon = min(int(num_steps), int(cpu_limit * TT_UNIT)) if cpu_limit > 0 else int(num_steps)
-    hs, owns = [], []
-
-    def lane(k):   # a walk of seed + k * 2^32: the annealing and the fold
-        h = _lib.pfa_tt_new(*data, int(seed) + (int(k) << 32), TT_T0, TT_T1, TT_TR, TT_KEMPE, max(1, int(TT_CYCLE * horizon)))
-        return _lane("tt", hs, owns, h, _tt_best("tt", L), _tt_fold("tt"))
-
-    log = {}
-    _lib.pfa_tc_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # a walk's greedy start and ejections stop there
-    try:
-        h0 = lane(0)
-        e, x = _tt_best("tt", L)(hs[0])
-        e = float(e)
-        if e > goal:
-            e, x = _drive((e, x, int(_lib.pfa_tt_work(hs[0]))), h0, int(num_steps), None, target=float(goal), books=log,
-                          lanes=lane, **_clock(TT_UNIT, cpu_limit, t0))
-        walks = _walk_books(hs, _lib.pfa_tt_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
-    finally:
-        _lib.pfa_tc_deadline(0.0)
-        for g in hs:
-            _lib.pfa_tt_free(g)
-    bp, br = x
-    if e >= 100000:
-        raise RuntimeError(f"no complete timetable found: {int(e) // 100000} lectures unplaced")
-    pen = int(_lib.pfa_tt_check(*data, bp, br))
-    if pen != int(e):
-        raise RuntimeError(f"the best timetable checks as {pen}, the search's best {e}")
-    if books is not None:
-        books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
-    return pen, bp.astype(np.int64), br.astype(np.int64)
+    c = _TtAssign("tt", TT_UNIT, L, data, (TT_T0, TT_T1, TT_TR, TT_KEMPE, TT_CYCLE), 100000)
+    c.clock, c.deadline = "tc", True   # a walk's greedy start and ejections stop at the CPU limit
+    bp, br = _run(assign=L, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=float(goal), books=books)
+    return c.result, bp.astype(np.int64), br.astype(np.int64)
 
 
 CS_T0 = 0.5             # the first annealing cycle's temperature at its start and end (units of the four weights' sum)
@@ -431,7 +437,6 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     ends once the penalty reaches it. Returns (penalty, period, room) per exam, the penalty recomputed. books, a dict
     when given, gets "spent", "log", "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
     """
-    t0 = time.process_time()
     E = len(students)
     dur = np.ascontiguousarray(durations, dtype=np.int32)
     pday = np.ascontiguousarray(period_days, dtype=np.int32)
@@ -503,36 +508,10 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     data = (E, P, R, ND, G, size, dur, dcl, pday, pdur, ppen, cap, rpen, adj_off, adj, adjw, hc_off, hc_oth, hc_typ,
             g_of, g_off, g_mem, excl, large, w)
     goal = 0 if target is None else int(target)
-    horizon = min(int(num_steps), int(cpu_limit * EX_UNIT)) if cpu_limit > 0 else int(num_steps)
-    hs, owns = [], []
-
     _lib.pfa_ex_weigh(int(EX_WEIGH))
-
-    def lane(k):   # a walk of seed + k * 2^32: the annealing and the fold
-        h = _lib.pfa_ex_new(*data, int(seed) + (int(k) << 32), EX_T0, EX_T1, EX_TR, EX_KEMPE, max(1, int(EX_CYCLE * horizon)))
-        return _lane("ex", hs, owns, h, _tt_best("ex", E), _tt_fold("ex"))
-
-    log = {}
-    try:
-        h0 = lane(0)
-        e, x = _tt_best("ex", E)(hs[0])
-        e = float(e)
-        if e > goal:
-            e, x = _drive((e, x, int(_lib.pfa_ex_work(hs[0]))), h0, int(num_steps), None, target=float(goal), books=log,
-                          lanes=lane, **_clock(EX_UNIT, cpu_limit, t0))
-        walks = _walk_books(hs, _lib.pfa_ex_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
-    finally:
-        for g in hs:
-            _lib.pfa_ex_free(g)
-    bp, br = x
-    if e >= 1000000:
-        raise RuntimeError(f"no complete timetable found: exams {np.flatnonzero(bp < 0).tolist()} unplaced")
-    pen = int(_lib.pfa_ex_check(*data, bp, br))
-    if pen != int(e) or (len(co) and (bp[co[:, 0]] != bp[co[:, 1]]).any()):
-        raise RuntimeError(f"the best timetable checks as {pen}, the search's best {e}")
-    if books is not None:
-        books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
-    return pen, bp.astype(np.int64), br.astype(np.int64)
+    c = _TtAssign("ex", EX_UNIT, E, data, (EX_T0, EX_T1, EX_TR, EX_KEMPE, EX_CYCLE), 1000000, co)
+    bp, br = _run(assign=E, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=float(goal), books=books)
+    return c.result, bp.astype(np.int64), br.astype(np.int64)
 
 
 RO_T0 = 1.0             # the first annealing cycle's temperature at its start and end, in units of the mean rise of a sample

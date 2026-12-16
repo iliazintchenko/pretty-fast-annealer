@@ -518,7 +518,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     "spent", "log" ((work, bins) at each fall), "lanes" and "walks" (iterations, drops, folds, kept folds, work, bins
     and overflow now per walk).
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     w = np.asarray(sizes)
     C = int(capacity)
     if w.ndim != 1 or w.size < 1 or w.dtype.kind not in "iu":
@@ -530,18 +530,6 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     wf = np.ascontiguousarray(w, dtype=np.int32)
     bound = _bin_bound(wf, C)
     goal = float(bound if target is None else int(target))
-    hs, owns = [], []
-
-    def best(h):
-        bx = np.empty(n, dtype=np.int32); return _lib.pfa_bin_best(h, bx), bx
-
-    def fold(h, e, x, left):   # the fold with the run's best, then the tabu search for the rest of the slice
-        w0 = _lib.pfa_bin_work(h)
-        if x is not None:
-            _lib.pfa_bin_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(e), left)
-        r = left - (_lib.pfa_bin_work(h) - w0)
-        if r > 0:
-            _lib.pfa_bin_slice(h, r)
 
     _lib.pfa_bin_weigh(int(BIN_WEIGH), int(BIN_RISE))
     sz, inv, d = np.unique(wf.astype(np.int64), return_inverse=True, return_counts=True)
@@ -572,45 +560,66 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         pi = node.prices(until)
         cover = None if pi is None else _bin_cover(sz, d, C, pi, int(goal), until)
         if cover is not None: dive = pack(cover)[1]
-    tree = node is not None
-    tree_own = [np.inf]
-
-    def lane(k):   # the walk; ahead of lane 0's the tree over the dives (_lp_tree), an idle move in the others
-        mv = walk(k)
-        if not tree: return mv
-        if k: return [_idle(mv[0])] + mv
-        return [_tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, tree_own,
-                           draw=np.random.default_rng(int(seed)), end=_end(cpu_limit, t0))] + mv
-
-    def walk(k):   # a walk of seed + k * 2^32: the tabu search and the fold
-        h = _lib.pfa_bin_new(n, wf, C, int(seed) + (int(k) << 32), BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0), int(goal), BIN_PACK)
-        return _lane("bin", hs, owns, h, best, fold)
-
-    log = {}
-    try:
-        h0 = lane(0)
-        if tree:   # the tree's slices run long: a short walk first
-            _lib.pfa_bin_slice(hs[0], int(BIN_UNIT * BIN_WALK_FIRST))
-        b0, x = best(hs[0])
-        e = float(b0)
-        if dive is not None and dive.max() + 1 < e: e, x = float(dive.max() + 1), dive.astype(np.int32)   # the LP's dive
-        if e > goal:
-            e, x = _drive((e, x, int(_lib.pfa_bin_work(hs[0]))), h0, int(num_steps), None, target=goal, books=log,
-                          lanes=lane, **_clock(BIN_UNIT, cpu_limit, t0))
-        walks = _walk_books(hs, _lib.pfa_bin_books, ("iterations", "drops", "folds", "fold_kept", "work", "bins", "overflow"))
-    finally:
-        for g in hs:
-            _lib.pfa_bin_free(g)
-    x = np.ascontiguousarray(x, dtype=np.int32)
-    _, x = np.unique(x, return_inverse=True)   # bins numbered 0 .. bins - 1
-    x = np.ascontiguousarray(x, dtype=np.int32)
-    k = int(_lib.pfa_bin_check(n, wf, C, x))
-    if k != int(e):
-        raise RuntimeError(f"the best packing checks as {k} bins, the search's best {e}")
+    tree = None if node is None else (lambda: _tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, [np.inf],
+                                                         draw=np.random.default_rng(int(seed)), end=_end(cpu_limit, t0)))
+    c = _BinAssign(n, wf, C, goal, dive, tree)
+    x = _run(assign=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=books)
     if books is not None:
-        books.update(bound=bound, lp=lp, dive=None if dive is None else int(dive.max() + 1),
-                     spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
-    return k, x.astype(np.int64)
+        books.update(bound=bound, lp=lp, dive=None if dive is None else int(dive.max() + 1))
+    return c.result, x.astype(np.int64)
+
+
+class _BinAssign(_Assign):
+    """binpack()'s pricer (run()'s assign form): binpack.c's tabu walk on K bins (a bin per item), its fold with the
+    run's best then its search; with the LP's tree (tree: the move's maker) the tree ahead of lane 0's moves and an
+    idle move ahead of the others', lane 0's walk first given a short slice; the first state the better of lane 0's
+    first walk and the LP's dive, one at the goal ending the run; the best's bins renumbered and counted (pfa_bin_check)."""
+    pre, settle = "bin", True
+    keys = ("iterations", "drops", "folds", "fold_kept", "work", "bins", "overflow")
+
+    def __init__(self, n, wf, C, goal, dive, tree):
+        self.n, self.wf, self.C, self.goal, self.dive, self.tree = n, wf, C, goal, dive, tree
+        self.unit = BIN_UNIT   # (BIN_UNIT is defined in a part loaded after this one)
+
+    def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the tabu search and the fold
+        return _lib.pfa_bin_new(self.n, self.wf, self.C, seed, BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0),
+                                int(self.goal), BIN_PACK)
+
+    def best(self, h):
+        bx = np.empty(self.n, dtype=np.int32); return _lib.pfa_bin_best(h, bx), bx
+
+    def fold(self, h, e, x, left):   # the fold with the run's best, then the tabu search for the rest of the slice
+        w0 = _lib.pfa_bin_work(h)
+        if x is not None:
+            _lib.pfa_bin_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(e), left)
+        r = left - (_lib.pfa_bin_work(h) - w0)
+        if r > 0:
+            _lib.pfa_bin_slice(h, r)
+
+    def moves(self, k, mv):   # the walk; ahead of lane 0's the tree over the dives (_lp_tree), an idle move in the others
+        if self.tree is None:
+            return mv
+        return [_idle(mv[0])] + mv if k else [self.tree()] + mv
+
+    def first(self, hs):
+        if self.tree is not None:   # the tree's slices run long: a short walk first
+            _lib.pfa_bin_slice(hs[0], int(BIN_UNIT * BIN_WALK_FIRST))
+        b0, x = self.best(hs[0])
+        e = float(b0)
+        if self.dive is not None and self.dive.max() + 1 < e:   # the LP's dive
+            e, x = float(self.dive.max() + 1), self.dive.astype(np.int32)
+        return e, x, int(_lib.pfa_bin_work(hs[0]))
+
+    def state(self, x):   # bins numbered 0 .. bins - 1
+        _, x = np.unique(np.ascontiguousarray(x, dtype=np.int32), return_inverse=True)
+        return np.ascontiguousarray(x, dtype=np.int32)
+
+    def check(self, x, e):
+        k = int(_lib.pfa_bin_check(self.n, self.wf, self.C, x))
+        if k != int(e):
+            raise RuntimeError(f"the best packing checks as {k} bins, the search's best {e}")
+        self.result = k
+
 
 
 CUT_ITEMS = 5000         # cutstock(): demands summing to at most this many items run binpack()'s walks on the items
