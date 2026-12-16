@@ -5,7 +5,9 @@
 // taken out of the first and put back one by one at their best positions). A class gives three functions: the best
 // position of an item in a partial sequence, the cost of a partial sequence without one of its items, and the cost of
 // a partial sequence; each adds its own work. Costs are minimised. Items from mov on are fixed: never taken out, kept in
-// their order (separators of a sequence cut into parts). A class may give a second neighbourhood, tried when an insertion
+// their order (separators of a sequence cut into parts). A class whose move prices a partial sequence may have the kick
+// descend the partial sequence before its items go back (local search on partial solutions, Dubois-Lacoste, Pagnozzi
+// and Stuetzle). A class may give a second neighbourhood, tried when an insertion
 // pass gains nothing; the descent goes on while either gains. A class may give the change of a move confined to each block
 // of positions i .. j; perm_dyna then combines block moves on disjoint blocks by a dynamic programme over positions
 // (dynasearch), a compound move for any permutation class, exact where the class's block changes add. A class with a move
@@ -37,6 +39,9 @@ typedef long (*perm_cost_fn)(Perm *P, const int *seq, int k);
 typedef long (*perm_move_fn)(Perm *P, const int *seq, int at, int *to);
 // optional, in the descent: a second neighbourhood on a whole sequence of cost *c, applied in place; returns whether it gained
 typedef int (*perm_more_fn)(Perm *P, int *seq, long *c);
+// optional, with don't-look bits: perm_move_fn on the partial sequence seq[0 .. k); given, the kick descends its partial
+// sequence before the items go back
+typedef long (*perm_kmove_fn)(Perm *P, const int *seq, int k, int at, int *to);
 // optional, in the kick: the position of the next item taken out of seq[0 .. k) (a movable one)
 typedef int (*perm_pick_fn)(Perm *P, const int *seq, int k);
 // optional, in the swap kick: the change of cost exchanging seq[i] and seq[j] (i < j) of a whole sequence
@@ -57,6 +62,7 @@ struct Perm {
     perm_pick_fn pick;
     perm_blocks_fn blocks;
     perm_swap_fn swap;
+    perm_kmove_fn kmove;
     int additive;            // the changes of moves on disjoint blocks add (perm_dyna); parts cross (perm_px)
     int more_first;          // 1: the descent runs the second neighbourhood to its end before each insertion pass
     long *bd, *F;            // perm_dyna's block changes and programme (allocated on first use)
@@ -226,10 +232,42 @@ static void perm_build(Perm *P, int *seq, int k, const int *add, int r, long *c)
     }
 }
 
-// the don't-look bits of the items at positions lo - dl_reach .. hi + dl_reach of seq cleared
-static void perm_look(Perm *P, const int *seq, int lo, int hi) {
-    lo = lo > P->dl_reach ? lo - P->dl_reach : 0; hi = hi + P->dl_reach < P->n - 1 ? hi + P->dl_reach : P->n - 1;
+// the don't-look bits of the items at positions lo - dl_reach .. hi + dl_reach of seq[0 .. k) cleared
+static void perm_lookk(Perm *P, const int *seq, int k, int lo, int hi) {
+    lo = lo > P->dl_reach ? lo - P->dl_reach : 0; hi = hi + P->dl_reach < k - 1 ? hi + P->dl_reach : k - 1;
     for (int t = lo; t <= hi; t++) P->dl[seq[t]] = 0;
+}
+
+// perm_lookk on a whole sequence
+static void perm_look(Perm *P, const int *seq, int lo, int hi) { perm_lookk(P, seq, P->n, lo, hi); }
+
+// the descent of the partial sequence seq[0 .. k) (cost *c) by the class's kmove with don't-look bits, every item looked
+// at first: passes in a random order of its items until one gains nothing, the deadline passes or a step is refused at
+// the walk's end
+static void perm_kdescend(Perm *P, int *seq, int k, long *c) {
+    int *ord = P->ord;
+    memset(P->dl, 0, P->n);
+    for (int gain = 1; gain;) {
+        gain = 0;
+        memcpy(ord, seq, sizeof(int) * k);
+        rng_shuffle(&P->rng, ord, k);
+        for (int i = 0; i < k; i++) {
+            int x = ord[i], at = 0, to;
+            if (perm_late(P)) return;
+            if (P->dl[x] || x >= P->mov) continue;
+            while (seq[at] != x) at++;
+            long dl = P->kmove(P, seq, k, at, &to);
+            if (P->capped) return;
+            if (dl < 0) {
+                if (to > at) memmove(seq + at, seq + at + 1, sizeof(int) * (to - at));
+                else memmove(seq + to + 1, seq + to, sizeof(int) * (at - to));
+                seq[to] = x; *c += dl; gain = 1;
+                perm_lookk(P, seq, k, at < to ? at : to, at < to ? to : at);
+            } else {
+                P->dl[x] = 1;
+            }
+        }
+    }
 }
 
 // the insertion descent on seq (n items) of cost *c: passes in a random order of items until one gains nothing, the
@@ -307,8 +345,8 @@ static void perm_start(Perm *P, const int *order, int keep) {
     memcpy(P->best, P->cur, sizeof(int) * P->n);
 }
 
-// kicks (d items out at random, put back one by one at their best positions), each followed by the descent and the
-// acceptance, until `left` more counted work, the deadline, or a step refused at the walk's end (a kick cut before its
+// kicks (d items out at random, with kmove the partial sequence descended, put back one by one at their best positions),
+// each followed by the descent and the acceptance, until `left` more counted work, the deadline, or a step refused at the walk's end (a kick cut before its
 // descent is dropped; one cut in its descent is accepted as it stands); returns the best cost
 static long perm_slice(Perm *P, long left) {
     int n = P->n;
@@ -348,6 +386,10 @@ static long perm_slice(Perm *P, long left) {
             P->rem[r] = P->tmp[at];
             memmove(P->tmp + at, P->tmp + at + 1, sizeof(int) * (k - 1 - at));
             k--;
+        }
+        if (P->kmove) {
+            perm_kdescend(P, P->tmp, k, &s);
+            if (P->capped) return P->bc;
         }
         perm_build(P, P->tmp, k, P->rem, P->d, &s);
         if (P->capped) return P->bc;

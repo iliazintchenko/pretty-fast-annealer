@@ -879,7 +879,8 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
 - `pfa.flowshop(p, *, num_steps, seed, cpu_limit, target, books)`: the makespan and job order of a permutation flow
   shop, `p` n × m processing times. Insertion with Taillard's acceleration is the move (don't-look bits; of equal
   makespans the position least critical to the job, by the sum of the paths through it) and iterated greedy's
-  destruction and construction the kick (an import); lanes and the fold of two orders run in the loop.
+  destruction and construction the kick (an import): one job out, the rest descended by the same move before it goes
+  back (IGirms's local search on the partial solution, an import); lanes and the fold of two orders run in the loop.
 - `pfa.bfsp(p, *, num_steps, seed, cpu_limit, target, books)`: the blocking flow shop's makespan and job order (no
   buffers: a job holds its machine until the next one is free): `flowshop()`'s driver with departure-time tables,
   every insertion position priced exactly, the descent with don't-look bits; above 200 jobs it starts from PF_NEH

@@ -1,6 +1,7 @@
 // The permutation flow shop, makespan: Taillard's acceleration (every insertion position of one job in O(k m)) as the
 // best position of perm.c's insertion kernel (its descent, destruction-construction kick with acceptance at a constant
-// temperature as in Ruiz and Stuetzle's iterated greedy, and fold of two permutations), and NEH's construction.
+// temperature as in Ruiz and Stuetzle's iterated greedy, optionally with the partial sequence descended, and fold of two
+// permutations), and NEH's construction.
 // Blocking (no buffers: a job leaves a machine only when the next one is free) on the same kernel: heads are departure
 // times, D_i = max(D_(i-1) + p_i, a_(i+1)) from the machines' free times a (D_(-1) = a_0); the schedule is max-plus linear
 // in a, so the tails are the longest paths from each machine's free time to the end and an insertion's makespan is
@@ -20,7 +21,8 @@ typedef struct {
     int *w;                  // with sum: a whole sequence less the job moved
     long tot;                // with sum: the flowtime of ts
     int *e, *q, *d;          // heads (row 0 zeros) and tails (row k zeros) of a partial sequence, (n + 1) m each; scratch
-    int *E, *Q, *ts;         // the descent's moves: heads and tails of the whole sequence ts, (n + 1) m each
+    int *E, *Q, *ts;         // the descent's moves: heads and tails of the sequence ts, (n + 1) m each
+    int tk;                  // ts's length (n but in the kick's partial descent; -1: none yet)
     int swap;                // with sum: the exchange descent's pairs at most this many positions apart (0: none)
     long *S;                 // with sum and swap: S[t] the flowtime of ts's first t jobs
     int *pt, *ps;            // without sum: the pricing's running times and makespans, one per position
@@ -307,16 +309,16 @@ static long flow_tmove(Perm *P, const int *seq, int at, int *to) {
     return bs < F->tot ? bs - F->tot : 0;
 }
 
-// the descent's move with don't-look bits: seq[at] to its best position in the whole sequence (ties as flow_scan's),
-// the change in makespan.
-// The whole sequence's heads and tails are kept while it is unchanged: without seq[at] the heads before it and the tails
-// after it are the same, so only the heads after and the tails before are recomputed: 2 n - 1 rows a move, not 3 n
-static long flow_move(Perm *P, const int *seq, int at, int *to) {
+// the descent's move with don't-look bits: seq[at] to its best position in seq[0 .. n) (a partial sequence in the
+// kick, n below P->n; ties as flow_scan's), the change in makespan.
+// The sequence's heads and tails are kept while it is unchanged: without seq[at] the heads before it and the tails after
+// it are the same, so only the heads after and the tails before are recomputed: 2 n - 1 rows a move, not 3 n
+static long flow_kmove(Perm *P, const int *seq, int n, int at, int *to) {
     Flow *F = (Flow *)P;
-    int n = P->n, m = F->m, b = F->blocking, x = seq[at], *E = F->E, *Q = F->Q, *e = F->e, *q = F->q, *s = F->ps;
-    long N = n + 1;
+    int m = F->m, b = F->blocking, x = seq[at], *E = F->E, *Q = F->Q, *e = F->e, *q = F->q, *s = F->ps;
+    long N = P->n + 1;
     const int *p = F->p;
-    int stale = memcmp(F->ts, seq, sizeof(int) * n) != 0;
+    int stale = F->tk != n || memcmp(F->ts, seq, sizeof(int) * n) != 0;
     if (!perm_fits(P, ((stale ? 2L * n : 0) + 2L * n - 1) * m)) return 0;
     if (stale) {
         for (int i = 0; i < m; i++) E[i * N] = 0;
@@ -324,6 +326,7 @@ static long flow_move(Perm *P, const int *seq, int at, int *to) {
         for (int i = 0; i < m; i++) Q[i * N + n] = 0;
         for (int j = n - 1; j >= 0; j--) flow_tail_t(m, b, p + (long)seq[j] * m, Q + j + 1, Q + j, N);
         memcpy(F->ts, seq, sizeof(int) * n);
+        F->tk = n;
         P->work += 2L * n * m;
     }
     // without seq[at]: head column j is E's for j <= at, else e's; tail column j is Q's column j + 1 for j >= at, else q's
@@ -338,6 +341,9 @@ static long flow_move(Perm *P, const int *seq, int at, int *to) {
     *to = flow_pick(F, px, s, n - 1, E, q, e, Q, at, N, &bs);
     return bs < s[at] ? bs - s[at] : 0;
 }
+
+// flow_kmove on the whole sequence
+static long flow_move(Perm *P, const int *seq, int at, int *to) { return flow_kmove(P, seq, P->n, at, to); }
 
 // the best position recomputes the makespan: a partial sequence's cost is not kept
 static long flow_out(Perm *P, const int *seq, int k, int at, long base) { (void)P; (void)seq; (void)k; (void)at; return base; }
@@ -376,9 +382,10 @@ static void flow_pf(Flow *F, int n, const long *tj, int *out, int *a, int *c, in
 // position; under blocking PF_NEH (IG_RIS's start) above 200 jobs, or where the totals' standard deviation is below a
 // tenth of their mean (the total-time order separates the jobs little): the profile-fitting order, its jobs after the
 // first (above 200 jobs its last 19) put back one by one at their best positions; then the descent. reach > 0: the descent by moves with don't-look bits, a
-// move clearing the bits within reach positions of its ends. With sum, swap > 0: the exchange descent (flow_tswap)
+// move clearing the bits within reach positions of its ends; with part, the kick's partial sequence descended by the
+// same move. With sum, swap > 0: the exchange descent (flow_tswap)
 void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, int blocking, int reach, int sum,
-                   int swap) {
+                   int swap, int part) {
     Flow *F = calloc(1, sizeof(Flow));
     Perm *P = &F->P;
     perm_init(P, n, d, seed);
@@ -392,6 +399,8 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
         F->w = sum ? malloc(sizeof(int) * n) : NULL;
         F->E = malloc(sizeof(int) * (n + 1) * m); F->Q = malloc(sizeof(int) * (n + 1) * m); F->ts = malloc(sizeof(int) * n);
         for (int j = 0; j < n; j++) F->ts[j] = -1;
+        F->tk = -1;
+        if (part && reach > 0 && !sum) P->kmove = flow_kmove;
     }
     if (sum && swap > 0) { F->swap = swap; F->S = malloc(sizeof(long) * (n + 1)); P->more = flow_tswap; }
     long tot = 0;

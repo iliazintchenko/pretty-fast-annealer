@@ -751,7 +751,7 @@ class _Project:
         return start[self.lab[self.o:len(self.lab) - int(self.sink)]].astype(np.int64)
 
 
-FLOW_D = 4              # jobs taken out by the destruction-construction kick (Ruiz and Stuetzle's d)
+FLOW_D = 1              # jobs taken out by the destruction-construction kick (Ruiz and Stuetzle's d)
 FLOW_TP = 0.4           # the acceptance's temperature: FLOW_TP x the mean processing time / 10 (their T)
 FLOW_REACH = 10         # the descent with don't-look bits, a move clearing them within this many positions; 0 none
 FLOW_UNIT = 2e7         # counted work (cells of Taillard's tables) in the loop's nominal second, about 20 ms
@@ -775,11 +775,13 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
     FLOW_REACH positions; after a kick it looks first near the jobs put back). Of positions with equal makespans the one
     with the least sum over machines of the longest paths through the job is taken (where it is least critical) in the
     descent, the kick and NEH. The kick is iterated greedy's destruction and construction (Ruiz and Stuetzle 2007):
-    FLOW_D jobs out at random, put back one by one at their best positions, then the descent, accepted at the constant
-    temperature FLOW_TP. A walk starts from NEH and its descent. Each lane also holds the fold of its current
-    permutation with the run's best: the jobs whose predecessor differs between the two come out and go back one by one
-    at their best positions, then the descent and the same acceptance. Fresh walks (own seeds) open
-    as lanes of the loop when the newest has gone as long without a fall as it took to reach its last one.
+    FLOW_D jobs out at random; the partial sequence descended by the same move, every job looked at
+    (IGirms's local search on the partial solution, Pagnozzi and Stuetzle 2019); the jobs put back one by one at their
+    best positions, then the descent, accepted at the constant temperature FLOW_TP. A walk starts from NEH and its
+    descent. Each lane also holds the fold of its current permutation with the run's best: the jobs whose predecessor
+    differs between the two come out and go back one by one at their best positions, then the descent and the same
+    acceptance. Fresh walks (own seeds) open as lanes of the loop when the newest has gone as long without a fall as it
+    took to reach its last one.
     num_steps is the budget in counted work (cells of Taillard's tables) over all lanes; cpu_limit > 0 also ends the run
     after that many seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the slice
     in which the best reaches it. Returns (makespan, order): order the jobs in sequence, its makespan recomputed.
@@ -893,7 +895,8 @@ class _FlowOrder(_Order):
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move, and for flowshop() and flowtime() the fold move
         cf = ((BFSP_D, BFSP_TP, 1, BFSP_REACH) if self.blocking else (FT_D, FT_TP, 0, FT_REACH) if self.sum_ else
               (FLOW_D, FLOW_TP, 0, FLOW_REACH))
-        return _lib.pfa_flow_new(self.n, self.m, self.pf, seed, *cf, self.sum_, FT_SWAP if self.sum_ else 0)
+        return _lib.pfa_flow_new(self.n, self.m, self.pf, seed, *cf, self.sum_, FT_SWAP if self.sum_ else 0,
+                                 int(not (self.blocking or self.sum_)))   # the partial descent on the plain makespan form
 
     def cost(self, order):
         return int((_lib.pfa_flow_flowtime if self.sum_ else _lib.pfa_flow_makespan)(
