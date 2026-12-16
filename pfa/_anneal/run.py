@@ -101,11 +101,11 @@ def run(
     pricer's work, target (a cost) ends the run once reached, books as with order. Returns the best state, None
     where the loop holds none (a first state without one, never bettered).
 
-    With assign, the state is an assignment of assign entries (a value each, or a tuple of arrays: a period and a room
-    each), and cost is a class's pricer (_Assign: timetable(), exams() and binpack() build theirs): its walk (the
-    annealing of timetabling.c, binpack.c's tabu search), its fold, extra moves per lane (binpack()'s LP tree), its
-    first state (lane 0's first walk's, or the LP's dive); a first state at the target ends the run before the loop.
-    num_steps counts the pricer's work; books as with order; returns the best assignment.
+    With assign, the state is an assignment of assign entries (a value each, or a tuple of arrays: a period and a
+    room each), and cost is a class's pricer (_Assign: timetable(), exams(), binpack() and cflp() build theirs): its
+    walk (the annealing of timetabling.c, binpack.c's tabu search), its fold, extra moves per lane (binpack()'s LP
+    tree), its first state (lane 0's first walk's, or the LP's dive); a first state at the target ends the run
+    before the loop. num_steps counts the pricer's work; books as with order; returns the best assignment.
 
     Parameters:
         couplings (np.ndarray or scipy.sparse matrix): couplings[i, j] is the coupling between spins i and j.
@@ -400,7 +400,7 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
 
     def lane(k):
         h = c.new(k, int(seed) + (int(k) << 32), num_steps, cpu_limit)
-        h = h if isinstance(h, tuple) else (h,)
+        h = () if h is None else h if isinstance(h, tuple) else (h,)   # None: a lane of the pricer's moves alone
         if k == 0 and start is not None:
             c.load(h[0], start, first[0])
         return c.moves(k, [m for g in h for m in _lane(c.pre, hs, owns, g, c.best,

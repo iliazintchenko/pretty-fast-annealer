@@ -756,7 +756,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     capacities, every demand met, the cost recomputed. books, a dict when given, gets "spent", "log", "lanes" and "lp"
     (the bound, the start's cost, the facilities kept).
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     f, s, d, c = (np.asarray(v) for v in (open_costs, capacities, demands, costs))
     if f.ndim != 1 or s.shape != f.shape or d.ndim != 1 or c.shape != (len(f), len(d)) or len(f) < 1 or len(d) < 1:
         raise ValueError("open_costs, capacities: n values; demands: m values; costs: n x m")
@@ -782,7 +782,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         start = (start[0], np.ascontiguousarray(inv[start[1]], dtype=np.int32) if ss else np.ascontiguousarray(start[1][keep]))
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
-    hs, owns, elite, hms, gone, held = [], [], [], [], [], []
+    hs, owns, elite, hms, gone, held, h0 = [], [], [], [], [], [], []   # hs, owns: the special lanes' walks
     pre = "pfa_cflp_" if ss else "pfa_cflms_"
     L = lambda nm: getattr(_lib, pre + nm)
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c, ss)
@@ -822,7 +822,9 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         if k == 0 and not ss:
             _lib.pfa_cflms_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, 1)
         L("capon")(h, 1)
-        return _lane(pre[4:-1], hs, owns, h, state)
+        if k == 0:
+            h0.append(h)
+        return h
 
     def kicker():
         h, i = opened(3)
@@ -948,28 +950,31 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         special = {k + 1: g for k, g in enumerate(moves)}
     else:
         special = {1: kicker, 2: diver}
-    lane = _lanes_with(special, walk)
+    got = {}
 
-    bk = {}
-    try:
-        first = lane(0)
-        e, x = start if target is not None and start[0] <= target else \
-            _drive((float(start[0]), start[1], 0), first, num_steps, None, target=target, books=bk, lanes=lane,
-                   **_clock(CFLP_UNIT * n * m, cpu_limit, t0))
-        if x is None:
-            raise RuntimeError("no feasible state found within the budget")
-        if not ss:   # the best's flows as a walk kept them, else solved (outside the loop: the run's end not read)
+    def held_flows(x, e):   # the best's flows as a walk kept them, else solved (outside the loop: the run's end not read)
+        if not ss:
             flows, o = np.zeros(n * m, dtype=np.int64), np.zeros(n, dtype=np.uint8)
-            _lib.pfa_cflms_capon(hs[0], 0)
+            _lib.pfa_cflms_capon(h0[0], 0)
             g = next((g for g in held if _lib.pfa_cflms_best(g, o.ctypes.data) == e and np.array_equal(o, x)), None)
-            cost = _lib.pfa_cflms_held(g, flows) if g is not None else _lib.pfa_cflms_flows(hs[0], np.ascontiguousarray(x, dtype=np.uint8), flows)
-    finally:
+            got["cost"] = _lib.pfa_cflms_held(g, flows) if g is not None else _lib.pfa_cflms_flows(h0[0], np.ascontiguousarray(x, dtype=np.uint8), flows)
+            got["flows"] = flows
+
+    def close():
         for g in hs:
             L("free")(g)
         for g in hms:
             _lib.pfa_cflms_free(g)
         for g in gone:
             g()
+    c_ = _CflpAssign(pre[4:-1], CFLP_UNIT * n * m, n if not ss else m, walk, special, state, held_flows, close)
+    c_.first = (float(start[0]), start[1], 0)
+    bk = {}
+    x = _run(assign=c_.n, cost=c_, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=bk)
+    if x is None:
+        raise RuntimeError("no feasible state found within the budget")
+    e = c_.result
+    flows, cost = got.get("flows"), got.get("cost")
     out = dict(spent=bk.get("spent", 0), log=bk.get("log", []), lanes=bk.get("lanes"), lp=(lb, float(start[0]), n))
     if books is not None:
         books.update(out)
@@ -990,3 +995,29 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     if abs(cost2 - e) > 1e-6 * max(1.0, abs(e)) or abs(cost - e) > 1e-6 * max(1.0, abs(e)):
         raise RuntimeError(f"the flows cost {cost2}, the search's best {e}")
     return float(e), op, X
+
+
+class _CflpAssign(_Assign):
+    """cflp()'s pricer (run()'s assign form): cflp.c's single-source walks or cflms' multi-source ones (pre) in the plain
+    lanes (walk(j): the j-th plain lane's walk), the special lanes (special[k]() their moves: the kick, the fold over
+    the elite, the dives, the relaxation's open sets) holding no walk; best by state(h); a first state at the target
+    ends the run (settle); flows(x, e) before the walks are freed (the multi-source best's flows); close() frees the
+    special lanes' walks and the other native state. result: the search's best cost."""
+    settle, fallback, keys = True, False, None
+
+    def __init__(self, pre, unit, n, walk, special, state, flows, close):
+        self.pre, self.unit, self.n, self.walk, self.special = pre, unit, n, walk, special
+        self.best, self.flows, self.close = state, flows, close
+
+    def new(self, k, seed, num_steps, cpu_limit):   # the plain lanes' walks, numbered past the special lanes
+        if k in self.special:
+            return None
+        return self.walk(k - sum(j < k for j in self.special))
+
+    def moves(self, k, mv):
+        return self.special[k]() if k in self.special else mv
+
+    def check(self, x, e):
+        self.flows(x, e)
+        self.result = e
+

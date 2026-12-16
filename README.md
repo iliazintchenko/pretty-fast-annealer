@@ -284,7 +284,7 @@ move the class demands, usually the one its best solver uses (the measurements l
 | facility location | flip and swap tabu search | the conditional Markov chain search |
 | p-median | swap tabu search | Resende and Werneck's hybrid heuristic |
 
-Forty-four of the 89 classes run on `run()` itself: max-cut and UBQP (spins), side-chain packing (`sizes`), balanced
+Forty-five of the 89 classes run on `run()` itself: max-cut and UBQP (spins), side-chain packing (`sizes`), balanced
 graph partitioning (`counts` the part sizes, `table` one minus the identity), QAP and maximum diversity (`counts`; the
 items left out and chosen, `table` one between two chosen items, distances negated), modularity and correlation
 clustering (`labels`); through `order` (a sequence on the permutation kernel, priced by the pair costs or a class's
@@ -295,10 +295,10 @@ priced by a class's routing problem) CVRP, VRPTW, pickup and delivery, multi-dep
 multi-trip, cumulative, electric, PDPTW, arc routing and team orienteering with and without windows; through `subset`
 (a native walk's 0/1 state under the loop's lanes) k-plex, k-defective clique, quasi-clique, connected dominating set,
 feedback vertex sets (undirected, directed), common induced subgraph and set partitioning; through `assign` (a native
-walk's assignment) course and exam timetabling and bin packing. Their entry points are thin calls into `run()`;
-inventory routing and location-routing route their days and depot sets through it under searches of their own. The
-other 45 have entry points of their own, built on shared machinery (the loop, its pool and folds, the exchange and
-label kernels, the route and permutation kernels) with class-specific moves.
+walk's assignment) course and exam timetabling, bin packing and capacitated facility location. Their entry points are
+thin calls into `run()`; inventory routing and location-routing route their days and depot sets through it under
+searches of their own. The other 44 have entry points of their own, built on shared machinery (the loop, its pool and
+folds, the exchange and label kernels, the route and permutation kernels) with class-specific moves.
 
 ### Spins: the step against Metropolis
 
