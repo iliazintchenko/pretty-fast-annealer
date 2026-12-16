@@ -37,13 +37,12 @@ static inline float swap_sc(double d, float p1, float p2, float g, float T) {
 #include "common.c"
 #include SWAP_PASS   // swap_chunk(): 64 pairs of one row
 
-// A workspace kept across the kernel calls of one exchange problem (pfa_ws_new, pfa_ws_free; its walks' slices, its
-// reanneals and its cold move): a call carves its scratch from it afresh (ws_take: zeroed where the call reads zeros)
+// A workspace kept across the kernel calls of one exchange problem (pfa_ws_new, pfa_ws_free; its walks' slices and
+// its reanneals): a call carves its scratch from it afresh (ws_take: zeroed where the call reads zeros)
 // and returns nothing, so after the first call its memory is in place. A call given none makes one and frees it.
-// Chunks of 64-byte aligned memory, in the order the calls take them; the enumeration's pairs of the separable draw
-// (pv, pt, pu, pk, growing) are kept whole.
+// Chunks of 64-byte aligned memory, in the order the calls take them.
 typedef struct WsChunk { struct WsChunk *next; size_t cap, used; } WsChunk;
-typedef struct { WsChunk *head, *cur; double *pv; int *pt, *pu, *pk; long pcap; } Ws;
+typedef struct { WsChunk *head, *cur; } Ws;
 #define WS_HEAD 64   // a chunk's header, padded
 
 void *pfa_ws_new(void) { return calloc(1, sizeof(Ws)); }
@@ -51,7 +50,7 @@ void *pfa_ws_new(void) { return calloc(1, sizeof(Ws)); }
 void pfa_ws_free(void *p) {
     Ws *w = p;
     for (WsChunk *c = w->head, *d; c; c = d) { d = c->next; free(c); }
-    free(w->pv); free(w->pt); free(w->pu); free(w->pk); free(w);
+    free(w);
 }
 
 static void ws_reset(Ws *w) { for (WsChunk *c = w->head; c; c = c->next) c->used = 0; w->cur = w->head; }
@@ -377,18 +376,16 @@ static inline long sep_find_l(const double *c, long hi, double z) {
 // step's place in each period of that many steps (OBMA's ruler); arange, the least and largest coupling (the zero
 // diagonal among them); until, n x q, the walk's last step at which the return of variable v to value c is tabu (set
 // when v leaves c: the step plus the tenure there; -1: none), and clock, the walk's steps before this call (both in
-// place: the tabu outlives the call); low_io, the walk's lowest (in place); ws: the problem's workspace or NULL.
+// place: the tabu outlives the call); low_io, the walk's lowest (in place).
 void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const int *val, int *pos, double *F,
                          long nsteps, double beta_start, double beta_max, double *E_io, double *best_io, int *best_pos,
                          double *late_io, int *late_pos, double *marks, uint64_t seed, double lambda,
                          const int64_t *tenure, long period, const double *arange, int64_t *until, int64_t *clock,
-                         double *low_io, void *ws) {
+                         double *low_io) {
     static const int ruler[15] = {1, 2, 1, 4, 1, 2, 1, 8, 1, 2, 1, 4, 1, 2, 1};
     const int cold = !(beta_start < __builtin_inf());
-    Ws *w = ws ? ws : pfa_ws_new();
-    ws_reset(w);
-    int *at = ws_take(w, sizeof(int) * n, 0), *vs = ws_take(w, sizeof(int) * (q + 1), 0), *lo = ws_take(w, sizeof(int) * q, 0),
-        *hi = ws_take(w, sizeof(int) * q, 0);
+    int *at = malloc(sizeof(int) * n), *vs = malloc(sizeof(int) * (q + 1)), *lo = malloc(sizeof(int) * q),
+        *hi = malloc(sizeof(int) * q);
     int h = 0;   // the values held, in block order: vs[i] at positions lo[i] .. hi[i] - 1
     for (int t = 0; t < n; t++) {
         at[pos[t]] = t;
@@ -397,9 +394,9 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
     }
     const double amin = arange[0], amax = arange[1];
     const int nb = h * (h - 1) / 2;   // blocks of two values held, i < j
-    int *bi = ws_take(w, sizeof(int) * (nb + 1), 0), *bj = ws_take(w, sizeof(int) * (nb + 1), 0);
-    double *kap = ws_take(w, sizeof(double) * (nb + 1), 0), *mab = ws_take(w, sizeof(double) * (nb + 1), 0),
-           *cb = ws_take(w, sizeof(double) * (nb + 1), 0);
+    int *bi = malloc(sizeof(int) * (nb + 1)), *bj = malloc(sizeof(int) * (nb + 1));
+    double *kap = malloc(sizeof(double) * (nb + 1)), *mab = malloc(sizeof(double) * (nb + 1)),
+           *cb = malloc(sizeof(double) * (nb + 1));
     for (int i = 0, k = 0; i < h; i++)
         for (int j = i + 1; j < h; j++, k++) {
             const int a = vs[i], b = vs[j];
@@ -409,24 +406,19 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
         }
     // L[j n + t]: x of the variable at position t moving to value vs[j] (at zero temperature its d); C the same as
     // cumulative weights per class
-    double *L = ws_take(w, sizeof(double) * (long)h * n, 0), *C = ws_take(w, sizeof(double) * (long)h * n, 0);
-    double *lz = ws_take(w, sizeof(double) * h * h, 0), *mx = ws_take(w, sizeof(double) * h * h, 0);   // log Z and the largest x
+    double *L = malloc(sizeof(double) * (long)h * n), *C = malloc(sizeof(double) * (long)h * n);
+    double *lz = malloc(sizeof(double) * h * h), *mx = malloc(sizeof(double) * h * h);   // log Z and the largest x
     // of the class i -> j at i h + j (at zero temperature the least d of its free variables and of all)
-    int *sv = ws_take(w, sizeof(int) * 2L * n * h, 0);   // the enumeration's variables of each class
-    if (!w->pcap) {   // its pairs (kept by the workspace): log weight (then cumulative weight), positions, block
-        w->pcap = 1024;
-        w->pv = malloc(sizeof(double) * w->pcap);
-        w->pt = malloc(sizeof(int) * w->pcap); w->pu = malloc(sizeof(int) * w->pcap); w->pk = malloc(sizeof(int) * w->pcap);
-    }
-    long np = 0, pcap = w->pcap;
-    double *pv = w->pv;
-    int *pt = w->pt, *pu = w->pu, *pk = w->pk;
+    int *sv = malloc(sizeof(int) * 2L * n * h);   // the enumeration's variables of each class
+    long np = 0, pcap = 1024;   // its pairs: log weight (then cumulative weight), positions, block
+    double *pv = malloc(sizeof(double) * pcap);
+    int *pt = malloc(sizeof(int) * pcap), *pu = malloc(sizeof(int) * pcap), *pk = malloc(sizeof(int) * pcap);
     // zero temperature: whether the variable at a position is free of the tabu toward each value (fr), per class i -> j
     // whether it is read without its tabu (ca), its block (kix, then the candidate counts) and where its candidates
     // start in sv (coff)
-    char *fr = ws_take(w, (size_t)h * n, 0), *ca = ws_take(w, (size_t)h * h, 0);
-    int *kix = ws_take(w, sizeof(int) * 2 * h * h, 0), *coff = ws_take(w, sizeof(int) * h * h, 0);
-    double *dB = ws_take(w, sizeof(double) * q, 0);
+    char *fr = malloc((size_t)h * n), *ca = malloc((size_t)h * h);
+    int *kix = malloc(sizeof(int) * 2 * h * h), *coff = malloc(sizeof(int) * h * h);
+    double *dB = malloc(sizeof(double) * q);
     for (int i = 0, k = 0, o = 0; i < h; i++)
         for (int j = 0; j < h; j++) {
             if (j > i) kix[i * h + j] = kix[j * h + i] = k++;
@@ -627,6 +619,6 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
     if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
     if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }
     *E_io = E; *late_io = best; *clock = now;
-    w->pv = pv; w->pt = pt; w->pu = pu; w->pk = pk; w->pcap = pcap;
-    if (!ws) pfa_ws_free(w);
+    free(fr); free(ca); free(kix); free(coff); free(dB); free(at); free(vs); free(lo); free(hi); free(bi); free(bj); free(kap); free(mab); free(cb); free(L);
+    free(C); free(lz); free(mx); free(sv); free(pv); free(pt); free(pu); free(pk);
 }

@@ -122,7 +122,7 @@ def _swap_cold_move(problem, rng, end=None, start=None):
             _lib.pfa_anneal_swap_sep(A, T, n, q, val, w["pos"], w["F"], k, np.inf, np.inf, ctypes.byref(w["e"]),
                                      ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late, marks,
                                      int(rng.integers(1, 2**63)), 0.0, tenure, SWAP_PERIOD, span, w["until"], w["it"],
-                                     ctypes.byref(w["low"]), problem.ws)
+                                     ctypes.byref(w["low"]))
             _lib.pfa_swap_sep_stats(stats)
             got = int(stats[3]) + carry[0]
             rate[0] = max(1.0, int(stats[3]) / max(1, int(w["it"][0]) - i0))
@@ -182,8 +182,8 @@ class _Swap:
 
     @functools.cached_property
     def ws(self):
-        """The native workspace of the problem's kernel calls (pfa_ws_new): its walks', reanneals' and cold move's,
-        freed with the problem."""
+        """The native workspace of the problem's kernel calls (pfa_ws_new): its walks' and reanneals', freed with the
+        problem."""
         h = ctypes.c_void_p(_lib.pfa_ws_new())
         weakref.finalize(self, _lib.pfa_ws_free, h)
         return h
@@ -354,7 +354,7 @@ def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy_c, lowest, marks, 
     elif lay.sep:
         _lib.pfa_anneal_swap_sep(lay.A, table, n, q, lay.val, pos, F, steps, b0, b1, *args, 0, lay.span,
                                  np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
-                                 ctypes.byref(ctypes.c_double(energy_c.value)), ws)
+                                 ctypes.byref(ctypes.c_double(energy_c.value)))
     else:
         _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, noise, steps, b0, b1, *args, ws)
 
