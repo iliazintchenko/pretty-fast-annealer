@@ -55,7 +55,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     dive's cost), "spent", "log", "lanes", "proven" (True when the tree was searched whole: the best optimal, or no
     partition exists; the run then ends early).
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     from itertools import chain
     rows = [list(r) for r in rows]
     ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
@@ -136,20 +136,6 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         coff, crow, roff, rcol, kc = csr(K)
         kn = len(K)
         lpv += (kn,)
-    ks = kc * S   # held while the walks run
-    g = np.random.default_rng(seed)
-    hs, owns = [], []
-
-    def kbest(h):
-        bx = np.empty(kn, dtype=np.int32)
-        _lib.pfa_sp_best(h, bx)
-        return int(kc[bx != 0].sum()) if bx.any() else np.inf, bx
-
-    def walk(i):   # a walk of its own seed
-        h = _lib.pfa_sp_open(m, kn, roff, rcol, coff, crow, ks, w0, inc, int(SETPART_SMOOTH * m), int(SETPART_RHO * 1024), int(SETPART_TARGET * 1024),
-                             int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]), int(g.integers(1, 2**63)))
-        return _lane("sp", hs, owns, h, kbest, take=None if i else (lambda h, x, e: _lib.pfa_sp_take(h, x, e)))
-
     proven, tree_own = [False], [np.inf]
 
     def tree():   # the LP-guided tree over the dives (_lp_tree): column dichotomies chosen by strong branching
@@ -238,36 +224,64 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         return [_tree_move(node, ub, lambda: _lib.pfa_splp_work(hl), SETPART_UNIT / SETPART_LP_UNIT, tree_own,
                            done=lambda: proven.__setitem__(0, True), end=_end(cpu_limit, t0))]
 
-    def lane(k):   # the walk; beside lane 0's the tree, an idle move in the others
-        mv = walk(k)
-        return mv + (tree() if k == 0 else [_idle(mv[0])]) if hl is not None else mv
-
+    walk = (m, kn, roff, rcol, coff, crow, kc * S, w0, inc, int(SETPART_SMOOTH * m), int(SETPART_RHO * 1024),
+            int(SETPART_TARGET * 1024), int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]))
+    cp = _SetpartSubset(walk, kc, np.random.default_rng(seed), None if hl is None else tree, hl, proven)
+    cp.first = (float(dive[0]), dive[1], 0) if dive is not None else (np.inf, None, 0)
     log = {}
-    clock = _clock(SETPART_UNIT, cpu_limit, t0)
-    end0 = clock["end"]
-    clock["end"] = lambda: proven[0] or end0()
-    try:
-        first = lane(0)
-        eb, xb = (float(dive[0]), dive[1]) if dive is not None else (np.inf, None)
-        if goal is None or eb > goal:
-            eb, xb = _drive((eb, xb, 0), first, int(num_steps), None, target=goal, books=log,
-                            lanes=lane, **clock)
-    finally:
-        for h in hs:
-            _lib.pfa_sp_close(h)
-        if hl is not None:
-            _lib.pfa_splp_close(hl)
+    xb = _run(subset=kn, cost=cp, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=log)
     if books is not None:
-        books.update(lp=lpv, dive=None if dive is None else dive[0], spent=log.get("spent", 0),
-                     log=log.get("log", []), lanes=log.get("lanes"), proven=proven[0])
+        books.update(lp=lpv, dive=None if dive is None else dive[0], spent=log["spent"], log=log["log"],
+                     lanes=log["lanes"], proven=proven[0])
     if xb is None:
         return -1, None
+    eb = cp.result
     x = np.zeros(n, dtype=np.int32)
     x[K[np.asarray(xb) != 0]] = 1
     cov = np.bincount(pr[x[pc] != 0], minlength=m)   # the check: every row covered once
     if (cov != 1).any() or int(c[x != 0].sum()) != int(eb):
         raise RuntimeError("the best set is not a partition of its cost")
     return int(eb), x
+
+
+class _SetpartSubset(_Subset):
+    """setpartition()'s pricer (run()'s subset form): setpart.c's walk (pfa_sp_open, _close) on the kept columns, each
+    lane's seed drawn from g, lane 0 taking the run's best; with the LP (hl) its tree beside lane 0's walk (tree: the
+    moves' maker) and an idle move beside the others', the run ending once the tree proves its best (proven); the cost
+    the chosen columns' (inf for none); the LP closed after the walks."""
+    pre, settle, fallback = "sp", True, False
+
+    def __init__(self, walk, kc, g, tree, hl, proven):
+        self.walk, self.kc, self.g, self.tree, self.hl, self.proven = walk, kc, g, tree, hl, proven
+        self.n, self.unit = walk[1], SETPART_UNIT
+        self.take = lambda h, x, e: _lib.pfa_sp_take(h, x, e)
+        self.done = lambda: proven[0]
+
+    def new(self, k, seed, num_steps, cpu_limit):   # a walk of its own seed
+        return _lib.pfa_sp_open(*self.walk, int(self.g.integers(1, 2**63)))
+
+    def best(self, h):
+        bx = np.empty(self.n, dtype=np.int32)
+        _lib.pfa_sp_best(h, bx)
+        return int(self.kc[bx != 0].sum()) if bx.any() else np.inf, bx
+
+    def free(self, h):
+        _lib.pfa_sp_close(h)
+
+    def close(self):
+        if self.hl is not None:
+            _lib.pfa_splp_close(self.hl)
+
+    def moves(self, k, mv):   # the walk; beside lane 0's the tree, an idle move in the others
+        if self.tree is None:
+            return mv
+        return mv + (self.tree() if k == 0 else [_idle(mv[0])])
+
+    def check(self, x, e):
+        self.result = int(self.kc[x != 0].sum())
+        if self.result != int(e):
+            raise RuntimeError(f"the best set costs {self.result}, the search's best {e}")
+
 
 
 def _sp_duals(m, n, coff, crow, c, iters):

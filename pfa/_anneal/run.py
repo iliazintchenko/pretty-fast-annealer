@@ -95,11 +95,11 @@ def run(
     returns the pricer's answer of the best (the routes; None where no pool holds one).
 
     With subset, the state is subset entries, 0/1 (a pricer may read them otherwise: mcs()'s map), and cost is a
-    class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs() and mcs() build theirs): its native walk
-    and moves (kplex.c, kdc.c, cds.c, fvs.c, dfvs.c, mcs.c; imports named in its class's docstring), its first state
-    and its check; lanes of its walks under the loop as with order; num_steps counts the pricer's work, target (a
-    cost) ends the run once reached, books as with order. Returns the best state, None where the loop holds none (a
-    first state without one, never bettered).
+    class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs(), mcs() and setpartition() build
+    theirs): its native walk and moves (kplex.c, kdc.c, cds.c, fvs.c, dfvs.c, mcs.c, setpart.c; imports named in its class's
+    docstring), its first state and its check; lanes of its walks under the loop as with order; num_steps counts the
+    pricer's work, target (a cost) ends the run once reached, books as with order. Returns the best state, None
+    where the loop holds none (a first state without one, never bettered).
 
     With assign, the state is an assignment of assign entries (a value each, or a tuple of arrays: a period and a room
     each), and cost is a class's pricer (_Assign: timetable(), exams() and binpack() build theirs): its walk (the
@@ -274,7 +274,9 @@ class _Walk:
     walks stop at the CPU limit (pfa_<clock>_deadline, clock "perm": perm.c's); first: the run's first state (e, x,
     work), None: lane 0's first walk's best, or a function of the walks made (lane 0's) giving it; settle: a first
     state at or below the target ends the run before the loop. moves(k, mv): lane k's moves, given its walks' (mv).
-    state(x): the loop's best as the pricer reads it. check(state, e) sets result, what the class returns of the best."""
+    state(x): the loop's best as the pricer reads it. check(state, e) sets result, what the class returns of the best.
+    done: a function read with the CPU clock's end (a proof); fallback: with no first state and none found, lane 0's
+    first walk's best is the result (else None)."""
     keys = ("kicks", "folds", "fold_falls", "work")
     fold = None
     take = True
@@ -283,7 +285,12 @@ class _Walk:
     clock = "perm"
     first = (np.inf, None, 0)
     settle = False
+    fallback = True
+    done = None
     result = None
+
+    def close(self):
+        """After the walks are freed: the pricer's own native state released."""
 
     def moves(self, k, mv):
         return mv
@@ -411,14 +418,18 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
             elif callable(first):
                 first = first(hs)
             e, x = first[:2]
+            clocked = _clock(c.unit, cpu_limit, t0)
+            if c.done is not None:   # the pricer's own end, read with the clock's
+                end0 = clocked["end"]
+                clocked["end"] = lambda: c.done() or end0()
             if not (c.settle and target is not None and e <= target):
                 e, x = _drive(first, moves, int(num_steps), None, target=None if target is None else float(target),
-                              books=log, lanes=lane if c.lanes else None, **_clock(c.unit, cpu_limit, t0))
+                              books=log, lanes=lane if c.lanes else None, **clocked)
             if c.keys is not None:
                 walks = _walk_books(hs, lib("books"), c.keys)
         finally:
             deadline(0.0)
-        if x is None and first[0] == np.inf:   # the budget spent in the first walk's start
+        if x is None and first[0] == np.inf and c.fallback:   # the budget spent in the first walk's start
             e, x = c.best(hs[0])
         if x is not None:
             x = c.state(x)
@@ -428,6 +439,7 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
     finally:
         for g in hs:
             c.free(g)
+        c.close()
     if books is not None:
         books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"),
                      **({} if walks is None else dict(walks=walks)))
