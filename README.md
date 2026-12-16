@@ -752,7 +752,8 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   *, num_steps, seed, cpu_limit, target, books)`: curriculum-based course timetabling (ITC2007 track 3): the soft
   penalty, each lecture's period and room. Every state keeps the hard constraints; a lecture that cannot be placed
   waits unassigned and is placed by insert-and-eject (bin packing's partial form); moves, swaps and Kempe chains
-  between two periods are annealed under the loop.
+  between two periods are annealed under the loop; with `cpu_limit`, one walk cools once over the limit's CPU, its
+  move directed to a period of at most one lecture in conflict (cb-ctt's single slow anneal and kick).
 - `pfa.tour(points, num_steps, seed, rounding, cpu_limit)`: the city order (int64) through `points` (n × 2).
   `num_steps` is chains in all; `rounding` is `None` (Euclidean), `"nint"` (TSPLIB's EUC_2D) or `"ceil"` (CEIL_2D).
 - `pfa.atsp(matrix, num_steps, seed, cpu_limit)`: the shortest tour under an asymmetric matrix, by the 2n symmetric

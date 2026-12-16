@@ -2,9 +2,10 @@
 // constraints): the walk's state, its annealing in cycles (T0 -> T1 geometrically over a cycle's work, the cycle's
 // length doubling; T1 at most TC_END of the light rise (the lower tenth of the rises moves offer, never below the
 // smallest), so a cycle ends as a descent on the lightest term; a later cycle starts from the walk's best at TR, or
-// from its fold with another state), its books, best, slice and fold; and, for the classes whose items take a
-// (period, room), the unassigned items, the move's log and its undo, and the Kempe chain between two periods and its
-// swap. A class's state begins with a Tc and sets its hooks.
+// from its fold with another state; a timed walk instead runs one cycle, T0 -> T1 over a span of process CPU), its
+// books, best, slice and fold; and, for the classes whose items take a (period, room), the unassigned items, the move's
+// log and its undo, and the Kempe chain between two periods and its swap. A class's state begins with a Tc and sets its
+// hooks.
 #ifndef PFA_TIMETABLING_C
 #define PFA_TIMETABLING_C
 #include <stdlib.h>
@@ -29,6 +30,7 @@ struct Tc {
     double T0, T1, TR, mix, scale, temp; // first cycle's temperatures, a later cycle's start, move2's share, their unit
     double low, light;                   // the smallest rise a move has offered; the rises' TC_Q quantile
     long cyc_len, cyc_at;                // this cycle's length and the work into it
+    double clk0, clk1;                   // a timed walk's one cycle: its span in process CPU (clk1 0: cycles by work)
     uint64_t rng;
     long work, moves, accepted, folds, fold_falls, cycles;
     // the run's end (common.c's cap): the count a slice may reach (LONG_MAX outside one) and whether a unit was refused
@@ -179,7 +181,9 @@ static void tc_step(Tc *W) {
     }
     if ((W->moves & 255) == 0) {
         double T0 = (W->cycles ? W->TR : W->T0) * W->scale, T1 = fmin(W->T1 * W->scale, TC_END * fmax(W->low, W->light));
-        W->temp = T0 * pow(T1 / T0, (double)W->cyc_at / W->cyc_len);
+        double f = W->clk1 > 0 ? fmin(1.0, fmax(0.0, (cpu_now() - W->clk0) / (W->clk1 - W->clk0)))
+                               : (double)W->cyc_at / W->cyc_len;
+        W->temp = T0 * pow(T1 / T0, f);
     }
     if (!tc_fits(W, 1 + W->most_move + (W->nun && ((W->moves + 1) & 63) == 0 ? W->most_round : 0))) return;
     long w0 = W->work;
@@ -188,6 +192,9 @@ static void tc_step(Tc *W) {
     if (rng_unit(&W->rng) < W->mix) W->move2(W); else W->move(W);
     W->cyc_at += W->work - w0;
 }
+
+// a timed walk: one cycle cooling T0 -> T1 as the process CPU goes from t0 to t1
+static void tc_clock(Tc *W, double t0, double t1) { W->clk0 = t0; W->clk1 = t1; W->cyc_len = LONG_MAX; }
 
 // the walk for `left` work or to a best of zero, no step past the run's end (common.c's cap)
 static long tc_slice(Tc *W, long left) {

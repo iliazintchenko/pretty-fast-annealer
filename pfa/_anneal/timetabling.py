@@ -19,7 +19,9 @@ class _TtAssign(_Assign):
     """timetable()'s and exams()'s pricer (run()'s assign form): timetabling.c's annealing walk (pfa_tt_*, pfa_ex_*)
     over a (period, room) per entry, its fold with the run's best; the first state lane 0's first walk's (its work
     counted), a complete one at the target ends the run; the best checked by the class's own count (pfa_<pre>_check)
-    and, for exams, its coincidences (co: pairs in one period)."""
+    and, for exams, its coincidences (co: pairs in one period). timed: (start, end) temperatures of a timed walk
+    (pfa_tt_clock: one cycle over the CPU limit from the entry call's start, its move directed), None: cycles by work."""
+    timed = None
     keys = ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy")
     settle = True
 
@@ -29,6 +31,11 @@ class _TtAssign(_Assign):
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the annealing and the fold
         t0, t1, tr, kempe, cycle = self.params
+        if self.timed:
+            h = getattr(_lib, f"pfa_{self.pre}_new")(*self.data, seed, *self.timed, tr, kempe, 1)
+            start = _entry_t0()
+            _lib.pfa_tt_clock(h, start, start + cpu_limit)
+            return h
         horizon = min(int(num_steps), int(cpu_limit * self.unit)) if cpu_limit > 0 else int(num_steps)
         return getattr(_lib, f"pfa_{self.pre}_new")(*self.data, seed, t0, t1, tr, kempe, max(1, int(cycle * horizon)))
 
@@ -54,6 +61,8 @@ TT_TR = 1.0             # a later cycle's start, from the walk's best; each cycl
 TT_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
 TT_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
 TT_UNIT = 1e8           # counted work (moves and the count updates they make) in the loop's nominal second
+TT_TIMED = (5.394, 0.069)   # under cpu_limit: one walk, one cycle cooling from the first to the second as the process
+                            # CPU goes from the call's start to the limit (cb-ctt's tuned start and least temperatures)
 
 
 def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, min_days, students, curricula,
@@ -74,12 +83,16 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     the lecture's period and another (the lectures of the two linked by conflicts change periods); the first cycle cools
     TT_T0 -> TT_T1 over the share TT_CYCLE of the budget, each later one starts from the walk's best at TT_TR and is twice
     as long.
-    Each lane also holds the fold with the run's best: the walk's next cycle starts from its best with the
-    run's best places for a drawn half of the courses whose periods differ, then insert-and-eject. Fresh walks (own seeds) open as
-    lanes of the loop. num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that
-    many seconds of process CPU. target: the run ends once the penalty reaches it. Returns (penalty, period, room) per
-    lecture, the lectures course by course; the penalty recomputed. books, a dict when given, gets "spent", "log" ((work,
-    penalty) at each fall), "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
+    Each lane also holds the fold with the run's best: the walk's next cycle starts from its best with the run's best
+    places for a drawn half of the courses whose periods differ, then insert-and-eject. Fresh walks (own seeds) open as
+    lanes of the loop. Under cpu_limit the run is one walk instead, no lanes and no fold, whose one cycle cools
+    TT_TIMED[0] -> TT_TIMED[1] as the process CPU goes from the call's start to the limit, and whose move is directed:
+    the drawn period has at most one lecture in conflict with the moved one, which it swaps with, else the room is drawn
+    among those of enough seats (cb-ctt's single slow anneal at its tuned temperatures and its kick with swap: imports).
+    num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
+    process CPU. target: the run ends once the penalty reaches it. Returns (penalty, period, room) per lecture, the
+    lectures course by course; the penalty recomputed. books, a dict when given, gets "spent", "log" ((work, penalty) at
+    each fall), "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
     """
     D, H = int(days), int(periods_per_day)
     cap = np.ascontiguousarray(capacities, dtype=np.int32)
@@ -110,6 +123,8 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     goal = 0 if target is None else int(target)
     c = _TtAssign("tt", TT_UNIT, L, data, (TT_T0, TT_T1, TT_TR, TT_KEMPE, TT_CYCLE), 100000)
     c.clock, c.deadline = "tc", True   # a walk's greedy start and ejections stop at the CPU limit
+    if cpu_limit > 0:   # one timed walk: no lanes, no fold
+        c.timed, c.lanes, c.fold = TT_TIMED, False, None
     bp, br = _run(assign=L, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=float(goal), books=books)
     return c.result, bp.astype(np.int64), br.astype(np.int64)
 

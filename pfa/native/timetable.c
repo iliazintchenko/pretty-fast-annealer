@@ -7,7 +7,9 @@
 // is applied, priced by the energy it leaves and undone when refused. The walk anneals over the move of one lecture to
 // a (period, room), a swap where that place is taken, and the Kempe chain between two periods (the lectures of both
 // periods linked by conflicts swap periods, each into its old room when free, else the free room that costs least);
-// insert-and-eject places the unassigned. Each annealing cycle after the first starts from the walk's best; the fold
+// insert-and-eject places the unassigned. A timed walk's move is directed (cb-ctt's kick with its swap, an import): the
+// drawn period has at most one lecture in conflict with the moved one, which it swaps with, else the room is drawn
+// among those of enough seats. Each annealing cycle after the first starts from the walk's best; the fold
 // starts it instead from that best with the other timetable's places for a drawn half of the courses on which the two
 // differ. The walk, its cycles and the Kempe chain's swap are timetabling.c's. pfa_tt_*().
 #include <stdlib.h>
@@ -28,6 +30,8 @@ typedef struct {
     int *occ;                            // P x R: the lecture there or -1
     int *tp, *qp, *cd, *cr, *cdays, *crooms;   // T x P, Q x P, C x D, C x R counts; days and rooms of each course
     long soft;
+    int directed;                        // the move's target: a period of at most one conflict, its holder's room
+    int *adq_off, *adq;                  // each course's rooms of enough seats (all rooms when none has one)
 } TT;
 
 static inline long tt_energy(const TT *S) { return S->soft + TT_W * S->c.nun; }
@@ -156,6 +160,16 @@ static void tt_move(void *h) {
         if (!tt_fits(S, c, p2, r2)) return;
         tc_put_log(&S->c, l, p2, r2);
     } else {
+        if (S->directed) {   // p2 with one lecture in conflict: its room; with none: a room of enough seats
+            int nc = 0, rx = -1;
+            for (int r = 0; r < S->R && nc < 2; r++) {
+                int o = S->occ[p2 * S->R + r];
+                if (o >= 0 && o != l && S->conf[c * S->C + S->lc[o]]) { nc++; rx = r; }
+            }
+            S->c.work += S->R;
+            if (nc > 1) return;
+            r2 = nc ? rx : S->adq[S->adq_off[c] + rng_below(&S->c.rng, S->adq_off[c + 1] - S->adq_off[c])];
+        }
         int p = S->lp[l], r = S->lr[l], o = S->occ[p2 * S->R + r2];
         if (o == l || (o >= 0 && S->lc[o] == c)) return;
         tc_lift_log(&S->c, l);
@@ -271,6 +285,13 @@ static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const
     for (int a = 0; a < C; a++) for (int b = 0; b < C; b++) S->conf[a * C + b] = a == b || teacher[a] == teacher[b];
     for (int q = 0; q < Q; q++)
         for (int i = q_off[q]; i < q_off[q + 1]; i++) for (int j = q_off[q]; j < q_off[q + 1]; j++) S->conf[q_courses[i] * C + q_courses[j]] = 1;
+    S->adq_off = calloc(C + 1, sizeof(int)); S->adq = malloc(sizeof(int) * (long)C * R);
+    for (int c = 0; c < C; c++) {
+        int n = 0;
+        for (int r = 0; r < R; r++) if (cap[r] >= stud[c]) S->adq[S->adq_off[c] + n++] = r;
+        if (!n) for (int r = 0; r < R; r++) S->adq[S->adq_off[c] + n++] = r;
+        S->adq_off[c + 1] = S->adq_off[c] + n;
+    }
     S->lc = malloc(sizeof(int) * L);
     for (int c = 0, l = 0; c < C; c++) for (int k = 0; k < nlec[c]; k++) S->lc[l++] = c;
     S->lp = malloc(sizeof(int) * L); S->lr = malloc(sizeof(int) * L);
@@ -328,7 +349,8 @@ void *pfa_tt_new(int C, int R, int D, int H, int Q, const int *teacher, const in
 
 void pfa_tt_free(void *h) {
     TT *S = h;
-    free(S->cq_off); free(S->cq); free(S->avail); free(S->conf); free(S->lc); free(S->lp); free(S->lr); free(S->occ);
+    free(S->cq_off); free(S->cq); free(S->adq_off); free(S->adq); free(S->avail); free(S->conf); free(S->lc);
+    free(S->lp); free(S->lr); free(S->occ);
     free(S->tp); free(S->qp); free(S->cd); free(S->cr); free(S->cdays); free(S->crooms);
     tc_free(&S->c); free(S);
 }
@@ -339,6 +361,8 @@ long pfa_tt_work(void *h) { return ((Tc *)h)->work; }
 void pfa_tt_books(void *h, int64_t *out) { tc_books(h, out); }
 long pfa_tt_best(void *h, int *P, int *R) { return tc_best(h, P, R); }
 long pfa_tt_slice(void *h, long left) { return tc_slice(h, left); }
+// the walk timed (one cycle cooling as the process CPU goes from t0 to t1) and its move directed
+void pfa_tt_clock(void *h, double t0, double t1) { tc_clock(h, t0, t1); ((TT *)h)->directed = 1; }
 int pfa_tt_fold(void *h, const int *P, const int *R, long left) { return tc_fold(h, P, R, left); }
 
 // the soft penalty of a complete timetable, -1 when a lecture has no place or a hard constraint fails
