@@ -2,15 +2,13 @@
 // (the blocks its pins touch - 1), every block's weight at most lmax. Each net keeps a counter of its pins per block and
 // a 64-bit set of the blocks it touches, so a vertex's gain to every block is read in O(its degree): leaving its block
 // saves a net where it is the last pin there, entering a block costs a net that does not touch it. By levels: clusters
-// of vertices joined by heavy nets (rating w(e) / (|e| - 1) over the weights' product), contracted with parallel nets
-// merged, until about max(cmin, t k) vertices (at k > 2 on a fresh cycle, once the levels reach HP_COMLV times that,
-// clusters only within one of the input's Louvain communities, KaHyPar's, unless those levels end above HP_COMEND times
-// it; where k (1 - their modularity) is at most HP_KAHQ and Louvain's arcs are not weighted by degree, KaHyPar's
-// coarsening: within them from the finest until they stall, then free when above HP_COMEND times it, by KaHyPar's
-// rating; at k = 2 with Louvain's arcs not weighted by degree the first fresh cycle makes both the plain levels and
-// KaHyPar's coarsening and goes on from the one whose coarsest partition costs less, the second cycle is fresh by the
-// other while the time left holds the first's, and later fresh ones take the coarsening whose fresh cycles ended
-// lower; at k = 2 and with KaHyPar's rating levels that stall above HP_STALL times it go on with pairs
+// of vertices joined by heavy nets (rating w(e) / (d - 1) over the weights' product for the d clusters on the net as
+// contracted so far), contracted with parallel nets merged, until about max(cmin, t k) vertices (at k > 2 on a fresh
+// cycle KaHyPar's coarsening: within the input's Louvain communities from the finest until they stall, then free when
+// above HP_COMEND times it, by KaHyPar's rating; at k = 2 with Louvain's arcs not weighted by degree the first fresh
+// cycle makes both the plain levels and KaHyPar's coarsening and goes on from the one whose coarsest partition costs
+// less, the second cycle is fresh by the other while the time left holds the first's, and later fresh ones take the
+// coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's rating levels that stall above HP_STALL times it go on with pairs
 // else clusters); the coarsest partitioned by recursive bisection, each bisection by the same levels on to about cmin
 // vertices and KaHyPar's pool of flat starts there (or by annealed tries at k); each finer level annealed from its
 // projection, the move log rolled back to the lowest feasible cost seen, or n-level: clusters split one at a time, a
@@ -80,9 +78,8 @@ typedef struct {
 #define HP_G23K 8   // the most blocks at which flow networks make nets of three pins triangles
 #define HP_IPW 10.0      // the coarsest's partition's work per pin and bisection depth, against a level's per pin
 #define HP_RESERVE 0.15  // the share of a cycle's time left to its finest level's restore, quench and flows
-#define HP_COMLV 16.0     // a fresh cycle's levels of at most this many times the coarsest's size: within communities
-#define HP_COMEND 4.0     // unless they end above this many times it
-#define HP_KAHQ 0.64      // KaHyPar's coarsening where k (1 - the communities' modularity) is at most this
+#define HP_COMEND 4.0     // KaHyPar's coarsening's levels within the communities go on free when they end above this
+                          // many times the coarsest's size
 #define LOUVAIN_DEG 0.75  // below this many nets a vertex Louvain's arcs are weighted by degree (KaHyPar's hybrid)
 #define LOUVAIN_EPS 1e-4  // a Louvain pass raising the modularity by less ends its level
 #define LOUVAIN_SHARE 0.15  // Louvain's share of the walk's time: given up past it, or when its first pass
@@ -359,20 +356,25 @@ static void restore(Hyp *H, St *s, long lmax) {
 
 // one coarsening pass: vertices in a random order each join the neighbouring cluster of the highest rating (within the
 // same group, the cluster's weight at most cmax; by pair: 0 any, 1 a vertex not yet clustered, 2 that else any, 3 any
-// with a vertex not yet clustered on ties, KaHyPar's) until the count falls to n / 2.5. Returns the coarse hypergraph's
-// vertex of each vertex in map and the coarse hypergraph in c; 0 when it shrinks too little or the walk must stop
-// (hp_quit, read every 4096 vertices, or a step refused at the run's end).
-static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
+// with a vertex not yet clustered on ties, KaHyPar's) until the count falls to n / 2.5, or on to stop when that is
+// lower (KaHyPar's pass, which runs to its contraction limit). A pair's rating reads each net as contracted so far,
+// as KaHyPar's single-pair contractions leave it: w(e) / (d - 1) for its d distinct clusters (a vertex not yet
+// clustered its own), each cluster on it credited once. Returns the coarse hypergraph's vertex of each vertex in map
+// and the coarse hypergraph in c; 0 when it shrinks too little or the walk must stop (hp_quit, read every 4096
+// vertices, or a step refused at the run's end).
+static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map, HG *c) {
     if (H->capped) return 0;
     int n = g->n;
     int *cl = malloc(sizeof(int) * n), *rep = malloc(sizeof(int) * n), *touched = malloc(sizeof(int) * n);
+    int *seen = malloc(sizeof(int) * n), *dk = malloc(sizeof(int) * n), sid = 0;   // a net's clusters read (by stamp)
     long *cw = malloc(sizeof(long) * n);
     double *acc = H->acc;
-    for (int v = 0; v < n; v++) cl[v] = -1;
+    for (int v = 0; v < n; v++) { cl[v] = -1; seen[v] = -1; }
     int *ord = H->ord;
     for (int v = 0; v < n; v++) ord[v] = v;
     rng_shuffle(&H->rng, ord, n);
     int ncl = 0, left = n, goal = (int)(n / 2.5);
+    if (stop > 0 && stop < goal) goal = (int)stop;
     for (int i = 0; i < n && left > goal; i++) {
         if (!(i & 4095) && hp_quit(H)) { left = n; break; }
         int v = ord[i];
@@ -382,11 +384,18 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
             int e = g->vnets[j], sz = g->eptr[e + 1] - g->eptr[e];
             if (sz > H->rate) continue;
             if (!hp_take(H, (long)sz * MEM_LINE)) break;
-            double r = (double)g->ew[e] / (sz - 1);
+            int nd = 0, d = 1;
+            seen[v] = ++sid;
             for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
-                int u = g->pins[p];
-                if (u == v || (grp && grp[u] != grp[v])) continue;
-                int key = cl[u] < 0 ? u : rep[cl[u]];
+                int u = g->pins[p], key = cl[u] < 0 ? u : rep[cl[u]];
+                if (seen[key] == sid) continue;
+                seen[key] = sid; d++;
+                if (!grp || grp[u] == grp[v]) dk[nd++] = key;
+            }
+            if (d < 2) continue;
+            double r = (double)g->ew[e] / (d - 1);
+            for (int t = 0; t < nd; t++) {
+                int key = dk[t];
                 if (acc[key] == 0) touched[nt++] = key;
                 acc[key] += r;
             }
@@ -413,6 +422,7 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
         cl[v] = cl[bu]; cw[cl[v]] += g->vw[v];
         left--;
     }
+    free(seen); free(dk);
     if (left > n / 1.05) { free(cl); free(rep); free(touched); free(cw); return 0; }
     // coarse ids: clusters first, then the vertices left alone
     int nc = ncl;
@@ -1097,7 +1107,7 @@ static void halve(Hyp *H, HG *g, long lm, int *part) {
     while (L < 63 && lv[L]->n > H->cmin) {
         HG *c = calloc(1, sizeof(HG));
         int *map = malloc(sizeof(int) * lv[L]->n);
-        if (!coarsen(H, lv[L], NULL, cmax, map, c)) { free(c); free(map); break; }
+        if (!coarsen(H, lv[L], NULL, cmax, 0, map, c)) { free(c); free(map); break; }
         maps[L] = map; lv[++L] = c;
     }
     int *p = malloc(sizeof(int) * lv[L]->n);
@@ -2046,7 +2056,7 @@ static int levels(Hyp *H, HG **lv, int **maps, int **grp, int L, long stop, long
     while (L < 63 && lv[L]->n > stop) {
         HG *c = calloc(1, sizeof(HG));
         int *map = malloc(sizeof(int) * lv[L]->n);
-        if (!coarsen(H, lv[L], use ? grp[L] : NULL, cmax, map, c)) { free(c); free(map); *stall = 1; break; }
+        if (!coarsen(H, lv[L], use ? grp[L] : NULL, cmax, stop, map, c)) { free(c); free(map); *stall = 1; break; }
         maps[L] = map;
         lv[L + 1] = c;
         grp[L + 1] = NULL;
@@ -2081,31 +2091,12 @@ static double com_make(Hyp *H) {
 static int coarse(Hyp *H, HG **lv, int **maps, int **grp, int k, long goal, long cmax, int fresh) {
     int L, stall;
     int fine = fresh && H->kah;   // KaHyPar's: every level within the communities, on free from a far stall
-    int lc = fresh && !fine && k > 2;   // the coarse levels within the communities
     if (fine) {
         grp[0] = malloc(sizeof(int) * H->g0.n);
         memcpy(grp[0], H->com, sizeof(int) * H->g0.n);
     }
-    L = levels(H, lv, maps, grp, 0, lc ? (long)(HP_COMLV * goal) : goal, cmax, 1, &stall);
+    L = levels(H, lv, maps, grp, 0, goal, cmax, 1, &stall);
     if (fine && lv[L]->n > HP_COMEND * goal) L = levels(H, lv, maps, grp, L, goal, cmax, 0, &stall);
-    if (lc && !stall && lv[L]->n > goal) {   // the coarse levels within the input's Louvain communities
-        uint64_t r = H->rng;
-        if (H->com) {
-            grp[0] = malloc(sizeof(int) * H->g0.n);
-            memcpy(grp[0], H->com, sizeof(int) * H->g0.n);
-            for (int l = 0; l < L; l++) {
-                grp[l + 1] = malloc(sizeof(int) * lv[l + 1]->n);
-                com_up(H, lv[l], maps[l], lv[l + 1]->n, grp[l], grp[l + 1]);
-            }
-            int T = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
-            if (lv[T]->n > HP_COMEND * goal) {   // made again free from the random state before them
-                drop(lv, maps, grp, L, T);
-                H->rng = r;
-                T = levels(H, lv, maps, grp, L, goal, cmax, 0, &stall);
-            }
-            L = T;
-        } else L = levels(H, lv, maps, grp, L, goal, cmax, 1, &stall);
-    }
     if ((k == 2 || H->pair == 3) && stall && lv[L]->n > HP_STALL * goal) {
         int pair = H->pair;
         H->pair = 2;
@@ -2147,8 +2138,9 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     if (!H->cycles) H->t0 = cpu_now();
     int fresh = !a && H->lcom && H->g0.n > goal, path = -1;   // a fresh cycle: the fine levels free
     int plain = H->g0.m >= LOUVAIN_DEG * H->g0.n;   // Louvain's arcs not weighted by degree
-    if (fresh && !H->cycles && k > 2 && k * (1 - com_make(H)) <= HP_KAHQ && plain) {
-        H->kah = 1; H->pair = 3; H->pen = 0;
+    if (fresh && !H->cycles && k > 2) {   // KaHyPar's coarsening unless Louvain gave up
+        com_make(H);
+        if (H->com) { H->kah = 1; H->pair = 3; H->pen = 0; }
     }
     if (fresh && k == 2 && plain) {   // both coarsenings (2), then the other once, then the one of the lower final
         path = !H->tn[0] && !H->tn[1] ? 2 : H->tn[0] && H->tn[1] ? H->tb[1] < H->tb[0] : !H->tn[1];

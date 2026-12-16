@@ -945,11 +945,12 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   hypergraph partitioning under the connectivity metric (λ − 1), k ≤ 64, every block within (1 + ε)⌈W/k⌉. A counter of
   pins per block on each net gives a move's gain in O(degree); a move re-prices only the pins of the nets where it
   leaves at most one pin in its old block or found at most one in its new (FM's critical nets); levels by heavy-net
-  clustering (at k > 2 a fresh cycle's coarse levels within the input's Louvain communities, KaHyPar's; where k(1 − Q)
-  ≤ 0.64 for their modularity Q and the input has at least 0.75 nets a vertex every level, by KaHyPar's rating, on
-  free past a far stall; at k = 2 and 0.75 nets a vertex the first fresh cycle makes both the plain levels and that
-  coarsening and goes on from the one whose coarsest partition costs less, the second cycle is fresh by the other
-  while the time left holds the first's, and later fresh cycles take the one whose fresh cycles ended lower), the
+  clustering, each net rated as contracted so far (w(e) / (d − 1) for its d clusters, each credited once, as KaHyPar's
+  single-pair contractions leave it), a pass on past n / 2.5 to the levels' stop (at k > 2 a fresh cycle's every
+  level within the input's Louvain communities by KaHyPar's rating, KaHyPar's coarsening, on free past a far stall;
+  at k = 2 and 0.75 nets a vertex the first fresh cycle makes both the plain levels and that coarsening and goes on
+  from the one whose coarsest partition costs less, the second cycle is fresh by the other while the time left holds
+  the first's, and later fresh cycles take the one whose fresh cycles ended lower), the
   coarsest by recursive bisection (each bisection by the same levels and KaHyPar's pool of flat starts: BFS, greedy
   growing, label propagation; at k ≤ 8 a fresh cycle carries up to three coarsest partitions down the levels while
   their measured time fits, the lowest kept), each level annealed then descended by the cold move; slack through the

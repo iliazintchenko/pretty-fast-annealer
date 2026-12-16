@@ -30,13 +30,14 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     The state is a block per vertex. Each net keeps a counter of its pins per block and the set of blocks it touches, so
     a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
     pairs with the not yet clustered neighbour of the highest rating, the sum over shared nets of
-    w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices (the first
-    lane's first fresh cycle makes the input's Louvain communities, KaHyPar's community detection, given up past 15 % of the run's time; at k > 2 on its fresh cycles, once the levels
-    reach 16 times that, the next pair only within one of them; made again free when they end above 4 times it; where k
-    (1 - their modularity) is at most 0.64 and the input has at least 0.75 nets a vertex (below, Louvain weighs its arcs
-    by degree, KaHyPar's hybrid), KaHyPar's coarsening, on every lane: within them from the finest until they stall,
-    free from there when above 4 times it, a vertex joining the cluster of the highest rating, one not yet clustered on
-    ties, the rating not divided; at k = 2 on an input of at least 0.75 nets a vertex the first fresh cycle makes both
+    w(e) / (d - 1) over the weights' product for the d clusters on the net as contracted so far, each cluster on it
+    credited once (the net as KaHyPar's single-pair contractions leave it); parallel nets merged; a level's pass goes
+    on past n / 2.5 to the levels' stop) to about max(HP_CMIN, HP_T k) vertices (the first lane's first fresh cycle
+    makes the input's Louvain communities, KaHyPar's community detection, given up past 15 % of the run's time; below
+    0.75 nets a vertex Louvain weighs its arcs by degree, KaHyPar's hybrid; at k > 2 KaHyPar's coarsening, on every
+    lane: within them from the finest until they stall, free from there when above 4 times it, a vertex joining the
+    cluster of the highest rating, one not yet clustered on ties, the rating not divided; at k = 2 on an input of at
+    least 0.75 nets a vertex the first fresh cycle makes both
     the plain levels and KaHyPar's coarsening, partitions both coarsest levels and goes on from the cheaper partition,
     the second cycle is fresh by the other coarsening (while the time left holds the first's), and later fresh cycles
     take the coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's levels that stall above twice
