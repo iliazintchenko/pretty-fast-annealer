@@ -684,7 +684,7 @@ _bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64, _
       ("dive", [ctypes.c_void_p, _I, ctypes.c_uint64, _D, _i32], _I), ("rc", [ctypes.c_void_p, _i64, _f64]))
 # two-dimensional bin packing (binpack2d.c on perm.c): a walk of skyline decodes of an order in K bins, items left out weighted
 _bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("place", [_V, _i32, _I, _i32], _I))
+      ("slice", [_V, _L], _L), ("place", [_V, _i32, _I, _i32], _I), ("join", [_V, _i32, _I], _I))
 # unrelated parallel machines with setups (pmsetup.c on perm.c): a walk of the insertion descent, swaps, kicks and folds
 _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),

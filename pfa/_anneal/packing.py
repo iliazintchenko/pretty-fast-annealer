@@ -3,6 +3,7 @@ BP2_D = 3               # the kick: items taken out and put back at their best o
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
 BP2_RULE = 1            # the decode's placement: 1 the lowest corner of a bin's maximal free rectangles, 0 its skyline
 BP2_UNIT = 3e7          # counted work (skyline segments read, items decoded) in the loop's nominal second
+BP2_JOIN = 1            # 1: a lane whose packing takes more bins than the run's best joins the run's count (a move); 0: none
 
 
 def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int = 10_000_000_000, seed: int = 42,
@@ -14,7 +15,8 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     position of the first bin whose skyline holds it (bottom-left), the ones that fit nowhere left out at their weight
     times their area, a weight rising by one after each kick that leaves its item out. perm.c's insertion kernel carries
     the order (descent at drawn positions, kicks of BP2_D items, fresh walks as lanes); an order that leaves
-    nothing out is a packing, kept, and K drops by one. The first packing decodes the items by decreasing height in as
+    nothing out is a packing, kept, and K drops by one. With BP2_JOIN a lane whose packing takes more bins than the
+    run's best takes the run's count (K one below it, its weights reset) and goes on from its own order. The first packing decodes the items by decreasing height in as
     many bins as needed. The run ends at the area bound ceil(sum of areas / (W H)), num_steps of counted work over all
     lanes, or cpu_limit seconds of process CPU. Returns (bins, placement): placement one row per item (bin, x, y,
     turned), (x, y) its lower left corner, checked for overlap and bounds. books gets "spent", "log", "lanes", "walks".
@@ -39,7 +41,7 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
 
     def lane(k):   # a walk of seed + k * 2^32 (lanes after the first from a random order)
         hd = _lib.pfa_bp2_new(n, wi, hi, int(W), int(H), int(bool(rotation)), lb, int(seed) + (int(k) << 32), BP2_D, BP2_TP, int(k > 0), BP2_RULE)
-        return _lane("bp2", hs, owns, hd, best, None)
+        return _lane("bp2", hs, owns, hd, best, _bp2_join if BP2_JOIN else None)
 
     log = {}
     try:
@@ -58,6 +60,16 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return int(e), pl
+
+
+def _bp2_join(h, e, x, left):
+    """binpack2d()'s second move of a lane: the walk joins the run's count (e bins, its packing x) when its own packing
+    takes more bins (pfa_bp2_join), then its slice for what is left (none once the join took it all)"""
+    w0 = _lib.pfa_bp2_work(h)
+    if x is not None:
+        _lib.pfa_bp2_join(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
+    if left > _lib.pfa_bp2_work(h) - w0:
+        _lib.pfa_bp2_slice(h, left - (_lib.pfa_bp2_work(h) - w0))
 
 
 def _bp2_check(pl, w, h, W, H, rotation):

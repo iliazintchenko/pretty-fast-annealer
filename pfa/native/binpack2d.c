@@ -6,7 +6,7 @@
 // packing's weighted ejection). perm.c's insertion kernel carries the order (its best position of an item read at a few
 // drawn positions, the acceptance, the fold with its descent); the walk's move reinserts one item, half the time one
 // left out. When an order leaves nothing out, its K bins are a packing: it is kept and K drops by one, down to the area
-// bound. pfa_bp2_*().
+// bound. A walk whose packing takes more bins than the run's best joins the run's count (pfa_bp2_join). pfa_bp2_*().
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"
@@ -23,6 +23,7 @@ typedef struct {
     int *seq2, *sol;               // a scratch order; the best packing's order (kbest bins)
     int *pl, *outq, nout;          // a decode's placement; the kick's items left out
     int rule, fcap, *fr, *nf;      // rule 1: maximal free rectangles per bin (x, y, w, h), at most fcap a bin
+    long mv;                       // the most work a move has taken: a move fits the run's end if this does
 } Bp2;
 
 // the lowest, then leftmost, position of a w x h item on bin b's skyline; 0 if none
@@ -228,7 +229,8 @@ static void bp2_kept(Bp2 *B) {
     bp2_restart(B);
 }
 
-// moves until `left` more counted work or the area bound reached: an item (half the time one the order leaves out) taken
+// moves until `left` more counted work, the area bound reached, or a move (its work the most one has taken) would pass
+// the run's end (common.c's cap): an item (half the time one the order leaves out) taken
 // out and put back at the best of BP2_DRAW drawn positions, perm.c's acceptance at its temperature; every BP2_EVERY moves
 // the weights of the items the current order leaves out rise by one
 #define BP2_EVERY 8
@@ -237,8 +239,10 @@ long pfa_bp2_slice(void *h, long left) {
     Perm *P = &B->P;
     int n = P->n;
     long until = P->work + (left > 0 ? left : 1);
-    P->work++;
-    while (P->work < until && B->kbest > B->lb) {
+    perm_open(P);
+    if (perm_fits(P, 1)) P->work++;
+    while (P->work < until && B->kbest > B->lb && perm_fits(P, B->mv)) {
+        long w1 = P->work;
         memcpy(P->tmp, P->cur, sizeof(int) * n);
         int at = bp2_pick(P, P->tmp, n), x = P->tmp[at];
         long base = bp2_out(P, P->tmp, n, at, 0), c;
@@ -247,15 +251,35 @@ long pfa_bp2_slice(void *h, long left) {
         perm_put(P->tmp, n - 1, pos, x);
         P->kicks++;
         perm_accept(P, c);
-        if (P->bc == 0) { bp2_kept(B); continue; }
-        if (P->kicks % BP2_EVERY) continue;
-        bp2_decode(B, P->cur, n, B->pl);
-        for (int i = 0; i < n; i++) if (B->pl[4 * i] < 0) B->wt[i]++;
-        P->cc = bp2_decode(B, P->cur, n, NULL);
-        P->bc = bp2_decode(B, P->best, n, NULL);
-        if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * n); }
+        if (P->bc == 0) bp2_kept(B);
+        else if (P->kicks % BP2_EVERY == 0) {
+            bp2_decode(B, P->cur, n, B->pl);
+            for (int i = 0; i < n; i++) if (B->pl[4 * i] < 0) B->wt[i]++;
+            P->cc = bp2_decode(B, P->cur, n, NULL);
+            P->bc = bp2_decode(B, P->best, n, NULL);
+            if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * n); }
+        }
+        if (P->work - w1 > B->mv) B->mv = P->work - w1;
     }
+    perm_shut(P);
     return B->kbest;
+}
+
+// a walk whose own packing takes more bins than the run's best (other, in kother bins) joins the run's count: its best
+// packing becomes other, K one below kother, the weights back to 1; its order stays its own; not past the run's end.
+// Returns whether it joined
+int pfa_bp2_join(void *h, const int *other, int kother) {
+    Bp2 *B = h;
+    if (kother >= B->kbest || kother <= B->lb) return 0;
+    perm_open(&B->P);
+    int fits = perm_fits(&B->P, B->mv);   // its two decodes take less than a move
+    if (fits) {
+        B->kbest = kother; memcpy(B->sol, other, sizeof(int) * B->P.n);
+        B->K = kother - 1;
+        bp2_restart(B);
+    }
+    perm_shut(&B->P);
+    return fits;
 }
 
 // the placement of order in K bins: per item (bin or -1, x, y, turned) in out; returns the items left out

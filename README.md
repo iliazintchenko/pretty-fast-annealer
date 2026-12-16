@@ -971,7 +971,8 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   clique kernel, a kick-and-repair move and lanes from a plateau walk (imports from the PACE solvers), the loop.
 - `pfa.binpack2d(widths, heights, W, H, *, rotation, num_steps, seed, cpu_limit, books)`: 2D bin packing: bin
   packing's partial form on an item order decoded bottom-left on each bin's maximal free rectangles, left-out items
-  weighed by area and rising weights, a bin dropped whenever nothing is left out.
+  weighed by area and rising weights, a bin dropped whenever nothing is left out; a lane behind the run's count
+  joins it.
 - `pfa.dfvs(n, arcs, *, num_steps, seed, cpu_limit, target, books)`: directed feedback vertex set: reductions
   (self-loops, degree 0 and 1, arcs between strong components, dominated arcs), then Galinier et al.'s annealing over
   a topological order with a reordering insertion, lanes and the loop.
