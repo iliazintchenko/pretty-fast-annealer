@@ -77,7 +77,6 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4 or len(demands) != len(points):
@@ -97,25 +96,25 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         windows = np.ascontiguousarray(windows, dtype=np.float64)
         if windows.shape != (len(points), 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
-    rng = np.random.default_rng(seed)
+    make = lambda like: _Routes(points, demands.astype(np.int64), int(capacity),
+                                {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows, restarts=num_steps, ils=True,
+                                greedy=True, pickups=pickups, like=like)
+    first = make(None)   # lane 0's problem: a later lane takes its distances and candidates (like)
 
-    first = []   # lane 0's problem: a later lane takes its distances and candidates (like)
+    def plan(num_steps, cpu_limit, t0, rng):
+        def lane(k):   # the moves on a pool of the lane's own, from no solution; a lane's new best is the run's when lower
+            p = first if k == 0 else make(first)
+            p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+            out = _pool_out(p, routes=True)
 
-    def lane(k):   # the moves on a pool of the lane's own, from no solution; a lane's new best is the run's when lower
-        p = _Routes(points, demands.astype(np.int64), int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
-                    restarts=num_steps, ils=True, greedy=True, pickups=pickups, like=first[0] if first else None)
-        if not first:
-            first.append(p)
-        p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-
-        out = _pool_out(p, routes=True)
-
-        def go(m):
-            def g(energy, state, rng, *left):
-                return out(energy, state, m.go(energy, state, rng, *left)[2])
-            return _Move(g, take=m.take if k == 0 else None, own=lambda: float(p.plen.min()), rest=m.rest)
-        return [go(m) for m in _route_moves(p, min(10, num_steps), region=True)]
-    routes = _drive((np.inf, None, 0), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1]
+            def go(m):
+                def g(energy, state, rng, *left):
+                    return out(energy, state, m.go(energy, state, rng, *left)[2])
+                return _Move(g, take=m.take if k == 0 else None, own=lambda: float(p.plen.min()), rest=m.rest)
+            return [go(m) for m in _route_moves(p, min(10, num_steps), region=True)]
+        return dict(moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
+    first.plan, first.answer = plan, lambda x, rng: x   # the loop's state: the lanes' best routes
+    routes = _run(routes=first.nc, cost=first, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if routes is None:   # no pool holds a route set within the capacity (and windows)
         raise RuntimeError("no routes within the capacity (and the windows, if given) were found in num_steps restarts")
     return routes
@@ -139,7 +138,6 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     Returns per vehicle its trips, each a list of customer indices into points (1 .. n - 1); an idle vehicle has none.
     """
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     n = len(points)
@@ -160,16 +158,16 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     tw = np.zeros((n + k, 3)); tw[:, 1] = float(duration); tw[:n, 2] = s
     problem = _Routes(pts, dem, int(demands.sum()) + 1, 0, tw, restarts=num_steps, copies=m, ils=True,
                       trips=(n - 1, int(capacity)))
-    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-    rng = np.random.default_rng(seed)
-    moves = _route_moves(problem, min(10, num_steps))
     if problem.long:   # while no answer: the iterated local search from the infeasible pool's best, not restarts alone
-        moves = [_Move(_mt_search(problem, min(10, num_steps)), rest=True)]
-    _drive((np.inf, None, 0), moves, num_steps, rng, end=_end(cpu_limit, t0))
-    if not np.isfinite(problem.plen).any():
+        def plan(num_steps, cpu_limit, t0, rng):
+            problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+            return dict(moves=[_Move(_mt_search(problem, min(10, num_steps)), rest=True)], end=_end(cpu_limit, t0))
+        problem.plan = plan
+    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:
         raise RuntimeError("no trips within the capacity and the duration were found in num_steps restarts")
     out = [[] for _ in range(m)]
-    for v, r in enumerate(problem.best_routes()):
+    for v, r in enumerate(routes):
         trips, cur = [], []
         for c in r + [n]:
             if c >= n:
@@ -225,7 +223,6 @@ def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     indices into points (1 .. n - 1).
     """
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     n = len(points)
@@ -241,13 +238,11 @@ def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     problem = _Routes(points, demands.astype(np.int64), int(capacity), 0, tw, restarts=num_steps,
                       copies=int(vehicles), ils=True, cum=True)
     problem.par[4], problem.long = 0.0, False   # no route exchange; the iterated local search a move of its own
-    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-    rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng,
-           end=_end(cpu_limit, t0))
-    if not np.isfinite(problem.plen).any():
+    problem.flags = dict(region=True)
+    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:
         raise RuntimeError("no routes within the capacity and the vehicles were found in num_steps restarts")
-    return problem.best_routes()
+    return routes
 
 
 def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.ndarray, battery: float,
@@ -280,7 +275,7 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     station j as n + j.
     """
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
+    t0 = _entry_t0()   # the construction's offer reads the kernel's deadline
     points = np.ascontiguousarray(points, dtype=np.float64)
     stations = np.ascontiguousarray(stations, dtype=np.float64).reshape(-1, 2)
     demands = _whole(demands)
@@ -339,21 +334,24 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
         _charge_repair(problem, n, owner, first, reach, back, chain, cut)
         return r
     problem.loop = loop
-    rng = np.random.default_rng(seed)
-    moves = _route_moves(problem, min(10, num_steps))
     if long:   # the iterated local search beside the restarts, elimination and repair, the loop sharing time by gains
-        out = _pool_out(problem)
+        base = problem.plan
 
-        def search(energy, state, rng, left, restarts=min(10, num_steps)):   # a pull within what is left; its energy the pool's best
-            r = _within(restarts, left)
-            problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any() else problem.loop(r, rng)
-            return out(energy, state, r)
-        moves.append(_Move(search, rest=True, evidence=ROUTE_EVIDENCE))
-    _drive((np.inf, None, 0), moves, num_steps, rng, end=_end(cpu_limit, t0))
-    if not np.isfinite(problem.plen).any():
+        def plan(num_steps, cpu_limit, t0, rng):
+            out, made = _pool_out(problem), base(num_steps, cpu_limit, t0, rng)
+
+            def search(energy, state, rng, left, restarts=min(10, num_steps)):   # a pull within what is left; its energy the pool's best
+                r = _within(restarts, left)
+                problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any() else problem.loop(r, rng)
+                return out(energy, state, r)
+            made["moves"].append(_Move(search, rest=True, evidence=ROUTE_EVIDENCE))
+            return made
+        problem.plan = plan
+    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:
         raise RuntimeError("no routes within the capacity and the battery were found in num_steps restarts")
     out = []
-    for r in problem.best_routes():
+    for r in routes:
         cur = []
         for c in r + [N]:   # a depot's copy inside a route: the route returns there
             if c >= N - nd:
@@ -738,6 +736,25 @@ def _sd_cost(d, routes):   # the length of routes given as dicts customer -> amo
     return sum(float(d[0, s[0]] + d[s[-1], 0] + d[s[:-1], s[1:]].sum()) for s in (np.array(list(a)) for a in routes) if len(s))
 
 
+def _run_routes(p, num_steps, seed, cpu_limit, t0):
+    """run()'s routes form on the pricer p: its plan (p.plan(num_steps, cpu_limit, t0, rng): the loop's moves, and its
+    budget (num_steps), end, carry, lanes, and the route kernel's CPU deadline held over the loop where given), the
+    loop (_drive) on them, then p.answer(state, rng), the best's answer."""
+    _check_cpu(cpu_limit)
+    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
+    plan = p.plan(num_steps, cpu_limit, t0, rng)
+    held = plan.get("deadline")
+    if held is not None:
+        _lib.pfa_route_deadline(held)
+    try:
+        x = _drive((np.inf, None, 0), plan["moves"], plan.get("budget", num_steps), rng, end=plan.get("end"),
+                   carry=plan.get("carry", 0), lanes=plan.get("lanes"))[1]
+    finally:
+        if held is not None:
+            _lib.pfa_route_deadline(0.0)
+    return p.answer(x, rng)
+
+
 def _route_moves(problem, restarts, region=False, fixed=False):
     """route()'s moves for the loop: the pool's restarts (on long routes the iterated local search) and, with time
     windows (ROUTE_ELIM), route elimination; with region (route()): without windows the iterated local search
@@ -863,6 +880,21 @@ class _Routes:
     cpu_end = 0.0   # the loop's and the local search's process-CPU deadline (pfa_route_deadline); 0: none
     ih = None   # the iterated local search's kernel state (pfa_route_ils_open), ils_low the pool's best after its last call
     cdep = None   # with depots (_Depots): per copy its depot
+    flags = {}   # run()'s routes form: _route_moves' keywords (region, fixed)
+    carry = 0   # and the loop's carry
+    halt = None   # and an end of the caller's, read with the CPU limit's
+
+    def plan(self, num_steps, cpu_limit, t0, rng):
+        """run()'s routes form (_run_routes): the kernel's deadline from the CPU limit, route()'s moves (_route_moves,
+        flags), the end the CPU limit or the entry call's stop() (_end), or halt()."""
+        self.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+        stop = _end(cpu_limit, t0)
+        return dict(moves=_route_moves(self, min(10, num_steps), **self.flags), carry=self.carry,
+                    end=stop if self.halt is None else lambda: self.halt() or stop())
+
+    def answer(self, x, rng):
+        """The best routes, None where no pool holds an answer."""
+        return self.best_routes() if np.isfinite(self.plen).any() else None
 
     def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0, ils=False, greedy=False,
                  pickups=None, trips=None, cum=False, like=None):
@@ -1122,15 +1154,12 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     iteration of the local search. Returns (depot, customers) per route, indices into points.
     """
     _check_cpu(cpu_limit)
-    t0 = time.process_time()
     problem = _Depots(points, demands, capacity, depots, fleet, duration, service, restarts=num_steps)
-    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-    rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng,
-           end=_end(cpu_limit, t0), carry=int(5 < problem.nc <= ROUTE_MD_ILS))
-    if not np.isfinite(problem.plen).any():
+    problem.flags, problem.carry = dict(region=True), int(5 < problem.nc <= ROUTE_MD_ILS)
+    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:
         raise RuntimeError("no routes within the capacity were found in num_steps restarts")
-    return problem.best_routes()
+    return routes
 
 
 class _Depots(_Routes):
@@ -1221,16 +1250,12 @@ def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, num_steps: int = 1000,
     each iteration of the local search. Returns (type, customers) per route, customers as indices into points.
     """
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
     problem = _Fleet(points, demands, fleet, restarts=num_steps)
-    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-    rng = np.random.default_rng(seed)
-    stop = _end(cpu_limit, t0)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), region=True), num_steps, rng,
-           end=stop if end is None else lambda: end() or stop())
-    if not np.isfinite(problem.plen).any():
+    problem.flags, problem.halt = dict(region=True), end
+    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:
         raise RuntimeError("no routes within the capacities were found in num_steps restarts")
-    return problem.best_routes()
+    return routes
 
 
 class _Fleet(_Depots):
@@ -1348,17 +1373,23 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
         if restarts < 1 and spent[0] > 0:
             return
         restarts = max(restarts, 1)
-        _lib.pfa_route_types(p.cq.ctypes.data, p.cf.ctypes.data, None)
-        _lib.pfa_route_depots(p.cdep.ctypes.data, p.dk.ctypes.data, len(S), p.demand.ctypes.data)
-        _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
-        try:
-            _lib.pfa_route_loop(p.nc, p.m, p.x, p.y, rm, p.demand, p.Q, p.lam, p.K, p.nn, restarts, int(rng.integers(1, 2**63)),
-                                WALK_SHARE, p.P, p.pool, p.plen, p.cnt, None, ROUTE_REPAIR, None, ROUTE_SECOND, p.par, p.st,
-                                p.ipool, p.ilen, p.iex, None, None, p.cdep.ctypes.data, p.k)
-        finally:
-            _lib.pfa_route_types(None, None, None)
-            _lib.pfa_route_depots(None, None, 0, None)
-            _lib.pfa_route_deadline(0.0)
+
+        def go(energy, state, r, left):   # the restarts in one pull, the depots' capacities and the vehicles' cost set
+            _lib.pfa_route_types(p.cq.ctypes.data, p.cf.ctypes.data, None)
+            _lib.pfa_route_depots(p.cdep.ctypes.data, p.dk.ctypes.data, len(S), p.demand.ctypes.data)
+            _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
+            try:
+                _lib.pfa_route_loop(p.nc, p.m, p.x, p.y, rm, p.demand, p.Q, p.lam, p.K, p.nn, left, int(r.integers(1, 2**63)),
+                                    WALK_SHARE, p.P, p.pool, p.plen, p.cnt, None, ROUTE_REPAIR, None, ROUTE_SECOND, p.par,
+                                    p.st, p.ipool, p.ilen, p.iex, None, None, p.cdep.ctypes.data, p.k)
+            finally:
+                _lib.pfa_route_types(None, None, None)
+                _lib.pfa_route_depots(None, None, 0, None)
+                _lib.pfa_route_deadline(0.0)
+            return energy, state, left
+        p.plan = lambda steps, limit, start, r: dict(moves=[_Move(go, rest=True)])
+        p.answer = lambda x, r: None   # the outer search reads the pool (best_of)
+        _run(routes=p.nc, cost=p, num_steps=restarts, seed=rng)   # the outer search's stream
         spent[0] += restarts
 
     def best_of(S):   # (cost, routes as (depot, customers)) of S's least pool member within the depots' capacities
@@ -1645,9 +1676,10 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             if q.sum() > K * Q or (q != np.round(q)).any() or (q > Q).any():
                 continue
             p = _Routes(pts[[0] + cs], q.astype(np.int64), int(Q), rm, None, restarts=IRP_DAY, copies=K, ils=True)
-            _drive((np.inf, None, 0), _route_moves(p, min(10, IRP_DAY)), IRP_DAY, rng)
-            if np.isfinite(p.plen).any():
-                new = [[cs[c - 1] for c in rt] for rt in p.best_routes()]
+            p.plan = lambda steps, limit, start, r, p=p: dict(moves=_route_moves(p, min(10, IRP_DAY)))   # no deadline, no end
+            day = _run(routes=p.nc, cost=p, num_steps=IRP_DAY, seed=rng)   # the walk's own stream
+            if day is not None:
+                new = [[cs[c - 1] for c in rt] for rt in day]
                 if len(new) <= K and (sum(length(rt) for rt in new) < sum(length(rt) for rt in R[t]) - 1e-9 or any(
                         sum(sets[i][mask[i]][0][t] for i in rt) > Q + 1e-9 for rt in R[t])):
                     R[t] = new + [[] for _ in range(K - len(new))]
@@ -1936,7 +1968,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     Returns the routes as lists of indices into points.
     """
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
+    t0 = _entry_t0()   # run()'s clock's origin too
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     pairs = np.asarray(pairs, dtype=np.int64)
@@ -1953,7 +1985,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     if windows.shape != (n, 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
         raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
     problem = _Pairs(points, demands, int(capacity), pairs, windows)
-    rng = np.random.default_rng(seed)
+    rngs = []   # the run's Generator (its plan)
     share, early = (PAIR_BIG[1], PAIR_BIG[2]) if len(pairs) >= PAIR_BIG[0] else (PAIR_LNS[0], PAIR_FIRST)   # the LNS's share, PAIR_FIRST
     lns = int(round(share * num_steps))   # the restarts given to the LNS at the end
     moves, spent, fell, rate = _route_moves(problem, min(10, num_steps - lns)), [0], [np.inf, 0, 0.0], [(0, 0.0)]
@@ -1972,7 +2004,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     def minimise(first=False, most=np.inf):   # route minimisation, at most `most` restarts of work; its work in restarts
         (work, unit), w0, end = bound(most), problem.st[5], problem.cpu_end
         problem.cpu_end = stop
-        problem.minimise(work, rng.spawn(1)[0], first)
+        problem.minimise(work, rngs[0].spawn(1)[0], first)
         problem.cpu_end = end
         if not first:
             fell[1] = -1
@@ -1998,21 +2030,31 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
         return f
     for m in moves:
         m.go = counted(m.go)
-    _drive((np.inf, None, 0), moves, num_steps - lns, rng,
-           end=(lambda: clock() >= 1 - share or stopped is not None and stopped()) if cpu_limit > 0 else stopped)
-    if not np.isfinite(problem.plen).any():
+
+    def plan(steps, limit, start, rng):
+        rngs.append(rng)
+        return dict(moves=moves, budget=num_steps - lns,
+                    end=(lambda: clock() >= 1 - share or stopped is not None and stopped()) if cpu_limit > 0 else stopped)
+
+    def answer(x, rng, lns=lns):
+        if not np.isfinite(problem.plen).any():
+            return None
+        problem.cpu_end = stop
+        if lns and not (stopped is not None and stopped()):
+            # route minimisation if the whole budget would have reached it, then the LNS: the work of the restarts it
+            # replaces, at the rate of their last third (with cpu_limit, at most to its end)
+            if fell[1] >= 0 and (2 * fell[1] <= num_steps or cpu_limit > 0 and 2 * fell[2] <= 1):
+                lns -= minimise(most=lns)
+            k, w = max((x for x in rate if x[0] <= 2 * rate[-1][0] / 3), key=lambda x: x[0])
+            if lns > 0:
+                problem.lns(min(lns * (rate[-1][1] - w) / max(rate[-1][0] - k, 1), 2.0 ** 62), rng.spawn(1)[0],
+                            PAIR_AGES[5] * bound()[0])
+        return problem.best_routes()
+    problem.plan, problem.answer = plan, answer
+    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:
         raise RuntimeError("no routes within the capacity and the windows were found in num_steps restarts")
-    problem.cpu_end = stop
-    if lns and not (stopped is not None and stopped()):
-        # route minimisation if the whole budget would have reached it, then the LNS: the work of the restarts it
-        # replaces, at the rate of their last third (with cpu_limit, at most to its end)
-        if fell[1] >= 0 and (2 * fell[1] <= num_steps or cpu_limit > 0 and 2 * fell[2] <= 1):
-            lns -= minimise(most=lns)
-        k, w = max((x for x in rate if x[0] <= 2 * rate[-1][0] / 3), key=lambda x: x[0])
-        if lns > 0:
-            problem.lns(min(lns * (rate[-1][1] - w) / max(rate[-1][0] - k, 1), 2.0 ** 62), rng.spawn(1)[0],
-                        PAIR_AGES[5] * bound()[0])
-    return problem.best_routes()
+    return routes
 
 
 class _Pairs(_Routes):
@@ -2086,7 +2128,6 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
     _check_cpu(cpu_limit)
-    t0 = time.process_time()
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     back = np.asarray(backhauls, dtype=bool)
@@ -2117,12 +2158,8 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     problem.D[1:, 1:] += C * (1.0 - np.eye(n - 1))
     problem.D16 = None
     problem.st[3] = problem.lam / S
-    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-    rng = np.random.default_rng(seed)
-    stop = _end(cpu_limit, t0)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps), fixed=vehicles is not None), num_steps, rng,
-           end=stop if end is None else lambda: end() or stop())
-    routes = problem.best_routes() if np.isfinite(problem.plen).any() else []
+    problem.flags, problem.halt = dict(fixed=vehicles is not None), end
+    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit) or []
     kept = sorted(c for r in routes for c in r) == list(range(1, n)) and len(routes) == (vehicles or len(routes))
     for r in routes:   # a linehaul first, no linehaul after a backhaul, each load within the capacity
         b = back[r]
@@ -2149,14 +2186,11 @@ def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, 
     edges in service order as (from, to) node pairs.
     """
     _check_cpu(cpu_limit)
-    t0 = time.process_time()
     problem = _Arcs(edges, demands, capacity, depot)
-    problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-    rng = np.random.default_rng(seed)
-    _drive((np.inf, None, 0), _route_moves(problem, min(10, num_steps)), num_steps, rng, end=_end(cpu_limit, t0))
-    if not np.isfinite(problem.plen).any():
+    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:
         raise RuntimeError("no routes within the capacity were found in num_steps restarts")
-    return problem.best_routes()
+    return routes
 
 
 class _Arcs(_Routes):
@@ -2253,7 +2287,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     setup included, read inside each restart and iteration (a run whose restarts reach no solution in time visits none).
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
-    t0 = time.process_time()
+    t0 = _entry_t0()   # run()'s clock's origin too
     points = np.ascontiguousarray(points, dtype=np.float64)
     scores = np.asarray(scores, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2 or len(scores) != len(points) or not 0 <= end < len(points) or vehicles < 1:
@@ -2276,7 +2310,6 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     problem = _Top(points, scores, int(vehicles), float(limit), end, restarts=num_steps, tw=tw)
     if problem.nc == 0:
         return 0.0, [[] for _ in range(vehicles)]
-    rng = np.random.default_rng(seed)
     stop = _end(cpu_limit, t0)
     if cpu_limit > 0:   # the limit, read after every restart, bounds the restarts: the pool grows as they are made
         problem.made = 0
@@ -2302,12 +2335,10 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
         spent[0] += work
         return out(energy, state, work)
     plain = windows is None and service is None   # with windows the restarts alone (route()'s choice too)
-    _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
-    try:
-        _drive((np.inf, None, 0), [_Move(restart, rest=True)] + [_Move(ils, rest=True)] * plain, num_steps, rng, end=stop)
-    finally:
-        _lib.pfa_route_deadline(0.0)
-    return problem.best()
+    problem.plan = lambda steps, limit, start, rng: dict(moves=[_Move(restart, rest=True)] + [_Move(ils, rest=True)] * plain,
+                                                        end=stop, deadline=t0 + cpu_limit if cpu_limit > 0 else 0.0)
+    problem.answer = lambda x, rng: problem.best()
+    return _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
 
 
 TOP_ILS_WORK = 0.075     # top()'s iterated local search: an iteration's work in restarts

@@ -14,6 +14,7 @@ def run(
     factors: np.ndarray | None = None,
     cpu_limit: float = 0.0,
     order: int | None = None,
+    routes: int | None = None,
     cost=None,
     target: int | None = None,
     books: dict | None = None,
@@ -83,6 +84,14 @@ def run(
     ((work, cost) at each fall), "lanes" and "walks" (each walk's books). The array form is lop()'s search
     (cost = a.T); tabu_lambda and tabu_tenure are not read.
 
+    With routes, the state is routes over the routes customers, and cost is a class's routing pricer (_Routes, _Top:
+    route(), mdvrp(), hfvrp(), vrpb(), mtvrp(), ccvrp(), evrp(), pdptw(), carp(), top(), irp()'s days and lrp()'s
+    depot sets build theirs): the kernel's pool, Split and moves (route.c and the class's own: route_pairs.c,
+    route_arcs.c, route_prize.c, imports named in its class's docstring). Its plan gives the loop's moves (route()'s by
+    default: restarts, the iterated local search, route elimination and the region move, _route_moves), lanes, budget
+    and end; the loop (_drive) runs them, num_steps counting restarts, seed an integer or a Generator to draw from;
+    returns the pricer's answer of the best (the routes; None where no pool holds one).
+
     Parameters:
         couplings (np.ndarray or scipy.sparse matrix): couplings[i, j] is the coupling between spins i and j.
         fields (np.ndarray, optional): External fields (n x q with counts). Defaults to None (zero).
@@ -105,12 +114,14 @@ def run(
         cpu_limit (float): Seconds of process CPU, counted from the call, after which the run ends; 0: none. Defaults to 0.
         order (int, optional): The number of items of the sequence form above; takes cost, start, target and books
             alone.
-        cost (np.ndarray or _Order, optional): With order, the pair costs or a class's pricer.
+        routes (int, optional): The number of customers of the routes form above; takes cost (and books) alone.
+        cost (np.ndarray, _Order or _Routes, optional): With order, the pair costs or a class's pricer; with routes, a
+            routing pricer.
         target (int, optional): With order, a cost that ends the run once reached.
-        books (dict, optional): With order, the run's books.
+        books (dict, optional): With order, the run's books; any form gets the call's record.
     Returns:
         np.ndarray: The lowest-energy state found: +-1 spins, with sizes or counts the value of each variable, or with
-            order the items in sequence.
+            order the items in sequence; with routes the pricer's answer.
     Raises:
         ValueError: If input parameters are invalid.
     """
@@ -118,6 +129,13 @@ def run(
     t0 = time.process_time()
     if not 0 <= cpu_limit < np.inf:
         raise ValueError("cpu_limit must be finite and >= 0")
+    if routes is not None:
+        if order is not None or any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels, factors,
+                                                            target)):
+            raise ValueError("routes takes cost alone (books get the call's record)")
+        if not hasattr(cost, "plan") or int(routes) != cost.nc:
+            raise ValueError("routes takes a routing pricer (cost) of that many customers")
+        return _run_routes(cost, num_steps, seed, cpu_limit, _entry_t0())
     if order is not None:
         if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
             raise ValueError("order takes cost, start, target and books alone")

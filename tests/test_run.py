@@ -938,4 +938,26 @@ check("order form", {"the optimum by enumeration": price(o) == min(price(q) for 
                      "flowshop()'s order": (fs_o == fl_o).all(), "a start never beaten upward": st_ok,
                      f"invalid calls refused (accepted: {bad})": not bad},
       "7 items signed, 40 items, a 20 x 5 flow shop")
+
+# the routes form: carp()'s routes through run(routes=) on its pricer, the record's unit, validation
+rng = np.random.default_rng(19)
+pts = rng.uniform(0, 100, (30, 2)); dem = np.concatenate([[0], rng.integers(1, 10, 29)])
+cv = pfa.ccvrp(pts, dem, 30, 12, num_steps=20, seed=3)
+pr = anneal._Routes(pts, dem, 30, 0, np.column_stack([np.zeros(30), np.full(30, 1e9), np.zeros(30)]), restarts=20,
+                    copies=12, ils=True, cum=True)
+pr.par[4], pr.long, pr.flags = 0.0, False, dict(region=True)
+rb = {}
+rr = pfa.run(routes=pr.nc, cost=pr, num_steps=20, seed=3, books=rb)
+bad = []
+for k in (dict(routes=28, cost=pr), dict(routes=29, cost=W), dict(routes=29, cost=pr, couplings=np.zeros((3, 3)))):
+    try:
+        pfa.run(num_steps=5, **k)
+        bad.append(sorted(k))
+    except ValueError:
+        pass
+check("routes form", {"every customer once": sorted(c for r in rr for c in r) == list(range(1, 30)),
+                      "the record counts restarts": rb["record"]["unit"] == "restarts",
+                      f"invalid calls refused (accepted: {bad})": not bad,
+                      "ccvrp() a thin call": sorted(c for r in cv for c in r) == list(range(1, 30))},
+      "a 29-customer cumulative VRP")
 print("ok: every test passed")

@@ -429,7 +429,11 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
     elif why in (None, "end"):
         why = "num_steps" if spent is not None and spent >= num_steps else "done"
     test = _FEASIBLE.get(name)
-    unit = "work" if name == "run" and a.get("order") is not None else _UNITS.get(name, "work")
+    unit = _UNITS.get(name, "work")
+    if name == "run" and a.get("order") is not None:
+        unit = "work"
+    elif name == "run" and a.get("routes") is not None:
+        unit = "restarts"
     return dict(unit=unit, num_steps=int(num_steps), spent=None if spent is None else int(spent),
                 why=why, cpu=cpu, cpu_limit=float(cpu_limit), feasible=bool(test(out, books, a)) if test else True)
 
