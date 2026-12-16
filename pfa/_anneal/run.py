@@ -74,13 +74,14 @@ def run(
 
     With order, the state is a sequence of the order items 0 .. order - 1, and cost prices it: an order x order integer
     array, cost[i, j] paid when item i comes before item j (the linear ordering problem; the diagonal is not read), or
-    a class's pricer (_Order: flowshop(), bfsp(), flowtime(), wtardiness() and pmsetup() build theirs). Each lane of the
-    loop is a native walk on perm.c (insertion descent, kicks, folds with the run's best) whose class functions price
-    insertions; the pricer gives the walk, its moves (imports named in its class's docstring) and the exact cost of a
-    sequence, which the result is checked against. num_steps then counts the pricer's work, target (a cost) ends the
-    run at the end of the slice that reaches it, and books, a dict when given, gets "spent", "log" ((work, cost) at
-    each fall), "lanes" and "walks" (each walk's books). The array form is lop()'s search (cost = a.T); tabu_lambda
-    and tabu_tenure are not read.
+    a class's pricer (_Order: flowshop(), bfsp(), flowtime(), wtardiness(), pmsetup(), rcmax(), hfs(), ocm(), fas() and
+    binpack2d() build theirs). Each lane of the loop holds native walks on perm.c (insertion descent, kicks, folds with
+    the run's best) whose class functions price insertions; the pricer gives the walks, their moves (imports named in
+    its class's docstring) and the check of the best sequence against the search's cost. num_steps then counts the
+    pricer's work, start (a sequence) is the run's first state and lane 0's first walk's, target (a cost: a bound or
+    a goal) ends the run at the end of the slice that reaches it, and books, a dict when given, gets "spent", "log"
+    ((work, cost) at each fall), "lanes" and "walks" (each walk's books). The array form is lop()'s search
+    (cost = a.T); tabu_lambda and tabu_tenure are not read.
 
     Parameters:
         couplings (np.ndarray or scipy.sparse matrix): couplings[i, j] is the coupling between spins i and j.
@@ -96,12 +97,14 @@ def run(
             Defaults to 0.25.
         start (np.ndarray, optional): A state to begin from, in the form run() returns (+-1 spins, or with counts
             the value of each variable). The scan begins from it (temperatures are still read from a random
-            state), so the result is never above it in energy. Not taken with sizes. Defaults to None: random.
+            state), so the result is never above it in energy. Not taken with sizes; with order a sequence.
+            Defaults to None: random.
         labels (int, optional): The number of values of every variable in the label form above (above n: n).
         factors (np.ndarray, optional): With labels, the n x f factors of the low-rank term, finite (as the couplings
             must be with labels). Defaults to None.
         cpu_limit (float): Seconds of process CPU, counted from the call, after which the run ends; 0: none. Defaults to 0.
-        order (int, optional): The number of items of the sequence form above; takes cost, target and books alone.
+        order (int, optional): The number of items of the sequence form above; takes cost, start, target and books
+            alone.
         cost (np.ndarray or _Order, optional): With order, the pair costs or a class's pricer.
         target (int, optional): With order, a cost that ends the run once reached.
         books (dict, optional): With order, the run's books.
@@ -116,10 +119,10 @@ def run(
     if not 0 <= cpu_limit < np.inf:
         raise ValueError("cpu_limit must be finite and >= 0")
     if order is not None:
-        if any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels, factors)):
-            raise ValueError("order takes cost, target and books alone")
-        st = _calls()   # the CPU limit counts from the entry call (an entry point's setup included)
-        return _run_order(_Order.of(order, cost), num_steps, seed, cpu_limit, target, books, st[-1]["t0"] if st else t0)
+        if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
+            raise ValueError("order takes cost, start, target and books alone")
+        # the CPU limit counts from the entry call (an entry point's setup included)
+        return _run_order(_Order.of(order, cost), num_steps, seed, cpu_limit, target, books, start, _entry_t0())
     if cost is not None or target is not None:
         raise ValueError("cost and target are taken with order")
     if couplings is None:
@@ -215,18 +218,35 @@ _run = run   # run() itself, for the entry points that call it: they hold the ca
 
 class _Order:
     """A pricer of run()'s order form: a class's native walk on perm.c, pfa_<pre>_new (made by new), _slice, _best,
-    _work, _take, _fold (with fold "perm"), _books and _free; n the sequence's length, unit the walk's counted work in
-    the loop's nominal second, keys its books' names. fold: each lane's second move, "perm" (perm.c's fold with the
-    run's best, _perm_fold), a function (h, e, x, left) or None; lanes: fresh walks open as lanes of the loop;
-    deadline: perm.c's walks stop at the CPU limit."""
+    _work, _take, _fold (with fold "perm"), _books and _free; n the sequence's length, unit the
+    walk's counted work in the loop's nominal second, keys its books' names. fold: each lane's second move, "perm"
+    (perm.c's fold with the run's best, _perm_fold), a function (h, e, x, left) or None; take: lane 0 takes the run's
+    best (pfa_<pre>_take), a function (h, x, e) or None; lanes: fresh walks open as lanes of the loop; deadline:
+    perm.c's walks stop at the CPU limit. check(order, e) sets result, what the class returns of the best."""
     keys = ("kicks", "folds", "fold_falls", "work")
     fold = "perm"
+    take = True
     lanes = True
     deadline = True
+    result = None
 
     def new(self, k, seed, num_steps, cpu_limit):
-        """The walk of lane k (seed: the run's seed + k * 2^32), num_steps and cpu_limit the run's budget."""
+        """The walk of lane k (seed: the run's seed + k * 2^32), num_steps and cpu_limit the run's budget; a tuple of
+        walks: the lane holds each one's moves, in turn."""
         raise NotImplementedError
+
+    def renew(self, k):
+        """_lane's renew for lane k's walks (stall, a fresh walk, free, unit), None: never renewed."""
+        return None
+
+    def best(self, h):
+        """A walk's best: (cost, state)."""
+        bx = np.empty(self.n, dtype=np.int32)
+        return getattr(_lib, f"pfa_{self.pre}_best")(h, bx), bx
+
+    def load(self, h, x, e):
+        """The start x, of cost e, put into lane 0's walk h: here taken where below the walk's own (pfa_<pre>_take)."""
+        getattr(_lib, f"pfa_{self.pre}_take")(h, x, int(e))
 
     def cost(self, order):
         """The exact cost of a sequence."""
@@ -235,6 +255,12 @@ class _Order:
     def valid(self, order):
         """Whether a sequence is one the walks may return (here: a permutation of the items)."""
         return sorted(order.tolist()) == list(range(self.n))
+
+    def check(self, order, e):
+        """Raises unless the best sequence (valid) costs the search's best e; result its cost."""
+        self.result = self.cost(order)
+        if self.result != int(e):
+            raise RuntimeError(f"the best sequence's cost is {self.result}, the search's best {e}")
 
     @staticmethod
     def of(order, cost):
@@ -251,37 +277,53 @@ class _Order:
         return _LopOrder(W.T)
 
 
-def _run_order(c, num_steps, seed, cpu_limit, target, books, t0):
-    """run()'s order form on the pricer c: lane k a walk of c (c.new), with c.fold as its second move, on the loop
-    (_drive) under the CPU limit from t0; the best sequence checked (c.valid, c.cost) and returned as int64."""
+def _entry_t0():
+    """The process CPU at the start of the innermost entry call (_clocked), else now: a CPU limit counts from it."""
+    st = _calls()
+    return st[-1]["t0"] if st else time.process_time()
+
+
+def _run_order(c, num_steps, seed, cpu_limit, target, books, start, t0):
+    """run()'s order form on the pricer c: lane k the walks of c (c.new), each with c.fold as its second move, lane 0's
+    first walk from start when given (the run's first state), on the loop (_drive) under the CPU limit from t0; the
+    best sequence checked (c.valid, c.check) and returned as int64."""
     _check_budget(num_steps, seed, cpu_limit)
     lib = lambda nm: getattr(_lib, f"pfa_{c.pre}_{nm}")
-    get, hs, owns = lib("best"), [], []
-
-    def best(h):
-        bx = np.empty(c.n, dtype=np.int32); return get(h, bx), bx
+    hs, owns = [], []
+    first = (np.inf, None, 0)
+    if start is not None:
+        start = np.ascontiguousarray(start, dtype=np.int32)
+        if start.shape != (c.n,) or not c.valid(start):
+            raise ValueError("start must be a sequence of the pricer's")
+        first = (float(c.cost(start)), start, 0)
+    take = lib("take") if c.take is True else c.take or None
 
     def lane(k):
         h = c.new(k, int(seed) + (int(k) << 32), num_steps, cpu_limit)
-        return _lane(c.pre, hs, owns, h, best, _perm_fold(c.pre) if c.fold == "perm" else c.fold,
-                     lib("take") if k == 0 else None)
+        h = h if isinstance(h, tuple) else (h,)
+        if k == 0 and start is not None:
+            c.load(h[0], start, first[0])
+        return [m for g in h for m in _lane(c.pre, hs, owns, g, c.best, _perm_fold(c.pre) if c.fold == "perm" else c.fold,
+                                            take if k == 0 else None, c.renew(k))]
 
     log = {}
     _lib.pfa_perm_deadline(t0 + cpu_limit if c.deadline and cpu_limit > 0 else 0.0)   # perm.c's walks stop there
     try:
-        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
-                      books=log, lanes=lane if c.lanes else None, **_clock(c.unit, cpu_limit, t0))
-        walks = _walk_books(hs, lib("books"), c.keys)
+        try:
+            e, x = _drive(first, lane(0), int(num_steps), None, target=None if target is None else float(int(target)),
+                          books=log, lanes=lane if c.lanes else None, **_clock(c.unit, cpu_limit, t0))
+            walks = _walk_books(hs, lib("books"), c.keys)
+        finally:
+            _lib.pfa_perm_deadline(0.0)
+        if x is None:   # the budget spent in the first walk's start
+            e, x = c.best(hs[0])
+        order = np.ascontiguousarray(x, dtype=np.int32)
+        if not c.valid(order):
+            raise RuntimeError("the best sequence is not one of the pricer's")
+        c.check(order, e)   # with the walks still held (a check may decode on one)
     finally:
-        _lib.pfa_perm_deadline(0.0)
         for g in hs:
             lib("free")(g)
-    order = np.ascontiguousarray(x, dtype=np.int32)
-    if not c.valid(order):
-        raise RuntimeError("the best sequence is not one of the pricer's")
-    cost = c.cost(order)
-    if cost != int(e):
-        raise RuntimeError(f"the best sequence's cost is {cost}, the search's best {e}")
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return order.astype(np.int64)

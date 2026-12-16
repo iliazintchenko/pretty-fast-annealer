@@ -875,7 +875,7 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
         raise ValueError("p must hold non-negative integers whose makespans stay below 2^31")
     c = _FlowOrder(P, blocking, sum_)
     order = _run(order=c.n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=books)
-    return c.cost(order), order
+    return c.result, order
 
 
 class _FlowOrder(_Order):
@@ -1037,7 +1037,7 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
         raise ValueError("the times are too large")
     c = _PmsOrder(n, m, P, S, F)
     seq = _run(order=c.n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=books)
-    mk, L = c.cost(seq), c.n
+    mk, L = c.result, c.n
     cuts = [-1] + [int(i) for i in np.flatnonzero(seq >= n)] + [L]
     machines = [seq[cuts[i] + 1:cuts[i + 1]].astype(np.int64) for i in range(m)]
     return mk, machines
@@ -1056,6 +1056,9 @@ class _PmsOrder(_Order):
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move and the fold move
         return _lib.pfa_pms_new(self.jobs, self.m, self.pf, self.sf, self.ff, seed, PMS_D, PMS_TP, PMS_FORM, int(k > 0),
                                 PMS_SWAP, PMS_PICK)
+
+    def load(self, h, x, e):   # the start descended and kept as the walk's own
+        _lib.pfa_pms_load(h, x)
 
     def valid(self, seq):   # the jobs and the separators in order
         return _Order.valid(self, seq) and (self.m == 1 or bool((np.diff(seq[seq >= self.jobs]) > 0).all()))
@@ -1085,7 +1088,7 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     cpu_limit the LP stops at RCMAX_LP_CPU of it.
     num_steps, seed, cpu_limit, target and books as in pmsetup(). Returns (makespan, jobs): jobs[i] machine i's jobs.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
         raise ValueError("p must be an n x m array with at least two jobs and one machine")
@@ -1099,7 +1102,6 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     least = P.min(axis=1).astype(np.int64)
     bound = max(int(least.max()), -(-int(least.sum()) // m))
     L = n + m - 1
-    hs, owns = [], []
 
     def seq_of(a):   # an assignment as the kernel's sequence
         return np.ascontiguousarray(np.concatenate([np.append(np.flatnonzero(a == i), n + i) for i in range(m)])[:L],
@@ -1120,40 +1122,41 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     out[np.arange(n), a0] = False   # the start's pairs kept
     pk = np.ascontiguousarray(np.where(out, np.maximum(P, ub), P).T.ravel(), dtype=np.int32)   # pairs left out cost >= the start's makespan
 
-    def best(h):
-        bx = np.empty(L, dtype=np.int32); return _lib.pfa_pms_best(h, bx), bx
-
-    def lane(k):   # pmsetup()'s walk of seed + k * 2^32, no setups; walk 0 from the dives' best
-        h = _lib.pfa_pms_flat(n, m, pk, int(seed) + (int(k) << 32), PMS_D, PMS_TP, PMS_FORM, int(k > 0), PMS_SWAP,
-                              PMS_PICK)
-        if k == 0:
-            _lib.pfa_pms_load(h, x0)
-        return _lane("pms", hs, owns, h, best, _perm_fold("pms"),
-                     _lib.pfa_pms_take if k == 0 else None)
-
-    log = {}
-    _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # perm.c's walks stop there
-    try:
-        e, x = _drive((float(ub), x0, 0), lane(0), int(num_steps), None,
-                      target=float(max(bound, -1 if target is None else int(target))), books=log,
-                      lanes=lane, **_clock(PMS_UNIT, cpu_limit, t0))
-        walks = _walk_books(hs, _lib.pfa_pms_books, ("kicks", "folds", "fold_falls", "bests", "work"))
-    finally:
-        _lib.pfa_perm_deadline(0.0)
-        for g in hs:
-            _lib.pfa_pms_free(g)
-    seq = np.asarray(x, dtype=np.int64)
-    if sorted(seq.tolist()) != list(range(L)) or (m > 1 and not (np.diff(seq[seq >= n]) > 0).all()):
-        raise RuntimeError("the best sequence is not the jobs and the separators in order")
-    cuts = [-1] + [int(i) for i in np.flatnonzero(seq >= n)] + [L]
-    machines = [np.sort(seq[cuts[i] + 1:cuts[i + 1]]) for i in range(m)]
-    mk = max(int(P[j, i].sum()) for i, j in enumerate(machines))
-    if mk > int(e):   # a pair left out raises the search's makespan, never lowers it
-        raise RuntimeError(f"the best assignment's makespan is {mk}, the search's best {e}")
+    c, log = _RcmaxOrder(P, pk), {}
+    _run(order=L, cost=c, start=x0, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+         target=max(bound, -1 if target is None else int(target)), books=log)
+    mk, machines = c.result
     if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, bound=bound,
-                     lp=dict(start=ub, out=int(out.sum())))
+        books.update(log, bound=bound, lp=dict(start=ub, out=int(out.sum())))
     return mk, machines
+
+
+class _RcmaxOrder(_PmsOrder):
+    """rcmax()'s pricer (run()'s order form): pmsetup()'s walk without setups (pfa_pms_flat) on the times pk, whose pairs
+    left out by the LP cost at least the start's makespan; the result's makespan read on the true times P."""
+
+    def __init__(self, P, pk):
+        n, m = P.shape
+        self.jobs, self.m, self.n, self.P, self.pk = n, m, n + m - 1, P, pk
+
+    def new(self, k, seed, num_steps, cpu_limit):   # walk 0 from the start (the dives' best)
+        return _lib.pfa_pms_flat(self.jobs, self.m, self.pk, seed, PMS_D, PMS_TP, PMS_FORM, int(k > 0), PMS_SWAP, PMS_PICK)
+
+    def machines(self, seq):
+        seq = np.asarray(seq, dtype=np.int64)
+        cuts = [-1] + [int(i) for i in np.flatnonzero(seq >= self.jobs)] + [self.n]
+        return [np.sort(seq[cuts[i] + 1:cuts[i + 1]]) for i in range(self.m)]
+
+    def cost(self, seq):   # the makespan on pk
+        Q = self.pk.reshape(self.m, self.jobs)
+        return max(int(Q[i, j].sum()) for i, j in enumerate(self.machines(seq)))
+
+    def check(self, seq, e):   # a pair left out raises the search's makespan, never lowers it
+        machines = self.machines(seq)
+        mk = max(int(self.P[j, i].sum()) for i, j in enumerate(machines))
+        if mk > int(e):
+            raise RuntimeError(f"the best assignment's makespan is {mk}, the search's best {e}")
+        self.result = mk, machines
 
 HFS_D = 4               # the kick's size: jobs taken out and put back at their best positions
 HFS_TP = 0.4            # the acceptance's temperature: HFS_TP x the mean processing time / 10 in the makespan
@@ -1186,7 +1189,6 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     Returns (makespan, start, machine): start[j, g] and machine[j, g] the schedule, checked, its makespan recomputed.
     books, a dict when given, gets "spent", "log" ((work, makespan) at each fall), "lanes" and "walks".
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
     P = np.asarray(p)
     mc = np.asarray(machines)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1 or mc.shape != (P.shape[1],):
@@ -1196,72 +1198,69 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     n, s = P.shape
     if n * int(P.sum()) ** 2 >= 2**62 or int(P.sum()) >= 2**31:
         raise ValueError("the times are too large")
-    _check_budget(num_steps, seed, cpu_limit)
-    pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
-    mf = np.ascontiguousarray(mc, dtype=np.int32)
     tot = P.sum(axis=1)
     cum = np.cumsum(P, axis=1)
     head, tail = cum - P, tot[:, None] - cum
     lb = max(int(tot.max()), max(int(head[:, g].min()) - (-int(P[:, g].sum()) // int(mc[g])) + int(tail[:, g].min()) for g in range(s)))
     if target is not None:
         lb = max(lb, int(target))
-    hs, owns = [], []
+    c = _HfsOrder(P, mc)
+    _run(order=n + 1, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
+    return c.result
 
-    def best(h):   # the order, then its walk's direction (1: the shop read backwards)
-        bx = np.empty(n + 1, dtype=np.int32); e = _lib.pfa_hfs_best(h, bx); bx[n] = dirs[h]; return e, bx
 
-    def same(h, x):
-        return x is not None and int(x[n]) == dirs[h]
+class _HfsOrder(_Order):
+    """hfs()'s pricer (run()'s order form): a lane holds two walks of hfs.c, on the shop and on it read backwards; the
+    state is the order and its walk's direction (n + 1 entries); fold and take only between walks of one direction."""
+    pre, unit, keys = "hfs", HFS_UNIT, ("kicks", "folds", "fold_falls", "bests", "cuts", "work")
 
-    def take(h, x, e):   # an order of the walk's own direction
-        return _lib.pfa_hfs_take(h, x, e) if same(h, x) else 0
+    def __init__(self, P, mc):
+        (self.jobs, self.s), self.n, self.P, self.mc, self.dirs = P.shape, P.shape[0] + 1, P, mc, {}
+        self.pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
+        self.mf = np.ascontiguousarray(mc, dtype=np.int32)
+        self.take = lambda h, x, e: _lib.pfa_hfs_take(h, x, e) if self.same(h, x) else 0   # an order of its direction
 
-    def fold(h, e, x, left):   # perm.c's fold with the run's best of the walk's own direction, else the walk's slice
+    def same(self, h, x):
+        return x is not None and int(x[self.jobs]) == self.dirs[h]
+
+    def fold(self, h, e, x, left):   # perm.c's fold with the run's best of the walk's own direction, else its slice
         w0 = _lib.pfa_hfs_work(h)
         while _lib.pfa_hfs_work(h) - w0 < left:
             w1 = _lib.pfa_hfs_work(h)
-            if not same(h, x) or not _lib.pfa_hfs_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
+            if not self.same(h, x) or not _lib.pfa_hfs_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
                 _lib.pfa_hfs_slice(h, left - (_lib.pfa_hfs_work(h) - w0))
             if _lib.pfa_hfs_work(h) == w1:   # past perm.c's deadline nothing is done
                 break
 
-    def walk(k, rev):   # a walk of seed + k * 2^32 (+ 2^31 backwards): the kick move and the fold move
-        h = _lib.pfa_hfs_new(n, s, pf, mf, int(seed) + (int(k) << 32) + (rev << 31), HFS_D, HFS_TP, int(k > 0), HFS_WIN, HFS_LOOK, rev)
-        dirs[h] = rev
-        return _lane("hfs", hs, owns, h, best, fold, take if k == 0 else None)
+    def new(self, k, seed, num_steps, cpu_limit):   # a walk each way (+ 2^31 backwards), sharing the lane's slices by falls
+        hs = []
+        for rev in (0, 1):
+            h = _lib.pfa_hfs_new(self.jobs, self.s, self.pf, self.mf, seed + (rev << 31), HFS_D, HFS_TP, int(k > 0), HFS_WIN,
+                                 HFS_LOOK, rev)
+            self.dirs[h] = rev
+            hs.append(h)
+        return tuple(hs)
 
-    def lane(k):   # a walk each way, their moves sharing the lane's slices by falls
-        return walk(k, 0) + walk(k, 1)
+    def best(self, h):   # the order, then its walk's direction (1: the shop read backwards)
+        bx = np.empty(self.n, dtype=np.int32); e = _lib.pfa_hfs_best(h, bx); bx[self.jobs] = self.dirs[h]; return e, bx
 
-    dirs = {}
+    def valid(self, x):
+        return sorted(x[:self.jobs].tolist()) == list(range(self.jobs)) and int(x[self.jobs]) in (0, 1)
 
-    log = {}
-    _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # perm.c's walks stop there
-    try:
-        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(lb), books=log,
-                      lanes=lane, **_clock(HFS_UNIT, cpu_limit, t0))
-        if x is None:   # the budget spent in the first walk's start
-            e, x = best(hs[0])
-        walks = _walk_books(hs, _lib.pfa_hfs_books, ("kicks", "folds", "fold_falls", "bests", "cuts", "work"))
-    finally:
-        _lib.pfa_perm_deadline(0.0)
-        for g in hs:
-            _lib.pfa_hfs_free(g)
-    order, rev = np.ascontiguousarray(x[:n], dtype=np.int32), int(x[n])
-    if sorted(order.tolist()) != list(range(n)):
-        raise RuntimeError("the best order is not a permutation of the jobs")
-    st, ma = np.empty(n * s, dtype=np.int32), np.empty(n * s, dtype=np.int32)
-    Q = P[:, ::-1] if rev else P
-    mk = int(_lib.pfa_hfs_schedule(n, s, np.ascontiguousarray(Q.ravel(), dtype=np.int32), np.ascontiguousarray(mc[::-1] if rev else mc, dtype=np.int32), order, st, ma))
-    st, ma = st.reshape(n, s).astype(np.int64), ma.reshape(n, s).astype(np.int64)
-    if rev:   # the backward schedule turned in time
-        st, ma = mk - (st + Q)[:, ::-1], ma[:, ::-1]
-    _hfs_check(P.astype(np.int64), mc, st, ma, mk)
-    if mk != int(e):
-        raise RuntimeError(f"the best order's makespan is {mk}, the search's best {e}")
-    if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
-    return mk, st, ma
+    def check(self, x, e):   # the schedule (turned in time when backwards), checked, its makespan the search's best
+        n, s, P, mc = self.jobs, self.s, self.P, self.mc
+        order, rev = np.ascontiguousarray(x[:n], dtype=np.int32), int(x[n])
+        st, ma = np.empty(n * s, dtype=np.int32), np.empty(n * s, dtype=np.int32)
+        Q = P[:, ::-1] if rev else P
+        mk = int(_lib.pfa_hfs_schedule(n, s, np.ascontiguousarray(Q.ravel(), dtype=np.int32),
+                                       np.ascontiguousarray(mc[::-1] if rev else mc, dtype=np.int32), order, st, ma))
+        st, ma = st.reshape(n, s).astype(np.int64), ma.reshape(n, s).astype(np.int64)
+        if rev:   # the backward schedule turned in time
+            st, ma = mk - (st + Q)[:, ::-1], ma[:, ::-1]
+        _hfs_check(P.astype(np.int64), mc, st, ma, mk)
+        if mk != int(e):
+            raise RuntimeError(f"the best order's makespan is {mk}, the search's best {e}")
+        self.result = mk, st, ma
 
 
 def _hfs_check(P, mc, st, ma, mk):
@@ -1357,7 +1356,7 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
         raise ValueError("the times or weights are too large")
     c = _WtOrder(P, Wg, D, S, F, Rl, int(setups is not None), int(release is not None))
     order = _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=books)
-    return c.cost(order), order
+    return c.result, order
 
 
 class _WtOrder(_Order):

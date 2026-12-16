@@ -128,11 +128,10 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     process CPU from the call, read at slice ends. Returns (crossings, order): order the free vertices in sequence, its
     crossings recounted. books, a dict when given, gets "spent", "log" ((work, crossings) at each fall), "lanes" and "walks".
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     if n_fixed < 0 or n_free < 0 or (len(E) and (E[:, 0].min() < 0 or E[:, 0].max() >= n_fixed or E[:, 1].min() < 0 or E[:, 1].max() >= n_free)):
         raise ValueError("edges must be (fixed, free) pairs with fixed in 0 .. n_fixed - 1 and free in 0 .. n_free - 1")
-    _check_budget(num_steps, seed, cpu_limit)
+    _check_budget(num_steps, seed, cpu_limit)   # also with no search (fewer than two groups)
     E = np.unique(E, axis=0) if len(E) else E
     o = np.lexsort((E[:, 0], E[:, 1]))
     fx, fr = E[o, 0], E[o, 1]
@@ -150,53 +149,69 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     sub_st = np.zeros(n + 1, dtype=np.int64); sub_st[1:] = np.cumsum(deg[rep])
     sub_adj = np.ascontiguousarray(np.concatenate([fx[st[v]:st[v + 1]] for v in rep]) if n else np.zeros(0), dtype=np.int32)
     sub_st = np.ascontiguousarray(sub_st, dtype=np.int32)
-    hs, owns, log, walks = [], [], {"spent": 0, "log": [], "lanes": None}, None
+    log, last = {"spent": 0, "log": [], "lanes": None, "walks": None}, np.flatnonzero(deg == 0).tolist()
     if n >= 2:
-        med = fx[st[rep] + (deg[rep] - 1) // 2].astype(np.float64)
-        cum = np.concatenate([[0], np.cumsum(fx)])
-        bar = (cum[st[rep + 1]] - cum[st[rep]]) / deg[rep]   # the neighbours' mean position (integer sums: exact)
-
-        cx = None
-        if n <= OCM_DENSE_N and int(deg.max()) ** 2 < 2**31:
-            cx = np.empty(n * n, dtype=np.int32)
-            _lib.pfa_ocm_matrix(n, sub_st, sub_adj, cx)
-
-        def best(h):
-            bx = np.empty(n, dtype=np.int32); return _lib.pfa_ocm_best(h, bx), bx
-
-        def lane(k):   # a walk of seed + k * 2^32 from the barycentre order, ties by median (k = 0) or at random
-            r = np.random.default_rng(int(seed) + (int(k) << 32))
-
-            def new(s):   # the lane's walk, and its renewals (_lane), from the barycentre order
-                start = np.lexsort((med, bar)) if k == 0 else np.lexsort((r.random(n), bar))
-                return _lib.pfa_ocm_new(n, int(n_fixed), sub_st, sub_adj, w, None if cx is None else cx.ctypes.data,
-                                        np.ascontiguousarray(start, dtype=np.int32), s, OCM_D, OCM_R, OCM_BLOCK,
-                                        OCM_TIES, OCM_CUT, OCM_WIN)
-            renew = None
-            if k > 0 and OCM_RENEW > 0:
-                renew = (OCM_RENEW, lambda: new(int(r.integers(2**63))), _lib.pfa_ocm_free, OCM_UNIT)
-            return _lane("ocm", hs, owns, new(int(seed) + (int(k) << 32)), best,
-                         _perm_fold("ocm") if n <= OCM_FOLD_N else None, _lib.pfa_ocm_take if k == 0 else None, renew)
-
-        try:
-            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, books=log, lanes=lane,
-                          **_clock(OCM_UNIT, cpu_limit, t0))
-            walks = _walk_books(hs, _lib.pfa_ocm_books, ("kicks", "folds", "fold_falls", "work"))
-        finally:
-            for g in hs:
-                _lib.pfa_ocm_free(g)
-        seq = [v for i in np.asarray(x) for v in groups[i]]
+        c = _OcmOrder(n, int(n_fixed), sub_st, sub_adj, w, n_free, st32, adj32, groups, last, inner,
+                      fx[st[rep] + (deg[rep] - 1) // 2].astype(np.float64), fx, st, rep, deg)
+        _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, books=log)
+        crossings, order = c.result
     else:
-        e, seq = 0, [v for g in groups for v in g]
-    order = np.array(seq + np.flatnonzero(deg == 0).tolist(), dtype=np.int64)
-    if sorted(order.tolist()) != list(range(n_free)):
-        raise RuntimeError("the best order is not a permutation of the free vertices")
-    crossings = int(_lib.pfa_ocm_count(n_free, int(n_fixed), st32, adj32, np.ascontiguousarray(order, dtype=np.int32)))
-    if crossings != int(e) + inner:
-        raise RuntimeError(f"the best order has {crossings} crossings, the search's best {int(e) + inner}")
+        order = np.array([v for g in groups for v in g] + last, dtype=np.int64)
+        crossings = int(_lib.pfa_ocm_count(n_free, int(n_fixed), st32, adj32, np.ascontiguousarray(order, dtype=np.int32)))
+        if sorted(order.tolist()) != list(range(n_free)) or crossings != inner:
+            raise RuntimeError(f"the order has {crossings} crossings, its groups {inner}")
     if books is not None:
-        books.update(spent=log["spent"], log=[(wk, c + inner) for wk, c in log["log"]], lanes=log.get("lanes"), walks=walks)
+        books.update(spent=log["spent"], log=[(wk, x + inner) for wk, x in log["log"]], lanes=log.get("lanes"),
+                     walks=log["walks"])
     return crossings, order
+
+
+class _OcmOrder(_Order):
+    """ocm()'s pricer (run()'s order form): ocm.c's walk on the n reduced vertices (groups of free vertices with the
+    same neighbours, weights w); lane 0 from the barycentre order, ties by median (an import), later lanes ties at
+    random and renewed once stalled; perm.c's fold up to OCM_FOLD_N vertices; the result counted on the whole graph."""
+    pre, unit, deadline = "ocm", OCM_UNIT, False
+
+    def __init__(self, n, n_fixed, sub_st, sub_adj, w, n_free, st32, adj32, groups, last, inner, med, fx, st, rep, deg):
+        self.n, self.n_fixed, self.sub_st, self.sub_adj, self.w = n, n_fixed, sub_st, sub_adj, w
+        self.n_free, self.st32, self.adj32, self.groups, self.last, self.inner = n_free, st32, adj32, groups, last, inner
+        self.med = med
+        cum = np.concatenate([[0], np.cumsum(fx)])
+        self.bar = (cum[st[rep + 1]] - cum[st[rep]]) / deg[rep]   # the neighbours' mean position (integer sums: exact)
+        self.cx = None
+        if n <= OCM_DENSE_N and int(deg.max()) ** 2 < 2**31:
+            self.cx = np.empty(n * n, dtype=np.int32)
+            _lib.pfa_ocm_matrix(n, sub_st, sub_adj, self.cx)
+        self.fold = "perm" if n <= OCM_FOLD_N else None
+        self.rngs = {}
+
+    def new(self, k, seed, num_steps, cpu_limit):   # lane k's stream: its start's ties and its renewals' seeds
+        self.rngs[k] = np.random.default_rng(seed)
+        return self.walk(k, seed)
+
+    def walk(self, k, seed):   # from the barycentre order, ties by median (k = 0) or at random
+        start = np.lexsort((self.med, self.bar)) if k == 0 else np.lexsort((self.rngs[k].random(self.n), self.bar))
+        return _lib.pfa_ocm_new(self.n, self.n_fixed, self.sub_st, self.sub_adj, self.w,
+                                None if self.cx is None else self.cx.ctypes.data, np.ascontiguousarray(start, dtype=np.int32),
+                                seed, OCM_D, OCM_R, OCM_BLOCK, OCM_TIES, OCM_CUT, OCM_WIN)
+
+    def renew(self, k):   # a later lane starts over from a fresh barycentre order once stalled (OCM_RENEW, _lane)
+        if k == 0 or OCM_RENEW <= 0:
+            return None
+        return OCM_RENEW, lambda: self.walk(k, int(self.rngs[k].integers(2**63))), _lib.pfa_ocm_free, OCM_UNIT
+
+    def full(self, x):   # the free vertices in sequence: each group's in turn, then those without edges
+        return np.array([v for i in np.asarray(x) for v in self.groups[i]] + self.last, dtype=np.int64)
+
+    def check(self, x, e):   # the crossings recounted on the whole graph: the search's best and the groups' own
+        order = self.full(x)
+        if sorted(order.tolist()) != list(range(self.n_free)):
+            raise RuntimeError("the best order is not a permutation of the free vertices")
+        crossings = int(_lib.pfa_ocm_count(self.n_free, self.n_fixed, self.st32, self.adj32,
+                                           np.ascontiguousarray(order, dtype=np.int32)))
+        if crossings != int(e) + self.inner:
+            raise RuntimeError(f"the best order has {crossings} crossings, the search's best {int(e) + self.inner}")
+        self.result = crossings, order
 
 
 BW_UNIT = 3e7   # the loop's nominal second in bandwidth.c's counted work (adjacency entries read)

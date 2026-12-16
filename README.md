@@ -284,14 +284,15 @@ move the class demands, usually the one its best solver uses (the measurements l
 | facility location | flip and swap tabu search | the conditional Markov chain search |
 | p-median | swap tabu search | Resende and Werneck's hybrid heuristic |
 
-Fifteen of the 89 classes run on `run()` itself: max-cut and UBQP (spins), side-chain packing (`sizes`), balanced
+Twenty of the 89 classes run on `run()` itself: max-cut and UBQP (spins), side-chain packing (`sizes`), balanced
 graph partitioning (`counts` the part sizes, `table` one minus the identity), QAP and maximum diversity (`counts`; the
 items left out and chosen, `table` one between two chosen items, distances negated), modularity and correlation
 clustering (`labels`), and through `order` (a sequence on the permutation kernel, priced by the pair costs or a
-class's pricer) linear ordering, the flow shop, blocking flow shop and flowtime, single-machine weighted tardiness
-with and without release dates, and parallel machines with setups, whose entry points are thin calls into `run()`.
-The other 74 have entry points of their own, built on shared machinery (the loop, its pool and folds, the exchange
-and label kernels, the route and permutation kernels) with class-specific moves.
+class's pricer) linear ordering, feedback arc set, one-sided crossing minimisation, the flow shop, blocking flow shop,
+flowtime and hybrid flow shop, single-machine weighted tardiness with and without release dates, unrelated parallel
+machines with and without setups, and 2D bin packing, whose entry points are thin calls into `run()`. The other 69
+have entry points of their own, built on shared machinery (the loop, its pool and folds, the exchange and label
+kernels, the route and permutation kernels) with class-specific moves.
 
 ### Spins: the step against Metropolis
 
@@ -662,8 +663,8 @@ returns the lowest state found: ±1 spins (int8), with `sizes`, `counts` or `lab
   their steps read from the clock).
 - `order` (`None`) and `cost`: a sequence of `order` items, alone (no couplings); `cost` an `order` × `order` integer
   array, `cost[i, j]` paid when i comes before j (lop()'s search on `a.T`), or a class's pricer (`_Order`). Lanes of
-  perm.c's walk under the loop; `num_steps` counts the pricer's work, `target` (a cost) ends the run once reached,
-  `books` gets "spent", "log", "lanes" and "walks".
+  perm.c's walks under the loop; `num_steps` counts the pricer's work, `start` a sequence to begin from, `target` (a
+  cost: a bound or a goal) ends the run once reached, `books` gets "spent", "log", "lanes" and "walks".
 
 `pfa.from_one_hot(couplings, fields, groups)` converts ½ xᵀ C x + fᵀ x over one-hot groups (`groups[i]` the
 variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_hot(x, groups)` converts back.

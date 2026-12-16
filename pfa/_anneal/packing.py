@@ -21,7 +21,6 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     lanes, or cpu_limit seconds of process CPU. Returns (bins, placement): placement one row per item (bin, x, y,
     turned), (x, y) its lower left corner, checked for overlap and bounds. books gets "spent", "log", "lanes", "walks".
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
     w, h = np.asarray(widths), np.asarray(heights)
     if w.ndim != 1 or w.shape != h.shape or len(w) < 1 or w.dtype.kind not in "iu" or h.dtype.kind not in "iu":
         raise ValueError("widths and heights: one positive integer each per item")
@@ -30,36 +29,39 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     fits = ((w <= W) & (h <= H)) | (bool(rotation) & (h <= W) & (w <= H))
     if not fits.all():
         raise ValueError(f"item {int(np.flatnonzero(~fits)[0])} fits in no bin")
-    _check_budget(num_steps, seed, cpu_limit)
     n = len(w)
     wi, hi = np.ascontiguousarray(w, dtype=np.int32), np.ascontiguousarray(h, dtype=np.int32)
     lb = max(1, -(-int((w.astype(np.int64) * h).sum()) // (int(W) * int(H))))
-    hs, owns = [], []
-
-    def best(hd):
-        bx = np.empty(n, dtype=np.int32); return _lib.pfa_bp2_best(hd, bx), bx
-
-    def lane(k):   # a walk of seed + k * 2^32 (lanes after the first from a random order)
-        hd = _lib.pfa_bp2_new(n, wi, hi, int(W), int(H), int(bool(rotation)), lb, int(seed) + (int(k) << 32), BP2_D, BP2_TP, int(k > 0), BP2_RULE)
-        return _lane("bp2", hs, owns, hd, best, _bp2_join if BP2_JOIN else None)
-
-    log = {}
-    try:
-        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None, target=float(lb), books=log,
-                      lanes=lane, **_clock(BP2_UNIT, cpu_limit, t0))
-        walks = _walk_books(hs, _lib.pfa_bp2_books, ("kicks", "folds", "fold_falls", "work"))
-        out = np.empty(4 * n, dtype=np.int32)
-        left = _lib.pfa_bp2_place(hs[0], np.ascontiguousarray(x, dtype=np.int32), int(e), out)
-    finally:
-        for g in hs:
-            _lib.pfa_bp2_free(g)
-    pl = out.reshape(n, 4).astype(np.int64)
-    if left or pl[:, 0].max() + 1 != int(e):
-        raise RuntimeError("the best order does not decode into its bins")
+    c = _Bp2Order(wi, hi, int(W), int(H), int(bool(rotation)), lb)
+    _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
+    bins, pl = c.result
     _bp2_check(pl, w.astype(np.int64), h.astype(np.int64), int(W), int(H), bool(rotation))
-    if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
-    return int(e), pl
+    return bins, pl
+
+
+class _Bp2Order(_Order):
+    """binpack2d()'s pricer (run()'s order form): binpack2d.c's walk, an order decoded bottom-left into K bins; the cost
+    K, falling at each order that leaves nothing out. Its second move the join (BP2_JOIN, _bp2_join), no take; the best
+    decoded on lane 0's walk (h0)."""
+    pre, unit, take, deadline = "bp2", BP2_UNIT, None, False
+
+    def __init__(self, wi, hi, W, H, rot, lb):
+        self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, self.h0 = len(wi), wi, hi, W, H, rot, lb, None
+        self.fold = _bp2_join if BP2_JOIN else None
+
+    def new(self, k, seed, num_steps, cpu_limit):   # lanes after the first from a random order
+        hd = _lib.pfa_bp2_new(self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, seed, BP2_D, BP2_TP, int(k > 0),
+                              BP2_RULE)
+        self.h0 = hd if k == 0 else self.h0
+        return hd
+
+    def check(self, x, e):   # the order decoded into its e bins on the first walk, nothing left out
+        out = np.empty(4 * self.n, dtype=np.int32)
+        left = _lib.pfa_bp2_place(self.h0, np.ascontiguousarray(x, dtype=np.int32), int(e), out)
+        pl = out.reshape(self.n, 4).astype(np.int64)
+        if left or pl[:, 0].max() + 1 != int(e):
+            raise RuntimeError("the best order does not decode into its bins")
+        self.result = int(e), pl
 
 
 def _bp2_join(h, e, x, left):

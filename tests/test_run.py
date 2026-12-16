@@ -919,9 +919,14 @@ run_o = pfa.run(order=40, cost=a.T, num_steps=3_000_000, seed=5, books=rb)
 p = rng.integers(1, 100, (20, 5))
 fs_c, fs_o = pfa.flowshop(p, num_steps=3_000_000, seed=2)
 fl_o = pfa.run(order=20, cost=anneal._FlowOrder(p, 0, 0), num_steps=3_000_000, seed=2)
+rev = fs_o[::-1].copy()   # a start: the run's first state, so the result is never above it
+cf = anneal._FlowOrder(p, 0, 0)
+st_o = pfa.run(order=20, cost=cf, start=rev, num_steps=200_000, seed=2)
+st_ok = cf.result <= cf.cost(rev)
 bad = []
 for k in (dict(order=7, cost=W, couplings=np.zeros((7, 7))), dict(order=6, cost=W), dict(order=7, cost=W * 1.0),
-          dict(order=21, cost=anneal._FlowOrder(p, 0, 0)), dict(couplings=np.zeros((4, 4)), target=3), dict()):
+          dict(order=21, cost=anneal._FlowOrder(p, 0, 0)), dict(couplings=np.zeros((4, 4)), target=3), dict(),
+          dict(order=20, cost=anneal._FlowOrder(p, 0, 0), start=np.zeros(20, dtype=int))):
     try:
         pfa.run(num_steps=10_000, **k)
         bad.append(sorted(k))
@@ -930,6 +935,7 @@ for k in (dict(order=7, cost=W, couplings=np.zeros((7, 7))), dict(order=6, cost=
 check("order form", {"the optimum by enumeration": price(o) == min(price(q) for q in itertools.permutations(range(7))),
                      "lop()'s order and books": (lop_o == run_o).all() and rb["walks"] == lb["walks"]
                      and rb["spent"] == lb["spent"] and rb["record"]["unit"] == "work",
-                     "flowshop()'s order": (fs_o == fl_o).all(), f"invalid calls refused (accepted: {bad})": not bad},
+                     "flowshop()'s order": (fs_o == fl_o).all(), "a start never beaten upward": st_ok,
+                     f"invalid calls refused (accepted: {bad})": not bad},
       "7 items signed, 40 items, a 20 x 5 flow shop")
 print("ok: every test passed")

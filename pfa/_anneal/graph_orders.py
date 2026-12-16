@@ -578,7 +578,7 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
     "walks" (kicks, accepted, region moves, region moves that lowered the order, work per walk) and "reduced"
     (vertices and arcs left for the search).
     """
-    t0 = time.process_time()
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     A = np.asarray(arcs)
     if A.size == 0:
         A = np.zeros((0, 2), dtype=np.int64)
@@ -647,7 +647,7 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
 
     N = keep.size
     base = const + int(Wt[loop].sum())
-    log, walks, seq = {"spent": 0, "log": [], "lanes": None}, [], keep
+    log = {"spent": 0, "log": [], "lanes": None, "walks": []}
     if N:
         idx = np.full(n, -1, dtype=np.int64); idx[keep] = np.arange(N)
         if out is None:
@@ -665,41 +665,47 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
         np.cumsum(np.bincount(iu, minlength=N), out=off[1:])
         adj = np.ascontiguousarray(idx[v][o], dtype=np.int32)
         wd = np.ascontiguousarray(np.concatenate([w, -w])[o], dtype=np.int32)
-        hs, owns, lim = [], [], 0.0
+        lim = 0.0
         if cpu_limit > 0:   # the search ends early by the finishing's CPU, measured once on a random order
             shuffled = np.random.default_rng(seed).permutation(keep)
             c = time.process_time()
             finish(shuffled)
             lim = max(cpu_limit - (time.process_time() - c), 1e-9)
-
-        def best(h):
-            bx = np.empty(N, dtype=np.int32); return _lib.pfa_fas_best(h, bx), bx
-
-        def region(h, e, x, left):
-            _lib.pfa_fas_region(h, max(1, int(left)), FAS_REPS)
-
-        def lane(j):   # a walk of seed + j * 2^32: the kick move and the region move
-            h = _lib.pfa_fas_new(N, off, adj, wd, int(seed) + (int(j) << 32), FAS_D, FAS_TP, FAS_W, int(j > 0),
-                                 t0 + lim if lim else 0.0)
-            return _lane("fas", hs, owns, h, best, region, _lib.pfa_fas_take if j == 0 else None)
-
-        try:
-            e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
-                          target=None if target is None else float(int(target) - base),
-                          books=log, lanes=lane, **_clock(FAS_UNIT, lim, t0))
-            walks = _walk_books(hs, _lib.pfa_fas_books, ("kicks", "accepted", "regions", "region_falls", "work"))
-        finally:
-            for g in hs:
-                _lib.pfa_fas_free(g)
-        seq = keep[np.asarray(x, dtype=np.int64)]
-    removed, weight = finish(seq)
-    found = (int(e) if N else 0) + base
-    if weight != found:
-        raise RuntimeError(f"the order's feedback weight is {weight}, the search's best {found}")
+        c = _FasOrder(N, off, adj, wd, keep, finish, base, t0 + lim if lim else 0.0)
+        _run(order=N, cost=c, num_steps=num_steps, seed=seed, cpu_limit=lim,
+             target=None if target is None else int(target) - base, books=log)
+        weight, removed = c.result
+    else:
+        removed, weight = finish(keep)
+        if weight != base:
+            raise RuntimeError(f"the order's feedback weight is {weight}, the reductions' {base}")
     if books is not None:
-        books.update(spent=log["spent"], log=[(wk, c + base) for wk, c in log["log"]], lanes=log.get("lanes"),
-                     walks=walks, reduced=(N, int(off[-1]) // 2 if N else 0))
+        books.update(spent=log["spent"], log=[(wk, x + base) for wk, x in log["log"]], lanes=log.get("lanes"),
+                     walks=log["walks"], reduced=(N, int(off[-1]) // 2 if N else 0))
     return weight, removed.astype(np.int64)
+
+
+class _FasOrder(_Order):
+    """fas()'s pricer (run()'s order form): fas.c's walk on the N vertices the reductions leave (off, adj, wd: arcs
+    out positive, in negative), its region move as the fold (FAS_W consecutive items by lop()'s kernel), its own CPU
+    deadline (end); the best order finished (the reductions undone) and its weight checked on the whole graph."""
+    pre, unit, deadline = "fas", FAS_UNIT, False
+    keys = ("kicks", "accepted", "regions", "region_falls", "work")
+
+    def __init__(self, N, off, adj, wd, keep, finish, base, end):
+        self.n, self.off, self.adj, self.wd, self.keep, self.finish, self.base, self.end = N, off, adj, wd, keep, finish, base, end
+
+    def new(self, k, seed, num_steps, cpu_limit):   # the kick move and the region move
+        return _lib.pfa_fas_new(self.n, self.off, self.adj, self.wd, seed, FAS_D, FAS_TP, FAS_W, int(k > 0), self.end)
+
+    def fold(self, h, e, x, left):
+        _lib.pfa_fas_region(h, max(1, int(left)), FAS_REPS)
+
+    def check(self, x, e):
+        removed, weight = self.finish(self.keep[np.asarray(x, dtype=np.int64)])
+        if weight != int(e) + self.base:
+            raise RuntimeError(f"the order's feedback weight is {weight}, the search's best {int(e) + self.base}")
+        self.result = weight, removed
 
 
 FVS_T0 = 0.6            # the annealing's first temperature
