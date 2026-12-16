@@ -743,25 +743,6 @@ def _sd_cost(d, routes):   # the length of routes given as dicts customer -> amo
     return sum(float(d[0, s[0]] + d[s[-1], 0] + d[s[:-1], s[1:]].sum()) for s in (np.array(list(a)) for a in routes) if len(s))
 
 
-def _run_routes(p, num_steps, seed, cpu_limit, t0):
-    """run()'s routes form on the pricer p: its plan (p.plan(num_steps, cpu_limit, t0, rng): the loop's moves, and its
-    budget (num_steps), end, carry, lanes, and the route kernel's CPU deadline held over the loop where given), the
-    loop (_drive) on them, then p.answer(state, rng), the best's answer."""
-    _check_cpu(cpu_limit)
-    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
-    plan = p.plan(num_steps, cpu_limit, t0, rng)
-    held = plan.get("deadline")
-    if held is not None:
-        _lib.pfa_route_deadline(held)
-    try:
-        x = _drive((np.inf, None, 0), plan["moves"], plan.get("budget", num_steps), rng, end=plan.get("end"),
-                   carry=plan.get("carry", 0), lanes=plan.get("lanes"))[1]
-    finally:
-        if held is not None:
-            _lib.pfa_route_deadline(0.0)
-    return p.answer(x, rng)
-
-
 def _route_moves(problem, restarts, region=False, fixed=False):
     """route()'s moves for the loop: the pool's restarts (on long routes the iterated local search) and, with time
     windows (ROUTE_ELIM), route elimination; with region (route()): without windows the iterated local search
@@ -896,7 +877,7 @@ class _Routes:
     halt = None   # and an end of the caller's, read with the CPU limit's
 
     def plan(self, num_steps, cpu_limit, t0, rng):
-        """run()'s routes form (_run_routes): the kernel's deadline from the CPU limit, route()'s moves (_route_moves,
+        """run()'s routes form (_run_plan): the kernel's deadline from the CPU limit, route()'s moves (_route_moves,
         flags), the end the CPU limit or the entry call's stop() (_end), or halt()."""
         self.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
         stop = _end(cpu_limit, t0)

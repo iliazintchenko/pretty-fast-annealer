@@ -17,6 +17,7 @@ def run(
     routes: int | None = None,
     subset: int | None = None,
     assign: int | None = None,
+    cycle: bool = False,
     cost=None,
     target: int | None = None,
     books: dict | None = None,
@@ -94,6 +95,12 @@ def run(
     and end; the loop (_drive) runs them, num_steps counting restarts, seed an integer or a Generator to draw from;
     returns the pricer's answer of the best (the routes; None where no pool holds one).
 
+    With order and cycle, the state is a tour of the order cities, and cost is a class's tour pricer (_Cycle: tour(),
+    atsp() (and nwfsp() through it), sop(), tsptw() and gtsp() make their plans: tour.c's walks, descents, kicks and
+    folds, the asymmetric moves and region, sop.c's, tsptw.c's and the generalised tour's walks, imports named in each
+    docstring); the plan's first state, moves, lanes and end run on the loop as with routes (seed an integer or a
+    Generator, the class's setup stream); returns the best tour.
+
     With subset, the state is subset entries, 0/1 (a pricer may read them otherwise: mcs()'s map), and cost is a
     class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs(), mcs() and setpartition() build theirs;
     cover() and clique() a portfolio of resumable kernels, cutstock() its LP tree as one, _KernelSubset): its native
@@ -134,6 +141,7 @@ def run(
         routes (int, optional): The number of customers of the routes form above; takes cost (and books) alone.
         subset (int, optional): The number of entries of the subset form above; takes cost, start, target and books.
         assign (int, optional): The number of entries of the assign form above; takes cost, target and books.
+        cycle (bool): With order, the tour form above; takes cost alone. Defaults to False.
         cost (np.ndarray, _Order or _Routes, optional): With order, the pair costs or a class's pricer; with routes, a
             routing pricer.
         target (int, optional): With order, a cost that ends the run once reached.
@@ -155,7 +163,15 @@ def run(
             raise ValueError("routes takes cost alone (books get the call's record)")
         if not hasattr(cost, "plan") or int(routes) != cost.nc:
             raise ValueError("routes takes a routing pricer (cost) of that many customers")
-        return _run_routes(cost, num_steps, seed, cpu_limit, _entry_t0())
+        return _run_plan(cost, num_steps, seed, cpu_limit, _entry_t0())
+    if cycle and order is None:
+        raise ValueError("cycle is taken with order")
+    if cycle:   # a tour: the pricer's plan on the loop (tour.c's walks, descents and folds)
+        if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors, start, target)):
+            raise ValueError("order with cycle takes cost alone (books get the call's record)")
+        if not hasattr(cost, "plan") or int(order) != cost.n:
+            raise ValueError("order with cycle takes a tour pricer (cost) of that many cities")
+        return _run_plan(cost, num_steps, seed, cpu_limit, _entry_t0())
     if order is not None:
         if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
             raise ValueError("order takes cost, start, target and books alone")
@@ -383,6 +399,27 @@ class _Assign(_Walk):
 
     def valid(self, x):
         return True
+
+
+def _run_plan(p, num_steps, seed, cpu_limit, t0):
+    """run()'s routes and cycle forms on the pricer p: its plan (p.plan(num_steps, cpu_limit, t0, rng): the loop's
+    moves, and its first state ((inf, None, 0) by default), budget (num_steps), end, carry, lanes, books (a dict the loop
+    fills) and a route-kernel CPU deadline held over the loop where given), the loop (_drive) on them, then p.energy the
+    best's cost and p.answer(state, rng) the best's answer. seed an integer or a Generator to draw from."""
+    _check_cpu(cpu_limit)
+    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
+    plan = p.plan(num_steps, cpu_limit, t0, rng)
+    held = plan.get("deadline")
+    if held is not None:
+        _lib.pfa_route_deadline(held)
+    try:
+        p.energy, x = _drive(plan.get("first", (np.inf, None, 0)), plan["moves"], plan.get("budget", num_steps), rng,
+                             end=plan.get("end"), carry=plan.get("carry", 0), lanes=plan.get("lanes"),
+                             books=plan.get("books"))
+    finally:
+        if held is not None:
+            _lib.pfa_route_deadline(0.0)
+    return p.answer(x, rng)
 
 
 def _entry_t0():

@@ -210,9 +210,10 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
                 return now >= stop or now - seen[1] >= max(w, ATSP_STALL * (seen[1] - seen[0]))
         else:
             end = (lambda: time.process_time() >= stop) if cpu_limit > 0 else _end(0, t0)
-        books = {}
-        energy, best = _drive((energy, best, spent), lane(0), left if stall else left // runs, rng, end=end, lanes=lane,
-                              books=books)   # num_steps shared
+        books = {}   # each run on run()'s cycle form, the runs' stream shared (num_steps shared)
+        c = _Cycle(problem.n, dict(first=(energy, best, spent), moves=lane(0), lanes=lane, end=end, books=books), cast=False)
+        best = _run(order=problem.n, cost=c, cycle=True, num_steps=left if stall else left // runs, seed=rng)
+        energy = c.energy
         top = (energy, best) if top is None else problem.fold(top[0], top[1], energy, best, rng)
         r += 1
         if stall:
@@ -338,7 +339,8 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
         return descend(t, 0, rng), t
 
     lane = _kick_lanes(energy, best, kick, walked)
-    return _drive((energy, best, 1), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1].astype(np.int64)
+    plan = dict(first=(energy, best, 1), moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
+    return _run(order=n, cost=_Cycle(n, plan), cycle=True, num_steps=num_steps, seed=rng)   # the setup's stream
 
 
 def _sop_beam(n, W, big, ps, pv, ss, sv, energy, best, descend, rng, num_steps, cpu_limit, t0):
@@ -452,7 +454,8 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
         return ils(t, 0, rng), t
 
     lane = _kick_lanes(energy, first, kick, walked)
-    return _drive((energy, first, 1), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1].astype(np.int64)
+    plan = dict(first=(energy, first, 1), moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
+    return _run(order=n, cost=_Cycle(n, plan), cycle=True, num_steps=num_steps, seed=rng)   # the setup's stream
 
 
 TTP_CYC = 200000     # a walk's first cycle in moves; a cycle without a lower best doubles the next
@@ -739,15 +742,31 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
         return [_Move(go, own=lambda: own["e"])]
 
     try:
-        return _drive((energy, best, 1), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1].astype(np.int64)
+        plan = dict(first=(energy, best, 1), moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
+        return _run(order=len(best), cost=_Cycle(len(best), plan), cycle=True, num_steps=num_steps, seed=rng)
     finally:
         for h in handles:
             _lib.pfa_gtsp_ils_close(h)
 
 
+class _Cycle:
+    """A pricer of run()'s cycle form whose plan its class has made (tour(), atsp()'s runs, sop(), tsptw(), gtsp()):
+    the loop's first state, moves, lanes, end and books as given, on n cities; the answer the best tour (cast: as
+    int64); energy its cost once run."""
+
+    def __init__(self, n, plan, cast=True):
+        self.n, self.made, self.cast, self.energy = n, plan, cast, None
+
+    def plan(self, num_steps, cpu_limit, t0, rng):
+        return self.made
+
+    def answer(self, x, rng):
+        return x.astype(np.int64) if self.cast else x
+
+
 def _tour_loop(problem, num_steps, seed, end=None):
-    """tour()'s loop on a _Tour: the first walk descended whole, then restarts by walks biased to the best tour, until
-    num_steps chains or end() (_drive's)."""
+    """tour()'s loop on a _Tour, run()'s cycle form: the first walk descended whole, then restarts by walks biased to
+    the best tour, until num_steps chains or end() (_drive's)."""
     rng = np.random.default_rng(seed)
     best = problem.walk(rng)
     energy, spent = problem.descend(best)
@@ -758,7 +777,8 @@ def _tour_loop(problem, num_steps, seed, end=None):
         energy, best = problem.fold(energy, best, e, t, rng)
         return energy, best, used
 
-    return _drive((energy, best, spent), [_Move(restart)], num_steps, rng, end=end)[1].astype(np.int64)
+    plan = dict(first=(energy, best, spent), moves=[_Move(restart)], end=end)
+    return _run(order=problem.n, cost=_Cycle(problem.n, plan), cycle=True, num_steps=num_steps, seed=rng)
 
 
 class _Tour:

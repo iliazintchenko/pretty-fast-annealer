@@ -1004,4 +1004,17 @@ for k in (dict(assign=39, cost=bp), dict(assign=40, cost=ps), dict(assign=40, co
         pass
 check("assign form", {"a packing within the capacity": loads.max() <= 100 and bp.result == len(loads),
                       f"invalid calls refused (accepted: {bad})": not bad}, "40 items in bins of 100")
+
+# the cycle form: tour()'s loop through run(order=, cycle=True); validation
+pts = rng.uniform(0, 100, (30, 2))
+tr = pfa.tour(pts, num_steps=10, seed=3)
+bad = []
+for k in (dict(cycle=True), dict(order=30, cost=W, cycle=True), dict(order=29, cost=anneal._Cycle(30, {}), cycle=True)):
+    try:
+        pfa.run(num_steps=5, **k)
+        bad.append(sorted(k))
+    except ValueError:
+        pass
+check("cycle form", {"a tour of every city": sorted(tr.tolist()) == list(range(30)),
+                     f"invalid calls refused (accepted: {bad})": not bad}, "30 cities")
 print("ok: every test passed")
