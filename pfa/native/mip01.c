@@ -50,6 +50,8 @@
 //     infeasible results, or their child (mp_pkick); the start the cheapest agents descended under it. On packing
 //     structure (every row <=, nonnegative coefficients, costs at most 0) the same over flips and swaps once the lifts
 //     find nothing (mp_gkick).
+// IHEA's, a quadratic objective of some coupling on packing structure of one row holding every variable: its
+// hyperplane exploration in place of all of the above (hx_*, an import of method; Chen and Hao, COR 2017).
 // Arithmetic: Local-MIP computes a non-integral model's activities in long double; here they are double on every
 // platform, which is Local-MIP's arithmetic where long double is 64 bits (Apple arm64) and on integral models (exact
 // below 2^53) the same on any machine.
@@ -121,6 +123,7 @@ static size_t mp_below(MpMT *r, size_t hi) {
 #define MP_ZERO 1e-9
 static int mp_zero(double v, double t) { return v == 0.0 || fabs(v) < t; }
 
+typedef struct MpHx MpHx;
 typedef struct {
     size_t nv, nc, nobj;
     size_t *cb, *cv, *vpc; double *cc;      // row c's terms: cb[c]..cb[c+1): variable, its position in the variable's list, coefficient
@@ -157,6 +160,7 @@ typedef struct {
     size_t *fb, *fl; int best_carry;   // the carry (par[15]): literal 2 v + value's forced literals fl[fb[L]..fb[L+1]); the best move carries them
     int lt, ltall; size_t lp, *lta, *ltl, nlt; uint32_t *ltn; double *lts; unsigned char *ltd;   // the lift's tree (mp_lt_*)
     int bxl; size_t *bxv, nbx, cbx; double *bxo;   // bx held lazily (mp_bx)
+    MpHx *hx;   // the hyperplane exploration (hx_*)
 } MpS;
 
 // the CPU deadline: read every `every` calls (1: each); once past it the slice and the long moves end
@@ -1340,8 +1344,219 @@ static void mp_dives(MpS *s) {
     free(D.c); free(D.a); free(asg); free(bestasg); free(D.dp); free(D.r); free(D.w); free(D.idx); free(D.x); free(D.take); free(D.ring);
 }
 // one turn of Local-MIP's run_search loop; returns 0 when the search is over
+// Hyperplane exploration (a quadratic objective of some coupling on packing structure of one row that holds every variable):
+// IHEA's search (Chen and Hao, "An iterated 'hyperplane exploration' approach for the quadratic knapsack problem",
+// Computers & Operations Research 77, 2017; an import of method) in Local-MIP's place. The start: a greedy randomized
+// construction (each step one of the 20 densest items that fit, density its gain over its weight, rank r drawn with
+// weight e^-r) and a descent (ADD and SWAP in turn, first improvement in random order). Each iteration: an item added at
+// random to the local best (the hyperplane k + 1); the n_f densest selected items fixed (n_f = k_LB + (k - k_LB)(1 -
+// 1 / (0.008 n)), k_LB the most of the heaviest items that fit); a tabu search over swaps of the free items among points
+// of objective below the local best, least excess first, then lowest objective, the reverse elimination method's tabu
+// pairs, ended 300 moves past its last feasible point; again from each better local best; then s = min(3, t) of the
+// t = min(10, k - n_f) least dense selected items removed, banned for 1..s iterations, the construction and the descent
+// from there the next local best. Each new best is the run's best. The tabu search keeps a dense row of couplings per
+// free selected item (a swap replaces one), so a swap is priced in O(1).
+typedef struct { unsigned char *x; double *g, f, W; size_t k; } HxS;   // a point, its field (cost plus couplings to the items at 1), objective, weight, size
+typedef struct { double d; size_t v; } HxK;
+struct MpHx {
+    size_t n, kLB, it, *ban, *l0, *l1, n0, n1, *RL, nrl, *rcs, *inr, *tp, ntp, cap1; double *wt, cap, *row, *buf;
+    HxS xp, xb, bk, y; unsigned char *fix, *tm; HxK *key;
+};
+#define HX_RCL 20
+#define HX_RUN 300
+static void hx_new(MpHx *H, HxS *a) { a->x = calloc(H->n, 1); a->g = malloc(H->n * sizeof(double)); }
+static void hx_copy(MpS *s, HxS *d, const HxS *a) {
+    memcpy(d->x, a->x, s->nv); memcpy(d->g, a->g, s->nv * sizeof(double)); d->f = a->f; d->W = a->W; d->k = a->k; s->work += s->nv;
+}
+static void hx_flip(MpS *s, HxS *a, size_t v) {
+    double d = a->x[v] ? -1.0 : 1.0;
+    a->f += d * a->g[v]; a->W += d * s->hx->wt[v]; a->x[v] ^= 1; if (d > 0) a->k++; else a->k--;
+    for (size_t q = s->qb[v]; q < s->qb[v + 1]; q++) a->g[s->qc[q]] += d * s->qv[q];
+    s->work += s->qb[v + 1] - s->qb[v] + 1;
+}
+static int hx_fits(const MpHx *H, const HxS *a, size_t v) { return a->W + H->wt[v] - H->cap <= MP_FEAS; }
+static double hx_dens(const MpHx *H, const HxS *a, size_t v) { return -a->g[v] / H->wt[v]; }
+static int hx_kcmp(const void *p, const void *q) {   // by density, highest first; ties by index
+    const HxK *a = p, *b = q; return a->d != b->d ? (a->d < b->d) - (a->d > b->d) : (a->v > b->v) - (a->v < b->v);
+}
+static void hx_shuffle(MpS *s, size_t *l, size_t m) { for (size_t i = m; i > 1; i--) { size_t j = mp_below(&s->rng, i - 1), t = l[i - 1]; l[i - 1] = l[j]; l[j] = t; } }
+static size_t hx_nfix(const MpHx *H, size_t k1) {
+    double a = ((double)k1 - (double)H->kLB) * (1.0 - 1.0 / (0.008 * (double)H->n));
+    size_t f = H->kLB + (a > 0 ? (size_t)a : 0);
+    return f < k1 ? f : k1;
+}
+static size_t hx_sorted(MpS *s, const HxS *a) {   // the selected items by density, highest first, in key[]; their count
+    MpHx *H = s->hx; size_t m = 0;
+    for (size_t v = 0; v < H->n; v++) if (a->x[v]) { H->key[m].d = hx_dens(H, a, v); H->key[m++].v = v; }
+    qsort(H->key, m, sizeof *H->key, hx_kcmp);
+    s->work += H->n + m;
+    return m;
+}
+static void hx_construct(MpS *s, HxS *a) {
+    MpHx *H = s->hx; size_t top[HX_RCL]; double td[HX_RCL];
+    while (!mp_late(s, 64)) {
+        size_t m = 0;
+        for (size_t v = 0; v < H->n; v++) {
+            if (a->x[v] || H->ban[v] > H->it || !hx_fits(H, a, v)) continue;
+            double d = hx_dens(H, a, v);
+            if (m == HX_RCL && d <= td[HX_RCL - 1]) continue;
+            size_t i = m < HX_RCL ? m++ : HX_RCL - 1;
+            while (i > 0 && td[i - 1] < d) { top[i] = top[i - 1]; td[i] = td[i - 1]; i--; }
+            top[i] = v; td[i] = d;
+        }
+        s->work += H->n;
+        if (!m) return;
+        double tot = 0, e = 1.0; for (size_t r = 0; r < m; r++) { e *= 0.36787944117144233; tot += e; }
+        double u = (double)mp_next(&s->rng) / 4294967296.0 * tot; size_t r = 0; e = 1.0;
+        for (; r + 1 < m; r++) { e *= 0.36787944117144233; if ((u -= e) <= 0) break; }
+        hx_flip(s, a, top[r]);
+    }
+}
+static void hx_descent(MpS *s, HxS *a) {
+    MpHx *H = s->hx; int idle = 0, which = 0;
+    while (idle < 2 && !mp_late(s, 16)) {
+        int moved = 0; H->n0 = H->n1 = 0;
+        for (size_t v = 0; v < H->n; v++) { if (a->x[v]) H->l1[H->n1++] = v; else H->l0[H->n0++] = v; }
+        hx_shuffle(s, H->l0, H->n0); s->work += H->n;
+        if (!which) {
+            for (size_t p = 0; p < H->n0 && !moved; p++) { size_t i = H->l0[p];
+                if (H->ban[i] <= H->it && hx_fits(H, a, i) && a->g[i] < -MP_OPT) { hx_flip(s, a, i); moved = 1; } }
+        } else {
+            hx_shuffle(s, H->l1, H->n1);
+            for (size_t p = 0; p < H->n0 && !moved; p++) { size_t i = H->l0[p], j = SIZE_MAX;
+                if (H->ban[i] > H->it) continue;
+                for (size_t q = s->qb[i]; q < s->qb[i + 1]; q++) H->buf[s->qc[q]] = s->qv[q];
+                for (size_t r = 0; r < H->n1; r++) { size_t u = H->l1[r];
+                    if (a->W + H->wt[i] - H->wt[u] - H->cap > MP_FEAS) continue;
+                    if (a->g[i] - a->g[u] - H->buf[u] < -MP_OPT) { j = u; s->work += r; break; } }
+                for (size_t q = s->qb[i]; q < s->qb[i + 1]; q++) H->buf[s->qc[q]] = 0;
+                s->work += 2 * (s->qb[i + 1] - s->qb[i]) + (j == SIZE_MAX ? H->n1 : 0);
+                if (j != SIZE_MAX) { hx_flip(s, a, j); hx_flip(s, a, i); moved = 1; }
+            }
+        }
+        idle = moved ? 0 : idle + 1; which ^= 1;
+    }
+}
+static void hx_row(MpS *s, size_t slot, size_t v, double sc) {   // v's couplings into slot's row (sc 1), or out of it (sc 0)
+    double *r = s->hx->row + slot * s->nv;
+    for (size_t q = s->qb[v]; q < s->qb[v + 1]; q++) r[s->qc[q]] = sc * s->qv[q];
+    s->work += s->qb[v + 1] - s->qb[v];
+}
+// the tabu search from xp over swaps of its free items (fix 0), below bk's objective; bk takes each feasible point below it
+static void hx_tabu(MpS *s, HxS *a, HxS *bk) {
+    MpHx *H = s->hx; size_t n = H->n; double fmin = bk->f;
+    H->n0 = H->n1 = 0;
+    for (size_t v = 0; v < n; v++) { if (!a->x[v]) H->l0[H->n0++] = v; else if (!H->fix[v]) H->l1[H->n1++] = v; }
+    if (H->n1 > H->cap1) { H->cap1 = H->n1; H->row = realloc(H->row, H->n1 * n * sizeof(double)); }
+    memset(H->row, 0, H->n1 * n * sizeof(double)); s->work += n + H->n1 * n;
+    for (size_t r = 0; r < H->n1; r++) hx_row(s, r, H->l1[r], 1.0);
+    H->nrl = 0; H->ntp = 0;
+    while (!mp_late(s, 16)) {
+        double vmin = HUGE_VAL, fb = HUGE_VAL; size_t bi = SIZE_MAX, bj = SIZE_MAX;
+        for (size_t r = 0; r < H->n1; r++) {
+            size_t j = H->l1[r]; const double *rj = H->row + r * n; double base = a->f - a->g[j], wb = a->W - H->wt[j] - H->cap;
+            for (size_t p = 0; p < H->n0; p++) {
+                size_t i = H->l0[p]; double fr = base + a->g[i] - rj[i];
+                if (fr >= fmin - MP_OPT) continue;
+                double v = wb + H->wt[i]; if (v < MP_FEAS) v = 0;
+                if (v > vmin || (v == vmin && fr >= fb)) continue;
+                if (H->tm[i] && H->tm[j]) { int t = 0; for (size_t k = 0; k < H->ntp && !t; k++) t = (H->tp[2 * k] == i && H->tp[2 * k + 1] == j) || (H->tp[2 * k] == j && H->tp[2 * k + 1] == i);
+                    if (t) continue; }
+                vmin = v; fb = fr; bi = p; bj = r;
+            }
+        }
+        s->work += H->n0 * H->n1 + 1;
+        if (bi == SIZE_MAX) return;   // every swap tabu or not below the local best
+        size_t i = H->l0[bi], j = H->l1[bj];
+        hx_flip(s, a, j); hx_flip(s, a, i);
+        H->l0[bi] = j; H->l1[bj] = i; hx_row(s, bj, j, 0.0); hx_row(s, bj, i, 1.0);
+        for (size_t k = 0; k < 2 * H->ntp; k++) H->tm[H->tp[k]] = 0;
+        H->ntp = 0;
+        if (vmin == 0) { H->nrl = 0; fmin = a->f; hx_copy(s, bk, a); continue; }
+        H->RL[H->nrl++] = i; H->RL[H->nrl++] = j;
+        size_t nr = 0;   // the reverse elimination method: the residual cancellation sequence back along the running list
+        for (size_t t = H->nrl; t-- > 0;) {
+            size_t u = H->RL[t];
+            if (H->inr[u] != SIZE_MAX) { size_t p = H->inr[u], last = H->rcs[--nr]; H->rcs[p] = last; H->inr[last] = p; H->inr[u] = SIZE_MAX; }
+            else { H->inr[u] = nr; H->rcs[nr++] = u; }
+            if (nr == 2) { H->tp[2 * H->ntp] = H->rcs[0]; H->tp[2 * H->ntp + 1] = H->rcs[1]; H->ntp++; H->tm[H->rcs[0]] = H->tm[H->rcs[1]] = 1; }
+        }
+        for (size_t k = 0; k < nr; k++) H->inr[H->rcs[k]] = SIZE_MAX;
+        s->work += H->nrl;
+        if (H->nrl >= HX_RUN) return;
+    }
+}
+static int hx_best(MpS *s, const HxS *a) {   // a feasible point as the run's best when below it; 0 once the stop is reached
+    if (s->found && a->f >= s->best_obj - MP_OPT) return 1;
+    double f = 0;
+    for (size_t v = 0; v < s->nv; v++) { s->bx[v] = a->x[v]; if (a->x[v]) f += (s->c0[v] + a->g[v]) / 2; }
+    s->work += s->nv; s->bxl = 0; s->nbx = 0; s->found = 1; s->best_obj = f; s->last_improve = s->step;
+    return f > s->stop_at;
+}
+static void hx_build(MpS *s) {
+    MpHx *H = s->hx = calloc(1, sizeof(MpHx)); size_t n = s->nv;
+    H->n = n; H->cap = s->cst[1]; H->wt = malloc(n * sizeof(double));
+    for (size_t q = s->cb[1]; q < s->cb[2]; q++) H->wt[s->cv[q]] = s->cc[q];
+    double *ws = malloc(n * sizeof(double)); memcpy(ws, H->wt, n * sizeof(double)); qsort(ws, n, sizeof(double), mp_dcmp);
+    double t = 0; for (size_t i = n; i-- > 0 && t + ws[i] - H->cap <= MP_FEAS;) { t += ws[i]; H->kLB++; }
+    free(ws);
+    hx_new(H, &H->xp); hx_new(H, &H->xb); hx_new(H, &H->bk); hx_new(H, &H->y);
+    H->ban = calloc(n, sizeof(size_t)); H->l0 = malloc(n * sizeof(size_t)); H->l1 = malloc(n * sizeof(size_t));
+    H->RL = malloc((HX_RUN + 2) * sizeof(size_t)); H->rcs = malloc((HX_RUN + 2) * sizeof(size_t)); H->tp = malloc((HX_RUN + 2) * sizeof(size_t));
+    H->inr = malloc(n * sizeof(size_t)); for (size_t v = 0; v < n; v++) H->inr[v] = SIZE_MAX;
+    H->buf = calloc(n, sizeof(double)); H->fix = calloc(n, 1); H->tm = calloc(n, 1); H->key = malloc(n * sizeof(HxK));
+}
+static void hx_free(MpS *s) {
+    MpHx *H = s->hx; if (!H) return;
+    HxS *p[] = {&H->xp, &H->xb, &H->bk, &H->y}; for (int i = 0; i < 4; i++) { free(p[i]->x); free(p[i]->g); }
+    void *q[] = {H->wt, H->ban, H->l0, H->l1, H->RL, H->rcs, H->tp, H->inr, H->buf, H->fix, H->tm, H->key, H->row};
+    for (size_t i = 0; i < sizeof q / sizeof *q; i++) free(q[i]);
+    free(H);
+}
+static void hx_start(MpS *s) {   // the construction from zero and the descent: the first local best
+    MpHx *H = s->hx; HxS *a = &H->xp;
+    memset(a->x, 0, H->n); memcpy(a->g, s->c0, H->n * sizeof(double)); a->f = a->W = 0; a->k = 0; s->work += H->n;
+    hx_construct(s, a); hx_descent(s, a); hx_copy(s, &H->xb, a);
+    hx_best(s, a);
+}
+static int hx_iterate(MpS *s) {   // one iteration (cut at the deadline); 0 once the stop is reached
+    MpHx *H = s->hx;
+    for (;;) {
+        size_t m = hx_sorted(s, &H->xp), nf = hx_nfix(H, m);
+        memset(H->fix, 0, H->n); for (size_t r = 0; r < nf; r++) H->fix[H->key[r].v] = 1;
+        s->work += H->n;
+        hx_copy(s, &H->bk, &H->xb);
+        hx_tabu(s, &H->xp, &H->bk);
+        if (H->bk.f < H->xb.f - MP_OPT) {
+            HxS t = H->xb; H->xb = H->bk; H->bk = t;
+            if (!hx_best(s, &H->xb)) return 0;
+            hx_copy(s, &H->xp, &H->xb);
+            if (H->xp.k == H->n) break;
+            size_t u = mp_below(&s->rng, H->n - H->xp.k - 1);
+            for (size_t v = 0; v < H->n; v++) if (!H->xp.x[v] && !u--) { hx_flip(s, &H->xp, v); break; }
+            s->work += H->n;
+        } else break;
+        if (s->late) return 1;
+    }
+    if (s->late) return 1;
+    HxS *y = &H->y; hx_copy(s, y, &H->xb);   // the perturbation
+    size_t m = hx_sorted(s, y), nf = hx_nfix(H, m), t = m - nf < 10 ? m - nf : 10;
+    if (t < 1) t = m < 1 ? m : 1;
+    size_t sr = t < 3 ? t : 3, cur = H->it + 1;
+    for (size_t r = 0; r < t; r++) H->l1[r] = H->key[m - 1 - r].v;   // the t least dense
+    hx_shuffle(s, H->l1, t);
+    for (size_t r = 0; r < sr; r++) { size_t v = H->l1[r]; hx_flip(s, y, v); H->ban[v] = cur + 1 + mp_below(&s->rng, sr - 1); }
+    H->it = cur;
+    hx_construct(s, y); hx_descent(s, y);
+    HxS sw = H->xb; H->xb = *y; *y = sw;
+    hx_copy(s, &H->xp, &H->xb);
+    s->step++;
+    return hx_best(s, &H->xb);
+}
+
 static int mp_iterate(MpS *s) {
     s->work++;   // a turn is counted, so a slice always ends
+    if (s->hx) return hx_iterate(s);
     // Local-MIP's stall, 1e6 steps; with a variable outside 0-1 (or par[10] > 0) and a feasible point known, par[8] > 0 that many
     // steps, < 0 -par[8] times the steps the last restart took to its last best (at least 1000), and at the restart par[9]'s kick,
     // the row weights kept (par[11] 1), halved (2) or back to 1 (0)
@@ -1466,6 +1681,7 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
         for (int v = 0; v < n; v++) s->pack &= cost[v] <= 0;
         if (quad) for (int q = 0; q < qb[n]; q++) s->pack &= qv[q] <= 0;
         if (s->pack) pg_build(s);
+        if (s->pack && quad && qb[n] > 0 && m == 1 && rb[1] - rb[0] == n) hx_build(s);   // one row holding every variable, a coupling
     }
     s->unsat = malloc(nc * sizeof(size_t)); s->upos = malloc(nc * sizeof(size_t)); s->sat = malloc(nc * sizeof(size_t)); s->spos = malloc(nc * sizeof(size_t));
     s->ainc = calloc(n, sizeof(size_t)); s->adec = calloc(n, sizeof(size_t)); s->linc = calloc(n, sizeof(size_t)); s->ldec = calloc(n, sizeof(size_t));
@@ -1536,7 +1752,8 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
 // none does. Its point is the answer while the walk's best is above it; the walk keeps the zero start.
 uint64_t pfa_mip01_first(void *h) {
     MpS *s = h; s->cst[0] = MP_INF;
-    if (s->pack && s->quad) {
+    if (s->hx) hx_start(s);
+    else if (s->pack && s->quad) {
         size_t n = s->nv, nl = 0, *cand = malloc(n * sizeof(size_t)); double *act = s->gact, *g = s->gg;
         s->gs = calloc(n, sizeof(double)); s->gsv = 0;
         for (size_t v = 0; v < n; v++) { g[v] = s->c0[v]; cand[nl++] = v; }
@@ -1623,5 +1840,6 @@ void pfa_mip01_free(void *h) {
                  s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->qb, s->qc, s->qv, s->c0, s->gg, s->gs, s->tb, s->tbx, s->rmag, s->fb, s->fl,
                  s->ltn, s->lts, s->lta, s->ltd, s->ltl, s->bxv, s->bxo};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
+    hx_free(s);
     free(s);
 }

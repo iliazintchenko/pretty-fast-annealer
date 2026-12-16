@@ -496,7 +496,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     weight is built first (from zero, the variable that fits and lowers the objective most per unit of its weight, its
     coefficients over the rows' right-hand sides summed, until none does; Gallo, Hammer and Simeone's), its point the
     answer while the walk's best is above it, and with BINARY_TABU the steered descent is a tabu walk over flips and
-    candidate swaps, its penalty steered by the walk's last states, its best kept.
+    candidate swaps, its penalty steered by the walk's last states, its best kept. On packing structure of one row
+    holding every variable and some coupling (the quadratic knapsack), the search is instead IHEA's (Chen and
+    Hao's iterated hyperplane exploration, an import of method): a greedy randomized construction and a descent, then
+    per iteration tabu searches over swaps in the hyperplane of one more item with the densest selected items fixed,
+    and a perturbation of the least dense; each lane its own such search.
     Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
     integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
@@ -896,7 +900,8 @@ class _Binary:
                 raise ValueError("Q must be an n x n matrix of finite numbers")
             if not self.binary:
                 raise ValueError("Q needs every variable 0-1 (no bounds, no continuous variables)")
-            p = (q + q.T).tolil(); p.setdiag(0); p = csr_matrix(p); p.eliminate_zeros(); p.sort_indices()
+            p = (q + q.T).tocoo(); off = p.row != p.col
+            p = csr_matrix((p.data[off], (p.row[off], p.col[off])), shape=(n, n)); p.eliminate_zeros(); p.sort_indices()
             self.lin, self.Q = cost + q.diagonal(), q
             self.quad = (1, p.indptr.astype(np.int32), p.indices.astype(np.int32), p.data.astype(np.float64))
         self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
