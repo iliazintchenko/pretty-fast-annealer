@@ -161,7 +161,7 @@ sp_n = 600   # spins on a ring with chords (4 neighbours each): run() takes the 
 sp_J = np.zeros((sp_n, sp_n)); _i = np.arange(sp_n)
 for _d, _s in ((1, 81), (7, 82)):
     _v = R(_s).choice([-1.0, 1.0], sp_n); sp_J[_i, (_i + _d) % sp_n] = _v; sp_J[(_i + _d) % sp_n, _i] = _v
-sl_n = 20000   # spins on a ring with chords (6 neighbours each): under cpu_limit alone the levels' gate opens
+sl_n = 20000   # spins on a ring with chords (6 neighbours each): under cpu_limit alone the walk, 400 steps a spin levels
 _i = np.arange(sl_n)
 sl_J = sum(sparse.csr_matrix((np.r_[_v, _v], (np.r_[_i, (_i + _d) % sl_n], np.r_[(_i + _d) % sl_n, _i])), shape=(sl_n, sl_n))
            for _d, _v in ((d, R(83 + d).choice([-1.0, 1.0], sl_n)) for d in (1, 7, 31)))

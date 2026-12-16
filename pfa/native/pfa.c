@@ -9,6 +9,7 @@
 //                          the lowest exchange a hard tabu allows)
 //   sums.c                 the tree of sums the sparse kernels draw from
 //   sparse_spin.c          spins, sparse couplings: pfa_anneal_sparse_spin()
+//   breakout.c             spins, sparse couplings: breakout local search (BLS, an import), pfa_breakout()
 //   sparse_categorical.c   categorical variables, sparse couplings: pfa_anneal_sparse_categorical()
 //   sparse_swap.c          exchanges, sparse couplings: pfa_anneal_sparse_swap()
 //   common.c               the generator and the work clock
@@ -221,6 +222,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "swap.c"
 #include "sums.c"
 #include "sparse_spin.c"
+#include "breakout.c"
 #include "sparse_categorical.c"
 #include "sparse_swap.c"
 #include "tour.c"

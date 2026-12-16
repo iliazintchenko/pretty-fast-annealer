@@ -221,6 +221,15 @@ def _cold_move(problem, rng):
     return _Move(go, take=take, cut=True, stalled=lambda: age[0] - low_at[0] >= low_at[0])
 
 
+class _BreakoutWalk:
+    """A breakout walk's handle (breakout.c), closed with the object; the couplings and fields it reads are kept here."""
+
+    def __init__(self, problem, x0, energy, seed):
+        self.stored, self.fields = problem.stored, np.ascontiguousarray(problem.fields, dtype=np.float64)
+        self.h = _lib.pfa_breakout_open(*self.stored, self.fields, problem.n, x0, energy, seed)
+        weakref.finalize(self, _lib.pfa_breakout_close, self.h)
+
+
 def _region_move(problem, rng):
     """The region move for spins, beside the scan and the cold move: the k spins of the best state that lose least by a
     flip, re-solved as a problem of their own (the others fixed) by the cold move's trajectory, SPIN_REGION_FLIPS flips
@@ -279,7 +288,8 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
     eliminated exactly (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A
     start, when given, is cut to the spins that run; the cold move keeps its own random start. until > 0: the process
     CPU at which the run ends; where num_steps is SPIN_LEVEL_UNDER flips a spin or more, the levels' gate then reads
-    the flips the time left buys at the kernel's rate on this problem (_spin_rate) in its place."""
+    the flips the time left buys at the kernel's rate on this problem (_spin_rate) in its place. Under SPIN_WALK_UNDER
+    flips a spin, the breakout walk (_spin_walk) takes the levels' place."""
     pre = _presolve(couplings, fields)
     if pre is not None:
         keep, sub, subfields, order = pre
@@ -292,10 +302,13 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
         return s
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
     if SPIN_LEVELS and start is None and problem.sparse and problem.n >= 4 * SPIN_LEVEL_MIN:
-        if num_steps < SPIN_LEVEL_UNDER * problem.n:
-            return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed), until))
-        rate = _spin_rate(problem, seed, until) if until else 0.0
-        if rate and rate * (until - time.process_time()) < SPIN_LEVEL_UNDER * problem.n:
+        flips, rate = num_steps, 0.0
+        if num_steps >= SPIN_LEVEL_UNDER * problem.n:
+            rate = _spin_rate(problem, seed, until) if until else 0.0
+            flips = rate * (until - time.process_time()) if rate else num_steps
+        if flips < SPIN_WALK_UNDER * problem.n:
+            return problem.values(_spin_walk(problem, num_steps, np.random.default_rng(seed), until))
+        if flips < SPIN_LEVEL_UNDER * problem.n:
             return problem.values(_spin_levels(problem, num_steps, np.random.default_rng(seed), until, rate))
     moves = lambda p, r: [_cold_move(p, r), _region_move(p, r)]
     return problem.values(_solve(problem, num_steps, np.random.default_rng(seed), more=moves, partial=PARTIAL if problem.sparse else (),
@@ -303,13 +316,29 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
 
 
 SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin (in num_steps, or in what the time
-                        # left buys under a CPU limit) solves by levels (_spin_levels); 0: off
+                        # left buys under a CPU limit) solves by levels (_spin_levels), under SPIN_WALK_UNDER by the
+                        # breakout walk (_spin_walk); 0: off
 SPIN_LEVEL_MIN = 64     # coarsening stops before a level would hold under this many spins
 SPIN_LEVEL_SHARE = 0.25 # the coarsest level's share of the budget; the refinements share the rest by their sizes
 SPIN_LEVEL_ROUNDS = 4   # rounds of mutual strongest-coupling proposals per coarsening
 SPIN_LEVEL_FROM = 4.0   # a refinement anneals from beta SPIN_LEVEL_FROM to LEVEL_TO times the level's scale
 SPIN_LEVEL_DENSE = 2.0  # coarsening stops before a level's couplings a spin would pass this many times the problem's
 SPIN_LEVEL_UNDER = 1000  # levels only for budgets under this many flips a spin
+SPIN_WALK_UNDER = 128   # the breakout walk, not the levels, under this many flips a spin
+
+
+def _spin_walk(problem, budget, rng, until=0.0):
+    """run() on sparse spins under SPIN_WALK_UNDER flips a spin: the breakout walk (breakout.c, an import of BLS) from a
+    random state for the budget in flips or until the process CPU `until`. Returns its lowest state."""
+    x = problem.start(rng)
+    energy = problem.half_fields(x)[1]
+    walk = _BreakoutWalk(problem, x, energy, int(rng.integers(1, 2**63)))
+    low, out, piece, done = ctypes.c_double(), np.empty(problem.n, dtype=np.float32), max(1024, problem.n // 16), 0
+    while done < budget and not (until and time.process_time() >= until):
+        done += _lib.pfa_breakout(walk.h, min(piece, budget - done), ctypes.byref(low), out)
+        if low.value < energy:
+            energy, x = low.value, out.copy()
+    return x
 
 
 def _spin_coarse(problem, rng):

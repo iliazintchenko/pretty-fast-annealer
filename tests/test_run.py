@@ -14,6 +14,7 @@ from pfa import anneal
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)), flush=True)
 TABLE = np.array([[0.0, 0.0], [0.0, 1.0]])   # counts' table: the couplings among the variables at 1
 SHIPPED_LEVELS = anneal.RUN_LEVELS
+SPIN_WALK_UNDER = anneal.SPIN_WALK_UNDER
 anneal.RUN_LEVELS = 0   # the sections before the levels' read the plain run
 
 
@@ -873,8 +874,9 @@ check("swap sep gate", {"maximum diversity's shape takes it": anneal._sep_swap_i
                         "a sparse level does not": not anneal._sep_swap_is_faster(13.0, 354, 2, 2, 177 * 177),
                         "nor a permutation (QAP)": not anneal._sep_swap_is_faster(99.0, 100, 100, 100, 4950)}, "three shapes")
 
-# ---- run() on sparse spins under cpu_limit alone: the levels' gate reads the flips the time left buys at the kernel's
-# measured rate (_spin_rate); opened, the levels' budget is read from the clock
+# ---- run() on sparse spins under cpu_limit alone: the gate reads the flips the time left buys at the kernel's measured
+# rate (_spin_rate): under SPIN_WALK_UNDER a spin the breakout walk (its flips within num_steps), to SPIN_LEVEL_UNDER
+# the levels, their budget read from the clock
 def spin_ring(n, seed):   # +-1 couplings on a ring with chords 7 and 31 apart: 6 neighbours a spin, the sparse kernel
     r, i = np.random.default_rng(seed), np.arange(n)
     rows, cols, vals = [], [], []
@@ -884,28 +886,39 @@ def spin_ring(n, seed):   # +-1 couplings on a ring with chords 7 and 31 apart: 
     return sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n))
 
 
-rated, spin_levels = [], anneal._spin_levels
+rated, walked, flipped = [], [], []
+spin_levels, spin_walk, breakout = anneal._spin_levels, anneal._spin_walk, anneal._lib.pfa_breakout
 anneal._spin_levels = lambda *a, **k: rated.append(a[4] if len(a) > 4 else 0.0) or spin_levels(*a, **k)
-big, small = spin_ring(100_000, 5), spin_ring(600, 6)
+anneal._spin_walk = lambda *a, **k: walked.append(a[1]) or spin_walk(*a, **k)
+anneal._lib.pfa_breakout = lambda *a: flipped.append(breakout(*a)) or flipped[-1]
+big, mid, small = spin_ring(100_000, 5), spin_ring(20_000, 7), spin_ring(600, 6)
 energy = lambda J, s: 0.5 * float(s @ (J @ s))
 t = os.times()
 s_big = np.asarray(pfa.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
 cpu_big = sum(os.times()[:2]) - sum(t[:2])
-by_levels, rated[:] = list(rated), []
-anneal.SPIN_LEVELS = 0
+by_walk, by_levels = len(walked), list(rated)
+anneal.SPIN_WALK_UNDER = 0
+s_lv = np.asarray(pfa.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
+anneal.SPIN_WALK_UNDER, anneal.SPIN_LEVELS = SPIN_WALK_UNDER, 0
 s_one = np.asarray(pfa.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
 anneal.SPIN_LEVELS = 1
+rated[:], walked[:], flipped[:] = [], [], []
 pfa.run(small, cpu_limit=1.0, seed=3)
-small_levels, rated[:] = list(rated), []
+small_any = rated + walked
 pfa.run(big, num_steps=50 * 100_000, cpu_limit=30.0, seed=3)
+walk_steps, walk_flips, rated[:] = list(walked), sum(flipped), []
+pfa.run(mid, num_steps=200 * 20_000, cpu_limit=30.0, seed=3)
 by_steps = list(rated)
-anneal._spin_levels = spin_levels
-check("spin levels under cpu_limit", {"100,000 spins at 1 s: by levels, at a measured rate": len(by_levels) == 1 and by_levels[0] > 0,
-                                      "below the single run's energy at the same limit": energy(big, s_big) < energy(big, s_one),
-                                      "within the limit": cpu_big < 1.05,
-                                      "600 spins at 1 s: the single run": not small_levels,
-                                      "num_steps under the gate: the levels at that budget": by_steps == [0.0]},
-      f"energies {energy(big, s_big):.0f} by levels, {energy(big, s_one):.0f} single; CPU {cpu_big:.2f} s")
+anneal._spin_levels, anneal._spin_walk, anneal._lib.pfa_breakout = spin_levels, spin_walk, breakout
+check("spin walk and levels under cpu_limit", {
+    "100,000 spins at 1 s: by the walk": by_walk == 1 and not by_levels,
+    "below the levels' and the single run's energies at the same limit": energy(big, s_big) < min(energy(big, s_lv), energy(big, s_one)),
+    "within the limit": cpu_big < 1.05,
+    "600 spins at 1 s: the single run": not small_any,
+    "num_steps 50 a spin: the walk, its flips within them": walk_steps == [50 * 100_000] and 0 < walk_flips <= 50 * 100_000,
+    "num_steps 200 a spin: the levels at that budget": by_steps == [0.0]},
+    f"energies {energy(big, s_big):.0f} by the walk, {energy(big, s_lv):.0f} by levels, {energy(big, s_one):.0f} single; "
+    f"CPU {cpu_big:.2f} s; flips {walk_flips} of {50 * 100_000}")
 
 # the order form: pair costs (the optimum by enumeration, lop()'s run), a class's pricer (flowshop()'s run), validation
 rng = np.random.default_rng(17)

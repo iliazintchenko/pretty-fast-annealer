@@ -93,6 +93,18 @@ _lib.pfa_fold_spin.argtypes = [_f64_2d, _f64, ctypes.c_int, _f32, _f32]   # coup
 _lib.pfa_fold_spin.restype = ctypes.c_double
 _lib.pfa_fold_sparse_spin.argtypes = _lib.pfa_anneal_sparse_spin.argtypes[:3] + [_f64, ctypes.c_int, _f32, _f32]
 _lib.pfa_fold_sparse_spin.restype = ctypes.c_double
+# breakout local search on sparse spins (breakout.c): a walk opened on the couplings (kept by reference) and fields, a
+# first state, its energy and a seed; continued for a number of flips (the walk's lowest out, and its state where the
+# call lowered it); moved to a state of a given energy; closed
+_lib.pfa_breakout_open.argtypes = _lib.pfa_anneal_sparse_spin.argtypes[:3] + [_f64, ctypes.c_int, _f32, ctypes.c_double,
+                                                                             ctypes.c_uint64]
+_lib.pfa_breakout_open.restype = ctypes.c_void_p
+_lib.pfa_breakout.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.POINTER(ctypes.c_double), _f32]
+_lib.pfa_breakout.restype = ctypes.c_long
+_lib.pfa_breakout_take.argtypes = [ctypes.c_void_p, _f32, ctypes.c_double]
+_lib.pfa_breakout_take.restype = None
+_lib.pfa_breakout_close.argtypes = [ctypes.c_void_p]
+_lib.pfa_breakout_close.restype = None
 _lib.pfa_fold_categorical.argtypes = _lib.pfa_eliminate.argtypes[:9] + [_i32, _i32]   # two states, as rows
 _lib.pfa_fold_categorical.restype = ctypes.c_double
 _lib.pfa_labels.argtypes = [

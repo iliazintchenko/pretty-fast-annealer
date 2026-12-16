@@ -323,6 +323,13 @@ lower. k starts at 16 at each new best and doubles after each region that finds 
 spins the move stalls until the best falls. A near miss of a long walk differs from a better state in a few loose
 spins, which no single flip reaches.
 
+**The breakout walk.** On sparse spins whose budget is under `SPIN_WALK_UNDER` (128) flips a spin, in `num_steps` or
+in what the time left buys at the kernel's measured rate, the run is one breakout walk from a random state (an import
+of BLS, Benlic and Hao 2013): a steepest descent, then L flips, the best that is not tabu, the best of each sign or a
+random one, L growing while the descent returns to the local optimum it left. Its queues by gain are lists per gain
+where the couplings and fields are whole multiples of a power of two, else max trees. From there to 1000 flips a spin
+the run is by levels.
+
 **Spins with few neighbours.** Every spin with two neighbours or fewer, or three and no field, is eliminated exactly
 into a constant, fields on its neighbours and couplings between them, until none qualifies. The moves run on the rest
 with the whole budget, and the eliminated spins are then set in reverse order. Variables with two values take the same
@@ -669,7 +676,7 @@ routing problem's answer.
   and the levels, a limit that buys fewer steps than a full scan at the kernel's modelled step cost makes those steps
   the budget, so the scan and restarts fit the time; on sparse spins with `num_steps` at 1000 a spin or more, a short
   walk measures the kernel's flips a second, and where the time left buys fewer than 1000 a spin the run is by levels,
-  their steps read from the clock).
+  their steps read from the clock, and under 128 by the breakout walk to the limit).
 - `order` (`None`) and `cost`: a sequence of `order` items, alone (no couplings); `cost` an `order` × `order` integer
   array, `cost[i, j]` paid when i comes before j (lop()'s search on `a.T`), or a class's pricer (`_Order`). Lanes of
   perm.c's walks under the loop; `num_steps` counts the pricer's work, `start` a sequence to begin from, `target` (a
