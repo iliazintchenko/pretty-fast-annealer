@@ -44,8 +44,8 @@ ROUTE_CILS_LOAD = 10    # search's iterations a pull (its adaptive mode gains mo
 ROUTE_ILS_PULL = 400    # ccvrp(), top() and vrpb(): their search's iterations a pull
 ROUTE_CILS_WORK = 0.025 # its iteration's work in restarts
 ROUTE_MD_ILS = 370      # mdvrp(): up to this many customers that search's turn priced at its real cost, the loop's
-                        # split by its shares (carry), the penalties steered to the restarts' target; hfvrp(): that
-                        # search beside the restarts above this many customers
+                        # split by its shares (carry), the penalties steered to the restarts' target; hfvrp(): the
+                        # same with an unlimited fleet, with a limited one that search only above this many customers
 
 
 def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
@@ -753,8 +753,9 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     the restarts and that search, windows or not; with depots (mdvrp()) the restarts and that search, up to
     ROUTE_MD_ILS customers its turn a restart pull's work priced by the descents' tests (pfa_route_tries: its tests
     times the restarts' restarts per test), so the clock reads its real cost and, with the loop's balance (carry), the
-    CPU split follows the shares; with vehicle types (hfvrp()) the restarts, and that search above ROUTE_MD_ILS
-    customers. Then each move's energy is the pool's best (the native loops return counts);
+    CPU split follows the shares; with vehicle types (hfvrp()) the same where the fleet is unlimited, and with a
+    limited fleet the restarts, and that search above ROUTE_MD_ILS customers. Then each move's energy is the pool's
+    best (the native loops return counts);
     the restarts and route elimination, whose falls are few, yield only once another move has made ROUTE_EVIDENCE
     falls; where routes are priced above any length (pdptw()), route elimination leads while its removals pay
     (loop.c's lead: the pay test as a lead phase; route()'s ILS kick applies the same test at a fixed interval). A pull of restarts, or of the search counted as restarts, is at most what is left of the budget (_Move rest)."""
@@ -776,8 +777,9 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     near = region and ROUTE_REGION and big and not md and problem.adapt is not None \
         and problem.Q >= ROUTE_CILS_LOAD * problem.demand[:problem.nc].mean()   # the adaptive search beside the region move, long routes
     types = isinstance(problem, _Fleet)
-    cils = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed or md) and problem.nc > (ROUTE_MD_ILS if types else 5)
-    priced = md and not types and problem.nc <= ROUTE_MD_ILS
+    held = types and not problem.free   # a limited fleet: that search only above ROUTE_MD_ILS, unpriced
+    cils = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed or md) and problem.nc > (ROUTE_MD_ILS if held else 5)
+    priced = md and not held and problem.nc <= ROUTE_MD_ILS
     book = [0, 0]   # priced: the restarts made and their descents' tests
     if (region and ROUTE_REGION and big and not md or cils) and not getattr(problem, "long", False):
         def restart(elim=False):
@@ -1103,8 +1105,8 @@ class _Routes:
                                                                 None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K, int(strict),
                                                                 int(self.cdep is not None)))
         ipar = self.par.copy(); ipar[0] = ROUTE_ILS_TARGET
-        if self.cdep is not None and self.nc <= ROUTE_MD_ILS and not isinstance(self, _Fleet):   # depots: the restarts'
-            ipar[0] = self.par[0]   # target (the penalties are shared and end their descents)
+        if self.cdep is not None and self.nc <= ROUTE_MD_ILS and getattr(self, "free", True):   # depots, an unlimited
+            ipar[0] = self.par[0]   # fleet: the restarts' target (the penalties are shared and end their descents)
         P, pool, plen, cnt = (self.P, self.pool, self.plen, self.cnt) if start is None else (1,) + start
         _lib.pfa_route_deadline(self.cpu_end)
         _lib.pfa_route_adapt(None if self.adapt is None else self.adapt.ctypes.data)
@@ -1243,8 +1245,10 @@ def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, num_steps: int = 1000,
     copy), the moves price its capacity, its fixed cost when a route opens or empties, and with rates the new edges at
     the route's rate and the edges a move carries to another route (tails, pairs) at the rates' difference (prefix sums
     of the scaled edges); a move exchanges two routes' vehicles (priced by loads, fixed costs and rates); Split serves
-    each route by the type that costs it least with one free; the group fold keeps each route's type; above ROUTE_MD_ILS
-    customers route()'s iterated local search (ROUTE_CILS) runs beside the restarts, its routes priced as the descent's.
+    each route by the type that costs it least with one free; the group fold keeps each route's type; route()'s
+    iterated local search (ROUTE_CILS) runs beside the restarts, its routes priced as the descent's: with an unlimited
+    fleet as mdvrp()'s (up to ROUTE_MD_ILS customers its turn at its real cost, carry, the restarts' target), with a
+    limited fleet only above ROUTE_MD_ILS customers.
     num_steps is the budget in restarts; end() (when given), read after each slice, ends the run when it returns true;
     cpu_limit > 0 also ends it after that many seconds of process CPU, read at slice ends and before each restart and
     each iteration of the local search. Returns (type, customers) per route, customers as indices into points.
@@ -1252,6 +1256,7 @@ def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, num_steps: int = 1000,
     _check_budget(num_steps, seed, cpu_limit)
     problem = _Fleet(points, demands, fleet, restarts=num_steps)
     problem.flags, problem.halt = dict(region=True), end
+    problem.carry = int(problem.free and 5 < problem.nc <= ROUTE_MD_ILS)
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if routes is None:
         raise RuntimeError("no routes within the capacities were found in num_steps restarts")
@@ -1287,6 +1292,7 @@ class _Fleet(_Depots):
         self.cf = np.ascontiguousarray(fixed[self.cdep].astype(np.float64))
         self.ca = None if (rate == 1.0).all() else np.ascontiguousarray(rate[self.cdep].astype(np.float64))
         self.nt = len(caps)
+        self.free = bool((avail == 0).all())   # every type unlimited
 
     def loop(self, restarts, rng, elim=False):
         _lib.pfa_route_types(self.cq.ctypes.data, self.cf.ctypes.data, None if self.ca is None else self.ca.ctypes.data)

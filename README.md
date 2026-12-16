@@ -853,7 +853,8 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   heterogeneous fleet, `fleet` one row per type (capacity, fixed cost, number available or 0 for unlimited, optional
   cost per unit of length). Each route carries its vehicle as `mdvrp()`'s routes carry depots; the moves price its
   capacity, its fixed cost and its rate, a move exchanges two routes' vehicles, Split picks each route's cheapest
-  type; above 370 customers `route()`'s iterated local search runs beside the restarts.
+  type; `route()`'s iterated local search runs beside the restarts as in `mdvrp()` (a limited fleet: above 370
+  customers only).
 - `pfa.top(points, scores, vehicles, limit, num_steps, seed, end, cpu_limit, windows, service)`: the team orienteering
   problem's best total score and its routes: customers may stay unvisited; insert, remove and swap a visited for an
   unvisited one beside the route moves, the length limit a penalty steered by the loop; the pool and fold are
