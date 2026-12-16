@@ -86,7 +86,7 @@ typedef struct {
     int reuse, skip, in_try;                        // a decimation was made, the try improved (no restart after it), a try is under way
     int hard; uint64_t hf, nrandom;                 // a try of ms_solve_hard is under way, its flips; starts from a random assignment
     uint32_t fh_least;                              // the fewest hard clauses false in any state of ms_solve_hard (MS_NONE: none yet)
-    int prob; double ptab[5][65];                   // ms_solve_hard picks by probSAT's rule (ms_prob); its weights by clause length and break count
+    int prob; double ptab[5][65], *pw;              // ms_solve_hard picks by probSAT's rule (ms_prob); its weights by clause length and break count; a clause's candidates
     int init_set;                  // a given start assignment stands in for the first random one
     int flags;                     // MS_F_*
     uint64_t *stamp;               // the flip a variable was last flipped at (MS_F_NOISE)
@@ -630,20 +630,23 @@ static void ms_params(MS *S) {
 
 // probSAT's pick (Balint and Schoening 2012; an import), set by ms_prob_open for every try on the hard clauses alone: a false hard clause drawn at random, and of its variables one
 // drawn with weight (eps + break)^-cb, break the hard clauses the flip would leave false (brk, kept by the flips), cb
-// and eps by the clause's length as probSAT sets them. ms_prob_open fills the table.
+// and eps by the clause's length as probSAT sets them, over every variable of the clause. ms_prob_open fills the
+// table of the weights of break counts to 64 and the room for the longest hard clause's.
+static const double ms_cb[5] = {2.06, 3.0, 3.7, 5.1, 5.4}, ms_eps[5] = {0.9, 1, 1, 1, 1};
 static void ms_prob_open(MS *S) {
-    static const double cb[5] = {2.06, 3.0, 3.7, 5.1, 5.4}, eps[5] = {0.9, 1, 1, 1, 1};
-    for (int k = 0; k < 5; k++) for (int b = 0; b <= 64; b++) S->ptab[k][b] = pow(eps[k] + b, -cb[k]);
+    for (int k = 0; k < 5; k++) for (int b = 0; b <= 64; b++) S->ptab[k][b] = pow(ms_eps[k] + b, -ms_cb[k]);
+    int32_t len = 0;
+    for (uint32_t c = 0; c < S->nh; c++) if (S->off[c + 1] - S->off[c] > len) len = S->off[c + 1] - S->off[c];
+    S->pw = malloc(((size_t)len + 1) * sizeof(double));
     S->prob = 1;
 }
 static uint32_t ms_prob(MS *S) {
     uint32_t c = S->fh[ms_rnd(S, S->nfh)], n = (uint32_t)(S->off[c + 1] - S->off[c]); int k = n <= 3 ? 0 : n >= 7 ? 4 : (int)n - 3;
-    double w[64], sum = 0; uint64_t scan = 0;
-    if (n > 64) n = 64;
+    double *w = S->pw, sum = 0; uint64_t scan = 0;
     for (uint32_t i = 0; i < n; i++) {
         uint32_t v = ms_var(S->lits[S->off[c] + (int32_t)i]), b = S->brk[v];
         scan += (uint64_t)(S->voff[v + 1] - S->voff[v]);
-        sum += w[i] = S->ptab[k][b < 64 ? b : 64];
+        sum += w[i] = b <= 64 ? S->ptab[k][b] : pow(ms_eps[k] + b, -ms_cb[k]);
     }
     // the work clock's price of a candidate's break count: its occurrences, each two reads of a clause's state (past
     // a cache's worth of clauses priced as a flip's)
@@ -915,7 +918,7 @@ static void ms_close(MS *S) {
     free(S->lz); free(S->hpq); free(S->mxl); free(S->rep); free(S->ev); free(S->svoff); free(S->svcl);
     free(S->pcl); free(S->voff); free(S->vlit); free(S->val); free(S->tuned);
     free(S->score); free(S->decpos);
-    free(S->cw); free(S->cl); free(S->brk);
+    free(S->cw); free(S->cl); free(S->brk); free(S->pw);
     free(S->vcl);
     free(S->dec); free(S->fh); free(S->fhpos); free(S->fs); free(S->fspos); free(S->hw); free(S->hwpos); free(S->flips);
     free(S->un); free(S->unpos); free(S->hu); free(S->huposc); free(S->su); free(S->suposc); free(S->prevdec); free(S->crem); free(S->cnl);
