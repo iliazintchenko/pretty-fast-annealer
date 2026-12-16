@@ -380,8 +380,8 @@ def _tsptw_kept(matrix, windows, order):
 
 
 def _calls():
-    """This thread's entry calls under way, innermost last: each a dict of its stop, its depth of _drive calls, and
-    while books are kept for it the record's makings (_drive's work and end; _report's fields)."""
+    """This thread's entry calls under way, innermost last: each a dict of its stop, its depth of _drive calls, the
+    process CPU at its start (t0), and while books are kept for it the record's makings (_drive's work and end; _report's fields)."""
     st = getattr(_CALL, "stack", None)
     if st is None:
         st = _CALL.stack = []
@@ -429,7 +429,8 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
     elif why in (None, "end"):
         why = "num_steps" if spent is not None and spent >= num_steps else "done"
     test = _FEASIBLE.get(name)
-    return dict(unit=_UNITS.get(name, "work"), num_steps=int(num_steps), spent=None if spent is None else int(spent),
+    unit = "work" if name == "run" and a.get("order") is not None else _UNITS.get(name, "work")
+    return dict(unit=unit, num_steps=int(num_steps), spent=None if spent is None else int(spent),
                 why=why, cpu=cpu, cpu_limit=float(cpu_limit), feasible=bool(test(out, books, a)) if test else True)
 
 
@@ -455,9 +456,9 @@ def _clocked(f):
         st = _calls()
         if stop is None and st:
             stop = st[-1]["stop"]
-        call = dict(stop=stop, depth=0, keep=books is not None, spent=None, why=None)
-        st.append(call)
         t = time.process_time()
+        call = dict(stop=stop, depth=0, keep=books is not None, spent=None, why=None, t0=t)
+        st.append(call)
         try:
             if _BLAS is None:
                 out = f(*args, **kwargs)

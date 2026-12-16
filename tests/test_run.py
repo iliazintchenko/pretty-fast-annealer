@@ -872,4 +872,30 @@ check("swap sep law", {"two steps' states as the exact law (total variation unde
 check("swap sep gate", {"maximum diversity's shape takes it": anneal._sep_swap_is_faster(2999.0, 3000, 2, 2, 400 * 2600),
                         "a sparse level does not": not anneal._sep_swap_is_faster(13.0, 354, 2, 2, 177 * 177),
                         "nor a permutation (QAP)": not anneal._sep_swap_is_faster(99.0, 100, 100, 100, 4950)}, "three shapes")
+
+# the order form: pair costs (the optimum by enumeration, lop()'s run), a class's pricer (flowshop()'s run), validation
+rng = np.random.default_rng(17)
+W = rng.integers(-50, 50, (7, 7))
+price = lambda o: int(sum(W[o[i], o[j]] for i in range(7) for j in range(i + 1, 7)))
+o = pfa.run(order=7, cost=W, num_steps=2_000_000, seed=1)
+a = rng.integers(0, 100, (40, 40))
+lb, rb = {}, {}
+lop_s, lop_o = pfa.lop(a, num_steps=3_000_000, seed=5, books=lb)
+run_o = pfa.run(order=40, cost=a.T, num_steps=3_000_000, seed=5, books=rb)
+p = rng.integers(1, 100, (20, 5))
+fs_c, fs_o = pfa.flowshop(p, num_steps=3_000_000, seed=2)
+fl_o = pfa.run(order=20, cost=anneal._FlowOrder(p, 0, 0), num_steps=3_000_000, seed=2)
+bad = []
+for k in (dict(order=7, cost=W, couplings=np.zeros((7, 7))), dict(order=6, cost=W), dict(order=7, cost=W * 1.0),
+          dict(order=21, cost=anneal._FlowOrder(p, 0, 0)), dict(couplings=np.zeros((4, 4)), target=3), dict()):
+    try:
+        pfa.run(num_steps=10_000, **k)
+        bad.append(sorted(k))
+    except ValueError:
+        pass
+check("order form", {"the optimum by enumeration": price(o) == min(price(q) for q in itertools.permutations(range(7))),
+                     "lop()'s order and books": (lop_o == run_o).all() and rb["walks"] == lb["walks"]
+                     and rb["spent"] == lb["spent"] and rb["record"]["unit"] == "work",
+                     "flowshop()'s order": (fs_o == fl_o).all(), f"invalid calls refused (accepted: {bad})": not bad},
+      "7 items signed, 40 items, a 20 x 5 flow shop")
 print("ok: every test passed")

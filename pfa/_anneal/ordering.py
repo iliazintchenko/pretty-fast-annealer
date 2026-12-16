@@ -38,63 +38,56 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     run after that many seconds of process CPU, read at slice ends. target: an integer ends the run at the end of the
     slice in which the best score reaches it. Returns (score, order): order the items in sequence, its score recomputed.
     books, a dict when given, gets "spent", "log" ((work, score) at each fall), "lanes" and "walks" (kicks, folds, folds
-    that lowered their walk, work per walk).
+    that lowered their walk, work per walk). The search is run()'s order form on the cost a.T.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
     A = np.asarray(a)
     if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] < 2:
         raise ValueError("a must be an n x n array with n >= 2")
     if A.dtype.kind not in "iu" or np.abs(A).max() >= 2**30 or float(np.abs(A).max()) * A.shape[0] ** 2 >= 2**62:
         raise ValueError("a must hold integers below 2^30 in magnitude whose sums stay below 2^62")
-    _check_budget(num_steps, seed, cpu_limit)
     n = A.shape[0]
     A = A.astype(np.int64)
     np.fill_diagonal(A, 0)
-    D = np.ascontiguousarray((A - A.T).ravel(), dtype=np.int32)
-    AT = np.ascontiguousarray(A.T.ravel(), dtype=np.int32)
-    total = int(A.sum())
-    hs, owns = [], []
+    total, log = int(A.sum()), {}
+    order = _run(order=n, cost=A.T, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+                 target=None if target is None else total - int(target), books=log)
+    score = int(np.triu(A[np.ix_(order, order)], 1).sum())
+    if books is not None:
+        books.update(spent=log["spent"], log=[(w, total - c) for w, c in log["log"]], lanes=log.get("lanes"),
+                     walks=log["walks"])
+    return score, order
 
-    def best(h):
-        bx = np.empty(n, dtype=np.int32); return _lib.pfa_lop_best(h, bx), bx
 
-    pool, size = n >= LOP_POOL_N, []
+class _LopOrder(_Order):
+    """The linear ordering's pricer (run()'s order form, lop()): A[i, j] gained with i before j, the cost the weight of
+    the pairs against the order (lop.c's walk, its pool from LOP_POOL_N items)."""
+    pre, unit = "lop", LOP_UNIT
 
-    def lane(k):   # a walk of seed + k * 2^32: the kick move and the fold move (with the pool: its generations)
-        c0 = time.process_time()
-        h = _lib.pfa_lop_new(n, D, AT, int(seed) + (int(k) << 32), LOP_D, LOP_TP, int(k > 0), LOP_SWAP, LOP_REACH,
-                             LOP_POP if pool else 0, LOP_KIDS)
-        if pool:
-            if not size:   # the pool's size from the budget in counted work, read at the first walk's start
+    def __init__(self, A):
+        A = A.astype(np.int64)
+        np.fill_diagonal(A, 0)
+        self.n, self.A, self.total = A.shape[0], A, int(A.sum())
+        self.D = np.ascontiguousarray((A - A.T).ravel(), dtype=np.int32)
+        self.AT = np.ascontiguousarray(A.T.ravel(), dtype=np.int32)
+        self.pool, self.size = self.n >= LOP_POOL_N, []
+        self.fold = _lop_gens if self.pool else "perm"
+        self.deadline = self.pool   # the pool's fills and generations stop there
+
+    def new(self, k, seed, num_steps, cpu_limit):   # the kick move and the fold move (with the pool: its generations)
+        n, c0 = self.n, time.process_time()
+        h = _lib.pfa_lop_new(n, self.D, self.AT, seed, LOP_D, LOP_TP, int(k > 0), LOP_SWAP, LOP_REACH,
+                             LOP_POP if self.pool else 0, LOP_KIDS)
+        if self.pool:
+            if not self.size:   # the pool's size from the budget in counted work, read at the first walk's start
                 w = float(num_steps)
                 if cpu_limit > 0:
                     w = min(w, cpu_limit * _lib.pfa_lop_work(h) / (time.process_time() - c0))
-                size.append(int(min(LOP_POP_MAX, max(LOP_POP, w / (LOP_POP_WORK * n * n)))))
-            _lib.pfa_lop_pool(h, size[0])
-        return _lane("lop", hs, owns, h, best, _lop_gens if pool else _perm_fold("lop"),
-                     _lib.pfa_lop_take if k == 0 else None)
+                self.size.append(int(min(LOP_POP_MAX, max(LOP_POP, w / (LOP_POP_WORK * n * n)))))
+            _lib.pfa_lop_pool(h, self.size[0])
+        return h
 
-    log = {}
-    _lib.pfa_perm_deadline(t0 + cpu_limit if pool and cpu_limit > 0 else 0.0)   # the pool's fills and generations stop there
-    try:
-        e, x = _drive((np.inf, None, 0), lane(0), int(num_steps), None,
-                      target=None if target is None else float(total - int(target)),
-                      books=log, lanes=lane, **_clock(LOP_UNIT, cpu_limit, t0))
-        walks = _walk_books(hs, _lib.pfa_lop_books, ("kicks", "folds", "fold_falls", "work"))
-    finally:
-        _lib.pfa_perm_deadline(0.0)
-        for g in hs:
-            _lib.pfa_lop_free(g)
-    order = np.ascontiguousarray(x, dtype=np.int64)
-    if sorted(order.tolist()) != list(range(n)):
-        raise RuntimeError("the best order is not a permutation of the items")
-    score = int(np.triu(A[np.ix_(order, order)], 1).sum())
-    if total - score != int(e):
-        raise RuntimeError(f"the best order's cost is {total - score}, the search's best {int(e)}")
-    if books is not None:
-        books.update(spent=log["spent"], log=[(w, total - c) for w, c in log["log"]], lanes=log.get("lanes"), walks=walks)
-    return score, order
-
+    def cost(self, order):
+        return self.total - int(np.triu(self.A[np.ix_(order, order)], 1).sum())
 
 
 OCM_D = 4               # the kick's size: items moved
