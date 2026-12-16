@@ -96,11 +96,12 @@ def run(
 
     With subset, the state is subset entries, 0/1 (a pricer may read them otherwise: mcs()'s map), and cost is a
     class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs(), mcs() and setpartition() build theirs;
-    cover() and clique() a portfolio of resumable kernels, _KernelSubset): its native walk and moves (kplex.c,
-    kdc.c, cds.c, fvs.c, dfvs.c, mcs.c, setpart.c; cover.c, arw.c, cover_region.c, wcover.c, clique.c's walk;
-    imports named in its class's docstring), its first state and its check; lanes of its walks under the loop as
-    with order; num_steps counts the pricer's work, target (a cost) ends the run once reached, books as with order.
-    Returns the best state, None where the loop holds none (a first state without one, never bettered).
+    cover() and clique() a portfolio of resumable kernels, cutstock() its LP tree as one, _KernelSubset): its native
+    walk and moves (kplex.c, kdc.c, cds.c, fvs.c, dfvs.c, mcs.c, setpart.c; cover.c, arw.c, cover_region.c,
+    wcover.c, clique.c's walk; imports named in its class's docstring), its first state and its check; lanes of its
+    walks under the loop as with order; num_steps counts the pricer's work, target (a cost) ends the run once
+    reached, books as with order. Returns the best state, None where the loop holds none (a first state without one,
+    never bettered).
 
     With assign, the state is an assignment of assign entries (a value each, or a tuple of arrays: a period and a
     room each), and cost is a class's pricer (_Assign: timetable(), exams(), binpack() and cflp() build theirs): its

@@ -682,6 +682,9 @@ class _KernelSubset(_Subset):
     def valid(self, x):
         return True
 
+    def state(self, x):   # as the kernels give it
+        return x
+
     def check(self, x, e):
         self.result = e
         if self.after is not None:

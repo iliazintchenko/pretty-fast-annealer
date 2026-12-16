@@ -644,7 +644,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
     pattern, pieces of each type; counts: rolls cut by each pattern). books, a dict when given, gets on types "bound",
     "lp", "dive", "nodes" (LP solves in the tree) and "spent" (the LP's work), else binpack()'s books.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     s, q, C = np.asarray(sizes), np.asarray(demands), int(capacity)
     if s.ndim != 1 or s.size < 1 or s.shape != q.shape or s.dtype.kind not in "iu" or q.dtype.kind not in "iu":
         raise ValueError("sizes and demands must be non-empty 1-d integer arrays of one length")
@@ -702,15 +702,26 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
 
     if best[0][0] > goal:
         repack()
-    if node is not None and best[0][0] > goal:
+    if node is not None and best[0][0] > goal:   # the tree over the dives (_lp_tree), the one move of run()'s loop
         tree = _lp_tree(node, lambda: best[0][0], found, np.random.default_rng(int(seed)))
-        w0 = lpwork()
-        for _ in tree:   # one LP solve a step
-            nodes += 1
-            if best[0][0] <= goal or (lpwork() - w0) * (BIN_UNIT / BIN_LP_UNIT) >= num_steps:
-                break
-            if cpu_limit > 0 and time.process_time() - t0 >= cpu_limit:
-                break
+        w0, scale, over, count = lpwork(), BIN_UNIT / BIN_LP_UNIT, [False], [0]
+
+        def go(e, x, rng, left):   # LP solves until the slice's work, the goal, the budget or the CPU limit
+            w1 = lpwork()
+            while not over[0] and (lpwork() - w1) * scale < left:
+                try:
+                    next(tree)   # one LP solve a step
+                except StopIteration:
+                    over[0] = True
+                    break
+                count[0] += 1
+                over[0] = best[0][0] <= goal or (lpwork() - w0) * scale >= num_steps or \
+                    cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
+            return best[0][0], (best[0],), max(1, int((lpwork() - w1) * scale))
+        c = _KernelSubset(1, (best[0][0], (best[0],), 0), [_Move(go, cut=True, stalled=lambda: over[0])],
+                          dict(unit=BIN_UNIT, end=None, piece=0))
+        _run(subset=1, cost=c, num_steps=num_steps, seed=0, target=goal)
+        nodes = count[0]
     k, g = best[0]
     merged = {}
     for a, c in g:
