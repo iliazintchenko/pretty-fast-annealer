@@ -38,6 +38,9 @@ ROUTE_REGION_STEPS = 300  # the region's restarts a pull
 ROUTE_CILS = 1600       # > 0: without windows a further loop move, the iterated local search (ROUTE_ILS's) kept
                         # between pulls, this many iterations a pull, reopened from the pool's best when another
                         # move lowers the best; the loop asks its moves a pull each in turn, so the pull is its share
+ROUTE_CILS_NEAR = 4800  # route() without windows or pickups, beside the region move, on long routes (ROUTE_CILS_LOAD): that
+ROUTE_CILS_LOAD = 10    # search's iterations a pull (its adaptive mode gains more a CPU second there than the region move);
+                        # long routes: a vehicle's capacity at least this many mean demands
 ROUTE_ILS_PULL = 400    # ccvrp(), top() and vrpb(): their search's iterations a pull
 ROUTE_CILS_WORK = 0.025 # its iteration's work in restarts
 ROUTE_MD_ILS = 370      # mdvrp(): up to this many customers that search's turn priced at its real cost, the loop's
@@ -770,6 +773,8 @@ def _route_moves(problem, restarts, region=False, fixed=False):
             return out(energy, state, r)
         return [_Move(search, rest=True), _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
     big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
+    near = region and ROUTE_REGION and big and not md and problem.adapt is not None \
+        and problem.Q >= ROUTE_CILS_LOAD * problem.demand[:problem.nc].mean()   # the adaptive search beside the region move, long routes
     types = isinstance(problem, _Fleet)
     cils = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed or md) and problem.nc > (ROUTE_MD_ILS if types else 5)
     priced = md and not types and problem.nc <= ROUTE_MD_ILS
@@ -806,7 +811,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                     w = (_lib.pfa_route_tries() - t0) * book[0] / book[1]
                     per[0] = max(w, 1e-9) / iters
                     return out(energy, state, max(1, int(round(w))))
-                iters = min(ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS, max(1, int(left / ROUTE_CILS_WORK)))
+                iters = min(ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS_NEAR if near else ROUTE_CILS, max(1, int(left / ROUTE_CILS_WORK)))
                 if problem.adapt is not None:
                     problem.adapt[0] = problem.share(left)
                 problem.ils(iters, rng)

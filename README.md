@@ -410,7 +410,9 @@ pool of its own from no solution, and a lane's new best is the run's when lower 
 unbiased starts). The iterated local search beside the restarts (a few customers out and back, a descent from those it
 touched) runs AILS-II's perturbation and acceptance (Máximo, Cordeau and Nascimento 2024, imports): a concentric or
 sequential ruin whose size each ruin rescales towards a target count of changed route neighbours, a greedy recreate,
-and a threshold between the recent results' least and their mean that tightens with the budget's share spent.
+and a threshold between the recent results' least and their mean that tightens with the budget's share spent. Beside
+the region move (from 300 customers) on long routes (a capacity of `ROUTE_CILS_LOAD` mean demands or more) its pull is
+three times as long (`ROUTE_CILS_NEAR`): there it gains more a CPU second than the region move.
 
 With `windows=` (ready time, due time, service time per city) the same kernel prices every move with Vidal's
 time-window segments (duration, time warp, earliest and latest start, joined in constant time); time warp has its own
