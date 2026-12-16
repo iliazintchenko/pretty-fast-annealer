@@ -168,7 +168,7 @@ assert not anneal._Binary(cp + 1 / 3, part).partition()
 print(f"set partitioning with decimal costs: {k5} (integer costs / 1000)")
 
 # set covering goes to setcover(): the optimum by brute force on small covers, with a negated row, a row always met and
-# a variable of negative cost; Local-MIP's search the same cost with BINARY_COVER 0; cpu_limit kept
+# a variable of negative cost; cpu_limit kept
 import time
 met = lambda R, y: all((s == ">=" and np.dot(a, y[cols]) >= b) or (s == "<=" and np.dot(a, y[cols]) <= b) for cols, a, s, b in R)
 for t in range(20):
@@ -180,9 +180,6 @@ for t in range(20):
     k, xx, _ = pfa.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
     opt = min(C @ y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y))
     assert bk["path"] == "cover" and k == opt and feasible(C, R, xx) == k, (t, k, opt)
-    anneal.BINARY_COVER = 0
-    assert pfa.binary_program(C, R, num_steps=2_000_000, seed=t)[0] == opt
-    anneal.BINARY_COVER = 1
 assert anneal._Binary(cc, cover).cover() is not None and anneal._Binary(-v, knap).cover() is None and anneal._Binary(cp, part).cover() is None
 big = [(sorted(r.choice(3000, 8, replace=False).tolist()), [1] * 8, ">=", 1) for _ in range(4000)]
 t0 = time.process_time()
@@ -268,7 +265,7 @@ P = anneal._Binary(c, rows)
 
 
 def native(step, end):
-    h = anneal._lib.pfa_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, P.cont, 7, 1, end, -np.inf, anneal._binary_switches(), *P.quad)
+    h = anneal._lib.pfa_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, P.cont, 7, 1, end, -np.inf, anneal._binary_params(), *P.quad)
     w, k, out, x = anneal._lib.pfa_mip01_first(h), 0, np.zeros(7 + 3 * 32), np.zeros(P.n)
     while w < end and not anneal._lib.pfa_mip01_info(h, None):
         w = anneal._lib.pfa_mip01_slice(h, min(end, w + step)); k += 1
@@ -318,13 +315,8 @@ bk2 = {}
 r2 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=bk2)
 # the LP is feasible (5 1/3) but the tree over it, searched whole, proves no partition: the run ends there
 assert r2 == (None, None, None) and bk2["proven"] and 0 < bk2["work"] < 2_000_000 and bk2["path"] == "partition", bk2["work"]
-anneal.SETPART_TREE = 0   # without the tree nothing proves it: the walks spend the budget
-bk3 = {}
-r3 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=bk3)
-anneal.SETPART_TREE = 1
-assert r3 == (None, None, None) and not bk3["proven"] and bk3["work"] >= 2_000_000 and bk3["path"] == "partition"
 print(f"nothing feasible: (None, None, None), proven by the depth-first tree in {bk1['work']} counts, without it by the LP tree's root probe, NuPBO's search's work spent without both, {bk['work']}; a pool with no exact cover proven by the tree "
-      f"in {bk2['work']} counts, {bk3['work']} without it")
+      f"in {bk2['work']} counts")
 
 # an independent set (x_u + x_v <= 1 rows, one negative cost, a variable of cost 0) goes to cover() on its conflict graph;
 # a 0-1 program of more rows than variables, past the tree, to NuPBO's search: each the optimum by brute force

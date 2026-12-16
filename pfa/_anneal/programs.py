@@ -14,7 +14,6 @@ SETPART_DIVES = 100    # the most dives from the LP's optimum: the first fixes i
 SETPART_DIVE_TOP = 3   # among this many largest
 SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives end by this share of it
 SETPART_LP_ROWS = 2000   # the LP up to this many rows
-SETPART_TREE = 1       # 1: the tree over the dives (_lp_tree, column branching) as a move beside the first walk; 0: none
 SETPART_SB = 8         # the tree branches on the best of at most this many fractional columns, by pseudocost score,
 SETPART_SB_LOOK = 4    # strong branching on those of fewer than SETPART_SB_REL pseudocost samples a side, until this many
 SETPART_SB_REL = 2     # in a row do not beat the best
@@ -43,7 +42,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     value around each fractional column, as "<= 1" rows, up to SETPART_CUT_ROUNDS rounds) and up to SETPART_DIVES
     dives from its optimum (columns at 1 fixed, else one of the SETPART_DIVE_TOP largest; the LP solved again from its
     basis), within SETPART_LP_CPU of cpu_limit: the best dive is the first best, the walks keep only the columns whose
-    reduced cost leaves room below it, and the run ends at the LP's Lagrangian bound rounded up. With SETPART_TREE the
+    reduced cost leaves room below it, and the run ends at the LP's Lagrangian bound rounded up. The
     first lane also holds a tree over the dives (_lp_tree): a fractional column fixed at 1, then banned, the column
     chosen by strong branching (the children's LPs solved, the product of their bound gains; at most SETPART_SB
     columns by pseudocost score, until SETPART_SB_LOOK in a row do not beat the best; pseudocosts alone once a column
@@ -128,7 +127,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
                 e = int(kc[xd != 0].sum())
                 if dive is None or e < dive[0]: dive = (e, xd.copy())
                 if e <= goal: break
-        if goal is None or not SETPART_TREE:
+        if goal is None:
             _lib.pfa_splp_close(hl); hl = None
     if dive is not None and dive[0] > goal:   # a partition holding column j costs at least the bound plus its reduced
         keep = (rc <= dive[0] - lb + 1e-6 * max(1.0, abs(lb))) | (dive[1] != 0)   # cost: those above the dive dropped
@@ -322,35 +321,17 @@ BINARY_REPAIRED = 0.5   # the share of the results over a capacity that are repa
 BINARY_CROSS = 0.5      # the share of the starts drawn from the infeasible pool that are children of it and the best (each job's agent from one)
 BINARY_KICK = 0.5       # with BINARY_TARGET, the share of the kicks on assignment structure that stay KICK's (from the best, within capacity)
 BINARY_RATE = 0.2       # the penalty's step after each descent, in e-folds per unit of the target's error (0: the penalty fixed)
-BINARY_SIGNS = 1        # 1: off assignment structure, a "<=" or ">=" row of negative coefficients is passed negated (the kernel's own
-                        # rows unchanged), so the packing test sees a knapsack written as -a x >= -b; 0: the rows as given
-BINARY_LANES = 1        # 1: off assignment structure the search runs in lanes, each a fresh search of its own seed, opened by the loop; 0: one
-BINARY_SCALE = 1        # 1: off assignment structure the objective's term in Local-MIP's score is scaled by the cost change in units of the
-                        # mean |cost| (rounded up); 0: its sign alone, as Local-MIP
-BINARY_ROWS = 1         # 1: on 0-1 programs off assignment structure a row's term in the score is scaled by the violation the move ends, makes or moves,
-                        # in units of the row's mean |coefficient| (rounded up); 0: Local-MIP's counts alone
-BINARY_STALL = -2       # with a variable outside 0-1, once feasible: steps without a new best before the walk restarts from the best,
-                        # > 0 that many, < 0 -this times the steps the last restart took to its last best (at least 1000); 0: Local-MIP's 1e6
-BINARY_KICKS = 103      # at such a restart, k random moves (a variable of a random row flipped or moved one unit); 100 + k: k ejections
-                        # (a variable of the objective one unit cheaper, its rows left to the walk)
-BINARY_JUMP = 2         # with bounds, a variable outside 0-1 also takes the jump (the value of least violated row weight): 1 in the easy and
-                        # tight moves, 2 in the easy moves only, 0 never
-BINARY_RESTART01 = 1    # 1: the restart of BINARY_STALL and BINARY_KICKS also on 0-1 programs
-BINARY_REWEIGH = 1      # at that restart the row weights: 0 back to 1, 1 kept, 2 halved
+BINARY_STALL = 2        # once feasible: the walk restarts from the best after this times the steps the last restart took
+                        # to its last best (at least 1000) without a new best; before, after Local-MIP's 1e6
+BINARY_KICKS = 3        # at such a restart, this many ejections (a variable of the objective one unit cheaper, its rows
+                        # left to the walk)
 BINARY_DEPEND = 4       # > 0: a continuous variable in at most this many of the kernel's rows (an equality counts twice) is re-set to its
                         # best response after every move of a variable sharing a row with it, the move scored with the responses; 0: off
 BINARY_CARRY = 2        # > 0: on 0-1 programs off assignment structure a flip may carry the literals its new value forces through single rows
                         # of both signs (a term larger than the row's slack), closed up to this many, scored as one move beside the plain flip,
                         # and a feasible point's objective variable moved to its cheaper value with them when every row holds; 0: off
-BINARY_EXCHANGE = 1     # 1: on 0-1 programs off assignment structure, where the lifts find nothing on a feasible point, an objective variable
-                        # to its cheaper value that breaks one row, with a variable of that row moved to repair it (mip01.c's exchange lift); 0: off
 
 
-BINARY_PARTITION = 1    # 1: a 0-1 program whose every row is "=" 1 over unit coefficients, costs non-negative with at most 6 decimals, is set
-                        # partitioning: solved by setpartition() (the partial form, rows left out weighted), the costs scaled to integers;
-                        # 0: Local-MIP's search
-BINARY_COVER = 1        # 1: a 0-1 program whose every row is ">=" 1 over unit coefficients (or its negation), integer costs, is set
-                        # covering: solved by setcover(); 0: Local-MIP's search
 BINARY_TREE = 256       # > 0: a 0-1 program of at most this many variables is first searched depth first with bound propagation
 BINARY_TREE_SHARE = 0.125   # for this share of the run (num_steps, cpu_limit); an exhausted search ends the run with its optimum
 BINARY_LPTREE = 0.05    # > 0: a program off assignment structure (no Q; a 0-1 program off packing structure past BINARY_TREE variables and with fewer
@@ -383,11 +364,10 @@ BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, 
                         # flips and swaps of candidates, ended this many steps after its last new best (mip01.c's pg_tabu); 0: the descent
 
 
-def _binary_switches():
-    """the kernel's switches, in mip01.c's order"""
-    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_SCALE, BINARY_JUMP, BINARY_STALL, BINARY_KICKS,
-                     BINARY_RESTART01, BINARY_REWEIGH, BINARY_DEPEND, BINARY_TABU, BINARY_ROWS, BINARY_CARRY,
-                     BINARY_EXCHANGE], dtype=np.float64)
+def _binary_params():
+    """the kernel's parameters, in mip01.c's order"""
+    return np.array([BINARY_TARGET, BINARY_INFEASIBLE, BINARY_REPAIRED, BINARY_CROSS, BINARY_RATE, BINARY_KICK, BINARY_STALL, BINARY_KICKS,
+                     BINARY_DEPEND, BINARY_TABU, BINARY_CARRY], dtype=np.float64)
 
 
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
@@ -405,8 +385,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     its coefficient divides) are first substituted out of the cost and the other rows, their costs moved onto the
     variables defining them (SCIP's multi-aggregation, an import of method), and every search below runs on that
     program; the point is carried back exactly.
-    Once a feasible point is known (BINARY_STALL, BINARY_KICKS, BINARY_RESTART01) the walk restarts from the best after twice
-    the steps the last restart took to its best, its row weights kept (BINARY_REWEIGH), and three variables of the objective
+    Once a feasible point is known (BINARY_STALL, BINARY_KICKS) the walk restarts from the best after twice
+    the steps the last restart took to its best, its row weights kept, and three variables of the objective
     are first made one unit cheaper (ejected), the rows they break left to the walk. With BINARY_DEPEND a continuous variable
     in few rows (as one defined by an equality) follows every move that touches it to its best response, so a move is scored
     with the objective it reaches through such variables.
@@ -419,15 +399,15 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     half the kicks are instead a descent over shifts and exchanges under a penalty on excess load that the run adapts towards
     a target share of feasible results, from the best or a member of a pool of infeasible results, and the start is
     the cheapest agents descended under that penalty; on packing structure (every row "<=" with nonnegative
-    coefficients, every cost at most 0) the same descent over flips and swaps follows the lifts once feasible. With
-    BINARY_SIGNS a "<=" or ">=" row of negative coefficients counts as its negation in that test.
-    With BINARY_LANES, off assignment structure, the loop opens lanes, each a fresh search of its own seed from the zero
+    coefficients, every cost at most 0) the same descent over flips and swaps follows the lifts once feasible. A "<="
+    or ">=" row of negative coefficients counts as its negation in that test.
+    Off assignment structure, the loop opens lanes, each a fresh search of its own seed from the zero
     start, when the newest has gone as long without a fall of its own as it took to reach its last; the best of all is returned.
-    With BINARY_SCALE, off assignment structure, the objective's term in the score is the cost change in units of the mean
-    |cost| (Local-MIP's counts only its sign). With BINARY_PARTITION a program whose every row is "=" 1 over unit coefficients,
+    Off assignment structure, the objective's term in the score is the cost change in units of the mean
+    |cost| (Local-MIP's counts only its sign). A program whose every row is "=" 1 over unit coefficients,
     costs non-negative with at most 6 decimals (scaled by a power of ten to integers), is solved by setpartition() (books "path"
     "partition", "work" its counted work; no bound).
-    With BINARY_COVER a program whose every row is ">=" 1 over unit coefficients (">=" 0 or less: always met; a row of -1s
+    A program whose every row is ">=" 1 over unit coefficients (">=" 0 or less: always met; a row of -1s
     under "<=" read negated), integer costs, is set covering: variables of cost at most 0 at 1 and their rows met, the rest
     solved by setcover() (books "path" "cover"; no bound).
     An independent set (every variable 0-1, every row x_u + x_v <= 1 or its negation, every cost one negative value or 0)
@@ -473,11 +453,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     first cut by BINARY_RINS_CUTS rounds of Gomory mixed-integer cuts from the tableau, c-MIR and flow cover cuts on
     the rows and their aggregates, lifted knapsack covers and implied-bound cuts from probing (kept when they close a
     tenth of the gap to the best; imports of method) (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
-    With BINARY_ROWS, on 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
+    On 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
     (a variable with its switch), moved together; on a feasible point an objective variable may move with them too.
-    With BINARY_EXCHANGE, there, where the lifts find nothing on a feasible point, an objective variable may move to its cheaper
+    There, where the lifts find nothing on a feasible point, an objective variable may move to its cheaper
     value that breaks one row together with a variable of that row moved to repair it, when every row of the two holds.
     A 0-1 program off packing and assignment structure, of integer coefficients, right-hand sides and costs, that the LP
     tree does not run on (at most BINARY_TREE variables, no fewer rows than variables, or a root LP its probe leaves
@@ -533,7 +513,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         problem.check(par)
         cost = problem.cost @ par
         return (int(cost) if np.all(problem.cost == np.floor(problem.cost)) else float(cost)), par, None
-    scale = problem.partition() if BINARY_PARTITION else 0
+    scale = problem.partition()
     if scale:
         b = {}
         cost, x = setpartition([problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)], np.rint(problem.cost * scale).astype(np.int64),
@@ -544,7 +524,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             return None, None, None
         problem.check(x)
         return (cost if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
-    covers = problem.cover() if BINARY_COVER else None
+    covers = problem.cover()
     if covers is not None:
         x, rows = covers
         if books is not None:
@@ -909,7 +889,7 @@ class _Binary:
         self.scope = self.Q is None and self._assignment()
         cost = self.lin
         self.kernel = (self.rv, self.sense, self.rhs, cost)   # the rows as the kernel takes them
-        if BINARY_SIGNS and not self.scope:
+        if not self.scope:
             row = np.repeat(np.arange(self.m), np.diff(self.rb))
             neg = (np.bincount(row, weights=self.rv > 0, minlength=self.m) == 0) & (self.sense != 2)   # every coefficient below 0
             self.kernel = (np.where(neg[row], -self.rv, self.rv), np.where(neg, 1 - self.sense, self.sense).astype(np.int32),
@@ -1124,7 +1104,7 @@ class _Binary:
             raise ValueError("cpu_limit must be finite and >= 0")
         t0 = time.process_time() if t0 is None else t0
         kv, ks, kr, kc = self.kernel
-        stop, sw = -np.inf if target is None else float(int(target)), _binary_switches()
+        stop, sw = -np.inf if target is None else float(int(target)), _binary_params()
         hs, clocks = [], []   # the lanes' searches and their clocks
         x, out = np.zeros(self.n), np.zeros(7 + 3 * 32)
 
@@ -1153,7 +1133,7 @@ class _Binary:
 
         try:
             first = lane(0)
-            books, lanes = {}, BINARY_LANES and not self.scope
+            books, lanes = {}, not self.scope
             clk = _clock(BINARY_UNIT, cpu_limit, t0); cpu = clk.pop("end")
             late = bool(cpu_limit > 0 and cpu())   # the limit passed in the setup: one short slice past it, no loop
             if late:   # at most cpu_limit more CPU once it holds a point

@@ -2,23 +2,21 @@
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
 ROUTE_NEAR = 40         # route() without windows or pickups from ROUTE_NEAR_MIN customers: this many (AILS-II's
 ROUTE_NEAR_MIN = 500    # neighbourhood size, varphi 40; an import), and its iterated local search in the adaptive mode
-ROUTE_ADAPT = 1         # (pfa_route_ils: AILS-II's ruins, recreate and acceptance; an import) when ROUTE_ADAPT is 1
+                        # (pfa_route_ils: AILS-II's ruins, recreate and acceptance; an import)
 ROUTE_POOL = 40         # the loop's pool of solutions
 ROUTE_FIT = 150         # without time windows the pool fitted to the budget: num_steps / ROUTE_FIT members, from ROUTE_FIT_MIN up to
 ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion; 0: ROUTE_POOL at any budget
 ROUTE_FLEET = 1.3       # depot copies: ceil(ROUTE_FLEET * total demand / capacity) + 3, the fleet the routes may use
 ROUTE_REPAIR = 2        # an infeasible result's repairs after the one at ten times the penalty, each at ten times the last
-ROUTE_SECOND = 1        # 1: the descent's pass with the empty routes is made also when its first pass moved nothing
-ROUTE_COMPACT = 1       # the descent reads integer distances below 2^15 from a 16-bit copy of the matrix (the same values)
+ROUTE_COMPACT = 1       # the descent reads integer distances below 2^15 from a 16-bit copy of the matrix (the same
+                        # values); 0: the 64-bit matrix, the plain path tests/test_route.py reads to prove the copy's
+                        # routes the same on one instance
 ROUTE_TARGET = 0.2      # > 0: the penalty adapted by the loop towards this share of descents ending within the capacity
 ROUTE_REPAIRED = 0.5    # the share of the results over the capacity that are repaired
 ROUTE_INFEASIBLE = 25   # the infeasible pool's size: results over the capacity kept as parents
-ROUTE_DIVERSE = 1       # 1: a full pool keeps its members by cost and diversity (Vidal's biased fitness)
 ROUTE_PER = 8           # with time windows the fleet is also at least customers / ROUTE_PER + 3 (windows shorten routes)
 ROUTE_MATRIX_TW = 6000  # route() with time windows keeps the distance matrix up to this many customers (else 3000): the
                         # greedy fleet and the window-aware candidates read it (without, restarts ran 3x slower)
-ROUTE_ELIM = 1          # 1: with time windows a second move beside the restarts, route elimination (one of a member's
-                        # shortest routes emptied, its customers reinserted with time warp penalised, then descended)
 ROUTE_EVIDENCE = 8      # those moves (and evrp()'s search beside them) yield only once another has made this many falls
                         # of its own (_Move): with the few falls of a run they take turns
 ROUTE_ILS = 300         # with time windows and long routes (ROUTE_ILS_LONG) the loop's move is an iterated local search from
@@ -65,7 +63,8 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     within its window (waiting allowed). Time warp (lateness) is penalised in the descent like excess load, under a
     second penalty adapted by the loop; the pool takes only routes without it; the candidates weigh the pair's least
     wait and time warp, a share of the children are route exchanges (ROUTE_SREX), and a second move
-    empties short routes (ROUTE_ELIM). When routes can be long (ROUTE_ILS_LONG: by the horizon and by the load) the
+    empties short routes (route elimination: one of a member's shortest routes emptied, its customers reinserted with
+    time warp penalised, then descended). When routes can be long (ROUTE_ILS_LONG: by the horizon and by the load) the
     loop's move is instead an iterated local search from the pool's best (few customers out and back, a descent from
     those it touched, late acceptance); without windows that search is a move beside the restarts (ROUTE_CILS). A
     further move solves a region of the best's routes as an instance of its own (ROUTE_REGION). These moves run in the
@@ -109,7 +108,7 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         def lane(k):   # the moves on a pool of the lane's own, from no solution; a lane's new best is the run's when lower
             p = first if k == 0 else make(first)
             p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-            if large and ROUTE_ADAPT:   # the adaptive search's state; its schedules read the budget's share spent
+            if large:   # the adaptive search's state; its schedules read the budget's share spent
                 p.adapt = np.array([0.0, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.inf, np.inf, 0.0])
                 p.share = lambda left: max(1.0 - left / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0)
             out = _pool_out(p, routes=True)
@@ -244,7 +243,7 @@ def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     tw = np.zeros((n, 3)); tw[:, 1] = 2.0 * n * (span + 1.0)   # no windows: the rows carry the (zero) service
     problem = _Routes(points, demands.astype(np.int64), int(capacity), 0, tw, restarts=num_steps,
                       copies=int(vehicles), ils=True, cum=True)
-    problem.par[4], problem.long = 0.0, False   # no route exchange; the iterated local search a move of its own
+    problem.par[3], problem.long = 0.0, False   # no route exchange; the iterated local search a move of its own
     problem.flags = dict(region=True)
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if routes is None:
@@ -745,7 +744,7 @@ def _sd_cost(d, routes):   # the length of routes given as dicts customer -> amo
 
 def _route_moves(problem, restarts, region=False, fixed=False):
     """route()'s moves for the loop: the pool's restarts (on long routes the iterated local search) and, with time
-    windows (ROUTE_ELIM), route elimination; with region (route()): without windows the iterated local search
+    windows, route elimination; with region (route()): without windows the iterated local search
     (ROUTE_CILS), and on a large enough instance (ROUTE_REGION) the region move; with the cumulative objective
     (ccvrp()) the restarts and that search alone; with fixed (a fixed count of routes, so a route fewer never pays)
     the restarts and that search, windows or not; with depots (mdvrp()) the restarts and that search, up to
@@ -786,7 +785,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                 return out(energy, state, r)
             return _Move(go, rest=True)
         moves = [restart()]
-        if tw and ROUTE_ELIM and not cum and not fixed and not md:
+        if tw and not cum and not fixed and not md:
             moves.append(restart(elim=True))
         if cils:
             per = [ROUTE_CILS_WORK]   # priced: the search's work an iteration, at its last turn
@@ -833,7 +832,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
             return out(energy, state, r)
         return _Move(go, rest=True, evidence=ROUTE_EVIDENCE, level=level, lead=elim and level is not None)
     moves = [plain()]
-    if problem.tw is not None and ROUTE_ELIM and not md:
+    if problem.tw is not None and not md:
         moves.append(plain(elim=True))
     return moves
 
@@ -909,7 +908,7 @@ class _Routes:
             PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_DIVERSE, ROUTE_SREX, 0, 0], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_SREX, 0, 0], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
         PI = max(PI, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
@@ -1033,7 +1032,7 @@ class _Routes:
         if self.tw is not None:   # the time-warp penalty too; route elimination as in the whole instance's loop
             sub.st[3] = self.st[3]
             sub.loop(ROUTE_REGION_STEPS // 2, rng)
-            sub.loop(ROUTE_REGION_STEPS - ROUTE_REGION_STEPS // 2, rng, elim=ROUTE_ELIM)
+            sub.loop(ROUTE_REGION_STEPS - ROUTE_REGION_STEPS // 2, rng, elim=True)
         else:
             sub.loop(ROUTE_REGION_STEPS, rng)
         sb = int(np.argmin(sub.plen))
@@ -1072,13 +1071,13 @@ class _Routes:
             _lib.pfa_route_pickups(self.nc, self.Q, self.pick[0].ctypes.data if on else None, self.pick[1].ctypes.data if on else None)
 
     def loop(self, restarts, rng, elim=False):
-        self.par[5] = float(elim)   # the route elimination's restarts (with time windows)
+        self.par[4] = float(elim)   # the route elimination's restarts (with time windows)
         self.pickups(True)
         _lib.pfa_route_deadline(self.cpu_end)
         try:
             return self._k("pfa_route_loop")(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.lam, self.K, self.nn,
                                        restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None if self.D is None else self.D.ctypes.data,
-                                       ROUTE_REPAIR, None if self.D16 is None else self.D16.ctypes.data, ROUTE_SECOND,
+                                       ROUTE_REPAIR, None if self.D16 is None else self.D16.ctypes.data,
                                        self.par, self.st, self.ipool, self.ilen, self.iex,
                                        None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data, None, 0)
         finally:
@@ -1096,7 +1095,7 @@ class _Routes:
         if self.ih is None:
             self.ih = ctypes.c_void_p(self._k("pfa_route_ils_open")(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.K, self.nn,
                                                                 None if self.D is None else self.D.ctypes.data, None if self.D16 is None else self.D16.ctypes.data,
-                                                                ROUTE_SECOND, None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K, int(strict),
+                                                                None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K, int(strict),
                                                                 int(self.cdep is not None)))
         ipar = self.par.copy(); ipar[0] = ROUTE_ILS_TARGET
         if self.cdep is not None and self.nc <= ROUTE_MD_ILS and not isinstance(self, _Fleet):   # depots: the restarts'
@@ -1200,7 +1199,7 @@ class _Depots(_Routes):
             PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_DIVERSE, 0.0, 0, 0], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, 0.0, 0, 0], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0]) if self.tw is None else np.array([self.lam, 0.0, 0.0, 1.0, 0.0])
         PI = max(PI, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
@@ -1210,7 +1209,7 @@ class _Depots(_Routes):
     def loop(self, restarts, rng, elim=False):
         return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, 0, self.demand, self.Q, self.lam, self.K, self.nn,
                                    restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None,
-                                   ROUTE_REPAIR, None, ROUTE_SECOND, self.par, self.st, self.ipool, self.ilen, self.iex,
+                                   ROUTE_REPAIR, None, self.par, self.st, self.ipool, self.ilen, self.iex,
                                    None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data,
                                    self.cdep.ctypes.data, self.k)
 
@@ -1290,7 +1289,7 @@ class _Fleet(_Depots):
         try:
             return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, 0, self.demand, self.Q, self.lam, self.K, self.nn,
                                        restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None,
-                                       ROUTE_REPAIR, None, ROUTE_SECOND, self.par, self.st, self.ipool, self.ilen, self.iex,
+                                       ROUTE_REPAIR, None, self.par, self.st, self.ipool, self.ilen, self.iex,
                                        None, None, self.cdep.ctypes.data, self.nt)
         finally:
             _lib.pfa_route_types(None, None, None)
@@ -1376,7 +1375,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
             _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
             try:
                 _lib.pfa_route_loop(p.nc, p.m, p.x, p.y, rm, p.demand, p.Q, p.lam, p.K, p.nn, left, int(r.integers(1, 2**63)),
-                                    WALK_SHARE, p.P, p.pool, p.plen, p.cnt, None, ROUTE_REPAIR, None, ROUTE_SECOND, p.par,
+                                    WALK_SHARE, p.P, p.pool, p.plen, p.cnt, None, ROUTE_REPAIR, None, p.par,
                                     p.st, p.ipool, p.ilen, p.iex, None, None, p.cdep.ctypes.data, p.k)
             finally:
                 _lib.pfa_route_types(None, None, None)
@@ -1904,9 +1903,6 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
 PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3
 PAIR_SREX = 0.5         # pdptw(): the share of route exchanges among the children of two members (the rest a member's ruin)
 PAIR_RUIN = (0.1, 0.3)  # pdptw(): the least and most share of the pairs a ruin takes out and puts back
-PAIR_FRESH = 1          # pdptw(): 1: a pair put back opens a new route only where every place in the others adds penalty
-PAIR_SHUT = 1           # pdptw(): 1: route elimination's descent moves no pair to an empty route
-PAIR_KEEP = 1           # pdptw(): 1: the ruin of a member of the infeasible pool opens no route (its fleet kept)
 PAIR_VC = 5.0           # pdptw(): the descent's cost of a route in use, in units of the longest distance
 PAIR_REGRET = 4         # pdptw(): a child's pairs put back by regret-k, k drawn from 1 .. PAIR_REGRET (1: in a drawn order)
 PAIR_EJECT = (30, 0.02) # pdptw(): route elimination's ejection search: steps without progress, share of pairs moved per step
@@ -2065,27 +2061,27 @@ class _Pairs(_Routes):
         self.sib[pairs[:, 0] - 1] = pairs[:, 1] - 1
         self.sib[pairs[:, 1] - 1] = -pairs[:, 0]
         self.fixed = float(2 * (nc + 1) * self.D.max() + 1.0)
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, self.par[2], ROUTE_DIVERSE, PAIR_SREX, 0, PAIR_RUIN[0], PAIR_RUIN[1],
-                             PAIR_FRESH, PAIR_SHUT, PAIR_KEEP, PAIR_VC * self.D.max(), PAIR_REGRET, PAIR_EJECT[0], PAIR_EJECT[1],
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, self.par[2], PAIR_SREX, 0, PAIR_RUIN[0], PAIR_RUIN[1],
+                             PAIR_VC * self.D.max(), PAIR_REGRET, PAIR_EJECT[0], PAIR_EJECT[1],
                              0, PAIR_AGES[3], PAIR_AGES[4], PAIR_AGES[5], PAIR_LNS[1], PAIR_LNS[2], *PAIR_STRINGS, *PAIR_WARM, 0, 0, 0, 0, 0], dtype=np.float64)
         self.st = np.append(self.st, 0.0)   # the work: places priced, customers summarised
 
     def minimise(self, work, rng, persist=False):
         """route minimisation from the pool's best within `work` (places priced, customers summarised); persist: a
         failed attempt is never the last while routes remain untried"""
-        self.par[15], self.par[26] = work, float(persist)
+        self.par[11], self.par[22] = work, float(persist)
         self.loop(0, rng, elim=2)
 
     def lns(self, work, rng, far=0.0):
         """late-acceptance LNS from the pool's best within `work`, its best offered to the pool: its pairs put back at
         feasible places only, in perturbed runs (PAIR_KICK) opened by route minimisation (PAIR_NEAR), its attempt
         ended once it has spent `far` since its stack last fell while above a third"""
-        self.par[15] = work
-        self.par[27:31] = (*PAIR_KICK, PAIR_NEAR, far)
+        self.par[11] = work
+        self.par[23:27] = (*PAIR_KICK, PAIR_NEAR, far)
         self.loop(0, rng, elim=3)
 
     def loop(self, restarts, rng, elim=False):
-        self.par[5] = float(elim)
+        self.par[4] = float(elim)
         _lib.pfa_route_deadline(self.cpu_end)
         try:
             return _lib.pfa_pair_loop(self.nc, self.m, self.x, self.y, self.demand, self.sib, self.Q, self.lam, self.K, self.nn,
@@ -2231,7 +2227,7 @@ class _Arcs(_Routes):
         self.P = ROUTE_POOL
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_DIVERSE, ROUTE_SREX, 0, 1], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_SREX, 0, 1], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0])
         PI = max(ROUTE_INFEASIBLE, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
@@ -2324,7 +2320,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
         if not np.isfinite(problem.plen).any():
             return restart(energy, state, rng, left)
         done = min(1.0, max(spent[0] / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0))   # the run's share made
-        problem.par[6] = problem.pz[:-1].mean() * TOP_T0 * (TOP_TF / TOP_T0) ** done   # the temperature
+        problem.par[5] = problem.pz[:-1].mean() * TOP_T0 * (TOP_TF / TOP_T0) ** done   # the temperature
         iters = min(ROUTE_ILS_PULL, max(1, int(left / TOP_ILS_WORK)))
         problem.ils(iters, rng)
         work = max(1, int(round(iters * TOP_ILS_WORK)))
@@ -2385,7 +2381,7 @@ class _Top:
         self.pool, self.plen = np.zeros(self.P * n, dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)
         closed = bool((points[0] == points[end]).all())   # the routes' distances symmetric: their orders re-toured
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, ROUTE_DIVERSE, 0.0, ROUTE_ILS_TARGET, TOP_RESEED, 0.0, TOP_STRINGS,
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, 0.0, ROUTE_ILS_TARGET, TOP_RESEED, 0.0, TOP_STRINGS,
                              TOP_RETOUR * closed], dtype=np.float64)
         self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
         self.made = None   # restarts made so far, when the pool grows with them
@@ -2403,7 +2399,7 @@ class _Top:
     def loop(self, restarts, rng):
         P = self.fitted()
         if self.made is not None:
-            self.par[3] = self.made % 4
+            self.par[2] = self.made % 4
             self.made += restarts
         return _lib.pfa_top_loop(self.nc, self.m, self.x, self.y, self.K, self.nn, self.nnw, restarts, int(rng.integers(1, 2**63)),
                                  WALK_SHARE, P, self.pool, self.plen, self.cnt, self.D, self.Dg, self.tw, self.pz,

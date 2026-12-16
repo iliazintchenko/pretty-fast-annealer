@@ -131,11 +131,6 @@ class _Shop(_Relink):
         return int(self.cost[i]), [list(map(int, seq[k * self.n:(k + 1) * self.n])) for k in range(self.m)]
 
 
-COLOUR_ELIM = 1         # 1: the duet's fresh start eliminates the smallest class of the elite it copies, reinserting its vertices
-                        # where they conflict least, and searches it (route elimination on colour classes); 0: off
-FJSP_REASSIGN = 1       # 1: the tabu search also reassigns critical operations (0: N7 only, the machines fixed at the start)
-
-
 def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
     """
     The flexible job shop: jobs[j] the operations of job j in order, each a list of (machine, duration) pairs, the
@@ -172,7 +167,7 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
         raise ValueError("durations too large")
     P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
     pool, cost = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32)
-    R = _lib.pfa_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost, FJSP_REASSIGN)
+    R = _lib.pfa_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost)
     rng = np.random.default_rng(seed)
     rl = _Relink()
     rl.pre, rl.R, rl.cost, rl.budget, rl.pull = "fjsp", R, cost, num_steps, min(10, num_steps)
@@ -912,10 +907,6 @@ class _FlowOrder(_Order):
 
 PMS_D = 12              # the kick's size: jobs taken out and put back at their best positions
 PMS_TP = 0.3            # the acceptance's temperature, in units of the mean least processing time
-PMS_FORM = 1            # 1: the decision form (the load over a target one below the best makespan, the target lowered at each
-                        # new best); 0: the makespan, then the sum of loads
-PMS_SWAP = 1            # 1: the descent also exchanges a job of a machine at the bottleneck with a job of another machine
-PMS_PICK = 1            # 1: the kick takes each job, with probability one half, from a machine at the bottleneck
 PMS_UNIT = 2e7          # counted work (positions and pairs priced) in the loop's nominal second
 RCMAX_LP_ITERS = 300    # rcmax's LP: volume steps per target of the bisection
 RCMAX_DIVES = 4         # assignments from the LP's prices, each descended by a walk
@@ -1020,11 +1011,11 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     Every job runs on one machine; a machine's load is its jobs' times and setups; the largest load is minimised.
     The state is one sequence of the jobs and m - 1 fixed separators, so perm.c's insertion kernel moves a job within or
     between machines, every position priced in O(1) from the loads. The descent takes each job out and puts it back at its
-    best position until a pass gains nothing; with PMS_SWAP it then exchanges a job of a machine at the bottleneck with a
-    job of another machine (the best pair) and repeats. The cost is bottleneck-aware (PMS_FORM 1): the load over a target
+    best position until a pass gains nothing; it then exchanges a job of a machine at the bottleneck with a
+    job of another machine (the best pair) and repeats. The cost is bottleneck-aware: the load over a target
     one below the best makespan, summed over the machines, then the sum of loads; a state at zero overflow is a new best and
-    the target drops (p-center's decision versions, bin packing's overflow). The kick takes PMS_D jobs out (with PMS_PICK
-    each, with probability one half, from a machine over the target) and puts them back at their best positions, then the
+    the target drops (p-center's decision versions, bin packing's overflow). The kick takes PMS_D jobs out (each, with
+    probability one half, from a machine over the target) and puts them back at their best positions, then the
     descent, accepted at a constant temperature (PMS_TP). Each lane
     also holds the fold of its sequence with the run's best: the jobs whose predecessor differs come out and go back at their
     best positions. Fresh walks open as lanes of the loop.
@@ -1065,8 +1056,7 @@ class _PmsOrder(_Order):
         self.ff = np.ascontiguousarray(F.ravel(), dtype=np.int32)
 
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move and the fold move
-        return _lib.pfa_pms_new(self.jobs, self.m, self.pf, self.sf, self.ff, seed, PMS_D, PMS_TP, PMS_FORM, int(k > 0),
-                                PMS_SWAP, PMS_PICK)
+        return _lib.pfa_pms_new(self.jobs, self.m, self.pf, self.sf, self.ff, seed, PMS_D, PMS_TP, int(k > 0))
 
     def load(self, h, x, e):   # the start descended and kept as the walk's own
         _lib.pfa_pms_load(h, x)
@@ -1118,7 +1108,7 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
         return np.ascontiguousarray(np.concatenate([np.append(np.flatnonzero(a == i), n + i) for i in range(m)])[:L],
                                     dtype=np.int32)
 
-    hr = _lib.pfa_pms_flat(n, m, pf, int(seed), PMS_D, PMS_TP, PMS_FORM, 0, PMS_SWAP, PMS_PICK)   # the dives' repair
+    hr = _lib.pfa_pms_flat(n, m, pf, int(seed), PMS_D, PMS_TP, 0)   # the dives' repair
     try:
         ub = int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32)))
         bound, out = _rcmax_lp(P, bound, ub, seed, lambda a: _lib.pfa_pms_load(hr, seq_of(a)),
@@ -1151,7 +1141,7 @@ class _RcmaxOrder(_PmsOrder):
         self.jobs, self.m, self.n, self.P, self.pk = n, m, n + m - 1, P, pk
 
     def new(self, k, seed, num_steps, cpu_limit):   # walk 0 from the start (the dives' best)
-        return _lib.pfa_pms_flat(self.jobs, self.m, self.pk, seed, PMS_D, PMS_TP, PMS_FORM, int(k > 0), PMS_SWAP, PMS_PICK)
+        return _lib.pfa_pms_flat(self.jobs, self.m, self.pk, seed, PMS_D, PMS_TP, int(k > 0))
 
     def machines(self, seq):
         seq = np.asarray(seq, dtype=np.int64)
@@ -1172,7 +1162,6 @@ class _RcmaxOrder(_PmsOrder):
 HFS_D = 4               # the kick's size: jobs taken out and put back at their best positions
 HFS_TP = 0.4            # the acceptance's temperature: HFS_TP x the mean processing time / 10 in the makespan
 HFS_WIN = 10            # > 0: the descent prices a job at the positions within HFS_WIN of its own (all when 2 HFS_WIN >= n)
-HFS_LOOK = 1            # 1: with HFS_WIN, don't-look bits: after a kick the descent looks only near the jobs put back and moved
 HFS_UNIT = 3e6          # counted work (job-stages decoded) in the loop's nominal second
 
 
@@ -1186,7 +1175,7 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     (the first stage's order, then the previous stage's completions, ties in order), each on the machine free first.
     perm.c's insertion kernel carries the order, every position of a job priced by a decode that stops once a bound (each
     job's arrival plus its time to go) reaches the best price so far: the descent takes each job out and puts it back at
-    its best position within HFS_WIN of its own until a pass gains nothing, with HFS_LOOK skipping a job that gained nothing
+    its best position within HFS_WIN of its own until a pass gains nothing, skipping a job that gained nothing
     until a move lands within HFS_WIN of it (don't-look bits); the kick takes HFS_D jobs out and puts them back one by one
     at their best positions, then the descent, looking first near them, accepted at a constant temperature (HFS_TP). The
     cost is the makespan, then the sum of completions. A walk starts from the jobs by decreasing total time, each at its
@@ -1247,7 +1236,7 @@ class _HfsOrder(_Order):
         hs = []
         for rev in (0, 1):
             h = _lib.pfa_hfs_new(self.jobs, self.s, self.pf, self.mf, seed + (rev << 31), HFS_D, HFS_TP, int(k > 0), HFS_WIN,
-                                 HFS_LOOK, rev)
+                                 rev)
             self.dirs[h] = rev
             hs.append(h)
         return tuple(hs)
@@ -1289,8 +1278,6 @@ def _hfs_check(P, mc, st, ma, mk):
 
 WT_D = (4, 8, 8)        # the kick's size (plain, with setups, with release dates only): items put back at best places
 WT_TP = (0.1, 0.003, 0.1)   # the acceptance's temperature (as WT_D's): WT_TP x the mean weight x the mean time
-WT_DYNA = 1             # the dynasearch (perm_dyna over exchanges and insertions in blocks) in the descent: 1 when an insertion pass
-                        # gains nothing; 2 to its end before each insertion pass; 0 none
 WT_SEG = (1, 4, 2)      # plain, with setups, with release dates only: the dynasearch's block moves carry a segment of
                         # 1 .. WT_SEG jobs from one end of the block to the other (1: Grosso, Della Croce and Tadei's
                         # insertions; at most 16)
@@ -1317,7 +1304,7 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     The jobs run one at a time from time 0 in one order, each as early as its release and the previous job allow; job j
     completing at C costs w[j] max(0, C - d[j]); the sum is minimised.
     The state is a permutation on perm.c's kernel. The descent takes each job out and puts it back at its best position
-    (every position priced in O(n) by shifted suffix sums), and when a pass gains nothing (WT_DYNA) runs the dynasearch:
+    (every position priced in O(n) by shifted suffix sums), and when a pass gains nothing runs the dynasearch:
     for every block of positions i .. j the best of exchanging its ends or carrying a segment of 1 .. WT_SEG jobs from one
     end to the other, then the set of disjoint blocks of least total change by a dynamic programme over positions
     (Congram, Potts and van de Velde; the insertions after Grosso, Della Croce and Tadei). Without setups the blocks'
@@ -1383,7 +1370,7 @@ class _WtOrder(_Order):
         pf, wf, df, sf, ff, rf = self.arrays
         mode = self.mode
         return _lib.pfa_wt_new(self.n, pf, wf, df, sf, ff, self.has, rf, self.rel, seed, WT_D[mode], WT_TP[mode],
-                               int(k > 0), WT_DYNA, WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN, WT_SEG2[mode], WT_GATE)
+                               int(k > 0), WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN, WT_SEG2[mode], WT_GATE)
 
     def cost(self, order):
         pf, wf, df, sf, ff, rf = self.arrays

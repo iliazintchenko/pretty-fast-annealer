@@ -323,7 +323,7 @@ _lib.pfa_sdvrp_rr.argtypes = [ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_i
                                ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_uint64,
                                _i32, _i32, _i32, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_sdvrp_rr.restype = ctypes.c_int
-_lib.pfa_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, _f64, ctypes.c_int, ctypes.c_uint64,
+_lib.pfa_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, _f64, ctypes.c_uint64,
                                ctypes.c_double, _f64, ctypes.POINTER(ctypes.c_long)]
 _lib.pfa_tsptw_ils.restype = None
 _lib.pfa_ttp_new.argtypes = [ctypes.c_int, _f64, ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_long, ctypes.c_double, _f64]
@@ -346,11 +346,11 @@ _lib.pfa_ttp_beam.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_double, c
 _lib.pfa_ttp_beam.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
-                                ctypes.c_void_p, ctypes.c_int, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
+                                ctypes.c_void_p, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
                                 ctypes.c_void_p, ctypes.c_int]
 _lib.pfa_route_loop.restype = ctypes.c_int
 _lib.pfa_route_ils_open.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32,
-                                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int]
 _lib.pfa_route_ils_open.restype = ctypes.c_void_p
 _lib.pfa_route_ils_close.argtypes = [ctypes.c_void_p]
@@ -411,7 +411,7 @@ _lib.pfa_shop_relink_busy.argtypes = [ctypes.c_void_p]
 _lib.pfa_shop_relink_busy.restype = ctypes.c_int
 # the flexible job shop's relink (fjsp.c): n, m, each job's first operation (n + 1), durations per operation and machine
 # (0: not in its set), the cutoff, the pool's size, the pool (states of 2N), its makespans, its distances, reassignment on
-_lib.pfa_fjsp_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32, ctypes.c_int]
+_lib.pfa_fjsp_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32]
 _lib.pfa_fjsp_relink_new.restype = ctypes.c_void_p
 _lib.pfa_fjsp_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
 _lib.pfa_fjsp_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]
@@ -466,8 +466,6 @@ _lib.pfa_colour_gen.restype = ctypes.c_long
 _lib.pfa_colour_fresh.argtypes = _lib.pfa_colour_gen.argtypes   # fresh start after a stall: the elite swap, then the kick
 _lib.pfa_colour_fresh.restype = ctypes.c_long
 _lib.pfa_colour_patience.restype = ctypes.c_int
-_lib.pfa_colour_half.argtypes = [ctypes.c_int]
-_lib.pfa_colour_elim.argtypes = [ctypes.c_int]
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 # cover()'s presolve: reduce (V, E, the edges' ends, the counts out (11, the last the vertices the unconfined rule removed)) -> a run; the kernel's edges out (its ends);
 # the lift (the run, the kernel's cover, the cover out); close
@@ -579,7 +577,7 @@ _lib.pfa_wcombine_counted.restype = ctypes.c_uint64
 _lib.pfa_wcombine_close.argtypes = [ctypes.c_void_p]
 # the weighted region move (wcover.c): open (V, E, eu, ev, vertex weights, the start cover, seed, kmin, kmax); slice (work) ->
 # the best cover's weight; best, take, counted, close as the region move's
-_lib.pfa_wregion_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+_lib.pfa_wregion_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i32, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_int]
 _lib.pfa_wregion_open.restype = ctypes.c_void_p
 _lib.pfa_wregion_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
 _lib.pfa_wregion_slice.restype = ctypes.c_int64
@@ -661,7 +659,7 @@ _bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _I], _I),
       ("flowtime", [_I, _I, _i32, _i32, _I], _L))
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
-_bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("gens", [_V, _i32, _L, _L], _L),
       ("pool", [_V, _I]))
 # feedback arc set (fas.c): a walk of the sparse insertion descent, kicks and window region moves; components
@@ -674,7 +672,7 @@ _bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _D]
 _bind("mcs", ("new", [_I, _I, ctypes.c_void_p, ctypes.c_void_p, _i32, _i32, ctypes.c_uint64], _V), *_WALK,
       ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # one-sided crossing minimisation (ocm.c on perm.c): a walk of the windowed insertion descent, local kicks and folds
-_bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
+_bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("count", [_I, _I, _i32, _i32, _i32], _L))
 # minimum dominating set (dom.c): the exchange on setcover()'s kernel as a walk of the loop
 _bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64, ctypes.c_double], _V), *_WALK, ("best", [_V, _V], _L),
@@ -703,16 +701,16 @@ _bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64, _
       ("work", [_V], ctypes.c_int64), ("node", [_V, _i64, _I, _i32, _I, _i32, _D, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, _f64], _D),
       ("close", [ctypes.c_void_p]), ("root", [ctypes.c_void_p, _i64, _D, _f64], _D),
       ("dive", [ctypes.c_void_p, _I, ctypes.c_uint64, _D, _i32], _I), ("rc", [ctypes.c_void_p, _i64, _f64]))
-# two-dimensional bin packing (binpack2d.c on perm.c): a walk of skyline decodes of an order in K bins, items left out weighted
-_bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+# two-dimensional bin packing (binpack2d.c on perm.c): a walk of decodes of an order in K bins, items left out weighted
+_bind("bp2", ("new", [_I, _i32, _i32, _I, _I, _I, _I, ctypes.c_uint64, _I, _D, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("place", [_V, _i32, _I, _i32], _I), ("join", [_V, _i32, _I], _I))
 # unrelated parallel machines with setups (pmsetup.c on perm.c): a walk of the insertion descent, swaps, kicks and folds
-_bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
       ("makespan", [_I, _I, _i32, _i32, _i32, _i32], _L),
-      ("flat", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), ("load", [_V, _i32], _L))
+      ("flat", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I], _V), ("load", [_V, _i32], _L))
 # the hybrid flow shop (hfs.c on perm.c): a walk of list-schedule decodes, the insertion descent, kicks and folds
-_bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("schedule", [_I, _I, _i32, _i32, _i32, _i32, _i32], _L))
 # directed feedback vertex set (dfvs.c): reductions, an acyclicity check, walks of annealing over a topological order
 _bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
@@ -723,7 +721,7 @@ _bind("fvs", ("new", [_I, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I], _V), *_W
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _i32, _i32, _i32], _I),
       ("forest", [_I, _I, _i32, _i32, _i32], _I))
 # single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent, dynasearch, kicks and folds
-_bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I, _I,
+_bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I,
                      _I, _D],
               _V), *_WALK,
       ("best", [_V, _i32], _L),
@@ -741,9 +739,9 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("check", [_I, _i32, _i32, _i32], _L))
 _bind("td", ("kernel", [_I, _i32, _i32, _u8, _i32], _L))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
-_bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I, _I, _I], _V),
+_bind("hp", ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
-      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _I, _I, _D, _I]), ("deadline", [_V, _D, _I]),
+      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _D, _I]), ("deadline", [_V, _D, _I]),
       ("follow", [_V, _V]), ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], _L), ("flows", [_V, _i32, _i64, _I], _L))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.pfa_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _D, _i32, _i32, _i32, _i64, _i32, _i32,
@@ -763,14 +761,14 @@ _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _
       ("fold", [_V, _u8, _u8, _L], _D), ("polish", [_V, _u8, _L, _D], _D),   # a vertex set's polish for work, CPU end
       ("plateau", [_V, _u8, _L, _D], _D),   # a vertex set's plateau walk for work or until a process CPU time
       ("state", [_V, _u8], _D), ("best", [_V, _u8], _D), ("late", [_V], _I),
-      ("mode", [_V, _I, _I, _I, _I, _D, _I]),   # local and region kicks in 1/1000, moves on (bits), ball, work per edge,
-                                                # trees built anew before the first kick
+      ("mode", [_V, _I, _I, _I, _D, _I]),   # local and region kicks in 1/1000, ball, work per edge, trees built anew
+                                            # before the first kick
       ("work", [_V], ctypes.c_uint64), ("books", [_V, _i64]), ("tree", [_V, _u8, _i32], _I),
       ("new_pc", [_I, _I, _i32, _i32, _f64, _f64, ctypes.c_uint64, _D], _V))   # n, m, u, v, w, prizes, seed, sigma
 # bin packing (binpack.c): the overflow tabu search at k bins, drops at zero overflow, the fold of two packings
 _bind("bin", ("new", [_I, _i32, _I, ctypes.c_uint64] + [_I] * 5, _V), *_WALK, ("best", [_V, _i32], _I), ("slice", [_V, _L], _I),
       ("fold", [_V, _i32, _I, _L], _I), ("check", [_I, _i32, _I, _i32], _I))
-_bind("bin", ("weigh", [_I, _I]))
+_bind("bin", ("weigh", [_I]))
 _f64_2dw = np.ctypeslib.ndpointer(dtype=np.float64, ndim=2, flags=("C_CONTIGUOUS", "WRITEABLE"))
 _i64w = np.ctypeslib.ndpointer(dtype=np.int64, flags=("C_CONTIGUOUS", "WRITEABLE"))
 _lib.pfa_lp_primal.argtypes = [_f64_2dw, _I, _I, _i64w, _i64w, _i64w, _i64w, _I, _I, _I, _i32]
@@ -782,15 +780,14 @@ _u8n = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")   # any shap
 for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i32] * 17 + [_u8n, _u8n, _i32])):
     _bind(_p, ("new", _data + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
           ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", _data + [_i32, _i32], _L))
-_bind("ex", ("weigh", [_I]))
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.pfa_uflp_new.argtypes = [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I]   # n, m, f, c, ord, seed, tenure
 _lib.pfa_uflp_new.restype = _V
 _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V, _u8n, _i64]), ("flip", [_V, _I], _I),
-      ("slice", [_V, _L], _L), ("sparse", [_V, _I], None),
+      ("slice", [_V, _L], _L),
       ("swapon", [_V]),   # the swap on a locate walk; for the tests, a swap's delta and a load
       ("sdelta", [_V, _I, _I], _L), ("load", [_V, _u8n]),
-      ("kick", [_V, _I, _I], _I),   # locate's kick move (UFLP_KICK): kmin, kmax; L returned
+      ("kick", [_V, _I, _I], _I),   # locate's kick move: kmin, kmax; L returned
       ("descend", [_V, _I, _I], _L), ("resume", [_V, _I, _I], _L),   # the descent after a kick: stall, cap; a cut one resumed
       ("stop", [_V, _L]),   # the fold move's work limit
       ("fold", [_V, _V, _V, _V], _L),   # the fold: b, groups, taken

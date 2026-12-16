@@ -64,7 +64,6 @@ struct Perm {
     perm_swap_fn swap;
     perm_kmove_fn kmove;
     int additive;            // the changes of moves on disjoint blocks add (perm_dyna); parts cross (perm_px)
-    int more_first;          // 1: the descent runs the second neighbourhood to its end before each insertion pass
     long *bd, *F;            // perm_dyna's block changes and programme (allocated on first use)
     unsigned char *bk;
     int *arg, *dseq;
@@ -276,7 +275,6 @@ static void perm_descend(Perm *P, int *seq, long *c) {
     int n = P->n, *ord = P->ord, mov = P->mov;
     for (int gain = 1; gain;) {
         gain = 0;
-        if (P->more_first) while (P->more(P, seq, c)) {}
         if (P->capped) return;
         for (int i = 0; i < mov; i++) ord[i] = i;
         rng_shuffle(&P->rng, ord, mov);
@@ -307,7 +305,7 @@ static void perm_descend(Perm *P, int *seq, long *c) {
             perm_put(seq, n - 1, pos, x);
             if (s < *c) { *c = s; gain = 1; }
         }
-        if (!gain && P->more && !P->more_first) {
+        if (!gain && P->more) {
             gain = P->more(P, seq, c);
             if (P->capped) return;
             if (gain && P->dl) memset(P->dl, 0, n);   // the second neighbourhood moved: every item looked at again

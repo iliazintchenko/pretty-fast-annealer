@@ -15,10 +15,9 @@
 
 typedef struct {
     Perm P;                  // first: a Perm * is an Ocm *
-    int nfix, R, block, ties, win;   // win > 0: a move scans at most win positions each way
+    int nfix, R, block, win;   // win > 0: a move scans at most win positions each way
     int qh, ql;              // the first descent's queue (head, length) while it lasts
     long cut;                // > 0: a scan of the move stops once its change exceeds the best by this much
-       // ties: the move draws among its best positions (staying put included) at random
     const int *st, *adj;     // the neighbours of x: adj[st[x] .. st[x + 1]), ascending
     const long *w;           // the vertices' weights
     const int *cx;           // when given, cx[x n + v] = c(x, v) for every pair (small n)
@@ -96,7 +95,8 @@ static long ocm_out(Perm *P, const int *seq, int k, int at, long base) {
     return base - c;
 }
 
-// the best insertion of seq[at], each way until a pair that keeps x on this side
+// the best insertion of seq[at], each way until a pair that keeps x on this side; ties drawn at random (staying put
+// included)
 static long ocm_move(Perm *P, const int *seq, int at, int *to) {
     Ocm *O = (Ocm *)P;
     int n = P->n, x = seq[at], bq = at, nt = 1;
@@ -110,7 +110,7 @@ static long ocm_move(Perm *P, const int *seq, int at, int *to) {
         c += O->w[x] * O->w[v] * (vx - xv);
         if (O->cut && c > bc + O->cut) break;
         if (c < bc) { bc = c; bq = q; nt = 1; }
-        else if (c == bc && O->ties && rng_below(&P->rng, ++nt) == 0) bq = q;
+        else if (c == bc && rng_below(&P->rng, ++nt) == 0) bq = q;
     }
     c = 0;
     for (int q = at - 1; q >= lo; q--) {
@@ -121,7 +121,7 @@ static long ocm_move(Perm *P, const int *seq, int at, int *to) {
         c += O->w[x] * O->w[v] * (xv - vx);
         if (O->cut && c > bc + O->cut) break;
         if (c < bc) { bc = c; bq = q; nt = 1; }
-        else if (c == bc && O->ties && rng_below(&P->rng, ++nt) == 0) bq = q;
+        else if (c == bc && rng_below(&P->rng, ++nt) == 0) bq = q;
     }
     *to = bq;
     return bc;
@@ -200,12 +200,12 @@ void pfa_ocm_matrix(int n, const int *st, const int *adj, int *cx) {
 // a walk from the given order and the descent over every item; the kick moves d items each at most R positions, or with
 // block > 1 shuffles that many consecutive items; cx (or NULL) the pair costs from pfa_ocm_matrix
 void *pfa_ocm_new(int n, int nfix, const int *st, const int *adj, const long *w, const int *cx, const int *order, uint64_t seed,
-                  int d, int R, int block, int ties, double cut, int win) {
+                  int d, int R, int block, double cut, int win) {
     Ocm *O = calloc(1, sizeof(Ocm));
     Perm *P = &O->P;
     perm_init(P, n, d, seed);
     P->pos = ocm_pos; P->out = ocm_out; P->cost = ocm_cost; P->move = ocm_move;
-    O->nfix = nfix; O->st = st; O->adj = adj; O->w = w; O->cx = cx; O->ties = ties; O->block = block; O->win = win; O->R = R < 1 ? 1 : R;
+    O->nfix = nfix; O->st = st; O->adj = adj; O->w = w; O->cx = cx; O->block = block; O->win = win; O->R = R < 1 ? 1 : R;
     O->fen = malloc(sizeof(long) * (nfix + 1));
     O->where = malloc(sizeof(int) * n); O->queue = malloc(sizeof(int) * n); O->inq = calloc(n, sizeof(int));
     memcpy(P->cur, order, sizeof(int) * n);

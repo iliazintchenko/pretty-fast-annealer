@@ -1,6 +1,5 @@
 """Part of pfa.anneal (ordering): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
-LOP_D = 7               # the kick's size: pairs exchanged (LOP_SWAP 1) or items reinserted (LOP_SWAP 0)
-LOP_SWAP = 1            # 1: the kick exchanges LOP_D drawn pairs (an import: MA-LOP's mutation); 0: LOP_D items reinserted at their best
+LOP_D = 7               # the kick's size: pairs exchanged (an import: MA-LOP's mutation)
 LOP_TP = 2.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
 LOP_REACH = 30          # >= 0: don't-look bits, a move clearing those within LOP_REACH positions of its ends
 LOP_POOL_N = 370        # from this many items each lane runs MA-LOP's memetic pool (an import) in place of the walk
@@ -19,9 +18,8 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     the order (a feedback arc set) is minimised; the search works on that cost.
     The state is a permutation. The native move is insertion, every position of one item in O(n) by a running sum
     (Schiavinotto and Stuetzle): the descent takes each item out and puts it back at its best position, in a random order,
-    until a pass gains nothing. The kick exchanges LOP_D drawn pairs of items (LOP_SWAP, MA-LOP's mutation: an import;
-    0: perm.c's destruction and construction, LOP_D items out and put back at their best positions), priced in O(n) a
-    pair, then the descent, accepted at a constant temperature (LOP_TP). With LOP_REACH >= 0 the descent keeps
+    until a pass gains nothing. The kick exchanges LOP_D drawn pairs of items (MA-LOP's mutation: an import), priced
+    in O(n) a pair, then the descent, accepted at a constant temperature (LOP_TP). With LOP_REACH >= 0 the descent keeps
     don't-look bits: after a swap kick it looks only near the exchanged positions, and a move wakes the items within
     LOP_REACH positions of the stretch it crossed. A walk starts from the items put one by one at their best positions, by
     decreasing a[x, :] - a[:, x] (fresh lanes: a random order), and its descent. Each lane also holds the
@@ -75,7 +73,7 @@ class _LopOrder(_Order):
 
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move and the fold move (with the pool: its generations)
         n, c0 = self.n, time.process_time()
-        h = _lib.pfa_lop_new(n, self.D, self.AT, seed, LOP_D, LOP_TP, int(k > 0), LOP_SWAP, LOP_REACH,
+        h = _lib.pfa_lop_new(n, self.D, self.AT, seed, LOP_D, LOP_TP, int(k > 0), LOP_REACH,
                              LOP_POP if self.pool else 0, LOP_KIDS)
         if self.pool:
             if not self.size:   # the pool's size from the budget in counted work, read at the first walk's start
@@ -93,7 +91,6 @@ class _LopOrder(_Order):
 OCM_D = 4               # the kick's size: items moved
 OCM_R = 8               # the kick's reach: an item moves at most OCM_R positions
 OCM_BLOCK = 60          # > 1: the kick shuffles a block of this many consecutive items instead (CIMAT's perturbation, an import)
-OCM_TIES = 1            # 1: the move draws among its best positions at random and crosses plateaus (CIMAT's descent, an import); 0: the first best
 OCM_CUT = 45.0          # > 0: a move's scan stops once it is OCM_CUT x the median |c(x, v) - c(v, x)| above its best (CIMAT's limit, an import)
 OCM_WIN = 1000          # > 0: a move scans at most OCM_WIN positions each way
 OCM_DENSE_N = 5000      # up to this many vertices every pair's crossings are held in an n x n table, else read from the lists
@@ -119,9 +116,9 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     walks have all settled in one basin gets out only through fresh starts.
     The move is insertion: an item's every position by a running sum, each way until a vertex v with c(x, v) = 0 <
     c(v, x) on that side (some optimal order keeps that pair so), at most OCM_WIN positions, or with OCM_CUT once the change is that many median
-    pair differences above the best found (CIMAT's limit, an import); with OCM_TIES a best position drawn at random
-    among the ties, staying put included, a move at no change queueing nothing. The kick shuffles OCM_BLOCK consecutive
-    items (CIMAT's perturbation, an import; OCM_BLOCK <= 1: OCM_D items moved each at most OCM_R positions), the
+    pair differences above the best found (CIMAT's limit, an import); a best position drawn at random among the ties
+    (CIMAT's descent, an import), staying put included, a move at no change queueing nothing. The kick shuffles
+    OCM_BLOCK consecutive items (CIMAT's perturbation, an import; OCM_BLOCK <= 1: OCM_D items moved each at most OCM_R positions), the
     descent runs from the items whose neighbours changed and from those a move passed over (their pair with it turned),
     a result kept when not above the current (CIMAT's acceptance, an import); perm.c's fold with the run's best up to OCM_FOLD_N vertices; lanes of the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
@@ -193,7 +190,7 @@ class _OcmOrder(_Order):
         start = np.lexsort((self.med, self.bar)) if k == 0 else np.lexsort((self.rngs[k].random(self.n), self.bar))
         return _lib.pfa_ocm_new(self.n, self.n_fixed, self.sub_st, self.sub_adj, self.w,
                                 None if self.cx is None else self.cx.ctypes.data, np.ascontiguousarray(start, dtype=np.int32),
-                                seed, OCM_D, OCM_R, OCM_BLOCK, OCM_TIES, OCM_CUT, OCM_WIN)
+                                seed, OCM_D, OCM_R, OCM_BLOCK, OCM_CUT, OCM_WIN)
 
     def renew(self, k):   # a later lane starts over from a fresh barycentre order once stalled (OCM_RENEW, _lane)
         if k == 0 or OCM_RENEW <= 0:

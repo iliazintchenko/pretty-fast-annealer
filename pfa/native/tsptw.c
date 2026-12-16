@@ -23,7 +23,6 @@ typedef struct {
     Seg *P, *S;             // segments of t[0 .. i] and t[i .. n]
     double *pc;             // the length of t[0 .. i]
     double cost, warp;
-    int swap;               // 1: the exchange of two cities beside or-opt and reversal
     Seg X, PM, MS;          // the or-opt scan's: its segment, the prefix and the suffix grown with the stretch crossed
     double f0;              // the objective before the scan
     double cpu_end;         // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
@@ -118,7 +117,7 @@ static void tw_descend(Tw *T, long *work) {
                     }
                 }
             }
-            if (!done && T->swap) {   // exchange of t[i] and t[j], j > i + 1
+            if (!done) {   // exchange of t[i] and t[j], j > i + 1
                 const double f0 = T->cost + lam * T->warp;
                 const int a = t[i], pa = t[i - 1], na = t[i + 1];
                 Seg M = tw_city(T, na);
@@ -192,9 +191,9 @@ static inline int tw_better(double c1, double w1, double c0, double w0) {   // b
 // that share is below target - 0.05, x 0.85 when above target + 0.05. Writes the best path met (by warp, then length)
 // to t_io, its length and warp to res. work: added to.
 void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kicks, int span, double target, double *st,
-                   int swap, uint64_t seed, double cpu_end, double *res, long *work) {
+                   uint64_t seed, double cpu_end, double *res, long *work) {
     Tw T = {n, C, tw, st[0]};
-    T.swap = swap; T.cpu_end = cpu_end;
+    T.cpu_end = cpu_end;
     T.t = malloc(sizeof(int) * (n + 1)); T.buf = malloc(sizeof(int) * (n + 1));
     T.P = malloc(sizeof(Seg) * (n + 1)); T.S = malloc(sizeof(Seg) * (n + 1)); T.pc = malloc(sizeof(double) * (n + 1));
     int *cur = malloc(sizeof(int) * (n + 1)), *mark = malloc(sizeof(int) * n);

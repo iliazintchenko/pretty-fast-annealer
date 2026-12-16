@@ -177,16 +177,16 @@ static long lop_gens(Lop *L, long left) {
 }
 
 // a walk: the items in order of decreasing sum of a[x][y] - a[y][x] (ties by index), or in a random order when
-// shuffle, each put at its best position, then the descent. swap_kick: the kick exchanges d drawn pairs. reach >= 0:
+// shuffle, each put at its best position, then the descent. The kick exchanges d drawn pairs. reach >= 0:
 // don't-look bits, a move clearing those within reach positions of its ends. np >= 2 (and n >= 8): the walk's slices
 // are generations of a pool of np orders with nc children each, the walk's start its first member.
-void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, double Tp, int shuffle, int swap_kick,
-                  int reach, int np, int nc) {
+void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, double Tp, int shuffle, int reach,
+                  int np, int nc) {
     Lop *L = calloc(1, sizeof(Lop));
     Perm *P = &L->P;
     perm_init(P, n, d, seed);
     P->pos = lop_pos; P->out = lop_out; P->cost = lop_cost; P->move = lop_move; P->swap = lop_swap;
-    L->D = D; L->AT = AT; P->swap_kick = swap_kick;
+    L->D = D; L->AT = AT; P->swap_kick = 1;
     if (reach >= 0) { P->dl = calloc(n, 1); P->dl_reach = reach; }
     long *sum = malloc(sizeof(long) * n);
     double mean = 0;

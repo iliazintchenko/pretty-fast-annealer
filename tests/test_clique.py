@@ -1,5 +1,5 @@
 """clique()'s tests: the reductions alone (a kernel never loses a heavier clique) and the whole search, weighted and
-unweighted, against brute force on small graphs of every density, in each of CLIQUE_WALK's modes. No data. Run: PYTHONPATH=. python3 tests/test_clique.py"""
+unweighted, against brute force on small graphs of every density, beside the complement's covers and alone. No data. Run: PYTHONPATH=. python3 tests/test_clique.py"""
 import os
 
 import numpy as np
@@ -37,6 +37,7 @@ def is_clique(x, e, V):
 
 rng = np.random.default_rng(5)
 n = 0
+DENSE = anneal.CLIQUE_DENSE
 for trial in range(240):
     V = int(rng.integers(4, 19))
     p = float(rng.choice([0.2, 0.5, 0.8, 0.95]))
@@ -47,14 +48,14 @@ for trial in range(240):
     weighted = trial % 2 == 0
     w = rng.integers(1, 201, V) if weighted else np.ones(V, dtype=np.int64)
     opt = optimum(V, e, w)
-    for mode in (2, 1, 0):   # the walk beside the complement's covers, the walk alone, the covers alone
-        anneal.CLIQUE_WALK = mode
+    for dense in (DENSE, -1):   # the walk beside the complement's covers; alone (on every kernel past -1)
+        anneal.CLIQUE_DENSE = dense
         bk = {}
         wt, x = pfa.clique(e, weights=w if weighted else None, num_steps=2000, seed=trial, vertices=V, books=bk)
         assert wt == int(w[np.asarray(x) != 0].sum()), (trial, wt)
         assert is_clique(x, e, V), trial
-        assert wt == opt, (trial, mode, V, p, weighted, wt, opt)
-    anneal.CLIQUE_WALK = 2
+        assert wt == opt, (trial, dense, V, p, weighted, wt, opt)
+    anneal.CLIQUE_DENSE = DENSE
     # the reductions alone: the greedy clique is a clique of weight L <= opt, and the kernel holds a clique of weight
     # opt whenever opt > L
     a, b = np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([e[:, 1], e[:, 0]])

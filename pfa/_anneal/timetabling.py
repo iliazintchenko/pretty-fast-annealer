@@ -410,7 +410,6 @@ EX_T1 = 0.001           # of refused moves from the start; cold enough that the 
 EX_TR = 0.1             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
 EX_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
 EX_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
-EX_WEIGH = 1            # 1: insert-and-eject prices an ejected exam at 1 plus the rounds it has stayed unassigned; 0: at 1
 EX_UNIT = 1e8           # counted work in the loop's nominal second
 
 
@@ -508,7 +507,6 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     data = (E, P, R, ND, G, size, dur, dcl, pday, pdur, ppen, cap, rpen, adj_off, adj, adjw, hc_off, hc_oth, hc_typ,
             g_of, g_off, g_mem, excl, large, w)
     goal = 0 if target is None else int(target)
-    _lib.pfa_ex_weigh(int(EX_WEIGH))
     c = _TtAssign("ex", EX_UNIT, E, data, (EX_T0, EX_T1, EX_TR, EX_KEMPE, EX_CYCLE), 1000000, co)
     bp, br = _run(assign=E, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=float(goal), books=books)
     return c.result, bp.astype(np.int64), br.astype(np.int64)

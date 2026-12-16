@@ -121,7 +121,7 @@ turns that off.
 strongly coupled variables level by level (with more than two parts and `LEVEL_GREEDY` or more variables a part, by a
 global greedy matching, the most strongly coupled pairs first; on graphs of `LEVEL_DENSE` or more couplings a variable
 in more than two parts the first level rates a pair's coupling over the two variables' coupling weights less it,
-kaffpa's inner/outer, `LEVEL_RATE`; where the couplings in a triangle form two parts of `LEVEL_PLANT` of the
+kaffpa's inner/outer; where the couplings in a triangle form two parts of `LEVEL_PLANT` of the
 variables or more, pairs under `LEVEL_WEAK` of the strongest are broken and re-paired by two-hop attraction over
 strong couplings, as kaffpa's matching leaves single what it cannot pair strongly; then the augmenting paths take
 strong couplings) down to a coarsest that, on graphs that dense, grows with the part count
@@ -137,7 +137,7 @@ over `LEVEL_SKIP` above the scan, the scan's state is refined to `LEVEL_SKIP_SHA
 the bisection), then projects back and refines each level with the exchange kernel and `hypart()`'s minimum-cut flows
 on pairs of parts (`LEVEL_FLOW`; a coupling is one arc each way, not a net's two nodes); the budget buys cycles,
 merged by the fold; on graphs under `LEVEL_DENSE` couplings a variable in more than two parts every other cycle is a
-V-cycle from the best (`LEVEL_VEE`: pairs only within its parts, the coarsest refined from its projection). The levels
+V-cycle from the best (pairs only within its parts, the coarsest refined from its projection). The levels
 run with a slack of `LEVEL_SLACK` of the largest count (free variables a swap can take); the finest state returns to
 exact counts by cheapest paths, then cyclic exchanges along runs of parts descend. In two parts, where
 the connected components other than the largest that hold at most the slack (and no fields of their own) hold more
@@ -231,16 +231,15 @@ No penalty holds the counts. The tabu is on the value a variable left, for `tabu
 steps between two moves of a variable at that value. Recombination also joins the differing variables along the cycles
 of their exchanges, so every cluster keeps the counts. Elimination does not apply.
 
-**The cold move for exchanges** (`SWAP_COLD`, 2 by default). On exchanges of two values the run is the exchange
+**The cold move for exchanges**. On exchanges of two values the run is the exchange
 walk at zero temperature, alone (beside it the scan's first doubling, seconds of the array kernel on large problems,
 only took its time): the separable kernel at β = ∞, every step the exchange of lowest ΔE the tabu allows, the tabu
 hard but for aspiration below the walk's lowest, and a fresh random start every `SWAP_WALK` steps a variable (the
 first from `start` when given). The tenure is OBMA's (an import; Zhou, Hao and Duval 2017): `SWAP_TENURE` steps times
 1, 2, 4 or 8 by the step's place in each `SWAP_PERIOD` steps (strategic oscillation), 0.7 of it at the value most
-variables hold. With 2 it runs
+variables hold. It runs
 where the table is not a cut's (cut tables go to levels) and the scan reads the array (its work is counted in array
-steps; on a sparse scan it would take many times the CPU of the steps it is charged). With 1 it runs on every exchange
-of two values; with 0 the run is the run without it, bit for bit.
+steps; on a sparse scan it would take many times the CPU of the steps it is charged).
 
 ### One loop
 
@@ -409,7 +408,7 @@ Prins's Split, or a walk biased to a member, then descended and folded. The flee
 over the capacity, plus a few. The loop's moves run in its lanes: when the newest lane stalls, a new one starts on a
 pool of its own from no solution, and a lane's new best is the run's when lower (a run trapped early in one basin gets
 unbiased starts). From 500 customers the iterated local search beside the restarts (a few customers out and back, a
-descent from those it touched) runs AILS-II's perturbation and acceptance (`ROUTE_ADAPT`; Máximo, Cordeau and
+descent from those it touched) runs AILS-II's perturbation and acceptance (Máximo, Cordeau and
 Nascimento 2024, imports): a concentric or sequential ruin whose size each ruin rescales towards a target count of
 changed route neighbours, a greedy recreate, and a threshold between the recent results' least and their mean that
 tightens with the budget's share spent.
@@ -443,13 +442,13 @@ the scan reads. The loop (`colour_loop.c`) is HEAD's duet of two parents with Ga
 and elites swapped in when it stalls. Two duets race, one crossing by the largest classes and one by random classes
 (HEAD's random-class form); the second leaves the race unless its first run ends a tenth below the first's best at
 as many generations, then each run goes to the duet with the lower best. The restart's length
-is read from the graph, the smaller of a sixteenth of the edges and a sixty-fourth of the vertex pairs (`COLOUR_HALF`;
-0 gives twice that), at least max(1000, min(4 V, 2000)).
+is read from the graph, the smaller of a sixteenth of the edges and a sixty-fourth of the vertex pairs, at least
+max(1000, min(4 V, 2000)).
 
 ### Covers
 
 `pfa.cover()` finds a small vertex cover (equivalently an independent set, or a clique of the complement). A presolve
-(`COVER_PRESOLVE`) first applies KaMIS's cheap exact reductions, unconfined vertices among them.
+first applies KaMIS's cheap exact reductions, unconfined vertices among them.
 
 - **The exchange** (`cover.c`) is NuMVC's two-stage exchange at a fixed size, with configuration checking and edge
   weights (`fw.c`).
@@ -504,7 +503,7 @@ reduced cost, joins as a "<= 1" row with its slack basic and the dual simplex go
 (else one of the largest), ban the columns meeting them and solve again from the basis (`SETPART_DIVES`); the best
 dive is the walks' first best, the walks drop every column whose reduced cost puts it above that dive (exact), and the
 LP's bound rounded up ends the run when reached. Beside the first walk, as a move of the loop, a tree search over the
-dives (`SETPART_TREE`): a fractional column fixed at 1, then banned, chosen by strong branching (both children's LPs
+dives: a fractional column fixed at 1, then banned, chosen by strong branching (both children's LPs
 solved, the product of their bound gains, on the most promising columns by pseudocost until a few in a row do not
 beat the best; pseudocosts alone once reliable: `SETPART_SB`, `SETPART_SB_LOOK`, `SETPART_SB_REL`), the child of
 the lower bound first, passes of growing limited discrepancy, nodes re-solved from the last basis and pruned by their
@@ -514,7 +513,7 @@ searched whole proves the best optimal and ends the run.
 
 ### Set covers
 
-`pfa.setcover()` solves weighted set covering. An exact presolve (`presolve.c`, `SETCOVER_PRESOLVE`) fixes the columns
+`pfa.setcover()` solves weighted set covering. An exact presolve (`presolve.c`) fixes the columns
 every cover needs, drops implied rows and dominated columns, and folds columns (set folding, as in setcoveringsolver);
 each pass re-tests only what a removal touched. The kernel is solved as weighted partial Max-SAT by `maxsat()`'s loop.
 
@@ -624,15 +623,14 @@ tree and the rounds below the best.
 ### Facility location
 
 `pfa.locate()` solves uncapacitated facility location. The state (`uflp.c`) keeps each city's two nearest open
-facilities and each facility's gain or loss (Whitaker's, Resende and Werneck's) and, with `UFLP_SWAP` (on), Resende
-and Werneck's swap term, 8n² bytes a walk for up to `LOOP_TABLE` walks. The move is a flip and swap tabu search,
-tenure from `UFLP_TMIN` to `UFLP_TMAX`; `UFLP_SWAP = 0` gives flips alone. Walks run in lanes that never close
-(`UFLP_UNIT` passes over the cities' lists a nominal second). With `UFLP_KICK` (on) the second lane is a kick:
-`UFLP_KMIN` to `UFLP_KMAX` random moves from the best, then a descent until `UFLP_STALL` steps without a new best or
-`UFLP_CAP` steps. With `UFLP_FOLD` (on) the first lane is the fold move: starts (the first random, later Resende
-and Werneck's sample greedy start at the mean open count of the earlier local optima) descended into an elite of
-`UFLP_ELITE` local optima, each combined with a member by the fold both ways and by their path relinking (imports);
-a descent cut at a slice's end goes on in the next. The kick lane gives half its work to a set cover's row
+facilities and each facility's gain or loss (Whitaker's, Resende and Werneck's) and Resende and Werneck's swap
+term, 8n² bytes a walk for up to `LOOP_TABLE` walks. The move is a flip and swap tabu search, tenure from
+`UFLP_TMIN` to `UFLP_TMAX`. Walks run in lanes that never close (`UFLP_UNIT` passes over the cities' lists a nominal
+second). The second lane is a kick: `UFLP_KMIN` to `UFLP_KMAX` random moves from the best, then a descent until
+`UFLP_STALL` steps without a new best or `UFLP_CAP` steps. The first lane is the fold move: starts (the first random,
+later Resende and Werneck's sample greedy start at the mean open count of the earlier local optima) descended into
+an elite of `UFLP_ELITE` local optima, each combined with a member by the fold both ways and by their path relinking
+(imports); a descent cut at a slice's end goes on in the next. The kick lane gives half its work to a set cover's row
 weighting: from the best, one facility fewer, swaps on a cost in which each city's uncovered part (above its cheapest
 cost plus the least opening cost) counts its weight times, the uncovered cities' weights bumped every step, until a
 state is below the best (started over with a random facility closed after `UFLP_WSTALL` x nm work without progress).

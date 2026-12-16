@@ -16,8 +16,6 @@ LEVEL_POOL = 128     # a cycle's coarsest is also partitioned by _bisected with 
 LEVEL_FLOW = 2       # each level's refined state of a cycle then gets at most this many rounds of minimum-cut flows on its pairs of values (_flowed); 0: not
 LEVEL_ALPHA = 32.0   # a flow region's first scale: each side up to its value's free variables and alpha - 1 times their mean count more
 LEVEL_GREEDY = 1380  # on problems of more than two values held, this many variables a value or more: the pairing's attraction stage is a global greedy matching
-LEVEL_RATE = 1       # 1: on dense problems (LEVEL_DENSE) of more than two values held a cycle's first coarsening rates a pair's attraction inner/outer, the coupling over the two variables' coupling weights less it; 0: the coupling
-LEVEL_VEE = 1        # 1: on problems of more than two values held and under LEVEL_DENSE couplings a variable every other cycle is a V-cycle from the best (_levels); 0: none
 LEVEL_BIG = 32768   # at two values held on this many variables or more, a cycle's coarsest is _bisected's state alone (_levels)
 LEVEL_FEW = 4       # at two values held on dense problems under a CPU limit: the cycles shrink so that at least this many fit (_levels)
 LEVEL_CAP = 150     # under LEVEL_DENSE couplings a variable at more than two values held: a cycle's coarsest gets at most this many steps a variable of it (_levels); 0: no cap
@@ -292,8 +290,9 @@ def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
 
 def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None):
     """run() by levels, in cycles that share the budget equally, as many as LEVEL_CYCLE steps a variable buys. A cycle coarsens the problem (_coarse)
-    (with regions, on a dense problem of more than two values held, the first coarsening by inner/outer attraction,
-    LEVEL_RATE) until a level would hold under LEVEL_MIN variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
+    (with regions, on a dense problem of more than two values held, the first coarsening by inner/outer attraction: a
+    pair's coupling over the two variables' coupling weights less it) until a level would hold under LEVEL_MIN
+    variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
     (_solve) on LEVEL_SHARE of the cycle's budget (LEVEL_SHARE_ALT with alt on a problem under LEVEL_DENSE couplings a
     variable; with regions, _bisected's state when lower; at two values held on
@@ -310,7 +309,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     later cycle's coarsest is the scan's alone on that share. With regions, where the couplings in a triangle form
     large parts (_planted), every pairing breaks its weak pairs and pairs by two-hop attraction (_two_hop). Each
     cycle's state is folded into the best. With regions, on a problem of more than two values held and
-    under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best (LEVEL_VEE): the pairing only
+    under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best: the pairing only
     within the best's values, the coarsest refined (_refine) from the best's projection; the others are fresh. With
     regions, the cycles take all but REGION_SHARE of the budget and the best is then lowered by regions solved on their
     own (_regioned). until > 0, a
@@ -335,13 +334,13 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     first = int(cycle * share)
     floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
     held = np.count_nonzero(problem.counts)
-    rated = bool(LEVEL_RATE) and dense and held > 2
+    rated = dense and held > 2
     if greedy is None:
         greedy = held > 2 and problem.n >= LEVEL_GREEDY * held
     begun = time.process_time()
     stop = begun + (until - begun) * (1.0 - REGION_SHARE if regions else 1.0)
     end = (lambda: time.process_time() >= until) if until else None
-    vees = bool(LEVEL_VEE) and top and not dense and held > 2
+    vees = top and not dense and held > 2
     big = bool(LEVEL_POOL) and top and held == 2 and problem.n >= LEVEL_BIG
     sized = not (LEVEL_FEW and until and dense and held == 2)   # the cycles' length settled
     capped = bool(LEVEL_CAP) and top and held > 2 and not dense
@@ -451,7 +450,7 @@ def _bisected(problem, rng, until=0.0):
     lmax = int(problem.counts.max())
     seed = int(rng.spawn(1)[0].integers(2**63))   # a child of rng's seed: rng's own stream does not move
     h = _lib.pfa_hp_new(n, m, eptr, pins, np.ones(n, dtype=np.int64), ew, k, lmax, lmax, seed,
-                        HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, 1, HP_PAIR, n)
+                        HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, n)
     _lib.pfa_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA), int(HP_ROUNDS), int(LEVEL_POOL), -(-n // k))
     _lib.pfa_hp_deadline(h, until, 1)
     x = np.empty(n, dtype=np.int32)
@@ -488,7 +487,7 @@ def _flowed(problem, x, rng, until=0.0, share=1.0):
     lmax = int(problem.counts.max())
     seed = int(rng.spawn(1)[0].integers(2**63))
     h = _lib.pfa_hp_new(n, m, eptr, pins, (~free).astype(np.int64), np.maximum(1, ew), q, lmax, lmax, seed,
-                        HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, 1, HP_PAIR, n)
+                        HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, n)
     _lib.pfa_hp_set(h, int(HP_RATE), 0, float(LEVEL_ALPHA), int(HP_ROUNDS), 0, lmax - room)
     _lib.pfa_hp_deadline(h, until, 0)
     y = np.array(x, dtype=np.int32)   # a copy: the flows write it, x stays the fallback

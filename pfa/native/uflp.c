@@ -35,7 +35,7 @@
 typedef struct {
     int n, m, tmin, tmax, nopen; const int *f, *c, *ord; int *cs;
     unsigned char *open, *bopen, *start; int *i1, *i2, *aff, *sl; long *d1, *d2, *S, *tabu, *X, *w;
-    long cost, best, step, work, evals, stop, d0, dlast, tcost, fmin, wt, tlow, end; uint64_t rs; int sparse, xheld, capped;
+    long cost, best, step, work, evals, stop, d0, dlast, tcost, fmin, wt, tlow, end; uint64_t rs; int xheld, capped;
 } Uf;
 // common.c's cap: end, the count this call may reach (LONG_MAX outside a counted entry)
 #define UF_OPEN(u) long w0_ = (u)->work; (u)->end = cap_open((u)->work); (u)->capped = 0
@@ -131,7 +131,6 @@ void pfa_uflp_swapon(void *h) {   // X allocated and the state reloaded from the
     if (!u->X || !u->sl) abort();   // X NULL would mean the swap off
     memcpy(u->start, u->open, u->n); uf_load(u, u->start, 0);
 }
-void pfa_uflp_sparse(void *h, int on) { ((Uf *)h)->sparse = on; }   // the sparse swap scan on (UFLP_SPARSE)
 long pfa_uflp_sdelta(void *h, int fi, int fr) { return uf_sdelta((Uf *)h, fi, fr); }
 void pfa_uflp_load(void *h, const unsigned char *open) {
     Uf *u = h; UF_OPEN(u);
@@ -168,10 +167,10 @@ static long uf_slice(Uf *u, long left) {
             if (pick < 0 || d < bd) { pick = i; bd = d; ties = 1; }
             else if (d == bd && rng_mod(&u->rs, ++ties) == 0) pick = i;   // ties: uniform
         }
-        // the sparse swap scan (UFLP_SPARSE), where m (2 n / open) list entries cost less than closed x open pairs: a swap's
+        // the sparse swap scan, where m (2 n / open) list entries cost less than closed x open pairs: a swap's
         // change is A[fi] + B[fr] - X[fi, fr] (A = f - S closed, B = S - f open, X >= 0 nonzero only where fi is nearer
         // than d2 to a city whose nearest is fr), so the best swap is the better of best A + best B and the pairs X names
-        if (u->X && u->sparse && 2.0 * u->m * n < (double)(n - u->nopen) * u->nopen * u->nopen) {
+        if (u->X && 2.0 * u->m * n < (double)(n - u->nopen) * u->nopen * u->nopen) {
             if (!uf_fits(u, n)) break;
             long bA = UF_BIG, bB = UF_BIG, gA = UF_BIG, gB = UF_BIG; int iA = -1, iB = -1, jA = -1, jB = -1;
             for (int i = 0; i < n; i++) {

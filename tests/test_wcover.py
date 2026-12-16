@@ -1,4 +1,4 @@
-"""cover(weights=)'s tests: the weighted search with and without the presolve, the tree, the presolve's lift and the
+"""cover(weights=)'s tests: the weighted search by cover() and on the whole graph, the tree, the presolve's lift and the
 crossover by minimum cut, against brute force on small graphs. No data. Run: PYTHONPATH=. python3 tests/test_wcover.py"""
 import contextlib
 import itertools
@@ -49,6 +49,15 @@ def graph(rng, V, p):
     return e
 
 
+def whole(e, num_steps, seed, vertices, weights, books=None):
+    """cover(weights=)'s search on the graph as given, without the presolve: what cover() runs on its kernel"""
+    e = anneal._edges(np.asarray(e))
+    eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+    vw = np.ascontiguousarray(weights, dtype=np.int64)
+    _, x = anneal._search(vertices, len(eu), num_steps, True)(vertices, eu, ev, num_steps, seed, 0, books, vw=vw)
+    return int(vw[x != 0].sum()), x
+
+
 def checked(e, V, w, weight, x):
     x = np.asarray(x)
     assert x.shape == (V,) and set(np.unique(x).tolist()) <= {0, 1}
@@ -58,17 +67,16 @@ def checked(e, V, w, weight, x):
 
 
 def test_optima():
-    """the search finds the exact optimum on 60 random weighted graphs of 8-18 vertices, presolve on and off, and on 60
+    """the search finds the exact optimum on 60 random weighted graphs of 8-18 vertices, by cover() and searched whole, and on 60
     sparse ones of 10-20"""
     rng = np.random.default_rng(1)
     for t in range(60):
         V = int(rng.integers(8, 19)); e = graph(rng, V, float(rng.uniform(0.15, 0.5)))
         w = rng.integers(1, 201, size=V).astype(np.int64)
         opt = optimum(V, e, w)
-        for pre in (1, 0):
-            with switched(COVER_PRESOLVE=pre):
-                got = checked(e, V, w, *anneal.cover(e, num_steps=20_000, seed=t, vertices=V, weights=w))
-            assert got == opt, (t, pre, got, opt)
+        for search in (anneal.cover, whole):
+            got = checked(e, V, w, *search(e, num_steps=20_000, seed=t, vertices=V, weights=w))
+            assert got == opt, (t, search.__name__, got, opt)
     for t in range(60):   # sparse: the presolve's folds and transfers at work
         V = int(rng.integers(10, 21)); e = graph(rng, V, 2.5 / V)
         w = rng.integers(1, 201, size=V).astype(np.int64)
@@ -121,8 +129,8 @@ def test_tree():
         V = int(rng.integers(12, 19)); e = graph(rng, V, 0.25)
         w = rng.integers(1, 201, size=V).astype(np.int64)
         bk = {}
-        with switched(COVER_POOL_MIN=1, COVER_POOL_SHARE=1e9, COVER_PRESOLVE=0):
-            got = checked(e, V, w, *anneal.cover(e, num_steps=40_000, seed=t, vertices=V, weights=w, books=bk))
+        with switched(COVER_POOL_MIN=1, COVER_POOL_SHARE=1e9):
+            got = checked(e, V, w, *whole(e, num_steps=40_000, seed=t, vertices=V, weights=w, books=bk))
         assert "pool" in bk and got == optimum(V, e, w), t
 
 

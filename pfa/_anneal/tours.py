@@ -379,7 +379,6 @@ def _sop_beam(n, W, big, ps, pv, ss, sv, energy, best, descend, rng, num_steps, 
 TSPTW_KICKS = 200    # tsptw()'s kicks per pull of its iterated descent
 TSPTW_SPAN = 10      # a kick takes out and puts back 2 .. TSPTW_SPAN cities, or swaps two segments of 1 .. TSPTW_SPAN
 TSPTW_TARGET = 0.3   # the time-warp penalty steered towards this share of descents ending without warp
-TSPTW_SWAP = 1       # 1: the exchange of two cities as a third move of the descent
 
 
 def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
@@ -388,7 +387,7 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     asymmetric matrix (n x n, matrix[i, j] >= 0 both the travel time and the length from i to j, service at i
     included), city c reached no later than windows[c, 1] and served no earlier than windows[c, 0] (waiting allowed;
     the depot's window bounds the start and the return). Minimises the length. Kernel (tsptw.c): sop()'s path moves,
-    or-opt (up to three cities moved either way), the 2-opt reversal and the exchange of two cities (TSPTW_SWAP),
+    or-opt (up to three cities moved either way), the 2-opt reversal and the exchange of two cities,
     priced in O(1) by route()'s time-window segments of the path's prefixes and suffixes and of the stretch a move
     rearranges; the time warp is a soft constraint under a penalty that the loop steers towards TSPTW_TARGET of descents ending without warp. Loop, two
     moves shared by falls: kicks of the best (even odds: 2 .. TSPTW_SPAN cities near a random one in space and time taken
@@ -418,7 +417,7 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     rng = np.random.default_rng(seed)
 
     def ils(t, kicks, rng):
-        _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, st, TSPTW_SWAP, int(rng.integers(1, 2**63)),
+        _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, st, int(rng.integers(1, 2**63)),
                            t0 + cpu_limit if cpu_limit > 0 else 0.0, res, ctypes.byref(work))
         return res[0] + big * res[1]
 

@@ -53,7 +53,7 @@ typedef struct {
     uint64_t rng;
     long work;
     double b0, b1, kick, islack;
-    int sweeps, isweeps, tries, t, idle, rb, pair, cmin, rate, flow, rounds, pool;
+    int sweeps, isweeps, tries, t, idle, pair, cmin, rate, flow, rounds, pool;
     double alpha; long avgw; WFlow F, P;   // P: the pierced network (pierce)
     long flows, flow_falls;
     int nlevel, nidle, pen; double cap;
@@ -407,7 +407,7 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, int *map, HG *c) {
             if (cl[u] < 0 && (r > br || (r == br && bu >= 0 && (rng_next(&H->rng) >> 63)))) { br = r; bu = u; }
         }
         if (H->pair == 3) bu = bu >= 0 && br >= bjr ? bu : bj;
-        else if (!H->pair || (bu < 0 && H->pair == 2)) bu = bj;
+        else if (bu < 0 && H->pair == 2) bu = bj;
         if (bu < 0) continue;
         if (cl[bu] < 0) { cl[bu] = ncl; rep[ncl] = bu; cw[ncl] = g->vw[bu]; ncl++; }
         cl[v] = cl[bu]; cw[cl[v]] += g->vw[v];
@@ -1177,7 +1177,7 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
 // otherwise by tries at k
 static void initial(Hyp *H, HG *g, int *part) {
     int k = H->k;
-    if (H->rb && (k & (k - 1)) == 0) {
+    if ((k & (k - 1)) == 0) {
         long W = 0;
         for (int v = 0; v < g->n; v++) W += g->vw[v];
         double eps = (double)H->lslack / ceil((double)W / k) - 1, eps1 = pow(1 + eps, 1.0 / __builtin_ctz(k)) - 1;
@@ -1878,7 +1878,7 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
 static void level1(Hyp *H, HG **lv, int **maps, int l, St *s, double end) {
     H->pend = end;
     nlevel(H, lv + l, maps + l, 1, s, H->k, H->lslack, 0);
-    if (H->flow == 2 && !(end && cpu_now() > end)) flows(H, s);
+    if (H->flow && !(end && cpu_now() > end)) flows(H, s);
 }
 
 static long st_cost(const St *s) { return s->over ? LONG_MAX : s->cost; }
@@ -2120,7 +2120,7 @@ static double ip(Hyp *H, HG **lv, int L, int *part) {
     int k = H->k;
     long pn = 0;
     for (int l = 0; l < L; l++) pn += hg_pins(lv[l]);
-    double pc = HP_IPW * hg_pins(lv[L]) * (H->rb && (k & (k - 1)) == 0 ? __builtin_ctz(k) : 1);
+    double pc = HP_IPW * hg_pins(lv[L]) * ((k & (k - 1)) == 0 ? __builtin_ctz(k) : 1);
     H->pend = hp_share(H->cpu_end, (1 - HP_RESERVE) * pc, pc + pn);
     double t = cpu_now();
     initial(H, lv[L], part);
@@ -2200,7 +2200,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         double end = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);   // the finest level as below
         int m = !a && k <= HP_BEAMK && end && L > 1 ? beam(H, lv, maps, L, &s, tip, end) : L;
         H->pend = end;
-        nlevel(H, lv, maps, m, &s, k, H->lslack, H->flow == 2);
+        nlevel(H, lv, maps, m, &s, k, H->lslack, H->flow);
         L = 0;
     }
     H->pend = 0;
@@ -2212,7 +2212,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         free(fp);
         anneal(H, &s, H->sweeps, H->b0, H->b1);
         if (H->idle) cold(H, &s, H->idle);
-        if (H->flow == 2 && l > 0) flows(H, &s);
+        if (H->flow && l > 0) flows(H, &s);
     }
     long c = LONG_MAX;
     if (!(quit |= H->capped)) {
@@ -2239,7 +2239,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
 }
 
 void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw, const long *ew, int k, long lmax,
-                 long lslack, uint64_t seed, int sweeps, int isweeps, int tries, int t, double b0, double b1, double kick, int idle, double islack, int rb, int pair, int cmin) {
+                 long lslack, uint64_t seed, int sweeps, int isweeps, int tries, int t, double b0, double b1, double kick, int idle, double islack, int cmin) {
     Hyp *H = calloc(1, sizeof(Hyp));
     HG *g = &H->g0;
     g->n = n; g->m = m;
@@ -2252,7 +2252,7 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
     H->rng = seed * 0x9E3779B97F4A7C15ULL + 0x2545F4914F6CDD1DULL;
     for (int i = 0; i < 4; i++) rng_next(&H->rng);
     H->sweeps = sweeps; H->isweeps = isweeps; H->tries = tries; H->t = t;
-    H->b0 = b0; H->b1 = b1; H->kick = kick; H->idle = idle; H->islack = islack; H->rb = rb; H->pair = pair; H->cmin = cmin;
+    H->b0 = b0; H->b1 = b1; H->kick = kick; H->idle = idle; H->islack = islack; H->pair = 1; H->cmin = cmin;
     H->ord = malloc(sizeof(int) * n);
     H->conn = calloc(64, sizeof(long));
     H->acc = calloc(n, sizeof(double));
@@ -2349,7 +2349,7 @@ int pfa_hp_take(void *h, const int *x, long c) {
 }
 
 // the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
-// (flow: 0 none, 1 the finest level, 2 every level but the coarsest; alpha the largest region's scale; at most rounds
+// (flow: 0 none, 1 every level but the coarsest; alpha the largest region's scale; at most rounds
 // rounds at the finest while one lowers the cost, each then descended by the cold move; avgw the mean block weight
 // that lmax bounds, the regions' unit); pool: rounds of the flat starts per bisection (tries)
 void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, int pool, long avgw) {
@@ -2373,15 +2373,15 @@ int pfa_hp_components(int n, int m, const int64_t *eptr, const int64_t *pins, in
     return nc;
 }
 
-// n-level uncoarsening (on: clusters split one at a time, a local search after each; idle: its moves without a lower
-// cost); pen: a pair's rating divided by the product of the weights (1) or not (0); cap > 0: a cluster weighs at most
+// n-level uncoarsening (clusters split one at a time, a local search after each; idle: its moves without a lower
+// cost), a pair's rating divided by the product of the weights; cap > 0: a cluster weighs at most
 // lmax / cap; lcom: a fresh cycle's coarse levels within the input's Louvain communities (or KaHyPar's coarsening)
 // the deadline (process CPU, 0: none); need: the walk's first partition is made whole past it
 void pfa_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = cpu_end; ((Hyp *)h)->need = need; }
 
-void pfa_hp_nlevel(void *h, int on, int idle, int pen, double cap, int lcom) {
+void pfa_hp_nlevel(void *h, int idle, double cap, int lcom) {
     Hyp *H = h;
-    H->nlevel = on; H->nidle = idle; H->pen = H->pen0 = pen; H->cap = cap; H->lcom = lcom; H->pair0 = H->pair;
+    H->nlevel = 1; H->nidle = idle; H->pen = H->pen0 = 1; H->cap = cap; H->lcom = lcom; H->pair0 = H->pair;
 }
 
 // h's rating as h0's: KaHyPar's when h0 chose its coarsening

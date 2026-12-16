@@ -37,7 +37,7 @@ typedef struct {
     const int *dem, *sib, *nn;   // dem, sib per customer 1 .. nc (sib > 0: a pickup and its delivery; < 0: a delivery, minus its pickup); nn: nc x K, 1-based
     double lam, mu;
     double vc;               // the descent's cost of a route in use
-    int shut, fresh;         // shut: no pair moves to an empty route; fresh: a new route only where every place adds penalty
+    int shut;                // no pair moves to an empty route
     PRoute *R, T;            // the routes; T scratch (a route with a pair taken out)
     int *rof, *pof, clock, *mark, tag, *last, *last2, *buf, *sv1, *sv2;   // sv1, sv2: two routes as they were before a move
     double *rc; int *rst, *rpi, *rpj;   // regret insertion: per pending pair and route its least cost, the route's stamp then, the place
@@ -304,7 +304,7 @@ static void pr_place(PS *S, int p, int newr) {
         if (g < best) { best = g; br = r; bi = i; bj = j; }
     }
     int nw = newr;   // 2: a new route
-    if (nw && S->fresh && br >= 0) {   // the best place's route recounted: a new route only if that place adds penalty
+    if (nw && br >= 0) {   // the best place's route recounted: a new route only if that place adds penalty
         const PRoute *R = &S->R[br];
         memcpy(S->T.seq, R->seq, sizeof(int) * R->len); S->T.len = R->len;
         pr_put(&S->T, p, d, bi, bj); pr_update(S, &S->T, -1);
@@ -695,48 +695,49 @@ static int pr_minimise(PS *S, int *t, int *ps, int persist, int mcap, int mkick,
 
 // `restarts` restarts of the loop (as pfa_route_loop's, whose arguments these follow). demand per customer (0-based,
 // signed); sib per customer (0-based: a pickup's delivery, or minus one minus a delivery's pickup). par: target share,
-// repaired share, infeasible pool size, diverse, the share of route exchanges among children of two members, route
-// elimination (the second move), the least and most share of pairs a member's ruin takes out, PS's fresh, PS's shut for
-// route elimination's descents, 1: an infeasible member's ruin keeps its fleet, PS's vc, the largest k of the children's
+// repaired share, infeasible pool size, the share of route exchanges among children of two members, route elimination
+// (the second move), the least and most share of pairs a member's ruin takes out, PS's vc, the largest k of the children's
 // insertion (k drawn from 1 .. it: 1 in the drawn order, else by regret-k), route elimination's ejection steps without
 // progress and its share of pairs moved per step (pr_eject); route minimisation's work, its ejection steps without
 // progress, its share of pairs moved per step and an attempt's most work, as a share of its own, since its stack last
 // fell while above a third of the route's pairs. fixed: the pool's cost per route. st[5] gains the work (places
-// priced, customers summarised). Route elimination 2 (par[5]): before the restarts, route minimisation (Nagata-
+// priced, customers summarised). A pair put back opens a new route only where every place in the others adds penalty;
+// route elimination's descents move no pair to an empty route; an infeasible member's ruin keeps its fleet; the pool
+// keeps its members by cost and diversity. Route elimination 2 (par[4]): before the restarts, route minimisation (Nagata-
 // Braysy's, as in Sartori-Buriol's AGES; an import): from the pool's best, its shortest route emptied and its pairs
 // placed by ejection search (pr_eject's ages form), again from each success; after a failure whose stack fell to a third
-// of the route's pairs (half until a route is removed; any failure with par[26]) the next shortest; until every route
+// of the route's pairs (half until a route is removed; any failure with par[22]) the next shortest; until every route
 // failed in a row, a failure stays above that share or the work is spent; the last success, if any, after a descent
-// within the capacity and windows, offered to the pool. 3: an LNS from the pool's best within the work par[15]
-// (Sartori-Buriol's; an import), in runs: 2 .. par[20] x the pairs (related or drawn) out and put back by regret-k
+// within the capacity and windows, offered to the pool. 3: an LNS from the pool's best within the work par[11]
+// (Sartori-Buriol's; an import), in runs: 2 .. par[16] x the pairs (related or drawn) out and put back by regret-k
 // within the routes at feasible places only (pr_insert_fit, a child dropped once a pair has none), a child within the
-// capacity and windows kept if no worse than the cost par[19] steps ago plus a slack or below the run's best, else
-// back to that best; once the run's best has not fallen for par[19] steps, a share par[21] of the ruins cut strings of
-// at most par[22] customers instead (pr_ruin_strings). A run ends after par[27] steps without a new best of its own;
-// after a run that did not lower the LNS's best, the next starts from par[28] x the pairs moved by pr_perturb, from the
+// capacity and windows kept if no worse than the cost par[15] steps ago plus a slack or below the run's best, else
+// back to that best; once the run's best has not fallen for par[15] steps, a share par[17] of the ruins cut strings of
+// at most par[18] customers instead (pr_ruin_strings). A run ends after par[23] steps without a new best of its own;
+// after a run that did not lower the LNS's best, the next starts from par[24] x the pairs moved by pr_perturb, from the
 // LNS's best with probability (runs - such runs in a row) / runs, else from the run's best (Sartori-Buriol's outer
 // loop; an import); a later run opens with route minimisation from its start (pr_minimise's persist 2: Sartori-
-// Buriol's AGES call; an attempt also ends once it has spent par[30] since its stack last fell while above a third),
-// the next run too after a call that removed a route or left at most par[29] pairs, else at twice the last interval in
+// Buriol's AGES call; an attempt also ends once it has spent par[26] since its stack last fell while above a third),
+// the next run too after a call that removed a route or left at most par[25] pairs, else at twice the last interval in
 // runs (own). The LNS's best, after a descent, offered
-// to the pool. The slack (own): after a block of par[25] steps without a new best of the run that kept under par[23]
+// to the pool. The slack (own): after a block of par[21] steps without a new best of the run that kept under par[19]
 // of its children worse than the current, while that best has not fallen for as many steps as it took to reach it,
-// multiplied by par[24] and at least the block's least rise; after any other block, divided by par[24]; zero at a
+// multiplied by par[20] and at least the block's least rise; after any other block, divided by par[20]; zero at a
 // perturbed start. Every stage stops at the route deadline (route_late, read before each restart, attempt, ejection step and LNS step).
 // Returns the restarts after which the best fell.
 int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *demand, const int *sib, int Q, double lambda, int K,
                   const int *nn, int restarts, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *dist, int repair,
                   const double *par, double *st, int *ipool, double *ilen, double *iex, const double *tw, double *itw, double fixed) {
     const int n = nc + m, PT = P, PI = (int)par[2];
-    const double target = par[0], rshare = par[1], srex = par[4], rlo = par[6], rhi = par[7];
-    const int elim = par[5] > 0, kmax = par[12] < PAIR_KMAX ? (int)par[12] : PAIR_KMAX, ecap = (int)par[13];
+    const double target = par[0], rshare = par[1], srex = par[3], rlo = par[5], rhi = par[6];
+    const int elim = par[4] > 0, kmax = par[8] < PAIR_KMAX ? (int)par[8] : PAIR_KMAX, ecap = (int)par[9];
     double lam = target > 0 ? st[0] : lambda, mu = st[3];
     PS S = {nc, m, K, Q, dist, tw};
     int *dem = malloc(sizeof(int) * (nc + 1)), *sb = malloc(sizeof(int) * (nc + 1)), *cnn = malloc(sizeof(int) * nc * K);
     dem[0] = 0; sb[0] = 0;
     for (int c = 0; c < nc; c++) { dem[c + 1] = demand[c]; sb[c + 1] = sib[c] >= 0 ? sib[c] + 1 : sib[c]; }
     for (int i = 0; i < nc * K; i++) cnn[i] = nn[i] + 1;
-    S.dem = dem; S.sib = sb; S.nn = cnn; S.fresh = par[8] > 0; S.vc = par[11];
+    S.dem = dem; S.sib = sb; S.nn = cnn; S.vc = par[7];
     double span = 0.0, dmax = 0.0;   // a bound of any time in a route: the windows, every service and nc + 1 longest arcs
     for (int c = 0; c <= nc; c++) span = fmax(span, fmax(fabs(tw[3 * c]), fabs(tw[3 * c + 1])));
     for (int c = 0; c <= nc; c++) span += tw[3 * c + 2];
@@ -753,26 +754,25 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
     for (int c = 1; c <= nc; c++) if (sb[c] > 0) picks[np++] = c;
     int *ps = malloc(sizeof(int) * np), *ord = malloc(sizeof(int) * np);
     S.rc = malloc(sizeof(double) * np * m); S.rst = malloc(sizeof(int) * np * m); S.rpi = malloc(sizeof(int) * np * m); S.rpj = malloc(sizeof(int) * np * m); S.pc = malloc(sizeof(int) * (nc + 1));
-    const int ekick = (int)ceil(par[14] * np);
+    const int ekick = (int)ceil(par[10] * np);
     double *rel = malloc(sizeof(double) * np);
     unsigned char *out = calloc(nc + 1, 1);
-    const int diverse = par[3] > 0;
     DivPool V;
-    if (diverse) div_open(&V, P, nc, m, pool, plen);
-#define offer(t_, l_) (diverse ? pool_offer_div(&V, P, nc, m, pool, plen, t_, l_, cnt) : pool_offer(P, nc, m, pool, plen, t_, l_, cnt))
+    div_open(&V, P, nc, m, pool, plen);
+#define offer(t_, l_) pool_offer_div(&V, P, nc, m, pool, plen, t_, l_, cnt)
     int *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n);
     long work = 0;
     S.work = &work;
     uint64_t rng = seed | 1;
-    const int mcap = (int)par[16], mkick = (int)ceil(par[17] * np);
-    if (par[5] == 2 && plen[pool_best(PT, plen)] < INFINITY) {   // route minimisation
-        const long wlim = (long)par[15], wfar = (long)(par[18] * par[15]);
+    const int mcap = (int)par[12], mkick = (int)ceil(par[13] * np);
+    if (par[4] == 2 && plen[pool_best(PT, plen)] < INFINITY) {   // route minimisation
+        const long wlim = (long)par[11], wfar = (long)(par[14] * par[11]);
         double l0, x0, w0;
         S.cf = calloc((size_t)(nc + 1) * (nc + 1), 1); S.cc = malloc(sizeof(int) * m);
         pr_conflicts(&S, picks, np, fixed);
         pr_load(&S, pool + (long)pool_best(PT, plen) * n);
         pr_write(&S, t, &l0, &x0, &w0);
-        const int won = pr_minimise(&S, t, ps, par[26] > 0 ? 1 : 0, mcap, mkick, fixed, wlim, wfar, &rng);
+        const int won = pr_minimise(&S, t, ps, par[22] > 0 ? 1 : 0, mcap, mkick, fixed, wlim, wfar, &rng);
         if (won) {
             pr_load(&S, t);
             pr_prices(&S, fixed, fixed * 1e9); S.shut = 1;
@@ -782,9 +782,9 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         }
         free(S.cf); free(S.cc);
     }
-    if (par[5] > 2 && plen[pool_best(PT, plen)] < INFINITY) {   // LNS from the pool's best, late acceptance
-        const long wlim = (long)par[15];
-        const int lh = (int)par[19], qmax = (int)(par[20] * np) > 2 ? (int)(par[20] * np) : 2;
+    if (par[4] > 2 && plen[pool_best(PT, plen)] < INFINITY) {   // LNS from the pool's best, late acceptance
+        const long wlim = (long)par[11];
+        const int lh = (int)par[15], qmax = (int)(par[16] * np) > 2 ? (int)(par[16] * np) : 2;
         double *hist = malloc(sizeof(double) * lh), l0, x0, w0;
         int *cur = malloc(sizeof(int) * n);
         pr_load(&S, pool + (long)pool_best(PT, plen) * n);
@@ -794,8 +794,8 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         int *gt = malloc(sizeof(int) * n);
         memcpy(t, cur, sizeof(int) * n); memcpy(gt, cur, sizeof(int) * n);
         for (int i = 0; i < lh; i++) hist[i] = bc;
-        const double xs = par[21];
-        const int wblk = (int)par[25], kst = (int)par[27], kmove = (int)(par[28] * np);
+        const double xs = par[17];
+        const int wblk = (int)par[21], kst = (int)par[23], kmove = (int)(par[24] * np);
         S.cf = calloc((size_t)(nc + 1) * (nc + 1), 1); S.cc = malloc(sizeof(int) * m); pr_conflicts(&S, picks, np, fixed);
         double cc = bc, warm = 0, rise = INFINITY;
         long ib = 0, nup = 0, nkept = 0, runs = 0, fails = 0;   // ib: the step of the run's last new best
@@ -817,8 +817,8 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
                 ib = it; g0 = gb;
                 if (++wait >= gap) {   // the run opens with route minimisation from its start (Sartori-Buriol's call)
                     memcpy(child, cur, sizeof(int) * n);
-                    const int won = pr_minimise(&S, child, ps, 2, mcap, mkick, fixed, wlim, (long)par[30], &rng);
-                    gap = won || S.low <= par[29] ? 1 : 2 * gap; wait = 0;   // after a removal or a near one: every run; else twice as rare
+                    const int won = pr_minimise(&S, child, ps, 2, mcap, mkick, fixed, wlim, (long)par[26], &rng);
+                    gap = won || S.low <= par[25] ? 1 : 2 * gap; wait = 0;   // after a removal or a near one: every run; else twice as rare
                     if (won) {   // the run starts from the routes left
                         const int nk = pr_write(&S, cur, &l0, &x0, &w0);
                         bc = cc = l0 + fixed * nk; memcpy(t, cur, sizeof(int) * n);
@@ -830,7 +830,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             }
             const int q = 2 + rng_mod(&rng, qmax - 1);
             int nps = q > np ? np : q;
-            if (it - ib >= lh && rng_unit(&rng) < xs) nps = pr_ruin_strings(&S, (int)par[22], ps, out, &rng);
+            if (it - ib >= lh && rng_unit(&rng) < xs) nps = pr_ruin_strings(&S, (int)par[18], ps, out, &rng);
             else pr_ruin(&S, picks, np, nps, ord, rel, out, ps, &rng);
             const int kk = 1 + rng_mod(&rng, kmax), fit = pr_insert_fit(&S, ps, nps, kk, fixed);
             work += (long)nps * (nps + 3) / 2 * m;   // the depot slots the insertion scanned
@@ -847,7 +847,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             }
             pr_load(&S, cur);
             if ((it + 1) % wblk == 0) {   // the slack warmed while the LNS is stalled and keeps (almost) no worse child
-                warm = !fell && it >= 2 * ib && nup && nkept < par[23] * nup ? fmax(warm * par[24], rise) : warm / par[24];
+                warm = !fell && it >= 2 * ib && nup && nkept < par[19] * nup ? fmax(warm * par[20], rise) : warm / par[20];
                 nup = nkept = 0; rise = INFINITY; fell = 0;
             }
         }
@@ -888,7 +888,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         if (elim && j >= 0 && (j >= PT || (j2 >= 0 && j2 < PT && PCOST(j2) < PCOST(j))) && j2 >= 0 && j2 < PT) j = j2;
         const int el = elim && j >= 0 && j < PT;
         if (elim) j2 = -1;
-        S.shut = el && par[9] > 0;
+        S.shut = el;
         const int kreg = 1 + rng_mod(&rng, kmax);   // the children's insertion: in order (1) or by regret-k
         const int rx = !elim && j2 >= 0 && r % 4 != 3 && rng_unit(&rng) < srex;
         if (el) {   // route elimination: one of the three shortest routes of the parent emptied, its pairs put into the others
@@ -949,7 +949,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             const int q = (int)(rlo * np + (rhi - rlo) * np * rng_unit(&rng));
             const int nps = q < 2 ? 2 : q > np ? np : q;
             pr_ruin(&S, picks, np, nps, ord, rel, out, ps, &rng);
-            pr_insert_all(&S, ps, nps, par[10] > 0 && j >= PT ? 0 : 1, kreg);   // an infeasible member's ruin keeps its fleet (par[10])
+            pr_insert_all(&S, ps, nps, j >= PT ? 0 : 1, kreg);   // an infeasible member's ruin keeps its fleet
         } else {   // from nothing: every pair put in, in a random order
             for (int rr = 0; rr < m; rr++) { S.R[rr].len = 0; pr_update(&S, &S.R[rr], rr); }
             for (int i = 0; i < np; i++) ps[i] = picks[i];
@@ -994,7 +994,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         for (int i = 0; i < PT; i++) if (used[i] && plen[i] == was[i]) { cnt[2 * i]++; cnt[2 * i + 1] += fell; }
     }
 #undef offer
-    if (diverse) div_close(&V);
+    div_close(&V);
     st[5] += work;
     for (int r = 0; r < m; r++) pr_free(&S.R[r]);
     pr_free(&S.T);

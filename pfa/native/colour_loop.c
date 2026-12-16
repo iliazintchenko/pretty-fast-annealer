@@ -22,10 +22,8 @@ static int col_proxi(int V, int k, const int *a, const int *b, int *work) {
     return prox;
 }
 
-// The duet under one budget of kernel iterations. Each TabuCol call runs L = min(E/8, V^2/32) iterations, halved
-// when col_half is set, clamped to [max(1000, min(4 V, 2000)), 1000 V].
-static int col_half = 0;
-void pfa_colour_half(int h) { col_half = h; }
+// The duet under one budget of kernel iterations. Each TabuCol call runs L = min(E/16, V^2/64) iterations, clamped
+// to [max(1000, min(4 V, 2000)), 1000 V].
 // The duet is stalled when its two parents are 99 % the same under a greedy matching of their colour classes, or when
 // COL_PATIENCE generations in a row have not lowered the best. Its fresh start: the elite of the other slot replaces a
 // parent (the elite swap), and if the parents and both elites are still all within 1 %, one parent is replaced by a
@@ -40,9 +38,8 @@ long pfa_colour_start(int V, int k, const int *off, const int *nbr, uint64_t see
     for (int i = 0; i < 4; i++) { pfa_colour_random(V, k, rng_next(&rng), pop + (size_t)i * V); fit[i] = pfa_colour_conflicts(V, off, nbr, pop + (size_t)i * V); }
     memcpy(best_out, pop, V * sizeof(int));
     const long floor_L = 4L * V < 1000 ? 1000 : 4L * V > 2000 ? 2000 : 4L * V, cap_L = 1000L * V;
-    long L = off[V] / 16;                                // an eighth of the edges (off[V] counts each twice) ...
-    if (L > (long)V * V / 32) L = (long)V * V / 32;      // ... saturating at half density: a thirty-second of the vertex pairs
-    if (col_half) L /= 2;
+    long L = off[V] / 32;                                // a sixteenth of the edges (off[V] counts each twice) ...
+    if (L > (long)V * V / 64) L = (long)V * V / 64;      // ... saturating at half density: a sixty-fourth of the vertex pairs
     if (L < floor_L) L = floor_L;
     if (L > cap_L) L = cap_L;
     st[0] = rng; st[1] = 0; st[2] = 0; st[3] = (uint64_t)L; st[4] = 0; st[5] = 0; st[6] = 0;
@@ -82,11 +79,9 @@ long pfa_colour_gen(int V, int k, const int *off, const int *nbr, int *pop_, lon
     return best;
 }
 
-// Class elimination (route elimination's move on colour classes; col_elim > 0): the smallest class of col emptied (ties
-// at random) and its vertices, in random order, each put in the class where it has the fewest neighbours (ties at
-// random), conflicts allowed; the emptied colour stays free for the search that follows.
-static int col_elim = 0;
-void pfa_colour_elim(int e) { col_elim = e; }
+// Class elimination (route elimination's move on colour classes): the smallest class of col emptied (ties at random)
+// and its vertices, in random order, each put in the class where it has the fewest neighbours (ties at random),
+// conflicts allowed; the emptied colour stays free for the search that follows.
 static void col_eliminate(int V, int k, const int *off, const int *nbr, int *col, uint64_t *rng, int *work) {
     int *size = work, *cnt = work + k;
     for (int c = 0; c < k; c++) size[c] = 0;
@@ -108,7 +103,7 @@ static void col_eliminate(int V, int k, const int *off, const int *nbr, int *col
 }
 
 // The duet's fresh start after a stall: the elite swap, then the kick if the parents and both elites are still all
-// within 1 %. With col_elim, the elite copied in has its smallest class eliminated (col_eliminate) and is searched.
+// within 1 %. With k > 1, the elite copied in has its smallest class eliminated (col_eliminate) and is searched.
 // The best so far given and the best after it returned; count as for a generation.
 long pfa_colour_fresh(int V, int k, const int *off, const int *nbr, int *pop_, long *fit, uint64_t *st, long best, int *best_out, double *count) {
     uint64_t rng = st[0];
@@ -121,7 +116,7 @@ long pfa_colour_fresh(int V, int k, const int *off, const int *nbr, int *pop_, l
     memcpy(pop[r], pop[2 + elite], V * sizeof(int)); fit[r] = fit[2 + elite];
     fit[2 + elite] = 1L << 60;
     count[1]++;
-    if (col_elim && k > 1) {   // the elite with a class eliminated, searched
+    if (k > 1) {   // the elite with a class eliminated, searched
         double s[8];
         memcpy(tmp, pop[r], V * sizeof(int));
         col_eliminate(V, k, off, nbr, tmp, &rng, work);

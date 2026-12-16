@@ -56,8 +56,10 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
     A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
-    cold = problem.q == 2 and counts.min() > 0 and (SWAP_COLD == 1 or SWAP_COLD == 2 and not _cut_table(table) and
-                                                    not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs))   # its work: array steps
+    # on exchanges of two values whose table is not a cut's and whose scan reads the array (its work: array steps), the
+    # run is the cold move alone
+    cold = problem.q == 2 and counts.min() > 0 and not _cut_table(table) and \
+        not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs)
     rng = np.random.default_rng(seed)
     if start is not None:
         start = start.astype(np.int32)
@@ -79,7 +81,7 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
 
 
 def _swap_cold_move(problem, rng, end=None, start=None):
-    """The cold move for exchanges of two values (SWAP_COLD), the loop's only move: the exchange walk at zero
+    """The cold move for exchanges of two values, the loop's only move: the exchange walk at zero
     temperature (pfa_anneal_swap_sep at beta = inf: each step the exchange of lowest dE the tabu allows, a tabu one
     only below the walk's lowest), its tenure OBMA's (an import): SWAP_TENURE steps at each value, 0.7 of it at the
     value most variables hold, times 1, 2, 4 or 8 by the step's place in each SWAP_PERIOD steps. It runs slice after

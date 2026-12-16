@@ -1,5 +1,5 @@
 """run()'s tests: the partial restarts, start states, the budget-fitted scan (RUN_FIT), the cold tail (RUN_TAIL), the cold
-move for exchanges (SWAP_COLD) and the solve by levels (RUN_LEVELS). Usage: PYTHONPATH=. python3 tests/test_run.py (from the repository root); no data."""
+move for exchanges and the solve by levels (RUN_LEVELS). Usage: PYTHONPATH=. python3 tests/test_run.py (from the repository root); no data."""
 import ctypes
 import itertools
 import math
@@ -96,8 +96,10 @@ def budget_problems():
 def budget_solve(kind, A, c, N, seed):
     if kind == "spin":
         x = pfa.run(A, num_steps=N, seed=seed)
-    elif kind == "counts":
-        x = pfa.run(A, counts=c, table=TABLE, num_steps=N, seed=seed)
+    elif kind == "counts":   # the scan's own run (_solve), as run() makes it where the cold move's gate is shut
+        problem = anneal._Swap(A, np.ascontiguousarray(TABLE, dtype=np.float64), np.zeros((A.shape[0], 2)),
+                               np.asarray(c, dtype=np.int64), 3.0, 0.25)
+        x = anneal._solve(problem, N, np.random.default_rng(seed)).astype(np.int64)
     elif kind == "part":
         x = pfa.run(A, counts=c, table=1.0 - np.eye(2), num_steps=N, seed=seed)
     else:
@@ -280,7 +282,7 @@ def swap_energy(J, T, x):
 
 # the shipped switches, read before any section sets one
 assert anneal.PARTIAL == ((1, 3), (2, 3)), anneal.PARTIAL
-assert anneal.RUN_FIT == 1 and anneal.RUN_TAIL == 1 and anneal.SWAP_COLD == 2, (anneal.RUN_FIT, anneal.RUN_TAIL, anneal.SWAP_COLD)
+assert anneal.RUN_FIT == 1 and anneal.RUN_TAIL == 1, (anneal.RUN_FIT, anneal.RUN_TAIL)
 
 # ---- partial restarts: the table of moves _solve hands _drive on each path of run(), and the partial restarts' edges
 rng = np.random.default_rng(5)
@@ -449,7 +451,7 @@ assert elim > 0, "start: _presolve eliminated nothing: the test does not reach i
 print(f"start: through _presolve ({elim} spins eliminated over 20 graphs): never above the start, 40 of 40: ok", flush=True)
 
 # ---- the budget-fitted scan (RUN_FIT): equal to RUN_FIT 0 at and above its gate and on spins; under it, the fit runs within budget
-anneal.SWAP_COLD = 0   # the fit and the tail are read on the scan's own run; the cold move's section is below
+# the fit and the tail are read on the scan's own run (budget_solve); the cold move's section is below
 P = budget_problems()
 orig_profile = record_scans()
 FIT_SAME = ("spin_dense", "spin_sparse", "counts_frozen", "partition_gate", "partition_large")
@@ -599,8 +601,7 @@ for dE, fire in ((0.129, True), (0.131, False)):
 anneal._profile = orig_profile
 anneal.RUN_FIT = 1
 
-anneal.SWAP_COLD = 2
-# ---- the cold move for exchanges (SWAP_COLD): the separable kernel at zero temperature, each step the lowest exchange
+# ---- the cold move for exchanges: the separable kernel at zero temperature, each step the lowest exchange
 # the hard tabu allows (a tabu one below the walk's lowest), its fields, energy, tabu memory and lowest kept exactly,
 # on two values (OBMA's tenures and ruler) and on three
 for seed in range(6):
@@ -655,40 +656,31 @@ for seed in range(6):
         moved = np.flatnonzero(y != y0)
         assert all(until[v * q + y0[v]] == step + tenure[y0[v]] * osc for v in moved), (seed, step)
 print("swap cold: each step the lowest allowed exchange, fields, energy, tabu and lowest exact (6 problems, 60 steps): ok", flush=True)
-# with SWAP_COLD 1, run() keeps the counts and reaches the brute-force optimum on small problems
-anneal.SWAP_COLD = 1
-for seed in range(3):
-    J, counts, T = swap_problem(16, 5, seed)
-    best = min(swap_energy(J, T, np.isin(np.arange(16), S).astype(int)) for S in itertools.combinations(range(16), 5))
-    x = pfa.run(J, counts=counts, table=T, num_steps=4000, seed=seed)
-    assert np.bincount(x, minlength=2).tolist() == counts.tolist(), seed
-    assert abs(swap_energy(J, T, x) - best) < 1e-9, seed
-anneal.SWAP_COLD = 2
-print("swap cold: run() with SWAP_COLD 1 keeps the counts and reaches the optimum (3 problems): ok", flush=True)
-# at the least budget the cold move alone still returns a state with the counts
-anneal.SWAP_COLD = 1
-rng = np.random.default_rng(0)
-A = rng.standard_normal((200, 200)); A = (A + A.T) / 2; np.fill_diagonal(A, 0)
-for steps in (3200, 4000):
-    x = pfa.run(A, counts=[100, 100], table=1.0 - np.eye(2), num_steps=steps, seed=1)
-    assert np.bincount(x, minlength=2).tolist() == [100, 100], steps
-anneal.SWAP_COLD = 2
-print("swap cold: at the least budget run() keeps the counts: ok", flush=True)
-# a run with SWAP_COLD 1 in between leaves the default run unchanged
-J, counts, T = swap_problem(30, 10, 4)
-a = pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5)
-anneal.SWAP_COLD = 1
-pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5)
-anneal.SWAP_COLD = 2
-assert np.array_equal(a, pfa.run(J, counts=counts, table=T, num_steps=3000, seed=5))
-print("swap cold: a run with it on everywhere in between leaves the default run unchanged: ok", flush=True)
-# the default (2) runs the cold move on a dense table that is not a cut's, and not on a cut table nor on a sparse scan
-anneal.SWAP_COLD = 2
 calls, move = [0], anneal._swap_cold_move
 def counted(*a):
     calls[0] += 1
     return move(*a)
 anneal._swap_cold_move = counted
+# on a dense table not a cut's, run() runs the cold move, keeps the counts and reaches the brute-force optimum on small
+# problems
+for seed in range(3):
+    J, counts, T = swap_problem(16, 5, seed)
+    best = min(swap_energy(J, T, np.isin(np.arange(16), S).astype(int)) for S in itertools.combinations(range(16), 5))
+    c0 = calls[0]
+    x = pfa.run(J, counts=counts, table=T, num_steps=4000, seed=seed)
+    assert calls[0] > c0, seed
+    assert np.bincount(x, minlength=2).tolist() == counts.tolist(), seed
+    assert abs(swap_energy(J, T, x) - best) < 1e-9, seed
+print("swap cold: run() runs it, keeps the counts and reaches the optimum (3 problems): ok", flush=True)
+# at the least budget the cold move alone still returns a state with the counts
+rng = np.random.default_rng(0)
+A = rng.standard_normal((200, 200)); A = (A + A.T) / 2; np.fill_diagonal(A, 0)
+for steps in (3200, 4000):
+    c0 = calls[0]
+    x = pfa.run(A, counts=[100, 100], table=TABLE, num_steps=steps, seed=1)
+    assert calls[0] > c0 and np.bincount(x, minlength=2).tolist() == [100, 100], steps
+print("swap cold: at the least budget run() keeps the counts: ok", flush=True)
+# the cold move runs on a dense table that is not a cut's, and not on a cut table nor on a sparse scan
 rng = np.random.default_rng(3)
 Jd = np.triu(rng.integers(0, 10, (300, 300)).astype(float), 1); Jd = Jd + Jd.T
 Js = sp.random(3000, 3000, density=0.001, random_state=3, format="csr"); Js = sp.triu(Js, 1); Js = (Js + Js.T).tocsr()
@@ -699,8 +691,7 @@ for J_, T_, want in ((-Jd, TABLE, 1), (Jd, 1.0 - np.eye(2), 0), (-Js, TABLE, 0))
     assert np.bincount(x, minlength=2).tolist() == [n_ - n_ // 10, n_ // 10]
     assert (calls[0] > c0) == bool(want), (n_, T_.tolist(), want)
 anneal._swap_cold_move = move
-anneal.SWAP_COLD = 2
-print("swap cold: the default runs it on a dense table not a cut's only: ok", flush=True)
+print("swap cold: it runs on a dense table not a cut's only: ok", flush=True)
 # ---- run() by levels (RUN_LEVELS): each coarse level exact up to a constant, the pairing a cover, the runs held to their counts
 def levels_problems():
     rng = np.random.default_rng(8401)

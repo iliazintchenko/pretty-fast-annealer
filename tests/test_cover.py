@@ -26,6 +26,13 @@ def switched(**kw):
             setattr(anneal, k, v)
 
 
+def whole(e, num_steps, seed, vertices, target=0, books=None):
+    """cover()'s search on the graph as given, without the presolve: what cover() runs on its kernel"""
+    e = anneal._edges(np.asarray(e))
+    eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+    return anneal._search(vertices, len(eu), num_steps)(vertices, eu, ev, num_steps, seed, target, books)
+
+
 def is_cover(e, x):
     return len(e) == 0 or bool((x[e[:, 0]] | x[e[:, 1]]).all())
 
@@ -259,7 +266,7 @@ def forest_cover(n, e):
                     adj[y].discard(z)
 
 
-# 1. degenerate graphs, presolve off: the minimum cover at targets 0 and 1, seeds 1-3; no rows at all refused
+# 1. degenerate graphs, searched whole (no presolve): the minimum cover at targets 0 and 1, seeds 1-3; no rows at all refused
 DEGENERATE = (("one edge", 2, [[0, 1]], 1), ("one edge among isolated vertices", 5, [[3, 1]], 1),
               ("a path of three", 3, [[0, 1], [1, 2]], 1), ("a star of 2 leaves, reversed ends", 3, [[2, 0], [1, 0]], 1),
               ("a star of 6 leaves", 7, [[4, i] for i in range(7) if i != 4], 1),
@@ -269,20 +276,19 @@ DEGENERATE = (("one edge", 2, [[0, 1]], 1), ("one edge among isolated vertices",
               ("self-loops only (no edge left)", 3, [[0, 0], [2, 2]], 0),
               ("a path of four (minimum 2)", 4, [[0, 1], [1, 2], [2, 3]], 2),
               ("a triangle (minimum 2)", 3, [[0, 1], [1, 2], [0, 2]], 2))
-with switched(COVER_PRESOLVE=0):
-    for label, V, e, want in DEGENERATE:
-        e = np.array(e, dtype=np.int64)
-        ee = e[e[:, 0] != e[:, 1]]
-        for target in (0, 1):
-            for seed in (1, 2, 3):
-                size, x = pfa.cover(e, num_steps=5000, seed=seed, vertices=V, target=target)
-                assert checked(ee, V, size, x) == want, f"{label}, target {target}, seed {seed}: {size}, the minimum {want}"
-    try:
-        pfa.cover(np.zeros((0, 2), dtype=np.int64), num_steps=10, seed=1, vertices=3)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("no rows at all: no ValueError")
+for label, V, e, want in DEGENERATE:
+    e = np.array(e, dtype=np.int64)
+    ee = e[e[:, 0] != e[:, 1]]
+    for target in (0, 1):
+        for seed in (1, 2, 3):
+            size, x = whole(e, num_steps=5000, seed=seed, vertices=V, target=target)
+            assert checked(ee, V, size, x) == want, f"{label}, target {target}, seed {seed}: {size}, the minimum {want}"
+try:
+    pfa.cover(np.zeros((0, 2), dtype=np.int64), num_steps=10, seed=1, vertices=3)
+except ValueError:
+    pass
+else:
+    raise AssertionError("no rows at all: no ValueError")
 print("1. degenerate graphs: the minimum at targets 0 and 1; no rows refused")
 
 # 2. the exchange opened on the empty set reaches the minimum on tiny graphs
@@ -301,7 +307,7 @@ for label, V, e, want in (("a star of 6 leaves", 7, [[4, i] for i in range(7) if
     assert b == want and checked(e, V, int(best.sum()), best) == want, f"opened on the empty set, {label}: {b}, the minimum {want}"
 print("2. the exchange opened on the empty set: the minimum on 4 tiny graphs")
 
-# 3. 600 small graphs, presolve off and on: every cover valid, none below the exact minimum
+# 3. 600 small graphs, searched whole and by cover(): every cover valid, none below the exact minimum
 at_min = 0
 for seed in range(600):
     G = small(seed)
@@ -310,12 +316,11 @@ for seed in range(600):
     if len(e) == 0:
         continue
     want = n - mis_size(G)
-    for flag in (0, 1):
-        with switched(COVER_PRESOLVE=flag):
-            size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n)
-        assert checked(e, n, size, x) >= want, f"seed {seed}, presolve {flag}: {size} below the minimum {want}"
+    for search in (whole, pfa.cover):
+        size, x = search(e, num_steps=2000, seed=seed, vertices=n)
+        assert checked(e, n, size, x) >= want, f"seed {seed}, {search.__name__}: {size} below the minimum {want}"
         at_min += size == want
-print(f"3. 600 small graphs, presolve off and on: every cover valid, at the minimum on {at_min} runs")
+print(f"3. 600 small graphs, searched whole and by cover(): every cover valid, at the minimum on {at_min} runs")
 
 # 4. validation: bad edge arrays raise ValueError
 for label, args, kw in (("edges 1-D", (np.array([0, 1]),), {}), ("a negative index", (np.array([[0, -1]]),), {}),
@@ -415,10 +420,9 @@ for seed in range(300):
         assert checked(e, n, size, x) >= want, f"cover() with the presolve, seed {seed}: {size} below {want}"
 for label, n, e in (("the Petersen graph", 10, PETERSEN), ("a torus 8 x 8", 64, torus_edges(8))):
     e = np.array(e, dtype=np.int64)
-    with switched(COVER_PRESOLVE=0):
-        a = pfa.cover(e, num_steps=3000, seed=3, vertices=n)
+    a = whole(e, num_steps=3000, seed=3, vertices=n)
     b = pfa.cover(e, num_steps=3000, seed=3, vertices=n)
-    assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"{label}: nothing reduces, yet the search differs from presolve off"
+    assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"{label}: nothing reduces, yet the search differs from the whole graph's"
 print(f"6. the presolve: exact on 600 small graphs (settled whole on {settled_whole}), forests and cycles settled whole")
 
 # 7a. the region move alone reaches the minimum cover of connected bipartite graphs within 20 steps at the whole scale
@@ -562,8 +566,7 @@ print("9b. the phase step alone on 300 small graphs: valid, between the minimum 
 # 9c. cover() draws the phase step on the planted torus searched whole
 e, eu, ev = as_searched(PLANTED)
 books = {}
-with switched(COVER_PRESOLVE=0):
-    size, x = pfa.cover(e, num_steps=20000, seed=7, vertices=VT, books=books)
+size, x = whole(e, num_steps=20000, seed=7, vertices=VT, books=books)
 assert is_cover(e, np.asarray(x)) and float(books["region"][16 + 23]) > 0, f"cover() on the planted torus: {size}, no phase step drawn"
 print("9c. cover() on the planted torus: phase steps drawn")
 
@@ -594,16 +597,15 @@ for label, n, el, share, want_x, live in (("the planted torus", VT, PLANTED, XMA
 print("9d. the structure gate on the step alone: live and dead as the share of X says")
 
 # 9e. the structure gate in cover(): live and drawn on the planted torus, dead and never drawn on G(500, 0.05)
-with switched(COVER_PRESOLVE=0):
-    e, eu, ev = as_searched(PLANTED)
-    for seed in (1, 2, 3):
-        bk = {}
-        size, x = pfa.cover(e, num_steps=20000, seed=seed, vertices=VT, books=bk)
-        assert is_cover(e, np.asarray(x)) and bk["phase"]["live"] and bk["phase"]["x"] == 8 and float(bk["region"][16 + 23]) > 0, \
-            f"the step live in cover(), the planted torus, seed {seed}: {bk['phase']}"
-    e, eu, ev = as_searched(dense)
+e, eu, ev = as_searched(PLANTED)
+for seed in (1, 2, 3):
     bk = {}
-    size, x = pfa.cover(e, num_steps=5000, seed=3, vertices=500, books=bk)
+    size, x = whole(e, num_steps=20000, seed=seed, vertices=VT, books=bk)
+    assert is_cover(e, np.asarray(x)) and bk["phase"]["live"] and bk["phase"]["x"] == 8 and float(bk["region"][16 + 23]) > 0, \
+        f"the step live in cover(), the planted torus, seed {seed}: {bk['phase']}"
+e, eu, ev = as_searched(dense)
+bk = {}
+size, x = whole(e, num_steps=5000, seed=3, vertices=500, books=bk)
 assert is_cover(e, np.asarray(x)) and not bk["phase"]["live"] and bk["phase"]["share"] > XMAX and float(bk["region"][16 + 23]) == 0, \
     f"the step dead in cover(), G(500, 0.05): {bk['phase']}"
 print("9e. the structure gate in cover(): live on the planted torus, dead on G(500, 0.05)")

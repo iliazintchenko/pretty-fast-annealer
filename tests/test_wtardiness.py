@@ -1,5 +1,5 @@
 """wtardiness()'s tests: optima on small random instances (by a shortest path over job subsets without setups, by
-enumeration with setups and first setups), the dynasearch's modes, determinism for a seed and a budget, the target, validation. Every returned
+enumeration with setups and first setups), determinism for a seed and a budget, the target, validation. Every returned
 order's cost is recomputed here.
 Usage: PYTHONPATH=. python tests/test_wtardiness.py"""
 import numpy as np
@@ -45,14 +45,11 @@ for n in (4, 6, 8):
         s = rng.integers(0, 15, (n, n)) if k >= 2 else None
         f = rng.integers(0, 15, n) if k == 3 else (np.zeros(n, dtype=np.int64) if s is not None else None)
         opt = brute(p, w, d, s, f) if s is not None else optimum(p, w, d)
-        for dyna in (0, 1, 2):
-            pfa.anneal.WT_DYNA = dyna
-            c, order = pfa.wtardiness(p, w, d, setups=s, first=f if k == 3 else None, num_steps=2_000_000, seed=k)
-            assert sorted(order.tolist()) == list(range(n))
-            assert c == cost(p, w, d, s, f, order), "the cost returned is not the order's"
-            assert c == opt, (n, k, dyna, c, opt)
-            cases += 1
-pfa.anneal.WT_DYNA = 1
+        c, order = pfa.wtardiness(p, w, d, setups=s, first=f if k == 3 else None, num_steps=2_000_000, seed=k)
+        assert sorted(order.tolist()) == list(range(n))
+        assert c == cost(p, w, d, s, f, order), "the cost returned is not the order's"
+        assert c == opt, (n, k, c, opt)
+        cases += 1
 print(f"optimum on {cases} of {cases} small instances")
 
 # larger instances: the returned cost is the order's, determinism for a seed and a budget, the target

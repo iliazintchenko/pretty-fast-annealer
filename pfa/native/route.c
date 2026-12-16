@@ -46,7 +46,7 @@ typedef struct {
     const short *D16;      // the same matrix in 16 bits when its distances are integers below 2^15 (exact), or NULL
     Route *R;
     int *rof, *pof;        // each customer's route and index
-    int *tested, clock, pass, second;   // second: a pass with the empty routes follows a first pass that moved nothing
+    int *tested, clock, pass;   // pass: the empty routes tried too (a second pass with them always follows the first)
     int *seen, *back;      // per candidate slot (u, k): the clock when u was last tried at nn[u][k]; the slot of u in that
                            // candidate's list, -1 if none
     long moves;
@@ -787,7 +787,7 @@ static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
                 if (moved) improved = 1;
                 else { S->tested[u] = S->clock; if (S->prom) S->prom[u] = 0; }
             }
-            if (!S->pass && S->second) improved = 1;
+            if (!S->pass) improved = 1;
             S->pass = 1;
         }
         if (!ls_swapstar(S, pair_tested, I1, I2, mark) && !(S->rq && ls_retype(S))) break;
@@ -797,13 +797,12 @@ static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
 
 // The kernel's state for nc customers and m routes, all routes empty (ls_close frees it); the arguments as pfa_route_ls's.
 static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
-                    int K, const int *nn, const double *dist, const short *d16, int second, const double *tw, double mu, const double *arcs, int md) {
+                    int K, const int *nn, const double *dist, const short *d16, const double *tw, double mu, const double *arcs, int md) {
     *S = (LS){nc, m, K, Q, round_mode, lambda};
     S->md = md;
     if (md) dist = NULL, d16 = NULL;
     S->dd = S->dk = NULL; S->dl = NULL;
     if (md && hf_cq) { S->rq = hf_cq; S->rf = hf_cf; S->ra = hf_ca; if (dc_dep) { S->dd = dc_dep; S->dk = dc_cap; S->dl = calloc(dc_nd, sizeof(int)); } }
-    S->second = second;
     S->Dm = dist; S->D16 = d16; S->tw = tw; S->mu = mu;
 #ifdef ROUTE_CC
     S->mu = 1.0;   // the cumulative cost, read as time warp, at its own price
@@ -875,10 +874,10 @@ static void ls_close(LS *S) {
 // distances from the coordinates (dist and d16 unread), tw then with a row per copy after the customers' (nc + 1 + r).
 double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                     int K, const int *nn, int *tour_io, double *length, double *excess, long *moves, const int *bn, const double *dist,
-                    const short *d16, int second, const double *tw, double mu, double *warp, const double *arcs, int md) {
+                    const short *d16, const double *tw, double mu, double *warp, const double *arcs, int md) {
     const int n = nc + m;
     LS S;
-    ls_open(&S, nc, m, x, y, round_mode, demand, Q, lambda, K, nn, dist, d16, second, tw, mu, arcs, md);
+    ls_open(&S, nc, m, x, y, round_mode, demand, Q, lambda, K, nn, dist, d16, tw, mu, arcs, md);
     int *aback = arcs ? malloc(sizeof(int) * 2 * (nc + 1)) : NULL;
     int p0 = 0;
     while (tour_io[p0] < nc) p0++;

@@ -1,7 +1,7 @@
 // Two-dimensional bin packing (rectangles in W x H bins, the items oriented or turned by 90 degrees): bin packing's
 // partial form on an order. The state is an order of the items; a decode places them one by one, each at the lowest
-// (then leftmost) position of the first of K bins that holds it (bottom-left on a skyline, or with rule 1 on the bin's
-// maximal free rectangles; both orientations with rotation), and an item that fits nowhere is left out. The cost is the
+// (then leftmost) position of the first of K bins that holds it (on the bin's maximal free rectangles; both
+// orientations with rotation), and an item that fits nowhere is left out. The cost is the
 // weight times the area of the items left out; an item's weight rises by one after each kick that leaves it out (bin
 // packing's weighted ejection). perm.c's insertion kernel carries the order (its best position of an item read at a few
 // drawn positions, the acceptance, the fold with its descent); the walk's move reinserts one item, half the time one
@@ -18,47 +18,14 @@ typedef struct {
     int W, H, rot, K, kbest, lb;
     const int *iw, *ih;
     long *area, *wt, abin;
-    int *sx, *sy, *sw, *ns, *ts;   // per bin its skyline: segments (x, y, width) in order of x, K x (n + 2) each; scratch
     long *used;
     int *seq2, *sol;               // a scratch order; the best packing's order (kbest bins)
     int *pl, *outq, nout;          // a decode's placement; the kick's items left out
-    int rule, fcap, *fr, *nf;      // rule 1: maximal free rectangles per bin (x, y, w, h), at most fcap a bin
+    int fcap, *fr, *nf;            // maximal free rectangles per bin (x, y, w, h), at most fcap a bin
     long mv;                       // the most work a move has taken: a move fits the run's end if this does
 } Bp2;
 
-// the lowest, then leftmost, position of a w x h item on bin b's skyline; 0 if none
-static int bp2_fit(Bp2 *B, int b, int w, int h, int *ox, int *oy) {
-    int n2 = B->P.n + 2, *sx = B->sx + b * n2, *sy = B->sy + b * n2, ns = B->ns[b];
-    int by = B->H + 1, bx = 0;
-    for (int i = 0; i < ns && sx[i] + w <= B->W; i++) {
-        int y = 0, j = i, end = sx[i] + w;
-        while (j < ns && sx[j] < end) { if (sy[j] > y) y = sy[j]; j++; }
-        B->P.work += j - i + 1;
-        if (y + h <= B->H && y < by) { by = y; bx = sx[i]; }
-    }
-    if (by > B->H) return 0;
-    *ox = bx; *oy = by;
-    return 1;
-}
-
-// the item w x h at (x, y) on bin b's skyline (x a segment's start): the segments under [x, x + w) replaced by one at
-// y + h, equal neighbours merged
-static void bp2_put(Bp2 *B, int b, int x, int y, int w, int h) {
-    int n2 = B->P.n + 2, *sx = B->sx + b * n2, *sy = B->sy + b * n2, *sw = B->sw + b * n2, ns = B->ns[b];
-    int *t = B->ts, m = 0, end = x + w;
-    for (int i = 0; i < ns; i++) if (sx[i] + sw[i] <= x) { t[3 * m] = sx[i]; t[3 * m + 1] = sy[i]; t[3 * m + 2] = sw[i]; m++; }
-    t[3 * m] = x; t[3 * m + 1] = y + h; t[3 * m + 2] = w; m++;
-    for (int i = 0; i < ns; i++) { int e = sx[i] + sw[i]; if (e > end) { int a = sx[i] > end ? sx[i] : end; t[3 * m] = a; t[3 * m + 1] = sy[i]; t[3 * m + 2] = e - a; m++; } }
-    int k = 0;
-    for (int i = 0; i < m; i++) {
-        if (k && sy[k - 1] == t[3 * i + 1]) { sw[k - 1] += t[3 * i + 2]; continue; }
-        sx[k] = t[3 * i]; sy[k] = t[3 * i + 1]; sw[k] = t[3 * i + 2]; k++;
-    }
-    B->ns[b] = k;
-    B->P.work += 2 * ns + m;
-}
-
-// maximal rectangles (rule 1): the lowest, then leftmost, free rectangle's corner that holds w x h in bin b
+// maximal rectangles: the lowest, then leftmost, free rectangle's corner that holds w x h in bin b
 static int bp2_mr_fit(Bp2 *B, int b, int w, int h, int *ox, int *oy) {
     int *f = B->fr + (long)b * B->fcap * 4, nf = B->nf[b], by = B->H + 1, bx = 0;
     for (int i = 0; i < nf; i++, f += 4) if (f[2] >= w && f[3] >= h && (f[1] < by || (f[1] == by && f[0] < bx))) { by = f[1]; bx = f[0]; }
@@ -94,19 +61,17 @@ static void bp2_mr_put(Bp2 *B, int b, int x, int y, int w, int h) {
 
 // the decode of seq[0 .. k) into B->K bins; the cost of the items left out; with out, per item (bin or -1, x, y, turned)
 static long bp2_decode(Bp2 *B, const int *seq, int k, int *out) {
-    int n2 = B->P.n + 2, K = B->K;
+    int K = B->K;
     long c = 0;
-    for (int b = 0; b < K; b++) { B->ns[b] = 1; B->sx[b * n2] = 0; B->sy[b * n2] = 0; B->sw[b * n2] = B->W; B->used[b] = 0;
-        if (B->rule) { int *f = B->fr + (long)b * B->fcap * 4; f[0] = f[1] = 0; f[2] = B->W; f[3] = B->H; B->nf[b] = 1; } }
+    for (int b = 0; b < K; b++) { B->used[b] = 0; int *f = B->fr + (long)b * B->fcap * 4; f[0] = f[1] = 0; f[2] = B->W; f[3] = B->H; B->nf[b] = 1; }
     for (int q = 0; q < k; q++) {
         int i = seq[q], w = B->iw[i], h = B->ih[i], placed = 0;
         for (int b = 0; b < K && !placed; b++) {
             if (B->used[b] + B->area[i] > B->abin) continue;
-            int (*fit)(Bp2 *, int, int, int, int *, int *) = B->rule ? bp2_mr_fit : bp2_fit;
-            int x, y, x2, y2, r = 0, f = fit(B, b, w, h, &x, &y);
-            if (B->rot && w != h && fit(B, b, h, w, &x2, &y2) && (!f || y2 < y || (y2 == y && x2 < x))) { f = 1; r = 1; x = x2; y = y2; }
+            int x, y, x2, y2, r = 0, f = bp2_mr_fit(B, b, w, h, &x, &y);
+            if (B->rot && w != h && bp2_mr_fit(B, b, h, w, &x2, &y2) && (!f || y2 < y || (y2 == y && x2 < x))) { f = 1; r = 1; x = x2; y = y2; }
             if (!f) continue;
-            if (B->rule) bp2_mr_put(B, b, x, y, r ? h : w, r ? w : h); else bp2_put(B, b, x, y, r ? h : w, r ? w : h);
+            bp2_mr_put(B, b, x, y, r ? h : w, r ? w : h);
             B->used[b] += B->area[i]; placed = 1;
             if (out) { out[4 * i] = b; out[4 * i + 1] = x; out[4 * i + 2] = y; out[4 * i + 3] = r; }
         }
@@ -165,18 +130,16 @@ static void bp2_restart(Bp2 *B) {   // the weights back to 1, the costs re-read 
 
 // a walk: the items by decreasing height (then width), a packing in as many bins as the decode opens, then K one less.
 // lb: the area bound; d: the kick's items; Tp: the acceptance's temperature in units of the mean item area.
-void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int lb, uint64_t seed, int d, double Tp, int shuffle, int rule) {
+void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int lb, uint64_t seed, int d, double Tp, int shuffle) {
     Bp2 *B = calloc(1, sizeof(Bp2));
     Perm *P = &B->P;
     perm_init(P, n, d, seed);
     P->pos = bp2_pos; P->out = bp2_out; P->cost = bp2_cost; P->pick = bp2_pick;
     B->W = W; B->H = H; B->rot = rot; B->iw = w; B->ih = h; B->lb = lb; B->abin = (long)W * H;
-    int n2 = n + 2;
-    B->sx = malloc(sizeof(int) * n * n2); B->sy = malloc(sizeof(int) * n * n2); B->sw = malloc(sizeof(int) * n * n2);
-    B->ns = malloc(sizeof(int) * n); B->ts = malloc(sizeof(int) * 3 * (2 * n2 + 4)); B->used = malloc(sizeof(long) * n);
+    B->used = malloc(sizeof(long) * n);
     B->area = malloc(sizeof(long) * n); B->wt = malloc(sizeof(long) * n); B->seq2 = malloc(sizeof(int) * n); B->sol = malloc(sizeof(int) * n);
     B->pl = malloc(sizeof(int) * 4 * n); B->outq = malloc(sizeof(int) * n);
-    B->rule = rule; B->fcap = 4 * n + 16; B->nf = malloc(sizeof(int) * n); B->fr = rule ? malloc(sizeof(int) * 4 * (long)n * B->fcap) : NULL;
+    B->fcap = 4 * n + 16; B->nf = malloc(sizeof(int) * n); B->fr = malloc(sizeof(int) * 4 * (long)n * B->fcap);
     double mean = 0;
     for (int i = 0; i < n; i++) { B->area[i] = (long)w[i] * h[i]; B->wt[i] = 1; mean += B->area[i]; P->ord[i] = i; }
     P->T = Tp * mean / n;
@@ -202,7 +165,7 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
 void pfa_bp2_free(void *h) {
     Bp2 *B = h;
     perm_release(&B->P);
-    free(B->sx); free(B->sy); free(B->sw); free(B->ns); free(B->ts); free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->sol); free(B->pl); free(B->outq); free(B->nf); free(B->fr);
+    free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->sol); free(B->pl); free(B->outq); free(B->nf); free(B->fr);
     free(B);
 }
 

@@ -4,10 +4,7 @@ HP_T = 160              # coarsening stops at about max(HP_CMIN, HP_T k) vertice
 HP_CMIN = 320           # (and a bisection of the coarsest coarsens on to about HP_CMIN vertices)
 HP_SWEEPS = 6           # annealing sweeps per level (then greedy sweeps until one gains nothing)
 HP_ISWEEPS = 100        # annealing sweeps per try at the coarsest level
-HP_TRIES = 16           # annealed tries at the coarsest level of a fresh cycle (per bisection with HP_RB when no pool)
-HP_PAIR = 1             # a coarsening pass joins a vertex to: 1, the best neighbour not yet clustered (a level halves at most); 2, that, else the best cluster; 0, the best of all;
-                        # 3, the best of all, one not yet clustered on ties (KaHyPar's)
-HP_RB = 1               # 1: the coarsest by recursive bisection when k is a power of two; 0: tries at k
+HP_TRIES = 16           # annealed tries at the coarsest level of a fresh cycle (per bisection when no pool)
 HP_ISLACK = 0.1         # a try anneals with lmax raised by this share more, then is brought back under the levels' bound and descends by the cold move
 HP_B0 = 0.5             # a level's anneal runs from beta HP_B0 to HP_B1, in units of the level's mean net weight
 HP_B1 = 8.0
@@ -16,11 +13,7 @@ HP_IDLE = 200           # each level's annealed state then descends by the cold 
 HP_UNIT = 2e9           # counted work in the loop's nominal second
 HP_RATE = 200           # nets above this many pins are not read when rating pairs, pricing neighbours or growing flow regions;
                         # vertices on more nets are not re-priced as neighbours (priced when drawn)
-HP_FLOW = 2             # flow refinement of block pairs: 2 after every level (n-level: each level's splits), 1 at the finest, 0 none
 HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the other block may take under (1 + alpha eps) ceil(W / k)
-HP_NLEVEL = 1           # 1: n-level uncoarsening (clusters split one at a time from the coarsest, a local search from the two halves
-                        # after each split when either touches a cut net); 0: level by level, each annealed and descended
-HP_PEN = 1              # 1: a pair's rating is divided by the product of the weights; 0: not
 HP_CAP = 0.0            # > 0: a cluster weighs at most lmax / HP_CAP (also under lmax k over the coarsest's size)
 HP_NIDLE = 20           # a split's local search ends after this many moves without a lower cost
 HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the cost
@@ -36,7 +29,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     most (1 + epsilon) ceil(W / k), W the total vertex weight. Weights default to 1.
     The state is a block per vertex. Each net keeps a counter of its pins per block and the set of blocks it touches, so
     a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
-    pairs with the not yet clustered neighbour of the highest rating (HP_PAIR), the sum over shared nets of
+    pairs with the not yet clustered neighbour of the highest rating, the sum over shared nets of
     w(e) / (|e| - 1) over the weights' product; parallel nets merged) to about max(HP_CMIN, HP_T k) vertices (the first
     lane's first fresh cycle makes the input's Louvain communities, KaHyPar's community detection, given up past 15 % of the run's time; at k > 2 on its fresh cycles, once the levels
     reach 16 times that, the next pair only within one of them; made again free when they end above 4 times it; where k
@@ -48,18 +41,17 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     the second cycle is fresh by the other coarsening (while the time left holds the first's), and later fresh cycles
     take the coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's levels that stall above twice
     that go on, a vertex with no free neighbour joining its best cluster), partitions the coarsest by recursive
-    bisection (HP_RB; each bisection by the same levels on to about HP_CMIN vertices, HP_POOL rounds there of KaHyPar's
+    bisection (each bisection by the same levels on to about HP_CMIN vertices, HP_POOL rounds there of KaHyPar's
     flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search, greedy growing by the cost
     saved, the pins or the nets on the grown block, label propagation; otherwise and at k not a power of two HP_TRIES
     annealed tries; each brought back under its bound and descended by the cold move (a pool start's with each vertex's
     gain kept, KaHyPar's 2-way FM), then uncoarsened as below),
-    then uncoarsens: with HP_NLEVEL the clusters of each level split one at a time, a local search from the two halves
-    after each split (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost, undone
-    after the lowest); without, each finer level anneals the projection (HP_SWEEPS sweeps, every vertex offered its best
-    move, then greedy sweeps), undoing the moves after the lowest feasible cost seen, and descends by the cold move
-    (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the lowest). The levels run with slack
-    (HP_SLACK, at least the heaviest vertex); the finest state is brought under the bound by the cheapest moves out
-    of each overloaded block (a moved vertex's neighbours re-priced), then quenched. After each level (HP_FLOW) every
+    then uncoarsens: the clusters of each level split one at a time, a local search from the two halves after each
+    split (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost, undone after the
+    lowest). The levels run with slack (HP_SLACK, at least the heaviest vertex); the finest state is brought under the
+    bound by the cheapest moves out of each overloaded block (a moved vertex's neighbours re-priced), then quenched and
+    descended by the cold move (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the lowest).
+    After each level every
     pair of blocks sharing cut nets takes the most balanced minimum cut on a region around them (at k <= 8 a net of two
     or three pins is an arc pair or a triangle on its ends in the network, not Lawler's two nodes), the region
     shrinking (alpha halves) while none fits; when that keeps no split, the first region is pierced (HyperFlowCutter's
@@ -126,10 +118,9 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
 
     def lane(j):   # a walk of seed + j * 2^32: its cycles and the fold
         h = _lib.pfa_hp_new(hn, hm, eptr, pin32, hvw, hew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
-                            HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK,
-                            HP_RB, HP_PAIR, HP_CMIN)
-        _lib.pfa_hp_set(h, int(HP_RATE), int(HP_FLOW), float(HP_ALPHA), int(HP_ROUNDS), int(HP_POOL), -(-W // k))
-        _lib.pfa_hp_nlevel(h, int(HP_NLEVEL), int(HP_NIDLE), int(HP_PEN), float(HP_CAP), int(j == 0))
+                            HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, HP_CMIN)
+        _lib.pfa_hp_set(h, int(HP_RATE), 1, float(HP_ALPHA), int(HP_ROUNDS), int(HP_POOL), -(-W // k))
+        _lib.pfa_hp_nlevel(h, int(HP_NIDLE), float(HP_CAP), int(j == 0))
         if j:
             _lib.pfa_hp_follow(h, hs[0])
         _lib.pfa_hp_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(j == 0))
@@ -205,11 +196,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
 
 BIN_TMIN = 10           # the tabu tenure: BIN_TMIN + U[0, BIN_TRANGE + the items scanned) iterations
 BIN_TRANGE = 20
-BIN_MOVES = 63          # 1 shift an item, 2 swap two items, 4 swap a pair of an overflowing bin for one item; 8 ties broken by the
-                        # largest gain in squared fills; 16 one overflowing bin drawn per iteration; 32 the two-bin region move
 BIN_PACK = 10           # the partial packing (odd lanes): tabu iterations between packs of every bin against the trash
-BIN_WEIGH = 1           # the partial search's item weights: 0 the sizes; 1 raised by BIN_RISE as an item enters the trash;
-BIN_RISE = 100          # 2 raised by BIN_RISE each iteration it stays there
+BIN_RISE = 100          # the partial search's item weights: the sizes, raised by BIN_RISE as an item enters the trash
 BIN_DIVE_TRY = 3        # the dive: patterns tried in turn at a step, the LP's most used first
 BIN_CG = 20000          # the most pricing rounds of the LP's column generation and dive
 BIN_LP_CPU = 0.5        # with cpu_limit: the root LP ends by this share of it, and its dive unless the root was solved
@@ -228,7 +216,6 @@ BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal 
 BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal second, run before the loop
 
 
-CE_TWINS = 1    # 1: vertices with the same closed neighbourhood (critical cliques) are one variable, its size the factor; 0: not
 
 
 def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
@@ -238,7 +225,7 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     It is correlation clustering with weights +-1, solved by run()'s label form (_run_labels, labels above n): each
     variable takes a cluster, an edge couples its ends by -2 and every two variables at the same value pay 1 through one
     factor of 1 each (0.5 sum over values of the count squared, held as a running sum), so the dense non-edges cost
-    nothing to store. With CE_TWINS each critical clique (vertices with the same closed neighbourhood, which an optimal
+    nothing to store. Each critical clique (vertices with the same closed neighbourhood, which an optimal
     clustering keeps together) is first one variable whose factor is its size, the coupling between two -2 times the
     product of their sizes; the classes keep the order of their first vertices. The factor and couplings are
     integral, so moves tie (_Labels.ties): each lane starts from a plateau walk (from singletons, each vertex in index
@@ -269,15 +256,13 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     key = key[np.diff(key, prepend=-1) != 0]
     E = np.stack([key // n, key % n], axis=1)
     G = csr_matrix((np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), shape=(n, n))
-    if CE_TWINS:   # a vertex's class: its closed neighbourhood and its degree, hashed by sums of random 64-bit keys
-        key = np.random.default_rng(0).integers(0, 2**63, n, dtype=np.uint64)
-        deg = np.diff(G.indptr)
-        h = np.add.reduceat(np.r_[key[G.indices], np.uint64(0)], np.minimum(G.indptr[:-1], len(G.indices)))
-        h = np.where(deg > 0, h, np.uint64(0)) + key + deg.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
-        _, first, cls = np.unique(h, return_index=True, return_inverse=True)
-        cls = np.argsort(np.argsort(first))[cls.ravel()]   # classes in the order of their first vertex
-    else:
-        cls = np.arange(n)
+    # a vertex's class: its closed neighbourhood and its degree, hashed by sums of random 64-bit keys
+    key = np.random.default_rng(0).integers(0, 2**63, n, dtype=np.uint64)
+    deg = np.diff(G.indptr)
+    h = np.add.reduceat(np.r_[key[G.indices], np.uint64(0)], np.minimum(G.indptr[:-1], len(G.indices)))
+    h = np.where(deg > 0, h, np.uint64(0)) + key + deg.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+    _, first, cls = np.unique(h, return_index=True, return_inverse=True)
+    cls = np.argsort(np.argsort(first))[cls.ravel()]   # classes in the order of their first vertex
     k = int(cls.max()) + 1
     size = np.bincount(cls, minlength=k).astype(np.float64)
     P = csr_matrix((np.ones(n), (np.arange(n), cls)), shape=(n, k))

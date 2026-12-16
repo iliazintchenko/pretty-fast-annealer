@@ -1,9 +1,7 @@
 """Part of pfa.anneal (packing): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
 BP2_D = 3               # the kick: items taken out and put back at their best of drawn positions
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
-BP2_RULE = 1            # the decode's placement: 1 the lowest corner of a bin's maximal free rectangles, 0 its skyline
-BP2_UNIT = 3e7          # counted work (skyline segments read, items decoded) in the loop's nominal second
-BP2_JOIN = 1            # 1: a lane whose packing takes more bins than the run's best joins the run's count (a move); 0: none
+BP2_UNIT = 3e7          # counted work (free rectangles read, items decoded) in the loop's nominal second
 
 
 def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int = 10_000_000_000, seed: int = 42,
@@ -12,10 +10,10 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     Two-dimensional bin packing: n rectangles widths[i] x heights[i] (positive integers) into the fewest W x H bins,
     no overlap, sides parallel to the bin's; with rotation an item may be turned by 90 degrees.
     Bin packing's partial form on an order: K bins, the items placed in the order each at the lowest, then leftmost,
-    position of the first bin whose skyline holds it (bottom-left), the ones that fit nowhere left out at their weight
-    times their area, a weight rising by one after each kick that leaves its item out. perm.c's insertion kernel carries
+    corner of a free rectangle of the first bin that holds it (the bin's maximal free rectangles), the ones that fit
+    nowhere left out at their weight times their area, a weight rising by one after each kick that leaves its item out. perm.c's insertion kernel carries
     the order (descent at drawn positions, kicks of BP2_D items, fresh walks as lanes); an order that leaves
-    nothing out is a packing, kept, and K drops by one. With BP2_JOIN a lane whose packing takes more bins than the
+    nothing out is a packing, kept, and K drops by one. A lane whose packing takes more bins than the
     run's best takes the run's count (K one below it, its weights reset) and goes on from its own order. The first packing decodes the items by decreasing height in as
     many bins as needed. The run ends at the area bound ceil(sum of areas / (W H)), num_steps of counted work over all
     lanes, or cpu_limit seconds of process CPU. Returns (bins, placement): placement one row per item (bin, x, y,
@@ -40,18 +38,17 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
 
 
 class _Bp2Order(_Order):
-    """binpack2d()'s pricer (run()'s order form): binpack2d.c's walk, an order decoded bottom-left into K bins; the cost
-    K, falling at each order that leaves nothing out. Its second move the join (BP2_JOIN, _bp2_join), no take; the best
+    """binpack2d()'s pricer (run()'s order form): binpack2d.c's walk, an order decoded into K bins; the cost
+    K, falling at each order that leaves nothing out. Its second move the join (_bp2_join), no take; the best
     decoded on lane 0's walk (h0)."""
     pre, unit, take, deadline = "bp2", BP2_UNIT, None, False
 
     def __init__(self, wi, hi, W, H, rot, lb):
         self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, self.h0 = len(wi), wi, hi, W, H, rot, lb, None
-        self.fold = _bp2_join if BP2_JOIN else None
+        self.fold = _bp2_join
 
     def new(self, k, seed, num_steps, cpu_limit):   # lanes after the first from a random order
-        hd = _lib.pfa_bp2_new(self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, seed, BP2_D, BP2_TP, int(k > 0),
-                              BP2_RULE)
+        hd = _lib.pfa_bp2_new(self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, seed, BP2_D, BP2_TP, int(k > 0))
         self.h0 = hd if k == 0 else self.h0
         return hd
 
@@ -480,7 +477,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     One-dimensional bin packing: items of integer sizes 1 .. capacity into the fewest bins of that capacity.
     A walk starts from first fit decreasing. It fixes k bins and minimises the overflow (the sum over bins of the load
     above the capacity) by a tabu search: each iteration makes the best move (ties at random) that takes an item out of an
-    overflowing bin, by BIN_MOVES a shift of one item to another bin, a swap with a smaller item of another bin, or a
+    overflowing bin, by a shift of one item to another bin, a swap with a smaller item of another bin, or a
     swap of a pair for one smaller item, ties broken by the largest gain in the sum of squared fills (best fit), the items
     taken from one overflowing bin drawn at random; a moved item is tabu for BIN_TMIN + U[0, BIN_TRANGE + its bin's
     items) iterations unless the move lowers the overflow below its lowest at k. When no move lowers the overflow, the
@@ -496,7 +493,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     minimised, the trash counting as packed when it splits exactly into two bins (so k is three below the fewest bins
     found). Its tabu search swaps up to two items of a bin for one or two trash items not tabu (the best by the trash's
     weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations; an item weighs
-    its size plus BIN_RISE for each time it entered the trash, BIN_WEIGH), and every
+    its size plus BIN_RISE for each time it entered the trash), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     Before the walks, Gilmore and Gomory's LP by column generation and its dive (_bin_lp; with cpu_limit, within
     BIN_LP_CPU of it; the dive of a root LP solved by then runs on to the end): the dive's packing is the run's
@@ -531,7 +528,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     bound = _bin_bound(wf, C)
     goal = float(bound if target is None else int(target))
 
-    _lib.pfa_bin_weigh(int(BIN_WEIGH), int(BIN_RISE))
+    _lib.pfa_bin_weigh(int(BIN_RISE))
     sz, inv, d = np.unique(wf.astype(np.int64), return_inverse=True, return_counts=True)
     order = np.argsort(-wf, kind="stable")
 
@@ -582,7 +579,7 @@ class _BinAssign(_Assign):
         self.unit = BIN_UNIT   # (BIN_UNIT is defined in a part loaded after this one)
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the tabu search and the fold
-        return _lib.pfa_bin_new(self.n, self.wf, self.C, seed, BIN_TMIN, BIN_TRANGE, BIN_MOVES | (64 if k % 2 else 0),
+        return _lib.pfa_bin_new(self.n, self.wf, self.C, seed, BIN_TMIN, BIN_TRANGE, k % 2,
                                 int(self.goal), BIN_PACK)
 
     def best(self, h):

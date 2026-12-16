@@ -632,32 +632,31 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
 }
 
 // The weighted region move (cover_region.c's Konig region on weights): on an independent set I, a region R of about
-// 2^k vertices (k uniform in [kmin, kmax]) grown by breadth-first search from a root outside I, kept bipartite: with
-// alt, its sides are I and the rest (a vertex outside I enters with all its neighbours in I, when none of its
-// neighbours outside I is in R); else any two-colouring as it grows. The vertices of R with no neighbour in I outside R
-// (with alt, all of R) are re-solved exactly (a maximum weight independent set of the bipartite rest, by a minimum cut;
-// with alt and at most WREG_ENUM vertices outside I, by enumeration) with the rest fixed, never to a lighter set. With
-// the queue, the roots are first the neighbours of vertices a gain changed (random roots when it is empty); with the
-// kick, an empty queue undoes the last kick if the set lost weight since it, then forces a random vertex outside I in
-// (wregion_step), and a queued vertex is a root only when at most one of its neighbours is in I or it outweighs them
-// (the free, one-tight and star roots of HILS's swaps; the others are dropped, their counts kept as I changes).
-// queue 2: the queue opens with every vertex in random order (a first descent before the first kick).
+// 2^k vertices (k uniform in [kmin, kmax]) grown by breadth-first search from a root outside I, kept bipartite, its
+// sides I and the rest (a vertex outside I enters with all its neighbours in I, when none of its neighbours outside I
+// is in R). R is re-solved exactly (a maximum weight independent set of the bipartite rest, by a minimum cut; with at
+// most WREG_ENUM vertices outside I, by enumeration) with the rest fixed, never to a lighter set. The roots come from a
+// queue, the neighbours of vertices a gain changed; an empty queue undoes the last kick if the set lost weight since
+// it, then forces a random vertex outside I in (wregion_step), and a queued vertex is a root only when at most one of
+// its neighbours is in I or it outweighs them (the free, one-tight and star roots of HILS's swaps; the others are
+// dropped, their counts kept as I changes). queue 2: the queue opens with every vertex in random order (a first descent
+// before the first kick).
 // Resumable as the exchange; its state is a cover (the complement of I). A slice or hand-over makes no step whose work
 // would pass the run's end (common.c's cap). A region's solve is charged trav traversals at WREG_TC and n vertices of R
 // at WREG_VC (and, by enumeration, its subsets); it compares that cost with the room left before each traversal (the
-// grow, the free part, its ladj, the flow's arcs and cut), each vertex added and the enumeration, and stops before the
+// grow, R's ladj, the flow's arcs and cut), each vertex added and the enumeration, and stops before the
 // one that would pass the end: refused, charged what it did (which fits), nothing applied. A solve that runs to its end
 // is priced with its apply; refused there, it is charged all it did (which fits) and nothing applied. A kick's undo
 // and force are priced at their most, each root popped. A refused step leaves I as it was and the slice returns.
 typedef struct {
-    int V, *off, *nbr, kmin, kmax, alt;
+    int V, *off, *nbr, kmin, kmax;
     const int64_t *vw;
     char *in, *col, *lside, *lin; int *loc, *mark, stamp, *R, *q, *loff, *ladj; int64_t *lw;
     int64_t cur, best, tot; int *best_out, stale;   // stale: I is the best and best_out not yet written
     uint64_t rng, work, steps, gains;
-    int *dq, ndq; char *indq;        // with the queue: roots near a gain, not yet visited
-    int kick, kicked, *jv, nj, jcap; char *jold; int64_t before;   // the kick: the journal since it, the weight before it
-    int *nin; int64_t *win;          // with the kick: each vertex's neighbours in I, their count and weight
+    int *dq, ndq; char *indq;        // the queue: roots near a gain, not yet visited
+    int kicked, *jv, nj, jcap; char *jold; int64_t before;   // the kick: the journal since it, the weight before it
+    int *nin; int64_t *win;          // each vertex's neighbours in I, their count and weight
     WFlow F;
     long end; int capped;            // the call's end (cap_open; LONG_MAX outside a slice); refused
 } WReg;
@@ -690,17 +689,15 @@ static void wreg_write(WReg *G) {   // best_out from I, when stale
     G->stale = 0; G->work += (uint64_t)G->V * MEM_SEQ;
 }
 
-static void wreg_in(WReg *G, int y, char v) {   // I's membership of y; with the kick, its neighbours' counts
+static void wreg_in(WReg *G, int y, char v) {   // I's membership of y; its neighbours' counts
     if (G->in[y] == v) return;
     G->in[y] = v;
-    if (!G->nin) return;
     int d = v ? 1 : -1; int64_t w = v ? G->vw[y] : -G->vw[y];
     for (int j = G->off[y]; j < G->off[y + 1]; j++) { int z = G->nbr[j]; G->nin[z] += d; G->win[z] += w; }
     G->work += (uint64_t)(G->off[y + 1] - G->off[y]) * MEM_LINE;
 }
 
 static void wreg_count(WReg *G) {   // the counts from I
-    if (!G->nin) return;
     memset(G->nin, 0, G->V * sizeof(int)); memset(G->win, 0, G->V * sizeof(int64_t));
     for (int v = 0; v < G->V; v++)
         if (G->in[v]) for (int j = G->off[v]; j < G->off[v + 1]; j++) { G->nin[G->nbr[j]]++; G->win[G->nbr[j]] += G->vw[v]; }
@@ -710,11 +707,11 @@ static void wreg_count(WReg *G) {   // the counts from I
 static void wreg_push(WReg *G, int v) { if (!G->indq[v]) { G->indq[v] = 1; G->dq[G->ndq++] = v; } }
 
 void *pfa_wregion_open(int V, int E, const int *eu, const int *ev, const int64_t *vw, const int *cover, uint64_t seed, int kmin, int kmax,
-                       int alt, int queue, int kick) {
+                       int queue) {
     WReg *G = calloc(1, sizeof *G);
-    G->alt = alt; G->kick = kick; G->end = LONG_MAX;
-    if (queue) { G->dq = malloc((V + 1) * sizeof(int)); G->indq = calloc(V + 1, 1); }
-    if (queue && kick) { G->nin = malloc((V + 1) * sizeof(int)); G->win = malloc((V + 1) * sizeof(int64_t)); }
+    G->end = LONG_MAX;
+    G->dq = malloc((V + 1) * sizeof(int)); G->indq = calloc(V + 1, 1);
+    G->nin = malloc((V + 1) * sizeof(int)); G->win = malloc((V + 1) * sizeof(int64_t));
     G->V = V; G->vw = vw; G->kmin = kmin; G->kmax = kmax; G->rng = (seed << 1) | 1;
     G->off = calloc(V + 1, sizeof(int)); G->nbr = malloc((2L * E + 1) * sizeof(int));
     for (int e = 0; e < E; e++) { G->off[eu[e] + 1]++; G->off[ev[e] + 1]++; }
@@ -754,10 +751,10 @@ static void wregion_solve(WReg *G);
 static void wreg_set(WReg *G, int y, char v, int gain) {
     if (G->kicked) wreg_note(G, y);
     wreg_in(G, y, v);
-    if (G->dq && gain) for (int j = G->off[y]; j < G->off[y + 1]; j++) wreg_push(G, G->nbr[j]);
+    if (gain) for (int j = G->off[y]; j < G->off[y + 1]; j++) wreg_push(G, G->nbr[j]);
 }
 
-// A region of the alt form with o <= WREG_ENUM vertices outside I (R's first n vertices; each entered with all its
+// A region with o <= WREG_ENUM vertices outside I (R's first n vertices; each entered with all its
 // neighbours in I, and none is adjacent to another): its heaviest set by enumeration. A subset S of them takes the place
 // of its neighbours in I; each vertex of I in R gets the mask of its neighbours among them, cw[mask] its weight summed,
 // and the subset sums of cw give, for each S, the weight of I in R that no vertex of S touches. Kept on a gain only.
@@ -783,7 +780,7 @@ static void wregion_enum(WReg *G, int n, uint64_t trav, uint64_t lim) {
         if (g > bg) { bg = g; bs = m; }
     }
     uint64_t flip = 0;   // the apply's recounts (wreg_in)
-    if (bs && G->nin) {
+    if (bs) {
         for (int t = 0; t < n; t++) { int x = G->R[t]; if (G->in[x] && (G->loc[x] & bs)) flip += wreg_deg(G, x) * MEM_LINE; }
         for (int i = 0; i < o; i++) if (bs >> i & 1) flip += wreg_deg(G, G->q[i]) * MEM_LINE;
     }
@@ -797,16 +794,16 @@ static void wregion_enum(WReg *G, int n, uint64_t trav, uint64_t lim) {
     G->work += cost;
 }
 
-// One step: a region solve; with the kick, when the queue is empty, instead: the last kick undone (from the journal)
-// if the set is lighter than before it, then a random vertex outside I forced in, its neighbours in I out, and their
-// neighbours and its own queued.
+// One step: a region solve; when the queue is empty, instead: the last kick undone (from the journal) if the set is
+// lighter than before it, then a random vertex outside I forced in, its neighbours in I out, and their neighbours and
+// its own queued.
 static void wregion_step(WReg *G) {
-    if (!G->kick || !G->dq || G->ndq > 0) { wregion_solve(G); return; }
+    if (G->ndq > 0) { wregion_solve(G); return; }
     if (!wreg_fits(G, G->stale ? (uint64_t)G->V * MEM_SEQ : 0)) return;
     wreg_write(G);
     if (G->kicked && G->cur < G->before) {
         uint64_t undo = (uint64_t)G->nj * 2 * MEM_LINE;
-        if (G->nin) for (int t = 0; t < G->nj; t++) undo += wreg_deg(G, G->jv[t]) * MEM_LINE;
+        for (int t = 0; t < G->nj; t++) undo += wreg_deg(G, G->jv[t]) * MEM_LINE;
         if (!wreg_fits(G, undo)) return;
         for (int t = G->nj - 1; t >= 0; t--) wreg_in(G, G->jv[t], G->jold[t]);
         G->cur = G->before; G->work += (uint64_t)G->nj * 2 * MEM_LINE;
@@ -830,72 +827,54 @@ static void wregion_step(WReg *G) {
     G->work += (uint64_t)(G->off[r + 1] - G->off[r]) * (MEM_SEQ + 2 * MEM_LINE);
 }
 
-// One region solve: the root the queue's next vertex outside I (with the kick, one of the roots above; none ends the
-// step), else a random one (the first of WREG_DRAWS draws outside I, else the last drawn).
+// One region solve: the root the queue's next vertex outside I among the roots above; none ends the step.
 static void wregion_solve(WReg *G) {
     int k = G->kmin + rng_below(&G->rng, G->kmax - G->kmin + 1), cap = 1 << k, r = -1;
-    while (G->dq && G->ndq > 0 && r < 0) {
+    while (G->ndq > 0 && r < 0) {
         if (!wreg_fits(G, MEM_LINE)) return;
         int v = G->dq[--G->ndq]; G->indq[v] = 0; G->work += MEM_LINE;
-        if (!G->in[v] && (!G->nin || G->nin[v] <= 1 || G->win[v] < G->vw[v])) r = v;
+        if (!G->in[v] && (G->nin[v] <= 1 || G->win[v] < G->vw[v])) r = v;
     }
-    if (r < 0 && G->nin) return;
-    if (r < 0) for (int t = 0; t < WREG_DRAWS; t++) { r = rng_below(&G->rng, G->V); if (!G->in[r]) break; }
+    if (r < 0) return;
     int s = ++G->stamp, n = 0, qh = 0;
     uint64_t trav = 0;
     const uint64_t lim = wreg_room(G);   // the solve's room; its cost stays within it (WREG_TRAV, WREG_VERT)
     uint64_t tmax = lim / WREG_TC;
     #define WREG_ADD(y, c) do { WREG_VERT(); G->mark[y] = s; G->col[y] = (char)(c); G->R[n++] = (y); } while (0)
-    if (G->alt) {   // the sides are I and the rest: a vertex outside I enters with all its neighbours in I, if none of
-        WREG_ADD(r, G->in[r]);   // its neighbours outside I is in R
-        if (!G->in[r]) for (int j = G->off[r]; j < G->off[r + 1]; j++) { int z = G->nbr[j]; if (G->in[z] && G->mark[z] != s) WREG_ADD(z, 1); }
-        while (qh < n && n < cap) {
-            int x = G->R[qh++];
-            for (int i = G->off[x]; i < G->off[x + 1] && n < cap; i++) {
-                WREG_TRAV();
-                int y = G->nbr[i], ok = 1;
-                if (G->mark[y] == s) continue;
-                if (G->in[y]) { WREG_ADD(y, 1); continue; }
-                for (int j = G->off[y]; j < G->off[y + 1] && ok; j++) { WREG_TRAV(); int z = G->nbr[j]; ok = G->mark[z] != s || G->in[z]; }
-                if (!ok) continue;
-                WREG_ADD(y, 0);
-                for (int j = G->off[y]; j < G->off[y + 1]; j++) { int z = G->nbr[j]; if (G->in[z] && G->mark[z] != s) WREG_ADD(z, 1); }
-            }
-        }
-    }
-    #undef WREG_ADD
-    if (G->alt) {
-        int o = 0;
-        for (int t = 0; t < n; t++) o += !G->in[G->R[t]];
-        if (o <= WREG_ENUM) { wregion_enum(G, n, trav, lim); return; }
-    }
-    if (!G->alt) { WREG_VERT(); G->mark[r] = s; G->col[r] = 0; G->loc[r] = n; G->R[n++] = r; }
-    while (!G->alt && qh < n && n < cap) {   // grow: R doubles as the queue
+    // the sides are I and the rest: a vertex outside I enters with all its neighbours in I, if none of its neighbours
+    // outside I is in R
+    WREG_ADD(r, G->in[r]);
+    if (!G->in[r]) for (int j = G->off[r]; j < G->off[r + 1]; j++) { int z = G->nbr[j]; if (G->in[z] && G->mark[z] != s) WREG_ADD(z, 1); }
+    while (qh < n && n < cap) {
         int x = G->R[qh++];
         for (int i = G->off[x]; i < G->off[x + 1] && n < cap; i++) {
             WREG_TRAV();
             int y = G->nbr[i], ok = 1;
             if (G->mark[y] == s) continue;
-            char c = (char)(1 - G->col[x]);
-            for (int j = G->off[y]; j < G->off[y + 1] && ok; j++) { WREG_TRAV(); int z = G->nbr[j]; ok = G->mark[z] != s || G->col[z] != c; }
+            if (G->in[y]) { WREG_ADD(y, 1); continue; }
+            for (int j = G->off[y]; j < G->off[y + 1] && ok; j++) { WREG_TRAV(); int z = G->nbr[j]; ok = G->mark[z] != s || G->in[z]; }
             if (!ok) continue;
-            WREG_VERT(); G->mark[y] = s; G->col[y] = c; G->loc[y] = n; G->R[n++] = y;
+            WREG_ADD(y, 0);
+            for (int j = G->off[y]; j < G->off[y + 1]; j++) { int z = G->nbr[j]; if (G->in[z] && G->mark[z] != s) WREG_ADD(z, 1); }
         }
     }
-    // the free part: no neighbour in I outside R; local numbering, left = colour 0
+    #undef WREG_ADD
+    int o = 0;
+    for (int t = 0; t < n; t++) o += !G->in[G->R[t]];
+    if (o <= WREG_ENUM) { wregion_enum(G, n, trav, lim); return; }
+    // local numbering, left = colour 0 (outside I)
     int m = 0; int64_t old = 0, ne = 0;
     for (int t = 0; t < n; t++) {
-        int y = G->R[t], ok = 1;
+        int y = G->R[t];
         if (G->in[y]) old += G->vw[y];
-        else if (!G->alt) for (int j = G->off[y]; j < G->off[y + 1] && ok; j++) { WREG_TRAV(); int z = G->nbr[j]; ok = !(G->in[z] && G->mark[z] != s); }
-        G->loc[y] = ok ? m : -1;
-        if (ok) { G->q[m] = y; G->lside[m] = G->col[y] ? 2 : 1; G->lw[m] = G->vw[y]; m++; ne += G->off[y + 1] - G->off[y]; }
+        G->loc[y] = m;
+        G->q[m] = y; G->lside[m] = G->col[y] ? 2 : 1; G->lw[m] = G->vw[y]; m++; ne += G->off[y + 1] - G->off[y];
     }
     G->ladj = realloc(G->ladj, (ne + 1) * sizeof(int));
     int p = 0;
     for (int i = 0; i < m; i++) {
         int y = G->q[i]; G->loff[i] = p;
-        if (G->lside[i] == 1) for (int j = G->off[y]; j < G->off[y + 1]; j++) { WREG_TRAV(); int z = G->nbr[j]; if (G->mark[z] == s && G->loc[z] >= 0) G->ladj[p++] = G->loc[z]; }
+        if (G->lside[i] == 1) for (int j = G->off[y]; j < G->off[y + 1]; j++) { WREG_TRAV(); int z = G->nbr[j]; if (G->mark[z] == s) G->ladj[p++] = G->loc[z]; }
     }
     G->loff[m] = p;
     // the flow: wflow_mwis's arc count M (2 m and twice the left vertices' ladj entries, p: a right vertex has none),
@@ -911,10 +890,10 @@ static void wregion_solve(WReg *G) {
     int64_t nw = 0;
     for (int i = 0; i < m; i++) nw += G->lin[i] ? G->vw[G->q[i]] : 0;
     uint64_t flip = 0;   // the apply's recounts (wreg_in)
-    if (nw >= old && G->nin) for (int i = 0; i < m; i++) if (G->in[G->q[i]] != G->lin[i]) flip += wreg_deg(G, G->q[i]) * MEM_LINE;
+    if (nw >= old) for (int i = 0; i < m; i++) if (G->in[G->q[i]] != G->lin[i]) flip += wreg_deg(G, G->q[i]) * MEM_LINE;
     if (!wreg_fits(G, cost + flip)) { G->work += cost; return; }
-    if (nw >= old) {   // never lighter: R's set replaced by the free part's
-        for (int i = 0; i < m; i++)   // R outside the free part holds no vertex of I
+    if (nw >= old) {   // never lighter: R's set replaced by the cut's
+        for (int i = 0; i < m; i++)
             if (G->in[G->q[i]] != G->lin[i]) wreg_set(G, G->q[i], G->lin[i], nw > old);
         G->cur += nw - old;
         if (nw > old) G->gains++;
@@ -954,7 +933,7 @@ int pfa_wregion_take(void *h, const int *cover) {
     if (!cap_fits((long)w0, (long)((uint64_t)G->V * MEM_SEQ), end)) return 0;
     for (int v = 0; v < G->V; v++) s += cover[v] ? 0 : G->vw[v];
     G->work += (uint64_t)G->V * MEM_SEQ;
-    const uint64_t recount = G->nin ? (uint64_t)G->V * MEM_SEQ + (uint64_t)G->off[G->V] * MEM_LINE : 0;
+    const uint64_t recount = (uint64_t)G->V * MEM_SEQ + (uint64_t)G->off[G->V] * MEM_LINE;
     if (s <= G->best || !cap_fits((long)G->work, (long)recount, end)) { cap_close((long)(G->work - w0)); return 0; }
     for (int v = 0; v < G->V; v++) { G->in[v] = !cover[v]; G->best_out[v] = cover[v] != 0; }
     wreg_count(G);

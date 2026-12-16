@@ -1,5 +1,4 @@
 """Part of pfa.anneal (graphs): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
-COLOUR_HALF = 1         # 1: the restart's length halved, min(E/16, V^2/64) (colour_loop.c); 0: min(E/8, V^2/32)
 
 
 def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 42,
@@ -10,7 +9,7 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     colouring. Kernel: TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
     Gondran's duet, two parents crossed by Galinier and Hao's partition crossover, two elites, the restart's length read
     from the children's descents; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
-    with its smallest colour class emptied, its vertices put where they conflict least, and searched (COLOUR_ELIM).
+    with its smallest colour class emptied, its vertices put where they conflict least, and searched.
     Two duets race: one crosses by the largest classes, the other by random classes (Moalic and Gondran's random-class
     form). The first runs to its stall, then the second, which leaves the race if, after patience generations, its best
     is not a tenth below the first's at as many generations; then each run to a stall goes to the duet in the race with
@@ -34,7 +33,6 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     order = np.argsort(np.concatenate((e[:, 0], e[:, 1])), kind="stable")
     nbr = np.concatenate((e[:, 1], e[:, 0]))[order]
     off, nbr, k = off.astype(np.int32), nbr.astype(np.int32), int(k)
-    _lib.pfa_colour_half(COLOUR_HALF); _lib.pfa_colour_elim(COLOUR_ELIM)
     rng, count, duets = np.random.default_rng(seed), np.zeros(3), []
     for crossover in (0, 1):
         d = dict(best=np.empty(V, dtype=np.int32), pool=np.empty(4 * V, dtype=np.int32), fit=np.empty(4, dtype=np.int64),
@@ -69,7 +67,7 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
         # the fresh start's searches (the eliminated elite's, the kick's) take at most L iterations each: made only if
         # they fit in what is left
         if books["why"] != 3 or d["c"] <= 0 or spent >= num_steps or _end(cpu_limit, t0)() or \
-                not _fits((1 + (COLOUR_ELIM > 0 and k > 1)) * int(d["state"][3]), num_steps - spent):
+                not _fits((1 + (k > 1)) * int(d["state"][3]), num_steps - spent):
             w = min(duets, key=lambda d: d["c"])
             return int(w["c"]), w["best"]
         before = count[0]
@@ -78,7 +76,6 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
 
 
 COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
-COVER_PRESOLVE = 1      # 1: cover() first reduces the graph exactly (pfa_mis_reduce) and searches only the kernel; 0: no presolve
 COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
 COVER_POOL = 8          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: one run
 COVER_POOL_MIN = 2000   # the lower gate: the tree only on a graph searched of at least this many vertices
@@ -101,14 +98,11 @@ def _cover_tree_step(V, E):
 
 def _wcover(V, eu, ev, weights, num_steps, seed, target, books, until=0.0):
     """cover() with vertex weights: the weighted presolve (pfa_wmis_reduce: neighbourhood removal, folds of degree 1 and 2,
-    simplicial vertices with weight transfer, and domination) when COVER_PRESOLVE, then _search on the kernel with its
-    weights. until > 0: the process CPU at which the search ends. Returns (weight, cover)."""
+    simplicial vertices with weight transfer, and domination), then _search on the kernel with its weights. until > 0:
+    the process CPU at which the search ends. Returns (weight, cover)."""
     vw = np.ascontiguousarray(weights, dtype=np.int64)
     if vw.shape != (V,) or (vw <= 0).any():
         raise ValueError("weights must give one positive int per vertex")
-    if not COVER_PRESOLVE:
-        _, x = _search(V, len(eu), num_steps, True, until)(V, eu, ev, num_steps, seed, int(target), books, vw=vw)
-        return int(vw[x != 0].sum()), x
     counts = np.zeros(9, dtype=np.int64)
     run = _lib.pfa_wmis_reduce(V, len(eu), eu, ev, vw, counts)
     try:
@@ -162,8 +156,8 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
           cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
-    than the largest index); the smallest set of vertices touching every edge is sought. With COVER_PRESOLVE the graph
-    is first reduced exactly (pfa_mis_reduce: degrees 0, 1 and 2 with folding, domination and the unconfined rule, to a
+    than the largest index); the smallest set of vertices touching every edge is sought. The graph is first reduced
+    exactly (pfa_mis_reduce: degrees 0, 1 and 2 with folding, domination and the unconfined rule, to a
     fixed point); the kernel is searched and its cover lifted back. A kernel with no edges is
     solved by the reductions alone.
     Three moves share the budget under one loop, from the greedy cover, each taking the others' better cover: the
@@ -182,7 +176,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     early.
     books, a dict when given, gets the loop's books (as
     _drive's), "region" (cover_region.c's 128 statistics), "pool" when the tree runs, "probe" where cpu_limit weighs it
-    (_cover_pool) and, on the reduced path, "presolve": (kernel vertices, kernel edges, cover size settled outside the
+    (_cover_pool) and "presolve": (kernel vertices, kernel edges, cover size settled outside the
     kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
     vertex.
     weights, when given (one positive int per vertex): the lightest cover is sought (its complement a maximum weight
@@ -201,31 +195,27 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     if weights is not None:
         return _wcover(V, eu, ev, weights, num_steps, seed, target, books, until)
-    if COVER_PRESOLVE:
-        counts = np.zeros(11, dtype=np.int64)
-        run = _lib.pfa_mis_reduce(V, len(eu), eu, ev, counts)
-        try:
-            k, ke = int(counts[0]), int(counts[1])
-            ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
-            _lib.pfa_mis_kernel(run, ku, kv)
-            settled = V - int(counts[2]) - int(counts[3]) - k   # the cover: these and the kernel's cover
-            if books is not None:
-                books["presolve"] = (k, ke, settled)
-            if ke > 0:
-                _, kx = _search(k, ke, num_steps, until=until)(k, ku, kv, num_steps, seed,
-                                                                    max(int(target) - settled, 0) if target > 0 else 0, books)
-            x = np.empty(V, dtype=np.int32)
-            _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
-            return int(x.sum()), x
-        finally:
-            _lib.pfa_mis_close(run)
-    return _search(V, len(eu), num_steps, until=until)(V, eu, ev, num_steps, seed, target, books)
+    counts = np.zeros(11, dtype=np.int64)
+    run = _lib.pfa_mis_reduce(V, len(eu), eu, ev, counts)
+    try:
+        k, ke = int(counts[0]), int(counts[1])
+        ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
+        _lib.pfa_mis_kernel(run, ku, kv)
+        settled = V - int(counts[2]) - int(counts[3]) - k   # the cover: these and the kernel's cover
+        if books is not None:
+            books["presolve"] = (k, ke, settled)
+        if ke > 0:
+            _, kx = _search(k, ke, num_steps, until=until)(k, ku, kv, num_steps, seed,
+                                                           max(int(target) - settled, 0) if target > 0 else 0, books)
+        x = np.empty(V, dtype=np.int32)
+        _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
+        return int(x.sum()), x
+    finally:
+        _lib.pfa_mis_close(run)
 
 
 CLIQUE_WORK = 64        # the reductions' greedy growth: this many adjacency entries read per adjacency entry
 CLIQUE_DENSE = 16_000_000   # a kernel whose complement has at most this many edges is searched with the complement's covers
-CLIQUE_WALK = 2         # 2: the walk beside the complement's cover moves in one loop on kernels within CLIQUE_DENSE, the
-                        # walk alone above; 1: the walk alone on every kernel; 0: cover() alone within CLIQUE_DENSE
 
 
 def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int = 10_000_000, seed: int = 42,
@@ -272,7 +262,7 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
     pu, pv = pos[e[:, 0]], pos[e[:, 1]]
     inner = (pu >= 0) & (pv >= 0)
     pu, pv, wk = pu[inner], pv[inner], w[K]
-    if CLIQUE_WALK == 1 or k * (k - 1) // 2 - len(pu) > CLIQUE_DENSE:
+    if k * (k - 1) // 2 - len(pu) > CLIQUE_DENSE:
         koff, kadj = _clique_csr(k, pu, pv)
         c = _clique_walk(k, koff, kadj, wk, num_steps, int(g.integers(1, 2**63)), books, until)
         indep = c == 0
@@ -285,7 +275,7 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
         del A
         if len(cu) == 0:   # the kernel is a clique
             indep = np.ones(k, dtype=bool)
-        elif CLIQUE_WALK == 2:   # the walk beside the complement's cover moves, in one loop
+        else:   # the walk beside the complement's cover moves, in one loop
             cu, cv = cu.astype(np.int32), cv.astype(np.int32)
             koff, kadj = _clique_csr(k, pu, pv)
             run = _lib.pfa_cwalk_open(k, koff, kadj, wk, int(g.integers(1, 2**63)))
@@ -294,11 +284,6 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
                               extra=[_cwalk_move(run)], until=until)
             finally:
                 _lib.pfa_cwalk_close(run)
-            indep = np.asarray(c) == 0
-        else:
-            _, c = cover(np.stack([cu, cv], 1), num_steps=num_steps, seed=seed, vertices=k,
-                         weights=None if weights is None else wk, books=books,
-                         cpu_limit=max(1e-9, until - time.process_time()) if until else 0.0)
             indep = np.asarray(c) == 0
     if int(wk[indep].sum()) > L:
         x[:] = 0
@@ -644,12 +629,8 @@ def _cwalk_move(run):
     return _Move(step, take=taken, cut=True)
 
 
-WCOVER_ALT = 1      # the weighted region's sides: 1, I and the rest (a vertex outside I enters with its neighbours in I);
-                    # 0, any two-colouring grown by breadth-first search
 WCOVER_RKMIN, WCOVER_RKMAX = 1, 4   # the weighted region's scales 2^k, k uniform in [RKMIN, RKMAX]
-WCOVER_KICK = 1     # 1: with the queue, when it empties, the last kick undone if it lost weight and a vertex outside I forced in
 WCOVER_LEAD = 16    # the weighted exchange runs first, for 1 / LEAD of a run's budget; the region move the rest
-WCOVER_QUEUE = 1    # 1: the weighted region's roots first from the neighbours of vertices a gain changed; 0: random roots
 COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S taken, the bipartite rest solved exactly, kept
                              # when larger) only when the odd cycle transversal X holds at most this share of the searched graph
 
@@ -807,9 +788,8 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     finally:
         _lib.pfa_wcover_close(run)
     rbest = np.empty(V, dtype=np.int32)
-    queue = int(WCOVER_QUEUE) * (2 if start is None and not extra else 1)
     region = _lib.pfa_wregion_open(V, E, eu, ev, vw, best, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
-                                   int(WCOVER_ALT), queue, int(WCOVER_KICK))
+                                   2 if start is None and not extra else 1)
 
     def step(size, x, rng, left):
         w0 = _lib.pfa_wregion_counted(region)
@@ -1135,8 +1115,6 @@ STEINER_UNIT = 1e8             # the loop's nominal second in counted work (abou
 STEINER_SIGMA = 0.5            # the kick's noise: each weight times 1 + U(0, s), s uniform in [0, STEINER_SIGMA] per kick
 STEINER_LOCAL = 0.75           # the share of local kicks (1 to 3 key paths replaced by the shortest path avoiding them, then a descent
                                # reading only candidates near the changes: don't-look bits); the rest are the noise kick
-STEINER_MOVES = 7              # the moves on: 1 key-path exchange, 2 key-vertex elimination, 4 Steiner-node insertion
-STEINER_FOLD = 1               # k > 0: lane k is the fold (two members of an elite of the walks' bests, joined, descended); 0: none
 STEINER_ELITE = 8              # the fold's elite: distinct vertex sets, the lowest kept
 STEINER_PROBE = 64             # the presolve's long-edge test: vertices settled per edge (0: no test)
 STEINER_ROUNDS = 4             # the presolve's rounds of degree tests and the long-edge test
@@ -1181,7 +1159,7 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     the tours' don't-look bits), else a descent under weights with noise and again under the true weights. Its first
     state is Mehlhorn's distance-network tree. On a large tree (a rebuild above about a millisecond of work) a key-path
     exchange updates the tree in place, the spanning tree rebuilt once a pass, and key-vertex elimination joins the
-    parts smallest first, each from the smallest joined set (not the whole part above). The fold (lane STEINER_FOLD)
+    parts smallest first, each from the smallest joined set (not the whole part above). The fold (lane 1)
     joins two members of an elite of the walks' bests: the union of their vertex sets, its tree, the descent.
     It runs under the one loop in lanes: a fresh walk (own seed, noise on its first state) opens when the newest has
     gone as long without a fall as it took to reach its last one, while the table has room.
@@ -1315,7 +1293,7 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
 
     def handle(k):
         h = new(int(seed) + (int(k) << 32))
-        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES),
+        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)),
                               int(round(1000 * STEINER_REGION)), int(STEINER_BALL), float(STEINER_RWORK),
                               int(build) * (k == 0))
         hs.append(h); owns.append(np.inf)
@@ -1369,9 +1347,9 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
         return [_Move(go, cut=True, own=lambda: owns[i])]
 
     def lane(k):
-        if STEINER_FOLD and k == STEINER_FOLD:
+        if k == 1:
             return fold(k)
-        return walk(k - int(bool(STEINER_FOLD) and k > STEINER_FOLD))
+        return walk(k - int(k > 1))
 
     info = {}
     try:
@@ -1423,7 +1401,7 @@ def _pcstp_union(new, nn, ru, rv, rw, rpz, seed, num_steps, cpu_limit, target, t
             if over():
                 break
             h = new(int(seed) + (j << 32)); j += 1
-            _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES), int(round(1000 * STEINER_REGION)),
+            _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(round(1000 * STEINER_REGION)),
                                   int(STEINER_BALL), float(STEINER_RWORK), 0)
             _lib.pfa_steiner_slice(h, max(1, min(walk, num_steps - spent)), int(j > 1), stop)
             spent += int(_lib.pfa_steiner_work(h))
@@ -1576,7 +1554,7 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
             break
         # a walk's best bounds the tree; the dual ascent rooted at a fixed vertex takes out what no tree below it uses
         h = new(int(seed) + ((r + 1) << 41))
-        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(STEINER_MOVES), int(round(1000 * STEINER_REGION)),
+        _lib.pfa_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(round(1000 * STEINER_REGION)),
                               int(STEINER_BALL), float(STEINER_RWORK), 0)
         ub = _lib.pfa_steiner_slice(h, max(1, int(STEINER_DA_PROBE * min(STEINER_UNIT, num_steps))), 0,
                                     t0 + cpu_limit if cpu_limit > 0 else 0.0)

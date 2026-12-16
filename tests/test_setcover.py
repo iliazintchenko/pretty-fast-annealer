@@ -294,7 +294,6 @@ class Spy:
 
 
 # the shipped defaults
-assert anneal.SETCOVER_PRESOLVE == 1
 assert anneal.SETCOVER_SWAP_RHO == 2.0 and anneal.SETCOVER_SWAP_FLOOR == 2 and anneal.SETCOVER_LOOPLESS_RHO == 4.0
 assert tuple(anneal.SETCOVER_SPLIT) == (1, 4) and tuple(anneal.SETCOVER_RATE) == (130, 10)
 assert nl_of(10) == 2 and hx_of(10) == 104 and nl_of(2_000_000) == 500_000 and hx_of(2_000_000) == 19_500_000, "the default shares"
@@ -380,7 +379,7 @@ def basics():
         refused += 1
     assert refused >= 3, f"composition: only {refused} cases refused by the gate"
 
-    # SETCOVER_PRESOLVE = 0: setcover() equals maxsat()'s call on the same clauses, read as given (_LP_F_ASIS)
+    # setcover() equals maxsat()'s call on the presolved kernel's clauses, read as given (_LP_F_ASIS), lifted
     def maxsat_asis(hard, soft, weights, num_steps, seed, n):
         off, lits, w, _ = anneal._clauses(hard + soft, [0] * len(hard) + weights)
         best, st, sw = np.zeros(n, dtype=np.uint8), np.zeros(20), np.ascontiguousarray(w[len(hard):], dtype=np.int64)
@@ -391,12 +390,16 @@ def basics():
         return int(cost), best
     for t, (m, n, d, wmax) in enumerate([(200, 300, 0.02, 1), (200, 300, 0.02, 9)]):
         rows, A, c = dense(g, m, n, d, wmax)
-        with pinned(SETCOVER_PRESOLVE=0, SETCOVER_WSWAP=0):
+        with pinned(SETCOVER_WSWAP=0):
             got = pfa.setcover(rows, c, num_steps=20_000_000, seed=3 + t, columns=n)
-        hard = [[j + 1 for j in sorted(set(r))] for r in rows]
-        soft = [[-(j + 1)] for j in range(n)]
-        want = maxsat_asis(hard, soft, c.tolist(), 20_000_000, 3 + t, n)
-        assert got[0] == want[0] and np.array_equal(np.asarray(got[1]), np.asarray(want[1][:n]).astype(np.int32)), f"presolve off case {t}"
+        K = kernel(rows, n, c)
+        km, kn, kri, kcj, cols = K[:5]
+        assert km > 0, f"kernel clauses case {t}: an empty kernel"
+        hard = [[int(j) + 1 for j in sorted(set(kcj[kri == r].tolist()))] for r in range(km)]
+        soft = [[-(j + 1)] for j in range(kn)]
+        want = maxsat_asis(hard, soft, c[cols].tolist(), 20_000_000, 3 + t, kn)
+        x = lift(K, np.asarray(want[1][:kn]).astype(bool))
+        assert same(got, int(c[x].sum()), x), f"kernel clauses case {t}"
 
     # unequal costs: the weighted exchange follows the loop from its cover, never above the loop's share alone; cpu_limit kept
     ran = 0

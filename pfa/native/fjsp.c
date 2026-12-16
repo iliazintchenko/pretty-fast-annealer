@@ -243,14 +243,14 @@ static void fj_tabu_set(FjTabu *T, uint64_t a, long e, long now) {   // attribut
 }
 
 typedef struct {
-    Fj *F; FjTabu *tab; int L, reassign;
+    Fj *F; FjTabu *tab; int L;
     int *path, *work, *best; FjMove *moves; ShopRun *runs;
     int bestc; long since, it, cutoff, *itg; uint64_t rng;
 } FjSearch;
 
-static FjSearch *fj_search_new(Fj *F, FjTabu *tab, long *itg, long cutoff, uint64_t seed, int *best_state, int reassign) {
+static FjSearch *fj_search_new(Fj *F, FjTabu *tab, long *itg, long cutoff, uint64_t seed, int *best_state) {
     FjSearch *X = calloc(1, sizeof(FjSearch));
-    X->F = F; X->tab = tab; X->itg = itg; X->cutoff = cutoff; X->rng = shop_seed(seed); X->reassign = reassign;
+    X->F = F; X->tab = tab; X->itg = itg; X->cutoff = cutoff; X->rng = shop_seed(seed);
     X->L = 10 + F->n / F->m;
     X->path = malloc(sizeof(int) * F->N); X->work = malloc(sizeof(int) * 3 * F->N);
     X->moves = malloc(sizeof(FjMove) * (size_t)(4 + F->m) * F->N); X->runs = malloc(sizeof(ShopRun) * 5 * (F->N + 2));
@@ -267,7 +267,7 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
     for (; X->since < X->cutoff; X->it++) {
         if (*F->work >= until) return 0;
         int plen = fj_critical(F, X->path);
-        int nm = fj_moves(F, X->path, plen, X->moves, X->work, X->runs, X->reassign);
+        int nm = fj_moves(F, X->path, plen, X->moves, X->work, X->runs, 1);
         if (nm == 0) return 1;   // no move: every critical operation alone on its block with one machine
         const long now = *X->itg;
         for (;;) {
@@ -424,7 +424,7 @@ static int fj_pool_offer(const Fj *F, int P, int *pool, int *pcost, const int *t
 
 // The restart machine, shop_loop.c's ShopRelink over states of 2N ints, with the same phases and counts.
 typedef struct {
-    int P, S2; long cutoff, itg, st[4]; int reassign;
+    int P, S2; long cutoff, itg, st[4];
     int *pool, *pcost; FjTabu *tab;
     int *t, *best, *work, *A, *B, *machB, *posB;
     uint64_t rng, clock;
@@ -432,12 +432,12 @@ typedef struct {
     long d, alpha, beta, walked, s2, si; int bestc;
 } FjRelink;
 
-FjRelink *pfa_fjsp_relink_new(int n, int m, const int *jfirst, const int *pd, long cutoff, int P, int *pool, int *pcost, int reassign) {
+FjRelink *pfa_fjsp_relink_new(int n, int m, const int *jfirst, const int *pd, long cutoff, int P, int *pool, int *pcost) {
     FjRelink *R = calloc(1, sizeof(FjRelink));
     R->F = fj_new(n, m, jfirst, pd); R->W = fj_new(n, m, jfirst, pd);
     R->F->work = &R->clock; R->W->work = &R->clock;
     const int N = R->F->N;
-    R->P = P; R->S2 = 2 * N; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost; R->reassign = reassign;
+    R->P = P; R->S2 = 2 * N; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost;
     R->tab = fj_tabu_new();
     R->t = malloc(sizeof(int) * 2 * N); R->best = malloc(sizeof(int) * 2 * N); R->work = malloc(sizeof(int) * 3 * N);
     R->A = malloc(sizeof(int) * 2 * N); R->B = malloc(sizeof(int) * 2 * N); R->machB = malloc(sizeof(int) * N); R->posB = malloc(sizeof(int) * N);
@@ -457,7 +457,7 @@ void pfa_fjsp_relink_free(FjRelink *R) {
 static void fj_search_from(FjRelink *R, long cutoff) {   // a search from R->t
     fj_load(R->F, R->t);
     if (!fj_eval(R->F)) abort();   // a restart's state is acyclic by construction
-    R->X = fj_search_new(R->F, R->tab, &R->itg, cutoff, rng_next(&R->rng), R->best, R->reassign);
+    R->X = fj_search_new(R->F, R->tab, &R->itg, cutoff, rng_next(&R->rng), R->best);
 }
 
 long pfa_fjsp_relink_run(FjRelink *R, long restarts, uint64_t until) {

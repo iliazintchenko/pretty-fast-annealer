@@ -17,8 +17,6 @@
 #include "timetabling.c"
 
 #define EX_W 1000000L   // the weight of an unassigned exam
-static int ex_weigh = 0;   // insert-and-eject prices an ejection at the exam's weight, raised while it stays out (1), else 1
-void pfa_ex_weigh(int on) { ex_weigh = on; }
 
 typedef struct {
     Tc c;                                // the walk (c.mix: the Kempe chain's share)
@@ -270,7 +268,7 @@ static void ex_eject(void *h, long iters) {
             int x = S->g_mem[k];
             if (S->ep[x] < 0) { for (int j = S->g_off[g]; j < S->g_off[g + 1]; j++) if (S->ep[S->g_mem[j]] >= 0) ex_lift(S, S->g_mem[j]); break; }
         }
-        if (ex_weigh) for (int i = 0; i < S->c.nun; i++) S->wt[S->c.un[i]]++;   // what stays out weighs more
+        for (int i = 0; i < S->c.nun; i++) S->wt[S->c.un[i]]++;   // what stays out weighs more
     }
 }
 

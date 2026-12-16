@@ -98,7 +98,6 @@
 #define pool_best RS_(pool_best)
 #define pool_dist RS_(pool_dist)
 #define pool_edges RS_(pool_edges)
-#define pool_offer RS_(pool_offer)
 #define pool_offer_div RS_(pool_offer_div)
 #define pool_ox RS_(pool_ox)
 #define route_elim RS_(route_elim)
@@ -209,7 +208,6 @@
 #undef pool_best
 #undef pool_dist
 #undef pool_edges
-#undef pool_offer
 #undef pool_offer_div
 #undef pool_ox
 #undef route_elim

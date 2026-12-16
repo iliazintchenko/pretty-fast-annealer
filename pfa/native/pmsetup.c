@@ -3,10 +3,11 @@
 // i - 1 and i. perm.c's insertion kernel runs on it, so insertion within and between machines is one move: a job's every
 // position is priced in O(1) each from the machine loads (its processing time and the setups it adds and removes). A
 // second neighbourhood exchanges a job of a machine at the bottleneck with a job of another machine.
-// The cost is bottleneck-aware: in the decision form (PMS form 1), as p-center's decision versions and bin packing's
+// The cost is bottleneck-aware: in the decision form, as p-center's decision versions and bin packing's
 // overflow, the target is one below the best makespan found and the cost is the load over the target summed over the
 // machines (times W, which exceeds any sum of loads) plus the sum of loads; a state at zero overflow is a new best and
-// the target drops below it. Form 0 is lexicographic: the makespan times W plus the sum of loads. pfa_pms_*().
+// the target drops below it. A walk's start is read lexicographically: the makespan times W plus the sum of loads.
+// pfa_pms_*().
 // Without setups (s NULL: R||Cmax) a job's place within a machine is immaterial, so it is priced at each
 // machine's first place only. When the swap gains nothing, the jobs of a machine over the target and one other
 // machine are split between the two exactly (a dynamic program over the first one's load), once an ejection chain
@@ -25,7 +26,7 @@
 
 typedef struct {
     Perm P;                  // first: a Perm * is a Pms *
-    int nj, m, form, lex;    // jobs, machines; lex: the cost read lexicographically (a start, or form 0)
+    int nj, m, lex;          // jobs, machines; lex: the cost read lexicographically (a start)
     const int *p, *s, *s0;   // p[i n + j]; s[(i n + a) n + b] after a; s0[i n + b] first on machine i; s NULL: none
     long W, T;               // the overflow's weight; the target
     long *L;                 // m loads
@@ -388,7 +389,7 @@ static void pms_check(Pms *M) {
     if (P->capped || c >= M->bestC) return;
     M->bestC = c; M->improved++;
     memcpy(M->bseq, P->cur, sizeof(int) * P->n);
-    if (M->form == 1 && perm_fits(P, 2L * P->n)) {
+    if (perm_fits(P, 2L * P->n)) {
         M->T = c - 1;
         for (int i = 0; i < M->m; i++) M->w[i] = 1;
         M->wsum = M->m;
@@ -419,15 +420,15 @@ static void pms_weigh(Pms *M) {
 
 // a walk: jobs in a random order (shuffle) or by decreasing least processing time, each at its best position (read
 // lexicographically), then the descent; then the walk's form
-void *pfa_pms_new(int nj, int m, const int *p, const int *s, const int *s0, uint64_t seed, int d, double Tp, int form,
-                  int shuffle, int swap, int pick) {
+void *pfa_pms_new(int nj, int m, const int *p, const int *s, const int *s0, uint64_t seed, int d, double Tp,
+                  int shuffle) {
     Pms *M = calloc(1, sizeof(Pms));
     Perm *P = &M->P;
     int n = nj + m - 1;
     perm_init(P, n, d < nj ? d : nj - 1, seed);
     P->mov = nj;
-    P->pos = pms_pos; P->out = pms_out; P->cost = pms_cost; P->more = swap ? pms_swap : NULL; P->pick = pick ? pms_pick : NULL;
-    M->nj = nj; M->m = m; M->p = p; M->s = s; M->s0 = s0; M->form = form; M->lex = 1;
+    P->pos = pms_pos; P->out = pms_out; P->cost = pms_cost; P->more = pms_swap; P->pick = pms_pick;
+    M->nj = nj; M->m = m; M->p = p; M->s = s; M->s0 = s0; M->lex = 1;
     M->w = malloc(sizeof(long) * m); M->wsum = m;
     for (int i = 0; i < m; i++) M->w[i] = 1;
     M->L = malloc(sizeof(long) * m); M->mach = malloc(sizeof(int) * (n + 1)); M->bseq = malloc(sizeof(int) * n);
@@ -466,23 +467,22 @@ void *pfa_pms_new(int nj, int m, const int *p, const int *s, const int *s0, uint
     for (int i = 0; i < m - 1; i++) P->cur[i] = nj + i;
     long c = pms_cost(P, P->cur, m - 1);
     perm_build(P, P->cur, m - 1, P->ord, nj, &c);
-    if (form == 1 && !s) {   // without setups the descent runs in the decision form from the build on
+    if (!s) {   // without setups the descent runs in the decision form from the build on
         P->move = pms_move; M->jm = malloc(sizeof(int) * nj); M->spos = malloc(sizeof(int) * m);
         M->lex = 0; M->T = pms_span(M, P->cur) - 1; c = pms_cost(P, P->cur, n);
     }
     perm_descend(P, P->cur, &c);
     M->bestC = pms_span(M, P->cur);
     memcpy(M->bseq, P->cur, sizeof(int) * n);
-    if (form == 1) { M->lex = 0; M->T = M->bestC - 1; c = pms_cost(P, P->cur, n); }
+    M->lex = 0; M->T = M->bestC - 1; c = pms_cost(P, P->cur, n);
     P->cc = P->bc = c;
     memcpy(P->best, P->cur, sizeof(int) * n);
     return M;
 }
 
 // a walk without setups (R||Cmax)
-void *pfa_pms_flat(int nj, int m, const int *p, uint64_t seed, int d, double Tp, int form, int shuffle, int swap,
-                   int pick) {
-    return pfa_pms_new(nj, m, p, NULL, NULL, seed, d, Tp, form, shuffle, swap, pick);
+void *pfa_pms_flat(int nj, int m, const int *p, uint64_t seed, int d, double Tp, int shuffle) {
+    return pfa_pms_new(nj, m, p, NULL, NULL, seed, d, Tp, shuffle);
 }
 
 void pfa_pms_free(void *h) {
@@ -516,7 +516,7 @@ long pfa_pms_slice(void *h, long left) {
     while (M->P.work < until && !perm_late(&M->P) && !M->P.capped) {
         perm_slice(&M->P, 1);
         pms_check(M);
-        if (!M->s && M->form == 1) pms_weigh(M);
+        if (!M->s) pms_weigh(M);
     }
     perm_shut(&M->P);
     return M->bestC;

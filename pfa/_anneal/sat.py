@@ -58,9 +58,9 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
 
 
 _LP_F_ASIS = 4   # pfa_maxsat_solve's flag: the clauses as given (a column's cost not read as a relaxed row)
-SETCOVER_PRESOLVE = 1   # exact presolve before the search (mandatory columns, dominated rows, columns dominated by cost, and
-                        # set folding as in setcoveringsolver); 0 hands the whole instance to the search
-SETCOVER_PRESOLVE_SHARE = 0.5   # the presolve's work at most this share of num_steps or SETCOVER_PRESOLVE_LEAST, the larger
+SETCOVER_PRESOLVE_SHARE = 0.5   # the exact presolve before the search (mandatory columns, dominated rows, columns
+                                # dominated by cost, and set folding as in setcoveringsolver): its work at most this
+                                # share of num_steps or SETCOVER_PRESOLVE_LEAST, the larger
 SETCOVER_PRESOLVE_LEAST = 10**8  # (its tests stop there; about a tenth of a second); SHARE 0: no limit
 SETCOVER_PRESOLVE_CPU = 0.25   # with cpu_limit, the presolve's tests also stop at this share of it from the call
 SETCOVER_PAIRS_UNIQUE = [0]   # count of calls whose (row, column) pairs needed sorting (a row's ids not strictly ascending)
@@ -71,7 +71,8 @@ SETCOVER_SWAP_SKIPPED = [0]   # count of gated-on runs whose exchange was skippe
 SETCOVER_SWAP_FLOORED = [0]   # count of runs the gate refused on the floor alone
 SETCOVER_SWAP_LAST = [None]   # the last exchange's 13 stats (setcover_swap.c)
 SETCOVER_WSWAP = 1      # on a kernel of unequal column costs the loop gets SETCOVER_SPLIT and the weighted exchange (decision form
-                        # on cost, gain and loss per cost) the rest from the loop's cover; 0: the loop alone
+                        # on cost, gain and loss per cost) the rest from the loop's cover; 0: the loop alone, the plain path
+                        # tests/test_setcover.py reads to prove the composition against a loop it builds by hand
 SETCOVER_RATE = (130, 10)  # one loop unit is RATE[0] / RATE[1] exchange units (about equal CPU)
 SETCOVER_SPLIT = (1, 4)   # the loop's share of the budget when the exchange runs: num_steps * SPLIT[0] // SPLIT[1]
 SETCOVER_PART = 0.9    # on the no-loop band, dom()'s walk searches a kernel whose largest connected part holds at most this
@@ -179,7 +180,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     Weighted set covering: rows a sequence of rows, each a non-empty sequence of column ids from 0 (columns defaults to
     the largest named plus one); costs one positive int per column, all ones if None. Minimises the total cost of a set
     of columns meeting every row.
-    An exact presolve (SETCOVER_PRESOLVE, not counted in the budget) removes the columns every cover needs, rows another
+    An exact presolve (not counted in the budget) removes the columns every cover needs, rows another
     row implies and columns another covers more cheaply, and folds columns. The kernel is solved
     as weighted partial Max-SAT by maxsat()'s loop (a hard clause per row, a soft clause per column of its cost) and the
     cover lifted back. On a kernel _setcover_gate admits (equal costs, entries per row outside the no-loop band), the
@@ -222,13 +223,11 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         SETCOVER_PAIRS_UNIQUE[0] += 1
     ri, cj = pairs // n, pairs % n
     folds = np.zeros((0, 3), dtype=np.int64)
-    if SETCOVER_PRESOLVE:   # pairs are ascending and unique; folds are undone in the lift
-        work = min(int(num_steps), int(cpu_limit * 1e9)) if cpu_limit > 0 else int(num_steps)
-        cap = max(int(SETCOVER_PRESOLVE_LEAST), int(work * SETCOVER_PRESOLVE_SHARE)) if SETCOVER_PRESOLVE_SHARE else 0
-        km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(m, n, c, ri, cj, cap=cap,
-                                                                  cpu_end=t0 + SETCOVER_PRESOLVE_CPU * cpu_limit if cpu_limit > 0 else 0.0)
-    else:
-        km, kn, kri, kcj, cols, fixed = m, n, ri, cj, np.arange(n), np.zeros(n, dtype=bool)
+    # pairs are ascending and unique; folds are undone in the lift
+    work = min(int(num_steps), int(cpu_limit * 1e9)) if cpu_limit > 0 else int(num_steps)
+    cap = max(int(SETCOVER_PRESOLVE_LEAST), int(work * SETCOVER_PRESOLVE_SHARE)) if SETCOVER_PRESOLVE_SHARE else 0
+    km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(m, n, c, ri, cj, cap=cap,
+                                                              cpu_end=t0 + SETCOVER_PRESOLVE_CPU * cpu_limit if cpu_limit > 0 else 0.0)
     x = fixed.copy()
     if km > 0:
         kc = c[cols]

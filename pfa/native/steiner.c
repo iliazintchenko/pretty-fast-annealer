@@ -71,7 +71,7 @@ typedef struct {
     uint8_t *kp; int root, pbest;
     int region, ball; double rwork;   // the share of region kicks in 1/1000, the ball's vertices, its walk's work per sub-graph edge
     int nbuild, built;                // with prizes, the trees built anew before the first kick; built so far
-    int local, moves, phase;   // the share of local kicks in 1/1000; the moves on (bit 0 key paths, 1 key vertices, 2 insertion);
+    int local, phase;          // the share of local kicks in 1/1000;
                                // phase: 0 a kick (or the first state) next, 1 the descent under noise, 2 under the true weights, 3 after a local kick
     int pkind, ppos, pn, pany; // the descent under way: the move of its pass, the next candidate, their count, a gain in this round
     long steps, kicks, gains[3];
@@ -602,7 +602,6 @@ static int st_descend(StW *W) {
             W->pkind = 0; W->pany = 0;
         }
         if (W->pn < 0) {
-            if (!(W->moves >> W->pkind & 1)) { W->pkind++; continue; }
             if (W->stale) st_rebuild(W);
             W->pn = st_collect(W, W->pkind); W->ppos = 0;
             if (W->pkind == 2 && W->pn && W->nte) st_sort_tree(W);
@@ -1098,7 +1097,7 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
     if (!W->heap || !W->tw || !W->ord || !W->lst || !W->comp) abort();
     W->dirty = calloc(N, 1); W->dq = malloc(sizeof(int) * N); W->onj = calloc(N, 1);
     W->kvst = calloc(N, sizeof(int)); W->kvl = malloc(sizeof(int) * N); W->usz = malloc(sizeof(int) * N);
-    W->wt = W->w; W->wat = W->wa; W->mks = 64; W->local = 0; W->moves = 7; W->root = -1;
+    W->wt = W->w; W->wat = W->wa; W->mks = 64; W->local = 0; W->root = -1;
     if (pz) {
         W->pz = malloc(sizeof(double) * N); W->pzn = malloc(sizeof(double) * N); W->pzt = W->pz;
         W->sub = malloc(sizeof(double) * N); W->tot = malloc(sizeof(double) * N); W->kp = calloc(N, 1);
@@ -1182,7 +1181,7 @@ static void st_kick_region(StW *W) {
     for (int j = b; j < nb; j++) spz[j] = big;
     StW *S = pfa_steiner_new_pc(nb, ms, su, sv, sw, spz, W->rng ^ 0x5bd1e995u, W->sigma);
     rng_below(&W->rng, 2);
-    S->local = W->local; S->moves = W->moves;
+    S->local = W->local;
     for (int i = 0; i < b; i++) S->in[i] = W->in[q[i]];
     for (int j = b; j < nb; j++) S->in[j] = 1;
     st_rebuild(S); st_keep(S); S->phase = 2; st_descent_new(S);
@@ -1285,8 +1284,8 @@ int pfa_steiner_late(StW *W) { return W->slate; }
 // The state now (after a fold or the polish) or the walk's best, as a 0/1 mask; returns its true cost.
 double pfa_steiner_state(StW *W, uint8_t *out) { memcpy(out, W->in, W->n); return st_true_cost(W); }
 double pfa_steiner_best(StW *W, uint8_t *out) { if (!W->has) return INFINITY; memcpy(out, W->bin, W->n); return W->bcost; }
-void pfa_steiner_mode(StW *W, int local, int moves, int region, int ball, double rwork, int build) {
-    W->local = local; W->moves = moves; W->region = region; W->ball = ball; W->rwork = rwork; W->nbuild = build;
+void pfa_steiner_mode(StW *W, int local, int region, int ball, double rwork, int build) {
+    W->local = local; W->region = region; W->ball = ball; W->rwork = rwork; W->nbuild = build;
 }
 uint64_t pfa_steiner_work(StW *W) { return W->work; }
 void pfa_steiner_books(StW *W, int64_t *out) { out[0] = W->kicks; out[1] = W->gains[0]; out[2] = W->gains[1]; out[3] = W->gains[2]; out[4] = (int64_t)W->work; }

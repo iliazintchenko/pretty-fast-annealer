@@ -474,19 +474,18 @@ static void wt_dispatch(Wt *W, int *ord, double pm, int idle) {
 
 // a walk: the jobs by earliest due date (or in a random order when shuffle), each put at its best position, then the
 // descent; with release dates (not shuffled) the best of that, the dispatch's order as it stands and the jobs in the
-// dispatch with idle's order put at their best positions, each descended. dyna: the dynasearch as the descent's second
-// neighbourhood (1: after an insertion pass gains nothing; 2: to its end before each insertion pass); seg2 and gate as
-// wt_more's (seg2 <= seg: none).
+// dispatch with idle's order put at their best positions, each descended. The dynasearch is the descent's second
+// neighbourhood, after an insertion pass gains nothing; seg2 and gate as wt_more's (seg2 <= seg: none).
 void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, const int *r,
-                 int release, uint64_t seed, int d_kick, double Tp, int shuffle, int dyna, int seg, int span, int reach,
+                 int release, uint64_t seed, int d_kick, double Tp, int shuffle, int seg, int span, int reach,
                  int win, int seg2, double gate) {
     Wt *W = calloc(1, sizeof(Wt));
     Perm *P = &W->P;
     perm_init(P, n, d_kick, seed);
     P->pos = wt_pos; P->out = wt_out; P->cost = wt_cost;
-    int longer = dyna && setups && !release && seg2 > seg;   // the longer pass (wt_more)
+    int longer = setups && !release && seg2 > seg;   // the longer pass (wt_more)
     P->blocks = release ? wt_blocks_r : wt_blocks;
-    P->more = longer ? wt_more : dyna ? perm_dyna : NULL; P->more_first = dyna == 2;
+    P->more = longer ? wt_more : perm_dyna;
     P->additive = !setups && !release;   // with release dates a block's end moves the later jobs
     W->p = p; W->w = w; W->d = d; W->s = setups ? s : NULL; W->s0 = setups ? s0 : NULL;
     if (release) {   // the descent by moves with don't-look bits

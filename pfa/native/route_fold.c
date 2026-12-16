@@ -29,21 +29,6 @@ static void mean30(double *avg, double *cnt, double v) {   // AILS-II's mean: pl
     *avg = *cnt < 30 ? (*avg * (*cnt - 1) + v) / *cnt : *avg * (1.0 - 1.0 / 30) + v / 30;
 }
 #endif
-static void pool_offer(int P, int nc, int m, int *pool, double *plen, const int *t, double len, int *cnt) {
-    const int n = nc + m;
-    int slot = -1;
-    for (int i = 0; i < P; i++) if (fabs(plen[i] - len) < 1e-9) return;   // the same length: taken as the same solution
-    for (int i = 0; i < P && slot < 0; i++) if (plen[i] == INFINITY) slot = i;
-    if (slot < 0)   // full: of the members costlier than the newcomer, the one with the fewest falls per use leaves
-        for (int i = 0; i < P; i++) {
-            const long u = cnt[2 * i], f = cnt[2 * i + 1];
-            if (u == 0 || plen[i] <= len) continue;
-            const long us = slot < 0 ? 1 : cnt[2 * slot], fs = slot < 0 ? 0 : cnt[2 * slot + 1];
-            if (slot < 0 || f * us < fs * u || (f * us == fs * u && (f < fs || (f == fs && plen[i] > plen[slot])))) slot = i;
-        }
-    if (slot < 0) return;   // no member it beats has been used yet: the newcomer is not taken
-    plen[slot] = len; memcpy(pool + (long)slot * n, t, sizeof(int) * n); cnt[2 * slot] = cnt[2 * slot + 1] = 0;
-}
 
 static int pool_best(int P, const double *plen) { int b = 0; for (int i = 1; i < P; i++) if (plen[i] < plen[b]) b = i; return b; }
 
@@ -418,10 +403,10 @@ static void route_elim(int nc, int m, const double *x, const double *y, int roun
 // the depot first, or NULL. The pool's P members: pool (P x n), plen (INFINITY where empty) and cnt (2 P) persist across
 // calls. Returns the restarts after which the best changed.
 // repair: the repairs of an infeasible result after the one at ten times the penalty, each at ten times the last.
-// d16: dist in 16 bits for the descent, or NULL (see LS). second: 1, the descent's second pass with the empty routes always made.
+// d16: dist in 16 bits for the descent, or NULL (see LS).
 // The infeasible pool (PI members, PI = par[2] > 0): a result still over the capacity after its descent is offered to it
 // (a clone, the same length and excess, is not; when full it replaces the member of the highest penalised cost if lower);
-// parents are drawn from both pools, each the better of two drawn by cost. par[3] > 0: the pool by cost and diversity.
+// parents are drawn from both pools, each the better of two drawn by cost. The pool by cost and diversity.
 // par[1]: the share of such results repaired (1 all). par[0] > 0: the penalty is the loop's,
 // st[0], and every 100 restarts it is raised by a fifth when fewer than par[0] - 0.05 of the descents ended within the
 // capacity and lowered by 15 per cent when more than par[0] + 0.05 did (st[1], st[2]: those descents, all descents).
@@ -447,21 +432,20 @@ static void ipool_offer(int PI, int n, int *ipool, double *ilen, double *iex, co
 #define TW_UPDATE 20   // with time windows: the descents between the penalties' updates
 int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                    int K, const int *nn, int restarts, uint64_t seed, double share, int P, int *pool, double *plen, int *cnt, const double *dist,
-                   int repair, const short *d16, int second, const double *par, double *st, int *ipool, double *ilen, double *iex,
+                   int repair, const short *d16, const double *par, double *st, int *ipool, double *ilen, double *iex,
                    const double *tw, double *itw, const int *cdep, int nd) {
     const int n = nc + m, PT = P, PI = (int)par[2], md = cdep != NULL;
     const double target = par[0], rshare = par[1];
-    const double srex = tw ? par[4] : 0.0;   // with time windows: this share of the children by route exchange, not order crossover and Split
-    const int elim = tw && par[5] > 0;   // with time windows, par[5] = 1: every restart a route elimination of a member (a move of its own)
-    const double *arcs = par[6] > 0 ? dist : NULL;   // par[6] = 1: customers with two orientations, dist their distances (route_arcs.c)
+    const double srex = tw ? par[3] : 0.0;   // with time windows: this share of the children by route exchange, not order crossover and Split
+    const int elim = tw && par[4] > 0;   // with time windows, par[4] = 1: every restart a route elimination of a member (a move of its own)
+    const double *arcs = par[5] > 0 ? dist : NULL;   // par[5] = 1: customers with two orientations, dist their distances (route_arcs.c)
     double lam = target > 0 ? st[0] : lambda, mu = tw ? st[3] : 0.0, wp = 0.0;
 #ifdef ROUTE_CC
     mu = 1.0;
 #endif
-    const int diverse = par[3] > 0;
     DivPool V;
-    if (diverse) div_open(&V, P, nc, m, pool, plen);
-#define offer(P_, nc_, m_, pool_, plen_, t_, l_, cnt_) (diverse ? pool_offer_div(&V, P_, nc_, m_, pool_, plen_, t_, l_, cnt_) : pool_offer(P_, nc_, m_, pool_, plen_, t_, l_, cnt_))
+    div_open(&V, P, nc, m, pool, plen);
+#define offer(P_, nc_, m_, pool_, plen_, t_, l_, cnt_) pool_offer_div(&V, P_, nc_, m_, pool_, plen_, t_, l_, cnt_)
     int *order = malloc(sizeof(int) * nc), *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n), *bn = malloc(sizeof(int) * 2 * nc);
     unsigned char *taken = malloc(nc), *used = malloc(PT);   // used: the members this restart served in
     double *was = malloc(sizeof(double) * PT);
@@ -501,7 +485,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 #undef PCOST
         if (!rx && !el && md) pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd);
         else if (!rx && !el) pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs);
-        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed && !el ? bn : NULL, dist, d16, second, tw, mu, &wp, arcs, md);
+        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed && !el ? bn : NULL, dist, d16, tw, mu, &wp, arcs, md);
         if (target > 0) {   // the penalty, the loop's: towards the target share of descents within the capacity
             st[1] += ex == 0; st[2] += 1;
             if (tw) st[4] += wp == 0;
@@ -523,7 +507,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         }
         if ((ex > 0 || wp > 0) && PI > 0) ipool_offer(PI, n, ipool, ilen, iex, t, len, ex, lam, tw ? itw : NULL, wp, mu);
         if ((ex > 0 || wp > 0) && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
-            for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, t, &len, &ex, &mv, NULL, dist, d16, second, tw, f * mu, &wp, arcs, md);
+            for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, t, &len, &ex, &mv, NULL, dist, d16, tw, f * mu, &wp, arcs, md);
         if (ex == 0 && wp == 0) {
             offer(P, nc, m, pool, plen, t, len, cnt);
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
@@ -540,7 +524,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         for (int i = 0; i < PT; i++) if (used[i] && plen[i] == was[i]) { cnt[2 * i]++; cnt[2 * i + 1] += fell; }   // a member replaced in the restart has left
     }
 #undef offer
-    if (diverse) div_close(&V);
+    div_close(&V);
     free(order); free(t); free(child); free(bn); free(taken); free(used); free(was);
     return improved;
 }
@@ -566,9 +550,9 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 #define ILS_ADAPT 12
 typedef struct { LS S; int *pair, *mark, *save, *slen, *t, H, kmax, strict, *rn, *rp; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
 void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
-                         const double *dist, const short *d16, int second, const double *tw, int H, int kmax, int strict, int md) {
+                         const double *dist, const short *d16, const double *tw, int H, int kmax, int strict, int md) {
     RIls *I = calloc(1, sizeof(RIls));
-    ls_open(&I->S, nc, m, x, y, round_mode, demand, Q, 1.0, K, nn, dist, d16, second, tw, 1.0, NULL, md);
+    ls_open(&I->S, nc, m, x, y, round_mode, demand, Q, 1.0, K, nn, dist, d16, tw, 1.0, NULL, md);
     I->S.prom = calloc(nc + 1, 1);
     I->pair = calloc((size_t)m * m, sizeof(int)); I->mark = malloc(sizeof(int) * m);
     I->save = malloc(sizeof(int) * (size_t)m * (nc + 1)); I->slen = malloc(sizeof(int) * m); I->t = malloc(sizeof(int) * (nc + m));
@@ -689,9 +673,8 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
     double *A = route_adapt;
     const double share = A ? (A[0] < 0 ? 0.0 : A[0] > 1 ? 1.0 : A[0]) : 0.0;
     const double ideal = 30.0 * pow(0.5, share), eta = pow(0.01, share);
-    const int diverse = par[3] > 0;
     DivPool V;
-    if (diverse) div_open(&V, P, nc, m, pool, plen);
+    div_open(&V, P, nc, m, pool, plen);
     uint64_t rng = seed | 1;
     int improved = 0, *out = malloc(sizeof(int) * ((A ? nc : I->kmax) + 1));
     for (int it = 0; it < iters && !route_late(); it++) {
@@ -754,7 +737,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
 #ifdef ROUTE_CC
             for (int r = 0; r < m; r++) len += S->R[r].warp;
 #endif
-            if (diverse) pool_offer_div(&V, P, nc, m, pool, plen, I->t, len, cnt); else pool_offer(P, nc, m, pool, plen, I->t, len, cnt);
+            pool_offer_div(&V, P, nc, m, pool, plen, I->t, len, cnt);
         }
         const int hh = (int)(I->it % I->H);
         int take;
@@ -790,7 +773,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         if (!A && (!I->strict || I->cur < I->hist[hh])) { I->hist[hh] = I->cur; I->it++; }
         improved += plen[pool_best(P, plen)] < best0 - 1e-9;
     }
-    if (diverse) div_close(&V);
+    div_close(&V);
     free(out);
     return improved;
 }

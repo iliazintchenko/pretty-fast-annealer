@@ -130,7 +130,7 @@ static void hfs_check(Hfs *H) {
 
 // a walk: jobs in a random order (shuffle) or by decreasing total time (NEH's), each at its best position, then the
 // descent; rev: on the shop read backwards
-void *pfa_hfs_new(int nj, int s, const int *p, const int *mc, uint64_t seed, int d, double Tp, int shuffle, int win, int look, int rev) {
+void *pfa_hfs_new(int nj, int s, const int *p, const int *mc, uint64_t seed, int d, double Tp, int shuffle, int win, int rev) {
     Hfs *H = calloc(1, sizeof(Hfs));
     if (rev) {   // the shop read backwards: a schedule of it turned in time is one of the shop, of the same makespan
         H->rp = malloc(sizeof(int) * nj * s); H->rmc = malloc(sizeof(int) * s);
@@ -144,7 +144,7 @@ void *pfa_hfs_new(int nj, int s, const int *p, const int *mc, uint64_t seed, int
     perm_init(P, nj, d, seed);
     P->pos = hfs_pos; P->out = hfs_out; P->cost = hfs_cost;
     H->win = win; P->move = win > 0 && 2 * win < nj ? hfs_move : NULL;
-    if (P->move && look) { P->dl = calloc(nj, 1); P->dl_reach = win; }
+    if (P->move) { P->dl = calloc(nj, 1); P->dl_reach = win; }
     H->s = s; H->p = p; H->mc = mc;
     int mm = 1;
     for (int g = 0; g < s; g++) if (mc[g] > mm) mm = mc[g];

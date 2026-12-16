@@ -84,7 +84,7 @@ static int pz_pass(LS *S, int *ck, double *cm, const int *ord) {
 // windows.
 static void pz_open(LS *S, int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D,
                     const double *tw, const double *pzl, const int *dem, double mu) {
-    ls_open(S, nc, m, x, y, 0, dem, 1 << 30, 0.0, K, nn, D, NULL, 1, tw, mu, NULL, 0);
+    ls_open(S, nc, m, x, y, 0, dem, 1 << 30, 0.0, K, nn, D, NULL, tw, mu, NULL, 0);
     S->pz = pzl;
     int flat = tw[0] == 0 && tw[2] == 0;
     for (int c = 1; c <= nc && flat; c++) flat = tw[3 * c] == 0 && tw[3 * c + 1] == tw[1] && tw[3 * c + 2] == 0;
@@ -194,9 +194,9 @@ static void pz_split(int nc, int m, const int *order, const double *D, const dou
 }
 
 // `restarts` restarts of the loop for prizes, route()'s loop: a pool of P solutions (pool, plen, cnt persist; route
-// cycles of nc + 1 customers with the marker and m + 1 copies) by cost and diversity (par[2] > 0); a restart is a child
+// cycles of nc + 1 customers with the marker and m + 1 copies) by cost and diversity; a restart is a child
 // of two members (each the better of two drawn) by order crossover and the split above, or every fourth (counted from
-// par[3], the restarts made before the call) a walk biased
+// par[2], the restarts made before the call) a walk biased
 // to a member's route edges, then descended; a result over the limit is descended again at ten, a hundred, ... times
 // mu (par[1] more), and a result within it offered to the pool and group-folded with every member (the unvisited as
 // one route costed by its prizes). mu is the loop's, st[0], raised by a fifth every 20 descents when fewer than par[0]
@@ -209,7 +209,7 @@ static void pz_split(int nc, int m, const int *order, const double *D, const dou
 int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const int *nn, const int *nnw, int restarts, uint64_t seed,
                  double share, int P, int *pool, double *plen, int *cnt, const double *D, const double *Dg,
                  const double *tw, const double *pzc, const double *par, double *st) {
-    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1], diverse = par[2] > 0;
+    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1];
     const double target = par[0];
     double *pzl = malloc(sizeof(double) * (nc + 1));
     pzl[0] = 0.0;
@@ -219,8 +219,8 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
     double *sc = malloc(sizeof(double) * nc), *f = malloc(sizeof(double) * (m + 1) * (nc + 1)), *was = malloc(sizeof(double) * P);
     unsigned char *take = malloc((size_t)(m + 1) * (nc + 1) + nc1), *taken = malloc(nc1), *used = malloc(P);
     DivPool V;
-    if (diverse) div_open(&V, P, nc1, m1, pool, plen);
-#define offer(t_, l_) (diverse ? pool_offer_div(&V, P, nc1, m1, pool, plen, t_, l_, cnt) : pool_offer(P, nc1, m1, pool, plen, t_, l_, cnt))
+    div_open(&V, P, nc1, m1, pool, plen);
+#define offer(t_, l_) pool_offer_div(&V, P, nc1, m1, pool, plen, t_, l_, cnt)
     uint64_t rng = seed | 1;
     int improved = 0;
     for (int r = 0; r < restarts && !route_late(); r++) {
@@ -236,7 +236,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
             pool_edges(nc1, m1, pool + (long)j * n, bn);
         }
 #undef PICK
-        const int crossed = j2 >= 0 && (r + (int)par[3]) % 4 != 3;
+        const int crossed = j2 >= 0 && (r + (int)par[2]) % 4 != 3;
         if (crossed) pool_ox(nc1, m1, pool + (long)j * n, pool + (long)j2 * n, order, &rng, taken);
         else pfa_route_walk(nc1, x, y, K, nnw, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
         pz_split(nc, m, order, D, tw, pzc, t, pos, jend, sc, f, take);
@@ -267,7 +267,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
         for (int i = 0; i < P; i++) if (used[i] && plen[i] == was[i]) { cnt[2 * i]++; cnt[2 * i + 1] += fell; }
     }
 #undef offer
-    if (diverse) div_close(&V);
+    div_close(&V);
     free(pzl); free(dem); free(order); free(t); free(child); free(bn); free(pos); free(jend); free(sc); free(f); free(was); free(take); free(taken); free(used);
     return improved;
 }
@@ -331,12 +331,12 @@ double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, con
     double wp, cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
     for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
     if (wp > 0) cost = INFINITY;
-    else if (par[2] > 0) {
+    else {
         DivPool V;
         div_open(&V, P, nc + 1, m + 1, pool, plen);
         pool_offer_div(&V, P, nc + 1, m + 1, pool, plen, t, cost, cnt);
         div_close(&V);
-    } else pool_offer(P, nc + 1, m + 1, pool, plen, t, cost, cnt);
+    }
     free(sa); free(la); free(buf); free(dem); free(in); free(pzl);
     return cost;
 }
@@ -389,20 +389,20 @@ out:
 // An iterated local search beside the pool (route()'s pfa_route_ils for prizes; few long routes, where a restart's
 // whole descent is costly), from the current solution cur (the pool's best when cur[0] < 0): an iteration takes k
 // (1 .. kmax) visited customers near a random one out and puts as many unvisited among its candidates in at their
-// cheapest places whatever the limit (or, with probability par[5] when the random one is unvisited, empties a random
+// cheapest places whatever the limit (or, with probability par[4] when the random one is unvisited, empties a random
 // route and puts it and k of its unvisited candidates in that route: a route moved across the map; else with
-// probability par[7] takes strings out in place of the k customers: SISR's string removal, an import; or, with
-// probability par[8], 0 unless the routes' distances are symmetric, kicks a random route's order: pz_retour), then
+// probability par[6] takes strings out in place of the k customers: SISR's string removal, an import; or, with
+// probability par[7], 0 unless the routes' distances are symmetric, kicks a random route's order: pz_retour), then
 // descends (only the customers the changes touched retested; the prize moves taken by prize, largest first: SISR's
 // recreate order, an import) at its own mu (ist: from a thousand times the loop's, steered
-// towards par[4] of the descents within the limit), again at ten, a hundred, ... times it (par[1] more) while over
+// towards par[3] of the descents within the limit), again at ten, a hundred, ... times it (par[1] more) while over
 // the limit; a result within the limit is offered to the pool and kept when its cost is below the current one's plus
-// T ln(1 / u), u uniform (SISR's annealed acceptance, T = par[6]), others undone. cur persists across calls, ist[3] the
+// T ln(1 / u), u uniform (SISR's annealed acceptance, T = par[5]), others undone. cur persists across calls, ist[3] the
 // least cost it has held. Returns the iterations after which the pool's best fell.
 int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const int *nn, int iters, uint64_t seed, int kmax,
                 int *cur, int P, int *pool, double *plen, int *cnt, const double *D,
                 const double *tw, const double *pzc, const double *par, const double *st, double *ist) {
-    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1], diverse = par[2] > 0;
+    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1];
     if (ist[0] == 0) ist[0] = 1000 * st[0];
     double mu = ist[0];
     if (!(plen[pool_best(P, plen)] < INFINITY)) return 0;
@@ -429,7 +429,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     double wp, now = pz_store(&S, t, &wp);
     if (now < ist[3]) ist[3] = now;
     DivPool V;
-    if (diverse) div_open(&V, P, nc1, m1, pool, plen);
+    div_open(&V, P, nc1, m1, pool, plen);
     uint64_t rng = seed | 1;
     int improved = 0;
     for (int i = 0; i < iters && !route_late(); i++) {
@@ -440,17 +440,17 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         const int c0 = S.clock, k = 1 + rng_mod(&rng, kmax);
         const int s = 1 + rng_mod(&rng, nc);
         int no = 0, ni = 0, *in = pick + kmax + 1, only = -1, strings = 0, retour = 0;
-        if (par[8] > 0 && rng_unit(&rng) < par[8]) {   // a random route's order kicked and descended (pz_retour)
+        if (par[7] > 0 && rng_unit(&rng) < par[7]) {   // a random route's order kicked and descended (pz_retour)
             const int r = rng_mod(&rng, m);
             retour = 1;
             if (S.R[r].len >= 8) pz_retour(&S, r, &rng);   // the prize pass then fills the length it frees
-        } else if (S.rof[s] < 0 && rng_unit(&rng) < par[5]) {   // a route emptied, grown again from the unvisited s
+        } else if (S.rof[s] < 0 && rng_unit(&rng) < par[4]) {   // a route emptied, grown again from the unvisited s
             only = rng_mod(&rng, m);
             Route *R = &S.R[only];
             for (int i = 0; i < R->len; i++) { ls_promote(&S, R->seq[i]); S.rof[R->seq[i]] = -1; }
             R->len = 0; ls_update(&S, only);
             in[ni++] = s;
-        } else strings = rng_unit(&rng) < par[7];
+        } else strings = rng_unit(&rng) < par[6];
         for (int q = -1; !retour && q < K && (no < k || ni < k); q++) {   // s and its candidates: the visited out, the unvisited in
             const int c = q < 0 ? s : S.nn[(s - 1) * K + q];
             if (q >= 0 && c == s) continue;   // one customer: its own candidate
@@ -495,9 +495,9 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm, ord));
         double cost = pz_store(&S, t, &wp);
         ist[1] += wp == 0; ist[2] += 1;
-        if (ist[2] >= 20) {   // steered as the loop's, towards par[4] within the limit
+        if (ist[2] >= 20) {   // steered as the loop's, towards par[3] within the limit
             const double fr = ist[1] / ist[2];
-            if (fr < par[4] - 0.05) ist[0] *= 1.2; else if (fr > par[4] + 0.05) ist[0] *= 0.85;
+            if (fr < par[3] - 0.05) ist[0] *= 1.2; else if (fr > par[3] + 0.05) ist[0] *= 0.85;
             ist[1] = ist[2] = 0;
         }
         for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) {
@@ -507,9 +507,9 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         }
         S.mu = mu;
         if (wp == 0) {
-            if (diverse) pool_offer_div(&V, P, nc1, m1, pool, plen, t, cost, cnt); else pool_offer(P, nc1, m1, pool, plen, t, cost, cnt);
+            pool_offer_div(&V, P, nc1, m1, pool, plen, t, cost, cnt);
         }
-        const int take = wp == 0 && cost < now - par[6] * log(1.0 - rng_unit(&rng));
+        const int take = wp == 0 && cost < now - par[5] * log(1.0 - rng_unit(&rng));
         if (take) memcpy(cur, t, sizeof(int) * n);
         else {   // rejected: the changed routes put back, the unvisited unvisited again
             for (int r = 0; r < m; r++) if (S.R[r].stamp > c0) { memcpy(S.R[r].seq, save + (long)r * (nc + 1), sizeof(int) * slen[r]); S.R[r].len = slen[r]; S.R[r].stamp = -1; }
@@ -519,7 +519,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         if (take) { now = cost; if (cost < ist[3]) ist[3] = cost; }
         improved += plen[pool_best(P, plen)] < best0 - 1e-9;
     }
-    if (diverse) div_close(&V);
+    div_close(&V);
     free(S.prom); S.prom = NULL;
     ls_close(&S);
     free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); free(pair); free(mark); free(rd); free(I1); free(I2); free(ck); free(cm); free(ord);
