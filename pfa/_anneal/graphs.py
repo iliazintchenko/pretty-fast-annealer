@@ -464,8 +464,10 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     largest index). The missing edges allowed at size s, s (s - 1) / 2 - ceil(gamma s (s - 1) / 2), drive kdc()'s
     machinery (kdc.c): its reductions (degeneracy, ego-degeneracy and greedy sets, size L; a vertex too poor in
     neighbours for any set above L peeled) and its walk with the missing edges priced, each move read against the
-    budget at the size it leaves, under the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit
-    seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex, checked against gamma.
+    budget at the size it leaves (where the budget allows a miss per eight members: one above the best since its last
+    restart, ties by NuQClq's subscore, NuQClq's restarts; imports), under the loop, fresh walks as lanes, until
+    num_steps of counted work, cpu_limit seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per
+    vertex, checked against gamma.
     books gets "qclique" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
     t0 = _entry_t0()   # the setup counts against cpu_limit

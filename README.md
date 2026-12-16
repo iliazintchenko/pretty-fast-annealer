@@ -1079,8 +1079,10 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   set with at least gamma s (s - 1) / 2 edges among its s members): `kdc()`'s reductions and walk with the missing
   edges allowed at each size, every move read against the budget at the size it leaves; one above the best size both
   walk in the decision form (a vertex enters anyway, swaps take the fewest misses until the budget holds; where the
-  budget grows with the size, a random swap at OBMA's rate and a restart after its tabu depth: imports); a new best
-  peels the walk's graph to the fewest neighbours a member of any larger set has; fresh walks as lanes.
+  budget grows with the size, a random swap at OBMA's rate; where it allows a miss per eight members, one above the
+  best since the last restart, ties by NuQClq's subscore, its restarts and starts; else a restart after OBMA's tabu
+  depth: imports); a new best peels the walk's graph to the fewest neighbours a member of any larger set has; fresh
+  walks as lanes.
 - `pfa.cds(edges, weights, *, vertices, num_steps, seed, cpu_limit, books)`: a minimum (weighted) connected dominating
   set, as `(weight, x)`: the graph's cut vertices fixed in, a walk that keeps the set connected (a member leaves only
   when no cut vertex of the set, a vertex enters only next to it), undominated vertices weighted by failure, the set
