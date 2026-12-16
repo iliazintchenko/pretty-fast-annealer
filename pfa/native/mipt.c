@@ -1072,7 +1072,10 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     if (x0 && !isinf(best)) memcpy(T->inc, x0, sizeof(double) * n);
     T->dfs = isinf(best);
     mt_cut(T);
-    for (int j = 0; j < n; j++) { L->lb[j] = isinf(lo[j]) ? -MT_BIG : lo[j]; L->ub[j] = isinf(up[j]) ? MT_BIG : up[j]; }
+    for (int j = 0; j < n; j++) {   // the bounds now: the root's
+        L->blo[j] = lo[j]; L->bup[j] = up[j];
+        L->lb[j] = isinf(lo[j]) ? -MT_BIG : lo[j]; L->ub[j] = isinf(up[j]) ? MT_BIG : up[j];
+    }
     mt_slack(L);
     return T;
 }
