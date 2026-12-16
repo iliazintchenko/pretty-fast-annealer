@@ -20,6 +20,14 @@ static int route_late(void) {   // read before each restart, each iteration of t
     if (route_cpu_end <= 0.0) return 0;
     return cpu_now() >= route_cpu_end;
 }
+// The iterated local search's adaptive mode (pfa_route_ils), set for the next calls: its state (ILS_ADAPT doubles, kept
+// by the caller across calls), or NULL for the plain mode
+static _Thread_local double *route_adapt;
+void pfa_route_adapt(double *a) { route_adapt = a; }
+static void mean30(double *avg, double *cnt, double v) {   // AILS-II's mean: plain over the first 29, then exponential over 30
+    *cnt += 1;
+    *avg = *cnt < 30 ? (*avg * (*cnt - 1) + v) / *cnt : *avg * (1.0 - 1.0 / 30) + v / 30;
+}
 #endif
 static void pool_offer(int P, int nc, int m, int *pool, double *plen, const int *t, double len, int *cnt) {
     const int n = nc + m;
@@ -545,7 +553,18 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 // past a lower current cost, PyVRP's rule; an import); a rejected result's changed routes are put back. A feasible
 // result is offered to the pool. The penalties are the loop's (st), steered as there. md: depots (pfa_route_ls's), with
 // vehicle types (pfa_route_types, read at the open) priced by each route's capacity and fixed cost.
-typedef struct { LS S; int *pair, *mark, *save, *slen, *t, H, kmax, strict; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
+// With the adaptive mode set (pfa_route_adapt; AILS-II's perturbation and acceptance, Maximo, Cordeau and Nascimento
+// 2024, an import) an iteration instead takes omega customers out by one of two ruins, drawn: concentric (a random
+// customer and its nearest, the candidates' candidates when more are wanted) or sequential (strings that follow random
+// customers on their routes); puts them back in a random order, each after its nearest routed candidate or at the best
+// place beside its K candidates (drawn), its two sides compared, the capacity not read; descends; then takes the result
+// when its penalised cost is at most the least of the recent 30 results plus eta times their mean (exponential over
+// 30) above it. Each ruin's omega is rescaled every 30 of its uses by d over the mean count of customers whose route
+// neighbours the result changed against the current (AILS-II's distance); d falls from 30 to 15 and eta from 1 to 0.01
+// geometrically with the budget's share spent. ILS_ADAPT entries: the share spent, omega per ruin, their mean
+// distances and uses, the results' mean and count, the least of this window and of the last, the iterations.
+#define ILS_ADAPT 12
+typedef struct { LS S; int *pair, *mark, *save, *slen, *t, H, kmax, strict, *rn, *rp; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
 void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
                          const double *dist, const short *d16, int second, const double *tw, int H, int kmax, int strict, int md) {
     RIls *I = calloc(1, sizeof(RIls));
@@ -555,11 +574,12 @@ void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int ro
     I->save = malloc(sizeof(int) * (size_t)m * (nc + 1)); I->slen = malloc(sizeof(int) * m); I->t = malloc(sizeof(int) * (nc + m));
     I->I1 = malloc(sizeof(Ins3) * (nc + 1)); I->I2 = malloc(sizeof(Ins3) * (nc + 1));
     I->H = H; I->kmax = kmax; I->strict = strict; I->hist = malloc(sizeof(double) * H); I->cur = INFINITY;
+    I->rn = malloc(sizeof(int) * (nc + 1)); I->rp = malloc(sizeof(int) * (nc + 1));
     return I;
 }
 void pfa_route_ils_close(void *h) {
     RIls *I = h;
-    free(I->S.prom); ls_close(&I->S); free(I->pair); free(I->mark); free(I->save); free(I->slen); free(I->t); free(I->I1); free(I->I2); free(I->hist); free(I);
+    free(I->S.prom); ls_close(&I->S); free(I->pair); free(I->mark); free(I->save); free(I->slen); free(I->t); free(I->I1); free(I->I2); free(I->hist); free(I->rn); free(I->rp); free(I);
 }
 static double ils_cost(const LS *S, double *ex, double *wp) {
     double L = 0.0, X = 0.0, W = 0.0;
@@ -573,6 +593,79 @@ static double ils_cost(const LS *S, double *ex, double *wp) {
 #endif
     *ex = X; *wp = W < 1e-9 ? 0.0 : W;
     return L + S->lambda * X + (S->tw ? S->mu * W : 0.0);
+}
+// route r's route neighbours (0 the depot) into rn, rp: the current's, which the adaptive mode's distance reads
+static void ils_ref(RIls *I, int r) {
+    const Route *R = &I->S.R[r];
+    for (int i = 0; i < R->len; i++) { const int c = R->seq[i]; I->rp[c] = i ? R->seq[i - 1] : 0; I->rn[c] = i + 1 < R->len ? R->seq[i + 1] : 0; }
+}
+// the adaptive mode's ruin: omega customers out (into out, their count returned), concentric (type 0) or sequential
+static int ils_ruin(RIls *I, int type, double om, uint64_t *rng, int *out) {
+    LS *S = &I->S;
+    const int nc = S->nc, K = S->K;
+    int no = 0;
+    if (type == 0) {   // a random customer and its nearest: its candidates, then theirs, while more are wanted
+        const int want = (int)ceil(om);
+        int c = 1 + rng_mod(rng, nc);
+        out[no++] = c; ls_promote(S, c); { const int r = S->rof[c]; ls_remove(&S->R[r], S->pof[c], 1); ls_update(S, r); S->rof[c] = -1; }
+        for (int h = 0; h < no && no < want; h++)
+            for (int q = 0; q < K && no < want; q++) {
+                c = S->nn[(out[h] - 1) * K + q];
+                if (S->rof[c] < 0) continue;
+                const int r = S->rof[c];
+                out[no++] = c; ls_promote(S, c); ls_remove(&S->R[r], S->pof[c], 1); ls_update(S, r); S->rof[c] = -1;
+            }
+        return no;
+    }
+    const int want = (int)om > 0 ? (int)om : 1;
+    while (no < want) {   // the string after a random customer on its route, around to it at most
+        int c = 1 + rng_mod(rng, nc);
+        while (S->rof[c] < 0) c = 1 + rng_mod(rng, nc);
+        const int r = S->rof[c], i = S->pof[c];
+        Route *R = &S->R[r];
+        const int len = R->len, cnt = want - no < len ? want - no : len;
+        for (int t = 0; t < cnt; t++) ls_promote(S, R->seq[(i + 1 + t) % len]);
+        int k = 0;
+        for (int p = 0; p < len; p++) {
+            const int x = R->seq[p];
+            if ((p - i - 1 + len) % len < cnt) { out[no++] = x; S->rof[x] = -1; } else R->seq[k++] = x;
+        }
+        R->len = k; ls_update(S, r);
+    }
+    return no;
+}
+// the adaptive mode's recreate: c after its nearest routed candidate (near) or at the best place beside up to K of them,
+// before or after the one found, whichever is shorter (the capacity not read: the descent prices it)
+static void ils_put(LS *S, int c, int near) {
+    const int nc = S->nc, K = S->K, lim = near ? 1 : K;
+    double best = INFINITY; int bv = -1;
+    for (int q = 0, seen = 0; q < K && seen < lim; q++) {
+        const int v = S->nn[(c - 1) * K + q];
+        if (S->rof[v] < 0) continue;
+        seen++;
+        const Route *R = &S->R[S->rof[v]];
+        const int nx = ls_city(R, S->pof[v] + 1);
+        const double g = ls_d(S, v, c) + ls_d(S, c, nx) - ls_d(S, v, nx);
+        if (g < best) { best = g; bv = v; }
+    }
+    if (bv < 0)   // no candidate on a route: the best place after any routed customer
+        for (int v = 1; v <= nc; v++) {
+            if (S->rof[v] < 0) continue;
+            const Route *R = &S->R[S->rof[v]];
+            const int nx = ls_city(R, S->pof[v] + 1);
+            const double g = ls_d(S, v, c) + ls_d(S, c, nx) - ls_d(S, v, nx);
+            if (g < best) { best = g; bv = v; }
+        }
+    int r = 0, j = 0;
+    if (bv >= 0) {
+        r = S->rof[bv];
+        const Route *R = &S->R[r];
+        const int pv = ls_city(R, S->pof[bv] - 1);
+        j = best < ls_d(S, pv, c) + ls_d(S, c, bv) - ls_d(S, pv, bv) ? S->pof[bv] + 1 : S->pof[bv];
+    } else {   // no customer routed: the first route
+        while (S->R[r].len == 0 && r + 1 < S->m) r++;
+    }
+    ls_insert(&S->R[r], j, &c, 1); ls_update(S, r);
 }
 int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *par, double *st) {
     RIls *I = h;
@@ -591,12 +684,16 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         ls_run_(S, I->pair, I->mark, I->I1, I->I2);
         I->cur = ils_cost(S, &ex, &wp);
         for (int q = 0; q < I->H; q++) I->hist[q] = I->cur;
+        for (int r = 0; r < m; r++) ils_ref(I, r);
     }
+    double *A = route_adapt;
+    const double share = A ? (A[0] < 0 ? 0.0 : A[0] > 1 ? 1.0 : A[0]) : 0.0;
+    const double ideal = 30.0 * pow(0.5, share), eta = pow(0.01, share);
     const int diverse = par[3] > 0;
     DivPool V;
     if (diverse) div_open(&V, P, nc, m, pool, plen);
     uint64_t rng = seed | 1;
-    int improved = 0, *out = malloc(sizeof(int) * (I->kmax + 1));
+    int improved = 0, *out = malloc(sizeof(int) * ((A ? nc : I->kmax) + 1));
     for (int it = 0; it < iters && !route_late(); it++) {
         const double best0 = plen[pool_best(P, plen)];
         S->lambda = st[0]; S->mu = S->tw ? st[3] : 0.0;
@@ -604,8 +701,17 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         const double cur = ils_cost(S, &(double){0}, &(double){0});   // under this iteration's penalties
         for (int r = 0; r < m; r++) { memcpy(I->save + (long)r * (nc + 1), S->R[r].seq, sizeof(int) * S->R[r].len); I->slen[r] = S->R[r].len; }
         const int c0 = S->clock;
+        int no = 0, type = 0;
+        if (A) {   // the adaptive mode's ruin and recreate
+            type = rng_mod(&rng, 2);
+            const int near = rng_mod(&rng, 2);
+            double om = A[1 + type];
+            om = om > nc - 2 ? nc - 2 : om; om = om < 1 ? 1 : om;
+            no = ils_ruin(I, type, om, &rng, out);
+            for (int q = no - 1; q > 0; q--) { const int r = rng_mod(&rng, q + 1), w = out[q]; out[q] = out[r]; out[r] = w; }
+            for (int q = 0; q < no; q++) ils_put(S, out[q], near);
+        } else {
         const int k = 1 + rng_mod(&rng, I->kmax), s = 1 + rng_mod(&rng, nc);
-        int no = 0;
         out[no++] = s;
         for (int q = 0; q < K && no < k; q++) { const int c = S->nn[(s - 1) * K + q]; int dup = 0; for (int z = 0; z < no; z++) dup |= out[z] == c; if (!dup) out[no++] = c; }
         for (int q = 0; q < no; q++) { const int c = out[q], r = S->rof[c]; ls_promote(S, c); ls_remove(&S->R[r], S->pof[c], 1); ls_update(S, r); S->rof[c] = -1; }
@@ -616,6 +722,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
             for (int tries = 0; tries < 4 && d < 0; tries++) { const int e = S->nn[(c - 1) * K + rng_mod(&rng, K)]; if (S->rof[e] >= 0) d = e; }
             const int r = d >= 0 ? S->rof[d] : rng_mod(&rng, m), j = d >= 0 ? S->pof[d] + 1 : 0;
             ls_insert(&S->R[r], j, &c, 1); ls_update(S, r);
+        }
         }
         for (int q = 0; q < no; q++) ls_promote(S, out[q]);
         ls_run_(S, I->pair, I->mark, I->I1, I->I2);
@@ -649,13 +756,38 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
 #endif
             if (diverse) pool_offer_div(&V, P, nc, m, pool, plen, I->t, len, cnt); else pool_offer(P, nc, m, pool, plen, I->t, len, cnt);
         }
-        const int hh = (int)(I->it % I->H), take = cost < I->hist[hh] || cost < cur;
+        const int hh = (int)(I->it % I->H);
+        int take;
+        if (A) {   // the distance to the current (customers on changed routes whose neighbours differ), omega, the threshold
+            int dist = 0;
+            for (int r = 0; r < m; r++) {
+                if (S->R[r].stamp <= c0) continue;
+                const Route *R = &S->R[r];
+                for (int i = 0; i < R->len; i++) {
+                    const int c = R->seq[i], nx = i + 1 < R->len ? R->seq[i + 1] : 0;
+                    dist += nx != I->rn[c] && nx != I->rp[c];
+                    dist += i == 0 && I->rn[c] != 0 && I->rp[c] != 0;
+                }
+            }
+            mean30(&A[3 + type], &A[5 + type], dist);
+            if ((long)A[5 + type] % 30 == 0) {
+                double om = A[1 + type] * ideal / A[3 + type];
+                om = om > nc - 2 ? nc - 2 : om; A[1 + type] = om < 1 ? 1 : om;
+            }
+            mean30(&A[7], &A[8], cost);
+            A[11] += 1;
+            if ((long)A[11] % 30 == 0) { A[9] = A[10]; A[10] = INFINITY; }
+            if (cost < A[10]) A[10] = cost;
+            if (cost < A[9]) A[9] = cost;
+            take = cost <= A[9] + eta * (A[7] - A[9]);
+            if (take) for (int r = 0; r < m; r++) if (S->R[r].stamp > c0) ils_ref(I, r);
+        } else take = cost < I->hist[hh] || cost < cur;
         if (!take) {   // rejected: the changed routes put back
             for (int r = 0; r < m; r++) if (S->R[r].stamp > c0) { memcpy(S->R[r].seq, I->save + (long)r * (nc + 1), sizeof(int) * I->slen[r]); S->R[r].len = I->slen[r]; S->R[r].stamp = -1; }
             for (int r = 0; r < m; r++) if (S->R[r].stamp == -1) ls_update(S, r);
         }
         I->cur = take ? cost : cur;
-        if (!I->strict || I->cur < I->hist[hh]) { I->hist[hh] = I->cur; I->it++; }
+        if (!A && (!I->strict || I->cur < I->hist[hh])) { I->hist[hh] = I->cur; I->it++; }
         improved += plen[pool_best(P, plen)] < best0 - 1e-9;
     }
     if (diverse) div_close(&V);

@@ -1,5 +1,8 @@
 """Part of pfa.anneal (routing): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
+ROUTE_NEAR = 40         # route() without windows or pickups from ROUTE_NEAR_MIN customers: this many (AILS-II's
+ROUTE_NEAR_MIN = 500    # neighbourhood size, varphi 40; an import), and its iterated local search in the adaptive mode
+ROUTE_ADAPT = 1         # (pfa_route_ils: AILS-II's ruins, recreate and acceptance; an import) when ROUTE_ADAPT is 1
 ROUTE_POOL = 40         # the loop's pool of solutions
 ROUTE_FIT = 150         # without time windows the pool fitted to the budget: num_steps / ROUTE_FIT members, from ROUTE_FIT_MIN up to
 ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion; 0: ROUTE_POOL at any budget
@@ -96,15 +99,19 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         windows = np.ascontiguousarray(windows, dtype=np.float64)
         if windows.shape != (len(points), 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
+    large = windows is None and pickups is None and len(points) - 1 >= ROUTE_NEAR_MIN
     make = lambda like: _Routes(points, demands.astype(np.int64), int(capacity),
                                 {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows, restarts=num_steps, ils=True,
-                                greedy=True, pickups=pickups, like=like)
+                                greedy=True, pickups=pickups, like=like, cand=ROUTE_NEAR if large else 0)
     first = make(None)   # lane 0's problem: a later lane takes its distances and candidates (like)
 
     def plan(num_steps, cpu_limit, t0, rng):
         def lane(k):   # the moves on a pool of the lane's own, from no solution; a lane's new best is the run's when lower
             p = first if k == 0 else make(first)
             p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+            if large and ROUTE_ADAPT:   # the adaptive search's state; its schedules read the budget's share spent
+                p.adapt = np.array([0.0, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.inf, np.inf, 0.0])
+                p.share = lambda left: max(1.0 - left / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0)
             out = _pool_out(p, routes=True)
 
             def go(m):
@@ -820,6 +827,8 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                     per[0] = max(w, 1e-9) / iters
                     return out(energy, state, max(1, int(round(w))))
                 iters = min(ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS, max(1, int(left / ROUTE_CILS_WORK)))
+                if problem.adapt is not None:
+                    problem.adapt[0] = problem.share(left)
                 problem.ils(iters, rng)
                 return out(energy, state, max(1, int(round(iters * ROUTE_CILS_WORK))))
             moves.append(_Move(ils, take=lambda energy, state, rng: (True, 0), rest=True))   # the hand-over: ils() reopens itself
@@ -880,6 +889,8 @@ class _Routes:
     cpu_end = 0.0   # the loop's and the local search's process-CPU deadline (pfa_route_deadline); 0: none
     ih = None   # the iterated local search's kernel state (pfa_route_ils_open), ils_low the pool's best after its last call
     cdep = None   # with depots (_Depots): per copy its depot
+    adapt = None   # the iterated local search's adaptive mode (pfa_route_adapt): its state, its first entry the budget's
+    # share spent (share(left)); None: the plain mode
     flags = {}   # run()'s routes form: _route_moves' keywords (region, fixed)
     carry = 0   # and the loop's carry
     halt = None   # and an end of the caller's, read with the CPU limit's
@@ -897,14 +908,16 @@ class _Routes:
         return self.best_routes() if np.isfinite(self.plen).any() else None
 
     def __init__(self, points, demands, capacity, round_mode, windows=None, restarts=None, fleet=0, copies=0, ils=False, greedy=False,
-                 pickups=None, trips=None, cum=False, like=None):
+                 pickups=None, trips=None, cum=False, like=None, cand=0):
         """like: a _Routes of the same instance and arguments (another lane's), whose fleet, coordinates, distances and
-        candidates are taken as they are: read only, as every user of them reads them."""
+        candidates are taken as they are: read only, as every user of them reads them. cand: candidates per customer
+        (0: ROUTE_CANDIDATES), a region's sub-instance's too."""
         self.nc = nc = len(points) - 1
+        self.cand = cand
         self.cum = cum   # the cumulative objective (the kernel's _cc copy)
         self.Q, self.round_mode = capacity, round_mode
         if like is None:
-            self._data(points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, trips)
+            self._data(points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, trips, cand)
         else:
             for k in ("pick", "m", "tw", "x", "y", "demand", "D", "D16", "long", "K", "nn", "lam", "trip"):
                 setattr(self, k, getattr(like, k))
@@ -924,7 +937,7 @@ class _Routes:
             self.st = np.array([self.lam, 0.0, 0.0, 1.0 if pickups is None else self.lam, 0.0])
             self.itw = np.zeros(PI)
 
-    def _data(self, points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, trips):
+    def _data(self, points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, trips, cand):
         """The instance as the kernel reads it: the fleet (copies), coordinates, distances and candidates."""
         nc = self.nc
         size = demands
@@ -964,7 +977,7 @@ class _Routes:
             near = cKDTree(points[1:]).query(points[1:], k=6)[0][:, 1:].mean()
             by_time = (windows[0, 1] - windows[0, 0]) / (windows[1:, 2].mean() + near)
             self.long = min(by_time, capacity / size[1:].mean()) >= ROUTE_ILS_LONG
-        self.K = min(ROUTE_ILS_NEAR if self.long else ROUTE_CANDIDATES, nc - 1)
+        self.K = min(ROUTE_ILS_NEAR if self.long else cand or ROUTE_CANDIDATES, nc - 1)
         near_tw = trips is None and windows is not None and self.D is not None   # the candidates by windows, else by
         # distance, unless the trips' own replace them
         if trips is None and not near_tw:
@@ -1026,7 +1039,7 @@ class _Routes:
         sub = _Routes(pts, np.concatenate([[0], self.demand[cust]]).astype(np.int64), self.Q, self.round_mode,
                       None if self.tw is None else np.ascontiguousarray(self.tw[np.concatenate([[0], cust + 1])]),
                       restarts=ROUTE_REGION_STEPS, fleet=len(take) + 3, greedy=True,
-                      pickups=None if self.pick is None else self.pick[1, np.concatenate([[0], cust + 1])])
+                      pickups=None if self.pick is None else self.pick[1, np.concatenate([[0], cust + 1])], cand=self.cand)
         sub.cpu_end = self.cpu_end
         local = {int(c): i for i, c in enumerate(cust)}
         seed, cost = [], 0.0
@@ -1109,12 +1122,14 @@ class _Routes:
             ipar[0] = self.par[0]   # target (the penalties are shared and end their descents)
         P, pool, plen, cnt = (self.P, self.pool, self.plen, self.cnt) if start is None else (1,) + start
         _lib.pfa_route_deadline(self.cpu_end)
+        _lib.pfa_route_adapt(None if self.adapt is None else self.adapt.ctypes.data)
         try:
             return self._k("pfa_route_ils")(self.ih, iters, int(rng.integers(1, 2**63)), P, pool, plen, cnt, ipar, self.st)
         finally:
             self.ils_low = float(self.plen.min())
             self.pickups(False)
             _lib.pfa_route_deadline(0.0)
+            _lib.pfa_route_adapt(None)
 
     def __del__(self):
         if self.ih is not None:

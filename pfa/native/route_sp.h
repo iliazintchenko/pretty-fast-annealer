@@ -49,6 +49,9 @@
 #define ls_ddep RS_(ls_ddep)
 #define pfa_route_depots RS_(pfa_route_depots)
 #define ils_cost RS_(ils_cost)
+#define ils_ref RS_(ils_ref)
+#define ils_ruin RS_(ils_ruin)
+#define ils_put RS_(ils_put)
 #define ipool_offer RS_(ipool_offer)
 #define ls_best_ins RS_(ls_best_ins)
 #define ls_city RS_(ls_city)
@@ -157,6 +160,9 @@
 #undef ls_ddep
 #undef pfa_route_depots
 #undef ils_cost
+#undef ils_ref
+#undef ils_ruin
+#undef ils_put
 #undef ipool_offer
 #undef ls_best_ins
 #undef ls_city

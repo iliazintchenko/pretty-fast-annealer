@@ -393,13 +393,18 @@ Möbius's and Nagata's.
 ### Routes
 
 `pfa.route()` solves capacitated vehicle routing. The kernel (`route.c`) is Vidal's local search: relocations, swaps,
-reversals, tail exchanges and SWAP*, each in constant time, over each customer's `ROUTE_CANDIDATES` nearest, load over
-capacity penalised, the penalty adapted by the loop. The fold is the group fold of routes (`route_fold.c`). The loop
-keeps a pool of `ROUTE_POOL` solutions by cost and diversity and a pool of infeasible ones. A restart is an ordered
-crossover of two members cut into routes by Prins's Split, or a walk biased to a member, then descended and folded.
-The fleet is `ROUTE_FLEET` times the demand over the capacity, plus a few. The loop's moves run in its lanes: when the
-newest lane stalls, a new one starts on a pool of its own from no solution, and a lane's new best is the run's when
-lower (a run trapped early in one basin gets unbiased starts).
+reversals, tail exchanges and SWAP*, each in constant time, over each customer's `ROUTE_CANDIDATES` nearest (from 500
+customers `ROUTE_NEAR`, 40: AILS-II's neighbourhood size), load over capacity penalised, the penalty adapted by the
+loop. The fold is the group fold of routes (`route_fold.c`). The loop keeps a pool of `ROUTE_POOL` solutions by cost
+and diversity and a pool of infeasible ones. A restart is an ordered crossover of two members cut into routes by
+Prins's Split, or a walk biased to a member, then descended and folded. The fleet is `ROUTE_FLEET` times the demand
+over the capacity, plus a few. The loop's moves run in its lanes: when the newest lane stalls, a new one starts on a
+pool of its own from no solution, and a lane's new best is the run's when lower (a run trapped early in one basin gets
+unbiased starts). From 500 customers the iterated local search beside the restarts (a few customers out and back, a
+descent from those it touched) runs AILS-II's perturbation and acceptance (`ROUTE_ADAPT`; Máximo, Cordeau and
+Nascimento 2024, imports): a concentric or sequential ruin whose size each ruin rescales towards a target count of
+changed route neighbours, a greedy recreate, and a threshold between the recent results' least and their mean that
+tightens with the budget's share spent.
 
 With `windows=` (ready time, due time, service time per city) the same kernel prices every move with Vidal's
 time-window segments (duration, time warp, earliest and latest start, joined in constant time); time warp has its own
