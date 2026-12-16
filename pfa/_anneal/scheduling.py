@@ -832,7 +832,8 @@ def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) 
     operations are fixed once its start is; the makespan is minimised. Job j may start d[i, j] after its predecessor
     i started, d[i, j] = max over machines k of (p[i, 0..k] summed - p[j, 0..k-1] summed), and a dummy job of zero
     times closes the sequence (d from it 0, to it a job's total), so the makespan is the length of a closed tour on
-    n + 1 cities and atsp() solves it exactly as given (its kernel, the iterated segment-swap 3-opt, the region move).
+    n + 1 cities and atsp() solves it exactly as given, as it runs on any matrix (its candidates' ascent by a step
+    schedule, kernel, the iterated segment-swap 3-opt, the region move, its independent runs and restarts).
     num_steps is atsp()'s budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many
     seconds of process CPU. Returns (makespan, order): order the jobs in sequence, its makespan recomputed.
     """
@@ -848,7 +849,7 @@ def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) 
     C = np.zeros((n + 1, n + 1), dtype=np.int64)
     C[1:, 1:] = (done[:, None, :] - before[None, :, :]).max(axis=2)
     C[1:, 0] = done[:, -1]
-    t = _atsp(C, num_steps, seed, cpu_limit, ATSP_REGION, 0, t0)
+    t = _atsp(C, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE, t0)
     t = np.roll(t, -int(np.flatnonzero(t == 0)[0]))
     order = t[1:] - 1
     if sorted(order.tolist()) != list(range(n)):
