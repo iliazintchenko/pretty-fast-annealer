@@ -677,11 +677,11 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
 // value among its neighbours' and one unused one, other than that value, where that lowers the energy, or leaves it
 // level with probability 1/2; the whole kept unless it raised the energy (KaPoCE's node swapper). A variable with more
 // than big couplings is not priced as one at the value r joined. The call ends after `passes` passes of n variables,
-// after a pass that lowered the energy by at most stall, or once the process CPU reaches cpu_end (> 0; read at the
-// start and every LAB_CLOCK couplings). x, cnt (Sig) in place; E_io the energy, updated; next the variable the next
+// after a pass that lowered the energy by at most stall, before a variable once the steps reach most (> 0), or once the
+// process CPU reaches cpu_end (> 0; read at the start and every LAB_CLOCK couplings). x, cnt (Sig) in place; E_io the energy, updated; next the variable the next
 // call would start from. Returns the steps (variables priced).
 long pfa_labels_swaps(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
-                      double *Sig, int passes, int start, int most, int big, double stall, uint64_t seed, double *E_io,
+                      double *Sig, int passes, long cap, int start, int most, int big, double stall, uint64_t seed, double *E_io,
                       int *next, double cpu_end) {
     uint64_t rng = seed | 1;
     double *acc = calloc(q, sizeof(double));
@@ -716,6 +716,7 @@ long pfa_labels_swaps(int n, const int *ptr, const int *idx, const double *w, co
                 if (cpu_now() >= cpu_end) { stop = 1; break; }
                 tick = read + LAB_CLOCK;
             }
+            if (cap > 0 && steps >= cap) { stop = 1; break; }
             const int a = x[r];
             steps++;
             LS_SCAN(r)

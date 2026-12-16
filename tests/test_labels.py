@@ -101,6 +101,39 @@ for n in (1, 5, 40, 300, 3000):
         assert anneal._lib.pfa_labels_same_sum(n, level.ptr, level.idx, level.w, x) == want, (n, q)
 print("energy's coupling sum: numpy's, bit for bit")
 
+# at num_steps alone the tail's moves are chosen by counted work: the same run under any process clock
+real = anneal.time
+
+
+class Clock:   # the time module with a process clock that runs at a random pace
+    def __init__(self, seed):
+        self.t, self.rng = 0.0, np.random.default_rng(seed)
+
+    def process_time(self):
+        self.t += self.rng.exponential(0.05)
+        return self.t
+
+    def __getattr__(self, name):
+        return getattr(real, name)
+
+
+rng = np.random.default_rng(4)   # a geometric graph of 3000 vertices with random chords: the tail's moves keep falling
+n = 3000
+p = rng.random((n, 2))
+D = ((p[:, None] - p[None]) ** 2).sum(-1)
+e = np.array(np.triu((D < 8.0 / (np.pi * n)) | (rng.random((n, n)) < 2.0 / n), 1).nonzero()).T
+G = graph(e, n)
+d = np.asarray(G.sum(axis=1)).ravel()
+runs, slice0 = [], anneal.LABEL_TAIL_STEPS
+anneal.LABEL_TAIL_STEPS = 200   # several slices a tail
+for seed in (1, 2):
+    anneal.time = Clock(seed)
+    runs.append((pfa.run(-G, labels=n, factors=(d / np.sqrt(d.sum()))[:, None], num_steps=200 * n, seed=3),
+                 pfa.cluster_edit(e, n, num_steps=200 * n, seed=3)[1]))
+anneal.time, anneal.LABEL_TAIL_STEPS = real, slice0
+assert all(np.array_equal(a, b) for a, b in zip(*runs))
+print("num_steps alone: the same run under two process clocks")
+
 # correlation clustering (signed couplings, any number of labels)
 
 import ctypes

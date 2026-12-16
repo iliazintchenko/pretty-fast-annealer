@@ -174,7 +174,8 @@ one pass of its queue, and the coarse level reads rows as columns. With `cluster
 from a plateau walk (sweeps in index order to each variable's best value, ties drawn at random, while a chunk of
 `LABEL_PLATEAU` lowers the energy, `LABEL_PLATEAU_MAX` sweeps at most), later cycles anneal the finest level too, and
 the kicks' time is shared by slices of `LABEL_TAIL_SLICE` seconds with evolve steps and swaps, each slice to the move
-that fell fastest per second. An evolve step is a mutation of a share of the whole state (variables to new values, to
+that fell fastest per second (at `num_steps` alone, slices of `LABEL_TAIL_STEPS` steps and the fall per step: the run
+depends on counted work only). An evolve step is a mutation of a share of the whole state (variables to new values, to
 a neighbour's, or a value split; KaPoCE's evolutionary step, an import) then a plateau walk of at most
 `LABEL_EVOLVE_SWEEPS` sweeps, cut once it cannot reach the state it started from, kept when not higher, and dropped if
 not done within `LABEL_EVOLVE_CUT` of the CPU left to the run's end; while its last slice took more than that, evolve

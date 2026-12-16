@@ -42,7 +42,9 @@ LABEL_PLATEAU_MAX = 100   # and at most this many sweeps
 LABEL_EVOLVE_P = (0.01, 0.25)   # a mutation changes a share of the state drawn uniformly from this range
 LABEL_EVOLVE_SWEEPS = 50  # the plateau walk after a mutation runs at most this many sweeps
 LABEL_EVOLVE_RATE = 3.0   # and is cut once its energy less this much a sweep left (or its last fall's rate) misses the target
-LABEL_TAIL_SLICE = 0.25   # seconds of process CPU a slice of _Labels.tail (kicks or evolve steps) runs
+LABEL_TAIL_SLICE = 0.25   # seconds of process CPU a slice of _Labels.tail (kicks or evolve steps) runs under an end
+LABEL_TAIL_STEPS = 2**20  # steps a slice runs without one (num_steps alone): about that CPU at the moves' measured
+# 3.3-18M steps a second (kicks 3.3-12.7M; Neoverse V2)
 LABEL_TAIL_TRY = 0.1      # share of the slices that take the move whose slices fell slower
 LABEL_TAIL_DECAY = 0.8    # a move's (fall, CPU) sums decay by this factor at each slice of its own
 LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
@@ -61,8 +63,9 @@ class _Labels:
         self.ptr, self.idx = np.asarray(A.indptr, dtype=np.int32), np.asarray(A.indices, dtype=np.int32)
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.all = q <= LABEL_ALL   # every value a candidate of every move
-        self.yields = np.zeros((4, 2))   # (fall, CPU seconds) of kicks' and evolve steps' slices (tail), of whole
-        # cycles from a lane's state (ties), and of swaps' slices (tail, ties), decayed
+        self.yields = np.zeros((4, 2))   # (fall, cost) of kicks' and evolve steps' slices (tail), of whole cycles
+        # from a lane's state (ties), and of swaps' slices (tail, ties), decayed; the cost CPU seconds under an end
+        # (end > 0), else steps: without one the moves are chosen by counted work only
         self.fell = False   # whether the tail's last slice lowered the energy
         self.read = 0.0   # the process CPU of the last energy reading
         self.cursor = 0   # the variable the next call of swaps starts from
@@ -175,13 +178,13 @@ class _Labels:
                     y[nb[rng.integers(len(nb))]] = f
         return y
 
-    def evolve(self, x, rng, stop, until=np.inf):
+    def evolve(self, x, rng, stop, until=np.inf, most=np.inf):
         """x moved in place by steps of a mutation of the whole state (mutated) and a plateau walk of at most
         LABEL_EVOLVE_SWEEPS sweeps cut once it cannot reach x's energy, each kept unless it ends higher, until
-        stop(steps so far) holds or a step ends past until (process CPU); a step cut by the end, or ending nearer to it
-        than an energy reading, is dropped. Returns the steps."""
+        stop(steps so far) holds or a step ends past until (process CPU) or at most steps or more; a step cut by the end,
+        or ending nearer to it than an energy reading, is dropped. Returns the steps."""
         e, steps = self.energy(x), 0
-        while not stop(steps) and time.process_time() < until:
+        while not stop(steps) and time.process_time() < until and steps < most:
             y = self.mutated(x, rng)
             if y is None:
                 break
@@ -221,38 +224,39 @@ class _Labels:
                 break
         return steps
 
-    def swaps(self, x, rng, until):
+    def swaps(self, x, rng, until, most=0):
         """x moved in place by swaps (pfa_labels_swaps: each variable in index order, from where the last call ended, to
         its lowest other neighbouring value of at most LABEL_SWAP_MOST variables, that value's other variables then each
         to its lowest other value where that does not raise the energy, the whole kept unless it raised it; KaPoCE's
-        node swapper, an import) until a pass does not lower the energy, the process CPU until or the end. Returns the
-        steps."""
+        node swapper, an import) until a pass does not lower the energy, the process CPU until or the end (> 0), or most
+        steps (> 0). Returns the steps."""
         cnt = np.bincount(x, minlength=self.q).astype(np.int32)
         energy, nxt = ctypes.c_double(0.0), ctypes.c_int(0)
         u, sig = self.u, None if self.u is None else np.bincount(x, weights=self.u, minlength=self.q)
         steps = _lib.pfa_labels_swaps(self.n, self.ptr, self.idx, self.w, None if u is None else u.ctypes.data, self.q, x,
-                                      cnt, None if sig is None else sig.ctypes.data, 2**30, self.cursor, LABEL_SWAP_MOST,
+                                      cnt, None if sig is None else sig.ctypes.data, 2**30, most, self.cursor, LABEL_SWAP_MOST,
                                       LABEL_KICK_BIG, 1e-9, int(rng.integers(1, 2**63)), ctypes.byref(energy),
-                                      ctypes.byref(nxt), min(t for t in (self.end, until) if t > 0))
+                                      ctypes.byref(nxt), min((t for t in (self.end, until) if t > 0), default=0.0))
         self.cursor = nxt.value
         return steps
 
     def ahead(self):
-        """With ties: whether the tail's last slice fell and its faster move fell faster per CPU second than whole
-        cycles from a lane's state, when those fell at all (decayed sums)."""
+        """With ties: whether the tail's last slice fell and its faster move fell faster per CPU second (without an end,
+        per step) than whole cycles from a lane's state, when those fell at all (decayed sums)."""
         f, c = self.yields[2]
         return self.ties and self.fell and f > 0 and max((a / b for a, b in self.yields[[0, 1, 3]] if b > 0), default=0.0) > f / c
 
     def tail(self, x, rng, stop):
-        """x moved in place by slices of LABEL_TAIL_SLICE seconds of process CPU, each of kicks or of evolve steps (with
-        ties, or of swaps, a slice's pass cut at its end and the next slice's going on from there): the move whose
-        slices fell fastest per second (sums decayed by LABEL_TAIL_DECAY a slice of their own; an untried one first,
+        """x moved in place by slices of LABEL_TAIL_SLICE seconds of process CPU (without an end, LABEL_TAIL_STEPS
+        steps), each of kicks or of evolve steps (with ties, or of swaps, a slice's pass cut at its end and the next
+        slice's going on from there): the move whose slices fell fastest per second (without an end, per step: the run
+        then depends on counted work only; sums decayed by LABEL_TAIL_DECAY a slice of their own; an untried one first,
         swaps before kicks; another at random on LABEL_TAIL_TRY of the slices), until stop(steps so far) holds or the
         end is nearer than an energy reading. With ties and an end, an evolve step not done within LABEL_EVOLVE_CUT of
         the CPU left to the end (a slice at least) is dropped, and evolve sits out while its last slice took more than
         that share: on a million variables one step of mutation and plateau walk takes several slices, and a try of it
         most of the run's last seconds. Returns the steps."""
-        e, steps = self.energy(x), 0
+        e, steps, counted = self.energy(x), 0, self.end <= 0
         every = [3, 0, 1] if self.ties else [0, 1]
         while not stop(steps):
             arms = every   # with ties, evolve sits out while its last slice took more than its share of what is left
@@ -264,8 +268,14 @@ class _Labels:
             if rng.random() < LABEL_TAIL_TRY:
                 other = [a for a in arms if a != j]
                 j = other[0] if len(other) == 1 else other[int(rng.integers(len(other)))]
-            t = time.process_time()
-            if j == 1 and self.ties and self.end > 0:   # a step past its share of what is left is dropped
+            t, before = time.process_time(), steps
+            if counted and j == 1:
+                steps += self.evolve(x, rng, lambda s: stop(steps + s), most=LABEL_TAIL_STEPS)
+            elif counted and j == 3:
+                steps += self.swaps(x, rng, 0.0, LABEL_TAIL_STEPS)
+            elif counted:
+                steps += self.kicks(x, rng, lambda s: stop(steps + s) or s >= LABEL_TAIL_STEPS)
+            elif j == 1 and self.ties:   # a step past its share of what is left is dropped
                 end, self.end = self.end, t + max(LABEL_TAIL_SLICE, LABEL_EVOLVE_CUT * (self.end - t))
                 steps += self.evolve(x, rng, lambda s: stop(steps + s), t + LABEL_TAIL_SLICE)
                 self.end = end
@@ -278,7 +288,7 @@ class _Labels:
             if self.late(self.read):
                 break
             f = self.energy(x)
-            self.yields[j] = LABEL_TAIL_DECAY * self.yields[j] + (e - f, time.process_time() - t)
+            self.yields[j] = LABEL_TAIL_DECAY * self.yields[j] + (e - f, steps - before if counted else time.process_time() - t)
             if j == 1:
                 self.slow = time.process_time() - t
             e, self.fell = f, f < e
@@ -462,7 +472,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         if not np.isfinite(e):   # an energy past the float range orders no state: the run ends
             return (x, e) if best is None else (best, low)
         if lane is not None and top.ties:
-            top.yields[2] = LABEL_TAIL_DECAY * top.yields[2] + (lane_low - e, last)
+            top.yields[2] = LABEL_TAIL_DECAY * top.yields[2] + (lane_low - e, last if top.end > 0 else s)
         LABEL_LOG.append((time.process_time() - clock, e))
         if lane is None or e < lane_low - 1e-9 * abs(lane_low):
             lane, lane_low, stall = x, e, 0

@@ -132,8 +132,8 @@ _lib.pfa_labels_kicks.restype = ctypes.c_long
 _lib.pfa_labels_swaps.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
-    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,  # passes; first variable; most variables at a target;
-    ctypes.c_double, ctypes.c_uint64,  # couplings of one priced; a pass's least fall to go on; seed
+    ctypes.c_int, ctypes.c_long, ctypes.c_int, ctypes.c_int, ctypes.c_int,  # passes; steps at most (0: any); first
+    ctypes.c_double, ctypes.c_uint64,  # variable; most variables at a target; couplings of one priced; a pass's least fall to go on; seed
     ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int),  # energy (in place); the next call's first variable
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
