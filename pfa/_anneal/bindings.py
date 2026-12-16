@@ -300,6 +300,13 @@ _lib.pfa_sop_ils.argtypes = [ctypes.c_int, _f64, ctypes.c_int, _i32, _i32, _i32,
 _lib.pfa_sop_ils.restype = ctypes.c_double
 _lib.pfa_sop_closure.argtypes = [ctypes.c_int, _u8]
 _lib.pfa_sop_closure.restype = ctypes.c_int
+_lib.pfa_sop_beam_new.argtypes = [ctypes.c_int, _f64, ctypes.c_double, _i32, _i32, _i32, _i32, ctypes.c_long]
+_lib.pfa_sop_beam_new.restype = ctypes.c_void_p
+_lib.pfa_sop_beam.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_double, ctypes.c_double, _i32, ctypes.POINTER(ctypes.c_int),
+                              ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_sop_beam.restype = ctypes.c_double
+_lib.pfa_sop_beam_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_sop_beam_free.restype = None
 _lib.pfa_sdvrp_rr.argtypes = [ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32, _i32, _i32,
                                ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int, ctypes.c_uint64,
                                _i32, _i32, _i32, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_long)]

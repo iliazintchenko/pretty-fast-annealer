@@ -224,3 +224,204 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
     free(t); free(pos); free(queue); free(buf); free(pos0); free(active); free(bt);
     return L;
 }
+
+// The beam over path prefixes (import of cats-ts-sop's search: Libralesso, Bouhassoun, Cambazard, Jost, ECAI 2020,
+// iterative beam search with prefix equivalence). A node is a feasible prefix from city 0: its cities, its last city,
+// its length. A pass extends every node of a level by every ready city (its immediate predecessors all placed) and keeps
+// the `width` shortest children (ties by parent, then city). Two prefixes over the same cities that end at the same
+// city are equivalent: the store keeps the least length met for each such state (keyed by two 64-bit hashes of the
+// cities and the last city) across the handle's passes, and a child longer than its state's stored length, or as long
+// as one already kept in this pass, is dropped. A child whose length plus the least arc into each city left reaches the
+// bound ub is dropped. A pass that dropped no child for its width has met every prefix that could end below ub.
+typedef struct { uint64_t a, b; double c; int pass; } SopState;
+
+typedef struct {
+    int n, w;   // cities, 64-bit words of a city set
+    const double *C;
+    const int *ps, *pv, *ss, *sv;
+    uint64_t *za, *zb, *la, *lb;   // hash keys of a city in the set, and as the last city
+    double *minin, rem0;           // the least arc into each city; their sum over cities 1 .. n - 1
+    SopState *tab;                 // the store: open addressing, a = b = 0 empty
+    long cap, used, capmax;
+    int pass;
+} SopBeam;
+
+typedef struct { double c, r; int q, v; } SopKid;
+
+static inline int sop_kid_less(const SopKid *x, const SopKid *y) {
+    return x->c < y->c || (x->c == y->c && (x->q < y->q || (x->q == y->q && x->v < y->v)));
+}
+
+static void sop_kid_select(SopKid *a, long n, long k) {   // the k least of a[0..n) to the front (quickselect)
+    long lo = 0, hi = n - 1;
+    while (hi > lo) {
+        const long mid = lo + (hi - lo) / 2;
+        SopKid t;
+        if (sop_kid_less(&a[mid], &a[lo])) { t = a[mid]; a[mid] = a[lo]; a[lo] = t; }
+        if (sop_kid_less(&a[hi], &a[lo])) { t = a[hi]; a[hi] = a[lo]; a[lo] = t; }
+        if (sop_kid_less(&a[hi], &a[mid])) { t = a[hi]; a[hi] = a[mid]; a[mid] = t; }
+        const SopKid p = a[mid];
+        long i = lo, j = hi;
+        while (i <= j) {
+            while (sop_kid_less(&a[i], &p)) i++;
+            while (sop_kid_less(&p, &a[j])) j--;
+            if (i <= j) { t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
+        }
+        if (k - 1 <= j) hi = j; else if (k - 1 >= i) lo = i; else return;
+    }
+}
+
+static int sop_kid_cmp(const void *x, const void *y) {
+    return sop_kid_less(x, y) ? -1 : sop_kid_less(y, x) ? 1 : 0;
+}
+
+static SopState *sop_state(SopBeam *B, uint64_t a, uint64_t b, int add) {   // the state's slot, or NULL (absent, not added)
+    if (add && B->used * 2 >= B->cap && B->cap < B->capmax) {   // grown by doubling
+        SopState *old = B->tab;
+        const long oc = B->cap;
+        B->cap *= 2;
+        B->tab = calloc(B->cap, sizeof(SopState));
+        for (long i = 0; i < oc; i++) if (old[i].a | old[i].b) {
+            long j = (long)(old[i].a & (uint64_t)(B->cap - 1));
+            while (B->tab[j].a | B->tab[j].b) j = (j + 1) & (B->cap - 1);
+            B->tab[j] = old[i];
+        }
+        free(old);
+    }
+    long j = (long)(a & (uint64_t)(B->cap - 1));
+    while (B->tab[j].a | B->tab[j].b) {
+        if (B->tab[j].a == a && B->tab[j].b == b) return &B->tab[j];
+        j = (j + 1) & (B->cap - 1);
+    }
+    if (!add || B->used * 4 >= B->cap * 3) return NULL;   // full at its cap: no new state
+    B->used++;
+    B->tab[j].a = a; B->tab[j].b = b; B->tab[j].c = INFINITY; B->tab[j].pass = -1;
+    return &B->tab[j];
+}
+
+// A handle for the beam's passes on C (n x n, forbidden arcs and the diagonal at least `big`), immediate predecessors
+// ps, pv and successors ss, sv; the store holds at most capmax states (a power of two).
+void *pfa_sop_beam_new(int n, const double *C, double big, const int *ps, const int *pv, const int *ss, const int *sv, long capmax) {
+    SopBeam *B = calloc(1, sizeof(SopBeam));
+    B->n = n; B->w = (n + 63) / 64; B->C = C; B->ps = ps; B->pv = pv; B->ss = ss; B->sv = sv;
+    B->za = malloc(sizeof(uint64_t) * n); B->zb = malloc(sizeof(uint64_t) * n);
+    B->la = malloc(sizeof(uint64_t) * n); B->lb = malloc(sizeof(uint64_t) * n);
+    uint64_t s = 0x5EED50B5EED50B5ULL;
+    for (int i = 0; i < n; i++) { B->za[i] = split_next(&s); B->zb[i] = split_next(&s); B->la[i] = split_next(&s); B->lb[i] = split_next(&s); }
+    B->minin = malloc(sizeof(double) * n);
+    B->rem0 = 0.0;
+    for (int v = 0; v < n; v++) {
+        double m = INFINITY;
+        for (int u = 0; u < n - 1; u++) if (u != v && C[(long)u * n + v] < big && C[(long)u * n + v] < m) m = C[(long)u * n + v];
+        B->minin[v] = v == 0 || m == INFINITY ? 0.0 : m;
+        B->rem0 += B->minin[v];
+    }
+    B->cap = 1L << 12; B->capmax = capmax > B->cap ? capmax : B->cap;
+    B->tab = calloc(B->cap, sizeof(SopState));
+    return B;
+}
+
+void pfa_sop_beam_free(void *h) {
+    SopBeam *B = h;
+    free(B->za); free(B->zb); free(B->la); free(B->lb); free(B->minin); free(B->tab); free(B);
+}
+
+// One pass of the given width: the shortest complete path found below ub into path (its length returned; INFINITY
+// when none). status: 1 when the pass dropped no child for its width (no path below ub other than one it met), 0 when it
+// did, -1 when the process CPU reached cpu_end (> 0; read at each level) first. work: the children met, added to.
+double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, int *status, long *work) {
+    SopBeam *B = h;
+    const int n = B->n, w = B->w;
+    const double *C = B->C;
+    B->pass++;
+    if (width < 1) width = 1;
+    const long bufcap = 4 * width + n, keep = width + width / 2;
+    uint64_t *pl = malloc(sizeof(uint64_t) * w * width * 2), *rd = malloc(sizeof(uint64_t) * w * width * 2);
+    double *cc = malloc(sizeof(double) * width * 2), *rr = malloc(sizeof(double) * width * 2);
+    int *last = malloc(sizeof(int) * width * 2);
+    uint64_t *ha = malloc(sizeof(uint64_t) * width * 2), *hb = malloc(sizeof(uint64_t) * width * 2);
+    int *par = malloc(sizeof(int) * (long)width * n), *city = malloc(sizeof(int) * (long)width * n);
+    SopKid *kid = malloc(sizeof(SopKid) * bufcap);
+    int cut = 0, side = 0;
+    long m = 1;
+    memset(pl, 0, sizeof(uint64_t) * w); memset(rd, 0, sizeof(uint64_t) * w);
+    pl[0] |= 1ULL;
+    for (int v = 1; v < n; v++) {   // ready at the root: every immediate predecessor is city 0
+        int ok = 1;
+        for (int e = B->ps[v]; e < B->ps[v + 1]; e++) if (B->pv[e] != 0) { ok = 0; break; }
+        if (ok) rd[v >> 6] |= 1ULL << (v & 63);
+    }
+    cc[0] = 0.0; rr[0] = B->rem0; last[0] = 0; ha[0] = B->za[0]; hb[0] = B->zb[0];
+    par[0] = -1; city[0] = 0;
+    double res = INFINITY;
+    *status = 0;
+    for (int d = 1; d < n && m > 0; d++) {
+        if (cpu_end > 0 && cpu_now() >= cpu_end) { *status = -1; goto done; }
+        const long o = (long)side * width, o2 = (long)(1 - side) * width;
+        long nk = 0;
+        double thr = INFINITY;
+        for (long q = 0; q < m; q++) {
+            const uint64_t *rq = rd + (o + q) * w;
+            const int lq = last[o + q];
+            const double *row = C + (long)lq * n;
+            for (int g = 0; g < w; g++) for (uint64_t x = rq[g]; x; x &= x - 1) {
+                const int v = g * 64 + __builtin_ctzll(x);
+                const double c = cc[o + q] + row[v], r = rr[o + q] - B->minin[v];
+                if (c + r >= ub - 1e-9) continue;
+                if (c > thr) { cut = 1; continue; }
+                kid[nk].c = c; kid[nk].r = r; kid[nk].q = (int)q; kid[nk].v = v; nk++;
+                if (nk >= bufcap - n) {   // compacted to the `keep` shortest; longer children dropped from here on
+                    sop_kid_select(kid, nk, keep);
+                    thr = kid[0].c;
+                    for (long i = 1; i < keep; i++) if (kid[i].c > thr) thr = kid[i].c;
+                    nk = keep; cut = 1;
+                }
+            }
+            *work += 1;
+        }
+        *work += nk;
+        long mk = 0, at = 0;   // kept, scanned
+        while (at < nk && mk < width) {   // the shortest first, a chunk at a time
+            long chunk = nk - at;
+            if (chunk > width - mk + width / 4) { chunk = width - mk + width / 4; sop_kid_select(kid + at, nk - at, chunk); }
+            qsort(kid + at, chunk, sizeof(SopKid), sop_kid_cmp);
+            for (long i = at; i < at + chunk && mk < width; i++) {
+                const SopKid *k = &kid[i];
+                const long pq = o + k->q;
+                const uint64_t a = ha[pq] ^ B->za[k->v], b = hb[pq] ^ B->zb[k->v];
+                SopState *s = sop_state(B, (a ^ B->la[k->v]) | 1ULL, b ^ B->lb[k->v], 1);
+                if (s) {
+                    if (s->c < k->c - 1e-9 || (s->pass == B->pass && s->c <= k->c + 1e-9)) continue;   // dominated
+                    s->c = k->c; s->pass = B->pass;
+                }
+                const long nq = o2 + mk;
+                uint64_t *pn = pl + nq * w, *rn = rd + nq * w;
+                memcpy(pn, pl + pq * w, sizeof(uint64_t) * w); memcpy(rn, rd + pq * w, sizeof(uint64_t) * w);
+                pn[k->v >> 6] |= 1ULL << (k->v & 63);
+                rn[k->v >> 6] &= ~(1ULL << (k->v & 63));
+                for (int e = B->ss[k->v]; e < B->ss[k->v + 1]; e++) {   // successors made ready
+                    const int u = B->sv[e];
+                    int ok = 1;
+                    for (int f = B->ps[u]; f < B->ps[u + 1]; f++) { const int p = B->pv[f]; if (!(pn[p >> 6] >> (p & 63) & 1)) { ok = 0; break; } }
+                    if (ok) rn[u >> 6] |= 1ULL << (u & 63);
+                }
+                cc[nq] = k->c; rr[nq] = k->r; last[nq] = k->v; ha[nq] = a; hb[nq] = b;
+                par[(long)d * width + mk] = k->q; city[(long)d * width + mk] = k->v;
+                mk++;
+            }
+            at += chunk;
+        }
+        if (at < nk) cut = 1;
+        m = mk;
+        side = 1 - side;
+        if (d == n - 1 && m > 0) {   // complete: the shortest is the first kept
+            res = cc[(long)side * width];
+            long q = 0;
+            for (int e = n - 1; e >= 0; e--) { path[e] = city[(long)e * width + q]; q = par[(long)e * width + q]; }
+        }
+    }
+    *status = !cut;
+done:
+    free(pl); free(rd); free(cc); free(rr); free(last); free(ha); free(hb); free(par); free(city); free(kid);
+    return res;
+}

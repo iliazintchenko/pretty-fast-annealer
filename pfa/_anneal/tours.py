@@ -226,6 +226,10 @@ SOP_KICKS = 2000  # sop()'s kicks per pull of its iterated segment-swap descent
 SOP_TEMP = 0.1    # a kick that lengthens the path by d is kept with probability exp(-d / T), T this times the mean edge
 SOP_KEEP = 0.01   # once the run is stalled, a kick pull that ends on no shorter path and keeps fewer of its lengthening
 SOP_WARM = 1.5    # kicks than this share warms T by SOP_WARM; any other cools it back towards SOP_TEMP's
+SOP_BEAM_WORK = 8          # sop()'s beam passes go on while their children met stay under this many n^2, then while
+SOP_BEAM_CPU = 1 / 16      # each pass lowers the path (under a cpu_limit, its first passes at most this share of it)
+SOP_BEAM_CELLS = 1 << 23   # a pass's width at most this / n (its links)
+SOP_BEAM_STATES = 1 << 21  # the beam's store of prefix states at most this many
 
 
 def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
@@ -236,6 +240,9 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     of the second segment has an immediate predecessor in the first (checked over the shorter segment), with an
     exhaustive or-opt pass (up to three cities moved either way, each city passed over checked once); a new best is
     deepened by chains of two such swaps, the first allowed to lengthen the path, the pair to shorten it.
+    Beam (_sop_beam, after the first walk's descent): passes of a beam over path prefixes with prefix equivalence
+    (cats-ts-sop's search, import) while they pay; a pass that meets every prefix that could end below the best path
+    ends the run with it, proved optimal.
     Loop, two moves shared by falls: kicks of the best (a feasible double bridge, descended, kept when not longer or
     else at a temperature, SOP_TEMP times the mean edge, warmed by SOP_WARM after each pull that found no shorter path and
     kept less than SOP_KEEP of its lengthening kicks while the run's best has not fallen for as many pulls as it took to
@@ -318,6 +325,9 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
 
     best = walk(rng)
     energy = descend(best, 0, rng)
+    energy, best, proved = _sop_beam(n, W, big, ps, pv, ss, sv, energy, best, descend, rng, num_steps, cpu_limit, t0)
+    if proved:
+        return best.astype(np.int64)
 
     def kick(best, rng):
         t = best.copy()
@@ -329,6 +339,39 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
 
     lane = _kick_lanes(energy, best, kick, walked)
     return _drive((energy, best, 1), lane(0), num_steps, rng, end=_end(cpu_limit, t0), lanes=lane)[1].astype(np.int64)
+
+
+def _sop_beam(n, W, big, ps, pv, ss, sv, energy, best, descend, rng, num_steps, cpu_limit, t0):
+    """sop()'s beam (sop.c's pfa_sop_beam: an import of cats-ts-sop's iterative beam search with prefix equivalence),
+    passes of width 1, 2, 4, ... on one store, each bounded by the best path so far; a pass that lowers it gives the
+    path, descended. The passes go on while their children met stay under SOP_BEAM_WORK n^2 (under a cpu_limit, and
+    their CPU under SOP_BEAM_CPU of it), then while each pass lowers the path; under a cpu_limit, a pass whose CPU, at
+    twice the last one's, would pass the limit is not made, and none once their children met reach num_steps pulls
+    of SOP_KICKS kicks of n each. Returns (energy, best, proved): proved when a pass met every prefix that could end
+    below the bound, the path then optimal."""
+    h = _lib.pfa_sop_beam_new(n, W.ravel(), big, ps, pv, ss, sv, SOP_BEAM_STATES)
+    path, status, work = np.empty(n, dtype=np.int32), ctypes.c_int(0), ctypes.c_long(0)
+    width, last, fell, tb = 1, 0.0, False, time.process_time()
+    try:
+        while width <= SOP_BEAM_CELLS // n and work.value < num_steps * SOP_KICKS * n:
+            now = time.process_time()
+            if cpu_limit > 0 and now + 2 * last >= t0 + cpu_limit:
+                break
+            first = work.value < SOP_BEAM_WORK * n * n and (cpu_limit <= 0 or now - tb < SOP_BEAM_CPU * cpu_limit)
+            if not (first or fell):
+                break
+            e = _lib.pfa_sop_beam(h, width, energy, t0 + cpu_limit if cpu_limit > 0 else 0.0, path, ctypes.byref(status),
+                                  ctypes.byref(work))
+            last, fell = time.process_time() - now, e < energy
+            if fell:
+                best = path.copy()
+                energy = descend(best, 0, rng)
+            if status.value:
+                break
+            width *= 2
+    finally:
+        _lib.pfa_sop_beam_free(h)
+    return energy, best, status.value == 1
 
 
 TSPTW_KICKS = 200    # tsptw()'s kicks per pull of its iterated descent

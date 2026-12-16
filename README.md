@@ -742,7 +742,9 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
 - `pfa.sop(matrix, num_steps, seed, cpu_limit)`: the sequential ordering problem (an asymmetric path with precedences,
   TSPLIB's -1 entries): precedence-feasible segment swaps and or-opt, a new best deepened by chains of two swaps,
   feasible kicks and `tour()`'s walk restart, in the loop's lanes (each lane from a best of its own, from a new walk
-  when it stalls); without precedences but the ends', `atsp()`'s tour with the last city merged into the first.
+  when it stalls), after passes of a beam over path prefixes with prefix equivalence (cats-ts-sop's, import) while
+  they pay (a pass that proves the path optimal ends the run); without precedences but the ends', `atsp()`'s tour
+  with the last city merged into the first.
 - `pfa.tsptw(matrix, windows, num_steps, seed, cpu_limit)`: the TSP with time windows: `sop()`'s path moves and a city
   exchange priced by `route()`'s time-window segments, a kick descended from the cities it touched (don't-look bits),
   time warp under a penalty the loop steers, in the loop's lanes as `sop()`.
