@@ -339,10 +339,11 @@ pass over the n rows updates every field and selects the next move:
 **Sparse couplings.** With few neighbours, a move updates only its neighbours' fields, and is drawn from a tree of
 sums of the weights e^(−β ΔE_k) with fan-out 8. The tree keeps the weights of an earlier β₀ and a draw is
 accepted with probability e^(−(β − β₀)(ΔE_k − ΔE_min)), exactly this step's distribution; weights are
-recomputed when rejections have cost as much. `run()` picks the kernel by the cheaper step (`d < n/30 − 7` for
-spins, d the mean neighbours; `v < n/9 − 20` for more values, v the rows a move changes), fitted on one machine; the
-input format plays no part. A seed gives a different result on the sparse kernels. If the array's 8n² bytes exceed
-half the machine's memory, the kernel needing less runs.
+recomputed when rejections have cost as much. Each entry of the tree sums under a reference of its own, so a sum
+that would leave a double's range takes a new one on the changed path alone, at any β. `run()` picks the kernel by
+the cheaper step (`d < n/30 − 7` for spins, d the mean neighbours; `v < n/9 − 20` for more values, v the rows a move
+changes), fitted on one machine; the input format plays no part. A seed gives a different result on the sparse
+kernels. If the array's 8n² bytes exceed half the machine's memory, the kernel needing less runs.
 
 **Elimination and recombination.** `eliminate.c` reads both layouts and re-tests only what changed. The fold is
 written once (`fold_one.c`): clusters by union-find, each taken when it lowers the cost by more than its own rounding;

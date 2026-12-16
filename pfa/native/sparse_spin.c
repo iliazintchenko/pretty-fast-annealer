@@ -94,8 +94,8 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
 }
 
 // ptr, idx, val: the couplings by row, row i in idx/val[ptr[i] .. ptr[i + 1]); seed: for the draws. No noise buffer
-// and no first spin; everything else as pfa_anneal_spin. marks[2] gets the times the tree of weights was computed in
-// full and marks[3] the draws rejected, for the caller's clock (the work a flip's count does not hold).
+// and no first spin; everything else as pfa_anneal_spin. marks[2] gets the weights the tree computed, in computations
+// of all n (sums_computed), and marks[3] the draws rejected, for the caller's clock (the work a flip's count does not hold).
 // With a room (pfa_sparse_room) the flips stop where the next draw's most work would pass it.
 PINNED void pfa_anneal_sparse_spin(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                             long nflips, double beta_start, double beta_max, double *E_io, double *best_io,
@@ -112,7 +112,7 @@ PINNED void pfa_anneal_sparse_spin(const int64_t *ptr, const int *idx, const dou
     for (int j = 0; j < n; j++) last[j] = -1;
     sparse_loop(ptr, idx, val, phi, s, n, nflips, beta_start, beta_max, E_io, best_io, sbest, late_io, slate, marks,
                 seed, lambda, tenure, pen, last, recent, rat, rcnt, moved, &sums);
-    marks[2] = (double)sums.builds; marks[3] = (double)sums.rejections;   // for the caller's clock
+    marks[2] = sums_computed(&sums); marks[3] = (double)sums.rejections;   // for the caller's clock
     sparse_out = sums.out;
     sums_free(&sums);
     free(pen); free(last); free(recent); free(moved); free(rat); free(rcnt);

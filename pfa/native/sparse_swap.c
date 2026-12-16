@@ -20,13 +20,19 @@
 //     class walks as it would from level lP, 8^lP the largest class, over the class's node and zeros (rounding that
 //     takes it past the class sum restarts it at 0), and the rebuild's rule below counts the leaves and levels of a
 //     tree of q (q - 1) classes of 8^lP leaves.
-//   - Weights are at the beta of the last rebuild, beta0, as exp(beta0 (x - x0)) with x0 the largest x of the class,
-//     a block's weight times exp(beta0 (x0(a -> b) + x0(b -> a) - X0)) and a coupled pair's exp(beta0 (x - X0)), X0
-//     the largest x of any pair then: every weight is then exp(beta0 (x - X0)) and none overflows. The draw is
+//   - Weights are at the beta of the last rebuild, beta0, as exp(beta0 (x - x0)) with x0 the class's reference (its
+//     largest x then), a block's weight times exp(beta0 (x0(a -> b) + x0(b -> a) - X0)) and a coupled pair's
+//     exp(beta0 (x - X0)), X0 the largest x of any pair then: every weight is then exp(beta0 (x - X0)). The draw is
 //     corrected for the rise of beta since by rejection as in sums.c, against the largest x of any pair now, from
 //     trees of maxima kept next to the sums. All weights are rebuilt by the rule of sums.c, and the running sums
-//     S with them. A block whose uncoupled weight is below the rounding of Z Z, 2^-40 of it, gets 0, as does a block
-//     of a value no variable holds (its moves, of any x, are no exchange and do not set X0).
+//     S with them. Between rebuilds the references follow the x's where the weights would leave a double's range: a
+//     class whose sum leaves [SS_LO, SS_HI] takes its largest x as its reference (its leaves and its block's S
+//     recomputed), and a total out of that range takes a new X0 (the blocks' factors and the pairs' weights).
+//   - A block whose uncoupled weight Z Z - S is below its rounding, 2^-40 of Z Z, gets 0 where that bound is below
+//     2^-30 of the total weight; else the weight is summed directly over its variables r at a, w_r(b) times the
+//     weight of the variables at b r is not coupled to, as Z(b -> a) less r's coupled ones while that leaves 2^-20 of
+//     it or more (2^-33 of rounding at most), else by their own sum. A block of a value no variable holds gets 0 (its moves, of any x, are no
+//     exchange and do not set X0).
 //   - A step gives new x to the leaves of the exchanged variables and of their neighbours (one exponential each), to
 //     the coupled pairs of those variables, and to the blocks of the classes touched.
 
@@ -52,7 +58,7 @@ static inline int same_bits(double a, double b) {
 }
 
 static void tree_new(Tree *t, long n, Ws *w) {
-    sums_new(&t->s, n, w);
+    sums_alloc(&t->s, n, w, 0);
     long cnt = (n + 7) & ~7L;
     for (int l = 0; l <= t->s.top; l++) {
         t->cnt[l] = cnt;
@@ -139,6 +145,7 @@ typedef struct {
     double *S, *fterm; int *fblk;           // per block, the factorized weight of its coupled pairs; per pair, its
                                             // term in S and the block it is in
     long leaves, rejected; int levels;      // leaves and levels of the rebuild's rule; draws rejected since the rebuild
+    long rebuilds;                          // the rebuilds made
     int *mark, tick;                        // mark[v] == tick: v is in list
     int *list, nlist;                       // the variables whose x changed this step
     int *bmark, *blist, nblist;             // the same for blocks
@@ -148,7 +155,12 @@ typedef struct {
                                             // (words cptr[w] ..); the entry of the same pair in the other's row
     double *rweight, rtotal; int rblk;      // the enumeration's weights of r and their sum for block rblk (-1: none),
                                             // kept while the state and the weights hold (within one draw)
+    double *rest, *loff;                    // per block its uncoupled weight before the factor, and its log offset
 } SS;
+
+#define SS_HI 0x1p400   // a class's sum and the total weight are kept in [SS_LO, SS_HI] (or 0 over no move)
+#define SS_LO 0x1p-400
+#define SS_TINY 0x1p-900   // a block's uncoupled weight summed below this is summed again from the x's
 
 static inline int ss_cls(const SS *S, int a, int b) { return b * (S->q - 1) + (a < b ? a : a - 1); }
 static inline int ss_src(const SS *S, int c) {   // the value a of class c, a -> b
@@ -254,18 +266,153 @@ static void ss_cut(SS *S, int w) {
     }
 }
 
+// The uncoupled weight of block blk summed directly (see the top), as R e^T: returns R, sets *T, and the terms per
+// variable r at a, relative to e^T, in rweight (the enumeration's, for block blk). T is 0 unless that sum is below
+// SS_TINY: then every term is taken from the x's, as w_r(b) times the uncoupled weight at b, each in its own frame.
+__attribute__((noinline, cold)) static double ss_uncoupled(SS *S, int blk, double *T) {
+    const int a = S->ba[blk], b = S->bb[blk], ab = ss_cls(S, a, b), ba = ss_cls(S, b, a);
+    const double Zba = ss_Z(S, ba), beta = S->beta0;
+    double tot = 0.0;
+    for (int pass = 0; pass < 2; pass++) {
+        double top = -__builtin_inf();
+        tot = 0.0;
+        for (int t = 0; t < S->count[a]; t++) {
+            const int r = S->pos[S->start[a] + t];
+            double coupled = 0.0, rest;
+            for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++)
+                if (S->x[S->idx[e]] == b) coupled += S->L.s.w[0][ss_leaf(S, S->idx[e], a)];
+            if (coupled <= (1.0 - 0x1p-20) * Zba) rest = pass ? log(Zba - coupled) : Zba - coupled;
+            else {   // all but 2^-20 of b's weight is r's neighbours': the others' own sum
+                S->ntick++;
+                for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++) S->nmark[S->idx[e]] = S->ntick;
+                double m = pass ? -__builtin_inf() : S->x0c[ba];
+                if (pass)
+                    for (int u = 0; u < S->count[b]; u++) {
+                        const int s = S->pos[S->start[b] + u];
+                        if (S->nmark[s] != S->ntick && S->L.s.x[ss_leaf(S, s, a)] > m) m = S->L.s.x[ss_leaf(S, s, a)];
+                    }
+                rest = 0.0;
+                if (m > -__builtin_inf())
+                    for (int u = 0; u < S->count[b]; u++) {
+                        const int s = S->pos[S->start[b] + u];
+                        if (S->nmark[s] != S->ntick) rest += pass ? ss_w(beta, S->L.s.x[ss_leaf(S, s, a)], m) : S->L.s.w[0][ss_leaf(S, s, a)];
+                    }
+                if (pass) rest = m > -__builtin_inf() ? beta * (m - S->x0c[ba]) + log(rest) : -__builtin_inf();
+            }
+            if (!pass) { tot += S->rweight[t] = S->L.s.w[0][ss_leaf(S, r, b)] * rest; continue; }
+            const double x = S->L.s.x[ss_leaf(S, r, b)];   // log of w_r(b) and of the term
+            S->rweight[t] = x > -__builtin_inf() && rest > -__builtin_inf() ? beta * (x - S->x0c[ab]) + rest : -__builtin_inf();
+            if (S->rweight[t] > top) top = S->rweight[t];
+        }
+        if (!pass) {
+            *T = 0.0;
+            if (tot >= SS_TINY) break;
+            continue;
+        }
+        *T = top > -__builtin_inf() ? top : 0.0;
+        for (int t = 0; t < S->count[a]; t++) tot += S->rweight[t] = top > -__builtin_inf() ? exp(S->rweight[t] - top) : 0.0;
+    }
+    S->rtotal = tot; S->rblk = blk;
+    return tot;
+}
+
+// The uncoupled weight of block blk (its log offset in loff) from Z Z and S, or summed directly where that is
+// cancelled and could count (see the top), against the total weight in the frame of X0 (W; NULL: the trees' now).
+static double ss_rest(SS *S, int blk, double ZZ, const double *W) {
+    const double rest = ZZ - S->S[blk];
+    S->loff[blk] = 0.0;
+    if (__builtin_expect(rest > 0x1p-40 * ZZ, 1)) return rest;
+    const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
+    const double w = W ? *W : tree_total(&S->K) + tree_total(&S->C);
+    if (!(ZZ > 0.0) || !(log(ZZ) + S->beta0 * (S->x0c[ab] + S->x0c[ba] - S->X0) + 10 * M_LN2 > log(w))) return 0.0;
+    return ss_uncoupled(S, blk, S->loff + blk);
+}
+
+// The weight of block blk in the frame of X0: its uncoupled weight times its factor (and e^loff); 0 without one.
+static inline double ss_kw(const SS *S, int blk) {
+    if (!(S->rest[blk] > 0.0)) return 0.0;
+    if (S->loff[blk] == 0.0) return S->rest[blk] * S->fac[blk];
+    const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
+    return S->rest[blk] * exp(S->beta0 * (S->x0c[ab] + S->x0c[ba] - S->X0) + S->loff[blk]);
+}
+
+// Class c takes its largest x as its reference: its leaves at it.
+__attribute__((noinline, cold)) static void ss_class(SS *S, int c) {
+    const double m = ss_M(S, c);
+    S->x0c[c] = m;
+    for (long k = S->off[c]; k < S->off[c] + (1L << 3 * S->lc[c]); k++)
+        tree_set(&S->L, k, ss_w(S->beta0, S->L.s.x[k], m), S->L.s.x[k]);
+    tree_flush(&S->L);
+}
+
+// After a class of block blk took a new reference: the block's factor, and its coupled pairs' terms and S anew.
+__attribute__((noinline, cold)) static void ss_block_terms(SS *S, int blk) {
+    const int a = S->ba[blk], b = S->bb[blk], ab = ss_cls(S, a, b), ba = ss_cls(S, b, a);
+    double sum = 0.0;
+    for (int t = 0; t < S->count[a]; t++) {
+        const int r = S->pos[S->start[a] + t];
+        for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++)
+            if (S->x[S->idx[e]] == b) { const int id = S->pid[e]; sum += S->fterm[id] = ss_fterm(S, r, S->idx[e]); }
+    }
+    S->S[blk] = sum;
+    S->fac[blk] = exp(S->beta0 * (S->x0c[ab] + S->x0c[ba] - S->X0));
+}
+
+// Whether class c's sum left the range (with a move in it).
+static inline int ss_out(const SS *S, int c) {
+    const double Z = ss_Z(S, c);
+    return !(Z <= SS_HI) || (Z < SS_LO && ss_M(S, c) > -__builtin_inf());
+}
+
+// Block blk's weight after a step: Z Z - S times its factor where the classes' sums are in range and the difference
+// is not cancelled; else (ss_block_out) a class out of range takes a new reference, and the weight is ss_rest's.
+__attribute__((noinline)) static void ss_block_out(SS *S, int blk) {
+    const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
+    if (S->count[S->ba[blk]] && S->count[S->bb[blk]] && (ss_out(S, ab) | ss_out(S, ba))) {
+        if (ss_out(S, ab)) ss_class(S, ab);
+        if (ss_out(S, ba)) ss_class(S, ba);
+        ss_block_terms(S, blk);
+    }
+    S->rest[blk] = ss_rest(S, blk, ss_Z(S, ab) * ss_Z(S, ba), NULL);
+    tree_set(&S->K, blk, ss_kw(S, blk), ss_M(S, ab) + ss_M(S, ba));
+}
 static inline void ss_block(SS *S, int blk) {
     const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
-    const double ZZ = ss_Z(S, ab) * ss_Z(S, ba);
-    double rest = ZZ - S->S[blk];
-    if (rest <= 0x1p-40 * ZZ) rest = 0.0;
+    const double Za = ss_Z(S, ab), Zb = ss_Z(S, ba), ZZ = Za * Zb, rest = ZZ - S->S[blk];
+    if (__builtin_expect(!(rest > 0x1p-40 * ZZ && Za >= SS_LO && Za <= SS_HI && Zb >= SS_LO && Zb <= SS_HI), 0)) {
+        ss_block_out(S, blk);
+        return;
+    }
+    S->rest[blk] = rest; S->loff[blk] = 0.0;
     tree_set(&S->K, blk, rest * S->fac[blk], ss_M(S, ab) + ss_M(S, ba));
+}
+
+// A new X0, the largest of the pairs' x's and the blocks' x0(a -> b) + x0(b -> a) + log2(rest) ln 2 / beta0 (the
+// block's mass at about 1): the blocks' factors and the pairs' weights anew.
+__attribute__((noinline, cold)) static void ss_refer(SS *S) {
+    double X0 = tree_max(&S->C);
+    for (int blk = 0; blk < S->K.s.n; blk++) {
+        if (!S->count[S->ba[blk]] || !S->count[S->bb[blk]] || !(S->rest[blk] > 0.0)) continue;
+        const double d = (ilogb(S->rest[blk]) * M_LN2 + S->loff[blk]) / S->beta0;
+        const double m = S->x0c[ss_cls(S, S->ba[blk], S->bb[blk])] + S->x0c[ss_cls(S, S->bb[blk], S->ba[blk])]
+                       + (fabs(d) < 0x1p1000 ? d : 0.0);
+        if (m > X0) X0 = m;
+    }
+    S->X0 = X0;
+    for (int blk = 0; blk < S->K.s.n; blk++) {
+        const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
+        S->fac[blk] = S->count[S->ba[blk]] && S->count[S->bb[blk]] ? exp(S->beta0 * (S->x0c[ab] + S->x0c[ba] - X0)) : 0.0;
+        S->K.s.w[0][blk] = ss_kw(S, blk);
+    }
+    tree_levels(&S->K);
+    for (int id = 0; id < S->np; id++) S->C.s.w[0][id] = ss_w(S->beta0, S->C.s.x[id], X0);
+    tree_levels(&S->C);
 }
 
 // All weights at beta, from the x's.
 static void ss_rebuild(SS *S, double beta) {
     const int q = S->q;
-    S->beta0 = beta; S->rejected = 0; S->rblk = -1;
+    S->beta0 = beta; S->rejected = 0; S->rblk = -1; S->rebuilds++;
     for (int c = 0; c < q * (q - 1); c++) {
         double m = -__builtin_inf();
         for (long k = S->off[c]; k < S->off[c] + (1L << 3 * S->lc[c]); k++) if (S->L.s.x[k] > m) m = S->L.s.x[k];
@@ -298,17 +445,28 @@ static void ss_rebuild(SS *S, double beta) {
     for (int blk = 0; blk < S->K.s.n; blk++) {
         const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
         S->fac[blk] = S->count[S->ba[blk]] && S->count[S->bb[blk]] ? exp(beta * (S->x0c[ab] + S->x0c[ba] - X0)) : 0.0;
-        const double ZZ = ss_Z(S, ab) * ss_Z(S, ba);
-        double rest = ZZ - S->S[blk];
-        if (rest <= 0x1p-40 * ZZ) rest = 0.0;
-        S->K.s.w[0][blk] = rest * S->fac[blk];
+        const double inf = __builtin_inf();
+        S->rest[blk] = S->fac[blk] > 0.0 ? ss_rest(S, blk, ss_Z(S, ab) * ss_Z(S, ba), &inf) : 0.0;   // the cancelled ones below
+        S->loff[blk] = 0.0;
+        S->K.s.w[0][blk] = ss_kw(S, blk);
         S->K.mx[0][blk] = ss_M(S, ab) + ss_M(S, ba);
     }
     tree_levels(&S->K);
+    const double W = tree_total(&S->K) + tree_total(&S->C);
+    int again = 0;
+    for (int blk = 0; blk < S->K.s.n; blk++)
+        if (S->rest[blk] == 0.0 && S->count[S->ba[blk]] && S->count[S->bb[blk]]) {
+            const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
+            S->rest[blk] = ss_rest(S, blk, ss_Z(S, ab) * ss_Z(S, ba), &W);
+            S->K.s.w[0][blk] = ss_kw(S, blk);
+            again |= S->rest[blk] > 0.0;
+        }
+    if (again) tree_levels(&S->K);
+    S->rblk = -1;
 }
 
 // An uncoupled pair of block blk, drawn by the weights of its two variables; returns 0 when the block has none.
-static int ss_block_pair(SS *S, int blk, uint64_t *rng, int *r_out, int *s_out, double *xp) {
+__attribute__((noinline)) static int ss_block_pair(SS *S, int blk, uint64_t *rng, int *r_out, int *s_out, double *xp) {
     const int a = S->ba[blk], b = S->bb[blk], ab = ss_cls(S, a, b), ba = ss_cls(S, b, a);
     const double Zab = ss_Z(S, ab), Zba = ss_Z(S, ba);
     for (int tries = 0; tries < 16; tries++) {
@@ -321,18 +479,18 @@ static int ss_block_pair(SS *S, int blk, uint64_t *rng, int *r_out, int *s_out, 
         return 1;
     }
     // enumeration: r by w_r(b) times the weight of the variables at b it is not coupled to, then s among those
-    if (S->rblk != blk) {
-        double tot = 0.0;
-        for (int t = 0; t < S->count[a]; t++) {
+    if (S->rblk != blk) {   // r's terms as w_r(b) (Z(b -> a) - r's coupled), or by ss_uncoupled where that cancels
+        double tot = 0.0; int t = 0;
+        for (; t < S->count[a]; t++) {
             const int r = S->pos[S->start[a] + t];
             double coupled = 0.0;
             for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++)
                 if (S->x[S->idx[e]] == b) coupled += S->L.s.w[0][ss_leaf(S, S->idx[e], a)];
-            double rest = Zba - coupled;
-            if (rest < 0.0) rest = 0.0;
-            tot += S->rweight[t] = S->L.s.w[0][ss_leaf(S, r, b)] * rest;
+            if (__builtin_expect(coupled > (1.0 - 0x1p-20) * Zba, 0)) break;
+            tot += S->rweight[t] = S->L.s.w[0][ss_leaf(S, r, b)] * (Zba - coupled);
         }
-        S->rtotal = tot; S->rblk = blk;
+        if (t < S->count[a] || !(tot >= SS_TINY)) { double T; ss_uncoupled(S, blk, &T); }
+        else { S->rtotal = tot; S->rblk = blk; }
     }
     double tot = S->rtotal;
     if (!(tot > 0.0)) return 0;
@@ -346,6 +504,18 @@ static int ss_block_pair(SS *S, int blk, uint64_t *rng, int *r_out, int *s_out, 
     for (int t = 0; t < S->count[b]; t++) {
         const int s = S->pos[S->start[b] + t];
         tot += S->scratch[t] = S->nmark[s] == S->ntick ? 0.0 : S->L.s.w[0][ss_leaf(S, s, a)];
+    }
+    if (!(tot >= SS_TINY)) {   // their weights below the class's range: again from their x's, against their largest
+        double m = -__builtin_inf();
+        for (int t = 0; t < S->count[b]; t++) {
+            const int s = S->pos[S->start[b] + t];
+            if (S->nmark[s] != S->ntick && S->L.s.x[ss_leaf(S, s, a)] > m) m = S->L.s.x[ss_leaf(S, s, a)];
+        }
+        tot = 0.0;
+        for (int t = 0; t < S->count[b]; t++) {
+            const int s = S->pos[S->start[b] + t];
+            tot += S->scratch[t] = S->nmark[s] == S->ntick || m == -__builtin_inf() ? 0.0 : ss_w(S->beta0, S->L.s.x[ss_leaf(S, s, a)], m);
+        }
     }
     if (!(tot > 0.0)) return 0;
     u = sums_uniform(rng) * tot;
@@ -361,9 +531,14 @@ static void ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
     S->rblk = -1;   // the state changed since the last draw
     for (;;) {
         double WK = tree_total(&S->K), WC = tree_total(&S->C), W = WK + WC;
-        if (S->rejected * S->levels >= S->leaves || !(W > 0.0 && W < __builtin_inf())) {
+        if (S->rejected * S->levels >= S->leaves) {
             ss_rebuild(S, beta);
             WK = tree_total(&S->K); WC = tree_total(&S->C); W = WK + WC;
+        }
+        if (!(W >= SS_LO && W <= SS_HI)) {   // the total out of range: a new X0
+            ss_refer(S);
+            WK = tree_total(&S->K); WC = tree_total(&S->C); W = WK + WC;
+            if (!(W > 0.0 && W < __builtin_inf())) __builtin_trap();   // no exchange has a weight: a broken state
         }
         const double u = sums_uniform(rng) * W;
         int r, s; double xp;
@@ -463,16 +638,12 @@ void pfa_sparse_swap_mirror(const int64_t *ptr, const int *idx, int n, int64_t *
     free(next);
 }
 
-// ptr, idx, val: A by rows; mirror: pfa_sparse_swap_mirror's; pid: the pair of each entry; pr, ps: the np coupled
-// pairs, r < s; B: q x q; val_pos: the value of each position; pos: the variable at each position (updated in place);
-// F: n x q (updated in place); seed: for the draws. No noise buffer; everything else as pfa_anneal_swap.
-void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *val, const int64_t *mirror, const int *pid,
-                            int np, const int *pr, const int *ps, const double *B, int n, int q, const int *val_pos,
-                            int *pos, double *F, long nsteps, double beta_start, double beta_max, double *E_io,
-                            double *best_io, int *best_pos, double *late_io, int *late_pos, double *marks, uint64_t seed,
-                            double lambda, const int64_t *tenure, void *ws) {
-    Ws *w = ws ? ws : pfa_ws_new();
-    ws_reset(w);
+// The state of an exchange walk, from w (reset): ptr, idx, val: A by rows; mirror: pfa_sparse_swap_mirror's; pid: the
+// pair of each entry; pr, ps: the np coupled pairs, r < s; B: q x q; val_pos: the value of each position; pos: the
+// variable at each position (updated by the walk); F: n x q (updated by the walk). The weights are built at beta.
+static void ss_open(SS *Sp, const int64_t *ptr, const int *idx, const double *val, const int64_t *mirror,
+                    const int *pid, int np, const int *pr, const int *ps, const double *B, int n, int q,
+                    const int *val_pos, int *pos, double *F, double beta, Ws *w) {
     SS S = {0};
     S.n = n; S.q = q; S.ptr = ptr; S.idx = idx; S.val = val; S.pid = pid; S.pr = pr; S.ps = ps; S.np = np; S.B = B;
     S.pos = pos; S.F = F; S.mirror = mirror;
@@ -513,7 +684,8 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
     for (int w = 0; w < n; w++) S.Fcur[w] = F[(long)w * q + S.x[w]];
     const int nb = q * (q - 1) / 2;
     S.ba = ws_take(w, sizeof(int) * nb, 0); S.bb = ws_take(w, sizeof(int) * nb, 0); S.fac = ws_take(w, sizeof(double) * nb, 0);
-    S.S = ws_take(w, sizeof(double) * nb, 0);
+    S.S = ws_take(w, sizeof(double) * nb, 0); S.rest = ws_take(w, sizeof(double) * nb, 0);
+    S.loff = ws_take(w, sizeof(double) * nb, 1);
     S.bmark = ws_take(w, sizeof(int) * nb, 1); S.blist = ws_take(w, sizeof(int) * (nb + 1), 0);
     for (int a = 0; a < q; a++)
         for (int b = a + 1; b < q; b++) { S.ba[ss_blk(&S, a, b)] = a; S.bb[ss_blk(&S, a, b)] = b; }
@@ -529,7 +701,21 @@ void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *va
         for (int b = 0; b < q; b++) if (b != S.x[w]) S.L.s.x[ss_leaf(&S, w, b)] = ss_xleaf(&S, w, b);
     for (int id = 0; id < np; id++) S.C.s.x[id] = ss_xpair(&S, pr[id], ps[id], ss_Ars(&S, pr[id], ps[id]));
     if (np == 0) { S.C.s.x[0] = -__builtin_inf(); S.C.s.n = 0; }
-    ss_rebuild(&S, beta_start);
+    ss_rebuild(&S, beta);
+    *Sp = S;
+}
+
+// ptr .. F: as ss_open; ws: the problem's workspace (pfa_ws_new) or NULL; seed: for the draws. No noise buffer;
+// everything else as pfa_anneal_swap.
+void pfa_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *val, const int64_t *mirror, const int *pid,
+                            int np, const int *pr, const int *ps, const double *B, int n, int q, const int *val_pos,
+                            int *pos, double *F, long nsteps, double beta_start, double beta_max, double *E_io,
+                            double *best_io, int *best_pos, double *late_io, int *late_pos, double *marks, uint64_t seed,
+                            double lambda, const int64_t *tenure, void *ws) {
+    Ws *w = ws ? ws : pfa_ws_new();
+    ws_reset(w);
+    SS S;
+    ss_open(&S, ptr, idx, val, mirror, pid, np, pr, ps, B, n, q, val_pos, pos, F, beta_start, w);
     Tabu tb;
     tabu_new(&tb, n, q, tenure, w);
     long *out = ws_take(w, sizeof(long) * (q + 1), 0); int *moved = ws_take(w, sizeof(int) * (n + 2), 0);
