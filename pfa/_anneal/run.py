@@ -95,11 +95,12 @@ def run(
     returns the pricer's answer of the best (the routes; None where no pool holds one).
 
     With subset, the state is subset entries, 0/1 (a pricer may read them otherwise: mcs()'s map), and cost is a
-    class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs(), mcs() and setpartition() build
-    theirs): its native walk and moves (kplex.c, kdc.c, cds.c, fvs.c, dfvs.c, mcs.c, setpart.c; imports named in its class's
-    docstring), its first state and its check; lanes of its walks under the loop as with order; num_steps counts the
-    pricer's work, target (a cost) ends the run once reached, books as with order. Returns the best state, None
-    where the loop holds none (a first state without one, never bettered).
+    class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs(), mcs() and setpartition() build theirs;
+    cover() and clique() a portfolio of resumable kernels, _KernelSubset): its native walk and moves (kplex.c,
+    kdc.c, cds.c, fvs.c, dfvs.c, mcs.c, setpart.c; cover.c, arw.c, cover_region.c, wcover.c, clique.c's walk;
+    imports named in its class's docstring), its first state and its check; lanes of its walks under the loop as
+    with order; num_steps counts the pricer's work, target (a cost) ends the run once reached, books as with order.
+    Returns the best state, None where the loop holds none (a first state without one, never bettered).
 
     With assign, the state is an assignment of assign entries (a value each, or a tuple of arrays: a period and a
     room each), and cost is a class's pricer (_Assign: timetable(), exams(), binpack() and cflp() build theirs): its
@@ -276,7 +277,9 @@ class _Walk:
     state at or below the target ends the run before the loop. moves(k, mv): lane k's moves, given its walks' (mv).
     state(x): the loop's best as the pricer reads it. check(state, e) sets result, what the class returns of the best.
     done: a function read with the CPU clock's end (a proof); fallback: with no first state and none found, lane 0's
-    first walk's best is the result (else None)."""
+    first walk's best is the result (else None); drive_books: books get the loop's own books whole (first, spent, log,
+    moves, why, lanes). A lane whose new() is None holds the pricer's moves alone (moves(k, [])): kernels of a
+    portfolio (cover()'s) beside or instead of walks."""
     keys = ("kicks", "folds", "fold_falls", "work")
     fold = None
     take = True
@@ -286,11 +289,16 @@ class _Walk:
     first = (np.inf, None, 0)
     settle = False
     fallback = True
+    drive_books = False
     done = None
     result = None
 
     def close(self):
         """After the walks are freed: the pricer's own native state released."""
+
+    def clocked(self, cpu_limit, t0):
+        """The loop's unit, end and piece (_drive's): the CPU limit's from t0 (_clock), or a clock of the pricer's."""
+        return _clock(self.unit, cpu_limit, t0)
 
     def moves(self, k, mv):
         return mv
@@ -418,7 +426,7 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
             elif callable(first):
                 first = first(hs)
             e, x = first[:2]
-            clocked = _clock(c.unit, cpu_limit, t0)
+            clocked = c.clocked(cpu_limit, t0)
             if c.done is not None:   # the pricer's own end, read with the clock's
                 end0 = clocked["end"]
                 clocked["end"] = lambda: c.done() or end0()
@@ -440,7 +448,9 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
         for g in hs:
             c.free(g)
         c.close()
-    if books is not None:
+    if books is not None and c.drive_books:   # the loop's own books, whole
+        books.update(log)
+    elif books is not None:
         books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"),
                      **({} if walks is None else dict(walks=walks)))
     return x if x is None or isinstance(x, tuple) else x.astype(np.int64)

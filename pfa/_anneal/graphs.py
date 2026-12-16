@@ -610,12 +610,15 @@ def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0):
     _lib.pfa_cwalk_best(run, first)
     budget = min(int(num_steps) * (len(adj) // k + 1), 2**62)
     _report(per=len(adj) // k + 1)
+    opened = [lambda: _lib.pfa_cwalk_close(run)]   # closed by the run as it ends (else below)
     try:
-        _, x = _drive((int(w[first != 0].sum()), first, _lib.pfa_cwalk_counted(run)), [_cwalk_move(run)],
-                      budget, None, unit=COVER_UNIT, books=books, end=_ends(until),
-                      piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
+        clock = dict(unit=COVER_UNIT, end=_ends(until), piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
+        c = _KernelSubset(k, (int(w[first != 0].sum()), first, _lib.pfa_cwalk_counted(run)), [_cwalk_move(run)], clock)
+        c.close = lambda: [opened.pop(0)() for _ in range(len(opened))]
+        x = _run(subset=k, cost=c, num_steps=budget, seed=0, books=books)
     finally:
-        _lib.pfa_cwalk_close(run)
+        for f in opened:
+            f()
     return np.asarray(x, dtype=np.int32)
 
 
@@ -647,6 +650,42 @@ WCOVER_LEAD = 16    # the weighted exchange runs first, for 1 / LEAD of a run's 
 WCOVER_QUEUE = 1    # 1: the weighted region's roots first from the neighbours of vertices a gain changed; 0: random roots
 COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S taken, the bipartite rest solved exactly, kept
                              # when larger) only when the odd cycle transversal X holds at most this share of the searched graph
+
+
+def _region_stats(region):
+    """cover_region.c's books of a region walk (128 values)."""
+    stats = np.zeros(128)
+    _lib.pfa_region_stats(region, stats)
+    return stats
+
+
+class _KernelSubset(_Subset):
+    """A pricer of run()'s subset form for a portfolio of resumable kernels (cover()'s exchange, arw.c's local search,
+    cover_region.c's region steps, clique()'s walk): one lane of the given moves, no walks; the first state given; the
+    clock the class's (clock: _drive's unit, end and piece); the loop's books whole; after(): books read before the
+    kernels close (close)."""
+    lanes, keys, drive_books, fallback = False, None, True, False
+    after = None
+
+    def __init__(self, n, first, moves, clock):
+        self.n, self.first, self.kernels, self.loop_clock = n, first, moves, clock
+
+    def new(self, k, seed, num_steps, cpu_limit):
+        return None
+
+    def moves(self, k, mv):
+        return self.kernels
+
+    def clocked(self, cpu_limit, t0):
+        return self.loop_clock
+
+    def valid(self, x):
+        return True
+
+    def check(self, x, e):
+        self.result = e
+        if self.after is not None:
+            self.after()
 
 
 def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=(), alone=False, until=0.0):
@@ -688,9 +727,11 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     moves = [kernel(lambda: _lib.pfa_cover_counted(run), lambda left: _lib.pfa_cover_slice(run, 1 << 62, left, st),   # the two-stage exchange
                     lambda x: _lib.pfa_cover_take(run, x), best.copy)]
     arw = region = None
+    opened = [lambda: _lib.pfa_cover_close(run)]   # the kernels' closes, made by the run as it ends (else below)
     try:
         if not alone:
             arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
+            opened.append(lambda: _lib.pfa_arw_close(arw))
 
             def arw_best_of():
                 _lib.pfa_arw_best(arw, arw_best)
@@ -699,6 +740,7 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
                                 lambda x: _lib.pfa_arw_take(arw, x), arw_best_of))
             region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
                                           COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
+            opened.append(lambda: _lib.pfa_region_close(region))
             phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))   # the structure gate; its work is in the region's clock
             region_best = np.empty(V, dtype=np.int32)
 
@@ -714,21 +756,17 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
         spent = counted()
         moves += list(extra)
         end, _, cut = _deadline(until, counted, sw)
-        size, x = _drive((int(first.sum()), first, spent), moves, budget, None, target=int(target) if target > 0 else None,
-                         unit=COVER_UNIT, books=books, end=end,
-                         piece=_piece(COVER_UNIT, cut - time.process_time()) if until else 0)
-        if books is not None and region is not None:
-            stats = np.zeros(128)
-            _lib.pfa_region_stats(region, stats)
-            books["region"] = stats
-            books["phase"] = dict(x=phase_x, share=phase_x / V, live=not _lib.pfa_region_phase_dead(region))
+        clock = dict(unit=COVER_UNIT, end=end, piece=_piece(COVER_UNIT, cut - time.process_time()) if until else 0)
+        c = _KernelSubset(V, (int(first.sum()), first, spent), moves, clock)
+        if books is not None and region is not None:   # the region's books, read before it closes
+            c.after = lambda: books.update(region=_region_stats(region),
+                                           phase=dict(x=phase_x, share=phase_x / V, live=not _lib.pfa_region_phase_dead(region)))
+        c.close = lambda: [opened.pop(0)() for _ in range(len(opened))]   # each once
+        x = _run(subset=V, cost=c, num_steps=budget, seed=0, target=int(target) if target > 0 else None, books=books)
     finally:
-        _lib.pfa_cover_close(run)
-        if arw is not None:
-            _lib.pfa_arw_close(arw)
-        if region is not None:
-            _lib.pfa_region_close(region)
-    return int(size), np.asarray(x, dtype=np.int32)
+        for f in opened:   # those the run did not close (it closes them as it ends)
+            f()
+    return int(c.result), np.asarray(x, dtype=np.int32)
 
 
 def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=(), until=0.0):
@@ -781,15 +819,18 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
         w0 = _lib.pfa_wregion_counted(region)
         t = _lib.pfa_wregion_take(region, x)
         return t, _lib.pfa_wregion_counted(region) - w0
+    opened = [lambda: _lib.pfa_wregion_close(region)]   # closed by the run as it ends (else below)
     try:
         end, _, cut = _deadline(until, lambda: spent + _lib.pfa_wregion_counted(region), sw)
-        size, x = _drive((int(vw[best != 0].sum()), best, spent + _lib.pfa_wregion_counted(region)),
-                         [_Move(step, take=taken, cut=True)] + list(extra), budget, None,
-                         target=int(target) if target > 0 else None, unit=COVER_UNIT, books=books, end=end,
-                         piece=_piece(COVER_UNIT, cut - time.process_time()) if until else 0)
+        clock = dict(unit=COVER_UNIT, end=end, piece=_piece(COVER_UNIT, cut - time.process_time()) if until else 0)
+        c = _KernelSubset(V, (int(vw[best != 0].sum()), best, spent + _lib.pfa_wregion_counted(region)),
+                          [_Move(step, take=taken, cut=True)] + list(extra), clock)
+        c.close = lambda: [opened.pop(0)() for _ in range(len(opened))]
+        x = _run(subset=V, cost=c, num_steps=budget, seed=0, target=int(target) if target > 0 else None, books=books)
     finally:
-        _lib.pfa_wregion_close(region)
-    return int(size), np.asarray(x, dtype=np.int32)
+        for f in opened:
+            f()
+    return int(c.result), np.asarray(x, dtype=np.int32)
 
 
 def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0.0):
