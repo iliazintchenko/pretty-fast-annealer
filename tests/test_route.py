@@ -3,6 +3,8 @@
 the pool at least as far as none; with time windows the routes are feasible and their cost, recounted from scratch, is the
 pool's. No data. Usage: PYTHONPATH=. python tests/test_route.py"""
 import os
+import subprocess
+import sys
 
 import numpy as np
 
@@ -145,4 +147,14 @@ try:
 finally:
     anneal._drive = drive
 print("C6 ok: route(), ccvrp() and top() spend at most num_steps")
+
+# SWAP* keeps stamps only for the route pairs it reads (routes near each other), not an m x m table: 12,000 unit-demand
+# customers at capacity 1 (15,603 routes, a table of 0.97 GB) at num_steps 20 in a child process held to 5.83 GB of
+# address space (with the table it peaks at 6.27 GB, without it at 5.39 GB), its routes one customer each
+code = ("import resource, numpy as np, pfa; resource.setrlimit(resource.RLIMIT_AS, (5830330 << 10, 5830330 << 10)); n = 12000\n"
+        "g = np.random.default_rng(1); pts = g.uniform(0, 1000, (n + 1, 2)); dem = np.ones(n + 1, dtype=np.int64); dem[0] = 0\n"
+        "r = pfa.route(pts, dem, 1, num_steps=20, seed=1)\n"
+        "assert len(r) == n and sorted(c for x in r for c in x) == list(range(1, n + 1)), len(r)\n")
+subprocess.run([sys.executable, "-c", code], check=True, timeout=600)
+print("SWAP*'s pair stamps by the pairs read: 12,000 singleton routes within 5.83 GB of address space")
 print("ok")

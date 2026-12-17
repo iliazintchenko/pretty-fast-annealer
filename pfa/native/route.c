@@ -36,6 +36,41 @@ typedef struct { double dur, warp, e, l; int a, b; } Seg;   // a segment: durati
 #endif
 typedef struct { int *seq, *cum, len, load, stamp, dep, sa, sw; double dist, *e, warp, *dc, du; Seg *fw, *bw; } Route;   // dep: its depot's city (0 but with depots); dc: with rates, e's prefix sums (with vehicles, of e and service); sa, sw: its sector about the depot (start, width); du: with vehicles, its duration
 typedef struct { int p[3]; double c[3]; } Ins3;   // a customer's three best insertion points in a route, and their costs
+#ifndef ROUTE_PAIRST   // (once: the same in every copy of the kernel)
+#define ROUTE_PAIRST
+// SWAP*'s stamps of the route pairs it has tested, kept only for pairs it has read (pairs near each other): an
+// open-addressing table keyed by r1 m + r2 (linear probing, at most half full; an absent pair's stamp is 0)
+typedef struct { long *key; int *val; long cap, n; } PairSt;
+static PairSt *pst_new(void) {
+    PairSt *P = malloc(sizeof(PairSt));
+    P->cap = 1024; P->n = 0; P->key = malloc(sizeof(long) * P->cap); P->val = malloc(sizeof(int) * P->cap);
+    for (long i = 0; i < P->cap; i++) P->key[i] = -1;
+    return P;
+}
+static void pst_free(PairSt *P) { if (P) { free(P->key); free(P->val); free(P); } }
+static inline long pst_hash(long k, long cap) {
+    uint64_t h = (uint64_t)k * 0x9E3779B97F4A7C15ULL; h ^= h >> 29;
+    return (long)(h & (uint64_t)(cap - 1));
+}
+static int *pst_at(PairSt *P, long k) {   // the stamp of pair k, inserted at 0 when absent
+    if (2 * (P->n + 1) > P->cap) {
+        long oc = P->cap, *ok = P->key; int *ov = P->val;
+        P->cap *= 2; P->key = malloc(sizeof(long) * P->cap); P->val = malloc(sizeof(int) * P->cap);
+        for (long i = 0; i < P->cap; i++) P->key[i] = -1;
+        for (long i = 0; i < oc; i++) if (ok[i] >= 0) {
+            long j = pst_hash(ok[i], P->cap);
+            while (P->key[j] >= 0) j = (j + 1) & (P->cap - 1);
+            P->key[j] = ok[i]; P->val[j] = ov[i];
+        }
+        free(ok); free(ov);
+    }
+    long j = pst_hash(k, P->cap);
+    while (P->key[j] >= 0 && P->key[j] != k) j = (j + 1) & (P->cap - 1);
+    if (P->key[j] < 0) { P->key[j] = k; P->val[j] = 0; P->n++; }
+    return &P->val[j];
+}
+static int ls_icmp(const void *a, const void *b) { const int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
+#endif
 
 typedef struct {
     int nc, m, K, Q, round_mode;
@@ -797,28 +832,37 @@ static int ls_retrip(LS *S) {
     return any;
 }
 
-static int ls_swapstar(LS *S, int *pair_tested, Ins3 *I1, Ins3 *I2, int *mark) {
+
+// near: scratch of m routes. Each route r1 is paired with the routes r2 > r1 near it (a customer of r1 has a
+// candidate in r2), in increasing order; the near routes are read again after a move. A pair is tried when either
+// route changed since its stamp (a pair that is not near is never tried, so it keeps no stamp).
+static int ls_swapstar(LS *S, PairSt *pair_tested, Ins3 *I1, Ins3 *I2, int *mark, int *near) {
     int any = 0, tag = 0;
     for (int r = 0; r < S->m; r++) mark[r] = 0;
     for (int r1 = 0; r1 < S->m; r1++) {
         if (S->R[r1].len == 0) continue;
-        long marked = -1;   // the move count when r1's near routes were marked
-        for (int r2 = r1 + 1; r2 < S->m; r2++) {
-            if (S->R[r2].len == 0) continue;
-            int *t = &pair_tested[r1 * S->m + r2];
-            if (ls_rst(S, r1) <= *t && ls_rst(S, r2) <= *t) continue;
-            // the routes must come near each other: a customer of one has a candidate in the other (the routes of
-            // r1's candidates marked once, again after a move)
-            if (marked != S->moves) {
-                tag++; marked = S->moves;
+        long marked = -1;   // the move count when r1's near routes were listed
+        int nn = 0, at = 0, last = r1;   // last: the route last read
+        for (;;) {
+            if (marked != S->moves) {   // the routes after the last read that r1's candidates reach, ascending
+                const int from = last + 1;
+                tag++; marked = S->moves; nn = 0; at = 0;
                 for (int i = 0; i < S->R[r1].len; i++) {
-                    const int *c = S->nn + (S->R[r1].seq[i] - 1) * S->K;
-                    for (int k = 0; k < S->K; k++) if (S->rof[c[k]] >= 0) mark[S->rof[c[k]]] = tag;
+                    const int *c = S->nn + (long)(S->R[r1].seq[i] - 1) * S->K;
+                    for (int k = 0; k < S->K; k++) {
+                        const int r = S->rof[c[k]];
+                        if (r >= from && mark[r] != tag) { mark[r] = tag; near[nn++] = r; }
+                    }
                 }
+                qsort(near, nn, sizeof(int), ls_icmp);
             }
-            const int near = mark[r2] == tag;
+            if (at >= nn) break;
+            const int r2 = near[at++];
+            last = r2;
+            if (S->R[r2].len == 0) continue;
+            int *t = pst_at(pair_tested, (long)r1 * S->m + r2);
+            if (ls_rst(S, r1) <= *t && ls_rst(S, r2) <= *t) continue;
             *t = S->clock;   // stamped before the test: an exchange applied bumps the routes' stamps past it, so the pair is tried again
-            if (!near) continue;
             if (S->ang) {   // and their sectors must overlap
                 const Route *A = &S->R[r1], *B = &S->R[r2];
                 if (((B->sa - A->sa) & 0xFFFF) > A->sw && ((A->sa - B->sa) & 0xFFFF) > B->sw) continue;
@@ -842,16 +886,17 @@ static int route_late(void);   // the route deadline (route_fold.c)
 
 // The descent: the moves over the candidates until none improves, then SWAP* over the route pairs, again while SWAP*
 // improves, or until the route deadline (route_late, read before each pass). Returns the moves applied.
-static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2);
+static long ls_run_(LS *S, PairSt *pair_tested, int *mark, Ins3 *I1, Ins3 *I2);
 static long ls_run(LS *S) {
-    int *pair_tested = calloc((size_t)S->m * S->m, sizeof(int)), *mark = malloc(sizeof(int) * S->m);
+    PairSt *pair_tested = pst_new();
+    int *mark = malloc(sizeof(int) * 2 * S->m);
     Ins3 *I1 = malloc(sizeof(Ins3) * (S->nc + 1)), *I2 = malloc(sizeof(Ins3) * (S->nc + 1));
     const long mv = ls_run_(S, pair_tested, mark, I1, I2);
-    free(pair_tested); free(mark); free(I1); free(I2);
+    pst_free(pair_tested); free(mark); free(I1); free(I2);
     return mv;
 }
-// the descent with its pair stamps and scratch given (kept across calls by the iterated local search)
-static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
+// the descent with its pair stamps and scratch (mark: 2 m) given (kept across calls by the iterated local search)
+static long ls_run_(LS *S, PairSt *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
     const int nc = S->nc, K = S->K;
     long moves0 = S->moves;
     S->pass = 0;
@@ -900,7 +945,7 @@ static long ls_run_(LS *S, int *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
             if (!S->pass) improved = 1;
             S->pass = 1;
         }
-        if (!ls_swapstar(S, pair_tested, I1, I2, mark) && !(S->rq && ls_retype(S)) && !(S->vof && ls_retrip(S))) break;
+        if (!ls_swapstar(S, pair_tested, I1, I2, mark, mark + S->m) && !(S->rq && ls_retype(S)) && !(S->vof && ls_retrip(S))) break;
     }
     return S->moves - moves0;
 }

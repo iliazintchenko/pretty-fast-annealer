@@ -412,7 +412,8 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
     int *dem = calloc(nc, sizeof(int)), *t = malloc(sizeof(int) * n), *save = malloc(sizeof(int) * (size_t)m * (nc + 1));
     int *slen = malloc(sizeof(int) * m), *srof = malloc(sizeof(int) * (nc + 1)), *pick = malloc(sizeof(int) * 2 * (kmax + 1));
-    int *pair = calloc((size_t)m * m, sizeof(int)), *mark = malloc(sizeof(int) * m), *rd = malloc(sizeof(int) * m);
+    PairSt *pair = pst_new();
+    int *mark = malloc(sizeof(int) * 2 * m), *rd = malloc(sizeof(int) * m);
     Ins3 *I1 = malloc(sizeof(Ins3) * (nc + 1)), *I2 = malloc(sizeof(Ins3) * (nc + 1));
     int *ck = calloc(nc + 1, sizeof(int)), *ord = malloc(sizeof(int) * nc);
     for (int a = 0; a < nc; a++) {   // the customers by prize, largest first
@@ -524,6 +525,6 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     div_close(&V);
     free(S.prom); S.prom = NULL;
     ls_close(&S);
-    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); free(pair); free(mark); free(rd); free(I1); free(I2); free(ck); free(cm); free(ord);
+    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); pst_free(pair); free(mark); free(rd); free(I1); free(I2); free(ck); free(cm); free(ord);
     return improved;
 }

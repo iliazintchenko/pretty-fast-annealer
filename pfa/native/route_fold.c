@@ -608,13 +608,13 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 // geometrically with the budget's share spent. ILS_ADAPT entries: the share spent, omega per ruin, their mean
 // distances and uses, the results' mean and count, the least of this window and of the last, the iterations.
 #define ILS_ADAPT 12
-typedef struct { LS S; int *pair, *mark, *save, *slen, *t, H, kmax, strict, *rn, *rp; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
+typedef struct { LS S; PairSt *pair; int *mark, *save, *slen, *t, H, kmax, strict, *rn, *rp; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
 void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
                          const double *dist, const short *d16, const double *tw, int H, int kmax, int strict, int md) {
     RIls *I = calloc(1, sizeof(RIls));
     ls_open(&I->S, nc, m, x, y, round_mode, demand, Q, 1.0, K, nn, dist, d16, tw, 1.0, NULL, md);
     I->S.prom = calloc(nc + 1, 1);
-    I->pair = calloc((size_t)m * m, sizeof(int)); I->mark = malloc(sizeof(int) * m);
+    I->pair = pst_new(); I->mark = malloc(sizeof(int) * 2 * m);
     I->save = malloc(sizeof(int) * (size_t)m * (nc + 1)); I->slen = malloc(sizeof(int) * m); I->t = malloc(sizeof(int) * (nc + m));
     I->I1 = malloc(sizeof(Ins3) * (nc + 1)); I->I2 = malloc(sizeof(Ins3) * (nc + 1));
     I->H = H; I->kmax = kmax; I->strict = strict; I->hist = malloc(sizeof(double) * H); I->cur = INFINITY;
@@ -623,7 +623,7 @@ void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int ro
 }
 void pfa_route_ils_close(void *h) {
     RIls *I = h;
-    free(I->S.prom); ls_close(&I->S); free(I->pair); free(I->mark); free(I->save); free(I->slen); free(I->t); free(I->I1); free(I->I2); free(I->hist); free(I->rn); free(I->rp); free(I);
+    free(I->S.prom); ls_close(&I->S); pst_free(I->pair); free(I->mark); free(I->save); free(I->slen); free(I->t); free(I->I1); free(I->I2); free(I->hist); free(I->rn); free(I->rp); free(I);
 }
 static double ils_cost(const LS *S, double *ex, double *wp) {
     double L = 0.0, X = 0.0, W = 0.0;
