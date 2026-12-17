@@ -1406,12 +1406,12 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     if P.ndim != 1 or P.shape[0] < 2 or Wg.shape != P.shape or D.shape != P.shape:
         raise ValueError("p, w and d must be arrays of one length n >= 2")
     n = P.shape[0]
-    S = np.zeros((n, n), dtype=np.int64) if setups is None else np.asarray(setups)
-    F = np.zeros(n, dtype=np.int64) if first is None else np.asarray(first)
-    Rl = np.zeros(n, dtype=np.int64) if release is None else np.asarray(release)
+    S = np.zeros(1, dtype=np.int32) if setups is None else np.asarray(setups)   # wt.c ignores S without setups
+    F = np.zeros(n, dtype=np.int32) if first is None else np.asarray(first)
+    Rl = np.zeros(n, dtype=np.int32) if release is None else np.asarray(release)
     if first is not None and setups is None:
         raise ValueError("first is read only with setups")
-    if S.shape != (n, n) or F.shape != (n,) or Rl.shape != (n,):
+    if (setups is not None and S.shape != (n, n)) or F.shape != (n,) or Rl.shape != (n,):
         raise ValueError("setups must be an n x n array, first and release length-n arrays")
     for a in (P, Wg, D, S, F, Rl):
         if a.dtype.kind not in "iu" or (a < 0).any():

@@ -2,6 +2,8 @@
 enumeration with setups and first setups), determinism for a seed and a budget, the target, validation. Every returned
 order's cost is recomputed here.
 Usage: PYTHONPATH=. python tests/test_wtardiness.py"""
+from unittest.mock import patch
+
 import numpy as np
 
 import pfa
@@ -79,3 +81,13 @@ try:
 except ValueError:
     pass
 print("validation")
+
+# A problem without setups needs only per-job data at the kernel boundary.
+n = 256
+p = np.ones(n, dtype=np.int32)
+with patch.object(pfa.anneal, "_run", wraps=pfa.anneal._run) as run:
+    c, order = pfa.wtardiness(p, p, np.full(n, n), num_steps=10**6, target=0)
+    sizes = [a.size for a in run.call_args.kwargs["cost"].arrays]
+    assert max(sizes) <= n, sizes
+assert c == 0 and np.array_equal(np.sort(order), np.arange(n))
+print("linear storage for jobs without setups")

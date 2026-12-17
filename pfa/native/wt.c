@@ -408,112 +408,66 @@ static long wt_out(Perm *P, const int *seq, int k, int at, long base) {
     return c;
 }
 
-// every block's best move (the ends exchanged, or a segment of 1 .. seg jobs carried from one end to the other). A move
-// keeps the block's middle in order, shifted by one amount, so it is priced from the moved jobs re-timed (head before
-// the middle, tail after it), then bounded by wt_lb on the middle and the later jobs; each is summed only while the
-// bound leaves room below the block's best so far. Without setups the later jobs keep their completions.
-static void wt_blocks(Perm *P, const int *seq, long *delta, unsigned char *kind) {
+// Price each block starting at i. The moves reorder the head and tail around an intact middle. With release
+// dates, propagate time changes through the middle and suffix. Otherwise only the middle shifts by a constant.
+static void wt_blocks(Perm *P, const int *seq, int i, PermBlock *single) {
     Wt *W = (Wt *)P;
-    int n = P->n;
-    long *C = W->C, *pc = W->pc;
-    wt_scan(W, seq, n);
-    wt_wsuf(W, seq, n);
-    if (P->capped) return;
-    for (int i = 0; i < n; i++) {
-        long C0 = i ? C[i - 1] : 0;
-        int a = i ? seq[i - 1] : -1;
-        for (int j = i + 1; j < n; j++) {
-            long best = 0;
-            int bk = 0;
-            delta[(long)i * n + j] = 0; kind[(long)i * n + j] = 0;
-            if (!W->s && pc[j + 1] == pc[i]) continue;   // no tardy job in the block: no move confined to it gains
-            if (W->span && j - i >= W->span) continue;
-            int len = j - i + 1, kinds = j == i + 1 ? 1 : 1 + 2 * (len - 1 < W->seg ? len - 1 : W->seg);
-            for (int k = 0; k < kinds; k++) {
-                // head h0 .. h1 - 1, middle lo .. hi - 1, tail t0 .. t1 - 1 (positions in seq); for k = 0 head j, tail i
-                int l = (k + 1) / 2, h0, h1, lo, hi, t0, t1;
-                if (k == 0) { h0 = j; h1 = j + 1; lo = i + 1; hi = j; t0 = i; t1 = i + 1; }
-                else if (k & 1) { h0 = h1 = 0; lo = i + l; hi = j + 1; t0 = i; t1 = i + l; }
-                else { h0 = j + 1 - l; h1 = j + 1; lo = i; hi = j + 1 - l; t0 = t1 = 0; }
-                if (!perm_fits(P, h1 - h0 + t1 - t0 + 1)) return;
-                long Ct = C0, v = 0, sh = 0;
-                int prev = a;
-                for (int u = h0; u < h1; u++) {
-                    Ct += wt_set(W, prev, seq[u]) + W->p[seq[u]]; v += wt_tard(W, seq[u], Ct); prev = seq[u];
-                }
-                if (lo < hi) {
-                    sh = Ct + wt_set(W, prev, seq[lo]) + W->p[seq[lo]] - C[lo];
-                    Ct = C[hi - 1] + sh; prev = seq[hi - 1];
-                }
-                for (int u = t0; u < t1; u++) {
-                    Ct += wt_set(W, prev, seq[u]) + W->p[seq[u]]; v += wt_tard(W, seq[u], Ct); prev = seq[u];
-                }
-                v -= (pc[h1] - pc[h0]) + (pc[t1] - pc[t0]);
-                long sn = j + 1 < n ? Ct + wt_set(W, prev, seq[j + 1]) + W->p[seq[j + 1]] - C[j + 1] : 0;
-                long ls = sn ? wt_lb(W, j + 1, n, sn) : 0;
-                P->work += h1 - h0 + t1 - t0 + 1;
-                if (sh) {
-                    if (v + wt_lb(W, lo, hi, sh) + ls >= best) continue;
-                    if (!perm_fits(P, hi - lo)) return;
-                    for (int u = lo; u < hi; u++) v += wt_tard(W, seq[u], C[u] + sh);
-                    v -= pc[hi] - pc[lo];
-                    P->work += hi - lo;
-                }
-                if (sn) {
-                    if (v + ls >= best) continue;
-                    if (!perm_fits(P, n - j)) return;
-                    for (int u = j + 1; u < n; u++) v += wt_tard(W, seq[u], C[u] + sn);
-                    v -= pc[n] - pc[j + 1];
-                    P->work += n - j;
-                }
-                if (v < best) { best = v; bk = k; }
+    int n = P->n, end = W->span && W->span < n - i ? i + W->span : n;
+    const long *C = W->C, *pc = W->pc;
+    for (int j = i + 1; j < end; j++) {
+        if (!W->r && pc[j + 1] == pc[i]) continue;   // no tardy job and no effect on the suffix
+        long best = 0;
+        int bk = 0, kinds = j == i + 1 ? 1 : 1 + 2 * (j - i < W->seg ? j - i : W->seg);
+        for (int k = 0; k < kinds; k++) {
+            int l = (k + 1) / 2, h0, h1, lo, hi, t0, t1;
+            if (k == 0) { h0 = j; h1 = j + 1; lo = i + 1; hi = j; t0 = i; t1 = i + 1; }
+            else if (k & 1) { h0 = h1 = 0; lo = i + l; hi = j + 1; t0 = i; t1 = i + l; }
+            else { h0 = j + 1 - l; h1 = j + 1; lo = i; hi = j + 1 - l; t0 = t1 = 0; }
+            if (!perm_fits(P, h1 - h0 + t1 - t0 + 1)) return;
+            P->work += h1 - h0 + t1 - t0 + 1;
+            long Ct = i ? C[i - 1] : 0, v = 0, sh = 0;
+            int prev = i ? seq[i - 1] : -1;
+            for (int u = h0; u < h1; u++) {
+                Ct = W->r ? wt_end(W, prev, seq[u], Ct) : Ct + W->p[seq[u]];
+                v += wt_tard(W, seq[u], Ct); prev = seq[u];
             }
-            delta[(long)i * n + j] = best; kind[(long)i * n + j] = (unsigned char)bk;
+            if (lo < hi) {
+                if (W->r) {
+                    v += wt_ripple(W, seq, lo, hi, prev, Ct, LONG_MAX, &Ct);
+                    if (P->capped) return;
+                } else {
+                    sh = Ct - (lo ? C[lo - 1] : 0);
+                    Ct = C[hi - 1] + sh;
+                }
+                prev = seq[hi - 1];
+            }
+            for (int u = t0; u < t1; u++) {
+                Ct = W->r ? wt_end(W, prev, seq[u], Ct) : Ct + W->p[seq[u]];
+                v += wt_tard(W, seq[u], Ct); prev = seq[u];
+            }
+            v -= (pc[h1] - pc[h0]) + (pc[t1] - pc[t0]);
+            if (sh) {
+                if (v + wt_lb(W, lo, hi, sh) >= best) continue;
+                if (!perm_fits(P, hi - lo)) return;
+                for (int u = lo; u < hi; u++) v += wt_tard(W, seq[u], C[u] + sh);
+                v -= pc[hi] - pc[lo];
+                P->work += hi - lo;
+            } else if (W->r && j + 1 < n) {
+                long Ce;
+                v += wt_ripple(W, seq, j + 1, n, prev, Ct, best - v, &Ce);
+                if (P->capped) return;
+            }
+            if (v < best) { best = v; bk = k; }
         }
+        if (best < 0) perm_relax(P, single, i, j, bk, best);
     }
 }
 
-// with release dates, every block's best move (wt_blocks' kinds) up to span positions: the head re-timed, the middle and
-// the later jobs re-timed by wt_ripple (the later jobs only while the change may stay below the block's best so far)
-static void wt_blocks_r(Perm *P, const int *seq, long *delta, unsigned char *kind) {
+static int wt_dyna(Perm *P, int *seq, long *c) {
     Wt *W = (Wt *)P;
-    int n = P->n;
-    long *C = W->C, *pc = W->pc;
-    wt_scan(W, seq, n);
-    if (P->capped) return;
-    for (int i = 0; i < n; i++) {
-        long C0 = i ? C[i - 1] : 0;
-        int a = i ? seq[i - 1] : -1;
-        for (int j = i + 1; j < n; j++) {
-            long best = 0;
-            int bk = 0;
-            delta[(long)i * n + j] = 0; kind[(long)i * n + j] = 0;
-            if (W->span && j - i >= W->span) continue;
-            int len = j - i + 1, kinds = j == i + 1 ? 1 : 1 + 2 * (len - 1 < W->seg ? len - 1 : W->seg);
-            for (int k = 0; k < kinds; k++) {
-                int l = (k + 1) / 2, h0, h1, lo, hi, t0, t1;
-                if (k == 0) { h0 = j; h1 = j + 1; lo = i + 1; hi = j; t0 = i; t1 = i + 1; }
-                else if (k & 1) { h0 = h1 = 0; lo = i + l; hi = j + 1; t0 = i; t1 = i + l; }
-                else { h0 = j + 1 - l; h1 = j + 1; lo = i; hi = j + 1 - l; t0 = t1 = 0; }
-                if (!perm_fits(P, h1 - h0 + t1 - t0 + 1)) return;
-                P->work += h1 - h0 + t1 - t0 + 1;
-                long Ct = C0, v = 0;
-                int prev = a;
-                for (int u = h0; u < h1; u++) { Ct = wt_end(W, prev, seq[u], Ct); v += wt_tard(W, seq[u], Ct); prev = seq[u]; }
-                if (lo < hi) { v += wt_ripple(W, seq, lo, hi, prev, Ct, LONG_MAX, &Ct); prev = seq[hi - 1]; }
-                if (P->capped) return;
-                for (int u = t0; u < t1; u++) { Ct = wt_end(W, prev, seq[u], Ct); v += wt_tard(W, seq[u], Ct); prev = seq[u]; }
-                v -= (pc[h1] - pc[h0]) + (pc[t1] - pc[t0]);
-                if (j + 1 < n) {
-                    long Ce;
-                    v += wt_ripple(W, seq, j + 1, n, prev, Ct, best - v, &Ce);
-                    if (P->capped) return;
-                }
-                if (v < best) { best = v; bk = k; }
-            }
-            delta[(long)i * n + j] = best; kind[(long)i * n + j] = (unsigned char)bk;
-        }
-    }
+    wt_scan(W, seq, P->n);
+    if (!W->r) wt_wsuf(W, seq, P->n);
+    return P->capped ? 0 : perm_dyna(P, seq, c, wt_blocks);
 }
 
 // with release dates, a dispatch into ord: at each start t (the previous end, or the first release left when later) the
@@ -567,12 +521,10 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
     perm_init(P, n, d_kick, seed);
     P->pos = wt_pos; P->out = wt_out; P->cost = wt_cost;
     int vnd = setups && !release;
-    P->blocks = release ? wt_blocks_r : wt_blocks;
-    P->more = perm_dyna;
     if (vnd) {   // the RVND in place of the insertion passes and the dynasearch
         P->vnd = wt_vnd; W->nb = malloc(sizeof(int) * 17);
         W->learn = (long)(learn * n); W->quant = quant; W->shared = shared;
-    }
+    } else P->more = wt_dyna;
     P->additive = !setups && !release;   // with release dates a block's end moves the later jobs
     W->p = p; W->w = w; W->d = d; W->s = setups ? s : NULL; W->s0 = setups ? s0 : NULL;
     if (release) {   // the descent by moves with don't-look bits
