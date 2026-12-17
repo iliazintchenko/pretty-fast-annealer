@@ -21,6 +21,7 @@
 // would pass it is dropped and the slice returns. pfa_twin_*().
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -85,6 +86,8 @@ typedef struct {
     int keep;                         // the first pass keeps its draws where they save little (the run's first walk)
     long end;                         // a slice's end in counted work (common.c's cap; LONG_MAX outside a slice)
     int capped;                       // a step refused at end: the call unwinds, charging nothing more
+    int pack, full;                   // a replay (pfa_twin_eval): the arena packed whenever it would grow; its lists
+                                      // did not fit (the replay stops)
 } Twn;
 
 // cost more counted work fits under end; a refusal sets capped, and every check after it in the call fails
@@ -136,15 +139,61 @@ static int twn_live(Twn *T, int x) {   // x's list without dead entries; its len
     return T->len[x] = j;
 }
 
+// the arena's room raised to a entries; 0 when it cannot be allocated
+static int twn_room(Twn *T, long a) {
+    int *r = realloc(T->ar, sizeof(int) * a);
+    if (!r) return 0;
+    T->ar = r; T->acap = a;
+    return 1;
+}
+
+// the arena rebuilt from the live vertices' live entries (in their order; a removed vertex's list emptied, every cap
+// the length) with room for three times as many more and n (so a pack's O(n + entries) is paid for by as many
+// entries appended), at most INT_MAX entries (the offsets are ints); 0 when they do not fit or cannot be allocated.
+// Not counted (it stands for a reallocation, which is not counted either)
+static int twn_pack(Twn *T) {
+    long t = 0;
+    for (int x = 0; x < T->n; x++) {
+        if (!T->alive[x]) { T->len[x] = T->cap[x] = 0; continue; }
+        int *a = TWN_NB(T, x), l = T->len[x], j = 0;
+        for (int i = 0; i < l; i++) if (T->alive[a[i]]) a[j++] = a[i];
+        T->len[x] = j; t += j;
+    }
+    long a = 4 * t + T->n + 16 < INT_MAX ? 4 * t + T->n + 16 : INT_MAX;
+    int *r = t < a ? malloc(sizeof(int) * a) : NULL;
+    if (!r) return 0;
+    long o = 0;
+    for (int x = 0; x < T->n; x++) {
+        int l = T->len[x];
+        memcpy(r + o, TWN_NB(T, x), sizeof(int) * l);
+        T->nbo[x] = (int)o; T->cap[x] = l; o += l;
+    }
+    free(T->ar); T->ar = r; T->acap = a; T->atop = o;
+    return 1;
+}
+
+// y appended to x's list. A full list moves to the arena's top, the arena grown (twice what it then holds) or, in a
+// replay or once its offsets would pass INT_MAX, packed (twn_pack). Lists that do not fit even packed, or an arena
+// that cannot be allocated: a replay sets full and appends nothing; a search aborts (no width is read from a trigraph
+// that lost an edge)
 static void twn_push(Twn *T, int x, int y) {
+    if (T->full) return;
     if (T->len[x] == T->cap[x]) {   // moved to the arena's top
-        int c = 2 * T->cap[x] + 4;
+        long c = 2L * T->cap[x] + 4;
         if (T->atop + c > T->acap) {
-            T->acap = 2 * (T->atop + c);
-            T->ar = realloc(T->ar, sizeof(int) * T->acap);
+            int ok;
+            if (T->pack || T->atop + c > INT_MAX) {
+                ok = twn_pack(T); c = 2L * T->cap[x] + 4; ok = ok && T->atop + c <= T->acap;
+            }
+            else ok = twn_room(T, 2 * (T->atop + c) < INT_MAX ? 2 * (T->atop + c) : INT_MAX);
+            if (!ok) {
+                if (T->pack) { T->full = 1; return; }
+                fprintf(stderr, "twinwidth: the trigraph's neighbour lists do not fit (arena at %ld entries)\n", T->atop);
+                abort();
+            }
         }
         memcpy(T->ar + T->atop, TWN_NB(T, x), sizeof(int) * T->len[x]);
-        T->nbo[x] = T->atop; T->atop += c; T->cap[x] = c;
+        T->nbo[x] = (int)T->atop; T->atop += c; T->cap[x] = (int)c;
     }
     TWN_NB(T, x)[T->len[x]++] = y;
 }
@@ -563,6 +612,10 @@ static void twn_save(Twn *T, TwnSnap *P) {
 
 static void twn_load(Twn *T, const TwnSnap *P, const int *src) {   // src: the sequence P's steps were taken from
     long h = T->hmask + 1;
+    if (P->atop > T->acap && !twn_room(T, P->atop)) {   // saved before the arena was packed
+        fprintf(stderr, "twinwidth: a saved trigraph's neighbour lists do not fit in memory (%ld entries)\n", P->atop);
+        abort();
+    }
     memcpy(T->hk, P->hk, sizeof(uint64_t) * h); memcpy(T->hc, P->hc, h);
     memcpy(T->vi, P->vi, sizeof(int) * T->nvi); memcpy(T->ar, P->ar, sizeof(int) * P->atop);
     T->ns = P->step; T->np = P->np; T->ni = P->ni; T->first = P->first; T->width = P->width;
@@ -864,18 +917,20 @@ int pfa_twin_take(void *h, const int *x, long w) {
     return 1;
 }
 
-// the width of the sequence x (ns steps, survivor then removed), or -1 when it is not a contraction to one vertex;
-// the replay stops once the width exceeds cap, returning it
+// the width of the sequence x (ns steps, survivor then removed), or -1 when it is not a contraction to one vertex, -2
+// when the trigraph's lists do not fit in memory (packed: at most INT_MAX entries); the replay stops once the width
+// exceeds cap, returning it
 long pfa_twin_eval(int n, const int *off, const int *adj, const int *x, int ns, long cap) {
     if (ns != n - 1) return -1;
     Twn *T = twn_alloc(n, off, adj);
-    T->k = n;
+    T->k = n; T->pack = 1;
     twn_reset(T);
     long r = 0;
     for (int i = 0; i < ns; i++) {
         int a = x[2 * i], b = x[2 * i + 1];
         if (a < 0 || b < 0 || a >= n || b >= n || a == b || !T->alive[a] || !T->alive[b]) { r = -1; break; }
         twn_contract(T, a, b);
+        if (T->full) { r = -2; break; }
         if (T->width > cap) break;
     }
     if (r == 0) r = T->width;

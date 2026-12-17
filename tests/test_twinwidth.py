@@ -1,8 +1,11 @@
 """twinwidth()'s tests: optima by enumeration on small random graphs, named graphs of known twin-width (cographs,
-paths, cycles), twins contracted first, determinism for a seed and a budget, twinwidth_of(), validation. Every
-returned sequence is replayed here by a plain trigraph.
+paths, cycles), twins contracted first, determinism for a seed and a budget, twinwidth_of(), validation, a wide
+sequence replayed in bounded memory. Every returned sequence is replayed here by a plain trigraph.
 Usage: PYTHONPATH=. python tests/test_twinwidth.py"""
 import itertools
+import resource
+import subprocess
+import sys
 
 import numpy as np
 
@@ -125,4 +128,33 @@ for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zer
     except ValueError:
         pass
 print("determinism, twinwidth_of, validation: ok")
+
+
+# a wide valid sequence: carriers c_0 .. c_{L-1} (vertex 2i) each with one leaf (2i + 1); c_i contracted into c_{i+1}
+# in turn (the last carrier ends red to every other leaf), then the leaves into the last leaf (the first makes its edge
+# red: width L) and it into the last carrier. The moves churn the replay's lists through at least 2.68e9 arena
+# entries at L 30000 while the trigraph keeps at most L edges: the replay returns L in a 3 GB process (it crashed:
+# the arena's offsets passed 2^31, or its growth ran out of memory)
+CHAIN = """
+import numpy as np
+def chain(L):
+    E = np.array([(2 * i, 2 * i + 1) for i in range(L)])
+    S = [(2 * i + 2, 2 * i) for i in range(L - 1)] + [(2 * L - 1, 2 * i + 1) for i in range(L - 1)]
+    return 2 * L, E, np.array(S + [(2 * L - 2, 2 * L - 1)])
+"""
+exec(CHAIN)
+n, E, S = chain(40)
+assert width(n, E.tolist(), S.tolist()) == 40 and pfa.twinwidth_of(n, E, S) == 40
+
+
+def capped():   # the child's address space at 3 GB
+    resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+
+
+r = subprocess.run([sys.executable, "-c", CHAIN + "import pfa; print(pfa.twinwidth_of(*chain(30000)))"],
+                   capture_output=True, text=True, timeout=600, preexec_fn=capped)
+assert r.returncode == 0 and r.stdout.split() == ["30000"], ("wide replay", r.returncode, r.stdout[-200:],
+                                                            r.stderr[-500:])
+print("a wide sequence (width 30000, 2.68e9 arena entries churned) replayed in a 3 GB process")
+
 print("ok: every test passed")

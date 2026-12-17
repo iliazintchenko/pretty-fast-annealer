@@ -91,12 +91,21 @@ def _twin_graph(n, edges):
     return _csr(n, np.concatenate([key // n, key % n]), np.concatenate([key % n, key // n]))
 
 
+def _twin_eval(n, off, adj, x, cap):   # the replay's width (pfa_twin_eval), -1 for a sequence that does not contract
+    w = int(_lib.pfa_twin_eval(n, off, adj, x.reshape(-1), len(x), cap))
+    if w == -2:
+        raise MemoryError("the replay's trigraph does not fit: its neighbour lists, packed, need more than 2^31 - 1 "
+                          "entries or more memory than the machine gives")
+    return w
+
+
 def twinwidth_of(n: int, edges, sequence, bound: int | None = None) -> int:
     """The width of a contraction sequence ((n - 1) x 2: survivor, removed) of the graph; ValueError when it does not
-    contract the graph to one vertex. bound: the replay stops once the width exceeds it, returning the width then."""
+    contract the graph to one vertex, MemoryError when the replay's trigraph does not fit (no width is truncated).
+    bound: the replay stops once the width exceeds it, returning the width then."""
     off, adj = _twin_graph(int(n), edges)
     x = np.ascontiguousarray(np.asarray(sequence, dtype=np.int64).reshape(-1, 2), dtype=np.int32)
-    w = int(_lib.pfa_twin_eval(int(n), off, adj, x.reshape(-1), len(x), n if bound is None else int(bound)))
+    w = _twin_eval(int(n), off, adj, x, n if bound is None else int(bound))
     if w < 0:
         raise ValueError("the sequence does not contract the graph to one vertex")
     return w
@@ -187,7 +196,7 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         for g in hs:
             _lib.pfa_twin_free(g)
     seq = np.ascontiguousarray(x, dtype=np.int32).reshape(-1, 2)
-    w = int(e) if late else int(_lib.pfa_twin_eval(n, off, adj, seq.reshape(-1), len(seq), n))
+    w = int(e) if late else _twin_eval(n, off, adj, seq, n)
     if w != int(e):
         raise RuntimeError(f"the best sequence has width {w}, the search's best {int(e)}")
     if books is not None:
