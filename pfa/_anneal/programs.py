@@ -580,7 +580,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing or problem.n > max(BINARY_TREE, problem.m)) \
         and not problem.scope and problem.Q is None and problem.m > 0 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit) else 0.0
     if share and problem.binary and not problem.packing:   # off packing: the pipeline only when its root LP solves within BINARY_LPTREE_ROOT
-        left, unit = cpu_limit - (time.process_time() - t0), BINARY_LPTREE_ROOT * num_steps * BINARY_LPTREE_UNIT
+        left, unit = cpu_limit - (time.process_time() - t0), int(BINARY_LPTREE_ROOT * num_steps * BINARY_LPTREE_UNIT)
+        share = share if unit >= 1 else 0.0   # (no unit of work for it: no pipeline)
+    if share and problem.binary and not problem.packing:
         pr = problem.lptree(unit, unit, max(BINARY_LPTREE_ROOT * left, 1e-3) if cpu_limit > 0 else 0.0, BINARY_LPTREE_ROOT * left if cpu_limit > 0 else 0.0, seed)
         if books is not None:
             books.update(lproot=pr[2])
@@ -602,7 +604,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 books.update(path="lptree", work=int(lp[3]))
             return lp[0], lp[1], lp[0] if isinstance(lp[0], int) else None
         num_steps = max(1, int(num_steps - lp[3] / BINARY_LPTREE_UNIT))
-        if lp[4] is not None and BINARY_RENS > 0:   # RENS about the root LP's point, below the tree's point when it holds one
+        if lp[4] is not None and BINARY_RENS > 0 and int(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT) >= 1:   # RENS about the root LP's point, below the tree's point when it holds one
             left = cpu_limit - (time.process_time() - t0)
             ren = problem.lptree(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT, 0 if lp[0] is not None else share * num_steps * BINARY_LPTREE_UNIT,
                                  max(BINARY_RENS * left, 1e-3) if cpu_limit > 0 else 0.0, share * left if lp[0] is None and cpu_limit > 0 else 0.0, seed,
@@ -635,7 +637,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             rins = max(rins, 1 - info["work"] / num_steps if cpu_limit == 0 else (cpu_limit - (time.process_time() - t0)) / cpu_limit)
         work, rounds, frac, rng = rins * num_steps * BINARY_LPTREE_UNIT, [], 1.0, np.random.default_rng(seed)
         wide, narrow = 0.0, 2.0   # since the last point: the share fixed in the last round that ran out, in the last searched through
-        while work > 0 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit):
+        while int(min(work, rins * num_steps * BINARY_LPTREE_UNIT / BINARY_RINS_ROUNDS)) >= 1 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit):
             fix = (problem.cont == 0) & (np.abs(x - lp[4]) < 1e-6)
             if problem.packing:   # the core: the shared integers farthest from the root LP's threshold (|reduced cost|, jittered) fixed
                 far = np.where(fix, np.abs(lp[5]) * (0.5 + rng.random(problem.n)), -1.0)
@@ -1136,7 +1138,7 @@ class _Binary:
         return self._merged
 
     def lptree(self, work, patience, secs, spat, seed, start=None, bounds=None, cuts=0, rens=False):
-        """the LP tree (mipt.c) for at most `work` of its counted work or `secs` of CPU (0: no limit), stopped past
+        """the LP tree (mipt.c) for at most `work` (>= 1) of its counted work or `secs` of CPU (0: no limit), stopped past
         `patience` of work (`spat` of CPU, when > 0; half of it given no point) once that is twice the work (CPU) at its last point; start (cost, x)
         a known point, its cutoff and guide; bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
         (Gomory's from the tableau, c-MIR and flow covers on the rows and their aggregates, lifted knapsack covers,
@@ -1148,6 +1150,8 @@ class _Binary:
         lo, up = (self.lo, self.up) if bounds is None else (np.ascontiguousarray(bounds[0], dtype=np.float64), np.ascontiguousarray(bounds[1], dtype=np.float64))
         best = np.inf if start is None else float(start[0])
         x0 = None if start is None else np.ascontiguousarray(start[1], dtype=np.float64)
+        if int(work) < 1:   # no "unlimited": a search with no unit of work is the caller's to skip
+            raise ValueError(f"lptree: work {work} is below one unit")
         x, xlp, out = np.zeros(self.n), np.full(2 * self.n, np.nan), np.zeros(7)
         st = _lib.pfa_mipt(self.n, len(rb) - 1, rb, rc, rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
                            best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),

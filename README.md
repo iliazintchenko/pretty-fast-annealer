@@ -589,7 +589,8 @@ point is returned.
 A program off assignment structure (no `Q`; a 0-1 program off packing structure only past `BINARY_TREE` variables
 and with fewer rows m than variables n: a basic point of its LP has at most m of the n fractional; on more rows the
 root can be fractional throughout and the walk keeps the run; and only once its root LP solves within
-`BINARY_LPTREE_ROOT` of the run, else the walk takes the rest) first runs an LP tree (`mipt.c`): every program it gets
+`BINARY_LPTREE_ROOT` of the run, else the walk takes the rest; a phase given under one unit of the tree's work is not
+run, nor a search once the presolve has spent its work) first runs an LP tree (`mipt.c`): every program it gets
 is first presolved (activity bounds to a fixpoint, a row's terms on the members of an exactly-one or at-most-one row
 of binaries bounded as one group, sides and rows made redundant by the bounds dropped, singleton rows to bounds,
 coefficient tightening on one-sided rows, fixed and dual-fixed columns removed, parallel rows merged; an import of

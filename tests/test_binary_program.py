@@ -375,4 +375,19 @@ for t in range(12):
     shrunk = shrunk + (got[2] < len(R)) if t else int(got[2] < len(R))
 assert shrunk >= 3, shrunk
 print("the LP tree with and without bound flips and merged rows: the optimum proven on 12 small 0-1 programs")
+
+# a budget too small for the LP tree's root probe (a unit of its work or less) skips the pipeline: on 257 binaries (85
+# disjoint triangles, 2 x_i + 2 x_j >= 2, unit costs; a fractional LP optimum) num_steps 1-12 return at once, where a
+# search given no unit of work once ran unlimited; and lptree() refuses work below one unit
+code = ("import numpy as np, pfa, time; rows = [([3 * t + i, 3 * t + j], [2, 2], '>=', 2) for t in range(85) for i, j in ((0, 1), (1, 2), (0, 2))]\n"
+        "for s in (1, 6, 12):\n"
+        "    b = {}; t0 = time.process_time(); pfa.binary_program(np.ones(257), rows, num_steps=s, seed=1, books=b)\n"
+        "    assert 'lproot' not in b and time.process_time() - t0 < 5, (s, b)\n")
+subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+try:
+    anneal._Binary(np.ones(257), [([3 * t + i, 3 * t + j], [2, 2], ">=", 2) for t in range(85) for i, j in ((0, 1), (1, 2), (0, 2))]).lptree(0.9, 0, 0.0, 0.0, 1)
+    raise AssertionError("lptree() ran with no unit of work")
+except ValueError:
+    pass
+print("no unit of work for the LP tree: the pipeline skipped at num_steps 1-12 (257 binaries), lptree() refuses it")
 print("ok: every test passed")
