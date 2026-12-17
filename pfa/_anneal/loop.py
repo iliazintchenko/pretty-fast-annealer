@@ -589,6 +589,12 @@ def _walk_books(hs, books, keys, size=0):
     return out
 
 
+def _exact(v):
+    """A cost as the loop holds it: an integer as a Python int (exact at any size, compared exactly with floats), else
+    a float."""
+    return int(v) if isinstance(v, (int, np.integer)) else float(v)
+
+
 LANE_RENEW_MIN = 1.0   # a lane's walk is renewed (_lane) only after this many of the loop's nominal seconds at least
 
 
@@ -605,7 +611,8 @@ def _lane(pre, hs, owns, h, best, fold=None, take=None, renew=None):
 
     def out(e, x, w0):
         b, bx = best(hs[i])
-        owns[i] = min(owns[i], float(b))
+        b = _exact(b)
+        owns[i] = min(owns[i], b)
         w = int(work(hs[i]) - w0)
         if renew:
             now = int(work(hs[i]))
@@ -613,7 +620,7 @@ def _lane(pre, hs, owns, h, best, fold=None, take=None, renew=None):
                 seen["low"], seen["at"] = b, now
             elif now - seen["at"] >= max(renew[0] * seen["at"], LANE_RENEW_MIN * renew[3]):
                 renew[2](hs[i]); hs[i] = renew[1](); seen["low"], seen["at"] = np.inf, 0
-        return (float(b), bx, w) if b < e else (e, x, w)
+        return (b, bx, w) if b < e else (e, x, w)
 
     def walk(e, x, rng, left):
         w0 = work(hs[i])

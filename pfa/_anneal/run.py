@@ -485,7 +485,7 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
         start = np.ascontiguousarray(start, dtype=np.int32)
         if start.shape != (c.n,) or not c.valid(start):
             raise ValueError("start must be a state of the pricer's")
-        first = (float(c.cost(start)), start, 0)
+        first = (_exact(c.cost(start)), start, 0)
     take = lib("take") if c.take is True else c.take or None
 
     def lane(k):
@@ -513,7 +513,7 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
                 end0 = clocked["end"]
                 clocked["end"] = lambda: c.done() or end0()
             if not (c.settle and target is not None and e <= target):
-                e, x = _drive(first, moves, int(num_steps), None, target=None if target is None else float(target),
+                e, x = _drive(first, moves, int(num_steps), None, target=None if target is None else _exact(target),
                               books=log, lanes=lane if c.lanes else None, **clocked)
             if c.keys is not None:
                 walks = _walk_books(hs, lib("books"), c.keys)

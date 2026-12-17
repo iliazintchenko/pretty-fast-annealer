@@ -1,6 +1,6 @@
 """wtardiness()'s tests: optima on small random instances (by a shortest path over job subsets without setups, by
-enumeration with setups and first setups), determinism for a seed and a budget, the target, validation. Every returned
-order's cost is recomputed here.
+enumeration with setups and first setups), determinism for a seed and a budget, the target, validation, a cost above
+2^53 exact. Every returned order's cost is recomputed here.
 Usage: PYTHONPATH=. python tests/test_wtardiness.py"""
 from unittest.mock import patch
 
@@ -91,3 +91,10 @@ with patch.object(pfa.anneal, "_run", wraps=pfa.anneal._run) as run:
     assert max(sizes) <= n, sizes
 assert c == 0 and np.array_equal(np.sort(order), np.arange(n))
 print("linear storage for jobs without setups")
+
+# costs past float64's exact integers: two jobs of processing time and weight 100000001, due at 0; every order costs
+# 3 x 100000001^2, an odd integer above 2^53, returned exactly
+p = np.array([100000001, 100000001])
+cost, order = pfa.wtardiness(p, p, np.zeros(2, dtype=np.int64), num_steps=10**5, seed=1)
+assert cost == 3 * 100000001**2 and sorted(order.tolist()) == [0, 1], (cost, order)
+print("a cost above 2^53: exact")
