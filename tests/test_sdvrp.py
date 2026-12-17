@@ -3,7 +3,8 @@ every customer gets its demand in full over the routes, no route carries more th
 least the total demand over the capacity times the round trip to the nearest customer and, when every demand fits a
 vehicle, at most the optimum without splits (by enumeration); where a split must pay (three customers of two thirds
 of the capacity at one place: two routes, not three) it reaches the optimum; a seed gives the same routes. The
-search over whole visits from a needlessly split delivery meets every demand and is not longer.
+search over whole visits from a needlessly split delivery meets every demand and is not longer. The search makes
+no more iterations than its budget, a region's walk among them.
 Usage: PYTHONPATH=. python tests/test_sdvrp.py"""
 import itertools
 import os
@@ -81,4 +82,24 @@ out = _sd_visits(D, dem, 60, start, 3, 0.0, 3000)
 cost = check([list(a.items()) for a in out], dem, 60, D)
 assert cost <= _sd_cost(D, start) + 1e-9 and len(out) < len(start), (cost, out)
 assert _sd_visits(D, dem, 60, start, 3, 0.0, 3000) == out
+# the budget: the search's iterations, a region's walk among them, never pass it (num_steps 1: 20 iterations on three
+# customers of demand 1 against capacity 1, where a region's walk alone was 150), nor on the instances above
+from pfa import anneal
+rr, made = anneal._lib.pfa_sdvrp_rr, []
+def counted(*a):
+    out = rr(*a)
+    made.append((a[-1]._obj.value, a[11]))   # (iterations made, budget)
+    return out
+anneal._lib.pfa_sdvrp_rr = counted
+try:
+    check(pfa.sdvrp(np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]), np.array([0, 1, 1, 1]), 1, num_steps=1,
+                    seed=1), np.array([0, 1, 1, 1]), 1, np.zeros((4, 4)) + 1.0)
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        pfa.sdvrp(rng.uniform(0, 100, (6, 2)), np.concatenate([[0], rng.integers(1, 31, 5)]), 20, num_steps=3, seed=seed)
+    _sd_visits(D, dem, 60, start, 3, 0.0, 300)
+finally:
+    anneal._lib.pfa_sdvrp_rr = rr
+assert made and all(m <= b for m, b in made), made
+print(f"budget: {len(made)} searches, each within its iterations (three customers: {made[0][0]} of {made[0][1]})")
 print("ok: every test passed")

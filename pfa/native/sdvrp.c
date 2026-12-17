@@ -290,14 +290,14 @@ static int sd_ang_cmp(const void *x, const void *y) {
 // A region of the routes re-solved: with wedge, every route through the customers in order of their angle at the
 // depot from v0 (a sector around the depot); else the routes reached from v0 through the customers they share, then
 // from v0's nearest in turn; until want visits. Their deliveries are a smaller instance, searched afresh by a walk of
-// its own (first temperature t0 mean edges of the region, per_visit iterations a visit); the region's best replaces
-// it when shorter. Returns the walk's iterations.
+// its own (first temperature t0 mean edges of the region, per_visit iterations a visit, room at most: none when room
+// is not positive); the region's best replaces it when shorter. Returns the walk's iterations.
 // The outer search's process-CPU deadline while a region's walk runs (0: none): the walk stops there, its own schedule
 // still read on its iterations.
 static _Thread_local double sd_end = 0.0;
 
-static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_visit, int ruin_max, double strings,
-                      uint64_t seed, int *rs, int *cs, int *loc, int *in) {
+static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_visit, long room, int ruin_max,
+                      double strings, uint64_t seed, int *rs, int *cs, int *loc, int *in) {
     int N = s->N, nr = 0, nv = 0, n = 0, h = 0;
     if (wedge) {
         SdAng *o = malloc((N - 1) * sizeof(SdAng));
@@ -338,7 +338,8 @@ static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_vi
         }
     }
     long its = 0;
-    if (n >= 3) {
+    const long walk = per_visit * nv < room ? per_visit * nv : room;   // the walk's iterations
+    if (n >= 3 && walk > 0) {
         int n1 = n + 1, K = n - 1 < 40 ? n - 1 : 40;
         cs[0] = 0;
         double *D = malloc((size_t)n1 * n1 * sizeof(double));
@@ -368,7 +369,7 @@ static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_vi
         int M = nr + (tot + s->Q - 1) / s->Q + n1, *ost = malloc((M + 1) * sizeof(int));
         int *ocu = malloc((size_t)M * n1 * sizeof(int)), *oam = malloc((size_t)M * n1 * sizeof(int));
         double best;
-        int m = pfa_sdvrp_rr(n1, D, dem, s->Q, K, nn, M, nr, st, cu, am, per_visit * nv, 0.0, t0,
+        int m = pfa_sdvrp_rr(n1, D, dem, s->Q, K, nn, M, nr, st, cu, am, walk, 0.0, t0,
                              ruin_max < n ? ruin_max : n, strings, 0, seed, ost, ocu, oam, &best, &its);
         if (m > 0 && best < c0 - 1e-9) {
             for (int k = 0; k < nr; k++) {
@@ -448,8 +449,9 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
                 int v = 1 + rng_below(&rng, N - 1), wedge = rng_unit(&rng) < SD_WEDGE;
                 double outer = sd_end;
                 if (cpu_end > 0.0) sd_end = cpu_end;
-                rit += sd_region(&s, v, region, wedge, t0r, SD_REGION_ITERS, ruin_max, strings, rng_next(&rng), rs, U,
-                                 inU, inR);
+                // within the budget, this iteration's own kept
+                rit += sd_region(&s, v, region, wedge, t0r, SD_REGION_ITERS, iters - (it + rit) - 1, ruin_max, strings,
+                                 rng_next(&rng), rs, U, inU, inR);
                 sd_end = outer;
                 if (s.cost < bestc - 1e-9) { bestc = s.cost; SD_SAVE(); }
             }

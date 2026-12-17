@@ -691,6 +691,7 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
                            ctypes.byref(best), ctypes.byref(done))
     if nr == 0:
         raise RuntimeError("sdvrp(): no delivery of every demand found")
+    assert done.value <= iters, f"sdvrp(): {done.value} iterations made of {iters}"
     return [{int(oc[k]): int(oa[k]) for k in range(os_[r], os_[r + 1])} for r in range(nr)]
 
 
