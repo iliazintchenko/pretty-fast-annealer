@@ -1004,7 +1004,14 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   bins fixed, the overflow minimised by a tabu search (shift, swap, pair-for-one swap, an exact two-bin repack); at
   zero overflow a bin is dropped. Lanes and a fold keeping the fullest disjoint bins of two packings run in the loop;
   odd lanes search CNS's partial packing instead (bins within capacity, a trash minimised by swaps and exact packs).
-  First the bin-packing LP by column generation (a simplex on the item prices, a knapsack pricing new patterns; with
+  When first fit decreasing is above the bound, first SSBCP's root, relax-and-fix and merging dive (da Silva and
+  Schouery, an import; within `BIN_RF` of `cpu_limit`): the LP by HiGHS's primal simplex (scipy's bundled HiGHS
+  through its private `scipy.optimize._highspy`, checked on scipy 1.18.1), patterns priced many a round from a DP
+  table over the sizes' copies, a rounding of the LP after each solve; the LP's whole patterns fixed and re-solved,
+  the dive's last quarter undone on a dead end; between such rounds pairs of sizes the LP holds together fractionally
+  merged into one size, largest first, a merge undone and barred on a dead end; at the bound it ends the run, else
+  its packing is the first best.
+  Then the bin-packing LP by column generation (a simplex on the item prices, a knapsack pricing new patterns; with
   `BIN_LP_STEEP` sizes or more, or sizes summing to a multiple of the capacity (a degenerate LP at the size bound),
   steepest-edge pivots and prices smoothed toward those of the best Farley bound, each round adding up to
   `BIN_LP_MORE` patterns more at the LP's own prices and over the sizes left unused) and dives

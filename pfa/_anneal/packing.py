@@ -471,6 +471,256 @@ def _bin_cover(sz, d, C, pi, k, end=None):
     return None
 
 
+def _bin_rf(sz, d, C, start, bound, budget, end=None):
+    """SSBCP's root, relax-and-fix and item-merging dive (da Silva and Schouery, IJOC 2024; an import of method):
+    Gilmore and Gomory's LP (rows the sizes, demands d, covered at least; columns the patterns, cost RF_MF each) by
+    HiGHS's primal simplex, warm from its last basis, no presolve or scaling, tolerances 1e-9 / 1e-10 (SSBCP's settings),
+    the columns priced by pfa_rf_price (up to RF_COLS a round, each size in at most 3, the sizes left with their
+    copies), a column of cost 2 per size keeping the LP feasible. The root runs first with a column per size at RF_MF x
+    the incumbent's bins / (the sizes' sum / C) x its size / C (SSBCP's dual inequalities: each price at most that),
+    priced on one copy of each size when the copies number above 1.2 per size, then without them; an LP at the fixed
+    bins plus the sizes left / C is optimal and ends its pricing. Every pattern's waste is at most, at the root, the
+    LP's (C (LP - the sizes' sum / C)), later what one bin fewer than the incumbent leaves to all bins together; the
+    patterns over it, or holding more than the sizes left, are bounded at 0.
+    After each LP the rounding (SSBCP's): the LP's columns above 0.6 (each whole copy at 1, the rest at its value) by
+    value, ties by their sizes largest first, a bin kept while its waste fits what the LP's bins rounded up leave to all
+    bins and it meets at least 2 items left, the rest best fit decreasing into every bin. Relax-and-fix: the columns at
+    1 or more fixed (their copies, cut to what is left; a column that no longer fits whole skipped), else the largest by
+    value (rounded to 0.01, ties by its largest size), or while one bin fewer than the incumbent leaves a gap, the
+    largest at 0.51 or more whose shortfalls from 1 fit the gap; their sizes leave the LP, which is solved again (priced
+    only while it is above the last), until the fixed bins and the LP rounded up reach the incumbent; then the last
+    quarter of the fixings is undone and the dive goes on, three dives, then all undone. Between relax-and-fix rounds
+    (one at every RF_EVERY merges) the merging dive (SSBCP's left branch of its Ryan-Foster scheme): of the pairs of
+    sizes the LP holds together a fractional number of times, the largest sum is merged into a new size (as many
+    copies as that number rounded up, one for a size with itself; the LP's patterns holding both rewritten), the LP
+    priced again; once the LP rounds up to the incumbent the last merge is undone and its pair barred at that depth;
+    with no pair left at the top, the run ends. It runs until its work (the LP's simplex pivots times the sizes plus the
+    pricing's cells and steps) passes budget or RF_PATIENCE times the root's, a packing reaches bound (a lower bound)
+    or, with end, until that process time; at least one LP. start: a packing [(pattern, count)], the first incumbent. Returns (the packing of the fewest bins found as [(pattern, count)], the
+    work)."""
+    from scipy.optimize._highspy._core import _Highs
+    m0, tot = len(sz), int(sz @ d)
+    M = m0 + RF_MERGES   # the sizes, then room for the merged ones
+    L0, goal = tot / C, max(int(bound), -(-tot // C))
+    sz = np.concatenate((sz, np.full(RF_MERGES, C))).astype(np.int64)
+    E = np.zeros((M, m0), dtype=np.int64); E[np.arange(m0), np.arange(m0)] = 1   # each size in the original sizes
+    h = _Highs()
+    for k, v in (("output_flag", False), ("presolve", "off"), ("simplex_strategy", 4),
+                 ("simplex_scale_strategy", 0), ("primal_feasibility_tolerance", 1e-9),
+                 ("dual_feasibility_tolerance", 1e-10), ("random_seed", 0)):
+        h.setOptionValue(k, v)
+    inf, no = h.getInfinity(), np.zeros(0, dtype=np.int32)
+    rest = np.concatenate((d, np.zeros(RF_MERGES, dtype=np.int64))).astype(np.int64)   # the sizes left
+    for i in range(M):
+        h.addRow(float(rest[i]), inf, 0, no, np.zeros(0))
+    one = lambda i: (np.array([i], dtype=np.int32), np.ones(1))
+    for i in range(M):   # the cover's stand-in: a unit of size i at 2 bins
+        h.addCol(2 * RF_MF, 0.0, inf, 1, *one(i))
+    best = [sum(c for _, c in start), [(a.copy(), c) for a, c in start]]
+    mult = best[0] / L0
+    for i in range(m0):   # the dual inequalities' columns
+        h.addCol(RF_MF * float(np.ceil(mult * sz[i] * 1e9) / C / 1e9), 0.0, inf, 1, *one(i))
+    base = M + m0
+    P = np.zeros((1024, M), dtype=np.int16)   # the patterns (HiGHS column base + j)
+    waste, on, seen, order_ = [], [], {}, {}
+    order = lambda j: order_.get(j) or order_.setdefault(j, tuple(sorted(np.repeat(sz, P[j]), reverse=True)))
+    fixed, stack, merges, slots = [], [], [], [0]   # the fixed bins; the fixings (bins each); the merges (size, a, b,
+                                                    # copies); the merged sizes made (never reused)
+    work, patience = [0], [np.inf]   # the work; past the root, the most it may reach
+    table = [np.empty(0)]   # the pricing's DP
+    big = [np.argsort(-sz[:m0], kind="stable")]   # the sizes in use, largest first
+
+    def add(cols):   # new patterns at bound [0, inf) when they fit, a known one bounded at 0 put back the same way
+        nonlocal P
+        k, new = 0, []
+        for a in cols:
+            key = a.tobytes()
+            if key in seen:
+                j = seen[key]
+                if j < len(waste) and not on[j] and fits(j): h.changeColBounds(base + j, 0.0, inf); on[j] = True; k += 1
+                continue
+            j = len(waste) + len(new)
+            if j == len(P): P = np.concatenate((P, np.zeros_like(P)))
+            P[j] = a; seen[key] = j; new.append(a)
+        if not new: return k
+        A = np.array(new)
+        w = C - A @ sz
+        ok = (w <= ra[0]) & (A <= rest).all(axis=1)
+        waste.extend(w.tolist()); on.extend(ok.tolist())
+        r, c = np.nonzero(A)
+        n = len(new)
+        h.addCols(n, np.full(n, RF_MF), np.zeros(n), np.where(ok, inf, 0.0), len(r),
+                  np.searchsorted(r, np.arange(n)).astype(np.int32), c.astype(np.int32), A[r, c].astype(np.float64))
+        return k + int(ok.sum())
+
+    def room(lp=None):   # the most waste a pattern may have: at the root the LP's, C (LP - the sizes' sum / C); in the
+        if lp is not None: return int(np.floor(C * (lp - L0) + 1e-6))   # relax-and-fix what one bin fewer than the
+        return (best[0] - 1) * C - tot                                    # incumbent leaves (negative: no such packing)
+
+    waste_of = lambda a: C - int(a @ sz)
+    ra, rf = [C - 1], [False]   # the waste allowed; past the root
+    fits = lambda j: waste[j] <= ra[0] and (P[j] <= rest).all()
+
+    def bound():   # the columns' bounds after the sizes left or the waste allowed changed
+        n = len(waste)
+        ok = (np.asarray(waste) <= ra[0]) & (P[:n] <= rest).all(axis=1)
+        ch = np.flatnonzero(ok != np.asarray(on, dtype=bool))
+        for j in ch:
+            h.changeColBounds(base + int(j), 0.0, inf if ok[j] else 0.0); on[j] = bool(ok[j])
+
+    def lp():
+        h.run()
+        work[0] += h.getInfo().simplex_iteration_count * M
+        if h.modelStatusToString(h.getModelStatus()) != "Optimal":
+            raise RuntimeError("the relax-and-fix LP did not solve")
+        s = h.getSolution()
+        x = np.array(s.col_value)
+        return x[base:], x[:M], np.maximum(np.array(s.row_dual) / RF_MF, 0.0), \
+            h.getInfo().objective_function_value / RF_MF + len(fixed)
+
+    def rnd(x, target):   # SSBCP's rounding, then best fit decreasing; a better packing becomes the best
+        sa = (target - L0) * C
+        bins = []
+        for r in np.flatnonzero(x > 0.6):
+            f = int(np.floor(x[r] + 1e-9))
+            bins += [(1.0, order(r), r)] * f
+            if x[r] > f + 0.6: bins.append((x[r] - f, order(r), r))
+        bins.sort(reverse=True)
+        r2, got = rest.copy(), [a.copy() for a in fixed]
+        for _, _, r in bins:
+            a = np.minimum(P[r], r2)
+            if r2[P[r] > 0].sum() >= 2 and waste_of(a) <= sa:
+                sa -= waste_of(a); r2 -= a; got.append(a)
+        res = sorted((waste_of(a), b) for b, a in enumerate(got))
+        for j in big[0]:
+            s = int(sz[j])
+            for _ in range(int(r2[j])):
+                k = bisect.bisect_left(res, (s, -1))
+                if k == len(res):
+                    got.append(np.zeros(M, dtype=np.int64)); k = len(got) - 1; w = C
+                else:
+                    w, k = res.pop(k)
+                got[k][j] += 1
+                bisect.insort(res, (w - s, k))
+        if len(got) < best[0]:
+            best[:] = [len(got), [(a @ E, 1) for a in got]]
+            if rf[0]: ra[0] = min(C - 1, room()); bound()
+
+    def late():
+        return work[0] > min(budget, patience[0]) or (end is not None and time.process_time() > end)
+
+    def cg(root, binary=False, old=None):   # the LP priced to its optimum: (x, its value, inf when no packing below
+        while True:                          # the incumbent can hold the fixed bins)
+            x, art, y, obj = lp()
+            used = (art > 1e-9).any()
+            if not used and np.ceil(obj - 1e-6) < best[0]: rnd(x, int(np.ceil(obj - 1e-6)))
+            if best[0] <= goal or late() or (old is not None and obj <= old + 1e-9 and not used): return x, obj
+            if not used and obj <= len(fixed) + float(rest @ sz) / C + 1e-9: return x, obj   # at the size bound: optimal
+            if root or rf[0]:
+                r = room(obj if root else None)
+                if r < 0: return x, np.inf
+                if min(C - 1, r) != ra[0]: ra[0] = min(C - 1, r); bound()
+            cap = np.minimum(rest, C // sz)
+            if binary: cap = np.minimum(cap, 1)
+            if len(table[0]) < (int(cap.sum()) + 1) * (C + 1): table[0] = np.empty((int(cap.sum()) + 1) * (C + 1))
+            out, b, w = np.zeros((RF_COLS, M), dtype=np.int64), np.zeros(1), np.zeros(1, dtype=np.int64)
+            k = _lib.pfa_rf_price(M, sz, y, np.ascontiguousarray(cap), C, ra[0], RF_COLS, 3, table[0], out, b, w)
+            work[0] += int(w[0])
+            if not k or not add(out[:k]): return x, (np.inf if used else obj)
+
+    def fix(x, obj):   # SSBCP's fixing: a new fixing on the stack, the sizes it takes out of the LP
+        ids = [r for r in np.flatnonzero(x > 1 - 1e-9) for _ in range(int(np.floor(x[r] + 1e-9)))]
+        if not ids:
+            gap = best[0] - obj - 1 - 1e-10
+            fr = sorted(((round(100 * x[r]) / 100, order(r)[0], r) for r in np.flatnonzero(x > 1e-9)), reverse=True)
+            if gap <= 0: ids = [fr[0][2]]
+            else:
+                r2 = rest.copy()
+                for v, _, r in fr:
+                    if ids and (1 - v > gap or v < 0.51): break
+                    if ids and (P[r] > r2).any(): continue
+                    r2 -= np.minimum(P[r], r2); gap -= 1 - v; ids.append(r)
+        node = []
+        for r in ids:
+            if node and (P[r] > rest).any(): continue
+            a = np.minimum(P[r], rest).astype(np.int64)
+            if a.any(): node.append(a); rest[:] -= a
+        stack.append(node); fixed.extend(node)
+        rows()
+
+    def rows():   # the rows' demands and the columns' bounds after the sizes left changed
+        for i in range(M): h.changeRowBounds(i, float(rest[i]), inf)
+        ra[0] = min(C - 1, room()); bound()
+
+    def undo(k):   # the last k fixings undone
+        for _ in range(k):
+            for a in stack.pop():
+                rest[:] += a; fixed.pop()
+        rows()
+
+    def pair(x, barred):   # SSBCP's branching pair: held together fractionally, the largest sum; (a, b, copies) or None
+        af = np.zeros((M, M))   # x-weighted co-occurrences of two sizes in a pattern; the diagonal a size with itself
+        for r in np.flatnonzero(x > 1e-9):
+            t = np.flatnonzero(P[r]); c = P[r, t].astype(np.float64)
+            af[np.ix_(t, t)] += x[r] * c[:, None] * (c[None, :] - np.eye(len(t)))
+        af[np.diag_indices(M)] /= 2
+        cand = [(int(sz[a] + sz[b]), a, b) for a, b in zip(*np.nonzero(np.abs(af - np.round(af)) >= 1e-3))
+                if sz[a] >= sz[b] and sz[a] + sz[b] <= C and rest[a] > 0 and rest[b] > (a == b)
+                and (int(a), int(b)) not in barred]
+        if not cand: return None
+        _, a, b = max(cand)
+        return int(a), int(b), 1 if a == b else int(min(rest[a], rest[b], np.ceil(af[a, b] - 1e-7)))
+
+    def merge(a, b, q):   # q copies of sizes a and b as one new size; the LP's patterns holding both rewritten
+        t = m0 + slots[0]; slots[0] += 1
+        sz[t] = sz[a] + sz[b]; E[t] = E[a] + E[b]
+        rest[a] -= q; rest[b] -= q; rest[t] = q
+        merges.append((t, a, b, q))
+        big[0] = np.argsort(-sz[:t + 1], kind="stable")
+        n = len(waste)
+        both = np.flatnonzero((P[:n, a] > 0) & (P[:n, b] > (a == b)))
+        cols = []
+        for j in both:
+            c = P[j].astype(np.int64); c[a] -= 1; c[b] -= 1; c[t] += 1; cols.append(c)
+        rows(); add(cols)
+
+    def unmerge():
+        t, a, b, q = merges.pop()
+        rest[a] += q; rest[b] += q; rest[t] = 0
+        rows()
+        return a, b
+
+    x, obj = cg(False, binary=int(np.minimum(d, C // sz[:m0]).sum()) > 1.2 * m0)
+    for i in range(m0): h.changeColBounds(M + i, 0.0, 0.0)
+    if best[0] > goal and not late():
+        x, obj = cg(True)
+    rf[0] = True
+    patience[0] = RF_PATIENCE * work[0]
+    if room() >= 0: ra[0] = min(C - 1, room()); bound()
+    open_ = lambda: best[0] > goal and not late()
+    barred, fresh = [set()], True   # per merge depth, the pairs whose merge ended at the incumbent; a depth reached by
+    while open_():                  # a merge (not by undoing one)
+        if fresh and np.ceil(obj - 1e-6) < best[0] and len(merges) % RF_EVERY == 0:
+            for runs in (2, 1, 0):
+                b0 = best[0]
+                while open_() and np.ceil(obj - 1e-6) < best[0] and room() >= 0:
+                    fix(x, obj)
+                    x, obj = cg(False, old=obj)
+                if not open_(): break
+                undo(len(stack) if best[0] < b0 or runs == 0 else len(stack) - (3 * len(stack)) // 4)
+                x, obj = cg(False)
+            if not open_(): break
+        p = pair(x, barred[-1]) if np.ceil(obj - 1e-6) < best[0] and slots[0] < RF_MERGES else None
+        if p is None:   # a dead end: the last merge undone, its pair barred at its depth
+            if not merges: break
+            del barred[-1]
+            barred[-1].add(unmerge()); fresh = False
+        else:
+            merge(*p); barred.append(set()); fresh = True
+        x, obj = cg(False)
+    return best[1], work[0]
+
+
 def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
             books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -495,6 +745,10 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations; an item weighs
     its size plus BIN_RISE for each time it entered the trash), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
+    When first fit decreasing's bins are above the bound (and the pricing's table holds at most BIN_RF_CELLS cells),
+    first SSBCP's root, relax-and-fix and merging dive (_bin_rf, an import; with cpu_limit within BIN_RF of it, else
+    BIN_RF of num_steps at BIN_RF_UNIT of its work a nominal second) from those bins: a packing at the bound is the
+    run's first best and no LP follows; else its best packing is the first best when better than the dive below.
     Before the walks, Gilmore and Gomory's LP by column generation and its dive (_bin_lp; with cpu_limit, within
     BIN_LP_CPU of it; the dive of a root LP solved by then runs on to the end): the dive's packing is the run's
     first best, which the walks' folds take. When the dive is above the goal, the root LP is solved on toward its
@@ -512,8 +766,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default the
     larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each item in
     0 .. bins - 1). books, a dict when given, gets "bound", "lp" (Farley's bound), "dive" (the dive's bins),
-    "spent", "log" ((work, bins) at each fall), "lanes" and "walks" (iterations, drops, folds, kept folds, work, bins
-    and overflow now per walk).
+    "rf" (the relax-and-fix's bins, when it ran), "spent", "log" ((work, bins) at each fall), "lanes" and "walks"
+    (iterations, drops, folds, kept folds, work, bins and overflow now per walk).
     """
     t0 = _entry_t0()   # the setup counts against cpu_limit
     w = np.asarray(sizes)
@@ -548,8 +802,18 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
             else: loads.append(int(wf[i])); bin_of[i] = len(loads) - 1
         return int(bin_of.max()) + 1, bin_of
 
-    lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed), pack,
-                                     end=t0 + cpu_limit if cpu_limit > 0 else None)
+    rf = None   # first fit decreasing above the bound: SSBCP's relax-and-fix first
+    start = _ffd_types(sz, d, C)
+    if sum(c for _, c in start) > bound and (int(np.minimum(d, C // sz).sum()) + 1) * (C + 1) <= BIN_RF_CELLS:
+        rf, _ = _bin_rf(sz, d, C, start, bound, BIN_RF * num_steps * BIN_RF_UNIT / BIN_UNIT,
+                        t0 + BIN_RF * cpu_limit if cpu_limit > 0 else None)
+        rf = (sum(c for _, c in rf), pack(rf)[1])
+    if rf is not None and rf[0] <= bound:   # at the size bound: no LP needed
+        lp, dive, node, lpwork = float(bound), rf, None, None
+    else:
+        lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed),
+                                         pack, end=t0 + cpu_limit if cpu_limit > 0 else None)
+        if rf is not None and (dive is None or rf[0] < dive[0]): dive = rf
     if dive is not None: dive = dive[1]
     if target is None: goal = float(max(bound, int(np.ceil(lp - 1e-6))))
     if node is not None and np.ceil(lp - 1e-6) <= goal < dive.max() + 1:   # a cover of the goal's patterns
@@ -563,6 +827,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     x = _run(assign=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=books)
     if books is not None:
         books.update(bound=bound, lp=lp, dive=None if dive is None else int(dive.max() + 1))
+        if rf is not None: books.update(rf=rf[0])
     return c.result, x.astype(np.int64)
 
 

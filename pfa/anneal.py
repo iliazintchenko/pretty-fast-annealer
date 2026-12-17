@@ -2,6 +2,7 @@ import contextlib
 import copy
 import ctypes
 import functools
+import bisect
 import heapq
 import inspect
 import itertools

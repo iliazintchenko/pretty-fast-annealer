@@ -217,6 +217,14 @@ BIN_LP_MORE = 5         # with the smoothing: the most patterns a pricing round 
 BIN_LP_CHUNK = 64       # the simplex's pivots between reads of the clock
 BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
 BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal second, run before the loop
+BIN_RF = 0.95          # with cpu_limit, first fit decreasing above the bound: the relax-and-fix's share of it
+BIN_RF_UNIT = 1e8      # the relax-and-fix's work (pivots x sizes, pricing cells) in the loop's nominal second
+BIN_RF_CELLS = 7e7     # the relax-and-fix runs while its pricing table (copies x (C + 1) doubles) holds at most this many cells
+RF_MF = 400.0          # _bin_rf: a pattern's cost in the LP (SSBCP's scale)
+RF_COLS = 1000         # _bin_rf: the most patterns a pricing round adds
+RF_MERGES = 256        # _bin_rf: the most merged sizes in its merging dive
+RF_EVERY = 10          # _bin_rf: a relax-and-fix round at every this many merges deep
+RF_PATIENCE = 8        # _bin_rf: its work ends at this many times the root's
 
 
 

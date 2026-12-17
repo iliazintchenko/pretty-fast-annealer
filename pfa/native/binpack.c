@@ -578,6 +578,102 @@ double pfa_lp_knap(int m, const int64_t *s, const double *v, const int64_t *cap,
     return best;
 }
 
+// The relax-and-fix's pricing (an import of SSBCP's, da Silva and Schouery, IJOC 2024): a 0-1 DP over copies of the
+// sizes (min(cap[j], C / s[j]) copies of size j, the sizes ascending, every size with cap[j] > 0 whatever its price v[j]),
+// dp[i][w] the least -v over the subsets of the first i copies weighing between w - ra and w, so its patterns fill the
+// bin within ra; then the improving patterns (reduced cost 1 - v . a below -RF_EPS) recovered from its table depth
+// first, only along branches that can still end improving, the branch that takes copy i before the one that skips every
+// copy of its size left, a branch dropped once a size it holds is in more than 2 mf patterns found, at most cells / 20
+// steps once one is found (cells / 5 in all; and RF_CANDS patterns). They are returned by reduced cost, a pattern
+// skipped when a size it holds is in mf of those already returned, at most maxc. dp: the table's room, (copies + 1) x
+// (C + 1) doubles. Returns their count (patterns into out, m counts each); *best the least reduced cost, *work the
+// cells filled plus the steps.
+#define RF_CANDS 8192
+#define RF_EPS 1e-11
+typedef struct {
+    int m, C, mf, nc;
+    long trys, most;
+    const int *it; const int64_t *s; const double *v;
+    const double *dp;
+    int64_t *cur; int *freq, *on, non; double *rc;
+    int *off, *ct, *cc, cap;    // the patterns found: sizes ct[off[r] .. off[r + 1]), their counts cc
+} RfPrice;
+
+static void rf_rec(RfPrice *k, int i, int res, double val) {   // val: 1 - v . the pattern so far
+    if (k->nc >= RF_CANDS) return;
+    if (i <= 0 || res == 0) {
+        if (k->off[k->nc] + k->non > k->cap) {
+            k->cap = 2 * k->cap + k->non; k->ct = realloc(k->ct, sizeof(int) * k->cap); k->cc = realloc(k->cc, sizeof(int) * k->cap);
+        }
+        int o = k->off[k->nc];
+        for (int j = 0; j < k->non; j++) { k->ct[o + j] = k->on[j]; k->cc[o + j] = (int)k->cur[k->on[j]]; }
+        k->off[k->nc + 1] = o + k->non;
+        k->rc[k->nc++] = val;
+        for (int j = 0; j < k->non; j++) k->freq[k->on[j]]++;
+        return;
+    }
+    if ((--k->trys < 0 && k->nc > 0) || --k->most < 0) return;
+    const double *P = k->dp + (long)(i - 1) * (k->C + 1);
+    int t = k->it[i], w2 = res - (int)k->s[t];
+    if (w2 >= 0 && P[w2] + val - k->v[t] < -RF_EPS) {
+        if (!k->cur[t]++) k->on[k->non++] = t;
+        rf_rec(k, i - 1, w2, val - k->v[t]);
+        if (!--k->cur[t]) k->non--;
+    }
+    for (int j = 0; j < k->non; j++) if (k->freq[k->on[j]] > 2 * k->mf) return;
+    while (i > 0 && k->it[i] == t) i--;
+    if (k->dp[(long)i * (k->C + 1) + res] + val < -RF_EPS) rf_rec(k, i, res, val);
+}
+
+static const double *rf_sort_rc;
+static int rf_cmp(const void *a, const void *b) {
+    double x = rf_sort_rc[*(const int *)a], y = rf_sort_rc[*(const int *)b];
+    return x < y ? -1 : x > y ? 1 : *(const int *)a - *(const int *)b;
+}
+
+int pfa_rf_price(int m, const int64_t *s, const double *v, const int64_t *cap, int C, int ra, int maxc, int mf,
+                 double *dp, int64_t *out, double *best, int64_t *work) {
+    int N = 0;
+    for (int j = 0; j < m; j++) if (cap[j] > 0) N += cap[j] < C / s[j] ? (int)cap[j] : (int)(C / s[j]);
+    int *it = malloc(sizeof(int) * (N + 1)), x = 1;
+    it[0] = -1;
+    for (int j = 0; j < m; j++) {
+        int q = cap[j] <= 0 ? 0 : cap[j] < C / s[j] ? (int)cap[j] : (int)(C / s[j]);
+        for (int r = 0; r < q; r++) it[x++] = j;
+    }
+    for (int w = 0; w <= C; w++) dp[w] = w <= ra ? 0.0 : 1e30;
+    for (int i = 1; i <= N; i++) {
+        double vv = v[it[i]];
+        int wg = (int)s[it[i]];
+        const double *A = dp + (long)(i - 1) * (C + 1);
+        double *Q = dp + (long)i * (C + 1);
+        for (int w = 0; w < wg && w <= C; w++) Q[w] = A[w];
+        for (int w = wg; w <= C; w++) { double b = A[w - wg] - vv; Q[w] = A[w] < b ? A[w] : b; }
+    }
+    *best = 1.0 + dp[(long)N * (C + 1) + C];
+    RfPrice k = {m, C, mf, 0, (long)N * C / 20, (long)N * C / 5, it, s, v, dp, calloc(m, sizeof(int64_t)), calloc(m, sizeof(int)),
+                 malloc(sizeof(int) * (m + 1)), 0, malloc(sizeof(double) * RF_CANDS), calloc(RF_CANDS + 1, sizeof(int)),
+                 malloc(sizeof(int) * 4096), malloc(sizeof(int) * 4096), 4096};
+    if (*best < -RF_EPS) rf_rec(&k, N, C, 1.0);
+    *work = (int64_t)(N + 1) * (C + 1) + (int64_t)N * C / 5 - (k.most > 0 ? k.most : 0);
+    int *ord = malloc(sizeof(int) * (k.nc + 1)), nout = 0;
+    for (int r = 0; r < k.nc; r++) ord[r] = r;
+    rf_sort_rc = k.rc;
+    qsort(ord, k.nc, sizeof(int), rf_cmp);
+    memset(k.freq, 0, sizeof(int) * m);
+    memset(out, 0, sizeof(int64_t) * (long)maxc * m);
+    for (int q = 0; q < k.nc && nout < maxc; q++) {
+        int r = ord[q], ok = 1;
+        for (int e = k.off[r]; e < k.off[r + 1] && ok; e++) if (k.freq[k.ct[e]] >= mf) ok = 0;
+        if (!ok) continue;
+        for (int e = k.off[r]; e < k.off[r + 1]; e++) { k.freq[k.ct[e]]++; out[(long)nout * m + k.ct[e]] = k.cc[e]; }
+        nout++;
+    }
+    free(it); free(k.cur); free(k.freq); free(k.on); free(k.rc); free(k.off); free(k.ct);
+    free(k.cc); free(ord);
+    return nout;
+}
+
 void pfa_bin_free(void *h) {
     Bin *B = h;
     free(B->bin); free(B->load); free(B->best); free(B->keep); free(B->ov_items); free(B->tabu); free(B->tmp);
