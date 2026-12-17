@@ -191,8 +191,8 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     loop that proves its cover optimal or meets target returns it.
     In the no-loop band (SETCOVER_LOOPLESS_RHO) no loop runs: on a kernel of many connected parts (the largest at most
     SETCOVER_PART of the columns) its parts of at most SETCOVER_EXACT columns solved exactly (pfa_setcover_small_parts, not
-    counted in the budget) and dom()'s walk (_dom_walk: the exchange with a best per part) on the rest, else the
-    exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with
+    counted in the budget; none begun past cpu_limit) and dom()'s walk (_dom_walk: the exchange with a best per part)
+    on the rest, else the exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with
     no cover hands the run to the exchange (unit or weighted) from its greedy start, so a run always returns a cover.
     num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. cpu_limit > 0
     also ends the run after that many seconds from the call: the presolve's work is capped at its share of them (about
@@ -246,10 +246,12 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         if swap and loopless and _lib.pfa_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
                                                                 np.ascontiguousarray(kcj, dtype=np.int32)) <= SETCOVER_PART * kn:
             done = np.zeros(kn, dtype=np.int32)
-            if SETCOVER_EXACT:
+            if SETCOVER_EXACT:   # the parts left open at the run's end stay in the walk
+                _lib.pfa_setcover_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
                 _lib.pfa_setcover_small_parts(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
                                               np.ascontiguousarray(kcj, dtype=np.int32), int(SETCOVER_EXACT), int(SETCOVER_EXACT_NODES[0]),
                                               int(SETCOVER_EXACT_NODES[1]), done)
+                _lib.pfa_setcover_deadline(0.0)
             x[cols[done == 1]] = True
             live = (done == 0)[kcj]   # a row's columns lie in one part: its entries are all open or all closed
             orow = np.unique(kri[live]); ocol = np.flatnonzero(done == 0)

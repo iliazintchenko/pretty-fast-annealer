@@ -535,8 +535,8 @@ long pfa_setcover_largest_part(int m, int n, long nnz, const int *ri, const int 
 // most k <= 64 columns, its rows as bit masks over its columns. A node takes the uncovered row with the fewest columns still allowed
 // and branches on each (a column tried is barred from its later siblings); it is cut when its size plus a bound (uncovered rows
 // pairwise disjoint in their allowed columns, scanned fewest-first) reaches the best. A part whose search passes `nodes` nodes stays
-// open, and no part is searched once the parts' nodes pass `total`. out[j]: 0 open, 1 closed and in its part's optimum, 2 closed
-// and out. Returns the parts closed.
+// open, and no part is searched once the parts' nodes pass `total` or the deadline (pfa_setcover_deadline) has passed. out[j]:
+// 0 open, 1 closed and in its part's optimum, 2 closed and out. Returns the parts closed.
 typedef struct { const uint64_t *mk; int nr; long nodes, cap; int best; uint64_t bestc; } Sxp;
 static void sxp_dfs(Sxp *X, uint64_t C, uint64_t F, int k) {
     if (++X->nodes > X->cap) return;
@@ -581,7 +581,7 @@ long pfa_setcover_small_parts(int m, int n, long nnz, const int *ri, const int *
     for (int i = 0; i < m; i++) roff[i + 1] += roff[i];   // entries ascending by row: row i is [roff[i], roff[i + 1])
     uint64_t *mk = malloc(((size_t)m + 1) * sizeof(uint64_t));
     long closed = 0, spent = 0;
-    for (int r = 0; r < n && spent <= total; r++) {
+    for (int r = 0; r < n && spent <= total && !scs_late(); r++) {
         long nc = cs[r + 1] - cs[r], nr = rs[r + 1] - rs[r];
         if (nc == 0 || nc > k || nc > 64) continue;
         for (long t = 0; t < nr; t++) {   // the part's rows as masks, fewest columns first (insertion)

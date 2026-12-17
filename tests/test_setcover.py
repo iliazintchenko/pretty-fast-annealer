@@ -261,6 +261,7 @@ def small_parts(km, kn, kri, kcj, k=None, nodes=None):
     nodes = anneal.SETCOVER_EXACT_NODES if nodes is None else nodes
     done = np.zeros(kn, dtype=np.int32)
     if k:
+        anneal._lib.pfa_setcover_deadline(0.0)   # the search reads the thread's deadline: none here
         anneal._lib.pfa_setcover_small_parts(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
                                              np.ascontiguousarray(kcj, dtype=np.int32), int(k), int(nodes[0]), int(nodes[1]), done)
     return done
@@ -963,6 +964,18 @@ def exact_parts():
     assert (small_parts(len(rows), 40, ri, cj, k=64, nodes=(1 << 20, 1 << 30)) > 0).all(), "exact parts: the ring not closed"
     assert (small_parts(len(rows), 40, ri, cj, k=0) == 0).all(), "exact parts: k 0 closed a part"
     print("exact parts: 120 random kernels at their parts' optima; the node cap and k 0 leave parts open")
+
+
+@section()
+def parts_deadline():   # no exact part search begins past cpu_limit: 2000 parts of 60 columns at 0.05 s (the parts'
+    g = np.random.default_rng(31)   # searches alone about a second); the parts left open stay in the walk
+    rows = [(p * 60 + g.choice(60, 3, replace=False)).tolist() for p in range(2000) for _ in range(60)]
+    t = time.process_time()
+    c, x = pfa.setcover(rows, seed=1, cpu_limit=0.05)
+    spent = time.process_time() - t
+    assert all(x[r].any() for r in rows) and c == x.sum(), "exact parts at cpu_limit: not a cover"
+    assert spent < 0.05 + 0.3, spent
+    print(f"exact parts at cpu_limit 0.05: a cover of {c} in {spent:.2f} s")
 
 
 print("ok: every test passed")

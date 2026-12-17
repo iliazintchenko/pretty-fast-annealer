@@ -545,8 +545,9 @@ exchange the rest from its cover: the decision form on cost (each step adds the 
 most gain per cost under configuration checking, then removes columns of least loss per cost while the cost is at
 least the best cover's; every uncovered row gains 1 in weight). `cpu_limit` ends a run by process CPU: the presolve
 stops at `SETCOVER_PRESOLVE_CPU` of it, the loop's deadline is its share of the time left, the exchange reads the
-clock every 1024 steps and its greedy every 1024 picks. A loop that ends with no cover hands the run to the exchange
-from its greedy, so a run always returns a cover.
+clock every 1024 steps and its greedy every 1024 picks, and no small part's exact search begins past it (the parts not
+searched stay in the walk). A loop that ends with no cover hands the run to the exchange from its greedy, so a run
+always returns a cover.
 
 ### Projects
 
