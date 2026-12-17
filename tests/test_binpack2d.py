@@ -71,4 +71,12 @@ try:
 except RuntimeError:
     pass
 print("30,000 unit squares in one bin within 3 GB and 60 s; the sweep's check refuses an overlap, passes a touch")
+# a put tests only the parts it cuts, against the free rectangles that stay and each other: 8,000 width-one items of
+# heights 8,000 down to 1 in an 8,000 x 8,001 bin (one bin, the area bound, each item leaving one more free rectangle)
+# in a child process held to 30 s, where retesting every pair after each placement took ~n^3 / 3 comparisons a decode
+code = ("import numpy as np, pfa; n = 8000\n"
+        "bins, pl = pfa.binpack2d(np.ones(n, dtype=int), np.arange(n, 0, -1), n, n + 1, num_steps=10**6, seed=1)\n"
+        "assert bins == 1 and pl[:, 1].tolist() == list(range(n)) and not pl[:, 2].any(), bins\n")
+subprocess.run([sys.executable, "-c", code], check=True, timeout=30)
+print("8,000 items leaving 8,000 free rectangles in one bin: placed within 30 s")
 print("ok: every test passed")

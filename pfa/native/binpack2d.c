@@ -23,6 +23,7 @@ typedef struct {
     int *pl, *outq, nout;          // a decode's placement; the kick's items left out
     int **fr, *fcp, *nf;           // maximal free rectangles per bin (x, y, w, h): fcp[b] of room, nf[b] held
     long mv;                       // the most work a move has taken: a move fits the run's end if this does
+    int *pl0, k0;                  // the first decode's placement of the first order (P.ord), in its k0 bins
 } Bp2;
 
 // bin b's free rectangles given room for at least `need` (grown by doubling, from 16)
@@ -45,7 +46,13 @@ static int bp2_mr_fit(Bp2 *B, int b, int w, int h, int *ox, int *oy) {
     *ox = bx; *oy = by;
     return 1;
 }
-// w x h placed at (x, y) in bin b: every free rectangle it meets split into the parts beside it, those inside another dropped
+// w x h placed at (x, y) in bin b: every free rectangle it meets split into the parts beside it, those inside another
+// dropped. The bin's rectangles are maximal and distinct before the put, so a rectangle the item misses stays (a part
+// is inside the rectangle it came from, which holds no other); only the parts are tested: one is dropped when a
+// rectangle that stays holds it, another part holds it and is larger, or an earlier part is the same. The list after:
+// the ones that stay in their order, then the parts kept in theirs. The count charged is the all-pairs test's over
+// the m rectangles and parts (the work model's price of a put).
+static inline int bp2_holds(const int *o, const int *r) { return o[0] <= r[0] && o[1] <= r[1] && o[0] + o[2] >= r[0] + r[2] && o[1] + o[3] >= r[1] + r[3]; }
 static void bp2_mr_put(Bp2 *B, int b, int x, int y, int w, int h) {
     int nf = B->nf[b], m = nf, *f = bp2_room(B, b, 5 * nf);   // each rectangle met leaves at most 4 parts
     for (int i = 0; i < nf; i++) {
@@ -53,19 +60,21 @@ static void bp2_mr_put(Bp2 *B, int b, int x, int y, int w, int h) {
         if (r[0] >= x + w || r[0] + r[2] <= x || r[1] >= y + h || r[1] + r[3] <= y) continue;
         int p[4][4] = {{r[0], r[1], x - r[0], r[3]}, {x + w, r[1], r[0] + r[2] - x - w, r[3]}, {r[0], r[1], r[2], y - r[1]}, {r[0], y + h, r[2], r[1] + r[3] - y - h}};
         for (int q = 0; q < 4; q++) if (p[q][2] > 0 && p[q][3] > 0) { memcpy(f + 4 * m, p[q], sizeof p[q]); m++; }
-        r[2] = 0;   // dropped below
+        r[2] = 0;   // met: dropped
     }
-    int k = 0;
-    for (int i = 0; i < m; i++) {
-        int *r = f + 4 * i, in = r[2] == 0;
-        for (int j = 0; j < m && !in; j++) {
-            int *o = f + 4 * j;
-            if (j == i || o[2] == 0) continue;
-            if (o[0] <= r[0] && o[1] <= r[1] && o[0] + o[2] >= r[0] + r[2] && o[1] + o[3] >= r[1] + r[3] && (j < i || o[0] != r[0] || o[1] != r[1] || o[2] != r[2] || o[3] != r[3])) in = 1;
+    int s = 0;   // the rectangles that stay, to the front in their order (the parts, from nf on, are not reached)
+    for (int i = 0; i < nf; i++) if (f[4 * i + 2] > 0) { if (s != i) memcpy(f + 4 * s, f + 4 * i, 4 * sizeof(int)); s++; }
+    for (int i = nf; i < m; i++) {
+        int *r = f + 4 * i, in = 0;
+        for (int j = 0; j < s && !in; j++) in = bp2_holds(f + 4 * j, r);
+        for (int j = nf; j < m && !in; j++) {
+            const int *o = f + 4 * j;
+            if (j != i && o[2] > 0 && bp2_holds(o, r) && (j < i || o[0] != r[0] || o[1] != r[1] || o[2] != r[2] || o[3] != r[3])) in = 1;
         }
-        if (in) r[2] = -1;
+        if (in) r[2] = -1;   // a part dropped no longer holds a later one
     }
-    for (int i = 0; i < m; i++) if (f[4 * i + 2] > 0) { if (k != i) memcpy(f + 4 * k, f + 4 * i, 4 * sizeof(int)); k++; }
+    int k = s;
+    for (int i = nf; i < m; i++) if (f[4 * i + 2] > 0) { if (k != i) memcpy(f + 4 * k, f + 4 * i, 4 * sizeof(int)); k++; }
     B->nf[b] = k;
     B->P.work += (long)m * m / 4 + m;
 }
@@ -161,15 +170,15 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
         P->ord[b] = x;
     }
     B->K = n;
-    int *out = malloc(sizeof(int) * 4 * n);
-    bp2_decode(B, P->ord, n, out);
+    B->pl0 = malloc(sizeof(int) * 4 * n);
+    bp2_decode(B, P->ord, n, B->pl0);
     int k = 0;
-    for (int i = 0; i < n; i++) if (out[4 * i] + 1 > k) k = out[4 * i] + 1;
-    free(out);
+    for (int i = 0; i < n; i++) if (B->pl0[4 * i] + 1 > k) k = B->pl0[4 * i] + 1;
+    B->k0 = k;
     B->kbest = k; memcpy(B->sol, P->ord, sizeof(int) * n);
     memcpy(P->cur, P->ord, sizeof(int) * n); memcpy(P->best, P->ord, sizeof(int) * n);
-    B->K = k > lb ? k - 1 : k;
-    bp2_restart(B);
+    if (k > lb) { B->K = k - 1; bp2_restart(B); }
+    else { B->K = k; P->cc = P->bc = 0; }   // at the bound: the order leaves nothing out in its k bins (weights 1), no walk
     return B;
 }
 
@@ -177,7 +186,7 @@ void pfa_bp2_free(void *h) {
     Bp2 *B = h;
     for (int b = 0; b < B->P.n; b++) free(B->fr[b]);
     perm_release(&B->P);
-    free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->sol); free(B->pl); free(B->outq); free(B->nf);
+    free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->sol); free(B->pl); free(B->pl0); free(B->outq); free(B->nf);
     free(B->fr); free(B->fcp);
     free(B);
 }
@@ -258,13 +267,13 @@ int pfa_bp2_join(void *h, const int *other, int kother) {
     return fits;
 }
 
-// the placement of order in K bins: per item (bin or -1, x, y, turned) in out; returns the items left out
+// the placement of order in K bins: per item (bin or -1, x, y, turned) in out; returns the items left out. The first
+// order in its first decode's bins is that decode's placement (first fit opens no bin past them), kept from it
 int pfa_bp2_place(void *h, const int *order, int K, int *out) {
     Bp2 *B = h;
     int k0 = B->K, left = 0;
-    B->K = K;
-    bp2_decode(B, order, B->P.n, out);
-    B->K = k0;
+    if (K == B->k0 && !memcmp(order, B->P.ord, sizeof(int) * B->P.n)) memcpy(out, B->pl0, sizeof(int) * 4 * B->P.n);
+    else { B->K = K; bp2_decode(B, order, B->P.n, out); B->K = k0; }
     for (int i = 0; i < B->P.n; i++) left += out[4 * i] < 0;
     return left;
 }
