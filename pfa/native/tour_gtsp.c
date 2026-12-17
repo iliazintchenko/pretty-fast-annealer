@@ -11,31 +11,31 @@
 // a shortest path over the clusters from each city of the smallest one. t: in, the tour; out, its cities replaced.
 // Returns the length.
 double pfa_gtsp_co(int m, const double *x, const double *y, int rm, const int *cs, const int *cv, const int *cl, int *t) {
-    int *order = malloc(sizeof(int) * m), s0 = 0;
-    for (int p = 0; p < m; p++) { order[p] = cl[t[p]]; }
-    for (int p = 1; p < m; p++) if (cs[order[p] + 1] - cs[order[p]] < cs[order[s0] + 1] - cs[order[s0]]) s0 = p;
-    int *ord = malloc(sizeof(int) * m);
-    for (int p = 0; p < m; p++) ord[p] = order[(s0 + p) % m];
-    int nmax = 0;
-    for (int c = 0; c < m; c++) if (cs[c + 1] - cs[c] > nmax) nmax = cs[c + 1] - cs[c];
+    int *ord = malloc(sizeof(int) * m), s0 = 0, nmax = 0;
+    for (int p = 0; p < m; p++) {
+        int c = cl[t[p]], size = cs[c + 1] - cs[c];
+        if (size < cs[cl[t[s0]] + 1] - cs[cl[t[s0]]]) s0 = p;
+        if (size > nmax) nmax = size;
+    }
+    for (int p = 0; p < m; p++) ord[p] = cl[t[(s0 + p) % m]];
     double *f = malloc(sizeof(double) * nmax), *g = malloc(sizeof(double) * nmax);
-    int *par = malloc(sizeof(int) * (size_t)m * nmax);   // par[p * nmax + k]: the index in cluster ord[p - 1] before ord[p]'s k-th city
+    int *par = malloc(sizeof(int) * cs[m]);   // one predecessor per city, indexed like cv
     double best = INFINITY;
     int *bt = malloc(sizeof(int) * m);
     const int c0 = ord[0];
     for (int a = cs[c0]; a < cs[c0 + 1]; a++) {
         const int s = cv[a];
         int n1 = cs[ord[1] + 1] - cs[ord[1]];
-        for (int k = 0; k < n1; k++) { f[k] = GD(s, cv[cs[ord[1]] + k]); par[1 * nmax + k] = 0; }
+        for (int k = 0; k < n1; k++) f[k] = GD(s, cv[cs[ord[1]] + k]);
         for (int p = 2; p < m; p++) {
             const int cp = ord[p - 1], cc = ord[p], np = cs[cp + 1] - cs[cp], nc = cs[cc + 1] - cs[cc];
             for (int k = 0; k < nc; k++) {
                 const int w = cv[cs[cc] + k];
                 double bv = INFINITY; int bk = 0;
                 for (int j = 0; j < np; j++) { double v = f[j] + GD(cv[cs[cp] + j], w); if (v < bv) { bv = v; bk = j; } }
-                g[k] = bv; par[(size_t)p * nmax + k] = bk;
+                g[k] = bv; par[cs[cc] + k] = bk;
             }
-            memcpy(f, g, sizeof(double) * nc);
+            double *tmp = f; f = g; g = tmp;
         }
         const int cl_ = ord[m - 1], nl = cs[cl_ + 1] - cs[cl_];
         double bv = INFINITY; int bk = 0;
@@ -43,11 +43,12 @@ double pfa_gtsp_co(int m, const double *x, const double *y, int rm, const int *c
         if (bv < best) {
             best = bv;
             bt[0] = s;
-            for (int p = m - 1; p >= 1; p--) { bt[p] = cv[cs[ord[p]] + bk]; bk = par[(size_t)p * nmax + bk]; }
+            for (int p = m - 1; p > 1; p--) { int k = cs[ord[p]] + bk; bt[p] = cv[k]; bk = par[k]; }
+            bt[1] = cv[cs[ord[1]] + bk];
         }
     }
     memcpy(t, bt, sizeof(int) * m);
-    free(order); free(ord); free(f); free(g); free(par); free(bt);
+    free(ord); free(f); free(g); free(par); free(bt);
     return best;
 }
 
@@ -148,16 +149,18 @@ void pfa_near_groups(int n, const double *x, const double *y, int rm, const int 
     int *at = malloc(sizeof(int) * ng), *lg = malloc(sizeof(int) * K);
     double *ld = malloc(sizeof(double) * K);
     for (int g = 0; g < ng; g++) at[g] = -1;
-    const int rmax = GX > GY ? GX : GY;
     for (int a = 0; a < n; a++) {
         const int ga = grp ? grp[a] : a, cx = cell[a] % GX, cy = cell[a] / GX;
         int c = 0;
-        for (int r = 0; r <= rmax; r++) {
-            for (int gy = cy - r; gy <= cy + r; gy++) {
-                if (gy < 0 || gy >= GY) continue;
-                const int step = gy == cy - r || gy == cy + r ? 1 : 2 * r;
-                for (int gx = cx - r; gx <= cx + r; gx += step) {
-                    if (gx < 0 || gx >= GX) continue;
+        for (int r = 0; r < GX || r < GY; r++) {
+            // Clip the perimeter to the grid. Once both vertical sides are outside, only the end rows remain.
+            const int left = cx - r, right = cx + r, bot = cy - r, top = cy + r;
+            const int sides = left >= 0 || right < GX;
+            for (int gy = sides && bot < 0 ? 0 : bot; gy <= top && gy < GY; gy += sides ? 1 : 2 * r) {
+                if (gy < 0) continue;
+                const int full = gy == bot || gy == top;
+                for (int gx = full && left < 0 ? 0 : left; gx <= right && gx < GX; gx += full ? 1 : 2 * r) {
+                    if (gx < 0) continue;
                     for (int q = cs[gy * GX + gx]; q < cs[gy * GX + gx + 1]; q++) {
                         const int b = cp[q], gb = grp ? grp[b] : b;
                         if (gb != ga) near_put(gb, tour_dist(x, y, rm, a, b), K, &c, ld, lg, at);

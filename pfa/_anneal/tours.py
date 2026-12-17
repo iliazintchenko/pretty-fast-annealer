@@ -671,10 +671,13 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     clusters_tour = None
     if dense and m >= 8:
         Dc = np.full((m, m), np.inf)   # clusters' distances: their closest cities (the least square, then rounded)
+        X, Y = x[cv], y[cv]
+        rows = max(1, (1 << 20) // n)   # at most a million city pairs per temporary, even for one large cluster
         for c in range(m):
-            a = cv[cs[c]:cs[c + 1]]
-            r2 = (x[a][:, None] - x[cv][None, :]) ** 2 + (y[a][:, None] - y[cv][None, :]) ** 2
-            Dc[c] = np.minimum.reduceat(r2.min(axis=0), cs[:-1])
+            for start in range(cs[c], cs[c + 1], rows):
+                a = slice(start, min(start + rows, cs[c + 1]))
+                r2 = (X[a, None] - X) ** 2 + (Y[a, None] - Y) ** 2
+                np.minimum(Dc[c], np.minimum.reduceat(r2.min(axis=0), cs[:-1]), out=Dc[c])
         Dc = np.sqrt(Dc)
         Dc = np.floor(Dc + 0.5) if rm == 1 else np.ceil(Dc) if rm == 2 else Dc
         np.fill_diagonal(Dc, 0.0)
