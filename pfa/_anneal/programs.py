@@ -334,6 +334,7 @@ BINARY_CARRY = 2        # > 0: on 0-1 programs off assignment structure a flip m
 
 BINARY_TREE = 256       # > 0: a 0-1 program of at most this many variables is first searched depth first with bound propagation
 BINARY_TREE_SHARE = 0.125   # for this share of the run (num_steps, cpu_limit); an exhausted search ends the run with its optimum
+BINARY_TREE_DELTA = 2e-6    # on fractional costs the tree's improvement threshold: an exhausted search proves no point below its best less this
 BINARY_LPTREE = 0.05    # > 0: a program off assignment structure (no Q; a 0-1 program off packing structure past BINARY_TREE variables and with fewer
                         # rows than variables, so its LP's basic points hold at most m of the n fractional) first runs the LP tree
                         # (mipt.c) past this share of the run while its last point came in the first half of its time (half that given none), at most
@@ -426,8 +427,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     (books "path" "parity"); a larger space goes to the search.
     With BINARY_TREE a 0-1 program of at most that many variables is first searched depth first with bound propagation
     (a row's activity range fixes the free variables it allows one value; the objective a row below the best) for
-    BINARY_TREE_SHARE of the run; an exhausted search returns its optimum (books "path" "tree", the bound the cost) or no
-    point, else the search follows and the better point is returned (books "tree": (exhausted, counted work)).
+    BINARY_TREE_SHARE of the run; an exhausted search returns its optimum (books "path" "tree", the bound the cost; on
+    fractional costs the bound the cost less BINARY_TREE_DELTA, the search's improvement threshold) or no point, else
+    the search follows and the better point is returned (books "tree": (exhausted, counted work)).
     With BINARY_LPTREE a program off assignment structure (no Q; a 0-1 program off packing structure only past BINARY_TREE
     variables and with fewer rows than variables, once its root LP solves within BINARY_LPTREE_ROOT of the run: books
     "lproot"), while the setup has not spent cpu_limit, first runs the LP tree (mipt.c: the program presolved (activity
@@ -575,7 +577,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if done or (tree is not None and target is not None and tree[0] <= int(target)):
             if books is not None:
                 books.update(path="tree", work=work)
-            return (None, None, None) if tree is None else (*tree, tree[0] if done else None)
+            # exhausted: the optimum on integer costs; on fractional ones only that no point lies below the best less the threshold
+            if tree is None:
+                return None, None, None
+            return (*tree, None if not done else tree[0] if isinstance(tree[0], int) else tree[0] - BINARY_TREE_DELTA)
         num_steps = max(1, num_steps - work)
     share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing or problem.n > max(BINARY_TREE, problem.m)) \
         and not problem.scope and problem.Q is None and problem.m > 0 and (cpu_limit == 0 or time.process_time() - t0 < cpu_limit) else 0.0
@@ -1072,7 +1077,7 @@ class _Binary:
         whole = bool(np.all(self.cost == np.floor(self.cost)))
         best, work, x = ctypes.c_double(), ctypes.c_uint64(), np.zeros(self.n)
         done = _lib.pfa_tree01(self.n, self.m, rb, np.ascontiguousarray(rc[o], dtype=np.int32), np.ascontiguousarray(rv[o]), lo, hi,
-                               self.cost, 1.0 if whole else 2e-6, max(1, budget), cpu_end, ctypes.byref(best), x, ctypes.byref(work)) == 2
+                               self.cost, 1.0 if whole else BINARY_TREE_DELTA, max(1, budget), cpu_end, ctypes.byref(best), x, ctypes.byref(work)) == 2
         if best.value == np.inf:
             return done, None, work.value
         x = np.rint(x).astype(np.int64)

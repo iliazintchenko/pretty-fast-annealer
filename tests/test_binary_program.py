@@ -55,6 +55,12 @@ for t in range(12):
         proved += 1
 print(f"the bound never above the optimum on 12 tiny GAP instances; the best at the bound on {proved}, each run ended there")
 
+# an exhausted tree on fractional costs proves only that no point lies below its best less its improvement threshold:
+# min 1.0000005 x + y, x + y >= 1 finds x = 1 first; its bound is at most the optimum 1, not the cost
+cost, x, bound = pfa.binary_program([1.0000005, 1.0], [([0, 1], [1, 1], ">=", 1)], num_steps=1000, seed=1)
+assert bound is not None and bound <= 1.0 <= cost, (cost, x, bound)
+print(f"the tree's bound on fractional costs: {bound} at or below the optimum 1 (cost {cost})")
+
 # the scope test: a GAP accepted; each change that leaves the assignment structure refused and run on the general path, with no bound
 c, rows = models.gap(np.random.default_rng(2), 12, 3, "D")
 n, m = 12, 3
@@ -91,7 +97,9 @@ for label, f in cases.items():
     cc, rr = changed(f)
     assert not anneal._Binary(cc, rr).scope, label
     cost, x, bound = pfa.binary_program(cc, rr, num_steps=3_000_000, seed=1)
-    assert bound in (None, cost) and (cost is None or abs(feasible(cc, rr, x) - cost) < 1e-9), label   # the tree's optimum its own bound
+    # the tree's optimum its own bound (on fractional costs the bound its cost less the tree's improvement threshold)
+    assert bound is None or bound == (cost if isinstance(cost, int) else cost - anneal.BINARY_TREE_DELTA), (label, cost, bound)
+    assert cost is None or abs(feasible(cc, rr, x) - cost) < 1e-9, label
 print(f"scope: the GAP and its cost written 12.0 accepted; refused and run with no Lagrangian bound: {', '.join(cases)}")
 
 # the refusals of the input

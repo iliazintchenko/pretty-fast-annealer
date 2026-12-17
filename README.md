@@ -585,7 +585,7 @@ import of method), so the walk and the LP tree both search the program without t
 A 0-1 program of at most `BINARY_TREE` variables is first searched depth first with bound propagation (`tree01.c`: a
 row's activity range fixes each free variable it allows one value, the objective a row below the best) for
 `BINARY_TREE_SHARE` of the run; exhausted, it ends the run with its optimum, else the walk follows and the better
-point is returned.
+point is returned. On fractional costs a point must improve by `BINARY_TREE_DELTA`, so the bound is the cost less it.
 A program off assignment structure (no `Q`; a 0-1 program off packing structure only past `BINARY_TREE` variables
 and with fewer rows m than variables n: a basic point of its LP has at most m of the n fractional; on more rows the
 root can be fractional throughout and the walk keeps the run; and only once its root LP solves within
