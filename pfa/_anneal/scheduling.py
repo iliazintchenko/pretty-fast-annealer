@@ -32,8 +32,9 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     rng = np.random.default_rng(seed)
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
         problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+        cpu = _end(cpu_limit, t0)
         _run(plan=n, cost=_Plan(n, dict(moves=[_Move(_pool_step(problem, min(10, num_steps)), rest=True)],
-                                            end=_end(cpu_limit, t0))), num_steps=num_steps, seed=rng)
+                                            end=lambda: problem.done or cpu())), num_steps=num_steps, seed=rng)
     else:   # the relink, sliced by the loop at its counted work; ends with the num_steps-th restart
         problem.budget, problem.pull = num_steps, min(10, num_steps)
         problem.relink_open()
@@ -95,6 +96,7 @@ class _Shop(_Relink):
         self.cost = np.full(self.P, 0x7fffffff, dtype=np.int32)
         self.R, self.restarts, self.budget, self.pull, self.seeded = None, 0, 0, 10, -1
         self.cpu_end = 0.0   # the windowed search's process-CPU deadline; 0: none
+        self.done = False    # the windowed search exhausted (at the lower bound, or a sweep without a move): the run ends
 
     def windows(self):
         """Whether to search as one trajectory in time windows rather than by the relink."""
@@ -115,13 +117,14 @@ class _Shop(_Relink):
             _lib.pfa_shop_start(self.n, self.m, self.mach, self.dur, int(rng.integers(1, 2**63)), SHOP_STARTS, self.pool[:N])   # the best of the non-delay starts
             self.state, self.t0 = self.pool[:N].copy(), np.zeros(1)
         best = np.empty(N, dtype=np.int32)
-        st = np.zeros(16, dtype=np.int64)
+        st = np.zeros(17, dtype=np.int64)
         seconds = max(1e-6, self.cpu_end - time.process_time()) if self.cpu_end else 0.0   # the kernel's limit from its call
         c = _lib.pfa_shop_tabu_win(self.n, self.m, self.mach, self.dur, self.state, seconds, restarts * SHOP_CUTOFF, int(rng.integers(1, 2**63)),
                                    best, SHOP_WIDTH * max(1.0, self.m / self.n) * float(self.dur.mean()), 300, 50, self.t0, st)
         if c < self.cost[0]:
             self.pool[:N] = best
             self.cost[0] = c
+        self.done = bool(st[16])
         return int(self.cost[0])
 
     def best(self):

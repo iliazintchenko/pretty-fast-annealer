@@ -433,7 +433,8 @@ temperature, moves kept acyclic by Balas and Vazacopoulos's condition: the objec
 the memory directs. The loop (`shop_loop.c`) is Peng, Lü and Cheng's path relinking over a pool of `SHOP_POOL`, the
 long search cut off after `SHOP_CUTOFF` iterations without a new best. From `SHOP_WINDOWS` operations the search runs
 as one trajectory in time windows of `SHOP_WIDTH` mean durations, swept backward from the makespan and recomputed only
-where a move changes something. `SHOP_UNIT` is the loop's nominal second.
+where a move changes something; it ends at the lower bound (the longest job, the most loaded machine) or after a whole
+sweep without a move, as every later sweep would be the same. `SHOP_UNIT` is the loop's nominal second.
 
 ### Colourings
 

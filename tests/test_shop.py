@@ -1,6 +1,7 @@
 """shop(): the job shop's optimum by enumeration of every machine's job order on small random instances; Fisher and
-Thompson's 6 x 6 (ft06) at its optimum 55; a seed gives the same schedule; refusals. Every returned schedule's makespan
-is recomputed here from its machine orders. No data. Usage: PYTHONPATH=. python tests/test_shop.py"""
+Thompson's 6 x 6 (ft06) at its optimum 55; a seed gives the same schedule; refusals; the time-window search ends at
+the lower bound. Every returned schedule's makespan is recomputed here from its machine orders. No data.
+Usage: PYTHONPATH=. python tests/test_shop.py"""
 import itertools
 import os
 
@@ -73,4 +74,15 @@ for label, m_, d_ in (("one job", mach[:1], dur[:1]), ("shapes differ", mach, du
     except ValueError:
         pass
 print("refusals: one job, shapes that differ, a machine twice in a job, a zero duration, not n x m")
+
+# the time-window search (from SHOP_WINDOWS operations) ends when nothing is left to search: 50 jobs on 100 machines,
+# unit durations, job j's operation i on machine (2j + i) mod 100; every non-delay start is at the longest job's 100,
+# the lower bound, and the critical path holds no machine arc, so no window has a move
+import time
+mach = np.array([[(2 * j + i) % 100 for i in range(100)] for j in range(50)]); dur = np.ones((50, 100), dtype=int)
+t = time.process_time()
+assert pfa.shop(mach, dur, num_steps=10**6, seed=1, cpu_limit=30.0)[0] == 100
+assert time.process_time() - t < 10, "the time-window search ran on at the lower bound"
+assert check(mach, dur, 1, 10**6) == 100   # a budget no search could spend in this test's time
+print("time windows: a schedule at the lower bound ends the run (num_steps 10^6, and cpu_limit 30 s)")
 print("ok: every test passed")

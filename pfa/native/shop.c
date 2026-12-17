@@ -640,10 +640,13 @@ static inline long shop_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTO
 // The full pass runs once per sweep and checks the tracked makespan (stats[3] counts mismatches, which must be 0).
 // Each window is searched for at most `win_iters` iterations and left after
 // `win_idle` without a window best; the tabu list, the best and the kick carry across windows. Stops after `seconds`
-// of CPU time or `iters` iterations. seq_io: the trajectory (in and out); best_seq: the best; t0_io: the sweep
-// position carried across calls. stats (16): iterations, moves evaluated, windows searched, mismatches at the sweep
+// of CPU time or `iters` iterations, or exhausted: at the lower bound (the longest job, the most loaded machine), or
+// after a whole sweep without an iteration (no window had a move: the state, tabu and stream are unchanged, so every
+// later sweep is the same). seq_io: the trajectory (in and out); best_seq: the best; t0_io: the sweep
+// position carried across calls. stats (17): iterations, moves evaluated, windows searched, mismatches at the sweep
 // assertion, sweeps, new bests, |W| summed, the start's makespan, heads changed, tails changed, entry ns, recompute ns,
-// windows left by the iteration cap, segment+moves+selection ns, windows skipped (the path jumps them), worklist pops.
+// windows left by the iteration cap, segment+moves+selection ns, windows skipped (the path jumps them), worklist pops,
+// exhausted (1: no later call can lower the best).
 int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
                       int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats) {
     Shop *S = shop_new(n, m, mach, dur, seq_io);
@@ -659,7 +662,20 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     wq_init(&W.q, S->cmax + 1, N);   // keys are heads and tails, below the start's makespan
     { int size = 1; while (size < N) size <<= 1; W.tree.val = malloc(sizeof(int) * 2 * size); W.tree.op = malloc(sizeof(int) * 2 * size); }
     int best = S->cmax;
-    long st[16] = {0}; st[7] = S->cmax;
+    long st[17] = {0}; st[7] = S->cmax;
+    long lb = 0;   // the lower bound: the longest job, the most loaded machine
+    {
+        long *load = calloc(m, sizeof(long));
+        for (int j = 0; j < n; j++) {
+            long len = 0;
+            for (int i = 0; i < m; i++) { len += dur[j * m + i]; load[mach[j * m + i]] += dur[j * m + i]; }
+            if (len > lb) lb = len;
+        }
+        for (int k = 0; k < m; k++) if (load[k] > lb) lb = load[k];
+        free(load);
+    }
+    int done = best <= lb;
+    long it_wrap = -1;   // the iteration count at the last wrap of the sweep in this call
     S->rng = shop_seed(seed);
     clock_t t_end = seconds > 0 ? clock() + (clock_t)(seconds * CLOCKS_PER_SEC) : 0;   // a clock limit, an iteration limit, or both
 #define WIN_OUT ((t_end && clock() >= t_end) || it >= iters)
@@ -670,7 +686,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     double top = S->cmax - width > 0 ? S->cmax - width : 0;
     double T0 = (t0_io && *t0_io > 0 && *t0_io < S->cmax) ? *t0_io : top;   // the sweep continues where the previous call left it
     for (;;) {
-        if (WIN_OUT) break;
+        if (done || WIN_OUT) break;
         long t_entry = shop_ns();
         const double T1 = T0 + width;
         const int stamp = ++S->stamp;
@@ -739,6 +755,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
                 if (cm < best) { best = (int)cm; ulen = 0; since = 0; st[5]++; } else since++;   // the log restarts at a new best
                 if (cmW2 < wbest) { wbest = cmW2; widle = 0; } else widle++;
                 st[0]++;
+                if (best <= lb) { done = 1; break; }
             }
             if (wi >= win_iters) st[12]++;
         } else if (ns > 0) st[14]++;
@@ -750,6 +767,8 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
             st[4]++;
             top = S->cmax - width > 0 ? S->cmax - width : 0;
             T0 = top;
+            if (best <= lb || it == it_wrap) done = 1;   // at the bound, or a whole sweep without an iteration
+            it_wrap = it;
         } else { T0 -= width / 2; if (T0 < 0) T0 = 0; }
     }
     if (t0_io) *t0_io = T0;
@@ -762,7 +781,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
         if (to > from) { memmove(sq + from + 1, sq + from, sizeof(int) * (to - from)); sq[from] = x; }
         else { memmove(sq + to, sq + to + 1, sizeof(int) * (from - to)); sq[from] = x; }
     }
-    st[15] = W.pops;
+    st[15] = W.pops; st[16] = done;
     if (stats) memcpy(stats, st, sizeof(st));
     shop_free(S); shop_tabu_free(T); free(path); free(work); free(moves); free(W.set); free(W.loc); free(W.cst); free(W.chg); free(lbuf); wq_free(&W.q); free(W.tree.val); free(W.tree.op); free(ulog);
     return best;
