@@ -806,7 +806,7 @@ class _Tour:
             self.pi[:] = pi
             _lib.pfa_tour_alpha_given(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, ATSP_SUBPI_STEPS, ATSP_SUBPI_LAMBDA)
         elif sparse:   # returns the Held-Karp bound, not used
-            _lib.pfa_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, TOUR_QUADRANT)
+            _lib.pfa_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, TOUR_QUADRANT, end)
         else:
             _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, schedule, end)
         if round_mode == 4:   # integral penalties: on an integral matrix the chains' gains stay exact where the

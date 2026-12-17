@@ -265,7 +265,7 @@ _lib.pfa_ring_run.restype = ctypes.c_int64
 _lib.pfa_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double]
 _lib.pfa_tour_alpha.restype = ctypes.c_double
 # the same on a sparse graph, for many cities
-_lib.pfa_tour_alpha_sparse.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int]
+_lib.pfa_tour_alpha_sparse.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double]
 _lib.pfa_tour_alpha_sparse.restype = ctypes.c_double
 # the candidates of given penalties: n, x, y, rounding, K, the candidates out, the penalties (in, and the best
 # out), the Polyak steps from them, their first multiplier; returns the bound

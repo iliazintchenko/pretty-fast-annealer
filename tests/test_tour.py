@@ -1,6 +1,6 @@
 """tour()'s alpha-nearness candidates and the Held-Karp ascent's rescue (penalties reset to the best when lambda halves,
-if no step after the first raises the bound), and its sparse form against it: clustered and uniform cities.
-No data. Usage: PYTHONPATH=. python tests/test_tour.py"""
+if no step after the first raises the bound), and its sparse form against it: clustered and uniform cities; collinear
+cities, the sparse lists as expected and fast. No data. Usage: PYTHONPATH=. python tests/test_tour.py"""
 import hashlib
 import os
 
@@ -25,7 +25,7 @@ def alpha(P, sparse=False):
     n = len(P)
     x, y = np.ascontiguousarray(P[:, 0]), np.ascontiguousarray(P[:, 1])
     nn, pi = np.empty(n * anneal.CANDIDATES, dtype=np.int32), np.empty(n)
-    bound = (anneal._lib.pfa_tour_alpha_sparse(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0) if sparse else
+    bound = (anneal._lib.pfa_tour_alpha_sparse(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0) if sparse else
              anneal._lib.pfa_tour_alpha(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0))
     return nn.reshape(n, anneal.CANDIDATES), pi, bound
 
@@ -62,4 +62,19 @@ for kind in ("uniform", "clustered"):
     assert abs(bs - bd) <= 2e-3 * abs(bd), f"(C) {kind}: the sparse bound {bs} is not within 0.2 % of the dense {bd}"
     assert shared >= 0.85, f"(C) {kind}: the sparse lists share {shared:.2f} of the dense ones' candidates"
     print(f"(C) {kind}, 3,000 cities: sparse bound {bs:.1f} against dense {bd:.1f}, {shared:.2f} of the candidates shared")
+# (D) collinear cities (a line, a diagonal): two quadrants hold no city, so their lists end at once and each city's
+# rings stop where its lists are final: the lists as the full ring sweep makes them, bit for bit, at 5,000 cities, and
+# at 20,000 the sparse ascent within 3 s of CPU (the full sweep took 14-18 s)
+import time
+for kind, want in (("line", ("b8fcc615937d5779", "c93a78eb6da1b8ac", 50262.92099035455)),
+                   ("diag", ("2c633dcee837383c", "3d1323d997dc9fd0", 70373.20398277273))):
+    for n in (5000, 20000):
+        k = np.random.default_rng(7).permutation(n) * 10.0
+        t = time.process_time()
+        nn, pi, bound = alpha(np.c_[k, np.zeros(n)] if kind == "line" else np.c_[k, k], sparse=True)
+        dt = time.process_time() - t
+        assert lists_ok(nn), f"(D) {kind}, {n}: the lists are not valid"
+        assert n > 5000 or (sha(nn), sha(pi), bound) == want, f"(D) {kind}: {sha(nn)}, {sha(pi)}, {bound!r}"
+        assert dt < 3.0, f"(D) {kind}, {n}: the sparse ascent took {dt:.1f} s"
+    print(f"(D) collinear, a {kind}: the lists as expected at 5,000 cities, 20,000 in {dt:.2f} s")
 print("ok: every test passed")

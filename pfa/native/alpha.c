@@ -362,7 +362,8 @@ static void alpha_candidates(int n, const double *x, const double *y, int round_
 // quadrant around it (found on a grid of about two cities a cell), both ways. A tree costs O(m log n) (Prim on a
 // heap), the upper bound is the nearest-neighbour tour over the graph's edges (all cities when none is unvisited),
 // alpha is read only on the graph's edges, the tree path's longest edge by binary lifting. When the graph does not
-// connect the cities, the dense ascent above. Same arguments and return as pfa_tour_alpha, but for quad: the last quad of
+// connect the cities, the dense ascent above (to the same end). Same arguments and return as pfa_tour_alpha (end: the
+// ascent stops at that process CPU, 0 none), but quad in place of its schedule: the last quad of
 // a city's K candidates are the least-alpha graph edges into the quadrants its first K - quad miss, one a quadrant, the
 // least alpha first (the alpha-nearest when no quadrant is missed), so that on clustered cities the few edges out of
 // a cluster stay candidates.
@@ -392,18 +393,75 @@ static inline int alpha_quadrant(double dx, double dy) {
     return dx >= 0 && dy > 0 ? 0 : dx < 0 && dy >= 0 ? 1 : dx <= 0 && dy < 0 ? 2 : 3;
 }
 
-// the sparse graph as rows: as[i] .. as[i + 1] of aj (cities) and aw (distances); returns the row starts
+// Fenwick tree over ranks 1 .. m: add one at a rank, count the ranks up to one
+static inline void alpha_bit_add(int *b, int m, int i) { for (; i <= m; i += i & -i) b[i]++; }
+static inline int alpha_bit_sum(const int *b, int i) { int s = 0; for (; i > 0; i -= i & -i) s += b[i]; return s; }
+
+// The cities in each quadrant around every city (alpha_quadrant's: 0 dx >= 0, dy > 0; 1 dx < 0, dy >= 0; 2 dx <= 0,
+// dy < 0; 3 the rest, dx > 0, dy <= 0 or the same point) into qc[4 i + q]: by x, with a Fenwick tree over y's ranks.
+static void alpha_quad_counts(int n, const double *x, const double *y, int *qc) {
+    int *ox = malloc(sizeof(int) * n), *ry = malloc(sizeof(int) * n), *oy = malloc(sizeof(int) * n), *b = malloc(sizeof(int) * (n + 1));
+    for (int i = 0; i < n; i++) { ox[i] = i; oy[i] = i; }
+    // insertion-free sorts by index keys: qsort has no context argument, so a merge sort on doubles keyed by city
+    int *tmp = malloc(sizeof(int) * n);
+    for (int w = 1; w < n; w *= 2)   // ox by x, oy by y (stable, bottom-up)
+        for (int pass = 0; pass < 2; pass++) {
+            int *a = pass ? oy : ox; const double *k = pass ? y : x;
+            for (int lo = 0; lo < n; lo += 2 * w) {
+                int mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n, i = lo, j = mid, t = lo;
+                while (i < mid && j < hi) tmp[t++] = k[a[j]] < k[a[i]] ? a[j++] : a[i++];
+                while (i < mid) tmp[t++] = a[i++];
+                while (j < hi) tmp[t++] = a[j++];
+            }
+            memcpy(a, tmp, sizeof(int) * n);
+        }
+    int m = 0;   // y's ranks, equal y one rank
+    for (int p = 0; p < n; p++) { if (p == 0 || y[oy[p]] != y[oy[p - 1]]) m++; ry[oy[p]] = m; }
+    // ascending x, a group of equal x at a time: before it is added, the cities left of it (dx < 0: q1 counts y >= y_i);
+    // after, those at x <= x_i (q2 counts y < y_i)
+    memset(b, 0, sizeof(int) * (n + 1));
+    for (int p = 0; p < n;) {
+        int e = p;
+        while (e < n && x[ox[e]] == x[ox[p]]) e++;
+        for (int t = p; t < e; t++) { int i = ox[t]; qc[4 * i + 1] = p - alpha_bit_sum(b, ry[i] - 1); }
+        for (int t = p; t < e; t++) alpha_bit_add(b, m, ry[ox[t]]);
+        for (int t = p; t < e; t++) { int i = ox[t]; qc[4 * i + 2] = alpha_bit_sum(b, ry[i] - 1); }
+        p = e;
+    }
+    // descending x: after a group is added, the cities at x >= x_i (q0 counts y > y_i)
+    memset(b, 0, sizeof(int) * (n + 1));
+    for (int p = n - 1; p >= 0;) {
+        int e = p;
+        while (e >= 0 && x[ox[e]] == x[ox[p]]) e--;
+        for (int t = p; t > e; t--) alpha_bit_add(b, m, ry[ox[t]]);
+        for (int t = p; t > e; t--) { int i = ox[t]; qc[4 * i] = (n - 1 - e) - alpha_bit_sum(b, ry[i]); }
+        p = e;
+    }
+    for (int i = 0; i < n; i++) qc[4 * i + 3] = n - 1 - qc[4 * i] - qc[4 * i + 1] - qc[4 * i + 2];
+    free(ox); free(ry); free(oy); free(b); free(tmp);
+}
+
+// the sparse graph as rows: as[i] .. as[i + 1] of aj (cities) and aw (distances); returns the row starts. Each city's
+// lists grow ring by ring of grid cells around its own (each ring's cells in rows, then columns: the order the lists
+// break ties in) until they are final: every list full, or a quadrant's holding all its cities (alpha_quad_counts),
+// with no city beyond the ring nearer than its last, or no occupied cell beyond the ring at all. A city beyond ring r
+// is in a cell more than r columns away (at least r cell widths in x) or more than r rows away (r heights in y), where
+// such occupied cells exist.
 static int *alpha_graph(int n, const double *x, const double *y, int round_mode, int **aj_out, float **aw_out) {
     double x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
     for (int i = 1; i < n; i++) { x0 = fmin(x0, x[i]); x1 = fmax(x1, x[i]); y0 = fmin(y0, y[i]); y1 = fmax(y1, y[i]); }
     int G = (int)ceil(sqrt(n / 2.0));
-    double cw = (x1 - x0) / G + 1e-9, ch = (y1 - y0) / G + 1e-9, cmin = fmin(cw, ch);
+    double cw = (x1 - x0) / G + 1e-9, ch = (y1 - y0) / G + 1e-9;
     int *cell = malloc(sizeof(int) * n), *cs = calloc((size_t)G * G + 1, sizeof(int)), *cl = malloc(sizeof(int) * n);
+    int gx0 = G, gx1 = -1, gy0 = G, gy1 = -1;   // the occupied cells' columns and rows
     for (int i = 0; i < n; i++) {
         int cx = (int)((x[i] - x0) / cw), cy = (int)((y[i] - y0) / ch);
         cx = cx < G ? cx : G - 1; cy = cy < G ? cy : G - 1;
         cell[i] = cy * G + cx; cs[cell[i] + 1]++;
+        gx0 = cx < gx0 ? cx : gx0; gx1 = cx > gx1 ? cx : gx1; gy0 = cy < gy0 ? cy : gy0; gy1 = cy > gy1 ? cy : gy1;
     }
+    int *qc = malloc(sizeof(int) * 4 * (size_t)n);
+    alpha_quad_counts(n, x, y, qc);
     for (int c = 0; c < G * G; c++) cs[c + 1] += cs[c];
     int *fill = malloc(sizeof(int) * G * G);
     memcpy(fill, cs, sizeof(int) * G * G);
@@ -415,10 +473,12 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
         double qd[4][ALPHA_QUAD], ad[ALPHA_NEAR];
         const int cx = cell[i] % G, cy = cell[i] / G;
         for (int r = 0; r <= G; r++) {
-            for (int gy = cy - r; gy <= cy + r; gy++) {
-                if (gy < 0 || gy >= G) continue;
-                for (int gx = cx - r; gx <= cx + r; gx++) {
-                    if (gx < 0 || gx >= G || (gy != cy - r && gy != cy + r && gx != cx - r && gx != cx + r)) continue;
+            const int ya = cy - r > gy0 ? cy - r : gy0, yb = cy + r < gy1 ? cy + r : gy1;
+            const int xa = cx - r > gx0 ? cx - r : gx0, xb = cx + r < gx1 ? cx + r : gx1;
+            for (int gy = ya; gy <= yb; gy++) {
+                const int edge = gy == cy - r || gy == cy + r;   // a whole row of the ring, else its two side cells
+                for (int gx = edge ? xa : cx - r; gx <= (edge ? xb : cx + r); gx += edge ? 1 : (r ? 2 * r : 1)) {
+                    if (gx < xa || gx > xb) continue;
                     for (int q = cs[gy * G + gx]; q < cs[gy * G + gx + 1]; q++) {
                         int j = cl[q];
                         if (j == i) continue;
@@ -437,9 +497,12 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
                     }
                 }
             }
-            double bound = (r * cmin) * (r * cmin);   // every city beyond ring r is at least this far (squared)
-            int done = an == ALPHA_NEAR && ad[ALPHA_NEAR - 1] <= bound;
-            for (int qq = 0; qq < 4 && done; qq++) done = qn[qq] == ALPHA_QUAD && qd[qq][ALPHA_QUAD - 1] <= bound;
+            const int bx = cx - r > gx0 || cx + r < gx1, by = cy - r > gy0 || cy + r < gy1;   // occupied cells beyond
+            if (!bx && !by) break;   // every city seen
+            const double sx = r * cw, sy = r * ch, bound = bx && by ? fmin(sx * sx, sy * sy) : bx ? sx * sx : sy * sy;
+            int done = an == ALPHA_NEAR && ad[ALPHA_NEAR - 1] <= bound;   // no city beyond ring r is nearer than bound
+            for (int qq = 0; qq < 4 && done; qq++)
+                done = qn[qq] == qc[4 * i + qq] || (qn[qq] == ALPHA_QUAD && qd[qq][ALPHA_QUAD - 1] <= bound);
             if (done) break;
         }
         for (int p = 0; p < an; p++) dj[(size_t)i * W + dn[i]++] = aj[p];
@@ -463,7 +526,7 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
     bs[n] = m;
     float *aw = malloc(sizeof(float) * m);
     for (int i = 0; i < n; i++) for (int q = bs[i]; q < bs[i + 1]; q++) aw[q] = ALPHA_D(i, aj[q]);
-    free(cell); free(cs); free(cl); free(fill); free(dj); free(dn); free(as); free(raw); free(at); free(mark);
+    free(cell); free(cs); free(cl); free(fill); free(dj); free(dn); free(as); free(raw); free(at); free(mark); free(qc);
     *aj_out = aj; *aw_out = aw;
     return bs;
 }
@@ -505,7 +568,7 @@ static double alpha_tree_sparse(int n, const int *bs, const int *aj, const float
 }
 
 double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out,
-                             int quad) {
+                             int quad, double end) {
     int *aj; float *aw;
     int *bs = alpha_graph(n, x, y, round_mode, &aj, &aw);
     const int m = bs[n];
@@ -517,7 +580,7 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
     const int s = 0;
     if (alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h) < 0.0) {   // not connected: the dense ascent
         free(bs); free(aj); free(aw); free(pi); free(pi_best); free(vprev); free(key); free(parent); free(deg); free(in); free(h);
-        return pfa_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out, 0, 0.0);
+        return pfa_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out, 0, end);
     }
     double UB = 0.0;   // the nearest-neighbour tour from city 0 over the graph, else to the nearest of all
     {
@@ -533,7 +596,7 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
     }
     double Wbest = -INFINITY, lambda = 2.0;
     int noimp = 0, later = 0;
-    for (int it = 0; it < ALPHA_STEPS; it++) {   // as pfa_tour_alpha's
+    for (int it = 0; it < ALPHA_STEPS && !(end > 0 && cpu_now() >= end); it++) {   // as pfa_tour_alpha's
         double L = alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h), sum = 0.0, norm = 0.0;
         for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
         double W = L - 2.0 * sum;
@@ -546,7 +609,7 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
     if (!later) {
         memset(pi, 0, sizeof(double) * n); memset(pi_best, 0, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n);
         Wbest = -INFINITY; lambda = 2.0; noimp = 0;
-        for (int it = 0; it < ALPHA_STEPS; it++) {
+        for (int it = 0; it < ALPHA_STEPS && !(end > 0 && cpu_now() >= end); it++) {
             double L = alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h), sum = 0.0, norm = 0.0;
             for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
             double W = L - 2.0 * sum;
