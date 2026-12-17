@@ -45,19 +45,25 @@ def _swap_dense_over(count, n, sep, pairs):
     return 2 * dense > _memory() and 24 * count < dense
 
 
+def _class_entries(m):
+    """The entries of sparse_swap.c's tree of one class of m variables: m leaves, each level padded to whole groups of 8,
+    one entry at the top."""
+    e = 0
+    while m > 1:
+        e += (m + 7) // 8 * 8
+        m = (m + 7) // 8
+    return e + 1
+
+
 def _swap_sparse_bytes(count, counts, pairs_stored):
     """The bytes the sparse exchange kernel takes on `count` stored couplings (pairs_stored of them pairs) and these
-    counts: the couplings with their mirrors, pairs and pair ids, the fields and table (n x q twice), and its three
-    sampling trees at 40 bytes a leaf, the single moves' padded per value held to a power of 8 for each other value."""
+    counts: the couplings with their mirrors, pairs and pair ids, the fields and table (n x q twice), its three sampling
+    trees at 40 bytes an entry (the single moves' a tree per value held and other value, _class_entries) and 28 bytes
+    a class."""
     n, q = int(np.sum(counts)), len(counts)
-    pad = 0
-    for c in counts[counts > 0].tolist():   # the least power of 8 at least c (sparse_swap.c's class sizes)
-        p = 1
-        while p < c:
-            p *= 8
-        pad += p
-    leaves = (q - 1) * pad + 1 + q * (q - 1) // 2 + int(pairs_stored)
-    return 32 * int(count) + 8 * n + 16 * n * q + 40 * leaves
+    entries = (q - 1) * sum(_class_entries(c) for c in counts[counts > 0].tolist())
+    leaves = entries + 1 + q * (q - 1) // 2 + int(pairs_stored)
+    return 32 * int(count) + 8 * n + 16 * n * q + 40 * leaves + 28 * q * (q - 1)
 
 
 def _swap_kernels(count, n, q, held, pairs):
@@ -333,7 +339,7 @@ def _swap_layout(A, counts, tabu_tenure):
         need = _swap_sparse_bytes(len(col), counts, len(uniq))
         if need > _memory():   # no exchange kernel fits: the dense ones were over half of the memory or slower
             raise MemoryError(f"the sparse exchange kernel needs about {need / 1e9:.1f} GB on {n} variables and {q} values (its "
-                              f"single-move tree padded per value to a power of 8), over this machine's {_memory() / 1e9:.1f} GB")
+                              f"single-move trees, a class per value held and other value), over this machine's {_memory() / 1e9:.1f} GB")
         lay.stored = (ptr, col, data, mirror, pid, len(uniq), (uniq // n).astype(np.int32), (uniq % n).astype(np.int32))
     else:
         lay.A = _array(A, n)

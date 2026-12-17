@@ -948,12 +948,12 @@ finally:
 check("swap kernel by peak memory", {"90 MB: sparse": taken[90], "120 MB: sparse (the pair arrays counted)": taken[120],
                                      "160 MB: array": not taken[160]}, "n 2000 [1000, 1000]")
 # where no exchange kernel fits, run() says so before allocating: 100 values of 65 variables, no couplings (the sparse
-# kernel's single-move tree padded to 512 leaves a class, about 200 MB) at 128 MB of memory; at 1 GB it is laid out
+# kernel's single-move trees, 97 entries a class of 65, about 50 MB in all) at 32 MB of memory; at 64 MB it is laid out
 z0, zc = sp.csr_matrix((6500, 6500)), np.full(100, 65)
 try:
-    anneal._memory = lambda: 10**9
+    anneal._memory = lambda: 64 * 10**6
     fits = anneal._swap_layout(z0, zc, 0.0).sparse
-    anneal._memory = lambda: 128 * 10**6
+    anneal._memory = lambda: 32 * 10**6
     try:
         anneal._swap_layout(z0, zc, 0.0)
         refused = False
@@ -962,6 +962,21 @@ try:
 finally:
     anneal._memory = memory
 check("swap sparse kernel by memory", {"laid out where it fits": fits, "MemoryError where it would not": refused}, "n 6500, 100 values")
+# the single-move trees are sized to the moves: 200 values of 513 variables, no couplings (39,800 classes: 24.6 million
+# entries; peak 4.9 GB of address space, not the 163 million leaves of classes padded to 4096, 10.8 GB) run in a process
+# of at most 7 GB of address space
+code = """
+import resource, numpy as np, scipy.sparse as sp
+resource.setrlimit(resource.RLIMIT_AS, (7 << 30, 7 << 30))
+from pfa import anneal
+n, q = 102600, 200
+x = anneal.run(sp.csr_matrix((n, n)), counts=np.full(q, 513), table=1.0 - np.eye(q), num_steps=16 * n, seed=1)
+assert np.bincount(x, minlength=q).tolist() == [513] * q
+print("counts held")
+"""
+import subprocess, sys
+out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=900)
+check("swap sparse trees by the moves", {"runs in 7 GB": out.returncode == 0}, (out.stdout + out.stderr).strip()[-300:])
 # the two-hop pairing holds its product under half of the memory: two 10,000-rings (first and second neighbours, every
 # coupling in a triangle) beside an 80,000-star, whose 79,999 leaves share one neighbour (6.4e9 product entries, 51 GB as
 # values alone): in a process of at most 6 GB of address space the pairing returns, the leaves paired among themselves

@@ -385,7 +385,7 @@ uncoupled pairs into per-value classes and draws from trees of sums, a step re-w
 changed (a variable that did not move reads only its pairs at different values); `run()` takes it where its fitted
 cost model says it is cheaper, or where the dense kernel's arrays (8n² bytes, the array kernel's 4n(n + 64) and 24
 bytes a padded pair more) would exceed half the machine's memory and its couplings take less; where the sparse
-kernel's (its single-move tree padded per value to a power of 8) would exceed the memory, `run()` raises MemoryError.
+kernel's (a tree per class of single moves, sized to them) would exceed the memory, `run()` raises MemoryError.
 On dense couplings with few values (a variable
 coupled to `SWAP_SEP_DENSE` of the others) the separable draw in `swap.c` keeps no D: it draws a block of two values
 and one variable of each by their single-move weights, and keeps the pair with probability exp(−β (A_rs κ − m)), m the
