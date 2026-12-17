@@ -347,12 +347,8 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, lower=lower)
     return d, par.astype(np.int64)
 
-DFVS_T0 = 0.6           # the annealing's first temperature (Galinier et al.'s)
-DFVS_ALPHA = 0.99       # the temperature's factor after each stage
-DFVS_STAGE = 5.0        # moves in a stage, per vertex
-DFVS_FAIL = 50          # stages without a smaller best, then the walk goes back to its best and reheats
+DFVS_T0 = 0.15          # the closing walk's first temperature (TRSA's, as calibrated on its rebuild)
 DFVS_UNIT = 2e7         # counted work (arcs read) in the loop's nominal second
-DFVS_FREE = 30          # > 0: a vertex that would push neighbours out goes in free when the order can change so (searching at most this many)
 DFVS_CORE = 16          # CORE on vertices of at most this many neighbours; 0 off
 DFVS_DOME = 4000        # DOME on arcs whose ends have at most this many arcs; 0 off
 
@@ -384,22 +380,21 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     components are dropped, and so are arcs on no 2-cycle between the components of the graph without its 2-cycles,
     and dominated arcs (DOME, DFVS_DOME); a vertex whose arcs are all on 2-cycles, with neighbours pairwise on 2-cycles,
     leaves and puts its neighbours in the set (CORE, DFVS_CORE). (Levy and Low; Lin and Jou.)
-    The search on what is left keeps the vertices outside the set in a topological order, every vertex first in the set:
-    a move takes a vertex of the set into the order right after its last predecessor or right before its first successor
-    (Galinier, Lemamou and Bouzidi's two positions), the neighbours against the order leave for the set; the change of
-    size is their count less one, accepted at a temperature (their annealing: DFVS_T0, lowered by DFVS_ALPHA after each
-    stage of DFVS_STAGE moves a vertex). With
-    DFVS_FREE, a vertex that would push neighbours out first tries to go in free by changing the order: the vertices
-    reached from its successors through labels below its last predecessor's (at most DFVS_FREE of them, none a
-    predecessor) move, in their order, to right after it, placed after its last predecessor (a dynamic topological order's
-    reordering, as in Pearce and Kelly). After DFVS_FAIL stages without a smaller best the walk goes back to its best and
-    reheats. Fresh walks (own seeds) open as lanes of the loop.
+    The search on what is left (an import: Zhang et al.'s threshold-based responsive annealing, TRSA, AAAI 2024) keeps the
+    vertices outside the set in a topological order. A closing takes a vertex u of the set out of it: its 2-cycle
+    neighbours join the set, then vertices anywhere that break every cycle still through u, at most l in all (those a
+    depth-first backtracking over the vertices of each cycle found opens, its success decided exactly by the minimum
+    vertex cut between u's successors and predecessors); u goes in after its last predecessor, the vertices it reaches below that
+    one right after it. Passes over the set: l is 1 while the size is at or above a threshold that narrows to the best
+    plus 5 as the budget runs out, else drawn at a temperature from DFVS_T0, lowered after rounds that found a smaller
+    best and raised after long stalls. The first state closes each vertex once, where no cycle runs through it. Fresh
+    walks (own seeds) open as lanes of the loop.
     num_steps is the budget in counted work (arcs read) over all lanes; cpu_limit > 0 also ends the run after that many
     seconds of process CPU, read at slice ends and in the reductions, which stop five times the CPU of the arcs' CSR
     before it (what they leave goes to the search, a vertex left on a loop to the set). target: an integer ends the run
     at the end of the slice in which the best size reaches it. Returns (size, vertices): the set, sorted, checked to
     leave the graph acyclic.
-    books, a dict when given, gets "spent", "log" ((work, size) at each fall), "lanes", "walks" (moves, accepted, restarts,
+    books, a dict when given, gets "spent", "log" ((work, size) at each fall), "lanes", "walks" (closings tried and made,
     work per walk), "reduced" (vertices and arcs left for the search) and "forced" (vertices put in the set by reductions).
     """
     t0 = _entry_t0()   # the setup counts against cpu_limit
@@ -432,7 +427,7 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
         u, v = idx[rs[:k]], idx[rd[:k]]
         off, adj = _csr(N, u, v)
         ioff, iadj = _csr(N, v, u)
-        x = _run(subset=N, cost=_DfvsSubset(N, off, adj, ioff, iadj), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+        x = _run(subset=N, cost=_DfvsSubset(N, off, adj, ioff, iadj, t0), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
                  target=None if target is None else float(max(0, int(target) - forced.size)), books=log)
         chosen = np.sort(np.concatenate([forced, keep[x == 1]]))
     removed = np.zeros(n, dtype=np.int32)
@@ -446,16 +441,16 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
 
 
 class _DfvsSubset(_Subset):
-    """dfvs()'s pricer (run()'s subset form): dfvs.c's walk on the N vertices the reductions leave (the vertices kept
-    in a topological order, the others the set, annealed), the cost the set's size."""
-    pre, unit, take, keys = "dfvs", DFVS_UNIT, True, ("moves", "accepted", "restarts", "work", "frees")
+    """dfvs()'s pricer (run()'s subset form): dfvs.c's closing walk on the N vertices the reductions leave (the vertices
+    kept in a topological order, the others the set), its threshold's budget the run's from t0; the cost the set's size."""
+    pre, unit, take, keys = "dfvs", DFVS_UNIT, True, ("moves", "accepted", "work")
 
-    def __init__(self, N, off, adj, ioff, iadj):
-        self.n, self.off, self.adj, self.ioff, self.iadj = N, off, adj, ioff, iadj
+    def __init__(self, N, off, adj, ioff, iadj, t0):
+        self.n, self.off, self.adj, self.ioff, self.iadj, self.t0 = N, off, adj, ioff, iadj, t0
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32
-        return _lib.pfa_dfvs_new(self.n, self.off, self.adj, self.ioff, self.iadj, seed, DFVS_T0, DFVS_ALPHA, DFVS_STAGE,
-                                 DFVS_FAIL, DFVS_FREE)
+        return _lib.pfa_dfvs_new(self.n, self.off, self.adj, self.ioff, self.iadj, seed, DFVS_T0,
+                                 self.t0 + cpu_limit if cpu_limit > 0 else 0.0, float(cpu_limit), float(num_steps))
 
     def cost(self, x):
         return int(x.sum())

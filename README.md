@@ -1032,8 +1032,8 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   weighed by area and rising weights, a bin dropped whenever nothing is left out; a lane behind the run's count
   joins it.
 - `pfa.dfvs(n, arcs, *, num_steps, seed, cpu_limit, target, books)`: directed feedback vertex set: reductions
-  (self-loops, degree 0 and 1, arcs between strong components, dominated arcs), then Galinier et al.'s annealing over
-  a topological order with a reordering insertion, lanes and the loop.
+  (self-loops, degree 0 and 1, arcs between strong components, dominated arcs), then TRSA's closing walk over a
+  topological order (an import: each closing opens the vertices an exact vertex cut allows), lanes and the loop.
 - `pfa.fas(n, arcs, weights, *, num_steps, seed, cpu_limit, target, books)`: minimum (weighted) feedback arc set, the
   removed arcs' weight and indices: reductions (self-loops, parallel arcs, 2-cycles, in- or out-degree 0, glued
   vertices, arcs between strong components), then one order on `lop()`'s insertion read sparsely, a kick of up to
