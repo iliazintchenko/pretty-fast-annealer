@@ -831,7 +831,8 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   (depot, customers) for several depots (the first `depots` points), `fleet` vehicles per depot, an optional route
   duration. Each route carries its depot, so moving a customer between depots is priced like any move; Split picks
   each route's cheapest depot with a free vehicle; the loop, pool and fold are `route()`'s, its iterated local search
-  beside the restarts; up to 370 customers its turn priced at its real cost and the CPU split by the loop's shares.
+  beside the restarts in AILS-II's adaptive mode (an import); up to 370 customers its turn priced at its real cost and
+  the CPU split by the loop's shares.
 - `pfa.lrp(points, demands, capacity, depots, depot_capacities, open_costs, vehicle_cost, rounding, num_steps, seed,
   cpu_limit)`: capacitated location-routing, routes as (depot, customers) from the depots it opens (the first `depots`
   points), each depot's routes within its capacity, opening, vehicle and length costs summed. The depot set is an

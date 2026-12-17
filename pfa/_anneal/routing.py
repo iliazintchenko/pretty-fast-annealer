@@ -758,6 +758,8 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                     iters = max(1, int(min(restarts, left) / per[0]))   # held to those what is left of the budget buys
                     t0 = _lib.pfa_route_tries()
                     _lib.pfa_route_tries_end(t0 + max(1, int(left * book[1] / book[0])))
+                    if problem.adapt is not None:
+                        problem.adapt[0] = problem.share(left)
                     try:
                         problem.ils(iters, rng)
                     finally:
@@ -1156,7 +1158,8 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     the descent prices a customer moved to a route of another depot with that depot as the route's ends (tails are
     exchanged only between routes of one depot); Split serves each route from the depot that costs it least, with a
     free vehicle there; the loop, pool, penalties and group fold are route()'s, the fold keeping each route's depot,
-    and route()'s iterated local search (ROUTE_CILS) runs on these routes beside the restarts; up to ROUTE_MD_ILS
+    and route()'s iterated local search (ROUTE_CILS) runs on these routes beside the restarts, in its adaptive mode
+    (AILS-II's ruins, recreate and acceptance, as route()'s without windows; an import); up to ROUTE_MD_ILS
     customers its turn is priced at its real cost (_route_moves), the loop's split follows its shares (carry) and it
     steers the shared penalties to the restarts' target. A duration limit is read as a time window at every depot
     ([0, duration]) and penalised as route()'s time warp. num_steps is the budget in restarts; cpu_limit > 0 also ends
@@ -1166,6 +1169,13 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     _check_cpu(cpu_limit)
     problem = _Depots(points, demands, capacity, depots, fleet, duration, service, restarts=num_steps)
     problem.flags, problem.carry = dict(region=True), int(5 < problem.nc <= ROUTE_MD_ILS)
+    plan = problem.plan
+
+    def adaptive(num_steps, cpu_limit, t0, rng):   # the adaptive search's state; its schedules read the budget's share spent
+        problem.adapt = np.array([0.0, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.inf, np.inf, 0.0])
+        problem.share = lambda left: max(1.0 - left / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0)
+        return plan(num_steps, cpu_limit, t0, rng)
+    problem.plan = adaptive
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if routes is None:
         raise RuntimeError("no routes within the capacity were found in num_steps restarts")

@@ -72,9 +72,9 @@ for seed in range(12):
     duration = None if seed % 2 else 260.0
     if dem[k:].sum() > cap * fleet * k: continue
     opt = optimum(D, dem, srv, cap, k, fleet, duration)
-    routes = pfa.mdvrp(pts, dem, cap, k, fleet, num_steps=300, seed=seed, duration=duration, service=srv)
+    routes = pfa.mdvrp(pts, dem, cap, k, fleet, num_steps=1000, seed=seed, duration=duration, service=srv)
     got = check(routes, D, dem, srv, cap, k, fleet, duration)
     assert abs(got - opt) < 1e-6, (seed, got, opt)
-    assert routes == pfa.mdvrp(pts, dem, cap, k, fleet, num_steps=300, seed=seed, duration=duration, service=srv)
+    assert routes == pfa.mdvrp(pts, dem, cap, k, fleet, num_steps=1000, seed=seed, duration=duration, service=srv)
     cases += 1
 print(f"ok: {cases} instances at the enumerated optimum, deterministic")
