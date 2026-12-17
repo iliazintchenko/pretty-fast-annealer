@@ -850,6 +850,29 @@ anneal._mended(problem, problem.start(rng))
 x = pfa.run(A, counts=np.full(4, 150), table=1.0 - np.eye(4), num_steps=200 * 600, seed=0)
 check("levels signed sparse", {"couplings unchanged by the mend": all(np.array_equal(a, b) for a, b in zip(before, (A.indptr, A.indices, A.data))),
                                "counts held": np.array_equal(np.bincount(x, minlength=4), np.full(4, 150))}, f"nnz {A.nnz}")
+# the cyclic exchanges read the values with a gain in and out alone: a negative 3-cycle among values 1, 3, 5 of 7 (the
+# rest no gain) is found as it is; and 128 variables at two of 2,000 values, no couplings, a cut table, run in a child
+# of at most 6 GB of address space within 120 s (a 2,000^3 min-plus product is 64 GB)
+import subprocess, sys
+W = np.full((7, 7), np.inf)
+W[1, 3], W[3, 5], W[5, 1], W[3, 1] = -1.0, 0.5, -0.2, 2.0
+ring = anneal._ring_search(W, 8)
+code = """
+import resource, numpy as np, scipy.sparse as sp, pfa
+resource.setrlimit(resource.RLIMIT_AS, (6 << 30, 6 << 30))
+c = np.zeros(2000, dtype=np.int64); c[:2] = 64
+x = pfa.run(sp.csr_matrix((128, 128)), counts=c, table=1.0 - np.eye(2000), num_steps=128 * 64, seed=1)
+assert np.bincount(x, minlength=2000).tolist() == c.tolist()
+print("held")
+"""
+try:
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    done, tail = out.returncode == 0, (out.stdout + out.stderr).strip()[-300:]
+except subprocess.TimeoutExpired:
+    done, tail = False, "timed out at 120 s"
+check("levels exchanges over the values held", {"the 3-cycle": ring is not None and sorted(ring) == [1, 3, 5],
+                                                "2,000 values, two held, within 6 GB and 120 s": done}, f"{ring}; {tail}")
+
 
 # ---- the separable exchange draw (pfa_anneal_swap_sep): energy and fields kept, counts held, and its law
 def sep_walk(A, T, f, x, steps, b0, b1, seed, lam=0.7, tenure=3):

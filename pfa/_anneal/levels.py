@@ -803,16 +803,32 @@ def _mended(problem, x, until=0.0):
     return x
 
 
-def _ring_search(W, longest):
-    """The most negative simple cycle of the q x q gain matrix W (W[a, b]: the gain of the best move from a to b; inf
-    on the diagonal and where there is none), over closed walks of 2 .. longest edges by min-plus powers; a walk is cut
-    into its simple cycles. Returns the cycle as a list of values [a1, .., aL] (a1 -> a2 -> .. -> aL -> a1), or None."""
+RING_BLOCK = 1 << 24   # the most entries of one block of a min-plus product (_ring_search)
+
+
+def _ring_search(W, longest, values=None):
+    """The most negative simple cycle of the gain matrix W (W[a, b]: the gain of the best move from a to b; inf on the
+    diagonal and where there is none), over closed walks of 2 .. min(longest, values) edges by min-plus powers, values
+    the problem's (len(W) by default); a walk is cut into its simple cycles. A closed walk enters and leaves each of its
+    values, so the powers run over the values with a finite gain in and out alone, in their order (the same minima and
+    the same first argmins), and each product in blocks of rows of at most RING_BLOCK entries. Returns the cycle as a
+    list of indices of W [a1, .., aL] (a1 -> a2 -> .. -> aL -> a1), or None."""
+    fin = np.isfinite(W)
+    on = np.flatnonzero(fin.any(axis=0) & fin.any(axis=1))
+    if len(on) < 2:
+        return None
+    longest = min(longest, len(W) if values is None else values)
+    W = W[np.ix_(on, on)]
     q = len(W)
+    rows = max(1, RING_BLOCK // (q * q))
     D, preds, best = W.copy(), [None], (0.0, 0)
-    for L in range(2, min(longest, q) + 1):
-        S = D[:, :, None] + W[None, :, :]            # S[s, m, t]: s to m in L - 1 edges, then m -> t
-        pred = S.argmin(axis=1)
-        D = np.take_along_axis(S, pred[:, None, :], axis=1)[:, 0, :]
+    for L in range(2, longest + 1):
+        pred, Dn = np.empty((q, q), dtype=np.intp), np.empty((q, q))
+        for i in range(0, q, rows):                   # S[s, m, t]: s to m in L - 1 edges, then m -> t
+            S = D[i:i + rows, :, None] + W[None, :, :]
+            pred[i:i + rows] = S.argmin(axis=1)
+            Dn[i:i + rows] = np.take_along_axis(S, pred[i:i + rows, None, :], axis=1)[:, 0, :]
+        D = Dn
         preds.append(pred)
         d = np.diag(D)
         s = int(np.argmin(d))
@@ -840,7 +856,7 @@ def _ring_search(W, longest):
     cycles = [c for c in cycles if len(c) >= 2]
     gain = lambda c: sum(W[c[i], c[(i + 1) % len(c)]] for i in range(len(c)))
     c = min(cycles, key=gain)
-    return c if gain(c) < 0.0 else None
+    return [int(on[a]) for a in c] if gain(c) < 0.0 else None
 
 
 RING_LONGEST = 8     # the longest cycle of values a cyclic exchange (_cycled) moves along
@@ -897,33 +913,35 @@ class _Ring:
 
 def _pair_gains(R, row, until=0.0):
     """For each ordered pair of values (a, b) next to each other, a local search between them (_Ring.pair_run) from
-    R's state: W[a, b] the best gain of a run of moves leaving one variable more at b (inf where none), seqs[a, b] its
-    moves. The first run found that keeps the counts and lowers the energy is made at once and the search stops.
-    until > 0, a process CPU time: no pair is searched past it. Returns (W, seqs, whether a run was made)."""
+    R's state: W[i, j] the best gain of a run of moves leaving one variable more at b = H[j] from a = H[i] (inf where
+    none), H the values held, seqs[a, b] its moves. The pairs are taken in order of (a, b), a < b, from the couplings
+    between values. The first run found that keeps the counts and lowers the energy is made at once and the search
+    stops. until > 0, a process CPU time: no pair is searched past it. Returns (W, H, seqs, whether a run was made)."""
     q, xs, col = R.q, R.x, R.col
+    H = np.flatnonzero(np.bincount(xs, minlength=q))
+    at = np.full(q, -1, dtype=np.int64)
+    at[H] = np.arange(len(H))
     cross = xs[row] != xs[col]
     r, c = row[cross], col[cross]
     key = xs[r].astype(np.int64) * q + xs[c]
     order = np.argsort(key, kind="stable")
     r, key = r[order], key[order]
-    cuts = np.searchsorted(key, np.arange(q * q + 1))
-    W, seqs = np.full((q, q), np.inf), {}
-    for a in range(q):
-        for b in range(a + 1, q):
-            starts = np.unique(np.concatenate((r[cuts[a * q + b]:cuts[a * q + b + 1]], r[cuts[b * q + a]:cuts[b * q + a + 1]])))
-            if len(starts) == 0:
-                continue
-            if until and time.process_time() >= until:
-                return W, seqs, False
-            (g1, s1), (g0, s0) = R.pair_run(a, b, starts)
-            if g0 < -1e-9 * max(1.0, abs(R.energy)):   # the counts kept: made now
-                for v, t in s0:
-                    R.move(v, t)
-                return W, seqs, True
-            W[a, b], seqs[a, b] = g1, s1
-            (g1, s1), _ = R.pair_run(b, a, starts)
-            W[b, a], seqs[b, a] = g1, s1
-    return W, seqs, False
+    W, seqs = np.full((len(H), len(H)), np.inf), {}
+    for p in np.unique(np.minimum(key // q, key % q) * q + np.maximum(key // q, key % q)).tolist():
+        a, b = divmod(p, q)
+        cuts = np.searchsorted(key, (a * q + b, a * q + b + 1, b * q + a, b * q + a + 1))
+        starts = np.unique(np.concatenate((r[cuts[0]:cuts[1]], r[cuts[2]:cuts[3]])))
+        if until and time.process_time() >= until:
+            return W, H, seqs, False
+        (g1, s1), (g0, s0) = R.pair_run(a, b, starts)
+        if g0 < -1e-9 * max(1.0, abs(R.energy)):   # the counts kept: made now
+            for v, t in s0:
+                R.move(v, t)
+            return W, H, seqs, True
+        W[at[a], at[b]], seqs[a, b] = g1, s1
+        (g1, s1), _ = R.pair_run(b, a, starts)
+        W[at[b], at[a]], seqs[b, a] = g1, s1
+    return W, H, seqs, False
 
 
 def _runs_made(R, path, seqs):
@@ -944,23 +962,26 @@ def _runs_made(R, path, seqs):
 
 def _cycled_seq(problem, x, until=0.0):
     """x lowered by cyclic exchanges of runs: the pairs' local searches (_pair_gains) make a run that keeps the counts
-    and lowers the energy at once; otherwise the most negative cycle of the q x q gains (_ring_search) is made run by
-    run (_runs_made), and rolled back unless it lowers the energy (its edges then barred until the next success).
-    Ends when nothing lowers the energy, or past until > 0 (a process CPU time). Returns the state."""
+    and lowers the energy at once; otherwise the most negative cycle of the gains between the values held
+    (_ring_search) is made run by run (_runs_made), and rolled back unless it lowers the energy (its edges then barred
+    until the next success). Ends when nothing lowers the energy, or past until > 0 (a process CPU time). Returns the
+    state."""
     if until and time.process_time() >= until:
         return x
     R = _Ring(problem, x)
     row = np.repeat(np.arange(problem.n), np.diff(R.ptr))
     for _ in range(problem.n):
-        W, seqs, made = _pair_gains(R, row, until)
+        W, H, seqs, made = _pair_gains(R, row, until)
         if made:
             continue
         if until and time.process_time() >= until:
             break
+        at = {int(a): i for i, a in enumerate(H)}
         while True:
-            cyc = _ring_search(W, RING_LONGEST)
+            cyc = _ring_search(W, RING_LONGEST, problem.q)
             if cyc is None:
                 break
+            cyc = [int(H[i]) for i in cyc]
             e0 = R.energy
             path = [(a, cyc[(i + 1) % len(cyc)]) for i, a in enumerate(cyc)]
             if _runs_made(R, path, seqs):
@@ -971,7 +992,7 @@ def _cycled_seq(problem, x, until=0.0):
                     for v, t in seqs[a, b][::-1]:
                         R.move(v, a if t == b else b)
             for a, b in path:
-                W[a, b] = np.inf
+                W[at[a], at[b]] = np.inf
         if not made:
             break
     return R.x
