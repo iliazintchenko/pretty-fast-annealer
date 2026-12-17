@@ -113,4 +113,13 @@ try:   # no vehicle can do the work in time
     raise AssertionError("infeasible accepted")
 except RuntimeError:
     pass
+
+# every customer a trip of its own (two never share one): one vehicle, 50 trips, more than the demand's estimate of
+# the slots (1.3 x 25.5); the slots follow first fit decreasing's trips
+P = np.c_[np.arange(51, dtype=float), np.zeros(51)]
+d = np.r_[0, np.full(50, 51)]
+veh = pfa.mtvrp(P, d, 100, 1, 3000.0, num_steps=200, seed=1, cpu_limit=20.0)
+got = check(veh, np.abs(P[:, None, 0] - P[None, :, 0]), d, 100, 1, 3000.0, np.zeros(51))
+assert sum(len(v) for v in veh) == 50 and abs(got - 2550.0) < 1e-6, (got, [len(v) for v in veh])
+print(f"a trip per customer: {sum(len(v) for v in veh)} trips, {got:.1f}")
 print("ok: every test passed")

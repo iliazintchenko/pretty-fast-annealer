@@ -455,7 +455,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         const double hu = S->vof ? RU->dc[i + 1] : 0.0;   // vehicles: u's head's duration
         if (S->vof) g = VTG(g, hu + ls_d(S, u, Nv) + RV->du - EV[0] - RU->du, ls_d(S, RV->dep, N) + RU->du - hu - EU[i + 1] - RV->du);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[0]).warp, sg_cat(S, RV->fw[0], RU->bw[i + 1]).warp) : 0.0;
-        if (g < -S->eps) {   // u's head takes v's route; v's route becomes u's tail
+        if (g < -S->eps && (i + 1 < RU->len || RV->len)) {   // u's head takes v's route; v's route becomes u's tail (moving a customer)
             int *b = S->buf, lenT = RU->len - i - 1;
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenT);
             memcpy(RU->seq + i + 1, RV->seq, sizeof(int) * RV->len); RU->len = i + 1 + RV->len;
@@ -477,7 +477,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             for (int q = RU->len - 1; q > i; q--) A = sg_add(S, A, RU->seq[q]);
             g += W2(sg_cat(S, RU->fw[i + 1], RU->bw[RU->len]).warp, sg_cat(S, A, RV->bw[0]).warp);
         } else if (T) g = 0.0;
-        if (g < -S->eps) {
+        if (g < -S->eps && N != RU->dep) {   // (u last: nothing moves)
             int *b = S->buf, lenT = RU->len - i - 1;
             for (int q = 0; q < lenT; q++) b[q] = RU->seq[RU->len - 1 - q];
             memmove(RV->seq + lenT, RV->seq, sizeof(int) * RV->len); memcpy(RV->seq, b, sizeof(int) * lenT); RV->len += lenT;
@@ -565,7 +565,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         const double hu = S->vof ? RU->dc[i + 1] : 0.0, hv = S->vof ? RV->dc[j + 1] : 0.0;   // vehicles: the heads' durations
         if (S->vof) g = VTG(g, hu + ls_d(S, u, Nv) + RV->du - hv - EV[j + 1] - RU->du, hv + ls_d(S, v, N) + RU->du - hu - EU[i + 1] - RV->du);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[j + 1]).warp, sg_cat(S, RV->fw[j + 1], RU->bw[i + 1]).warp) : 0.0;
-        if (g < -S->eps) {   // the tails exchanged
+        if (g < -S->eps && (i + 1 < RU->len || j + 1 < RV->len)) {   // the tails exchanged (one at least not empty)
             int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenTU);
             memcpy(RU->seq + i + 1, RV->seq + j + 1, sizeof(int) * lenTV); RU->len = i + 1 + lenTV;

@@ -173,7 +173,8 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     if s.shape != (n,) or (s < 0).any() or s[0] != 0:
         raise ValueError("service must be n values at least zero, zero at the depot")
     m = int(vehicles)
-    per = int(np.ceil(MTVRP_SLOTS * demands.sum() / capacity / m)) + 2   # trip slots per vehicle
+    trips = max(MTVRP_SLOTS * demands.sum() / capacity, _fleet_floor(demands[1:], capacity))
+    per = int(np.ceil(trips / m)) + 2   # trip slots per vehicle
     make = lambda like: _Trips(points, demands, int(capacity), m, per, float(duration), s, num_steps, like)
     first = make(None)
     first.plan, first.answer = _lanes(first, make, True), lambda x, rng: x
@@ -183,7 +184,8 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     return out
 
 
-MTVRP_SLOTS = 1.3   # mtvrp(): trip slots per vehicle, ceil(this times the trips the total demand needs over the fleet) + 2
+MTVRP_SLOTS = 1.3   # mtvrp(): trip slots per vehicle, ceil(this times the trips the total demand needs, or _fleet_floor's
+                    # trips where more, over the fleet) + 2: the vehicles hold a trip set within the capacity
 
 
 def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, num_steps: int = 1000,

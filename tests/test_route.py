@@ -185,4 +185,20 @@ assert len(pfa.pdptw(P4, np.r_[0, np.ones(10), -np.ones(10)].astype(int), 100, p
 bk = np.r_[False, np.zeros(10, bool), np.ones(10, bool)]
 assert len(pfa.vrpb(P[:21], np.r_[0, np.ones(10), np.full(10, 100)].astype(int), 100, bk, num_steps=200, seed=1)) == 10
 print("a free fleet with a route a customer: route, carp, hfvrp, lrp (50 routes), pdptw, vrpb (10)")
+
+# A 2-opt* that moves no customer (u last in its route, before the start of another) is never applied: under a large
+# penalty its gain, a sum of penalties that cancel, rounds to about -1.5e-9 and the descent would repeat it forever.
+# Two overloaded routes on a line (50 customers of 51 at 100: 48 of them ending at customer 3, then [2, 1]), penalty
+# 10706.4 a unit, in a child process held to 60 s
+code = ("import ctypes, numpy as np\nfrom pfa import anneal as A\nnc, m, K = 50, 2, 20\n"
+        "x = np.r_[np.arange(1, 51, dtype=float), [0.0, 0.0]]; y = np.zeros(nc + m); dem = np.full(nc + m, 51, dtype=np.int32); dem[nc:] = 0\n"
+        "nn = np.array([[w for w in np.argsort(np.abs(x[:nc] - x[c]), kind='stable') if w != c][:K] for c in range(nc)], dtype=np.int32)\n"
+        "r0 = list(range(21, 38)) + [48, 50, 49] + list(range(47, 37, -1)) + list(range(20, 2, -1))\n"
+        "t = np.array([nc] + [c - 1 for c in r0] + [nc + 1, 1, 0], dtype=np.int32)\n"
+        "L, X, W, M = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_long(); p = lambda a: a.ctypes.data_as(ctypes.c_void_p)\n"
+        "A._lib.pfa_route_ls(nc, m, p(x), p(y), 0, p(dem), 100, ctypes.c_double(10706.397823531915), K, p(nn), p(t), ctypes.byref(L),\n"
+        "    ctypes.byref(X), ctypes.byref(M), None, None, None, None, ctypes.c_double(1.0), ctypes.byref(W), None, 0)\n"
+        "assert X.value == 2350 and sorted(t[t < nc]) == list(range(nc)), (L.value, X.value)\n")
+subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+print("no 2-opt* that moves no customer: the descent ends under a penalty of 1e4")
 print("ok")
