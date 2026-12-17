@@ -58,29 +58,63 @@ static double gtsp_len(int m, const double *x, const double *y, int rm, const in
     return L;
 }
 
-// The best place for cluster c in tour t of mm positions (c not on it): the edge (t[j], t[j + 1]) and city w of least
-// added length.
-static double gtsp_place(int mm, const double *x, const double *y, int rm, const int *cs, const int *cv, int c, const int *t,
-                         int *bj, int *bw) {
-    double best = INFINITY;
-    for (int j = 0; j < mm; j++) {
-        const int a = t[j], b = t[j + 1 == mm ? 0 : j + 1];
-        const double ab = GD(a, b);
-        for (int k = cs[c]; k < cs[c + 1]; k++) {
-            const int w = cv[k];
-            const double d = GD(a, w) + GD(w, b) - ab;
-            if (d < best) { best = d; *bj = j; *bw = w; }
-        }
+// A tree over the tour edges, grouped in their initial order. Each cluster owns one leaf for its outgoing edge.
+// Each subtree bounds both endpoints of every edge and the longest edge that an insertion could replace.
+typedef struct { double x0, x1, y0, y1, longest; int a, b, pos; } GtBox;
+typedef struct { double add; int after, city; } GtPlace;
+
+static void gtsp_join(GtBox *tree, int u) {
+    GtBox *p = tree + u;
+    const GtBox *l = tree + 2 * u, *r = l + 1;
+    p->x0 = fmin(l->x0, r->x0); p->x1 = fmax(l->x1, r->x1);
+    p->y0 = fmin(l->y0, r->y0); p->y1 = fmax(l->y1, r->y1);
+    p->longest = fmax(l->longest, r->longest);
+}
+
+static void gtsp_edge(GtBox *p, const double *x, const double *y, int rm, int a, int b) {
+    p->a = a; p->b = b; p->longest = GD(a, b);
+    if (rm == 4) return;   // a distance matrix gives no geometric bound
+    p->x0 = fmin(x[a], x[b]); p->x1 = fmax(x[a], x[b]);
+    p->y0 = fmin(y[a], y[b]); p->y1 = fmax(y[a], y[b]);
+}
+
+// Test a city against every edge that can improve the placement. Ties go to the earliest edge from i's
+// successor, then the first city in its cluster. The two edges incident to t[i] are replaced by a separate test.
+static void gtsp_place(const GtBox *tree, int u, int m, const double *x, const double *y, int rm,
+                       int i, int v, int w, GtPlace *best) {
+    const GtBox *p = tree + u;
+    if (u >= m) {
+        if (p->a == v || p->b == v) return;
+        double d = GD(p->a, w) + GD(w, p->b) - p->longest;
+        int j = p->pos - i - 1;
+        if (j < 0) j += m;
+        if (d < best->add || (d == best->add && j < best->after)) *best = (GtPlace){d, j, w};
+        return;
     }
-    return best;
+    if (rm != 4) {
+        double dx = x[w] < p->x0 ? p->x0 - x[w] : x[w] > p->x1 ? x[w] - p->x1 : 0;
+        double dy = y[w] < p->y0 ? p->y0 - y[w] : y[w] > p->y1 ? y[w] - p->y1 : 0;
+        double r = sqrt(dx * dx + dy * dy);
+        if (rm) r = floor(r);   // a lower bound under every rounding rule
+        if (r + r - p->longest > best->add) return;
+    }
+    gtsp_place(tree, 2 * u, m, x, y, rm, i, v, w, best);
+    gtsp_place(tree, 2 * u + 1, m, x, y, rm, i, v, w, best);
 }
 
 // The insertion descent: each cluster in turn taken out and put back at its best place with its best city, while that
 // shortens the tour, or until the process CPU passes cpu_end (> 0; read every 2^16 places). Returns the length; work:
-// places priced, added to.
+// places covered, including those excluded by the bounds.
 double pfa_gtsp_insert(int m, const double *x, const double *y, int rm, const int *cs, const int *cv, const int *cl, int *t,
                        long *work, double cpu_end) {
-    int *r = malloc(sizeof(int) * m), late = 0;
+    int *r = malloc(sizeof(int) * m), *leaf = malloc(sizeof(int) * m), late = 0;
+    GtBox *tree = calloc(2 * (size_t)m, sizeof(GtBox));
+    for (int i = 0; i < m; i++) {
+        leaf[cl[t[i]]] = m + i;
+        tree[m + i].pos = i;
+        gtsp_edge(tree + m + i, x, y, rm, t[i], t[(i + 1) % m]);
+    }
+    for (int u = m - 1; u; u--) gtsp_join(tree, u);
     long tick = *work;
     double L = gtsp_len(m, x, y, rm, t);
     for (int improved = 1; improved && !late;) {
@@ -91,23 +125,36 @@ double pfa_gtsp_insert(int m, const double *x, const double *y, int rm, const in
                 if ((late = cpu_now() >= cpu_end)) break;
             }
             const int v = t[i], p = t[i == 0 ? m - 1 : i - 1], s = t[i + 1 == m ? 0 : i + 1];
-            const double gain = GD(p, v) + GD(v, s) - GD(p, s);
-            const int mm = m - 1;
-            for (int k = 0; k < mm; k++) r[k] = t[(i + 1 + k) % m];   // the tour without v, from s
-            int bj = 0, bw = v;
-            const double add = gtsp_place(mm, x, y, rm, cs, cv, cl[v], r, &bj, &bw);
-            *work += (long)mm * (cs[cl[v] + 1] - cs[cl[v]]);
-            if (add < gain - 1e-9) {
-                L += add - gain;
-                int z = 0;   // the new tour: r[0 .. bj], bw, r[bj + 1 ..]
-                for (int k = 0; k <= bj; k++) t[z++] = r[k];
-                t[z++] = bw;
-                for (int k = bj + 1; k < mm; k++) t[z++] = r[k];
+            const double ps = GD(p, s), gain = GD(p, v) + GD(v, s) - ps;
+            GtPlace best = {gain - 1e-9, -1, -1};
+            for (int k = cs[cl[v]]; k < cs[cl[v] + 1]; k++) {
+                int w = cv[k];
+                double d = GD(p, w) + GD(w, s) - ps;   // the closing edge of the tour without v
+                if (d < best.add) best = (GtPlace){d, m - 2, w};
+                gtsp_place(tree, 1, m, x, y, rm, i, v, w, &best);
+            }
+            *work += (long)(m - 1) * (cs[cl[v] + 1] - cs[cl[v]]);
+            if (best.after >= 0) {
+                L += best.add - gain;
+                memcpy(r, t + i + 1, sizeof(int) * (m - i - 1));
+                memcpy(r + m - i - 1, t, sizeof(int) * i);
+                int j = best.after + 1;
+                memcpy(t, r, sizeof(int) * j);
+                t[j] = best.city;
+                memcpy(t + j + 1, r + j, sizeof(int) * (m - j - 1));
+                for (int q = 0; q < m; q++) tree[leaf[cl[t[q]]]].pos = q;
+                // Only the inserted city and the two predecessors can have new outgoing edges.
+                int changed[] = {j - 1, j, m - 1};
+                for (int q = 0; q < 2 + (j < m - 1); q++) {
+                    int a = changed[q], u = leaf[cl[t[a]]];
+                    gtsp_edge(tree + u, x, y, rm, t[a], t[(a + 1) % m]);
+                    for (u >>= 1; u; u >>= 1) gtsp_join(tree, u);
+                }
                 improved = 1;
             }
         }
     }
-    free(r);
+    free(tree); free(leaf); free(r);
     return L;
 }
 

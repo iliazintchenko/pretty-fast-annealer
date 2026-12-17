@@ -2,6 +2,7 @@
 cluster and its length is the optimum found by enumeration (every order of the clusters from the first, each order's
 cities by a shortest path round the cycle); a seed gives the same tour.
 Usage: PYTHONPATH=. python tests/test_gtsp.py"""
+import ctypes
 import itertools
 import os
 
@@ -10,6 +11,51 @@ import numpy as np
 import pfa
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+
+
+def insert(D, cl, t):
+    """Exhaustive insertion, breaking ties by edge from the removed city's successor, then by city."""
+    improved = True
+    while improved:
+        improved = False
+        for i in range(len(t)):
+            v = t[i]
+            r = np.r_[t[i + 1:], t[:i]]
+            w = np.flatnonzero(cl == cl[v])
+            s = np.roll(r, -1)
+            cost = D[r[:, None], w] + D[w, s[:, None]] - D[r, s, None]
+            j, k = np.unravel_index(cost.argmin(), cost.shape)
+            if cost[j, k] < D[r[-1], v] + D[v, r[0]] - D[r[-1], r[0]] - 1e-9:
+                t = np.insert(r, j + 1, w[k])
+                improved = True
+    return t
+
+
+def check_geometry():
+    lib = pfa.anneal._lib
+    rng = np.random.default_rng(91)
+    m, n, K = 19, 83, 8
+    cl = rng.permutation(np.minimum(np.arange(n), m - 1)).astype(np.int32)
+    cv = np.argsort(cl, kind="stable").astype(np.int32)
+    cs = np.r_[0, np.bincount(cl).cumsum()].astype(np.int32)
+    for scale in ([1, 0], [0, 1], [0.1, 0.1], [1, 1]):
+        x, y = rng.integers(0, 32, (2, n)) * np.array(scale, dtype=float)[:, None]
+        d = np.sqrt((x[:, None] - x) ** 2 + (y[:, None] - y) ** 2)
+        for rm, D in enumerate((d, np.floor(d + .5), np.ceil(d))):
+            near = np.minimum.reduceat(D[:, cv], cs[:-1], axis=1)
+            near[np.arange(n), cl] = np.inf
+            nn = np.empty(n * K, dtype=np.int32)
+            lib.pfa_near_groups(n, x, y, rm, cl.ctypes.data, m, K, nn, None)
+            assert np.array_equal(nn.reshape(n, K), near.argsort(kind="stable")[:, :K])
+            t = rng.permutation(cv[cs[:-1]])
+            expected = insert(D, cl, t)
+            length = lib.pfa_gtsp_insert(m, x, y, rm, cs, cv, cl, t, ctypes.byref(ctypes.c_long()), 0.)
+            assert np.array_equal(t, expected)
+            assert abs(length - D[t, np.roll(t, -1)].sum()) < 1e-9
+
+
+check_geometry()
+print("nearest groups and insertion match exhaustive search in all rounding modes")
 
 
 def optimum(D, sets):
