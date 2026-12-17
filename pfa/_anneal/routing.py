@@ -151,7 +151,8 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     (LPT); the group fold keeps the slots and takes no child over the duration (the multi-trip memetic algorithm's
     assignment, trip moves, vehicle stamps and duration penalty: imports); route()'s iterated local search in
     AILS-II's adaptive mode beside the restarts, in route()'s lanes (no region move: a region's vehicles are not its
-    own), opened from the infeasible pool's best while no answer is found. num_steps is the budget in restarts;
+    own), opened from the infeasible pool's best while no answer is found; ROUTE_CANDIDATES candidates per customer,
+    not route()'s ROUTE_NEAR (HGS-CVRP's granular neighbourhood; an import). num_steps is the budget in restarts;
     cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns per vehicle its trips, each a list of customer indices into points (1 .. n - 1); an idle vehicle has none.
     """
@@ -1091,13 +1092,14 @@ class _Trips(_Routes):
     """mtvrp()'s problem: route()'s without windows, its routes the trips, copy q the slot q % per of vehicle q // per;
     the vehicles (their count, slots, the duration and the service per city) set in the kernel for each call
     (pfa_route_vehicles); their overtime priced as route()'s time warp, its penalty (st[3], from one unit of length a
-    unit) steered by the loop as with windows, the infeasible pool keeping each member's overtime (itw)."""
+    unit) steered by the loop as with windows, the infeasible pool keeping each member's overtime (itw);
+    ROUTE_CANDIDATES candidates per customer."""
     region_move, opens = False, True
     one = None   # while no answer: the infeasible member the search opened from, its first answer, and its counts
 
     def __init__(self, points, demands, capacity, vehicles, per, duration, service, restarts, like=None):
         super().__init__(points, demands, capacity, 0, restarts=restarts, copies=vehicles * per, ils=True, like=like,
-                         cand=ROUTE_NEAR)
+                         cand=ROUTE_CANDIDATES)
         self.nv, self.per, self.T = vehicles, per, duration
         self.vs = np.ascontiguousarray(service, dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0, 1.0, 0.0])   # and the overtime's penalty (a unit of length a unit) and count
