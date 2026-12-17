@@ -138,12 +138,13 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     there; every operation runs on one machine of its set, one operation at a time per machine; the makespan is
     minimised. shop() generalised: the state is the machines and the orders; the kernel is the tabu search on the
     critical path, N7's moves within blocks and the reassignment of a critical operation to another machine of its
-    set at the best place of Mastrolilli and Gambardella's range; the loop is shop()'s path relinking over a pool
-    (SHOP_FIT), its steps putting an operation on the other member's machine or swapping a pair the other member
-    orders differently. num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds
-    of process CPU from the call, read after each sixteenth of a slice; a search cut there offers its best to the
-    pool. Returns (makespan, orders): orders[k] the (job, operation index) pairs on
-    machine k in sequence. books, a dict when given, gets "restarts", "iterations", "steps", "taken".
+    set at the best place of Mastrolilli and Gambardella's range, a moved operation tabu while it stands on the
+    machine it left (their tabu attribute, |critical path| + |machine set| iterations); the loop is shop()'s path
+    relinking over a pool (SHOP_FIT), its steps putting an operation on the other member's machine or swapping a
+    pair the other member orders differently. num_steps is the budget in restarts; cpu_limit > 0 also ends the run
+    after that many seconds of process CPU from the call, read after each sixteenth of a slice; a search cut there
+    offers its best to the pool. Returns (makespan, orders): orders[k] the (job, operation index) pairs on machine k
+    in sequence. books, a dict when given, gets "restarts", "iterations", "steps", "taken".
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
     if len(jobs) < 1 or any(len(ops) < 1 for ops in jobs) or any(len(alt) < 1 for ops in jobs for alt in ops):

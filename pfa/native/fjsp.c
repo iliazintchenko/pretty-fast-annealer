@@ -5,10 +5,11 @@
 // the block's front or back, the block's ends moved inside, under Balas and Vazacopoulos's acyclicity test) and the
 // reassignment of a critical operation to another machine of its set at the best position of Mastrolilli and
 // Gambardella's range (after every operation that must precede it, before every one that must follow); every move
-// scored by heads and tails over what it re-sequences (an estimate), the best non-tabu taken. The loop is
-// shop_loop.c's path relinking over a pool, its step either an operation put on the other member's machine or an
-// adjacent pair inverted relative to the other member. A state is 2N ints: the machines, then the machines' orders
-// concatenated from machine 0. The clock is shop.c's (SHOP_C_*).
+// scored by heads and tails over what it re-sequences (an estimate), the best non-tabu taken, a moved operation
+// barred from moving while it stands on the machine it left (Mastrolilli and Gambardella's tabu, an import). The
+// loop is shop_loop.c's path relinking over a pool, its step either an operation put on the other member's machine or
+// an adjacent pair inverted relative to the other member. A state is 2N ints: the machines, then the machines'
+// orders concatenated from machine 0. The clock is shop.c's (SHOP_C_*).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,7 @@ typedef struct {
     const int *jfirst, *pd;      // per job its first operation (n + 1); durations per operation and machine
     int *jp, *js, *last;         // job neighbours (-1 at the ends); last[j] the last operation of job j
     int *mach, *dur;             // the assignment
+    int *nk;                     // per operation the size of its machine set
     int *seq, *cnt;              // seq[k*N + p]: the operation at position p of machine k; cnt[k] its length
     int *pos, *mp, *ms;          // position on its machine, machine neighbours (-1 at the ends)
     int *r, *q, *topo, *indeg;
@@ -37,14 +39,15 @@ static Fj *fj_new(int n, int m, const int *jfirst, const int *pd) {
         for (int o = jfirst[j]; o < jfirst[j + 1]; o++) { F->jp[o] = o > jfirst[j] ? o - 1 : -1; F->js[o] = o + 1 < jfirst[j + 1] ? o + 1 : -1; }
         F->last[j] = jfirst[j + 1] - 1;
     }
-    F->mach = malloc(sizeof(int) * N); F->dur = malloc(sizeof(int) * N);
+    F->mach = malloc(sizeof(int) * N); F->dur = malloc(sizeof(int) * N); F->nk = calloc(N, sizeof(int));
+    for (int o = 0; o < N; o++) for (int k = 0; k < m; k++) F->nk[o] += pd[o * m + k] > 0;
     F->seq = malloc(sizeof(int) * (size_t)N * m); F->cnt = calloc(m, sizeof(int));
     F->pos = malloc(sizeof(int) * N); F->mp = malloc(sizeof(int) * N); F->ms = malloc(sizeof(int) * N);
     F->r = malloc(sizeof(int) * N); F->q = malloc(sizeof(int) * N); F->topo = malloc(sizeof(int) * N); F->indeg = malloc(sizeof(int) * N);
     return F;
 }
 static void fj_free(Fj *F) {
-    free(F->jp); free(F->js); free(F->last); free(F->mach); free(F->dur); free(F->seq); free(F->cnt);
+    free(F->jp); free(F->js); free(F->last); free(F->mach); free(F->dur); free(F->nk); free(F->seq); free(F->cnt);
     free(F->pos); free(F->mp); free(F->ms); free(F->r); free(F->q); free(F->topo); free(F->indeg); free(F);
 }
 
@@ -203,10 +206,13 @@ static int fj_new_pred(const Fj *F, const FjMove *M) {
 }
 
 // The tabu search (shop_search's rules): the best non-tabu move by its estimate, ties drawn, aspiration below the best,
-// a random move every SHOP_KICK iterations without a new best or when every move is tabu, tenure in [L, 1.5 L]. The
-// tabu attribute: x leaving machine k after operation a forbids x to stand on k right after a again (tab[x, a], or
-// tab[x, N + k] for first place), until an iteration of the relink's count, kept across searches. Resumable between
-// iterations at a clock count.
+// a random move every SHOP_KICK iterations without a new best or when every move is tabu. The tabu attribute is
+// Mastrolilli and Gambardella's (an import): x moved off its place on machine k (within k or to another machine) may
+// not be moved while it stands on k (tab[x, k]) for |P| + |M_x| iterations (P the critical path it was moved on, M_x
+// its machine set), counted on the relink's iterations and kept across searches. A moved operation is frozen in
+// place, so a stalled search moves others; a tabu on its old neighbour only (x may not stand after the operation it
+// left) lets one block's operations be moved past each other over and over among orders of equal estimate.
+// Resumable between iterations at a clock count.
 // The expiries, sparse (FjTabu): an open-addressed table of (attribute, expiry), an absent attribute expired. An expiry
 // at or below the count reads as an absent one from then on (the count only rises), so the table is rebuilt without
 // them once half full, and doubled while a quarter of it stays live: it holds about the attributes set within the
@@ -243,7 +249,7 @@ static void fj_tabu_set(FjTabu *T, uint64_t a, long e, long now) {   // attribut
 }
 
 typedef struct {
-    Fj *F; FjTabu *tab; int L;
+    Fj *F; FjTabu *tab;
     int *path, *work, *best; FjMove *moves; ShopRun *runs;
     int bestc; long since, it, cutoff, *itg; uint64_t rng;
 } FjSearch;
@@ -251,7 +257,6 @@ typedef struct {
 static FjSearch *fj_search_new(Fj *F, FjTabu *tab, long *itg, long cutoff, uint64_t seed, int *best_state) {
     FjSearch *X = calloc(1, sizeof(FjSearch));
     X->F = F; X->tab = tab; X->itg = itg; X->cutoff = cutoff; X->rng = shop_seed(seed);
-    X->L = 10 + F->n / F->m;
     X->path = malloc(sizeof(int) * F->N); X->work = malloc(sizeof(int) * 3 * F->N);
     X->moves = malloc(sizeof(FjMove) * (size_t)(4 + F->m) * F->N); X->runs = malloc(sizeof(ShopRun) * 5 * (F->N + 2));
     X->best = best_state; X->bestc = F->cmax; fj_store(F, best_state);
@@ -259,7 +264,7 @@ static FjSearch *fj_search_new(Fj *F, FjTabu *tab, long *itg, long cutoff, uint6
 }
 static void fj_search_free(FjSearch *X) { free(X->path); free(X->work); free(X->moves); free(X->runs); free(X); }
 
-static inline uint64_t fj_tab(const FjSearch *X, int x, int a, int k) { const Fj *F = X->F; return (uint64_t)x * (F->N + F->m) + (a >= 0 ? a : F->N + k); }
+static inline uint64_t fj_tab(const Fj *F, int x, int k) { return (uint64_t)x * F->m + k; }
 
 // Iterations until the search ends (1) or the clock reaches `until` (0).
 static int fj_search_run(FjSearch *X, uint64_t until) {
@@ -276,7 +281,7 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
                 FjMove *M = &X->moves[i];
                 if (M->est == 0x7fffffff) continue;   // refused: it closed a cycle
                 *F->work += SHOP_C_ARCRD;
-                if (fj_tabu_get(X->tab, fj_tab(X, M->x, fj_new_pred(F, M), M->k)) > now && !(M->est < X->bestc)) continue;
+                if (fj_tabu_get(X->tab, fj_tab(F, M->x, F->mach[M->x])) > now && !(M->est < X->bestc)) continue;
                 admissible++;
                 if (pick < 0 || M->est < bestest) { pick = i; bestest = M->est; ties = 1; }
                 else if (M->est == bestest && rng_below(&X->rng, ++ties) == 0) pick = i;
@@ -287,11 +292,10 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
                 if (!live) return 1;
             }
             FjMove *M = &X->moves[pick];
-            const int x = M->x, k0 = F->mach[x], a0 = F->mp[x];
+            const int x = M->x, k0 = F->mach[x];
             const int p0 = fj_apply(F, M);
             if (fj_eval(F)) {
-                long tenure = X->L + rng_below(&X->rng, X->L / 2 + 1);
-                fj_tabu_set(X->tab, fj_tab(X, x, a0, k0), now + tenure, now);
+                fj_tabu_set(X->tab, fj_tab(F, x, k0), now + plen + F->nk[x], now);
                 break;
             }
             FjMove back = {x, k0, p0, 0};   // a reassignment outside the exact range closed a cycle: undone, refused
