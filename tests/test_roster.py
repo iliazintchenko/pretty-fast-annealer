@@ -129,6 +129,11 @@ d["cover_min"] = (rng.random((14, 2, 2)) < 0.3).astype(int)
 d["forbidden"][:] = False
 pen, x = pfa.roster(**d, num_steps=10**6, seed=3)
 assert penalty(d, x) == pen
+# the parts under a CPU limit the setup has already spent: each part a token limit (not a negative one, refused, nor
+# 0, read as none), the joined roster still checked
+for lim in (1e-6, 1e-4, 1e-3):
+    pen, x = pfa.roster(**d, num_steps=10**13, seed=3, cpu_limit=lim)
+    assert penalty(d, x) == pen, lim
 
 # no roster meets the cover: two nurses needed, one nurse
 bad = draw(rng, 1, 1, 1)

@@ -723,7 +723,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                             requests, hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total,
                             hist_weekends, weights=weights, end_min=end_min, num_steps=max(1, (int(num_steps) - spent) // (tries - i)),
                             seed=(int(seed) + i * 0x9E3779B1) % 2 ** 32,
-                            cpu_limit=(cpu_limit - (time.process_time() - t0)) / (tries - i) if cpu_limit > 0 else 0.0,
+                            cpu_limit=max((cpu_limit - (time.process_time() - t0)) / (tries - i), 1e-9) if cpu_limit > 0 else 0.0,
                             target=target, books=bq, plan=plan[:2] + (0,))
                 spent += int(bq["spent"])
                 walks += bq["walks"]
@@ -749,7 +749,8 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                 _, xp = _roster(smin, smax, forb, nsk[nu][:, sk], *con.reshape(N, 8)[nu].T, cmin[:, :, sk], copt[:, :, sk], rp,
                                 *hist.reshape(N, 6)[nu].T, weights=weights, end_min=end_min,
                                 num_steps=max(1, int(sh * (num_steps - spent))), seed=seed,
-                                cpu_limit=sh * (cpu_limit - (time.process_time() - t0)) if cpu_limit > 0 else 0.0,
+                                # (the limit spent: a token one, never 0, which would read as none)
+                                cpu_limit=max(sh * (cpu_limit - (time.process_time() - t0)), 1e-9) if cpu_limit > 0 else 0.0,
                                 target=None, books=bp, plan=(C, part) if sq == 0 else (D, RO_CGW, RO_PTN))
                 spent += int(bp["spent"])
                 walks += bp["walks"]
