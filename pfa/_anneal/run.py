@@ -43,7 +43,8 @@ def run(
     On spin problems a cold move runs beside these: a best-flip trajectory at very high beta with a hard
     tabu of drawn tenure (n/100 + 1 to n/100 + 10 flips), ignoring tabu_lambda and tabu_tenure, and a region move:
     the spins of the best state whose flips lose least, re-solved by that trajectory with the others fixed. The loop
-    divides the budget between the moves by gain.
+    divides the budget between the moves by gain. On the array kernel without a start these two run alone, the
+    trajectory starting again from a random state after 5n flips without a new lowest of its own (SPIN_RESTART).
 
     The couplings are an array or a scipy.sparse matrix; the format does not change the run. run() picks
     the array kernel (one SIMD pass over a C-contiguous float64 array per step) or the sparse kernel (only

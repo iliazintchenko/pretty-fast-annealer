@@ -113,9 +113,9 @@ which no tail fires is the same either way.
 **The fitted scan** (`RUN_FIT`, on by default). On counts and categorical problems whose budget is under `FIT_UNDER`
 doublings of the scan, `run()` scans at `FIT_W` sweeps a slice with no cold tail, then gives what is left to restarts.
 Spins, and budgets at or above the gate, run as without it. `pfa.anneal.RUN_FIT = 0` turns it off, bit for bit.
-On spins not solved by levels, a budget under `SCAN_THIN` doublings also scans at `FIT_W` sweeps a slice beside the
-cold move: whole doublings of `W` sweeps would spend half of it on a scan the cold move leaves behind. `SCAN_THIN = 0`
-turns that off.
+On sparse spins not solved by levels, a budget under `SCAN_THIN` doublings also scans at `FIT_W` sweeps a slice
+beside the cold move: whole doublings of `W` sweeps would spend half of it on a scan the cold move leaves behind.
+`SCAN_THIN = 0` turns that off.
 
 **Levels** (`RUN_LEVELS`, on by default for cut tables: a constant times one minus the identity). `run()` pairs
 strongly coupled variables level by level (with more than two parts and `LEVEL_GREEDY` or more variables a part, by a
@@ -322,7 +322,10 @@ constraint are chosen by p_i ∝ e^(−β ΔO_i) whatever P is.
 **The cold move.** On spins the loop runs a second move beside the scan and restarts: one trajectory cold enough that
 every flip is the best one, held off its recent flips by a hard tabu of drawn tenure, from its own random start. It
 takes the best only when the other move has lowered it below anything it found, and stalls when its work since its
-last new lowest reaches its work up to it.
+last new lowest reaches its work up to it. On the array kernel without a start it runs alone with the region move (no
+scan, no restarts), starting again from a random state after `SPIN_RESTART` n flips (5n) without a new lowest of its
+own: the tabu search of Lü, Glover and Hao (2010) and of Wang, Lü, Glover and Hao's path relinking (2012), an import.
+One trajectory held for long circles one basin; the scan beside it took half of a short budget and found nothing.
 
 **The region move.** A third move on spins re-solves a region of the best: the k spins whose single flips lose least,
 as a problem of their own with the others fixed, by the cold move's trajectory (200 flips a spin), spliced in when

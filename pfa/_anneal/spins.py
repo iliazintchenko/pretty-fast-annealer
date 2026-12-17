@@ -170,12 +170,14 @@ class _Spins:
         return (sign * x[where]).astype(np.float32)
 
 
-def _cold_move(problem, rng):
+def _cold_move(problem, rng, restart=0):
     """The cold move for spins, run beside the scan and restarts: one trajectory from its own random state at beta
     1e6 times that state's scale, with a hard tabu whose tenure is drawn at every flip, continued slice after slice.
     take() moves the trajectory to the common best, at n steps, only when that is lower than anything the trajectory
     has found itself. It is stalled when its work since its last new lowest is at least its work from its start (or
-    last take) to that lowest (the record law: chance 1/2 for exchangeable states)."""
+    last take) to that lowest (the record law: chance 1/2 for exchangeable states). restart > 0: once the trajectory
+    has made that many flips since its last new lowest (read after each step, of at most restart / 4 flips), it starts
+    again from a fresh random state, at n steps: the tabu search's stop in Lü, Glover and Hao 2010 (an import)."""
     cold = copy.copy(problem)
     cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; negative: drawn tenure
     x0 = problem.start(rng)
@@ -203,12 +205,21 @@ def _cold_move(problem, rng):
             done += c
             age[0] += c
             flips[0] = max(2, min(walk[0].w, 2 * f, f * walk[0].w // max(1, c)))   # at most twice the last step's
+            if restart:
+                flips[0] = min(flips[0], max(2, restart // 4))
             if e < own[0]:
                 own[0], low_at[0] = e, age[0]
             if e < energy:
                 energy, state = e, s.copy()
             if _lib.pfa_cap_refused() > r0:
                 break
+            if restart and age[0] - low_at[0] >= restart and _cap_fits(problem.n):   # a fresh random start
+                walk[0] = cold.walk(problem.start(rng), rng, counted=True)
+                own[0], age[0], low_at[0], rate[0] = np.inf, 0, 0, 0.0
+                flips[0] = min(flips[0], problem.n)
+                done += problem.n
+                _cap_count(problem.n)
+                SPIN_RESTARTS[0] += 1
         return energy, state, done
 
     def take(energy, state, rng):
@@ -286,7 +297,9 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
     """run() for spins, on validated input, couplings as _spin_form() returns them: the scan and restarts, the cold
     move and the region move under one loop. Spins with at most two neighbours, or three and no field, are first
     eliminated exactly (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A
-    start, when given, is cut to the spins that run; the cold move keeps its own random start. until > 0: the process
+    start, when given, is cut to the spins that run; the cold move keeps its own random start. On the array kernel
+    without a start, the cold move (restarting after SPIN_RESTART flips a spin without a new lowest of its own) and
+    the region move run alone, with no scan and restarts. until > 0: the process
     CPU at which the run ends; where num_steps is SPIN_LEVEL_UNDER flips a spin or more, the levels' gate then reads
     the flips the time left buys at the kernel's rate on this problem (_spin_rate) in its place. Under SPIN_WALK_UNDER
     flips a spin, the breakout walk (_spin_walk) takes the levels' place."""
@@ -301,6 +314,11 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
             s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
         return s
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
+    if not problem.sparse and start is None and SPIN_RESTART:
+        rng = np.random.default_rng(seed)
+        made = [_cold_move(problem, rng, SPIN_RESTART * problem.n), _region_move(problem, rng)]
+        return problem.values(_drive((np.inf, None, 0), made, num_steps, rng, unit=W * problem.n, carry=1,
+                                     end=_ends(until), piece=W * problem.n / 16 if until else 0)[1])
     if SPIN_LEVELS and start is None and problem.sparse and problem.n >= 4 * SPIN_LEVEL_MIN:
         flips, rate = num_steps, 0.0
         if num_steps >= SPIN_LEVEL_UNDER * problem.n:
@@ -315,6 +333,9 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
                                  start=None if start is None else start.astype(np.float32), end=_ends(until), thin_under=SCAN_THIN))
 
 
+SPIN_RESTART = 5        # run() on the array kernel without a start: the cold move, restarting after this many flips a
+                        # spin without a new lowest of its own, and the region move alone; 0: beside the scan and restarts
+SPIN_RESTARTS = [0]     # the cold move's fresh starts, for tests
 SPIN_LEVELS = 1         # 1: run() on sparse spins under SPIN_LEVEL_UNDER flips a spin (in num_steps, or in what the time
                         # left buys under a CPU limit) solves by levels (_spin_levels), under SPIN_WALK_UNDER by the
                         # breakout walk (_spin_walk); 0: off

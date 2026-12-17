@@ -300,11 +300,11 @@ F = rng.integers(0, 10, (8, 8)); F = np.triu(F, 1); F = F + F.T       # a permut
 D = rng.integers(1, 20, (8, 8)); D = np.triu(D, 1); D = D + D.T
 CASES = {
     "spins, sparse kernel": (dict(couplings=torus, fields=np.zeros(L * L), num_steps=600_000), (5, 1)),
-    "spins, array kernel": (dict(couplings=Jd, fields=rng.normal(size=60), num_steps=200_000), (3, 1)),
+    "spins, array kernel": (dict(couplings=Jd, fields=rng.normal(size=60), num_steps=200_000), (2, 1)),   # cold, region
     "several values": (dict(couplings=C, fields=rng.normal(size=24), sizes=np.full(12, 3), num_steps=200_000), (1, 0)),
     "exchanges": (dict(couplings=F.astype(float), counts=np.ones(8, dtype=np.int64), table=D.astype(float), num_steps=100_000), (1, 0)),
 }
-HEAD_TABLE = {"spins, sparse kernel": (3, 1), "spins, array kernel": (3, 1), "several values": (1, 0), "exchanges": (1, 0)}
+HEAD_TABLE = {"spins, sparse kernel": (3, 1), "spins, array kernel": (2, 1), "several values": (1, 0), "exchanges": (1, 0)}
 # two more doors to the sparse kernel: 0/1 variables on a 24 x 24 torus (sizes all 2), and the torus with 100 leaves the presolve eliminates
 M = 24
 i2 = np.array([(r % M) * M + c % M for r in range(M) for c in range(M)] * 2)
@@ -475,7 +475,8 @@ for name in ("partition", "counts_cut", "categorical"):
     check(f"fit {name}", terms, text)
 
 # ---- the thin scan beside other moves (SCAN_THIN): spins under its gate scan at FIT_W sweeps a slice; at the gate and
-# above, and with SCAN_THIN 0, the scan's walks are at W and the run is SCAN_THIN 0's
+# above, and with SCAN_THIN 0, the scan's walks are at W and the run is SCAN_THIN 0's (dense spins from a start: without
+# one the array kernel runs no scan)
 def spin_walks(A, N, seed):
     swept, orig = [], anneal._Spins.walk
 
@@ -484,11 +485,12 @@ def spin_walks(A, N, seed):
         return orig(self, x, rng, sweeps, counted)
     anneal._Spins.walk = walk
     try:
-        return budget_solve("spin", A, None, N, seed), swept
+        return np.asarray(pfa.run(A, num_steps=N, seed=seed, start=START)), swept
     finally:
         anneal._Spins.walk = orig
 _, J, _, _, seed = P["spin_dense"]
 n = J.shape[0]
+START = 2.0 * np.random.default_rng(4).integers(0, 2, n) - 1.0
 for per in (96, anneal.SCAN_THIN * anneal.K * anneal.W):
     x_on, sw_on = spin_walks(J, per * n, seed)
     shipped, anneal.SCAN_THIN = anneal.SCAN_THIN, 0
@@ -1049,4 +1051,17 @@ for k in (dict(plan=5, cost=W), dict(plan=4, cost=anneal._Plan(5, {})), dict(pla
     except ValueError:
         pass
 check("plan form", {f"invalid calls refused (accepted: {bad})": not bad}, "three refusals")
+# ---- dense spins (the array kernel, no start): the cold move with restarts beside the region move, alone
+rng = np.random.default_rng(2207)
+J = sym_dense(rng, 18, 0.6, -20, 20)
+h = rng.integers(-20, 21, 18).astype(np.float64)
+S = np.array(list(itertools.product((-1.0, 1.0), repeat=18)))
+low = np.min(0.5 * np.einsum("ki,ij,kj->k", S, J, S) + S @ h)
+r0 = anneal.SPIN_RESTARTS[0]
+got = [pfa.run(J, h, num_steps=40_000, seed=s).astype(np.float64) for s in (1, 2, 3)]
+gs = [0.5 * x @ J @ x + h @ x for x in got]
+check("dense spins, restarts", {"the brute-force optimum on 3 seeds": all(abs(g - low) < 1e-9 for g in gs),
+                                "restarts made": anneal.SPIN_RESTARTS[0] > r0,
+                                "a seed and budget give the same state": np.array_equal(got[0], pfa.run(J, h, num_steps=40_000, seed=1))},
+      f"n 18, optimum {low:.0f}, {anneal.SPIN_RESTARTS[0] - r0} restarts")
 print("ok: every test passed")
