@@ -2351,9 +2351,10 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     customers plus insert, remove and replace-in-place of an unvisited customer; a route's length over the limit (and
     lateness at a window) is penalised as time warp under a penalty steered by the loop (ROUTE_TARGET); the loop, its
     pool by cost and diversity and its group fold are route()'s (the unvisited one more route, costed by their
-    scores); children by order crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an
-    import). Beside the restarts, route()'s iterated local search for prizes (pfa_top_ils): from the
-    pool's best, a few customers near a random one out and the unvisited near it in (or, TOP_RESEED of the times the
+    scores, each times a weight above every route's length over the scores' common unit, so a cost orders prizes
+    first; scores with no such unit a float resolves take the least score or difference of two); children by order
+    crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an import). Beside the restarts,
+    route()'s iterated local search for prizes (pfa_top_ils): from the pool's best, a few customers near a random one out and the unvisited near it in (or, TOP_RESEED of the times the
     random one is unvisited, a route emptied and grown again from it; TOP_STRINGS of the others, SISR's strings of
     routes near it out in place of the customers; or, TOP_RETOUR of all when the routes start and end at one point and
     there are no windows, a route's order kicked by a double bridge and descended by tour()'s chains), each at its
@@ -2430,6 +2431,19 @@ TOP_LANES = 3            # its lanes (with two vehicles or more), each its own c
 TOP_LANE_STALL = 4       # a lane's calls without a fall of its least cost before a child of whole routes may replace it
 
 
+def _score_unit(p):
+    """The greatest common divisor of the positive scores p, each read as the fraction of denominator at most 10^6 it
+    equals (else its exact binary value): every sum of scores, and every difference of two, is a multiple of it."""
+    import fractions
+    import math
+    fr = []
+    for v in map(float, p):
+        f = fractions.Fraction(v).limit_denominator(10**6)
+        fr.append(f if float(f) == v else fractions.Fraction(v))
+    den = math.lcm(*(f.denominator for f in fr))
+    return float(fractions.Fraction(math.gcd(*(f.numerator * (den // f.denominator) for f in fr)), den))
+
+
 class _Top:
     """top()'s problem as pfa_top_loop sees it: the customers that fit alone (0 .. nc - 1, ids into points in cust),
     the marker nc, the depot last in x and y; D the distances, the depot first (its row from the start, its column to the
@@ -2448,8 +2462,10 @@ class _Top:
             return
         ds, de, dd = d[0, cust], d[cust, end], d[np.ix_(cust, cust)]
         p = scores[cust]
-        u = np.unique(p)
-        step = min(u[0], np.diff(u).min()) if len(u) > 1 else u[0]   # the least score or difference of scores
+        step = _score_unit(p)   # every two sums of scores differ by a multiple of it
+        if p.sum() / step >= 2.0**50:   # no such unit a float cost resolves: the least score or difference of scores
+            u = np.unique(p)
+            step = min(u[0], np.diff(u).min()) if len(u) > 1 else u[0]
         self.W = W = (m * limit + 1.0) / step   # that step outweighs every route's length
         D = np.zeros((nc + 1, nc + 1)); D[1:, 1:] = dd; D[0, 1:] = ds; D[1:, 0] = de
         Dg = np.zeros((nc + 2, nc + 2)); Dg[:nc + 1, :nc + 1] = D

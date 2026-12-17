@@ -3,7 +3,8 @@ same) the routes keep every window and the limit recounted from the coordinates,
 and their score is the optimum by enumeration (the earliest service start over each subset of customers and its last
 customer, by subsets, then the best m disjoint subsets); a seed gives the same routes; windows of (0, limit) with no
 service give routes within the limit, their score recounted, and top()'s own routes without windows (no window binds:
-the same search). No data. Usage: PYTHONPATH=. python tests/test_toptw.py"""
+the same search); of two prizes one unit apart, below any score, the higher kept. No data.
+Usage: PYTHONPATH=. python tests/test_toptw.py"""
 import os
 
 import numpy as np
@@ -101,4 +102,13 @@ for bad in (dict(windows=np.tile([10.0, 5.0], (40, 1))), dict(service=-np.ones(4
         pfa.top(pts, sc, 3, 150.0, num_steps=5, **bad); raise AssertionError(bad)
     except ValueError:
         pass
+# sums of scores closer than any score or difference of two: the far customer alone (21, length 10) against the two
+# near ones (10 + 10, length 4), which cannot share the route; every seed keeps the higher prize
+pts = np.array([[0.0, 0.0], [-5.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
+win = np.array([[0, 10], [0, 5], [0, 10], [0, 10]], dtype=float)
+for s in range(1, 6):
+    got = pfa.top(pts, np.array([0.0, 21.0, 10.0, 10.0]), 1, 10.0, num_steps=50, seed=s, windows=win,
+                  service=np.zeros(4))
+    assert got == (21.0, [[1]]), (s, got)
+print("a prize sum one below another's: the higher kept on seeds 1-5")
 print("ok: every test passed")
