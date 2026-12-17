@@ -1,6 +1,6 @@
 """tsptw(): on small random instances (8 cities, asymmetric lengths, windows of random width around a random tour, so
 that one tour at least keeps them) the result is a tour from city 0 that keeps every window and whose length is the
-optimum found by enumeration; a seed gives the same tour.
+optimum found by enumeration; a seed gives the same tour; a tour with a fraction of time warp never beats one without.
 Usage: PYTHONPATH=. python tests/test_tsptw.py"""
 import itertools
 import os
@@ -38,4 +38,15 @@ for seed in range(5):
     assert L == min(feas), f"seed {seed}: length {L}, optimum {min(feas)}"
     assert np.array_equal(o, pfa.tsptw(C, W, num_steps=100, seed=seed)), f"seed {seed}: not reproducible"
     print(f"seed {seed}: {len(feas)} feasible tours, length {L:.0f} = optimum")
+# a fraction of time warp on a short tour against a long tour without: the cycle 0-1-2-3 of unit lengths misses city
+# 1's deadline 7/8 by 1/8; 0-2-1-3 (lengths 1/4, 1/4, 10, 1) keeps every window; the feasible tour is returned
+C = np.full((4, 4), 10.0)
+np.fill_diagonal(C, 0.0)
+C[0, 1] = C[1, 2] = C[2, 3] = C[3, 0] = 1.0
+C[0, 2] = C[2, 1] = 0.25
+W = np.array([[0, 100], [0, 0.875], [0, 100], [0, 100]], dtype=float)
+for seed in range(1, 6):
+    o = pfa.tsptw(C, W, num_steps=100, seed=seed)
+    assert list(o) == [0, 2, 1, 3], (seed, o)
+print("a fraction of time warp: the tour without it kept on seeds 1-5")
 print("ok")

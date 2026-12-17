@@ -402,8 +402,8 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     swapped; TSPTW_KICKS a pull, descended from the cities the kick touched (don't-look bits), kept when the penalised
     length is not higher) and tour()'s walk restart (the best's next city with probability WALK_SHARE, else one of the
     three that can start soonest), descended. Both run in the loop's lanes, as sop()'s (a new lane from an unbiased
-    walk). The best is the least time warp, then the
-    least length. num_steps is the budget in pulls; cpu_limit > 0 also ends the run at that many seconds of process CPU
+    walk). The best is a tour without time warp when one is met (any such below every tour with), then the least
+    length; among tours with time warp, length plus a unit of warp above any tour's length. num_steps is the budget in pulls; cpu_limit > 0 also ends the run at that many seconds of process CPU
     (read inside the descent). Returns the cities' order from city 0 (int64); it keeps time warp only when the run met no
     tour without.
     """
@@ -417,16 +417,16 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
         raise ValueError("the matrix must not be negative")
     tw = np.ascontiguousarray(np.column_stack([W, np.zeros(n)]).ravel())
     Cf = C.ravel()
-    big = float(C.max()) * n + 1.0   # a unit of time warp above any length: the loop compares by warp, then length
+    big = float(C.max()) * n + 1.0   # above any tour's length: a unit of time warp, and the offset of a tour with warp
     st = np.array([1.0, 0.0, 0.0])
     res = np.zeros(2)
     work = ctypes.c_long(0)
     rng = np.random.default_rng(seed)
 
-    def ils(t, kicks, rng):
+    def ils(t, kicks, rng):   # the loop's energy: every tour without time warp (tsptw.c's 1e-9) below every tour with
         _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, st, int(rng.integers(1, 2**63)),
                            t0 + cpu_limit if cpu_limit > 0 else 0.0, res, ctypes.byref(work))
-        return res[0] + big * res[1]
+        return res[0] + big * res[1] + (big if res[1] > 1e-9 else 0.0)
 
     def walk(rng, best):   # from city 0: the best's next city (when given), or one of the three unplaced that can start soonest
         nxt = None
