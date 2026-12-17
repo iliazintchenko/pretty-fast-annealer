@@ -115,7 +115,7 @@ typedef struct Loop {
 } Loop;
 
 // The yield every loop starts with (pfa_loop_yield sets it).
-static int loop_yield = 2;
+static _Thread_local int loop_yield = 2;
 void pfa_loop_yield(int y) { loop_yield = y; }
 
 static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), void *ctx, double unit, uint64_t end, LoopMove *moves, int n) {

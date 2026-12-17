@@ -20,7 +20,7 @@ _lib.pfa_cap.argtypes = [ctypes.c_long, ctypes.c_int]   # common.c's end of a sl
 _lib.pfa_cap.restype = None                              # budget (-1: none), and whether the run holds no state yet
 _lib.pfa_cap_get.restype = ctypes.c_long
 _lib.pfa_cap_bare.restype = ctypes.c_int
-_lib.pfa_cap_refused.restype = ctypes.c_long   # steps refused at that end, over the process
+_lib.pfa_cap_refused.restype = ctypes.c_long   # steps refused at that end, on this thread
 _lib.pfa_cap_fits.argtypes = [ctypes.c_long]
 _lib.pfa_cap_fits.restype = ctypes.c_int
 _lib.pfa_cap_count.argtypes = [ctypes.c_long]
@@ -43,21 +43,30 @@ def _fits(cost, left):
     return False
 
 
-_HIDDEN = [0]   # refusals made inside loops that have ended: a nested loop's end is its own, not its caller's
+class _Calls(threading.local):
+    """The Python side of this thread's kernel limits, shared by nested calls."""
+
+    def __init__(self):
+        self.stack = []
+        self.hidden = 0       # refusals made inside loops that have ended
+        self.walk_until = 0.0  # process CPU deadline for spin and categorical slices, zero for none
+
+
+_CALL = _Calls()
 
 
 def _refused():
     """The refusals (pfa_cap_refused) of the loops still running."""
-    return _lib.pfa_cap_refused() - _HIDDEN[0]
+    return _lib.pfa_cap_refused() - _CALL.hidden
 
 
 def _loop(f, *args):
-    """pfa_loop or pfa_loop_lanes; the refusals made while it ran are its own (_HIDDEN)."""
+    """Run a loop and hide its refusals from the enclosing loop."""
     r = _refused()
     try:
         return f(*args)
     finally:
-        _HIDDEN[0] += _refused() - r
+        _CALL.hidden += _refused() - r
 
 
 def _cap_count(work):
@@ -367,8 +376,6 @@ def _one_blas_thread(d):
                 put(k)
 
 
-_CALL = threading.local()   # this thread's entry calls under way (_clocked), the innermost last
-
 # The unit of num_steps of each entry point (the record's "unit"); the others count work (memory the kernels touch).
 _UNITS = dict(run="steps", cluster_edit="steps", sdvrp="steps", clique="steps", tour="chains", atsp="chains",
               nwfsp="chains", sop="pulls", tsptw="pulls", gtsp="slices", irp="moves", colour="iterations",
@@ -399,10 +406,7 @@ def _tsptw_kept(matrix, windows, order):
 def _calls():
     """This thread's entry calls under way, innermost last: each a dict of its stop, its depth of _drive calls, the
     process CPU at its start (t0), and while books are kept for it the record's makings (_drive's work and end; _report's fields)."""
-    st = getattr(_CALL, "stack", None)
-    if st is None:
-        st = _CALL.stack = []
-    return st
+    return _CALL.stack
 
 
 def _stop_of():

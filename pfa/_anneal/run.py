@@ -537,25 +537,23 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
     return x if x is None or isinstance(x, tuple) else x.astype(np.int64)
 
 
-_WALK_UNTIL = [0.0]   # the process CPU at which the spin and categorical walks' slices stop (_walks_until); 0: never
-
-
 @contextlib.contextmanager
 def _walks_until(until):
     """Within it, a slice of a spin or categorical walk that begins at or past the process CPU `until` (> 0) is not made:
     it returns the walk's state as it stands. The earlier of an enclosing run's and this one's holds."""
-    outer = _WALK_UNTIL[0]
+    outer = _CALL.walk_until
     if until:
-        _WALK_UNTIL[0] = min(until, outer) if outer else until
+        _CALL.walk_until = min(until, outer) if outer else until
     try:
         yield
     finally:
-        _WALK_UNTIL[0] = outer
+        _CALL.walk_until = outer
 
 
 def _walk_over():
     """Whether the walks' slices have stopped (_walks_until)."""
-    return bool(_WALK_UNTIL[0]) and time.process_time() >= _WALK_UNTIL[0]
+    until = _CALL.walk_until
+    return bool(until) and time.process_time() >= until
 
 
 def _ends(until):

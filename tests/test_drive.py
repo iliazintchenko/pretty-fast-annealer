@@ -1,6 +1,8 @@
 """The one loop (_drive) with two Python moves (A lowers the energy, B never does): the hand-over, the stall, the shares,
 A alone equal to its pulls in a row, the yield's evidence and the lead. No data. Usage: PYTHONPATH=. python tests/test_drive.py"""
 import os
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 import pfa
 import pfa.anneal as A
@@ -107,4 +109,29 @@ ok6 = lb >= 25 and la and nb <= 16   # B holds the run while its routes pay, the
 print(f"6. the lead: B's slices in the 30 from the tenth {lb} (lead), {nb} (none); A has turns once the lead ends: {la}: {'holds' if ok6 else 'FAILS'}")
 
 assert ok1 and ok2 and ok3 and ok4 and ok5 and ok6, "a check failed"
+
+
+def thread_limits():
+    with ThreadPoolExecutor(1) as other:
+        with A._walks_until(1e-12):
+            with A._walks_until(0):
+                assert A._walk_over()
+                expired = other.submit(A._walk_over).result()
+        refused = A._refused()
+        other.submit(A._loop, A._lib.pfa_cap_refuse).result()
+        # Another thread sets its yield between this thread's setting and loop entry.
+        set_yield = A._lib.pfa_loop_yield
+
+        def overlap(y):
+            set_yield(y)
+            other.submit(set_yield, 0).result()
+
+        with patch.object(A._lib, "pfa_loop_yield", overlap):
+            turns = alternate(1)
+        observed = expired, A._refused() - refused, turns
+        assert observed == (False, 0, y1), observed
+
+
+thread_limits()
+print("walk deadline, refusal counter and yield isolated across threads")
 print("ok: every test passed")
