@@ -414,7 +414,9 @@ neighbourhood size; with windows or pickups `ROUTE_CANDIDATES`, 20), load over c
 by the loop. The fold is the group fold of routes (`route_fold.c`). The loop keeps a pool of `ROUTE_POOL` solutions by
 cost and diversity and a pool of infeasible ones. A restart is an ordered crossover of two members cut into routes by
 Prins's Split, or a walk biased to a member, then descended and folded. The fleet is `ROUTE_FLEET` times the demand
-over the capacity, plus a few. The loop's moves run in its lanes: when the newest lane stalls, a new one starts on a
+over the capacity, plus a few, and a free fleet at least first fit decreasing's bins of the demands (so it holds a
+solution: CARP, an unlimited HFVRP type that carries every customer, an LRP depot that holds them all and VRPB's
+two loads too). The loop's moves run in its lanes: when the newest lane stalls, a new one starts on a
 pool of its own from no solution, and a lane's new best is the run's when lower (a run trapped early in one basin gets
 unbiased starts). The iterated local search beside the restarts (a few customers out and back, a descent from those it
 touched) runs AILS-II's perturbation and acceptance (Máximo, Cordeau and Nascimento 2024, imports): a concentric or

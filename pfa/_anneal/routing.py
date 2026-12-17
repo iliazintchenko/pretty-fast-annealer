@@ -6,7 +6,8 @@ ROUTE_NEAR = 40         # route() without windows or pickups: this many (AILS-II
 ROUTE_POOL = 40         # the loop's pool of solutions
 ROUTE_FIT = 150         # without time windows the pool fitted to the budget: num_steps / ROUTE_FIT members, from ROUTE_FIT_MIN up to
 ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion; 0: ROUTE_POOL at any budget
-ROUTE_FLEET = 1.3       # depot copies: ceil(ROUTE_FLEET * total demand / capacity) + 3, the fleet the routes may use
+ROUTE_FLEET = 1.3       # depot copies: ceil(ROUTE_FLEET * total demand / capacity) + 3, the fleet the routes may use;
+                        # a free fleet at least _fleet_floor's
 ROUTE_REPAIR = 2        # an infeasible result's repairs after the one at ten times the penalty, each at ten times the last
 ROUTE_COMPACT = 1       # the descent reads integer distances below 2^15 from a 16-bit copy of the matrix (the same
                         # values); 0: the 64-bit matrix, the plain path tests/test_route.py reads to prove the copy's
@@ -824,6 +825,14 @@ def _tw_greedy(D, windows, demands, capacity):
     return count
 
 
+def _fleet_floor(demands, capacity):
+    """The bins of first fit decreasing on the positive demands (each at most the capacity) at the capacity: a set of
+    that many routes, each within the capacity, serves them all, so a fleet of that many copies holds a solution."""
+    d = np.asarray(demands, dtype=np.int64)
+    sz, cnt = np.unique(d[d > 0], return_counts=True)
+    return sum(c for _, c in _ffd_types(sz, cnt, int(capacity)))
+
+
 class _Routes:
     """A routing problem as the kernel sees it: customers 0 .. nc - 1, m depot copies after them, the distance matrix
     with the depot first, the candidates, the pool."""
@@ -892,6 +901,8 @@ class _Routes:
             self.pick = np.ascontiguousarray(np.stack([demands, pickups]).astype(np.int32))
             size = np.maximum(demands, pickups)
         self.m = m = int(np.ceil(ROUTE_FLEET * max(demands.sum(), 0 if pickups is None else pickups.sum()) / capacity)) + 3
+        if windows is None and not fleet and not copies:   # a free fleet holds a route set within the capacity
+            self.m = m = max(m, _fleet_floor(demands[1:], capacity))
         if windows is not None:
             self.m = m = max(m, int(np.ceil(nc / ROUTE_PER)) + 3)
         if fleet:
@@ -1312,6 +1323,8 @@ class _Fleet(_Depots):
             raise ValueError("the fleet cannot carry the total demand")
         total = int(demands.sum())
         count = np.where(avail > 0, avail, np.minimum(n - 1, np.ceil(ROUTE_FLEET * total / caps).astype(np.int64) + 2))
+        for t in np.flatnonzero((avail == 0) & (caps >= demands.max())):   # an unlimited type that carries every customer
+            count[t] = max(count[t], _fleet_floor(demands[1:], caps[t]))   # holds a route set of its own
         super().__init__(points, demands, int(caps.max()), 1, int(count.sum()), restarts=restarts)
         self.cdep = np.ascontiguousarray(np.repeat(np.arange(len(caps)), count).astype(np.int32))   # each copy's type
         self.cq = np.ascontiguousarray(caps[self.cdep].astype(np.int32))
@@ -1386,10 +1399,12 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
 
     rng = np.random.default_rng(seed)
     sets, spent = {}, [0]
+    alone = _fleet_floor(q[k:], Q)   # the routes of first fit decreasing on every customer
 
     def site(S):   # the routing problem of open set S (sorted depot indices), kept
         if S not in sets:   # per depot full vehicles to its capacity and two more; its capacity the kernel's penalty
-            fleet = [min(-(-int(W[d]) // Q) + 2, int(np.ceil(ROUTE_FLEET * q.sum() / Q)) + 3) for d in S]
+            fleet = [max(min(-(-int(W[d]) // Q) + 2, int(np.ceil(ROUTE_FLEET * q.sum() / Q)) + 3),
+                         alone if W[d] >= q.sum() else 0) for d in S]   # a depot holding every customer: a route set
             p = _Depots(np.concatenate([pts[list(S)], pts[k:]]), np.concatenate([np.zeros(len(S), np.int64), q[k:]]), Q,
                         len(S), fleet, restarts=max(LRP_TRIAL, num_steps // 4))
             p.round_mode = rm
@@ -1937,7 +1952,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     return min(plans, key=lambda p: p[0])[1]
 
 
-PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3
+PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3 and a greedy's routes (_pair_greedy)
 PAIR_SREX = 0.5         # pdptw(): the share of route exchanges among the children of two members (the rest a member's ruin)
 PAIR_RUIN = (0.1, 0.3)  # pdptw(): the least and most share of the pairs a ruin takes out and puts back
 PAIR_VC = 5.0           # pdptw(): the descent's cost of a route in use, in units of the longest distance
@@ -2086,13 +2101,43 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     return routes
 
 
+def _pair_greedy(D, windows, pairs):
+    """The routes of a time-oriented greedy for pairs: each route from the depot takes, while any fits, the pair (its
+    pickup, then at once its delivery, so the load is one pair's) whose pickup's service can start earliest and whose
+    delivery and return keep their windows; a pair no route serves alone is counted one route. A route set of that many
+    routes keeps every window and the capacity."""
+    e, l = windows[:, 0], windows[:, 1]
+    s = windows[:, 2].copy(); s[0] = 0.0
+    p, d = pairs[:, 0], pairs[:, 1]
+    left = np.ones(len(pairs), dtype=bool)
+    count = 0
+    while left.any():
+        count += 1
+        t, prev = e[0], 0
+        while True:
+            ap = np.maximum(t + s[prev] + D[prev, p], e[p])
+            ad = np.maximum(ap + s[p] + D[p, d], e[d])
+            ok = left & (ap <= l[p]) & (ad <= l[d]) & (ad + s[d] + D[d, 0] <= l[0])
+            if not ok.any():
+                break
+            j = int(np.argmin(np.where(ok, ap, np.inf)))
+            left[j] = False
+            t, prev = ad[j], d[j]
+        if prev == 0:   # a pair no route serves alone: the rest counted one route each
+            return count + int(left.sum())
+    return count
+
+
 class _Pairs(_Routes):
     """pdptw()'s problem: route()'s, with each customer's sibling (0-based: a pickup's delivery, or minus one minus a
     delivery's pickup) and the pool's cost per route, above any solution's length."""
 
     def __init__(self, points, demands, capacity, pairs, windows):
         nc = len(points) - 1
-        super().__init__(points, np.maximum(demands, 0), capacity, 0, windows, fleet=int(np.ceil(nc / PAIR_FLEET)) + 3)
+        D = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
+        fleet = max(int(np.ceil(nc / PAIR_FLEET)) + 3, _pair_greedy(D, windows, pairs))   # holds a solution
+        del D
+        super().__init__(points, np.maximum(demands, 0), capacity, 0, windows, fleet=fleet)
         self.demand[:nc] = demands[1:]
         self.sib = np.zeros(nc, dtype=np.int32)
         self.sib[pairs[:, 0] - 1] = pairs[:, 1] - 1
@@ -2180,8 +2225,12 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     windows[back, 0] = H                       # backhauls: from H, service S per unit of load
     windows[back, 2] = S * demands[back]
     windows[0, 1] = windows[back, 1] = H + S * (capacity + 1) - 1.0
+    # a free fleet: at least first fit decreasing's routes of either load (routes pair a linehaul bin with a backhaul
+    # bin), at most one a linehaul
+    free = 0 if vehicles else min(int((~back[1:]).sum()), max(_fleet_floor(line[1:], capacity),
+                                                                _fleet_floor(demands[back], capacity)))
     problem = _Routes(points, line, int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
-                      restarts=num_steps, copies=vehicles or 0)
+                      restarts=num_steps, copies=vehicles or 0, fleet=free)
     problem.D = np.ascontiguousarray(problem.D.copy())
     problem.D[0, 1:][back[1:]] += H            # from the depot to a backhaul (the depot's row is read as from the start)
     problem.D[1:, 1:] += C * (1.0 - np.eye(n - 1))
@@ -2248,7 +2297,8 @@ class _Arcs(_Routes):
         head = np.concatenate([[depot, depot], np.stack([v[req], u[req]], 1).reshape(-1)])
         self.service = float(edges[req, 2].sum())
         self.nc, self.Q, self.round_mode = nc, int(capacity), 0
-        self.m = m = int(np.ceil(ROUTE_FLEET * demands[req].sum() / capacity)) + 3
+        self.m = m = max(int(np.ceil(ROUTE_FLEET * demands[req].sum() / capacity)) + 3,
+                         _fleet_floor(demands[req], capacity))   # at least a route set within the capacity
         self.tw = self.itw = None
         self.x = np.zeros(nc + m); self.y = np.zeros(nc + m)
         self.demand = np.ascontiguousarray(np.concatenate([demands[req], np.zeros(m, dtype=np.int64)]).astype(np.int32))
